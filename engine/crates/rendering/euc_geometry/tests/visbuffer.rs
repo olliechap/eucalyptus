@@ -924,10 +924,12 @@ fn a_meshlet_instance_past_its_impostor_distance_is_handed_over() {
     let meshlets = Meshlets::new();
     let instance_culling = InstanceCulling::new();
     let impostors = Impostors::new();
-    let culling = CullingFeature::new()
+    let mut culling = CullingFeature::new()
         .with_meshlets(meshlets.clone())
         .with_instance_culling(instance_culling.clone())
         .with_impostors(impostors.clone());
+    // GEOM-24's hard switch; the band is GEOM-26's test below.
+    culling.imposter_fade_m = 0.0;
     let reader = culling.meshlet_reader().unwrap();
     let stats = culling.stats();
     let mut rig = Rig::new(&device, PipelineKind::VisBuffer, culling);
@@ -982,5 +984,85 @@ fn a_meshlet_instance_past_its_impostor_distance_is_handed_over() {
     assert_eq!(m.stats.tested * 2, both, "{:?}", m.stats);
     let s: CullStats = stats.read(&device, ViewId(0)).unwrap();
     assert_eq!(s.impostors, 1, "{s:?}");
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn a_meshlet_instance_in_the_band_writes_records_with_its_share() {
+    use euc_geometry_build::impostor::{
+        BakeMaterial, BakeMesh, BakeSection, ImpostorBake, ImpostorSettings,
+    };
+    use euc_reflect::settings::SettingValue;
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let meshlets = Meshlets::new();
+    let instance_culling = InstanceCulling::new();
+    let impostors = Impostors::new();
+    let mut culling = CullingFeature::new()
+        .with_meshlets(meshlets.clone())
+        .with_instance_culling(instance_culling.clone())
+        .with_impostors(impostors.clone());
+    culling.imposter_fade_m = 8.0;
+    let mut rig = Rig::new(&device, PipelineKind::VisBuffer, culling);
+    let sphere = meshlet_sphere(&mut rig, &meshlets, 1);
+    let mesh = uv_sphere(0.5, 8, 8);
+    let sections = [BakeSection {
+        first_index: 0,
+        index_count: mesh.indices.len() as u32,
+        material: 0,
+    }];
+    let bake_mesh = BakeMesh {
+        positions: &mesh.positions,
+        normals: &mesh.normals,
+        indices: &mesh.indices,
+        sections: &sections,
+        ..BakeMesh::default()
+    };
+    let settings = ImpostorSettings {
+        frames: 4,
+        atlas_px: 128,
+        ..ImpostorSettings::default()
+    };
+    let bake = ImpostorBake::new(&bake_mesh, &[BakeMaterial::default()], &settings).unwrap();
+    let frames = (0..bake.frame_count())
+        .map(|i| bake.render_frame(i))
+        .collect();
+    let kind = impostors
+        .register(bake.assemble(frames).unwrap().0)
+        .unwrap();
+    impostors.set_geometry_impostor(sphere, Some(kind)).unwrap();
+    let scene = rig.r.scene_mut();
+    let near = scene
+        .spawn(InstanceDesc::new(sphere, at(-0.6, 0.0, -2.0)))
+        .unwrap();
+    let far = scene
+        .spawn(InstanceDesc::new(sphere, at(0.6, 0.0, -2.0)))
+        .unwrap();
+    let (near_slot, far_slot) = (scene.slot(near).unwrap(), scene.slot(far).unwrap());
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    // The second's impostor distance is 1 m: it is 2.1 m away, 1.1 m into the 8 m band.
+    let data = InstanceCullData::NONE.with_impostor(1.0);
+    instance_culling.set(far, data).unwrap();
+    rig.frame(&view);
+    let distance = at(0.6, 0.0, -2.0).relative_to(WorldPos::ORIGIN).length();
+    let fade = data.fade(distance, 8.0);
+    assert!(fade > 0);
+    let by = by_slot(&rig.records());
+    assert!(
+        !by[&far_slot].is_empty() && by[&far_slot].iter().all(|r| r.fade == fade),
+        "{:?}",
+        by[&far_slot]
+    );
+    assert!(by[&near_slot].iter().all(|r| r.fade == 0));
+    let s: CullStats = rig.stats();
+    assert_eq!(s.impostors, 1, "{s:?}");
+    // A band that ends before it: no records, the impostor alone.
+    rig.r
+        .apply_settings(&|key| (key == "geo.imposter_fade_m").then_some(SettingValue::Float(1.0)));
+    rig.frame(&view);
+    let by = by_slot(&rig.records());
+    assert!(!by.contains_key(&far_slot), "{by:?}");
+    assert_eq!(rig.stats().impostors, 1);
     assert_eq!(device.take_validation_errors(), Vec::new());
 }

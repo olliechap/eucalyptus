@@ -610,6 +610,14 @@ impl RenderGraph {
         }
     }
 
+    /// The description of a transient buffer; `None` for an imported one.
+    pub fn buffer_desc(&self, buffer: GraphBuffer) -> Option<GraphBufferDesc> {
+        match self.resources.get(buffer.id as usize)?.kind {
+            ResourceKind::Buffer(desc) => Some(desc),
+            _ => None,
+        }
+    }
+
     /// Declares a pass. `setup` runs at compile time, in insertion-point order, and returns the
     /// closure that records the pass. Inside a view the name gets the view prefix
     /// (`view0/renderer.gbuffer`), like resources.
@@ -1290,6 +1298,10 @@ impl PassBuilder<'_> {
 
     pub fn texture_desc(&self, texture: GraphTexture) -> Option<GraphTextureDesc> {
         self.graph.texture_desc(texture)
+    }
+
+    pub fn buffer_desc(&self, buffer: GraphBuffer) -> Option<GraphBufferDesc> {
+        self.graph.buffer_desc(buffer)
     }
 
     pub fn view(&self) -> Option<ViewId> {

@@ -1,6 +1,8 @@
 //! Shadow maps: stabilised cascades for the sun, perspective maps for spot lights and cube faces
 //! for point lights, and the CPU caster culling that fills their draw lists.
 
+use std::collections::BTreeMap;
+
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_renderer::math::look_rotation;
 use euc_renderer::{
@@ -283,6 +285,21 @@ pub fn collect_casters(scene: &GpuScene) -> Vec<Caster> {
     casters
 }
 
+/// `casters` by shadow pipeline, in one pass (MAT-21): group 0 draws solid, group `k + 1` with
+/// the alpha-tested pipeline of `masked[k]`, the first entry for its material. Each group keeps
+/// the casters' order, so draws still group by mesh.
+pub fn group_casters(casters: &[Caster], masked: &[MaterialId]) -> Vec<Vec<Caster>> {
+    let mut group_of: BTreeMap<MaterialId, usize> = BTreeMap::new();
+    for (k, material) in masked.iter().enumerate() {
+        group_of.entry(*material).or_insert(k + 1);
+    }
+    let mut groups = vec![Vec::new(); masked.len() + 1];
+    for c in casters {
+        groups[group_of.get(&c.material).copied().unwrap_or(0)].push(*c);
+    }
+    groups
+}
+
 /// True when the sphere is not entirely outside any of `planes`.
 pub fn sphere_in_frustum(planes: &[[f32; 4]; 6], center: Vec3, radius: f32) -> bool {
     planes
@@ -384,6 +401,53 @@ mod tests {
 
     fn at(x: f64, y: f64, z: f64) -> WorldPos {
         WorldPos(DVec3::new(x, y, z))
+    }
+
+    /// The grouping `group_casters` replaced: every group filters every caster through a
+    /// search of the masked list.
+    fn group_by_search(casters: &[Caster], masked: &[MaterialId]) -> Vec<Vec<Caster>> {
+        let group_of = |c: &Caster| {
+            masked
+                .iter()
+                .position(|m| *m == c.material)
+                .map_or(0, |k| k + 1)
+        };
+        (0..=masked.len())
+            .map(|g| {
+                casters
+                    .iter()
+                    .filter(|c| group_of(c) == g)
+                    .copied()
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn casters_group_by_masked_material_in_one_pass() {
+        let caster = |material: u32, slot: u32| Caster {
+            material: MaterialId(material),
+            skinned: slot % 5 == 0,
+            first_index: slot % 7 * 36,
+            base_vertex: 0,
+            index_count: 36,
+            slot,
+            center: Vec3::ZERO,
+            radius: 1.0,
+        };
+        // 2,000 casters over 300 materials, 120 of them masked, one listed twice.
+        let casters: Vec<Caster> = (0..2000).map(|i| caster(i * 7 % 300, i)).collect();
+        let mut masked: Vec<MaterialId> = (0..120).map(|k| MaterialId(k * 2 + 1)).collect();
+        masked.push(MaterialId(1));
+        let groups = group_casters(&casters, &masked);
+        assert_eq!(groups, group_by_search(&casters, &masked));
+        assert_eq!(groups.iter().map(Vec::len).sum::<usize>(), casters.len());
+        assert!(
+            groups[masked.len()].is_empty(),
+            "a material listed twice keeps its first group"
+        );
+        assert!(groups[0].iter().all(|c| !masked.contains(&c.material)));
+        assert_eq!(group_casters(&casters, &[]), vec![casters.clone()]);
     }
 
     #[test]

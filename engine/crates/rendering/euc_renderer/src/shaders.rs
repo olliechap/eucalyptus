@@ -824,6 +824,15 @@ fn fs_gbuffer(in: VsOut, @builtin(front_facing) front: bool) -> GBufferOut {
     return gbuffer_out(in, front);
 }
 
+// A shadow view's caster in its impostor cross-fade band (GEOM-26): depth only, leaving the
+// impostor's texels. Only the fading bins use it, so other casters keep early depth.
+@fragment
+fn fs_shadow_fade(in: VsOut) {
+    if (mesh_faded_out(in.clip.xy, in.ids.y >> 8u)) {
+        discard;
+    }
+}
+
 // `fs_gbuffer`'s output, for fragment shaders that wrap it.
 fn gbuffer_out(in: VsOut, front: bool) -> GBufferOut {
     return gbuffer_pixel(in.ids.x, in.ids.y & 0xffu, in.normal, front, in.uv, in.cur_clip, in.prev_clip);

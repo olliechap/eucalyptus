@@ -1589,3 +1589,346 @@ fn instances_cross_fade_over_the_band() {
     }
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }
+
+// The cross-fade in shadow views and under `visbuffer` (GEOM-26).
+
+/// [`switch_rig_with_band`] on the renderer's `pipeline`.
+fn switch_rig_on(
+    pipeline: euc_renderer::PipelineKind,
+    band_m: f32,
+) -> Option<(
+    Rig,
+    CullStatsReader,
+    InstanceCulling,
+    euc_geometry::VisReader,
+)> {
+    let device = Device::headless().ok()?;
+    if !device.caps().gpu_driven() {
+        return None;
+    }
+    let desc = RendererDesc {
+        settings: euc_renderer::RendererSettings {
+            pipeline,
+            ..euc_renderer::RendererSettings::default()
+        },
+        ..RendererDesc::default()
+    };
+    let mut r = Renderer::new(&device, desc).expect("renderer");
+    let impostors = Impostors::new();
+    let culling = InstanceCulling::new();
+    let mut cull = CullingFeature::new()
+        .with_instance_culling(culling.clone())
+        .with_impostors(impostors.clone());
+    cull.occlusion = false;
+    cull.imposter_fade_m = band_m;
+    let (stats, vis) = (cull.stats(), cull.vis_reader());
+    r.add_feature(Box::new(cull)).unwrap();
+    r.add_feature(Box::new(ImpostorFeature::new(impostors.clone())))
+        .unwrap();
+    Some((Rig { r, impostors }, stats, culling, vis))
+}
+
+impl Rig {
+    /// A shadow view's raw depth (reverse-Z, 0 where nothing was drawn), rendered with the main
+    /// view whose camera the switch is measured from.
+    fn raw_shadow(&mut self, main: &View, shadow: &View) -> Vec<f32> {
+        for _ in 0..2 {
+            self.r
+                .render(&FrameInput {
+                    views: &[main.clone(), shadow.clone()],
+                    time: 0.0,
+                })
+                .expect("frame");
+        }
+        assert_eq!(self.r.device().take_validation_errors(), Vec::new());
+        let data = self.r.capture(shadow.id).unwrap();
+        data.to_f32().unwrap().iter().map(|t| t[0]).collect()
+    }
+}
+
+#[test]
+fn shadows_cross_fade_over_the_band() {
+    const BAND: f32 = 8.0;
+    let Some((mut rig, stats, culling)) = switch_rig_with_band(BAND) else {
+        return;
+    };
+    let mesh = slab([0.5, 1.0, 0.5]);
+    let kind = rig
+        .impostors
+        .register(bake(&mesh, ImpostorLayout::Hemisphere))
+        .unwrap();
+    let geometry = rig.mesh(&mesh);
+    rig.impostors
+        .set_geometry_impostor(geometry, Some(kind))
+        .unwrap();
+    let main = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.8, SIZE, SIZE);
+
+    // The row from above: every slab in the shadow view, each drawn as the main view's camera
+    // says, the band's as both; the fading meshes are one more draw of their own.
+    let row = slab_row();
+    let data = InstanceCullData::NONE.with_impostor(30.0);
+    let batch = InstanceBatch::spawn(
+        rig.r.scene_mut(),
+        geometry,
+        MaterialId::DEFAULT,
+        FLAG_CAST_SHADOW,
+        &row,
+        Some((&culling, data)),
+    )
+    .unwrap();
+    let above = View::shadow(ViewId(1), at(0.0, 50.0, -38.0), 90.0, 100.0, 256)
+        .looking_at(at(0.0, 0.0, -38.0));
+    let (mut meshes, mut impostors, mut fading) = (0, 0, 0);
+    for t in &row {
+        let d = t.position.relative_to(WorldPos::ORIGIN).length();
+        let fade = data.fade(d, BAND);
+        meshes += u32::from(data.draws_mesh(d) || fade > 0);
+        impostors += u32::from(data.draws_impostor(d));
+        fading += u32::from(fade > 0);
+    }
+    rig.raw_shadow(&main, &above);
+    let s = stats.read(rig.r.device(), above.id).unwrap();
+    println!("shadow view, band of {BAND} m: {meshes} meshes, {impostors} impostors, {fading} in both; {s:?}");
+    assert!(fading >= 2, "{fading} in the band");
+    assert_eq!(s.frustum_culled, 0, "{s:?}");
+    assert_eq!((s.visible, s.impostors), (meshes, impostors), "{s:?}");
+    // One batched draw of the solid meshes and one of the fading ones.
+    assert_eq!(s.draws, 2, "{s:?}");
+    rig.r
+        .apply_settings(&|key| (key == "geo.imposter_fade_m").then_some(SettingValue::Float(0.0)));
+    rig.raw_shadow(&main, &above);
+    let s = stats.read(rig.r.device(), above.id).unwrap();
+    assert_eq!(
+        (s.visible, s.impostors, s.draws),
+        (meshes - fading, impostors, 1),
+        "{s:?}"
+    );
+    for id in &batch.instances {
+        rig.r.scene_mut().despawn(*id);
+    }
+
+    // One large slab under a slanted light, 1, 4 and 7 m into the band, against its mesh's
+    // shadow alone and its impostor's alone.
+    let place = |rig: &mut Rig, d: f64| {
+        let one = [BatchTransform {
+            position: at(0.0, 0.0, -d),
+            rotation: Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 0.6),
+            scale: Vec3::new(3.0, 3.0, 3.0),
+        }];
+        let light = Vec3::new(0.3, -1.0, 0.2);
+        let target = at(0.0, 0.0, -d);
+        let eye = target.offset(light * (-30.0 / light.length()));
+        let shadow = View::shadow(ViewId(1), eye, 10.0, 60.0, SHADOW).looking_at(target);
+        let slab = InstanceBatch::spawn(
+            rig.r.scene_mut(),
+            geometry,
+            MaterialId::DEFAULT,
+            FLAG_CAST_SHADOW,
+            &one,
+            Some((&culling, data)),
+        )
+        .unwrap();
+        (slab, shadow)
+    };
+    let band = |rig: &mut Rig, m: f32| {
+        rig.r.apply_settings(&|key| {
+            (key == "geo.imposter_fade_m").then_some(SettingValue::Float(f64::from(m)))
+        });
+    };
+    band(&mut rig, BAND);
+    let mut last_share = 1.0;
+    for past in [1.0f64, 4.0, 7.0] {
+        let d = 30.0 + past;
+        let (slab, shadow) = place(&mut rig, d);
+        let depth = |rig: &mut Rig, cull: InstanceCullData| {
+            culling.set_many(&slab.instances, cull).unwrap();
+            rig.raw_shadow(&main, &shadow)
+        };
+        let both = depth(&mut rig, data);
+        let mesh_only = depth(&mut rig, InstanceCullData::NONE);
+        let impostor_only = depth(&mut rig, InstanceCullData::NONE.with_impostor(1.0));
+        let shared: Vec<usize> = (0..both.len())
+            .filter(|k| mesh_only[*k] > 0.0 && impostor_only[*k] > 0.0)
+            .collect();
+        let gaps = shared.iter().filter(|k| both[**k] <= 0.0).count();
+        // Each texel holds one of the two shadows' depths, or nothing where neither casts.
+        let foreign = (0..both.len())
+            .filter(|k| {
+                let b = both[*k];
+                b.to_bits() != mesh_only[*k].to_bits() && b.to_bits() != impostor_only[*k].to_bits()
+            })
+            .count();
+        // Where the two depths differ, the texel says which path drew it.
+        let split: Vec<usize> = shared
+            .iter()
+            .copied()
+            .filter(|k| mesh_only[*k] != impostor_only[*k])
+            .collect();
+        let mesh_texels = split.iter().filter(|k| both[**k] == mesh_only[**k]).count();
+        let share = mesh_texels as f32 / split.len().max(1) as f32;
+        let fade = data.fade(d as f32, BAND);
+        let want = 1.0 - fade as f32 / 16.0;
+        println!(
+            "{past} m into the band: fade {fade}, {} shared texels ({} told apart), {gaps} gaps, {foreign} foreign, mesh share {share:.3} (want {want:.3})",
+            shared.len(),
+            split.len()
+        );
+        assert!(split.len() > 300, "{} texels told apart", split.len());
+        assert_eq!(gaps, 0, "texels neither path drew");
+        assert_eq!(foreign, 0, "texels holding neither path's depth");
+        assert!(
+            (share - want).abs() <= 0.08,
+            "mesh share {share}, want {want}"
+        );
+        assert!(share < last_share);
+        last_share = share;
+        for id in &slab.instances {
+            rig.r.scene_mut().despawn(*id);
+        }
+    }
+
+    // Outside the band nothing changes: before it the mesh's shadow, past it the impostor's,
+    // bit for bit; with the band at 0, the impostor's from the distance on.
+    let outside = |rig: &mut Rig, d: f64, m: f32| {
+        band(rig, m);
+        let (slab, shadow) = place(rig, d);
+        let depth = |rig: &mut Rig, cull: InstanceCullData| {
+            culling.set_many(&slab.instances, cull).unwrap();
+            rig.raw_shadow(&main, &shadow)
+        };
+        let both = depth(rig, data);
+        let mesh_only = depth(rig, InstanceCullData::NONE);
+        let impostor_only = depth(rig, InstanceCullData::NONE.with_impostor(1.0));
+        for id in &slab.instances {
+            rig.r.scene_mut().despawn(*id);
+        }
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        (bits(&both), bits(&mesh_only), bits(&impostor_only))
+    };
+    let (both, mesh_only, _) = outside(&mut rig, 29.0, BAND);
+    assert!(both == mesh_only, "before the band: the mesh's shadow");
+    let (both, _, impostor_only) = outside(&mut rig, 30.0 + f64::from(BAND) + 1.0, BAND);
+    assert!(
+        both == impostor_only,
+        "past the band: the impostor's shadow"
+    );
+    let (both, _, impostor_only) = outside(&mut rig, 31.0, 0.0);
+    assert!(both == impostor_only, "band 0: the impostor's shadow");
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn the_visibility_buffer_cross_fades_over_the_band() {
+    const BAND: f32 = 8.0;
+    let Some((mut rig, stats, culling, vis)) =
+        switch_rig_on(euc_renderer::PipelineKind::VisBuffer, BAND)
+    else {
+        return;
+    };
+    let mesh = slab([0.5, 1.0, 0.5]);
+    let kind = rig
+        .impostors
+        .register(bake(&mesh, ImpostorLayout::Hemisphere))
+        .unwrap();
+    let geometry = rig.mesh(&mesh);
+    rig.impostors
+        .set_geometry_impostor(geometry, Some(kind))
+        .unwrap();
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.8, SIZE, SIZE);
+    let background = rig.image(&view);
+    let red = rig
+        .r
+        .scene_mut()
+        .add_material(euc_renderer::MaterialParams {
+            base_color: [0.9, 0.05, 0.05, 1.0],
+            ..euc_renderer::MaterialParams::default()
+        });
+    let data = InstanceCullData::NONE.with_impostor(30.0);
+    let mut last_share = 1.0;
+    for past in [1.0f64, 4.0, 7.0] {
+        let d = 30.0 + past;
+        let one = [BatchTransform {
+            position: at(0.0, 0.0, -d),
+            rotation: Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 0.6),
+            scale: Vec3::new(4.0, 4.0, 4.0),
+        }];
+        let slab = InstanceBatch::spawn(
+            rig.r.scene_mut(),
+            geometry,
+            red,
+            FLAG_CAST_SHADOW,
+            &one,
+            Some((&culling, data)),
+        )
+        .unwrap();
+        let slot = rig.r.scene().slot(slab.instances[0]).unwrap();
+        let fade = data.fade(d as f32, BAND);
+        let picture = |rig: &mut Rig, cull: InstanceCullData| {
+            culling.set_many(&slab.instances, cull).unwrap();
+            rig.image(&view)
+        };
+        let both = picture(&mut rig, data);
+        // The slab's records carry its share, and it is handed over too.
+        let records = vis.read(rig.r.device(), view.id).unwrap();
+        let shares: Vec<u32> = records
+            .records()
+            .filter(|r| r.slot == slot)
+            .map(|r| r.fade)
+            .collect();
+        assert!(
+            !shares.is_empty() && shares.iter().all(|f| *f == fade),
+            "{shares:?}, want {fade}"
+        );
+        let s = stats.read(rig.r.device(), view.id).unwrap();
+        assert_eq!((s.visible, s.impostors), (1, 1), "{s:?}");
+        let mesh_only = picture(&mut rig, InstanceCullData::NONE);
+        let impostor_only = picture(&mut rig, InstanceCullData::NONE.with_impostor(1.0));
+        let (m, i, b) = (
+            covered(&mesh_only, &background),
+            covered(&impostor_only, &background),
+            covered(&both, &background),
+        );
+        let is_red = |image: &[u8], k: usize| {
+            let p = &image[k * 4..k * 4 + 4];
+            i32::from(p[0]) > i32::from(p[1]) + 40
+        };
+        let shared: Vec<usize> = (0..m.len()).filter(|k| m[*k] && i[*k]).collect();
+        let gaps = shared.iter().filter(|k| !b[**k]).count();
+        let mesh_px = shared.iter().filter(|k| is_red(&both, **k)).count();
+        let share = mesh_px as f32 / shared.len().max(1) as f32;
+        let want = 1.0 - fade as f32 / 16.0;
+        println!(
+            "visbuffer, {past} m into the band: fade {fade}, {} shared pixels, {gaps} gaps, mesh share {share:.3} (want {want:.3})",
+            shared.len()
+        );
+        assert!(shared.len() > 300, "{} shared pixels", shared.len());
+        assert_eq!(gaps, 0, "pixels neither path drew");
+        assert!((0..m.len()).all(|k| !is_red(&both, k) || m[k]));
+        assert!(shared.iter().all(|k| is_red(&mesh_only, *k)));
+        assert!(shared.iter().all(|k| !is_red(&impostor_only, *k)));
+        assert!(
+            (share - want).abs() <= 0.08,
+            "mesh share {share}, want {want}"
+        );
+        assert!(share < last_share);
+        last_share = share;
+        // With the band at 0 the records carry no share and the slab is the impostor alone.
+        rig.r.apply_settings(&|key| {
+            (key == "geo.imposter_fade_m").then_some(SettingValue::Float(0.0))
+        });
+        culling.set_many(&slab.instances, data).unwrap();
+        let hard = rig.image(&view);
+        let s = stats.read(rig.r.device(), view.id).unwrap();
+        assert_eq!((s.visible, s.impostors), (0, 1), "{s:?}");
+        let records = vis.read(rig.r.device(), view.id).unwrap();
+        assert!(records.records().all(|r| r.slot != slot));
+        assert!(hard == impostor_only, "band 0: the impostor alone");
+        rig.r.apply_settings(&|key| {
+            (key == "geo.imposter_fade_m").then_some(SettingValue::Float(f64::from(BAND)))
+        });
+        for id in &slab.instances {
+            rig.r.scene_mut().despawn(*id);
+        }
+    }
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}

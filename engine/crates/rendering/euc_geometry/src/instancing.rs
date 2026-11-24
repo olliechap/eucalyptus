@@ -49,7 +49,7 @@ struct BatchParams {
     bins: u32,
     // Geometry slots times four LODs.
     keys: u32,
-    // 1 when the draws of bins 0 to 7 are counted into `stats[12]`.
+    // The draws of bins 0 to `count_draws - 1` are counted into `stats[12]`.
     count_draws: u32,
 };
 struct DrawArgs {
@@ -166,7 +166,7 @@ fn batch_draws(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (k == 0u) {
         let draws = atomicLoad(&table[b * 4u + 1u]);
         counts[b] = draws;
-        if (bp.count_draws != 0u && b < 8u) {
+        if (b < bp.count_draws) {
             atomicAdd(&stats[12], draws);
         }
     }
@@ -207,7 +207,10 @@ pub(crate) struct BatchRun {
     /// Threads per entry pass: at least the entries over all bins (each instance is in at most
     /// one bin of a set of lists).
     pub entries: u32,
-    pub count_draws: bool,
+    /// The leading bins whose draws are counted into the view's draw count: the
+    /// [`euc_renderer::DRAW_BINS`] bins drawn, plus a shadow view's fading bins
+    /// ([`euc_renderer::SHADOW_FADE_BINS`]), but never the debug view's culled bins.
+    pub count_draws: u32,
 }
 
 /// Bytes of the batch table for `bins` bins of `keys` keys.
@@ -263,7 +266,7 @@ impl Batcher {
         run: BatchRun,
     ) {
         let mut bytes = Vec::with_capacity(16);
-        for word in [run.capacity, run.bins, run.keys, u32::from(run.count_draws)] {
+        for word in [run.capacity, run.bins, run.keys, run.count_draws] {
             bytes.extend(word.to_le_bytes());
         }
         encoder.update_buffer(run.params, 0, &bytes);
