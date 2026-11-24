@@ -501,10 +501,11 @@ impl ServerTrack {
             push_capped(&mut self.windows, row);
         }
         // A wall second's edge (reported only).
-        if self
+        #[allow(clippy::disallowed_methods)]
+        let wall_second = self
             .wall_at
-            .is_some_and(|at| at.elapsed().as_secs_f64() >= 1.0)
-        {
+            .is_some_and(|at| at.elapsed().as_secs_f64() >= 1.0);
+        if wall_second {
             self.wall_at = Some(wall_now());
             for (i, conn) in conns.iter().enumerate() {
                 let now = conn_counters(part, &world, *conn).down;

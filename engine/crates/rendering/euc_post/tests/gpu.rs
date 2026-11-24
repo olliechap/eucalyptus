@@ -130,7 +130,7 @@ impl Rig {
         after: Vec<Box<dyn RenderFeature>>,
         desc: RendererDesc,
     ) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, desc).expect("renderer");
         let image: Image = Arc::default();
         if source {

@@ -826,6 +826,8 @@ mod tests {
 
     #[test]
     fn bench_logs_judge_against_this_class_or_the_reference_limits() {
+        // Alone in this process for the whole bench (VER-26).
+        let _alone = euc_verify_harness::bench::exclusive();
         let log = "{\"bench\":\"euc_x::bench_y\",\"unit\":\"ms\",\"samples\":[30,31,29]}\n\
                    not json\n\
                    {\"bench\":\"euc_x::bench_z\",\"unit\":\"ms\",\"samples\":[1]}\n";

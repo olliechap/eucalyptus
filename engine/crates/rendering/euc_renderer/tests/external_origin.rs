@@ -14,7 +14,7 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
 
 /// A few coloured cubes about 7.5 km from the world origin.
 fn setup() -> Option<(Device, Renderer)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let scene = r.scene_mut();
     let mesh = scene

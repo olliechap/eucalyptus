@@ -1,5 +1,6 @@
-# A shared crate that reads the wall clock and iterates a default-hasher map. The determinism
-# lints in engine/clippy.toml must reject it (BUILD-04). Not a workspace member.
+# A shared crate that reads the wall clock, uses OS randomness and a default-hasher map. The
+# determinism lints in engine/clippy.toml must reject each (BUILD-04, BUILD-22). Not a workspace
+# member.
 [package]
 name = "clock_read_fixture"
 version = "0.0.0"
@@ -9,8 +10,12 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+[dependencies]
+getrandom = { path = "getrandom" }
+
 [lints.clippy]
 disallowed_methods = "deny"
 disallowed_types = "deny"
 
 [workspace]
+members = ["getrandom"]

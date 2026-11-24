@@ -85,6 +85,8 @@ fn the_bench_scene_has_every_verdict() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_frustum_batch() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let batches = packed(&scene(BOXES));
     let f = camera();
     let mut visible = vec![0u8; batches.len()];

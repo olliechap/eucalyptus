@@ -83,7 +83,7 @@ fn bits(values: &[f32]) -> Vec<u32> {
 /// for both the flags (mirroring included), material, tint and emission.
 #[test]
 fn the_accessors_give_what_the_scene_stored() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut scene = GpuScene::new(&device, 4096).unwrap();

@@ -7,11 +7,7 @@ use euc_diagnostics::{CrashKind, CrashReport};
 use euc_rhi::*;
 
 fn device() -> Option<Device> {
-    match Device::headless() {
-        Ok(device) => Some(device),
-        Err(RhiError::NoAdapter) => None,
-        Err(err) => panic!("device: {err}"),
-    }
+    Device::headless_for_test()
 }
 
 fn temp(name: &str) -> PathBuf {

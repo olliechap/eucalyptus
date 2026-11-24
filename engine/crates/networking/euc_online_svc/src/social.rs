@@ -106,6 +106,8 @@ impl Parties for SocialService {
     ) -> Result<Response<wire::CreatePartyResponse>, Status> {
         let caller = caller(&request)?;
         let mut id = [0u8; 16];
+        // Ids and keys are secret randomness by design; a service has no tick.
+        #[allow(clippy::disallowed_methods)]
         getrandom::fill(&mut id).map_err(|_| Status::internal("internal error"))?;
         let id = PartyId(u128::from_le_bytes(id));
         let party = self.run(caller, |s, _, now| s.create_party(caller, id, now))?;

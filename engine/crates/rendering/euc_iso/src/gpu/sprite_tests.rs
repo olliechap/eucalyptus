@@ -8,13 +8,7 @@ use crate::tests::STRICT;
 use crate::{gpu_instances, Draw, IsoFrame, IsoGpu, IsoImage, IsoProjection, Paint, Prim, Texel};
 
 fn device() -> Option<Device> {
-    match Device::headless() {
-        Ok(d) => Some(d),
-        Err(e) => {
-            eprintln!("euc_iso GPU test skipped: no GPU adapter ({e})");
-            None
-        }
-    }
+    Device::headless_for_test()
 }
 
 fn proj(w: u32, h: u32, ppm: f32) -> IsoProjection {

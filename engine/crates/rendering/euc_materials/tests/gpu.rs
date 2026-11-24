@@ -34,7 +34,7 @@ fn settings() -> MaterialSettings {
 }
 
 fn setup(settings: MaterialSettings) -> Option<(Renderer, SharedRuntime)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let runtime = MaterialRuntime::new(&device, settings)
         .expect("runtime")
@@ -1247,7 +1247,7 @@ fn instance_chains_inherit_and_are_limited() {
 
 #[test]
 fn the_material_pass_is_timed_where_the_adapter_writes_timestamps() {
-    let Some(device) = Device::headless().ok() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut r = Renderer::new(&device, RendererDesc::default()).unwrap();

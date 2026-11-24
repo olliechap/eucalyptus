@@ -16,7 +16,7 @@ use euc_rhi::Device;
 const SPP_AREA: u32 = 8192;
 
 fn gpu() -> Option<Device> {
-    let device = Device::headless().ok();
+    let device = Device::headless_for_test();
     if device.is_none() {
         eprintln!("no adapter: GPU checks skipped");
     }

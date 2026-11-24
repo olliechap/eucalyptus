@@ -83,6 +83,8 @@ fn the_bench_points_all_land_on_tiles() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_sample() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let terrain = terrain();
     let points = path_points();
     // One sample is too short to time: time 10,000 and record the time of one.
@@ -102,6 +104,8 @@ fn bench_sample() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_sample_batch() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let terrain = terrain();
     let points = block_points();
     let mut out = vec![TerrainSample::MISSING; POINTS];

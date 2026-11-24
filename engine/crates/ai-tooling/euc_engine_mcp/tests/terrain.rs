@@ -86,7 +86,11 @@ fn capture(registry: &mut Registry, args: Value) -> Option<(Value, ImageRgba)> {
         &CallContext::new("test"),
     ) {
         Ok(out) => out,
-        Err(err) if err.to_string().contains("no GPU adapter") => return None,
+        Err(err) if err.to_string().contains("no GPU adapter") => {
+            // No adapter skips, unless EUC_REQUIRE_GPU=1 (VER-21).
+            assert!(!euc_rhi::gpu_required(), "{err}");
+            return None;
+        }
         Err(err) => panic!("{err}"),
     };
     assert_eq!(out.images.len(), 1);

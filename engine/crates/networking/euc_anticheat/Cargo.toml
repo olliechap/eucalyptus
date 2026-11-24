@@ -39,6 +39,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+euc_verify_harness = { workspace = true }
 # tests/alloc.rs counts allocations.
 euc_memory = { workspace = true }
 ron = { workspace = true }

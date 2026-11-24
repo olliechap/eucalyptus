@@ -194,6 +194,7 @@ fn alpha_zero_and_below_are_the_previous_pose_bit_for_bit() {
         let previous = PreviousTransform {
             pose: from,
             teleport: false,
+            snaps: 0,
         };
         for alpha in [0.0, -0.0, -0.5, -1.0e9, f32::NEG_INFINITY] {
             let got = to.interpolated(Some(&previous), alpha);
@@ -287,6 +288,65 @@ fn a_teleport_draws_no_in_between_frame() {
     // A snap on an entity that is not tracked does nothing.
     let loose = world.spawn();
     PreviousTransform::snap(&mut world, loose);
+}
+
+/// REND-28. Discontinuities are counted, and the count survives the records that clear the
+/// teleport flag, so a frame that runs two ticks after a snap still sees it.
+#[test]
+fn snaps_count_discontinuities_and_survive_the_record() {
+    let mut world = world();
+    let e = body(&mut world, wp(0.0, 0.0, 0.0), RigidBody::kinematic());
+    let loose = world.spawn();
+    world
+        .insert(loose, WorldTransform::at(wp(1.0, 0.0, 0.0)))
+        .unwrap();
+    assert_eq!(drawn_snaps(&world, e), 0, "not tracked yet");
+    record_previous(&mut world);
+    assert_eq!(drawn_snaps(&world, e), 0);
+    // A child is drawn with its holder, so it reads its holder's count.
+    let child = world.spawn();
+    world
+        .insert(child, WorldTransform::at(wp(0.0, 1.0, 0.0)))
+        .unwrap();
+    world.insert(child, ChildOf(e)).unwrap();
+    move_x(&mut world, e, 500.0);
+    PreviousTransform::snap(&mut world, e);
+    assert_eq!((drawn_snaps(&world, e), drawn_snaps(&world, child)), (1, 1));
+    // Two ticks in one frame: the flag is gone, the count is not.
+    record_previous(&mut world);
+    move_x(&mut world, e, 0.1);
+    record_previous(&mut world);
+    assert!(!world.get::<PreviousTransform>(e).unwrap().teleport);
+    assert_eq!(drawn_snaps(&world, e), 1);
+    // A correction moves through; a teleporting one counts.
+    PreviousTransform::shift(
+        &mut world,
+        e,
+        Vec3::new(0.1, 0.0, 0.0),
+        Quat::IDENTITY,
+        false,
+    );
+    assert_eq!(drawn_snaps(&world, e), 1);
+    PreviousTransform::shift(
+        &mut world,
+        e,
+        Vec3::new(9.0, 0.0, 0.0),
+        Quat::IDENTITY,
+        true,
+    );
+    assert_eq!(drawn_snaps(&world, e), 2);
+    // The count reads the same at every alpha.
+    alpha(&mut world, 0.5);
+    assert_eq!(drawn_snaps(&world, e), 2);
+    // `track` starts at 0 and a hand-over carries the count.
+    assert!(PreviousTransform::track(&mut world, loose));
+    assert_eq!(drawn_snaps(&world, loose), 0);
+    PreviousTransform::hand_over(&mut world, e, loose);
+    assert_eq!(drawn_snaps(&world, loose), 2);
+    // Untracked: 0, and a snap does nothing.
+    let free = world.spawn();
+    PreviousTransform::snap(&mut world, free);
+    assert_eq!(drawn_snaps(&world, free), 0);
 }
 
 /// Test 5. Without tracking, or without an alpha, the pose drawn is today's.

@@ -21,13 +21,7 @@ const H: u32 = 90;
 const MAX_DIFFERING: f64 = 0.002;
 
 fn device() -> Option<Device> {
-    match Device::headless() {
-        Ok(d) => Some(d),
-        Err(e) => {
-            eprintln!("euc_iso GPU test skipped: no GPU adapter ({e})");
-            None
-        }
-    }
+    Device::headless_for_test()
 }
 
 fn proj() -> IsoProjection {

@@ -12,7 +12,7 @@ use euc_rhi::{Device, Format};
 
 #[test]
 fn the_canvas_draws_pixel_art_scaled_by_whole_pixels_with_borders() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let desc = RendererDesc {
@@ -79,7 +79,7 @@ fn capture(r: &mut Renderer, view: &View) -> Vec<u8> {
 
 #[test]
 fn canvas_draws_at_its_own_resolution() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut r = renderer_2d(&device);
@@ -169,7 +169,7 @@ fn world_with_canvas(device: &Device) -> (Renderer, Canvas2d, View) {
 
 #[test]
 fn overlay_composites_premultiplied() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = world_with_canvas(&device);
@@ -242,7 +242,7 @@ fn grey(linear: f32) -> [u8; 3] {
 
 #[test]
 fn additive_quad_brightens_and_multiply_darkens() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 4, 1);
@@ -280,7 +280,7 @@ fn additive_quad_brightens_and_multiply_darkens() {
 
 #[test]
 fn overlay_additive_adds_and_multiply_keeps_the_world() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = world_with_canvas(&device);
@@ -314,7 +314,7 @@ fn overlay_additive_adds_and_multiply_keeps_the_world() {
 
 #[test]
 fn overlapping_ink_stamps_darken_once() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 32, 16);
@@ -344,7 +344,7 @@ fn overlapping_ink_stamps_darken_once() {
 /// over a full one stays full. Additive coverage, no blend, or ignoring the tint's alpha all fail.
 #[test]
 fn partial_ink_coverage_takes_the_max() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 32, 8);
@@ -369,7 +369,7 @@ fn partial_ink_coverage_takes_the_max() {
 
 #[test]
 fn ink_layer_draws_at_its_index() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 2, 1);
@@ -390,7 +390,7 @@ fn ink_layer_draws_at_its_index() {
 
 #[test]
 fn grade_skips_the_hud() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 2, 1);
@@ -415,7 +415,7 @@ fn grade_skips_the_hud() {
 
 #[test]
 fn overlay_grade_skips_add() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = world_with_canvas(&device);
@@ -439,7 +439,7 @@ fn overlay_grade_skips_add() {
 
 #[test]
 fn translucent_background_blends_over_the_border() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut r = renderer_2d(&device);
@@ -463,7 +463,7 @@ fn translucent_background_blends_over_the_border() {
 
 #[test]
 fn lit_canvas_matches_light_at() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 32, 32);
@@ -514,7 +514,7 @@ fn lit_canvas_matches_light_at() {
 
 #[test]
 fn no_lighting_adds_no_pass() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 8, 8);
@@ -533,7 +533,7 @@ fn no_lighting_adds_no_pass() {
 
 #[test]
 fn emissive_mask_lights_its_pixels() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 4, 1);
@@ -561,7 +561,7 @@ fn emissive_mask_lights_its_pixels() {
 
 #[test]
 fn hud_draws_unlit() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 2, 1);
@@ -582,7 +582,7 @@ fn hud_draws_unlit() {
 
 #[test]
 fn overlay_lighting_keeps_the_world() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = world_with_canvas(&device);
@@ -608,7 +608,7 @@ fn overlay_lighting_keeps_the_world() {
 
 #[test]
 fn light_never_brightens_past_full() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let lit = |canvas: &Canvas2d| {
@@ -654,7 +654,7 @@ fn light_never_brightens_past_full() {
 
 #[test]
 fn bad_lights_are_skipped_like_light_at() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 16, 16);
@@ -708,7 +708,7 @@ const FOUR: [[u8; 4]; 4] = [
 
 #[test]
 fn indexed_texture_draws_its_palette() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 4, 1);
@@ -728,7 +728,7 @@ fn indexed_texture_draws_its_palette() {
 
 #[test]
 fn palette_update_changes_the_next_frame() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 2, 1);
@@ -752,7 +752,7 @@ fn palette_update_changes_the_next_frame() {
 
 #[test]
 fn quad_palette_overrides_the_textures_own() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 2, 1);
@@ -770,7 +770,7 @@ fn quad_palette_overrides_the_textures_own() {
 
 #[test]
 fn rotated_indexed_quad_stays_on_the_grid() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 8, 8);
@@ -798,7 +798,7 @@ fn rotated_indexed_quad_stays_on_the_grid() {
 
 #[test]
 fn indexed_quads_blend_like_rgba() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let colour = [200, 100, 50, 160];
@@ -846,7 +846,7 @@ fn indexed_quads_blend_like_rgba() {
 
 #[test]
 fn indices_past_the_palette_are_transparent() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 4, 1);
@@ -875,7 +875,7 @@ fn indices_past_the_palette_are_transparent() {
 
 #[test]
 fn turned_atlas_frames_never_show_their_neighbour() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 24, 24);
@@ -908,7 +908,7 @@ fn turned_atlas_frames_never_show_their_neighbour() {
 
 #[test]
 fn indexed_src_past_the_texture_reads_the_edge() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 4, 1);
@@ -940,7 +940,7 @@ fn indexed_src_past_the_texture_reads_the_edge() {
 /// other streams are still made and drawn; once it is removed, frames succeed again.
 #[test]
 fn a_refused_streaming_texture_stays_queued_without_blocking_the_others() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut r = renderer_2d(&device);
@@ -984,7 +984,7 @@ fn painted_textures_fill_on_the_gpu_before_the_quads() {
 
     use euc_rhi::{ColorAttachment, RenderPassDesc, TextureDesc, TextureRegion, TextureUsage};
 
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut r, canvas, view) = canvas_2d(&device, 4, 1);

@@ -5,11 +5,7 @@ use std::time::Duration;
 use euc_rhi::*;
 
 fn device() -> Option<Device> {
-    match Device::headless() {
-        Ok(device) => Some(device),
-        Err(RhiError::NoAdapter) => None,
-        Err(err) => panic!("device: {err}"),
-    }
+    Device::headless_for_test()
 }
 
 fn readable(device: &Device, label: &str, size: u64) -> Buffer {
@@ -959,10 +955,8 @@ fn unsupported_bc_reports_unsupported() {
         compressed_textures: false,
         ..DeviceDesc::default()
     };
-    let device = match Device::headless_with(&desc) {
-        Ok(device) => device,
-        Err(RhiError::NoAdapter) => return,
-        Err(err) => panic!("device: {err}"),
+    let Some(device) = Device::for_test(Device::headless_with(&desc)) else {
+        return;
     };
     assert!(!device.caps().texture_compression_bc);
     let block = bc7_block(9);
@@ -980,11 +974,7 @@ fn cached_device(path: &std::path::Path) -> Option<Device> {
         pso_cache: Some(path.to_path_buf()),
         ..DeviceDesc::default()
     };
-    match Device::headless_with(&desc) {
-        Ok(device) => Some(device),
-        Err(RhiError::NoAdapter) => None,
-        Err(err) => panic!("device: {err}"),
-    }
+    Device::for_test(Device::headless_with(&desc))
 }
 
 fn cache_file(name: &str) -> std::path::PathBuf {

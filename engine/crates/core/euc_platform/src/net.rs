@@ -1453,6 +1453,8 @@ mod tests {
     #[test]
     #[ignore = "a benchmark"]
     fn bench_datagrams_per_buffer() {
+        // Alone in this process for the whole bench (VER-26).
+        let _alone = euc_verify_harness::bench::exclusive();
         let mb = 1usize << 20;
         let tx = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
         for (granted_mb, forced) in [(1, false), (2, false), (4, false), (8, true), (16, true)] {

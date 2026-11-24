@@ -181,12 +181,18 @@ pub const SERVER: u16 = 40_000;
 
 impl MemWorld {
     pub fn new(clients: usize) -> Self {
+        Self::with_config(clients, |_| {})
+    }
+
+    /// [`MemWorld::new`] with the endpoints' config changed by `edit` first.
+    pub fn with_config(clients: usize, edit: impl FnOnce(&mut TransportConfig)) -> Self {
         let net = MemNet::new(WORLD_SLOTS);
-        let config = TransportConfig {
+        let mut config = TransportConfig {
             max_connections: clients as u32,
             cc_enabled: false,
             ..TransportConfig::default()
         };
+        edit(&mut config);
         let server = Endpoint::new(
             EndpointDesc {
                 config: config.clone(),

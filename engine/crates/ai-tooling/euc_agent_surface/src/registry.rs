@@ -326,6 +326,7 @@ impl Registry {
         let empty = json!({});
         let args = if args.is_null() { &empty } else { args };
         let (result, admitted) = self.dispatch(name, args, ctx);
+        #[allow(clippy::disallowed_methods)]
         let duration_us = started.elapsed().as_micros() as u64;
         if let (Some(authority), Some(permission)) = (self.authority.as_mut(), admitted) {
             authority.record(permission, duration_us, result.as_ref().ok());

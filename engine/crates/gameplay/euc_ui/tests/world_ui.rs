@@ -289,7 +289,7 @@ fn lit_halves(pixels: &[u8]) -> (usize, usize) {
 
 #[test]
 fn nameplates_behind_the_scene_are_hidden_by_one_depth_tap() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let ui = plates_tree();
@@ -360,7 +360,7 @@ fn nameplates_behind_the_scene_are_hidden_by_one_depth_tap() {
 
 #[test]
 fn the_feature_draws_the_world_layer_after_post() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let desc = RendererDesc {
