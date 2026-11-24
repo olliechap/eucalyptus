@@ -1065,3 +1065,113 @@ fn painted_textures_fill_on_the_gpu_before_the_quads() {
     assert!(device.take_validation_errors().is_empty());
     device.destroy_texture(source);
 }
+
+/// A stand-in for the UI: draws over the output at `Ui`, as `euc_ui` does.
+struct UiStandIn;
+
+impl euc_renderer::RenderFeature for UiStandIn {
+    fn name(&self) -> &'static str {
+        "test.ui"
+    }
+
+    fn uses(&self) -> Vec<euc_renderer::ResourceUse> {
+        vec![euc_renderer::ResourceUse::new(
+            euc_renderer::InsertionPoint::Ui,
+            euc_renderer::OUTPUT,
+            euc_renderer::UseKind::Modify,
+        )]
+    }
+
+    fn build(
+        &mut self,
+        _view: &View,
+        graph: &mut euc_renderer::RenderGraph,
+        _ctx: &euc_renderer::BuildContext<'_>,
+    ) {
+        graph.add_pass(
+            "test.ui",
+            euc_renderer::InsertionPoint::Ui,
+            euc_renderer::PassKind::Raster,
+            |pass| {
+                if let Some(output) = pass.texture(euc_renderer::OUTPUT) {
+                    pass.color_target(0, output, euc_rhi::LoadOp::Load, euc_rhi::StoreOp::Store);
+                }
+                Box::new(|ctx| {
+                    if ctx.begin_render_pass() {
+                        ctx.end_render_pass();
+                    }
+                })
+            },
+        );
+    }
+}
+
+/// REND-23. The canvas's passes are at `Overlay`, so they run before the UI's whatever order the
+/// two features were added in, as a whole frame and over a world.
+#[test]
+fn the_canvas_draws_under_the_ui_whatever_order_they_are_added() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    for over_world in [false, true] {
+        for ui_first in [false, true] {
+            let pipeline = if over_world {
+                PipelineKind::Deferred
+            } else {
+                PipelineKind::Forward2d
+            };
+            let desc = RendererDesc {
+                settings: RendererSettings {
+                    pipeline,
+                    ..RendererSettings::default()
+                },
+                ..RendererDesc::default()
+            };
+            let mut r = Renderer::new(&device, desc).expect("renderer");
+            let feature = if over_world {
+                Canvas2dFeature::over_world()
+            } else {
+                Canvas2dFeature::new()
+            };
+            let canvas = feature.canvas();
+            if ui_first {
+                r.add_feature(Box::new(UiStandIn)).expect("ui");
+                r.add_feature(Box::new(feature)).expect("canvas");
+            } else {
+                r.add_feature(Box::new(feature)).expect("canvas");
+                r.add_feature(Box::new(UiStandIn)).expect("ui");
+            }
+            let tex = canvas.add_texture(1, 1, vec![255, 0, 0, 255]).unwrap();
+            let mut frame = CanvasFrame::new(8, 8);
+            if over_world {
+                frame = frame.over_world();
+            }
+            frame.push(CanvasQuad::new(tex, [0, 0, 1, 1], [1, 1]));
+            canvas.submit(frame);
+            let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 16, 16);
+            r.render_and_capture(std::slice::from_ref(&view), ViewId(0))
+                .expect("frame");
+            let passes = &r.last_report().passes;
+            let case = format!("over_world {over_world}, ui first {ui_first}: {passes:?}");
+            let ui = passes
+                .iter()
+                .position(|p| p.ends_with("test.ui"))
+                .expect(&case);
+            let canvas_passes: Vec<usize> = passes
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.contains("canvas2d"))
+                .map(|(i, _)| i)
+                .collect();
+            assert!(!canvas_passes.is_empty(), "{case}");
+            assert!(canvas_passes.iter().all(|&i| i < ui), "{case}");
+            if over_world {
+                let post = passes
+                    .iter()
+                    .position(|p| p.ends_with("renderer.tonemap"))
+                    .expect(&case);
+                assert!(canvas_passes.iter().all(|&i| post < i), "{case}");
+            }
+        }
+    }
+}

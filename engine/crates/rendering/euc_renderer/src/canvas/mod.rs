@@ -60,8 +60,9 @@ pub use sheet::{
 };
 use vertices::*;
 
-/// Where every canvas pass goes in the graph, until REND-23 gives the canvas a point of its own.
-const CANVAS_POINT: InsertionPoint = InsertionPoint::Ui;
+/// Where every canvas pass goes in the graph: after post and before the UI, whatever order the
+/// features were added in (REND-23).
+const CANVAS_POINT: InsertionPoint = InsertionPoint::Overlay;
 
 /// A texture the canvas keeps on the GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
