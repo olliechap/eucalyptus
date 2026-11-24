@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 
 use euc_math::{Vec3, WorldPos};
+use euc_renderer::{Mat4Ext, View};
 use euc_weather::{WeatherGrid, WeatherState};
 
 use crate::atmosphere::{
@@ -536,6 +537,108 @@ pub fn cloud_jitter(x: u32, y: u32) -> f32 {
     v - v.floor()
 }
 
+// ---------------------------------------------------------------- temporal (ENV-16)
+
+/// Texels a side of the block in which the temporal march updates one texel a frame: a 4 × 4
+/// block, so 1/16 of the cloud image is marched each frame and the rest is reprojected.
+pub const CLOUD_UPDATE_BLOCK: u32 = 4;
+/// Frames before every texel of a block has been marched once.
+pub const CLOUD_UPDATE_FRAMES: u64 = (CLOUD_UPDATE_BLOCK * CLOUD_UPDATE_BLOCK) as u64;
+/// A texel keeps its history only where last frame's march reached within this factor of
+/// this frame's (the farthest surface under it moved less than 2%).
+pub const CLOUD_REACH_RATIO: f32 = 1.02;
+/// A reprojected point within this many texels of a texel's centre (each axis) reads that
+/// texel alone, so a still camera keeps its history exactly.
+pub const CLOUD_SNAP_TEXELS: f32 = 0.01;
+
+/// The texel of each [`CLOUD_UPDATE_BLOCK`] block that frame `frame` marches: a 4 × 4 Bayer
+/// order, so consecutive frames fall far apart and every texel comes round once in
+/// [`CLOUD_UPDATE_FRAMES`] frames.
+pub fn cloud_update_texel(frame: u64) -> [u32; 2] {
+    const ORDER: [[u32; 2]; 16] = [
+        [0, 0],
+        [2, 2],
+        [2, 0],
+        [0, 2],
+        [1, 1],
+        [3, 3],
+        [3, 1],
+        [1, 3],
+        [1, 0],
+        [3, 2],
+        [3, 0],
+        [1, 2],
+        [0, 1],
+        [2, 3],
+        [2, 1],
+        [0, 3],
+    ];
+    ORDER[(frame % CLOUD_UPDATE_FRAMES) as usize]
+}
+
+/// Where `p` (relative to the eye of `view`) lies in `view`'s cloud image, marched at
+/// `1 / div` of the view and `size` texels: continuous texel coordinates with centres at whole
+/// numbers. None behind the eye or outside the image (more than half a texel past an edge).
+/// The march's twin of `cs_clouds`'s reprojection through last frame's camera.
+pub fn cloud_texel_coord(view: &View, p: Vec3, div: u32, size: [u32; 2]) -> Option<[f32; 2]> {
+    let clip = view.view_proj(view.position).clip_point(p);
+    let w = clip[3];
+    if w <= 0.0 || !w.is_finite() {
+        return None;
+    }
+    let div = div.max(1) as f32;
+    let px = (clip[0] / w * 0.5 + 0.5) * view.width as f32;
+    let py = (0.5 - clip[1] / w * 0.5) * view.height as f32;
+    let g = [px / div - 0.5, py / div - 0.5];
+    let inside = (0..2).all(|a| g[a] >= -0.5 && g[a] <= size[a] as f32 - 0.5);
+    inside.then_some(g)
+}
+
+/// `g` moved to the texel centre it is within [`CLOUD_SNAP_TEXELS`] of, each axis.
+pub fn cloud_snap(g: [f32; 2]) -> [f32; 2] {
+    let near = g.map(|v| (v + 0.5).floor());
+    if (0..2).all(|a| (g[a] - near[a]).abs() < CLOUD_SNAP_TEXELS) {
+        near
+    } else {
+        g
+    }
+}
+
+/// The nearest texel of a `size` image to `g`, held at the edge.
+pub fn cloud_nearest(g: [f32; 2], size: [u32; 2]) -> [u32; 2] {
+    let n = |v: f32, s: u32| ((v + 0.5).floor().max(0.0) as u32).min(s.max(1) - 1);
+    [n(g[0], size[0]), n(g[1], size[1])]
+}
+
+/// Last frame's cloud image (`history`, row-major, `size` texels) at `g`, bilinear between
+/// texel centres and held at the edge, after [`cloud_snap`]: what `cs_clouds` keeps for a
+/// texel it does not march.
+pub fn cloud_history_at(history: &[[f32; 4]], size: [u32; 2], g: [f32; 2]) -> [f32; 4] {
+    let g = cloud_snap(g);
+    let (w, h) = (size[0].max(1) as i32, size[1].max(1) as i32);
+    let g0 = [g[0].floor(), g[1].floor()];
+    let t = [g[0] - g0[0], g[1] - g0[1]];
+    let at = |x: i32, y: i32| history[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+    let (x0, y0) = (g0[0] as i32, g0[1] as i32);
+    let (a, b, c, d) = (
+        at(x0, y0),
+        at(x0 + 1, y0),
+        at(x0, y0 + 1),
+        at(x0 + 1, y0 + 1),
+    );
+    std::array::from_fn(|k| {
+        let upper = a[k] + (b[k] - a[k]) * t[0];
+        let lower = c[k] + (d[k] - c[k]) * t[0];
+        upper + (lower - upper) * t[1]
+    })
+}
+
+/// Whether a texel's history, marched to `then_m`, still holds for a march to `now_m`: the
+/// two reaches within [`CLOUD_REACH_RATIO`] of each other.
+pub fn cloud_reach_matches(now_m: f32, then_m: f32) -> bool {
+    now_m.max(then_m) <= CLOUD_REACH_RATIO * now_m.min(then_m)
+}
+
 // ---------------------------------------------------------------- lighting
 
 /// The single-scattering albedo of cloud droplets.
@@ -815,8 +918,8 @@ impl CloudTwin {
     fn periods(&self, x_m: f64, z_m: f64, period_m: f32) -> (f32, f32) {
         let p = f64::from(period_m);
         (
-            ((x_m + self.drift[0]) / p).rem_euclid(1.0) as f32,
-            ((z_m + self.drift[1]) / p).rem_euclid(1.0) as f32,
+            ((x_m - self.drift[0]) / p).rem_euclid(1.0) as f32,
+            ((z_m - self.drift[1]) / p).rem_euclid(1.0) as f32,
         )
     }
 
@@ -1419,5 +1522,118 @@ mod tests {
         assert_eq!(f.centre.0.y, 1_500.0);
         let (x, z) = f.texel_xz(256, 256);
         assert!((x - f.centre.0.x - 31.25).abs() < 1e-6 && (z - f.centre.0.z - 31.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_clouds_move_downwind() {
+        // A drift of (500, −200) m carries the pattern 500 m along x and 200 m against z.
+        let clouds = Clouds::default();
+        let still = CloudTwin::new(&clouds, CloudCoverage::uniform(0.5, 0.0), [0.0; 2], 6.36e6);
+        let moved = CloudTwin::new(
+            &clouds,
+            CloudCoverage::uniform(0.5, 0.0),
+            [500.0, -200.0],
+            6.36e6,
+        );
+        let mut cloudy = 0;
+        for k in 0..64 {
+            let (x, z) = (
+                f64::from(k) * 731.0 - 9_000.0,
+                f64::from(k) * -419.0 + 3_000.0,
+            );
+            let a = still.column_cover(0, x, z);
+            let b = moved.column_cover(0, x + 500.0, z - 200.0);
+            assert!((a - b).abs() < 1e-4, "{k}: {a} vs {b}");
+            cloudy += usize::from(a > 0.0);
+        }
+        assert!(cloudy > 8 && cloudy < 56, "{cloudy}");
+    }
+
+    #[test]
+    fn the_update_order_visits_every_texel_of_a_block_once() {
+        let mut seen: Vec<[u32; 2]> = (0..CLOUD_UPDATE_FRAMES).map(cloud_update_texel).collect();
+        assert!(seen
+            .iter()
+            .all(|t| t[0] < CLOUD_UPDATE_BLOCK && t[1] < CLOUD_UPDATE_BLOCK));
+        // Consecutive frames are never neighbours.
+        for w in seen.windows(2) {
+            let d = w[0][0].abs_diff(w[1][0]).max(w[0][1].abs_diff(w[1][1]));
+            assert!(
+                d >= 1 && !(d == 1 && w[0][0].abs_diff(w[1][0]) + w[0][1].abs_diff(w[1][1]) == 1),
+                "{w:?}"
+            );
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len() as u64, CLOUD_UPDATE_FRAMES);
+        assert_eq!(
+            cloud_update_texel(5),
+            cloud_update_texel(5 + CLOUD_UPDATE_FRAMES)
+        );
+    }
+
+    #[test]
+    fn a_texel_centre_reprojects_to_itself() {
+        use euc_math::DVec3;
+        use euc_renderer::ViewId;
+        let at = |x: f64, y: f64, z: f64| WorldPos(DVec3::new(x, y, z));
+        let view = View::perspective(ViewId(0), at(10.0, 500.0, -30.0), 1.0, 64, 48)
+            .looking_at(at(10.4, 500.3, -31.0));
+        let size = [16, 12];
+        let p = view.projection_matrix();
+        for (x, y) in [(0u32, 0u32), (7, 5), (15, 11), (3, 10)] {
+            let ndc = [
+                (x as f32 + 0.5) * 4.0 / 64.0 * 2.0 - 1.0,
+                1.0 - (y as f32 + 0.5) * 4.0 / 48.0 * 2.0,
+            ];
+            let dir = view
+                .rotation
+                .rotate(Vec3::new(ndc[0] / p.at(0, 0), ndc[1] / p.at(1, 1), -1.0))
+                .normalize_or_zero();
+            for d in [50.0f32, 3_000.0, 250_000.0] {
+                let g = cloud_texel_coord(&view, dir * d, 4, size).expect("in the image");
+                assert!(
+                    (g[0] - x as f32).abs() < 2e-3 && (g[1] - y as f32).abs() < 2e-3,
+                    "{x},{y} at {d}: {g:?}"
+                );
+            }
+            // Behind the eye, and past the image's edge.
+            assert_eq!(cloud_texel_coord(&view, -dir * 100.0, 4, size), None);
+        }
+        let right = view.rotation.rotate(Vec3::new(1.0, 0.0, -0.3));
+        assert_eq!(cloud_texel_coord(&view, right * 100.0, 4, size), None);
+    }
+
+    #[test]
+    fn the_history_read_snaps_blends_and_holds_the_edge() {
+        let size = [3, 2];
+        let history: Vec<[f32; 4]> = (0..6)
+            .map(|k| [k as f32, 10.0 * k as f32, 0.0, 1.0])
+            .collect();
+        // At a centre, or within the snap of one, the texel alone.
+        assert_eq!(cloud_history_at(&history, size, [1.0, 1.0]), history[4]);
+        assert_eq!(cloud_history_at(&history, size, [1.004, 0.996]), history[4]);
+        assert_eq!(cloud_snap([1.004, 0.996]), [1.0, 1.0]);
+        assert_eq!(cloud_snap([1.02, 1.0]), [1.02, 1.0]);
+        // Between centres, bilinear.
+        let mid = cloud_history_at(&history, size, [0.5, 0.5]);
+        assert!(
+            (mid[0] - 2.0).abs() < 1e-6 && (mid[1] - 20.0).abs() < 1e-5,
+            "{mid:?}"
+        );
+        // Past the edge, held.
+        assert_eq!(cloud_history_at(&history, size, [-0.4, 0.0]), history[0]);
+        assert_eq!(cloud_history_at(&history, size, [2.0, 1.45]), history[5]);
+        assert_eq!(cloud_nearest([2.4, -0.4], size), [2, 0]);
+        assert_eq!(cloud_nearest([0.6, 7.0], size), [1, 1]);
+    }
+
+    #[test]
+    fn history_holds_only_for_the_same_reach() {
+        assert!(cloud_reach_matches(250_000.0, 250_000.0));
+        assert!(cloud_reach_matches(1_000.0, 1_015.0));
+        assert!(cloud_reach_matches(1_015.0, 1_000.0));
+        assert!(!cloud_reach_matches(1_000.0, 1_030.0));
+        assert!(!cloud_reach_matches(8_000.0, 250_000.0));
     }
 }

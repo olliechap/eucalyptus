@@ -59,8 +59,11 @@ use crate::atmosphere_gpu::{
     CAPTURE_SUMS_BYTES, CUBE_TARGET_STRIDE, ENV_FOG_WGSL, ENV_PARAMS_WGSL, VIEW_UNIFORM_BYTES,
 };
 use crate::capture::{cube_mip_size, SkySh, SKY_CAPTURE_GROUPS, SKY_CUBEMAP_MIPS};
-use crate::clouds::{CloudCoverage, CloudLighting, CloudShadowFrame, Clouds};
-use crate::clouds_gpu::{target, CloudFrame, CloudGpu, CLOUD_FORMAT};
+use crate::clouds::{cloud_update_texel, CloudCoverage, CloudLighting, CloudShadowFrame, Clouds};
+use crate::clouds_gpu::{
+    cloud_temporal_bytes, target, CloudFrame, CloudGpu, CLOUD_FORMAT, CLOUD_HISTORY_AUX_FORMAT,
+    CLOUD_TEMPORAL_BYTES,
+};
 use crate::fog::fog_jitter;
 use crate::fog::{FogMedia, FogVolume, FroxelGrid, FOG_TILE_PX};
 use crate::fog_gpu::{
@@ -108,6 +111,10 @@ pub const CLOUDS_PASS: &str = "env.clouds";
 pub const CLOUDS_APPLY_PASS: &str = "env.clouds_apply";
 const CLOUD_COLOR: &str = "env.cloud_color";
 const CLOUD_DISTANCE: &str = "env.cloud_distance";
+/// The view's temporal cloud history (ENV-16): last frame's clouds, and their distance and the
+/// reach of the march that made them.
+const CLOUD_HISTORY: &str = "env.cloud_history";
+const CLOUD_HISTORY_AUX: &str = "env.cloud_history_aux";
 /// A clock that steps back, or forward by more than this, was set: the clouds do not drift.
 const CLOUD_DRIFT_MAX_STEP_S: f64 = 3_600.0;
 const FOG_LIT: &str = "env.fog_lit";
@@ -166,6 +173,14 @@ pub struct CloudOutputs {
     pub clouds: Texture,
     /// The light-weighted distance of the clouds in metres (`R32Float`).
     pub distance: Texture,
+    /// The texel of each [`crate::CLOUD_UPDATE_BLOCK`] block marched this frame
+    /// ([`crate::cloud_update_texel`]) with `r.env.cloud_temporal` on; None with it off, when
+    /// every texel is marched every frame (ENV-16).
+    pub update: Option<[u32; 2]>,
+    /// Whether last frame's clouds were reprojected into the texels not marched: temporal on
+    /// and the history usable (not the view's first frame, after a camera cut, a resize or a
+    /// skipped frame). Without it every texel is marched.
+    pub history: bool,
 }
 
 const ENV_WGSL: &str = r#"
@@ -755,6 +770,11 @@ struct CloudView {
     size: [u32; 2],
     color: Texture,
     distance: Texture,
+    /// The view's temporal uniform (ENV-16), written in the pass once the graph says whether
+    /// the history is usable.
+    temporal: Buffer,
+    /// Made this frame: no history yet.
+    fresh: bool,
 }
 
 /// The clouds as prepared for this frame.
@@ -762,6 +782,10 @@ struct CloudView {
 struct FrameClouds {
     res_div: u32,
     occlusion: SunOcclusion,
+    /// `r.env.cloud_temporal` (ENV-16).
+    temporal: bool,
+    /// How far the clouds moved since last frame's prepare (x, z in metres).
+    moved_m: [f32; 2],
 }
 
 /// A view's fog volumes and uniform.
@@ -834,6 +858,8 @@ pub struct EnvironmentFeature {
     world_coverage: Option<(CloudCoverage, f64)>,
     /// The game time the drift was last advanced to.
     drift_time: Option<f64>,
+    /// The drift at the last prepare, from which the next frame's cloud motion is measured.
+    prepared_drift: Option<[f64; 2]>,
     /// The sun occlusion this feature gave lighting, to take back when clouds stop.
     occlusion_given: bool,
     /// Evaluates fog volumes' Volume materials (ENV-15).
@@ -891,6 +917,7 @@ impl EnvironmentFeature {
             cloud_views: HashMap::new(),
             frame_clouds: None,
             cloud_eye: None,
+            prepared_drift: None,
             world_coverage: None,
             drift_time: None,
             occlusion_given: false,
@@ -2175,7 +2202,12 @@ impl EnvironmentFeature {
                 lighting.set_sun_occlusion(None);
             }
             self.occlusion_given = false;
-            self.cloud_views.clear();
+            for (_, old) in self.cloud_views.drain() {
+                ctx.device.destroy_texture(old.color);
+                ctx.device.destroy_texture(old.distance);
+                ctx.device.destroy_buffer(old.temporal);
+            }
+            self.prepared_drift = None;
             let mut s = self.shared.lock();
             s.cloud_outputs.clear();
             s.cloud_shadow = None;
@@ -2229,9 +2261,15 @@ impl EnvironmentFeature {
             lighting.set_sun_occlusion(Some(occlusion));
             self.occlusion_given = true;
         }
+        let moved_m = self.prepared_drift.map_or([0.0; 2], |p| {
+            [(drift[0] - p[0]) as f32, (drift[1] - p[1]) as f32]
+        });
+        self.prepared_drift = Some(drift);
         self.frame_clouds = Some(FrameClouds {
             res_div: settings.cloud_res_div.max(1),
             occlusion,
+            temporal: settings.cloud_temporal,
+            moved_m,
         });
         let mut s = self.shared.lock();
         s.cloud_shadow = Some((shadow, map));
@@ -2269,6 +2307,7 @@ impl EnvironmentFeature {
                 if let Some(old) = self.cloud_views.remove(&view.id) {
                     ctx.device.destroy_texture(old.color);
                     ctx.device.destroy_texture(old.distance);
+                    ctx.device.destroy_buffer(old.temporal);
                 }
                 let made = (|| -> Result<CloudView, RenderError> {
                     Ok(CloudView {
@@ -2285,19 +2324,48 @@ impl EnvironmentFeature {
                             size,
                             euc_rhi::Format::R32Float,
                         )?,
+                        temporal: ctx.device.create_buffer(&BufferDesc::new(
+                            format!("env.cloud_temporal{}", view.id.0),
+                            CLOUD_TEMPORAL_BYTES,
+                            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+                        ))?,
+                        fresh: true,
                     })
                 })();
                 let Ok(made) = made else { return };
                 self.cloud_views.entry(view.id).or_insert(made)
             }
         };
-        let (color, distance) = (cloud_view.color, cloud_view.distance);
+        let (color, distance, temporal_buffer, fresh) = (
+            cloud_view.color,
+            cloud_view.distance,
+            cloud_view.temporal,
+            cloud_view.fresh,
+        );
+        if let Some(v) = self.cloud_views.get_mut(&view.id) {
+            v.fresh = false;
+        }
+        // Temporal clouds (ENV-16): the frame's texel of each block and the view's history
+        // pair.
+        let update = frame.temporal.then(|| cloud_update_texel(ctx.frame));
+        let history = update.map(|_| {
+            let desc = GraphTextureDesc::new(size[0], size[1], CLOUD_FORMAT);
+            let aux = GraphTextureDesc::new(size[0], size[1], CLOUD_HISTORY_AUX_FORMAT);
+            (
+                graph.history_texture(view.id, CLOUD_HISTORY, desc),
+                graph.history_texture(view.id, CLOUD_HISTORY_AUX, aux),
+            )
+        });
+        let moved_m = frame.moved_m;
+        let no_history = gpu.no_history;
         self.shared.lock().cloud_outputs.insert(
             view.id,
             CloudOutputs {
                 size,
                 clouds: color,
                 distance,
+                update,
+                history: false,
             },
         );
         graph.import_texture(CLOUD_COLOR, color, TextureState::Undefined);
@@ -2313,6 +2381,7 @@ impl EnvironmentFeature {
         );
         let (pipeline, layout) = (gpu.view_pipeline, gpu.view_layout);
         let shared = self.shared.clone();
+        let view_id = view.id;
         let name = format!("view{}/{CLOUDS_PASS}", view.id.0);
         graph.add_pass(
             CLOUDS_PASS,
@@ -2328,6 +2397,14 @@ impl EnvironmentFeature {
                 let distance_out = pass
                     .texture(CLOUD_DISTANCE)
                     .map(|t| pass.write_texture(t, TextureWrite::Storage));
+                let history = history.map(|(c, a)| {
+                    [
+                        pass.read_texture(c.previous, TextureRead::Sampled),
+                        pass.read_texture(a.previous, TextureRead::Sampled),
+                        pass.write_texture(c.current, TextureWrite::Storage),
+                        pass.write_texture(a.current, TextureWrite::Storage),
+                    ]
+                });
                 Box::new(move |ctx| {
                     let (Some(depth), Some(color_out), Some(distance_out), Some(view_uniforms)) = (
                         depth.and_then(|t| ctx.texture(t)),
@@ -2337,6 +2414,32 @@ impl EnvironmentFeature {
                     ) else {
                         return;
                     };
+                    let (textures, usable) = match history {
+                        Some(h) => {
+                            let found = h.map(|t| ctx.texture(t));
+                            let [Some(a), Some(b), Some(c), Some(d)] = found else {
+                                return;
+                            };
+                            let usable = !fresh
+                                && ctx.resources.history_valid(h[0])
+                                && ctx.resources.history_valid(h[1]);
+                            ([a, b, c, d], usable)
+                        }
+                        None => (no_history, false),
+                    };
+                    if let Some(o) = shared.lock().cloud_outputs.get_mut(&view_id) {
+                        o.history = usable;
+                    }
+                    ctx.encoder.update_buffer(
+                        temporal_buffer,
+                        0,
+                        &cloud_temporal_bytes(
+                            update.is_some(),
+                            usable,
+                            update.unwrap_or([0; 2]),
+                            moved_m,
+                        ),
+                    );
                     let slot = shared.lock().span(&name);
                     if let Some((pool, slot)) = slot {
                         ctx.encoder.write_timestamp(pool.at(slot));
@@ -2370,6 +2473,11 @@ impl EnvironmentFeature {
                                 BindingResource::Texture(depth),
                                 BindingResource::Texture(color_out),
                                 BindingResource::Texture(distance_out),
+                                BindingResource::buffer(temporal_buffer),
+                                BindingResource::Texture(textures[0]),
+                                BindingResource::Texture(textures[1]),
+                                BindingResource::Texture(textures[2]),
+                                BindingResource::Texture(textures[3]),
                             ],
                         ),
                     );

@@ -7,9 +7,9 @@
 use std::sync::{Arc, Mutex};
 
 use euc_env_render::{
-    cloud_jitter, AtmosphereLuts, AtmosphereSky, CloudCover, CloudCoverage, CloudKind, CloudLayer,
-    CloudLighting, CloudTwin, Clouds, EnvironmentFeature, EnvironmentHandle, FogMedia, FroxelGrid,
-    SkyInputs,
+    cloud_history_at, cloud_jitter, cloud_texel_coord, AtmosphereLuts, AtmosphereSky, CloudCover,
+    CloudCoverage, CloudKind, CloudLayer, CloudLighting, CloudTwin, Clouds, EnvironmentFeature,
+    EnvironmentHandle, FogMedia, FroxelGrid, SkyInputs, CLOUD_UPDATE_BLOCK, CLOUD_UPDATE_FRAMES,
 };
 use euc_lighting::{LightDesc, LightingFeature, LightingHandle, SkyLight};
 use euc_math::{DVec3, Vec3, WorldPos};
@@ -737,4 +737,368 @@ fn clouds_are_stable_frame_to_frame() {
         "a metre of drift changed {:.2}%",
         100.0 * diff / total
     );
+}
+
+// ---------------------------------------------------------------- temporal clouds (ENV-16)
+
+const DIV: u32 = 4;
+const TEXELS: u32 = SIZE / DIV;
+
+/// A view's cloud image: the outputs, the colour texels and the distances.
+fn cloud_image(rig: &Rig) -> (euc_env_render::CloudOutputs, Vec<[f32; 4]>, Vec<f32>) {
+    let out = rig.env.cloud_outputs(ViewId(0)).expect("cloud outputs");
+    let color = rig.read(out.clouds, 0);
+    let distance = rig.read(out.distance, 0).iter().map(|t| t[0]).collect();
+    (out, color, distance)
+}
+
+/// A rig with a cumulus and a cirrus layer over the atmosphere, a cheap march and temporal
+/// clouds on.
+fn temporal_rig() -> Option<Rig> {
+    let mut rig = Rig::new(false)?;
+    rig.env.set_atmosphere(Some(sky()));
+    rig.env.set_sky_inputs(inputs(Vec3::new(0.5, 0.6, -0.3)));
+    rig.env.set_clouds(Some(two_layers(0.55)));
+    rig.set("r.env.cloud_steps", SettingValue::Int(16));
+    rig.set("r.env.cloud_light_steps", SettingValue::Int(2));
+    Some(rig)
+}
+
+fn two_layers(cover: f32) -> Clouds {
+    Clouds {
+        layers: vec![
+            CloudLayer {
+                cover: CloudCover::Fixed(cover),
+                ..CloudLayer::cumulus()
+            },
+            CloudLayer {
+                cover: CloudCover::Fixed(0.7),
+                extinction_per_m: 0.004,
+                ..CloudLayer::cirrus()
+            },
+        ],
+        wind_m_s: None,
+    }
+}
+
+/// The view marched at every texel: one frame with `r.env.cloud_temporal` off (which drops
+/// the history, so it is turned back on after).
+fn full_march(rig: &mut Rig, view: &View) -> (Vec<[f32; 4]>, Vec<f32>) {
+    rig.set("r.env.cloud_temporal", SettingValue::Bool(false));
+    rig.frame(view);
+    let (out, color, distance) = cloud_image(rig);
+    assert_eq!(out.update, None);
+    assert!(!out.history);
+    rig.set("r.env.cloud_temporal", SettingValue::Bool(true));
+    (color, distance)
+}
+
+fn in_update(x: u32, y: u32, update: [u32; 2]) -> bool {
+    [x % CLOUD_UPDATE_BLOCK, y % CLOUD_UPDATE_BLOCK] == update
+}
+
+/// `got` within 0.5% of `want` for light, relative to `scale` (the brightest channel of the
+/// four history texels the read blends), and 0.005 in transmittance: the history is
+/// `Rgba16Float`, and at a cloud's edge a thousandth of a texel between the GPU's reprojection
+/// and the twin's moves the bilinear read by a little. Returns the worst of the two errors, for
+/// the caller's mean.
+fn assert_texel(got: [f32; 4], want: [f32; 4], scale: f32, what: &str) -> f32 {
+    let mut worst = (got[3] - want[3]).abs();
+    for c in 0..3 {
+        worst = worst.max((got[c] - want[c]).abs() / scale.max(1e-3));
+    }
+    assert!(worst <= 0.005, "{what}: {got:?} vs {want:?}");
+    worst
+}
+
+/// The brightest light channel of the history texels a bilinear read at `g` blends.
+fn neighbourhood(history: &[[f32; 4]], size: [u32; 2], g: [f32; 2]) -> f32 {
+    let (x0, y0) = (g[0].floor() as i32, g[1].floor() as i32);
+    let mut top = 0.0f32;
+    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let x = (x0 + dx).clamp(0, size[0] as i32 - 1);
+        let y = (y0 + dy).clamp(0, size[1] as i32 - 1);
+        let t = history[(y * size[0] as i32 + x) as usize];
+        top = top.max(t[0]).max(t[1]).max(t[2]);
+    }
+    top
+}
+
+/// Checks a frame's texels against the twin of the temporal march: the frame's texel of each
+/// block, and every texel whose history was rejected, is `fresh` (the full march) bit for bit;
+/// the rest are last frame's image (`history`, `history_dist`) reprojected from `before` to
+/// `after` with the clouds moved by `moved`. Returns (reprojected, rejected).
+fn check_reprojection(
+    rig: &Rig,
+    before: &View,
+    after: &View,
+    moved: [f32; 2],
+    history: &[[f32; 4]],
+    history_dist: &[f32],
+    fresh: &[[f32; 4]],
+) -> (usize, usize) {
+    let (out, color, _) = cloud_image(rig);
+    assert!(out.history, "history not used");
+    let update = out.update.expect("temporal on");
+    let size = [TEXELS, TEXELS];
+    let (mut kept, mut rejected) = (0, 0);
+    let mut error = 0.0f32;
+    for y in 0..TEXELS {
+        for x in 0..TEXELS {
+            let k = (y * TEXELS + x) as usize;
+            if in_update(x, y, update) {
+                assert_eq!(color[k], fresh[k], "marched texel {x},{y}");
+                continue;
+            }
+            let dir = dir_at(
+                after,
+                (x as f32 + 0.5) * DIV as f32,
+                (y as f32 + 0.5) * DIV as f32,
+            );
+            let p = after.position.relative_to(before.position) + dir * history_dist[k]
+                - Vec3::new(moved[0], 0.0, moved[1]);
+            match cloud_texel_coord(before, p, DIV, size) {
+                None => {
+                    rejected += 1;
+                    assert_eq!(color[k], fresh[k], "rejected texel {x},{y}");
+                }
+                Some(g) => {
+                    kept += 1;
+                    let want = cloud_history_at(history, size, g);
+                    let scale = neighbourhood(history, size, g);
+                    error +=
+                        assert_texel(color[k], want, scale, &format!("texel {x},{y} from {g:?}"));
+                }
+            }
+        }
+    }
+    // No texel strays far, and on average the GPU's history is the twin's to rounding.
+    let mean = error / kept.max(1) as f32;
+    assert!(mean < 1e-3, "mean error {mean}");
+    (kept, rejected)
+}
+
+#[test]
+fn a_still_sky_keeps_the_full_march() {
+    let Some(mut rig) = temporal_rig() else {
+        return;
+    };
+    let view = camera(at(0.0, 10.0, 0.0), at(0.3, 10.5, -1.0));
+    // Off: every texel every frame, the same twice running.
+    let (full, full_dist) = full_march(&mut rig, &view);
+    rig.set("r.env.cloud_temporal", SettingValue::Bool(false));
+    rig.frame(&view);
+    assert_eq!(cloud_image(&rig).1, full);
+    rig.set("r.env.cloud_temporal", SettingValue::Bool(true));
+    assert!(
+        full.iter().filter(|t| t[3] < 0.9).count() > 20,
+        "too few cloudy texels"
+    );
+    // On: the first frame has no history and marches everything; after that one texel in 16 is
+    // marched a frame and the rest kept, so a still sky stays the full march bit for bit.
+    let mut updates = Vec::new();
+    for frame in 0..(CLOUD_UPDATE_FRAMES as usize + 4) {
+        rig.frame(&view);
+        let (out, color, distance) = cloud_image(&rig);
+        assert_eq!(out.history, frame > 0, "frame {frame}");
+        updates.push(out.update.expect("temporal on"));
+        assert_eq!(color, full, "frame {frame}");
+        assert_eq!(distance, full_dist, "frame {frame}");
+    }
+    // Sixteen frames running visit every texel of a block once.
+    let mut first: Vec<[u32; 2]> = updates[..CLOUD_UPDATE_FRAMES as usize].to_vec();
+    first.sort_unstable();
+    first.dedup();
+    assert_eq!(first.len(), CLOUD_UPDATE_FRAMES as usize);
+}
+
+#[test]
+fn one_texel_in_sixteen_is_marched_a_frame() {
+    let Some(mut rig) = temporal_rig() else {
+        return;
+    };
+    let view = camera(at(0.0, 10.0, 0.0), at(0.3, 10.5, -1.0));
+    let (thin, _) = full_march(&mut rig, &view);
+    rig.env.set_clouds(Some(two_layers(0.85)));
+    let (thick, _) = full_march(&mut rig, &view);
+    let changed = thin.iter().zip(&thick).filter(|(a, b)| a != b).count();
+    assert!(changed > 64, "only {changed} texels differ");
+    rig.env.set_clouds(Some(two_layers(0.55)));
+    rig.frame(&view);
+    assert_eq!(cloud_image(&rig).1, thin);
+    // The cover thickens: each frame one more texel of every block takes the new march; the
+    // rest keep the old clouds until their turn comes.
+    rig.env.set_clouds(Some(two_layers(0.85)));
+    let mut seen: Vec<[u32; 2]> = Vec::new();
+    for frame in 0..CLOUD_UPDATE_FRAMES {
+        rig.frame(&view);
+        let (out, color, _) = cloud_image(&rig);
+        assert!(out.history);
+        seen.push(out.update.expect("temporal on"));
+        for y in 0..TEXELS {
+            for x in 0..TEXELS {
+                let k = (y * TEXELS + x) as usize;
+                let marched = seen.iter().any(|u| in_update(x, y, *u));
+                let want = if marched { thick[k] } else { thin[k] };
+                assert_eq!(color[k], want, "frame {frame}, texel {x},{y}");
+            }
+        }
+    }
+    assert_eq!(cloud_image(&rig).1, thick);
+}
+
+#[test]
+fn a_turning_camera_reprojects_the_history() {
+    let Some(mut rig) = temporal_rig() else {
+        return;
+    };
+    let before = camera(at(0.0, 10.0, 0.0), at(0.0, 10.5, -1.0));
+    // A turn of a sixth of the field of view and a step to the side.
+    let after = camera(at(30.0, 12.0, -5.0), at(30.17, 12.55, -6.0));
+    let (fresh, _) = full_march(&mut rig, &after);
+    rig.frame(&before);
+    let (out, history, history_dist) = cloud_image(&rig);
+    assert!(!out.history);
+    rig.frame(&after);
+    let (kept, rejected) = check_reprojection(
+        &rig,
+        &before,
+        &after,
+        [0.0; 2],
+        &history,
+        &history_dist,
+        &fresh,
+    );
+    assert!(
+        kept >= 100 && rejected >= 8,
+        "{kept} kept, {rejected} rejected"
+    );
+}
+
+#[test]
+fn the_wind_carries_the_history() {
+    let Some(mut rig) = temporal_rig() else {
+        return;
+    };
+    let view = camera(at(0.0, 10.0, 0.0), at(0.3, 10.5, -1.0));
+    let moved = [600.0f32, -300.0];
+    rig.env
+        .set_cloud_drift([f64::from(moved[0]), f64::from(moved[1])]);
+    let (fresh, _) = full_march(&mut rig, &view);
+    rig.env.set_cloud_drift([0.0; 2]);
+    rig.frame(&view);
+    let (_, history, history_dist) = cloud_image(&rig);
+    rig.env
+        .set_cloud_drift([f64::from(moved[0]), f64::from(moved[1])]);
+    rig.frame(&view);
+    let (kept, _) = check_reprojection(&rig, &view, &view, moved, &history, &history_dist, &fresh);
+    assert!(kept >= 150, "{kept} kept");
+    // The wind did move what was kept: the image is neither last frame's nor the new march.
+    let (_, color, _) = cloud_image(&rig);
+    let off_history = color
+        .iter()
+        .zip(&history)
+        .filter(|(a, b)| (a[3] - b[3]).abs() > 0.01)
+        .count();
+    assert!(off_history > 8, "only {off_history} texels moved");
+}
+
+#[test]
+fn a_camera_cut_or_new_geometry_drops_the_cloud_history() {
+    let Some(mut rig) = temporal_rig() else {
+        return;
+    };
+    let view = camera(at(0.0, 10.0, 0.0), at(0.3, 10.5, -1.0));
+    rig.env.set_clouds(Some(two_layers(0.85)));
+    let (thick, _) = full_march(&mut rig, &view);
+    rig.env.set_clouds(Some(two_layers(0.55)));
+    rig.frame(&view);
+    rig.frame(&view);
+    assert!(cloud_image(&rig).0.history);
+    assert_ne!(cloud_image(&rig).1, thick);
+    // Thicker clouds and a cut: every texel is marched, none kept.
+    rig.env.set_clouds(Some(two_layers(0.85)));
+    rig.r.reset_history();
+    rig.frame(&view);
+    let (out, color, _) = cloud_image(&rig);
+    assert!(!out.history);
+    assert_eq!(color, thick);
+
+    // A wall 8 km off comes up in front of the clouds: every texel's march now stops at it, so
+    // none keeps the history marched to the end of the sky. The same scene with the wall from
+    // the start, marched in full, is the reference.
+    let wall = |rig: &mut Rig| {
+        rig.add_box(
+            Vec3::new(0.0, 0.0, -8_000.0),
+            Vec3::new(200_000.0, 200_000.0, 10.0),
+        );
+    };
+    let Some(mut walled_rig) = temporal_rig() else {
+        return;
+    };
+    walled_rig.env.set_clouds(Some(two_layers(0.85)));
+    wall(&mut walled_rig);
+    let (walled, _) = full_march(&mut walled_rig, &view);
+    assert_ne!(walled, thick);
+    rig.frame(&view);
+    assert!(cloud_image(&rig).0.history);
+    wall(&mut rig);
+    rig.frame(&view);
+    let (out, color, _) = cloud_image(&rig);
+    assert!(out.history);
+    assert_eq!(color, walled);
+}
+
+#[test]
+fn fast_cameras_keep_almost_all_of_the_history() {
+    // The spec's temporal test in numbers: a camera at 300 km/h near the ground and one at
+    // 500 km/h at 1 km, each turning at 20 degrees a second, at 60 frames a second. Every
+    // frame's kept texels are last frame's reprojected, and at most 2% are rejected.
+    for (speed_m_s, height_m) in [(300.0f32 / 3.6, 10.0f64), (500.0 / 3.6, 1_000.0)] {
+        let Some(mut rig) = temporal_rig() else {
+            return;
+        };
+        let dt = 1.0 / 60.0;
+        let turn = 20.0f32.to_radians() * dt;
+        let view_at = |frame: u32| {
+            let yaw = turn * frame as f32;
+            let forward = Vec3::new(yaw.sin(), 0.0, -yaw.cos());
+            let travelled = speed_m_s * dt * frame as f32;
+            let eye = at(
+                f64::from(forward.x * travelled),
+                height_m,
+                f64::from(forward.z * travelled),
+            );
+            camera(eye, eye.offset(forward + Vec3::new(0.0, 0.45, 0.0)))
+        };
+        rig.frame(&view_at(0));
+        let (mut kept, mut rejected) = (0, 0);
+        for frame in 1..6 {
+            let (before, after) = (view_at(frame - 1), view_at(frame));
+            let (_, history, history_dist) = cloud_image(&rig);
+            // The full march of this frame's view, from a rig of its own.
+            let Some(mut reference) = temporal_rig() else {
+                return;
+            };
+            let (fresh, _) = full_march(&mut reference, &after);
+            rig.frame(&after);
+            let (k, r) = check_reprojection(
+                &rig,
+                &before,
+                &after,
+                [0.0; 2],
+                &history,
+                &history_dist,
+                &fresh,
+            );
+            kept += k;
+            rejected += r;
+        }
+        let share = rejected as f32 / (kept + rejected) as f32;
+        println!(
+            "{speed_m_s:.0} m/s at {height_m} m: {rejected} of {} texels rejected",
+            kept + rejected
+        );
+        assert!(share <= 0.02, "{share}");
+    }
 }
