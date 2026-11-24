@@ -22,23 +22,48 @@ pub fn heightfield_mesh(
     uv: &UvMap,
     params: &VoxelParams,
 ) -> Result<MeshData, VoxelError> {
+    window_mesh(field, [0, 0, field.width(), field.height()], uv, params)
+}
+
+/// The mesh of the pixels of `window` (x, y, width, height) of `field`, with positions relative
+/// to the window's corner, as [`heightfield_mesh`] makes it for the whole field: tops (and
+/// bottoms) of the window's pixels, and the walls on the edges the window owns. A window owns
+/// the edges at its west and north sides and inside it, and the edges on the field's east and
+/// south borders where it reaches them, so windows that tile a field own every edge once and
+/// their meshes together close as the whole mesh does. A wall on the window's west or north
+/// side reads the pixel beyond it. The window must lie inside the field.
+pub(crate) fn window_mesh(
+    field: &HeightField,
+    window: [u32; 4],
+    uv: &UvMap,
+    params: &VoxelParams,
+) -> Result<MeshData, VoxelError> {
     params.check()?;
     if uv.texture[0] == 0 || uv.texture[1] == 0 {
         return Err(VoxelError::Params(
             "the texture needs a size above 0".into(),
         ));
     }
+    let [wx, wy, ww, wh] = window.map(u64::from);
+    if wx + ww > u64::from(field.width()) || wy + wh > u64::from(field.height()) {
+        return Err(VoxelError::Params(format!(
+            "window {window:?} is outside the {}x{} field",
+            field.width(),
+            field.height()
+        )));
+    }
     let merge = params.merge_faces;
     let mut out = Builder::new(field, uv, params);
-    for (x, y, w, h, level) in rectangles(field, merge, |x, y| field.get(x, y)) {
+    out.corner = [window[0], window[1]];
+    for (x, y, w, h, level) in rectangles(window, merge, |x, y| field.get(x, y)) {
         out.top(x, y, w, h, level);
     }
     if params.bottom {
-        for (x, y, w, h, _) in rectangles(field, merge, |x, y| field.get(x, y).map(|_| 0)) {
+        for (x, y, w, h, _) in rectangles(window, merge, |x, y| field.get(x, y).map(|_| 0)) {
             out.bottom(x, y, w, h);
         }
     }
-    out.walls(merge);
+    out.walls(merge, window);
     Ok(if merge { weld(out.mesh) } else { out.mesh })
 }
 
@@ -47,7 +72,11 @@ pub fn heightfield_mesh(
 fn weld(mesh: MeshData) -> MeshData {
     use std::collections::HashMap;
     let mut out = MeshData::default();
-    let mut seen: HashMap<[u32; 8], u32> = HashMap::new();
+    // The map is only looked up, never iterated, so its hasher cannot change the output; a
+    // multiply-rotate hash of the key's words costs a fraction of the default's (VOX-05's
+    // rebuild budget).
+    let mut seen: HashMap<[u32; 8], u32, std::hash::BuildHasherDefault<WordHasher>> =
+        HashMap::with_capacity_and_hasher(mesh.positions.len(), Default::default());
     let mut remap = Vec::with_capacity(mesh.positions.len());
     for i in 0..mesh.positions.len() {
         let (p, n, t) = (mesh.positions[i], mesh.normals[i], mesh.uvs[i]);
@@ -63,6 +92,34 @@ fn weld(mesh: MeshData) -> MeshData {
     }
     out.indices = mesh.indices.iter().map(|&i| remap[i as usize]).collect();
     out
+}
+
+/// A fast hash for small keys of whole words (weld's vertex keys); not for untrusted input.
+#[derive(Default)]
+struct WordHasher(u64);
+
+impl std::hash::Hasher for WordHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u32(&mut self, word: u32) {
+        self.write_u64(u64::from(word));
+    }
+
+    fn write_u64(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn write_usize(&mut self, word: usize) {
+        self.write_u64(word as u64);
+    }
 }
 
 /// Pixel art drawn in the top-down oblique view (a roof above the wall that faces the viewer,
@@ -107,6 +164,7 @@ pub fn oblique_box(b: &ObliqueBox, uv: &UvMap, voxel_size: f32) -> Result<MeshDa
     }
     let field = HeightField::new(0, 0);
     let mut out = Builder::new(&field, uv, &params);
+    // The box's positions are absolute; only the field mesher uses a window's corner.
     let s = voxel_size;
     let (x0, x1) = (x as f32, (x + w) as f32);
     let (y0, y1) = (y as f32, (y + h) as f32);
@@ -219,18 +277,20 @@ pub fn append(mesh: &mut MeshData, other: &MeshData) {
     mesh.indices.extend(other.indices.iter().map(|i| i + base));
 }
 
-/// Greedy rectangles of equal `key`: each is x, y, width, height and the key.
+/// Greedy rectangles of equal `key` inside `window`: each is x, y, width, height (in field
+/// pixels) and the key.
 fn rectangles(
-    field: &HeightField,
+    window: [u32; 4],
     merge: bool,
     key: impl Fn(i64, i64) -> Option<u16>,
 ) -> Vec<(u32, u32, u32, u32, u16)> {
-    let (w, h) = (field.width(), field.height());
-    let mut done = vec![false; w as usize * h as usize];
+    let [ox, oy, ww, wh] = window;
+    let (w, h) = (ox + ww, oy + wh);
+    let mut done = vec![false; ww as usize * wh as usize];
     let mut out = Vec::new();
-    let at = |x: u32, y: u32| (y * w + x) as usize;
-    for y in 0..h {
-        let mut x = 0;
+    let at = |x: u32, y: u32| ((y - oy) as usize) * ww as usize + (x - ox) as usize;
+    for y in oy..h {
+        let mut x = ox;
         while x < w {
             let Some(level) = key(i64::from(x), i64::from(y)).filter(|_| !done[at(x, y)]) else {
                 x += 1;
@@ -273,6 +333,8 @@ struct Builder<'a> {
     uv: &'a UvMap,
     s: f32,
     step: f32,
+    /// The field pixel at the mesh's origin: positions are relative to it.
+    corner: [u32; 2],
     mesh: MeshData,
 }
 
@@ -283,6 +345,7 @@ impl<'a> Builder<'a> {
             uv,
             s: params.voxel_size,
             step: params.step,
+            corner: [0, 0],
             mesh: MeshData::default(),
         }
     }
@@ -306,16 +369,22 @@ impl<'a> Builder<'a> {
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
+    /// Field pixel coordinates `x`, `y` relative to the corner, in pixels.
+    fn local(&self, x: u32, y: u32) -> (f32, f32) {
+        ((x - self.corner[0]) as f32, (y - self.corner[1]) as f32)
+    }
+
     fn top(&mut self, x: u32, y: u32, w: u32, h: u32, level: u16) {
         let (x0, x1) = (x as f32, (x + w) as f32);
         let (z0, z1) = (y as f32, (y + h) as f32);
+        let ((lx0, lz0), (lx1, lz1)) = (self.local(x, y), self.local(x + w, y + h));
         let (s, top) = (self.s, f32::from(level) * self.step);
         self.quad(
             [
-                [x0 * s, top, z0 * s],
-                [x0 * s, top, z1 * s],
-                [x1 * s, top, z1 * s],
-                [x1 * s, top, z0 * s],
+                [lx0 * s, top, lz0 * s],
+                [lx0 * s, top, lz1 * s],
+                [lx1 * s, top, lz1 * s],
+                [lx1 * s, top, lz0 * s],
             ],
             [
                 self.uv(x0, z0),
@@ -330,13 +399,14 @@ impl<'a> Builder<'a> {
     fn bottom(&mut self, x: u32, y: u32, w: u32, h: u32) {
         let (x0, x1) = (x as f32, (x + w) as f32);
         let (z0, z1) = (y as f32, (y + h) as f32);
+        let ((lx0, lz0), (lx1, lz1)) = (self.local(x, y), self.local(x + w, y + h));
         let s = self.s;
         self.quad(
             [
-                [x0 * s, 0.0, z0 * s],
-                [x1 * s, 0.0, z0 * s],
-                [x1 * s, 0.0, z1 * s],
-                [x0 * s, 0.0, z1 * s],
+                [lx0 * s, 0.0, lz0 * s],
+                [lx1 * s, 0.0, lz0 * s],
+                [lx1 * s, 0.0, lz1 * s],
+                [lx0 * s, 0.0, lz1 * s],
             ],
             [
                 self.uv(x0, z0),
@@ -364,15 +434,21 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn walls(&mut self, merge: bool) {
-        let (w, h) = (
+    /// The walls on the edges `window` owns (see [`window_mesh`]).
+    fn walls(&mut self, merge: bool, window: [u32; 4]) {
+        let [ox, oy, ww, wh] = window.map(i64::from);
+        let (fw, fh) = (
             i64::from(self.field.width()),
             i64::from(self.field.height()),
         );
+        let (x_end, y_end) = (ox + ww, oy + wh);
+        // A window owns the edge past its last row or column only on the field's border.
+        let last_row_edge = if y_end == fh { y_end } else { y_end - 1 };
+        let last_col_edge = if x_end == fw { x_end } else { x_end - 1 };
         // Edges between rows: walls facing north or south, merged along x.
-        for edge in 0..=h {
-            let mut x = 0;
-            while x < w {
+        for edge in oy..=last_row_edge {
+            let mut x = ox;
+            while x < x_end {
                 let key =
                     Self::wall_between(self.field.get(x, edge - 1), self.field.get(x, edge), false);
                 let Some(key) = key else {
@@ -381,7 +457,7 @@ impl<'a> Builder<'a> {
                 };
                 let mut end = x + 1;
                 while merge
-                    && end < w
+                    && end < x_end
                     && Self::wall_between(
                         self.field.get(end, edge - 1),
                         self.field.get(end, edge),
@@ -390,14 +466,14 @@ impl<'a> Builder<'a> {
                 {
                     end += 1;
                 }
-                self.wall(key, edge as f32, x as f32, end as f32);
+                self.wall(key, edge, x, end);
                 x = end;
             }
         }
         // Edges between columns: walls facing west or east, merged along z.
-        for edge in 0..=w {
-            let mut y = 0;
-            while y < h {
+        for edge in ox..=last_col_edge {
+            let mut y = oy;
+            while y < y_end {
                 let key =
                     Self::wall_between(self.field.get(edge - 1, y), self.field.get(edge, y), true);
                 let Some(key) = key else {
@@ -406,7 +482,7 @@ impl<'a> Builder<'a> {
                 };
                 let mut end = y + 1;
                 while merge
-                    && end < h
+                    && end < y_end
                     && Self::wall_between(
                         self.field.get(edge - 1, end),
                         self.field.get(edge, end),
@@ -415,7 +491,7 @@ impl<'a> Builder<'a> {
                 {
                     end += 1;
                 }
-                self.wall(key, edge as f32, y as f32, end as f32);
+                self.wall(key, edge, y, end);
                 y = end;
             }
         }
@@ -423,10 +499,21 @@ impl<'a> Builder<'a> {
 
     /// A wall on field line `line` (a row edge for north and south, a column edge for west and
     /// east) from `from` to `to` along it.
-    fn wall(&mut self, (facing, foot, top): (Facing, u16, u16), line: f32, from: f32, to: f32) {
+    fn wall(&mut self, (facing, foot, top): (Facing, u16, u16), line: i64, from: i64, to: i64) {
         let s = self.s;
         let (b, a) = (f32::from(foot) * self.step, f32::from(top) * self.step);
-        let (l, p, q) = (line * s, from * s, to * s);
+        // Positions relative to the corner; UVs in field pixels.
+        let (line_corner, along_corner) = match facing {
+            Facing::North | Facing::South => (self.corner[1], self.corner[0]),
+            Facing::East | Facing::West => (self.corner[0], self.corner[1]),
+        };
+        let (line_corner, along_corner) = (i64::from(line_corner), i64::from(along_corner));
+        let (l, p, q) = (
+            (line - line_corner) as f32 * s,
+            (from - along_corner) as f32 * s,
+            (to - along_corner) as f32 * s,
+        );
+        let (line, from, to) = (line as f32, from as f32, to as f32);
         match facing {
             Facing::South => {
                 // Rising from row `line - 1`, seen from the south.
@@ -677,10 +764,14 @@ pub(crate) mod tests {
         let field = terrain();
         let uv = UvMap::whole(64, 48);
         let mut out = Builder::new(&field, &uv, &closed());
-        for (x, y, w, h, level) in rectangles(&field, true, |x, y| field.get(x, y)) {
+        for (x, y, w, h, level) in
+            rectangles([0, 0, field.width(), field.height()], true, |x, y| {
+                field.get(x, y)
+            })
+        {
             out.top(x, y, w, h, level);
         }
-        out.walls(true);
+        out.walls(true, [0, 0, field.width(), field.height()]);
         let unshared = out.mesh;
         let shared = heightfield_mesh(
             &field,
@@ -735,13 +826,19 @@ pub(crate) mod tests {
             origin: [32, 8],
         };
         let mut out = Builder::new(&field, &uv, &closed());
-        for (x, y, w, h, level) in rectangles(&field, true, |x, y| field.get(x, y)) {
+        for (x, y, w, h, level) in
+            rectangles([0, 0, field.width(), field.height()], true, |x, y| {
+                field.get(x, y)
+            })
+        {
             out.top(x, y, w, h, level);
         }
-        for (x, y, w, h, _) in rectangles(&field, true, |x, y| field.get(x, y).map(|_| 0)) {
+        for (x, y, w, h, _) in rectangles([0, 0, field.width(), field.height()], true, |x, y| {
+            field.get(x, y).map(|_| 0)
+        }) {
             out.bottom(x, y, w, h);
         }
-        out.walls(true);
+        out.walls(true, [0, 0, field.width(), field.height()]);
         let shared = heightfield_mesh(&field, &uv, &closed()).unwrap();
         // Face for face, every corner keeps its position, normal and UV.
         assert_eq!(corners(&shared), corners(&out.mesh));

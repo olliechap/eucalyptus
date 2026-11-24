@@ -1,0 +1,32 @@
+{
+  "crate": "euc_voxel",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_voxel::bench_voxel_rebuild_frame",
+      "metric": "Meshing one frame's default rebuild budget again (four 32 × 32 chunks of rough ground, about 1,000 quads each, closed)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/voxel.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_voxel::bench_voxel_chunk_rebuild_32",
+      "metric": "Meshing one such 32 × 32 chunk again",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0003,
+      "hard_limit": 0.0006,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/voxel.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

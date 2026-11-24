@@ -15,6 +15,12 @@
 //! by its instance transform and animates it by swapping geometry
 //! (`GpuScene::set_geometry`).
 //!
+//! [`VoxelChunks`] cuts a field into chunks a game edits at run time with [`VoxelEdit`]s
+//! (integer-only, with one byte encoding), and meshes again only the chunks an edit touched,
+//! a budgeted number a frame; [`ChunkEdits`] is a chunk's edits as a reflected value a
+//! world-partition cell delta or a save holds, and [`ChunkGeometries`] swaps rebuilt chunks'
+//! meshes in the renderer.
+//!
 //! Space: one pixel is [`VoxelParams::voxel_size`] metres across, +X is to the right of the
 //! image, +Z is down the image, +Y is up. A height field's pixel (0, 0) starts at the origin.
 
@@ -22,6 +28,8 @@
 
 mod animate;
 mod atlas;
+mod chunk;
+mod edit;
 mod figure;
 mod lod;
 mod material;
@@ -29,6 +37,14 @@ mod mesh;
 
 pub use animate::{TileAnimation, TileAnimator};
 pub use atlas::{Atlas, ATLAS_PADDING, DEFAULT_MAX_ATLAS_SIDE};
+pub use chunk::{
+    ChunkCoord, ChunkEdits, ChunkGeometries, ChunkParams, ChunkSwap, VoxelChunks, CHUNK_SIZE,
+    REBUILD_COLUMNS,
+};
+pub use edit::{
+    decode_edits, encode_edits, EditOp, EditReceipt, EditShape, VoxelEdit, EDITS_MAGIC,
+    EDITS_VERSION,
+};
 pub use figure::{sprite_mesh, FigureParams, SpriteFrames, FIGURE_DEPTH};
 pub use lod::{upload_lods, VoxelLod, VoxelLodGeometry};
 pub use material::{
