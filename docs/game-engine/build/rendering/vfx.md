@@ -1557,7 +1557,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-16, VFX-26 | in_progress |
+| P4 | M | LGT-16, VFX-26 | review |
 
 **Goal.** A lit Particle material chooses how it is lit. `Lit` stays VFX-07's per-vertex
 `fwd_direct` (every directional light, the froxel's local lights unshadowed, the sun's PCF at
@@ -1675,6 +1675,59 @@ entries), so every particle material module hash changes and a game's cooked par
 must be cooked again once.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (lit particles); lighting build spec LGT-16.
+
+**Built (review).** As the Steps above. On lavapipe, with lighting's feature (a shadowed sun,
+an unshadowed point lamp and a sky) and the volume captured and read back: lit sprites in both
+volume modes match the twin, `volume_sample` of the read-back volume at each corner's pixel and
+distance, then `corner_lighting_volume`, interpolated over the quad and composited, at all 438
+compared pixels (184 under two sprites), worst 0.13% of the value; the twin without the volume
+is wrong at every one of them and the other volume reader at 98%. With a shadowed lamp behind a
+wall, 425 of 426 pixels of opaque volume-lit sprites are below half their brightness with the
+lamp unshadowed (the worst 0.504), and per-vertex lit sprites are bit-identical either way. A view
+with only per-vertex lit runs culls `lighting.volume`; a volume run brings it back ahead of the
+translucency pass. Every existing `euc_vfx` and `euc_materials` test passes unchanged, including
+`lit_sprites_match_the_cpu_twin` and `unlit_particles_bind_no_forward_lighting`.
+- Provisional on: LGT-16 (review), VFX-26 (review).
+- **The choice is the material's** (`ParticleLighting::Volume`, `VolumeIsotropic`), as `Lit` is:
+  how a surface takes light is a material property, and an effect picks it by naming the
+  material. The variants select the pipeline (its vertex entry and group 2), not a header bit,
+  so the per-vertex path carries no volume code and keeps its layout; the fragment is unchanged.
+- **Two entries per stage, not one entry with a uniform branch.** A stage's WGSL is also compiled
+  without a material (VFX's overdraw view), so it cannot read `u_mat`; and separate entries keep
+  the isotropic reader to one block read. `ParticleVolumeEntries` names them; a stage without
+  them lights a volume material per vertex, so a caller's own stage keeps working.
+- **A third group 2 layout** (`materials.forward_volume`, bindings 1..=15) rather than adding
+  13..=15 to the lit one: per-vertex lit pipelines keep `materials.forward_lit`, and a view binds
+  the volume (and keeps lighting's volume pass) only while a volume run is live.
+- **Units.** `Volume` is the irradiance over π, the same quantity `Lit` gives (`direct.diffuse`
+  plus the ambient irradiance over π), so a material looks the same under a uniform sky in either
+  mode; `VolumeIsotropic` is the mean radiance, equal to it under a uniform sky.
+- **The volume entries compute their lighting before testing liveness**, so no uniform load sits
+  in a branch some lanes left (GEOM-27's lavapipe fault).
+- **`lit_runs` counts every lit run**, per-vertex and volume; `volume_runs` the volume ones.
+- **PSO cook: every Particle material module's hash changes** (the domain includes
+  `FORWARD_VOLUME_WGSL`, and VFX's stages gain entries), so a game's cooked particle PSOs are
+  cooked again once. Unlit and per-vertex lit pipelines keep their layouts and images.
+- No weather default was changed: weather draws VFX's unlit default sprites, and which lit mode
+  suits rain and snow needs a real GPU (below).
+
+Still open:
+- Which mode weather (rain, snow, dust) should default to, and `bench_spawn_storm` lit in both
+  modes, on a real GPU; lavapipe timings are not budgets.
+- The volume is coarse (64-pixel tiles, detail 2) and its sun visibility is one lookup a cell,
+  so shadow edges on volume-lit particles are as coarse as a cell and move with the camera
+  (LGT-16's Still open).
+- Per-pixel volume lighting (a fragment read for large sprites, VFX-17).
+- Lit occluding smoke stays unlit (VFX-11 rule 4).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person checks:
+- Run `tests/lit.rs` and the `euc_vfx` and `euc_materials` suites on real GPU hardware; the tests
+  ran on lavapipe only. No golden is added.
+- The new `ParticleLighting` variants, `ParticleVertexStage::volume_entries` and the
+  `materials.forward_volume` layout in `euc_materials` are outside the VFX crates; confirm them
+  with the materials owner.
+- Cooked particle PSOs must be cooked again once (every particle material module hash changed).
 
 ## Module rules for implementers
 
