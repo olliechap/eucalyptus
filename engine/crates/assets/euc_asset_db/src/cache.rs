@@ -97,31 +97,103 @@ impl IndexCache {
     /// Writes `entries` as the cache under `content_root`. A cache that cannot be written is
     /// left out; the next open reads every sidecar.
     pub fn save(content_root: &Path, entries: &BTreeMap<String, Entry>) {
-        let path = content_root.join(CACHE_PATH);
-        let Ok(body) = ron::to_string(entries) else {
-            return;
-        };
-        if let Some(dir) = path.parent()
-            && std::fs::create_dir_all(dir).is_err()
-        {
-            return;
-        }
-        let mut bytes = Vec::with_capacity(HEADER + body.len());
-        bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&CACHE_VERSION.to_le_bytes());
-        bytes.extend_from_slice(blake3::hash(body.as_bytes()).as_bytes());
-        bytes.extend_from_slice(body.as_bytes());
-        let _ = write_atomic(&path, &bytes);
+        save_with(
+            &content_root.join(CACHE_PATH),
+            MAGIC,
+            CACHE_VERSION,
+            entries,
+        );
     }
 }
 
 fn decode(bytes: &[u8]) -> Option<BTreeMap<String, Entry>> {
-    if bytes.len() < HEADER || &bytes[..8] != MAGIC {
+    decode_with(bytes, MAGIC, CACHE_VERSION)
+}
+
+/// Where the source-hash cache lives, relative to the content root (ADB-06).
+pub const SOURCE_HASH_CACHE_PATH: &str = ".eucalyptus/assetdb/sources.bin";
+/// The source-hash cache format this build reads and writes.
+pub const SOURCE_HASH_CACHE_VERSION: u32 = 1;
+
+const SOURCE_MAGIC: &[u8; 8] = b"EUCADBSH";
+
+/// A source file's size, modification time and blake3 hash from the last
+/// [`crate::AssetDb::refresh_source_hashes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SourceEntry {
+    pub stamp: Stamp,
+    pub hash: crate::ContentHash,
+}
+
+/// The source-hash cache as read: entries by the source's path relative to the content root.
+/// The same rules as the index cache: a missing, other-version, cut or altered file is ignored,
+/// and an entry is used only when the file's size and time match and it last changed before
+/// the cache was written.
+#[derive(Debug, Default)]
+pub(crate) struct SourceHashCache {
+    pub entries: BTreeMap<String, SourceEntry>,
+    written_ns: u64,
+}
+
+impl SourceHashCache {
+    pub fn load(content_root: &Path) -> Self {
+        let path = content_root.join(SOURCE_HASH_CACHE_PATH);
+        let (Ok(bytes), Some(stamp)) = (std::fs::read(&path), Stamp::of(&path)) else {
+            return Self::default();
+        };
+        match decode_with(&bytes, SOURCE_MAGIC, SOURCE_HASH_CACHE_VERSION) {
+            Some(entries) => Self {
+                entries,
+                written_ns: stamp.mtime_ns,
+            },
+            None => Self::default(),
+        }
+    }
+
+    /// The cached hash of the source at `rel` when `stamp` says it has not changed since.
+    pub fn get(&self, rel: &str, stamp: Stamp) -> Option<crate::ContentHash> {
+        let entry = self.entries.get(rel)?;
+        (entry.stamp == stamp && stamp.mtime_ns < self.written_ns).then_some(entry.hash)
+    }
+
+    pub fn save(content_root: &Path, entries: &BTreeMap<String, SourceEntry>) {
+        save_with(
+            &content_root.join(SOURCE_HASH_CACHE_PATH),
+            SOURCE_MAGIC,
+            SOURCE_HASH_CACHE_VERSION,
+            entries,
+        );
+    }
+}
+
+fn save_with<T: Serialize>(path: &Path, magic: &[u8; 8], version: u32, value: &T) {
+    let Ok(body) = ron::to_string(value) else {
+        return;
+    };
+    if let Some(dir) = path.parent()
+        && std::fs::create_dir_all(dir).is_err()
+    {
+        return;
+    }
+    let mut bytes = Vec::with_capacity(HEADER + body.len());
+    bytes.extend_from_slice(magic);
+    bytes.extend_from_slice(&version.to_le_bytes());
+    bytes.extend_from_slice(blake3::hash(body.as_bytes()).as_bytes());
+    bytes.extend_from_slice(body.as_bytes());
+    let _ = write_atomic(path, &bytes);
+}
+
+fn decode_with<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    magic: &[u8; 8],
+    expected: u32,
+) -> Option<T> {
+    if bytes.len() < HEADER || &bytes[..8] != magic {
         return None;
     }
     let version = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
     let body = &bytes[HEADER..];
-    if version != CACHE_VERSION || blake3::hash(body).as_bytes() != &bytes[12..HEADER] {
+    if version != expected || blake3::hash(body).as_bytes() != &bytes[12..HEADER] {
         return None;
     }
     ron::from_str(std::str::from_utf8(body).ok()?).ok()

@@ -181,17 +181,19 @@ fn collect(
     let mut pending = Vec::new();
     for (index, folder) in folders.iter().enumerate() {
         let root: PathBuf = project.join(folder);
-        let db = AssetDb::open(&root, DbSettings::default())
+        let mut db = AssetDb::open(&root, DbSettings::default())
             .map_err(|err| format!("{folder}: {err}"))?;
+        // Each source's current bytes; files unchanged since the last look are not read again
+        // (ADB-06), so a batch of thousands is cheap to collect twice.
+        db.refresh_source_hashes();
         let mut found: Vec<Pending> = Vec::new();
         for record in db.records().filter(|r| r.parent.is_none()) {
             let Some(rel) = &record.source_path else {
                 continue;
             };
-            let Ok(bytes) = std::fs::read(root.join(rel)) else {
+            let Some(produced) = record.source_hash else {
                 continue;
             };
-            let produced = ContentHash::of(&bytes);
             let Some(entry) = record.provenance.for_hash(produced) else {
                 continue;
             };
