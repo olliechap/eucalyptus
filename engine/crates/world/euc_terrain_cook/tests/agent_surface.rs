@@ -445,7 +445,7 @@ fn every_tool_meets_the_contract_and_its_permission() {
     let host = Host::with(&["s1"]);
     let surface = TerrainSurface::new(host.clone() as Arc<dyn SessionAccess>);
     let tools = surface.tools();
-    assert_eq!(tools.len(), 16);
+    assert_eq!(tools.len(), 17);
     for tool in &tools {
         assert_eq!(check_contract(tool), vec![], "{}", tool.name);
         assert!(tool.name.starts_with("terrain_"));
@@ -485,6 +485,7 @@ fn every_tool_meets_the_contract_and_its_permission() {
                 | "terrain_history"
                 | "terrain_debug_view"
                 | "terrain_debug_lines"
+                | "terrain_foliage_preview"
         );
         let expect = if reads {
             Permission::WorldRead
@@ -581,7 +582,7 @@ fn a_hosts_capture_draws_the_debug_views() {
     let surface = TerrainSurface::new(host.clone() as Arc<dyn SessionAccess>)
         .with_capture(stub.clone() as Arc<dyn DebugViewCapture>);
     let tools = surface.tools();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 18);
     let tool = tools
         .iter()
         .find(|t| t.name == "terrain_capture_debug_view")
@@ -627,4 +628,66 @@ fn a_hosts_capture_draws_the_debug_views() {
         .unwrap();
     let err = call(&mut readers, "terrain_capture_debug_view", args).unwrap_err();
     assert!(matches!(err, ToolError::PermissionDenied { .. }), "{err}");
+}
+
+#[test]
+fn a_rule_preview_changes_nothing_and_counts_add_up() {
+    let (_, mut reg) = terrain(json!({}));
+    let history = ok(&mut reg, "terrain_history", json!({ "session": "s1" }));
+    let out = ok(
+        &mut reg,
+        "terrain_foliage_preview",
+        json!({
+            "session": "s1", "min": [100, 100], "max": [160, 160], "change": "add", "lines": true,
+            "rule": { "type": 0, "density": 0.5, "seed": 99, "slope_deg": [[0, 1], [60, 0]],
+                "spline": { "kind": "road", "curve": [[0, 0], [10, 1]] },
+                "noise": { "seed": 3, "scale_m": 50, "curve": [[-1, 0.5], [1, 1]] } }
+        }),
+    );
+    let (kept, added, removed) = (n(&out["kept"]), n(&out["added"]), n(&out["removed"]));
+    let sum = |key: &str| {
+        out["by_type"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| n(&t[key]))
+            .sum::<u64>()
+    };
+    assert!(added > 0, "{out}");
+    assert_eq!(kept + removed, sum("before"));
+    assert_eq!(kept + added, sum("after"));
+    assert_eq!(
+        out["instances"].as_array().unwrap().len() as u64,
+        kept + added + removed
+    );
+    assert_eq!(
+        out["lines"].as_array().unwrap().len() as u64,
+        kept + 2 * (added + removed)
+    );
+    // Removing the first rule; the document is as it was.
+    let gone = ok(
+        &mut reg,
+        "terrain_foliage_preview",
+        json!({ "session": "s1", "min": [100, 100], "max": [160, 160], "change": "remove", "index": 0 }),
+    );
+    assert!(n(&gone["removed"]) > 0);
+    assert!(gone.get("lines").is_none());
+    assert_eq!(
+        ok(&mut reg, "terrain_history", json!({ "session": "s1" })),
+        history
+    );
+    // Bad arguments name their field.
+    let err = call(
+        &mut reg,
+        "terrain_foliage_preview",
+        json!({ "session": "s1", "min": [100, 100], "max": [160, 160], "change": "add", "rule": { "type": 1, "density": -1, "seed": 1 } }),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("rule"), "{err}");
+    assert!(call(
+        &mut reg,
+        "terrain_foliage_preview",
+        json!({ "session": "s1", "min": [100, 100], "max": [160, 160], "change": "replace", "index": 99, "rule": { "type": 1, "density": 0.1, "seed": 1 } }),
+    )
+    .is_err());
 }

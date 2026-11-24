@@ -35,6 +35,8 @@ euc_terrain = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# The editor benchmarks (TERR-26).
+euc_verify_harness = { workspace = true }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }

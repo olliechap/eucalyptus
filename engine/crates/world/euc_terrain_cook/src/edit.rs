@@ -156,11 +156,178 @@ pub struct RecookReport {
     pub foliage: Vec<CellId>,
 }
 
+/// How to put one source tile back as it was before a stroke or an erosion (TERR-26).
+#[derive(Clone, Debug)]
+enum TileUndo {
+    /// The whole prior tile: its resolution or layer list changed, or the change covers most
+    /// of it.
+    Whole(SourceTile),
+    Patch(TilePatch),
+}
+
+/// The prior values of the samples and quads an edit changed in one tile: a rectangle of
+/// samples (heights and every layer's weights) and the hole flags it changed. Taken by
+/// comparing the tile before and after, so no changed value is missed.
+#[derive(Clone, Debug)]
+struct TilePatch {
+    cell: CellId,
+    /// Samples `[i0, j0, i1, j1)`, empty when no height or weight changed.
+    samples: [usize; 4],
+    heights: Vec<f32>,
+    /// Per layer, in the tile's order (unchanged by the edit), its weights in `samples`.
+    weights: Vec<Vec<u8>>,
+    holes: Holes,
+}
+
+/// The prior hole flags of a [`TilePatch`].
+#[derive(Clone, Debug)]
+enum Holes {
+    /// The tile had none and has none.
+    Same,
+    /// Quads `[i0, j0, i1, j1)` and their prior flags.
+    Rect([usize; 4], Vec<bool>),
+    /// The whole prior list: the edit made or emptied it.
+    All(Vec<bool>),
+}
+
+impl TileUndo {
+    /// The undo of `after` replacing `before`.
+    fn of(before: SourceTile, after: &SourceTile) -> TileUndo {
+        let same_shape = before.resolution == after.resolution
+            && before.layers.len() == after.layers.len()
+            && before
+                .layers
+                .iter()
+                .zip(&after.layers)
+                .all(|(a, b)| a.id == b.id);
+        if !same_shape {
+            return TileUndo::Whole(before);
+        }
+        let n = usize::from(before.resolution);
+        let samples = changed_rect(n, |k| {
+            before.heights[k].to_bits() != after.heights[k].to_bits()
+                || before
+                    .layers
+                    .iter()
+                    .zip(&after.layers)
+                    .any(|(a, b)| a.weights[k] != b.weights[k])
+        });
+        let q = n - 1;
+        let holes = if before.holes.len() != after.holes.len() {
+            // A first cut or a list emptied: the whole prior list, often empty.
+            Holes::All(before.holes.clone())
+        } else if before.holes.is_empty() {
+            Holes::Same
+        } else {
+            let quads = changed_rect(q, |k| before.holes[k] != after.holes[k]);
+            Holes::Rect(quads, rect_values(&before.holes, q, quads))
+        };
+        let area = |r: [usize; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+        // A patch of most of the tile saves little; keep the tile.
+        if area(samples) * 2 > n * n {
+            return TileUndo::Whole(before);
+        }
+        TileUndo::Patch(TilePatch {
+            cell: before.cell,
+            samples,
+            heights: rect_values(&before.heights, n, samples),
+            weights: before
+                .layers
+                .iter()
+                .map(|l| rect_values(&l.weights, n, samples))
+                .collect(),
+            holes,
+        })
+    }
+
+    fn cell(&self) -> CellId {
+        match self {
+            TileUndo::Whole(tile) => tile.cell,
+            TileUndo::Patch(patch) => patch.cell,
+        }
+    }
+
+    /// Bytes of tile data it holds.
+    fn bytes(&self) -> usize {
+        match self {
+            TileUndo::Whole(tile) => {
+                tile.heights.len() * 4
+                    + tile.layers.iter().map(|l| l.weights.len()).sum::<usize>()
+                    + tile.holes.len()
+            }
+            TileUndo::Patch(p) => {
+                let holes = match &p.holes {
+                    Holes::Same => 0,
+                    Holes::Rect(_, flags) | Holes::All(flags) => flags.len(),
+                };
+                p.heights.len() * 4 + p.weights.iter().map(Vec::len).sum::<usize>() + holes
+            }
+        }
+    }
+
+    /// Puts the prior values back into `sources`.
+    fn restore(self, sources: &mut BTreeMap<CellId, SourceTile>) {
+        match self {
+            TileUndo::Whole(tile) => {
+                sources.insert(tile.cell, tile);
+            }
+            TileUndo::Patch(p) => {
+                let Some(tile) = sources.get_mut(&p.cell) else {
+                    return;
+                };
+                let n = usize::from(tile.resolution);
+                write_rect(&mut tile.heights, n, p.samples, &p.heights);
+                for (layer, weights) in tile.layers.iter_mut().zip(&p.weights) {
+                    write_rect(&mut layer.weights, n, p.samples, weights);
+                }
+                match p.holes {
+                    Holes::Same => {}
+                    Holes::Rect(quads, flags) => write_rect(&mut tile.holes, n - 1, quads, &flags),
+                    Holes::All(flags) => tile.holes = flags,
+                }
+            }
+        }
+    }
+}
+
+/// The smallest rectangle `[i0, j0, i1, j1)` of an `n × n` row-major grid holding every
+/// index where `changed` is true; `[0; 4]` when none is.
+fn changed_rect(n: usize, changed: impl Fn(usize) -> bool) -> [usize; 4] {
+    let mut r = [n, n, 0, 0];
+    for j in 0..n {
+        for i in 0..n {
+            if changed(j * n + i) {
+                r = [r[0].min(i), r[1].min(j), r[2].max(i + 1), r[3].max(j + 1)];
+            }
+        }
+    }
+    if r[2] == 0 {
+        [0; 4]
+    } else {
+        r
+    }
+}
+
+fn rect_values<T: Copy>(values: &[T], n: usize, r: [usize; 4]) -> Vec<T> {
+    let mut out = Vec::with_capacity((r[2] - r[0]) * (r[3] - r[1]));
+    for j in r[1]..r[3] {
+        out.extend_from_slice(&values[j * n + r[0]..j * n + r[2]]);
+    }
+    out
+}
+
+fn write_rect<T: Copy>(values: &mut [T], n: usize, r: [usize; 4], from: &[T]) {
+    let w = r[2] - r[0];
+    for (row, j) in (r[1]..r[3]).enumerate() {
+        values[j * n + r[0]..j * n + r[2]].copy_from_slice(&from[row * w..row * w + w]);
+    }
+}
+
 /// How to put the document back as it was before an edit.
 #[derive(Clone, Debug)]
 enum Undo {
-    /// The prior source tile of every cell the stroke changed.
-    Tiles(Vec<SourceTile>),
+    /// The prior values of every tile the stroke or erosion changed (TERR-26).
+    Tiles(Vec<TileUndo>),
     /// The spline that had the id before, if any.
     Spline { id: u32, prior: Option<SplineRoad> },
     /// How many placements the edit appended.
@@ -306,6 +473,18 @@ impl TerrainDocument {
         self.foliage.as_ref()
     }
 
+    /// Bytes of source tile data the undo history holds: whole prior tiles, or the prior values
+    /// of the rectangles strokes and erosions changed (TERR-26).
+    pub fn undo_bytes(&self) -> usize {
+        self.done
+            .iter()
+            .map(|a| match &a.undo {
+                Undo::Tiles(tiles) => tiles.iter().map(TileUndo::bytes).sum(),
+                _ => 0,
+            })
+            .sum()
+    }
+
     /// The edits that can be undone, oldest first.
     pub fn history(&self) -> impl ExactSizeIterator<Item = (EditId, &TerrainEdit)> + '_ {
         self.done.iter().map(|applied| (applied.id, &applied.edit))
@@ -354,8 +533,8 @@ impl TerrainDocument {
         match applied.undo {
             Undo::Tiles(prior) => {
                 for tile in prior {
-                    changed.push(tile.cell);
-                    self.sources.tiles.insert(tile.cell, tile);
+                    changed.push(tile.cell());
+                    tile.restore(&mut self.sources.tiles);
                 }
                 self.mark_tiles(&changed);
             }
@@ -422,8 +601,9 @@ impl TerrainDocument {
                 let mut changed = Vec::with_capacity(tiles.len());
                 for tile in tiles {
                     changed.push(tile.cell);
-                    if let Some(old) = self.sources.tiles.insert(tile.cell, tile) {
-                        prior.push(old);
+                    let cell = tile.cell;
+                    if let Some(old) = self.sources.tiles.insert(cell, tile) {
+                        prior.push(TileUndo::of(old, &self.sources.tiles[&cell]));
                     }
                 }
                 self.mark_tiles(&changed);
