@@ -782,7 +782,9 @@ fn formats_round_trip_and_damage_never_panics() {
     );
     let small = LightmapSettings::new().with_samples(1).with_density(1.0);
     let lightmap = bake_lightmap(&scene, &r, &small).unwrap().to_lightmap();
-    assert_robust("lightmap", &lightmap, Lightmap::encode, Lightmap::decode);
+    assert_robust("lightmap", &lightmap, Lightmap::encode, |b| {
+        Lightmap::decode(b).map_err(BakeError::from)
+    });
 }
 
 #[test]

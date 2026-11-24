@@ -38,9 +38,14 @@
 - `euc_lighting_bake`'s lightmaps: lightmap UV layout (`euc.lighting.lightmap_uvs`) and the
   atlas bake (`euc.lighting.lightmap_bake`): irradiance BC6H, directional term and shadow mask
   BC7, through the derived-data cache; goldens against the reference (LGT-20, review).
+- Lightmaps at run time: atlases uploaded and receivers placed through `LightingHandle`, a
+  lightmap pass into `lighting.lightmap`, lightmap indirect light under `r.gi.method = baked`
+  and the shadow mask under `r.shadow.method = baked` (live), baked casters out of masked lights'
+  maps, generated UVs written into meshes by `euc.lighting.lightmap_mesh`; GPU goldens against
+  the CPU bake (LGT-21, review).
 - **Missing:** VSM and RT shadows, SDF and HWRT GI, ReSTIR,
   the path-traced reference, reflection captures (LGT-17) and traced reflections, IES and tube lights, night-city
-  aggregation, half-res GTAO, runtime probe relighting, lightmaps at run time and bake scenes from cooked content (LGT-21, LGT-22), most of the agent surface,
+  aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), baked shadows for receivers without a lightmap (LGT-23), most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
 ## Work packages
@@ -1299,17 +1304,196 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-20 | todo |
+| P4 | L | LGT-20 | review |
 
-**Scope.** The resolve and forward passes read a static receiver's lightmap for its indirect
-light, and with `r.shadow.method = baked` its direct light from static lights, so low-end
-hardware skips cascades for static casters and draws only dynamic casters into a small map;
-probes stay the fallback for dynamic objects. The setting goes live, with the tier mapping and the
-competitive rule checked. Filed by LGT-07 (the outline's third part). Gate: goldens of a lightmapped
-scene against LGT-03; `r.shadow.method` toggles with no change on unlit content.
+**Goal.** A static instance baked by LGT-20 is lit from its lightmap at run time: the resolve
+takes its indirect light from the atlas (irradiance turned by the directional term toward the
+G-buffer's shading normal) when `r.gi.method = baked`, and with `r.shadow.method = baked` its
+shadows from static lights come from the atlas's shadow mask, so the sun's cascades and the
+lamps' maps draw only casters that were not baked and low-end hardware renders far fewer
+shadow casters. Generated lightmap UVs are written into a mesh's second UV set by a cook step,
+**which re-cooks every lightmapped mesh whose UVs were generated**. `r.shadow.method` goes live
+(`cascaded` and `baked`; the phase 4 and 5 options run as cascades until VSM and ray-traced
+shadows exist), with the tier mapping and the competitive rule checked. Probes (or the sky)
+stay the indirect light of everything without a lightmap. Filed by LGT-07 (the outline's
+third part).
 
-**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Shadows", "Baked fallback",
-What to build 15 and 18).
+**Read first.** Module spec: "Shadows", "Baked fallback", "Phase 2 path" (the resolve and the
+names it publishes), What to build 15 and 18, Task slicing step 6, invariant 1. LGT-20's work
+package and Built paragraph in this spec (`Lightmap`, `MLMP`, `LightmapUvs::remap`, the
+directional term `E (0.5 + 0.5 n·q) / (0.5 + 0.5 n_face·q)`, the shadow mask's channels: the sun,
+then the bake scene's first point lights). `euc_lighting`: `src/feature.rs` (prepare, the
+shadow casters and their per-map culling, the resolve and its bind groups), `src/shaders.rs`
+(`RESOLVE_WGSL`, `SHADOW_LOOKUP_WGSL`), `src/settings.rs`. Renderer spec: thin G-buffer (Data
+formats: `gbuffer.normal`, `gbuffer.ids` = slot + 1), the static vertex (56 bytes, the second UV
+set at byte 48), `upload_cooked_texture` (BC6H decodes to RGBA16F without BC support), the
+forward-lighting contract (group 2; ENV-26's sun occlusion at binding 16). Asset pipeline:
+`MeshIr`, `encode_cooked_mesh`, `decode_cooked_mesh_with_meshlets` (`MSH2`).
+
+**Change.** `euc_lighting`: new `src/lightmap.rs` (the runtime half of LGT-20's format, moved
+here so a game can read it: `Lightmap` and `MLMP` with the same bytes; `LightmapId`,
+`LightmapReceiver`, the CPU twins of the lightmap pass); `src/feature.rs` (lightmaps uploaded
+in prepare, the receivers, baked casters left out of masked lights' maps, the lightmap pass,
+the resolve's new bindings); `src/shaders.rs` (`LIGHTMAP_WGSL`, the resolve reads the lightmap
+target); `src/settings.rs` (`ShadowMethod`, `r.shadow.method`); `Cargo.toml` (`euc_asset_format`,
+L0, already below lighting). `euc_lighting_bake`: `Lightmap` re-exported from `euc_lighting`,
+new `src/mesh.rs` (`LightmapUvs::apply_to_mesh`, `LightmapMesh::from_mesh`, the
+`euc.lighting.lightmap_mesh` step and `LightmapBaker::mesh`), new `tests/runtime.rs` (GPU
+goldens; dev-dependencies `euc_renderer`, `euc_rhi`). Settings: `r.shadow.method` live.
+Docs: the module spec's Implementation status, this build spec, `progress.md`.
+**Not changed: the G-buffer, mesh formats, materials and their hashes, and the renderer's
+pipelines.** Lighting's own resolve PSO changes (one more texture in group 1, one more storage
+buffer in group 2), and one new lighting PSO, `lighting.lightmap`, is added.
+
+**API.**
+
+```rust
+// euc_lighting::lightmap
+pub struct Lightmap { /* LGT-20's MLMP, unchanged bytes */ }
+pub struct LightmapId(pub u32);
+pub struct LightmapReceiver {            // component, like EmissiveMeshLight
+    pub instance: InstanceId, pub lightmap: LightmapId,
+    pub rect: Option<u32>,               // None: baked as a caster only, lit by probes
+}
+pub fn lightmap_irradiance(e: [f32; 3], direction: [f32; 4], n: [f32; 3]) -> [f32; 3];
+impl LightingHandle {
+    pub fn add_lightmap(&self, lightmap: Lightmap, points: &[LightKey])
+        -> Result<LightmapId, LightingError>;   // points: the mask's point-light channels
+    pub fn remove_lightmap(&self, id: LightmapId);
+    pub fn set_receiver(&self, key: u64, receiver: LightmapReceiver);
+    pub fn remove_receiver(&self, key: u64);
+}
+pub enum ShadowMethod { Cascaded, Baked }      // r.shadow.method; LightingSettings::shadow_method
+// euc_lighting_bake
+pub const LIGHTMAP_MESH_STEP: &str = "euc.lighting.lightmap_mesh"; // version 1
+impl LightmapMesh { pub fn from_mesh(mesh: &MeshIr) -> LightmapMesh; }
+impl LightmapUvs { pub fn apply_to_mesh(&self, mesh: &MeshIr) -> Result<MeshIr, BakeError>; }
+pub struct LightmapMeshStep;              // inputs "mesh" (MSH2), "uvs" (MLUV) -> MSH2
+impl LightmapBaker<'_> { pub fn mesh(&self, mesh: &[u8], uvs: &LightmapUvs) -> Result<Vec<u8>, BakeError>; }
+```
+
+**Steps.**
+1. Move `Lightmap` (`MLMP`) into `euc_lighting::lightmap` with `LightingError::BadLightmap`;
+   the bake crate re-exports it and maps the error, so its pinned bytes do not change.
+2. `apply_to_mesh`: every vertex stream (normals, tangents, both UV sets, colours, skin, morph
+   offsets) is copied through `remap`, the indices replaced, `uv1` set to the laid-out UVs;
+   submesh ranges hold because the triangles keep their order. The step decodes `MSH2`, applies,
+   and encodes with meshlets rebuilt when the source had them. `Strict`.
+3. Lightmaps upload in prepare through `upload_cooked_texture`: BC6H irradiance and BC7
+   direction and mask, or RGBA16F and RGBA8 on adapters without BC. A receiver whose instance,
+   lightmap or rect is missing, whose mesh is skinned, or whose rect is past the atlas's is
+   skipped and counted (`lightmap_skipped`).
+4. The lightmap pass (`lighting.lightmap`, at `Lighting`, before the resolve, only while some
+   receiver is visible and either method is `baked`): each receiver is drawn from the static
+   vertex buffer (position and the second UV set) with the GPU scene's transform, tested
+   against `gbuffer.depth` read-only (reverse-Z, greater or equal, with a small depth bias
+   toward the eye), and a fragment whose `gbuffer.ids` slot is not its own is dropped, so only
+   the surface the G-buffer holds is written. It samples the atlas bilinearly at
+   `uv1 × scale + offset`, turns the irradiance by the directional term toward the G-buffer's
+   normal (`lightmap_irradiance`), and writes `lighting.lightmap` (Rgba32Uint: the irradiance as
+   three f16, the lightmap's index + 1, the mask as four unorm8), cleared to 0 (no lightmap).
+5. Resolve. With `r.gi.method = baked` a pixel with a lightmap takes its irradiance in place of
+   the probes or the sky (AO still multiplies it). With `r.shadow.method = baked` the pixel's
+   lightmap names, per mask channel, the light it holds (a storage buffer of four words per
+   lightmap: 0 none, `u32::MAX` the shadowed sun, `slot + 1` a local light); a light with a
+   channel multiplies its shadow by the mask, and its map, if it has one, holds only casters
+   that were not baked into a lightmap. A pixel without a lightmap is shaded as before.
+6. Casters. With `r.shadow.method = baked`, an instance named by any receiver (with or without
+   a rect) is a baked caster; it is left out of the cascades when some lightmap's mask holds
+   the sun, and out of a local light's maps when some lightmap's mask holds that light. Every
+   other caster, impostors and other features' casters draw as before.
+7. `r.shadow.method` parses `cascaded` and `baked`; `vsm`, `vsm_rt_sun` and `ray_traced` run as
+   `cascaded` until they exist, as `r.gi.method`'s unbuilt methods run as `screen`. Tiers stay
+   the file's (Low is `vsm`, What to build 18), and competitive modes force `vsm`, so a mask
+   never decides a competitive player's shadow.
+
+**Tests.** `euc_lighting_bake/tests/runtime.rs` (GPU; skipped without an adapter):
+`gpu_lightmap_irradiance_matches_the_cpu_bake` (a sunlit, sky-lit floor and wall baked by
+LGT-20, rendered with `r.gi.method = baked`: the resolve's irradiance debug view against the
+bake's texels, decoded on the CPU and sampled bilinearly at each pixel's lightmap UV, within 2%
+mean and 6% at worst of the brightest, edge pixels left out; LGT-20's goldens hold the bake
+against the reference, LGT-03, within 3%), `gpu_shadow_mask_matches_the_cpu_bake` (the sun
+visibility debug view with `r.shadow.method = baked` against the mask the same way),
+`baked_casters_leave_the_cascades_and_dynamic_ones_stay` (the shadow caster counters; a
+dynamic block still shadows the lightmapped floor), `shadow_method_toggles_with_no_change_on_unlit_content`
+(no receivers: `cascaded` and `baked` give the same bytes), `normal_mapped_pixels_turn_with_the_directional_term`.
+Bake crate: `uvs_written_into_a_mesh_keep_its_triangles_and_streams`,
+`the_lightmap_mesh_step_is_cached_and_strict`. Lighting unit tests: `MLMP` round trip and damage,
+the settings parse, the twin of the directional term, receivers that are refused.
+
+**Settings.** `r.shadow.method` gets `live: true` on the setting and on `cascaded` and `baked`.
+No new setting.
+
+**Done when.** `cargo test -p euc_lighting -p euc_lighting_bake`, `cargo run -p xtask -- check-deps`,
+`check-server`, `check-settings`, `check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.** The G-buffer, mesh and material formats and the renderer's pipelines are unchanged;
+only lighting's resolve and its new lightmap pipeline change. With no receiver the frame is
+the frame before this WP, bit for bit, under either shadow method. Tolerances are not tuned by
+fudge factors. Nothing in a crate a game links depends on `euc_lighting_bake`.
+
+**Built (review).** As above. Provisional on: LGT-20 (`review`, merged to main), whose atlas,
+format and bake this reads, and LGT-07 under it; their person checks carry forward. Choices made
+here (the owner delegated design decisions; no Open section is marked Decided):
+- **A lightmap pass after the G-buffer, not a G-buffer channel.** The thin G-buffer has no room
+  for a second UV set and an atlas id, and widening it would change every material's G-buffer
+  pipeline, its hashes and the visibility buffer's resolve. Instead lighting redraws only the
+  visible receivers (position and the second UV set) against the G-buffer's depth, keeping only
+  fragments whose `gbuffer.ids` slot is the receiver's, and writes one Rgba32Uint target the
+  resolve reads. **The G-buffer, mesh formats, materials, their hashes and the renderer's
+  pipelines do not change.** Lighting's own PSOs do: the resolve has one more texture (group 1,
+  binding 7) and one more storage buffer (group 2, binding 7), and `lighting.lightmap` is new.
+  The pass costs one depth-tested draw per visible receiver and runs only while a method is
+  `baked` and a receiver is in view, so the frame without lightmaps is unchanged.
+- **The directional term in the pass, the mask beside it.** The pass has the G-buffer's normal,
+  so it writes the irradiance already turned toward it (the resolve stays one texel load); the
+  mask travels with the lightmap's index, and a small storage buffer says which light each
+  channel holds for that lightmap, so cells baked with different lamps can share a frame.
+- **Lightmap irradiance replaces probes only under `r.gi.method = baked`; the mask applies only
+  under `r.shadow.method = baked`.** The two are independent, as What to build 18 keeps GI and
+  shadow methods apart; screen-space GI keeps its own indirect light on lightmapped surfaces.
+- **Baked casters leave only the maps of the lights a lightmap holds.** A caster baked into a
+  lightmap whose mask holds the sun leaves the cascades; one whose mask holds a lamp leaves that
+  lamp's maps; every other light keeps it. Receivers and caster-only instances
+  (`LightmapReceiver::caster`) both count. The mask applies to the shadowed directional light and
+  to the named lamps whatever their `LightMobility`: whoever adds the lightmap says which lights
+  it baked.
+- **The format moves into `euc_lighting`.** `Lightmap` and `MLMP` (same bytes, so LGT-20's pinned
+  bytes hold) are run-time data; the bake crate is tool-only, so it re-exports the type and a game
+  never links it.
+- **Generated UVs written as a cook step on the cooked mesh.** `euc.lighting.lightmap_mesh` takes
+  the `MSH2` bytes and the `MLUV` layout made for them, copies every stream through the vertex
+  split, sets `uv1` and rebuilds the meshlets (`euc_asset_pipeline`'s `mesh` feature, on in
+  every tool that links the bake crate already). **Every mesh whose lightmap UVs are generated is
+  re-cooked**: its vertex count, streams and meshlets change; its triangle order, submeshes and
+  materials do not. Meshes with authored second UV sets are untouched.
+- **Tiers unchanged.** Low stays `vsm` (What to build 18: "VSM only"), which runs as cascades;
+  `baked` is the opt-in for the lowest hardware. Competitive modes force `vsm`, so a mask never
+  decides a competitive player's shadow; `competitive_rules_cap_the_screen_space_passes` now
+  checks the rule on `r.shadow.method` too.
+
+Still open:
+- Under `r.shadow.method = baked`, receivers without a lightmap (characters, dynamic props) and
+  translucent surfaces see only dynamic casters in the sun's and the masked lamps' maps, so a
+  character under a static roof is sunlit. Baked occlusion for them (a visibility term in the
+  probes, read by the resolve and the forward-lighting contract) is LGT-23.
+- The pass draws receivers at LOD 0; where geometry's cull draws a farther LOD the slot test
+  still passes but a pixel the coarser LOD covers and LOD 0 does not gets probes (LGT-23).
+- One atlas page per lightmap and up to 65,535 lightmaps a frame (the index's 16 bits).
+- Area and spot lights in the mask, and which four lights a cell's mask holds: LGT-22, when bake
+  scenes come from levels.
+- The `eucalyptus` MCP server did not connect, so the board was not updated; cargo-deny and Miri
+  are not installed in this container.
+
+Person check:
+- Lighting's resolve PSO changed (group 1 binding 7, group 2 binding 7) and `lighting.lightmap` is
+  a new PSO; no material, G-buffer or renderer PSO changed. Lightmapped meshes whose UVs are
+  generated re-cook through `euc.lighting.lightmap_mesh`.
+- `euc_lighting_bake` turns on `euc_asset_pipeline`'s `mesh` feature (meshlets rebuilt after the
+  vertex split); `euc_lighting` gains `euc_asset_format` (L0). No new edge in `layers.ron`.
+- The golden tolerances: irradiance within 1% mean and 4% worst of the brightest, the mask within
+  1% mean and 5% worst, against the CPU bake (lavapipe agrees to about 0.05%).
+- The known gap above (dynamic receivers under `baked`) before a game ships `baked` on a tier.
 
 ### LGT-22 Bake scenes from cooked content
 
@@ -1327,6 +1511,23 @@ edit cooks only the cells it touches.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", Agent
 surface `light.bake`).
+
+### LGT-23 Baked shadows for every receiver
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-21 | todo |
+
+**Scope.** Under `r.shadow.method = baked` the maps of masked lights hold only dynamic casters,
+so surfaces without a lightmap (characters, dynamic props, translucent surfaces, LODs past the
+first) lose static shadows. Bake a visibility term of the mask's lights into the probe volume
+(LGT-07's tracer, one channel a light), read it in the resolve for pixels without a lightmap and
+in the forward-lighting contract for translucent surfaces, and draw receivers at the LOD
+geometry's cull chose (its uv1 survives simplification). Filed by LGT-21. Gate: a character-sized
+box under a baked roof is shadowed under `baked` as under `cascaded`, within the probes'
+resolution; goldens against the reference.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Shadows", "Baked fallback").
 
 ## Module rules for implementers
 
