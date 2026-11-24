@@ -4,9 +4,9 @@
 |---|---|
 | Module spec | [rendering/voxel.md](../../modules/rendering/voxel.md) |
 | Crates | `euc_voxel` (L3) |
-| Level now | v1 |
-| Next level | shared vertices, atlas and LODs (M1), v2 when a game edits voxels at run time |
-| Checked against | `main` at `7ae8947` |
+| Level now | v1, with run-time edits and chunked rebuilds in review (VOX-05) |
+| Next level | v2: chunk LODs and texel edits (VOX-07), replicated edits (VOX-08, P4m), the bake processor and agent surface (VOX-06) |
+| Checked against | `main` at `7054c5a` |
 
 ## Where the code stands
 
@@ -22,8 +22,12 @@
   `voxel.figure_depth` (VOX-04, done).
   `VoxelLod` builds 2x2 and 4x4 block LODs (dominant height, averaged colour) and `upload_lods`
   registers them as the renderer's mesh LODs (VOX-03, done).
-- **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, run-time edits, a bake processor, the agent
-  surface.
+  `VoxelChunks` cuts a field into chunks that `VoxelEdit`s change and that mesh again a budgeted
+  number a frame, nearest first; `encode_edits` gives an edit list one byte encoding,
+  `ChunkEdits` holds a chunk's edits for cell deltas and saves, and `ChunkGeometries` swaps
+  rebuilt meshes in the renderer (VOX-05, review).
+- **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, chunk
+  LODs and texel edits, replicated edits, a bake processor, the agent surface.
 
 v2 has no phase. VOX-05 to VOX-07 sit under P4 and VOX-08 under P4m.
 
@@ -110,7 +114,7 @@ and `voxel.figure_depth` sets sprite figure depth.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VOX-03 | todo |
+| P4 | L | VOX-03 | review |
 
 **Goal.** A game changes a height field while it runs (digs a hole, raises a wall, fills a
 ditch) with plain edit commands, and only the chunks an edit touched are meshed again, a few
@@ -276,6 +280,63 @@ The cost of a chunk rebuild is in the module spec's budgets, with a bench.
 
 **Not in this package** (filed as their own): chunk LODs and texel edits (VOX-07, P4);
 replicating edits and a server-side home for the voxel data (VOX-08, P4m).
+
+**Built (review).** As above, in `euc_voxel` only (`src/chunk.rs`, `src/edit.rs`, the window
+in `src/mesh.rs`, `tests/chunks.rs`, `tests/persist.rs`, `tests/gpu.rs`,
+`tests/bench_rebuild.rs`). Every test named above passes, the GPU test on lavapipe; the two
+golden hashes of `the_same_edits_give_the_same_bytes_and_meshes` were taken on x86-64 Linux.
+The bench on a loaded four-core cloud container: about 0.9 ms for a frame's default budget
+(four 32 × 32 chunks of about 1,000 quads each) and about 0.3 ms for one chunk.
+
+Provisional on: the reference machine's bench samples (the budget rows were set from a cloud
+container), and GAME-45's save wiring for the save half of persistence (the test encodes and
+decodes the cell deltas as GAME-45 does, without `euc_gameplay`).
+
+Choices, each made here:
+- **Edits live with the chunks, not in a log.** `VoxelChunks` keeps, per chunk, what each
+  edited pixel held before its first edit, so what is saved is bounded by the chunk's area,
+  not by how long the player dug, and a pixel put back costs nothing. The edit list
+  (`MVED`) is the separate, ordered form for replays and the network.
+- **Persistence through a game component, not a voxel hook in `euc_world`.** WPART-13 already
+  diffs reflected components against what activation wrote; a component holding the chunk's
+  `ChunkEdits`, cooked empty, makes the delta the chunk's edits with no new code in
+  `euc_world` or `euc_gameplay`. The type path is pinned (`euc_voxel::ChunkEdits`) because
+  saves name it. The game owns the component, because `euc_voxel` has no ECS dependency.
+- **The budget is in columns meshed, not milliseconds.** Which chunks rebuild in a frame is
+  then the same on every machine (replays and tests see the same frames), and the bench turns
+  columns into time for the budget rows. A game that wants a time budget scales
+  `voxel.rebuild_columns` by its own measurement.
+- **Chunk-local positions.** A chunk draws at its corner, so vertex positions stay small on a
+  big field. Edge ownership (west and north sides, plus the field's east and south borders)
+  gives every wall one owner, so chunks need no seam pass.
+- **A faster weld hasher.** Weld's lookup map now uses a small multiply-rotate hasher: it is
+  never iterated, so the output is unchanged (the whole-field goldens prove it), and it halved
+  the rebuild cost. Not for untrusted input, which mesh vertices are not.
+- **Integer-only edits with one encoding.** Discs are `dx² + dy² <= r²` in whole pixels, raises
+  saturate in integers, and the reader refuses anything but the one encoding (seeded damage
+  that still decodes re-encodes to the same bytes).
+- **Shared crate deferred to VOX-08.** A dedicated server cannot link `euc_voxel` (a client
+  crate over the renderer). P4 is single-player, so the split waits for P4m, where it becomes a
+  new crate with layer edges for a person to approve. The edit, chunk and encoding code
+  already names no renderer type, so it moves as it is.
+
+Still open:
+- Chunk LODs: an edited chunk has one LOD; VOX-03's LODs are for whole fields (VOX-07).
+- Edits change heights only, not texels (VOX-07).
+- Replication and a server-linkable crate (VOX-08, P4m).
+- Rebuilds run on the calling thread; a game with many edits a frame may want them on the job
+  pool, which `VoxelChunks::chunk_mesh` (`&self`) already allows.
+
+Person check:
+- `euc_voxel` gains dev-dependencies on `euc_world`, `euc_world_cook`, `euc_ecs`,
+  `euc_asset_db`, `euc_math` and `euc_verify_harness` for its tests; dev-dependencies are not
+  layer edges, and no normal dependency or `layers.ron` entry changed.
+- The two new settings and their ranges: `voxel.chunk_size` (8 to 256, default 32) and
+  `voxel.rebuild_columns` (64 to 1,048,576, default 4,096).
+- The budget rows (1 ms and 0.3 ms targets, 2 ms and 0.6 ms hard limits) want samples from
+  the reference machine.
+- The board was not updated: the `eucalyptus` MCP server does not connect in these
+  containers.
 
 ### VOX-06 Bake processor and agent surface
 
