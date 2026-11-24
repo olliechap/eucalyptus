@@ -1,7 +1,9 @@
 //! The clouds' GPU passes (ENV-06). The shape and detail noise are baked once by compute;
 //! `env.cloud_shadow` marches the shadow map along the light in prepare, on its own
 //! submission, so lighting's resolve and the fog read it like an uploaded texture;
-//! `env.clouds` marches each view at a fraction of its resolution; `env.clouds_apply` upsamples
+//! `env.clouds` marches each view at a fraction of its resolution (with `r.env.cloud_temporal`,
+//! one texel in 16 a frame and the rest reprojected from the view's history, ENV-16);
+//! `env.clouds_apply` upsamples
 //! that over the lit HDR with depth-aware weights and the air in front of the clouds.
 //! [`crate::clouds`] holds the CPU twin of each.
 
@@ -29,6 +31,36 @@ use crate::sky::SUN_DISC_MAX_NITS;
 pub const CLOUD_FORMAT: Format = Format::Rgba16Float;
 /// Bytes of the clouds' uniform: nine `vec4`s and four per layer.
 pub(crate) const CLOUD_UNIFORM_BYTES: u64 = (9 + 4 * MAX_CLOUD_LAYERS as u64) * 16;
+/// Bytes of a view's temporal uniform (ENV-16): two `vec4`s.
+pub(crate) const CLOUD_TEMPORAL_BYTES: u64 = 32;
+/// The format of a view's cloud distance history: the distance (r) and the reach of the march
+/// that made the texel (g).
+pub(crate) const CLOUD_HISTORY_AUX_FORMAT: Format = Format::Rg32Float;
+
+/// A view's temporal uniform: temporal on, last frame's history usable, the texel of each
+/// block marched this frame, and how far the clouds moved since last frame (x, z).
+pub(crate) fn cloud_temporal_bytes(
+    on: bool,
+    history: bool,
+    update: [u32; 2],
+    moved_m: [f32; 2],
+) -> [u8; CLOUD_TEMPORAL_BYTES as usize] {
+    let mut out = [0u8; CLOUD_TEMPORAL_BYTES as usize];
+    let words = [
+        u32::from(on),
+        u32::from(on && history),
+        update[0],
+        update[1],
+        moved_m[0].to_bits(),
+        moved_m[1].to_bits(),
+        0,
+        0,
+    ];
+    for (k, w) in words.iter().enumerate() {
+        out[k * 4..k * 4 + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    out
+}
 
 const TEXTURE_3D: BindingType = BindingType::SampledTexture {
     sample: SampleKind::Float { filterable: true },
@@ -188,7 +220,7 @@ struct CloudLayerGpu {
     // Weather cover scale, fixed cover (below 0: the weather's), the coverage and shape
     // noise's periods in metres.
     cover: vec4<f32>,
-    // The scene origin plus the drift in periods of the coverage noise (x, z) and of the
+    // The scene origin less the drift in periods of the coverage noise (x, z) and of the
     // shape noise (x, z), each reduced to one period.
     off_a: vec4<f32>,
     // The same for the detail noise (x, z); the detail noise's period; 0.
@@ -408,6 +440,34 @@ const CLOUD_VIEW_WGSL: &str = r#"
 @group(1) @binding(10) var cloud_out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(11) var dist_out: texture_storage_2d<r32float, write>;
 
+// ENV-16: the view's temporal state and its history pair.
+struct CloudTemporal {
+    // Temporal on, last frame's history usable, the texel of each block marched this frame.
+    flags: vec4<u32>,
+    // How far the clouds moved since last frame (x, z in metres).
+    moved: vec4<f32>,
+};
+@group(1) @binding(12) var<uniform> temporal: CloudTemporal;
+@group(1) @binding(13) var history_color: texture_2d<f32>;
+@group(1) @binding(14) var history_aux: texture_2d<f32>;
+@group(1) @binding(15) var history_color_out: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(16) var history_aux_out: texture_storage_2d<rg32float, write>;
+
+// cloud_history_at: last frame's image at continuous texel g, bilinear, held at the edge.
+fn cloud_history_at(g: vec2<f32>, n: vec2<i32>) -> vec4<f32> {
+    let g0 = floor(g);
+    let t = g - g0;
+    let i0 = vec2<i32>(g0);
+    let hi = n - vec2<i32>(1);
+    let a = textureLoad(history_color, clamp(i0, vec2<i32>(0), hi), 0);
+    let b = textureLoad(history_color, clamp(i0 + vec2<i32>(1, 0), vec2<i32>(0), hi), 0);
+    let c = textureLoad(history_color, clamp(i0 + vec2<i32>(0, 1), vec2<i32>(0), hi), 0);
+    let d = textureLoad(history_color, clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0), hi), 0);
+    let upper = a + (b - a) * t.x;
+    let lower = c + (d - c) * t.x;
+    return upper + (lower - upper) * t.y;
+}
+
 // The world direction through a render pixel (fractional).
 fn cloud_ray(px: vec2<f32>) -> vec3<f32> {
     let uv = px * u_view.viewport.zw;
@@ -508,6 +568,12 @@ fn cloud_jitter(p: vec2<u32>) -> f32 {
 
 @compute @workgroup_size(8, 8, 1)
 fn cs_clouds(@builtin(global_invocation_id) id: vec3<u32>) {
+    // The temporal state and last frame's camera are read before any invocation leaves or
+    // branches (a uniform load in a branch no lane takes faults on lavapipe; GEOM-27).
+    let tflags = temporal.flags;
+    let moved = temporal.moved.xy;
+    let prev_view_proj = u_view.prev_view_proj;
+    let viewport = u_view.viewport.xy;
     let size = textureDimensions(cloud_out);
     if (id.x >= size.x || id.y >= size.y) {
         return;
@@ -535,6 +601,35 @@ fn cs_clouds(@builtin(global_invocation_id) id: vec3<u32>) {
     let mu = dir.y;
     let k = max(1.0 - mu * mu, 0.0) / (2.0 * clouds.ambient_up.w);
     let jitter = cloud_jitter(id.xy);
+    // ENV-16: off the frame's texel of its block, keep last frame's clouds reprojected through
+    // last frame's camera and the wind, where they were marched to the same reach.
+    var march = true;
+    var kept = vec4<f32>(0.0);
+    var kept_aux = vec2<f32>(0.0);
+    if (tflags.y != 0u && any((id.xy % vec2<u32>(CLOUD_UPDATE_BLOCK)) != tflags.zw)) {
+        let n = vec2<i32>(size);
+        let d0 = textureLoad(history_aux, vec2<i32>(id.xy), 0).x;
+        let p = eye + dir * d0 - vec3<f32>(moved.x, 0.0, moved.y);
+        let clip = prev_view_proj * vec4<f32>(p, 1.0);
+        if (clip.w > 0.0) {
+            let ndc = clip.xy / clip.w;
+            let g = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * viewport / f32(div) - vec2<f32>(0.5);
+            if (all(g >= vec2<f32>(-0.5)) && all(g <= vec2<f32>(n) - vec2<f32>(0.5))) {
+                let near = floor(g + vec2<f32>(0.5));
+                var gs = g;
+                if (all(abs(g - near) < vec2<f32>(CLOUD_SNAP_TEXELS))) {
+                    gs = near;
+                }
+                let ni = clamp(vec2<i32>(floor(gs + vec2<f32>(0.5))), vec2<i32>(0), n - vec2<i32>(1));
+                let aux = textureLoad(history_aux, ni, 0).xy;
+                if (max(max_m, aux.y) <= CLOUD_REACH_RATIO * min(max_m, aux.y)) {
+                    kept = cloud_history_at(gs, n);
+                    kept_aux = aux;
+                    march = false;
+                }
+            }
+        }
+    }
     let l = clouds.light_dir.xyz;
     let cos_theta = dot(dir, l);
     let r_bottom_km = clouds.ambient_up.w * 0.001;
@@ -545,7 +640,7 @@ fn cs_clouds(@builtin(global_invocation_id) id: vec3<u32>) {
         let layer = clouds.layers[li];
         let s = cloud_span(h0, mu, k, layer.shape.x, layer.shape.x + layer.shape.y);
         let t1 = min(s.y, max_m);
-        if (t1 > s.x) {
+        if (march && t1 > s.x) {
             spans[count] = vec3<f32>(s.x, t1, f32(li));
             count = count + 1u;
         }
@@ -601,8 +696,19 @@ fn cs_clouds(@builtin(global_invocation_id) id: vec3<u32>) {
     if (dist_weight > 0.0) {
         dist = dist_sum / dist_weight;
     }
-    textureStore(cloud_out, vec2<i32>(id.xy), vec4<f32>(scattered, transmittance));
+    var color = vec4<f32>(scattered, transmittance);
+    var reach_m = max_m;
+    if (!march) {
+        color = kept;
+        dist = kept_aux.x;
+        reach_m = kept_aux.y;
+    }
+    textureStore(cloud_out, vec2<i32>(id.xy), color);
     textureStore(dist_out, vec2<i32>(id.xy), vec4<f32>(dist, 0.0, 0.0, 0.0));
+    if (tflags.x != 0u) {
+        textureStore(history_color_out, vec2<i32>(id.xy), color);
+        textureStore(history_aux_out, vec2<i32>(id.xy), vec4<f32>(dist, reach_m, 0.0, 0.0));
+    }
 }
 "#;
 
@@ -698,7 +804,8 @@ fn cloud_constants() -> String {
          const DETAIL_NOISE_SIZE: u32 = {}u;\nconst COVER_NOISE_SIZE: u32 = {}u;\n\
          const CLOUD_SHADOW_STEPS: u32 = {}u;\nconst CLOUD_ALBEDO: f32 = {:?};\n\
          const CLOUD_LIGHT_MARCH_M: f32 = {:?};\nconst CLOUD_MIN_TRANSMITTANCE: f32 = {:?};\n\
-         const CLOUD_MAX_NITS: f32 = {:?};\n{}",
+         const CLOUD_MAX_NITS: f32 = {:?};\nconst CLOUD_UPDATE_BLOCK: u32 = {}u;\n\
+         const CLOUD_REACH_RATIO: f32 = {:?};\nconst CLOUD_SNAP_TEXELS: f32 = {:?};\n{}",
         MAX_CLOUD_LAYERS,
         SHAPE_NOISE_SIZE,
         DETAIL_NOISE_SIZE,
@@ -708,6 +815,9 @@ fn cloud_constants() -> String {
         CLOUD_LIGHT_MARCH_M,
         CLOUD_MIN_TRANSMITTANCE,
         SUN_DISC_MAX_NITS,
+        c::CLOUD_UPDATE_BLOCK,
+        c::CLOUD_REACH_RATIO,
+        c::CLOUD_SNAP_TEXELS,
         c::wgsl_constants(),
     )
 }
@@ -776,7 +886,7 @@ pub(crate) fn cloud_uniform(frame: &CloudFrame, coverage: &CloudCoverage) -> Vec
                     CloudCover::Weather { scale } => (scale, -1.0),
                     CloudCover::Fixed(c) => (0.0, c),
                 };
-                let (dx, dz) = (o.x + frame.drift[0], o.z + frame.drift[1]);
+                let (dx, dz) = (o.x - frame.drift[0], o.z - frame.drift[1]);
                 let (cp, sp, dp) = (
                     layer.cover_period_m(),
                     layer.shape_period_m(),
@@ -832,6 +942,9 @@ pub(crate) struct CloudGpu {
     pub view_layout: BindGroupLayout,
     pub apply_pipeline: PipelineHandle,
     pub apply_layout: BindGroupLayout,
+    /// Stand-ins for a view's history pair while `r.env.cloud_temporal` is off: colour and
+    /// distance to read, colour and distance to write (never written: the flag is off).
+    pub no_history: [Texture; 4],
 }
 
 fn layout(
@@ -1012,6 +1125,11 @@ impl CloudGpu {
                 BindingType::DEPTH_2D,
                 storage(CLOUD_FORMAT, ViewDimension::D2),
                 storage(Format::R32Float, ViewDimension::D2),
+                BindingType::UniformBuffer,
+                BindingType::TEXTURE_2D_UNFILTERED,
+                BindingType::TEXTURE_2D_UNFILTERED,
+                storage(CLOUD_FORMAT, ViewDimension::D2),
+                storage(CLOUD_HISTORY_AUX_FORMAT, ViewDimension::D2),
             ],
         )?;
         let view_pipeline = compute(
@@ -1057,7 +1175,33 @@ impl CloudGpu {
         desc.layouts = vec![ctx.view_layout, apply_layout];
         let apply_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
 
+        let stand_in = |label: &str, format: Format, usage: TextureUsage| {
+            device.create_texture(&TextureDesc::d2(label, 1, 1, format, usage))
+        };
+        let no_history = [
+            stand_in(
+                "env.cloud_no_history",
+                CLOUD_FORMAT,
+                TextureUsage::SAMPLED,
+            )?,
+            stand_in(
+                "env.cloud_no_history_aux",
+                CLOUD_HISTORY_AUX_FORMAT,
+                TextureUsage::SAMPLED,
+            )?,
+            stand_in(
+                "env.cloud_no_history_out",
+                CLOUD_FORMAT,
+                TextureUsage::STORAGE,
+            )?,
+            stand_in(
+                "env.cloud_no_history_aux_out",
+                CLOUD_HISTORY_AUX_FORMAT,
+                TextureUsage::STORAGE,
+            )?,
+        ];
         Ok(Self {
+            no_history,
             uniform: device.create_buffer(&BufferDesc::new(
                 "env.clouds",
                 CLOUD_UNIFORM_BYTES,

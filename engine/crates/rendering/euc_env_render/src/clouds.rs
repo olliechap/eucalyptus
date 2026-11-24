@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 
 use euc_math::{Vec3, WorldPos};
+use euc_renderer::{Mat4Ext, View};
 use euc_weather::{WeatherGrid, WeatherState};
 
 use crate::atmosphere::{
@@ -536,6 +537,108 @@ pub fn cloud_jitter(x: u32, y: u32) -> f32 {
     v - v.floor()
 }
 
+// ---------------------------------------------------------------- temporal (ENV-16)
+
+/// Texels a side of the block in which the temporal march updates one texel a frame: a 4 × 4
+/// block, so 1/16 of the cloud image is marched each frame and the rest is reprojected.
+pub const CLOUD_UPDATE_BLOCK: u32 = 4;
+/// Frames before every texel of a block has been marched once.
+pub const CLOUD_UPDATE_FRAMES: u64 = (CLOUD_UPDATE_BLOCK * CLOUD_UPDATE_BLOCK) as u64;
+/// A texel keeps its history only where last frame's march reached within this factor of
+/// this frame's (the farthest surface under it moved less than 2%).
+pub const CLOUD_REACH_RATIO: f32 = 1.02;
+/// A reprojected point within this many texels of a texel's centre (each axis) reads that
+/// texel alone, so a still camera keeps its history exactly.
+pub const CLOUD_SNAP_TEXELS: f32 = 0.01;
+
+/// The texel of each [`CLOUD_UPDATE_BLOCK`] block that frame `frame` marches: a 4 × 4 Bayer
+/// order, so consecutive frames fall far apart and every texel comes round once in
+/// [`CLOUD_UPDATE_FRAMES`] frames.
+pub fn cloud_update_texel(frame: u64) -> [u32; 2] {
+    const ORDER: [[u32; 2]; 16] = [
+        [0, 0],
+        [2, 2],
+        [2, 0],
+        [0, 2],
+        [1, 1],
+        [3, 3],
+        [3, 1],
+        [1, 3],
+        [1, 0],
+        [3, 2],
+        [3, 0],
+        [1, 2],
+        [0, 1],
+        [2, 3],
+        [2, 1],
+        [0, 3],
+    ];
+    ORDER[(frame % CLOUD_UPDATE_FRAMES) as usize]
+}
+
+/// Where `p` (relative to the eye of `view`) lies in `view`'s cloud image, marched at
+/// `1 / div` of the view and `size` texels: continuous texel coordinates with centres at whole
+/// numbers. None behind the eye or outside the image (more than half a texel past an edge).
+/// The march's twin of `cs_clouds`'s reprojection through last frame's camera.
+pub fn cloud_texel_coord(view: &View, p: Vec3, div: u32, size: [u32; 2]) -> Option<[f32; 2]> {
+    let clip = view.view_proj(view.position).clip_point(p);
+    let w = clip[3];
+    if w <= 0.0 || !w.is_finite() {
+        return None;
+    }
+    let div = div.max(1) as f32;
+    let px = (clip[0] / w * 0.5 + 0.5) * view.width as f32;
+    let py = (0.5 - clip[1] / w * 0.5) * view.height as f32;
+    let g = [px / div - 0.5, py / div - 0.5];
+    let inside = (0..2).all(|a| g[a] >= -0.5 && g[a] <= size[a] as f32 - 0.5);
+    inside.then_some(g)
+}
+
+/// `g` moved to the texel centre it is within [`CLOUD_SNAP_TEXELS`] of, each axis.
+pub fn cloud_snap(g: [f32; 2]) -> [f32; 2] {
+    let near = g.map(|v| (v + 0.5).floor());
+    if (0..2).all(|a| (g[a] - near[a]).abs() < CLOUD_SNAP_TEXELS) {
+        near
+    } else {
+        g
+    }
+}
+
+/// The nearest texel of a `size` image to `g`, held at the edge.
+pub fn cloud_nearest(g: [f32; 2], size: [u32; 2]) -> [u32; 2] {
+    let n = |v: f32, s: u32| ((v + 0.5).floor().max(0.0) as u32).min(s.max(1) - 1);
+    [n(g[0], size[0]), n(g[1], size[1])]
+}
+
+/// Last frame's cloud image (`history`, row-major, `size` texels) at `g`, bilinear between
+/// texel centres and held at the edge, after [`cloud_snap`]: what `cs_clouds` keeps for a
+/// texel it does not march.
+pub fn cloud_history_at(history: &[[f32; 4]], size: [u32; 2], g: [f32; 2]) -> [f32; 4] {
+    let g = cloud_snap(g);
+    let (w, h) = (size[0].max(1) as i32, size[1].max(1) as i32);
+    let g0 = [g[0].floor(), g[1].floor()];
+    let t = [g[0] - g0[0], g[1] - g0[1]];
+    let at = |x: i32, y: i32| history[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+    let (x0, y0) = (g0[0] as i32, g0[1] as i32);
+    let (a, b, c, d) = (
+        at(x0, y0),
+        at(x0 + 1, y0),
+        at(x0, y0 + 1),
+        at(x0 + 1, y0 + 1),
+    );
+    std::array::from_fn(|k| {
+        let upper = a[k] + (b[k] - a[k]) * t[0];
+        let lower = c[k] + (d[k] - c[k]) * t[0];
+        upper + (lower - upper) * t[1]
+    })
+}
+
+/// Whether a texel's history, marched to `then_m`, still holds for a march to `now_m`: the
+/// two reaches within [`CLOUD_REACH_RATIO`] of each other.
+pub fn cloud_reach_matches(now_m: f32, then_m: f32) -> bool {
+    now_m.max(then_m) <= CLOUD_REACH_RATIO * now_m.min(then_m)
+}
+
 // ---------------------------------------------------------------- lighting
 
 /// The single-scattering albedo of cloud droplets.
@@ -815,8 +918,8 @@ impl CloudTwin {
     fn periods(&self, x_m: f64, z_m: f64, period_m: f32) -> (f32, f32) {
         let p = f64::from(period_m);
         (
-            ((x_m + self.drift[0]) / p).rem_euclid(1.0) as f32,
-            ((z_m + self.drift[1]) / p).rem_euclid(1.0) as f32,
+            ((x_m - self.drift[0]) / p).rem_euclid(1.0) as f32,
+            ((z_m - self.drift[1]) / p).rem_euclid(1.0) as f32,
         )
     }
 

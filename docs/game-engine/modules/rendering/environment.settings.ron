@@ -88,6 +88,23 @@
             spec: "How it works",
         ),
         (
+            // The spec's 1/16 checkerboard ("Volumetric clouds"); on at every tier because it is
+            // the cheaper path (ENV-16).
+            key: "r.env.cloud_temporal",
+            name: "Temporal clouds",
+            help: "Marches one cloud pixel in 16 each frame and moves the rest with the camera and the wind from the last frames, so clouds cost a sixteenth as much. Off marches every pixel every frame.",
+            section: "Clouds",
+            kind: Toggle,
+            default: true,
+            tiers: (low: true, medium: true, high: true, ultra: true),
+            scope: Game,
+            player: Machine,
+            cost: [Gpu, Vram],
+            phase: 4,
+            live: true,
+            spec: "Volumetric clouds",
+        ),
+        (
             // 64 at High is the spec's value. Low, Medium and Ultra were chosen here.
             key: "r.env.fog_slices",
             name: "Volumetric fog quality",
