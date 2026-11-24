@@ -949,7 +949,10 @@ impl GpuScene {
         Ok(())
     }
 
-    /// Moves an instance with no motion: previous and current transforms both change.
+    /// Moves an instance with no motion: previous and current transforms both change. A
+    /// skinned instance's previous joint palette becomes its current one too, so a teleport
+    /// made after this frame's [`set_skin`](Self::set_skin) is no motion for the joints either
+    /// (a respawn that resets the animation, REND-28).
     pub fn teleport(
         &mut self,
         id: InstanceId,
@@ -960,6 +963,11 @@ impl GpuScene {
         self.set_transform(id, position, rotation, scale)?;
         let instance = self.full_mut(self.slot_or_err(id)?);
         instance.previous = instance.current;
+        if let Some((offset, n)) = instance.skin {
+            let range = offset as usize..(offset + n) as usize;
+            self.prev_palette[range.clone()].copy_from_slice(&self.palette[range]);
+            self.palette_dirty = true;
+        }
         Ok(())
     }
 
@@ -1278,6 +1286,19 @@ impl GpuScene {
     pub fn transform(&self, id: InstanceId) -> Option<Mat4> {
         let slot = self.slot(id)?;
         Some(self.matrix(&self.unpacked(slot)?.current))
+    }
+
+    /// World-from-model matrix of an instance at the end of the last frame, relative to the
+    /// origin: the previous transform motion vectors are taken from. It equals
+    /// [`transform`](Self::transform) for an instance that has not moved this frame, or was
+    /// spawned or teleported.
+    pub fn previous_transform(&self, id: InstanceId) -> Option<Mat4> {
+        let slot = self.slot(id)?;
+        match self.full_at(slot) {
+            Some(instance) => Some(self.matrix(&instance.previous)),
+            // A compact static instance never moves.
+            None => Some(self.matrix(&self.unpacked(slot)?.current)),
+        }
     }
 
     /// World bounding sphere of an instance, relative to the origin.
@@ -1996,6 +2017,56 @@ mod tests {
         // Slots 10..=12 coalesce (11 rides along) and 80 is its own range.
         assert_eq!((stats.uploaded_slots, stats.upload_ranges), (4, 4));
         assert_eq!(read(&device, &mut scene, 80).previous[3], 500.0);
+    }
+
+    #[test]
+    fn a_teleport_is_no_motion_for_the_instance_or_its_joints() {
+        let Some((device, mut scene, geometry)) = scene() else {
+            return;
+        };
+        let a = scene.spawn(InstanceDesc::new(geometry, at(1.0))).unwrap();
+        // A spawn is no motion.
+        assert_eq!(scene.previous_transform(a), scene.transform(a));
+        let bent = |x: f32| [Mat4::from_translation(Vec3::new(x, 0.0, 0.0)); 2];
+        scene.set_skin(a, &bent(0.0)).unwrap();
+        scene.upload(&device).unwrap();
+        scene.end_frame();
+        // A move keeps last frame's place, and a new pose last frame's joints.
+        scene
+            .set_transform(a, at(2.0), Quat::IDENTITY, Vec3::ONE)
+            .unwrap();
+        scene.set_skin(a, &bent(0.5)).unwrap();
+        let moved = scene.previous_transform(a).unwrap();
+        assert_eq!(moved.cols[3].x, 1.0);
+        assert_eq!(scene.transform(a).unwrap().cols[3].x, 2.0);
+        let (offset, n) = scene.full_at(scene.slot(a).unwrap()).unwrap().skin.unwrap();
+        let range = offset as usize..(offset + n) as usize;
+        assert_ne!(
+            scene.prev_palette[range.clone()],
+            scene.palette[range.clone()]
+        );
+        scene.upload(&device).unwrap();
+        scene.end_frame();
+        // A teleport after this frame's pose: no motion for either.
+        scene.set_skin(a, &bent(1.0)).unwrap();
+        scene
+            .teleport(a, at(900.0), Quat::IDENTITY, Vec3::ONE)
+            .unwrap();
+        assert_eq!(scene.previous_transform(a), scene.transform(a));
+        assert_eq!(
+            scene.prev_palette[range.clone()],
+            scene.palette[range.clone()]
+        );
+        scene.upload(&device).unwrap();
+        let gpu = read(&device, &mut scene, 0);
+        assert_eq!((gpu.transform[3], gpu.previous[3]), (900.0, 900.0));
+        scene.end_frame();
+        // The next move has the teleport's place as its previous one.
+        scene
+            .set_transform(a, at(901.0), Quat::IDENTITY, Vec3::ONE)
+            .unwrap();
+        assert_eq!(scene.previous_transform(a).unwrap().cols[3].x, 900.0);
+        assert_eq!(scene.transform(a).unwrap().cols[3].x, 901.0);
     }
 
     #[test]
