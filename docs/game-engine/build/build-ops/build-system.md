@@ -639,7 +639,7 @@ is unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | BUILD-08 | todo |
+| P4m | S | BUILD-08 | review |
 
 Filed from reviews/onln16-pr428-review.md (evidence rule, 4). `xtask ci` runs with whatever
 debug setting the environment gives it, and a container that cannot fit a debug-on build runs
@@ -657,6 +657,13 @@ approved adding exactly this one step when this WP brings it.
 success and on failure; the report names the debug setting.
 
 **Done when.** `cargo test -p xtask -p euc_build`; `cargo run -p xtask -- ci`.
+
+**Built (review).**
+- **The step.** `engine/ci/pre-merge.ron` gains `test with debug info`, `Xtask(["debug-test"])`, right after `test`. `xtask debug-test` (`xtask/src/debug_test.rs`) runs `cargo test -p` over `euc_build::DEBUG_SENSITIVE_CRATES` (`euc_package`, `euc_diagnostics`, `euc_platform`, `euc_telemetry`, `euc_anticheat_integrity`). It removes every `CARGO_PROFILE_*` variable from the child's environment and sets `CARGO_TARGET_DIR` to `<target>/ci-debug`. `run_and_clean` deletes that directory whether the tests passed or failed, and a directory it cannot delete fails the step.
+- **The report.** `CiReport` gains `debug` (`#[serde(default)]`, so older reports still read). `xtask ci` prints it first and writes it in the report: `euc_build::debug_setting` gives `debug: CARGO_PROFILE_DEV_DEBUG=<v> CARGO_PROFILE_TEST_DEBUG=<v>` (with `unset` for one not set), or `debug: profile defaults`.
+- **Tests.** `the_debug_sensitive_crates_are_the_build_specs`, `the_debug_line_names_the_main_runs_setting` and `the_report_carries_the_debug_line` (`euc_build`). `the_target_directory_goes_on_success`, `the_target_directory_goes_on_failure` and `the_command_tests_the_listed_crates_without_profile_overrides` (`xtask`). The pipeline test lists the new step.
+- **Measured.** In a container, the step took 185 s and peaked at 4.7 GB, then the directory was gone; every test passed with debug info on.
+- **Protected.** The `engine/ci` edit is this one step: approved by qa-lead (Ollie) 2026-11-24, thread message cmsg_01LTfZgig7JEGHXLqUk7Vi144sZdPmVGqQ7dnecJ6UQ1Nf (and decision card cmsg_01LTfZgig7JEGHXLqUk7Vi14Fh4ZmPe6yT53vfDPEf82hc).
 
 ### BUILD-21 The side check reads every dependency form
 
@@ -776,7 +783,7 @@ different layers, in one place (`LayerMap::load` or a `LayerMap::check`) that bo
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B5.2). A title grep cannot
 guard the engine without writing the titles into it, so an `xtask` check in `ci` refuses the shapes
@@ -792,6 +799,14 @@ neutral name with a space.
 **Tests.** Each refused shape, in a fixture tree, fails the check with its path.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md); README rules 2 and 3.
+
+**Built (review).** `xtask/src/content.rs`, run by `xtask check-deps` (the ci "layer check" step) as the content check over `git ls-files --cached --others --exclude-standard`, so an uncommitted file is caught too; outside a checkout it walks the tree, leaving out `.git` and `target`. It refuses, naming each path:
+- a `Cargo.toml` under `engine/crates` whose `[package]` name does not start with `euc_`, unless a folder on its path is `fixtures`;
+- any file under `engine/games/`, `games/` or `docs/game/`, and any file named `game.ron`;
+- a file under `engine/content/` that [`engine/content/manifest.ron`](../../../../engine/content/manifest.ron) does not list with a non-empty origin (a path ending in `/` covers a folder), and a manifest entry that matches no file;
+- a file with an image, audio, font, model or archive extension (case-insensitive) outside `engine/content/` and `engine/licence_texts/` that no entry of [`engine/asset-allowlist.ron`](../../../../engine/asset-allowlist.ron) (globs, `*` within a folder and `**` across) covers with a reason, and an entry with no reason or that matches nothing.
+
+The manifest lists the Ubuntu font and its licence, the sample box, the locomotion graph and the sample world; the allowlist has the renderers' test goldens and `euc_io`'s version 1 package fixture. `euc_package/src/manifest.rs`'s bad-name test value is now `"sample name"`. Tests in `content.rs`, each on a fixture tree built in a temporary folder: a clean tree passes; a non-`euc_` crate fails and a fixture crate does not; each game folder and a `game.ron` fail; unlisted content, content listed with an empty origin and a stale entry fail; five binary assets in other places fail; an allowlist entry with no reason or no match fails; the glob rules; and the repository itself passes.
 
 ### BUILD-27 `ci ok` names a non-default pipeline
 

@@ -18,6 +18,8 @@ pub mod denoise;
 pub mod emitters;
 mod feature;
 mod gpu;
+pub mod lightmap;
+mod lightmap_pass;
 pub mod lights;
 pub mod ltc;
 #[cfg(feature = "reference")]
@@ -47,9 +49,13 @@ pub use feature::{
     LightingDebug, LightingExtract, LightingFeature, LightingHandle, LightingStats, SkyCubemap,
     SunOcclusion, SunState,
 };
+pub use lightmap::{Lightmap, LightmapId, LightmapReceiver};
+pub use lightmap_pass::LIGHTMAP_TARGET;
 pub use lights::{GpuLight, LightKey, LightList};
 pub use probes::{bake_probes, ProbeBakeDesc, ProbeVolume, ShL2};
-pub use settings::{AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod};
+pub use settings::{
+    AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod,
+};
 pub use shadow::cascade_splits;
 pub use volume::{ShL1, VolumeData, VolumeGrid, VOLUME_PASS};
 
@@ -101,6 +107,9 @@ pub enum LightingError {
     Capture(String),
     #[error("bad emitter: {0}")]
     BadEmitter(String),
+    /// Bytes or an atlas that are not a sound cooked lightmap (LGT-21).
+    #[error("bad lightmap: {0}")]
+    BadLightmap(String),
     #[error(transparent)]
     Render(#[from] euc_renderer::RenderError),
     #[error(transparent)]

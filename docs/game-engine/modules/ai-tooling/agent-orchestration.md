@@ -54,6 +54,8 @@
 
 **Done (gate evasion paths, AGENT-18, review).** Approval gates see code reached through `#[path]` and `include!`, cover the gate map and the people file, survive deep or huge source without aborting, fail closed on a half-removed workspace, and require the reviewed diff, not only its gates, at done.
 
+**Done (misplaced provenance trailers, AGENT-17, review).** `read_trailers` reports a block of `Task:`, `Harness:` and `Gates:` lines in a paragraph before the message's last (at least two of the keys, every line a trailer) as misplaced, so `xtask provenance verify` fails it instead of reporting "no provenance". The agent guidance puts the trailers in the last paragraph with `Co-Authored-By`.
+
 **Still to do.** The merge queue, post-merge rollback, and the orchestrator writing provenance trailers itself (they are read and checked, not written). A rule that every commit carries trailers waits for a person. Links to a task from collaboration (studio) changelist review, in the studio's repository. Content agents for terrain, foliage, splines and procgen, when the world editor has those tools. This crate does not call a model or use the network; a harness it starts does, in the person's own terminal (README D13).
 
 ## Purpose and scope

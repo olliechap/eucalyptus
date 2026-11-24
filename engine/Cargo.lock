@@ -1542,6 +1542,7 @@ name = "euc_lighting"
 version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
+ "euc_asset_format",
  "euc_ecs",
  "euc_geometry",
  "euc_geometry_build",
@@ -1567,6 +1568,8 @@ dependencies = [
  "euc_ddc",
  "euc_lighting",
  "euc_math",
+ "euc_renderer",
+ "euc_rhi",
  "thiserror 2.0.21",
 ]
 
@@ -6643,6 +6646,8 @@ dependencies = [
  "prost-build",
  "prost-types",
  "protox",
+ "ron",
+ "serde",
  "serde_json",
  "tonic-prost-build",
 ]

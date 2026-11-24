@@ -466,7 +466,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | BEH-07 | todo |
+| P4m | XS | BEH-07 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BEH-07 ruling (`reviews/done-sweep/batch12-ruling-b.md` B9 to B14). `bot_soak_ten_minutes`
 (`euc_gameplay_weapons/tests/arena.rs`) is `#[ignore]`d and no ci step or nightly gate runs it
@@ -476,6 +476,8 @@ gate in release.
 **Tests.** The nightly gate lists the soak, and a run records its result.
 
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (combat bots).
+
+**Built (review).** `verify/gates/engine.ron` gains `gate.bot_soak` (kind `Soak`, Nightly and Release, owner qa-lead, 1,800 s): `cargo test --release -p euc_gameplay_weapons --test arena -- --ignored bot_soak_ten_minutes --exact`. `engine/ci/nightly.ron` already runs every Nightly gate, so the nightly pipeline runs it and its report records the result. The gate file is protected: the entry is in its own commit, qa-lead approved by Ollie, 2026-11-24, decision card cmsg_01LTfZgig7JEGHXLqUk7Vi143H3biKi9RJ28LMJDAfZkZq. Measured here on 2026-11-24: the release build takes about 2 minutes and the soak 6.4 s, and it passes. `euc_verify/tests/nightly_gates.rs`: `the_nightly_gates_run_the_bot_soak` loads the repository's gates and checks the soak gate runs at Nightly and Release and not pre-merge, names the arena test, and that the test is still `#[ignore]`d; `a_bot_soak_run_records_its_result` runs that gate through `GateRunner` with its command swapped for one that exits 0 and then 1, and the report records Pass and then Fail for `gate.bot_soak`.
 
 ### BEH-22 Bound the brain transition log
 

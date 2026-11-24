@@ -460,6 +460,22 @@ What worked, and what cost time:
   (`ci-logs/netc27-stale-repro.log`). `xtask ci` refuses a target directory another checkout ran
   it in (`--shared-target` overrides); a plain `cargo test` is not checked.
 - **Never name a model** in commit messages or pull request bodies.
+- **Provenance trailers go in the last paragraph.** When a commit carries `Task:`, `Harness:` or
+  `Gates:`, put them in the message's final paragraph, together with `Co-Authored-By` and any other
+  attribution lines, with no blank line between them. Git and `read_trailers` read only the last
+  paragraph, so a block above the attribution paragraph is not provenance, and
+  `xtask provenance verify` reports it as misplaced (AGENT-17):
+
+  ```text
+  NET-12 Resend on a lost ack
+
+  Why the change was made.
+
+  Task: NET-12
+  Harness: claude-code
+  Gates: ci
+  Co-Authored-By: ...
+  ```
 
 ## Not built yet
 

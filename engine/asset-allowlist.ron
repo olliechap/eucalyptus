@@ -1,0 +1,10 @@
+// Binary asset files (image, audio, font, model or archive) allowed outside engine/content/ and
+// engine/licence_texts/, each with why it is in the engine (BUILD-26). `xtask check-deps` fails
+// any other, an entry with no reason, and an entry that matches nothing. Paths are from the
+// repository root; `*` matches within one folder and `**` across folders.
+(
+    allow: [
+        (path: "engine/crates/*/*/tests/goldens/*.png", why: "Golden images the engine's own renderers draw in its tests, compared pixel by pixel"),
+        (path: "engine/crates/assets/euc_io/tests/fixtures/v1.mpak", why: "A version 1 package the I/O tests read, so older packages keep loading"),
+    ],
+)

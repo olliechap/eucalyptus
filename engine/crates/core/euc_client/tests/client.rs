@@ -155,6 +155,21 @@ fn a_2d_client_draws_the_pixel_canvas_and_has_no_3d_features() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The last frame ran every canvas pass after the last post pass and before the UI's pass. The
+/// canvas is at its own insertion point (REND-23), so this holds whatever order the features
+/// were added in.
+fn canvas_draws_between_post_and_ui(client: &Client) {
+    let passes = &client.renderer.last_report().passes;
+    let last = |f: &dyn Fn(&str) -> bool| passes.iter().rposition(|p| f(p));
+    let first = |f: &dyn Fn(&str) -> bool| passes.iter().position(|p| f(p));
+    let is_canvas = |p: &str| p.contains("renderer.canvas2d");
+    let post = last(&|p| p.contains("/post.")).expect("a post pass");
+    let ui =
+        first(&|p| p.ends_with(&format!("/{}", euc_ui::UiFeature::NAME))).expect("the UI pass");
+    let (start, end) = (first(&is_canvas).unwrap(), last(&is_canvas).unwrap());
+    assert!(post < start && end < ui, "{passes:?}");
+}
+
 #[test]
 fn a_client_with_both_draws_the_canvas_over_the_world_or_instead_of_it() {
     use euc_renderer::{CanvasFrame, CanvasQuad};
@@ -168,10 +183,6 @@ fn a_client_with_both_draws_the_canvas_over_the_world_or_instead_of_it() {
     for name in FEATURES_WORLD_2D {
         assert!(names.contains(&name), "{name} in {names:?}");
     }
-    // The canvas draws after post and before the UI.
-    let at = |name: &str| names.iter().position(|n| *n == name).unwrap();
-    assert!(at(euc_post::PostFeature::NAME) < at(euc_renderer::Canvas2dFeature::NAME));
-    assert!(at(euc_renderer::Canvas2dFeature::NAME) < at(euc_ui::UiFeature::NAME));
     assert!(client.features.world().is_ok() && client.features.canvas().is_ok());
     let canvas = client.features.canvas().unwrap().clone();
     let red = canvas.add_texture(1, 1, vec![255, 0, 0, 255]).unwrap();
@@ -185,6 +196,8 @@ fn a_client_with_both_draws_the_canvas_over_the_world_or_instead_of_it() {
     frame.push(CanvasQuad::new(red, [0, 0, 1, 1], [0, 0]).sized([16, 16]));
     canvas.submit(frame);
     client.render(&EmptyScene::camera(0.0), None).unwrap();
+    // The canvas draws after post and before the UI, by its insertion point (REND-23).
+    canvas_draws_between_post_and_ui(&client);
     let (w, _, rgba) = client.capture().unwrap();
     assert_eq!(px(&rgba, w, 4, 4), [255, 0, 0]);
     let sky = px(&rgba, w, 120, 4);
@@ -226,19 +239,11 @@ fn canvas_overlay_survives_recovery_over_the_world() {
         .simulate_loss("driver reset (test)");
     client.render(&camera, None).unwrap();
     assert!(client.take_device_lost().is_some());
-    // The new canvas still builds after post and before the UI, as an overlay must.
-    let names: Vec<&str> = client
-        .renderer
-        .features()
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
-    let at = |name: &str| names.iter().position(|n| *n == name).unwrap();
-    assert!(at(euc_post::PostFeature::NAME) < at(euc_renderer::Canvas2dFeature::NAME));
-    assert!(at(euc_renderer::Canvas2dFeature::NAME) < at(euc_ui::UiFeature::NAME));
     // The world reloads its own content after a loss; the canvas restores itself.
     let _scene = EmptyScene::new(&mut client).unwrap();
     client.render(&camera, None).unwrap();
+    // The new canvas still draws after post and before the UI, as an overlay must.
+    canvas_draws_between_post_and_ui(&client);
     assert_eq!(px(&client, 4, 4), [255, 0, 0]);
     let sky = px(&client, 120, 4);
     assert!(
