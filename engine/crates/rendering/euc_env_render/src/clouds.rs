@@ -577,6 +577,29 @@ pub fn cloud_update_texel(frame: u64) -> [u32; 2] {
     ORDER[(frame % CLOUD_UPDATE_FRAMES) as usize]
 }
 
+/// Texels a side of the block of which the flat mode refreshes one texel a frame (ENV-23): the
+/// cached cloud layer and the held shadow map are marched a sixty-fourth a frame.
+pub const CLOUD_FLAT_BLOCK: u32 = 8;
+
+/// The texel of each `block` × `block` block that frame `frame` updates: a Bayer order over
+/// `block²` frames, `block` a power of two from 1 to 8. Block 4 is [`cloud_update_texel`];
+/// block 8 visits the four 4 × 4 orders in turn, each a texel of every 2 × 2 cell.
+pub fn cloud_update_texel_in(frame: u64, block: u32) -> [u32; 2] {
+    match block {
+        0 | 1 => [0, 0],
+        2 => {
+            const ORDER: [[u32; 2]; 4] = [[0, 0], [1, 1], [1, 0], [0, 1]];
+            ORDER[(frame % 4) as usize]
+        }
+        4 => cloud_update_texel(frame),
+        _ => {
+            let coarse = cloud_update_texel(frame);
+            let fine = cloud_update_texel_in((frame / 16) % 4, 2);
+            [coarse[0] * 2 + fine[0], coarse[1] * 2 + fine[1]]
+        }
+    }
+}
+
 /// Where `p` (relative to the eye of `view`) lies in `view`'s cloud image, marched at
 /// `1 / div` of the view and `size` texels: continuous texel coordinates with centres at whole
 /// numbers. None behind the eye or outside the image (more than half a texel past an edge).
@@ -1197,6 +1220,10 @@ pub fn density_from(d0: f32, shape: [f32; 2], detail: f32, rain_mm_per_h: f32) -
     d * (1.0 + RAIN_THICKENS * rain)
 }
 
+/// A held shadow map (ENV-23) is made again once the light turns more than this (as a cosine:
+/// half a degree).
+pub const CLOUD_FLAT_LIGHT_COS: f32 = 0.999_962;
+
 /// Where the shadow map lies: a square of `extent_m` on the plane at the lowest base, centred
 /// where the light's ray through the eye crosses that plane, snapped to whole texels so it does
 /// not crawl; made along `to_light` (its y at least [`CLOUD_MIN_LIGHT_Y`]).
@@ -1247,6 +1274,21 @@ impl CloudShadowFrame {
             plane_m: shell.0,
             depth_m: (shell.1 - shell.0).max(1.0),
         }
+    }
+
+    /// Whether a map made for `self` still serves the frame `now` in the flat mode (ENV-23):
+    /// the same size and plane, the light within [`CLOUD_FLAT_LIGHT_COS`], and `now`'s centre
+    /// within an eighth of the extent of `self`'s, so the eye stays well inside the map.
+    pub fn holds(&self, now: &CloudShadowFrame) -> bool {
+        let reach = f64::from(self.extent_m) / 8.0;
+        self.size == now.size
+            && self.extent_m == now.extent_m
+            && self.plane_m == now.plane_m
+            && self.depth_m == now.depth_m
+            && self.centre.0.y == now.centre.0.y
+            && self.to_light.dot(now.to_light) >= CLOUD_FLAT_LIGHT_COS
+            && (self.centre.0.x - now.centre.0.x).abs() <= reach
+            && (self.centre.0.z - now.centre.0.z).abs() <= reach
     }
 
     /// Lighting's [`euc_lighting::SunOcclusion`] for the map `texture` made for this frame.
@@ -1809,5 +1851,60 @@ mod tests {
             assert!((got[c] - want).abs() <= 1e-4 * want, "{got:?}");
             assert!(t_air[c] > 0.9 && t_air[c] < 1.0, "{t_air:?}");
         }
+    }
+
+    #[test]
+    fn the_eight_by_eight_order_visits_every_texel_once_and_nests_the_four_by_four() {
+        for frame in 0..16 {
+            assert_eq!(cloud_update_texel_in(frame, 4), cloud_update_texel(frame));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut last = cloud_update_texel_in(63, 8);
+        for frame in 0..64 {
+            let t = cloud_update_texel_in(frame, 8);
+            assert!(t[0] < 8 && t[1] < 8, "{t:?}");
+            assert!(seen.insert(t), "{t:?} twice");
+            // Never the texel next to the last one.
+            let (dx, dy) = (t[0].abs_diff(last[0]), t[1].abs_diff(last[1]));
+            assert!(dx.max(dy) > 1, "{last:?} then {t:?}");
+            // The first sixteen frames take one texel of every 2 × 2 cell.
+            if frame < 16 {
+                assert_eq!([t[0] % 2, t[1] % 2], [0, 0]);
+            }
+            last = t;
+        }
+        assert_eq!(cloud_update_texel_in(64, 8), cloud_update_texel_in(0, 8));
+    }
+
+    #[test]
+    fn a_held_shadow_frame_serves_until_the_eye_or_the_light_moves_on() {
+        let light = Vec3::new(0.3, 0.8, 0.2).normalize_or_zero();
+        let at = |x: f64, z: f64, l: Vec3| {
+            CloudShadowFrame::new(
+                WorldPos(euc_math::DVec3::new(x, 10.0, z)),
+                0.0,
+                (1_500.0, 3_000.0),
+                l,
+                1_024,
+            )
+        };
+        let held = at(0.0, 0.0, light);
+        assert!(held.holds(&held));
+        assert!(held.holds(&at(3_000.0, -3_000.0, light)));
+        assert!(!held.holds(&at(4_500.0, 0.0, light)));
+        assert!(!held.holds(&at(0.0, -4_500.0, light)));
+        let turned = |deg: f32| {
+            let r = deg.to_radians();
+            Vec3::new(
+                light.x * r.cos() - light.z * r.sin(),
+                light.y,
+                light.x * r.sin() + light.z * r.cos(),
+            )
+        };
+        assert!(held.holds(&at(0.0, 0.0, turned(0.2))));
+        assert!(!held.holds(&at(0.0, 0.0, turned(3.0))));
+        let mut bigger = at(0.0, 0.0, light);
+        bigger.size = 2_048;
+        assert!(!held.holds(&bigger));
     }
 }

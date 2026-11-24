@@ -24,6 +24,7 @@
             cost: [Gpu],
             phase: 4,
             spec: "Risks and open questions",
+            live: true,
         ),
         (
             // 64 at High is the spec's value. Low, Medium and Ultra were chosen here.
