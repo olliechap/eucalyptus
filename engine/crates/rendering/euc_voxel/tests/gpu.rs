@@ -39,8 +39,9 @@ fn chunk_geometries_swap_and_free() {
                 (None, None) => {}
             }
             if let Some(old) = swap.retired {
+                let id = old.geometry;
                 old.remove(r);
-                assert!(r.scene().meshes().geometry(old.geometry).is_none());
+                assert!(r.scene().meshes().geometry(id).is_none());
             }
         }
     };

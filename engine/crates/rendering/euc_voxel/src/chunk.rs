@@ -7,6 +7,11 @@
 //! chunks close together exactly as the whole field's mesh does. Each chunk also keeps, for every
 //! pixel an edit changed, what the field held before, so its edits read back as a small
 //! reflected value ([`ChunkEdits`]) a world-partition cell delta or a save can hold.
+//!
+//! With LOD levels ([`VoxelChunks::with_lods`]) every chunk instead closes on its own: it is
+//! meshed as if everything outside it were a hole, so it stands a wall from its tops to 0 on
+//! every side. Neighbouring chunks drawn at any two levels then show no crack between them, and a
+//! chunk's meshes depend on its own pixels only (see `chunk_lod.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,13 +20,18 @@ use euc_reflect::Reflect;
 use euc_renderer::{GeometryId, MeshData, Renderer};
 
 use crate::edit::{EditReceipt, VoxelEdit};
-use crate::mesh::window_mesh;
-use crate::{upload, HeightField, UvMap, VoxelError, VoxelGeometry, VoxelParams};
+use crate::lod::upload_levels;
+use crate::mesh::{heightfield_mesh, window_mesh};
+use crate::{HeightField, UvMap, VoxelError, VoxelLodGeometry, VoxelParams};
 
 /// `voxel.chunk_size`: see [`ChunkParams::chunk_size`].
 pub const CHUNK_SIZE: &str = "voxel.chunk_size";
 /// `voxel.rebuild_columns`: see [`ChunkParams::rebuild_columns`].
 pub const REBUILD_COLUMNS: &str = "voxel.rebuild_columns";
+/// `voxel.chunk_lods`: see [`ChunkParams::lod_levels`].
+pub const CHUNK_LODS: &str = "voxel.chunk_lods";
+/// The most coarse levels a chunk has: with the fine mesh, the renderer's `MAX_LODS`.
+pub const MAX_CHUNK_LODS: u32 = 3;
 
 /// A chunk by its column and row. Chunks order row by row, then by column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -42,16 +52,20 @@ pub struct ChunkParams {
     /// `voxel.chunk_size`: pixels a side per chunk.
     pub chunk_size: u32,
     /// `voxel.rebuild_columns`: columns (pixels) meshed again per frame at most; one chunk is
-    /// always rebuilt, however large.
+    /// always rebuilt, however large. A chunk with LODs costs every level's columns.
     pub rebuild_columns: u32,
+    /// `voxel.chunk_lods`: coarse levels per chunk, at blocks of 2, 4 and 8 pixels; 0 keeps
+    /// VOX-05's chunks, which share their side walls and have one level.
+    pub lod_levels: u32,
 }
 
 impl Default for ChunkParams {
-    /// 32-pixel chunks, four of them a frame.
+    /// 32-pixel chunks with 2x2 and 4x4 levels; 4,096 columns a frame (three such chunks).
     fn default() -> Self {
         Self {
             chunk_size: 32,
             rebuild_columns: 4096,
+            lod_levels: 2,
         }
     }
 }
@@ -71,6 +85,10 @@ impl ChunkParams {
             }),
             REBUILD_COLUMNS => int(64, 1 << 20).is_some_and(|v| {
                 self.rebuild_columns = v;
+                true
+            }),
+            CHUNK_LODS => int(0, i64::from(MAX_CHUNK_LODS)).is_some_and(|v| {
+                self.lod_levels = v;
                 true
             }),
             _ => false,
@@ -103,6 +121,8 @@ pub struct VoxelChunks {
     field: HeightField,
     size: u32,
     counts: [u32; 2],
+    /// Coarse levels per chunk; above 0 every chunk closes on its own.
+    levels: u32,
     dirty: BTreeSet<ChunkCoord>,
     /// Per chunk, per local pixel index: the height before the pixel's first edit.
     base: BTreeMap<ChunkCoord, BTreeMap<u32, Option<u16>>>,
@@ -112,10 +132,34 @@ impl VoxelChunks {
     /// `field` in `chunk_size`-pixel chunks (the last row and column may be narrower), every
     /// chunk dirty, and what it holds now the base its edits are kept against.
     pub fn new(field: HeightField, chunk_size: u32) -> Result<Self, VoxelError> {
+        Self::with_lods(field, chunk_size, 0)
+    }
+
+    /// As [`Self::new`], with `lod_levels` coarse levels per chunk at blocks of 2, 4 and 8
+    /// pixels (0 to [`MAX_CHUNK_LODS`]). With levels every chunk closes on its own, so its
+    /// meshes depend on its own pixels and an edit dirties only its chunk; the chunk size must
+    /// divide by the largest block. A chunk on the field's east or south border whose sides do
+    /// not divide by a level's block has only the levels before it.
+    pub fn with_lods(
+        field: HeightField,
+        chunk_size: u32,
+        lod_levels: u32,
+    ) -> Result<Self, VoxelError> {
         if chunk_size == 0 {
             return Err(VoxelError::Params(
                 "a chunk is 1 or more pixels a side".into(),
             ));
+        }
+        if lod_levels > MAX_CHUNK_LODS {
+            return Err(VoxelError::Params(format!(
+                "a chunk has 0 to {MAX_CHUNK_LODS} coarse levels, not {lod_levels}"
+            )));
+        }
+        if !chunk_size.is_multiple_of(1 << lod_levels) {
+            return Err(VoxelError::Params(format!(
+                "{lod_levels} levels need a chunk size that divides by {}; got {chunk_size}",
+                1u32 << lod_levels
+            )));
         }
         let counts = [
             field.width().div_ceil(chunk_size),
@@ -128,13 +172,51 @@ impl VoxelChunks {
             field,
             size: chunk_size,
             counts,
+            levels: lod_levels,
             dirty,
             base: BTreeMap::new(),
         })
     }
 
+    /// [`Self::with_lods`] with the chunk size and levels of `params`.
+    pub fn from_params(field: HeightField, params: &ChunkParams) -> Result<Self, VoxelError> {
+        Self::with_lods(field, params.chunk_size, params.lod_levels)
+    }
+
     pub fn field(&self) -> &HeightField {
         &self.field
+    }
+
+    /// Coarse levels per chunk (0 for VOX-05's shared-wall chunks).
+    pub fn lod_levels(&self) -> u32 {
+        self.levels
+    }
+
+    /// The blocks of `chunk`'s coarse levels, coarser in turn: 2, 4, 8 up to
+    /// [`Self::lod_levels`], stopping at the first its sides do not divide by. Empty past the
+    /// field or without levels.
+    pub fn chunk_blocks(&self, chunk: ChunkCoord) -> Vec<u32> {
+        let Some([_, _, w, h]) = self.chunk_rect(chunk) else {
+            return Vec::new();
+        };
+        (1..=self.levels)
+            .map(|k| 1u32 << k)
+            .take_while(|b| w % b == 0 && h % b == 0)
+            .collect()
+    }
+
+    /// The columns meshed to rebuild `chunk`: its pixels, and with levels each level's blocks
+    /// as well. 0 past the field.
+    pub fn chunk_cost(&self, chunk: ChunkCoord) -> u64 {
+        let Some([_, _, w, h]) = self.chunk_rect(chunk) else {
+            return 0;
+        };
+        let fine = u64::from(w) * u64::from(h);
+        fine + self
+            .chunk_blocks(chunk)
+            .iter()
+            .map(|&b| fine / u64::from(b * b))
+            .sum::<u64>()
     }
 
     pub fn chunk_size(&self) -> u32 {
@@ -173,8 +255,8 @@ impl VoxelChunks {
         })
     }
 
-    /// Applies `edit`. Each pixel whose height changes dirties its chunk and the chunks that own
-    /// its east and south edges. Pixels outside the field are skipped.
+    /// Applies `edit`. Each pixel whose height changes dirties its chunk and, without levels, the
+    /// chunks that own its east and south edges. Pixels outside the field are skipped.
     pub fn apply(&mut self, edit: &VoxelEdit) -> EditReceipt {
         let mut receipt = EditReceipt::default();
         let Some([x0, y0, x1, y1]) = edit.bounds(self.field.width(), self.field.height()) else {
@@ -225,6 +307,10 @@ impl VoxelChunks {
             }
         };
         dirty(chunk);
+        if self.levels > 0 {
+            // Closed chunks read no pixel past their own.
+            return;
+        }
         if x + 1 < self.field.width() {
             dirty(ChunkCoord {
                 y: chunk.y,
@@ -267,7 +353,8 @@ impl VoxelChunks {
 
     /// Takes the dirty chunks to mesh this frame: nearest `focus` first (a field pixel; the
     /// squared distance from it to the chunk's centre, then row, then column), or row by row
-    /// without one, until the next would take the columns meshed past `columns`. At least one
+    /// without one, until the next would take the columns meshed ([`Self::chunk_cost`], every
+    /// level counted) past `columns`. At least one
     /// chunk is taken while any is dirty, so the queue always drains. The same state gives the
     /// same chunks on every machine.
     pub fn next_rebuilds(&mut self, columns: u32, focus: Option<[u32; 2]>) -> Vec<ChunkCoord> {
@@ -291,8 +378,7 @@ impl VoxelChunks {
         let mut taken = Vec::new();
         let mut spent = 0u64;
         for (_, chunk) in queue {
-            let [_, _, w, h] = self.chunk_rect(chunk).unwrap_or_default();
-            let cost = u64::from(w) * u64::from(h);
+            let cost = self.chunk_cost(chunk);
             if !taken.is_empty() && spent + cost > u64::from(columns) {
                 break;
             }
@@ -306,7 +392,9 @@ impl VoxelChunks {
     }
 
     /// The mesh of `chunk`, positions relative to its corner ([`Self::chunk_rect`]): draw it at
-    /// `corner * params.voxel_size`. UVs follow `uv` for the whole field.
+    /// `corner * params.voxel_size`. UVs follow `uv` for the whole field. Without levels it has
+    /// the walls the chunk owns; with levels it is the chunk's own pixels meshed alone, closed
+    /// on every side ([`Self::chunk_field`]).
     pub fn chunk_mesh(
         &self,
         chunk: ChunkCoord,
@@ -316,7 +404,30 @@ impl VoxelChunks {
         let rect = self
             .chunk_rect(chunk)
             .ok_or_else(|| VoxelError::Params(format!("no chunk {chunk:?}")))?;
-        window_mesh(&self.field, rect, uv, params)
+        if self.levels == 0 {
+            return window_mesh(&self.field, rect, uv, params);
+        }
+        let (field, uv) = self.chunk_field(chunk, uv)?;
+        heightfield_mesh(&field, &uv, params)
+    }
+
+    /// `chunk`'s pixels as a field of their own, and `uv` moved to where they are.
+    pub(crate) fn chunk_field(
+        &self,
+        chunk: ChunkCoord,
+        uv: &UvMap,
+    ) -> Result<(HeightField, UvMap), VoxelError> {
+        let [x0, y0, w, h] = self
+            .chunk_rect(chunk)
+            .ok_or_else(|| VoxelError::Params(format!("no chunk {chunk:?}")))?;
+        let field = HeightField::from_fn(w, h, |x, y| {
+            self.field.get(i64::from(x0 + x), i64::from(y0 + y))
+        });
+        let uv = UvMap {
+            texture: uv.texture,
+            origin: [uv.origin[0] + x0, uv.origin[1] + y0],
+        };
+        Ok((field, uv))
     }
 
     /// Takes this frame's chunks ([`Self::next_rebuilds`]) and meshes them. On an error the
@@ -439,17 +550,18 @@ impl VoxelChunks {
 /// The meshes of a chunked field in the renderer, one geometry per chunk that has faces.
 #[derive(Debug, Default)]
 pub struct ChunkGeometries {
-    chunks: BTreeMap<ChunkCoord, VoxelGeometry>,
+    chunks: BTreeMap<ChunkCoord, VoxelLodGeometry>,
 }
 
-/// What [`ChunkGeometries::replace`] changed for one chunk: the geometry to draw it with now
-/// (`None` when it has no faces) and the one it replaced, to free once no instance draws it.
+/// What [`ChunkGeometries::replace`] (or [`ChunkGeometries::replace_lods`]) changed for one
+/// chunk: the geometry to draw it with now (`None` when it has no faces) and the one it
+/// replaced, with its meshes, to free once no instance draws it.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "point the chunk's instance at `geometry`, then free `retired`"]
 pub struct ChunkSwap {
     pub chunk: ChunkCoord,
     pub geometry: Option<GeometryId>,
-    pub retired: Option<VoxelGeometry>,
+    pub retired: Option<VoxelLodGeometry>,
 }
 
 impl ChunkGeometries {
@@ -474,21 +586,45 @@ impl ChunkGeometries {
     /// Uploads `mesh` as `chunk`'s new geometry, or drops the chunk's geometry when the mesh
     /// is empty. The old geometry is not freed here: point the chunk's instance at the new one
     /// (`GpuScene::set_geometry`, or spawn or despawn it), then call
-    /// [`VoxelGeometry::remove`] on [`ChunkSwap::retired`]. On an error nothing changes.
+    /// [`VoxelLodGeometry::remove`] on [`ChunkSwap::retired`]. On an error nothing changes.
     pub fn replace(
         &mut self,
         renderer: &mut Renderer,
         chunk: ChunkCoord,
         mesh: &MeshData,
     ) -> Result<ChunkSwap, VoxelError> {
-        if mesh.indices.is_empty() {
+        self.swap(renderer, chunk, &[(mesh, 0.0)])
+    }
+
+    /// As [`Self::replace`], with every level of `lods` in one geometry: the renderer draws the
+    /// coarsest whose error it can afford. The geometry's sphere holds every level.
+    pub fn replace_lods(
+        &mut self,
+        renderer: &mut Renderer,
+        lods: &crate::ChunkLods,
+    ) -> Result<ChunkSwap, VoxelError> {
+        let levels: Vec<(&MeshData, f32)> = lods
+            .meshes
+            .iter()
+            .zip(lods.errors.iter().copied())
+            .collect();
+        self.swap(renderer, lods.chunk, &levels)
+    }
+
+    fn swap(
+        &mut self,
+        renderer: &mut Renderer,
+        chunk: ChunkCoord,
+        levels: &[(&MeshData, f32)],
+    ) -> Result<ChunkSwap, VoxelError> {
+        if levels.first().is_none_or(|(m, _)| m.indices.is_empty()) {
             return Ok(ChunkSwap {
                 chunk,
                 geometry: None,
                 retired: self.chunks.remove(&chunk),
             });
         }
-        let new = upload(renderer, mesh)?;
+        let new = upload_levels(renderer, levels)?;
         Ok(ChunkSwap {
             chunk,
             geometry: Some(new.geometry),
