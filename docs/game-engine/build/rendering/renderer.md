@@ -2096,7 +2096,7 @@ full instance; REND-34 is the piece that changes them. Storage buffers a stage a
 
 Still open:
 - REND-34 (below): records read in place, the expansion removed, the bytes per static
-  instance measured before and after.
+  instance measured before and after (built).
 - The `eucalyptus` board was not updated: its MCP server does not connect in this container.
 - Person check: every material module's hash changed (the standard opaque module's is pinned
   again in `euc_materials`): cooked PSO payloads must be cooked again before they are used.
@@ -2110,20 +2110,127 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-32 | todo |
+| P4 | M | REND-32 | review |
 
-**Scope.** Split from REND-32. The scene stores a static instance as its 32-byte record alone
-and `SCENE_WGSL`'s accessors decode it in place from its cell's entry; the expanded columns
-hold full instances only, indexed through the slot's record. Expected shape: per slot a 32-byte
-record (a compact instance's, or for a full instance its index, palette, flags, geometry and
-material), per full instance its transforms, bounds and overrides together, and the cell table
-in group 1, in fewer storage buffers a stage than today's nine; `STATIC_EXPAND_WGSL`, its
-dispatch and the CPU expansion are removed, and an origin move writes the cell table and the
-full instances only. Tests: bytes per static instance on the GPU before and after (192 today);
-every accessor through `read_instances` against the CPU's `f64` decode within an `f32` step;
-the static instance tests unchanged; frames of compact and full instances as REND-10 compared
-them; the visibility-buffer cull's storage buffer count. Changes every material module's hash
-again.
+**Goal.** A compact static instance costs 32 bytes on the GPU, its record and nothing else:
+`SCENE_WGSL`'s accessors (REND-32) decode it in place from its cell's entry wherever a shader
+reads it, and the expansion pass and its 160 expanded bytes per static instance are gone. An
+origin move writes the cell table and the full instances only.
+
+**Read first.** REND-10, REND-31 and REND-32 above (their Built paragraphs). Module spec: GPU
+scene, Data formats (the compact layout). `euc_renderer/src/scene.rs` (slots, `full`, the
+upload, `rebase`, group 1), `src/static_instance.rs` (the record, `cell_entry`,
+`STATIC_EXPAND_WGSL`, whose decode moves into the accessors), `src/shaders.rs` (`SCENE_WGSL`),
+`tests/static_instances.rs`, `tests/scene_accessors.rs`. Geometry's `culling.rs`
+(`VIS_CULL_STORAGE_BUFFERS`, which counts the scene group's buffers).
+
+**Change.** `euc_renderer`: `src/scene.rs`, `src/static_instance.rs`, `src/shaders.rs`,
+`src/lib.rs`, `tests/static_instances.rs`, `tests/scene_accessors.rs`. `euc_geometry`:
+`src/culling.rs` (the storage buffer count and its test). `euc_materials`: `src/compile.rs`
+(the pinned module hash). No feature crate's shader changes.
+
+**API.**
+
+```rust
+pub const SCENE_STORAGE_BUFFERS: u32 = 7;   // group 1's storage buffers
+pub const FULL_INSTANCE_BYTES: u64 = 144;   // a full instance's data, besides its record
+impl GpuScene {
+    pub fn instance_buffers(&self) -> [Buffer; 3]; // records, full instances, cells
+}
+// Removed: STATIC_EXPAND_WGSL, GpuScene::expand_static_on_cpu (doc-hidden, tests only),
+// SceneStats::expanded_slots. VIS_CULL_STORAGE_BUFFERS is 17 (was 19).
+```
+
+```wgsl
+// SCENE_WGSL group 1: 0 scene_records (2 vec4<u32> a slot), 1 scene_full (9 vec4<f32> a full
+// instance), 2 scene_cells (2 vec4<f32> a cell), 3 materials, 4 geometries, 5 palette,
+// 6 prev_palette. The REND-32 accessors keep their signatures; instance_compact(slot) is new.
+```
+
+**Steps.**
+1. Records: every slot's 32 bytes on the GPU. A compact instance's are its `StaticInstance`; a
+   full instance's are its index in `full`, palette offset, flags (with `FLAG_MIRRORED`), then
+   geometry and material in the words a compact record keeps them, and all ones in the 20 cell
+   bits, which no cell index uses.
+2. Full data: per full instance, by its index in `full`, the transform and previous transform
+   rows, the bounding sphere, the tint and the emission, in one 144-byte entry. Removing a full
+   instance moves the last one into its index, so that one's record and data are written again.
+3. The upload writes the records of changed slots and the data of changed full instances, each
+   in coalesced ranges, and the cell table when a cell or the origin changed. `rebase` marks the
+   cell table and the full instances; no static instance is touched.
+4. `SCENE_WGSL`: the accessors read a slot's record; a compact one is decoded with the
+   expansion's arithmetic (the same step centring, smallest-three rotation and scale), its
+   previous transform is its transform, its sphere the geometry's sphere through it, its info
+   from the record with no skin, its tint one and its emission zero. A full one reads its entry.
+5. Remove `STATIC_EXPAND_WGSL`, its pipeline, list and dispatch, and the CPU expansion. A device
+   with compute is no longer needed for compact instances; the scene needs seven storage
+   buffers a stage, not nine.
+
+**Tests.** `tests/static_instances.rs`, through `read_instances`: every REND-10 test as before
+(positions 100 km out against `f64`, the origin move, a moved-back origin restoring the same
+bits, changes a record cannot hold, sixty random steps with the setting on and off, the frame
+of an origin move byte-equal to a renderer's that never moved, the compact and full layouts
+drawing the same picture); `a_static_instance_uploads_32_bytes` (now 32 a compact instance and
+176 a full one); `a_static_instance_holds_32_bytes_on_the_gpu` (buffer sizes after 32,000
+static and 100 full instances). `tests/scene_accessors.rs`: the accessors against the CPU (full
+values bit for bit, compact ones within an `f32` step) and the source check over the new
+binding names. `euc_geometry`'s storage buffer count test (14 without records, 17 with).
+
+**Settings.** None. `r.scene.compact_static` keeps its meaning.
+
+**Done when.** `cargo test -p euc_renderer -p euc_geometry -p euc_materials -p euc_world_render`
+and `cargo run -p xtask -- ci`.
+
+**Review.** No shader outside `SCENE_WGSL` changes. A compact slot holds no bytes but its
+record; nothing expands. An origin move writes no static instance. Every material module's
+hash changes again: cooked PSO payloads must be cooked again.
+
+**Built (review).** As above. Provisional on: REND-32 (review). Measured on lavapipe:
+- **Bytes per instance on the GPU.** A static instance 32 (192 before: its record and 160
+  expanded bytes); a full instance 176 (160 before: it gains a record that holds its index).
+  32,000 static and 100 full instances hold 1.09 MB with power-of-two headroom and the cell
+  table, 32.8 bytes a static instance (6.3 MB at the same capacity before).
+- **Bytes uploaded.** 32 a new or changed static instance (36 before, with its slot number for
+  the expansion); 176 a full one; an origin move one 32-byte cell entry per cell plus the full
+  instances, and no dispatch.
+- **Pictures.** The frames of 80 compact instances 100 km out (deferred and visbuffer
+  pipelines, two frames each) are byte-identical to REND-32's expanded path; the REND-10
+  picture tests pass unchanged (1 pixel of 4,182 differs between the compact and full layouts,
+  3 change across an origin move, and the frames of and after the move equal a renderer's that
+  never moved).
+- **Precision.** As REND-10: 27.8 µm worst against `f64` 100 km out, 34 µm across a 1.1 km
+  origin move.
+
+Choices made here:
+- **The record is the slot-to-full table.** The outline asked for the full columns indexed
+  through a slot-to-full-instance table. A full slot's record holds that index, so no buffer
+  is added, and geometry and material sit in the same words for both kinds, so
+  `instance_geometry` and `instance_material` read one word without a branch.
+- **A full instance's data in one entry, not four columns.** Transforms, sphere and overrides
+  of a full instance are written together and read through one index, so they share one
+  binding: group 1 drops from nine storage buffers to seven, which lets a device with wgpu's
+  default eight bind the scene, and brings the visibility-buffer cull from 19 to 17 (still one
+  past D3D12 binding tiers 1 and 2's 16, so those cull without records as before).
+- **Decoded per use, not cached per frame.** Every read of a compact instance's transform
+  decodes it (about 40 ALU operations and three loads more than a full instance's three). A
+  per-frame cache of decoded transforms would bring back the memory this WP removes; the cost
+  is measured on real hardware first (Person check).
+- **Branches, not selects.** An accessor branches on the record kind and loads only that
+  kind's data. Within a draw every vertex is the same instance, so the branch is uniform there.
+  The loads are storage loads, not the uniform loads under an empty mask GEOM-27 found lavapipe
+  mishandles; every renderer, geometry and materials test passes on lavapipe.
+- **The expansion's arithmetic, moved.** The decode is the expansion shader's, operation for
+  operation, so frames are byte-identical on lavapipe; another compiler may fuse differently,
+  within the same `f32` step.
+- **A full instance costs 16 bytes more** (176 against 160): its record. Full instances are the
+  few that move or are skinned; static instances are most of a streamed world.
+
+Still open:
+- The `eucalyptus` board was not updated: its MCP server does not connect in this container.
+- Person check: a run on real GPU hardware, including the cost of decoding compact instances
+  in vertex shaders against the expanded path (lavapipe only here; no golden added or changed).
+- Person check: every material module's hash changed again (the standard opaque module's is
+  pinned again in `euc_materials`): cooked PSO payloads must be cooked again before use.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (GPU scene, static instances).
 

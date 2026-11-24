@@ -6,19 +6,13 @@ use std::path::{Path, PathBuf};
 
 use euc_math::{CellFrame, DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{
-    GpuInstance, GpuScene, InstanceDesc, InstanceOverrides, MaterialId, MaterialParams, MeshData,
-    FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_MIRRORED, FLAG_NO_DECALS,
+    GpuInstance, GpuScene, InstanceDesc, InstanceOverrides, Mat4Ext, MaterialId, MaterialParams,
+    MeshData, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_MIRRORED, FLAG_NO_DECALS,
 };
 use euc_rhi::Device;
 
 /// The per-instance bindings of `SCENE_WGSL`. Only the accessors in that prelude name them.
-const COLUMNS: [&str; 5] = [
-    "scene_transforms",
-    "scene_prev_transforms",
-    "scene_bounds",
-    "scene_info",
-    "scene_overrides",
-];
+const COLUMNS: [&str; 3] = ["scene_records", "scene_full", "scene_cells"];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -35,6 +29,14 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+}
+
+/// True when `text` has `name` as a whole identifier.
+fn names(text: &str, name: &str) -> bool {
+    let ident = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    text.match_indices(name).any(|(at, _)| {
+        !ident(text[..at].chars().next_back()) && !ident(text[at + name.len()..].chars().next())
+    })
 }
 
 /// Every engine crate reads instances through the accessors: no source outside the scene
@@ -56,7 +58,7 @@ fn no_shader_outside_the_scene_prelude_reads_a_column() {
         }
         let text = std::fs::read_to_string(file).unwrap_or_default();
         for column in COLUMNS {
-            if text.contains(column) {
+            if names(&text, column) {
                 readers.push(format!("{} names {column}", file.display()));
             }
         }
@@ -72,23 +74,13 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
     WorldPos(DVec3::new(x, y, z))
 }
 
-fn words(device: &Device, buffer: euc_rhi::Buffer, count: u64) -> Vec<u32> {
-    device
-        .read_buffer(buffer, 0, count * 4)
-        .expect("readback")
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| u32::from_le_bytes(*b))
-        .collect()
-}
-
 fn bits(values: &[f32]) -> Vec<u32> {
     values.iter().map(|v| v.to_bits()).collect()
 }
 
-/// The accessors give, bit for bit, what the scene wrote for every slot: compact and full
-/// instances, a mirrored one, hidden and decal flags, a material and overrides.
+/// The accessors give what the scene holds for every slot: a full instance's values bit for bit,
+/// a compact instance's decoded in place within an `f32` step of the CPU's `f64` decode, and
+/// for both the flags (mirroring included), material, tint and emission.
 #[test]
 fn the_accessors_give_what_the_scene_stored() {
     let Ok(device) = Device::headless() else {
@@ -162,43 +154,68 @@ fn the_accessors_give_what_the_scene_stored() {
     scene.upload(&device).unwrap();
 
     let read = scene.read_instances(&device).unwrap();
-    let n = u64::from(scene.len());
-    assert_eq!(read.len() as u64, n);
+    let n = scene.len() as usize;
+    assert_eq!(read.len(), n);
     assert!(scene.stats().compact_instances >= 19);
-    let [transforms, previous, bounds, info] = scene.instance_buffers();
-    let transforms = words(&device, transforms, n * 12);
-    let previous = words(&device, previous, n * 12);
-    let bounds = words(&device, bounds, n * 4);
-    let info = words(&device, info, n * 4);
+    let moved = scene.slot(ids[7]).unwrap() as usize;
+    let mut compact = 0;
     for (slot, got) in read.iter().enumerate() {
         let GpuInstance {
             transform,
-            previous: prev,
+            previous,
             sphere,
-            info: got_info,
-            tint: got_tint,
+            info,
+            tint,
             emission,
         } = *got;
-        assert_eq!(
-            bits(&transform),
-            transforms[slot * 12..][..12],
-            "slot {slot}"
-        );
-        assert_eq!(bits(&prev), previous[slot * 12..][..12], "slot {slot}");
-        assert_eq!(bits(&sphere), bounds[slot * 4..][..4], "slot {slot}");
-        assert_eq!(got_info, info[slot * 4..][..4], "slot {slot}");
         let id = scene.slot_instance(slot as u32).unwrap();
+        let cpu = scene.transform(id).unwrap().to_affine_rows();
+        let (centre, radius) = scene.bounds(id).unwrap();
+        let cpu_sphere = [centre.x, centre.y, centre.z, radius];
+        if scene.is_compact(id).unwrap() {
+            // Decoded in place on the GPU: within an f32 step of the CPU's f64 decode.
+            compact += 1;
+            for (c, g) in cpu.iter().zip(transform) {
+                assert!((c - g).abs() < 1.0e-4, "slot {slot}: {cpu:?} {transform:?}");
+            }
+            for (c, g) in cpu_sphere.iter().zip(sphere) {
+                assert!(
+                    (c - g).abs() < 1.0e-4,
+                    "slot {slot}: {cpu_sphere:?} {sphere:?}"
+                );
+            }
+            assert_eq!(bits(&previous), bits(&transform), "slot {slot} never moves");
+        } else {
+            // What the CPU wrote, bit for bit.
+            assert_eq!(bits(&transform), bits(&cpu), "slot {slot}");
+            assert_eq!(bits(&sphere), bits(&cpu_sphere), "slot {slot}");
+            if slot == moved {
+                // Spawned 21 m east of the far corner; the origin is 60 m east of it.
+                assert_eq!(previous[3], -39.0);
+            } else {
+                assert_eq!(bits(&previous), bits(&transform), "slot {slot}");
+            }
+        }
         let overrides = scene.overrides(id).unwrap_or_default();
-        assert_eq!(got_tint, overrides.tint, "slot {slot}");
+        assert_eq!(tint, overrides.tint, "slot {slot}");
         assert_eq!(emission, overrides.emissive, "slot {slot}");
-        let flags = scene.flags(id).unwrap();
-        assert_eq!(got_info[2] & !FLAG_MIRRORED, flags, "slot {slot}");
+        let (_, geometry, flags) = scene.draw_items().nth(slot).unwrap();
+        assert_eq!(info[0], geometry.0, "slot {slot}");
         assert_eq!(
-            got_info[2] & FLAG_MIRRORED != 0,
-            id == mirrored,
+            info[1],
+            scene.slot_material(slot as u32).unwrap().0,
             "slot {slot}"
         );
+        assert_eq!(info[2], flags, "slot {slot}");
+        assert_eq!(
+            info[2] & !FLAG_MIRRORED,
+            scene.flags(id).unwrap(),
+            "slot {slot}"
+        );
+        assert_eq!(info[2] & FLAG_MIRRORED != 0, id == mirrored, "slot {slot}");
+        assert_eq!(info[3], u32::MAX, "slot {slot}: no skin");
     }
+    assert_eq!(compact, scene.compact_len());
     let tinted = scene.slot(ids[3]).unwrap() as usize;
     assert_eq!(read[tinted].tint, tint.tint);
 }
