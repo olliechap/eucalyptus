@@ -57,8 +57,11 @@
 - Instancing at volume (GEOM-15, done): after each cull pass the batcher regroups every bin
   into one instanced draw per geometry and LOD on the GPU; `InstanceCulling` gives instances a
   LOD bias and a draw distance range; `InstanceBatch` spawns one mesh at many transforms.
+- The mesh and impostor cross-fade (GEOM-25 and GEOM-26, review): over `geo.imposter_fade_m`
+  past the impostor distance both draw, split by one screen door, in main views, shadow views
+  and the `visbuffer` id raster.
 - **Missing:** two-pass occlusion for meshlets, mesh shading, software
-  raster, streamed pages, per-cell instance ranges (GEOM-09), the mesh and impostor cross-fade (GEOM-25), the
+  raster, streamed pages, per-cell instance ranges (GEOM-09), the
   other `geo.debug_view` values, the agent surface. Settings: 16 keys, 6 live, 2 more read.
 
 ## Work packages
@@ -2002,7 +2005,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-25 | doing |
+| P4 | M | GEOM-25 | review |
 
 **Goal.** The mesh and impostor cross-fade (GEOM-25) wherever GEOM-25 kept the hard switch: an
 instance in its fade band casts a shadow split between its mesh and its impostor by the same
@@ -2100,6 +2103,65 @@ pub struct VisCluster { /* + */ pub fade: u32 } // word 3 bits 12..16; 0 outside
 **Review.** Casters outside the band draw with the depth-only pipelines as before; no texel or
 pixel of a fading instance is drawn by both paths or by neither; no storage buffer added; no
 material module's text changes.
+
+**Built (review).** As the Steps above. Measured on lavapipe: in a shadow view with the main
+view, the row of slabs with an 8 m band draws 12 meshes and 15 impostors with 3 in both, exactly
+the main view's twin, in 2 batched draws (the solid meshes and the fading ones); at band 0 it
+draws 9, 15 and 1. GEOM-25's large slab under a slanted light, 1, 4 and 7 m into the band (fade
+2, 8 and 14): no gap on any of the 2,682 texels both shadows alone cover, every texel holds
+exactly the mesh's or the impostor's depth, and the mesh keeps 0.876, 0.500 and 0.125 of them
+against 0.875, 0.500 and 0.125 wanted. Before the band the shadow is the mesh's bit for bit, past
+it and at band 0 the impostor's. Under `visbuffer` the same slab leaves no gap on 782 to 1,106
+pixels, the mesh keeps 0.875, 0.498 and 0.123, its records carry the share, and at band 0 the
+image is the impostor's alone, byte for byte.
+- Provisional on: GEOM-25 (review), and through it GEOM-24 (review).
+- **Two fading bins, not eight, and only where needed.** Shadow pipelines neither cull nor read
+  the winding, so a shadow view's fading draws need only static and skinned bins. They follow
+  the eight in the same lists, which a shadow view sizes for ten bins only when it hands over
+  with a band (a quarter more list memory then); the debug view's culled bins never meet them,
+  since shadow views do not list culled instances. Only the fading draws use the pipeline with a
+  fragment stage, so every other caster keeps early depth. The renderer learns that the lists hold
+  the fading bins from the counts buffer's size (`buffer_desc`, new on the graph and the pass
+  builder), so no flag crosses the crate boundary.
+- **The share rides in word 3 of the record** (bits 12 to 15, reserved until now), which
+  `VIS_FETCH_WGSL`'s `vis_cluster` and `VisCluster::from_words` already masked off the triangle
+  count and source. The id raster reads it in its vertex stage. No storage buffer, no record
+  size, no material module text and no material hash changes. `VIS_FETCH_WGSL` is not touched.
+- **One band rule for both culls** (`BAND_WGSL`'s `band_share`), so the meshlet cull's records
+  and the instance cull's hand-over give an instance the same share. The meshlet cull's uniform
+  grew from 32 to 48 bytes for the band. Both culls read the band before any lane returns
+  (GEOM-27's rule).
+- **The batcher counts the bins it is told to** (`BatchRun::count_draws` is now a bin count), so
+  a shadow view's draw count includes its fading draw.
+- **Discard in the id raster.** The id raster's fragment stage now has a `discard` that only
+  fading records take, as the G-buffer raster has had since GEOM-25. On hardware that turns off
+  early depth writes for a shader that may discard, the whole id raster pays for it. Groups of
+  their own for fading records would avoid that but need three more record groups and draws, a
+  second set of regions and clamps. Measure first (person check).
+- **The masked shadow stage is unchanged.** The materials' alpha-tested shadow stage draws only
+  lighting's CPU caster lists, which never hand over to impostors, so no fading entry reaches it.
+  Changing its text would change every masked material's hash for nothing a frame shows.
+- **GEOM-24's meshlet test pins the band to 0**: it tests the hard switch, which `visbuffer` no
+  longer uses by default. `a_meshlet_instance_in_the_band_writes_records_with_its_share` tests
+  the band.
+- **The storage buffer count stays.** The `visbuffer` cull binds 17 (7 scene, 10 its own), one
+  over D3D12 tiers 1 and 2. No cheap way down was found: each of its ten has its own owner and
+  lifetime (graph lists, per-view stats, the record space, the meshlet bits, the cull data, the
+  hand-over); merging the meshlet bits into the cull data buffer is the likeliest, a change to
+  two owners' write paths.
+
+Still open:
+- Lighting's own shadow maps (cascades, spot and point maps) cull casters on the CPU and draw
+  every caster's mesh; they never switch to impostors, so neither the switch nor the fade
+  reaches them. That is lighting's caster path, not this WP's.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- Measure the id raster with and without the fade's `discard` on real GPU hardware; if it costs,
+  fading records get groups of their own.
+- Watch a fading caster's shadow on real GPU hardware with TAA and shadow filtering: the screen
+  door is in shadow texels, so PCF blurs it into a partial shadow, which is the intent.
+- A run of `tests/impostor.rs` and `tests/visbuffer.rs` on real GPU hardware. No golden is added.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (Imposters).
 
