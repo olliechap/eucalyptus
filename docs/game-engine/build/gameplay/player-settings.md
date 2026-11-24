@@ -181,7 +181,7 @@ client, with no crate edge between settings and online services.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POST-05 | doing |
+| P4 | M | POST-05 | review |
 
 **Scope.** View distance, foliage, motion blur, depth of field, dynamic resolution and HDR rows.
 
@@ -235,6 +235,41 @@ lock on cloud rendering still holds on the new row.
 values are a choice made here and say so.
 
 **Spec.** Evolution path v1 (P4).
+
+**Built (review).**
+- Provisional on: POST-05 (review), whose dynamic resolution and HDR rows this page shows
+  unchanged.
+- New machine player rows, each already live:
+  - `foliage.impostor_distance_m`, tiers 200 / 300 / 400 / 800 m;
+  - `geo.error_threshold_px`, tiers 2.0 / 1.5 / 1.0 / 0.75 px;
+  - `r.env.cloud_mode`, flat at Low and volumetric above;
+  - `r.env.fog_far_m`, tiers 1000 / 1500 / 2000 / 3000 m;
+  - `r.shadow.distance_m`, with the tiers it already had.
+  High keeps each default, so a player on the default preset sees no change. Geometry's
+  settings file joined `ENGINE_SETTINGS`.
+- View distance is these rows, not one new scale key fanned out to several distances: each
+  module keeps its own row and the preset moves them together. `world.load_radius_*` stays a
+  game value, because it changes what is simulated, not only what is drawn; `world.hlod_draw`
+  stays a developer row, because turning it off leaves an empty horizon.
+- `Page::of` sends `geo.` and `terrain.` to the Graphics page; `env.` and `world.` keys are
+  simulation and streaming and stay on Gameplay.
+- HDR: `PlayerSettings::set_display_hdr` (off until the game says so) shows `HDR_KEYS`. The
+  game knows from the swapchain format; `MonitorInfo` has no HDR flag, and adding one is the
+  platform's change.
+- Fixed: `SettingsApplied.hdr` compared the mode with `off`, which is not one of its values, so
+  SDR reported HDR on.
+- Tests (`tests/open_world.rs`): the rows' page, scope and liveness; geometry and terrain
+  pages; motion blur and depth of field off; each preset's values and Custom after an edit;
+  HDR rows on an HDR display only; `settings.applied` HDR; the competitive lock on cloud
+  rendering over an Ultra choice that comes back when the mode ends.
+- Board: not updated (the engine's MCP server did not connect).
+
+Still open:
+- Person check: the four new tier lists, chosen here.
+- Person check: `r.env.cloud_mode` at Low takes the flat layer, the value the competitive rule
+  pins.
+- The platform reporting HDR per monitor, so the game need not pass it in.
+- Wheel rows (only with a wheel connected) and an HDR calibration screen are not built.
 
 ### SET-07 Accessibility, ray tracing and console presets
 

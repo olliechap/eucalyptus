@@ -32,7 +32,7 @@ use crate::SettingsError;
 
 /// The engine's settings files that hold player rows, built in so a packaged game needs no
 /// docs. A test checks the list against every `.settings.ron` with a player row.
-pub const ENGINE_SETTINGS: [&str; 16] = [
+pub const ENGINE_SETTINGS: [&str; 17] = [
     include_str!("../../../../../docs/game-engine/modules/audio/audio-engine.settings.ron"),
     include_str!(
         "../../../../../docs/game-engine/modules/build-ops/telemetry-liveops.settings.ron"
@@ -48,11 +48,20 @@ pub const ENGINE_SETTINGS: [&str; 16] = [
     include_str!("../../../../../docs/game-engine/modules/gameplay/ui-runtime.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/networking/online-services.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/rendering/environment.settings.ron"),
+    include_str!("../../../../../docs/game-engine/modules/rendering/geometry.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/rendering/lighting-gi.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/rendering/post-upscaling.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/rendering/rhi.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/rendering/vfx.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/world/terrain-foliage.settings.ron"),
+];
+
+/// The HDR output rows, shown only when the display reports HDR
+/// ([`PlayerSettings::set_display_hdr`]): the output mode, then its calibration.
+pub const HDR_KEYS: [&str; 3] = [
+    "r.post.hdr_mode",
+    "r.post.paper_white",
+    "r.post.hdr_peak_nits",
 ];
 
 /// The engine's modules with player rows ([`ENGINE_SETTINGS`]).
@@ -339,6 +348,7 @@ pub struct PlayerSettings {
     rows: Vec<String>,
     cvars: CVarRegistry,
     pub(crate) rebinding: Option<crate::controls::Rebinding>,
+    display_hdr: bool,
 }
 
 impl PlayerSettings {
@@ -358,6 +368,7 @@ impl PlayerSettings {
                 rows: desc.rows,
                 cvars: CVarRegistry::new(),
                 rebinding: None,
+                display_hdr: false,
             },
             report,
         )
@@ -585,8 +596,21 @@ impl PlayerSettings {
                         refreshes(m, size).len() > 1
                     })
             }
+            k if HDR_KEYS.contains(&k) => self.display_hdr,
             _ => true,
         }
+    }
+
+    /// Whether the display reports HDR: the swapchain offers a format that carries an HDR
+    /// output mode. Until the game says so, the [`HDR_KEYS`] rows stay hidden, since on an SDR
+    /// display they would change nothing (player-settings spec, "Pages by phase").
+    pub fn set_display_hdr(&mut self, hdr: bool) {
+        self.display_hdr = hdr;
+    }
+
+    /// Whether the game said the display reports HDR ([`Self::set_display_hdr`]).
+    pub fn display_hdr(&self) -> bool {
+        self.display_hdr
     }
 
     /// The Settings screen on `page` (or the first page), for these monitors.
@@ -878,7 +902,7 @@ impl PlayerSettings {
             height,
             upscaler: text("r.post.upscaler"),
             frame_cap: self.frame_cap().label(),
-            hdr: text("r.post.hdr_mode").as_str() != "off" && !text("r.post.hdr_mode").is_empty(),
+            hdr: !matches!(text(HDR_KEYS[0]).as_str(), "" | "sdr"),
             device_kind: match device {
                 DeviceFamily::KeyboardMouse => "keyboard_mouse",
                 DeviceFamily::Gamepad => "gamepad",

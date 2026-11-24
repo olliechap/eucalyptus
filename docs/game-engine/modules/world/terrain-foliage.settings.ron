@@ -170,14 +170,18 @@
             spec: "Data formats and schemas",
         ),
         (
+            // A player row from SET-06 (view distance). The tiers are chosen there: High keeps the
+            // default, Ultra doubles it.
             key: "foliage.impostor_distance_m",
             name: "Tree impostor distance",
             help: "Distance at which persistent trees switch to impostors. Further keeps full meshes longer at more GPU cost.",
             section: "Foliage",
             kind: Int(min: 50, max: 4000),
             default: 400,
+            tiers: (low: 200, medium: 300, high: 400, ultra: 800),
             unit: "m",
             scope: Game,
+            player: Machine,
             cost: [Gpu],
             phase: 4,
             spec: "Data formats and schemas",

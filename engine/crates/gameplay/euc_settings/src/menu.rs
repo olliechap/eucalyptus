@@ -75,6 +75,8 @@ impl Page {
             || key.starts_with("rhi.")
             || key.starts_with("vfx.")
             || key.starts_with("foliage.")
+            || key.starts_with("geo.")
+            || key.starts_with("terrain.")
         {
             Page::Graphics
         } else if key.starts_with("snd.") {

@@ -11,6 +11,8 @@
     prefixes: ["r.env."],
     settings: [
         (
+            // A player row from SET-06 (volumetrics). Low takes the flat layer the competitive rule
+            // pins, chosen there.
             key: "r.env.cloud_mode",
             name: "Cloud rendering",
             help: "Volumetric raymarches the cloud layers every frame. The flat layer draws a 2D layer and refreshes cached 3D clouds slowly, for 120 fps.",
@@ -20,7 +22,9 @@
                 (value: "flat", name: "Flat layer, cached volumes"),
             ]),
             default: "volumetric",
+            tiers: (low: "flat", medium: "volumetric", high: "volumetric", ultra: "volumetric"),
             scope: Game,
+            player: Machine,
             cost: [Gpu],
             phase: 4,
             spec: "Risks and open questions",
@@ -155,14 +159,18 @@
             spec: "Volumetric fog",
         ),
         (
+            // A player row from SET-06 (volumetrics). The tiers are chosen there: High keeps the default.
             key: "r.env.fog_far_m",
             name: "Volumetric fog distance",
             help: "How far the volumetric fog grid reaches from the camera.",
             section: "Fog",
             kind: Int(min: 200, max: 10000),
             default: 2000,
+            tiers: (low: 1000, medium: 1500, high: 2000, ultra: 3000),
             unit: "m",
             scope: Game,
+            player: Machine,
+            cost: [Gpu],
             phase: 4,
             live: true,
             spec: "Data formats and schemas",
