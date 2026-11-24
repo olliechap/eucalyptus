@@ -27,6 +27,9 @@
   published to the renderer's `ForwardLight` each frame; translucent instances cast no shadows;
   and the forward-lighting contract filled per view: froxel lists, packed lights, sun cascades,
   probes (LGT-14, done).
+- A lighting volume for forward passes: per view, L1 of the light at the centre of each cell of
+  the subdivided light grid and the sun's visibility, published as `forward.lighting_volume`
+  and read in O(1) by `fwd_volume_irradiance` (LGT-16, review).
 - **Missing:** VSM and RT shadows, lightmaps, SDF and HWRT GI, ReSTIR,
   the path-traced reference, reflection captures (LGT-17) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, the bake crate split, most of the agent surface,
@@ -289,7 +292,7 @@ bound.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-14 | todo |
+| P4 | M | LGT-14 | review |
 
 **Goal.** Per view, lighting writes a coarse lighting volume on its own light grid: in every
 cell, the light arriving there as L1 spherical harmonics (the local lights in the cell's
@@ -481,6 +484,99 @@ assigns no light itself: it walks lighting's froxel lists. Every term of the pas
 
 **Spec.** `reviews/vfx07-lit-particles-flipbooks.md`, Follow-up WPs; this module's spec
 (Phase 2 path, Integration points).
+
+**Built (review).** As above: `euc_renderer::forward_light` gains the volume part of the
+contract (`FORWARD_VOLUME`, `FORWARD_LIGHTING_VOLUME`, `FORWARD_VOLUME_BLOCKS`, `ForwardVolume`,
+`forward_volume_layout_entries`, `ForwardVolumeReads`, three fallbacks in `ForwardBindings`, and
+the twin's `volume_coord`, `volume_sample`, `volume_irradiance`, `volume_isotropic` and their
+`_unpublished` forms), `shaders::FORWARD_VOLUME_WGSL` the reader; `euc_lighting` gains
+`volume.rs` (`VolumeGrid`, `ShL1`, `incident`, `volume_cell`, `ambient_l1`, `VolumeData`),
+`VOLUME_WGSL` and the `lighting.volume` pass, `LightingHandle::read_volume` and `volume_grid`,
+captures of array textures, and `r.light.volume` and `r.light.volume_detail` (both live). The
+resolve's shadow lookups moved, unchanged, into `SHADOW_LOOKUP_WGSL`, which the resolve and the
+volume both include. Provisional on: nothing (LGT-14 is done). Choices made here, for a person
+to confirm:
+- **Bindings 13..=15, not 10.** ENV-19 (in flight on its own branch) takes 10..=12 for the fog
+  part of the contract, so the volume follows it: 13 a 32-byte uniform (the cell counts, the
+  slice mapping and the cell size, so the reader needs nothing else of lighting's), 14 the
+  texture, 15 a linear clamping sampler. It is opt-in like the fog part: no existing pipeline's
+  layout or WGSL changed, so **no material module's hash changes and no cooked PSO is cooked
+  again.** Readers bind 2..=9 too, for the directional lights and the fallback.
+- **What a cell holds.** L1 of the incident radiance per colour (12 numbers) plus the sun's
+  visibility, as four `Rgba16Float` texels in four blocks along x of a 2D array (one layer a
+  slice of cells): block 0 is (L0 rgb, visibility), so an isotropic reader (smoke) reads one
+  block. Coefficient-major blocks are filtered by the hardware within a block (the coordinate
+  held half a texel inside it) and blended between two layers by hand. 32 bytes a cell: 64 KB
+  at 96 × 64 and detail 2, about 7.5 MB at 1440p and detail 2.
+- **Directional lights stay out of the SH.** The reader evaluates up to four of them exactly by
+  `max(n·l, 0)`, with light 0 times the cell's visibility (cascades with no normal bias, times
+  the sun occlusion map, so clouds shadow particles too). L1 of a delta would make the sun's
+  lobe `E(1/4 + n·l/2)`: a quarter too dark facing it and lit from behind.
+- **Local lights are shadowed in the volume**, by their shadow maps where they have one, which
+  `fwd_direct` does not do; area lights are cosine-lobed points at their centre, as `fwd_local`
+  takes them. A light's distance is clamped below at half the cell's width there, so a lamp
+  inside a cell does not blow it up, and every coefficient is clamped below the half float's
+  largest value. Local lights take the L1 lobe of a delta, so a surface facing a lamp sees 3/4
+  of it and one facing away up to a quarter; the mean (`fwd_volume_isotropic`) is exact.
+- **Ambient is the L1 part of what the resolve reads**: the probes where they cover the cell,
+  else the sky's SH (ENV-14), else the two hemispheres, whose L1 projection gives exactly the
+  contract's hemisphere irradiance on every normal. So translucent particles read the sky's SH
+  through the volume, which ENV-14's Still open asked for, without changing the contract's
+  `ForwardLight`.
+- **On lighting's light grid, subdivided.** `r.light.volume_detail` cells per froxel along each
+  axis (1 on Low and Medium, 2 on High and Ultra), lowered so the slices of cells fit 256 layers.
+  Each cell lies inside one froxel (`cells_lie_in_their_froxel`) and walks its list; a cell in a
+  part-covered last tile is centred on its on-screen part, as the froxel's box is clamped.
+- **Paid for only when read.** The texture is a graph transient and the pass writes only it, so
+  the graph culls both in a view where no pass declares `ForwardVolumeReads`; the frame is then
+  identical with the volume on and off (`the_volume_is_culled_unless_read`). `r.light.volume`
+  off publishes neither name and readers fall back.
+- **The pass reads every uniform before branching and never returns early** (one dispatch row a
+  slice of cells; only the store is skipped past the last cell), after GEOM-27's lavapipe fault.
+
+Tests: in `euc_renderer`, `forward_volume_packs_and_nothing_without_one`,
+`forward_volume_layout_is_bindings_13_to_15`, `volume_wgsl_declares_the_twin_functions`,
+`volume_twin_is_exact_for_the_sun_and_l1`, `volume_sample_filters_within_blocks_and_between_layers`;
+in `volume.rs`, `cells_lie_in_their_froxel`, `the_forward_grid_maps_a_cell_centre_back_to_its_cell`,
+`l1_of_a_uniform_sky_is_exact`, `l1_of_two_hemispheres_is_their_projection`,
+`l1_irradiance_of_a_delta_is_the_clamped_linear_lobe`, `l2_to_l1_keeps_the_first_four`,
+`a_cell_with_no_light_is_its_ambient`,
+`a_point_light_projects_its_inverse_square_and_clamps_inside_the_cell`,
+`texels_clamp_to_the_half_float_range`; `volume_settings_are_read_and_clamped`; and in
+`tests/volume.rs` (lavapipe) `the_volume_matches_the_cpu_twin` (a point, a spot, a two-sided
+rectangle and a disc, probes over part of the view then the sky's SH: all 512 cells within 1%
+of `volume_cell` over the GPU's own froxel lists; worst 9.5e-4 of a cell),
+`the_sun_visibility_follows_the_cascades` (39 cells under a roof below 0.05, 823 in the open
+above 0.95), `a_sealed_room_does_not_leak` (192 cells within 2 m of a closed room's centre under
+a 100,000-lux sun: at most 1% of the open air's irradiance on six normals; it measured 0),
+`local_shadows_darken_the_volume` (57 cells behind a wall below a tenth of their unshadowed L0,
+29 on the lamp's side within 5%), `the_reader_matches_its_twin` (a test-local compute pass reads
+`fwd_volume_irradiance`, `fwd_volume_isotropic` and `fwd_volume_coord` at 60 points through
+`ForwardVolumeReads`: within 1% of the twin on the read-back volume),
+`a_reader_without_a_volume_falls_back`, `the_volume_is_culled_unless_read` and
+`volume_settings_resize_and_switch_it_off`. On lavapipe at 96 × 64 and detail 3 the pass took
+about 0.2 ms; not a budget.
+
+Still open:
+- VFX-27: lit particles read the volume (filed above, in the VFX build spec).
+- The fog's light pass could read the volume for its local lights and ambient ("The fog's grid
+  and this one"); the environment owner's call, unfiled.
+- Translucent surfaces keep `fwd_direct` and the contract's hemispheres: moving `ForwardLight`'s
+  sky to SH (ENV-14's Still open) is still the renderer owner's.
+- The sun's visibility is one filtered lookup at the cell's centre, so a shadow edge is as
+  coarse as a cell and moves with the camera; jittered samples with a temporal blend (as ENV-17
+  does for the fog) would smooth it.
+- The light grid's last slice is open-ended, so the volume's last slices of cells are far apart;
+  distant weather reads them.
+- When ENV-19 merges, its fog sampler and this volume's (both linear, clamped) could be one.
+
+Person checks:
+- The binding numbers 13..=15 beside ENV-19's 10..=12, and the renderer hook in
+  `forward_light.rs` and `shaders.rs`, with the renderer owner.
+- The default (`r.light.volume` on; detail 2 on High) and the pass's cost on the reference GPU at
+  1440p (about 235,000 cells at detail 2); lavapipe timings are not budgets.
+- A run on real GPU hardware; the tests ran on lavapipe only. No golden was added.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### LGT-17 Reflection captures
 

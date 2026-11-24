@@ -368,13 +368,17 @@ fn project(radiance: impl Fn(Vec3) -> [f32; 3]) -> ShL1 {
         let theta = (i as f32 + 0.5) / nt as f32 * PI;
         for j in 0..np {
             let phi = (j as f32 + 0.5) / np as f32 * 2.0 * PI;
-            let d = Vec3::new(theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin());
+            let d = Vec3::new(
+                theta.sin() * phi.cos(),
+                theta.cos(),
+                theta.sin() * phi.sin(),
+            );
             let w = theta.sin() * (PI / nt as f32) * (2.0 * PI / np as f32);
             let r = radiance(d);
             let b = crate::probes::sh_basis(d);
-            for k in 0..4 {
-                for c in 0..3 {
-                    sh.coeffs[k][c] += r[c] * b[k] * w;
+            for (coeff, basis) in sh.coeffs.iter_mut().zip(b) {
+                for (v, rc) in coeff.iter_mut().zip(r) {
+                    *v += rc * basis * w;
                 }
             }
         }
@@ -412,7 +416,10 @@ mod tests {
             let grid = ClusterGrid::for_view(&config, view.width, view.height);
             for detail in 1..=MAX_VOLUME_DETAIL {
                 let volume = VolumeGrid::for_grid(&config, &grid, detail);
-                assert_eq!(volume.dims, [grid.x * detail, grid.y * detail, grid.z * detail]);
+                assert_eq!(
+                    volume.dims,
+                    [grid.x * detail, grid.y * detail, grid.z * detail]
+                );
                 for z in 0..volume.dims[2] {
                     for y in 0..volume.dims[1] {
                         for x in 0..volume.dims[0] {
@@ -533,11 +540,17 @@ mod tests {
             *c = [k as f32, 2.0 * k as f32, 3.0 * k as f32];
         }
         let l1 = ShL1::from_l2(&l2);
-        assert_eq!(l1.coeffs, [l2.coeffs[0], l2.coeffs[1], l2.coeffs[2], l2.coeffs[3]]);
+        assert_eq!(
+            l1.coeffs,
+            [l2.coeffs[0], l2.coeffs[1], l2.coeffs[2], l2.coeffs[3]]
+        );
         let amb = ambient_l1(None, Some(&l2), ([9.0; 3], [9.0; 3]));
         assert_eq!(amb, l1);
         let probe = ShL2::default();
-        assert_eq!(ambient_l1(Some(&probe), Some(&l2), ([9.0; 3], [9.0; 3])), ShL1::default());
+        assert_eq!(
+            ambient_l1(Some(&probe), Some(&l2), ([9.0; 3], [9.0; 3])),
+            ShL1::default()
+        );
         assert_eq!(
             ambient_l1(None, None, ([1.0; 3], [0.0; 3])),
             ShL1::from_hemispheres([1.0; 3], [0.0; 3])
@@ -548,19 +561,32 @@ mod tests {
     fn a_cell_with_no_light_is_its_ambient() {
         let ambient = ShL1::from_hemispheres([0.5; 3], [0.1; 3]);
         let far = GpuLight::pack(
-            &LightDesc::point(WorldPos::ORIGIN.offset(Vec3::new(50.0, 0.0, 0.0)), 100.0, 2.0),
+            &LightDesc::point(
+                WorldPos::ORIGIN.offset(Vec3::new(50.0, 0.0, 0.0)),
+                100.0,
+                2.0,
+            ),
             WorldPos::ORIGIN,
         )
         .unwrap();
-        let cell = volume_cell(&[far, GpuLight::EMPTY], Vec3::new(0.0, 0.0, 0.0), 0.1, &ambient);
+        let cell = volume_cell(
+            &[far, GpuLight::EMPTY],
+            Vec3::new(0.0, 0.0, 0.0),
+            0.1,
+            &ambient,
+        );
         assert_eq!(cell, ambient);
     }
 
     #[test]
     fn a_point_light_projects_its_inverse_square_and_clamps_inside_the_cell() {
         let light = GpuLight::pack(
-            &LightDesc::point(WorldPos::ORIGIN.offset(Vec3::new(0.0, 3.0, 0.0)), 1000.0, 20.0)
-                .with_color([1.0, 0.5, 0.25]),
+            &LightDesc::point(
+                WorldPos::ORIGIN.offset(Vec3::new(0.0, 3.0, 0.0)),
+                1000.0,
+                20.0,
+            )
+            .with_color([1.0, 0.5, 0.25]),
             WorldPos::ORIGIN,
         )
         .unwrap();

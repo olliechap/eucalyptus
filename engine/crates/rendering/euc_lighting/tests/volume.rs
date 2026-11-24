@@ -207,7 +207,12 @@ fn magnitude(cell: &[[f32; 4]; 4]) -> f32 {
 
 /// Every cell against `volume_cell` over the GPU's own froxel lists, and the sun's visibility 1
 /// everywhere (nothing casts shadows).
-fn check_twin(rig: &Rig, probes: Option<&ProbeVolume>, sky_sh: Option<&ShL2>, sky: ([f32; 3], [f32; 3])) {
+fn check_twin(
+    rig: &Rig,
+    probes: Option<&ProbeVolume>,
+    sky_sh: Option<&ShL2>,
+    sky: ([f32; 3], [f32; 3]),
+) {
     let data = rig.volume();
     let device = rig.r.device();
     let (grid, lists) = rig
@@ -249,7 +254,10 @@ fn check_twin(rig: &Rig, probes: Option<&ProbeVolume>, sky_sh: Option<&ShL2>, sk
         "twin: {} cells, {lit_by_lamps} lit by lamps, worst error {worst:.2e} of the cell",
         data.cells.len()
     );
-    assert!(lit_by_lamps >= 20, "the lamps light too few cells: {lit_by_lamps}");
+    assert!(
+        lit_by_lamps >= 20,
+        "the lamps light too few cells: {lit_by_lamps}"
+    );
 }
 
 #[test]
@@ -288,7 +296,8 @@ fn the_volume_matches_the_cpu_twin() {
 
 #[test]
 fn the_sun_visibility_follows_the_cascades() {
-    let view = View::perspective(ViewId(0), at(0.0, 3.0, 9.0), 1.0, W, H).looking_at(at(0.0, 1.0, 0.0));
+    let view =
+        View::perspective(ViewId(0), at(0.0, 3.0, 9.0), 1.0, W, H).looking_at(at(0.0, 1.0, 0.0));
     let Some(mut rig) = Rig::new(settings(&[]), view, true) else {
         return;
     };
@@ -313,9 +322,8 @@ fn the_sun_visibility_follows_the_cascades() {
         // Where the sun's ray up from the centre crosses the roof's plane.
         let t = (roof_c.y - p.y) / -dir.y;
         let q = p - dir * t;
-        let inside = |m: f32| {
-            (q.x - roof_c.x).abs() < roof_h.x - m && (q.z - roof_c.z).abs() < roof_h.z - m
-        };
+        let inside =
+            |m: f32| (q.x - roof_c.x).abs() < roof_h.x - m && (q.z - roof_c.z).abs() < roof_h.z - m;
         let vis = data.cell(x, y, z)[0][3];
         if p.y < roof_c.y - 0.6 && inside(0.6) {
             under += 1;
@@ -332,7 +340,8 @@ fn the_sun_visibility_follows_the_cascades() {
 #[test]
 fn a_sealed_room_does_not_leak() {
     // The camera stands in a closed 6 × 4 × 6 m room; outside is a bright sun and sky.
-    let view = View::perspective(ViewId(0), at(0.0, 1.6, 2.0), 1.2, W, H).looking_at(at(0.0, 1.4, -2.0));
+    let view =
+        View::perspective(ViewId(0), at(0.0, 1.6, 2.0), 1.2, W, H).looking_at(at(0.0, 1.4, -2.0));
     let Some(mut rig) = Rig::new(settings(&[]), view, true) else {
         return;
     };
@@ -380,7 +389,14 @@ fn a_sealed_room_does_not_leak() {
         sky_down: sky.1,
     };
     // The open air's irradiance on the same normals: the sun and the sky, unshadowed.
-    let normals = [Vec3::X, Vec3::X * -1.0, Vec3::Y, Vec3::Y * -1.0, Vec3::Z, Vec3::Z * -1.0];
+    let normals = [
+        Vec3::X,
+        Vec3::X * -1.0,
+        Vec3::Y,
+        Vec3::Y * -1.0,
+        Vec3::Z,
+        Vec3::Z * -1.0,
+    ];
     let open: f32 = normals
         .iter()
         .map(|n| twin::volume_irradiance_unpublished(&light, None, *n)[1])
@@ -408,11 +424,16 @@ fn a_sealed_room_does_not_leak() {
 fn local_shadows_darken_the_volume() {
     // A lamp at 2 m with a wall 1 m to its +x side; with its shadow map the cells behind the
     // wall go dark, without it they are lit.
-    let view = View::perspective(ViewId(0), at(1.5, 2.0, 7.0), 1.0, W, H).looking_at(at(1.5, 1.5, 0.0));
+    let view =
+        View::perspective(ViewId(0), at(1.5, 2.0, 7.0), 1.0, W, H).looking_at(at(1.5, 1.5, 0.0));
     let lamp = Vec3::new(0.0, 2.0, 0.0);
     let (wall_c, wall_h) = (Vec3::new(1.1, 2.0, 0.0), Vec3::new(0.1, 2.0, 3.0));
     let run = |shadows: bool| {
-        let mut rig = Rig::new(settings(&[(MAX_LOCAL_LIGHTS, SettingValue::Int(1))]), view.clone(), true)?;
+        let mut rig = Rig::new(
+            settings(&[(MAX_LOCAL_LIGHTS, SettingValue::Int(1))]),
+            view.clone(),
+            true,
+        )?;
         rig.add_box(wall_c, wall_h);
         rig.lighting.set_light(
             1,
@@ -420,7 +441,9 @@ fn local_shadows_darken_the_volume() {
         );
         rig.render(2);
         let data = rig.volume();
-        let centres: Vec<Vec3> = cells(&data).map(|(x, y, z)| rig.centre(&data, x, y, z).0).collect();
+        let centres: Vec<Vec3> = cells(&data)
+            .map(|(x, y, z)| rig.centre(&data, x, y, z).0)
+            .collect();
         Some((data, centres))
     };
     let Some((shadowed, centres)) = run(true) else {
@@ -447,11 +470,17 @@ fn local_shadows_darken_the_volume() {
             assert!(a < 0.1 * b, "behind the wall at {p:?}: {a} of {b}");
         } else if p.x < wall_c.x - wall_h.x - 0.4 {
             clear += 1;
-            assert!((a - b).abs() <= 0.05 * b, "on the lamp's side at {p:?}: {a} against {b}");
+            assert!(
+                (a - b).abs() <= 0.05 * b,
+                "on the lamp's side at {p:?}: {a} against {b}"
+            );
         }
     }
     println!("local shadows: {behind} cells behind the wall, {clear} on the lamp's side");
-    assert!(behind >= 10 && clear >= 10, "{behind} behind, {clear} clear");
+    assert!(
+        behind >= 10 && clear >= 10,
+        "{behind} behind, {clear} clear"
+    );
 }
 
 // ---------- The reader ----------
@@ -460,7 +489,13 @@ fn local_shadows_darken_the_volume() {
 /// through the renderer's contract, as a forward pass would.
 struct Reader {
     samples: Vec<(Vec3, Vec3)>,
-    gpu: Option<(PipelineHandle, BindGroupLayout, BindGroupLayout, Buffer, Buffer)>,
+    gpu: Option<(
+        PipelineHandle,
+        BindGroupLayout,
+        BindGroupLayout,
+        Buffer,
+        Buffer,
+    )>,
 }
 
 const READER_WGSL: &str = r#"
@@ -496,7 +531,8 @@ impl RenderFeature for Reader {
         ))?;
         let mut entries = forward_light_layout_entries(c);
         entries.extend(forward_volume_layout_entries(c));
-        let forward = device.create_bind_group_layout(&BindGroupLayoutDesc::new("test.reader_forward", entries))?;
+        let forward = device
+            .create_bind_group_layout(&BindGroupLayoutDesc::new("test.reader_forward", entries))?;
         let source = format!("{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_VOLUME_WGSL}{READER_WGSL}");
         let pipeline = ready_pipeline(
             device,
@@ -557,14 +593,21 @@ impl RenderFeature for Reader {
                     ctx.encoder.set_pipeline(pipeline);
                     ctx.encoder.bind_transient(
                         0,
-                        &BindGroupDesc::sequential("test.view", view_layout, vec![BindingResource::buffer(view)]),
+                        &BindGroupDesc::sequential(
+                            "test.view",
+                            view_layout,
+                            vec![BindingResource::buffer(view)],
+                        ),
                     );
                     ctx.encoder.bind_transient(
                         1,
                         &BindGroupDesc::sequential(
                             "test.reader_io",
                             io,
-                            vec![BindingResource::buffer(input), BindingResource::buffer(output)],
+                            vec![
+                                BindingResource::buffer(input),
+                                BindingResource::buffer(output),
+                            ],
                         ),
                     );
                     ctx.encoder.bind_transient(
@@ -608,8 +651,12 @@ fn read_results(rig: &Rig, count: usize, output: Buffer) -> Vec<[f32; 4]> {
         .read_buffer(output, 0, count as u64 * 48)
         .expect("results");
     bytes
-        .chunks_exact(16)
-        .map(|c| std::array::from_fn(|i| f32::from_le_bytes(c[4 * i..4 * i + 4].try_into().unwrap())))
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|c| {
+            std::array::from_fn(|i| f32::from_le_bytes(c[4 * i..4 * i + 4].try_into().unwrap()))
+        })
         .collect()
 }
 
@@ -679,13 +726,24 @@ fn the_reader_matches_its_twin() {
         let (e, iso, coord) = (results[3 * i], results[3 * i + 1], results[3 * i + 2]);
         // The coordinate is the slice mapping of the point's own distance.
         let depth = -view_m.transform_point(p).z;
-        assert!((coord[3] - depth).abs() < 1e-3 * depth.max(1.0), "{p:?}: {} {depth}", coord[3]);
+        assert!(
+            (coord[3] - depth).abs() < 1e-3 * depth.max(1.0),
+            "{p:?}: {} {depth}",
+            coord[3]
+        );
         let want_z = twin::volume_coord(&data.forward, [0.0, 0.0], depth, true)[2];
-        assert!((coord[2] - want_z).abs() < 1e-3, "{p:?}: {} {want_z}", coord[2]);
+        assert!(
+            (coord[2] - want_z).abs() < 1e-3,
+            "{p:?}: {} {want_z}",
+            coord[2]
+        );
         let cell = twin::volume_sample(&data.forward, &data.texels, [coord[0], coord[1], coord[2]]);
         let want = twin::volume_irradiance(&light, &cell, n);
         let want_iso = twin::volume_isotropic(&light, &cell);
-        let scale = want.iter().chain(&want_iso).fold(1e-3f32, |m, v| m.max(v.abs()));
+        let scale = want
+            .iter()
+            .chain(&want_iso)
+            .fold(1e-3f32, |m, v| m.max(v.abs()));
         for c in 0..3 {
             assert!(
                 (e[c] - want[c]).abs() <= 0.01 * scale + 1e-3,
@@ -707,13 +765,19 @@ fn a_reader_without_a_volume_falls_back() {
         return;
     };
     assert!(rig.lighting.volume_grid(rig.view.id).is_none());
-    assert!(rig.lighting.read_volume(rig.r.device(), rig.view.id).is_err());
+    assert!(rig
+        .lighting
+        .read_volume(rig.r.device(), rig.view.id)
+        .is_err());
     let results = read_results(&rig, count, output);
     for (i, (p, n)) in reader_samples().into_iter().enumerate() {
         let want = twin::volume_irradiance_unpublished(&light, None, n);
         let want_iso = twin::volume_isotropic_unpublished(&light, None);
         for c in 0..3 {
-            assert!((results[3 * i][c] - want[c]).abs() <= 1e-4 * want[c].max(1.0), "{p:?}");
+            assert!(
+                (results[3 * i][c] - want[c]).abs() <= 1e-4 * want[c].max(1.0),
+                "{p:?}"
+            );
             assert!((results[3 * i + 1][c] - want_iso[c]).abs() <= 1e-4 * want_iso[c].max(1.0));
         }
     }
@@ -724,10 +788,15 @@ fn a_reader_without_a_volume_falls_back() {
 #[test]
 fn the_volume_is_culled_unless_read() {
     let shoot = |volume: bool| {
-        let mut rig = Rig::new(settings(&[(VOLUME, SettingValue::Bool(volume))]), front_view(), false)?;
+        let mut rig = Rig::new(
+            settings(&[(VOLUME, SettingValue::Bool(volume))]),
+            front_view(),
+            false,
+        )?;
         rig.add_box(Vec3::new(0.0, -0.1, 0.0), Vec3::new(5.0, 0.1, 5.0));
         rig.add_box(Vec3::new(0.3, 0.5, 0.0), Vec3::new(0.5, 0.5, 0.5));
-        rig.lighting.set_light(1, sun(Vec3::new(0.3, -1.0, -0.4), 50.0));
+        rig.lighting
+            .set_light(1, sun(Vec3::new(0.3, -1.0, -0.4), 50.0));
         for (i, l) in some_lights().into_iter().enumerate() {
             rig.lighting.set_light(10 + i as u64, l);
         }
@@ -746,12 +815,19 @@ fn the_volume_is_culled_unless_read() {
     );
     assert!(!report.passes.iter().any(|p| p.ends_with(VOLUME_PASS)));
     assert!(!off_report.culled.iter().any(|p| p.ends_with(VOLUME_PASS)));
-    assert!(on == off, "the frame changed with the volume on and nothing reading it");
+    assert!(
+        on == off,
+        "the frame changed with the volume on and nothing reading it"
+    );
 }
 
 #[test]
 fn volume_settings_resize_and_switch_it_off() {
-    let Some(mut rig) = Rig::new(settings(&[(VOLUME_DETAIL, SettingValue::Int(1))]), front_view(), true) else {
+    let Some(mut rig) = Rig::new(
+        settings(&[(VOLUME_DETAIL, SettingValue::Int(1))]),
+        front_view(),
+        true,
+    ) else {
         return;
     };
     rig.render(1);
@@ -760,7 +836,12 @@ fn volume_settings_resize_and_switch_it_off() {
     let (g, forward) = rig.lighting.volume_grid(rig.view.id).expect("volume");
     assert_eq!(g.dims, [grid.x, grid.y, grid.z]);
     assert_eq!(rig.volume().cells.len() as u32, grid.len());
-    assert!(rig.r.last_report().passes.iter().any(|p| p.ends_with(VOLUME_PASS)));
+    assert!(rig
+        .r
+        .last_report()
+        .passes
+        .iter()
+        .any(|p| p.ends_with(VOLUME_PASS)));
     assert_eq!(forward.cell_px, config.tile_px as f32);
 
     rig.lighting
@@ -778,5 +859,10 @@ fn volume_settings_resize_and_switch_it_off() {
         .set_settings(settings(&[(VOLUME, SettingValue::Bool(false))]));
     rig.render(1);
     assert!(rig.lighting.volume_grid(rig.view.id).is_none());
-    assert!(!rig.r.last_report().passes.iter().any(|p| p.ends_with(VOLUME_PASS)));
+    assert!(!rig
+        .r
+        .last_report()
+        .passes
+        .iter()
+        .any(|p| p.ends_with(VOLUME_PASS)));
 }

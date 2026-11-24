@@ -683,7 +683,11 @@ impl ForwardVolumeReads {
 
     /// Entries for bindings 13..=15: the published volume, else the fallbacks (no volume). A
     /// published texture with fewer than two layers binds the fallbacks.
-    pub fn entries(&self, ctx: &PassContext<'_>, bindings: &ForwardBindings) -> Vec<BindGroupEntry> {
+    pub fn entries(
+        &self,
+        ctx: &PassContext<'_>,
+        bindings: &ForwardBindings,
+    ) -> Vec<BindGroupEntry> {
         let published = self.volume.and_then(|b| ctx.buffer(b)).zip(
             self.texture.and_then(|t| ctx.texture(t)).filter(|t| {
                 let layers = ctx.device.texture_desc(*t).map_or(0, |d| d.array_layers);
@@ -696,7 +700,10 @@ impl ForwardVolumeReads {
         );
         let (volume, texture) = match published {
             Some((buffer, texture)) => (buffer, BindingResource::Texture(texture)),
-            None => (bindings.volume, BindingResource::View(bindings.volume_texture)),
+            None => (
+                bindings.volume,
+                BindingResource::View(bindings.volume_texture),
+            ),
         };
         vec![
             BindGroupEntry {
@@ -1061,7 +1068,11 @@ pub mod twin {
     /// `fwd_volume_at` with exact weights: each block bilinear within the block (clamped half
     /// a texel inside it) and linear between the two nearest layers. `texels` is the texture
     /// as read back, layer by layer, row by row, `BLOCKS × dims[0]` texels a row.
-    pub fn volume_sample(volume: &ForwardVolume, texels: &[[f32; 4]], coord: [f32; 3]) -> [[f32; 4]; 4] {
+    pub fn volume_sample(
+        volume: &ForwardVolume,
+        texels: &[[f32; 4]],
+        coord: [f32; 3],
+    ) -> [[f32; 4]; 4] {
         let (width, height, layers) = volume.texture_size();
         let [dx, dy, dz] = volume.dims.map(|d| d.max(1));
         let at = |x: u32, y: u32, layer: u32| {
@@ -1099,7 +1110,8 @@ pub mod twin {
     pub fn volume_sh_irradiance(cell: &[[f32; 4]; 4], n: Vec3) -> [f32; 3] {
         let l1 = 2.0 * PI / 3.0 * SH_Y1;
         std::array::from_fn(|c| {
-            (PI * SH_Y0 * cell[0][c] + l1 * (cell[1][c] * n.y + cell[2][c] * n.z + cell[3][c] * n.x))
+            (PI * SH_Y0 * cell[0][c]
+                + l1 * (cell[1][c] * n.y + cell[2][c] * n.z + cell[3][c] * n.x))
                 .max(0.0)
         })
     }
@@ -1143,7 +1155,10 @@ pub mod twin {
 
     /// `fwd_volume_isotropic` where no volume is published: the probes' or the sky's mean and
     /// the directional lights over 4π, unshadowed.
-    pub fn volume_isotropic_unpublished(light: &ForwardLight, probe: Option<&[[f32; 3]; 9]>) -> [f32; 3] {
+    pub fn volume_isotropic_unpublished(
+        light: &ForwardLight,
+        probe: Option<&[[f32; 3]; 9]>,
+    ) -> [f32; 3] {
         let mut out = match probe {
             Some(sh) => sh[0].map(|c| (SH_Y0 * c).max(0.0)),
             None => scale(add(light.sky_up, light.sky_down), 0.5),
@@ -1648,7 +1663,12 @@ mod tests {
             [80, 46, 64, 0]
         );
         assert_eq!(
-            [float(&bytes, 4), float(&bytes, 5), float(&bytes, 6), float(&bytes, 7)],
+            [
+                float(&bytes, 4),
+                float(&bytes, 5),
+                float(&bytes, 6),
+                float(&bytes, 7)
+            ],
             [0.1, 7.5, 32.0, 0.0]
         );
         assert_eq!(volume.texture_size(), (320, 46, 64));
