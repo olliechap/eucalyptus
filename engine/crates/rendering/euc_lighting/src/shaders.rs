@@ -55,6 +55,9 @@ struct Lighting {
     // The sky's radiance as L2 SH when FLAG_SKY_SH is set; .w of the first is the sky
     // cubemap's last mip.
     sky_sh: array<vec4<f32>, 9>,
+    // What each of the probe volume's shadow channels holds when FLAG_PROBE_SHADOW is set
+    // (LGT-23): 0 none, LIGHTMAP_SUN the shadowed directional light, slot + 1 a local light.
+    probe_lights: vec4<u32>,
 };
 
 const FLAG_AO: u32 = 1u;
@@ -79,6 +82,9 @@ const FLAG_SKY_CUBE: u32 = 4096u;
 const FLAG_LIGHTMAP_GI: u32 = 8192u;
 // Lightmapped pixels take static lights' shadows from their lightmap's mask (LGT-21).
 const FLAG_LIGHTMAP_SHADOW: u32 = 16384u;
+// Pixels without a lightmap take static lights' shadows from the probes' shadow channels, as
+// `probe_lights` names them (LGT-23).
+const FLAG_PROBE_SHADOW: u32 = 32768u;
 
 // Light kinds (`dir_kind.w`) and area light flags (`color.w`), as `lights.rs` packs them.
 const KIND_SPOT: u32 = 1u;
@@ -425,6 +431,62 @@ fn sh_irradiance(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
         out = out + sh[k].rgb * b[k] * a;
     }
     return max(out, vec3<f32>(0.0));
+}
+
+// The probes' shadow channels at `p` (LGT-23), blended with probe_sh's weights over the valid
+// probes from the w of coefficients 1 to 4; 1 where no probe covers `p` or the volume has none.
+// Each probe covers a cell one spacing wide, so a point up to half a spacing outside the grid
+// (the ground under the lowest layer) takes the nearest probes.
+fn probe_shadow(p: vec3<f32>) -> vec4<f32> {
+    let dims = lighting.probe_dims.xyz;
+    if ((lighting.counts.w & FLAG_PROBE_SHADOW) == 0u || lighting.probe_dims.w == 0u) {
+        return vec4<f32>(1.0);
+    }
+    let hi = vec3<f32>(dims) - vec3<f32>(1.0);
+    let outside = (p - lighting.probe_origin.xyz) / lighting.probe_origin.w;
+    if (any(outside < vec3<f32>(-0.5)) || any(outside > hi + vec3<f32>(0.5))) {
+        return vec4<f32>(1.0);
+    }
+    let g = clamp(outside, vec3<f32>(0.0), hi);
+    let base = min(vec3<u32>(floor(g)), max(dims, vec3<u32>(2u)) - vec3<u32>(2u));
+    let t = clamp(g - vec3<f32>(base), vec3<f32>(0.0), vec3<f32>(1.0));
+    var sum = vec4<f32>(0.0);
+    var weight = 0.0;
+    for (var corner = 0u; corner < 8u; corner = corner + 1u) {
+        let o = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
+        let c = min(base + o, dims - vec3<u32>(1u));
+        let index = (c.z * dims.y + c.y) * dims.x + c.x;
+        if (probes[index * 9u].w < 0.5) {
+            continue;
+        }
+        let w3 = select(vec3<f32>(1.0) - t, t, o == vec3<u32>(1u));
+        let w = w3.x * w3.y * w3.z;
+        if (w <= 0.0) {
+            continue;
+        }
+        let v = vec4<f32>(probes[index * 9u + 1u].w, probes[index * 9u + 2u].w,
+            probes[index * 9u + 3u].w, probes[index * 9u + 4u].w);
+        sum = sum + v * w;
+        weight = weight + w;
+    }
+    if (weight <= 1e-6) {
+        return vec4<f32>(1.0);
+    }
+    return sum / weight;
+}
+
+const LIGHTMAP_SUN: u32 = 0xffffffffu;
+
+// A light's share of its static shadow from the pixel's lightmap mask: 1 unless a channel holds
+// `light`.
+fn lightmap_mask(lights: vec4<u32>, mask: vec4<f32>, light: u32) -> f32 {
+    var v = 1.0;
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        if (lights[k] == light) {
+            v = mask[k];
+        }
+    }
+    return v;
 }
 
 // Radiance from direction `d` seen from `p`: the probes where they cover it, else the sky.
@@ -1749,6 +1811,8 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let p = view_to_world(vec3<f32>(vxy, -d));
     let min2 = max(0.25 * width * width, 1e-4);
+    // Static lights' shadows the maps leave out under `baked`, from the probes (LGT-23).
+    let static_mask = probe_shadow(p);
 
     // The local lights of the froxel that holds the cell, each shadowed where it has a map.
     var c0 = vec3<f32>(0.0);
@@ -1772,7 +1836,7 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (all(inc.e <= vec3<f32>(0.0))) {
             continue;
         }
-        let e = inc.e * local_shadow(slot, p, vec3<f32>(0.0), inc.l, inc.dist, 0.0);
+        let e = inc.e * local_shadow(slot, p, vec3<f32>(0.0), inc.l, inc.dist, 0.0) * lightmap_mask(lighting.probe_lights, static_mask, slot + 1u);
         c0 = c0 + e * SH_Y0;
         c1y = c1y + e * (SH_Y1 * inc.l.y);
         c1z = c1z + e * (SH_Y1 * inc.l.z);
@@ -1804,7 +1868,7 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (sun.color.w > 0.5) {
             visibility = sun_shadow(p, vec3<f32>(0.0), -sun.dir.xyz, d, 0.0);
         }
-        visibility = visibility * sun_occlusion(p);
+        visibility = visibility * sun_occlusion(p) * lightmap_mask(lighting.probe_lights, static_mask, LIGHTMAP_SUN);
     }
 
     if (in_grid) {
@@ -1946,19 +2010,6 @@ fn heat(t: f32) -> vec3<f32> {
 const EMITTER_TOLERANCE_M: f32 = 0.01;
 const EMITTER_TOLERANCE_SCALE: f32 = 0.005;
 
-const LIGHTMAP_SUN: u32 = 0xffffffffu;
-
-// A light's share of its static shadow from the pixel's lightmap mask: 1 unless a channel holds
-// `light`.
-fn lightmap_mask(lights: vec4<u32>, mask: vec4<f32>, light: u32) -> f32 {
-    var v = 1.0;
-    for (var k = 0u; k < 4u; k = k + 1u) {
-        if (lights[k] == light) {
-            v = mask[k];
-        }
-    }
-    return v;
-}
 
 struct ResolveOut {
     // `scene.hdr`.
@@ -2012,6 +2063,11 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
                 lm_lights = lightmap_lights[min(lm_index - 1u, arrayLength(&lightmap_lights) - 1u)];
             }
         }
+    }
+    // Without a lightmap, static lights' shadows come from the probes (LGT-23).
+    if (lm_index == 0u && (flags & FLAG_PROBE_SHADOW) != 0u) {
+        lm_lights = lighting.probe_lights;
+        lm_mask = probe_shadow(p);
     }
     let n_view = dir_to_view(n);
     var direct = vec3<f32>(0.0);
@@ -2209,7 +2265,6 @@ struct Receiver {
 @group(2) @binding(6) var lm_sampler: sampler;
 
 const LIGHTMAP_MIN_REBALANCE: f32 = 0.25;
-const LIGHTMAP_SLOT_BITS: u32 = 0x0fffffffu;
 
 struct LightmapVsOut {
     @builtin(position) clip: vec4<f32>,
@@ -2235,7 +2290,8 @@ fn vs_lightmap(
 fn fs_lightmap(in: LightmapVsOut) -> @location(0) vec4<u32> {
     let pixel = vec2<i32>(in.clip.xy);
     let r = receivers[in.entry];
-    if ((textureLoad(gbuffer_ids, pixel, 0).x & LIGHTMAP_SLOT_BITS) != r.ids.x + 1u) {
+    // The slot and the LOD this draw is (LGT-23): only pixels the G-buffer holds at both.
+    if (textureLoad(gbuffer_ids, pixel, 0).x != ((r.ids.x + 1u) | (min(r.ids.z, 15u) << 28u))) {
         discard;
     }
     let e = textureSampleLevel(lm_irradiance, lm_sampler, in.uv, 0.0).rgb;

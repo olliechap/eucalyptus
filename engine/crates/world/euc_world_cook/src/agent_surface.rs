@@ -3,7 +3,10 @@
 //!
 //! A session has no streamed world until one is put in it: `world_setup` generates one (a
 //! square of leaf cells around the origin with a few entities each, read from a scripted disk
-//! with a latency), or a host installs its own with [`install_partition`]. Either way a
+//! with a latency, or with `disk: "io"` from a real IO service), or a host installs its own
+//! with [`install_partition`], or with [`install_partition_with_io`] through an IO service.
+//! A session that streams through an IO service has it attached, so the `io_*` tools read it
+//! with `session` (IO-13). Either way a
 //! `world.stream` system in the world's schedule runs the partition once a tick, so the
 //! session's own stepping streams it. The other tools then read the partition and steer it:
 //! place and drive streaming sources, pin regions, switch data layers, and read the cells,
@@ -116,6 +119,27 @@ pub fn install_partition(
     tick_hz: u32,
 ) -> bool {
     install(world, partition, SessionIo::Host(io), tick_hz)
+}
+
+/// [`install_partition`] reading through an IO service: the partition streams through an
+/// [`euc_world::IoBridge`] over `io`, and `io` becomes the session's service, which the `io_*`
+/// tools read with `session` (IO-13). False, and nothing changes, when the session's world
+/// already has a partition or the session has no world.
+pub fn install_partition_with_io(
+    session: &mut dyn SessionMut,
+    partition: WorldPartition,
+    io: Arc<euc_io::Io>,
+) -> bool {
+    let rate = session.tick_rate().max(1);
+    let Some(world) = session.get_mut::<World>() else {
+        return false;
+    };
+    let bridge = euc_world::IoBridge::new(Arc::clone(&io));
+    if !install(world, partition, SessionIo::Host(Box::new(bridge)), rate) {
+        return false;
+    }
+    euc_io::attach_session_io(session, io);
+    true
 }
 
 fn install(world: &mut World, partition: WorldPartition, io: SessionIo, tick_hz: u32) -> bool {
@@ -397,18 +421,20 @@ fn asset_of(cell: CellId, layer: bool) -> AssetId {
     AssetId((u128::from(cell.to_bits()) << 2) | if layer { 3 } else { 1 })
 }
 
+/// A generated world's payloads: each asset's bytes, at level 0.
+type Payloads = Vec<(AssetId, Vec<u8>)>;
+
 /// A generated world: `side` by `side` leaf cells around the origin, `per_cell` entities in
 /// each, and `per_layer` more in each cell's [`GENERATED_LAYER`] payload when not 0.
 fn generate(
     side: u32,
     per_cell: u32,
     per_layer: u32,
-    seed: u64,
-) -> Result<(WorldManifest, ScriptedIo), ToolError> {
+) -> Result<(WorldManifest, Payloads), ToolError> {
     let grid = GridDesc::default();
     let kind = payload_kind_hash(ENTITIES_KIND);
     let mut builder = ManifestBuilder::new(grid);
-    let mut io = ScriptedIo::new(seed);
+    let mut payloads = Payloads::new();
     if per_layer > 0 {
         builder.add_layer(ManifestLayer {
             id: GENERATED_LAYER,
@@ -454,14 +480,51 @@ fn generate(
                         raw_bytes: bytes.len() as u32,
                     },
                 );
-                io.insert(asset, 0, bytes);
+                payloads.push((asset, bytes));
             }
             builder.include_height(cell, 0.0, 8.0);
         }
     }
     let bytes = builder.finish().map_err(|err| failed("manifest", &err))?;
     let manifest = WorldManifest::open(bytes).map_err(|err| failed("manifest", &err))?;
-    Ok((manifest, io))
+    Ok((manifest, payloads))
+}
+
+/// The disk a generated world reads from: the scripted one, which answers after a set number
+/// of ticks, or a real IO service over memory (`disk: "io"`), which reads on its own threads.
+fn disk(
+    args: Args<'_>,
+    payloads: Payloads,
+) -> Result<(SessionIo, Option<Arc<euc_io::Io>>), ToolError> {
+    match args.str("disk").unwrap_or("scripted") {
+        "scripted" => {
+            let latency = integer_in(args, "read_latency_ticks", 2, 0..=600)? as u32;
+            let jitter = integer_in(args, "read_jitter_ticks", 0, 0..=600)? as u32;
+            let mut io = ScriptedIo::new(args.u64("seed").unwrap_or(0));
+            for (asset, bytes) in payloads {
+                io.insert(asset, 0, bytes);
+            }
+            io.set_latency(latency, jitter);
+            Ok((SessionIo::Scripted(Box::new(io)), None))
+        }
+        "io" => {
+            let mount = euc_io::MemoryMount::new("world_setup");
+            for (asset, bytes) in payloads {
+                mount.insert_asset(asset, 0, bytes);
+            }
+            let vfs = euc_io::Vfs::new();
+            vfs.mount(Box::new(mount), 0);
+            let settings = euc_io::IoSettings::default();
+            let service = Arc::new(euc_io::Io::new(
+                Arc::new(vfs),
+                Arc::new(euc_io::ResidencyManager::new(settings.budgets())),
+                settings.io_config(),
+            ));
+            let bridge = euc_world::IoBridge::new(Arc::clone(&service));
+            Ok((SessionIo::Host(Box::new(bridge)), Some(service)))
+        }
+        _ => Err(ToolError::invalid("/disk", "expected scripted or io")),
+    }
 }
 
 fn setup(session: &mut dyn SessionMut, args: Args<'_>) -> Result<Value, ToolError> {
@@ -482,9 +545,6 @@ fn setup(session: &mut dyn SessionMut, args: Args<'_>) -> Result<Value, ToolErro
     }
     let per_cell = integer_in(args, "entities_per_cell", 4, 0..=64)? as u32;
     let per_layer = integer_in(args, "layer_entities_per_cell", 0, 0..=16)? as u32;
-    let latency = integer_in(args, "read_latency_ticks", 2, 0..=600)? as u32;
-    let jitter = integer_in(args, "read_jitter_ticks", 0, 0..=600)? as u32;
-    let seed = args.u64("seed").unwrap_or(0);
     let role = match args.str("role").unwrap_or("client") {
         "client" => PartitionRole::Client,
         "server" => PartitionRole::Server,
@@ -510,8 +570,8 @@ fn setup(session: &mut dyn SessionMut, args: Args<'_>) -> Result<Value, ToolErro
             }
         };
     }
-    let (manifest, mut io) = generate(side, per_cell, per_layer, seed)?;
-    io.set_latency(latency, jitter);
+    let (manifest, payloads) = generate(side, per_cell, per_layer)?;
+    let (io, service) = disk(args, payloads)?;
     let partition = WorldPartition::with_settings(manifest, &settings)
         .map_err(|err| ToolError::failed(format!("the partition did not open: {err}")))?;
     world.register_reflect::<GeneratedProp>();
@@ -528,8 +588,13 @@ fn setup(session: &mut dyn SessionMut, args: Args<'_>) -> Result<Value, ToolErro
         "lookahead_s": settings.planner.lookahead_s,
         "max_resident_cells": settings.planner.max_resident_cells,
         "layers": layers_json(&partition),
+        "disk": if service.is_some() { "io" } else { "scripted" },
     });
-    install(world, partition, SessionIo::Scripted(Box::new(io)), rate);
+    install(world, partition, io, rate);
+    if let Some(service) = service {
+        // The io_* tools read the service this session streams through.
+        euc_io::attach_session_io(session, service);
+    }
     Ok(out)
 }
 
@@ -1030,7 +1095,7 @@ impl AgentSurface for WorldSurface {
             ToolDesc::new(
                 "world_setup",
                 "Give a session a streamed world",
-                "Generates a world in a session and streams it: a square of 128 m leaf cells centred on the origin, each with a few entities, read from a scripted disk that answers after a set number of ticks. A system then runs world partition on every tick the session steps. Nothing loads until a source is placed (world_drive_source) or a region is pinned (world_load_region). Call it once per session before the other world_* tools. Returns the world's bounds and the settings in use.",
+                "Generates a world in a session and streams it: a square of 128 m leaf cells centred on the origin, each with a few entities, read from a scripted disk that answers after a set number of ticks, or with disk io from a real IO service that the io_* tools then read. A system then runs world partition on every tick the session steps. Nothing loads until a source is placed (world_drive_source) or a region is pinned (world_load_region). Call it once per session before the other world_* tools. Returns the world's bounds and the settings in use.",
                 Permission::WorldWrite,
             )
             .example("A 2 km square on a slow disk", json!({ "session": "s1", "cells_per_side": 16, "read_latency_ticks": 20 }))
@@ -1040,7 +1105,8 @@ impl AgentSurface for WorldSurface {
                     "cells_per_side": { "type": "integer", "minimum": 2, "maximum": 64, "description": "Leaf cells along each side; even. Default 16 (2,048 m)." },
                     "entities_per_cell": { "type": "integer", "minimum": 0, "maximum": 64, "description": "Default 4." },
                     "layer_entities_per_cell": { "type": "integer", "minimum": 0, "maximum": 16, "description": "When not 0, the world has data layer 1 with this many more entities in every cell. Default 0." },
-                    "read_latency_ticks": { "type": "integer", "minimum": 0, "maximum": 600, "description": "Ticks a read takes. Default 2." },
+                    "disk": { "enum": ["scripted", "io"], "description": "scripted (the default): a disk that answers after read_latency_ticks, the same every run. io: a real IO service over memory, reading on its own threads, which the io_* tools then read with this session." },
+                    "read_latency_ticks": { "type": "integer", "minimum": 0, "maximum": 600, "description": "Ticks a read takes on the scripted disk. Default 2." },
                     "read_jitter_ticks": { "type": "integer", "minimum": 0, "maximum": 600, "description": "Up to this many more ticks per read, from the seed. Default 0." },
                     "seed": { "type": "integer", "minimum": 0, "description": "Seed for the disk's jitter. Default 0." },
                     "role": { "enum": ["client", "server"], "description": "A server looks ahead a second at most and never moves its origin. Default client." },

@@ -13,12 +13,15 @@ ships = true
 [features]
 # The `world_*` agent surface over a host's headless sessions (WPART-21): tools builds only.
 # `euc_engine_mcp` registers it.
-tools = ["dep:euc_agent_surface", "dep:euc_ecs", "dep:serde_json"]
+tools = ["dep:euc_agent_surface", "dep:euc_ecs", "dep:serde_json", "dep:euc_io"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
 euc_ecs = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+# `world_setup`'s `disk: "io"` streams through a real IO service and attaches it to the
+# session for the `io_*` tools (IO-13).
+euc_io = { workspace = true, optional = true, features = ["tools"] }
 euc_math = { workspace = true }
 euc_world = { workspace = true }
 euc_asset_db = { workspace = true }

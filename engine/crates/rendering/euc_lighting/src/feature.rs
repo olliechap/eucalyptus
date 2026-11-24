@@ -103,7 +103,7 @@ const TEXTURE_CUBE: BindingType = BindingType::SampledTexture {
 };
 
 /// Bytes of the lighting uniform block (`Lighting` in the shaders).
-const UNIFORM_SIZE: u64 = 848;
+const UNIFORM_SIZE: u64 = 864;
 /// Stride of per-layer view uniforms in the shadow view buffer: the block rounded up to the
 /// 256-byte dynamic offset alignment.
 const VIEW_SLOT: u64 = ViewUniforms::SIZE.div_ceil(256) * 256;
@@ -238,6 +238,9 @@ pub struct LightingStats {
     /// Shadow casters left out of masked lights' maps under `r.shadow.method = baked`, summed
     /// over every shadow map.
     pub shadow_baked_out: u32,
+    /// Lights whose static shadows pixels without a lightmap take from the probes' shadow
+    /// channels (LGT-23), the most in any view.
+    pub probe_shadow_lights: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -289,6 +292,8 @@ struct Shared {
     sky: Option<([f32; 3], [f32; 3])>,
     ecs_sky: Option<([f32; 3], [f32; 3])>,
     probes: Option<ProbeVolume>,
+    /// The lights of the probe volume's point shadow channels, in order (LGT-23).
+    probe_points: Vec<LightKey>,
     probes_dirty: bool,
     captures: Vec<String>,
     captured: HashMap<(ViewId, String), (Texture, GraphTextureDesc)>,
@@ -323,6 +328,7 @@ impl Default for Shared {
             sky: None,
             ecs_sky: None,
             probes: None,
+            probe_points: Vec::new(),
             probes_dirty: false,
             captures: Vec::new(),
             captured: HashMap::new(),
@@ -555,11 +561,51 @@ impl LightingHandle {
         self.lock().sky = Some(sky.radiance());
     }
 
-    /// Replaces the probe volume the resolve and SSGI sample for ambient light.
+    /// Replaces the probe volume the resolve and SSGI sample for ambient light. Its sun shadow
+    /// channel, if it has one, is the shadowed directional light; its point channels name no
+    /// light ([`Self::set_baked_probes`] names them).
     pub fn set_probes(&self, probes: Option<ProbeVolume>) {
         let mut s = self.lock();
         s.probes = probes;
+        s.probe_points.clear();
         s.probes_dirty = true;
+    }
+
+    /// Replaces the probe volume with a baked one and the lights its point shadow channels
+    /// hold, in order (the bake scene's first point lights, as for [`Self::add_lightmap`]).
+    /// Under `r.shadow.method = baked`, pixels without a lightmap and forward surfaces take
+    /// the static shadows of the lights whose maps leave baked casters out from these channels
+    /// (LGT-23). Refused when `points` does not match the channels or the channels do not
+    /// match the probes.
+    pub fn set_baked_probes(
+        &self,
+        probes: ProbeVolume,
+        points: &[LightKey],
+    ) -> Result<(), LightingError> {
+        let bad = |why: String| Err(LightingError::BadProbeVolume(why));
+        let channels = probes.shadow_channels();
+        if channels > crate::probes::PROBE_SHADOW_LIGHTS {
+            return bad(format!("{channels} shadow channels; at most 4"));
+        }
+        if channels > 0 && probes.shadow.len() != probes.len() {
+            return bad(format!(
+                "{} shadow entries for {} probes",
+                probes.shadow.len(),
+                probes.len()
+            ));
+        }
+        if points.len() != probes.shadow_points as usize {
+            return bad(format!(
+                "the channels hold {} point lights and {} were named",
+                probes.shadow_points,
+                points.len()
+            ));
+        }
+        let mut s = self.lock();
+        s.probes = Some(probes);
+        s.probe_points = points.to_vec();
+        s.probes_dirty = true;
+        Ok(())
     }
 
     pub fn settings(&self) -> LightingSettings {
@@ -1938,12 +1984,26 @@ impl LightingFeature {
         let model_names = self.models.1.clone();
         let origin = ctx.scene.origin();
         let (w, h) = (view.width, view.height);
-        let (settings, config, debug, sky, probes, captures, baking) = {
+        let (settings, config, debug, sky, probes, captures, baking, probe_lights) = {
             let s = self.shared.lock();
             let probes = s
                 .probes
                 .as_ref()
                 .map(|p| (p.origin, p.spacing_m, p.dims, p.len() as u32));
+            // What the probes' shadow channels hold this frame: only lights whose maps leave
+            // baked casters out (LGT-23).
+            let probe_lights = s
+                .probes
+                .as_ref()
+                .filter(|p| p.shadow_channels() > 0 && p.shadow.len() == p.len())
+                .map_or([0; 4], |p| {
+                    let slots: Vec<Option<u32>> = s
+                        .probe_points
+                        .iter()
+                        .map(|k| self.lights.slot(*k))
+                        .collect();
+                    self.lightmap_frame.probe_lights(p.shadow_sun, &slots)
+                });
             (
                 s.settings,
                 s.cluster,
@@ -1952,6 +2012,7 @@ impl LightingFeature {
                 probes,
                 s.captures.clone(),
                 s.baking,
+                probe_lights,
             )
         };
         let sun_occlusion = self.shared.lock().sun_occlusion;
@@ -2421,6 +2482,12 @@ impl LightingFeature {
         if lightmap_drawn.is_some() && settings.shadow_method == ShadowMethod::Baked {
             flags |= 16384;
         }
+        let probe_shadow = probes.is_some()
+            && settings.shadow_method == ShadowMethod::Baked
+            && probe_lights != [0; 4];
+        if probe_shadow {
+            flags |= 32768;
+        }
         let mut u = Uniform(Vec::with_capacity(UNIFORM_SIZE as usize));
         u.u([
             self.directional.len() as u32,
@@ -2542,6 +2609,7 @@ impl LightingFeature {
             };
             u.f([c[0], c[1], c[2], w]);
         }
+        u.u(if probe_shadow { probe_lights } else { [0; 4] });
         debug_assert_eq!(u.0.len() as u64, UNIFORM_SIZE);
         device.write_buffer(state.uniform, 0, &u.0)?;
         let sun_bytes = self
@@ -2581,6 +2649,9 @@ impl LightingFeature {
                 spacing_m: spacing,
                 dims,
             }),
+            // The sun's static shadow on translucent surfaces from the probes' first channel
+            // under `baked` (LGT-23).
+            probe_sun_shadow: probe_shadow && probe_lights[0] == lightmap_pass::SUN_CHANNEL,
             // The cloud shadow on translucent surfaces (ENV-26): the frame the resolve reads.
             sun_occlusion: sun_occlusion.map(|o| ForwardSunOcclusion {
                 centre: o.centre.relative_to(origin),
@@ -2613,6 +2684,12 @@ impl LightingFeature {
             s.stats.shadow_feature_casters += shadow_feature_casters;
             s.stats.shadow_baked_out += shadow_baked_out;
             s.stats.lightmap_receivers += lightmap_drawn.unwrap_or(0) as u32;
+            if probe_shadow {
+                s.stats.probe_shadow_lights = s
+                    .stats
+                    .probe_shadow_lights
+                    .max(probe_lights.iter().filter(|c| **c != 0).count() as u32);
+            }
             s.stats.froxels += grid.len();
         }
 
