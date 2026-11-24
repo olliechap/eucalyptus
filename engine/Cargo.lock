@@ -1526,6 +1526,9 @@ version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
  "euc_ecs",
+ "euc_geometry",
+ "euc_geometry_build",
+ "euc_geometry_format",
  "euc_lighting",
  "euc_math",
  "euc_physics",

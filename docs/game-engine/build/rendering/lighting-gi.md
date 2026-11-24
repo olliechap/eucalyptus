@@ -629,6 +629,179 @@ N2's golden rule applies if a measured FLIP moves.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B5, with the Done when line added; record `reviews/done-sweep/LGT-18.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
+### LGT-19 Impostors in lighting's shadow maps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-14, GEOM-26 | doing |
+
+**Goal.** Lighting's own shadow maps (the sun's cascades and the spot and point maps, culled on
+the CPU) switch a GPU scene instance to its impostor at the distance and with the cross-fade the
+instance cull uses everywhere else (GEOM-24 to GEOM-26): past its impostor distance, measured
+from the view the maps belong to, an instance casts its impostor's shadow instead of its mesh's,
+and inside the `geo.imposter_fade_m` band both cast, split by the same screen door. With no
+impostors the maps are what they were, bit for bit.
+
+**Evidence.** GEOM-26's Still open: "Lighting's own shadow maps (cascades, spot and point maps)
+cull casters on the CPU and draw every caster's mesh; they never switch to impostors". In the
+code: `euc_lighting::shadow::collect_casters` takes every visible casting instance's LOD 0 range
+and `build_caster_draws` writes `slot` (LOD 0, no share) for each one in every map's frustum. The
+renderer's shadow views (`View::shadow`, culled on the GPU by `euc_geometry::CullingFeature`)
+hand far instances to the impostor feature, but nothing samples those views in a lit frame: the
+resolve, the forward contract, the lighting volume (LGT-16) and the sun occlusion map's caller
+(ENV-06) all read lighting's maps. So in play a far tree that the main view draws as its impostor
+casts its full mesh's shadow (LOD 0 at any distance), and the impostor shadows GEOM-22 to GEOM-26
+built reach no lit pixel.
+
+**The choice: the same rule on the CPU, not lighting's maps on the GPU cull.** Lighting keeps its
+CPU caster path and applies geometry's switch to it:
+- The module specs already route lighting's shadows through geometry (lighting "Depends on:
+  geometry"; geometry "Used by: lighting-gi (shadow views)"; "to geometry: `CullingPass` must
+  accept arbitrary view frusta plus a page mask (VSM pages)"). That GPU path is virtual shadow
+  maps' (LGT-06): page marking decides what each page draws, and geometry's cull then runs over
+  page frusta. Moving today's cascades and cube faces onto the GPU cull would need the same
+  arbitrary-frustum cull and the masked-material grouping (MAT-21) on the GPU, an L of its own,
+  and VSM would replace it.
+- Lighting already walks every caster on the CPU each frame (`collect_casters`) and tests it
+  against every map. The switch is one distance per caster per view, not per map, so it changes
+  no cost class; past the distance it removes LOD 0 mesh draws from every map.
+- One rule, in one place: geometry gives lighting the switch (which slots have an impostor, from
+  what distance, the band) as the culling feature last laid it out, and the impostor feature's
+  own depth-only pipeline to draw it with. Lighting reimplements neither.
+- Measured from the view the maps belong to, not the frame's first main view as the renderer's
+  shadow views do (GEOM-24): lighting builds its maps per view, so with split screen each view's
+  shadows match what that view draws.
+
+**Read first.** Module spec: Phase 2 path (cascades, local shadows), Integration points
+(geometry). Geometry module spec: Imposters. GEOM-22 to GEOM-26 in
+`docs/game-engine/build/rendering/geometry.md` (their Built paragraphs). `euc_lighting`:
+`shadow.rs` (`Caster`, `collect_casters`, `group_casters`, `build_caster_draws`), `feature.rs`
+(`ShadowJob`, the shadow part of `build_view`, captures). `euc_geometry`: `impostor.rs`
+(`Impostors`, the table, `IMPOSTOR_FETCH_SCENE_WGSL`, `fs_impostor_shadow`, `register`,
+`prepare`), `instancing.rs` (`InstanceCullData::fade`, `InstanceCulling::slot_bytes`),
+`culling.rs` (`CULL_MAIN_WGSL`'s hand-over in shadow views, `BAND_WGSL`). `euc_renderer`:
+`draw_entry`, `ScenePipelines::shadow_fade`. MAT-01 and MAT-21 (masked casters).
+
+**Change.**
+- `engine/layers.ron`: the peer edge `("euc_lighting", "euc_geometry")`, which both module specs
+  name. `euc_lighting/Cargo.toml`: the dependency.
+- `euc_geometry/src/impostor.rs`: `CasterSwitch`, `CasterForm`, `ImpostorCasterKit`,
+  `Impostors::caster_switch` and `Impostors::caster_kit`; the impostor feature publishes its kit
+  each frame; `fs_impostor_shadow`'s bias in a perspective view's texels.
+- `euc_geometry/src/instancing.rs`: the switching slots of an `InstanceCulling` table.
+- `euc_geometry/src/culling.rs`: the culling feature tells the table its instance culling and
+  band.
+- `euc_lighting/src/shadow.rs`: casters split into meshes, fading meshes and impostors; the
+  impostor draws per map.
+- `euc_lighting/src/feature.rs`: `LightingFeature::with_impostors`, the fading pipelines and the
+  impostor draws in `ShadowJob`, the counters, depth captures.
+- `euc_lighting/tests/impostor_shadows.rs` (new).
+
+**API.**
+
+```rust
+// euc_geometry::impostor
+/// What a shadow map culled on the CPU draws a GPU scene caster as.
+pub enum CasterForm { Mesh, Impostor(ImpostorId), Fading(ImpostorId, u32) }
+/// The switch the culling feature last laid out: per slot, its impostor and distance.
+#[derive(Clone, Default)]
+pub struct CasterSwitch { .. }
+impl CasterSwitch {
+    pub fn is_empty(&self) -> bool;
+    /// `geo.imposter_fade_m` as the culling feature last applied it.
+    pub fn band_m(&self) -> f32;
+    /// `slot` with its bounds' centre `distance` metres from the camera, with a band of `band_m`
+    /// (0: the hard switch): the instance cull's shadow-view rule.
+    pub fn form(&self, slot: u32, distance: f32, band_m: f32) -> CasterForm;
+}
+/// The impostor feature's depth-only pipeline over GPU scene slots, and each impostor's group 2.
+#[derive(Clone)]
+pub struct ImpostorCasterKit { .. }
+impl ImpostorCasterKit {
+    pub fn pipeline(&self) -> PipelineHandle;
+    /// Group 2 for drawing `impostor` at the draw entries in `entries`.
+    pub fn bind_group(&self, impostor: ImpostorId, entries: Buffer) -> Option<BindGroupDesc>;
+}
+impl Impostors {
+    pub fn caster_switch(&self, scene: &GpuScene) -> CasterSwitch;
+    /// The kit the impostor feature published for `frame`, if it draws impostor shadows.
+    pub fn caster_kit(&self, frame: u64) -> Option<ImpostorCasterKit>;
+}
+
+// euc_lighting
+impl LightingFeature { pub fn with_impostors(self, impostors: euc_geometry::Impostors) -> Self; }
+pub struct LightingStats { /* + */ pub shadow_impostors: u32, pub shadow_fading: u32 }
+impl LightingHandle {
+    /// One layer of a captured texture (array textures, depth included).
+    pub fn read_capture_layer(&self, device: &Device, view: ViewId, name: &str, layer: u32)
+        -> Result<TextureData, LightingError>;
+}
+```
+
+**Steps.**
+1. The switch. The culling feature (with instance culling and impostors) tells the `Impostors`
+   table its `InstanceCulling` and band in `prepare`. `caster_switch` builds, only when the
+   scene's slots or geometries, the cull table or the geometry map changed, a per-slot list of
+   (impostor distance, impostor) for instances whose geometry has an impostor, exactly the
+   instances `slot_bytes` gives a non-zero distance. `geo.imposters` off, no culling feature, or
+   no switching instance give an empty switch. `form` is the cull's shadow-view rule: at or past
+   the distance the impostor, with `band_share`'s share inside the band (none for a slot past
+   2^24 - 1), else the mesh; no draw distance test, as shadow views have none.
+2. The kit. The impostor feature, in `prepare`, publishes its scene-fetch depth-only pipeline,
+   its layout, its sampler and every uploaded impostor's parameters and atlases, stamped with
+   the frame; it publishes none while `geo.imposters` or `geo.imposter_shadows` is off. A kit of
+   another frame is not used.
+3. Lighting, per view with a perspective projection: each caster's distance from the view's
+   camera to its bounds' centre gives its form. Solid casters take the band; masked casters
+   (MAT-01) take the hard switch, since the materials' alpha-tested shadow stage does not drop an
+   impostor's texels. A mesh caster draws as before; a fading one draws with the entry
+   `draw_entry(slot, 0, fade)` with `ScenePipelines::shadow_fade`; past the distance it draws no
+   mesh. Orthographic views draw meshes, as the cull's orthographic main views do.
+4. Impostor casters are culled against each map's frustum by their bounds, as meshes are, and
+   written per map and impostor as runs of draw entries into one storage buffer; each run is one
+   non-instanced draw of six vertices a caster with the kit's pipeline, after the map's meshes.
+   With no kit (no impostor feature, or its shadows off) past the distance casts nothing, as in
+   the renderer's shadow views.
+5. `fs_impostor_shadow`'s bias is in the view's texels at the surface's distance in a
+   perspective view (a spot or cube face), where `jitter.z` is pixels per metre at one metre;
+   orthographic views are unchanged.
+6. Captures of depth textures (the shadow arrays gain `COPY_SRC`), and `read_capture_layer`.
+
+**Tests** (`tests/impostor_shadows.rs`, lavapipe; numbers, no goldens).
+- `cascades_switch_casters_at_the_impostor_distance`: a row of slabs under a sun, one cascade
+  over all of them: the counts of meshes, fading meshes and impostors in the map are exactly the
+  CPU twin's (`InstanceCullData::draws_impostor` and `fade` from the main view's camera), with the
+  band and at band 0.
+- `a_far_casters_impostor_shadow_covers_its_mesh_shadow`: one slab past its distance, its
+  cascade texels against the same slab cast as a mesh (impostors off): coverage IoU and mean
+  depth difference within GEOM-22's bounds (a texel, a few centimetres).
+- `local_maps_switch_too`: a spot light over the row: the spot map's counts as the twin's.
+- `the_band_splits_the_shadow`: one slab inside the band: every texel its mesh alone or its
+  impostor alone covers is covered, and the mesh keeps about `1 - fade / 16` of the texels where
+  the two differ.
+- `masked_casters_switch_hard`: a masked slab in the band casts its impostor alone past the
+  distance and its masked mesh alone before it.
+- `without_impostors_the_maps_are_unchanged`: the cascade and local depth bit for bit equal with
+  and without `with_impostors` while no instance has a distance, and with `geo.imposters` off.
+- `an_orthographic_view_casts_meshes`.
+- Unit (`euc_geometry`): `form` against `InstanceCullData::draws_impostor` and `fade` over a
+  sweep of distances and bands; the switch is rebuilt only when its sources change.
+
+**Settings.** None new. `geo.imposters`, `geo.imposter_shadows` and `geo.imposter_fade_m` now
+also govern lighting's maps.
+
+**Done when.** `cargo test -p euc_lighting -p euc_geometry`; `cargo test -p euc_terrain_render -p
+euc_world_render -p euc_env_render -p euc_vfx`; `cargo run -p xtask -- check-deps`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The switch is geometry's rule, not a copy: lighting calls `CasterSwitch::form`. No
+per-map work per caster beyond the frustum test that was there; no per-frame work when no
+instance switches. Maps without impostors are unchanged bit for bit. No material module's text
+changes. The lighting volume (LGT-16) and the sun occlusion map (ENV-06) read the same maps.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Phase 2 path, Integration
+points); [geometry.md](../../modules/rendering/geometry.md) (Imposters).
+
 ## Module rules for implementers
 
 1. Every GPU lighting path has a CPU oracle or the path-traced reference to test against.

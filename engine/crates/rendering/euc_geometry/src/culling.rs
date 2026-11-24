@@ -1771,6 +1771,15 @@ impl RenderFeature for CullingFeature {
         if let Some(meshlets) = &mut self.meshlets {
             meshlets.prepare(ctx)?;
         }
+        // What lighting's CPU-culled shadow maps switch by (LGT-19): this feature's instance
+        // culling and band, so they hand over exactly the instances this cull does.
+        if let Some(impostors) = &self.impostors {
+            impostors.set_caster_source(
+                self.instance_cull
+                    .as_ref()
+                    .map(|c| (c.table.clone(), self.imposter_fade_m)),
+            );
+        }
         Ok(())
     }
 
