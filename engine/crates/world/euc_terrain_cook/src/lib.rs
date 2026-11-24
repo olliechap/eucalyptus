@@ -49,6 +49,7 @@ pub mod forest;
 mod junctions;
 mod road_mesh;
 mod roads;
+mod source_files;
 
 use std::collections::BTreeMap;
 
@@ -74,6 +75,11 @@ pub use junctions::{
 };
 pub use road_mesh::{cook_road_data, extrude_roads, RoadMeshChunk, RoadMeshParams};
 pub use roads::{ground_cover_splines, RoadCurve, Station, STATION_SPACING_M};
+pub use source_files::{
+    decode_source_tile, encode_source_tile, read_source_dir, source_cell_dir, write_source_dir,
+    SaveReport, SourceMeta, SourceTileFiles, HEIGHT_FILE, HOLES_FILE, MAX_SOURCE_FILE_LAYERS,
+    META_FILE, SOURCE_FILE_VERSION, SOURCE_ZSTD_LEVEL, WEIGHTS_FILE,
+};
 
 /// Greatest source height, up or down, the cook accepts: the grid's vertical half extent.
 pub const MAX_SOURCE_HEIGHT_M: f32 = GridDesc::VERTICAL_HALF_EXTENT_M as f32;
@@ -154,6 +160,9 @@ pub enum TerrainCookError {
     /// Bytes that are not an edit log this build reads (TERR-12).
     #[error("edit log does not decode: {0}")]
     EditLogDecode(&'static str),
+    /// A source tile file (TERR-20) that cannot be read or written, or does not decode.
+    #[error("source tile file {path}: {reason}")]
+    SourceFile { path: String, reason: String },
     #[error("cooked tile for cell {cell} is not valid: {source}")]
     Tile { cell: CellId, source: TerrainError },
 }
