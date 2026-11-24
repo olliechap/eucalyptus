@@ -257,7 +257,7 @@ pub fn particle_inputs_layout_desc() -> BindGroupLayoutDesc {
 }
 
 /// `materials.forward_lit`, group 2 of a lit entry's pipelines: binding 1 the opaque scene
-/// depth, then the renderer's forward lighting at bindings 2..=9 and its fog at 10..=12. Every
+/// depth, then the renderer's forward lighting at bindings 2..=9 and 16 and its fog at 10..=12. Every
 /// binding is visible to both stages, so a per-pixel lit entry (VFX-17) binds the same layout.
 pub fn particle_lit_inputs_layout_desc() -> BindGroupLayoutDesc {
     let mut entries = vec![BindGroupLayoutEntry::new(
@@ -283,7 +283,7 @@ pub fn particle_volume_inputs_layout_desc() -> BindGroupLayoutDesc {
 }
 
 /// Group 2 for a lit entry's pipeline: binding 1 = the opaque scene depth, then `forward`
-/// (bindings 2..=9, from `euc_renderer::ForwardLightReads::entries`) and `fog` (10..=12, from
+/// (bindings 2..=9 and 16, from `euc_renderer::ForwardLightReads::entries`) and `fog` (10..=12, from
 /// `euc_renderer::ForwardFogReads::entries`).
 pub fn particle_lit_inputs_group(
     layout: BindGroupLayout,
