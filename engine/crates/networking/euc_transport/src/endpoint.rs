@@ -1157,13 +1157,12 @@ impl Endpoint {
         body[14..22].copy_from_slice(&layout_hash.to_le_bytes());
         body[22..24].copy_from_slice(&((conn.timeout_us / 1_000_000) as u16).to_le_bytes());
         let remote = conn.remote;
+        let seq = conn.next_seq;
         if conn.seal(now, PacketType::Connected, 0, &body, &mut out) {
             // TRAN-24: the first and last sends' times, and the count, for the handshake's
-            // sample (J9).
-            conn.connected_sent = Some(match conn.connected_sent {
-                Some((first, _, n)) => (first, now, n.saturating_add(1)),
-                None => (now, now, 1),
-            });
+            // sample (J9); TRAN-31: this copy's sequence and time, so the client's first packet
+            // can name it. Copies are paced by the client's repeated responses.
+            conn.note_connected_sent(seq, now);
             self.send_raw(now, remote, &out);
         }
         self.out_buf = out;
@@ -1241,7 +1240,7 @@ impl Endpoint {
         if conn.state != ConnectionState::Challenged {
             return true;
         }
-        let Some((_, tag_at)) = conn.screen_open(now, header, data) else {
+        let Some((seq, tag_at)) = conn.screen_open(now, header, data) else {
             return false;
         };
         let body = &data[HEADER_BYTES..tag_at];
@@ -1274,6 +1273,8 @@ impl Endpoint {
         if let Some((sent, last, once)) = response_sent {
             conn.seed_rtt(now, sent, last, at, once);
         }
+        // TRAN-31 (S1): the first packet's ack names this `Connected`.
+        conn.track_handshake(at, seq);
         self.pending_connected.push(id);
         if let Some(hs) = self.client.as_mut() {
             hs.cookie = None;
@@ -1373,12 +1374,11 @@ impl Endpoint {
         };
         // TRAN-24: the first packet the client authenticates after `Connected` closes the
         // handshake's round trip, by its arrival. Later packets never sample it, even after a
-        // resent `Connected`.
-        if let Some((sent, last, sends)) = conn.connected_sent
-            && sends != u8::MAX
-        {
-            conn.seed_rtt(now, sent, last, at, sends == 1);
-            conn.connected_sent = Some((sent, last, u8::MAX));
+        // resent `Connected`. A payload or keep-alive closes it in `on_payload` once its blocks
+        // check, exactly if its newest ack names a `Connected` copy (TRAN-31); anything else
+        // closes it here, with TRAN-24's seed.
+        if header.kind == PacketType::Disconnect || header.flags & FLAG_PROBE != 0 {
+            conn.close_handshake(now, at, None);
         }
         let size = data.len();
         let body = &data[HEADER_BYTES..tag_at];
@@ -1412,6 +1412,7 @@ impl Endpoint {
                     )
                     .is_err()
                 {
+                    conn.close_handshake(now, at, None);
                     conn.stats.malformed_packets = conn.stats.malformed_packets.saturating_add(1);
                     return false;
                 }
@@ -1837,8 +1838,9 @@ mod tests {
         );
     }
     use crate::channel::{Channel, ChannelId};
+    use crate::connection::{ConnectedRtt, CONNECTED_SENDS};
     use crate::token::{TokenMinter, TokenParams};
-    use crate::wire::ACK_HEADER_BYTES;
+    use crate::wire::{ACK_HEADER_BYTES, FLAG_ACK_VALID};
     use crate::{BitWriter, SendError};
 
     const PROTOCOL: u64 = 0x0054_5241_4e2d_3130;
@@ -3424,6 +3426,150 @@ mod tests {
         assert!(resends_of(s) > 0, "units are resent after 1 s: {s:?}");
         assert_eq!(s.srtt_ms, 0.0, "no sample was taken");
         assert_eq!(server.connected_count(), 1, "the timeout has not run out");
+    }
+
+    /// TRAN-31: a server connection with its round trip and handshake forgotten, its first
+    /// `Connected` copy noted at `t0`.
+    fn reopened(server: &mut Endpoint, sid: ConnectionId, t0: NetInstant) -> u64 {
+        let conn = server.connection_mut(sid).unwrap();
+        conn.test_reopen_handshake();
+        conn.test_connected_copy(t0)
+    }
+
+    /// TRAN-31 (R4, T1): a first packet whose newest ack names a `Connected` copy seeds the
+    /// round trip exactly from that copy, the claimed ack delay clamped and taken off as
+    /// `on_ack` takes it, floored at 50 µs; the unit RTO stays at least `min_rto`; and the
+    /// claim enters the peer's ack-delay window once (T10).
+    #[test]
+    fn a_named_connected_seeds_exactly_and_a_hostile_claim_is_clamped() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        // A copy 200 ms before the packet, named with 30 ms of ack delay: 170 ms.
+        let seq = reopened(&mut server, sid, t0);
+        let at = t0.add_millis(200);
+        let conn = server.connection_mut(sid).unwrap();
+        conn.test_keepalive(at, at, 50, FLAG_ACK_VALID, seq, 30_000)
+            .unwrap();
+        assert_eq!(conn.test_connected_rtt(), ConnectedRtt::Closed);
+        assert_eq!(conn.test_srtt_us(), 170_000.0);
+        assert!(conn.stats().handshake_seed_exact);
+        // T1: named just after it went out, with 16 s claimed: the claim is clamped to the
+        // allowance, the sample floors at 50 µs, and the RTO stays at least `min_rto`.
+        let seq = reopened(&mut server, sid, t0);
+        let at = t0.add_micros(10);
+        let conn = server.connection_mut(sid).unwrap();
+        conn.test_keepalive(at, at, 51, FLAG_ACK_VALID, seq, 16_000_000)
+            .unwrap();
+        assert_eq!(conn.test_srtt_us(), 50.0);
+        assert!(conn.test_unit_rto_us(at) >= conn.test_min_rto_us());
+        // T10: the clamped claim, once.
+        assert_eq!(
+            conn.test_peer_ack_delay(at),
+            Some(crate::MAX_ACK_DELAY_ALLOWANCE_US)
+        );
+    }
+
+    /// TRAN-31 (R4, T3, T4): only the newest ack, matched exactly against the ring, is exact. A
+    /// newest ack that is not a `Connected` copy, a copy evicted from the ring of 16, or no ack
+    /// flag gives TRAN-24's seed.
+    #[test]
+    fn only_a_newest_ack_in_the_ring_is_exact() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        // Two copies; the newest ack is past both, a seq that is no copy.
+        let first = reopened(&mut server, sid, t0);
+        let conn = server.connection_mut(sid).unwrap();
+        conn.test_connected_copy(t0.add_millis(100));
+        conn.next_seq += 1;
+        let at = t0.add_millis(300);
+        conn.test_keepalive(at, at, 60, FLAG_ACK_VALID, first + 2, 0)
+            .unwrap();
+        assert_eq!(conn.test_connected_rtt(), ConnectedRtt::Closed);
+        assert!(!conn.stats().handshake_seed_exact, "a bound: two sends");
+        // T4: 17 copies, the first named: evicted, so the bound.
+        let first = reopened(&mut server, sid, t0);
+        let conn = server.connection_mut(sid).unwrap();
+        for k in 1..=CONNECTED_SENDS as u64 {
+            conn.test_connected_copy(t0.add_millis(100 * k));
+        }
+        let at = t0.add_millis(1_800);
+        conn.test_keepalive(at, at, 61, FLAG_ACK_VALID, first, 0)
+            .unwrap();
+        assert!(!conn.stats().handshake_seed_exact, "evicted");
+        // The second copy, still in the ring, is exact.
+        let first = reopened(&mut server, sid, t0);
+        let conn = server.connection_mut(sid).unwrap();
+        for k in 1..=CONNECTED_SENDS as u64 {
+            conn.test_connected_copy(t0.add_millis(100 * k));
+        }
+        conn.test_keepalive(at, at, 62, FLAG_ACK_VALID, first + 1, 0)
+            .unwrap();
+        assert!(conn.stats().handshake_seed_exact);
+        assert_eq!(conn.test_srtt_us(), 1_700_000.0);
+        // No ack flag: TRAN-24's seed, exact here only because one copy went out.
+        let seq = reopened(&mut server, sid, t0);
+        let conn = server.connection_mut(sid).unwrap();
+        let at = t0.add_millis(90);
+        conn.test_keepalive(at, at, 63, 0, seq, 0).unwrap();
+        assert_eq!(conn.test_connected_rtt(), ConnectedRtt::Closed);
+        assert_eq!(conn.test_srtt_us(), 90_000.0);
+    }
+
+    /// TRAN-31 (R5, T7): 300 copies keep the round trip open with no sample, the ring at 16;
+    /// the state, not a count, closes it.
+    #[test]
+    fn three_hundred_copies_neither_close_the_round_trip_nor_grow() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        reopened(&mut server, sid, t0);
+        let conn = server.connection_mut(sid).unwrap();
+        for k in 1..300u64 {
+            conn.test_connected_copy(t0.add_millis(10 * k));
+        }
+        assert!(matches!(
+            conn.test_connected_rtt(),
+            ConnectedRtt::Open { sends: 300, .. }
+        ));
+        assert_eq!(conn.test_srtt_us(), 0.0);
+        assert_eq!(
+            std::mem::size_of::<[(u64, NetInstant); CONNECTED_SENDS]>(),
+            256
+        );
+    }
+
+    /// TRAN-31 (T9): a first packet with valid AEAD and bad blocks gives no exact sample; the
+    /// endpoint then closes the round trip with TRAN-24's seed, as before.
+    #[test]
+    fn a_malformed_first_packet_closes_with_the_bound() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        let seq = reopened(&mut server, sid, t0);
+        let conn = server.connection_mut(sid).unwrap();
+        conn.test_connected_copy(t0.add_millis(50));
+        let at = t0.add_millis(100);
+        let mut body = Vec::new();
+        body.extend_from_slice(&(seq as u16).to_le_bytes());
+        body.extend_from_slice(&[0; 8]);
+        // A block naming a channel the layout does not have.
+        body.extend_from_slice(&[0xff, 0xff, 0xff]);
+        let mut out = Vec::new();
+        let mut payloads = crate::pool::FreeList::new(4, 64);
+        let size = body.len();
+        assert!(conn
+            .on_payload(
+                at,
+                at,
+                70,
+                FLAG_ACK_VALID,
+                &body,
+                size,
+                &mut out,
+                &mut payloads
+            )
+            .is_err());
+        assert!(matches!(
+            conn.test_connected_rtt(),
+            ConnectedRtt::Open { .. }
+        ));
+        conn.close_handshake(at, at, None);
+        assert_eq!(conn.test_connected_rtt(), ConnectedRtt::Closed);
+        assert!(!conn.stats().handshake_seed_exact, "a bound: two sends");
     }
 
     fn resends_of(s: &crate::TransportStats) -> u64 {

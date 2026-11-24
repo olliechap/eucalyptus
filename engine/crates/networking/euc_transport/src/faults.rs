@@ -10,6 +10,7 @@ thread_local! {
     static ROUTE_RULE_OFF: Cell<bool> = const { Cell::new(false) };
     static SEED_DOUBT_OFF: Cell<bool> = const { Cell::new(false) };
     static SEED_CAP_OFF: Cell<bool> = const { Cell::new(false) };
+    static CONNECTED_ACK_OFF: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Restores transport's behaviour before TRAN-21 on this thread (`true`), or turns it back off:
@@ -80,4 +81,16 @@ pub fn set_seed_cap_off(off: bool) {
 
 pub(crate) fn seed_cap_off() -> bool {
     SEED_CAP_OFF.with(Cell::get)
+}
+
+/// Restores the handshake before TRAN-31 on this thread (`true`), or turns it back off: the
+/// client does not ack `Connected` and the server keeps no ring of its `Connected` sends, so a
+/// resent `Connected` seeds a bound again. Only for the pin proofs that show what TRAN-31
+/// moved.
+pub fn set_connected_ack_off(off: bool) {
+    CONNECTED_ACK_OFF.with(|c| c.set(off));
+}
+
+pub(crate) fn connected_ack_off() -> bool {
+    CONNECTED_ACK_OFF.with(Cell::get)
 }

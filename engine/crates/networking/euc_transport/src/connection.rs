@@ -62,6 +62,16 @@ fn handshake_seed_off() -> bool {
     }
     false
 }
+/// Whether TRAN-31's named `Connected` is off on this thread (`faults::set_connected_ack_off`):
+/// the client does not ack `Connected` and the server keeps no ring of its sends; always
+/// `false` without the `test-faults` feature.
+fn connected_ack_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::connected_ack_off() {
+        return true;
+    }
+    false
+}
 /// Whether J10's cap on a seed in doubt is off on this thread (`faults::set_seed_cap_off`);
 /// always `false` without the `test-faults` feature.
 fn seed_cap_off() -> bool {
@@ -92,6 +102,33 @@ fn ack_delay_allowance_off() -> bool {
 /// The longest the server holds loss verdicts and unit resends while `Connected`'s round trip
 /// is open (TRAN-24, the delegated review's J7).
 pub const HANDSHAKE_HOLD_US: u64 = 1_000_000;
+/// The default client resend interval for `ChallengeResponse` (`net.handshake_resend_ms`'s
+/// default), which paces the server's `Connected` copies: the server sends one for each
+/// repeated response that passes its rate limiter, not on a timer of its own (TRAN-31).
+pub(crate) const DEFAULT_RESPONSE_RESEND_US: u64 = 100_000;
+/// The `Connected` sends the server remembers, by sequence and time, so the client's first
+/// packet can name the one it answers (TRAN-31, ruling Q2): twice the supported round trip at
+/// the default client resend interval. 256 bytes a connection, fixed.
+pub(crate) const CONNECTED_SENDS: usize = 16;
+const _: () =
+    assert!(CONNECTED_SENDS as u64 * DEFAULT_RESPONSE_RESEND_US >= 2 * MAX_SUPPORTED_RTT_US);
+
+/// Server: `Connected`'s round trip (TRAN-24, TRAN-31). An explicit state, so no count of
+/// sends can close it (ruling R5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectedRtt {
+    /// No `Connected` sent: a client, or a server before its first.
+    Unsent,
+    /// Sent, and no packet from the client has closed it: the first and last sends' times and
+    /// the count.
+    Open {
+        first: NetInstant,
+        last: NetInstant,
+        sends: u32,
+    },
+    /// The client's first authenticated packet closed it.
+    Closed,
+}
 /// Message ids whose ack state is remembered.
 const MESSAGE_STATES: usize = 16_384;
 /// The most datagrams one connection sends per flush.
@@ -360,7 +397,11 @@ pub struct Connection {
     /// Server: when `Connected` was first and last sent and how many times (TRAN-24). The
     /// first packet the client authenticates after it gives the handshake's round-trip sample:
     /// exact if it went out once, bounded otherwise (J7, J9).
-    pub(crate) connected_sent: Option<(NetInstant, NetInstant, u8)>,
+    pub(crate) connected_rtt: ConnectedRtt,
+    /// The last [`CONNECTED_SENDS`] `Connected` sends, by sequence and time, written at
+    /// `cursor` (TRAN-31). Unwritten entries hold `u64::MAX`, which no sent packet has.
+    connected_ring: [(u64, NetInstant); CONNECTED_SENDS],
+    connected_cursor: usize,
     /// The last loss scan was held by the handshake (TRAN-32): the next one that is not says
     /// whether the hold ended on its cap.
     handshake_holding: bool,
@@ -506,7 +547,9 @@ impl Connection {
             recv_rate: Window::new(100_000),
             loss: Window::new(250_000),
             rtt_over_since: None,
-            connected_sent: None,
+            connected_rtt: ConnectedRtt::Unsent,
+            connected_ring: [(u64::MAX, NetInstant::ZERO); CONNECTED_SENDS],
+            connected_cursor: 0,
             handshake_holding: false,
             peer_ack_delay: MaxWindow::default(),
             stats,
@@ -595,6 +638,62 @@ impl Connection {
         self.on_ack(now, at, seq, newest, 0);
     }
 
+    /// Forgets every round-trip sample and the handshake's round trip, as on a server before
+    /// its first `Connected` (TRAN-31's tests).
+    #[cfg(test)]
+    pub(crate) fn test_reopen_handshake(&mut self) {
+        self.rtt = RttEstimator::default();
+        self.seed_lower_us = None;
+        self.data_sampled = false;
+        self.connected_rtt = ConnectedRtt::Unsent;
+        self.connected_ring = [(u64::MAX, NetInstant::ZERO); CONNECTED_SENDS];
+        self.connected_cursor = 0;
+        self.peer_ack_delay = MaxWindow::default();
+        self.stats.handshake_seed_exact = false;
+    }
+
+    /// Seals nothing: notes a `Connected` copy as `send_connected` does, at the next sequence.
+    #[cfg(test)]
+    pub(crate) fn test_connected_copy(&mut self, now: NetInstant) -> u64 {
+        let seq = self.next_seq;
+        self.note_connected_sent(seq, now);
+        self.next_seq += 1;
+        seq
+    }
+
+    /// `on_payload` on a keep-alive body acking `acked` (low 16 bits) with `claim_us` of ack
+    /// delay, arriving at `at` as `seq`.
+    #[cfg(test)]
+    pub(crate) fn test_keepalive(
+        &mut self,
+        now: NetInstant,
+        at: NetInstant,
+        seq: u64,
+        flags: u8,
+        acked: u64,
+        claim_us: u64,
+    ) -> Result<(), ()> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&(acked as u16).to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&((claim_us / 250).min(u64::from(u16::MAX)) as u16).to_le_bytes());
+        let mut out = Vec::new();
+        let mut payloads = FreeList::new(4, 64);
+        let size = body.len();
+        self.on_payload(now, at, seq, flags, &body, size, &mut out, &mut payloads)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_connected_rtt(&self) -> ConnectedRtt {
+        self.connected_rtt
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_peer_ack_delay(&self, now: NetInstant) -> Option<u64> {
+        self.peer_ack_delay.max(now)
+    }
+
     #[cfg(test)]
     pub(crate) fn test_on_newest_ack(
         &mut self,
@@ -672,6 +771,7 @@ impl Connection {
         if once {
             let losses = self.real_losses();
             self.cc.on_rtt(now, rtt, losses);
+            self.stats.handshake_seed_exact = true;
         } else if !seed_doubt_off() {
             let lower = if last <= at { at.since(last) } else { 0 };
             let floor = u64::from(self.config.min_rto_ms) * 1000 / 4;
@@ -694,15 +794,123 @@ impl Connection {
     fn handshake_unclosed(&self) -> bool {
         !handshake_seed_off()
             && !self.rtt.has_sample()
-            && self
-                .connected_sent
-                .is_some_and(|(_, _, sends)| sends != u8::MAX)
+            && matches!(self.connected_rtt, ConnectedRtt::Open { .. })
     }
 
     /// Microseconds since `Connected` first went out (0 before it does).
     fn connected_since(&self, now: NetInstant) -> u64 {
-        self.connected_sent
-            .map_or(0, |(sent, _, _)| now.since(sent))
+        match self.connected_rtt {
+            ConnectedRtt::Open { first, .. } => now.since(first),
+            _ => 0,
+        }
+    }
+
+    /// Server: notes a `Connected` sealed as `seq` at `now` (TRAN-24's times and count, and
+    /// TRAN-31's ring). Called only after `seal` succeeded. A copy after the round trip closed
+    /// changes nothing.
+    pub(crate) fn note_connected_sent(&mut self, seq: u64, now: NetInstant) {
+        self.connected_rtt = match self.connected_rtt {
+            ConnectedRtt::Unsent => ConnectedRtt::Open {
+                first: now,
+                last: now,
+                sends: 1,
+            },
+            ConnectedRtt::Open { first, sends, .. } => ConnectedRtt::Open {
+                first,
+                last: now,
+                sends: sends.saturating_add(1),
+            },
+            ConnectedRtt::Closed => return,
+        };
+        if !connected_ack_off() {
+            self.connected_ring[self.connected_cursor] = (seq, now);
+            self.connected_cursor = (self.connected_cursor + 1) % CONNECTED_SENDS;
+        }
+    }
+
+    /// Server: while `Connected`'s round trip is open, the send time of the `Connected` copy a
+    /// packet's newest ack names, if the ring holds it (TRAN-31, R4): only the newest ack, with
+    /// the ack flag set, rebuilt as `on_payload` rebuilds it. `ack_bits` never name one.
+    fn named_connected(&self, flags: u8, ack16: u16) -> Option<NetInstant> {
+        if !matches!(self.connected_rtt, ConnectedRtt::Open { .. })
+            || connected_ack_off()
+            || flags & FLAG_ACK_VALID == 0
+            || self.next_seq == 0
+        {
+            return None;
+        }
+        let acked = wire::reconstruct_ack(ack16, self.next_seq - 1)?;
+        self.connected_ring
+            .iter()
+            .find(|(seq, _)| *seq == acked)
+            .map(|(_, at)| *at)
+    }
+
+    /// Server: closes `Connected`'s round trip, once, on the client's first authenticated
+    /// packet arriving at `at` (TRAN-24, TRAN-31). `exact`: the send its newest ack names and
+    /// the claimed ack delay, clamped; the seed is then that copy's sample by
+    /// [`Self::ack_sample`], `on_ack`'s own rule, and exact (J7 rule 1). Otherwise TRAN-24's
+    /// seed: exact after a single send, a bound after several (J9). A `Disconnect`, a probe or
+    /// bad blocks close it with `None`, as before.
+    pub(crate) fn close_handshake(
+        &mut self,
+        now: NetInstant,
+        at: NetInstant,
+        exact: Option<(NetInstant, u64)>,
+    ) {
+        let ConnectedRtt::Open { first, last, sends } = self.connected_rtt else {
+            return;
+        };
+        self.connected_rtt = ConnectedRtt::Closed;
+        match exact {
+            Some((sent, ack_delay_us)) => {
+                if handshake_seed_off() || self.rtt.has_sample() {
+                    return;
+                }
+                let Some(rtt) = self.ack_sample(at, sent, ack_delay_us) else {
+                    return;
+                };
+                self.rtt.sample(rtt);
+                let losses = self.real_losses();
+                self.cc.on_rtt(now, rtt, losses);
+                self.stats.handshake_seed_exact = true;
+            }
+            None => self.seed_rtt(now, first, last, at, sends == 1),
+        }
+    }
+
+    /// Client: records `Connected`'s sequence as received, so the first packet's ack names it
+    /// (TRAN-31, S1). Only on the `Connected` that opened, after every check, before any data
+    /// packet: `recv_highest` is still `None`. No jitter sample: `Connected` carries no send
+    /// time. Arrival `at`, so the ack delay claimed covers exactly the hold of `Connected`.
+    pub(crate) fn track_handshake(&mut self, at: NetInstant, seq: u64) {
+        debug_assert!(self.recv_highest.is_none(), "Connected after a data packet");
+        if self.recv_highest.is_some() || connected_ack_off() {
+            return;
+        }
+        self.recv_highest = Some(seq);
+        self.recv_bits = 0;
+        self.recv_highest_at = self.recv_highest_at.max(at);
+        self.ack_dirty = true;
+    }
+
+    /// The round-trip sample of a packet sent at `sent` whose ack arrived at `at` after the
+    /// peer held it `ack_delay_us` (already clamped): none if it arrived before it left or
+    /// later than the connection's timeout (C3); else the interval less the delay, at least
+    /// 50 µs. One rule for data acks and the named `Connected` (TRAN-31, R3).
+    fn ack_sample(&self, at: NetInstant, sent: NetInstant, ack_delay_us: u64) -> Option<u64> {
+        (at >= sent && at.since(sent) <= self.timeout_us)
+            .then(|| at.since(sent).saturating_sub(ack_delay_us).max(50))
+    }
+
+    /// A claimed ack delay as samples and the resend timeout take it: at most
+    /// [`MAX_ACK_DELAY_ALLOWANCE_US`] (TRAN-26, J4.1).
+    fn clamp_ack_delay(claim_us: u64) -> u64 {
+        if ack_delay_allowance_off() {
+            claim_us
+        } else {
+            claim_us.min(MAX_ACK_DELAY_ALLOWANCE_US)
+        }
     }
 
     /// Forgets every round-trip sample, then seeds from a handshake as [`Self::seed_rtt`]
@@ -1304,6 +1512,15 @@ impl Connection {
         let ack_delay_claim_us =
             u64::from(u16::from_le_bytes([ack_header[8], ack_header[9]])) * 250;
 
+        // TRAN-24, TRAN-31: the client's first well-formed packet closes `Connected`'s round
+        // trip, exactly when its newest ack names a `Connected` copy, before its acks are
+        // taken, so a data sample in the same packet follows J13.
+        let named = self.named_connected(flags, ack16);
+        self.close_handshake(
+            now,
+            arrived,
+            named.map(|sent| (sent, Self::clamp_ack_delay(ack_delay_claim_us))),
+        );
         self.last_recv = self.last_recv.max(arrived);
         self.stats.packets_received += 1;
         self.stats.bytes_received += size as u64;
@@ -1549,12 +1766,10 @@ impl Connection {
         seq: u64,
         ack_delay_claim_us: u64,
     ) {
-        if ack_delay_allowance_off() {
-            self.on_ack(now, at, seq, true, ack_delay_claim_us);
-            return;
+        let ack_delay_us = Self::clamp_ack_delay(ack_delay_claim_us);
+        if !ack_delay_allowance_off() {
+            self.peer_ack_delay.add(now, ack_delay_us);
         }
-        let ack_delay_us = ack_delay_claim_us.min(MAX_ACK_DELAY_ALLOWANCE_US);
-        self.peer_ack_delay.add(now, ack_delay_us);
         self.on_ack(now, at, seq, true, ack_delay_us);
     }
 
@@ -1601,8 +1816,7 @@ impl Connection {
         // An arrival before the acked packet left cannot happen on one clock: no sample. Only
         // the newest ack in a packet gives one (Karn: a packet number is sent once), and none
         // older than the connection's timeout (C3).
-        if newest && at >= sent_at && at.since(sent_at) <= self.timeout_us {
-            let rtt = at.since(sent_at).saturating_sub(ack_delay_us).max(50);
+        if newest && let Some(rtt) = self.ack_sample(at, sent_at, ack_delay_us) {
             // A seed in doubt is a bound, not a measurement: the first data sample replaces it,
             // as a first sample starts the estimator (J10). An exact seed is smoothed as usual.
             if self.seed_lower_us.take().is_some() && !seed_cap_off() {
@@ -1825,6 +2039,10 @@ impl Connection {
     /// Sends a path MTU probe of `size` bytes if the search wants one and the whole probe fits
     /// in what the send budget has spare: a keep-alive padded to `size`, flagged so the receiver
     /// skips the padding. A saturated connection sends no probes; its search waits.
+    ///
+    /// No probe goes out while `Connected`'s round trip is open (TRAN-31): sent in the same
+    /// flush as `Connected`, it would be the client's newest ack, which never samples, and push
+    /// `Connected` into the ack bits; the seed would then be the bound.
     fn send_probe(&mut self, now: NetInstant, out: &mut Vec<Vec<u8>>, spare: &mut FreeList) {
         if self.state != ConnectionState::Connected {
             return;
