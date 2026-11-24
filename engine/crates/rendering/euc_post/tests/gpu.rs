@@ -2971,8 +2971,8 @@ fn unknown_upscalers_fall_back_to_taau() {
 // ---- Dynamic resolution without reallocation (POST-18) ----
 
 /// DRS on with a target no frame meets, so the scale sits on its lowest bound: setting
-/// `drs.min_scale` scripts the scale of the next frame, with or without GPU timings (without
-/// them the scale holds its start, 0.5, inside the bounds).
+/// `drs.min_scale` scripts the scale. A rise takes effect on the next frame; a drop when the
+/// GPU timing of a frame lands, so the tests need an adapter with timestamps.
 fn scripted(mut stack: PostStack) -> PostStack {
     for (key, value) in [
         ("r.post.drs", SettingValue::Bool(true)),
@@ -2986,10 +2986,23 @@ fn scripted(mut stack: PostStack) -> PostStack {
     stack
 }
 
-/// Draws one frame at `scale` and returns its render width.
+/// Draws frames until one is drawn at `scale` (a drop waits for a timing to land) and returns
+/// its render width.
 fn frame_at(rig: &mut Rig, scale: f32) -> u32 {
     rig.post.update(|s| s.drs.min_scale = scale);
-    drs_frame(rig)
+    let want = euc_renderer::scaled_size([SIZE, SIZE], scale)[0];
+    for _ in 0..32 {
+        let width = drs_frame(rig);
+        if width == want {
+            return width;
+        }
+    }
+    panic!("the scale never reached {scale}");
+}
+
+/// Whether frames are timed here; without timings DRS cannot drop, so the sweeps skip.
+fn timed(rig: &Rig) -> bool {
+    rig.r.device().caps().timestamps_in_encoders
 }
 
 /// Every 1/32 step from 1 down to 0.5 and back up.
@@ -3033,6 +3046,9 @@ fn dynamic_resolution_sweeps_without_allocating() {
     let Some((mut rig, _)) = taa_rig(stack) else {
         return;
     };
+    if !timed(&rig) {
+        return;
+    }
     let after = sweep(&mut rig);
     eprintln!("made after each pass: {after:?}");
     assert_eq!(after[0], after[1], "nothing allocated in the second pass");
@@ -3054,6 +3070,9 @@ fn dynamic_resolution_sweeps_a_spatial_upscaler_without_allocating() {
     let Some((mut rig, _)) = taa_rig(stack) else {
         return;
     };
+    if !timed(&rig) {
+        return;
+    }
     let after = sweep(&mut rig);
     eprintln!("made after each pass: {after:?}");
     assert_eq!(rig.post.active_upscaler(), "fsr");
@@ -3071,6 +3090,9 @@ fn a_drs_frame_is_the_same_reached_by_a_sweep_or_set() {
     let Some((mut swept, _)) = taa_rig(scripted(manual(9.0))) else {
         return;
     };
+    if !timed(&swept) {
+        return;
+    }
     for s in drs_steps().into_iter().chain([1.0, 0.5, target]) {
         frame_at(&mut swept, s);
     }
