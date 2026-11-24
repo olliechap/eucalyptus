@@ -2084,12 +2084,12 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 }
                 // NETC-32: the hit confirms that reached the client. A confirm names its fire
                 // event's first shot (low 8 bits): it settles every shot of that event.
-                // Drained from netcode's record, not read off the world: a frame that runs two
-                // ticks flips the event buffer past a confirm before this observer sees it.
-                let mut confirmed: Vec<HitConfirmed> = Vec::new();
-                scene.clients[i]
-                    .netcode
-                    .drain_confirm_record(&mut confirmed);
+                // Drained from the client's inbox, as a hit marker would (review M8): an
+                // event would be gone by the end of a frame that ran two ticks.
+                let confirmed: Vec<HitConfirmed> = lock(&scene.clients[i].world)
+                    .resource_mut::<euc_netcode::HitConfirmInbox>()
+                    .map(|inbox| inbox.drain().collect())
+                    .unwrap_or_default();
                 for c in confirmed {
                     let Some(shot_tick) = t
                         .awaiting
@@ -2120,14 +2120,15 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     });
                 }
                 let judged_fire = &t.judged_fire;
-                let seen = &t.seen_verdicts;
                 t.awaiting.retain(|seq, &mut (fired, ..)| {
                     if frame.saturating_sub(fired) < VERDICT_GIVE_UP {
                         return true;
                     }
                     // Judged by the server, never confirmed: a failure. One the server never
                     // fired is counted with the unfired shots.
-                    if judged_fire.contains(seq) || seen.contains(seq) {
+                    // Only a fire event the server judged as hitscan has a confirm (its
+                    // `FireOutcome`): projectiles and melee are NETC-49 (review M5).
+                    if judged_fire.contains(seq) {
                         row.confirms_missing += 1;
                     }
                     false

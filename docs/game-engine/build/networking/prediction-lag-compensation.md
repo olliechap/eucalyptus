@@ -3235,10 +3235,14 @@ gets a person's review.
   in every report until a snapshot sent at or after the confirm's tick is acked
   (`ReplicationServer::slot_acked_tick`, new), dropped after 127 ticks; overflow is counted
   (`ServerBufferStatus::confirms_overflowed`). The client deduplicates by (slot, shot) within a
-  127-tick window (`ConfirmSeen`, at most 256) and sends a `HitConfirmed` event. The soaks
-  drain them from `NetcodeClient::drain_confirm_record` (on only for a soak), not off the
-  world: a client frame that runs two ticks flips the event buffer past a confirm before an
-  observer between frames reads it, which first showed as 2 judged shots unconfirmed.
+  127-tick window (`ConfirmSeen`, at most 256) and puts each in the client's
+  `HitConfirmInbox` (at most 64, the oldest dropped and counted), which games and the soaks
+  drain once a frame, and sends a `HitConfirmed` event for that frame's tick systems. A frame
+  that runs two ticks flips the event buffer past a confirm before a reader between frames sees
+  it, which first showed as 2 judged shots unconfirmed (review M8:
+  `a_confirm_on_a_frame_of_two_ticks_reaches_the_inbox_once`). The missing-confirm gate counts
+  only shots the server judged as hitscan (`FireOutcome`); the soaks' arsenal is the hitscan
+  rifle alone (`the_soak_arsenal_is_hitscan_only`).
 - **The rows turn on.** `INTERIM_VERDICT_P99_TICKS` and `INTERIM_VERDICT_MAX_TICKS` are gone.
   `net_soak` judges each judged shot's fire-to-confirm ticks against the latency criterion
   (criterion `hit_confirms`: 99% within the limit, none over the hard bound, none missing or

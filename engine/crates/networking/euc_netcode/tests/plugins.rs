@@ -3725,3 +3725,80 @@ fn a_remote_pawn_is_never_tick_interpolated() {
         }
     }
 }
+
+/// NETC-32 review M8: a hit confirm that reaches a client on a frame running two ticks is in its
+/// `HitConfirmInbox` after the frame, once, though the `HitConfirmed` event is gone by then
+/// (each tick flips the event buffers). Fire events go in on the server every few frames; the
+/// client alternates frames of two ticks with frames of none, keeping pace with the server.
+#[test]
+fn a_confirm_on_a_frame_of_two_ticks_reaches_the_inbox_once() {
+    use euc_netcode::{FireHits, FireOutcome, HitConfirmInbox, HitConfirmed};
+    let mut s = Scene::new(0.0, [None, None], true);
+    s.connect();
+    s.own();
+    s.frames(60);
+    let conn = s.conn(0).expect("client 0 connected");
+    let mut sent = Vec::new();
+    let mut drained: Vec<u8> = Vec::new();
+    let (mut events_after_frame, mut two_tick_arrivals) = (0usize, 0usize);
+    for k in 0..240u32 {
+        if k % 6 == 0 && sent.len() < 30 {
+            let tick = s.server_core.lock().unwrap().last_send_tick().unwrap_or(0) + 1;
+            let first_seq = 3 * k;
+            s.server_world.lock().unwrap().send_event(FireOutcome {
+                shooter: conn,
+                slot: 0,
+                first_seq,
+                tick,
+                hits: FireHits::default(),
+            });
+            sent.push(first_seq as u8);
+        }
+        s.server.step_frames(1, DT);
+        let dt = if k % 2 == 1 { 2.0 * DT } else { 0.0 };
+        for c in &mut s.clients {
+            c.app.step_frames(1, dt);
+        }
+        let mut w = s.clients[0].world.lock().unwrap();
+        events_after_frame += w.read_events::<HitConfirmed>().len();
+        let inbox = w
+            .resource_mut::<HitConfirmInbox>()
+            .expect("the client's inbox");
+        let before = drained.len();
+        drained.extend(inbox.drain().map(|c| c.shot));
+        if dt > 0.0 {
+            two_tick_arrivals += drained.len() - before;
+        }
+    }
+    assert_eq!(sent.len(), 30);
+    assert_eq!(drained, sent, "every confirm once, in order");
+    assert!(
+        two_tick_arrivals > 0,
+        "some confirms arrived on a frame of two ticks"
+    );
+    assert!(
+        events_after_frame < sent.len(),
+        "a reader of the event after the frame misses those: {events_after_frame} of {}",
+        sent.len()
+    );
+    let w = s.clients[0].world.lock().unwrap();
+    assert_eq!(w.resource::<HitConfirmInbox>().unwrap().dropped(), 0);
+}
+
+/// The inbox is bounded: past `HIT_CONFIRM_INBOX_CAP` undrained the oldest goes, counted.
+#[test]
+fn an_undrained_inbox_drops_its_oldest() {
+    use euc_netcode::{HitConfirmInbox, HitConfirmed, HIT_CONFIRM_INBOX_CAP};
+    let mut inbox = HitConfirmInbox::default();
+    for k in 0..HIT_CONFIRM_INBOX_CAP + 3 {
+        inbox.push(HitConfirmed {
+            slot: 0,
+            shot: k as u8,
+            hits: 0,
+            zone: None,
+            server_tick: k as u64,
+        });
+    }
+    assert_eq!((inbox.len(), inbox.dropped()), (HIT_CONFIRM_INBOX_CAP, 3));
+    assert_eq!(inbox.drain().next().map(|c| c.shot), Some(3));
+}

@@ -1155,10 +1155,12 @@ impl ClientTrack {
     /// Notes the hit confirms that reached this client on its tick `frame` (NETC-32). A confirm
     /// names its fire event's first shot (low 8 bits); it settles every shot of that event.
     fn confirm(&mut self, client: &Client, frame: u64) {
-        // Drained, not read off the world: a frame that runs two ticks flips the event buffer
-        // past a confirm before an observer between frames sees it.
-        let mut confirms = Vec::new();
-        client.netcode.drain_confirm_record(&mut confirms);
+        // Drained from the client's inbox, as a hit marker would (review M8): an event would be
+        // gone by the end of a frame that ran two ticks.
+        let confirms: Vec<euc_netcode::HitConfirmed> = lock(&client.world)
+            .resource_mut::<euc_netcode::HitConfirmInbox>()
+            .map(|inbox| inbox.drain().collect())
+            .unwrap_or_default();
         for c in confirms {
             let first = self
                 .fired

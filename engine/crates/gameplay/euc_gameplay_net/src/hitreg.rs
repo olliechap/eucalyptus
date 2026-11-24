@@ -642,3 +642,20 @@ impl HitregRunner for HitregScenarios {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The soaks' arsenal is this rifle alone, and NETC-32 confirms hitscan fire only: a soak's
+    /// missing-confirm gate counts every shot it tracks, so a projectile or melee weapon here
+    /// would read as unconfirmed until NETC-49 (NETC-32 review M5).
+    #[test]
+    fn the_soak_arsenal_is_hitscan_only() {
+        let rifle = WeaponDef::from_ron(RIFLE).expect("the rifle");
+        assert!(matches!(
+            rifle.delivery,
+            euc_gameplay_weapons::Delivery::Hitscan { .. }
+        ));
+    }
+}

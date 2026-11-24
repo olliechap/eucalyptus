@@ -282,8 +282,8 @@ pub use channels::{
 pub use claim::{ClaimOutbox, FrameClaims, ShotClaim, MAX_CLAIMS_PER_FRAME, MAX_ORIGIN_CM};
 pub use clock::{ClockSync, ClockSyncConfig, PredictedStep, ReportOutcome, RESYNC_ERROR_MS};
 pub use confirm::{
-    ConfirmRing, ConfirmSeen, FireHit, FireHits, FireOutcome, HitConfirmed, CONFIRM_SEEN_CAP,
-    MAX_CONFIRM_AGE_TICKS,
+    ConfirmRing, ConfirmSeen, FireHit, FireHits, FireOutcome, HitConfirmInbox, HitConfirmed,
+    CONFIRM_SEEN_CAP, HIT_CONFIRM_INBOX_CAP, MAX_CONFIRM_AGE_TICKS,
 };
 pub use euc_netcode_macros::{Interpolated, PredictedComponent};
 pub use limits::{FireLimits, MissingLimits, MovementEnvelope, NetValidation, ValidationLimits};

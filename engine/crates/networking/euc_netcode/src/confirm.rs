@@ -107,9 +107,12 @@ impl FireOutcome {
     }
 }
 
-/// The client's record of a fire event's confirm (NETC-32): sent once per confirm, however
-/// often it repeats. What a hit marker reads; it names no target. Gameplay matches it to its
-/// own shot by slot and the low 8 bits of the shot number.
+/// The client's record of a fire event's confirm (NETC-32), delivered once per confirm however
+/// often it repeats: into the client's [`HitConfirmInbox`], which a hit marker drains once a
+/// frame, and as an event, which only the tick systems of the frame it arrives in see (each tick
+/// flips the event buffers, so a frame of two ticks clears it before the frame ends). It names
+/// no target. Gameplay matches it to its own shot by slot and the low 8 bits of the shot number.
+/// Only hitscan fire is confirmed; projectiles and melee are NETC-49.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HitConfirmed {
     /// The weapon slot, 0 to 7.
@@ -125,6 +128,60 @@ pub struct HitConfirmed {
 }
 
 impl euc_ecs::Event for HitConfirmed {}
+
+/// At most this many confirms wait in a [`HitConfirmInbox`]; past it the oldest is dropped.
+pub const HIT_CONFIRM_INBOX_CAP: usize = 64;
+
+/// The client's undrained hit confirms (NETC-32 review M8): a world resource the client plugin
+/// keeps. Netcode pushes each [`HitConfirmed`] as it arrives, whatever ticks the frame runs; a
+/// hit marker, presentation or a soak drains it, once a frame or whenever it likes. Bounded: at
+/// [`HIT_CONFIRM_INBOX_CAP`] the oldest is dropped and counted. Allocates nothing once made.
+#[derive(Clone, Debug)]
+pub struct HitConfirmInbox {
+    queue: VecDeque<HitConfirmed>,
+    dropped: u64,
+}
+
+impl euc_ecs::Resource for HitConfirmInbox {}
+
+impl Default for HitConfirmInbox {
+    fn default() -> Self {
+        Self {
+            queue: VecDeque::with_capacity(HIT_CONFIRM_INBOX_CAP),
+            dropped: 0,
+        }
+    }
+}
+
+impl HitConfirmInbox {
+    /// Adds a confirm; a full inbox drops its oldest first.
+    pub fn push(&mut self, confirm: HitConfirmed) {
+        if self.queue.len() == HIT_CONFIRM_INBOX_CAP {
+            self.queue.pop_front();
+            self.dropped += 1;
+        }
+        self.queue.push_back(confirm);
+    }
+
+    /// Takes every confirm waiting, oldest first.
+    pub fn drain(&mut self) -> impl Iterator<Item = HitConfirmed> + '_ {
+        self.queue.drain(..)
+    }
+
+    /// Confirms waiting.
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// Confirms dropped undrained because the inbox was full.
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Pending {

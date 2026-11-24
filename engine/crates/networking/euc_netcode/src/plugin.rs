@@ -369,8 +369,6 @@ struct ClientState {
     counts: StepCounts,
     /// Each input message sent, while a soak records them (NETC-25); `None` records nothing.
     sent_log: Option<Vec<SentInput>>,
-    /// The confirm record, on only for a soak (NETC-32).
-    confirm_log: Option<Vec<crate::HitConfirmed>>,
     /// `NetcodeConfig::view_press_buttons` (NETC-18).
     press_buttons: u64,
     /// The last built frame's buttons, for a press with no edge.
@@ -438,6 +436,7 @@ impl NetcodeClientPlugin {
                 unregistered_spawns: 0,
             });
             world.insert_resource(InterpolationClock::new(config.interpolation));
+            world.insert_resource(crate::HitConfirmInbox::default());
             world.insert_resource(ClaimOutbox::default());
             world.insert_resource(PressViews::default());
             let endpoint = host
@@ -478,7 +477,6 @@ impl NetcodeClientPlugin {
             last_sent: None,
             counts: StepCounts::default(),
             sent_log: None,
-            confirm_log: None,
             press_buttons: config.view_press_buttons,
             last_buttons: 0,
             capture,
@@ -582,10 +580,11 @@ impl EnginePlugin for NetcodeClientPlugin {
                         st.sync.on_server_report(&report, stats);
                         st.history.ack_through(report.last_input_tick_applied);
                         // Each fire event's confirm once, however often it repeats (NETC-32).
-                        let log = &mut st.confirm_log;
+                        // Into the inbox a hit marker drains once a frame, and as an event for
+                        // this frame's tick systems (review M8).
                         st.confirms.take(report.server_tick, &report.confirms, |c| {
-                            if let Some(log) = log.as_mut() {
-                                log.push(c);
+                            if let Some(inbox) = world.resource_mut::<crate::HitConfirmInbox>() {
+                                inbox.push(c);
                             }
                             world.send_event(c);
                         });
@@ -865,28 +864,6 @@ impl NetcodeClient {
                 (false, true) => st.sent_log = None,
                 _ => {}
             }
-        }
-    }
-
-    /// Turns the confirm record on or off (NETC-32, for a soak): every `HitConfirmed` sent,
-    /// kept until drained, so an observer between frames misses none when a frame runs two
-    /// ticks and the event buffer flips past it. Off, nothing is recorded.
-    pub fn set_confirm_record(&self, on: bool) {
-        if let Some(mut st) = lock(&self.state, "netcode") {
-            match (on, st.confirm_log.is_some()) {
-                (true, false) => st.confirm_log = Some(Vec::new()),
-                (false, true) => st.confirm_log = None,
-                _ => {}
-            }
-        }
-    }
-
-    /// Moves the hit confirms sent on since the last drain into `out`.
-    pub fn drain_confirm_record(&self, out: &mut Vec<crate::HitConfirmed>) {
-        if let Some(mut st) = lock(&self.state, "netcode")
-            && let Some(log) = &mut st.confirm_log
-        {
-            out.append(log);
         }
     }
 

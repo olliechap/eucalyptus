@@ -474,7 +474,6 @@ impl ClientSendRecorder {
     /// `link` is the client's conditioner counts now, where it has a conditioner.
     pub fn begin(&mut self, netcode: &NetcodeClient, link: Option<LinkStats>) {
         netcode.set_send_record(true);
-        netcode.set_confirm_record(true);
         netcode.inspect(|_, world, _| {
             if let Some(l) = world.resource_mut::<PredictedEffects>() {
                 l.record = true;
