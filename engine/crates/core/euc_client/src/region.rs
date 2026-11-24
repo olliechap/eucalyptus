@@ -1,7 +1,8 @@
 //! The player's region pick (ONLN-15): [`RegionChoice`] from the client's resolved settings.
 //! `online.region` is a profile row and reaches it as the player saved it. `online.max_rtt_ms`
-//! is a game row with no player scope: the client has no source for a game's saved value of
-//! such a row yet, so it resolves to the row's default (and the row is not live).
+//! is a game row with no player scope: it is the game's saved value, which the game hands the
+//! client in `ClientDesc::settings` (`PlayerSettingsDesc::with_game_values`, SET-11), else
+//! the row's default.
 
 use euc_online::RegionChoice;
 use euc_reflect::settings::SettingValue;
@@ -59,8 +60,8 @@ mod tests {
             region_choice(&settings).preferred,
             Some(RegionId("eu-west".into()))
         );
-        // A game row with no player scope: the player cannot save it, and the client reads
-        // the row's default.
+        // A game row with no player scope: the player cannot save it, and with no saved value
+        // of the game's the client reads the row's default.
         assert!(settings
             .store
             .set("online.max_rtt_ms", SettingValue::Int(90))
@@ -72,6 +73,27 @@ mod tests {
         // A game that does not show the row leaves the player's choice unset.
         let hidden = PlayerSettings::open(PlayerSettingsDesc::rows(&["ui.scale"]), None).0;
         assert_eq!(region_choice(&hidden).preferred, None);
+    }
+
+    /// A game's saved ping limit reaches the choice, whether or not its Settings screen lists
+    /// the row, and the player cannot change it (SET-11).
+    #[test]
+    fn a_games_saved_ping_limit_reaches_the_choice() {
+        let mut saved = euc_reflect::settings::Values::new();
+        saved.set("online.max_rtt_ms", SettingValue::Int(90));
+        for rows in [&[][..], &["ui.scale"][..]] {
+            let (mut settings, report) = PlayerSettings::open(
+                PlayerSettingsDesc::rows(rows).with_game_values(saved.clone().into()),
+                None,
+            );
+            assert!(report.game_values.is_empty(), "{:?}", report.game_values);
+            assert_eq!(region_choice(&settings).max_rtt_ms, 90);
+            assert!(settings
+                .store
+                .set("online.max_rtt_ms", SettingValue::Int(400))
+                .is_err());
+            assert_eq!(region_choice(&settings).max_rtt_ms, 90);
+        }
     }
 
     /// Every fleet region id is one telemetry's `online.session` can report, so no session's
