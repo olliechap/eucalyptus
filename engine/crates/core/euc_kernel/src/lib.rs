@@ -1628,16 +1628,23 @@ impl App {
                 self.clock.dropped = self.clock.dropped.saturating_add(dropped);
             }
             self.frames.ran.clear();
+            let cpu_start = clock.thread_cpu_ns();
             let tick = self.net_tick();
-            let busy_ns = latch(clock.now_ns()).saturating_sub(now);
+            let wall_ns = latch(clock.now_ns()).saturating_sub(now);
+            let cpu_ns = cpu_start
+                .zip(clock.thread_cpu_ns())
+                .map(|(start, end)| end.saturating_sub(start));
+            let busy_ns = cpu_ns.unwrap_or(wall_ns);
             next_slot = next_slot.saturating_add(1);
             let report = TickReport {
                 tick,
                 start_ns: now,
                 late_ns: now.saturating_sub(due_at),
                 busy_ns,
+                wall_ns,
+                cpu_time: cpu_ns.is_some(),
                 dropped,
-                overran: server::longer_than_period(busy_ns, hz),
+                overran: server::longer_than_period(wall_ns, hz),
                 over_budget: busy_ns > budget_ns,
             };
             summary.record(&report);
@@ -2336,13 +2343,6 @@ mod tests {
         assert!(!AppMode::Server.presents());
     }
 
-    #[test]
-    fn plugins_respect_dependencies_and_frames_step() {
-        let mut app = App::new(AppDesc::default()).unwrap();
-        assert!(matches!(
-            app.add_plugin(&NamedPlugin("render", &["kernel"])),
-            Err(KernelError::MissingPlugin {
-                missing: "kernel",
     /// A plugin whose shutdown hook logs its name and the time it was given.
     struct ClosingPlugin(&'static str, Arc<Mutex<Vec<(&'static str, Duration)>>>);
     impl EnginePlugin for ClosingPlugin {
@@ -2406,6 +2406,13 @@ mod tests {
         assert!(log.lock().unwrap().is_empty());
     }
 
+    #[test]
+    fn plugins_respect_dependencies_and_frames_step() {
+        let mut app = App::new(AppDesc::default()).unwrap();
+        assert!(matches!(
+            app.add_plugin(&NamedPlugin("render", &["kernel"])),
+            Err(KernelError::MissingPlugin {
+                missing: "kernel",
                 ..
             })
         ));

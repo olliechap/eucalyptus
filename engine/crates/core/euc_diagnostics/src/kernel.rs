@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use web_time::Instant;
 
-use euc_kernel::{JobStats, LatencyMarkers, ProfilerHooks, TaskPriority, LATENCY_SPANS};
+use euc_kernel::{
+    JobStats, LatencyMarkers, ProfilerHooks, TaskPriority, TickReport, LATENCY_SPANS,
+};
 
 use crate::{MetricDesc, Metrics};
 
@@ -329,6 +331,58 @@ pub fn publish_latency(metrics: &Metrics, markers: &LatencyMarkers) {
     }
 }
 
+/// The `euc.kernel.server.*` metrics of the server tick loop (KERN-24), set from each
+/// [`TickReport`] by [`publish_server_tick`]: the counters add up over the run, the gauges hold
+/// the last tick.
+pub const SERVER_METRICS: [MetricDesc; 8] = [
+    MetricDesc::counter("euc.kernel.server.ticks", "count", "Server ticks run"),
+    MetricDesc::counter(
+        "euc.kernel.server.dropped_ticks",
+        "count",
+        "Tick deadlines dropped to keep catch-up within kernel.max_catchup_ticks",
+    ),
+    MetricDesc::counter(
+        "euc.kernel.server.overruns",
+        "count",
+        "Ticks whose wall time ran past one period",
+    ),
+    MetricDesc::counter(
+        "euc.kernel.server.over_budget",
+        "count",
+        "Ticks busy longer than kernel.server_tick_budget_ms",
+    ),
+    MetricDesc::gauge("euc.kernel.server.tick", "count", "The last server tick"),
+    MetricDesc::gauge(
+        "euc.kernel.server.busy_us",
+        "us",
+        "The last tick's busy time: thread CPU time where the platform has a thread clock",
+    ),
+    MetricDesc::gauge(
+        "euc.kernel.server.wall_us",
+        "us",
+        "The last tick's wall time, network receive to agent sync",
+    ),
+    MetricDesc::gauge(
+        "euc.kernel.server.late_us",
+        "us",
+        "How late the last tick started after its deadline",
+    ),
+];
+
+/// Publishes one server tick to the [`SERVER_METRICS`]. A server passes it to
+/// `App::run_server`'s `on_tick`.
+pub fn publish_server_tick(metrics: &Metrics, report: &TickReport) {
+    let gauge = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+    metrics.inc(SERVER_METRICS[0].name, 1);
+    metrics.inc(SERVER_METRICS[1].name, report.dropped);
+    metrics.inc(SERVER_METRICS[2].name, u64::from(report.overran));
+    metrics.inc(SERVER_METRICS[3].name, u64::from(report.over_budget));
+    metrics.set_gauge(SERVER_METRICS[4].name, gauge(report.tick.0));
+    metrics.set_gauge(SERVER_METRICS[5].name, gauge(report.busy_ns / 1_000));
+    metrics.set_gauge(SERVER_METRICS[6].name, gauge(report.wall_ns / 1_000));
+    metrics.set_gauge(SERVER_METRICS[7].name, gauge(report.late_ns / 1_000));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,5 +496,54 @@ mod tests {
         assert_eq!(value("euc.kernel.latency.sim_us"), 1_000.0);
         assert_eq!(value("euc.kernel.latency.input_to_present_us"), 5_000.0);
         assert_eq!(value("euc.kernel.latency.input_to_latch_us"), 3_000.0);
+    }
+
+    /// KERN-24: a headless server app run for N ticks on a `ManualLoopClock` with a thread
+    /// clock publishes every `euc.kernel.server.*` metric from its tick reports.
+    #[test]
+    fn server_ticks_publish_as_registered_metrics() {
+        use euc_kernel::{App, AppDesc, AppMode, FramePhase, ManualLoopClock, Tick};
+        let registry = MetricRegistry::new();
+        registry.register_all(&SERVER_METRICS).unwrap();
+        let mut app = App::new(AppDesc {
+            mode: AppMode::Headless,
+            tick_rate: 100,
+            ..AppDesc::default()
+        })
+        .unwrap();
+        let mut clock = ManualLoopClock::new(0).with_thread_clock();
+        let (wall, cpu) = (clock.handle(), clock.thread_handle().unwrap());
+        app.frame_loop_mut()
+            .add_phase_callback(FramePhase::Tick, 0, "test.work", move |ctx| {
+                cpu.advance(400_000);
+                wall.advance(if ctx.tick == Tick(3) {
+                    25_000_000
+                } else {
+                    500_000
+                });
+            });
+        let metrics = Metrics::new();
+        let summary = app
+            .run_server(
+                &mut clock,
+                || metrics.get("euc.kernel.server.ticks") >= 6,
+                |report| publish_server_tick(&metrics, report),
+            )
+            .unwrap();
+        assert_eq!(summary.ticks, 6);
+        let rows = registry.snapshot(&metrics, "euc.kernel.server.");
+        let value = |name: &str| rows.iter().find(|row| row.name == name).unwrap().value;
+        assert_eq!(rows.len(), SERVER_METRICS.len());
+        assert_eq!(value("euc.kernel.server.ticks"), 6.0);
+        assert_eq!(value("euc.kernel.server.tick"), 6.0);
+        assert_eq!(value("euc.kernel.server.busy_us"), 400.0);
+        assert_eq!(value("euc.kernel.server.wall_us"), 500.0);
+        // Tick 3's 25 ms ran past the 10 ms period; tick 4 started late and caught up.
+        assert_eq!(value("euc.kernel.server.overruns"), 1.0);
+        assert_eq!(value("euc.kernel.server.over_budget"), 0.0);
+        assert_eq!(
+            value("euc.kernel.server.dropped_ticks"),
+            summary.dropped as f64
+        );
     }
 }

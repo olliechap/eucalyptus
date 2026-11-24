@@ -518,3 +518,66 @@ fn system_clock_returns_at_once_past_the_deadline() {
     now.store(20 * NS, Ordering::Relaxed);
     assert_eq!(clock.now_ns(), 20 * NS);
 }
+
+/// KERN-24: with a thread clock, a tick's busy time is the thread CPU time it used, and its
+/// wall time is still on the loop's clock: a tick preempted for half a period is not busy for
+/// it, and overrunning the period is judged on wall time.
+#[test]
+fn busy_time_is_thread_cpu_time_when_the_clock_has_one() {
+    let hz = 60;
+    let period = NS / u64::from(hz);
+    let mut clock = ManualLoopClock::new(0).with_thread_clock();
+    let (wall, cpu) = (clock.handle(), clock.thread_handle().unwrap());
+    let mut server = app(hz);
+    server
+        .frame_loop_mut()
+        .add_phase_callback(FramePhase::Tick, 0, "work", move |ctx| {
+            // Every tick uses 1 ms of CPU; tick 2 is also preempted for most of a period.
+            cpu.advance(1_000_000);
+            wall.advance(1_000_000);
+            if ctx.tick == Tick(2) {
+                wall.advance(period);
+            }
+        });
+    let (all, on_tick) = reports();
+    server
+        .run_server(&mut clock, after_reports(&all, 3), on_tick)
+        .unwrap();
+    let all = all.lock().unwrap();
+    for r in all.iter() {
+        assert!(r.cpu_time, "{r:?}");
+        assert_eq!(r.busy_ns, 1_000_000, "{r:?}");
+    }
+    assert_eq!(all[0].wall_ns, 1_000_000);
+    assert_eq!(all[1].wall_ns, 1_000_000 + period);
+    assert!(all[1].overran, "wall time past the period: {:?}", all[1]);
+    assert!(!all[1].over_budget, "1 ms of CPU is inside the 3 ms budget");
+
+    // Without a thread clock, busy time is the wall time.
+    let mut clock = ManualLoopClock::new(0);
+    let wall = clock.handle();
+    let mut server = app(hz);
+    server
+        .frame_loop_mut()
+        .add_phase_callback(FramePhase::Tick, 0, "work", move |_| wall.advance(2_000));
+    let (all, on_tick) = reports();
+    server
+        .run_server(&mut clock, after_reports(&all, 2), on_tick)
+        .unwrap();
+    for r in all.lock().unwrap().iter() {
+        assert!(!r.cpu_time);
+        assert_eq!((r.busy_ns, r.wall_ns), (2_000, 2_000));
+    }
+}
+
+#[test]
+fn system_clock_reads_the_thread_clock_it_is_given() {
+    let cpu = Arc::new(AtomicU64::new(7));
+    let reads = Arc::clone(&cpu);
+    let clock = SystemLoopClock::new(|| 0);
+    assert_eq!(clock.thread_cpu_ns(), None);
+    let clock = clock.with_thread_clock(move || Some(reads.load(Ordering::Relaxed)));
+    assert_eq!(clock.thread_cpu_ns(), Some(7));
+    cpu.store(9, Ordering::Relaxed);
+    assert_eq!(clock.thread_cpu_ns(), Some(9));
+}

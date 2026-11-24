@@ -55,6 +55,8 @@
 
 **Done (browser build, PLAT-24, review).** On `wasm32-unknown-unknown` the crate builds without sockets, dynamic libraries or the raw mouse and pad threads. `time` re-exports `web-time`'s `Instant` and `SystemTime` (std's own on native, the page's `performance.now()` and `Date.now()` in a browser), for client code that measures real time. Storage keeps each file as one entry in the page's local storage, keyed by its path under `known_dir`'s `/<app>/<folder>`: `read_file`, `write_atomic` (one `setItem`, so atomic) and `load_or_quarantine` (a damaged entry moves to `<path>.bad`) keep their signatures, so settings and saves persist in a browser with no change to their callers. Pads in a browser are PLAT-25.
 
+**Done (thread CPU clock, KERN-24, review).** `time::thread_cpu_ns()` is the calling thread's CPU time in nanoseconds: `clock_gettime(CLOCK_THREAD_CPUTIME_ID)` on Linux, Android, macOS and iOS, `GetThreadTimes` (kernel plus user) on Windows, `None` elsewhere (a browser). The kernel's server loop measures a tick's busy time with it.
+
 ## Purpose and scope
 
 `euc_platform` is the only place in Eucalyptus that talks to the operating system (graphics APIs

@@ -1032,7 +1032,7 @@ checks the program's calls and runs the same calls over the folder the flow wrot
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | KERN-10 | todo |
+| P4m | M | KERN-10 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-10 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A2) for KERN-10's Still
 open: a `server_tick_soak` at 128 Hz against the spec's jitter row (≤ 0.2 ms p99), run on the
@@ -1045,6 +1045,26 @@ setting here.
 `ManualLoopClock`; the soak is an ignored release bench.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop).
+
+**Built (review).** `euc_platform::time::thread_cpu_ns()` (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`
+on Linux, Android, macOS and iOS; `GetThreadTimes`, kernel plus user, on Windows; `None` in a
+browser), two `unsafe` calls with `// SAFETY:` comments in the crate that may hold them, checked
+for Windows, macOS and wasm32 with `cargo check --target`. `LoopClock::thread_cpu_ns` (default
+`None`); `SystemLoopClock::with_thread_clock` and `ManualLoopClock::with_thread_clock` /
+`thread_handle`. `TickReport` gains `wall_ns` and `cpu_time`: `busy_ns` is thread CPU time when the
+clock has a thread clock, else wall time, `over_budget` reads it, and `overran` reads `wall_ns`.
+`euc_diagnostics::SERVER_METRICS` and `publish_server_tick` publish `euc.kernel.server.*`. The soak
+is `tests/server_soak.rs` `server_tick_soak`, `#[ignore]`, run with `cargo test -p euc_kernel
+--release --test server_soak -- --ignored --nocapture` (`EUC_SOAK_S`, default 60 s); it prints the
+spacing jitter p99 and max and fails past the 0.5 ms hard limit. **Person check (VER-20):** run it
+on the reference machine against the 0.2 ms p99 row. A 10 s run in the shared build container,
+under other builds' load, measured 1.78 ms p99: that says nothing about the reference machine, so
+no spin margin or setting was added; if the reference run misses the row, a spin margin and its
+setting arrive then. No server binary calls `run_server` yet, so nothing passes the platform's
+thread clock to it in shipped code. Tests: `euc_platform` `the_thread_clock_counts_this_threads_work`;
+`euc_kernel` `busy_time_is_thread_cpu_time_when_the_clock_has_one`,
+`system_clock_reads_the_thread_clock_it_is_given`; `euc_diagnostics`
+`server_ticks_publish_as_registered_metrics` (a headless app, N ticks on `ManualLoopClock`).
 
 ### KERN-25 A profiler zone ends on the thread that began it
 
@@ -1100,15 +1120,6 @@ headless server is finished by the hook, not the drop.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (item 15).
 
-## Module rules for implementers
-
-1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists
-   the exceptions).
-2. A wait never parks while runnable jobs of equal or higher priority exist.
-3. `scope` returns only after every job spawned inside it completes.
-4. Simulation never reads wall-clock time; it uses `TickClock`.
-5. Ticks are `u64` and monotonic; ticks and frames are never conflated.
-6. Deterministic mode output does not depend on worker count.
 **Built (review).** `EnginePlugin::shutdown(&self) -> Option<ShutdownHook>`, where `ShutdownHook`
 is `Box<dyn FnOnce(&mut App, Duration) + Send>`: `add_plugin` borrows its plugin, so the app
 takes the hook after `build` instead of keeping the plugin (the spec's sketch has
@@ -1124,3 +1135,12 @@ panic's unwind); `euc_replication` `tests/handshake.rs`
 is still alive) and `a_recording_left_by_a_panic_is_finished_by_the_drop`. Not built: draining
 jobs against the limit and logging jobs still running (the pool drains when the app drops).
 
+## Module rules for implementers
+
+1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists
+   the exceptions).
+2. A wait never parks while runnable jobs of equal or higher priority exist.
+3. `scope` returns only after every job spawned inside it completes.
+4. Simulation never reads wall-clock time; it uses `TickClock`.
+5. Ticks are `u64` and monotonic; ticks and frames are never conflated.
+6. Deterministic mode output does not depend on worker count.

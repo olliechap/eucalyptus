@@ -16,6 +16,12 @@ pub trait LoopClock {
     fn now_ns(&self) -> u64;
     /// Returns once `now_ns() >= deadline_ns`; at once if it already is.
     fn sleep_until(&mut self, deadline_ns: u64);
+    /// CPU time the calling thread has used, in nanoseconds, when the clock has a thread clock
+    /// (KERN-24): a tick's busy time is then thread CPU time, not wall time. `None` (the
+    /// default) measures busy time on [`LoopClock::now_ns`].
+    fn thread_cpu_ns(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Real time: reads the given clock (a server passes `euc_platform::now_ns`, the function the
@@ -24,13 +30,26 @@ pub trait LoopClock {
 /// never adds up into drift.
 pub struct SystemLoopClock {
     now: Box<dyn Fn() -> u64 + Send>,
+    thread_cpu: Option<Box<dyn Fn() -> Option<u64> + Send>>,
 }
 
 impl SystemLoopClock {
     pub fn new(now_ns: impl Fn() -> u64 + Send + 'static) -> Self {
         Self {
             now: Box::new(now_ns),
+            thread_cpu: None,
         }
+    }
+
+    /// Measures each tick's busy time on the given thread clock (a server passes
+    /// `euc_platform::time::thread_cpu_ns`), so time the thread spends preempted is not busy.
+    /// A tick where it reads `None` falls back to wall time.
+    pub fn with_thread_clock(
+        mut self,
+        thread_cpu_ns: impl Fn() -> Option<u64> + Send + 'static,
+    ) -> Self {
+        self.thread_cpu = Some(Box::new(thread_cpu_ns));
+        self
     }
 }
 
@@ -48,6 +67,10 @@ impl LoopClock for SystemLoopClock {
             std::thread::sleep(Duration::from_nanos(deadline_ns - now));
         }
     }
+
+    fn thread_cpu_ns(&self) -> Option<u64> {
+        self.thread_cpu.as_ref().and_then(|clock| clock())
+    }
 }
 
 /// Time that moves only when told: `sleep_until` jumps to the deadline. For tests, and for
@@ -55,17 +78,32 @@ impl LoopClock for SystemLoopClock {
 /// [`ManualTime`] a phase callback can hold to advance it.
 pub struct ManualLoopClock {
     time: ManualTime,
+    thread_cpu: Option<ManualTime>,
 }
 
 impl ManualLoopClock {
     pub fn new(start_ns: u64) -> Self {
         Self {
             time: ManualTime(Arc::new(AtomicU64::new(start_ns))),
+            thread_cpu: None,
         }
     }
 
     pub fn handle(&self) -> ManualTime {
         self.time.clone()
+    }
+
+    /// The same clock with a thread clock of its own, starting at 0, which moves only when
+    /// [`ManualLoopClock::thread_handle`] advances it: a tick's busy time is then what was
+    /// added to it during the tick.
+    pub fn with_thread_clock(mut self) -> Self {
+        self.thread_cpu = Some(ManualTime(Arc::new(AtomicU64::new(0))));
+        self
+    }
+
+    /// The thread clock's handle, when it has one.
+    pub fn thread_handle(&self) -> Option<ManualTime> {
+        self.thread_cpu.clone()
     }
 }
 
@@ -76,6 +114,10 @@ impl LoopClock for ManualLoopClock {
 
     fn sleep_until(&mut self, deadline_ns: u64) {
         self.time.0.fetch_max(deadline_ns, Ordering::AcqRel);
+    }
+
+    fn thread_cpu_ns(&self) -> Option<u64> {
+        self.thread_cpu.as_ref().map(ManualTime::now_ns)
     }
 }
 
@@ -106,12 +148,18 @@ pub struct TickReport {
     pub start_ns: u64,
     /// `start_ns` minus this tick's deadline.
     pub late_ns: u64,
-    /// `NetReceive` start to `AgentSync` end on the loop's clock: wall time, not thread CPU time.
+    /// The tick's work, `NetReceive` start to `AgentSync` end: thread CPU time when the clock
+    /// has a thread clock ([`LoopClock::thread_cpu_ns`], `cpu_time`), else wall time.
     pub busy_ns: u64,
+    /// `NetReceive` start to `AgentSync` end on the loop's clock: wall time, which includes
+    /// time the thread was preempted.
+    pub wall_ns: u64,
+    /// `busy_ns` is thread CPU time.
+    pub cpu_time: bool,
     /// Deadlines dropped just before this tick, so the loop catches up at most
     /// `kernel.max_catchup_ticks` ticks.
     pub dropped: u64,
-    /// `busy_ns` was longer than one period, so the next tick starts late.
+    /// `wall_ns` was longer than one period, so the next tick starts late.
     pub overran: bool,
     /// `busy_ns` was longer than `kernel.server_tick_budget_ms`. It only reports.
     pub over_budget: bool,
