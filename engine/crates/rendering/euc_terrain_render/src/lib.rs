@@ -13,10 +13,13 @@
 //! instance the feature is given, or with `standard.terrain`. Far heightfields are not drawn
 //! yet. Persistent foliage (TERR-18): [`FoliageFeature`] draws each active cell's
 //! `FoliageInstances` as one geometry instance batch a type, switching each type that has an
-//! impostor to it past `foliage.impostor_distance_m` ([`foliage_cull`], GEOM-24).
+//! impostor to it past `foliage.impostor_distance_m` ([`foliage_cull`], GEOM-24). Debug
+//! views as pictures (TERR-24): [`capture_debug_view`] draws a terrain offscreen with a
+//! [`TerrainDebugView`] and reads the pixels back.
 
 #![forbid(unsafe_code)]
 
+mod capture;
 mod feature;
 mod foliage;
 mod ground_cover;
@@ -26,6 +29,9 @@ mod maps;
 mod select;
 mod shader;
 
+pub use capture::{
+    capture_debug_view, CaptureError, DebugCapture, CAPTURE_POOL_SLOTS, CAPTURE_SIZE,
+};
 pub use feature::{
     terrain_stage, TerrainDebugView, TerrainFeature, TerrainRenderConfig, TerrainSurface,
     GROUND_WRAP_M, KEYS, MAX_POOL_SLOTS, TERRAIN_PASS, TERRAIN_SHADOW_PASS, TERRAIN_STAGE,

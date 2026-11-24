@@ -57,6 +57,7 @@ mod sessions;
 pub mod studio;
 mod sync_lane;
 mod tasks;
+mod terrain_capture;
 pub mod token;
 mod udp_session;
 /// Tests only: `euc_verify_scenes`' key tap, which the shared UDP runtime records each session
@@ -122,6 +123,7 @@ pub use sessions::{
 pub use studio::{StudioHost, StudioLink, StudioSurface, StudioWatch};
 pub use sync_lane::{CallResult, DrainReport, SyncHandle, SyncLane, SyncTicket};
 pub use tasks::TaskSurface;
+pub use terrain_capture::TerrainGpuCapture;
 pub use token::{audit_settings, load_audit_settings, DevIssuer, TokenSettings};
 
 /// The `asset_*` surface for the project at `root`, drawing mesh previews with the renderer's
@@ -248,7 +250,9 @@ fn with_surfaces_at(
     registry.register(EnvSurface::new(sessions.clone()))?;
     registry.register(PopSurface::new(sessions.clone()))?;
     registry.register(WorldSurface::new(sessions.clone()))?;
-    registry.register(TerrainSurface::new(sessions.clone()))?;
+    registry.register(
+        TerrainSurface::new(sessions.clone()).with_capture(std::sync::Arc::new(TerrainGpuCapture)),
+    )?;
     registry.register(NavSurface::new(root, sessions.clone()))?;
     registry.register(AiSurface::new(sessions.clone()))?;
     registry.register(InputSurface::new(sessions.clone()))?;

@@ -7959,6 +7959,109 @@
           "examples": [
             {
               "args": {
+                "eye": [
+                  128,
+                  250,
+                  -60
+                ],
+                "session": "s1",
+                "target": [
+                  128,
+                  70,
+                  128
+                ],
+                "view": "lod"
+              },
+              "title": "The levels of detail over the forest"
+            },
+            {
+              "args": {
+                "eye": [
+                  128,
+                  400,
+                  127
+                ],
+                "height": 256,
+                "session": "s1",
+                "target": [
+                  128,
+                  70,
+                  128
+                ],
+                "view": "weights",
+                "width": 256
+              },
+              "title": "Layer weights from straight above"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "eye": {
+                "description": "Where the camera is [x, y, z], in world metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "fov_deg": {
+                "description": "Vertical field of view in degrees. Default 60.",
+                "maximum": 120,
+                "minimum": 5,
+                "type": "number"
+              },
+              "height": {
+                "description": "Pixels. Default 512.",
+                "maximum": 1024,
+                "minimum": 16,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "target": {
+                "description": "The point it looks at [x, y, z], in world metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "view": {
+                "enum": [
+                  "lod",
+                  "weights"
+                ]
+              },
+              "width": {
+                "description": "Pixels. Default 512.",
+                "maximum": 1024,
+                "minimum": 16,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session",
+              "view",
+              "eye",
+              "target"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_capture_debug_view",
+          "permission": "capture",
+          "summary": "Draws the session's cooked terrain offscreen from a camera, with a debug view in place of the ground's colour, and returns it as a PNG: lod (each patch in the colour of its level of detail, around the eye) or weights (the weights of each tile's first three layer slots as red, green and blue). Only the ground is drawn, unlit; black where there is none. Needs a GPU adapter on the host. Returns the view, the camera and the size, with the picture as an image.",
+          "title": "Draw a debug view as a picture",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
                 "limit": 500,
                 "max": [
                   128,
@@ -8131,6 +8234,117 @@
           "permission": "world.read",
           "summary": "Reads a debug view on a grid of points over a rectangle (at most 4,096 points): height (m), slope (degrees), layer (the dominant layer's id), weight (one layer's weight, 0 to 1), surface (the dominant layer's surface type), holes (1 or 0), or density (persistent foliage instances per m², of one type or all). Values run row by row along Z, each point a square's centre; null where no tile is resident. Returns the grid, the values and their min, max and mean.",
           "title": "Read a debug view as numbers",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "erosion": "thermal",
+                "iterations": 64,
+                "max": [
+                  64,
+                  64
+                ],
+                "min": [
+                  0,
+                  0
+                ],
+                "session": "s1",
+                "talus_slope": 0.6
+              },
+              "title": "Let a hillside settle"
+            },
+            {
+              "args": {
+                "erosion": "hydraulic",
+                "max": [
+                  128,
+                  128
+                ],
+                "min": [
+                  0,
+                  0
+                ],
+                "rain_m_per_s": 0.005,
+                "session": "s1",
+                "strength": 0.5
+              },
+              "title": "Light rain over a cell"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "erosion": {
+                "description": "How erode weathers the ground. Default thermal.",
+                "enum": [
+                  "thermal",
+                  "hydraulic"
+                ]
+              },
+              "iterations": {
+                "description": "Erosion steps. Default 32.",
+                "maximum": 256,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "max": {
+                "description": "The far corner [x, z] on the ground, in world metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "min": {
+                "description": "The near corner [x, z] on the ground, in world metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "rain_m_per_s": {
+                "description": "Hydraulic: metres of rain a second. Default 0.01.",
+                "maximum": 1.0,
+                "minimum": 0,
+                "type": "number"
+              },
+              "recook": {
+                "description": "Cook the stale region again after the edit, so the read tools see it. Default true.",
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "strength": {
+                "description": "Default 1.",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "talus_slope": {
+                "description": "Thermal: the steepest ground that holds, rise over run. Default 1.",
+                "maximum": 16.0,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "session",
+              "min",
+              "max"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_erode",
+          "permission": "world.write",
+          "summary": "Erodes the source tiles over a rectangle as one undoable edit: thermal (ground steeper than talus_slope, rise over run, slides until it holds) or hydraulic (rain runs downhill, picks up soil where it runs fast and drops it where it slows). Nothing crosses the rectangle's edge, so material is kept and nothing outside it moves. Each sample moves strength of the way from where it was to where the erosion took it. At most 1,025 x 1,025 lattice points. Then cooks the stale region again unless recook is false.",
+          "title": "Weather a rectangle of ground",
           "version": 1
         },
         {
@@ -8755,11 +8969,39 @@
                 "strength": 1
               },
               "title": "Paint meadow along a line"
+            },
+            {
+              "args": {
+                "erosion": "hydraulic",
+                "iterations": 64,
+                "op": "erode",
+                "radius_m": 16,
+                "samples": [
+                  [
+                    40,
+                    40
+                  ],
+                  [
+                    60,
+                    50
+                  ]
+                ],
+                "session": "s1",
+                "strength": 1
+              },
+              "title": "Rain on a slope"
             }
           ],
           "input": {
             "additionalProperties": false,
             "properties": {
+              "erosion": {
+                "description": "How erode weathers the ground. Default thermal.",
+                "enum": [
+                  "thermal",
+                  "hydraulic"
+                ]
+              },
               "falloff": {
                 "description": "0 is a hard edge, 1 falls off from the centre. Default 0.5.",
                 "maximum": 1,
@@ -8769,6 +9011,12 @@
               "height_m": {
                 "description": "The height flatten moves the ground towards.",
                 "type": "number"
+              },
+              "iterations": {
+                "description": "Erosion steps. Default 32.",
+                "maximum": 256,
+                "minimum": 1,
+                "type": "integer"
               },
               "layer": {
                 "description": "The layer paint paints, from terrain_info.",
@@ -8783,12 +9031,19 @@
                   "flatten",
                   "paint",
                   "hole",
-                  "fill"
+                  "fill",
+                  "erode"
                 ]
               },
               "radius_m": {
                 "exclusiveMinimum": 0,
                 "maximum": 512.0,
+                "type": "number"
+              },
+              "rain_m_per_s": {
+                "description": "Hydraulic: metres of rain a second. Default 0.01.",
+                "maximum": 1.0,
+                "minimum": 0,
                 "type": "number"
               },
               "recook": {
@@ -8817,6 +9072,12 @@
                 "maximum": 64.0,
                 "minimum": 0,
                 "type": "number"
+              },
+              "talus_slope": {
+                "description": "Thermal: the steepest ground that holds, rise over run. Default 1.",
+                "maximum": 16.0,
+                "minimum": 0,
+                "type": "number"
               }
             },
             "required": [
@@ -8830,7 +9091,7 @@
           },
           "name": "terrain_stroke",
           "permission": "world.write",
-          "summary": "Applies a brush stroke to the source tiles as one undoable edit: raise or lower (strength in metres a dab), smooth, flatten to height_m, paint a layer, cut holes or fill them (strength 0 to 1). The brush dabs at each sample in turn; a dab weighs 1 inside radius_m x (1 - falloff) and falls to 0 at radius_m, times strength and the sample's pressure. A paint that would put a ninth layer in a tile is refused. Then cooks the stale region again unless recook is false.",
+          "summary": "Applies a brush stroke to the source tiles as one undoable edit: raise or lower (strength in metres a dab), smooth, flatten to height_m, paint a layer, cut holes or fill them, or erode (strength 0 to 1). Erode weathers the stroke's footprint once, as terrain_erode does a rectangle, each point weighed by its strongest dab. The brush dabs at each sample in turn; a dab weighs 1 inside radius_m x (1 - falloff) and falls to 0 at radius_m, times strength and the sample's pressure. A paint that would put a ninth layer in a tile is refused. Then cooks the stale region again unless recook is false.",
           "title": "Apply a brush stroke",
           "version": 1
         },

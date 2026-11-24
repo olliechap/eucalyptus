@@ -7,14 +7,17 @@
 //! [`SessionTerrain`]) and what it cooks to, the `Terrain` and `FoliageInstances` resources
 //! every other system reads. The write tools apply [`TerrainEdit`]s, undo and redo them and
 //! cook the stale region again; the read tools sample the ground, describe tiles and the
-//! history, and give the debug views as numbers and lines.
+//! history, and give the debug views as numbers and lines. A host that can draw gives the
+//! surface a [`DebugViewCapture`] ([`TerrainSurface::with_capture`]), and
+//! `terrain_capture_debug_view` then returns the drawn level and layer views as a PNG
+//! (TERR-24); without one the tool is not listed.
 //!
 //! The surface lives in the cook crate because editing changes the authored sources, which
 //! only the cook reads.
 
 use euc_agent_surface::session::{session_arg, SessionAccess, SessionMut};
 use euc_agent_surface::{
-    AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
+    AgentSurface, Args, CallContext, Image, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use euc_diagnostics::DebugDraw;
 use euc_ecs::{Resource, World};
@@ -30,7 +33,8 @@ use std::sync::Arc;
 
 use crate::{
     draw_splines, encode_edits, forest::forest_document, BrushOp, BrushStroke, EditReceipt,
-    RecookReport, ScatterExclusion, StrokeSample, TerrainCookError, TerrainDocument, TerrainEdit,
+    ErodeRegion, Erosion, RecookReport, ScatterExclusion, StrokeSample, TerrainCookError,
+    TerrainDocument, TerrainEdit,
 };
 
 /// The invariants of this namespace (module spec, "Invariants to put in every prompt").
@@ -81,12 +85,98 @@ pub fn install_document(
 /// Terrain tools over a host's headless sessions.
 pub struct TerrainSurface {
     sessions: Arc<dyn SessionAccess>,
+    capture: Option<Arc<dyn DebugViewCapture>>,
 }
 
 impl TerrainSurface {
     pub fn new(sessions: Arc<dyn SessionAccess>) -> Self {
-        Self { sessions }
+        Self {
+            sessions,
+            capture: None,
+        }
     }
+
+    /// Draws `terrain_capture_debug_view`'s pictures with `capture`, and lists that tool.
+    pub fn with_capture(mut self, capture: Arc<dyn DebugViewCapture>) -> Self {
+        self.capture = Some(capture);
+        self
+    }
+}
+
+/// A drawn debug view `terrain_capture_debug_view` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureView {
+    /// Each patch in the colour of its level of detail.
+    Lod,
+    /// The weights of each tile's first three layer slots as red, green and blue.
+    Weights,
+}
+
+/// The camera and size of a capture. North is -Z, east is +X, up is +Y.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptureRequest {
+    pub view: CaptureView,
+    pub eye: WorldPos,
+    pub target: WorldPos,
+    pub fov_y_deg: f32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What draws a session's terrain for `terrain_capture_debug_view`: the host's renderer. The
+/// cook crate links no renderer, so the host that has one (`euc_engine_mcp`, with
+/// `euc_terrain_render`) gives it to the surface.
+pub trait DebugViewCapture: Send + Sync {
+    /// A PNG of `terrain` drawn as `request` asks, or why there is none.
+    fn capture(&self, terrain: &Terrain, request: &CaptureRequest) -> Result<Vec<u8>, String>;
+}
+
+/// The least and most pixels a side of a capture has.
+const CAPTURE_SIDE: std::ops::RangeInclusive<u64> = 16..=1024;
+
+fn capture_request(args: Args<'_>) -> Result<CaptureRequest, ToolError> {
+    let view = match args.required_str("view")? {
+        "lod" => CaptureView::Lod,
+        "weights" => CaptureView::Weights,
+        _ => return Err(ToolError::invalid("/view", "expected lod or weights")),
+    };
+    let point = |key: &str| -> Result<WorldPos, ToolError> {
+        let n = numbers(args.get(key), 3, &format!("/{key}"))?;
+        Ok(WorldPos(DVec3::new(n[0], n[1], n[2])))
+    };
+    let (eye, target) = (point("eye")?, point("target")?);
+    if eye.relative_to(target).length() < 0.01 {
+        return Err(ToolError::invalid(
+            "/target",
+            "the target is where the eye is",
+        ));
+    }
+    let side = |key: &str| -> Result<u32, ToolError> {
+        match args.get(key) {
+            None => Ok(512),
+            Some(v) => v
+                .as_u64()
+                .filter(|n| CAPTURE_SIDE.contains(n))
+                .map(|n| n as u32)
+                .ok_or_else(|| ToolError::invalid(format!("/{key}"), "expected 16 to 1024")),
+        }
+    };
+    let fov_y_deg = match args.get("fov_deg") {
+        None => 60.0,
+        Some(v) => v
+            .as_f64()
+            .filter(|d| (5.0..=120.0).contains(d))
+            .ok_or_else(|| ToolError::invalid("/fov_deg", "expected 5 to 120"))?
+            as f32,
+    };
+    Ok(CaptureRequest {
+        view,
+        eye,
+        target,
+        fov_y_deg,
+        width: side("width")?,
+        height: side("height")?,
+    })
 }
 
 fn world_of(session: &mut dyn SessionMut) -> Result<&mut World, ToolError> {
@@ -470,10 +560,11 @@ fn stroke(world: &mut World, id: &str, args: Args<'_>) -> Result<Value, ToolErro
         },
         "hole" => BrushOp::Hole { cut: true },
         "fill" => BrushOp::Hole { cut: false },
+        "erode" => BrushOp::Erode(erosion(args)?),
         _ => {
             return Err(ToolError::invalid(
                 "/op",
-                "expected raise, lower, smooth, flatten, paint, hole or fill",
+                "expected raise, lower, smooth, flatten, paint, hole, fill or erode",
             ))
         }
     };
@@ -504,6 +595,37 @@ fn stroke(world: &mut World, id: &str, args: Args<'_>) -> Result<Value, ToolErro
         strength: required_number(object, "strength", "")? as f32,
     };
     edit(world, id, args, TerrainEdit::Stroke(stroke))
+}
+
+/// An erosion's kind and parameters from `erosion`, `iterations`, `talus_slope` and
+/// `rain_m_per_s` (TERR-25). The document checks their ranges.
+fn erosion(args: Args<'_>) -> Result<Erosion, ToolError> {
+    let object = args_object(args);
+    let iterations = match args.get("iterations") {
+        None => 32,
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .ok_or_else(|| ToolError::invalid("/iterations", "expected 1 to 256"))?,
+    };
+    match args
+        .get("erosion")
+        .map_or(Some("thermal"), Value::as_str)
+        .unwrap_or("")
+    {
+        "thermal" => Ok(Erosion::Thermal {
+            iterations,
+            talus_slope: number(object, "talus_slope", "")?.unwrap_or(1.0) as f32,
+        }),
+        "hydraulic" => Ok(Erosion::Hydraulic {
+            iterations,
+            rain_m_per_s: number(object, "rain_m_per_s", "")?.unwrap_or(0.01) as f32,
+        }),
+        _ => Err(ToolError::invalid(
+            "/erosion",
+            "expected thermal or hydraulic",
+        )),
+    }
 }
 
 fn parse_spline(value: Option<&Value>) -> Result<SplineRoad, ToolError> {
@@ -764,6 +886,38 @@ fn debug_view(world: &World, id: &str, args: Args<'_>) -> Result<Value, ToolErro
     }))
 }
 
+impl TerrainSurface {
+    fn capture_debug_view(&self, id: &str, args: Args<'_>) -> Result<ToolOutput, ToolError> {
+        let capture = self.capture.clone().ok_or_else(|| ToolError::UnknownTool {
+            name: "terrain_capture_debug_view".into(),
+            hint: "This host draws no pictures: terrain_debug_view gives the views as numbers."
+                .into(),
+        })?;
+        let request = capture_request(args)?;
+        let png = self.sessions.with_session(id, |session| {
+            let world = world_of(session)?;
+            let terrain = terrain_of(world, id)?;
+            capture
+                .capture(terrain, &request)
+                .map_err(ToolError::failed)
+        })?;
+        let view = match request.view {
+            CaptureView::Lod => "lod",
+            CaptureView::Weights => "weights",
+        };
+        Ok(ToolOutput::new(json!({
+            "view": view,
+            "eye": [request.eye.0.x, request.eye.0.y, request.eye.0.z],
+            "target": [request.target.0.x, request.target.0.y, request.target.0.z],
+            "fov_deg": request.fov_y_deg,
+            "width": request.width,
+            "height": request.height,
+            "png": "sent as an image",
+        }))
+        .with_image(Image::png(png)))
+    }
+}
+
 fn debug_lines(world: &World, id: &str, args: Args<'_>) -> Result<Value, ToolError> {
     let terrain = terrain_of(world, id)?;
     let document = document_of(world, id)?;
@@ -827,6 +981,22 @@ fn object(properties: Value, required: &[&str]) -> Value {
     })
 }
 
+fn erosion_kind() -> Value {
+    json!({ "enum": ["thermal", "hydraulic"], "description": "How erode weathers the ground. Default thermal." })
+}
+
+fn iterations() -> Value {
+    json!({ "type": "integer", "minimum": 1, "maximum": crate::MAX_EROSION_ITERATIONS, "description": "Erosion steps. Default 32." })
+}
+
+fn talus_slope() -> Value {
+    json!({ "type": "number", "minimum": 0, "maximum": crate::MAX_TALUS_SLOPE, "description": "Thermal: the steepest ground that holds, rise over run. Default 1." })
+}
+
+fn rain() -> Value {
+    json!({ "type": "number", "minimum": 0, "maximum": crate::MAX_RAIN_M_PER_S, "description": "Hydraulic: metres of rain a second. Default 0.01." })
+}
+
 fn recook_arg() -> Value {
     json!({ "type": "boolean", "description": "Cook the stale region again after the edit, so the read tools see it. Default true." })
 }
@@ -851,7 +1021,7 @@ impl AgentSurface for TerrainSurface {
         };
         let min = || vec_schema(2, "The near corner [x, z] on the ground, in world metres.");
         let max = || vec_schema(2, "The far corner [x, z] on the ground, in world metres.");
-        vec![
+        let mut tools = vec![
             ToolDesc::new(
                 "terrain_setup",
                 "Give a session a terrain",
@@ -905,20 +1075,25 @@ impl AgentSurface for TerrainSurface {
             ToolDesc::new(
                 "terrain_stroke",
                 "Apply a brush stroke",
-                "Applies a brush stroke to the source tiles as one undoable edit: raise or lower (strength in metres a dab), smooth, flatten to height_m, paint a layer, cut holes or fill them (strength 0 to 1). The brush dabs at each sample in turn; a dab weighs 1 inside radius_m x (1 - falloff) and falls to 0 at radius_m, times strength and the sample's pressure. A paint that would put a ninth layer in a tile is refused. Then cooks the stale region again unless recook is false.",
+                "Applies a brush stroke to the source tiles as one undoable edit: raise or lower (strength in metres a dab), smooth, flatten to height_m, paint a layer, cut holes or fill them, or erode (strength 0 to 1). Erode weathers the stroke's footprint once, as terrain_erode does a rectangle, each point weighed by its strongest dab. The brush dabs at each sample in turn; a dab weighs 1 inside radius_m x (1 - falloff) and falls to 0 at radius_m, times strength and the sample's pressure. A paint that would put a ninth layer in a tile is refused. Then cooks the stale region again unless recook is false.",
                 Permission::WorldWrite,
             )
             .example("Raise a hill", json!({ "session": "s1", "op": "raise", "samples": [[64, 64]], "radius_m": 20, "strength": 5 }))
             .example("Paint meadow along a line", json!({ "session": "s1", "op": "paint", "layer": 2, "samples": [[20, 20, 1.0], [40, 20, 0.5]], "radius_m": 8, "strength": 1 }))
+            .example("Rain on a slope", json!({ "session": "s1", "op": "erode", "erosion": "hydraulic", "iterations": 64, "samples": [[40, 40], [60, 50]], "radius_m": 16, "strength": 1 }))
             .input(object(
                 with(json!({
-                    "op": { "enum": ["raise", "lower", "smooth", "flatten", "paint", "hole", "fill"] },
+                    "op": { "enum": ["raise", "lower", "smooth", "flatten", "paint", "hole", "fill", "erode"] },
                     "samples": { "type": "array", "minItems": 1, "maxItems": crate::MAX_STROKE_SAMPLES, "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3, "description": "A dab [x, z] or [x, z, pressure 0 to 1] in world metres." } },
                     "radius_m": { "type": "number", "exclusiveMinimum": 0, "maximum": crate::MAX_BRUSH_RADIUS_M },
                     "falloff": { "type": "number", "minimum": 0, "maximum": 1, "description": "0 is a hard edge, 1 falls off from the centre. Default 0.5." },
                     "strength": { "type": "number", "minimum": 0, "maximum": crate::MAX_RAISE_PER_DAB_M },
                     "height_m": { "type": "number", "description": "The height flatten moves the ground towards." },
                     "layer": { "type": "integer", "minimum": 0, "description": "The layer paint paints, from terrain_info." },
+                    "erosion": erosion_kind(),
+                    "iterations": iterations(),
+                    "talus_slope": talus_slope(),
+                    "rain_m_per_s": rain(),
                     "recook": recook_arg()
                 })),
                 &["session", "op", "samples", "radius_m", "strength"],
@@ -1019,6 +1194,27 @@ impl AgentSurface for TerrainSurface {
                 &["session", "min", "max"],
             )),
             ToolDesc::new(
+                "terrain_erode",
+                "Weather a rectangle of ground",
+                "Erodes the source tiles over a rectangle as one undoable edit: thermal (ground steeper than talus_slope, rise over run, slides until it holds) or hydraulic (rain runs downhill, picks up soil where it runs fast and drops it where it slows). Nothing crosses the rectangle's edge, so material is kept and nothing outside it moves. Each sample moves strength of the way from where it was to where the erosion took it. At most 1,025 x 1,025 lattice points. Then cooks the stale region again unless recook is false.",
+                Permission::WorldWrite,
+            )
+            .example("Let a hillside settle", json!({ "session": "s1", "min": [0, 0], "max": [64, 64], "erosion": "thermal", "talus_slope": 0.6, "iterations": 64 }))
+            .example("Light rain over a cell", json!({ "session": "s1", "min": [0, 0], "max": [128, 128], "erosion": "hydraulic", "rain_m_per_s": 0.005, "strength": 0.5 }))
+            .input(object(
+                with(json!({
+                    "min": min(),
+                    "max": max(),
+                    "erosion": erosion_kind(),
+                    "iterations": iterations(),
+                    "talus_slope": talus_slope(),
+                    "rain_m_per_s": rain(),
+                    "strength": { "type": "number", "minimum": 0, "maximum": 1, "description": "Default 1." },
+                    "recook": recook_arg()
+                })),
+                &["session", "min", "max"],
+            )),
+            ToolDesc::new(
                 "terrain_undo",
                 "Undo the newest edit",
                 "Undoes the newest edit, putting back exactly what it changed, and moves it to the redo list. Then cooks the stale region again unless recook is false. Fails when there is nothing to undo.",
@@ -1090,7 +1286,32 @@ impl AgentSurface for TerrainSurface {
                 })),
                 &["session", "min", "max"],
             )),
-        ]
+        ];
+        if self.capture.is_some() {
+            let point = |what: &str| vec_schema(3, what);
+            tools.push(
+                ToolDesc::new(
+                    "terrain_capture_debug_view",
+                    "Draw a debug view as a picture",
+                    "Draws the session's cooked terrain offscreen from a camera, with a debug view in place of the ground's colour, and returns it as a PNG: lod (each patch in the colour of its level of detail, around the eye) or weights (the weights of each tile's first three layer slots as red, green and blue). Only the ground is drawn, unlit; black where there is none. Needs a GPU adapter on the host. Returns the view, the camera and the size, with the picture as an image.",
+                    Permission::Capture,
+                )
+                .example("The levels of detail over the forest", json!({ "session": "s1", "view": "lod", "eye": [128, 250, -60], "target": [128, 70, 128] }))
+                .example("Layer weights from straight above", json!({ "session": "s1", "view": "weights", "eye": [128, 400, 127], "target": [128, 70, 128], "width": 256, "height": 256 }))
+                .input(object(
+                    with(json!({
+                        "view": { "enum": ["lod", "weights"] },
+                        "eye": point("Where the camera is [x, y, z], in world metres."),
+                        "target": point("The point it looks at [x, y, z], in world metres."),
+                        "fov_deg": { "type": "number", "minimum": 5, "maximum": 120, "description": "Vertical field of view in degrees. Default 60." },
+                        "width": { "type": "integer", "minimum": 16, "maximum": 1024, "description": "Pixels. Default 512." },
+                        "height": { "type": "integer", "minimum": 16, "maximum": 1024, "description": "Pixels. Default 512." }
+                    })),
+                    &["session", "view", "eye", "target"],
+                )),
+            );
+        }
+        tools
     }
 
     fn call(
@@ -1100,6 +1321,9 @@ impl AgentSurface for TerrainSurface {
         _: &CallContext,
     ) -> Result<ToolOutput, ToolError> {
         let id = args.required_str("session")?.to_string();
+        if tool == "terrain_capture_debug_view" {
+            return self.capture_debug_view(&id, args);
+        }
         let value = self.sessions.with_session(&id, |session| {
             let world = world_of(session)?;
             match tool {
@@ -1120,6 +1344,22 @@ impl AgentSurface for TerrainSurface {
                     edit(world, &id, args, TerrainEdit::RemoveSpline { id: spline })
                 }
                 "terrain_foliage_place" => place_foliage(world, &id, args),
+                "terrain_erode" => {
+                    let (min, max) = rect(args)?;
+                    let strength = match args_object(args).get("strength") {
+                        None => 1.0,
+                        Some(v) => v
+                            .as_f64()
+                            .ok_or_else(|| ToolError::invalid("/strength", "expected 0 to 1"))?,
+                    };
+                    let region = ErodeRegion {
+                        min,
+                        max,
+                        erosion: erosion(args)?,
+                        strength: strength as f32,
+                    };
+                    edit(world, &id, args, TerrainEdit::Erode(region))
+                }
                 "terrain_foliage_erase" => {
                     let (min, max) = rect(args)?;
                     edit(
