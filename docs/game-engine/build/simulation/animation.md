@@ -272,7 +272,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-17 | doing |
+| P4 | M | REND-17 | review |
 
 **Goal.** A skinned character's pose is drawn between its last two tick poses at the frame's
 `TickAlpha`, so its limbs move at the frame rate as its root already does (REND-17). The
@@ -387,6 +387,57 @@ biped on a tracked pawn, ticks at 60 Hz and frames at 240 Hz through `TickRecord
 **Review.** The blend is in `Extract` only and reads nothing the tick reads; `PreviousPose` is
 sparse and unreflected; a world without `TickAlpha` writes the same palette bits as before for
 an entity with no `VisualOffset` or tracked ancestor; no shader, material or PSO change.
+
+**Built (review).** As the Change list says, in `euc_animation` only: `src/tick_pose.rs`
+(`PreviousPose`, `register_previous_pose`, `record_poses`, `drawn_pose`), `anim.evaluate`
+recording first, `anim.palette` writing from the drawn pose at `drawn_placement_of`, and
+`SkinningPalette::snaps`. No new crate edge (`euc_animation` already depends on
+`euc_physics`), no setting, no shader, material or PSO change.
+
+Provisional on: nothing (REND-17 is `done`; REND-28's `drawn_snaps` is merged at `review`
+and is used as it is).
+
+Choices:
+- **Blend local poses, not palette rows.** Lerping the `Mat3x4` rows shrinks and shears a
+  turning limb; blending each joint's local transform and composing again keeps bone lengths.
+  So the blend lives where the skeleton is, in `anim.palette` (which already runs in
+  `Extract`), and the previous tick is kept as a local `Pose`, not as rows.
+- **Record inside `anim.evaluate`, not in a frame-loop callback.** The pose is made by that
+  system, so recording just before it needs no wiring in worlds stepped by hand, and a
+  re-simulation that runs the schedule again leaves the right previous pose.
+- **"Drawn" means it has a `SkinningPalette`.** Palettes only exist where `Extract` runs, so
+  this keeps servers, bots and determinism runs free of the record without a new flag.
+  `NoTickInterpolation` opts out too, so netcode's remote pawns stay on their own
+  interpolation.
+- **Two snap counts.** The count each pose of the pair was made at, so a snap anywhere
+  between the two poses (in `NetReceive`, in the tick before or after evaluation, or recorded
+  over by a catch-up frame) draws the current pose. A snap made after a tick's evaluation also
+  skips the blend for the following tick, one tick longer than the root; that is the safe side
+  of a respawn that resets the animation.
+- **nlerp, not slerp,** for each joint's rotation: what the graph and LOD blends use, and a
+  tick's joint turn is small enough that the two do not differ visibly.
+- **The palette's root moves to the drawn transform.** It was at the tick's `WorldTransform`
+  while the character feature drew the instance at `drawn_transform`; both now agree. With no
+  `TickAlpha` the palette is bit for bit as before, unless the entity or an ancestor has a
+  `VisualOffset` (netcode's correction smoothing), which the palette now includes like every
+  other drawn reader.
+
+Tests: `tests/pose_rows.rs` (five, listed above). The walk test skips the ticks where the
+fixture's 30 Hz linear cycle holds the foot still at the top of its swing (two equal keys);
+the foot moves in at least 25 ticks of 30, and in each of them every frame's step is within
+25% of a quarter of the tick's. `cargo test -p euc_gameplay --test animation` is unchanged.
+
+Still open:
+- The engine has no path from `SkinningPalette` to character rendering's `CharacterPose`: a
+  game copies the rows. `CharacterPose` is documented as model space while the palette is
+  world times inverse bind relative to the camera, so a game copying `current` across must
+  undo the placement. A bridge (and which space the two agree on) is a later WP.
+- Remote pawns keep tick-rate poses (they are `NoTickInterpolation`); drawing them between
+  their interpolated net states is P4m.
+- `anim.palette` still lists its entities with `entities_with` each frame; a kept query
+  is ECS-02's sweep.
+- Person check: watch a walking character at a high refresh rate on a 60 Hz tick (and a
+  respawn) in a windowed client; the tests check the numbers, not the look.
 
 **Spec.** This module's spec; renderer spec, Implementation status (REND-17).
 
