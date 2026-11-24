@@ -1311,6 +1311,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_env_render_cook"
+version = "0.1.0"
+dependencies = [
+ "euc_ddc",
+ "euc_env_render",
+ "euc_verify_harness",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_env_water"
 version = "0.1.0"
 dependencies = [
