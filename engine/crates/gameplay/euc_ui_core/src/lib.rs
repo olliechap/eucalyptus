@@ -12,6 +12,7 @@
 
 mod anim;
 pub mod draw;
+pub mod field;
 pub mod geom;
 pub mod hud_data;
 pub mod loc;
