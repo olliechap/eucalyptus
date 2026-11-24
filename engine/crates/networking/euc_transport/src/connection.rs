@@ -2017,6 +2017,11 @@ impl Connection {
         self.stats.pmtu_fallbacks = self.pmtu.fallbacks;
         self.stats.srtt_ms = (self.rtt.srtt_us() / 1000.0) as f32;
         self.stats.rttvar_ms = (self.rtt.rttvar_us() / 1000.0) as f32;
+        self.stats.rto_ms = if self.rtt.has_sample() {
+            self.unit_rto_us(now) as f32 / 1000.0
+        } else {
+            0.0
+        };
         self.stats.rtt_handshake_only = self.rtt.has_sample() && !self.data_sampled;
         self.stats.min_rtt_ms = self.cc.min_rtt_us(now).map_or(0.0, |v| v as f32 / 1000.0);
         self.stats.jitter_ms = (self.jitter_us / 1000.0) as f32;

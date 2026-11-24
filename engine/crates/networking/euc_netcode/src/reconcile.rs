@@ -58,6 +58,10 @@ fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Vec<Box<dyn Erased>>> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The longest a predicted spawn waits for its server entity, in milliseconds, when the history
+/// ring is shorter (NETC-48): the transport's 1 s RTO cap and a second of round trip.
+pub const SPAWN_WAIT_MAX_MS: u64 = 2_000;
+
 /// How the client predicts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PredictionConfig {
@@ -335,6 +339,10 @@ pub struct PredictionClient {
     /// allocated once, and how much of it is in use: until a capture takes it.
     server_states: Vec<u8>,
     server_states_len: usize,
+    /// How long a predicted spawn waits for its server entity, in ticks heard past its key:
+    /// the history ring, or one resend past the round trip when that is longer (NETC-48). Set
+    /// from the connection's link stats by [`Self::note_link`].
+    spawn_wait: u64,
     /// Test seam (NETC-44, H10): entities whose next compared state goes down the too-old
     /// branch, as a state older than the history would. Only with `test-net`.
     #[cfg(feature = "test-net")]
@@ -388,6 +396,7 @@ impl PredictionClient {
             press_saved: Vec::new(),
             server_states: vec![0; crate::capture::CAPTURE_TICK_BYTES],
             server_states_len: 0,
+            spawn_wait: 0,
             #[cfg(feature = "test-net")]
             forced_too_old: Vec::new(),
         }
@@ -755,17 +764,39 @@ impl PredictionClient {
         self.mapped = mapped;
     }
 
+    /// Sizes a predicted spawn's wait from the server connection's link (NETC-48): one
+    /// resend past the round trip, `rto + srtt`, in ticks, and never less than the history
+    /// ring. The wait stays bounded, so a spawn that never comes still goes: the RTO is capped
+    /// at a second, and the whole wait at the ring and [`SPAWN_WAIT_MAX_MS`]. Before the
+    /// first round-trip sample, the ring alone.
+    pub fn note_link(&mut self, stats: &euc_transport::TransportStats) {
+        let ms = if stats.rto_ms > 0.0 {
+            f64::from(stats.rto_ms + stats.srtt_ms).min(SPAWN_WAIT_MAX_MS as f64)
+        } else {
+            0.0
+        };
+        self.spawn_wait = (ms * f64::from(self.config.tick_hz.max(1)) / 1000.0).ceil() as u64;
+    }
+
+    /// The ticks a predicted spawn waits for its server entity, heard past its key (NETC-48).
+    pub fn spawn_wait_ticks(&self) -> u64 {
+        self.spawn_wait.max(self.ring.len() as u64)
+    }
+
     /// Predicted spawns, local predicted despawns and matched keys whose tick has left the
     /// window at `tick` go.
     fn expire_spawns(&mut self, world: &mut World, client: &ReplicationClient, tick: u64) {
         let window = self.ring.len() as u64;
         let gone = |t: u64| t + window <= tick;
         // A predicted spawn waits for the server's entity until the server has been heard a
-        // window past its tick (NETC-07): at any round trip it outlives the time its entity takes
-        // to arrive, which is at least the round trip. Before anything is heard, the window.
+        // wait past its tick (NETC-07): at any round trip it outlives the time its entity takes
+        // to arrive, which is at least the round trip. The wait covers one reliable resend
+        // (NETC-48), so a lost first send does not make the player see it pop. Before anything
+        // is heard, the window.
         let heard = client.server_tick();
+        let wait = self.spawn_wait_ticks();
         let spawn_gone = |t: u64| match heard {
-            Some(h) => t + window <= h,
+            Some(h) => t + wait <= h,
             None => gone(t),
         };
         for (e, s) in spawn::with::<PredictedSpawn>(world) {

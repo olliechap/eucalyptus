@@ -3718,7 +3718,7 @@ session's first three valid 10-minute UDP runs at 1%; `cargo run -p xtask -- ci`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-07 | todo |
+| P4m | S | NETC-07 | review |
 
 **Goal.** A predicted spawn never expires because its server entity needed one reliable resend:
 the player sees it pop. Filed by the P4m batch 3a review. NETC-07 keeps a predicted spawn until
@@ -3736,6 +3736,19 @@ the fixed ring; keep the bound on a spawn that never comes.
 **Done when.** `expired == [0, 0]` on that test; `cargo run -p xtask -- ci`.
 
 **Review.** Networking code gets a person's review.
+
+**Built (review).** `PredictionClient::note_link` sizes the wait from the server connection's
+`TransportStats::rto_ms` (new): `rto + srtt` in ticks, never below the history ring, capped at
+`SPAWN_WAIT_MAX_MS` (2 s); `spawn_wait_ticks` reads it. **Deviation (the test).** Measured at
+main, the lossy test's two expired copies are not one-resend cases: on its 60 ms round trip (RTO
+140 to 220 ms) one resend lands 9 to 14 ticks late, inside the ring's 16 already, and the two
+that expire landed 31 and 49 ticks late (several resends, or behind a lost older message on the
+ordered `events` channel; the second after its grenade's 30-tick life). No bounded wait sized
+to one resend reaches `[0, 0]` there, so that test keeps its exact accounting against the new
+wait (`expired == late_spawns`), and the new
+`a_predicted_spawn_outwaits_one_resend_on_a_long_route` (100 ms each way, 10% loss) asserts
+`expired == [0, 0]` where the ring's window would expire 2 (`ring_late`); with the wait held to
+the ring it fails `[0, 2]`.
 
 ### NETC-41 Server teleports a client accepts
 

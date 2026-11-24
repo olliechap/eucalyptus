@@ -24,6 +24,10 @@ pub struct ChannelStats {
 pub struct TransportStats {
     pub srtt_ms: f32,
     pub rttvar_ms: f32,
+    /// A reliable unit's resend timeout now: `srtt + 4 × rttvar`, the peer's ack delay and the
+    /// handshake seed's cap (TRAN-24, TRAN-26). Netcode sizes a predicted spawn's wait from it
+    /// (NETC-48). 0 before the first round-trip sample.
+    pub rto_ms: f32,
     /// The base queuing delay is measured from: the smallest RTT seen over the last 10 s, or
     /// a route step's new base when that is higher (TRAN-25).
     pub min_rtt_ms: f32,
