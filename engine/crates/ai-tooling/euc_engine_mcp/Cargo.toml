@@ -92,6 +92,8 @@ test-hooks = ["euc_verify_scenes/test-hooks"]
 [dev-dependencies]
 euc_engine_mcp = { path = ".", features = ["test-hooks"] }
 euc_verify_harness = { workspace = true }
+# The IO tests install a partition through an IO service (IO-13).
+euc_world = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

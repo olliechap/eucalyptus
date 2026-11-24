@@ -240,7 +240,7 @@ fn with_surfaces_at(
     ));
     registry.register(EngineSurface::new(root))?;
     registry.register(asset_surface(root))?;
-    registry.register(IoSurface::new(root))?;
+    registry.register(IoSurface::new(root).with_sessions(sessions.clone()))?;
     registry.register(PackageSurface::new(root))?;
     registry.register(SessionSurface(sessions.clone()))?;
     registry.register(EcsSurface(sessions.clone()))?;

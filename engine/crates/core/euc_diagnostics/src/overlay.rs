@@ -61,14 +61,17 @@ pub enum OverlayPageId {
     Memory,
     Jobs,
     Net,
+    /// The IO service's residency, queue and misses (IO-13).
+    Streaming,
 }
 
 impl OverlayPageId {
-    pub const ALL: [OverlayPageId; 4] = [
+    pub const ALL: [OverlayPageId; 5] = [
         OverlayPageId::Frame,
         OverlayPageId::Memory,
         OverlayPageId::Jobs,
         OverlayPageId::Net,
+        OverlayPageId::Streaming,
     ];
 
     /// The value `diag.overlay` names it by.
@@ -78,6 +81,7 @@ impl OverlayPageId {
             OverlayPageId::Memory => "memory",
             OverlayPageId::Jobs => "jobs",
             OverlayPageId::Net => "net",
+            OverlayPageId::Streaming => "streaming",
         }
     }
 
@@ -87,6 +91,7 @@ impl OverlayPageId {
             OverlayPageId::Memory => "Memory",
             OverlayPageId::Jobs => "Jobs",
             OverlayPageId::Net => "Net",
+            OverlayPageId::Streaming => "Streaming",
         }
     }
 
@@ -97,6 +102,7 @@ impl OverlayPageId {
             OverlayPageId::Memory => &["euc.mem."],
             OverlayPageId::Jobs => &["euc.kernel.jobs."],
             OverlayPageId::Net => &["euc.net.transport."],
+            OverlayPageId::Streaming => &["euc.io."],
         }
     }
 
@@ -112,19 +118,21 @@ impl OverlayPageId {
             "memory" => Some(OverlayPageId::Memory),
             "jobs" => Some(OverlayPageId::Jobs),
             "net" => Some(OverlayPageId::Net),
+            "streaming" => Some(OverlayPageId::Streaming),
             _ => Some(OverlayPageId::Frame),
         }
     }
 
     /// The page after `page` when the overlay key is pressed: off, frame, memory, jobs, net,
-    /// then off again.
+    /// streaming, then off again.
     pub fn next(page: Option<Self>) -> Option<Self> {
         match page {
             None => Some(OverlayPageId::Frame),
             Some(OverlayPageId::Frame) => Some(OverlayPageId::Memory),
             Some(OverlayPageId::Memory) => Some(OverlayPageId::Jobs),
             Some(OverlayPageId::Jobs) => Some(OverlayPageId::Net),
-            Some(OverlayPageId::Net) => None,
+            Some(OverlayPageId::Net) => Some(OverlayPageId::Streaming),
+            Some(OverlayPageId::Streaming) => None,
         }
     }
 }
@@ -219,7 +227,7 @@ struct Page {
 
 /// Every page's rows and sparkline history, sampled once a frame.
 pub struct OverlayPages {
-    pages: [Page; 4],
+    pages: [Page; 5],
     /// The registry's size when the rows were read.
     registered: usize,
     /// The next ring slot.
@@ -240,7 +248,7 @@ impl OverlayPages {
             spark: Vec::with_capacity(MAX_PAGE_ROWS),
         };
         Self {
-            pages: [page(), page(), page(), page()],
+            pages: [page(), page(), page(), page(), page()],
             registered: usize::MAX,
             head: 0,
         }
@@ -445,7 +453,7 @@ mod tests {
         let mut page = OverlayPageId::from_setting("off");
         assert_eq!(page, None);
         let mut seen = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..6 {
             page = OverlayPageId::next(page);
             seen.push(page.map(OverlayPageId::name));
         }
@@ -456,6 +464,7 @@ mod tests {
                 Some("memory"),
                 Some("jobs"),
                 Some("net"),
+                Some("streaming"),
                 None
             ]
         );

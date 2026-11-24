@@ -25,8 +25,8 @@ mod world_command;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{
-    install_partition, GeneratedProp, SessionPartition, WorldSurface, GENERATED_LAYER,
-    WORLD_INVARIANTS,
+    install_partition, install_partition_with_io, GeneratedProp, SessionPartition, WorldSurface,
+    GENERATED_LAYER, WORLD_INVARIANTS,
 };
 pub use cell_cook::{
     CellCook, CellCookError, CellEntityCooker, CELL_ENTITIES_STEP_NAME, CELL_ENTITIES_STEP_VERSION,
