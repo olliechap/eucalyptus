@@ -984,7 +984,7 @@ Tests (`scope.rs`): `parallel_rows_splits_several_buffers_in_step`,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-05 | todo |
+| P4m | S | KERN-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-05 done ruling (`reviews/done-sweep/batch11-ruling-a.md` A2). `AppDesc::from_settings`
 has no caller outside its own tests: every `App::new` on main passes `AppDesc::default()` or a
@@ -1003,6 +1003,30 @@ Play at 60 Hz. A session opened with `kernel.deterministic: true` runs its jobs 
 `JobMode::Deterministic`.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (settings).
+
+**Built (review).** `euc_kernel/src/settings.rs`: `KERNEL_SETTINGS` (the settings file, built in),
+`kernel_catalogue`, `kernel_settings(config, session)` (the game's `config/runtime-kernel.ron`,
+missing meaning defaults, resolved, then the session's values checked as `SessionValues` and
+layered last) and `AppDesc::from_game_config`. Play passes `Session` settings as repeated
+`--pie-setting key=value` (`PieArgs::settings`). The new-game flow's `src/main.rs` reads
+`config/` beside its manifest and builds its Simulate app, its `PieGame` tick rate and its
+window's new `ClientDesc::kernel` from it; `euc_client`'s job pool takes workers and job mode
+from `ClientDesc::kernel` instead of the player store (a shuffle seed runs the window
+deterministically). `euc_engine_mcp`'s `session_open` builds the session kernel with
+`SessionKernel::from_desc` over the catalogue's values with the session's last; the world's
+pool stays deterministic and a shuffle seed shuffles it (`kernel_status` reports
+`shuffle_seed`); the sandbox keeps its 60 Hz. `kernel.deterministic` and `kernel.shuffle_seed`
+are live, and `kernel.shuffle_seed` gained `restart: true` (the pool's mode is fixed at boot).
+The test apps in other crates' tests and `euc_gameplay_net`'s netsim harness keep literals:
+they are fixtures with their own rates, not a game's boot. A packaged game ships no `config/`
+yet, so it boots on the defaults. Tests: `settings.rs` (`a_game_config_sets_the_tick_rate`,
+`session_values_pick_the_job_mode`, `a_session_cannot_set_a_game_row_or_a_bad_value`,
+`a_missing_config_keeps_the_defaults`, `a_config_that_does_not_read_is_an_error`,
+`the_built_in_settings_file_reads`), `pie.rs` (`flags_round_trip_and_leave_the_rest_in_order`
+with settings), `euc_knowledge` `a_game_saving_a_tick_rate_plays_at_it`, `euc_engine_mcp`
+`a_session_runs_its_jobs_in_the_mode_its_settings_pick`, `euc_client`
+`client_job_pool_follows_kernel_workers`. No test compiles a scaffolded game: the flow's test
+checks the program's calls and runs the same calls over the folder the flow wrote.
 
 ### KERN-24 Server loop soak, thread CPU time and metrics
 

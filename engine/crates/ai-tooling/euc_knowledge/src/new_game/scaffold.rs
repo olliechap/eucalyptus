@@ -949,7 +949,11 @@ fn main_source(name: &str, plugin: &str, slug: &str, crate_name: &str, two_d: bo
 //! The studio's Play builds it and runs it with `--pie` flags, through the engine's Play adapter
 //! (`euc_kernel::pie::PieGame`): Standalone opens the same window, and Simulate runs the plugin's
 //! app with no window at its fixed tick, which Play pauses, steps and stops.
+//!
+//! The kernel boots from the game's settings: `config/runtime-kernel.ron` (its tick rate and
+//! workers) with the `Session` settings Play passes layered last.
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use euc_client::{{ClientArgs, ClientDesc, {scene}, CLIENT_USAGE}};
@@ -966,10 +970,13 @@ const PROGRAM: &str = "{slug}";
 const CONTENT_VAR: &str = "{content_var}";
 /// The game's content folder, which cargo runs load.
 const DEV_CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/content");
+/// The game's saved settings, which cargo runs read.
+const DEV_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/config");
 
 /// Opens the game's window and runs it until the player closes it.
-fn window(args: &ClientArgs) -> Result<(), String> {{
+fn window(args: &ClientArgs, kernel: AppDesc) -> Result<(), String> {{
     let mut desc = {client};
+    desc.kernel = kernel;
     desc.input = {scene}::input();
     desc.content = Some(euc_client::content_source(CONTENT_VAR, DEV_CONTENT));
     args.apply(&mut desc);
@@ -1005,13 +1012,24 @@ fn main() -> ExitCode {{
             return ExitCode::from(2);
         }}
     }};
+    // The game's kernel settings, with Play's session values last.
+    let session = play
+        .as_ref()
+        .map(|play| play.settings.clone())
+        .unwrap_or_default();
+    let kernel = match AppDesc::from_game_config(Path::new(DEV_CONFIG), &session) {{
+        Ok(kernel) => kernel,
+        Err(e) => {{
+            eprintln!("{{PROGRAM}}: {{e}}");
+            return ExitCode::FAILURE;
+        }}
+    }};
     let result = match &play {{
         Some(play) => {{
-            let desc = AppDesc::default();
-            let game = PieGame::new(NAME, desc.tick_rate);
-            game.run_with_window(play, || window(&args), |_| app(desc))
+            let game = PieGame::new(NAME, kernel.tick_rate);
+            game.run_with_window(play, || window(&args, kernel), |_| app(kernel))
         }}
-        None => window(&args),
+        None => window(&args, kernel),
     }};
     match result {{
         Ok(()) => ExitCode::SUCCESS,

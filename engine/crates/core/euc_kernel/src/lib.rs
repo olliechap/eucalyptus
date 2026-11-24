@@ -41,6 +41,7 @@ mod latency;
 pub mod pie;
 mod scope;
 mod server;
+mod settings;
 mod states;
 
 #[cfg(feature = "tools")]
@@ -52,6 +53,7 @@ pub use scope::{RowBuffers, Scope};
 pub use server::{
     LoopClock, ManualLoopClock, ManualTime, ServerRunSummary, SystemLoopClock, TickReport,
 };
+pub use settings::{kernel_catalogue, kernel_settings, KERNEL_CONFIG_FILE, KERNEL_SETTINGS};
 pub use states::{AppStateKind, AppStates};
 
 use std::any::Any;
