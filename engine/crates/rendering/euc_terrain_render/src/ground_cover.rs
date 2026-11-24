@@ -41,6 +41,14 @@
 //! `shadow.depth`. The fade is measured from the main view in every view, so a shadow view draws
 //! exactly the tufts the camera sees.
 //!
+//! **Meshes** (TERR-22): a type whose draw entry's shape is [`GroundCoverShape::Mesh`] is drawn
+//! as one of the feature's [`GroundCoverMesh`]es ([`GroundCoverFeature::with_meshes`]) instead
+//! of a tuft. A compaction pass after the scatter sorts each chunk's mesh instances by type into
+//! a list with one `draw_indirect` a mesh type, and a second Foliage stage
+//! ([`crate::ground_cover_mesh_stage`]) draws them in the same passes, each mesh type with its
+//! own material ([`GroundCoverHandle::set_type_material`]). What grows is unchanged. See
+//! `ground_cover_mesh.rs`.
+//!
 //! **Splines** (TERR-19): rules can measure distance from roads, rivers, paths and rails. The
 //! splines reach the feature as data through [`GroundCoverHandle::set_splines`] (the cook's
 //! `euc_terrain_cook::ground_cover_splines` makes them from a world's roads); each tile's view
@@ -76,6 +84,12 @@ use euc_terrain::{
     GROUND_COVER_RULES_HEADER, GROUND_COVER_RULE_WORDS,
 };
 use euc_world::{CellId, GridDesc};
+
+use crate::ground_cover_mesh::{
+    compact_layout_desc, compact_wgsl, ground_cover_mesh_stage, mesh_classes,
+    mesh_data_layout_desc, mesh_table_words, GroundCoverMesh, GroundCoverShape, MeshPool,
+    GROUND_COVER_COMPACT_PASS, GROUND_COVER_MESH_STAGE, MESH_CLASSES,
+};
 
 /// The scatter pass, as it appears in timings: the budget's `foliage.scatter`.
 pub const SCATTER_PASS: &str = "foliage.scatter";
@@ -136,6 +150,10 @@ pub struct GroundCoverTypeDraw {
     pub cull_distance_m: f32,
     /// Whether the type casts shadows ([`ground_cover_shadow_reach`]).
     pub shadows: ShadowMode,
+    /// A tuft, or one of the feature's meshes (TERR-22). A mesh type ignores the blade's
+    /// height and width; its colours multiply the mesh's vertex colours from the ground
+    /// (base) to its top (tip), and an infinite stiffness holds it still in any wind.
+    pub shape: GroundCoverShape,
 }
 
 impl GroundCoverTypeDraw {
@@ -151,6 +169,21 @@ impl GroundCoverTypeDraw {
             stiffness_m_s: 6.0,
             cull_distance_m: ty.cull_distance_m,
             shadows: ty.shadows,
+            shape: GroundCoverShape::Tuft,
+        }
+    }
+
+    /// The feature's mesh `mesh` for `ty`'s scale range, cull distance and shadows: its own
+    /// colours (white base and tip), swaying half over in a 6 m/s wind (set the stiffness to
+    /// infinity for a stone).
+    pub fn mesh(ty: &FoliageType, mesh: u16) -> GroundCoverTypeDraw {
+        GroundCoverTypeDraw {
+            height_m: 0.0,
+            width_m: 0.0,
+            base_colour: [1.0; 3],
+            tip_colour: [1.0; 3],
+            shape: GroundCoverShape::Mesh(mesh),
+            ..GroundCoverTypeDraw::new(ty)
         }
     }
 }
@@ -189,6 +222,12 @@ struct Shared {
     instances: Option<Buffer>,
     args: Option<Buffer>,
     capacity: u32,
+    /// Mesh types' own Foliage-domain instances (TERR-22).
+    type_materials: BTreeMap<u16, MaterialId>,
+    /// The slots' lists and the mesh draws' arguments, and the type of each class.
+    list: Option<Buffer>,
+    mesh_args: Option<Buffer>,
+    classes: Vec<u16>,
 }
 
 /// A handle on a [`GroundCoverFeature`] that stays with the game after the feature is given
@@ -221,6 +260,22 @@ impl GroundCoverHandle {
 
     pub fn material(&self) -> Option<MaterialId> {
         self.state().material
+    }
+
+    /// The Foliage-domain material instance mesh type `type_index` is drawn with, from the next
+    /// frame on (TERR-22); `None` draws it with [`GroundCoverHandle::material`]'s. Tufts are
+    /// all drawn with that one material.
+    pub fn set_type_material(&self, type_index: u16, material: Option<MaterialId>) {
+        let mut s = self.state();
+        match material {
+            Some(m) => s.type_materials.insert(type_index, m),
+            None => s.type_materials.remove(&type_index),
+        };
+    }
+
+    /// What [`GroundCoverHandle::set_type_material`] set for `type_index`.
+    pub fn type_material(&self, type_index: u16) -> Option<MaterialId> {
+        self.state().type_materials.get(&type_index).copied()
     }
 
     /// The splines ground-cover rules measure distance from, from the next frame on. Every
@@ -275,6 +330,71 @@ impl GroundCoverHandle {
         out.sort_unstable();
         Some(out)
     }
+
+    /// Reads `chunk`'s compacted mesh instances back from the GPU, for tests and tools: for
+    /// each mesh type in type order, its type index and its instances, sorted, as the list the
+    /// mesh draw reads them through holds them. Waits for the GPU. `None` for a chunk that is
+    /// not scattered or a feature without mesh types.
+    pub fn read_mesh_instances(
+        &self,
+        device: &Device,
+        chunk: GroundCoverChunk,
+    ) -> Option<Vec<(u16, Vec<GroundCoverInstance>)>> {
+        let (slot, instances, list, mesh_args, capacity, classes) = {
+            let s = self.state();
+            (
+                *s.chunks.get(&chunk)?,
+                s.instances?,
+                s.list?,
+                s.mesh_args?,
+                s.capacity,
+                s.classes.clone(),
+            )
+        };
+        let words = |bytes: Vec<u8>| -> Vec<u32> {
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|w| u32::from_le_bytes(*w))
+                .collect()
+        };
+        let base = u64::from(slot) * u64::from(capacity);
+        let args = words(
+            device
+                .read_buffer(
+                    mesh_args,
+                    u64::from(slot * MESH_CLASSES) * 16,
+                    u64::from(MESH_CLASSES) * 16,
+                )
+                .ok()?,
+        );
+        let all = words(
+            device
+                .read_buffer(instances, base * 16, u64::from(capacity) * 16)
+                .ok()?,
+        );
+        let entries = words(
+            device
+                .read_buffer(list, base * 4, u64::from(capacity) * 4)
+                .ok()?,
+        );
+        let mut out = Vec::with_capacity(classes.len());
+        for (class, ty) in classes.into_iter().enumerate() {
+            let a = &args[class * 4..][..4];
+            let (count, first) = (a[1], u64::from(a[3]).checked_sub(base)?);
+            let mut found = Vec::with_capacity(count as usize);
+            for k in 0..u64::from(count) {
+                let at = u64::from(*entries.get(usize::try_from(first + k).ok()?)?);
+                let i = usize::try_from(at.checked_sub(base)?).ok()?;
+                let w = all.get(i * 4..i * 4 + 4)?;
+                found.push(GroundCoverInstance::from_words([w[0], w[1], w[2], w[3]]));
+            }
+            found.sort_unstable();
+            out.push((ty, found));
+        }
+        Some(out)
+    }
 }
 
 /// Counts of what the feature does.
@@ -300,6 +420,8 @@ pub struct GroundCoverCounters {
     /// Views not drawn because the material names no Foliage-domain instance (or its pipeline
     /// is not ready with the fallback off), since the start.
     pub unshaded: u64,
+    /// Mesh draws (a mesh type in a chunk) in the last main view (TERR-22).
+    pub mesh_drawn: u64,
 }
 
 /// The fraction of its height a tuft's tip is pushed sideways along world X and Z by `wind`
@@ -433,6 +555,18 @@ struct Gpu {
     uniform: Buffer,
     /// Sized by [`GroundCoverFeature::ensure_pools`].
     pools: Option<Pools>,
+    /// The compaction and the mesh stage, when the feature has mesh types (TERR-22).
+    mesh: Option<MeshGpu>,
+}
+
+struct MeshGpu {
+    compact: PipelineHandle,
+    compact_layout: BindGroupLayout,
+    stage: FoliageStageId,
+    data_layout: BindGroupLayout,
+    table: Buffer,
+    vertices: Buffer,
+    indices: Buffer,
 }
 
 struct Pools {
@@ -443,6 +577,10 @@ struct Pools {
     instances: Buffer,
     args: Buffer,
     origins: Buffer,
+    /// Each slot's mesh instances by class (indices into `instances`), and the mesh draws'
+    /// arguments, [`MESH_CLASSES`] a slot. 16 bytes each without mesh types.
+    list: Buffer,
+    mesh_args: Buffer,
 }
 
 /// The ground-cover render feature: see the module documentation.
@@ -477,6 +615,9 @@ pub struct GroundCoverFeature {
     /// Chunks in view for the frame's main view: slot and chunk.
     visible: Vec<u32>,
     counters: GroundCoverCounters,
+    /// The meshes (TERR-22), and the mesh types as `(type, mesh)`, one a class.
+    meshes: MeshPool,
+    classes: Vec<(u16, u16)>,
 }
 
 impl GroundCoverFeature {
@@ -534,7 +675,25 @@ impl GroundCoverFeature {
             capacity: GroundCoverPoints::get().points().len() as u32,
             visible: Vec::new(),
             counters: GroundCoverCounters::default(),
+            meshes: MeshPool::default(),
+            classes: Vec::new(),
         })
+    }
+
+    /// The feature with `meshes` for the types whose shape is [`GroundCoverShape::Mesh`]
+    /// (TERR-22), before it is given to the renderer. Refuses a mesh that fails
+    /// [`GroundCoverMesh::validate`], more than [`crate::MAX_GROUND_COVER_MESHES`] meshes or mesh
+    /// types, a shape naming a mesh past `meshes` and a mesh type at index 256 or more.
+    pub fn with_meshes(
+        mut self,
+        meshes: Vec<GroundCoverMesh>,
+    ) -> Result<GroundCoverFeature, TerrainError> {
+        let pool = MeshPool::new(&meshes)?;
+        self.classes = mesh_classes(&self.draw, meshes.len())?;
+        self.meshes = pool;
+        self.handle.state().classes = self.classes.iter().map(|c| c.0).collect();
+        self.rules_dirty = true;
+        Ok(self)
     }
 
     pub fn handle(&self) -> GroundCoverHandle {
@@ -761,6 +920,8 @@ impl GroundCoverFeature {
                 old.instances,
                 old.args,
                 old.origins,
+                old.list,
+                old.mesh_args,
             ] {
                 device.destroy_buffer(b);
             }
@@ -769,6 +930,7 @@ impl GroundCoverFeature {
             device.create_buffer(&BufferDesc::new(label, size.max(16), usage))
         };
         let store = BufferUsage::STORAGE | BufferUsage::COPY_DST;
+        let meshes = !self.classes.is_empty();
         gpu.pools = Some(Pools {
             tile_slots,
             chunk_slots,
@@ -793,6 +955,24 @@ impl GroundCoverFeature {
                 store | BufferUsage::INDIRECT | BufferUsage::COPY_SRC,
             )?,
             origins: buffer("ground_cover.origins", u64::from(chunk_slots) * 16, store)?,
+            list: buffer(
+                "ground_cover.list",
+                if meshes {
+                    u64::from(chunk_slots) * u64::from(self.capacity) * 4
+                } else {
+                    0
+                },
+                store | BufferUsage::COPY_SRC,
+            )?,
+            mesh_args: buffer(
+                "ground_cover.mesh_args",
+                if meshes {
+                    u64::from(chunk_slots) * u64::from(MESH_CLASSES) * 16
+                } else {
+                    0
+                },
+                store | BufferUsage::INDIRECT | BufferUsage::COPY_SRC,
+            )?,
         });
         let mut shared = self.handle.state();
         if replaced {
@@ -807,11 +987,15 @@ impl GroundCoverFeature {
         shared.instances = gpu.pools.as_ref().map(|p| p.instances);
         shared.args = gpu.pools.as_ref().map(|p| p.args);
         shared.capacity = self.capacity;
+        if meshes {
+            shared.list = gpu.pools.as_ref().map(|p| p.list);
+            shared.mesh_args = gpu.pools.as_ref().map(|p| p.mesh_args);
+        }
         Ok(())
     }
 
-    /// The type table's rows: `[height, width, stiffness, cull]`, `[base, scale low]`, `[tip,
-    /// scale high]`, `[shadow reach, 0, 0, 0]`.
+    /// The type table's rows: `[height, width, stiffness, cull]` (a mesh type's `[0, top,
+    /// stiffness, cull]`), `[base, scale low]`, `[tip, scale high]`, `[shadow reach, 0, 0, 0]`.
     fn type_bytes(&self) -> Vec<u8> {
         let max_type = (0..self.rules.len())
             .map(|r| usize::from(self.rules.type_index(r)) + 1)
@@ -829,7 +1013,14 @@ impl GroundCoverFeature {
             } else {
                 self.distance_m
             };
-            rows[k * TYPE_ROWS] = [d.height_m, d.width_m, d.stiffness_m_s, cull];
+            rows[k * TYPE_ROWS] = match d.shape {
+                GroundCoverShape::Tuft => [d.height_m, d.width_m, d.stiffness_m_s, cull],
+                // No tuft (height 0); the mesh's top for its sway.
+                GroundCoverShape::Mesh(m) => {
+                    let top = self.meshes.tops.get(usize::from(m)).copied().unwrap_or(0.0);
+                    [0.0, top, d.stiffness_m_s, cull]
+                }
+            };
             let [r, g, b] = d.base_colour;
             rows[k * TYPE_ROWS + 1] = [r, g, b, d.scale_range.0];
             let [r, g, b] = d.tip_colour;
@@ -843,13 +1034,45 @@ impl GroundCoverFeature {
             .collect()
     }
 
-    /// The tallest a tuft can be, in metres.
+    /// The tallest a tuft or mesh can be, in metres.
     fn tallest_m(&self) -> f64 {
         self.draw
             .iter()
             .flatten()
-            .map(|d| f64::from(d.height_m * d.scale_range.1.max(d.scale_range.0)))
+            .map(|d| {
+                let top = match d.shape {
+                    GroundCoverShape::Tuft => d.height_m,
+                    GroundCoverShape::Mesh(m) => {
+                        self.meshes.tops.get(usize::from(m)).copied().unwrap_or(0.0)
+                    }
+                };
+                f64::from(top * d.scale_range.1.max(d.scale_range.0))
+            })
             .fold(0.0, f64::max)
+    }
+
+    /// How far a mesh can reach past its chunk's square, in metres (0 without meshes).
+    fn widest_m(&self) -> f64 {
+        self.draw
+            .iter()
+            .flatten()
+            .filter_map(|d| match d.shape {
+                GroundCoverShape::Tuft => None,
+                GroundCoverShape::Mesh(m) => self
+                    .meshes
+                    .radii
+                    .get(usize::from(m))
+                    .map(|r| f64::from(r * d.scale_range.1.max(d.scale_range.0))),
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// Whether any drawn type is a tuft.
+    fn has_tufts(&self) -> bool {
+        self.draw
+            .iter()
+            .flatten()
+            .any(|d| d.shape == GroundCoverShape::Tuft)
     }
 
     fn scatter(
@@ -897,15 +1120,111 @@ impl GroundCoverFeature {
         let pipeline = gpu.scatter;
         let groups_x = self.capacity.div_ceil(64);
         let count = jobs.len() as u32;
+        // The scattered chunks' mesh instances sorted by class, in the same submission.
+        let compact = gpu.mesh.as_ref().map(|m| {
+            (
+                m.compact,
+                BindGroupDesc::sequential(
+                    GROUND_COVER_COMPACT_PASS,
+                    m.compact_layout,
+                    vec![
+                        BindingResource::buffer(m.table),
+                        BindingResource::buffer(gpu.jobs),
+                        BindingResource::buffer(pools.args),
+                        BindingResource::buffer(pools.instances),
+                        BindingResource::buffer(pools.list),
+                        BindingResource::buffer(pools.mesh_args),
+                    ],
+                ),
+            )
+        });
         device.submit_with(SCATTER_PASS, |encoder| {
             encoder.begin_compute_pass(&ComputePassDesc::new(SCATTER_PASS));
             encoder.set_pipeline(pipeline);
             encoder.bind_transient(0, &group);
             encoder.dispatch(groups_x, count, 1);
             encoder.end_compute_pass();
+            if let Some((compact, group)) = &compact {
+                encoder.begin_compute_pass(&ComputePassDesc::new(GROUND_COVER_COMPACT_PASS));
+                encoder.set_pipeline(*compact);
+                encoder.bind_transient(0, group);
+                encoder.dispatch(1, count, 1);
+                encoder.end_compute_pass();
+            }
         });
         self.counters.scatters += u64::from(count);
         Ok(())
+    }
+}
+
+impl GroundCoverFeature {
+    /// The compaction pipeline, the mesh stage and the mesh pools, when there are mesh types.
+    fn register_meshes(
+        &mut self,
+        ctx: &mut PrepareContext<'_>,
+    ) -> Result<Option<MeshGpu>, RenderError> {
+        let refuse =
+            |err: String| RenderError::Rhi(RhiError::Device(format!("ground cover: {err}")));
+        // A mesh shape with no `with_meshes` is refused here.
+        mesh_classes(&self.draw, self.meshes.ranges.len()).map_err(|e| refuse(e.to_string()))?;
+        if self.classes.is_empty() {
+            return Ok(None);
+        }
+        let device = ctx.device;
+        let compact_layout = device.create_bind_group_layout(&compact_layout_desc())?;
+        let compact = ready_pipeline(
+            device,
+            ctx.shaders,
+            PipelineDesc::Compute(ComputePipelineDesc {
+                label: GROUND_COVER_COMPACT_PASS.to_string(),
+                shader: ctx.shaders.stage(&compact_wgsl(), "cs_compact"),
+                layouts: vec![compact_layout],
+                push_constant_bytes: 0,
+            }),
+        )?;
+        let stage = {
+            let Some(mut runtime) = self.runtime() else {
+                return Err(refuse("no material runtime".into()));
+            };
+            match runtime.foliage_stage(GROUND_COVER_MESH_STAGE) {
+                Some(stage) => stage,
+                None => runtime
+                    .add_foliage_stage(ground_cover_mesh_stage())
+                    .map_err(|err| refuse(err.to_string()))?,
+            }
+        };
+        let data_layout = device.create_bind_group_layout(&mesh_data_layout_desc())?;
+        let store = BufferUsage::STORAGE | BufferUsage::COPY_DST;
+        let upload = |label: &str, bytes: Vec<u8>| -> Result<Buffer, RenderError> {
+            let buffer = device.create_buffer(&BufferDesc::new(
+                label,
+                (bytes.len() as u64).max(16),
+                store,
+            ))?;
+            device.write_buffer(buffer, 0, &bytes)?;
+            Ok(buffer)
+        };
+        let floats: Vec<u8> = self
+            .meshes
+            .vertices
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        Ok(Some(MeshGpu {
+            compact,
+            compact_layout,
+            stage,
+            data_layout,
+            table: upload(
+                "ground_cover.mesh_table",
+                words_bytes(&mesh_table_words(&self.classes, &self.meshes)),
+            )?,
+            vertices: upload("ground_cover.mesh_vertices", floats)?,
+            indices: upload(
+                "ground_cover.mesh_indices",
+                words_bytes(&self.meshes.indices),
+            )?,
+        }))
     }
 }
 
@@ -913,7 +1232,11 @@ fn words_bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-fn storage_layout(label: &str, stages: ShaderStages, kinds: &[BindingType]) -> BindGroupLayoutDesc {
+pub(crate) fn storage_layout(
+    label: &str,
+    stages: ShaderStages,
+    kinds: &[BindingType],
+) -> BindGroupLayoutDesc {
     BindGroupLayoutDesc::new(
         label,
         kinds
@@ -976,6 +1299,7 @@ impl RenderFeature for GroundCoverFeature {
         };
         let data_layout = device.create_bind_group_layout(&data_layout_desc())?;
         let inputs_layout = device.create_bind_group_layout(&inputs_layout_desc())?;
+        let mesh = self.register_meshes(ctx)?;
         let mut wind = TextureDesc::d2(
             "ground_cover.no_wind",
             1,
@@ -1020,6 +1344,7 @@ impl RenderFeature for GroundCoverFeature {
                 BufferUsage::UNIFORM | BufferUsage::COPY_DST,
             )?,
             pools: None,
+            mesh,
         });
         self.rules_dirty = true;
         Ok(())
@@ -1034,6 +1359,7 @@ impl RenderFeature for GroundCoverFeature {
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.visible.clear();
         self.counters.shadow_drawn = 0;
+        self.counters.mesh_drawn = 0;
         if self.gpu.is_none() {
             return Ok(());
         }
@@ -1200,6 +1526,7 @@ impl RenderFeature for GroundCoverFeature {
         let origin = ctx.scene.origin();
         let planes = (view.jitter_matrix() * view.view_proj(origin)).frustum_planes();
         let tall = self.tallest_m() + 1.0;
+        let wide = self.widest_m();
         let mut slots = Vec::new();
         for (chunk, c) in &self.chunks {
             if chunk_distance(*chunk, &self.grid, centre.x, centre.z) > reach {
@@ -1209,12 +1536,16 @@ impl RenderFeature for GroundCoverFeature {
                 continue;
             };
             let min = chunk.min_corner(&self.grid);
-            let lo = WorldPos(euc_math::DVec3::new(min.0.x, tile.heights.0 - 1.0, min.0.z))
-                .relative_to(origin);
+            let lo = WorldPos(euc_math::DVec3::new(
+                min.0.x - wide,
+                tile.heights.0 - 1.0,
+                min.0.z - wide,
+            ))
+            .relative_to(origin);
             let hi = WorldPos(euc_math::DVec3::new(
-                min.0.x + GROUND_COVER_CHUNK_M,
+                min.0.x + GROUND_COVER_CHUNK_M + wide,
                 tile.heights.1 + tall,
-                min.0.z + GROUND_COVER_CHUNK_M,
+                min.0.z + GROUND_COVER_CHUNK_M + wide,
             ))
             .relative_to(origin);
             let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
@@ -1237,22 +1568,67 @@ impl RenderFeature for GroundCoverFeature {
         if slots.is_empty() {
             return;
         }
-        // The material's pipeline and instance for this view's pass, valid for this frame.
+        // The materials' pipelines and instances for this view's pass, valid for this frame:
+        // one for the tufts, one for each mesh type (TERR-22).
         let pass_kind = if shadow {
             FoliagePass::Shadow
         } else {
             FoliagePass::GBuffer
         };
-        let material = self.handle.material();
-        let stage = gpu.stage;
-        let draw = self
-            .runtime()
-            .and_then(|mut runtime| runtime.foliage_draw(material, stage, pass_kind));
-        let Some(draw) = draw else {
-            self.counters.unshaded += 1;
-            return;
+        let (material, type_materials) = {
+            let s = self.handle.state();
+            (s.material, s.type_materials.clone())
         };
-        self.counters.fallback += u64::from(draw.fallback);
+        let mesh_reaches: Vec<f32> = self
+            .classes
+            .iter()
+            .map(|&(ty, _)| {
+                self.draw
+                    .get(usize::from(ty))
+                    .copied()
+                    .flatten()
+                    .map_or(0.0, |d| {
+                        ground_cover_shadow_reach(&d, self.distance_m, self.shadow_distance_m)
+                    })
+            })
+            .collect();
+        let has_tufts = self.has_tufts();
+        let (tufts, meshes, unshaded) = {
+            let Some(mut runtime) = self.runtime() else {
+                return;
+            };
+            let mut unshaded = 0u64;
+            let tufts = if has_tufts {
+                let draw = runtime.foliage_draw(material, gpu.stage, pass_kind);
+                unshaded += u64::from(draw.is_none());
+                draw
+            } else {
+                None
+            };
+            let mut meshes = Vec::new();
+            if let Some(mesh) = &gpu.mesh {
+                for (class, &(ty, _)) in self.classes.iter().enumerate() {
+                    if shadow && mesh_reaches[class] <= 0.0 {
+                        continue;
+                    }
+                    let chosen = type_materials.get(&ty).copied().or(material);
+                    match runtime.foliage_draw(chosen, mesh.stage, pass_kind) {
+                        Some(draw) => meshes.push((draw, class as u32)),
+                        None => unshaded += 1,
+                    }
+                }
+            }
+            (tufts, meshes, unshaded)
+        };
+        self.counters.unshaded += unshaded;
+        self.counters.fallback += tufts.iter().filter(|d| d.fallback).count() as u64
+            + meshes.iter().filter(|(d, _)| d.fallback).count() as u64;
+        if !shadow {
+            self.counters.mesh_drawn = (meshes.len() * slots.len()) as u64;
+        }
+        if tufts.is_none() && meshes.is_empty() {
+            return;
+        }
         let (data_layout, inputs_layout, view_layout) =
             (gpu.data_layout, gpu.inputs_layout, ctx.view_layout);
         let wind_texture = self.handle.wind().volume.map_or(gpu.no_wind, |v| v.texture);
@@ -1262,8 +1638,17 @@ impl RenderFeature for GroundCoverFeature {
             BindingResource::buffer(gpu.types),
             BindingResource::buffer(gpu.uniform),
         ];
+        let mesh_data = gpu.mesh.as_ref().map(|m| {
+            let mut d = data.clone();
+            d.extend([
+                BindingResource::buffer(pools.list),
+                BindingResource::buffer(m.vertices),
+                BindingResource::buffer(m.indices),
+            ]);
+            (m.data_layout, d)
+        });
         let inputs = vec![BindingResource::Texture(wind_texture)];
-        let args = pools.args;
+        let (args, mesh_args) = (pools.args, pools.mesh_args);
         let name = if shadow {
             GROUND_COVER_SHADOW_PASS
         } else {
@@ -1295,26 +1680,40 @@ impl RenderFeature for GroundCoverFeature {
                     if !ctx.begin_render_pass() {
                         return;
                     }
-                    ctx.encoder.set_pipeline(draw.pipeline);
-                    ctx.encoder.bind_transient(
-                        0,
-                        &BindGroupDesc::sequential(
-                            "renderer.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view)],
-                        ),
+                    let view_group = BindGroupDesc::sequential(
+                        "renderer.view",
+                        view_layout,
+                        vec![BindingResource::buffer(view)],
                     );
-                    ctx.encoder.bind_transient(
-                        1,
-                        &BindGroupDesc::sequential(GROUND_COVER_PASS, data_layout, data),
-                    );
-                    ctx.encoder.bind_transient(
-                        2,
-                        &BindGroupDesc::sequential("ground_cover.inputs", inputs_layout, inputs),
-                    );
-                    ctx.encoder.set_bind_group(3, draw.bind_group);
-                    for slot in slots {
-                        ctx.encoder.draw_indirect(args, u64::from(slot) * 16);
+                    let inputs_group =
+                        BindGroupDesc::sequential("ground_cover.inputs", inputs_layout, inputs);
+                    if let Some(draw) = tufts {
+                        ctx.encoder.set_pipeline(draw.pipeline);
+                        ctx.encoder.bind_transient(0, &view_group);
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(GROUND_COVER_PASS, data_layout, data),
+                        );
+                        ctx.encoder.bind_transient(2, &inputs_group);
+                        ctx.encoder.set_bind_group(3, draw.bind_group);
+                        for &slot in &slots {
+                            ctx.encoder.draw_indirect(args, u64::from(slot) * 16);
+                        }
+                    }
+                    if let Some((mesh_layout, mesh_data)) = mesh_data {
+                        let group =
+                            BindGroupDesc::sequential("ground_cover.mesh", mesh_layout, mesh_data);
+                        for (draw, class) in meshes {
+                            ctx.encoder.set_pipeline(draw.pipeline);
+                            ctx.encoder.bind_transient(0, &view_group);
+                            ctx.encoder.bind_transient(1, &group);
+                            ctx.encoder.bind_transient(2, &inputs_group);
+                            ctx.encoder.set_bind_group(3, draw.bind_group);
+                            for &slot in &slots {
+                                let at = u64::from(slot * MESH_CLASSES + class) * 16;
+                                ctx.encoder.draw_indirect(mesh_args, at);
+                            }
+                        }
                     }
                     ctx.end_render_pass();
                 })
@@ -1389,6 +1788,7 @@ impl RenderFeature for GroundCoverFeature {
             ("ground_cover.shadow_drawn", c.shadow_drawn),
             ("ground_cover.fallback", c.fallback),
             ("ground_cover.unshaded", c.unshaded),
+            ("ground_cover.mesh_drawn", c.mesh_drawn),
         ]
     }
 }
@@ -1642,7 +2042,7 @@ fn data_layout_desc() -> BindGroupLayoutDesc {
 }
 
 /// Group 2 of the tuft stage: the wind volume.
-fn inputs_layout_desc() -> BindGroupLayoutDesc {
+pub(crate) fn inputs_layout_desc() -> BindGroupLayoutDesc {
     storage_layout(
         "ground_cover.inputs",
         ShaderStages::VERTEX,
@@ -1674,7 +2074,7 @@ pub fn ground_cover_stage() -> FoliageStage {
 /// The tuft stage's WGSL. It follows a Foliage module (which declares `u_view` and
 /// `FoliageVarying`). Every uniform and the wind volume's size are read before the first branch
 /// or early return: llvmpipe faults on a uniform load in a branch no lane takes (GEOM-27).
-const STAGE_WGSL: &str = r#"
+pub(crate) const STAGE_WGSL: &str = r#"
 struct GcDraw {
     // xyz: the one wind in m/s; w: 1 when the volume is read.
     wind: vec4<f32>,
