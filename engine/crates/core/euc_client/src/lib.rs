@@ -46,6 +46,17 @@
 
 #![forbid(unsafe_code)]
 
+/// Reports a problem the client goes on after: to stderr, or in a browser (wasm32), which has
+/// none, to the console.
+macro_rules! report {
+    ($($arg:tt)*) => {{
+        #[cfg(not(target_arch = "wasm32"))]
+        eprintln!($($arg)*);
+        #[cfg(target_arch = "wasm32")]
+        $crate::web::warn(&format!($($arg)*));
+    }};
+}
+
 mod args;
 mod audio;
 mod client;
@@ -67,6 +78,8 @@ mod run;
 mod smoke;
 mod starter;
 mod telemetry;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 pub use args::{parse_size, ClientArgs, CLIENT_USAGE};
 pub use audio::{bank_media, Audio};

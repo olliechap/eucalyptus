@@ -30,14 +30,24 @@ test-net = []
 test-crash-gate = []
 
 [dependencies]
-libloading = { workspace = true }
-socket2 = { workspace = true }
 euc_reflect = { workspace = true }
 thiserror = { workspace = true }
+# `Instant` and `SystemTime` that work in a browser too (wasm32); std's own on native.
+web-time = { workspace = true }
 winit = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+# Sockets and dynamic libraries are native only: a browser build (wasm32) has neither.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libloading = { workspace = true }
+socket2 = { workspace = true }
+
+# The browser build (wasm32): the clock, and saves in the page's local storage.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true }
+web-sys = { workspace = true, features = ["Window", "Storage"] }
 
 # SDL3 gamepads (PLAT-10), Linux and Windows only; macOS is PLAT-13.
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]

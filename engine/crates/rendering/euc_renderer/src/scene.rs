@@ -470,11 +470,18 @@ impl GpuScene {
             ForwardLight::BYTES,
             BufferUsage::UNIFORM | BufferUsage::COPY_DST,
         ))?;
-        let entries = (0..9)
-            .map(|binding| {
-                BindGroupLayoutEntry::new(binding, ShaderStages::ALL, BindingType::STORAGE_READ)
-            })
-            .collect();
+        // A device with too few storage buffers in a stage for the scene's nine (WebGL2 has
+        // none) gets an empty layout, so a 2D renderer still opens on it: 2D pipelines never
+        // bind the scene.
+        let entries = if Self::bindable(device) {
+            (0..9)
+                .map(|binding| {
+                    BindGroupLayoutEntry::new(binding, ShaderStages::ALL, BindingType::STORAGE_READ)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let layout = device
             .create_bind_group_layout(&BindGroupLayoutDesc::new("renderer.scene", entries))?;
         let mut scene = Self {
@@ -548,6 +555,11 @@ impl GpuScene {
             .prev_palette
             .resize(INITIAL_JOINTS as usize, IDENTITY_ROWS);
         Ok(scene)
+    }
+
+    /// Whether `device` can bind the scene: nine storage buffers in every stage.
+    pub fn bindable(device: &Device) -> bool {
+        device.caps().max_storage_buffers_per_stage >= 9
     }
 
     pub fn meshes(&self) -> &MeshPool {
@@ -1803,10 +1815,10 @@ impl GpuScene {
         if let Some(old) = self.bind_group.take() {
             device.destroy_bind_group(old);
         }
-        let group = device.create_bind_group(&BindGroupDesc::sequential(
-            "renderer.scene",
-            self.layout,
-            [
+        // A device that cannot bind the scene gets an empty group on the empty layout: 2D
+        // features never set it, and a 3D pipeline on such a device fails when it is made.
+        let buffers = if Self::bindable(device) {
+            vec![
                 self.transforms,
                 self.previous,
                 self.bounds,
@@ -1817,9 +1829,13 @@ impl GpuScene {
                 self.prev_palette_buffer,
                 self.overrides,
             ]
-            .into_iter()
-            .map(BindingResource::buffer)
-            .collect(),
+        } else {
+            Vec::new()
+        };
+        let group = device.create_bind_group(&BindGroupDesc::sequential(
+            "renderer.scene",
+            self.layout,
+            buffers.into_iter().map(BindingResource::buffer).collect(),
         ))?;
         self.bind_group = Some(group);
         self.bound = Some(epoch);

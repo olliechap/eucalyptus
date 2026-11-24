@@ -887,6 +887,51 @@ reason.
 
 **Built (review).** `load_or_quarantine` opens the save and reads at most `MAX_SAVE_BYTES` (16 MiB) plus one byte through `Read::take`; a larger file is set aside as `.bad` with the reason "the save is larger than 16777216 bytes", never read whole and never parsed. Test: `storage::tests::an_oversized_save_is_set_aside_unread` (a 64-byte cap in the test; at the cap it still reads).
 
+### PLAT-24 A browser build of the 2D client
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | review |
+
+**Goal.** A 2D game built on the engine runs in a browser: `wasm32-unknown-unknown` through
+wasm-bindgen, drawing with WebGL2, playing sound through Web Audio, reading the keyboard and
+mouse from the page, and keeping its settings and saves in the page's local storage. Asked for by
+a game in its own repository that wanted to be playable on the web.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (storage, clock),
+[runtime-kernel.md](../../modules/core/runtime-kernel.md) (game client),
+[rhi.md](../../modules/rendering/rhi.md) (backends).
+
+**Built (review).** `euc_platform::time` re-exports `web-time`'s `Instant` and `SystemTime`,
+std's own on native and the page's clocks in a browser, and the client crates that read real
+time use them, since std's panic there. On wasm32 `known_dir`, `read_file`, `write_atomic` and
+`load_or_quarantine` keep each file as one local-storage entry keyed by its path (`storage_web.rs`;
+text as is, other bytes as base64), so `PlayerSettings` and a game's saves persist with no change
+to the game; sockets and `DynLib` are native only. `euc_client::run` starts the game on the page's
+`<canvas id="euc-canvas">` (or a new one) with winit's `spawn_app` and returns, frames come from
+the browser's animation frames, and errors and panics go to the console. The RHI picks WebGL2
+there: wgpu-core's futures are ready when made, so device creation and the blocking error scopes
+work on the page's one thread, and `GpuScene` gets an empty layout on a device without storage
+buffers, so a 2D renderer opens. mimalloc, Tracy, the IO threads and the process id are left out
+of the browser build. `xtask ci` runs clippy on the 2D client for wasm32, which
+`rust-toolchain.toml` installs.
+
+Still open:
+- Person check: open a game's web build in Chrome, Firefox and Safari; it draws, takes the keyboard
+  and mouse, plays sound after the first click, and a save survives a reload.
+
+### PLAT-25 Gamepads in a browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PLAT-24 | todo |
+
+**Scope.** In a browser build, read pads through the page's Gamepad API
+(`navigator.getGamepads()`, polled each frame) into `RawInput` as the SDL backend does, with the
+standard mapping, connect and disconnect events and dual-motor rumble where the browser has it.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (input).
+
 ### PLAT-18 Raw mouse on macOS (IOHID)
 
 | Milestone | Size | Depends on | Status |

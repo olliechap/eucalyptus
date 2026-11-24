@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 use crate::codec::{decode_adpcm_block, media_data, media_format, MediaCodec, ADPCM_BLOCK_FRAMES};
 use crate::cue::{HrtfParams, HRTF_DELAY_FRAMES};

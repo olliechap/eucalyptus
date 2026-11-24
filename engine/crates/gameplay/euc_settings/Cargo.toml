@@ -18,6 +18,8 @@ post = ["dep:euc_post"]
 tools = ["dep:euc_agent_surface", "dep:serde_json", "euc_reflect/project-files"]
 
 [dependencies]
+# `Instant` and `SystemTime` that work in a browser too (wasm32); std's own on native.
+web-time = { workspace = true }
 euc_agent_surface = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 euc_input = { workspace = true }

@@ -378,7 +378,7 @@ mod tests {
         let r = Arc::new(EventRegistry::engine().unwrap());
         let sink = BatchingSink::new(r.clone(), Consent::Full);
         let events: Vec<_> = (0..4000).map(|i| perf(&r, i as f64)).collect();
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         for e in events {
             sink.emit(e);
         }
