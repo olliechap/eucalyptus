@@ -51,6 +51,8 @@ Chip songs play through the existing media path rather than a synth voice on the
 
 **Done (bounded whole decodes, AUD-17, review).** `decode_media` decodes at most 48,000 × 256 samples at once, a little over two minutes of 48 kHz stereo, so its largest allocation stays under 64 MiB (longer media streams), and Opus output grows with what decodes rather than with the declared length.
 
+**Done (the rest of the agent surface, AUD-18, review).** `audio_stop` stops a playing instance with a fade, `audio_set_param` sets an instance parameter or, without `instance`, a global one, each with its ramp (`world.write`); both refuse an instance that has ended. `audio_golden_compare` (`asset.read`) compares two WAVs in the project, such as a capture and a checked-in golden, through `compare_pcm` (`PcmDiff`): `match` is a bit-compare of the same format, with the differing samples, the first differing frame, and the peak and RMS errors in dB, and an optional `tolerance_db` for a compare across platforms. `audio_mix` now takes in what its render reported before it returns, so voices that ended are gone from its stats and a following `audio_list`. The Agent surface table below lists the built tools. `audio_snapshot` waits for mix snapshots (AUD-08); the tools still reach only the server's own headless engine.
+
 **Done (stream ring bounds and budget, AUD-15, review).** Media rates must be 8 to 192 kHz, so a header cannot size a ring by `u32::MAX`. Each open stream's ring is charged to `snd.memory_budget_mb` while it is open (`AudioStats::stream_bytes`); a stream that does not fit stays virtual.
 
 **Still to do.** Measured HRTF sets (SOFA, partitioned convolution) and the Ambisonics bed for voices outside the budget; reserved voice slots for threat cues; portal propagation and the other occlusion tiers (`snd.propagation` stays off the live list); the music system (`MusicState`), a live chip voice that lets effects take over music channels, streaming from disk through io-streaming, Opus decode-on-load and multichannel Opus, a fuzz target over Opus media, a pure-Rust or WebCodecs Opus decoder for the web, per-locale dialogue banks, microphone capture, `snd.debug_view`, and asset-pipeline import of banks. The latency marker measures to the end of the device buffer as the engine sees it, not with a hardware loopback. The device thread runs without raised priority. The lock-free queue has unit tests but no Miri or loom run. cpal is 0.18, not the 0.15 the spec names.
@@ -533,22 +535,23 @@ The RT callback, any new `unsafe`, the competitive duck and distance-band rules,
 
 ## Agent surface
 
-Registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under `audio.`. Reads need `world.read`. `post`, `stop`, parameters, snapshots, banks and `push_voice` need `world.write` and are audited. `audio.capture` needs `capture`. Capture writes a WAV under the session temp dir; it does not change the mix.
+`AudioSurface` (`euc_audio`, feature `tools`) is registered with [`euc_engine_mcp`](../ai-tooling/engine-mcp.md) under the `audio` namespace. It runs a headless engine of the server's own: it opens no device and renders only when a tool asks (`audio_mix`, `audio_capture`), on the calling thread. Banks load from the project as the game client loads them: a bank's events play `<media>.wav` from the bank's folder. Paths are relative to the project root and cannot leave it. Reads need `world.read`; loading banks, posting, stopping, parameters and advancing the mix need `world.write` and are audited; `audio_capture` needs `capture`; `audio_golden_compare` reads project files and needs `asset.read`. Captures are written to `.eucalyptus/captures/audio/` (`AUDIO_CAPTURE_DIR`); a capture renders the next frames of the same mix, so it advances the mix as `audio_mix` does. Durations are in milliseconds (`ms`, at most 60,000).
 
-| Command | Input | Output | Side effects |
+| Tool | Input | Output | Side effects |
 |---|---|---|---|
-| `audio.post` | `{event, emitter?, params?, tick?}` | `{instance}` | Starts an event. `tick` uses `post_at_tick` |
-| `audio.set_param` | `{instance?, param, value, interp_ms}` | `{ok}` | Instance or global parameter |
-| `audio.stop` | `{instance, fade_ms}` | `{ok}` | Stops one instance |
-| `audio.snapshot` | `{asset, blend_ms}` | `{handle}` | Applies a mix snapshot |
-| `audio.load_bank` | `{asset}` | `{handle, state}` | Async load |
-| `audio.stats` | — | `{real, virtual, rt_load, underruns, mem_bytes}` | None |
-| `audio.voices` | — | `[{instance, event, priority, audibility, virtual}]` | None |
-| `audio.capture` | `{seconds, offline?}` | `{wav_path, sample_count}` | Records the master bus, or the offline renderer if `offline` |
-| `audio.golden_compare` | `{wav, golden}` | `{match, peak_db_error}` | None. Bit-compare on the same platform |
-| `audio.push_voice` | `{speaker, pos, pcm_b64}` | `{ok}` | P6. 48 kHz mono PCM into the voice ring |
+| `audio_load_bank` | `{bank}` | `{bank, events, media}` | Loads a bank and its WAVs into the engine |
+| `audio_post` | `{event, params?}` | `{event, instance, played}` or `{event, played: false, reason}` | Starts an event in 2D |
+| `audio_stop` | `{instance, fade_ms?}` | `{instance, fade_ms, stopping}` | Stops one playing instance |
+| `audio_set_param` | `{param, value, instance?, interp_ms?}` | `{param, value, interp_ms, instance, scope}` | Instance parameter, or global without `instance` |
+| `audio_mix` | `{ms?}` | `{ms, frames, peak, stats}` | Renders and drops the next `ms`, so voices advance and end |
+| `audio_list` | — | `{banks, events, buses, voices}` | None |
+| `audio_stats` | — | `{real_voices, virtual_voices, instances, max_real_voices, max_virtual_voices, frames_rendered, media_bytes, posts_refused, voices_stolen, voices_dropped}` | None |
+| `audio_capture` | `{ms?}` | `{path, ms, frames, channels, sample_rate, bytes, peak, rms}` | Records the next `ms` of the mix to a 16-bit WAV under the capture directory |
+| `audio_golden_compare` | `{wav, golden, tolerance_db?}` | `{match, within_tolerance, same_format, wav, golden, frames_compared, differing_samples, first_difference_frame, first_difference_ms, peak_db_error, rms_db_error}` | None. `match` is a bit-compare, meaningful on one platform; across platforms read `peak_db_error` against `tolerance_db` |
 
-Invariants exposed as `audio.invariants`: the eight items above.
+Not served yet: `audio_snapshot` (mix snapshots come with AUD-08), `audio_push_voice` (AUD-09, P6), 3D posts at an emitter, posts at a tick, and the engine of a running game or session (the tools reach only the server's own headless engine).
+
+An `audio_invariants` tool exposing the eight invariants above is not served yet.
 
 ## Evolution path
 

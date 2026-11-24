@@ -111,8 +111,9 @@ anyone who can reach the port can also stall it.
 | | `narrative_skip_to_checkpoint`: restore a checkpoint the run reached, or play on to the next one | `world.write` |
 | | `narrative_set_flag`: debug builds only; raise one quest event in a run by hand | `world.write` |
 | `audio` | `audio_list`, `audio_stats`: banks, events, buses, voices and voice counts of the server's headless audio engine | `world.read` |
-| | `audio_load_bank`, `audio_post`, `audio_mix`: load a bank with its WAVs, post an event, advance the mix | `world.write` |
+| | `audio_load_bank`, `audio_post`, `audio_stop`, `audio_set_param`, `audio_mix`: load a bank with its WAVs, post and stop an event, set an instance or global parameter, advance the mix | `world.write` |
 | | `audio_capture`: record the mix to WAV in `.eucalyptus/captures/audio/` | `capture` |
+| | `audio_golden_compare`: compare two WAVs in the project, such as a capture and its golden (bit-compare and dB error) | `asset.read` |
 | `script` | `script_compile`, `script_errors`: type-check `.mgraph` graphs, with each error's node, pin or variable | `asset.read` |
 | | `script_reload`: load or hot-swap a graph in the server's script host; what carried over | `world.write` |
 | `ui` | `ui_dump`, `ui_text`: the open sample screen's widget tree (types, `#id`s, labels, values, focus) and the text of nodes a selector matches | `world.read` |

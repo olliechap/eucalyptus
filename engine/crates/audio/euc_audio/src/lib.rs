@@ -39,7 +39,9 @@ use thiserror::Error;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{AudioSurface, AUDIO_CAPTURE_DIR};
-pub use capture::{capture, encode_wav16, Capture, MAX_CAPTURE_FRAMES};
+pub use capture::{
+    capture, compare_pcm, encode_wav16, Capture, Pcm, PcmDiff, MAX_CAPTURE_FRAMES,
+};
 pub use codec::{
     decode_media, encode_media, media_format, open_decoder, MediaCodec, StreamDecoder,
     StreamFormat, ADPCM_BLOCK_FRAMES, NO_OPUS, OPUS,
