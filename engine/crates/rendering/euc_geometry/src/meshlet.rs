@@ -38,7 +38,7 @@ use euc_rhi::{
     PipelineDesc, PipelineHandle, ShaderStages, Texture, TextureDesc,
 };
 
-use crate::culling::{OCCLUSION_WGSL, PICK_LOD_WGSL};
+use crate::culling::{BAND_WGSL, OCCLUSION_WGSL, PICK_LOD_WGSL};
 use crate::visbuffer::{initial_draws, VisReader, ID_RASTER_WGSL, VIS_DRAWS, VIS_GROUPS};
 
 /// Most triangles in one meshlet, as the asset pipeline cooks them.
@@ -355,6 +355,7 @@ pub fn meshlet_cluster(
         base_vertex,
         triangles: meshlet.triangles,
         source,
+        fade: 0,
     }
 }
 
@@ -447,6 +448,8 @@ struct CullParams {
     hzb_height: f32,
     // Instance entries in `items`.
     instances: u32,
+    // The impostor cross-fade band in metres (GEOM-26), with `FLAG_IMPOSTOR_HANDOFF`.
+    fade_band: f32,
 };
 @group(2) @binding(0) var<uniform> params: CullParams;
 // Two per instance: [slot, first meshlet, the mesh's first index, its base vertex] and
@@ -484,6 +487,8 @@ fn meshlet_cull(
 ) {
     // Rows of workgroups (`crate::meshlet_dispatch`), so the count may pass one dimension.
     let w = (wg.y * groups.x + wg.x) * 64u + local;
+    // Read before any lane returns (GEOM-27: no uniform load in a branch no lane may take).
+    let band = params.fade_band;
     if (w >= params.items || params.instances == 0u) {
         return;
     }
@@ -509,6 +514,8 @@ fn meshlet_cull(
     // The instance's own culling, as the instance cull applies it (GEOM-19): its draw distance
     // range in perspective views (meshlets cull in main views only) and its LOD bias.
     var threshold = params.threshold_px;
+    // The impostor's share while the instance is in its cross-fade band (GEOM-26).
+    var fade = 0u;
     if ((params.flags & FLAG_CULL_DATA) != 0u) {
         let data = cull_data[slot];
         if (u_view.camera_pos.w > 0.0) {
@@ -516,8 +523,13 @@ fn meshlet_cull(
             if (distance < data.y || (data.z > 0.0 && distance >= data.z)) {
                 return;
             }
+            // Past its impostor distance the instance cull hands the instance over; inside the
+            // band both draw it, its records carrying the share, as the instance cull's do.
             if ((params.flags & FLAG_IMPOSTOR_HANDOFF) != 0u && data.w > 0.0 && distance >= data.w) {
-                return;
+                fade = band_share(distance - data.w, band, slot);
+                if (fade == 0u) {
+                    return;
+                }
             }
         }
         threshold = threshold * exp2(data.x);
@@ -564,8 +576,8 @@ fn meshlet_cull(
     if (k >= params.capacity) {
         return;
     }
-    // LOD 0, static vertices.
-    clusters[group * params.capacity + k] = vec4<u32>(slot, head.z + m2.x, head.w, m2.y & 0xffu);
+    // LOD 0, static vertices, and the share of a fading instance (`VisCluster::fade`).
+    clusters[group * params.capacity + k] = vec4<u32>(slot, head.z + m2.x, head.w, (m2.y & 0xffu) | (fade << 12u));
 }
 "#;
 
@@ -603,6 +615,9 @@ impl MeshletFrame {
     }
 }
 
+/// Bytes of the meshlet cull's `CullParams` uniform.
+const PARAMS_BYTES: u64 = 48;
+
 /// What the meshlet cull takes from the instance cull for one view: its cull data (GEOM-19) and
 /// the record space.
 #[derive(Clone, Copy)]
@@ -617,6 +632,8 @@ pub(crate) struct MeshletCull {
     pub(crate) lod_handoff: bool,
     /// The instance cull hands instances past their impostor distance to the impostor path.
     pub(crate) impostors: bool,
+    /// The cross-fade band past the impostor distance, in metres (GEOM-26).
+    pub(crate) fade_band: f32,
     /// Records each group of [`VIS_CLUSTERS`] has room for.
     pub(crate) capacity: u32,
     /// This pass is the first to write the records this frame, so it sets the draws up.
@@ -813,7 +830,7 @@ impl MeshletPath {
             entries,
         ))?;
         let source = format!(
-            "{VIEW_WGSL}{SCENE_WGSL}{MESHLET_HEADER_WGSL}{OCCLUSION_WGSL}{PICK_LOD_WGSL}{ID_RASTER_WGSL}{MESHLET_CULL_WGSL}"
+            "{VIEW_WGSL}{SCENE_WGSL}{MESHLET_HEADER_WGSL}{BAND_WGSL}{OCCLUSION_WGSL}{PICK_LOD_WGSL}{ID_RASTER_WGSL}{MESHLET_CULL_WGSL}"
         );
         let cull = ready_pipeline(
             device,
@@ -943,7 +960,7 @@ impl MeshletPath {
         let params = device
             .create_buffer(&BufferDesc::new(
                 "geometry.meshlet.params",
-                32,
+                PARAMS_BYTES,
                 BufferUsage::UNIFORM | BufferUsage::COPY_DST,
             ))
             .ok()?;
@@ -1024,7 +1041,7 @@ impl MeshletPath {
                         | if cull_data.is_some() { 2 } else { 0 }
                         | if instance.lod_handoff { 4 } else { 0 }
                         | if instance.impostors { 8 } else { 0 };
-                    let mut bytes = Vec::with_capacity(32);
+                    let mut bytes = Vec::with_capacity(PARAMS_BYTES as usize);
                     for word in [item_count, capacity, flags, mips] {
                         bytes.extend(word.to_le_bytes());
                     }
@@ -1032,6 +1049,8 @@ impl MeshletPath {
                         bytes.extend(value.to_le_bytes());
                     }
                     bytes.extend(instance_count.to_le_bytes());
+                    bytes.extend(instance.fade_band.to_le_bytes());
+                    bytes.resize(PARAMS_BYTES as usize, 0);
                     ctx.encoder.update_buffer(params, 0, &bytes);
                     if first {
                         ctx.encoder

@@ -54,7 +54,8 @@ use euc_renderer::{
     GraphTextureDesc, InsertionPoint, PassContext, PassKind, PrepareContext, Projection,
     RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View,
     ViewId, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE,
-    GBUFFER_DEPTH, LATE_DRAW_ARGS, LATE_DRAW_COUNTS, LATE_DRAW_VISIBLE, VIS_CLUSTERS, VIS_IDS,
+    GBUFFER_DEPTH, LATE_DRAW_ARGS, LATE_DRAW_COUNTS, LATE_DRAW_VISIBLE, SHADOW_FADE_BINS,
+    VIS_CLUSTERS, VIS_IDS,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -105,7 +106,7 @@ struct CullParams {
     vis_capacity: u32,
     // With `FLAG_IMPOSTORS`: the point impostor distances are measured from (this view's
     // camera, or a shadow view's frame's first main perspective view), from the scene origin,
-    // and in `w` the cross-fade band in metres (GEOM-25; 0 in shadow views and with records).
+    // and in `w` the cross-fade band in metres (GEOM-25, GEOM-26).
     eye: vec4<f32>,
 };
 struct DrawArgs {
@@ -168,11 +169,15 @@ fn hand_over(slot: u32, kind: u32) {
     atomicStore(&handover[first + n], slot);
 }
 
+"#;
+
+/// The cross-fade share both culls give an instance in its band (GEOM-25, GEOM-26), so the
+/// meshlet cull's records and the instance cull's hand-over agree.
+pub(crate) const BAND_WGSL: &str = r#"
 // The impostor's share, in sixteenths, of an instance `past` metres beyond its impostor
-// distance, while that is inside the cross-fade band (`crate::InstanceCullData::fade`); 0 past
+// distance, while that is inside a cross-fade `band` (`crate::InstanceCullData::fade`); 0 past
 // the band, without one, or for a slot a fading draw entry cannot hold.
-fn band_fade(past: f32, slot: u32) -> u32 {
-    let band = params.eye.w;
+fn band_share(past: f32, band: f32, slot: u32) -> u32 {
     if (band <= 0.0 || past >= band || slot > 0x00ffffffu) {
         return 0u;
     }
@@ -279,9 +284,10 @@ const CULL_VIS_WGSL: &str = r#"
 @group(2) @binding(10) var<storage, read> meshlet_slots: array<u32>;
 
 // With `FLAG_VIS`: the records of a kept instance at `lod`, runs of 128 triangles of its range
-// as `euc_renderer::vis::clusters_of` cuts them, appended to its group. Late records also count
-// in the late draws, which start where the first pass's records end (`vis_late_begin`).
-fn write_clusters(slot: u32, info: vec4<u32>, lod: u32, late: bool) {
+// as `euc_renderer::vis::clusters_of` cuts them, appended to its group, with the impostor's
+// share `fade` of a fading instance (`VisCluster::fade`, GEOM-26). Late records also count in
+// the late draws, which start where the first pass's records end (`vis_late_begin`).
+fn write_clusters(slot: u32, info: vec4<u32>, lod: u32, late: bool, fade: u32) {
     if ((params.flags & FLAG_VIS) == 0u || !id_raster_draws(info.y)) {
         return;
     }
@@ -309,7 +315,7 @@ fn write_clusters(slot: u32, info: vec4<u32>, lod: u32, late: bool) {
     for (var i = 0u; i < n && k + i < params.vis_capacity; i = i + 1u) {
         let count = min(triangles - i * 128u, 128u);
         vis_clusters[group * params.vis_capacity + k + i] =
-            vec4<u32>(head, range.y + i * 384u, range.z, count | (skinned << 8u));
+            vec4<u32>(head, range.y + i * 384u, range.z, count | (skinned << 8u) | (fade << 12u));
     }
 }
 
@@ -327,7 +333,7 @@ fn vis_late_begin() {
 const CULL_NO_VIS_WGSL: &str = r#"
 // The instances handed to the impostor path, as in the `visbuffer` variant.
 @group(2) @binding(8) var<storage, read_write> handover: array<atomic<u32>>;
-fn write_clusters(slot: u32, info: vec4<u32>, lod: u32, late: bool) {}
+fn write_clusters(slot: u32, info: vec4<u32>, lod: u32, late: bool, fade: u32) {}
 
 "#;
 
@@ -340,6 +346,8 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     // whose descriptor pointer can be null. A shadow view (every lane fails the first test)
     // over enough culled instances crashed lavapipe there.
     let camera = u_view.camera_pos;
+    let band = params.eye.w;
+    let shadow = (params.flags & FLAG_SHADOW) != 0u;
     let slot = gid.x;
     if (slot >= params.instance_count) {
         return;
@@ -363,7 +371,9 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     var threshold = params.threshold_px;
-    // A fading instance's draw entry bits, and whether it has passed the HZB test already.
+    // A fading instance's share and draw entry bits, and whether it has passed the HZB test
+    // already.
+    var fade = 0u;
     var fade_word = 0u;
     var tested = false;
     if ((params.flags & FLAG_CULL_DATA) != 0u) {
@@ -389,7 +399,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
                     atomicAdd(&stats[2], 1u);
                     return;
                 }
-                let fade = band_fade(eye_distance - data.w, slot);
+                fade = band_share(eye_distance - data.w, band, slot);
                 if (fade == 0u) {
                     hand_over(slot, kind - 1u);
                     return;
@@ -403,6 +413,12 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let lod = pick_lod(c, r, info.x, threshold);
     var bin = draw_bin(info);
+    // A shadow view's fading draws go to its two fading bins (GEOM-26,
+    // `euc_renderer::SHADOW_FADE_BINS`), whose pipelines leave the impostor's texels; the rest
+    // keep the depth-only pipelines and their early depth.
+    if ((fade != 0u) & shadow) {
+        bin = DRAW_BINS + min(geometries[info.x].header.y, 1u);
+    }
     if (!tested && (params.flags & FLAG_HZB) != 0u && occluded(c, r)) {
         atomicAdd(&stats[2], 1u);
         if ((params.flags & FLAG_TWO_PASS) != 0u) {
@@ -427,7 +443,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     let range = geometries[info.x].lods[lod];
     args[at] = DrawArgs(range.x, 1u, range.y, bitcast<i32>(range.z), at);
     visible_out[at] = slot | (lod << 28u) | fade_word;
-    write_clusters(slot, info, lod, false);
+    write_clusters(slot, info, lod, false, fade);
 }
 
 // The second pass: each candidate the first pass occlusion culled, tested against the HZB of
@@ -456,7 +472,7 @@ fn cull_late(@builtin(global_invocation_id) gid: vec3<u32>) {
     let range = geometries[info.x].lods[lod];
     args[at] = DrawArgs(range.x, 1u, range.y, bitcast<i32>(range.z), at);
     visible_out[at] = slot | (lod << 28u);
-    write_clusters(slot, info, lod, true);
+    write_clusters(slot, info, lod, true, 0u);
 }
 "#;
 
@@ -1012,7 +1028,9 @@ fn cull_source(vis: bool) -> String {
     } else {
         CULL_NO_VIS_WGSL.to_string()
     };
-    format!("{VIEW_WGSL}{SCENE_WGSL}{CULL_WGSL}{OCCLUSION_WGSL}{PICK_LOD_WGSL}{records}{CULL_MAIN_WGSL}")
+    format!(
+        "{VIEW_WGSL}{SCENE_WGSL}{CULL_WGSL}{BAND_WGSL}{OCCLUSION_WGSL}{PICK_LOD_WGSL}{records}{CULL_MAIN_WGSL}"
+    )
 }
 
 fn compute(
@@ -1190,30 +1208,6 @@ impl RenderFeature for CullingFeature {
         let instance_count = ctx.scene.len();
         let shadow = view.kind == ViewKind::Shadow;
         let list_culled = !shadow && crate::debug::lists_culled(&self.debug);
-        let bin_count = if list_culled {
-            DEBUG_DRAW_BINS
-        } else {
-            DRAW_BINS
-        };
-        let bins = bin_count as u64 * capacity as u64;
-        let sizes = [bins * DRAW_ARGS_STRIDE, bin_count as u64 * 4, bins * 4];
-        graph.create_buffer(DRAW_ARGS, GraphBufferDesc { size: sizes[0] });
-        graph.create_buffer(
-            DRAW_COUNTS,
-            GraphBufferDesc {
-                size: sizes[1].max(16),
-            },
-        );
-        graph.create_buffer(DRAW_VISIBLE, GraphBufferDesc { size: sizes[2] });
-        let batch_keys = batch_keys(ctx.scene);
-        if batch_params.is_some() {
-            graph.create_buffer(
-                BATCH_TABLE,
-                GraphBufferDesc {
-                    size: table_size(bin_count, batch_keys),
-                },
-            );
-        }
         let two_pass = !shadow && self.occlusion && self.two_pass && !self.freeze;
         // Instances handed to the impostor path (GEOM-24): with the impostor table and cull
         // data, impostors drawn, from a camera that measures distance, never in a frozen view.
@@ -1251,6 +1245,37 @@ impl RenderFeature for CullingFeature {
         });
         let handing_over = handover_args.is_some();
         let fade_m = self.imposter_fade_m;
+        // A shadow view that hands over with a band puts its fading draws in two more bins
+        // (GEOM-26).
+        let shadow_fade = shadow && handing_over && fade_m > 0.0;
+        let bin_count = if list_culled {
+            DEBUG_DRAW_BINS
+        } else if shadow_fade {
+            DRAW_BINS + SHADOW_FADE_BINS
+        } else {
+            DRAW_BINS
+        };
+        // The draws counted in the view's stats: never the debug view's culled bins.
+        let counted_bins = if shadow_fade { bin_count } else { DRAW_BINS };
+        let bins = bin_count as u64 * capacity as u64;
+        let sizes = [bins * DRAW_ARGS_STRIDE, bin_count as u64 * 4, bins * 4];
+        graph.create_buffer(DRAW_ARGS, GraphBufferDesc { size: sizes[0] });
+        graph.create_buffer(
+            DRAW_COUNTS,
+            GraphBufferDesc {
+                size: sizes[1].max(16),
+            },
+        );
+        graph.create_buffer(DRAW_VISIBLE, GraphBufferDesc { size: sizes[2] });
+        let batch_keys = batch_keys(ctx.scene);
+        if batch_params.is_some() {
+            graph.create_buffer(
+                BATCH_TABLE,
+                GraphBufferDesc {
+                    size: table_size(bin_count, batch_keys),
+                },
+            );
+        }
         if two_pass {
             let late = DRAW_BINS as u64 * capacity as u64;
             let late_sizes = [late * DRAW_ARGS_STRIDE, DRAW_BINS as u64 * 4, late * 4];
@@ -1446,9 +1471,9 @@ impl RenderFeature for CullingFeature {
                     }
                     bytes.extend(vis_capacity.to_le_bytes());
                     let eye = handover.map_or(Vec3::ZERO, |(_, (_, eye))| *eye);
-                    // The cross-fade band (GEOM-25): main views drawing the G-buffer path only;
-                    // shadow views and the visibility buffer's records switch at once.
-                    let band = if shadow || vis.is_some() { 0.0 } else { fade_m };
+                    // The cross-fade band (GEOM-25) in main views, their records (GEOM-26) and
+                    // shadow views with their fading bins (GEOM-26).
+                    let band = if shadow && !shadow_fade { 0.0 } else { fade_m };
                     for value in [eye.x, eye.y, eye.z, band] {
                         bytes.extend(value.to_le_bytes());
                     }
@@ -1521,7 +1546,7 @@ impl RenderFeature for CullingFeature {
                             bins: bin_count,
                             keys: batch_keys,
                             entries: instance_count,
-                            count_draws: true,
+                            count_draws: counted_bins,
                         };
                         batcher.record(ctx.encoder, &view_group, scene_group, run);
                     }
@@ -1546,6 +1571,7 @@ impl RenderFeature for CullingFeature {
             let cull = MeshletCull {
                 threshold_px: self.threshold_px,
                 impostors: handing_over,
+                fade_band: fade_m,
                 data: cull_data,
                 dummy_data: dummy_cull_data,
                 lod_handoff: instance_vis && meshlet_slots.is_some(),
@@ -1708,7 +1734,7 @@ impl RenderFeature for CullingFeature {
                                 bins: DRAW_BINS,
                                 keys: batch_keys,
                                 entries: instance_count,
-                                count_draws: true,
+                                count_draws: DRAW_BINS,
                             };
                             batcher.record(ctx.encoder, &view_group, scene_group, run);
                         }
