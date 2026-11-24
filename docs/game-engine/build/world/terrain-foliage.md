@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the editor data model, debug views and agent surface (TERR-12, review), source tiles on disk (TERR-20, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, review), source tiles on disk (TERR-20, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -34,14 +34,18 @@ the whole world; `forest_dense` is its test world. Editing (TERR-12, review): a
 edits with undo and redo, saves them as the `MTED` edit log and cooks only the stale region
 again; debug views read the cooked ground as numbers and lines; the `terrain_*` agent surface
 drives it in a headless session, and draws the level and weights views as pictures
-(TERR-24, review). Nothing collides yet, and no plugin wires
+(TERR-24, review). Characters and vehicles bend and flatten ground cover through an
+interaction field around the camera, and trees, bushes and rocks are removed by a
+position-keyed event kept through world partition's cell deltas (TERR-10, review). Nothing
+collides yet, and no plugin wires
 the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
 
-Settings: 13 keys, 9 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
+Settings: 14 keys, 11 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
 `terrain.tile_pool_slots`, `terrain.layer_map_size`, `terrain.nav_steep_grade_pct`,
 `foliage.impostor_distance_m`, `foliage.groundcover_distance_m`,
-`foliage.groundcover_density_scale`, `foliage.groundcover_shadow_distance_m`). Each WP makes the keys it reads live.
+`foliage.groundcover_density_scale`, `foliage.groundcover_shadow_distance_m`,
+`foliage.interaction_window_m`, `foliage.interaction_decay_s`). Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -1540,12 +1544,263 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-09 | todo |
+| P4 | M | TERR-09 | review |
 
-**Scope.** Bending and flattening from players and vehicles; removing foliage instances with a
-replicated event.
+**Goal.** Characters and vehicles bend and flatten the grass they move through, and leave trails
+that straighten over `foliage.interaction_decay_s`; trees, bushes and rocks can be removed (a
+felled tree, a cleared bush) and stay removed when their cell unloads and loads again and through
+a save. A removal is a small deterministic event, `FoliageRemoved`, that names the instance by its
+cell, type and ground position, so a re-cook that renumbers the cell's list still removes the
+same tree, and a game or the networking layer can carry it as bytes or as a reflected value.
 
-**Spec.** Task slicing step 11.
+**Split.** The outline's "replicated event" is the event and its encoding only: P4 does not
+depend on multiplayer work, so registering `FoliageRemoved` as a reliable server event (module
+spec, Integration points, the replication row) is a P4m follow-up, and nothing here touches
+networking, replication or `euc_gameplay_net`. The `foliage.remove` agent tool (TERR-12's list)
+and bending persistent foliage (bushes) are not built here.
+
+**Read first.** Module spec: What to build items 8, 11 and 12, "Foliage and scatter" (the
+Interaction paragraph), "Data formats and schemas" (Network), the CVar
+`foliage.interaction_window_m`, Integration points (replication), invariants 2, 5 and 7. TERR-02
+(`FoliageInstances`, `FoliageInstanceId`, the `"foliage"` payload kind), TERR-08's Built paragraph
+(ids by index and the review note on keying removals), TERR-09, TERR-21 and TERR-22 (the tuft and
+mesh stages, the type table, GEOM-27's rule) and TERR-18 (`FoliageFeature`'s mirror by
+`FoliageInstances::generation`). World partition's WPART-13 (`CellDelta`, `CellDeltas`,
+`Activation::adopt_entity`, `capture_deltas`, `load_deltas`; the order of activation: a cell's
+adopted entities are spawned from its delta before the payload kinds' `on_activate`).
+`euc_ecs`'s `EntityGuid::derive`, `World::guid_entity`, `register_reflect`, `send_event`.
+
+**Change.**
+- `euc_terrain`: `src/foliage_removal.rs` (new: `FoliageKey`, `FoliageRemoved`,
+  `FoliageRemovals`, `FoliageRemoval`, `remove_foliage`, `apply_foliage_removals`,
+  `foliage_removals_guid`, `register_foliage_removals`); `src/foliage.rs` (`FoliageInstances`
+  keeps a removed set a cell: `is_removed`, `live`, `find`, `mark_removed`, `removal`,
+  `removed_len`; a removal is a new generation); `src/payload.rs` (`FoliageKind` registers the
+  component when a payload loads and applies the cell's removals as it activates); `lib.rs`.
+- `euc_terrain_cook`: `tests/foliage_removal.rs` (new): removals through world partition's fake
+  IO and cell deltas.
+- `euc_terrain_render`: `src/interaction.rs` (new: `InteractionStamp`, `InteractionField`, the
+  `foliage.interaction` compute pass's WGSL); `src/ground_cover.rs` (the field's buffer and pass,
+  `GroundCoverHandle::set_interactions`, the two settings, the stage's group 2 gains the field and
+  the draw uniform its window, the type table's fourth row the type's response,
+  `GroundCoverTypeDraw::interaction`); `src/ground_cover_mesh.rs` (the mesh stage bends by the
+  field too); `src/foliage.rs` (`FoliageFeature` draws only live instances); `lib.rs`;
+  `tests/ground_cover.rs` and `tests/foliage.rs` (new cases).
+- `terrain-foliage.settings.ron`: `foliage.interaction_window_m` becomes live;
+  `foliage.interaction_decay_s` (new, live).
+- No new crate, dependency or layer edge. `euc_world` is used only through its public API.
+
+**API.**
+
+```rust
+// euc_terrain
+/// Which instance of a cell's list: its type and the bits of its ground position (the offset's
+/// x and z), which a re-cook keeps however the list is renumbered.
+pub struct FoliageKey { pub type_index: u16, pub x_bits: u32, pub z_bits: u32 }   // Reflect, Ord
+impl FoliageKey { pub fn of(instance: &FoliageInstance) -> FoliageKey;
+                  pub fn matches(&self, instance: &FoliageInstance) -> bool; }
+/// The event: one instance removed. 18 bytes: cell x, cell y (u32), type (u16), x, z (u32), LE.
+pub struct FoliageRemoved { pub cell_x: u32, pub cell_y: u32, pub key: FoliageKey } // Reflect, Event
+impl FoliageRemoved {
+    pub const ENCODED_LEN: usize = 18;
+    pub fn new(cell: CellId, key: FoliageKey) -> Option<FoliageRemoved>;   // leaf cells only
+    pub fn cell(&self) -> CellId;
+    pub fn encode(&self) -> [u8; 18];
+    pub fn decode(bytes: &[u8]) -> Result<FoliageRemoved, TerrainError>;
+}
+/// A cell's removals as an entity's component, which the cell adopts, so world partition's
+/// cell delta keeps it (`euc_terrain::FoliageRemovals`).
+pub struct FoliageRemovals { pub cell_x: u32, pub cell_y: u32, pub keys: Vec<FoliageKey> }
+pub fn foliage_removals_guid(cell: CellId) -> EntityGuid;
+pub fn register_foliage_removals(world: &mut World);
+pub enum FoliageRemoval { Removed(u32), AlreadyRemoved, NotFound }
+pub fn remove_foliage(world: &mut World, activation: &mut Activation, event: FoliageRemoved)
+    -> Result<FoliageRemoval, TerrainError>;
+pub fn apply_foliage_removals(world: &mut World, cell: CellId) -> u32;   // instances removed
+impl FoliageInstances {
+    pub fn is_removed(&self, id: FoliageInstanceId) -> bool;
+    pub fn live(&self, cell: CellId) -> impl Iterator<Item = (u32, &FoliageInstance)>;
+    pub fn find(&self, cell: CellId, key: FoliageKey) -> impl Iterator<Item = u32>;
+    pub fn mark_removed(&mut self, cell: CellId, key: FoliageKey) -> u32;  // newly removed
+    pub fn removal(&self, id: FoliageInstanceId) -> Option<FoliageRemoved>;
+    pub fn removed_len(&self) -> usize;
+}
+
+// euc_terrain_render
+pub const INTERACTION_PASS: &str = "foliage.interaction";
+pub const INTERACTION_WINDOW: &str = "foliage.interaction_window_m";
+pub const INTERACTION_DECAY: &str = "foliage.interaction_decay_s";
+pub const INTERACTION_TEXELS: u32 = 256;
+pub const MAX_INTERACTION_STAMPS: usize = 64;
+/// One thing bending ground cover this frame: a foot, a body, a wheel, swept from where it was.
+pub struct InteractionStamp { pub from: WorldPos, pub to: WorldPos, pub radius_m: f32, pub strength: f32 }
+impl InteractionStamp { pub fn at(pos: WorldPos, radius_m: f32, strength: f32) -> Self; }
+/// The field's CPU twin: 256² texels of a bend vector each, centred on the camera.
+pub struct InteractionField { .. }
+impl InteractionField {
+    pub fn new() -> Self;
+    pub fn step(&mut self, eye: WorldPos, window_m: f32, dt_s: f32, decay_s: f32, stamps: &[InteractionStamp]);
+    pub fn texels(&self) -> &[u32];  pub fn origin(&self) -> Option<[i64; 2]>;
+    pub fn bend_at(&self, pos: WorldPos) -> Vec2;   // |v| <= 1
+}
+pub fn interaction_wgsl() -> String;
+impl GroundCoverHandle {
+    pub fn set_interactions(&self, time_s: f64, stamps: &[InteractionStamp]);
+    pub fn read_interaction(&self, device: &Device) -> Option<(Option<[i64; 2]>, Vec<u32>)>;
+}
+pub struct GroundCoverTypeDraw { /* … */ pub interaction: f32 }  // 0 still, 1 grass
+```
+
+**Steps.**
+1. **Keys, not indices.** A removal names its instance by `FoliageKey`: the type and the bits of
+   the offset's x and z. The cook's lattice puts a tree at the same x and z whatever else changes
+   within reach (its height follows the ground), so a re-cook that renumbers the list keeps the
+   key; a key that matches nothing is kept and counted, never moved to another tree. Two instances
+   with one key (hand placements on one spot) are removed together.
+2. **The event** is plain data with a fixed 18-byte little-endian encoding and a derived
+   `Reflect` pinned to `euc_terrain::FoliageRemoved`; `decode` refuses a wrong length and a cell
+   outside the grid's range. It is an `euc_ecs::Event`: `remove_foliage` sends it after a removal,
+   so an adapter (P4m) can replicate what the server removed.
+3. **The resident set.** `FoliageInstances` keeps a set of removed indices a cell; ids stay as
+   they are, `live` skips removed instances, a removal is a new generation (so the render
+   mirror respawns the cell), and putting a cell's list in again clears the set.
+4. **Persistence through cell deltas.** A cell's removals are a `FoliageRemovals` component on an
+   entity whose guid is derived from the cell (`EntityGuid::derive` of a fixed namespace and the
+   cell's bits). The first removal in a live cell spawns it and `Activation::adopt_entity` gives
+   it to the cell, so WPART-13 saves it whole in the cell's delta (`added`), spawns it again when
+   the cell loads (before the payload kinds activate), and a save carries it with
+   `capture_deltas` and `load_deltas`. `FoliageKind` registers the component when a payload
+   loads and, on activate, applies the entity's keys to the new list
+   (`apply_foliage_removals`). A cell nobody felled anything in has no entity and no delta.
+   `remove_foliage` records first and marks second: if the cell refuses the entity, nothing
+   changes. With persistence off the entity is despawned with its cell, as a destroyed prop is.
+5. **The interaction field** is a render-side buffer of 256² texels over
+   `foliage.interaction_window_m` (0.25 m texels at the default 64 m), centred on the main
+   view and addressed toroidally, so the window moves without copying. Each texel holds a bend
+   vector as two `i16`. Each frame a compute pass (`foliage.interaction`) clears texels that
+   entered the window, moves every texel toward zero by `32767 · dt / decay_s` a component, and
+   applies the frame's stamps: a stamp is a segment from where it was to where it is, with a
+   radius and a strength; a texel within the radius bends away from the segment by
+   `strength · (1 − d / r)`, and keeps the stronger of what it had and this. All in integers
+   (positions in quarter texels, an integer square root), so `InteractionField` is the pass's CPU
+   twin bit for bit. A stamp swept more than 64 texels in a frame is taken at its end.
+6. **Time and stamps** come from the game through the handle
+   (`GroundCoverHandle::set_interactions(time_s, stamps)`, at most 64 a frame): no ECS component
+   names a character or vehicle here, and the renderer's prepare has no clock. The field decays
+   by the change in `time_s` since the last frame (clamped to 0..0.25 s), so a paused game keeps
+   its trails.
+7. **Bending.** The tuft and mesh stages read the field at the plant's root, scale it by the
+   type's `interaction` (fourth row of the type table), and lay the plant over by up to 80° away
+   from the push, and sway it less the more it is pushed; the read is branch-free and the draw
+   uniform's window is read before any branch (GEOM-27).
+8. **Felled trees are not drawn.** `FoliageFeature`'s mirror copies only live instances, so a
+   removal (a new generation) respawns its cell without the tree.
+
+**Tests.** `euc_terrain/src/foliage_removal.rs`: `keys_are_the_type_and_ground_position_bits`,
+`the_event_round_trips_in_eighteen_bytes_and_refuses_damage`, `the_event_reflects_and_round_trips`,
+`a_cells_guid_is_derived_and_fixed`. `src/foliage.rs`:
+`removed_instances_keep_their_ids_and_leave_the_live_list`. `euc_terrain_cook/tests/foliage_removal.rs`:
+`a_felled_tree_stays_felled_when_its_cell_reloads`, `removals_survive_a_save_through_cell_deltas`,
+`a_recook_that_renumbers_the_list_removes_the_same_tree`,
+`removals_are_deterministic_and_idempotent` (two worlds, the same events in another order: the
+same live lists and the same delta bytes), `an_untouched_cell_leaves_no_delta`,
+`removal_of_what_is_not_there_changes_nothing`. `euc_terrain_render/src/interaction.rs`:
+`isqrt_is_exact`, `a_stamp_bends_grass_away_from_its_path`, `trails_fade_over_the_decay_time`,
+`a_moving_window_clears_what_enters_and_keeps_what_stays`, `the_stronger_bend_wins`.
+`tests/ground_cover.rs` (GPU): `the_gpu_interaction_field_equals_the_cpu_twin` (a moving window
+and swept stamps over 12 frames, every texel equal), `ground_cover_flattens_where_a_stamp_passes`.
+`tests/foliage.rs`: `a_felled_tree_is_no_longer_drawn`.
+
+**Settings.** `foliage.interaction_window_m` becomes live (16..256 m; the field is always 256²
+texels). `foliage.interaction_decay_s` (new): seconds a full bend takes to straighten, 1..120,
+default 20 (the spec's "decays over ~20 s"), live.
+
+**Done when.** `cargo test -p euc_terrain -p euc_terrain_cook -p euc_terrain_render`;
+`cargo run -p xtask -- ci`.
+
+**Review.** A removal is keyed by type and position, never by index alone; it persists only
+through `euc_world`'s public delta API (no change to `euc_world`, the save code or networking).
+Simulation code (`euc_terrain`) stays deterministic: no hashed containers, wall clock or RNG.
+The field's WGSL is integers only and equals its twin. No crate edge. The ground-cover stages'
+layouts change, so their pipelines (and a cooked PSO payload's ground-cover records) change;
+no material module's hash does.
+
+**Built (review).** As in Change, API and Tests. On lavapipe, the GPU interaction field after 12
+frames of a moving window, a walker and a car swept across it equals `InteractionField` bit for
+bit in all 65,536 texels; a wheel's path lays a meadow's tall blades over so the grass seen from
+above covers more than 15 % more of that side of the screen while the other side stays within
+5 %, and a type with `interaction: 0` is drawn pixel for pixel as before; a felled tree is
+respawned out of its cell's batches (the cell is drawn again with two fewer instances, ids
+unchanged). Through world partition's fake IO with persistence on, a felled tree stays felled
+when its cell unloads and loads again, after a save of every cell delta as bytes into a new
+session, and after a re-cook that inserts a tree first and moves another (the bush, now at the
+next index, is still the one removed); the same events in another order give the same lists and
+the same delta bytes, and a cell nobody touched leaves no delta.
+Provisional on: TERR-09, TERR-18, TERR-21 and TERR-22 (review). Choices the specs leave open,
+made here for a person to confirm:
+- **Removals keyed by type and ground position**, as TERR-08's review asked: `FoliageKey` is the
+  type and the bits of the offset's x and z. The cook's lattice keeps a tree's x and z whatever
+  else changes within reach (its height follows the ground, so height is not in the key); a key
+  that matches nothing is kept and does nothing, never moved to another tree; two hand
+  placements on one spot go together. Not the list's content hash: any edit within reach changes
+  the hash, so every removal in the cell would be lost.
+- **Persistence through the cell delta's `added` entities**, using only `euc_world`'s public
+  API: a cell's removals are a `FoliageRemovals` component on an entity whose guid is
+  `EntityGuid::derive` of a fixed namespace and the cell's bits, adopted by the cell on its
+  first removal. WPART-13 saves it whole, spawns it back before the payload kinds activate, and
+  a save carries it with every other delta; nothing in `euc_world` or the save code changed.
+  `remove_foliage` therefore takes the `Activation` (or a `WorldPartition`'s) alongside the
+  world; the spec's sketch (`Terrain::remove_foliage_instance(id, cmds)`) has no way to reach
+  the cell's delta. A removal in a cell that is not active is refused with nothing changed.
+- **The event** `FoliageRemoved` is plain data: an 18-byte little-endian encoding and a derived
+  `Reflect` pinned to `euc_terrain::FoliageRemoved`, and an `euc_ecs::Event` that
+  `remove_foliage` sends after a removal. It names the cell by x and y (leaf cells of slab 0 are
+  the only ones with foliage) and the key, not the id.
+- **Removed instances keep their ids** in `FoliageInstances` (`is_removed`, `live`); a removal
+  is a new generation, so `FoliageFeature` respawns the cell's batches without it. A felled tree
+  in a dense cell costs a respawn of the cell (about 8,000 instances); a per-instance despawn in
+  geometry's batches would be cheaper.
+- **The interaction field is render-side and integer**: 256² texels of two `i16`s over
+  `foliage.interaction_window_m` (so the texel is 0.25 m at the default, as the spec says),
+  centred on the main view and addressed toroidally, stepped by a compute pass
+  (`foliage.interaction`) whose CPU twin is exact. Not R8G8 as the spec sketches: eight bits
+  cannot decay over 20 s at 60 frames a second (a frame's step is a tenth of a unit), so the
+  field is 256 KB of storage buffer. It is drawing only; nothing in the simulation reads it.
+- **Stamps are segments** from where a foot, body or wheel was to where it is, so a fast wheel
+  leaves an unbroken track; a texel keeps the stronger bend; at most 64 stamps a frame, radius at
+  most 32 texels. Plants bend away from the path, laid up to 80° at full strength, and sway less
+  the more they are pushed.
+- **Stamps and the clock come from the game through `GroundCoverHandle::set_interactions`**: no
+  component in the engine names a character's feet or a vehicle's wheels, and the renderer's
+  prepare has no clock. A frame with no call adds nothing and does not decay; a step is at most
+  a quarter second, so a hitch does not wipe the trails.
+- **`foliage.interaction_decay_s`** (new, 20 s, 1 to 120) is the spec's "decays over ~20 s" as a
+  setting; `GroundCoverTypeDraw::interaction` (1 grass, 0 a stone) is a draw property beside the
+  stiffness, not a `FoliageType` field, as the other draw properties are.
+- **PSO change.** The tuft and mesh stages' group 2 gained the field's buffer and their draw
+  uniform two rows, so their pipelines differ: a cooked PSO payload's
+  `materials.<m>.foliage.ground_cover*` records must be cooked again. No material module's hash
+  changes (nothing in `euc_materials` changed).
+
+Still open:
+- P4m: register `FoliageRemoved` as a reliable server event in the gameplay networking adapter
+  (module spec, Integration points, the replication row), so a server's removals reach clients
+  and a client joining late gets the removals of the cells it loads (they are in the server's
+  cell deltas, which no message carries yet).
+- Not built: the `foliage.remove` agent tool (TERR-12's list), restoring a removed instance (a
+  regrowth mechanic), bending persistent foliage (bushes) in the field, colliders leaving with a
+  felled tree (colliders are not built), a removal recorded for a cell that is not active, and
+  a per-instance despawn instead of respawning the cell.
+- Person check: the removal key (type and the offset's x and z bits) and the derived guid of a
+  cell's removals entity are save-format choices (module spec, Human review: format changes).
+- Person check: the interaction field's cost (`foliage.interaction`, 65,536 invocations and up
+  to 64 stamps each) under the ground-cover budget on reference hardware: not measured.
+- Person check: a look at trails and flattened grass in a lit scene on real hardware (no golden
+  added), and the 80° lay and the response of meshes.
+- Person check: the ground-cover stages' pipelines changed: a game's cooked PSO payload needs a
+  new cook for its Foliage materials' ground-cover records.
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+  cargo-deny and Miri are not installed here.
 
 ### TERR-11 Nav and surface exports
 

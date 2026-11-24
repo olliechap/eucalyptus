@@ -2,13 +2,14 @@
 //! that holds the instances of active cells (TERR-02). What scatters them is the cook
 //! (TERR-08); what draws them is geometry's instancing (TERR-18).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use euc_ecs::Resource;
 use euc_math::{QuantizedQuat, Quat, QuatBits, Vec3};
 use euc_world::CellId;
 
+use crate::foliage_removal::{FoliageKey, FoliageRemoved};
 use crate::{FoliageInstanceId, TerrainError};
 
 /// One tree, bush or rock: 20 bytes in the payload.
@@ -229,7 +230,11 @@ pub struct FoliageInstances {
     cells: BTreeMap<CellId, FoliageCellData>,
     /// Each resident cell's generation ([`FoliageInstances::generation`]).
     generations: BTreeMap<CellId, u64>,
+    /// The removed instances of resident cells, by index (TERR-10). A cell with none has no
+    /// entry.
+    removed: BTreeMap<CellId, BTreeSet<u32>>,
     total: usize,
+    removed_total: usize,
 }
 
 /// The next generation: one counter for the process, so no two lists ever share one.
@@ -238,8 +243,11 @@ static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 impl Resource for FoliageInstances {}
 
 impl FoliageInstances {
-    /// Makes a cell's instances resident and returns the list they replaced, if any.
+    /// Makes a cell's instances resident and returns the list they replaced, if any. The new
+    /// list starts with nothing removed: its removals are applied again by key
+    /// ([`crate::apply_foliage_removals`]), since its indices may not be the old list's.
     pub fn insert(&mut self, data: FoliageCellData) -> Option<FoliageCellData> {
+        self.clear_removed(data.cell);
         self.total += data.instances.len();
         self.generations
             .insert(data.cell, NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
@@ -254,11 +262,19 @@ impl FoliageInstances {
     pub fn remove(&mut self, cell: CellId) -> Option<FoliageCellData> {
         let removed = self.cells.remove(&cell)?;
         self.generations.remove(&cell);
+        self.clear_removed(cell);
         self.total -= removed.instances.len();
         Some(removed)
     }
 
-    /// A resident cell's instances, in id order. Empty for a cell that is not resident.
+    fn clear_removed(&mut self, cell: CellId) {
+        if let Some(set) = self.removed.remove(&cell) {
+            self.removed_total -= set.len();
+        }
+    }
+
+    /// A resident cell's instances, in id order, removed ones included (ids are indices).
+    /// Empty for a cell that is not resident. [`Self::live`] leaves the removed ones out.
     pub fn cell(&self, cell: CellId) -> &[FoliageInstance] {
         self.cells.get(&cell).map_or(&[], |data| &data.instances)
     }
@@ -267,10 +283,72 @@ impl FoliageInstances {
         self.cell(id.cell).get(id.index as usize)
     }
 
-    /// A number that changes whenever `cell`'s list is put in, and that no other list put in
-    /// anywhere in the process has had: a mirror of the instances, such as the foliage render
-    /// feature (TERR-18), compares it to see a list that was replaced. `None` for a cell that is
-    /// not resident.
+    /// Whether the instance `id` was removed (TERR-10). False for an id that is not resident.
+    pub fn is_removed(&self, id: FoliageInstanceId) -> bool {
+        self.removed
+            .get(&id.cell)
+            .is_some_and(|set| set.contains(&id.index))
+    }
+
+    /// A resident cell's instances that are not removed, with their indices, in id order.
+    pub fn live(&self, cell: CellId) -> impl Iterator<Item = (u32, &FoliageInstance)> + '_ {
+        let removed = self.removed.get(&cell);
+        self.cell(cell)
+            .iter()
+            .enumerate()
+            .map(|(index, instance)| (index as u32, instance))
+            .filter(move |(index, _)| !removed.is_some_and(|set| set.contains(index)))
+    }
+
+    /// The indices of `cell`'s instances that `key` names, removed or not, ascending.
+    pub fn find(&self, cell: CellId, key: FoliageKey) -> impl Iterator<Item = u32> + '_ {
+        self.cell(cell)
+            .iter()
+            .enumerate()
+            .filter(move |(_, instance)| key.matches(instance))
+            .map(|(index, _)| index as u32)
+    }
+
+    /// Removes the instances of `cell` that `key` names, keeping their ids, and returns how
+    /// many were not removed before. A removal is a new generation, so a mirror draws the
+    /// cell again without them. This changes only the resident list: [`crate::remove_foliage`]
+    /// also records the removal so it outlives the cell.
+    pub fn mark_removed(&mut self, cell: CellId, key: FoliageKey) -> u32 {
+        let found: Vec<u32> = self.find(cell, key).collect();
+        let set = self.removed.entry(cell).or_default();
+        let mut newly = 0;
+        for index in found {
+            if set.insert(index) {
+                newly += 1;
+            }
+        }
+        if set.is_empty() {
+            self.removed.remove(&cell);
+        }
+        self.removed_total += newly as usize;
+        if newly > 0 {
+            self.generations
+                .insert(cell, NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
+        }
+        newly
+    }
+
+    /// The event that removes the resident instance `id`: its cell and key. `None` for an id
+    /// that is not resident.
+    pub fn removal(&self, id: FoliageInstanceId) -> Option<FoliageRemoved> {
+        let instance = self.instance(id)?;
+        FoliageRemoved::new(id.cell, FoliageKey::of(instance))
+    }
+
+    /// Removed instances over all resident cells.
+    pub fn removed_len(&self) -> usize {
+        self.removed_total
+    }
+
+    /// A number that changes whenever `cell`'s list is put in or an instance of it is removed,
+    /// and that no other list anywhere in the process has had: a mirror of the instances, such
+    /// as the foliage render feature (TERR-18), compares it to see a list that changed. `None`
+    /// for a cell that is not resident.
     pub fn generation(&self, cell: CellId) -> Option<u64> {
         self.generations.get(&cell).copied()
     }
@@ -280,7 +358,7 @@ impl FoliageInstances {
         self.cells.keys().copied()
     }
 
-    /// Instances over all resident cells.
+    /// Instances over all resident cells, removed ones included ([`Self::removed_len`]).
     pub fn len(&self) -> usize {
         self.total
     }
@@ -422,6 +500,52 @@ mod tests {
         assert_eq!(instances.remove(cell()).unwrap().instances.len(), 1);
         assert_eq!(instances.remove(cell()), None);
         assert!(instances.is_empty());
+    }
+
+    #[test]
+    fn removed_instances_keep_their_ids_and_leave_the_live_list() {
+        let mut instances = FoliageInstances::default();
+        instances.insert(data());
+        let first = instances.generation(cell()).unwrap();
+        let id = FoliageInstanceId {
+            cell: cell(),
+            index: 1,
+        };
+        let event = instances.removal(id).unwrap();
+        assert_eq!(event.cell(), cell());
+        assert_eq!(instances.find(cell(), event.key).collect::<Vec<_>>(), [1]);
+        assert_eq!(instances.mark_removed(cell(), event.key), 1);
+        assert!(instances.is_removed(id));
+        assert_eq!(instances.removed_len(), 1);
+        // Ids stay: the third instance is still index 2, and the live list skips index 1.
+        assert_eq!(
+            instances
+                .instance(FoliageInstanceId { index: 2, ..id })
+                .unwrap()
+                .type_index,
+            5
+        );
+        let live: Vec<u32> = instances.live(cell()).map(|(i, _)| i).collect();
+        assert_eq!(live, [0, 2]);
+        // A removal is a new generation; removing it again changes nothing.
+        let second = instances.generation(cell()).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(instances.mark_removed(cell(), event.key), 0);
+        assert_eq!(instances.generation(cell()), Some(second));
+        // A key no instance has removes nothing.
+        let other = FoliageKey {
+            type_index: 9,
+            ..event.key
+        };
+        assert_eq!(instances.mark_removed(cell(), other), 0);
+        // A new list starts whole; so does a cell that left and came back.
+        instances.insert(data());
+        assert!(!instances.is_removed(id));
+        assert_eq!(instances.removed_len(), 0);
+        instances.mark_removed(cell(), event.key);
+        instances.remove(cell());
+        assert_eq!(instances.removed_len(), 0);
+        assert!(!instances.is_removed(id));
     }
 
     #[test]

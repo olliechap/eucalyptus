@@ -287,9 +287,10 @@ impl FoliageFeature {
                     pending.insert(cell, Some((generation, data.clone())));
                     continue;
                 }
+                // Only live instances: a felled tree (TERR-10) is a new generation without it.
                 let data = FoliageCellData {
                     cell,
-                    instances: instances.cell(cell).to_vec(),
+                    instances: instances.live(cell).map(|(_, i)| *i).collect(),
                 };
                 pending.insert(cell, Some((generation, Arc::new(data))));
             }
