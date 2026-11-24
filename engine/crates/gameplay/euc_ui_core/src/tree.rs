@@ -391,6 +391,19 @@ impl UiTree {
         self.reduced_motion
     }
 
+    /// `ui.msdf.min_px`: text at or above this many pixels (font size times the UI scale) is
+    /// drawn from distance-field glyphs where its style says `text-rendering: auto`. Every
+    /// element repaints when it changes.
+    pub fn set_field_min_px(&mut self, px: f32) {
+        let before = self.text.field_min_px();
+        self.text.set_field_min_px(px);
+        if self.text.field_min_px() != before {
+            for n in &mut self.nodes {
+                n.paint_dirty = n.alive;
+            }
+        }
+    }
+
     /// The style a node is painted with now: its style with running transitions applied.
     pub fn shown_style(&self, node: UiNodeId) -> Option<&Style> {
         self.node(node).map(|n| &n.shown)
