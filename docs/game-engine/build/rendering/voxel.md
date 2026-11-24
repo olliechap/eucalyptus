@@ -5,7 +5,7 @@
 | Module spec | [rendering/voxel.md](../../modules/rendering/voxel.md) |
 | Crates | `euc_voxel` (L3) |
 | Level now | v1, with run-time edits and chunked rebuilds in review (VOX-05) |
-| Next level | v2: chunk LODs and texel edits (VOX-07), replicated edits (VOX-08, P4m), the bake processor and agent surface (VOX-06) |
+| Next level | v2: chunk LODs (VOX-07), texel edits (VOX-09), replicated edits (VOX-08, P4m), the bake processor and agent surface (VOX-06) |
 | Checked against | `main` at `7054c5a` |
 
 ## Where the code stands
@@ -29,7 +29,7 @@
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, chunk
   LODs and texel edits, replicated edits, a bake processor, the agent surface.
 
-v2 has no phase. VOX-05 to VOX-07 sit under P4 and VOX-08 under P4m.
+v2 has no phase. VOX-05 to VOX-07 and VOX-09 sit under P4 and VOX-08 under P4m.
 
 ## Work packages
 
@@ -348,18 +348,180 @@ Person check:
 
 **Spec.** Evolution path v2.
 
-### VOX-07 Chunk LODs and texel edits
+### VOX-07 Chunk LODs
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VOX-05 | todo |
+| P4 | M | VOX-05 | doing |
 
-**Scope.** Edited chunks keep distance LODs: a rebuilt chunk rebuilds its `VoxelLod` levels too
-(chunk sides a multiple of the block), and the LOD images go back into the atlas. Edits that
-change texels as well as heights (paint a column, a scorch mark), written into the atlas with
-`Atlas::write_image` and uploaded by rectangle as VOX-04 does, deterministic as VOX-05's.
+**Goal.** An edited chunked field keeps distance LODs. Each chunk is one renderer geometry with
+its own coarse levels (VOX-03's 2x2 and 4x4 blocks, made from the chunk's pixels), so far
+ground draws with a quarter or a sixteenth of the faces; an edit rebuilds every level of the
+chunks it touched in the same frame, within VOX-05's column budget, and writes the levels' new
+texels into the atlas by rectangle, as VOX-04 does for animated tiles. The renderer picks each
+instance's LOD on the GPU, so two neighbouring chunks may draw at any two levels: the meshes
+show no crack between them whatever the pair, and the same edits give the same meshes and atlas
+bytes on every platform.
 
-**Spec.** Evolution path v2; VOX-03, VOX-04 and VOX-05 in this build spec.
+Texel edits (paint a column, a scorch mark), which the outline also held, are their own package
+(VOX-09): they change the edit encoding and what a chunk persists, and plug into the level
+texels this package writes.
+
+**Read first.** Module spec: Implementation status (VOX-03, VOX-05), Performance budgets. This
+build spec: VOX-03, VOX-04, VOX-05 (its Built paragraph). `src/lod.rs` (`VoxelLod`,
+`upload_lods`), `src/chunk.rs` (dirty set, `next_rebuilds`, `ChunkGeometries`), `src/mesh.rs`
+(`window_mesh`, the walls a window owns), `src/atlas.rs` (`write_image`, padding). Renderer:
+`MeshPool::add_geometry` (one to `MAX_LODS` meshes, each with a geometric error), and
+`euc_geometry`'s `pick_lod` / `select_lod` (the LOD is picked per instance from the camera
+distance to its sphere, with no regard to its neighbours).
+
+**Change.** `euc_voxel` only:
+- `src/chunk.rs`: `VoxelChunks` gains LOD levels (`with_lods`, `from_params`, `lod_levels`);
+  with levels each chunk closes on its own (see the seam method below), an edit dirties only its
+  own chunk, and a chunk's rebuild cost counts every level's columns. `ChunkParams` gains
+  `lod_levels`. `ChunkGeometries` holds every chunk as a `VoxelLodGeometry` and gains
+  `replace_lods`; `ChunkSwap::retired` becomes a `VoxelLodGeometry` (it has the same `remove`
+  and `geometry`).
+- `src/chunk_lod.rs` (new): `ChunkLodAtlas` (where each level's image is in the atlas),
+  `ChunkLods` (one chunk's meshes, finest first, and their errors), `LodRebuild`,
+  `VoxelChunks::lod_image_sizes`, `chunk_lods`, `rebuild_lods`.
+- `src/atlas.rs`: `Atlas::write_region` writes part of an image and repeats its edge into the
+  padding where the part reaches it, returning the rectangle to upload.
+- `src/lod.rs`: the upload of meshes with errors is shared with `ChunkGeometries`.
+- `tests/chunk_lods.rs` (new), `tests/gpu.rs` (a LOD swap), `tests/bench_rebuild.rs` (a frame
+  with LODs).
+- `voxel.settings.ron`: `voxel.chunk_lods`. The module spec's Implementation status and a budget
+  row, and `verify/baselines` for it.
+
+`euc_renderer`, `euc_geometry` and every other crate are unchanged.
+
+**Seam method: every chunk level closes on its own (skirts).** Chosen over stitching (transition
+strips between a fine and a coarse neighbour, as Transvoxel or geomipmapping do) because the
+renderer picks LODs per instance on the GPU: the CPU never knows which level a neighbour draws,
+so any stitch would need a mesh per neighbour pair and a CPU LOD pick that agrees with the GPU's
+every frame. A closed chunk needs neither. Each level of a chunk is the chunk's own pixels (or
+blocks) meshed as if everything outside it were a hole, so on every side it stands a wall from
+its column tops down to 0, facing out. Between chunks A and B at any two levels, wherever A's
+column at the side stands above B's, A's outward wall covers the gap, and the other way round,
+so nothing behind shows through; where they stand level the two walls face away from each other
+on one plane, hidden behind the tops and culled from either side. The cost is those hidden walls,
+about a chunk's perimeter of wall runs per level (measured below), and the gain is that a chunk's
+meshes depend on its own pixels only: an edit dirties one chunk, not three, and the levels of a
+chunk are rebuilt together and never wait on a neighbour. VOX-05's shared-wall chunks (no LODs,
+no hidden walls) stay the default with zero levels.
+
+**API.**
+
+```rust
+pub const CHUNK_LODS: &str = "voxel.chunk_lods";
+pub struct ChunkParams { pub chunk_size: u32, pub rebuild_columns: u32, pub lod_levels: u32 }
+// Default: 32, 4096, 2
+
+impl VoxelChunks {
+    /// Levels 1..=lod_levels at blocks 2, 4, 8; the chunk size must divide by the largest.
+    pub fn with_lods(field: HeightField, chunk_size: u32, lod_levels: u32) -> Result<Self, VoxelError>;
+    pub fn from_params(field: HeightField, params: &ChunkParams) -> Result<Self, VoxelError>;
+    pub fn lod_levels(&self) -> u32;
+    /// Columns meshed to rebuild `chunk`: every level's (w / block) * (h / block).
+    pub fn chunk_cost(&self, chunk: ChunkCoord) -> u64;
+    /// Each level's image (ceil(width / block) by ceil(height / block)), to pack in the atlas.
+    pub fn lod_image_sizes(&self) -> Vec<[u32; 2]>;
+    pub fn chunk_lods(&self, chunk: ChunkCoord, atlas: &Atlas, lods: &ChunkLodAtlas,
+        params: &VoxelParams) -> Result<ChunkLods, VoxelError>;            // &self: job-pool safe
+    pub fn rebuild_lods(&mut self, columns: u32, focus: Option<[u32; 2]>, atlas: &mut Atlas,
+        lods: &ChunkLodAtlas, params: &VoxelParams) -> Result<LodRebuild, VoxelError>;
+}
+
+pub struct ChunkLodAtlas { /* the field's UvMap, each level's atlas image */ }
+impl ChunkLodAtlas {
+    pub fn new(atlas: &Atlas, field: UvMap, levels: &[usize], chunks: &VoxelChunks)
+        -> Result<Self, VoxelError>;
+}
+pub struct ChunkLods {
+    pub chunk: ChunkCoord,
+    pub meshes: Vec<MeshData>,      // finest first; stops at the first level with no faces
+    pub errors: Vec<f32>,           // 0, then half a block per level, in metres
+    pub texels: Vec<(usize, [u32; 4], Vec<u8>)>,   // per coarse level: atlas image, rect, RGBA
+}
+pub struct LodRebuild { pub chunks: Vec<ChunkLods>, pub rects: Vec<[u32; 4]> } // rects to upload
+
+impl Atlas {
+    pub fn write_region(&mut self, index: usize, rect: [u32; 4], rgba: &[u8])
+        -> Result<[u32; 4], VoxelError>;
+}
+impl ChunkGeometries {
+    pub fn replace_lods(&mut self, renderer: &mut Renderer, lods: &ChunkLods)
+        -> Result<ChunkSwap, VoxelError>;
+}
+```
+
+**Steps.**
+1. Levels. `with_lods(field, size, n)` (n from 0 to 3, so a geometry holds at most `MAX_LODS`)
+   refuses a chunk size that does not divide by `2^n`. A chunk on the field's east or south
+   border narrower than a level's block has only the levels its sides divide by; its geometry
+   simply has fewer LODs.
+2. Closed chunks. With levels, `chunk_mesh` meshes the chunk's own pixels as a field of their own
+   (the whole of `heightfield_mesh`, positions already at the chunk's corner), and `apply`
+   dirties only the changed pixel's chunk. Level k is `VoxelLod::build` of those pixels at block
+   `2^k`, its colours read from the fine texels in the atlas where the field's `UvMap` places
+   them, meshed at block times the voxel size, sampling the chunk's rectangle of the level's
+   image. Its error is `VoxelLod::error`.
+3. Level texels. The game packs one image per level (`lod_image_sizes`, contents anything) beside
+   the field's image and names them in a `ChunkLodAtlas`. A chunk's level k covers the
+   rectangle at its corner divided by the block in level k's image; `rebuild_lods` writes it
+   with `Atlas::write_region` (padding repeated where the rectangle reaches the image's edge) and
+   returns the rectangles for `Atlas::upload_rects`. On a fresh field, draining the queue fills
+   every level image.
+4. Budget. `next_rebuilds` charges a chunk `chunk_cost`, every level's columns, so the budget
+   in `voxel.rebuild_columns` stays a measure of meshing time and every level of a chunk is
+   rebuilt in the frame that takes it, never a level later. With two levels a 32-pixel chunk
+   costs 1,344 columns (1,024 + 256 + 64), so the default budget takes three a frame.
+5. The renderer side. `ChunkGeometries::replace_lods` uploads a chunk's levels as one geometry
+   (the fine mesh at error 0) and retires the old geometry as `replace` does; a chunk with no
+   faces loses its geometry. Its bounding sphere covers every level, as `add_geometry` makes it.
+
+**Tests.** `tests/chunk_lods.rs`: `mixed_lods_leave_no_crack_at_chunk_sides` (every pair of
+neighbouring chunks at every pair of levels: the walls on their shared side cover, cell by cell,
+the gap between the two sides' columns, and nothing of either chunk lies outside its own
+rectangle), `every_chunk_level_is_closed_and_holds_its_volume` (watertight with bottoms, and the
+volume its columns or blocks hold), `the_fine_level_is_the_chunks_own_field`,
+`an_edit_dirties_only_its_own_chunk_with_lods`,
+`an_edit_rebuilds_every_level_of_its_chunk_in_one_frame`,
+`rebuilt_lods_match_building_from_scratch` (seeded edits rebuilt within a budget against a fresh
+`VoxelChunks` and atlas of the edited field: meshes and atlas bytes equal),
+`the_lod_budget_counts_every_level`, `ragged_border_chunks_keep_the_levels_they_divide_by`,
+`the_same_edits_give_the_same_lods_and_atlas` (a golden hash of every chunk's levels and the
+atlas after 500 seeded edits), `lod_texels_land_in_their_rects_with_padding`,
+`chunk_sizes_that_do_not_divide_are_refused`, `hidden_walls_cost` (the closed chunks' extra quads
+against the shared ones, reported and bounded), the settings test. `tests/gpu.rs`:
+`chunk_lod_geometries_swap_and_free` (skipped without an adapter). `tests/bench_rebuild.rs`:
+`bench_voxel_rebuild_frame_lods`.
+
+**Settings.** `voxel.chunk_lods` (Int 0 to 3, default 2), live through
+`ChunkParams::apply_setting`.
+
+**Done when.** `cargo test -p euc_voxel`, the benches run in release, and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** Nothing in the LOD path reads a clock, an unseeded RNG or a hash map's order; colours
+average in integers. No shader, material or PSO changes. The whole-field mesh and VOX-05's
+shared-wall chunks (zero levels) are unchanged, goldens included. `euc_voxel` gains no
+dependency.
+
+### VOX-09 Texel edits
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VOX-07 | todo |
+
+**Scope.** Edits that change texels as well as heights (paint a column, a scorch mark): a paint
+operation in the edit encoding (a new `MVED` version, the reader still refusing anything else),
+the field's fine texels kept with their base beside the heights so a chunk's paint persists
+through its `ChunkEdits` and cell deltas as VOX-05's heights do, written into the atlas with
+`Atlas::write_region` and uploaded by rectangle, deterministic as VOX-05's, and the chunk's
+levels (VOX-07) re-averaged from the painted texels in the same rebuild.
+
+**Spec.** Evolution path v2; VOX-04, VOX-05 and VOX-07 in this build spec.
 
 ### VOX-08 Replicated voxel edits
 
