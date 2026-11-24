@@ -472,7 +472,8 @@ struct DecalOut {
 @fragment
 fn fs_material_decal(in: DecalVsOut) -> DecalOut {
     let px = vec2<i32>(in.clip.xy);
-    let size = vec2<f32>(textureDimensions(decal_depth));
+    // The render size: the depth may be allocated larger (POST-18).
+    let size = u_view.viewport.xy;
     let d = textureLoad(decal_depth, px, 0);
     let ids = textureLoad(decal_ids, px, 0).x;
     let packed = textureLoad(decal_normal, px, 0);
@@ -610,8 +611,8 @@ fn fwd_scene_view_depth(px: vec2<i32>) -> f32 {
     if (d <= 0.0) {
         return -1.0;
     }
-    let size = vec2<f32>(textureDimensions(fwd_scene_depth));
-    let uv = (vec2<f32>(px) + 0.5) / size;
+    // The render size: the depth may be allocated larger (POST-18).
+    let uv = (vec2<f32>(px) + 0.5) * u_view.viewport.zw;
     let h = u_view.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     return fwd_view_depth(h.xyz / h.w);
 }
@@ -1037,7 +1038,8 @@ fn mat_post_size() -> vec2<f32> {
 
 // The device depth at uv, from the nearest texel: the depth may be at a smaller render size.
 fn mat_post_raw_depth(uv: vec2<f32>) -> f32 {
-    let size = vec2<i32>(textureDimensions(post_depth));
+    // The render size: the depth may be allocated larger (POST-18).
+    let size = vec2<i32>(u_view.viewport.xy);
     let px = clamp(vec2<i32>(floor(uv * vec2<f32>(size))), vec2<i32>(0), size - vec2<i32>(1));
     return textureLoad(post_depth, px, 0);
 }

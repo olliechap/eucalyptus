@@ -1344,14 +1344,13 @@ impl RenderFeature for DeferredFeature {
             (GBUFFER_MOTION, Format::Rg16Float),
             (GBUFFER_IDS, Format::R32Uint),
         ];
+        // Render-size targets: allocated at the view's largest render scale and drawn in a
+        // rectangle of it, so a dynamic-resolution step allocates nothing (POST-18).
         for (name, format) in targets {
-            graph.create_texture(name, GraphTextureDesc::new(w, h, format));
+            graph.create_texture(name, view.render_desc(format));
         }
-        graph.create_texture(
-            GBUFFER_DEPTH,
-            GraphTextureDesc::new(w, h, Format::Depth32Float),
-        );
-        graph.create_texture(SCENE_HDR, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+        graph.create_texture(GBUFFER_DEPTH, view.render_desc(Format::Depth32Float));
+        graph.create_texture(SCENE_HDR, view.render_desc(Format::Rgba16Float));
 
         // The `visbuffer` pipeline draws the opaque scene from ids; the G-buffer pass then only
         // clears, and nothing is drawn late.
@@ -1519,10 +1518,7 @@ impl RenderFeature for DeferredFeature {
         // against the G-buffer depth so only what is seen counts.
         let scene_view = matches!(ctx.debug_view, DebugView::MipLevel | DebugView::Wireframe);
         if scene_view {
-            graph.create_texture(
-                DEBUG_SCENE,
-                GraphTextureDesc::new(w, h, Format::Rgba16Float),
-            );
+            graph.create_texture(DEBUG_SCENE, view.render_desc(Format::Rgba16Float));
             if let Some(bins) = gpu.debug_scene(ctx.debug_view, ctx) {
                 let label = if ctx.debug_view == DebugView::MipLevel {
                     "renderer.mip_level"
@@ -1570,7 +1566,7 @@ impl RenderFeature for DeferredFeature {
         }
         let overdraw = ctx.debug_view == DebugView::Overdraw;
         if overdraw {
-            graph.create_texture(OVERDRAW, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+            graph.create_texture(OVERDRAW, view.render_desc(Format::Rgba16Float));
             graph.add_pass(
                 "renderer.overdraw",
                 InsertionPoint::PostOpaque,

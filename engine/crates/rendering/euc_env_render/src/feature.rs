@@ -1568,7 +1568,15 @@ impl EnvironmentFeature {
         if !matches!(view.projection, Projection::Perspective { .. }) {
             return;
         }
-        let grid = FroxelGrid::for_view(view.width, view.height, frame.slices, frame.far_m);
+        // Over the view's allocation, so a dynamic-resolution step keeps the grid, its textures
+        // and its history; froxels past the render rectangle clamp to its edge (POST-18).
+        let [alloc_w, alloc_h] = view.alloc_size();
+        let grid = FroxelGrid::for_view(
+            alloc_w.max(view.width),
+            alloc_h.max(view.height),
+            frame.slices,
+            frame.far_m,
+        );
         let fog_view = match self.fog_views.get(&view.id) {
             Some(v) if v.grid == grid => v,
             _ => {
@@ -2376,9 +2384,12 @@ impl EnvironmentFeature {
         };
         let cover_map = *cover_map;
         let div = frame.res_div;
+        // Over the view's allocation, so a dynamic-resolution step keeps the targets and the
+        // history; the shaders draw the texels over the render rectangle (POST-18).
+        let [alloc_w, alloc_h] = view.alloc_size();
         let size = [
-            view.width.div_ceil(div).max(1),
-            view.height.div_ceil(div).max(1),
+            alloc_w.max(view.width).div_ceil(div).max(1),
+            alloc_h.max(view.height).div_ceil(div).max(1),
         ];
         let cloud_view = match self.cloud_views.get(&view.id) {
             Some(v) if v.size == size => v,

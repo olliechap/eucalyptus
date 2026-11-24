@@ -100,6 +100,7 @@ struct CullParams {
     flags: u32,
     hzb_mips: u32,
     threshold_px: f32,
+    // Unread since POST-18: the occlusion test maps NDC with `u_view`'s render sizes.
     hzb_width: f32,
     hzb_height: f32,
     // Records each group of `vis_clusters` holds.
@@ -221,12 +222,13 @@ fn corner(c: vec3<f32>, r: f32, i: u32) -> vec3<f32> {
 
 // True when the sphere is behind last frame's depth everywhere it covered.
 fn occluded(c: vec3<f32>, r: f32) -> bool {
-    return occluded_in(c, r, u_view.prev_view_proj);
+    return occluded_in(c, r, u_view.prev_view_proj, u_view.prev_viewport.xy);
 }
 
 // True when the sphere, projected with `view_proj`, is behind the bound HZB everywhere it
-// covers.
-fn occluded_in(c: vec3<f32>, r: f32, view_proj: mat4x4<f32>) -> bool {
+// covers. `size` is the render size the HZB was built at: its texels are that frame's pixels,
+// from the top left of a pyramid that may be allocated larger (POST-18).
+fn occluded_in(c: vec3<f32>, r: f32, view_proj: mat4x4<f32>, size: vec2<f32>) -> bool {
     let to_cam = u_view.camera_pos.xyz - c;
     let dist = length(to_cam);
     var unsure = dist <= r;
@@ -243,7 +245,6 @@ fn occluded_in(c: vec3<f32>, r: f32, view_proj: mat4x4<f32>) -> bool {
     unsure = unsure || near_clip.w <= 1e-4;
     // Partly outside the HZB's screen there is no depth to test against.
     unsure = unsure || lo.x < -1.0 || lo.y < -1.0 || hi.x > 1.0 || hi.y > 1.0;
-    let size = vec2<f32>(params.hzb_width, params.hzb_height);
     let px_lo = clamp(vec2<f32>(lo.x * 0.5 + 0.5, 0.5 - hi.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0)) * size;
     let px_hi = clamp(vec2<f32>(hi.x * 0.5 + 0.5, 0.5 - lo.y * 0.5), vec2<f32>(0.0), vec2<f32>(1.0)) * size;
     let extent = max(px_hi.x - px_lo.x, px_hi.y - px_lo.y);
@@ -458,7 +459,7 @@ fn cull_late(@builtin(global_invocation_id) gid: vec3<u32>) {
     let slot = word & 0x0fffffffu;
     let lod = word >> 28u;
     let sphere = instance_sphere(slot);
-    if (occluded_in(sphere.xyz, sphere.w, u_view.view_proj)) {
+    if (occluded_in(sphere.xyz, sphere.w, u_view.view_proj, u_view.viewport.xy)) {
         return;
     }
     let info = instance_info(slot);
@@ -1306,11 +1307,10 @@ impl RenderFeature for CullingFeature {
         let mut vis_targets: Option<VisTargets> = None;
         let depth_size = graph
             .texture(GBUFFER_DEPTH)
-            .and_then(|t| graph.texture_desc(t))
-            .map(|d| (d.width, d.height));
+            .and_then(|t| graph.texture_desc(t));
         // Under `visbuffer` without the record-writing cull, the meshlet ids alone would hide
         // every other instance: leave the visibility buffer to the renderer's raster then.
-        if let Some((w, h)) = depth_size
+        if let Some(depth_desc) = depth_size
             && (vis_mode || (meshlet_items > 0 && !visbuffer_active(ctx)))
         {
             let records = if vis_mode {
@@ -1331,7 +1331,16 @@ impl RenderFeature for CullingFeature {
             if let Some(targets) = vis_targets {
                 graph.import_buffer(VIS_CLUSTERS, targets.clusters, AccessScope::SHADER_READ);
                 graph.import_buffer(VIS_DRAWS, targets.draws, AccessScope::SHADER_READ);
-                graph.create_texture(VIS_IDS, GraphTextureDesc::new(w, h, Format::R32Uint));
+                // The depth's allocation and rectangle (POST-18).
+                graph.create_texture(
+                    VIS_IDS,
+                    GraphTextureDesc {
+                        format: Format::R32Uint,
+                        mips: 1,
+                        layers: 1,
+                        ..depth_desc
+                    },
+                );
             }
         }
         let vis_capacity = vis_targets.map_or(0, |t| t.capacity);
@@ -1369,12 +1378,18 @@ impl RenderFeature for CullingFeature {
             }
         }
         let Some(gpu) = &self.gpu else { return };
-        let mips = TextureDesc::full_mip_count(view.width, view.height);
+        // The pyramid covers the view's allocation (POST-18): a dynamic-resolution step keeps
+        // it, and the depth past the render rectangle is cleared to the far plane, so the texels
+        // there never hide anything. The tests map NDC with the render size of the frame that
+        // built the pyramid (`u_view.prev_viewport` for last frame's).
+        let [alloc_w, alloc_h] = view.alloc_size().map(|n| n.max(1));
+        let (alloc_w, alloc_h) = (alloc_w.max(view.width), alloc_h.max(view.height));
+        let mips = TextureDesc::full_mip_count(alloc_w, alloc_h);
         let hzb = (!shadow && self.occlusion).then(|| {
             graph.history_texture(
                 view.id,
                 HZB,
-                GraphTextureDesc::new(view.width, view.height, Format::R32Float).with_mips(mips),
+                GraphTextureDesc::new(alloc_w, alloc_h, Format::R32Float).with_mips(mips),
             )
         });
         let (cull, cull_layout, dummy) = (gpu.cull, gpu.cull_layout, gpu.dummy_hzb);
@@ -1606,8 +1621,8 @@ impl RenderFeature for CullingFeature {
             copy_layout: gpu.hzb_layout_copy,
             reduce_layout: gpu.hzb_layout_reduce,
             target: hzb.current,
-            width,
-            height,
+            width: alloc_w,
+            height: alloc_h,
             mips: mips as u32,
         };
         if two_pass {

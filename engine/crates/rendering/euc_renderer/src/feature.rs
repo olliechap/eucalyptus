@@ -270,6 +270,15 @@ pub trait RenderFeature: Send {
         None
     }
 
+    /// The largest render scale `view` may take while this feature sets it, in (0, 1], asked
+    /// with [`RenderFeature::render_scale`] (same feature, same frame). Render-size textures
+    /// are allocated at that scale ([`View::render_desc`]) and the frame draws in a rectangle
+    /// of them, so a scale that changes every frame (dynamic resolution) allocates nothing. No
+    /// answer allocates at this frame's render size.
+    fn max_render_scale(&mut self, _view: &View, _frame: u64) -> Option<f32> {
+        None
+    }
+
     /// True while the feature reads [`PrepareContext::gpu_frame`] (dynamic resolution): the
     /// renderer then stamps the start and end of every frame's submission. Asked once a frame.
     fn wants_gpu_frame_time(&self) -> bool {

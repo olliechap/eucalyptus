@@ -444,6 +444,7 @@ struct CullParams {
     flags: u32,
     hzb_mips: u32,
     threshold_px: f32,
+    // Unread since POST-18: the occlusion test maps NDC with `u_view`'s render sizes.
     hzb_width: f32,
     hzb_height: f32,
     // Instance entries in `items`.
@@ -1010,7 +1011,10 @@ impl MeshletPath {
         let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
         let (item_count, instance_count) = (self.item_count, self.instance_count);
         let dispatch = meshlet_dispatch(item_count, self.dispatch_limit);
-        let mips = TextureDesc::full_mip_count(view.width, view.height) as u32;
+        // The HZB's mips: it covers the view's allocation (POST-18).
+        let [alloc_w, alloc_h] = view.alloc_size().map(|n| n.max(1));
+        let mips =
+            TextureDesc::full_mip_count(alloc_w.max(view.width), alloc_h.max(view.height)) as u32;
         let (hzb_width, hzb_height) = (view.width, view.height);
         graph.add_pass(
             "geometry.meshlet_cull",

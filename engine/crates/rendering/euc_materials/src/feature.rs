@@ -509,16 +509,17 @@ impl MaterialFeature {
         else {
             return;
         };
-        let (w, h) = (size.width, size.height);
+        // The G-buffer's allocation and the rectangle drawn in it (POST-18).
+        let [w, h] = size.drawn_size();
+        let like_gbuffer = |format: Format| GraphTextureDesc {
+            format,
+            mips: 1,
+            layers: 1,
+            ..size
+        };
         let needs_merge = runs.iter().any(|r| r.needs_merge);
-        graph.create_texture(
-            DECAL_NORMAL,
-            GraphTextureDesc::new(w, h, Format::Rgba16Float),
-        );
-        graph.create_texture(
-            DECAL_SURFACE,
-            GraphTextureDesc::new(w, h, Format::Rgba8Unorm),
-        );
+        graph.create_texture(DECAL_NORMAL, like_gbuffer(Format::Rgba16Float));
+        graph.create_texture(DECAL_SURFACE, like_gbuffer(Format::Rgba8Unorm));
         let scene_group = ctx.scene_group;
         graph.add_pass(
             DECAL_PASS,
@@ -587,10 +588,7 @@ impl MaterialFeature {
         if !needs_merge {
             return;
         }
-        graph.create_texture(
-            DECAL_NORMAL_SRC,
-            GraphTextureDesc::new(w, h, Format::Rgba16Float),
-        );
+        graph.create_texture(DECAL_NORMAL_SRC, like_gbuffer(Format::Rgba16Float));
         graph.add_pass(
             DECAL_COPY_PASS,
             InsertionPoint::MaterialResolve,

@@ -1016,6 +1016,7 @@ struct ImpCullParams {
     hzb_mips: u32,
     // Threads in a dispatch row.
     row: u32,
+    // Unread since POST-18: the occlusion test maps NDC with `u_view`'s render sizes.
     hzb_width: f32,
     hzb_height: f32,
     kinds: u32,
