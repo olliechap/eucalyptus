@@ -145,7 +145,9 @@ struct Shared {
     stack: PostStack,
     reset_all: bool,
     captures: Vec<Stage>,
-    captured: HashMap<(ViewId, Stage), Texture>,
+    /// Each captured stage's copy, and the rectangle of it the last frame drew (a render-size
+    /// stage under dynamic resolution draws only part of its texture, POST-18).
+    captured: HashMap<(ViewId, Stage), (Texture, [u32; 2])>,
     exposure: HashMap<ViewId, Buffer>,
     /// A lens dirt mask to upload before the next frame: width, height and one byte a texel.
     dirt: Option<(u32, u32, Vec<u8>)>,
@@ -311,15 +313,16 @@ impl PostHandle {
         view: ViewId,
         stage: Stage,
     ) -> Result<TextureData, PostError> {
-        let texture = self
+        let (texture, [w, h]) = self
             .lock()
             .captured
             .get(&(view, stage))
             .copied()
             .ok_or_else(|| PostError::Capture(format!("{stage:?} was not captured")))?;
-        device
+        let data = device
             .read_texture(texture, 0, 0)
-            .map_err(|e| PostError::Capture(e.to_string()))
+            .map_err(|e| PostError::Capture(e.to_string()))?;
+        Ok(crop(data, w, h))
     }
 
     /// The view's exposure after the last frame. Waits for the GPU.
@@ -1376,6 +1379,22 @@ impl RenderFeature for PostFeature {
         (scale < 1.0 && matches!(view.kind, ViewKind::Main | ViewKind::Editor)).then_some(scale)
     }
 
+    /// While dynamic resolution is on, the highest scale it may pick, so render-size targets
+    /// are allocated once at that size and a step only changes the drawn rectangle (POST-18).
+    /// A fixed `r.post.scale` allocates at its own size, as without this.
+    fn max_render_scale(&mut self, view: &View, _frame: u64) -> Option<f32> {
+        let s = self.shared.lock();
+        if !s.stack.drs.enabled || !matches!(view.kind, ViewKind::Main | ViewKind::Editor) {
+            return None;
+        }
+        let caps = s.selected_caps();
+        let (_, max) = s.stack.drs.bounds();
+        Some(
+            max.clamp(caps.min_scale, caps.max_scale.max(caps.min_scale))
+                .min(1.0),
+        )
+    }
+
     /// Dynamic resolution reads the renderer's whole-frame GPU time while it is on.
     fn wants_gpu_frame_time(&self) -> bool {
         self.shared.lock().stack.drs.enabled
@@ -1645,20 +1664,22 @@ impl RenderFeature for PostFeature {
         let mut color_source = SCENE_HDR.to_string();
         if temporal {
             // At the output size, or at the render size before a spatial plugin.
-            let (tw, th) = if taa_at_render { (w, h) } else { (ow, oh) };
-            let desc = GraphTextureDesc::new(tw, th, Format::Rgba16Float);
-            let history = graph.history_texture(view.id, TAA_HISTORY, desc);
-            let depth_history = graph.history_texture(
-                view.id,
-                TAA_DEPTH,
-                GraphTextureDesc::new(tw, th, Format::R32Float),
-            );
+            // At the render size it is a render-size texture: allocated at the view's largest
+            // render scale, so dynamic resolution keeps it (POST-18).
+            let hist_desc = |format| {
+                if taa_at_render {
+                    view.render_desc(format)
+                } else {
+                    GraphTextureDesc::new(ow, oh, format)
+                }
+            };
+            let history =
+                graph.history_texture(view.id, TAA_HISTORY, hist_desc(Format::Rgba16Float));
+            let depth_history =
+                graph.history_texture(view.id, TAA_DEPTH, hist_desc(Format::R32Float));
             // The thin-feature lock, at native resolution and under render scale (POST-14).
-            let lock_history = graph.history_texture(
-                view.id,
-                TAA_LOCK,
-                GraphTextureDesc::new(tw, th, Format::Rgba16Float),
-            );
+            let lock_history =
+                graph.history_texture(view.id, TAA_LOCK, hist_desc(Format::Rgba16Float));
             let taa_pipe = gpu.taa;
             let (taa_layout, dummy) = (gpu.taa_layout, gpu.dummy);
             let t = timer.clone();
@@ -2290,27 +2311,36 @@ impl RenderFeature for PostFeature {
             InsertionPoint::Post,
             PassKind::Copy,
             move |pass| {
-                let sources: Vec<(Stage, Option<GraphTexture>)> = names
+                // A render-size stage is copied from the rectangle drawn this frame (POST-18).
+                let sources: Vec<(Stage, Option<GraphTexture>, Option<[u32; 2]>)> = names
                     .iter()
                     .map(|(stage, name)| {
+                        let texture = pass.texture(name);
+                        let drawn = texture
+                            .and_then(|t| pass.texture_desc(t))
+                            .map(|d| d.drawn_size());
                         (
                             *stage,
-                            pass.texture(name)
-                                .map(|t| pass.read_texture(t, TextureRead::Copy)),
+                            texture.map(|t| pass.read_texture(t, TextureRead::Copy)),
+                            drawn,
                         )
                     })
                     .collect();
                 pass.side_effect();
                 Box::new(move |ctx| {
-                    for (stage, source) in sources {
+                    for (stage, source, drawn) in sources {
                         let Some(src) = source.and_then(|t| ctx.texture(t)) else {
                             continue;
                         };
                         let Some(desc) = ctx.device.texture_desc(src) else {
                             continue;
                         };
+                        // The copy is as large as the source, so a dynamic-resolution step
+                        // allocates nothing; the drawn rectangle is copied and read back.
+                        let [w, h] = drawn.unwrap_or([desc.extent[0], desc.extent[1]]);
+                        let [w, h] = [w.min(desc.extent[0]), h.min(desc.extent[1])];
                         let mut s = shared.lock();
-                        let existing = s.captured.get(&(view_id, stage)).copied();
+                        let existing = s.captured.get(&(view_id, stage)).map(|c| c.0);
                         let target = match existing {
                             Some(t)
                                 if ctx.device.texture_desc(t).is_some_and(|d| {
@@ -2333,12 +2363,12 @@ impl RenderFeature for PostFeature {
                                 let Ok(t) = ctx.device.create_texture(&copy) else {
                                     continue;
                                 };
-                                s.captured.insert((view_id, stage), t);
                                 t
                             }
                         };
+                        s.captured.insert((view_id, stage), (target, [w, h]));
                         drop(s);
-                        let region = TextureRegion::full(desc.extent[0], desc.extent[1]);
+                        let region = TextureRegion::full(w, h);
                         ctx.encoder.copy_texture(src, &region, target, &region);
                     }
                 })
@@ -2365,5 +2395,28 @@ impl RenderFeature for PostFeature {
             ("post.lut_bakes", stats.lut_bakes),
             ("post.bloom_levels", u64::from(stats.bloom_levels)),
         ]
+    }
+}
+
+/// The top-left `width` by `height` texels of a read-back texture.
+fn crop(data: TextureData, width: u32, height: u32) -> TextureData {
+    if (width, height) == (data.width, data.height) || data.width == 0 || data.height == 0 {
+        return data;
+    }
+    let (width, height) = (width.min(data.width), height.min(data.height));
+    let texel = data.bytes.len() / (data.width as usize * data.height as usize);
+    let row = data.width as usize * texel;
+    let bytes = data
+        .bytes
+        .chunks_exact(row)
+        .take(height as usize)
+        .flat_map(|r| &r[..width as usize * texel])
+        .copied()
+        .collect();
+    TextureData {
+        width,
+        height,
+        bytes,
+        ..data
     }
 }

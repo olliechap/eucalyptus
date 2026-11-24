@@ -947,6 +947,23 @@ pub struct SceneQuery {
     pub(crate) batch_bucket: usize,
 }
 
+/// A shape built once for repeated sweeps ([`SceneQuery::sweep_statics`]).
+#[derive(Clone)]
+pub struct SweepShape(SharedShape);
+
+impl std::fmt::Debug for SweepShape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SweepShape").finish_non_exhaustive()
+    }
+}
+
+impl SweepShape {
+    /// Builds `shape` once; refuses a shape with a non-positive or non-finite size.
+    pub fn new(shape: &ShapeRef) -> Result<Self, PhysicsError> {
+        crate::convert::shared_shape(shape).map(Self)
+    }
+}
+
 /// Options for crate-internal sweeps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SweepOptions {
@@ -955,6 +972,8 @@ pub(crate) struct SweepOptions {
     pub skin: f32,
     /// When false, a start in contact that moves away (or along) the surface is not a hit.
     pub stop_at_penetration: bool,
+    /// Only static colliders (NETC-46's extrapolation sweep).
+    pub statics_only: bool,
 }
 
 impl Default for SweepOptions {
@@ -962,6 +981,7 @@ impl Default for SweepOptions {
         Self {
             skin: 0.0,
             stop_at_penetration: true,
+            statics_only: false,
         }
     }
 }
@@ -1231,6 +1251,37 @@ impl SceneQuery {
         .flatten()
     }
 
+    /// Moves a shape built once ([`SweepShape`]) from `from` along `dir` up to `dist` against
+    /// static colliders only, and reports the first hit (NETC-46: a remote entity's
+    /// extrapolation stops short of level geometry). A start in contact that moves away from or
+    /// along the surface is not a hit, so a shape resting on the ground slides over it.
+    /// Allocates nothing.
+    pub fn sweep_statics(
+        &self,
+        shape: &SweepShape,
+        from: WorldPos,
+        rot: Quat,
+        dir: Vec3,
+        dist: f32,
+        filter: &QueryFilter,
+    ) -> Option<SweepHit> {
+        self.sweep_shape(
+            &*shape.0,
+            from,
+            rot,
+            dir,
+            dist,
+            filter,
+            SweepOptions {
+                statics_only: true,
+                stop_at_penetration: false,
+                ..SweepOptions::default()
+            },
+        )
+        .ok()
+        .flatten()
+    }
+
     /// Like [`Self::sweep`] for a shape built once by the caller, with a skin distance.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn sweep_shape(
@@ -1272,7 +1323,13 @@ impl SceneQuery {
             compute_impact_geometry_on_penetration: true,
         };
         let mut best: Option<(f32, ColliderHandle, SweepHit)> = None;
-        for tree in self.trees() {
+        let trees = self.trees();
+        let trees = if options.statics_only {
+            &trees[..1]
+        } else {
+            &trees[..]
+        };
+        for tree in trees {
             for e in tree.by_aabb(&swept) {
                 if !filter.passes(e) {
                     continue;

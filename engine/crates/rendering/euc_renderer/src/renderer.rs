@@ -135,6 +135,8 @@ struct Camera {
     rotation: Quat,
     projection: Projection,
     size: (u32, u32),
+    /// The render size the view was drawn at.
+    render: [u32; 2],
 }
 
 /// The renderer.
@@ -675,17 +677,28 @@ impl Renderer {
         for view in &mut views {
             let frame = self.frame;
             (view.output_width, view.output_height) = (view.width.max(1), view.height.max(1));
+            let usable = |scale: f32| scale.is_finite() && scale > 0.0;
+            let mut alloc = None;
             if view.kind != ViewKind::Shadow
-                && let Some(scale) = self
+                && let Some((index, scale)) = self
                     .features
                     .iter_mut()
-                    .filter(|slot| slot.enabled)
-                    .find_map(|slot| slot.feature.render_scale(view, frame))
-                && scale.is_finite()
-                && scale > 0.0
+                    .enumerate()
+                    .filter(|(_, slot)| slot.enabled)
+                    .find_map(|(i, slot)| slot.feature.render_scale(view, frame).map(|s| (i, s)))
+                && usable(scale)
             {
-                [view.width, view.height] = scaled_size(view.output_size(), scale.min(1.0));
+                let output = view.output_size();
+                [view.width, view.height] = scaled_size(output, scale.min(1.0));
+                // Render-size targets at the largest scale this feature may pick (POST-18).
+                alloc = self.features[index]
+                    .feature
+                    .max_render_scale(view, frame)
+                    .filter(|max| usable(*max))
+                    .map(|max| scaled_size(output, max.min(1.0)));
             }
+            let [aw, ah] = alloc.unwrap_or([view.width, view.height]);
+            (view.alloc_width, view.alloc_height) = (aw.max(view.width), ah.max(view.height));
             if let Some(jitter) = self
                 .features
                 .iter_mut()
@@ -726,6 +739,11 @@ impl Renderer {
                 input.time,
                 self.settings.debug_view.code(),
             );
+            // Last frame's render rectangle, for render-size histories (POST-18).
+            let uniforms = match self.previous_cameras.get(&view.id) {
+                Some(camera) => uniforms.with_prev_viewport(camera.render),
+                None => uniforms,
+            };
             device.write_buffer(buffer, 0, &uniforms.to_bytes())?;
             view_buffers.push((view.id, buffer));
         }
@@ -913,6 +931,7 @@ impl Renderer {
                     rotation: view.rotation,
                     projection: view.projection,
                     size: (view.output_width, view.output_height),
+                    render: [view.width, view.height],
                 },
             );
         }
@@ -978,6 +997,11 @@ impl Renderer {
     /// The view uniform layout (group 0).
     pub fn view_layout(&self) -> BindGroupLayout {
         self.view_layout
+    }
+
+    /// The graph's transient and history pool: how many textures and buffers it has made.
+    pub fn pool(&self) -> &ResourcePool {
+        &self.pool
     }
 
     /// Drops history textures (camera cut).

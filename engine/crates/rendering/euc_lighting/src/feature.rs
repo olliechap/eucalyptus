@@ -96,8 +96,9 @@ const TEXTURE_CUBE: BindingType = BindingType::SampledTexture {
 
 /// Bytes of the lighting uniform block (`Lighting` in the shaders).
 const UNIFORM_SIZE: u64 = 848;
-/// Stride of per-layer view uniforms in the shadow view buffer.
-const VIEW_SLOT: u64 = 512;
+/// Stride of per-layer view uniforms in the shadow view buffer: the block rounded up to the
+/// 256-byte dynamic offset alignment.
+const VIEW_SLOT: u64 = ViewUniforms::SIZE.div_ceil(256) * 256;
 /// How far behind each cascade the sun's eye sits, so casters outside the slice still cast.
 const PULLBACK_M: f32 = 100.0;
 /// Screen-space GI ray length and assumed surface thickness.
@@ -1757,7 +1758,10 @@ impl LightingFeature {
         state.last_frame = ctx.frame;
 
         // Froxel buffers.
-        let grid = ClusterGrid::for_view(&config, w, h);
+        // Over the allocation, so a dynamic-resolution step keeps the grid and its buffers;
+        // froxels past the render rectangle collapse onto its edge (POST-18).
+        let [aw, ah] = view.alloc_size();
+        let grid = ClusterGrid::for_view(&config, aw.max(w), ah.max(h));
         let max_per = settings.max_per_froxel.clamp(1, 1024);
         let capacity = (grid.len() as u64 * max_per as u64).clamp(1, MAX_INDEX_ENTRIES);
         let storage = BufferUsage::STORAGE | BufferUsage::COPY_DST | BufferUsage::COPY_SRC;
@@ -2354,7 +2358,7 @@ impl LightingFeature {
         let local_view = state.local.filter(|_| !local.is_empty());
 
         // 3. Linear depth.
-        graph.create_texture(LINEAR_DEPTH, GraphTextureDesc::new(w, h, Format::R32Float));
+        graph.create_texture(LINEAR_DEPTH, view.render_desc(Format::R32Float));
         let timer = self.timer.clone();
         graph.add_pass(
             "lighting.prepare",
@@ -2382,16 +2386,12 @@ impl LightingFeature {
 
         let denoise = ao_on || gi_screen || ssr_on;
         if denoise {
-            graph.history_texture(
-                view.id,
-                DEPTH_HISTORY,
-                GraphTextureDesc::new(w, h, Format::R32Float),
-            );
+            graph.history_texture(view.id, DEPTH_HISTORY, view.render_desc(Format::R32Float));
         }
 
         // 4. GTAO.
         if ao_on {
-            graph.create_texture(AO_RAW, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+            graph.create_texture(AO_RAW, view.render_desc(Format::Rgba16Float));
             let timer = self.timer.clone();
             graph.add_pass(
                 "lighting.gtao",
@@ -2441,16 +2441,12 @@ impl LightingFeature {
 
         // Last frame's lit HDR, which SSGI and SSR read.
         let hdr_history = (gi_screen || ssr_on).then(|| {
-            graph.history_texture(
-                view.id,
-                HDR_HISTORY,
-                GraphTextureDesc::new(w, h, Format::Rgba16Float),
-            )
+            graph.history_texture(view.id, HDR_HISTORY, view.render_desc(Format::Rgba16Float))
         });
 
         // 5. Screen-space GI.
         if let Some(hdr_history) = hdr_history.filter(|_| gi_screen) {
-            graph.create_texture(GI_RAW, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+            graph.create_texture(GI_RAW, view.render_desc(Format::Rgba16Float));
             let timer = self.timer.clone();
             graph.add_pass(
                 "lighting.ssgi",
@@ -2520,7 +2516,7 @@ impl LightingFeature {
 
         // 6. Screen-space reflections.
         if let Some(hdr_history) = hdr_history.filter(|_| ssr_on) {
-            graph.create_texture(SSR_TRACE, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+            graph.create_texture(SSR_TRACE, view.render_desc(Format::Rgba16Float));
             add_ssr_pass(
                 graph,
                 SsrPass {
@@ -2553,7 +2549,7 @@ impl LightingFeature {
         }
 
         // 7. The resolve.
-        graph.create_texture(GI_SOURCE, GraphTextureDesc::new(w, h, Format::Rgba16Float));
+        graph.create_texture(GI_SOURCE, view.render_desc(Format::Rgba16Float));
         let timer = self.timer.clone();
         let dummy = gpu.dummy_color;
         let cascade_view = cascade_view
@@ -2843,6 +2839,15 @@ impl LightingFeature {
                     if desc.format.is_depth() {
                         continue;
                     }
+                    // The rectangle drawn this frame, not the allocation (POST-18).
+                    let [cw, ch] = desc.drawn_size();
+                    let desc = GraphTextureDesc {
+                        width: cw,
+                        height: ch,
+                        mips: 1,
+                        viewport: None,
+                        ..desc
+                    };
                     let key = (view.id, name.clone());
                     let existing = s.captured.get(&key).copied();
                     let texture = match existing {

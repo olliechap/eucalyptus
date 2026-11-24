@@ -48,8 +48,39 @@ struct ViewUniforms {
     planes: array<vec4<f32>, 6>,
     // (output width, output height, render / output per axis)
     output: vec4<f32>,
+    // (allocation width, allocation height, render / allocation per axis): render-size textures
+    // are allocated at the allocation size and drawn in the top-left render rectangle, so a
+    // render-rectangle UV is `uv * alloc.zw` in the texture (POST-18)
+    alloc: vec4<f32>,
+    // last frame's render size and its reciprocal, for reading render-size histories
+    prev_viewport: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u_view: ViewUniforms;
+
+// The texel of a pixel position in a render-size texture, clamped to the render rectangle.
+fn render_texel(px: vec2<f32>) -> vec2<i32> {
+    return clamp(vec2<i32>(floor(px)), vec2<i32>(0), vec2<i32>(u_view.viewport.xy) - vec2<i32>(1));
+}
+
+// The texel of last frame's render-rectangle UV `uv` in a render-size history, clamped to last
+// frame's rectangle.
+fn prev_render_texel(uv: vec2<f32>) -> vec2<i32> {
+    let size = u_view.prev_viewport.xy;
+    return clamp(vec2<i32>(floor(uv * size)), vec2<i32>(0), vec2<i32>(size) - vec2<i32>(1));
+}
+
+// A render-rectangle UV as a UV of a render-size texture, kept half a texel inside the
+// rectangle so a bilinear read never blends in texels past it.
+fn render_uv(uv: vec2<f32>) -> vec2<f32> {
+    let half = 0.5 * u_view.viewport.zw;
+    return clamp(uv, half, vec2<f32>(1.0) - half) * u_view.alloc.zw;
+}
+
+// The same for last frame's rectangle in a render-size history.
+fn prev_render_uv(uv: vec2<f32>) -> vec2<f32> {
+    let half = 0.5 * u_view.prev_viewport.zw;
+    return clamp(uv, half, vec2<f32>(1.0) - half) * u_view.prev_viewport.xy / u_view.alloc.xy;
+}
 "#;
 
 /// Group 1: the GPU scene ([`crate::scene`]), plus helpers for transforms and skinning.

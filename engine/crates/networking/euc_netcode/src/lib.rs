@@ -253,6 +253,7 @@ mod input;
 mod interp;
 mod lagcomp;
 mod limits;
+mod linger;
 mod plugin;
 mod predict;
 mod press;
@@ -294,21 +295,32 @@ pub use record::{FireBucket, ServerMotion, ServerRecord, FIRE_SLACK_S};
 pub mod __private {
     pub use euc_math::{Quat, WorldPos};
 }
+/// What replication's `SinkRemoval::Despawned` reaches in netcode's sinks, for tests that have
+/// no replication client.
+#[doc(hidden)]
+pub mod __test {
+    pub use crate::linger::on_despawned;
+}
 pub use input::{
     decode_input_message, decode_input_message_with_views, view_lag, FrameExtra, InputHistory,
     InputSender, SendOutcome, CLAIM_REDUNDANCY, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES,
     MAX_VIEW_LAG, VIEW_LAG_STEPS_PER_TICK,
 };
 pub use interp::{
-    drawn_or, hermite, lerp_angle, lerp_phase, Blend, Drawn, Interpolated, InterpolatedPose,
-    InterpolationBuffer, InterpolationClock, InterpolationConfig, InterpolationStats, Sampled,
-    INTERPOLATION_STATES,
+    buffer_states, drawn_or, hermite, lerp_angle, lerp_phase, Blend, Drawn, ExtrapolationCaps,
+    InterpClass, InterpOptions, Interpolated, InterpolatedPose, InterpolationBuffer,
+    InterpolationClock, InterpolationConfig, InterpolationStats, Sampled, EXTRAPOLATION_BLEND_S,
+    INTERPOLATION_STATES, MAX_DELAY_MULTIPLIER, MAX_EXTRAPOLATION_SWEEPS, MAX_INTERPOLATION_STATES,
 };
 pub use lagcomp::{
     ConnectionViewStats, CoverViews, HitRejectReason, HitResolved, HitTrace, HitVerdict,
     LagCompensationConfig, LagCompensationStats, LagCompensator, LateClaimCounts, LateClaimFate,
     ShotView, UnclaimedShot, VerdictCounts, ViewCheck, ViewMeasure, LATE_DELAY_BUCKETS,
     VIEW_WARMUP_SAMPLES,
+};
+pub use linger::{
+    clear_afterimages, AfterimageStats, Afterimages, Lingering, RenderDespawn, MAX_AFTERIMAGES,
+    RENDER_DESPAWN_INBOX_CAP,
 };
 pub use plugin::{
     InputRequest, InputSource, NetcodeClient, NetcodeClientPlugin, NetcodeConfig, NetcodeServer,

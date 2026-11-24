@@ -217,10 +217,14 @@ fn fog_reproject(clip: vec4<f32>) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let tile = fog.frame.y;
-    let px = (clip.x / w * 0.5 + 0.5) * u_view.viewport.x;
-    let py = (0.5 - clip.y / w * 0.5) * u_view.viewport.y;
+    // Last frame's render size: the grid covers the allocation, and last frame's froxels are
+    // those of its own rectangle (POST-18).
+    let size = u_view.prev_viewport.xy;
+    let px = (clip.x / w * 0.5 + 0.5) * size.x;
+    let py = (0.5 - clip.y / w * 0.5) * size.y;
     let f = vec3<f32>(px / tile - 0.5, py / tile - 0.5, fog_slice_of(w) - 0.5);
-    let top = vec3<f32>(fog.grid.xyz) - vec3<f32>(0.5);
+    let drawn = min(vec2<f32>(fog.grid.xy), ceil(size / tile));
+    let top = vec3<f32>(drawn, f32(fog.grid.z)) - vec3<f32>(0.5);
     if (any(f < vec3<f32>(-0.5)) || any(f > top)) {
         return vec4<f32>(0.0);
     }

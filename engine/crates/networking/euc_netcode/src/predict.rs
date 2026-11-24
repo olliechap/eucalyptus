@@ -19,9 +19,11 @@ use euc_transport::ConnectionId;
 use crate::capture::{name_hash, ListWriter, NO_NET_ID};
 use crate::claim::{FrameClaims, ShotClaim};
 use crate::interp::{
-    Drawn, Interpolated, InterpolationBuffer, InterpolationClock, Sampler, TypedSampler,
+    Drawn, InterpOptions, Interpolated, InterpolationBuffer, InterpolationClock, Sampler,
+    TypedSampler, MAX_DELAY_MULTIPLIER,
 };
 use crate::lagcomp::ShotView;
+use crate::NetcodeError;
 
 /// Where a predicted component puts its entity's physics body after a correction.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -240,6 +242,10 @@ pub(crate) trait Erased: Send + Sync {
     /// The entity left prediction: its pending values go, and its next value is written to the
     /// world whether or not it changed.
     fn release(&mut self, entity: Entity);
+    /// The entity left prediction: an interpolated type's buffer starts from the last server
+    /// states it kept for the entity, at most [`crate::INTERPOLATION_STATES`] (NETC-46).
+    /// Returns how many. Called before [`Self::release`].
+    fn seed(&mut self, world: &mut World, entity: Entity) -> usize;
     /// Writes `value` into the world for an entity not predicted, as replication would: only a
     /// changed value, or the first one since the entity left prediction. An interpolated
     /// component's every value, changed or not, also goes into the entity's
@@ -306,6 +312,35 @@ struct Typed<T: PredictedComponent> {
     released: BTreeSet<u64>,
     /// Set when the component is interpolated (NETC-05).
     push: Option<PushFn<T>>,
+    /// Per predicted entity of an interpolated type: its last server states, to seed its
+    /// interpolation buffer when it leaves prediction (NETC-46). Server states only, never
+    /// predicted ones.
+    recent: BTreeMap<u64, RecentStates<T>>,
+}
+
+/// An entity's last [`crate::INTERPOLATION_STATES`] server states, inline (NETC-46).
+struct RecentStates<T> {
+    states: [Option<(u64, T)>; crate::INTERPOLATION_STATES],
+    next: usize,
+}
+
+impl<T: Copy> RecentStates<T> {
+    fn new() -> Self {
+        Self {
+            states: [None; crate::INTERPOLATION_STATES],
+            next: 0,
+        }
+    }
+
+    /// Keeps `value` at `tick`; a tick it holds is replaced.
+    fn push(&mut self, tick: u64, value: T) {
+        if let Some(s) = self.states.iter_mut().flatten().find(|s| s.0 == tick) {
+            s.1 = value;
+            return;
+        }
+        self.states[self.next] = Some((tick, value));
+        self.next = (self.next + 1) % self.states.len();
+    }
 }
 
 impl<T: PredictedComponent> Erased for Typed<T> {
@@ -319,6 +354,12 @@ impl<T: PredictedComponent> Erased for Typed<T> {
 
     fn on_server(&mut self, entity: Entity, tick: u64, value: &SinkValue<'_>) {
         if let Some(v) = value.downcast_ref::<T>() {
+            if self.push.is_some() {
+                self.recent
+                    .entry(entity.to_bits())
+                    .or_insert_with(RecentStates::new)
+                    .push(tick, *v);
+            }
             let slot = self
                 .pending
                 .entry(entity.to_bits())
@@ -332,6 +373,19 @@ impl<T: PredictedComponent> Erased for Typed<T> {
     fn forget(&mut self, entity: Entity) {
         self.pending.remove(&entity.to_bits());
         self.released.remove(&entity.to_bits());
+        self.recent.remove(&entity.to_bits());
+    }
+
+    fn seed(&mut self, world: &mut World, entity: Entity) -> usize {
+        let (Some(push), Some(recent)) = (self.push, self.recent.remove(&entity.to_bits())) else {
+            return 0;
+        };
+        let mut states: Vec<(u64, T)> = recent.states.into_iter().flatten().collect();
+        states.sort_unstable_by_key(|s| s.0);
+        for (tick, value) in &states {
+            push(world, entity, *tick, value);
+        }
+        states.len()
     }
 
     fn release(&mut self, entity: Entity) {
@@ -475,12 +529,17 @@ fn push_state<T: Interpolated>(world: &mut World, entity: Entity, tick: u64, val
     let Some(clock) = world.resource::<InterpolationClock>() else {
         return;
     };
-    let (at, hz) = (clock.now_s(), clock.config().tick_hz);
+    let (at, hz, states) = (
+        clock.now_s(),
+        clock.config().tick_hz,
+        clock.buffer_states_of(T::NAME),
+    );
     if let Some(buffer) = world.get_mut::<InterpolationBuffer<T>>(entity) {
         buffer.push(tick, at, value.clone());
         return;
     }
-    let mut buffer = InterpolationBuffer::new(hz);
+    // Allocated once, at the entity's first state: a multiplied type's is larger (NETC-46).
+    let mut buffer = InterpolationBuffer::with_states(hz, states);
     buffer.push(tick, at, value.clone());
     let _ = world.insert(entity, buffer);
 }
@@ -587,6 +646,12 @@ pub struct Prediction {
     /// Interpolated components nothing predicts, which the interpolation sink takes (NETC-17).
     /// Never a name in `names`.
     pub(crate) only: Vec<OnlyEntry>,
+    /// Interpolated types declared hit-relevant (NETC-46): refused a delay multiplier above 1.
+    pub(crate) hit_relevant: Vec<&'static str>,
+    /// Interpolated types whose remote proxies leave an afterimage when they despawn, and the
+    /// draw components afterimages carry (NETC-46).
+    pub(crate) lingering: Vec<(&'static str, crate::linger::LingerFn)>,
+    pub(crate) linger_carried: Vec<(&'static str, crate::linger::CarryFn)>,
 }
 
 /// How one predicted component of a matched spawn compares (NETC-16).
@@ -702,6 +767,7 @@ impl Prediction {
                 pending: BTreeMap::new(),
                 released: BTreeSet::new(),
                 push: None,
+                recent: BTreeMap::new(),
             }));
         }
         self
@@ -781,6 +847,139 @@ impl Prediction {
             self.samplers
                 .push((T::NAME, Box::new(TypedSampler::<T>::new())));
         }
+    }
+
+    /// Sets an interpolated type's options (NETC-46): its extrapolation class, which
+    /// `netcode.extrapolate_cap_ms` cap it runs on past its newest state, and its delay
+    /// multiplier, 1 to [`MAX_DELAY_MULTIPLIER`]: the type is drawn `delay × multiplier` behind
+    /// the server, so distant entities sent at lower rates do not starve. A design constant, set
+    /// in code, never a setting: lag compensation rewinds every hit-relevant entity to the
+    /// shooter's one interpolation time, so a multiplier above 1 is refused for a type declared
+    /// [`Self::hit_relevant`], and the sampler draws any entity whose own `Collider` is
+    /// hit-relevant at 1 whatever its type's multiplier (the collider flag is the authority).
+    /// Refuses a type not interpolated.
+    pub fn interpolation_options<T: Interpolated>(
+        &mut self,
+        options: InterpOptions,
+    ) -> Result<&mut Self, NetcodeError> {
+        let m = options.delay_multiplier;
+        if !(1.0..=MAX_DELAY_MULTIPLIER).contains(&m) {
+            return Err(NetcodeError::Plugin(format!(
+                "{}: a delay multiplier of {m} is outside 1 to {MAX_DELAY_MULTIPLIER}",
+                T::NAME
+            )));
+        }
+        if m > 1.0 && self.hit_relevant.contains(&T::NAME) {
+            return Err(NetcodeError::Plugin(format!(
+                "{}: a hit-relevant type is drawn at the shooter's one interpolation time, so it takes no delay multiplier",
+                T::NAME
+            )));
+        }
+        let Some((_, sampler)) = self.samplers.iter_mut().find(|s| s.0 == T::NAME) else {
+            return Err(NetcodeError::Plugin(format!(
+                "{}: interpolation options for a type that is not interpolated",
+                T::NAME
+            )));
+        };
+        sampler.set_options(options);
+        Ok(self)
+    }
+
+    /// Declares that entities drawn with `T` carry hit-relevant colliders (NETC-46): a
+    /// convenience that refuses a delay multiplier early, in either order. The authority is each
+    /// collider's own `hit_relevant` flag, which the sampler checks on every draw.
+    pub fn hit_relevant<T: Interpolated>(&mut self) -> Result<&mut Self, NetcodeError> {
+        let multiplied = self
+            .samplers
+            .iter()
+            .find(|s| s.0 == T::NAME)
+            .is_some_and(|s| s.1.options().delay_multiplier > 1.0);
+        if multiplied {
+            return Err(NetcodeError::Plugin(format!(
+                "{}: declared hit-relevant with a delay multiplier above 1",
+                T::NAME
+            )));
+        }
+        if !self.hit_relevant.contains(&T::NAME) {
+            self.hit_relevant.push(T::NAME);
+        }
+        Ok(self)
+    }
+
+    /// Opts an interpolated type in to afterimages (NETC-46): a remote proxy drawn with `T`
+    /// that despawns is drawn on, as a local [`crate::Lingering`] entity with no gameplay or
+    /// replicated component, until render time reaches its despawn tick, and its one
+    /// [`crate::RenderDespawn`] cue comes then. For a projectile, which the server despawns at
+    /// impact a delay ahead of where the client draws it. Refuses a type not interpolated.
+    pub fn linger<T: Interpolated>(&mut self) -> Result<&mut Self, NetcodeError> {
+        if !self.interpolates::<T>() {
+            return Err(NetcodeError::Plugin(format!(
+                "{}: afterimages for a type that is not interpolated",
+                T::NAME
+            )));
+        }
+        if !self.lingering.iter().any(|l| l.0 == T::NAME) {
+            self.lingering.push((T::NAME, crate::linger::linger::<T>));
+        }
+        Ok(self)
+    }
+
+    /// A draw component (a mesh, a trail) that afterimages take from their proxy (NETC-46). Only
+    /// draw components: an afterimage must not carry anything gameplay or replication reads.
+    /// Registering one twice does nothing.
+    pub fn linger_carry<C: Component + Clone>(&mut self) -> &mut Self {
+        let name = std::any::type_name::<C>();
+        if !self.linger_carried.iter().any(|c| c.0 == name) {
+            self.linger_carried.push((name, crate::linger::carry::<C>));
+        }
+        self
+    }
+
+    /// The afterimage resource for these registrations, which the client plugin inserts.
+    pub fn afterimages(&self) -> crate::linger::Afterimages {
+        crate::linger::Afterimages::new(
+            self.lingering.iter().map(|l| l.1).collect(),
+            self.linger_carried.iter().map(|c| c.1).collect(),
+            self.max_delay_multiplier(),
+        )
+    }
+
+    /// Each multiplied type's buffer size, [`crate::buffer_states`] of its multiplier.
+    pub(crate) fn buffer_states(&self) -> Vec<(&'static str, usize)> {
+        self.samplers
+            .iter()
+            .map(|s| {
+                (
+                    s.0,
+                    crate::interp::buffer_states(s.1.options().delay_multiplier),
+                )
+            })
+            .filter(|s| s.1 > crate::INTERPOLATION_STATES)
+            .collect()
+    }
+
+    /// The highest interpolation delay, in ms, every multiplied type's buffer fits at the worst
+    /// case of a state every tick (NETC-46): `(states − 1)` ticks over its multiplier. `None`
+    /// with no multiplied type.
+    pub(crate) fn buffer_ceiling_ms(&self, tick_hz: u32) -> Option<f32> {
+        let hz = f64::from(tick_hz.max(1));
+        self.samplers
+            .iter()
+            .map(|s| s.1.options().delay_multiplier)
+            .filter(|&m| m > 1.0)
+            .map(|m| {
+                let ticks = (crate::interp::buffer_states(m) - 1) as f64;
+                (ticks * 1000.0 / (hz * f64::from(m))) as f32
+            })
+            .reduce(f32::min)
+    }
+
+    /// The largest delay multiplier any interpolated type has.
+    pub(crate) fn max_delay_multiplier(&self) -> f32 {
+        self.samplers
+            .iter()
+            .map(|s| s.1.options().delay_multiplier)
+            .fold(1.0, f32::max)
     }
 
     /// Whether `T` is interpolated, predicted or not.

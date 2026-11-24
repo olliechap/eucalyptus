@@ -6,8 +6,9 @@
 //! on the GPU stays camera-relative and precise far from the world origin.
 
 use euc_math::{Quat, Vec3, WorldPos};
-use euc_rhi::Texture;
+use euc_rhi::{Format, Texture};
 
+use crate::graph::GraphTextureDesc;
 use crate::math::{look_rotation, Mat4, Mat4Ext};
 
 /// Identifies a view across frames; history textures and previous matrices key on it.
@@ -67,6 +68,13 @@ pub struct View {
     /// `height` at the start of a frame. Equal to them at native scale.
     pub output_width: u32,
     pub output_height: u32,
+    /// The size render-size textures are allocated at ([`Self::render_desc`]): the render size
+    /// at the largest scale the view can take this frame
+    /// ([`crate::RenderFeature::max_render_scale`]), set by the renderer. The scene is drawn in
+    /// its top-left `width` by `height` rectangle, so a dynamic-resolution step allocates
+    /// nothing. Equal to the render size unless a feature asks for more.
+    pub alloc_width: u32,
+    pub alloc_height: u32,
     /// Sub-pixel jitter in pixels (+x right, +y down). The view uniforms shift the projection
     /// by it, so geometry lands `jitter` pixels away from where it would; motion vectors stay
     /// free of it. A feature sets it each frame through [`crate::RenderFeature::jitter`].
@@ -97,6 +105,8 @@ impl View {
             height: height.max(1),
             output_width: width.max(1),
             output_height: height.max(1),
+            alloc_width: width.max(1),
+            alloc_height: height.max(1),
             jitter: [0.0; 2],
             target: ViewTarget::Offscreen,
         }
@@ -119,6 +129,8 @@ impl View {
             height: size.max(1),
             output_width: size.max(1),
             output_height: size.max(1),
+            alloc_width: size.max(1),
+            alloc_height: size.max(1),
             jitter: [0.0; 2],
             target: ViewTarget::Offscreen,
         }
@@ -150,6 +162,20 @@ impl View {
     /// `[output_width, output_height]`.
     pub fn output_size(&self) -> [u32; 2] {
         [self.output_width, self.output_height]
+    }
+
+    /// The size render-size textures are allocated at.
+    pub fn alloc_size(&self) -> [u32; 2] {
+        [self.alloc_width, self.alloc_height]
+    }
+
+    /// A render-size texture: allocated at [`Self::alloc_size`], drawn in the top-left
+    /// `width` by `height` rectangle ([`GraphTextureDesc::viewport`]). Without dynamic
+    /// resolution the two sizes are equal and the desc is a plain one of the render size.
+    pub fn render_desc(&self, format: Format) -> GraphTextureDesc {
+        let [aw, ah] = self.alloc_size();
+        GraphTextureDesc::new(aw.max(self.width), ah.max(self.height), format)
+            .with_viewport([self.width, self.height])
     }
 
     /// Render size over output size per axis: `[1, 1]` at native scale.
@@ -208,7 +234,17 @@ pub fn scaled_size(output: [u32; 2], scale: f32) -> [u32; 2] {
     output.map(|n| ((n as f32 * scale).round() as u32).clamp(1, n.max(1)))
 }
 
-/// The per-view uniform block every pass can bind at group 0. 512 bytes, std140-compatible.
+/// `(width, height, 1 / width, 1 / height)`.
+fn viewport_of([w, h]: [u32; 2]) -> [f32; 4] {
+    [
+        w as f32,
+        h as f32,
+        1.0 / w.max(1) as f32,
+        1.0 / h.max(1) as f32,
+    ]
+}
+
+/// The per-view uniform block every pass can bind at group 0. 544 bytes, std140-compatible.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewUniforms {
     pub view_proj: Mat4,
@@ -233,11 +269,19 @@ pub struct ViewUniforms {
     /// `(output width, output height, render width / output width, render height / output
     /// height)`: a pass that writes the output reads render-size inputs at `pos.xy * output.zw`.
     pub output: [f32; 4],
+    /// `(allocation width, allocation height, render width / allocation width, render height /
+    /// allocation height)`: a render-size texture's UV of a render-rectangle UV `uv` is
+    /// `uv * alloc.zw` ([`View::render_desc`]).
+    pub alloc: [f32; 4],
+    /// `(width, height, 1 / width, 1 / height)` of last frame's render size, for reading a
+    /// render-size history: a previous UV `p` is texel `p * prev_viewport.xy`. Equal to
+    /// `viewport` on a view's first frame and whenever the size did not change.
+    pub prev_viewport: [f32; 4],
 }
 
 impl ViewUniforms {
     /// Size of the uniform block in bytes.
-    pub const SIZE: u64 = 512;
+    pub const SIZE: u64 = 544;
 
     /// Uniforms for `view` this frame.
     ///
@@ -274,12 +318,7 @@ impl ViewUniforms {
             view: view_m,
             proj,
             camera_pos: [eye.x, eye.y, eye.z, perspective],
-            viewport: [
-                view.width as f32,
-                view.height as f32,
-                1.0 / view.width.max(1) as f32,
-                1.0 / view.height.max(1) as f32,
-            ],
+            viewport: viewport_of([view.width, view.height]),
             params: [near, far, time, frame as f32],
             jitter: [
                 view.jitter[0],
@@ -293,7 +332,24 @@ impl ViewUniforms {
                 let [rx, ry] = view.render_ratio();
                 [view.output_width as f32, view.output_height as f32, rx, ry]
             },
+            alloc: {
+                let [aw, ah] = view.alloc_size().map(|n| n.max(1));
+                let (aw, ah) = (aw.max(view.width), ah.max(view.height));
+                [
+                    aw as f32,
+                    ah as f32,
+                    view.width as f32 / aw as f32,
+                    view.height as f32 / ah as f32,
+                ]
+            },
+            prev_viewport: viewport_of([view.width, view.height]),
         }
+    }
+
+    /// The block with last frame's render size in `prev_viewport`.
+    pub fn with_prev_viewport(mut self, size: [u32; 2]) -> Self {
+        self.prev_viewport = viewport_of(size);
+        self
     }
 
     /// The block as GPU bytes.
@@ -321,8 +377,10 @@ impl ViewUniforms {
                 out.extend(f.to_le_bytes());
             }
         }
-        for f in self.output {
-            out.extend(f.to_le_bytes());
+        for v in [self.output, self.alloc, self.prev_viewport] {
+            for f in v {
+                out.extend(f.to_le_bytes());
+            }
         }
         out
     }
@@ -338,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn uniforms_are_512_bytes_and_camera_relative() {
+    fn uniforms_are_544_bytes_and_camera_relative() {
         let far = at(1.0e7, 0.0, 1.0e7);
         let view =
             View::perspective(ViewId(3), far, 1.0, 64, 32).looking_at(at(1.0e7, 0.0, 1.0e7 - 10.0));
@@ -351,6 +409,8 @@ mod tests {
         assert!((clip[0] / clip[3]).abs() < 1e-5 && (clip[1] / clip[3]).abs() < 1e-5);
         assert_eq!(uniforms.prev_view_proj, uniforms.view_proj);
         assert_eq!(uniforms.output, [64.0, 32.0, 1.0, 1.0]);
+        assert_eq!(uniforms.alloc, [64.0, 32.0, 1.0, 1.0]);
+        assert_eq!(uniforms.prev_viewport, uniforms.viewport);
         let mut scaled = view.clone();
         [scaled.width, scaled.height] = scaled_size(scaled.output_size(), 0.5);
         let half = ViewUniforms::new(&scaled, far, None, 7, 0.5, 2);
@@ -360,7 +420,36 @@ mod tests {
             .iter()
             .flat_map(|f| f.to_le_bytes())
             .collect();
-        assert_eq!(half.to_bytes()[496..], tail[..]);
+        assert_eq!(half.to_bytes()[496..512], tail[..]);
+    }
+
+    #[test]
+    fn uniforms_carry_the_allocation_and_the_previous_viewport() {
+        // POST-18: a view drawn at 32x24 in targets allocated at 64x48, after a frame at 48x36.
+        let mut view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 64, 48);
+        [view.width, view.height] = [32, 24];
+        [view.alloc_width, view.alloc_height] = [64, 48];
+        let uniforms = ViewUniforms::new(&view, WorldPos::ORIGIN, None, 0, 0.0, 0)
+            .with_prev_viewport([48, 36]);
+        assert_eq!(uniforms.viewport, [32.0, 24.0, 1.0 / 32.0, 1.0 / 24.0]);
+        assert_eq!(uniforms.alloc, [64.0, 48.0, 0.5, 0.5]);
+        assert_eq!(uniforms.prev_viewport, [48.0, 36.0, 1.0 / 48.0, 1.0 / 36.0]);
+        let bytes = uniforms.to_bytes();
+        assert_eq!(bytes.len() as u64, ViewUniforms::SIZE);
+        let lane = |i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        // The last two vec4s, after the 512 bytes the block had before.
+        assert_eq!(
+            (128..136).map(lane).collect::<Vec<_>>(),
+            [64.0, 48.0, 0.5, 0.5, 48.0, 36.0, 1.0 / 48.0, 1.0 / 36.0]
+        );
+        let desc = view.render_desc(Format::Rgba16Float);
+        assert_eq!(
+            (desc.width, desc.height, desc.viewport),
+            (64, 48, Some([32, 24]))
+        );
+        view.alloc_width = 32;
+        view.alloc_height = 24;
+        assert_eq!(view.render_desc(Format::Rgba16Float).viewport, None);
     }
 
     #[test]

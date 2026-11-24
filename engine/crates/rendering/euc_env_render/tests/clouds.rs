@@ -1102,3 +1102,83 @@ fn fast_cameras_keep_almost_all_of_the_history() {
         assert!(share <= 0.02, "{share}");
     }
 }
+
+// ---- Dynamic resolution without reallocation (POST-18) ----
+
+/// Answers a scripted render scale under a largest scale of 1, as dynamic resolution does.
+struct Sweeper(Arc<Mutex<f32>>);
+
+impl RenderFeature for Sweeper {
+    fn name(&self) -> &'static str {
+        "test.sweeper"
+    }
+
+    fn render_scale(&mut self, _view: &View, _frame: u64) -> Option<f32> {
+        Some(*self.0.lock().unwrap())
+    }
+
+    fn max_render_scale(&mut self, _view: &View, _frame: u64) -> Option<f32> {
+        Some(1.0)
+    }
+
+    fn build(&mut self, _view: &View, _graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {}
+}
+
+#[test]
+fn a_scale_sweep_keeps_the_lit_scene_and_its_histories() {
+    // Lighting (its denoised histories), temporal fog and temporal clouds through every 1/32
+    // step from 1 to 0.5 and back, three times: nothing is allocated after the first pass, and
+    // the cloud history is kept across every step.
+    let Some(mut rig) = Rig::new(true) else {
+        return;
+    };
+    let scale = Arc::new(Mutex::new(1.0));
+    rig.r
+        .add_feature(Box::new(Sweeper(Arc::clone(&scale))))
+        .expect("sweeper");
+    let to_sun = Vec3::new(0.5, 0.6, -0.3).normalize_or_zero();
+    let lighting = rig.lighting.clone().unwrap();
+    lighting.set_light(1, LightDesc::directional(to_sun * -1.0, 80_000.0));
+    rig.env.set_atmosphere(Some(sky()));
+    rig.env.set_sky_inputs(inputs(to_sun));
+    rig.env.set_clouds(Some(two_layers(0.55)));
+    rig.set("r.env.cloud_steps", SettingValue::Int(16));
+    rig.set("r.env.cloud_light_steps", SettingValue::Int(2));
+    rig.set("r.env.fog_temporal", SettingValue::Bool(true));
+    rig.add_box(Vec3::new(0.0, -0.5, 0.0), Vec3::new(400.0, 1.0, 400.0));
+    rig.add_box(Vec3::new(0.0, 2.0, -12.0), Vec3::new(4.0, 4.0, 4.0));
+    let view = camera(at(0.0, 3.0, 0.0), at(0.0, 3.5, -10.0));
+    let down: Vec<f32> = (16..=32).rev().map(|k| k as f32 / 32.0).collect();
+    let steps: Vec<f32> = down
+        .iter()
+        .chain(down.iter().rev().skip(1))
+        .copied()
+        .collect();
+    let mut after = Vec::new();
+    let mut kept = 0;
+    for pass in 0..3 {
+        for &s in &steps {
+            *scale.lock().unwrap() = s;
+            rig.frame(&view);
+            if pass > 0 {
+                kept += usize::from(rig.env.cloud_outputs(ViewId(0)).expect("clouds").history);
+            }
+        }
+        let memory = rig.r.device().memory_report();
+        after.push([
+            rig.r.pool().created(),
+            rig.r.pool().buffers_created(),
+            memory.textures_created,
+            memory.buffers_created,
+        ]);
+    }
+    eprintln!("made after each pass: {after:?}");
+    assert_eq!(after[0], after[1], "nothing allocated in the second pass");
+    assert_eq!(after[1], after[2], "nor the third");
+    assert_eq!(
+        kept,
+        2 * steps.len(),
+        "the cloud history survives every step"
+    );
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
