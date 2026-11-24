@@ -485,7 +485,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-06 | in_progress |
+| P4 | M | REND-06 | review |
 
 **Goal.** A frame whose graph has the same shape as the last one reuses the last compile: the
 order, culling, lifetimes, aliasing, barriers and the graph dump are worked out once per
@@ -575,6 +575,63 @@ nothing per frame (executors, handles, attachments' load ops and clear values) l
 frame that filled the cache.
 
 **Spec.** Task slicing step 13.
+
+**Built (review).** As the Steps say, in `src/graph.rs`: `Schedule` (private) holds what a
+compile works out from the declarations, `CompiledGraph` holds it in an `Arc` beside this
+frame's executors, attachments and resource origins, and `compile` and `compile_cached` share
+one path (`compile_with`). `Renderer` keeps one `GraphCache` and reports it through
+`Renderer::graph_cache_stats`. Two more changes the hit needed: the graph's name table is a map
+per scope (the graph's own, then one per view), so `PassBuilder::texture` and `buffer` look a
+name up by `&str` without building a scoped `String`; and the setup loop lends each pass its
+name instead of cloning it and sorts the declaration order with an unstable sort made total by
+the index.
+
+Measured on the 4-vCPU cloud VM, release, `bench_graph_compile` (300 passes over 4 views, 75
+each: chains of transient textures of two sizes that alias, an imported buffer, a history pair
+and an exported output), 15 samples, compile alone:
+
+| | Median | Target | Hard limit |
+|---|---|---|---|
+| `bench_graph_compile_cached` (a hit) | 0.12 ms | 0.05 ms | 0.15 ms |
+| `bench_graph_compile_cold` | 1.04 ms | 0.8 ms | 2 ms |
+
+Both are within their hard limits and over their targets, on a machine that is not the
+reference class, so no baseline is written. Of a hit's 0.12 ms, about 0.05 ms is dropping the
+frame's `RenderGraph` (its names and closures), measured alone; the setups make up most of the
+rest. In the renderer's steady frame (`bench_frame_steady_state`, release) every measured frame
+hits, the compile zone allocates 48 times where it allocated 581, the frame 453 where REND-30
+left 999, and `Renderer::render` takes 0.37 ms (median) where it took 0.47 ms.
+
+Provisional on: nothing (REND-06 is `done`).
+
+Choices:
+- **An exact key, not a hash.** The key is the bytes `Hash` writes for everything the schedule
+  reads (a `Hasher` that appends them), compared whole. It costs a few kilobytes per graph and
+  no collision can hand a frame another topology's barriers.
+- **One schedule kept.** The renderer builds one graph a frame, and its shape changes when
+  views or features change, not back and forth. A game that alternates shapes every frame sees
+  only misses in `graph_cache_stats`; a small set keyed the same way is the change if one does.
+- **Setups still run every frame.** They make the frame's executors and capture its values,
+  and their declarations are the key, so the cache cannot skip them. A feature that wants its
+  setup off the per-frame path keeps its state on the feature, as REND-30's did.
+- **Handles are each frame's.** The key holds an imported resource's kind and state, not its
+  handle; `resolve` reads this frame's origins, so a buffer recreated at the same size reuses
+  the schedule and binds the new buffer.
+- **The dump.** `to_json` makes its body once per schedule and adds the frame number, so the
+  renderer's per-frame dump costs one string, not a walk of the graph.
+
+Still open:
+- The hit's target (50 µs): reusing the graph's storage from frame to frame (names, passes,
+  infos) instead of building and dropping a `RenderGraph`, which also takes the build zone's
+  allocations. A follow-up if the reference machine misses the target.
+- `FrameReport::passes` and `culled` still copy every pass name each frame.
+- The parallel path's `close_splits_across` copies a shared schedule once a frame when a split
+  crosses lists; caching per list count would avoid it.
+
+Person check:
+- No baseline is written for the two rows (the VM is not the reference class); the medians
+  above are on the record.
+- No shader, pipeline or settings change.
 
 ### REND-12 v3: GPU-generated passes
 

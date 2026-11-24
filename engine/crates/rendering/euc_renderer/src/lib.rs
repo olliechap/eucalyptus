@@ -79,9 +79,9 @@ pub use forward_light::{
 };
 pub use graph::{
     AliasReport, BufferRead, BufferWrite, CompileOptions, CompiledGraph, ExecutedGraph,
-    GraphBarrier, GraphBuffer, GraphBufferDesc, GraphTexture, GraphTextureDesc, HistoryTexture,
-    InsertionPoint, PassBuilder, PassContext, PassExecutor, PassKind, PassTimer,
-    PendingPassTimings, RenderGraph, ResourcePool, TextureRead, TextureWrite,
+    GraphBarrier, GraphBuffer, GraphBufferDesc, GraphCache, GraphCacheStats, GraphTexture,
+    GraphTextureDesc, HistoryTexture, InsertionPoint, PassBuilder, PassContext, PassExecutor,
+    PassKind, PassTimer, PendingPassTimings, RenderGraph, ResourcePool, TextureRead, TextureWrite,
 };
 pub use math::{Mat4, Mat4Ext};
 pub use media::{
