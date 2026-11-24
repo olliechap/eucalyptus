@@ -1065,18 +1065,178 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-07 | todo |
+| P4 | L | LGT-07 | doing |
 
-**Scope.** Lightmaps for static geometry, baked by `euc_lighting_bake`: lightmap UVs (a mesh's
-second UV set where it has one, MAT-02, else charts made and packed by the bake), a per-cell
-atlas with padding and texel density from a setting, and a cook step that traces every texel's
-irradiance through LGT-07's tracer (the same determinism rules), with a directional term for
-normal maps, stored as BC6H (data formats, baked GI). Filed by LGT-07 (the outline's second part).
-Gate: a lightmapped floor and wall against the reference within tolerance; cook determinism;
-seams within one texel's error.
+**Goal.** Static geometry gets lightmaps baked by `euc_lighting_bake`, as cook steps with
+LGT-07's determinism: the same inputs give the same bytes on every machine and worker count.
+Two steps. `euc.lighting.lightmap_uvs` lays out a mesh's lightmap UVs when it has none of its
+own (its second UV set, MAT-02, is used where the author made one): charts grown over the
+mesh, flattened without overlap and packed with padding, own code, no new crate. And
+`euc.lighting.lightmap_bake` packs a cell's lightmapped instances into one atlas at a texel
+density, traces every covered texel's irradiance through LGT-07's tracer, with a directional
+term for normal maps and a shadow mask for the first four static lights (which LGT-21's
+`baked` shadow method reads), fills the padding, and stores the atlas as BC6H and BC7 cooked
+textures (data formats, baked GI), which the renderer already uploads. Filed by LGT-07 (the
+outline's second part).
 
-**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", What to
-build 15, Task slicing step 6).
+**Read first.** Module spec: What to build 15, "Baked fallback", "Data formats and schemas"
+(baked GI), Task slicing step 6, invariant 1, Known traps (fudge factors). LGT-07's work
+package and Built paragraph in this spec, `euc_lighting_bake` (`src/lib.rs`, `src/scene.rs`,
+`src/trace.rs`, `tests/goldens.rs`, `tests/cook.rs`). Asset-pipeline spec: "Cook graph and cache
+keys", "Determinism rules"; `euc_ddc/src/step.rs`. The materials spec on the second UV set
+(MAT-02: `MeshData::uv1`, a mesh without one copies the first) and the renderer's static vertex
+(56 bytes, the second UV set at the end). `euc_asset_format::CookedTexture` (`MTEX`, BC6H and
+BC7) and `euc_asset_pipeline::{bc6h_encode_block, bc7_encode_block}` (APIPE-21's texture cook).
+
+**Change.** `euc_lighting_bake` only: new `src/uv.rs` (charting and packing, `LightmapMesh`,
+`UvSettings`, `LightmapUvs`, their encodings and `LightmapUvStep`), new `src/lightmap.rs` (the
+receivers, the settings, the atlas, the texel bake, the padding fill, the `MLMP` format,
+`LightmapBakeStep`, `LightmapBaker`), `src/trace.rs` (a texel's irradiance estimate beside the
+probe's radiance estimate, sharing its path loop; the probe bake's bytes do not change),
+`src/lib.rs` (exports), `Cargo.toml` (dependencies `euc_asset_format` and `euc_asset_pipeline`
+without default features, both lower layers, so no new edge in `layers.ron`), new
+`tests/lightmaps.rs`. Settings: `r.gi.lightmap_texels_per_m` and `r.gi.lightmap_max_size` in
+`lighting-gi.settings.ron`, not live. Docs: the module spec's Implementation status, this build
+spec, `progress.md`. No mesh, material or shader format changes: nothing in the renderer or the
+materials is touched and no PSO or mesh re-cooks. Applying generated UVs to a mesh (writing its
+second UV set and splitting vertices at chart seams) is LGT-21's, and re-cooks the meshes that
+are lightmapped then.
+
+**API.**
+
+```rust
+pub const LIGHTMAP_UV_STEP: &str = "euc.lighting.lightmap_uvs";      // version 1
+pub const LIGHTMAP_BAKE_STEP: &str = "euc.lighting.lightmap_bake";   // version 1
+pub const MAX_LIGHTMAP_SIZE: u32 = 8192;
+pub const SHADOW_MASK_LIGHTS: usize = 4;
+
+pub struct LightmapMesh {                  // "MLMM" v1: mesh-local metres
+    pub positions: Vec<[f32; 3]>, pub indices: Vec<u32>,
+    pub uvs: Option<Vec<[f32; 2]>>,        // lightmap UVs in [0, 1], authored or generated
+    pub uv_resolution: u32,                // the side they were laid out for; 0 when authored
+}
+pub struct UvSettings { pub texels_per_m: f32, pub padding: u32, pub max_resolution: u32 } // "MLUS"
+pub struct LightmapUvs {                   // "MLUV" v1
+    pub resolution: u32, pub charts: u32,
+    pub remap: Vec<u32>,                   // new vertex -> source vertex
+    pub indices: Vec<u32>, pub uvs: Vec<[f32; 2]>,
+}
+pub fn generate_lightmap_uvs(mesh: &LightmapMesh, settings: &UvSettings)
+    -> Result<LightmapUvs, BakeError>;
+impl LightmapUvs { pub fn apply(&self, mesh: &LightmapMesh) -> LightmapMesh; encode; decode }
+
+pub struct LightmapInstance { pub mesh: u32, pub transform: [[f32; 4]; 3] } // rows, scene-relative
+pub struct LightmapReceivers { pub meshes: Vec<LightmapMesh>, pub instances: Vec<LightmapInstance> }
+impl LightmapReceivers {                   // "MLMR" v1
+    pub fn add_to_scene(&self, scene: &mut BakeScene, materials: &[u32]);
+    pub fn check(&self) -> Result<(), BakeError>; encode; decode
+}
+pub struct LightmapSettings {              // "MLMS" v1
+    pub texels_per_m: f32, pub min_size: u32, pub max_size: u32, pub padding: u32,
+    pub samples_per_texel: u32, pub max_bounces: u32, pub buried_fraction: f32, pub seed: u32,
+}
+pub struct BakedLightmap {                 // full precision, before compression
+    pub width: u32, pub height: u32, pub rects: Vec<[u32; 3]>,      // x, y, side per instance
+    pub shadow_sun: bool, pub shadow_points: u32,
+    pub irradiance: Vec<[f32; 3]>, pub direction: Vec<[f32; 4]>, pub shadow: Vec<[f32; 4]>,
+    pub state: Vec<TexelState>,            // Empty, Baked, Buried, Filled
+}
+impl BakedLightmap { pub fn to_lightmap(&self) -> Lightmap; pub fn encode(&self) -> Vec<u8>; }
+pub struct Lightmap {                      // "MLMP" v1, the step's output
+    pub width: u32, pub height: u32, pub rects: Vec<[u32; 3]>,
+    pub shadow_sun: bool, pub shadow_points: u32,
+    pub irradiance: CookedTexture,         // BC6H: irradiance in lux on the face normal
+    pub direction: CookedTexture,          // BC7: q * 0.5 + 0.5, and 0.5 + 0.5 n·q
+    pub shadow: CookedTexture,             // BC7: visibility of the sun, then point lights
+}
+impl Lightmap { pub fn scale_offset(&self, instance: usize) -> [f32; 4]; encode; decode }
+pub fn bake_lightmap(scene: &BakeScene, receivers: &LightmapReceivers,
+    settings: &LightmapSettings) -> Result<BakedLightmap, BakeError>;
+pub struct LightmapUvStep;                 // inputs "mesh", "uvs"
+pub struct LightmapBakeStep;               // inputs "scene", "receivers", "lightmap"
+pub struct LightmapBaker<'a> { pub runner: &'a StepRunner }
+impl LightmapBaker<'_> {
+    pub fn uvs(&self, mesh: &LightmapMesh, settings: &UvSettings) -> Result<LightmapUvCook, BakeError>;
+    pub fn bake(&self, scene: &BakeScene, receivers: &LightmapReceivers,
+        settings: &LightmapSettings) -> Result<LightmapCook, BakeError>;
+}
+```
+
+**Steps.**
+1. Charts. Weld corners by their exact position bits, so faces that touch are neighbours.
+   Grow a chart from the first unassigned triangle (index order) across shared edges,
+   breadth first, taking a neighbour whose face normal is within about 37° of the seed's
+   (cosine 0.8, so projection stretches area by at most 1.25) and whose flattened triangle does
+   not overlap the chart's (a separating-axis test against the chart's triangles near it, found
+   through a grid), so a chart never folds onto itself. Flatten each chart onto the plane at
+   right angles to its seed normal (a basis built without trigonometry), turn it to its
+   smallest bounding box over the convex hull's edge directions, lay it wider than tall.
+   Degenerate triangles share one chart of no size.
+2. Packing. Charts sorted by height, width, index; a skyline packer places them bottom-left in
+   a square of `resolution` texels, `padding` texels clear round each. The scale (texels per
+   metre of the mesh) starts from the charts' area and is searched down until all fit and then
+   up by bisection, so the charts fill the square. `resolution` is the density times the side of
+   the mesh's area, rounded to a multiple of 4 and clamped to 16 and `max_resolution`.
+   UVs in [0, 1]; a vertex used by two charts becomes two (`remap`).
+3. The atlas. Each instance gets a square rect of side `texels_per_m` × √(world area ÷ UV
+   area), rounded up to a multiple of 4, never under `min_size` or under half its mesh's
+   `uv_resolution` (so padding stays at least a texel), never over `max_size`. Rects are sorted
+   by side then index and packed by the same skyline into the smallest power-of-two square from
+   64 that holds them, up to `max_size`; more is refused with the area that would be needed.
+4. Texels. Each instance's triangles are rasterised into its rect (instance and triangle order,
+   first writer wins): a texel whose centre is inside a triangle is covered by it, then a texel
+   within half a diagonal of a triangle it does not have its centre in takes the nearest point
+   (conservative coverage, so chart edges are lit). Each of `samples_per_texel` samples jitters
+   the point across the texel, clamped into the triangle, starts just off the front face and
+   estimates the irradiance about the face normal with LGT-07's estimator: one emissive
+   triangle by a shadow ray weighted against the cosine bounce that would find it (power
+   heuristic), then the cosine bounce's path, with sky, bounces and Russian roulette. Like a
+   probe, a texel holds everything but the direct sun and point lights. The directional term
+   is `q`, the luminance-weighted mean of the sample directions (|q| ≤ 1); a shading normal `n`
+   then sees `E × (0.5 + 0.5 n·q) ÷ (0.5 + 0.5 n_face·q)`, the second factor stored in the
+   direction texture's alpha. The shadow mask holds the share of samples that see the sun and
+   the first point lights (four channels). A texel is buried when more than `buried_fraction`
+   of its first hits are the back of a one-sided surface (a floor running under a wall).
+   Random numbers per (texel, sample, seed); texels through `CookCtx::par_map`.
+5. Padding. `padding` passes, inside each instance's rect only: an empty or buried texel with
+   valid neighbours takes their mean (fixed neighbour order), so bilinear filtering at a chart's
+   edge reads its own light, never another chart's or instance's.
+6. Output. `MLMP`: the atlas size, the rects, the shadow channels, then the three textures as
+   `MTEX`: irradiance BC6H (unsigned, lux), direction and shadow BC7 linear; one level each
+   (mips would mix charts). `Lightmap::scale_offset` maps an instance's UVs into the atlas.
+7. `LightmapBaker::uvs` and `bake` run the steps on a cook's `StepRunner` through the
+   derived-data cache, like `ProbeBaker`; `generate_lightmap_uvs` and `bake_lightmap` are the
+   same work on the calling thread, bit for bit.
+
+**Tests.** `tests/lightmaps.rs`:
+`lightmapped_floor_and_wall_match_the_reference` (a sunlit, sky-lit floor and wall; texel
+irradiance against the reference's cosine-weighted cube map at the texel within 5% of the
+brightest, and the BC6H texels within 4% of the bake's);
+`seams_between_instances_and_charts_are_within_one_texel` (a floor in two instances, and a
+bent mesh with a chart seam: bilinear lookups either side of a seam differ by no more than the
+largest step between neighbouring texels inside the charts);
+`the_directional_term_leans_toward_the_light`; `the_shadow_mask_holds_each_lights_visibility`;
+`texels_buried_under_a_wall_are_filled_from_their_neighbours`;
+`the_cooked_lightmap_is_the_bake_on_any_worker_count` (keys change with every input);
+`the_lightmap_bytes_are_pinned`; `formats_round_trip_and_damage_never_panics`;
+`bad_receivers_and_settings_are_refused_with_a_reason`; `authored_uvs_are_used_as_they_are`.
+Unit tests in `uv.rs`: charts of a cube, a cylinder, a sphere and a triangle soup never overlap
+(every pair of triangles from different charts, and inside each chart) and keep padding between
+chart boxes; charts keep the mesh's texel density within the projection's stretch; the same
+mesh gives the same UVs; a flat grid is one chart.
+
+**Settings.** `r.gi.lightmap_texels_per_m` (Float 0.25 to 64, default 4, m⁻¹) and
+`r.gi.lightmap_max_size` (Int 256 to 8192, default 4096, px), scope Game, phase 4, spec
+"Baked fallback", not live: the cook entry that reads them into `LightmapSettings` comes with
+LGT-22. Their defaults are `LightmapSettings::new`'s.
+
+**Done when.** `cargo test -p euc_lighting_bake`, `cargo run -p xtask -- check-deps`,
+`check-server`, `check-settings`, `check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No `sin`, `cos`, `atan2`, `exp`, `log` or `powf` in the charting, packing or tracing;
+no map with a default hasher; the steps read nothing but their inputs. The probe bake's pinned
+bytes do not change. Tolerances are not tuned by fudge factors. Nothing outside the bake crate
+changes, so no mesh or material hash changes.
 
 ### LGT-21 Runtime lightmaps and the baked shadow method
 
