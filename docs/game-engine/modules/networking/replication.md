@@ -145,6 +145,9 @@
   `Protocol`) goes in that client's first `SnapshotMsg` of the next send, or an empty one, never
   before the `Hello` is acked; `ReplicationClient::take_owner_slot()` hands over the newest slot
   once, only when newer than any handed over (`owner_slots`).
+  `ReplicationServer::slot_acked_tick(conn)` (NETC-32) gives the newest tick whose message
+  carrying a slot was acked, from the last 64 slot messages in flight, so netcode can repeat a hit
+  confirm until a snapshot sent at or after it arrives; a lost message drops out of the list.
 - **`request_full_state(&[NetEntity])`** puts entities in the next `SnapshotNack`, ahead of
   missing baselines, under the same cap and throttle.
 - No client message changes ownership: kinds 7, 2 and 4 from a client, and anything but a nack

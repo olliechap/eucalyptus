@@ -131,6 +131,7 @@ impl Sim {
                 input_buffer_target_ticks: self.server_target,
                 inputs_late: self.late,
                 inputs_dropped: 0,
+                confirms: euc_netcode::HitConfirms::NONE,
             };
             // Through the codec, as the owner slot carries it.
             let mut bytes = Vec::new();
@@ -492,6 +493,7 @@ fn dilation_never_leaves_the_bound() {
                 },
                 inputs_late: rng.next_u32() as u16,
                 inputs_dropped: rng.next_u32() as u16,
+                confirms: euc_netcode::HitConfirms::NONE,
             };
             let stats = TransportStats {
                 srtt_ms: if rng.chance(0.2) {
@@ -552,6 +554,7 @@ fn old_reports_are_ignored() {
         input_buffer_target_ticks: 1.0,
         inputs_late: 0,
         inputs_dropped: 0,
+        confirms: euc_netcode::HitConfirms::NONE,
     };
     assert!(!sync.is_synced());
     assert_eq!(sync.advance(), PredictedStep::Hold, "no report yet");
@@ -590,6 +593,7 @@ fn a_handshake_round_trip_alone_is_not_used() {
         input_buffer_target_ticks: 1.0,
         inputs_late: 0,
         inputs_dropped: 0,
+        confirms: euc_netcode::HitConfirms::NONE,
     };
     let connect = |stats: &TransportStats| {
         let mut sync = ClockSync::new(ClockSyncConfig::default()).unwrap();
@@ -653,6 +657,7 @@ fn apply_reports_the_kernels_scale() {
         input_buffer_target_ticks: 1.0,
         inputs_late: 0,
         inputs_dropped: 0,
+        confirms: euc_netcode::HitConfirms::NONE,
     };
     sync.on_server_report(&report(100, 1.0), &stats);
     sync.advance();

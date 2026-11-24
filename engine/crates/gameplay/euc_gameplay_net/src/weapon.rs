@@ -858,6 +858,7 @@ fn step_weapons_with(
             rewound_view = rewound;
             if judge {
                 let traces = world.remove_resource::<HitscanTraces>().unwrap_or_default();
+                send_fire_outcome(world, (e, pawn, binding.slot), &step, cx.tick, &traces.0);
                 let used = matched.entry(pawn.to_bits()).or_default();
                 judge_claims(
                     world,
@@ -1140,6 +1141,50 @@ fn claim_target(world: &World, hit: Option<Entity>) -> Option<(NetEntity, u8)> {
         None => (hit, euc_gameplay::HitZone::Body),
     };
     Some((world.get::<NetId>(owner)?.0, zone as u8))
+}
+
+/// How good a hit a zone is, for a hit confirm's best zone (NETC-32): a head first.
+fn zone_rank(zone: u8) -> u8 {
+    use euc_gameplay::HitZone;
+    match zone {
+        z if z == HitZone::Head as u8 => 4,
+        z if z == HitZone::Torso as u8 => 3,
+        z if z == HitZone::Body as u8 => 2,
+        z if z == HitZone::Arm as u8 => 1,
+        _ => 0,
+    }
+}
+
+/// The server's word on a client's fire event (NETC-32): weapon `weapon`'s shots this tick,
+/// with each pellet whose damage the server's own trace applied (a replicated target hit and
+/// not refused by cover). Netcode turns it into the shooter's hit confirm.
+fn send_fire_outcome(
+    world: &mut World,
+    (weapon, pawn, slot): (Entity, Entity, u8),
+    step: &WeaponStep,
+    tick: u64,
+    traces: &[HitscanTrace],
+) {
+    let (Some(conn), Some(first)) = (client_owner(world, pawn), step.shots.first()) else {
+        return;
+    };
+    let mut hits = euc_netcode::FireHits::default();
+    for t in traces.iter().filter(|t| t.weapon == weapon && !t.covered) {
+        if let Some((target, zone)) = claim_target(world, t.hit.and_then(|h| h.entity)) {
+            let _ = hits.push(euc_netcode::FireHit {
+                target,
+                zone,
+                rank: zone_rank(zone),
+            });
+        }
+    }
+    world.send_event(euc_netcode::FireOutcome {
+        shooter: conn,
+        slot,
+        first_seq: first.shot_seq,
+        tick,
+        hits,
+    });
 }
 
 /// A shot's origin less its shooter's position, as a claim carries it.

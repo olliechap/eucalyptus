@@ -246,6 +246,9 @@ mod capture;
 mod channels;
 mod claim;
 mod clock;
+mod confirm;
+#[cfg(feature = "test-net")]
+pub mod faults;
 mod input;
 mod interp;
 mod lagcomp;
@@ -278,6 +281,10 @@ pub use channels::{
 };
 pub use claim::{ClaimOutbox, FrameClaims, ShotClaim, MAX_CLAIMS_PER_FRAME, MAX_ORIGIN_CM};
 pub use clock::{ClockSync, ClockSyncConfig, PredictedStep, ReportOutcome, RESYNC_ERROR_MS};
+pub use confirm::{
+    ConfirmRing, ConfirmSeen, FireHit, FireHits, FireOutcome, HitConfirmInbox, HitConfirmed,
+    CONFIRM_SEEN_CAP, HIT_CONFIRM_INBOX_CAP, MAX_CONFIRM_AGE_TICKS,
+};
 pub use euc_netcode_macros::{Interpolated, PredictedComponent};
 pub use limits::{FireLimits, MissingLimits, MovementEnvelope, NetValidation, ValidationLimits};
 pub use record::{FireBucket, ServerMotion, ServerRecord, FIRE_SLACK_S};
@@ -320,7 +327,9 @@ pub use reconcile::{
     PredictionStats, ReconcileReport, SpawnMatch,
 };
 pub use report::{
-    ServerTimingReport, MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION,
+    timing_report_schema_version, HitConfirm, HitConfirms, ServerTimingReport, MAX_CONFIRM_HITS,
+    MAX_CONFIRM_SLOT, MAX_CONFIRM_ZONE, MAX_HIT_CONFIRMS, MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME,
+    TIMING_REPORT_SCHEMA_VERSION,
 };
 pub use seats::{bots_to_fill, LocalSeats, MAX_LOCAL_SEATS};
 pub use smooth::{

@@ -9,12 +9,12 @@
 //! |---|---|
 //! | `euc.input` | the game's `InputSchema::hash()` (the frame codec) |
 //! | `euc.netcode.input` | [`INPUT_MESSAGE_SCHEMA_VERSION`] (the message framing) |
-//! | `euc.netcode.timing` | [`TIMING_REPORT_SCHEMA_VERSION`] (the timing report in replication's owner slot) |
+//! | `euc.netcode.timing` | [`crate::TIMING_REPORT_SCHEMA_VERSION`] (the timing report in replication's owner slot) |
 
 use euc_input::{InputSchema, INPUT_SCHEMA_NAME};
 use euc_transport::{Channel, ChannelId, ChannelLayout, ChannelLayoutBuilder, MAX_MESSAGE_BYTES};
 
-use crate::{NetcodeError, TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION};
+use crate::{timing_report_schema_version, NetcodeError, TIMING_REPORT_SCHEMA_NAME};
 
 /// The channel the client's input messages travel on.
 pub const INPUT_CHANNEL: &str = "input";
@@ -28,12 +28,13 @@ pub const INPUT_MESSAGE_SCHEMA_VERSION: u64 = 3;
 const INPUT_PRIORITY: u8 = 4;
 
 /// Adds `input` (Unreliable, priority 4, `MAX_MESSAGE_BYTES`) and the schemas `euc.input` =
-/// `schema.hash()`, `euc.netcode.input` = 3 and `euc.netcode.timing` = 1. Both ends call it.
+/// `schema.hash()`, `euc.netcode.input` = 3 and `euc.netcode.timing` = 2 (1 before NETC-32's
+/// hit confirms). Both ends call it.
 pub fn netcode_channels(b: ChannelLayoutBuilder, schema: &InputSchema) -> ChannelLayoutBuilder {
     b.channel(INPUT_CHANNEL, Channel::Unreliable, INPUT_PRIORITY)
         .schema(INPUT_SCHEMA_NAME, schema.hash())
         .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
-        .schema(TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION)
+        .schema(TIMING_REPORT_SCHEMA_NAME, timing_report_schema_version())
 }
 
 /// Netcode's channel ids, found by name.
@@ -84,7 +85,7 @@ impl NetcodeChannels {
         }
         match value(TIMING_REPORT_SCHEMA_NAME) {
             None => return Err(NetcodeError::Layout("no euc.netcode.timing schema")),
-            Some(v) if v != TIMING_REPORT_SCHEMA_VERSION => {
+            Some(v) if v != timing_report_schema_version() => {
                 return Err(NetcodeError::Layout(
                     "euc.netcode.timing is another version",
                 ))
@@ -124,7 +125,7 @@ mod tests {
     fn schema_values_are_pinned() {
         assert_eq!(INPUT_MESSAGE_SCHEMA_NAME, "euc.netcode.input");
         assert_eq!(INPUT_MESSAGE_SCHEMA_VERSION, 3);
-        assert_eq!(TIMING_REPORT_SCHEMA_VERSION, 1);
+        assert_eq!(crate::TIMING_REPORT_SCHEMA_VERSION, 2);
     }
 
     #[test]
@@ -137,7 +138,7 @@ mod tests {
         assert!(line.contains("input"));
         assert!(line.contains("euc.input="));
         assert!(line.contains("euc.netcode.input=0000000000000003"));
-        assert!(line.contains("euc.netcode.timing=0000000000000001"));
+        assert!(line.contains("euc.netcode.timing=0000000000000002"));
     }
 
     #[test]
@@ -153,7 +154,10 @@ mod tests {
                 .channel(INPUT_CHANNEL, Channel::Unreliable, INPUT_PRIORITY)
                 .schema(INPUT_SCHEMA_NAME, schema().hash())
                 .schema(INPUT_MESSAGE_SCHEMA_NAME, old)
-                .schema(TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION)
+                .schema(
+                    TIMING_REPORT_SCHEMA_NAME,
+                    crate::TIMING_REPORT_SCHEMA_VERSION,
+                )
                 .build()
                 .unwrap();
             assert_ne!(layout.layout_hash(), current.layout_hash());
@@ -163,5 +167,29 @@ mod tests {
             );
         }
         assert!(NetcodeChannels::from_layout(&current, &schema()).is_ok());
+    }
+
+    /// NETC-32: a build whose timing report has no hit confirms (version 1) declares another
+    /// layout, so transport refuses its connect with `LayoutMismatch`, and its layout is
+    /// refused here too.
+    #[test]
+    fn a_peer_without_hit_confirms_is_refused() {
+        let current = netcode_channels(ChannelLayout::builder(), &schema())
+            .build()
+            .unwrap();
+        let old = ChannelLayout::builder()
+            .channel(INPUT_CHANNEL, Channel::Unreliable, INPUT_PRIORITY)
+            .schema(INPUT_SCHEMA_NAME, schema().hash())
+            .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
+            .schema(TIMING_REPORT_SCHEMA_NAME, 1)
+            .build()
+            .unwrap();
+        assert_ne!(old.layout_hash(), current.layout_hash());
+        assert_eq!(
+            NetcodeChannels::from_layout(&old, &schema()),
+            Err(NetcodeError::Layout(
+                "euc.netcode.timing is another version"
+            ))
+        );
     }
 }

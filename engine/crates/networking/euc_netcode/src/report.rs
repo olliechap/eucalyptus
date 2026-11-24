@@ -14,9 +14,20 @@
 //! | the buffer target | varuint of round(ticks × 16), 0 to 7.9375 ticks |
 //! | `inputs_late` | varuint, at most `u16::MAX` |
 //! | `inputs_dropped` | varuint, at most `u16::MAX` |
+//! | hit confirms (NETC-32) | 4 bits, 0 to [`MAX_HIT_CONFIRMS`] |
+//! | each confirm: weapon slot | 3 bits |
+//! | each confirm: low 8 bits of the fire event's first shot number | 8 bits |
+//! | each confirm: pellets that hit | 6 bits, 0 to [`MAX_CONFIRM_HITS`] |
+//! | each confirm, when it hit: the best zone | 3 bits (`HitZone` order) |
 //!
 //! The layout is versioned once per connection by the channel layout schema
 //! [`TIMING_REPORT_SCHEMA_NAME`] at [`TIMING_REPORT_SCHEMA_VERSION`], not by a byte in the report.
+//! Version 1 ended at `inputs_dropped`; 2 adds the hit confirms.
+//!
+//! A hit confirm is all a shooter's hit marker needs, and no more (the NETC-32 ruling's leak
+//! bound): which of its fire events it is, how many pellets hit, and the best zone they hit. It
+//! names no target and no claim, and a miss, a rejection and a hit on a target the shooter may
+//! not see all read as no hit.
 
 use euc_transport::{BitError, BitReader, BitWriter, NetCodec};
 
@@ -25,8 +36,116 @@ use crate::NetcodeError;
 /// The report's schema name in the channel layout (NETC-02 registers it beside `euc.input`).
 pub const TIMING_REPORT_SCHEMA_NAME: &str = "euc.netcode.timing";
 /// The schema's hash in the channel layout. Bump it on any change to the report's encoding, so a
-/// build that reads another layout fails at connect with a layout mismatch.
-pub const TIMING_REPORT_SCHEMA_VERSION: u64 = 1;
+/// build that reads another layout fails at connect with a layout mismatch. 2 (NETC-32): the
+/// report carries hit confirms.
+pub const TIMING_REPORT_SCHEMA_VERSION: u64 = 2;
+/// The most hit confirms one report carries: the server's ring of unacked confirms.
+pub const MAX_HIT_CONFIRMS: usize = 8;
+/// The most pellets a fire event hits: `euc_gameplay_weapons`'s `MAX_PELLET` (31) plus one.
+pub const MAX_CONFIRM_HITS: u8 = 32;
+/// The weapon slots a confirm names, 0 to 7 (as a hit claim's).
+pub const MAX_CONFIRM_SLOT: u8 = 7;
+/// The zones a confirm names, 0 to 7 (gameplay's `HitZone` order, as a hit claim's).
+pub const MAX_CONFIRM_ZONE: u8 = 7;
+const CONFIRM_COUNT_BITS: u32 = 4;
+const CONFIRM_SLOT_BITS: u32 = 3;
+const CONFIRM_SHOT_BITS: u32 = 8;
+const CONFIRM_HITS_BITS: u32 = 6;
+const CONFIRM_ZONE_BITS: u32 = 3;
+
+/// The layout version this build writes and reads: [`TIMING_REPORT_SCHEMA_VERSION`], or 1 while
+/// `test-net`'s [`crate::faults::set_hit_confirms_off`] is on.
+pub fn timing_report_schema_version() -> u64 {
+    if confirms_off() {
+        1
+    } else {
+        TIMING_REPORT_SCHEMA_VERSION
+    }
+}
+
+#[cfg(feature = "test-net")]
+fn confirms_off() -> bool {
+    crate::faults::hit_confirms_off()
+}
+
+#[cfg(not(feature = "test-net"))]
+fn confirms_off() -> bool {
+    false
+}
+
+/// The server's word on one of the shooter's fire events (NETC-32): one weapon's shots in one
+/// tick, all their pellets. A hit counts only where the server's own trace dealt damage to a
+/// target the shooter's client had in its replicated view at that tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct HitConfirm {
+    /// The weapon slot, 0 to 7.
+    pub slot: u8,
+    /// The low 8 bits of the fire event's first shot number (the weapon's `shot_seq`).
+    pub shot: u8,
+    /// The pellets that hit, 0 (no hit) to [`MAX_CONFIRM_HITS`].
+    pub hits: u8,
+    /// The best zone they hit (`HitZone` order; best by gameplay's rank); 0 when `hits` is 0.
+    pub zone: u8,
+}
+
+impl HitConfirm {
+    /// Whether it reads as a hit.
+    pub fn hit(&self) -> bool {
+        self.hits > 0
+    }
+}
+
+/// A report's hit confirms, oldest first: at most [`MAX_HIT_CONFIRMS`], held inline.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HitConfirms {
+    len: u8,
+    items: [HitConfirm; MAX_HIT_CONFIRMS],
+}
+
+impl HitConfirms {
+    /// No confirms.
+    pub const NONE: Self = Self {
+        len: 0,
+        items: [HitConfirm {
+            slot: 0,
+            shot: 0,
+            hits: 0,
+            zone: 0,
+        }; MAX_HIT_CONFIRMS],
+    };
+
+    /// Appends `c`; false, and nothing changes, when it holds [`MAX_HIT_CONFIRMS`] already.
+    pub fn push(&mut self, c: HitConfirm) -> bool {
+        let Some(slot) = self.items.get_mut(usize::from(self.len)) else {
+            return false;
+        };
+        *slot = c;
+        self.len += 1;
+        true
+    }
+
+    pub fn as_slice(&self) -> &[HitConfirm] {
+        &self.items[..usize::from(self.len)]
+    }
+
+    pub fn len(&self) -> usize {
+        usize::from(self.len)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
+impl PartialEq for HitConfirms {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
 /// Ticks on the wire stay below 2^53, so they convert to `f64` exactly.
 pub const MAX_WIRE_TICK: u64 = 1 << 53;
 
@@ -54,6 +173,9 @@ pub struct ServerTimingReport {
     /// Cumulative per connection, wrapping; compare with `wrapping_sub`.
     pub inputs_late: u16,
     pub inputs_dropped: u16,
+    /// The shooter's fire events the server has judged and the client has not yet acked a
+    /// snapshot carrying, oldest first (NETC-32). Each repeats in every report until then.
+    pub confirms: HitConfirms,
 }
 
 /// A refusal: why, and the bit error a `NetCodec` caller sees.
@@ -80,20 +202,36 @@ fn steps(ticks: f32, min: i64, max: i64) -> i64 {
 }
 
 impl ServerTimingReport {
-    /// The most bits [`NetCodec::encode`] writes: two 53-bit varuints (8 groups each), the
-    /// presence bit, a 12-bit zig-zag margin (2 groups), a 7-bit target (1 group) and two 16-bit
-    /// counts (3 groups each), 8 bits a group.
-    const ENCODED_MAX_BITS: u32 = 8 * 8 + 8 * 8 + 1 + 2 * 8 + 8 + 3 * 8 + 3 * 8;
+    /// The most bits version 1's fields take: two 53-bit varuints (8 groups each), the presence
+    /// bit, a 12-bit zig-zag margin (2 groups), a 7-bit target (1 group) and two 16-bit counts
+    /// (3 groups each), 8 bits a group.
+    const V1_MAX_BITS: u32 = 8 * 8 + 8 * 8 + 1 + 2 * 8 + 8 + 3 * 8 + 3 * 8;
+    /// The most bits a hit confirm takes: slot, shot, hits and zone.
+    const CONFIRM_MAX_BITS: u32 =
+        CONFIRM_SLOT_BITS + CONFIRM_SHOT_BITS + CONFIRM_HITS_BITS + CONFIRM_ZONE_BITS;
+    /// The most bits [`NetCodec::encode`] writes: version 1's, the count and eight confirms.
+    const ENCODED_MAX_BITS: u32 =
+        Self::V1_MAX_BITS + CONFIRM_COUNT_BITS + MAX_HIT_CONFIRMS as u32 * Self::CONFIRM_MAX_BITS;
     /// The most bytes [`Self::to_bytes`] appends.
     pub const MAX_BYTES: usize = Self::ENCODED_MAX_BITS.div_ceil(8) as usize;
 
     /// Appends the encoded report. Ticks out of the wire's range are clamped first (the server
-    /// tick to below [`MAX_WIRE_TICK`], the last applied tick to at most the server tick), so this
-    /// always succeeds and allocates only what `out` needs.
+    /// tick to below [`MAX_WIRE_TICK`], the last applied tick to at most the server tick), and so
+    /// are a confirm's slot, hits and zone, so this always succeeds and allocates only what `out`
+    /// needs.
     pub fn to_bytes(&self, out: &mut Vec<u8>) {
         let mut clamped = *self;
         clamped.server_tick = clamped.server_tick.min(MAX_WIRE_TICK - 1);
         clamped.last_input_tick_applied = clamped.last_input_tick_applied.min(clamped.server_tick);
+        for c in &mut clamped.confirms.items {
+            c.slot = c.slot.min(MAX_CONFIRM_SLOT);
+            c.hits = c.hits.min(MAX_CONFIRM_HITS);
+            c.zone = if c.hits > 0 {
+                c.zone.min(MAX_CONFIRM_ZONE)
+            } else {
+                0
+            };
+        }
         let mut buf = [0u8; Self::MAX_BYTES];
         let mut w = BitWriter::new(&mut buf);
         clamped
@@ -105,8 +243,9 @@ impl ServerTimingReport {
 
     /// Decodes a report from the owner slot. Refuses a truncated report, an overlong varint, a
     /// server tick at or past [`MAX_WIRE_TICK`], a last applied tick after the server tick, a
-    /// margin past ±64 ticks, a target past 127/16, a count past `u16`, more than 7 trailing bits
-    /// and a set padding bit. Allocates nothing and never panics.
+    /// margin past ±64 ticks, a target past 127/16, a count past `u16`, more than
+    /// [`MAX_HIT_CONFIRMS`] confirms, a confirm's hits past [`MAX_CONFIRM_HITS`], more than 7
+    /// trailing bits and a set padding bit. Allocates nothing and never panics.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, NetcodeError> {
         let mut r = BitReader::new(bytes);
         let report =
@@ -155,6 +294,32 @@ impl ServerTimingReport {
         };
         let inputs_late = count()?;
         let inputs_dropped = count()?;
+        let mut confirms = HitConfirms::NONE;
+        if !confirms_off() {
+            let n = r.read_bits(CONFIRM_COUNT_BITS).map_err(bits)?;
+            if n > MAX_HIT_CONFIRMS as u64 {
+                return Err(out_of_range("more than 8 hit confirms"));
+            }
+            for _ in 0..n {
+                let slot = r.read_bits(CONFIRM_SLOT_BITS).map_err(bits)? as u8;
+                let shot = r.read_bits(CONFIRM_SHOT_BITS).map_err(bits)? as u8;
+                let hits = r.read_bits(CONFIRM_HITS_BITS).map_err(bits)? as u8;
+                if hits > MAX_CONFIRM_HITS {
+                    return Err(out_of_range("a confirm's hits past 32"));
+                }
+                let zone = if hits > 0 {
+                    r.read_bits(CONFIRM_ZONE_BITS).map_err(bits)? as u8
+                } else {
+                    0
+                };
+                confirms.push(HitConfirm {
+                    slot,
+                    shot,
+                    hits,
+                    zone,
+                });
+            }
+        }
         Ok(Self {
             server_tick,
             last_input_tick_applied,
@@ -162,6 +327,7 @@ impl ServerTimingReport {
             input_buffer_target_ticks: target as f32 / STEPS_PER_TICK,
             inputs_late,
             inputs_dropped,
+            confirms,
         })
     }
 }
@@ -169,8 +335,9 @@ impl ServerTimingReport {
 impl NetCodec for ServerTimingReport {
     const MAX_BITS: u32 = Self::ENCODED_MAX_BITS;
 
-    /// Refuses a server tick at or past [`MAX_WIRE_TICK`] or a last applied tick after it
-    /// (`OutOfRange`); the margin and target are rounded to 1/16 and clamped to their ranges.
+    /// Refuses a server tick at or past [`MAX_WIRE_TICK`], a last applied tick after it, or a
+    /// confirm whose slot, hits or zone is out of range (`OutOfRange`); the margin and target are
+    /// rounded to 1/16 and clamped to their ranges.
     fn encode(&self, w: &mut BitWriter<'_>) -> Result<(), BitError> {
         if self.server_tick >= MAX_WIRE_TICK || self.last_input_tick_applied > self.server_tick {
             return Err(BitError::OutOfRange);
@@ -186,7 +353,26 @@ impl NetCodec for ServerTimingReport {
         }
         w.write_varuint(steps(self.input_buffer_target_ticks, 0, MAX_TARGET_STEPS as i64) as u64)?;
         w.write_varuint(u64::from(self.inputs_late))?;
-        w.write_varuint(u64::from(self.inputs_dropped))
+        w.write_varuint(u64::from(self.inputs_dropped))?;
+        if confirms_off() {
+            return Ok(());
+        }
+        let confirms = self.confirms.as_slice();
+        if confirms.iter().any(|c| {
+            c.slot > MAX_CONFIRM_SLOT || c.hits > MAX_CONFIRM_HITS || c.zone > MAX_CONFIRM_ZONE
+        }) {
+            return Err(BitError::OutOfRange);
+        }
+        w.write_bits(confirms.len() as u64, CONFIRM_COUNT_BITS)?;
+        for c in confirms {
+            w.write_bits(u64::from(c.slot), CONFIRM_SLOT_BITS)?;
+            w.write_bits(u64::from(c.shot), CONFIRM_SHOT_BITS)?;
+            w.write_bits(u64::from(c.hits), CONFIRM_HITS_BITS)?;
+            if c.hits > 0 {
+                w.write_bits(u64::from(c.zone), CONFIRM_ZONE_BITS)?;
+            }
+        }
+        Ok(())
     }
 
     fn decode(r: &mut BitReader<'_>) -> Result<Self, BitError> {
@@ -207,7 +393,16 @@ mod tests {
             input_buffer_target_ticks: 1.0,
             inputs_late: 3,
             inputs_dropped: 1,
+            confirms: HitConfirms::NONE,
         }
+    }
+
+    fn confirms(list: &[HitConfirm]) -> HitConfirms {
+        let mut c = HitConfirms::NONE;
+        for &h in list {
+            assert!(c.push(h));
+        }
+        c
     }
 
     fn round_trip(r: &ServerTimingReport) -> ServerTimingReport {
@@ -240,6 +435,34 @@ mod tests {
         }
         for v in tail {
             w.write_varuint(*v).unwrap();
+        }
+        // No hit confirms.
+        w.write_bits(0, 4).unwrap();
+        let used = w.finish();
+        buf[..used].to_vec()
+    }
+
+    /// Version 1's fields of `report()`, then `count` and each confirm's raw fields `(slot, shot,
+    /// hits, zone)` (a zone only when hits is above 0), bypassing the encoder's checks.
+    fn raw_confirms(count: u64, list: &[(u64, u64, u64, u64)]) -> Vec<u8> {
+        let mut buf = [0u8; 80];
+        let mut w = BitWriter::new(&mut buf);
+        let r = report();
+        w.write_varuint(r.server_tick).unwrap();
+        w.write_varuint(r.server_tick - r.last_input_tick_applied)
+            .unwrap();
+        w.write_bool(false).unwrap();
+        for v in [16, 0, 0] {
+            w.write_varuint(v).unwrap();
+        }
+        w.write_bits(count, 4).unwrap();
+        for &(slot, shot, hits, zone) in list {
+            w.write_bits(slot, 3).unwrap();
+            w.write_bits(shot, 8).unwrap();
+            w.write_bits(hits, 6).unwrap();
+            if hits > 0 {
+                w.write_bits(zone, 3).unwrap();
+            }
         }
         let used = w.finish();
         buf[..used].to_vec()
@@ -289,8 +512,11 @@ mod tests {
 
     #[test]
     fn sizes_are_pinned() {
-        assert_eq!(<ServerTimingReport as NetCodec>::MAX_BITS, 201);
-        assert_eq!(ServerTimingReport::MAX_BYTES, 26);
+        assert_eq!(ServerTimingReport::V1_MAX_BITS, 201);
+        assert_eq!(<ServerTimingReport as NetCodec>::MAX_BITS, 365);
+        assert_eq!(ServerTimingReport::MAX_BYTES, 46);
+        // Fits replication's 64-byte owner slot.
+        const { assert!(ServerTimingReport::MAX_BYTES <= 64) };
         let mut bytes = Vec::new();
         report().to_bytes(&mut bytes);
         assert!(
@@ -305,6 +531,14 @@ mod tests {
             input_buffer_target_ticks: 7.9375,
             inputs_late: u16::MAX,
             inputs_dropped: u16::MAX,
+            confirms: confirms(
+                &[HitConfirm {
+                    slot: 7,
+                    shot: 255,
+                    hits: 32,
+                    zone: 7,
+                }; MAX_HIT_CONFIRMS],
+            ),
         };
         let mut buf = [0u8; 64];
         let mut w = BitWriter::new(&mut buf);
@@ -313,8 +547,171 @@ mod tests {
             w.bits_written(),
             u64::from(ServerTimingReport::ENCODED_MAX_BITS)
         );
-        assert_eq!(TIMING_REPORT_SCHEMA_VERSION, 1);
+        assert_eq!(TIMING_REPORT_SCHEMA_VERSION, 2);
+        assert_eq!(timing_report_schema_version(), 2);
         assert_eq!(TIMING_REPORT_SCHEMA_NAME, "euc.netcode.timing");
+        // The worst case fits the owner slot (NETC-32 ruling L3): 46 of its 64 bytes.
+        let mut bytes = Vec::new();
+        worst.to_bytes(&mut bytes);
+        assert_eq!(bytes.len(), 46);
+        assert!(bytes.len() <= 64 /* replication's owner slot */);
+        assert_eq!(round_trip(&worst), worst);
+    }
+
+    /// NETC-32: 0, 1 and 8 confirms round-trip; a miss carries no zone.
+    #[test]
+    fn hit_confirms_round_trip() {
+        let miss = HitConfirm {
+            slot: 2,
+            shot: 200,
+            hits: 0,
+            zone: 0,
+        };
+        let head = HitConfirm {
+            slot: 0,
+            shot: 9,
+            hits: 1,
+            zone: 0,
+        };
+        let shotgun = HitConfirm {
+            slot: 1,
+            shot: 250,
+            hits: 12,
+            zone: 3,
+        };
+        let mut r = report();
+        let bare = {
+            let mut b = Vec::new();
+            r.to_bytes(&mut b);
+            b
+        };
+        assert_eq!(round_trip(&r), r);
+        r.confirms = confirms(&[miss]);
+        let one = round_trip(&r);
+        assert_eq!(one, r);
+        assert!(!one.confirms.as_slice()[0].hit());
+        let mut b = Vec::new();
+        r.to_bytes(&mut b);
+        // 4 count bits and 17 for a miss.
+        assert!(b.len() <= bare.len() + 3);
+        let eight = [miss, head, shotgun, miss, head, shotgun, miss, head];
+        r.confirms = confirms(&eight);
+        assert_eq!(round_trip(&r).confirms.as_slice(), &eight);
+        // A miss's zone is not sent, and out-of-range fields are clamped.
+        r.confirms = confirms(&[HitConfirm {
+            slot: 9,
+            shot: 1,
+            hits: 0,
+            zone: 6,
+        }]);
+        assert_eq!(
+            round_trip(&r).confirms.as_slice(),
+            &[HitConfirm {
+                slot: 7,
+                shot: 1,
+                hits: 0,
+                zone: 0,
+            }]
+        );
+        r.confirms = confirms(&[HitConfirm {
+            slot: 1,
+            shot: 1,
+            hits: 40,
+            zone: 9,
+        }]);
+        assert_eq!(
+            round_trip(&r).confirms.as_slice(),
+            &[HitConfirm {
+                slot: 1,
+                shot: 1,
+                hits: 32,
+                zone: 7,
+            }]
+        );
+        let mut buf = [0u8; 64];
+        let mut w = BitWriter::new(&mut buf);
+        assert_eq!(r.encode(&mut w), Err(BitError::OutOfRange));
+        let mut full = HitConfirms::NONE;
+        for _ in 0..MAX_HIT_CONFIRMS {
+            assert!(full.push(miss));
+        }
+        assert!(!full.push(head), "a ninth is refused");
+        assert_eq!(full.len(), MAX_HIT_CONFIRMS);
+    }
+
+    #[test]
+    fn refuses_malformed_hit_confirms() {
+        assert!(ServerTimingReport::from_bytes(&raw_confirms(0, &[])).is_ok());
+        assert_eq!(
+            ServerTimingReport::from_bytes(&raw_confirms(1, &[(7, 255, 32, 7)]))
+                .unwrap()
+                .confirms
+                .as_slice(),
+            &[HitConfirm {
+                slot: 7,
+                shot: 255,
+                hits: 32,
+                zone: 7,
+            }]
+        );
+        assert_eq!(
+            refusal(&raw_confirms(9, &[(0, 0, 0, 0); 9])),
+            "more than 8 hit confirms"
+        );
+        assert_eq!(refusal(&raw_confirms(15, &[])), "more than 8 hit confirms");
+        assert_eq!(
+            refusal(&raw_confirms(1, &[(0, 0, 33, 0)])),
+            "a confirm's hits past 32"
+        );
+        assert_eq!(
+            refusal(&raw_confirms(1, &[(0, 0, 63, 0)])),
+            "a confirm's hits past 32"
+        );
+        // Two confirms counted, one there.
+        assert_eq!(refusal(&raw_confirms(2, &[(0, 0, 1, 1)])), "truncated");
+        let mut good = raw_confirms(1, &[(3, 4, 5, 6)]);
+        good.push(0);
+        assert_eq!(refusal(&good), "bytes after the report");
+    }
+
+    /// NETC-32's leak bound, field by field: a confirm names its fire event, the pellets that
+    /// hit and the best zone, and nothing else (no target, claim, reason, rewind or damage).
+    #[test]
+    fn a_hit_confirm_carries_no_target_reason_or_claimed_zone() {
+        let HitConfirm {
+            slot,
+            shot,
+            hits,
+            zone,
+        } = HitConfirm::default();
+        assert_eq!((slot, shot, hits, zone), (0, 0, 0, 0));
+        assert_eq!(std::mem::size_of::<HitConfirm>(), 4);
+    }
+
+    /// Under `test-net`'s switch the report is version 1's, byte for byte, and its layout
+    /// version is 1.
+    #[cfg(feature = "test-net")]
+    #[test]
+    fn the_switch_writes_version_one() {
+        let mut r = report();
+        r.confirms = confirms(&[HitConfirm {
+            slot: 1,
+            shot: 2,
+            hits: 3,
+            zone: 4,
+        }]);
+        crate::faults::set_hit_confirms_off(true);
+        let mut v1 = Vec::new();
+        r.to_bytes(&mut v1);
+        let back = ServerTimingReport::from_bytes(&v1).unwrap();
+        assert_eq!(timing_report_schema_version(), 1);
+        crate::faults::set_hit_confirms_off(false);
+        assert!(back.confirms.is_empty());
+        // Version 1's bytes for `report()`, as pinned before NETC-32.
+        let mut expected = report();
+        expected.confirms = HitConfirms::NONE;
+        assert_eq!(back, expected);
+        assert_eq!(v1, [192, 196, 7, 1, 81, 32, 6, 2, 0]);
     }
 
     #[test]

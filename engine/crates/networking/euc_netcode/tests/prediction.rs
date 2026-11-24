@@ -1557,6 +1557,7 @@ fn timing_reports_ride_the_owner_slot() {
         input_buffer_target_ticks: 2.0,
         inputs_late: 3,
         inputs_dropped: 1,
+        confirms: euc_netcode::HitConfirms::NONE,
     };
     s.timing = Some(report);
     s.run(5);
