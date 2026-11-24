@@ -2031,8 +2031,10 @@ dependencies = [
 name = "euc_terrain_cook"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "euc_agent_surface",
  "euc_asset_db",
+ "euc_compress",
  "euc_diagnostics",
  "euc_ecs",
  "euc_math",
@@ -2041,6 +2043,8 @@ dependencies = [
  "euc_terrain",
  "euc_world",
  "euc_world_cook",
+ "ron",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]

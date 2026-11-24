@@ -16,6 +16,7 @@
 //! [`encode_edits`](crate::encode_edits).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::Path;
 
 use euc_math::{DAabb, DVec3, WorldPos};
 use euc_terrain::{
@@ -25,8 +26,9 @@ use euc_terrain::{
 use euc_world::{CellId, GridDesc};
 
 use crate::{
-    FoliageScatter, RoadCurve, ScatterExclusion, SourceLayer, SourceSet, SourceTile,
-    TerrainCookError, MAX_SOURCE_HEIGHT_M,
+    encode_edits, read_source_dir, write_source_dir, FoliageScatter, RoadCurve, SaveReport,
+    ScatterExclusion, SourceLayer, SourceMeta, SourceSet, SourceTile, TerrainCookError,
+    MAX_SOURCE_HEIGHT_M,
 };
 
 /// Most dabs a stroke may have.
@@ -177,6 +179,8 @@ pub struct TerrainDocument {
     stale_tiles: BTreeSet<CellId>,
     stale_foliage: BTreeSet<CellId>,
     next_id: u64,
+    /// Each cell's meta as it was opened (TERR-20).
+    source_meta: BTreeMap<CellId, SourceMeta>,
 }
 
 impl TerrainDocument {
@@ -211,12 +215,64 @@ impl TerrainDocument {
             stale_tiles: cells.clone(),
             stale_foliage: BTreeSet::new(),
             next_id: 1,
+            source_meta: BTreeMap::new(),
         };
         if doc.foliage.is_some() {
             doc.foliage_scatter()?;
             doc.stale_foliage = cells;
         }
         Ok(doc)
+    }
+
+    /// A document of the source tiles under `dir` ([`read_source_dir`]), as
+    /// [`TerrainDocument::new`] makes one, keeping each cell's meta for [`TerrainDocument::save`].
+    pub fn open(
+        dir: &Path,
+        grid: GridDesc,
+        layers: Vec<TerrainLayer>,
+        splines: Vec<SplineRoad>,
+        foliage: Option<FoliageInputs>,
+    ) -> Result<TerrainDocument, TerrainCookError> {
+        let (sources, meta) = read_source_dir(dir, grid)?;
+        let mut doc = TerrainDocument::new(sources, layers, splines, foliage)?;
+        doc.source_meta = meta;
+        Ok(doc)
+    }
+
+    /// Writes the sources under `dir` ([`write_source_dir`]), leaving the files whose bytes are
+    /// unchanged alone. Each cell keeps its procgen source; its stroke hash becomes
+    /// [`TerrainDocument::stroke_hash`] when the history has edits, and stays as opened when it
+    /// has none. The history is kept: saving is not an edit.
+    pub fn save(&self, dir: &Path) -> Result<SaveReport, TerrainCookError> {
+        let hash = self.stroke_hash();
+        let meta = self
+            .sources
+            .cells()
+            .map(|cell| {
+                let mut meta = self.source_meta.get(&cell).cloned().unwrap_or_default();
+                if hash.is_some() {
+                    meta.last_stroke_hash.clone_from(&hash);
+                }
+                (cell, meta)
+            })
+            .collect();
+        write_source_dir(dir, &self.sources, &meta)
+    }
+
+    /// The meta a cell's files were opened with, if the document was opened from files.
+    pub fn source_meta(&self, cell: CellId) -> Option<&SourceMeta> {
+        self.source_meta.get(&cell)
+    }
+
+    /// The BLAKE3 hash, as 64 lowercase hex digits, of the `MTED` edit log of the history
+    /// ([`encode_edits`](crate::encode_edits)), or `None` when the history is empty. Two
+    /// documents with the same history give the same hash.
+    pub fn stroke_hash(&self) -> Option<String> {
+        if self.done.is_empty() {
+            return None;
+        }
+        let log = encode_edits(self.done.iter().map(|applied| &applied.edit));
+        Some(blake3::hash(&log).to_hex().to_string())
     }
 
     pub fn grid(&self) -> &GridDesc {

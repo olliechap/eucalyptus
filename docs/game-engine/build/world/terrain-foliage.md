@@ -1907,7 +1907,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-12 | todo |
+| P4 | M | TERR-12 | review |
 
 **Goal.** A world's authored terrain lives in the project as files a person can keep in version
 control: per cell, the float heights, the layer weights, the holes and a small RON meta file,
@@ -1996,6 +1996,40 @@ entries are skipped.
 **Review.** The bytes are a function of the sources alone (no time, path or machine in them);
 the reader never panics or over-allocates; a save touches only the cells that changed; the
 format is versioned, and is a new format for a person to read (module spec, Human review).
+
+**Built (review).** As above. Provisional on: TERR-12 (review; the document and the `MTED`
+log the stroke hash is taken over). Choices made here:
+- **Blocks of 64 KiB, not one zstd frame a file.** `euc_compress` decodes a window of at most
+  128 KiB (IO-05), and a 513² tile's heights are 1 MB, so each file is a small header, a block
+  table and independent frames, as `.mpak` blocks are. Nothing in `euc_compress` changed. The
+  files are not a bare zstd stream: `zstd -d` does not read them.
+- **Heights split into byte planes.** The `f32` bits are stored as four planes (every height's
+  low byte, then the next), which zstd compresses far better than floats in order; smooth hero
+  ground comes to under 60% of the raw floats (a test holds it). Exact round trip: the bits are
+  kept, negative zero and subnormals included.
+- **`meta.ron` is written by hand and read with `ron`**, so its text does not move with `ron`'s
+  pretty printer; unknown fields are refused. The meta repeats the cell, resolution and layer
+  ids, and a file that disagrees with its folder or its other files is refused.
+- **`holes.bits` only for a tile with hole flags**, so a tile without holes keeps an empty
+  `holes`, as the cook's `SourceTile` has it; a save removes a stale one.
+- **A save writes only changed files**, each through a temporary file and a rename; a folder's
+  other entries are left alone. Reading skips files and dot entries (`.git`) and refuses any
+  other folder not named for a cell, and checks file sizes before reading them.
+- **The stroke hash is BLAKE3 over the history's `MTED` log**, stamped on every cell's meta at a
+  save with edits; a save with no edits keeps each cell's opened hash. The edit log itself is
+  not written: the spec's squash on save is the tiles.
+- At most 32 layers in one tile's file (8.4 MB of weights at 513²); the cook draws at most 8.
+- No new crates: `euc_compress`, `ron`, `serde` and `blake3` are in the workspace already; the
+  new `euc_terrain_cook` → `euc_compress` edge is to a lower layer, so `layers.ron` is unchanged.
+  zstd output is pinned by the exact libzstd version, so the bytes are stable on every machine
+  with it.
+
+Still open:
+- Person check: the source tile files are a new format (module spec, Human review: format
+  changes), version 1.
+- Person check: the folder layout (`<x>_<y>` per level-0 cell, the caller giving the grid) and
+  where a project keeps it are the studio's and the asset pipeline's to place (TERR-23).
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
 
 **Spec.** What to build 16 and 19; Data formats (source tiles).
 
