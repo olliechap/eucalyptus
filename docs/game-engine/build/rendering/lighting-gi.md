@@ -43,9 +43,13 @@
   and the shadow mask under `r.shadow.method = baked` (live), baked casters out of masked lights'
   maps, generated UVs written into meshes by `euc.lighting.lightmap_mesh`; GPU goldens against
   the CPU bake (LGT-21, review).
+- Static shadows under `r.shadow.method = baked` for every receiver: probe volumes carry the
+  mask's lights' visibility (`MPRB` v2), read by the resolve where no lightmap is, by forward
+  surfaces (`fwd_probe_sun`) and by the lighting volume for the lights whose maps leave baked
+  casters out; receivers drawn at every LOD that holds their layout (LGT-23, review).
 - **Missing:** VSM and RT shadows, SDF and HWRT GI, ReSTIR,
   the path-traced reference, reflection captures (LGT-17) and traced reflections, IES and tube lights, night-city
-  aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), baked shadows for receivers without a lightmap (LGT-23), most of the agent surface,
+  aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
 ## Work packages
@@ -1516,7 +1520,7 @@ surface `light.bake`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-21 | in_progress |
+| P4 | M | LGT-21 | review |
 
 **Goal.** Under `r.shadow.method = baked` every surface keeps its static shadows, not only the
 lightmapped ones. LGT-21 leaves baked casters out of the sun's cascades and the masked lamps'
@@ -1665,6 +1669,77 @@ against a hand blend, the probe table names only masked lights, a draw per LOD u
 formats unchanged. With no receiver the frame is unchanged under either method. The probe bake
 stays strict (no transcendental functions, the bytes pinned). Tolerances are not tuned by
 fudge factors. Nothing a game links depends on `euc_lighting_bake`.
+
+**Built (review).** As above, with the tests named (`baked_shadows.rs` has five: the gate, the
+translucent pane, the lighting volume, coarse LODs, and no change without receivers).
+Provisional on: LGT-21 (`review`, merged to main), whose lightmap pass, channel table and baked
+casters this extends, and LGT-07 and LGT-20 under it; their person checks carry forward.
+Choices made here (the owner delegated design decisions; no Open section is marked Decided):
+- **Visibility in the probes, not a second shadow map.** The outline's choice, kept: the probe
+  bake already traces the static scene, so one shadow ray a light a probe gives the static
+  lights' visibility at no real cost, in the same grid the receivers already read for indirect
+  light, with the same validity. A cached static-caster map per light (the VSM design's static
+  layer) would be sharper but is VSM's work (Shadows, "Caching"); the probes are the low-end
+  tier's answer, sharp to the probe spacing (1 per 2–8 m in a cell's bake, finer where a game
+  places it).
+- **Point samples, blended trilinearly.** A probe holds 0 or 1 a light (one ray from its
+  position); the run time's trilinear blend over valid probes is the shadow's edge. Jittering
+  rays over the probe's cell would blur twice and put samples inside walls. Buried probes are
+  skipped as they are for light.
+- **Channels in the coefficients' spare `w`.** Coefficients 1 to 4 of every probe had a `w` of
+  0, so the channels ride in the buffer the resolve, the volume and forward passes already bind:
+  no new binding, storage buffer (the visbuffer cull is at its limit) or layout. The format
+  keeps version 1's bytes for a volume without channels, so `bake_probes` (the editor preview)
+  and old volumes load and write as before; only volumes with static lights are version 2.
+- **Only lights whose maps leave casters out.** The probe table (`Lighting.probe_lights`) names
+  a channel's light only while some receiver's lightmap holds it, so a light whose maps keep
+  every caster is never shadowed by its static casters twice, and the frame without receivers
+  is unchanged bit for bit (tested). The table is in the lighting uniform (848 → 864 bytes), so
+  the resolve and the lighting volume read the same one.
+- **Half a spacing past the grid.** A probe stands for a cell one spacing wide, so the shadow
+  term takes the nearest probes up to half a spacing outside the grid: the ground under a grid
+  whose lowest layer is half a spacing up (the usual placement) keeps its shadow. Probe
+  irradiance (`probe_sh`) keeps its old bounds, so no lighting golden moves.
+- **Every LOD that holds the layout, matched by `gbuffer.ids`.** The G-buffer already writes the
+  LOD beside the slot, so the pass draws each of a receiver's LODs and keeps exactly the pixels
+  the G-buffer holds at that LOD, whatever geometry's cull chose, with no CPU copy of the LOD
+  rule. `LightmapReceiver::lods` (all by default) stops at the LODs whose `uv1` holds the
+  layout; coarser ones take the probes. The pass draws at most every LOD of a visible receiver,
+  each culled by the cull's choice through the slot and LOD test.
+- **The sun only, on forward surfaces.** Forward surfaces have no local-light shadow maps yet
+  (module spec, Still to do), so the contract carries the sun's channel only; the lighting
+  volume, which shadows local lights from their maps, takes the lamps' channels too.
+
+**PSO and format changes, as built.** Every pipeline that includes the renderer's
+`FORWARD_LIGHT_WGSL` (translucent materials, lit particles, other forward passes) changes its
+hash; every lighting pipeline changes its hash (the `Lighting` uniform's new `probe_lights`, the
+resolve, the volume, the lightmap pass's LOD test). No bind group layout changes. The probe
+bake's bytes change for scenes with a sun or point lights (`PROBE_BAKE_STEP_VERSION` 2, pinned
+bytes repinned; they hold in debug and release here), so cooked probe volumes re-bake once. No
+G-buffer, mesh, material or lightmap format changes.
+
+Still open:
+- Shadows from the probes are as sharp as the probe spacing and leak where a probe above a thin
+  roof blends with one below it; a denser grid where it matters (LGT-22's adaptive placement) or
+  VSM's cached static pages are the fixes.
+- Spot and area lights in the channels, and which four lights a cell's channels hold, come with
+  LGT-22's bake scenes, as for the lightmap's mask.
+- Local lights' static shadows on forward surfaces wait for forward local-light shadows.
+- `LightmapReceiver::lods` is the caller's word that coarse LODs keep the layout; the cook that
+  makes LODs from lightmapped meshes (LGT-22 or geometry's LOD build) should set it.
+- The `eucalyptus` MCP server did not connect, so the board was not updated; cargo-deny and Miri
+  are not installed in this container.
+
+Person check:
+- **PSO hashes change** for every forward pipeline (translucent materials, lit particles) and
+  every lighting pipeline; **probe volumes re-bake** (step version 2, `MPRB` v2 when they hold
+  channels). No layout, G-buffer, mesh or material format changes.
+- `euc_lighting_bake` gains the dev-dependency `euc_geometry` (tests only; `layers.ron` does not
+  check dev-dependencies and is not changed).
+- The tolerances: the gate's mean sun visibility within 0.03 of the cascades' on the boxes, the
+  pane's luminance within 1%, the volume's cells within 0.05 (lavapipe gives 0, 0 and 0.003);
+  channels equal to the reference's shadow rays exactly.
+- Run `the_bake_bytes_are_pinned` on another platform, as for LGT-07.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Shadows", "Baked fallback").
 
