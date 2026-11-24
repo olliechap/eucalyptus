@@ -663,7 +663,7 @@ success and on failure; the report names the debug setting.
 - **The report.** `CiReport` gains `debug` (`#[serde(default)]`, so older reports still read). `xtask ci` prints it first and writes it in the report: `euc_build::debug_setting` gives `debug: CARGO_PROFILE_DEV_DEBUG=<v> CARGO_PROFILE_TEST_DEBUG=<v>` (with `unset` for one not set), or `debug: profile defaults`.
 - **Tests.** `the_debug_sensitive_crates_are_the_build_specs`, `the_debug_line_names_the_main_runs_setting` and `the_report_carries_the_debug_line` (`euc_build`). `the_target_directory_goes_on_success`, `the_target_directory_goes_on_failure` and `the_command_tests_the_listed_crates_without_profile_overrides` (`xtask`). The pipeline test lists the new step.
 - **Measured.** In a container, the step took 185 s and peaked at 4.7 GB, then the directory was gone; every test passed with debug info on.
-- **Protected.** The `engine/ci` edit is the one step the delegated qa-lead approved for this WP.
+- **Protected.** The `engine/ci` edit is this one step: approved by qa-lead (Ollie) 2026-11-24, thread message cmsg_01LTfZgig7JEGHXLqUk7Vi144sZdPmVGqQ7dnecJ6UQ1Nf (and decision card cmsg_01LTfZgig7JEGHXLqUk7Vi14Fh4ZmPe6yT53vfDPEf82hc).
 
 ### BUILD-21 The side check reads every dependency form
 
