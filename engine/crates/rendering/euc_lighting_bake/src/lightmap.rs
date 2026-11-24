@@ -281,15 +281,21 @@ impl LightmapSettings {
 
     pub fn check(&self) -> Result<(), BakeError> {
         let bad = |why: &str| Err(BakeError::BadSettings(why.to_string()));
-        if !(self.texels_per_m.is_finite() && self.texels_per_m > 0.0 && self.texels_per_m <= 1024.0)
+        if !(self.texels_per_m.is_finite()
+            && self.texels_per_m > 0.0
+            && self.texels_per_m <= 1024.0)
         {
             return bad("the texel density must be above 0 and at most 1024 a metre");
         }
-        if !(MIN_ATLAS..=MAX_LIGHTMAP_SIZE).contains(&self.max_size) || !self.max_size.is_multiple_of(4) {
+        if !(MIN_ATLAS..=MAX_LIGHTMAP_SIZE).contains(&self.max_size)
+            || !self.max_size.is_multiple_of(4)
+        {
             return bad("the largest atlas must be a multiple of 4 from 64 to 8192");
         }
         if self.min_size < 4 || !self.min_size.is_multiple_of(4) || self.min_size > self.max_size {
-            return bad("the smallest rect must be a multiple of 4, at least 4 and at most the atlas");
+            return bad(
+                "the smallest rect must be a multiple of 4, at least 4 and at most the atlas",
+            );
         }
         if self.padding > MAX_PADDING {
             return bad("padding is at most 16 texels");
@@ -427,7 +433,9 @@ impl BakedLightmap {
             }))
         });
         let shadow = blocks(&|bx, by| {
-            bc7_encode_block(&std::array::from_fn(|k| self.shadow[at(bx, by, k)].map(to_u8)))
+            bc7_encode_block(&std::array::from_fn(|k| {
+                self.shadow[at(bx, by, k)].map(to_u8)
+            }))
         });
         let texture = |name: &str, format, mip| CookedTexture {
             name: name.to_string(),
@@ -532,7 +540,9 @@ impl Lightmap {
             return Err(bad("trailing bytes"));
         }
         let l = &lightmap;
-        let sized = |t: &CookedTexture, f| t.format == f && t.width == l.width && t.height == l.height && t.mips.len() == 1;
+        let sized = |t: &CookedTexture, f| {
+            t.format == f && t.width == l.width && t.height == l.height && t.mips.len() == 1
+        };
         if !sized(&l.irradiance, TextureFormat::Bc6h)
             || !sized(&l.direction, TextureFormat::Bc7)
             || !sized(&l.shadow, TextureFormat::Bc7)
@@ -675,8 +685,11 @@ fn plan(
                 "instance {i}'s mesh has no lightmap UV area"
             )));
         }
-        let wanted = round4((f64::from(settings.texels_per_m) * (world_area / uv_area).sqrt()) as f32);
-        let floor = settings.min_size.max(round4(mesh.uv_resolution as f32 * 0.5));
+        let wanted =
+            round4((f64::from(settings.texels_per_m) * (world_area / uv_area).sqrt()) as f32);
+        let floor = settings
+            .min_size
+            .max(round4(mesh.uv_resolution as f32 * 0.5));
         let side = wanted.max(floor);
         if side > settings.max_size {
             clamped += 1;
@@ -726,7 +739,11 @@ fn plan(
                             rect[1] as f32 + uv[1] * rect[2] as f32,
                         ]
                     });
-                    if mirrored { [c[0], c[2], c[1]] } else { c }
+                    if mirrored {
+                        [c[0], c[2], c[1]]
+                    } else {
+                        c
+                    }
                 })
                 .collect();
             Placed { world, texels }
@@ -854,7 +871,11 @@ fn bake_texel(
     let q = if weight > 0.0 {
         let q = scale(toward, 1.0 / weight);
         let len = dot(q, q).sqrt();
-        if len > 1.0 { scale(q, 1.0 / len) } else { q }
+        if len > 1.0 {
+            scale(q, 1.0 / len)
+        } else {
+            q
+        }
     } else {
         [0.0; 3]
     };
@@ -919,7 +940,8 @@ fn fill(out: &mut BakedLightmap, padding: u32) {
                     if !eligible {
                         continue;
                     }
-                    let (mut e, mut d, mut s, mut count) = ([0.0f32; 3], [0.0f32; 4], [0.0f32; 4], 0u32);
+                    let (mut e, mut d, mut s, mut count) =
+                        ([0.0f32; 3], [0.0f32; 4], [0.0f32; 4], 0u32);
                     for dy in -1i64..=1 {
                         for dx in -1i64..=1 {
                             let (nx, ny) = (x as i64 + dx, y as i64 + dy);
@@ -1080,7 +1102,11 @@ fn uv_input(mesh: &LightmapMesh) -> Vec<u8> {
 
 impl LightmapBaker<'_> {
     /// `mesh`'s lightmap UVs laid out by the step (its own UVs are ignored).
-    pub fn uvs(&self, mesh: &LightmapMesh, settings: &UvSettings) -> Result<LightmapUvCook, BakeError> {
+    pub fn uvs(
+        &self,
+        mesh: &LightmapMesh,
+        settings: &UvSettings,
+    ) -> Result<LightmapUvCook, BakeError> {
         mesh.check()?;
         settings.check()?;
         let (mesh_bytes, settings_bytes) = (uv_input(mesh), settings.encode());

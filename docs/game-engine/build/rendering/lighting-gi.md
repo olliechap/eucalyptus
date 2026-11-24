@@ -35,9 +35,12 @@
 - `euc_lighting_bake`: `BakeScene`, a deterministic CPU path tracer and `ProbeBakeStep`
   (`euc.lighting.probe_bake`), which bakes L2 SH probe volumes in `ProbeVolume`'s format through
   the derived-data cache; goldens against the reference (LGT-07, review).
+- `euc_lighting_bake`'s lightmaps: lightmap UV layout (`euc.lighting.lightmap_uvs`) and the
+  atlas bake (`euc.lighting.lightmap_bake`): irradiance BC6H, directional term and shadow mask
+  BC7, through the derived-data cache; goldens against the reference (LGT-20, review).
 - **Missing:** VSM and RT shadows, SDF and HWRT GI, ReSTIR,
   the path-traced reference, reflection captures (LGT-17) and traced reflections, IES and tube lights, night-city
-  aggregation, half-res GTAO, runtime probe relighting, lightmaps and bake scenes from cooked content (LGT-20 to 22), most of the agent surface,
+  aggregation, half-res GTAO, runtime probe relighting, lightmaps at run time and bake scenes from cooked content (LGT-21, LGT-22), most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
 ## Work packages
@@ -1065,7 +1068,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-07 | doing |
+| P4 | L | LGT-07 | review |
 
 **Goal.** Static geometry gets lightmaps baked by `euc_lighting_bake`, as cook steps with
 LGT-07's determinism: the same inputs give the same bytes on every machine and worker count.
@@ -1210,8 +1213,8 @@ impl LightmapBaker<'_> {
 
 **Tests.** `tests/lightmaps.rs`:
 `lightmapped_floor_and_wall_match_the_reference` (a sunlit, sky-lit floor and wall; texel
-irradiance against the reference's cosine-weighted cube map at the texel within 5% of the
-brightest, and the BC6H texels within 4% of the bake's);
+irradiance against the reference's cosine-weighted cube map at the texel within 3% of the
+brightest, and the BC6H texels within 1% of the bake's on average and 5% at worst);
 `seams_between_instances_and_charts_are_within_one_texel` (a floor in two instances, and a
 bent mesh with a chart seam: bilinear lookups either side of a seam differ by no more than the
 largest step between neighbouring texels inside the charts);
@@ -1237,6 +1240,60 @@ LGT-22. Their defaults are `LightmapSettings::new`'s.
 no map with a default hasher; the steps read nothing but their inputs. The probe bake's pinned
 bytes do not change. Tolerances are not tuned by fudge factors. Nothing outside the bake crate
 changes, so no mesh or material hash changes.
+
+**Built (review).** As above. Provisional on: LGT-07 (`review`, merged to main), whose tracer,
+scene and step pattern this reuses; its person checks carry forward (run the pinned-bytes tests,
+LGT-07's and these, on another platform). Choices made here (the owner delegated design
+decisions; no Open section is marked Decided):
+- **Own charting and packing, no new crate.** xatlas-style tools are C++ or bring licences and
+  floating-point behaviour the cook cannot pin; the layout here is a few hundred lines of
+  correctly rounded arithmetic (charts by normal cone and an overlap test, a hull-based rotation
+  with no trigonometry, a skyline packer, scale by halving then bisection), so the step is
+  `Strict` and the pinned UV bytes hold in debug and release.
+- **Per-mesh UVs, per-instance rects (scale and offset).** As Unity's and Unreal's lightmaps do,
+  a mesh is laid out once in [0, 1] (cached per mesh by the UV step) and each instance gets its
+  own square of the cell's atlas sized by its world area, so instanced meshes share one vertex
+  stream. Padding is laid out at the mesh's own resolution, so a rect is never under half of it.
+- **Generated UVs are an output, not a mesh change.** `LightmapUvs` carries the vertex split
+  (`remap`) and the UVs; writing them into a mesh's second UV set (MAT-02's `uv1`) is LGT-21's,
+  when something reads them. **No mesh, material or shader format changes, no PSO or mesh
+  re-cook in this WP.** LGT-21 will re-cook lightmapped meshes whose UVs it generates.
+- **Directional term as a luminance-weighted mean direction with a stored rebalance.** One extra
+  BC7 texture: `q` and `0.5 + 0.5 n_face·q`, evaluated as a half-Lambert ratio (Unity's
+  "directional" mode), which never goes negative and is exact on the face normal. L1 SH per
+  channel would triple the memory for little gain on diffuse light.
+- **A shadow mask of four static lights in this bake.** LGT-21's `baked` shadow method needs
+  per-light visibility rather than baked direct light, so specular and normal maps still see the
+  light: the sun first, then the scene's first point lights. More than four static lights need
+  LGT-21 to choose which (Still open).
+- **Irradiance about the face normal, texels buried by back faces.** The hemisphere is the
+  triangle's own, so rays never start below the surface; the directional term carries smooth and
+  normal-mapped shading. Buried texels (a floor running under a solid wall) are filled from lit
+  neighbours rather than leaking, and padding is filled the same way within the instance's rect.
+- **BC6H and BC7 through the texture cook's encoders.** `euc_asset_pipeline` (L1) and
+  `euc_asset_format` (L0) are lower layers, so no edge is added to `layers.ron`; the atlas is the
+  cooked texture format the renderer already uploads. One level: mips would mix charts.
+- **Settings.** `r.gi.lightmap_texels_per_m` (4) and `r.gi.lightmap_max_size` (4096) are declared,
+  not live: `LightmapSettings::new` uses the same defaults, and the cook entry that reads them
+  comes with LGT-22.
+
+Still open:
+- Lightmaps at run time, applying generated UVs to meshes and `r.shadow.method = baked`: LGT-21.
+- Bake scenes and receivers from cooked cells, and `light.bake`: LGT-22.
+- One atlas page per bake; a cell whose surfaces need more than `max_size` at the density is
+  refused with the area it needs (pages, or density lowered per instance, are a later choice).
+- Authored UVs that touch the edge of [0, 1] can bleed into a neighbouring instance's rect under
+  bilinear filtering; laid-out UVs keep padding inside the square.
+- Shadow-mask lights beyond the first four, and spot and area lights in bake scenes (LGT-22).
+- No benchmark of bake time yet: it is CPU-bound and scales with workers (LGT-22's budget row).
+- cargo-deny and Miri are not installed in this container; the `eucalyptus` MCP server did not
+  connect, so the board was not updated.
+
+Person check:
+- The golden tolerances: 3% of the brightest irradiance against the reference, and BC6H within
+  1% mean and 5% worst of the bake.
+- Run `the_lightmap_bytes_are_pinned` (and LGT-07's `the_bake_bytes_are_pinned`) on another
+  platform (Windows or macOS, another CPU) to confirm the bytes are the same there.
 
 ### LGT-21 Runtime lightmaps and the baked shadow method
 

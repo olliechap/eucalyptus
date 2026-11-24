@@ -122,7 +122,11 @@ impl LightmapMesh {
         if self.indices.is_empty() || !self.indices.len().is_multiple_of(3) {
             return bad("a mesh needs whole triangles, at least one".into());
         }
-        if let Some(i) = self.indices.iter().find(|i| **i as usize >= self.positions.len()) {
+        if let Some(i) = self
+            .indices
+            .iter()
+            .find(|i| **i as usize >= self.positions.len())
+        {
             return bad(format!("index {i} names a vertex that is not there"));
         }
         if !self.positions.iter().flatten().all(|v| v.is_finite()) {
@@ -178,7 +182,9 @@ impl LightmapMesh {
 
     pub(crate) fn read(r: &mut Reader<'_>, whole: bool) -> Result<Self, BakeError> {
         if r.take(4)? != MESH_MAGIC || u16::from_le_bytes(r.array()?) != VERSION {
-            return Err(BakeError::BadMesh("not a lightmap mesh of this version".into()));
+            return Err(BakeError::BadMesh(
+                "not a lightmap mesh of this version".into(),
+            ));
         }
         let uv_resolution = r.u32()?;
         let has_uvs = match r.take(1)?[0] {
@@ -254,7 +260,9 @@ impl UvSettings {
 
     pub fn check(&self) -> Result<(), BakeError> {
         let bad = |why: &str| Err(BakeError::BadSettings(why.to_string()));
-        if !(self.texels_per_m.is_finite() && self.texels_per_m > 0.0 && self.texels_per_m <= 1024.0)
+        if !(self.texels_per_m.is_finite()
+            && self.texels_per_m > 0.0
+            && self.texels_per_m <= 1024.0)
         {
             return bad("the texel density must be above 0 and at most 1024 a metre");
         }
@@ -360,7 +368,9 @@ impl LightmapUvs {
         let uvs = (|| {
             let mut r = Reader { bytes, at: 0 };
             if r.take(4)? != UVS_MAGIC || u16::from_le_bytes(r.array()?) != VERSION {
-                return Err(BakeError::BadMesh("not lightmap UVs of this version".into()));
+                return Err(BakeError::BadMesh(
+                    "not lightmap UVs of this version".into(),
+                ));
             }
             let resolution = r.u32()?;
             let charts = r.u32()?;
@@ -392,7 +402,9 @@ impl LightmapUvs {
             || !uvs.uvs.iter().flatten().all(|v| (0.0..=1.0).contains(v))
             || uvs.resolution > MAX_LIGHTMAP_SIZE
         {
-            return Err(BakeError::BadMesh("lightmap UVs that do not hold together".into()));
+            return Err(BakeError::BadMesh(
+                "lightmap UVs that do not hold together".into(),
+            ));
         }
         Ok(uvs)
     }
@@ -478,7 +490,11 @@ impl Chart {
 
     /// Whether `flat` overlaps a triangle already in the chart.
     fn overlaps(&self, flat: &[V2; 3], flats: &[[V2; 3]], cell: f32, tol: f32) -> bool {
-        if self.large.iter().any(|t| overlap(flat, &flats[*t as usize], tol)) {
+        if self
+            .large
+            .iter()
+            .any(|t| overlap(flat, &flats[*t as usize], tol))
+        {
             return true;
         }
         let (lo, hi) = bounds2(flat);
@@ -849,9 +865,8 @@ pub fn generate_lightmap_uvs(
         }
     }
     let scale = lo;
-    let places = pack_at(&laid, scale, padding, side).ok_or_else(|| {
-        BakeError::BadMesh("the packed layout did not fit a second time".into())
-    })?;
+    let places = pack_at(&laid, scale, padding, side)
+        .ok_or_else(|| BakeError::BadMesh("the packed layout did not fit a second time".into()))?;
 
     // New vertices: one per (chart, source vertex).
     let inv = 1.0 / side as f32;
@@ -894,7 +909,11 @@ pub fn generate_lightmap_uvs(
 
 /// `v` rounded up to a multiple of 4 (a block-compression block), as a texel count.
 pub(crate) fn round4(v: f32) -> u32 {
-    let v = if v.is_finite() { v.max(0.0).ceil() } else { 0.0 };
+    let v = if v.is_finite() {
+        v.max(0.0).ceil()
+    } else {
+        0.0
+    };
     let n = v.min(MAX_LIGHTMAP_SIZE as f32) as u32;
     n.div_ceil(4) * 4
 }
@@ -997,7 +1016,11 @@ mod tests {
 
     fn uv_tri(uvs: &LightmapUvs, t: usize) -> [V2; 3] {
         let i = &uvs.indices[t * 3..t * 3 + 3];
-        [uvs.uvs[i[0] as usize], uvs.uvs[i[1] as usize], uvs.uvs[i[2] as usize]]
+        [
+            uvs.uvs[i[0] as usize],
+            uvs.uvs[i[1] as usize],
+            uvs.uvs[i[2] as usize],
+        ]
     }
 
     /// Every pair of triangles laid out apart, charts' boxes padded apart, density even.
@@ -1060,31 +1083,48 @@ mod tests {
         for a in 0..boxes.len() {
             for b in a + 1..boxes.len() {
                 let (pa, pb) = (boxes[a], boxes[b]);
-                let apart_x = pa.1[0] + gap <= pb.0[0] + 1.0 / side
-                    || pb.1[0] + gap <= pa.0[0] + 1.0 / side;
-                let apart_y = pa.1[1] + gap <= pb.0[1] + 1.0 / side
-                    || pb.1[1] + gap <= pa.0[1] + 1.0 / side;
-                assert!(apart_x || apart_y, "{name}: chart boxes {pa:?} {pb:?} touch");
+                let apart_x =
+                    pa.1[0] + gap <= pb.0[0] + 1.0 / side || pb.1[0] + gap <= pa.0[0] + 1.0 / side;
+                let apart_y =
+                    pa.1[1] + gap <= pb.0[1] + 1.0 / side || pb.1[1] + gap <= pa.0[1] + 1.0 / side;
+                assert!(
+                    apart_x || apart_y,
+                    "{name}: chart boxes {pa:?} {pb:?} touch"
+                );
             }
         }
         // Density: UV area over world area within the projection's stretch.
         let mut ratios = Vec::new();
         for t in 0..tris {
             let c = mesh.corners(t);
-            let world = 0.5 * dot(cross(sub(c[1], c[0]), sub(c[2], c[0])), cross(sub(c[1], c[0]), sub(c[2], c[0]))).sqrt();
+            let world = 0.5
+                * dot(
+                    cross(sub(c[1], c[0]), sub(c[2], c[0])),
+                    cross(sub(c[1], c[0]), sub(c[2], c[0])),
+                )
+                .sqrt();
             if world < 1e-4 {
                 continue;
             }
             let u = uv_tri(&uvs, t);
-            let uv_area =
-                0.5 * ((u[1][0] - u[0][0]) * (u[2][1] - u[0][1]) - (u[2][0] - u[0][0]) * (u[1][1] - u[0][1])).abs();
+            let uv_area = 0.5
+                * ((u[1][0] - u[0][0]) * (u[2][1] - u[0][1])
+                    - (u[2][0] - u[0][0]) * (u[1][1] - u[0][1]))
+                    .abs();
             ratios.push(uv_area / world);
         }
         let (lo, hi) = ratios
             .iter()
             .fold((f32::MAX, 0.0f32), |(lo, hi), r| (lo.min(*r), hi.max(*r)));
-        assert!(hi / lo < 1.0 / CHART_COS + 0.01, "{name}: density from {lo} to {hi}");
-        assert_eq!(generate_lightmap_uvs(mesh, settings).unwrap(), uvs, "{name}: deterministic");
+        assert!(
+            hi / lo < 1.0 / CHART_COS + 0.01,
+            "{name}: density from {lo} to {hi}"
+        );
+        assert_eq!(
+            generate_lightmap_uvs(mesh, settings).unwrap(),
+            uvs,
+            "{name}: deterministic"
+        );
         assert_eq!(LightmapUvs::decode(&uvs.encode()).unwrap(), uvs);
         uvs
     }
@@ -1102,7 +1142,11 @@ mod tests {
 
     #[test]
     fn a_flat_grid_is_one_chart() {
-        let uvs = assert_sound("grid", &LightmapMesh::grid([4.0, 2.0], 8), &UvSettings::new(4.0));
+        let uvs = assert_sound(
+            "grid",
+            &LightmapMesh::grid([4.0, 2.0], 8),
+            &UvSettings::new(4.0),
+        );
         assert_eq!(uvs.charts, 1);
         assert_eq!(uvs.uvs.len(), 81, "no vertex is split");
     }
