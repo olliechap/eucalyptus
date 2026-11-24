@@ -1230,8 +1230,9 @@ pub mod twin {
     }
 
     /// `fwd_probe_sun` (LGT-23): directional light 0's static visibility at `p`, coefficient
-    /// 1's `w` blended as [`probe_sh`] blends the probes; 1 when
-    /// [`FORWARD_FLAG_PROBE_SUN_SHADOW`] is clear or no valid probe covers `p`. `fwd_direct`
+    /// 1's `w` blended as [`probe_sh`] blends the probes, a point up to half a spacing outside
+    /// the grid taking the nearest probes; 1 when [`FORWARD_FLAG_PROBE_SUN_SHADOW`] is clear
+    /// or no valid probe covers `p`. `fwd_direct`
     /// multiplies light 0 by it: pass the product as [`ForwardInputs::sun_visibility`].
     pub fn probe_sun(view: &ForwardViewLight, probes: &[[f32; 4]], p: Vec3) -> f32 {
         if view.flags() & super::FORWARD_FLAG_PROBE_SUN_SHADOW == 0 {
@@ -1243,9 +1244,11 @@ pub mod twin {
         let dims = grid.dims;
         let g = (p - grid.origin) * (1.0 / grid.spacing_m);
         let g = [g.x, g.y, g.z];
-        if (0..3).any(|i| g[i] < 0.0 || g[i] > dims[i] as f32 - 1.0) {
+        let hi = |i: usize| dims[i] as f32 - 1.0;
+        if (0..3).any(|i| g[i] < -0.5 || g[i] > hi(i) + 0.5) {
             return 1.0;
         }
+        let g: [f32; 3] = std::array::from_fn(|i| g[i].clamp(0.0, hi(i)));
         let base: [u32; 3] = std::array::from_fn(|i| (g[i].floor() as u32).min(dims[i].max(2) - 2));
         let t: [f32; 3] = std::array::from_fn(|i| (g[i] - base[i] as f32).clamp(0.0, 1.0));
         let (mut sum, mut weight) = (0.0f32, 0.0f32);
@@ -2337,9 +2340,14 @@ mod tests {
         view.probe_sun_shadow = true;
         assert_ne!(view.flags() & FORWARD_FLAG_PROBE_SUN_SHADOW, 0);
         assert!((twin::probe_sun(&view, &probes, p) - 0.75).abs() < 1e-6);
-        // Outside the grid, or with only invalid probes around, the sun is not held back.
+        // Half a spacing past the grid takes the nearest probe; farther out, or with only
+        // invalid probes around, the sun is not held back.
         assert_eq!(
-            twin::probe_sun(&view, &probes, Vec3::new(-1.0, 0.0, 0.0)),
+            twin::probe_sun(&view, &probes, Vec3::new(2.9, 0.0, 0.0)),
+            0.0
+        );
+        assert_eq!(
+            twin::probe_sun(&view, &probes, Vec3::new(-1.1, 0.0, 0.0)),
             1.0
         );
         probes[0][3] = 0.0;

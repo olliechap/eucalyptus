@@ -1566,6 +1566,7 @@ dependencies = [
  "euc_asset_format",
  "euc_asset_pipeline",
  "euc_ddc",
+ "euc_geometry",
  "euc_lighting",
  "euc_math",
  "euc_renderer",

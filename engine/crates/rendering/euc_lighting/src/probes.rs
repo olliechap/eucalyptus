@@ -286,19 +286,21 @@ impl ProbeVolume {
         })
     }
 
-    /// The shadow channels around `p` blended as [`Self::sample`] blends the probes: `None`
-    /// outside the volume, with no valid neighbour or without channels. The CPU twin of the
-    /// shaders' `probe_shadow` (LGT-23).
+    /// The shadow channels around `p` blended as [`Self::sample`] blends the probes, where
+    /// each probe covers a cell one spacing wide: a point up to half a spacing outside the grid
+    /// takes the nearest probes. `None` farther out, with no valid neighbour or without
+    /// channels. The CPU twin of the shaders' `probe_shadow` (LGT-23).
     pub fn sample_shadow(&self, p: WorldPos) -> Option<[f32; 4]> {
         if self.shadow.len() != self.probes.len() || self.shadow_channels() == 0 {
             return None;
         }
         let local = p.relative_to(self.origin) * (1.0 / self.spacing_m.max(1e-6));
         let max = |d: u32| d.saturating_sub(1) as f32;
-        let g = [local.x, local.y, local.z];
-        if (0..3).any(|i| g[i] < 0.0 || g[i] > max(self.dims[i])) {
+        let outside = [local.x, local.y, local.z];
+        if (0..3).any(|i| outside[i] < -0.5 || outside[i] > max(self.dims[i]) + 0.5) {
             return None;
         }
+        let g = [0, 1, 2].map(|i| outside[i].clamp(0.0, max(self.dims[i])));
         let base = [0, 1, 2].map(|i| (g[i].floor() as u32).min(self.dims[i].saturating_sub(2)));
         let t = [0, 1, 2].map(|i| (g[i] - base[i] as f32).clamp(0.0, 1.0));
         let mut sum = [0.0f32; 4];
@@ -733,7 +735,10 @@ mod tests {
         assert!((volume.sample_shadow(at(0.25)).unwrap()[0] - 0.25).abs() < 1e-6);
         volume.valid[0] = false;
         assert_eq!(volume.sample_shadow(at(0.25)).unwrap()[0], 1.0);
-        assert!(volume.sample_shadow(at(-0.5)).is_none());
+        // Half a spacing past the grid takes the nearest probes; farther out, none.
+        assert_eq!(volume.sample_shadow(at(1.4)).unwrap()[0], 1.0);
+        assert!(volume.sample_shadow(at(-0.6)).is_none());
+        assert!(volume.sample_shadow(at(1.6)).is_none());
     }
 
     #[test]

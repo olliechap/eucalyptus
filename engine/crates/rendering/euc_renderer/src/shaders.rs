@@ -1462,17 +1462,19 @@ struct ForwardDirect {
 };
 
 // Light 0's static visibility at p from the probes (LGT-23): coefficient 1's w blended over the
-// valid probes as fwd_probe_sh blends them; 1 without FWD_PROBE_SUN_SHADOW or outside them.
+// valid probes as fwd_probe_sh blends them, a point up to half a spacing outside the grid taking
+// the nearest probes; 1 without FWD_PROBE_SUN_SHADOW or farther out.
 fn fwd_probe_sun(p: vec3<f32>) -> f32 {
     if ((fwd_view_light.counts.y & FWD_PROBE_SUN_SHADOW) == 0u || fwd_view_light.probe_dims.w == 0u) {
         return 1.0;
     }
     let dims = fwd_view_light.probe_dims.xyz;
-    let g = (p - fwd_view_light.probe_origin.xyz) / fwd_view_light.probe_origin.w;
     let hi = vec3<f32>(dims) - vec3<f32>(1.0);
-    if (any(g < vec3<f32>(0.0)) || any(g > hi)) {
+    let outside = (p - fwd_view_light.probe_origin.xyz) / fwd_view_light.probe_origin.w;
+    if (any(outside < vec3<f32>(-0.5)) || any(outside > hi + vec3<f32>(0.5))) {
         return 1.0;
     }
+    let g = clamp(outside, vec3<f32>(0.0), hi);
     let base = min(vec3<u32>(floor(g)), max(dims, vec3<u32>(2u)) - vec3<u32>(2u));
     let t = clamp(g - vec3<f32>(base), vec3<f32>(0.0), vec3<f32>(1.0));
     var sum = 0.0;

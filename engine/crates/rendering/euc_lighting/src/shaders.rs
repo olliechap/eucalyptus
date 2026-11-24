@@ -435,16 +435,19 @@ fn sh_irradiance(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
 
 // The probes' shadow channels at `p` (LGT-23), blended with probe_sh's weights over the valid
 // probes from the w of coefficients 1 to 4; 1 where no probe covers `p` or the volume has none.
+// Each probe covers a cell one spacing wide, so a point up to half a spacing outside the grid
+// (the ground under the lowest layer) takes the nearest probes.
 fn probe_shadow(p: vec3<f32>) -> vec4<f32> {
     let dims = lighting.probe_dims.xyz;
     if ((lighting.counts.w & FLAG_PROBE_SHADOW) == 0u || lighting.probe_dims.w == 0u) {
         return vec4<f32>(1.0);
     }
-    let g = (p - lighting.probe_origin.xyz) / lighting.probe_origin.w;
     let hi = vec3<f32>(dims) - vec3<f32>(1.0);
-    if (any(g < vec3<f32>(0.0)) || any(g > hi)) {
+    let outside = (p - lighting.probe_origin.xyz) / lighting.probe_origin.w;
+    if (any(outside < vec3<f32>(-0.5)) || any(outside > hi + vec3<f32>(0.5))) {
         return vec4<f32>(1.0);
     }
+    let g = clamp(outside, vec3<f32>(0.0), hi);
     let base = min(vec3<u32>(floor(g)), max(dims, vec3<u32>(2u)) - vec3<u32>(2u));
     let t = clamp(g - vec3<f32>(base), vec3<f32>(0.0), vec3<f32>(1.0));
     var sum = vec4<f32>(0.0);
