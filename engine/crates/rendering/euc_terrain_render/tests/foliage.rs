@@ -27,7 +27,7 @@ use euc_renderer::{
     RendererSettings, View, ViewId, ViewKind,
 };
 use euc_rhi::Device;
-use euc_terrain::{FoliageCellData, FoliageInstances};
+use euc_terrain::{FoliageCellData, FoliageInstanceId, FoliageInstances};
 use euc_terrain_cook::forest::{
     forest_dense, ForestDense, BROADLEAF, BUSH, CONIFER, FERN, FOREST_DENSE_CELLS_PER_SIDE, ROCK,
 };
@@ -503,6 +503,38 @@ fn a_replaced_list_is_drawn_afresh() {
     assert_eq!(c.batches, types_in(&fewer).len() as u64);
     assert_eq!(rig.r.scene().len() as usize, fewer.instances.len());
     // A frame with nothing new spawns nothing.
+    rig.frame(&view);
+    assert_eq!(rig.counters().spawned_cells, 2);
+}
+
+#[test]
+fn a_felled_tree_is_no_longer_drawn() {
+    let (forest, cells) = block();
+    let Some(mut rig) = rig(forest, 1 << 20) else {
+        return;
+    };
+    let data = &cells[4];
+    rig.foliage().insert(data.clone());
+    let [x0, z0] = forest.origin();
+    let view = standing(forest, x0 + 10.0, z0 + 10.0, x0 + 300.0, z0 + 300.0);
+    rig.frame(&view);
+    let all = data.instances.len() as u64;
+    assert_eq!(rig.counters().instances, all);
+    // Two trees felled (TERR-10): the cell is drawn again without them; ids are unchanged.
+    for index in [0, 7] {
+        let id = FoliageInstanceId {
+            cell: data.cell,
+            index,
+        };
+        let key = rig.foliage().removal(id).unwrap().key;
+        assert_eq!(rig.foliage().mark_removed(data.cell, key), 1);
+    }
+    rig.frame(&view);
+    let c = rig.counters();
+    assert_eq!(c.spawned_cells, 2);
+    assert_eq!(c.instances, all - 2);
+    assert_eq!(rig.r.scene().len() as u64, all - 2);
+    // Nothing new: nothing spawned.
     rig.frame(&view);
     assert_eq!(rig.counters().spawned_cells, 2);
 }

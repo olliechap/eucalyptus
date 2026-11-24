@@ -252,6 +252,17 @@ impl Activation {
         self.cells.get(&cell).map_or(&[], |live| &live.entities)
     }
 
+    /// Every entity a live cell owns (its base content, its layers' and the ones it adopted),
+    /// with the cell, ascending by cell. A save leaves these to the cells' deltas (GAME-45).
+    pub fn owned_entities(&self) -> impl Iterator<Item = (CellId, Entity)> + '_ {
+        self.cells.iter().flat_map(|(cell, live)| {
+            live.entities
+                .iter()
+                .chain(live.layers.values().flat_map(|layer| layer.entities.iter()))
+                .map(move |entity| (*cell, *entity))
+        })
+    }
+
     /// Entities spawned by cells and not yet despawned, over all cells and layers.
     pub fn live_entities(&self) -> usize {
         self.cells

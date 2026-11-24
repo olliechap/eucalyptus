@@ -65,6 +65,9 @@ mod player;
 mod plugin;
 mod present;
 mod save;
+/// The [`CellStore`] over world partition (GAME-45): a streamed world's cell deltas in saves.
+#[cfg(feature = "world")]
+pub mod save_world;
 pub mod scenario;
 mod shake;
 mod sight;
@@ -130,11 +133,12 @@ pub use present::{
     PresentationRecorder, PreviousAimPose, RECORD_PRESENTATION_ORDER,
 };
 pub use save::{
-    apply_tombstones, capture_save, destroy, engine_migrations, persist, persist_unidentified,
-    restore_save, CellDelta, DirSaveStorage, GlobalSave, MemorySaveStorage, Migration, PawnSave,
-    Persistent, Restored, SaveCodec, SaveError, SaveGame, SaveHeader, SaveKind, SaveOutcome,
-    SaveParticipant, SaveStorage, SaveTicket, Saves, SubsystemBlob, Tombstones,
-    MIGRATE_ADD_TOMBSTONES, MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_FORMAT, SAVE_MINTER_ID, SAVE_SCHEMA,
+    apply_tombstones, capture_save, capture_save_with, destroy, engine_migrations, persist,
+    persist_unidentified, restore_save, restore_save_with, CellDelta, CellStore, DirSaveStorage,
+    GlobalSave, MemorySaveStorage, Migration, PawnSave, Persistent, Restored, SaveCodec, SaveError,
+    SaveGame, SaveHeader, SaveKind, SaveOutcome, SaveParticipant, SaveStorage, SaveTicket,
+    SavedCells, Saves, SubsystemBlob, Tombstones, MIGRATE_ADD_TOMBSTONES, MIGRATE_CELL_TOMBSTONES,
+    MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_FORMAT, SAVE_MINTER_ID, SAVE_SCHEMA,
 };
 pub use scenario::{
     run_scenario, validate_gameplay_assets, AssetFinding, Expect, Lane, Scenario, ScenarioReport,

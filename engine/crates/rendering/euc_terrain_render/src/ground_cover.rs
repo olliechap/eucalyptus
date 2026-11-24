@@ -54,6 +54,13 @@
 //! `euc_terrain_cook::ground_cover_splines` makes them from a world's roads); each tile's view
 //! then carries every sample's distance to them, and the ground cover is scattered again.
 //!
+//! **Interaction** (TERR-10): characters and vehicles bend and flatten ground cover. A game
+//! gives each frame's [`InteractionStamp`]s and its clock to
+//! [`GroundCoverHandle::set_interactions`]; a compute pass ([`crate::INTERACTION_PASS`]) steps
+//! a field of bend vectors around the main view (see `interaction.rs`), and the tuft and mesh
+//! stages lay each plant over by the field at its root, scaled by its type's
+//! [`GroundCoverTypeDraw::interaction`]. What grows is unchanged.
+//!
 //! **Competitive clamps** (TERR-19, module invariant 6): while `gameplay.competitive` is on, the
 //! feature keeps the distance at least [`COMPETITIVE_MIN_GROUND_COVER_M`] and the density scale
 //! at 1, whatever the two settings say, so no quality setting removes grass that can hide a
@@ -89,6 +96,12 @@ use crate::ground_cover_mesh::{
     compact_layout_desc, compact_wgsl, ground_cover_mesh_stage, mesh_classes,
     mesh_data_layout_desc, mesh_table_words, GroundCoverMesh, GroundCoverShape, MeshPool,
     GROUND_COVER_COMPACT_PASS, GROUND_COVER_MESH_STAGE, MESH_CLASSES,
+};
+use crate::interaction::{
+    interaction_wgsl, InteractionStamp, InteractionStep, InteractionWindow,
+    DEFAULT_INTERACTION_DECAY_S, DEFAULT_INTERACTION_WINDOW_M, INTERACTION_DECAY, INTERACTION_PASS,
+    INTERACTION_TEXELS, INTERACTION_WINDOW, MAX_INTERACTION_DT_S, MAX_INTERACTION_STAMPS,
+    STEP_WORDS,
 };
 
 /// The scatter pass, as it appears in timings: the budget's `foliage.scatter`.
@@ -154,6 +167,9 @@ pub struct GroundCoverTypeDraw {
     /// height and width; its colours multiply the mesh's vertex colours from the ground
     /// (base) to its top (tip), and an infinite stiffness holds it still in any wind.
     pub shape: GroundCoverShape,
+    /// How far the interaction field lays the type over (TERR-10): 1 as far as the field says
+    /// (grass, flowers), 0 not at all (a stone), between for something stiffer.
+    pub interaction: f32,
 }
 
 impl GroundCoverTypeDraw {
@@ -170,12 +186,13 @@ impl GroundCoverTypeDraw {
             cull_distance_m: ty.cull_distance_m,
             shadows: ty.shadows,
             shape: GroundCoverShape::Tuft,
+            interaction: 1.0,
         }
     }
 
     /// The feature's mesh `mesh` for `ty`'s scale range, cull distance and shadows: its own
-    /// colours (white base and tip), swaying half over in a 6 m/s wind (set the stiffness to
-    /// infinity for a stone).
+    /// colours (white base and tip), swaying half over in a 6 m/s wind and bending in the
+    /// interaction field (set the stiffness to infinity and the interaction to 0 for a stone).
     pub fn mesh(ty: &FoliageType, mesh: u16) -> GroundCoverTypeDraw {
         GroundCoverTypeDraw {
             height_m: 0.0,
@@ -228,6 +245,12 @@ struct Shared {
     list: Option<Buffer>,
     mesh_args: Option<Buffer>,
     classes: Vec<u16>,
+    /// The frame's interaction stamps and the game's clock (TERR-10).
+    stamps: Vec<InteractionStamp>,
+    interaction_time: Option<f64>,
+    /// The field's buffer and its window's corner in world texels.
+    field: Option<Buffer>,
+    field_origin: Option<[i64; 2]>,
 }
 
 /// A handle on a [`GroundCoverFeature`] that stays with the game after the feature is given
@@ -284,6 +307,40 @@ impl GroundCoverHandle {
         let mut s = self.state();
         s.splines = Arc::new(splines);
         s.splines_set += 1;
+    }
+
+    /// What bends ground cover from the next frame on (TERR-10): the frame's `stamps` (at most
+    /// [`MAX_INTERACTION_STAMPS`]; more are left out) and the game's clock in seconds, whose
+    /// change since the last call is how far the trails straighten. Stamps are used once: a
+    /// frame with no call adds none and does not decay. Call it once a frame, before the
+    /// renderer's extract.
+    pub fn set_interactions(&self, time_s: f64, stamps: &[InteractionStamp]) {
+        let mut s = self.state();
+        s.stamps.clear();
+        s.stamps
+            .extend(stamps.iter().take(MAX_INTERACTION_STAMPS).copied());
+        if time_s.is_finite() {
+            s.interaction_time = Some(time_s);
+        }
+    }
+
+    /// Reads the interaction field back from the GPU, for tests and tools: its window's corner
+    /// in world texels and its 256² texels as [`crate::InteractionField::texels`] holds them.
+    /// Waits for the GPU. `None` before the feature is registered.
+    pub fn read_interaction(&self, device: &Device) -> Option<(Option<[i64; 2]>, Vec<u32>)> {
+        let (field, origin) = {
+            let s = self.state();
+            (s.field?, s.field_origin)
+        };
+        let texels = u64::from(INTERACTION_TEXELS * INTERACTION_TEXELS);
+        let bytes = device.read_buffer(field, 0, texels * 4).ok()?;
+        let words = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| u32::from_le_bytes(*w))
+            .collect();
+        Some((origin, words))
     }
 
     /// The chunks scattered on the GPU, in order.
@@ -422,6 +479,9 @@ pub struct GroundCoverCounters {
     pub unshaded: u64,
     /// Mesh draws (a mesh type in a chunk) in the last main view (TERR-22).
     pub mesh_drawn: u64,
+    /// Interaction field steps dispatched since the start (TERR-10); a frame that changes
+    /// nothing dispatches none.
+    pub interaction_steps: u64,
 }
 
 /// The fraction of its height a tuft's tip is pushed sideways along world X and Z by `wind`
@@ -557,6 +617,11 @@ struct Gpu {
     pools: Option<Pools>,
     /// The compaction and the mesh stage, when the feature has mesh types (TERR-22).
     mesh: Option<MeshGpu>,
+    /// The interaction pass, its field and its step's words (TERR-10).
+    interaction: PipelineHandle,
+    interaction_layout: BindGroupLayout,
+    field: Buffer,
+    step: Buffer,
 }
 
 struct MeshGpu {
@@ -618,6 +683,12 @@ pub struct GroundCoverFeature {
     /// The meshes (TERR-22), and the mesh types as `(type, mesh)`, one a class.
     meshes: MeshPool,
     classes: Vec<(u16, u16)>,
+    /// `foliage.interaction_window_m` and `foliage.interaction_decay_s` (TERR-10).
+    window_m: f32,
+    decay_s: f32,
+    /// The field's window after its last step, and the clock then.
+    field_window: Option<InteractionWindow>,
+    field_time: Option<f64>,
 }
 
 impl GroundCoverFeature {
@@ -677,6 +748,10 @@ impl GroundCoverFeature {
             counters: GroundCoverCounters::default(),
             meshes: MeshPool::default(),
             classes: Vec::new(),
+            window_m: DEFAULT_INTERACTION_WINDOW_M,
+            decay_s: DEFAULT_INTERACTION_DECAY_S,
+            field_window: None,
+            field_time: None,
         })
     }
 
@@ -995,7 +1070,8 @@ impl GroundCoverFeature {
     }
 
     /// The type table's rows: `[height, width, stiffness, cull]` (a mesh type's `[0, top,
-    /// stiffness, cull]`), `[base, scale low]`, `[tip, scale high]`, `[shadow reach, 0, 0, 0]`.
+    /// stiffness, cull]`), `[base, scale low]`, `[tip, scale high]`, `[shadow reach,
+    /// interaction, 0, 0]`.
     fn type_bytes(&self) -> Vec<u8> {
         let max_type = (0..self.rules.len())
             .map(|r| usize::from(self.rules.type_index(r)) + 1)
@@ -1026,7 +1102,12 @@ impl GroundCoverFeature {
             let [r, g, b] = d.tip_colour;
             rows[k * TYPE_ROWS + 2] = [r, g, b, d.scale_range.1];
             let reach = ground_cover_shadow_reach(d, self.distance_m, self.shadow_distance_m);
-            rows[k * TYPE_ROWS + 3] = [reach, 0.0, 0.0, 0.0];
+            let interaction = if d.interaction.is_finite() {
+                d.interaction.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            rows[k * TYPE_ROWS + 3] = [reach, interaction, 0.0, 0.0];
         }
         rows.iter()
             .flatten()
@@ -1158,6 +1239,69 @@ impl GroundCoverFeature {
 }
 
 impl GroundCoverFeature {
+    /// `foliage.interaction_window_m` in use.
+    pub fn interaction_window_m(&self) -> f32 {
+        self.window_m
+    }
+
+    /// `foliage.interaction_decay_s` in use.
+    pub fn interaction_decay_s(&self) -> f32 {
+        self.decay_s
+    }
+
+    /// Steps the interaction field for this frame around `eye` with the handle's stamps and
+    /// clock (TERR-10). A step that changes nothing is not dispatched.
+    fn step_interaction(&mut self, device: &Device, eye: WorldPos) -> Result<(), RenderError> {
+        let Some(gpu) = &self.gpu else {
+            return Ok(());
+        };
+        let (stamps, time) = {
+            let mut s = self.handle.state();
+            (std::mem::take(&mut s.stamps), s.interaction_time)
+        };
+        let dt = match (self.field_time, time) {
+            (Some(last), Some(now)) => ((now - last) as f32).clamp(0.0, MAX_INTERACTION_DT_S),
+            _ => 0.0,
+        };
+        self.field_time = time;
+        let step = InteractionStep::plan(
+            self.field_window,
+            eye,
+            self.window_m,
+            dt,
+            self.decay_s,
+            &stamps,
+        );
+        self.field_window = Some(InteractionWindow {
+            origin: step.origin,
+            window_m: self.window_m,
+        });
+        self.handle.state().field_origin = Some(step.origin);
+        if step.idle {
+            return Ok(());
+        }
+        device.write_buffer(gpu.step, 0, &words_bytes(&step.words))?;
+        let group = BindGroupDesc::sequential(
+            INTERACTION_PASS,
+            gpu.interaction_layout,
+            vec![
+                BindingResource::buffer(gpu.field),
+                BindingResource::buffer(gpu.step),
+            ],
+        );
+        let pipeline = gpu.interaction;
+        let groups = (INTERACTION_TEXELS * INTERACTION_TEXELS).div_ceil(64);
+        device.submit_with(INTERACTION_PASS, |encoder| {
+            encoder.begin_compute_pass(&ComputePassDesc::new(INTERACTION_PASS));
+            encoder.set_pipeline(pipeline);
+            encoder.bind_transient(0, &group);
+            encoder.dispatch(groups, 1, 1);
+            encoder.end_compute_pass();
+        });
+        self.counters.interaction_steps += 1;
+        Ok(())
+    }
+
     /// The compaction pipeline, the mesh stage and the mesh pools, when there are mesh types.
     fn register_meshes(
         &mut self,
@@ -1299,6 +1443,21 @@ impl RenderFeature for GroundCoverFeature {
         };
         let data_layout = device.create_bind_group_layout(&data_layout_desc())?;
         let inputs_layout = device.create_bind_group_layout(&inputs_layout_desc())?;
+        let interaction_layout = device.create_bind_group_layout(&storage_layout(
+            INTERACTION_PASS,
+            ShaderStages::COMPUTE,
+            &[BindingType::STORAGE_RW, BindingType::UniformBuffer],
+        ))?;
+        let interaction = ready_pipeline(
+            device,
+            ctx.shaders,
+            PipelineDesc::Compute(ComputePipelineDesc {
+                label: INTERACTION_PASS.to_string(),
+                shader: ctx.shaders.stage(&interaction_wgsl(), "cs_interaction"),
+                layouts: vec![interaction_layout],
+                push_constant_bytes: 0,
+            }),
+        )?;
         let mesh = self.register_meshes(ctx)?;
         let mut wind = TextureDesc::d2(
             "ground_cover.no_wind",
@@ -1345,7 +1504,25 @@ impl RenderFeature for GroundCoverFeature {
             )?,
             pools: None,
             mesh,
+            interaction,
+            interaction_layout,
+            field: buffer(
+                "ground_cover.interaction_field",
+                u64::from(INTERACTION_TEXELS * INTERACTION_TEXELS) * 4,
+                store | BufferUsage::COPY_SRC,
+            )?,
+            step: buffer(
+                "ground_cover.interaction_step",
+                STEP_WORDS as u64 * 4,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            )?,
         });
+        if let Some(gpu) = &self.gpu {
+            let mut shared = self.handle.state();
+            shared.field = Some(gpu.field);
+            shared.field_origin = None;
+        }
+        self.field_window = None;
         self.rules_dirty = true;
         Ok(())
     }
@@ -1441,6 +1618,7 @@ impl RenderFeature for GroundCoverFeature {
             jobs.push((chunk, tile_slot, slot));
         }
         self.scatter(device, &jobs)?;
+        self.step_interaction(device, eye)?;
 
         // Where each slot's chunk is, relative to the scene origin.
         let origin = ctx.scene.origin();
@@ -1485,6 +1663,21 @@ impl RenderFeature for GroundCoverFeature {
         // The main view's eye: every view fades the tufts as the camera sees them.
         let eye_rel = eye.relative_to(origin);
         u[16..20].copy_from_slice(&[eye_rel.x, eye_rel.y, eye_rel.z, 0.0]);
+        // The interaction field's window: its corner relative to the scene origin, texels a
+        // metre, and the corner's texel modulo the field's side (TERR-10).
+        if let Some(w) = self.field_window {
+            let texel_m = f64::from(w.window_m) / f64::from(INTERACTION_TEXELS);
+            let corner = WorldPos(euc_math::DVec3::new(
+                w.origin[0] as f64 * texel_m,
+                0.0,
+                w.origin[1] as f64 * texel_m,
+            ))
+            .relative_to(origin);
+            u[20..24].copy_from_slice(&[corner.x, corner.z, (1.0 / texel_m) as f32, 1.0]);
+            let side = i64::from(INTERACTION_TEXELS);
+            u[24] = f32::from_bits(w.origin[0].rem_euclid(side) as u32);
+            u[25] = f32::from_bits(w.origin[1].rem_euclid(side) as u32);
+        }
         device.write_buffer(
             uniform_buf,
             0,
@@ -1647,7 +1840,10 @@ impl RenderFeature for GroundCoverFeature {
             ]);
             (m.data_layout, d)
         });
-        let inputs = vec![BindingResource::Texture(wind_texture)];
+        let inputs = vec![
+            BindingResource::Texture(wind_texture),
+            BindingResource::buffer(gpu.field),
+        ];
         let (args, mesh_args) = (pools.args, pools.mesh_args);
         let name = if shadow {
             GROUND_COVER_SHADOW_PASS
@@ -1727,6 +1923,8 @@ impl RenderFeature for GroundCoverFeature {
             GROUND_COVER_DENSITY,
             COMPETITIVE,
             GROUND_COVER_SHADOW_DISTANCE,
+            INTERACTION_WINDOW,
+            INTERACTION_DECAY,
         ]
     }
 
@@ -1770,6 +1968,29 @@ impl RenderFeature for GroundCoverFeature {
                 }
                 return true;
             }
+            INTERACTION_WINDOW => {
+                let Some(v) = value.as_f64() else {
+                    return false;
+                };
+                // A new size starts the field straight at its next step.
+                self.window_m = if v.is_nan() {
+                    DEFAULT_INTERACTION_WINDOW_M
+                } else {
+                    v.clamp(16.0, 256.0) as f32
+                };
+                return true;
+            }
+            INTERACTION_DECAY => {
+                let Some(v) = value.as_f64() else {
+                    return false;
+                };
+                self.decay_s = if v.is_nan() {
+                    DEFAULT_INTERACTION_DECAY_S
+                } else {
+                    v.clamp(1.0, 120.0) as f32
+                };
+                return true;
+            }
             _ => return false,
         }
         self.clamp_settings();
@@ -1789,11 +2010,12 @@ impl RenderFeature for GroundCoverFeature {
             ("ground_cover.fallback", c.fallback),
             ("ground_cover.unshaded", c.unshaded),
             ("ground_cover.mesh_drawn", c.mesh_drawn),
+            ("ground_cover.interaction_steps", c.interaction_steps),
         ]
     }
 }
 
-const DRAW_UNIFORM_BYTES: u64 = 5 * 16;
+const DRAW_UNIFORM_BYTES: u64 = 7 * 16;
 
 /// The scatter: `euc_terrain::scatter_ground_cover` in WGSL, integers only. Group 0: the rules,
 /// the tile pool's words and parameters, the point tile, the frame's jobs (two `vec4<u32>` a
@@ -2041,16 +2263,19 @@ fn data_layout_desc() -> BindGroupLayoutDesc {
     )
 }
 
-/// Group 2 of the tuft stage: the wind volume.
+/// Group 2 of the tuft and mesh stages: the wind volume and the interaction field (TERR-10).
 pub(crate) fn inputs_layout_desc() -> BindGroupLayoutDesc {
     storage_layout(
         "ground_cover.inputs",
         ShaderStages::VERTEX,
-        &[BindingType::SampledTexture {
-            sample: SampleKind::Float { filterable: false },
-            dimension: ViewDimension::D3,
-            multisampled: false,
-        }],
+        &[
+            BindingType::SampledTexture {
+                sample: SampleKind::Float { filterable: false },
+                dimension: ViewDimension::D3,
+                multisampled: false,
+            },
+            BindingType::STORAGE_READ,
+        ],
     )
 }
 
@@ -2087,12 +2312,18 @@ struct GcDraw {
     // The main view's eye relative to the scene origin: tufts fade by their distance from it in
     // every view, so shadows fall from the tufts the camera sees.
     eye: vec4<f32>,
+    // The interaction field's window (TERR-10): its corner's x and z relative to the scene
+    // origin, texels a metre, 1 once the field has a window.
+    push: vec4<f32>,
+    // x, y: the corner's texel modulo 256, as bits.
+    push_wrap: vec4<f32>,
 };
 @group(1) @binding(0) var<storage, read> gc_instances: array<vec4<u32>>;
 @group(1) @binding(1) var<storage, read> gc_origins: array<vec4<f32>>;
 @group(1) @binding(2) var<storage, read> gc_types: array<vec4<f32>>;
 @group(1) @binding(3) var<uniform> u_gc: GcDraw;
 @group(2) @binding(0) var gc_wind_tex: texture_3d<f32>;
+@group(2) @binding(1) var<storage, read> gc_push: array<u32>;
 
 const GC_TAU: f32 = 6.2831853;
 const GC_TYPE_ROWS: u32 = 4u;
@@ -2135,6 +2366,20 @@ fn gc_sway(wind: vec3<f32>, gust: f32, stiffness: f32, t: f32, phase: f32) -> ve
     let a = sin(GC_TAU * (0.7 * t + phase));
     let b = sin(GC_TAU * (1.9 * t + 1.7 * phase));
     return flat / speed * (lean * (1.0 + a / 6.0) + flutter * b / 3.0);
+}
+
+// The interaction field's bend at `x` (relative to the scene origin): a direction scaled by how
+// far over, 1 laid flat; zero outside the window. Read without a branch; `g` is the draw uniform,
+// read before any branch.
+fn gc_push_at(g: GcDraw, x: vec3<f32>) -> vec2<f32> {
+    let rel = (x.xz - g.push.xy) * g.push.z;
+    let l = vec2<i32>(floor(rel));
+    let inside = g.push.w > 0.0 && l.x >= 0 && l.y >= 0 && l.x < 256 && l.y < 256;
+    let lc = vec2<u32>(clamp(l, vec2<i32>(0), vec2<i32>(255)));
+    let wrap = bitcast<vec2<u32>>(g.push_wrap.xy);
+    let w = gc_push[((lc.y + wrap.y) % 256u) * 256u + (lc.x + wrap.x) % 256u];
+    let v = vec2<f32>(f32(bitcast<i32>(w << 16u) >> 16u), f32(bitcast<i32>(w) >> 16u)) / 32767.0;
+    return select(vec2<f32>(0.0), v, inside);
 }
 
 fn gc_hidden() -> FoliageVarying {
@@ -2220,9 +2465,15 @@ fn gc_vertex(vertex: u32, instance: u32, shadow: bool) -> FoliageVarying {
     let root = base + vec3<f32>(cos(spread), 0.0, sin(spread)) * width * 1.5;
     let wind = gc_wind(g, wind_size, base + vec3<f32>(0.0, height * 0.5, 0.0));
     let phase = f32((p.w >> 16u) & 255u) / 256.0;
-    let sway = gc_sway(wind.xyz, wind.w, t0.z, time, phase);
-    let bend = sway * h * h * height;
-    let rise = height * h / sqrt(1.0 + dot(sway, sway));
+    // The interaction field lays the tuft over, up to 80 degrees, away from what pushed it, and
+    // a pushed tuft sways less (TERR-10).
+    let push = gc_push_at(g, base) * t3.y;
+    let pushed = min(length(push), 1.0);
+    let away = push / max(length(push), 1e-6);
+    let lay = pushed * 1.4;
+    let sway = gc_sway(wind.xyz, wind.w, t0.z, time, phase) * (1.0 - pushed);
+    let bend = sway * h * h * height + away * sin(lay) * h * height;
+    let rise = height * h / sqrt(1.0 + dot(sway, sway)) * cos(lay);
     let world = root + across * side * 0.5 * width * (1.0 - h) + vec3<f32>(bend.x, rise, bend.y);
 
     var out: FoliageVarying;

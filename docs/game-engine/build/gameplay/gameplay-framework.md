@@ -2129,23 +2129,185 @@ here too.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-13, GAME-43 | todo |
+| P4 | M | WPART-13, GAME-43 | review |
 
-**Scope.** The save side of world partition's persistence hooks (WPART-13 built the
-`euc_world` side and left `euc_gameplay` unchanged). A save fills `SaveGame.cells` with each
-cell's delta (`cell` is `CellId::to_bits()`, `data` is `euc_world::CellDelta::encode()`), taken
-with `WorldPartition::capture_deltas`, and a load hands them back with `load_deltas` after the
-world's cells are unloaded and before they stream in again. `global.tombstones` becomes the
-list of destroyed authored entities no cell has claimed: on load it feeds
-`CellDeltas::unplaced`, on save it is what `capture_deltas` returns as still unplaced plus
-the tombstones of content that is not in a cell, and a guid a cell's delta lists as removed
-leaves it. Decide here whether that needs a save schema bump and a migration (a schema 3 save
-already loads correctly through `unplaced`), and how the saves system, which runs inside the
-world, reaches the partition, which lives beside it, without `euc_gameplay` depending on
-`euc_world` where a 2D game must not link it (a participant-like hook the game registers is
-the likely shape). Tests: a save and load across unloaded and live cells, a schema 3 save
-with tombstones whose entities then stay gone cell by cell, and the migration fixture if the
-schema changes.
+**Goal.** A save of a streamed world holds what the player changed in each cell, and a load
+hands it back to world partition, which applies it as each cell streams in. The save side of
+world partition's persistence hooks: WPART-13 built the `euc_world` half (`CellDelta`,
+`CellDeltas`, `capture_deltas`, `load_deltas`, the `unplaced` intake) and left `euc_gameplay`
+unchanged. Destroyed authored entities that a cell's delta holds leave the save's global
+tombstone list, and a schema 3 save's list goes into `unplaced`, so its entities stay gone cell
+by cell.
+
+**Read first.** Gameplay-framework spec: "Save/load in a streamed world", Implementation status
+(GAME-31, GAME-43). World-partition spec: "Done (persistence hooks, WPART-13)"; WPART-13's
+**Built** paragraph in its build spec (load needs an unloaded world; destroyed means despawned;
+released and adopted entities). `euc_gameplay/src/save.rs` (`SaveGame`, `GlobalSave`,
+`CellDelta { cell, data }`, `Tombstones`, `capture_save`, `restore_save`, `Saves`, the
+migrations); `euc_world/src/activate/persist.rs` (the public calls), `src/partition.rs`,
+`src/plugin.rs` (the lock order: partition, IO, world).
+
+**Change.** `euc_gameplay`: `src/save.rs` (the hook, `SavedCells`, `capture_save_with`,
+`restore_save_with`, `Saves::cells`, `SaveError::Cells`, schema 4 and its migration); a new
+`src/save_world.rs` (`euc_gameplay::save_world`), compiled only with a new `world` feature that turns on an optional
+dependency on `euc_world` (L4 to L3, a lower layer: no `layers.ron` change); `tests/save_cells.rs`
+(needs the feature). `euc_world`: `Activation::owned_entities` in `src/activate.rs`, read-only.
+`engine/ci/pre-merge.ron`: a clippy and a test step with the feature, which no workspace crate
+turns on.
+
+**Where the join lives.** The saves run as a system inside the world; the partition is held
+beside it (it is not a resource, because its update takes the world). `euc_gameplay` names no
+`euc_world` type in its core: it defines a hook, `CellStore`, that the game registers on `Saves`
+as it registers participants. The engine's implementation over a `WorldPartition`
+(`PartitionCells`) lives behind the `world` feature, so a 2D game that links `euc_gameplay`
+links no world partition, and an open-world game turns the feature on instead of writing the
+glue itself.
+
+**API.**
+
+```rust
+// euc_gameplay, always
+pub const SAVE_SCHEMA: u32 = 4;
+pub const MIGRATE_CELL_TOMBSTONES: Migration;      // from 3: the payload is unchanged
+pub enum SaveError { /* … */ Cells(String) }
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SavedCells {
+    pub cells: Vec<CellDelta>,            // ascending by cell, none empty
+    pub tombstones: Vec<EntityGuid>,      // the save's global list, sorted
+    pub owned: BTreeSet<EntityGuid>,      // saved in their cell, so not in global.pawns
+}
+pub trait CellStore: Send + Sync + 'static {
+    fn save_cells(&self, world: &World, tombstones: &BTreeSet<EntityGuid>)
+        -> Result<SavedCells, SaveError>;
+    fn load_cells(&self, world: &mut World, cells: &[CellDelta], tombstones: &[EntityGuid])
+        -> Result<(), SaveError>;
+}
+pub fn capture_save_with(world: &World, participants: &[Arc<dyn SaveParticipant>],
+    cells: Option<&dyn CellStore>, header: SaveHeader) -> Result<SaveGame, SaveError>;
+pub fn restore_save_with(world: &mut World, game: &SaveGame,
+    participants: &[Arc<dyn SaveParticipant>], cells: Option<&dyn CellStore>)
+    -> Result<Restored, SaveError>;
+pub struct Saves { /* … */ pub cells: Option<Arc<dyn CellStore>> }
+
+// euc_gameplay::save_world, feature `world`
+pub fn save_partition_cells<B: AsRef<[u8]>>(partition: &WorldPartition<B>, world: &World,
+    tombstones: &BTreeSet<EntityGuid>) -> Result<SavedCells, SaveError>;
+pub fn load_partition_cells<B: AsRef<[u8]>>(partition: &mut WorldPartition<B>,
+    cells: &[CellDelta], tombstones: &[EntityGuid]) -> Result<(), SaveError>;
+pub struct PartitionCells<B = Vec<u8>> { /* Arc<Mutex<WorldPartition<B>>> */ }
+impl<B: AsRef<[u8]>> PartitionCells<B> {
+    pub fn new(partition: Arc<Mutex<WorldPartition<B>>>) -> Result<Self, SaveError>;
+}
+impl<B: AsRef<[u8]> + Send + 'static> CellStore for PartitionCells<B> { /* … */ }
+
+// euc_world
+impl Activation {
+    pub fn owned_entities(&self) -> impl Iterator<Item = (CellId, Entity)> + '_;
+}
+```
+
+**Steps.**
+1. Save. `capture_save_with` asks the store first, with the world's `Tombstones`.
+   `save_partition_cells` takes `capture_deltas` (the stored deltas and every live cell read in
+   full), writes each as `CellDelta { cell: CellId::to_bits(), data: euc_world::CellDelta::encode() }`
+   ascending by cell, and makes the global list the world's tombstones plus the deltas' unplaced
+   ones, less every guid a cell's delta lists as removed. It is refused while persistence is off.
+2. Owned entities are saved in their cell. A persistent entity a live cell spawned or adopted
+   is in the cell's delta (changed components, or whole when adopted), so `global.pawns` leaves
+   it out: a load into a fresh world would otherwise spawn it bare before its cell, and the
+   cell keeps a live guid and skips its authored copy. A released entity belongs to no cell and
+   is a pawn again.
+3. Load. `restore_save_with` hands the cells and the global list to the store before it changes
+   the world, so a refusal leaves the world as it was. `load_partition_cells` decodes every delta
+   (a malformed one, a newer one or a cell twice is `Corrupt`), puts the global list in
+   `unplaced`, and calls `load_deltas`, which is refused while cells are live (`SaveError::Cells`).
+   So a streamed world loads into a partition with no live cells: a fresh one, made with the
+   fresh world (the canonical load of GAME-43, reload the level then restore, for a streamed
+   world). The tombstones resource is the global list as before; cell content's tombstones live
+   in the cells.
+4. No store. Without one, `cells` is written empty and a save's cells are not applied; a load
+   that ignores cells warns once with the count.
+5. The lock. `PartitionCells` holds the partition the stream plugin holds. The saves system runs
+   with the world held, and the plugin takes the partition before the world, so the store takes
+   the partition with `try_lock`: a busy partition fails that save or load with
+   `SaveError::Cells` and never waits.
+6. Schema 4. The payload's shape does not change, but `global.tombstones` now leaves out what the
+   cells hold, and `global.pawns` what the cells own. A schema 3 build reading a schema 4 file
+   would bring back every destroyed entity a cell holds, so the schema goes to 4 and a build
+   that reads 3 refuses it. `MIGRATE_CELL_TOMBSTONES` (3 to 4) leaves the payload as it is: a
+   schema 3 list is all unplaced, which is correct, and its `cells` were always empty (no
+   migration can place a guid in its cell: it sees only the save, not the manifest).
+
+**Tests.** `tests/save_cells.rs` (feature `world`), on `ScriptedIo` with a real `World` and
+`WorldPartition`: `a_streamed_save_keeps_changes_in_live_and_unloaded_cells` (a change and a
+destroy in a cell that has unloaded and in one that is live, saved through `Saves` to bytes,
+loaded into a fresh world and partition and streamed back),
+`a_tombstone_a_cell_holds_leaves_the_global_list`,
+`a_persistent_entity_a_cell_owns_is_saved_in_its_cell_not_as_a_pawn`,
+`a_schema_3_save_with_tombstones_stays_gone_cell_by_cell` (the migration fixture: a schema 3
+file with tombstones from two cells loads, each cell takes its own as it streams in, and a save
+between the two keeps only the unplaced one global), `a_schema_4_save_is_refused_by_a_schema_3_build`,
+`loading_into_live_cells_is_refused_and_leaves_the_world_alone`,
+`a_damaged_cell_delta_is_refused`, `a_busy_partition_fails_the_save_without_waiting`,
+`the_same_play_gives_the_same_save_bytes`, `without_a_store_cells_are_written_empty`.
+
+**Settings.** None. Persistence is turned on by registering the store.
+
+**Done when.** `cargo test -p euc_gameplay`, `cargo test -p euc_gameplay --features world --test save_cells`,
+`cargo test -p euc_world` and `cargo run -p xtask -- ci` pass.
+
+**Review.** `euc_gameplay` without the feature does not link `euc_world`. Nothing in the save
+path reads a clock or iterates a default-hasher container; the same play gives the same bytes.
+The store never blocks on the partition's lock. A refused load changes neither the world nor
+the partition.
+
+**Built (review).** As above. Provisional on: nothing (WPART-13 and GAME-43 are `done`).
+Choices made here:
+- **A hook in the core, the partition behind a feature.** `CellStore` is plain `euc_gameplay`
+  (it names no `euc_world` type); `save_world::PartitionCells` and the two free functions are
+  behind the `world` feature, an optional dependency one layer down. A 2D game links no
+  partition and an open-world game writes no glue. The free functions serve a game that holds
+  its partition some other way. No `layers.ron` change: L4 to L3 needs no peer edge.
+- **Cell content is saved in its cell.** The global tombstones leave out what a cell's delta
+  holds, and the pawns leave out persistent entities a live cell owns (new read-only
+  `Activation::owned_entities` in `euc_world`). Without the second rule a load into a fresh world
+  spawns such an entity bare before its cell streams in, and the cell then keeps the bare one
+  (a live guid wins) and loses the authored entity. A released entity is a pawn again.
+- **A streamed load is into a fresh partition.** The store hands the deltas over before the world
+  changes, and live cells refuse the load; the world, its tombstones and the partition are left
+  as they were. This is GAME-43's canonical load (fresh level, then restore) for a streamed
+  world. Loading in place into live cells would need an unload-everything step in world
+  partition; not built.
+- **The store never waits for the lock.** The saves system holds the world and the stream plugin
+  takes the partition first, so `PartitionCells` uses `try_lock`; a busy partition fails that
+  save or load with `SaveError::Cells` (in the single-threaded frame loop it is never busy).
+- **Schema 4 with a migration that changes nothing.** The JSON shape is the same; the meaning of
+  `global.tombstones` and `global.pawns` narrows, and a schema 3 build must refuse a file it
+  would load with destroyed cell content back. The migration checks the tombstones list is there.
+  A schema 3 list loads into `unplaced`, and each cell takes its own (tested with a schema 3
+  fixture across two cells, saved between them).
+- **Without a store** saves write `cells` empty as before, and a load that ignores cells warns.
+- **The bytes are not compressed** and `data` is still a JSON array of numbers inside the JSON
+  payload: the spec's zstd sections and binary payload are their own work.
+- **CI.** Two pre-merge steps (clippy, and `tests/save_cells.rs`) with the feature, which no
+  workspace crate turns on.
+
+Still open:
+- Person check: the save format: `SAVE_SCHEMA` 4 with `MIGRATE_CELL_TOMBSTONES` (3 to 4, payload
+  unchanged), `global.tombstones` without the guids cells hold, `global.pawns` without the
+  persistent entities live cells own, and `cells` filled with each cell's `euc_world::CellDelta`
+  bytes ascending by cell.
+- Person check: the new optional dependency `euc_gameplay` → `euc_world` behind the `world`
+  feature (a lower layer, so `layers.ron` is unchanged), and the two pre-merge CI steps.
+- A schema 3 save whose pawns include persistent cell content loads that entity bare, as before
+  this WP; no migration can tell cell content from other content.
+- Loading into a running streamed world (unload every cell, load, stream again) needs a reset in
+  world partition; until then a game loads into a fresh world and partition.
+- A released entity is saved as a bare pawn (guid, transform, movement, respawn point); one that
+  should come back whole is adopted by the cell it parks in.
+- Compression of the save (zstd through `euc_compress`) and the spec's background save of the
+  dirty set: not built.
 
 **Spec.** Gameplay-framework "Save/load in a streamed world"; world-partition "Done
 (persistence hooks, WPART-13)".
