@@ -2060,14 +2060,16 @@ mod tests {
         let (entry, group) = parts(&unlit_record);
         assert_eq!(entry, "vs_unit");
         assert_eq!(*group, particle_inputs_layout_desc());
-        assert_eq!(group.entries.len(), 1);
+        // The scene depth, then the renderer's fog (ENV-19).
+        let bindings: Vec<u32> = group.entries.iter().map(|e| e.binding).collect();
+        assert_eq!(bindings, [1, 10, 11, 12]);
 
         let lit_record = particle_pipeline("m", &compiled, &lit, ParticleLighting::Lit, &scene);
         let (entry, group) = parts(&lit_record);
         assert_eq!(entry, "vs_lit");
         assert_eq!(*group, particle_lit_inputs_layout_desc());
         let bindings: Vec<u32> = group.entries.iter().map(|e| e.binding).collect();
-        assert_eq!(bindings, (1..=9).collect::<Vec<_>>());
+        assert_eq!(bindings, (1..=12).collect::<Vec<_>>());
         assert!(group
             .entries
             .iter()

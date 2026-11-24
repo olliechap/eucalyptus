@@ -2187,7 +2187,10 @@ mod tests {
         );
         // The fog part (ENV-19): a zero grid, no fog, and a volume that lets all through.
         let bytes = device.read_buffer(b.fog, 0, 32).unwrap();
-        assert!(bytes.iter().all(|&x| x == 0), "the fog fallback is not zero");
+        assert!(
+            bytes.iter().all(|&x| x == 0),
+            "the fog fallback is not zero"
+        );
         let desc = device.texture_desc(b.fog_volume).unwrap();
         assert_eq!(
             (desc.extent, desc.dimension, desc.format),

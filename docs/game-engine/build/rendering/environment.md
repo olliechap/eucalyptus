@@ -37,9 +37,12 @@
   through `WaterOverBed`, and `Underwater`; the ocean is summed in `f32` lanes after an `f64`
   phase anchor, a block of 16 points at a time in a batch (ENV-20), about 3.5 times ENV-02's
   speed, still over the hard limits on the 2.1 GHz container.
+- Fog on translucent surfaces and particles (ENV-19): the integrated volume is published as the
+  renderer's `forward.fog_volume`, and glass, translucent materials and particles call
+  `fwd_fog_apply`, the lookup `env.fog_apply` shares.
 - **Missing:** clouds in the sky capture, light pollution, temporal clouds and the flat cloud layer
-  (ENV-16), fog materials (ENV-15), VFX smoke in the fog (ENV-18), fog on
-  translucents (ENV-19), drawing water (ENV-07, ENV-08), the water query's hard limits on the
+  (ENV-16), VFX smoke in the fog (ENV-18), the height fog and aerial perspective on
+  translucents, drawing water (ENV-07, ENV-08), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 19 keys, 11 live.
 
@@ -1449,7 +1452,7 @@ a WP of its own with the VFX owner.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-05, REND-14 | in_progress |
+| P4 | M | ENV-05, REND-14 | review |
 
 **Goal.** Translucent surfaces take the fog in front of them the way opaque surfaces do. Today
 `env.fog_apply` lays the integrated volume over the opaque scene at `Lighting`, and everything
@@ -1586,6 +1589,78 @@ translucent and particle PSOs are cooked again; no opaque material module change
 
 **Spec.** What to build 5; "Volumetric fog" (step 4); Integration points (materials:
 `env_fog_apply()`).
+
+**Built (review).** As the Steps above. `euc_renderer`: `ForwardFog`, `FORWARD_FOG`,
+`FORWARD_FOG_VOLUME`, `forward_fog_layout_entries`, `ForwardFogReads`, the three fallbacks in
+`ForwardBindings` (`fog`, `fog_volume`, `fog_sampler`), `FORWARD_FOG_WGSL` (`fwd_fog_at`,
+`fwd_fog_apply`), `twin::fog_apply`; the translucent layout and glass's group 2 carry the fog part
+and `fs_translucent_default` applies it. `euc_materials`: Translucent and Particle modules include
+the fog WGSL; `mat_forward` and `fs_material_particle` apply it; both particle layouts and groups
+carry it. `euc_vfx`: the queue's setup declares and binds it. `euc_env_render`: the integrated
+volume is `forward.fog_volume`, a `forward.fog` uniform per view (written when the grid is made),
+and `env.fog_apply` calls `fwd_fog_at` through group 2.
+
+Measured on lavapipe: a black opaque pane at 20 m in a uniform fog matched a wall at 20 m at all
+4,096 pixels (within 1e-3 + 0.3%); a coloured pane let through the closed form's `e^{−σd}` within
+1.1% at the tile centres; a half-transparent pane was the `over` of the coloured pane on the fogged
+far wall at every pixel. Glass under a constant fog matched the twin's `fog_apply(shade)` at every
+covered pixel; particles of the alpha, lit and additive blends matched theirs (both tests fail if
+the twin leaves the fog out). With no fog, a glass scene's `scene.hdr` hashed to the same bytes as
+with the previous code, and a clear fog (S 0, T 1) draws the same image as none. ENV-05's, ENV-15's
+and ENV-17's GPU tests pass unchanged with the opaque composite on the shared lookup.
+
+Provisional on: ENV-05, ENV-17, REND-14 and VFX-26 (review).
+
+Choices:
+- **The fog is a part of the renderer's forward contract, not an environment function in
+  materials.** The outline had `env_fog_apply()` registered with materials. Materials and the
+  renderer cannot depend on the environment, and every translucent source (glass in the renderer,
+  materials' modules, VFX's sprites, later water and hair) already binds the forward contract, so
+  the renderer names the resources and the function and the environment publishes into them, as
+  lighting publishes `forward.*`. No feature names another; no crate edge is added.
+- **A separate part at bindings 10..=12, not inside `forward_light_layout_entries`.** The fog's
+  own light pass binds the lighting part; had the fog joined it, that pass would declare a read of
+  the volume it is about to write. Sources add the fog part explicitly; the reserved range
+  (10 and up) was already noted in the contract.
+- **One formula for every blend: `(T·c + a·S, a)`.** The scene behind a translucent surface
+  already holds the fog up to its own depth, which includes the fog in front of the surface, so
+  `T·c + a·S + (1 − a)·dst` is exact for alpha, premultiplied and preserve-specular (whose alpha
+  already counts the reflected share), and additive (`a` 0) only dims. Nothing else in the queue
+  changes.
+- **One lookup for opaque and translucent surfaces.** `env.fog_apply` now calls the renderer's
+  `fwd_fog_at` with the renderer's sampler (the same linear clamp it had), so the two cannot
+  drift apart; the arithmetic is the previous `fog_at`'s, and ENV-05's tests pass unchanged.
+- **Per pixel, at the surface's own position.** The view depth comes from the fragment's
+  position, so a pane's fog varies across it as the opaque scene's does. Particles are fogged per
+  pixel too (a texture sample a fragment); per-vertex fog for large particle counts can come later
+  if the budget needs it.
+- **No fog, no change.** Nothing is published without volumetric fog; the uniform's zero slice
+  count makes `fwd_fog_apply` return its input in a uniform branch, before any load from the
+  volume (no load under a divergent mask, the lavapipe pattern GEOM-27 found).
+- **ENV-14's forward-lighting note is left as written.** Moving the forward contract's ambient
+  from the sky hemispheres to the full SH changes `ForwardLight`, lighting's publisher and the
+  renderer's, materials' and VFX's twins: not small, and not this WP's.
+
+Still open:
+- Translucent surfaces get neither the analytic height fog (the default without
+  `set_fog_media`) nor aerial perspective (`env_aerial_perspective()`); only the volumetric fog is
+  published. Folding the aerial perspective into the published volume would give both at one
+  lookup.
+- VFX's occluding-smoke composite (VFX-11) takes no fog: its paint is a tint under the smoke's own
+  alpha, so fogging the paint would fog half of it. It wants the fog at the smoke's depth in the
+  composite, with the VFX owner.
+- Water (ENV-07, ENV-08) and hair call `fwd_fog_apply` when they are built.
+
+Person checks:
+- **Every Translucent-domain and Particle-domain material module's WGSL changes, so their hashes
+  change, and the translucent and particle PSO records change with their layouts: a game's cooked
+  translucent and particle PSOs must be cooked again.** No opaque, masked, decal, terrain, foliage,
+  volume, post or UI module changes.
+- The renderer hook (bindings 10..=12, `ForwardFogReads`, three fallbacks) and the materials and
+  VFX changes are outside the environment crates; their owners should confirm them.
+- A run on real GPU hardware (all tests ran on lavapipe), and the cost of the extra texture sample
+  a translucent or particle fragment on the reference GPU. No golden was added.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### ENV-06 Clouds v1 and cloud shadows
 
