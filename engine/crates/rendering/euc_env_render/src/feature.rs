@@ -40,10 +40,10 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BufferRead, BuildContext, ForwardFog, GraphTextureDesc, InsertionPoint, PassKind,
-    PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
+    BufferRead, BufferWrite, BuildContext, ForwardFog, GraphTextureDesc, InsertionPoint, MediaGrid,
+    PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
     TextureWrite, UseKind, View, ViewId, ViewKind, FORWARD_FOG, FORWARD_FOG_VOLUME, GBUFFER_DEPTH,
-    SCENE_HDR,
+    MEDIA_FROXEL_BYTES, MEDIA_GRID, MEDIA_TARGET, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc,
@@ -99,6 +99,9 @@ const ALL_FACES: u8 = 0b11_1111;
 pub const FOG_LIGHT_PASS: &str = "env.fog_light";
 /// The compute passes, inside `env.fog_light`, that add fog volumes' materials (ENV-15).
 pub const FOG_INJECT_PASS: &str = "env.fog_inject";
+/// The pass at `PreDepth` that clears a view's media target before any writer adds to it
+/// (ENV-18).
+pub const FOG_SMOKE_CLEAR_PASS: &str = "env.fog_smoke_clear";
 /// The pass that integrates the lit froxels front to back.
 pub const FOG_INTEGRATE_PASS: &str = "env.fog_integrate";
 /// The pass that lays the integrated fog over the lit HDR.
@@ -158,6 +161,9 @@ pub struct FogOutputs {
     pub integrated: Texture,
     /// The frame's jitter in froxels ([`crate::fog_jitter`]); 0 with temporal fog off.
     pub jitter: [f32; 3],
+    /// Whether the view published a media target (`euc_renderer::MEDIA_TARGET`) that the
+    /// light pass reads (ENV-18): `r.env.fog_smoke` on.
+    pub smoke: bool,
     /// Whether the light pass blended last frame's history in (ENV-17): temporal fog on and
     /// the history usable (not the view's first frame, after a camera cut, a resize, a skipped
     /// frame or a change of `r.env.fog_far_m`).
@@ -798,6 +804,9 @@ struct FogView {
     forward: Buffer,
     /// The material volumes' medium per froxel, made the first frame one draws.
     media_acc: Option<Buffer>,
+    /// The media target and its grid uniform (ENV-18), made the first frame
+    /// `r.env.fog_smoke` is on.
+    smoke: Option<(Buffer, Buffer)>,
     /// False until the view has built one frame with this grid, so a new far distance (which
     /// the graph's history does not see) drops the history.
     built: bool,
@@ -816,6 +825,8 @@ struct FrameFog {
     debug: f32,
     /// `r.env.fog_temporal` (ENV-17).
     temporal: bool,
+    /// `r.env.fog_smoke` (ENV-18).
+    smoke: bool,
 }
 
 /// The sky and height fog on the GPU: the analytic sky, or the physically based atmosphere
@@ -1569,6 +1580,10 @@ impl EnvironmentFeature {
                     if let Some(acc) = old.media_acc {
                         ctx.device.destroy_buffer(acc);
                     }
+                    if let Some((target, grid)) = old.smoke {
+                        ctx.device.destroy_buffer(target);
+                        ctx.device.destroy_buffer(grid);
+                    }
                 }
                 let made = (|| -> Result<FogView, RenderError> {
                     let forward = ctx.device.create_buffer(&BufferDesc::new(
@@ -1597,6 +1612,7 @@ impl EnvironmentFeature {
                             BufferUsage::UNIFORM | BufferUsage::COPY_DST,
                         ))?,
                         media_acc: None,
+                        smoke: None,
                         built: false,
                     })
                 })();
@@ -1672,6 +1688,41 @@ impl EnvironmentFeature {
             desc.layers = grid.size[2] as u16;
             graph.history_texture(view.id, FOG_HISTORY, desc)
         });
+        // The media target (ENV-18): made on first use, its grid written each frame (the
+        // jitter moves).
+        let smoke = if frame.smoke {
+            let fog_view = self.fog_views.get_mut(&view.id).expect("the view's fog");
+            if fog_view.smoke.is_none() {
+                let made = (|| -> Result<(Buffer, Buffer), RenderError> {
+                    let target = ctx.device.create_buffer(&BufferDesc::new(
+                        format!("env.fog_smoke{}", view.id.0),
+                        grid.froxels().max(1) * MEDIA_FROXEL_BYTES,
+                        BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                    ))?;
+                    let uniform = ctx.device.create_buffer(&BufferDesc::new(
+                        format!("env.fog_smoke_grid{}", view.id.0),
+                        MediaGrid::BYTES,
+                        BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+                    ))?;
+                    Ok((target, uniform))
+                })();
+                fog_view.smoke = made.ok();
+            }
+            fog_view.smoke.filter(|(_, uniform)| {
+                let published = MediaGrid {
+                    dims: grid.size,
+                    tile_px: FOG_TILE_PX,
+                    far_m: grid.far_m,
+                    near_m,
+                    jitter: temporal.unwrap_or([0.0; 3]),
+                };
+                ctx.device
+                    .write_buffer(*uniform, 0, &published.to_bytes())
+                    .is_ok()
+            })
+        } else {
+            None
+        };
         if let Some(v) = self.fog_views.get_mut(&view.id) {
             v.built = true;
         }
@@ -1685,6 +1736,7 @@ impl EnvironmentFeature {
                     lit_media: lit,
                     integrated,
                     jitter: temporal.unwrap_or([0.0; 3]),
+                    smoke: smoke.is_some(),
                     history: false,
                 },
             );
@@ -1700,6 +1752,7 @@ impl EnvironmentFeature {
             self.frame_clouds.as_ref().map(|c| &c.occlusion),
             material_mask,
             temporal,
+            smoke.is_some(),
         );
         let occlusion = self
             .frame_clouds
@@ -1707,6 +1760,27 @@ impl EnvironmentFeature {
         graph.import_texture(FOG_LIT, lit, TextureState::Undefined);
         graph.import_texture(FOG_INTEGRATED, integrated, TextureState::Undefined);
         graph.import_buffer(FORWARD_FOG, forward_fog, AccessScope::UNIFORM);
+        if let Some((target, grid_uniform)) = smoke {
+            // Cleared before anything writes it: writers add at `MaterialResolve`, so the
+            // insertion points order the three passes whatever order the features build in.
+            graph.import_buffer(MEDIA_TARGET, target, AccessScope::SHADER_READ);
+            graph.import_buffer(MEDIA_GRID, grid_uniform, AccessScope::UNIFORM);
+            graph.add_pass(
+                FOG_SMOKE_CLEAR_PASS,
+                InsertionPoint::PreDepth,
+                PassKind::Copy,
+                move |pass| {
+                    let target = pass
+                        .buffer(MEDIA_TARGET)
+                        .map(|b| pass.write_buffer(b, BufferWrite::Copy));
+                    Box::new(move |ctx| {
+                        if let Some(b) = target.and_then(|t| ctx.buffer(t)) {
+                            ctx.encoder.clear_buffer(b, 0, None);
+                        }
+                    })
+                },
+            );
+        }
         let view_layout = ctx.view_layout;
         let bindings = ctx.scene.forward_bindings();
         let (light_pipeline, light_layout, forward_layout, volumes) = (
@@ -1731,6 +1805,9 @@ impl EnvironmentFeature {
             PassKind::Compute { async_ok: false },
             move |pass| {
                 let reads = ForwardLightReads::declare(pass);
+                let smoke_read = smoke
+                    .and_then(|_| pass.buffer(MEDIA_TARGET))
+                    .map(|b| pass.read_buffer(b, BufferRead::Storage));
                 let out = pass
                     .texture(FOG_LIT)
                     .map(|t| pass.write_texture(t, TextureWrite::Storage));
@@ -1757,6 +1834,7 @@ impl EnvironmentFeature {
                         }
                         None => (no_history, no_history_out, false),
                     };
+                    let smoke_target = smoke_read.and_then(|b| ctx.buffer(b)).unwrap_or(media);
                     let at = FOG_HISTORY_FLAG_OFFSET;
                     bytes[at..at + 4].copy_from_slice(&u32::from(blend).to_le_bytes());
                     if let Some(o) = shared.lock().fog_outputs.get_mut(&view_id) {
@@ -1836,6 +1914,7 @@ impl EnvironmentFeature {
                                 BindingResource::buffer(media),
                                 BindingResource::Texture(history_in),
                                 BindingResource::Texture(history_out),
+                                BindingResource::buffer(smoke_target),
                             ],
                         ),
                     );
@@ -2794,6 +2873,7 @@ impl RenderFeature for EnvironmentFeature {
                     far_m: settings.fog_far_m,
                     debug,
                     temporal: settings.fog_temporal,
+                    smoke: settings.fog_smoke,
                 });
                 // The froxel volume replaces the analytic height fog.
                 fog.enabled = false;

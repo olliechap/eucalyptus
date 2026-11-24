@@ -1378,6 +1378,77 @@ fn fwd_ambient_radiance(p: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
 }
 "#;
 
+/// The participating-media contract (ENV-18), after [`VIEW_WGSL`]: the grid a view's media
+/// target is laid on and the fog's sample point in each froxel, for a writer
+/// ([`crate::media`]). The including shader declares `media_grid` (a uniform `MediaGrid`) and,
+/// to call `media_add`, `media_target` (`array<atomic<u32>>`, read-write storage), at bindings
+/// of its own group ([`crate::media::media_layout_entries`]). `media_froxel_point` is the fog's
+/// `fog_froxel_point_at` with the grid's jitter, term for term;
+/// [`crate::media::MediaGrid::froxel_point`] is its CPU copy.
+pub const MEDIA_WGSL: &str = r#"
+struct MediaGrid {
+    // Tiles x, y, slices (0: no target), tile size in render pixels.
+    grid: vec4<u32>,
+    // Far distance in metres, near plane in metres, fixed-point units a metre, 0.
+    depth: vec4<f32>,
+    // This frame's jitter in froxels, 0.
+    jitter: vec4<f32>,
+};
+
+fn media_slice_depth(s: f32) -> f32 {
+    let u = s / f32(media_grid.grid.z);
+    return media_grid.depth.x * u * u;
+}
+
+// The continuous slice coordinate of a view depth (slice s spans [s, s + 1)).
+fn media_slice_of(view_depth: f32) -> f32 {
+    return f32(media_grid.grid.z) * sqrt(max(view_depth, 0.0) / media_grid.depth.x);
+}
+
+fn media_index(id: vec3<u32>) -> u32 {
+    return (id.z * media_grid.grid.y + id.y) * media_grid.grid.x + id.x;
+}
+
+// Where the fog samples froxel id this frame, relative to the scene origin.
+fn media_froxel_point(id: vec3<u32>) -> vec3<f32> {
+    let c = (vec2<f32>(f32(id.x), f32(id.y)) + vec2<f32>(0.5) + media_grid.jitter.xy)
+        * f32(media_grid.grid.w);
+    let pixel = min(c, u_view.viewport.xy - vec2<f32>(0.5));
+    let uv = pixel * u_view.viewport.zw;
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let a = u_view.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
+    let b = u_view.inv_view_proj * vec4<f32>(ndc, 0.5, 1.0);
+    let dir = normalize(b.xyz / b.w - a.xyz / a.w);
+    let cos = max(-(u_view.view_m * vec4<f32>(dir, 0.0)).z, 1e-4);
+    let depth = max(media_slice_depth(f32(id.z) + 0.5 + media_grid.jitter.z), media_grid.depth.y);
+    return u_view.camera_pos.xyz + dir * (depth / cos);
+}
+
+// crate::media::media_fixed.
+fn media_fixed(per_m: f32) -> u32 {
+    if (!(per_m > 0.0)) {
+        return 0u;
+    }
+    let v = floor(per_m * media_grid.depth.z + 0.5);
+    if (v >= 4294967040.0) {
+        return 0xffffffffu;
+    }
+    return u32(v);
+}
+
+// Adds a medium (extinction and scattering coefficient, per metre) to froxel `i`.
+fn media_add(i: u32, extinction: f32, scattering: vec3<f32>) {
+    let at = i * 4u;
+    if (at + 3u >= arrayLength(&media_target)) {
+        return;
+    }
+    atomicAdd(&media_target[at], media_fixed(extinction));
+    atomicAdd(&media_target[at + 1u], media_fixed(scattering.x));
+    atomicAdd(&media_target[at + 2u], media_fixed(scattering.y));
+    atomicAdd(&media_target[at + 3u], media_fixed(scattering.z));
+}
+"#;
+
 /// The fog part of the forward contract (ENV-19), after [`VIEW_WGSL`]: group 2 bindings
 /// 10..=12 ([`crate::forward_light::forward_fog_layout_entries`]). `fwd_fog_at` is the fog
 /// between the eye and a view depth at a render pixel, as the environment's opaque composite
