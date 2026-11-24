@@ -15,7 +15,9 @@ ships = false
 # Lightmap atlases are cooked textures (`MTEX`), BC6H and BC7, encoded by the texture cook's
 # block encoders (LGT-20); both crates are lower layers.
 euc_asset_format = { workspace = true }
-euc_asset_pipeline = { workspace = true }
+# `mesh`: a mesh whose generated lightmap UVs are written into it has its meshlets rebuilt
+# (LGT-21). The tools that link this crate build the asset pipeline with it on already.
+euc_asset_pipeline = { workspace = true, features = ["mesh"] }
 # Each bake is a cached, double-cook-checked cook step (asset pipeline's step harness, APIPE-09).
 euc_ddc = { workspace = true }
 # The probe volume format the runtime reads (`ProbeVolume`, `ShL2`); lighting spec, Crate(s).
@@ -26,6 +28,9 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # The goldens compare bakes with the path-traced reference (LGT-03), which only tests turn on.
 euc_lighting = { workspace = true, features = ["reference"] }
+# The run-time goldens draw a baked lightmap through the renderer (LGT-21).
+euc_renderer = { workspace = true }
+euc_rhi = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

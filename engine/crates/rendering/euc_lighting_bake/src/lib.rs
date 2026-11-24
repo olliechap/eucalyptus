@@ -2,7 +2,8 @@
 //! path-traced on the CPU as a cached cook step, and lightmaps (LGT-20): lightmap UVs laid out
 //! by `euc.lighting.lightmap_uvs` and atlases baked by `euc.lighting.lightmap_bake` with the
 //! same tracer and the same determinism (see `uv.rs` and `lightmap.rs`). LGT-21 reads them at
-//! run time.
+//! run time (`euc_lighting::lightmap`), and `euc.lighting.lightmap_mesh` writes generated UVs
+//! into a cooked mesh's second UV set (`mesh.rs`).
 //!
 //! A [`BakeScene`] is the static scene: triangles with Lambertian materials, a two-hemisphere
 //! sky, a sun and point lights, in physical units. [`bake_probe_volume`] fills a
@@ -31,6 +32,7 @@
 #![forbid(unsafe_code)]
 
 mod lightmap;
+mod mesh;
 mod scene;
 mod trace;
 mod uv;
@@ -50,6 +52,10 @@ pub use lightmap::{
     TexelState, LIGHTMAP_BAKE_STEP, LIGHTMAP_BAKE_STEP_VERSION, LIGHTMAP_UV_STEP,
     LIGHTMAP_UV_STEP_VERSION, MAX_RECEIVER_INSTANCES, MAX_RECEIVER_MESHES, MAX_SAMPLES_PER_TEXEL,
     SHADOW_MASK_LIGHTS,
+};
+pub use mesh::{
+    lightmap_cooked_mesh, LightmapMeshCook, LightmapMeshStep, LIGHTMAP_MESH_STEP,
+    LIGHTMAP_MESH_STEP_VERSION,
 };
 pub use uv::{
     generate_lightmap_uvs, LightmapMesh, LightmapUvs, UvSettings, MAX_LIGHTMAP_SIZE,

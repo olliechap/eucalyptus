@@ -1568,6 +1568,8 @@ dependencies = [
  "euc_ddc",
  "euc_lighting",
  "euc_math",
+ "euc_renderer",
+ "euc_rhi",
  "thiserror 2.0.21",
 ]
 
