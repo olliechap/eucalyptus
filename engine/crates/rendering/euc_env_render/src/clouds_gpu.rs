@@ -1,4 +1,5 @@
-//! The clouds' GPU passes (ENV-06). The shape and detail noise are baked once by compute;
+//! The clouds' GPU passes (ENV-06). The shape and detail noise are baked once by compute, or
+//! uploaded from a cooked set (ENV-21);
 //! `env.cloud_shadow` marches the shadow map along the light in prepare, on its own
 //! submission, so lighting's resolve and the fog read it like an uploaded texture;
 //! `env.clouds` marches each view at a fraction of its resolution (with `r.env.cloud_temporal`,
@@ -25,6 +26,7 @@ use crate::clouds::{
     CLOUD_ALBEDO, CLOUD_LIGHT_MARCH_M, CLOUD_MIN_TRANSMITTANCE, CLOUD_SHADOW_STEPS,
     COVER_NOISE_SIZE, DETAIL_NOISE_SIZE, MAX_CLOUD_LAYERS, SHAPE_NOISE_SIZE,
 };
+use crate::noise_set::CloudNoiseSet;
 use crate::sky::SUN_DISC_MAX_NITS;
 
 /// The format of a view's clouds: scattered light (rgb) and transmittance (a).
@@ -1182,6 +1184,10 @@ pub(crate) struct CloudGpu {
     pub shape: Texture,
     pub detail: Texture,
     pub cover_noise: Texture,
+    /// Where the three noises came from: the bake, or the cooked set uploaded (ENV-21).
+    pub noise: Option<std::sync::Arc<CloudNoiseSet>>,
+    /// The bake's pipelines and layout, to bake again when a set goes.
+    bake: (PipelineHandle, PipelineHandle, BindGroupLayout),
     /// The cover map and what it holds.
     pub cover_map: Option<(Texture, CloudCoverage)>,
     /// The shadow map and its size.
@@ -1238,7 +1244,10 @@ fn texture_3d(device: &Device, label: &str, n: u32) -> Result<Texture, RenderErr
         n,
         n,
         Format::Rgba8Unorm,
-        TextureUsage::SAMPLED | TextureUsage::STORAGE | TextureUsage::COPY_SRC,
+        TextureUsage::SAMPLED
+            | TextureUsage::STORAGE
+            | TextureUsage::COPY_SRC
+            | TextureUsage::COPY_DST,
     );
     desc.dimension = TextureDimension::D3;
     desc.extent = [n, n, n];
@@ -1257,13 +1266,29 @@ fn upload_rgba32(
         size,
         size,
         Format::Rgba32Float,
-        TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
     ))?;
     let bytes: Vec<u8> = texels
         .flat_map(|t| t.into_iter().flat_map(f32::to_le_bytes))
         .collect();
     device.write_texture(texture, &TextureRegion::full(size, size), &bytes, None)?;
     Ok(texture)
+}
+
+/// Writes the coverage noise's values into its `Rgba32Float` texture.
+fn write_cover(device: &Device, texture: Texture, values: &[f32]) -> Result<(), RenderError> {
+    let bytes: Vec<u8> = values
+        .iter()
+        .flat_map(|v| [*v, 0.0, 0.0, 0.0])
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    device.write_texture(
+        texture,
+        &TextureRegion::full(COVER_NOISE_SIZE, COVER_NOISE_SIZE),
+        &bytes,
+        None,
+    )?;
+    Ok(())
 }
 
 /// A per-view or shadow target.
@@ -1283,7 +1308,7 @@ pub(crate) fn target(
 }
 
 impl CloudGpu {
-    /// Builds the pipelines and bakes the noise (once, on its own submission).
+    /// Builds the pipelines and the noise textures; [`Self::set_noise`] fills them.
     pub fn new(ctx: &PrepareContext<'_>) -> Result<Self, RenderError> {
         let device = ctx.device;
         let comp = ShaderStages::COMPUTE;
@@ -1321,36 +1346,12 @@ impl CloudGpu {
         )?;
         let shape = texture_3d(device, "env.cloud_shape", SHAPE_NOISE_SIZE)?;
         let detail = texture_3d(device, "env.cloud_detail", DETAIL_NOISE_SIZE)?;
-        device.submit_with("env.cloud_noise", |encoder| {
-            for (pipeline, texture, n, label) in [
-                (shape_pipeline, shape, SHAPE_NOISE_SIZE, "env.cloud_shape"),
-                (
-                    detail_pipeline,
-                    detail,
-                    DETAIL_NOISE_SIZE,
-                    "env.cloud_detail",
-                ),
-            ] {
-                encoder.begin_compute_pass(&ComputePassDesc::new(label));
-                encoder.set_pipeline(pipeline);
-                encoder.bind_transient(
-                    0,
-                    &BindGroupDesc::sequential(
-                        label,
-                        bake_layout,
-                        vec![BindingResource::Texture(texture)],
-                    ),
-                );
-                encoder.dispatch(n.div_ceil(4), n.div_ceil(4), n.div_ceil(4));
-                encoder.end_compute_pass();
-            }
-        });
-        let noise = cover_noise();
+        let bake = (shape_pipeline, detail_pipeline, bake_layout);
         let cover_noise = upload_rgba32(
             device,
             "env.cloud_cover_noise",
             COVER_NOISE_SIZE,
-            noise.iter().map(|v| [*v, 0.0, 0.0, 0.0]),
+            std::iter::repeat_n([0.0; 4], (COVER_NOISE_SIZE * COVER_NOISE_SIZE) as usize),
         )?;
 
         let maps = [
@@ -1550,6 +1551,8 @@ impl CloudGpu {
             shape,
             detail,
             cover_noise,
+            noise: None,
+            bake,
             cover_map: None,
             shadow: None,
             shadow_pipeline,
@@ -1575,6 +1578,83 @@ impl CloudGpu {
             density_pipeline,
             density_layout,
         })
+    }
+
+    /// Fills the three noises from `set`, or bakes them when there is none (ENV-21), unless they
+    /// already hold it. Returns whether they changed.
+    pub fn set_noise(
+        &mut self,
+        device: &Device,
+        set: Option<&std::sync::Arc<CloudNoiseSet>>,
+        first: bool,
+    ) -> Result<bool, RenderError> {
+        let same = match (&self.noise, set) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if same && !first {
+            return Ok(false);
+        }
+        match set {
+            Some(set) => self.upload_noise(device, set)?,
+            None => self.bake_noise(device)?,
+        }
+        self.noise = set.cloned();
+        Ok(true)
+    }
+
+    /// Bakes the shape and detail noise on the GPU, on its own submission, and uploads the
+    /// coverage noise made on the CPU.
+    fn bake_noise(&self, device: &Device) -> Result<(), RenderError> {
+        let (shape_pipeline, detail_pipeline, bake_layout) = self.bake;
+        device.submit_with("env.cloud_noise", |encoder| {
+            for (pipeline, texture, n, label) in [
+                (shape_pipeline, self.shape, SHAPE_NOISE_SIZE, "env.cloud_shape"),
+                (
+                    detail_pipeline,
+                    self.detail,
+                    DETAIL_NOISE_SIZE,
+                    "env.cloud_detail",
+                ),
+            ] {
+                encoder.begin_compute_pass(&ComputePassDesc::new(label));
+                encoder.set_pipeline(pipeline);
+                encoder.bind_transient(
+                    0,
+                    &BindGroupDesc::sequential(
+                        label,
+                        bake_layout,
+                        vec![BindingResource::Texture(texture)],
+                    ),
+                );
+                encoder.dispatch(n.div_ceil(4), n.div_ceil(4), n.div_ceil(4));
+                encoder.end_compute_pass();
+            }
+        });
+        write_cover(device, self.cover_noise, &cover_noise())
+    }
+
+    /// Uploads a cooked set: shape pairs as the bake stores them, `(r, g, 0, 1)`, detail as
+    /// `(d, 0, 0, 1)`, a slice at a time; the coverage noise's values in `f32`, as the bake path
+    /// uploads its own.
+    fn upload_noise(&self, device: &Device, set: &CloudNoiseSet) -> Result<(), RenderError> {
+        let slice = |n: u32, z: u32| TextureRegion {
+            origin: [0, 0, z],
+            extent: [n, n, 1],
+            ..TextureRegion::full(n, n)
+        };
+        let n = SHAPE_NOISE_SIZE as usize;
+        for (z, texels) in set.shape().chunks_exact(n * n).enumerate() {
+            let bytes: Vec<u8> = texels.iter().flat_map(|p| [p[0], p[1], 0, 255]).collect();
+            device.write_texture(self.shape, &slice(n as u32, z as u32), &bytes, None)?;
+        }
+        let n = DETAIL_NOISE_SIZE as usize;
+        for (z, texels) in set.detail().chunks_exact(n * n).enumerate() {
+            let bytes: Vec<u8> = texels.iter().flat_map(|d| [*d, 0, 0, 255]).collect();
+            device.write_texture(self.detail, &slice(n as u32, z as u32), &bytes, None)?;
+        }
+        write_cover(device, self.cover_noise, &set.cover_values())
     }
 
     /// Uploads `coverage` unless it is what the cover map holds; returns the texture.

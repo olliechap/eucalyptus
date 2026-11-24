@@ -1,0 +1,31 @@
+[package]
+name = "euc_env_render_cook"
+description = "The environment module's cook side: the cloud noise set (ENV-21), and later ocean spectra and river flow maps. Tools and the cook farm link it; a game never does."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "tool"
+ships = false
+
+[dependencies]
+# Each cooked set is a cached cook step (asset pipeline's step harness, APIPE-09).
+euc_ddc = { workspace = true }
+# The set's format and the procedural noise the cook stores (environment spec, Crate(s)).
+euc_env_render = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+euc_verify_harness = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Cook output is deterministic: the same bytes on every machine and worker count, so no wall
+# clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

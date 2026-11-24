@@ -94,6 +94,10 @@
         "euc_char_render": 3,
         "euc_lighting": 3,
         "euc_env_render": 3,
+        // The environment module's cook side: the cloud noise set (ENV-21), and later ocean
+        // spectra and river flow maps (environment spec, Crate(s)). Tool side: tools and the cook
+        // farm link it, a game never does.
+        "euc_env_render_cook": 3,
         // The environment module's water model: water bodies, the ocean's waves and WaterQuery,
         // with no renderer type, so a dedicated server links it (environment spec, Crate(s) and
         // ENV-D5; ENV-02).
@@ -322,6 +326,9 @@
         ("euc_world_render", "euc_geometry"),
         ("euc_world_render", "euc_renderer"),
         ("euc_env_render", "euc_weather"),
+        // The cook writes the noise set euc_env_render reads, from the noise its twin reads
+        // (environment spec, Crate(s)). euc_env_render never depends on its cook.
+        ("euc_env_render_cook", "euc_env_render"),
         ("euc_env_render", "euc_renderer"),
         ("euc_env_render", "euc_lighting"),
         // A fog volume's medium can be a Volume-domain material: the fog registers its inject

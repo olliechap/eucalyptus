@@ -69,6 +69,7 @@ use crate::clouds_gpu::{
     CLOUD_TEMPORAL_BYTES,
 };
 use crate::fog::fog_jitter;
+use crate::noise_set::CloudNoiseSet;
 use crate::fog::{FogMedia, FogVolume, FroxelGrid, FOG_TILE_PX};
 use crate::fog_gpu::{
     fog_inject_stage, fog_texture, fog_uniform, inject_target_bytes, FogGpu, FOG_FORMAT,
@@ -391,6 +392,21 @@ struct Shared {
     cloud_sky: Option<Texture>,
     cloud_layer: Option<Texture>,
     cloud_sky_marches: u64,
+    /// The cooked noise set the clouds sample (ENV-21); `None` bakes it.
+    cloud_noise: Option<Arc<CloudNoiseSet>>,
+    cloud_noise_source: CloudNoiseSource,
+}
+
+/// Which noise the clouds sample (ENV-21).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CloudNoiseSource {
+    /// No cloud has been drawn yet.
+    #[default]
+    None,
+    /// The GPU bake of the procedural noise.
+    Baked,
+    /// A cooked set given to [`EnvironmentHandle::set_cloud_noise`].
+    Cooked,
 }
 
 impl Shared {
@@ -664,6 +680,23 @@ impl EnvironmentHandle {
     /// the main view, or the sky inputs' `cloud_cover` everywhere in a world without one.
     pub fn set_cloud_coverage(&self, coverage: Option<CloudCoverage>) {
         self.lock().cloud_coverage = coverage;
+    }
+
+    /// The clouds' noise (ENV-21): a cooked [`CloudNoiseSet`] (from `euc_env_render_cook`, or a
+    /// game's own), uploaded in place of the GPU bake the next frame clouds draw. The GPU then
+    /// samples exactly the texels the CPU twin reads. `None` (the default) bakes the
+    /// procedural noise on the GPU, as before.
+    pub fn set_cloud_noise(&self, set: Option<Arc<CloudNoiseSet>>) {
+        self.lock().cloud_noise = set;
+    }
+
+    pub fn cloud_noise(&self) -> Option<Arc<CloudNoiseSet>> {
+        self.lock().cloud_noise.clone()
+    }
+
+    /// Which noise the clouds sampled in the last frame that drew them.
+    pub fn cloud_noise_source(&self) -> CloudNoiseSource {
+        self.lock().cloud_noise_source
     }
 
     /// How far the wind has carried the clouds so far: x and z in metres.
@@ -2560,13 +2593,14 @@ impl EnvironmentFeature {
         settings: &EnvSettings,
     ) -> Result<(), RenderError> {
         self.frame_clouds = None;
-        let (clouds, coverage, drift, sky_sh) = {
+        let (clouds, coverage, drift, sky_sh, noise) = {
             let s = self.shared.lock();
             (
                 s.clouds.clone(),
                 s.cloud_coverage.clone(),
                 s.cloud_drift,
                 s.clear_sky_sh,
+                s.cloud_noise.clone(),
             )
         };
         let frame = self.frame_atmosphere;
@@ -2603,8 +2637,23 @@ impl EnvironmentFeature {
             s.cloud_shadow = None;
             return Ok(());
         };
-        if self.cloud_gpu.is_none() {
+        let first = self.cloud_gpu.is_none();
+        if first {
             self.cloud_gpu = Some(CloudGpu::new(ctx)?);
+        }
+        if let Some(gpu) = self.cloud_gpu.as_mut() {
+            // A new set (or the bake again) re-marches what holds the old noise: the cloudy
+            // sky table and the held shadow map. A view's history reaches it within 16 frames.
+            if gpu.set_noise(ctx.device, noise.as_ref(), first)? && !first {
+                self.cloud_sky_dirty = true;
+                self.cloud_sky_whole = false;
+                self.held_shadow = None;
+            }
+            self.shared.lock().cloud_noise_source = if noise.is_some() {
+                CloudNoiseSource::Cooked
+            } else {
+                CloudNoiseSource::Baked
+            };
         }
         let coverage = coverage
             .or_else(|| self.world_coverage.as_ref().map(|(c, _)| c.clone()))
