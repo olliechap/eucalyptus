@@ -1682,8 +1682,10 @@ pub fn foliage_pipeline(
 /// The pipeline of one Particle module drawn with one stage, labelled
 /// `materials.<label>.particle.<stage>`: the stage's vertex entry and buffers, no culling, no
 /// depth attachment, and one premultiplied `Rgba16Float` target (`scene.hdr`). A `Lit`
-/// material on a stage with a `lit_entry` draws with that entry and the lit group 2
-/// ([`ParticleInputs::of`]); otherwise the stage's `entry` and the depth-only group 2.
+/// material on a stage with a `lit_entry` draws with that entry and the lit group 2, a Volume
+/// or VolumeIsotropic one on a stage with volume entries with its entry and the volume group 2
+/// ([`ParticleInputs::of`], [`ParticleInputs::entry`]); otherwise the stage's `entry` and the
+/// depth-only group 2.
 /// One Terrain module's pipeline for a stage, labelled `materials.<label>.terrain.<stage>`: the
 /// stage's entries over the G-buffer's targets and its reverse-Z depth, back faces culled.
 /// Groups: the view, the stage's data, the stage's layer inputs, the material instance.
@@ -1745,10 +1747,7 @@ pub fn particle_pipeline(
     scene: &SceneLayouts,
 ) -> PsoRecord {
     let inputs = ParticleInputs::of(lighting, stage);
-    let vertex = match (inputs, &stage.lit_entry) {
-        (ParticleInputs::ForwardLit, Some(lit)) => lit.as_str(),
-        _ => stage.entry.as_str(),
-    };
+    let vertex = ParticleInputs::entry(lighting, stage);
     let (_, hash) = particle_module(compiled, stage);
     let shader = |entry: &str| ShaderStageRef {
         bytecode: hash,
@@ -2005,6 +2004,7 @@ mod tests {
             wgsl: "// a stage\n".into(),
             entry: "vs_unit".into(),
             lit_entry: lit_entry.map(Into::into),
+            volume_entries: None,
             layout: BindGroupLayoutDesc::new("unit", Vec::new()),
             topology: euc_rhi::PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
@@ -2087,5 +2087,83 @@ mod tests {
             ParticleInputs::of(ParticleOptions::default().lighting, &lit),
             ParticleInputs::Depth
         );
+    }
+
+    #[test]
+    fn volume_stage_pipelines_pick_entry_and_group_2() {
+        use crate::particle::{particle_volume_inputs_layout_desc, ParticleVolumeEntries};
+        let compiled = standard_particle_material()
+            .graph
+            .compile(&CompileOptions::default())
+            .unwrap();
+        let scene = SceneLayouts::default();
+        let mut full = stage(Some("vs_lit"));
+        full.volume_entries = Some(ParticleVolumeEntries {
+            irradiance: "vs_volume".into(),
+            isotropic: "vs_volume_iso".into(),
+        });
+        full.check().unwrap();
+        let pick = |lighting| {
+            let record = particle_pipeline("m", &compiled, &full, lighting, &scene);
+            let (entry, group) = parts(&record);
+            (entry.to_string(), group.clone())
+        };
+        let (entry, group) = pick(ParticleLighting::Volume);
+        assert_eq!(entry, "vs_volume");
+        assert_eq!(group, particle_volume_inputs_layout_desc());
+        // The scene depth, the forward lighting, the fog, then the lighting volume (LGT-16).
+        let bindings: Vec<u32> = group.entries.iter().map(|e| e.binding).collect();
+        assert_eq!(bindings, (1..=15).collect::<Vec<_>>());
+        assert!(group
+            .entries
+            .iter()
+            .all(|e| e.visibility == ShaderStages::VERTEX_FRAGMENT));
+        let (entry, iso_group) = pick(ParticleLighting::VolumeIsotropic);
+        assert_eq!(entry, "vs_volume_iso");
+        assert_eq!(iso_group, group);
+        // Lit and Unlit are as before on a stage with volume entries.
+        assert_eq!(pick(ParticleLighting::Lit).0, "vs_lit");
+        assert_eq!(
+            pick(ParticleLighting::Lit).1,
+            particle_lit_inputs_layout_desc()
+        );
+        assert_eq!(pick(ParticleLighting::Unlit).0, "vs_unit");
+        assert_eq!(
+            pick(ParticleLighting::Unlit).1,
+            particle_inputs_layout_desc()
+        );
+
+        // A stage with only a lit entry lights a volume material per vertex; one with neither
+        // draws it unlit.
+        let lit = stage(Some("vs_lit"));
+        let plain = stage(None);
+        for lighting in [ParticleLighting::Volume, ParticleLighting::VolumeIsotropic] {
+            assert_eq!(
+                ParticleInputs::of(lighting, &full),
+                ParticleInputs::ForwardVolume
+            );
+            assert_eq!(
+                ParticleInputs::of(lighting, &lit),
+                ParticleInputs::ForwardLit
+            );
+            assert_eq!(ParticleInputs::entry(lighting, &lit), "vs_lit");
+            assert_eq!(ParticleInputs::of(lighting, &plain), ParticleInputs::Depth);
+            assert_eq!(ParticleInputs::entry(lighting, &plain), "vs_unit");
+        }
+
+        // Volume entries must be two names of their own.
+        for (irradiance, isotropic) in [
+            ("vs_volume", "vs_volume"),
+            ("vs_unit", "vs_volume_iso"),
+            ("vs_volume", "vs_lit"),
+            ("", "vs_volume_iso"),
+        ] {
+            let mut bad = full.clone();
+            bad.volume_entries = Some(ParticleVolumeEntries {
+                irradiance: irradiance.into(),
+                isotropic: isotropic.into(),
+            });
+            assert!(bad.check().is_err(), "{irradiance} {isotropic}");
+        }
     }
 }

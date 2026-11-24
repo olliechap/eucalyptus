@@ -24,8 +24,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use euc_renderer::shaders::{
-    FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL, VIEW_WGSL, VIS_FETCH_WGSL,
-    VIS_RESOLVE_WGSL,
+    FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, FORWARD_VOLUME_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL,
+    VIEW_WGSL, VIS_FETCH_WGSL, VIS_RESOLVE_WGSL,
 };
 use euc_renderer::GBUFFER_MODEL_WGSL;
 use euc_rhi::ContentHash;
@@ -1906,6 +1906,9 @@ pub fn compile(
             // which every particle takes in front of it (ENV-19).
             module.push_text(FORWARD_LIGHT_WGSL, LineOrigin::Generated);
             module.push_text(FORWARD_FOG_WGSL, LineOrigin::Generated);
+            // The lighting volume, for a stage's volume entries (VFX-27); only their pipelines
+            // bind it.
+            module.push_text(FORWARD_VOLUME_WGSL, LineOrigin::Generated);
             module.push_text(FORWARD_WGSL, LineOrigin::Generated);
             module.push_text(PARTICLE_VARYING_WGSL, LineOrigin::Generated);
             module.push_text(PARTICLE_TEMPLATE_WGSL, LineOrigin::Generated);
@@ -2721,6 +2724,7 @@ mod tests {
             wgsl: "// a stage\n".into(),
             entry: "vs_unit".into(),
             lit_entry: None,
+            volume_entries: None,
             layout: euc_rhi::BindGroupLayoutDesc::new("unit", Vec::new()),
             topology: euc_rhi::PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
