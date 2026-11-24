@@ -7,9 +7,20 @@
 //! its material's base colour, the world normal, roughness and metallic, the motion of a
 //! static surface and id 0 (no GPU scene instance). Below opacity 1 it drops pixels with the
 //! impostors' screen-door threshold, so a proxy and its impostors fade as one.
+//!
+//! Shadows (WPART-31): [`HlodFeature::casters`] is the proxy meshes' hook into lighting's
+//! shadow maps (`euc_lighting::LightingFeature::with_casters`). Each map culls each proxy's
+//! bounds and draws each submesh of the rest depth only, with the renderer's shadow raster
+//! bias; a proxy below opacity 1 drops the texels the impostors' screen door drops, so its
+//! shadow fades with it. The proxies' impostors cast through geometry's placement groups.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use euc_geometry::{
+    pad_to, sphere_in_planes, CasterMaps, MapCasterDraws, MapCasterPass, MapCasters,
+};
+use euc_math::{Vec3, WorldPos};
 
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
@@ -17,7 +28,7 @@ use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, RenderError, RenderFeature,
     RenderGraph, ResourceUse, UseKind, View, ViewKind, GBUFFER_ALBEDO, GBUFFER_COLORS,
-    GBUFFER_DEPTH,
+    GBUFFER_DEPTH, SHADOW_CONSTANT_BIAS, SHADOW_SLOPE_BIAS,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -26,10 +37,12 @@ use euc_rhi::{
     ShaderStages, StoreOp, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
-use crate::proxies::{HlodProxies, ProxyMesh};
+use crate::proxies::{Entry, HlodProxies, ProxyMesh};
 
 /// The setting that turns proxy drawing on (live): proxy meshes and their impostors.
 pub const HLOD_DRAW: &str = "world.hlod_draw";
+/// The setting that lets proxies cast shadows (live): proxy meshes and their impostors.
+pub const HLOD_SHADOWS: &str = "world.hlod_shadows";
 /// The proxy pass's name in the frame graph.
 pub const HLOD_PASS: &str = "world.hlod";
 /// Bytes of one draw record: place and opacity, base colour, surface, emission.
@@ -112,11 +125,56 @@ fn fs_proxy(in: ProxyOut, @builtin(front_facing) front: bool) -> ProxyGBuffer {
     out.ids = 0u;
     return out;
 }
+
+// Depth only, for a proxy fading in a shadow map: the texels the G-buffer pass and the
+// impostors drop at the same opacity are dropped here (WPART-31).
+@fragment
+fn fs_proxy_shadow(in: ProxyOut) {
+    let opacity = proxy_draws[in.draw].place.w;
+    if (opacity <= proxy_door(in.clip.xy)) {
+        discard;
+    }
+}
 "#;
 
 struct GpuMesh {
     vertices: Buffer,
     indices: Buffer,
+}
+
+/// What the shadow hook shares with the feature: its depth pipelines, layout and uploaded
+/// meshes, and whether proxies are drawn and cast.
+struct Shared {
+    /// Depth only: whole proxies, and fading ones with the screen door.
+    pipelines: Option<(PipelineHandle, PipelineHandle, BindGroupLayout)>,
+    meshes: BTreeMap<u64, (Buffer, Buffer)>,
+    draw: bool,
+    shadows: bool,
+}
+
+fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A proxy's bounding sphere from `origin`: its descriptor's box from its HLOD origin.
+fn proxy_sphere(entry: &Entry, origin: WorldPos) -> (Vec3, f32) {
+    let place = entry.origin.relative_to(origin);
+    let (lo, hi) = (entry.bounds_min, entry.bounds_max);
+    let centre = [0, 1, 2].map(|i| (lo[i] + hi[i]) * 0.5);
+    let radius = [0, 1, 2]
+        .map(|i| (hi[i] - lo[i]) * 0.5)
+        .iter()
+        .map(|h| h * h)
+        .sum::<f32>()
+        .sqrt();
+    (
+        Vec3::new(
+            place.x + centre[0],
+            place.y + centre[1],
+            place.z + centre[2],
+        ),
+        radius,
+    )
 }
 
 struct Gpu {
@@ -145,6 +203,7 @@ pub struct HlodFeatureCounters {
 /// Draws [`HlodProxies`]' proxy meshes into each main view's G-buffer.
 pub struct HlodFeature {
     proxies: HlodProxies,
+    shared: Arc<Mutex<Shared>>,
     enabled: bool,
     gpu: Option<Gpu>,
     /// Record bytes written this frame, so views share the buffer.
@@ -160,6 +219,12 @@ impl HlodFeature {
     pub fn new(proxies: HlodProxies) -> Self {
         Self {
             proxies,
+            shared: Arc::new(Mutex::new(Shared {
+                pipelines: None,
+                meshes: BTreeMap::new(),
+                draw: true,
+                shadows: true,
+            })),
             enabled: true,
             gpu: None,
             cursor: 0,
@@ -170,6 +235,18 @@ impl HlodFeature {
 
     pub fn counters(&self) -> HlodFeatureCounters {
         self.counters
+    }
+
+    /// The proxy meshes' casters in lighting's shadow maps (WPART-31): give it to
+    /// `euc_lighting::LightingFeature::with_casters`. Each map draws each proxy whose bounds it
+    /// holds, at its drawn opacity, while `world.hlod_draw` and `world.hlod_shadows` are on.
+    /// The proxies' impostors cast through geometry's placement groups
+    /// (`LightingFeature::with_impostors`).
+    pub fn casters(&self) -> Arc<dyn MapCasters> {
+        Arc::new(ProxyCasters {
+            proxies: self.proxies.clone(),
+            shared: self.shared.clone(),
+        })
     }
 
     fn upload(device: &euc_rhi::Device, mesh: &ProxyMesh) -> Result<GpuMesh, RenderError> {
@@ -272,7 +349,24 @@ impl RenderFeature for HlodFeature {
             ..RasterState::default()
         };
         desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
+        let mut shadow = desc.clone();
         let pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        // Depth only into lighting's maps, with the renderer's shadow raster bias (reverse-Z:
+        // negative pushes the caster away from the light).
+        shadow.label = format!("{HLOD_PASS}.shadow");
+        shadow.fragment = None;
+        shadow.color_targets = Vec::new();
+        shadow.depth = Some(DepthState {
+            bias: -SHADOW_CONSTANT_BIAS,
+            bias_slope_scale: -SHADOW_SLOPE_BIAS,
+            ..DepthState::reverse_z(Format::Depth32Float, true)
+        });
+        let mut fade = shadow.clone();
+        fade.label = format!("{HLOD_PASS}.shadow_fade");
+        fade.fragment = Some(ctx.shaders.stage(&source, "fs_proxy_shadow"));
+        let shadow = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(shadow))?;
+        let fade = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(fade))?;
+        lock(&self.shared).pipelines = Some((shadow, fade, layout));
         self.gpu = Some(Gpu {
             pipeline,
             layout,
@@ -335,6 +429,11 @@ impl RenderFeature for HlodFeature {
         }
         self.cursor = 0;
         self.wanted = 0;
+        lock(&self.shared).meshes = gpu
+            .meshes
+            .iter()
+            .map(|(id, m)| (*id, (m.vertices, m.indices)))
+            .collect();
         Ok(())
     }
 
@@ -369,22 +468,10 @@ impl RenderFeature for HlodFeature {
                 continue;
             };
             let place = entry.origin.relative_to(origin);
-            let (lo, hi) = (entry.bounds_min, entry.bounds_max);
-            let centre = [0, 1, 2].map(|i| (lo[i] + hi[i]) * 0.5);
-            let radius = [0, 1, 2]
-                .map(|i| (hi[i] - lo[i]) * 0.5)
-                .iter()
-                .map(|h| h * h)
-                .sum::<f32>()
-                .sqrt();
-            let c = [
-                place.x + centre[0],
-                place.y + centre[1],
-                place.z + centre[2],
-            ];
+            let (c, radius) = proxy_sphere(entry, origin);
             if planes
                 .iter()
-                .any(|q| q[0] * c[0] + q[1] * c[1] + q[2] * c[2] + q[3] < -radius)
+                .any(|q| q[0] * c.x + q[1] * c.y + q[2] * c.z + q[3] < -radius)
             {
                 culled += 1;
                 continue;
@@ -492,18 +579,27 @@ impl RenderFeature for HlodFeature {
     }
 
     fn settings(&self) -> &'static [&'static str] {
-        &[HLOD_DRAW]
+        &[HLOD_DRAW, HLOD_SHADOWS]
     }
 
     fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
-        if key == HLOD_DRAW
-            && let Some(on) = value.as_bool()
-        {
-            self.enabled = on;
-            self.proxies.set_enabled(on);
-            return true;
+        let Some(on) = value.as_bool() else {
+            return false;
+        };
+        match key {
+            HLOD_DRAW => {
+                self.enabled = on;
+                lock(&self.shared).draw = on;
+                self.proxies.set_enabled(on);
+                true
+            }
+            HLOD_SHADOWS => {
+                lock(&self.shared).shadows = on;
+                self.proxies.set_shadows(on);
+                true
+            }
+            _ => false,
         }
-        false
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
@@ -514,5 +610,124 @@ impl RenderFeature for HlodFeature {
             ("hlod.uploads", self.counters.uploads),
             ("hlod.upload_failures", self.counters.upload_failures),
         ]
+    }
+}
+
+/// [`HlodFeature::casters`].
+struct ProxyCasters {
+    proxies: HlodProxies,
+    shared: Arc<Mutex<Shared>>,
+}
+
+/// One submesh draw of a proxy in a shadow map.
+#[derive(Clone, Copy)]
+struct ShadowDraw {
+    vertices: Buffer,
+    indices: Buffer,
+    first_index: u32,
+    index_count: u32,
+    record: u32,
+}
+
+/// One view's proxy casters: per map, the whole proxies' draws and the fading ones'.
+struct ProxyDraws {
+    pipelines: (PipelineHandle, PipelineHandle, BindGroupLayout),
+    maps: Vec<[Vec<ShadowDraw>; 2]>,
+    casters: u32,
+}
+
+impl MapCasters for ProxyCasters {
+    fn cast(&self, maps: &CasterMaps<'_>, data: &mut Vec<u8>) -> Option<Arc<dyn MapCasterDraws>> {
+        let shared = lock(&self.shared);
+        if !shared.draw || !shared.shadows {
+            return None;
+        }
+        let pipelines = shared.pipelines?;
+        let table = self.proxies.lock();
+        let mut out: Vec<[Vec<ShadowDraw>; 2]> = (0..maps.planes.len())
+            .map(|_| [Vec::new(), Vec::new()])
+            .collect();
+        let mut casters = 0u32;
+        for entry in table.entries.values() {
+            let Some((id, mesh)) = &entry.mesh else {
+                continue;
+            };
+            if entry.drawn <= 0.0 {
+                continue;
+            }
+            let Some(&(vertices, indices)) = shared.meshes.get(id) else {
+                continue;
+            };
+            let (centre, radius) = proxy_sphere(entry, maps.origin);
+            let held: Vec<usize> = (0..maps.planes.len())
+                .filter(|&m| sphere_in_planes(&maps.planes[m], centre, radius))
+                .collect();
+            if held.is_empty() {
+                continue;
+            }
+            // One record for every map: the HLOD origin from the scene origin and the opacity.
+            let record = pad_to(data, DRAW_STRIDE as usize);
+            let place = entry.origin.relative_to(maps.origin);
+            for v in [place.x, place.y, place.z, entry.drawn] {
+                data.extend(v.to_le_bytes());
+            }
+            data.resize(data.len() + DRAW_STRIDE as usize - 16, 0);
+            let fading = usize::from(entry.drawn < 1.0);
+            for m in held {
+                casters += 1;
+                for sub in &mesh.submeshes {
+                    out[m][fading].push(ShadowDraw {
+                        vertices,
+                        indices,
+                        first_index: sub.first_index,
+                        index_count: sub.index_count,
+                        record,
+                    });
+                }
+            }
+        }
+        (casters > 0).then(|| {
+            Arc::new(ProxyDraws {
+                pipelines,
+                maps: out,
+                casters,
+            }) as Arc<dyn MapCasterDraws>
+        })
+    }
+}
+
+impl MapCasterDraws for ProxyDraws {
+    fn casters(&self) -> u32 {
+        self.casters
+    }
+
+    fn record(&self, pass: &mut MapCasterPass<'_>) {
+        let Some(lists) = self.maps.get(pass.map) else {
+            return;
+        };
+        let (whole, fade, layout) = self.pipelines;
+        for (pipeline, draws) in [(whole, &lists[0]), (fade, &lists[1])] {
+            if draws.is_empty() {
+                continue;
+            }
+            pass.encoder.set_pipeline(pipeline);
+            pass.encoder.bind_transient(0, pass.view);
+            pass.encoder.set_bind_group(1, pass.scene);
+            pass.encoder.bind_transient(
+                2,
+                &BindGroupDesc::sequential(
+                    "world.hlod.shadow",
+                    layout,
+                    vec![BindingResource::buffer(pass.data)],
+                ),
+            );
+            for d in draws {
+                pass.encoder.set_vertex_buffer(0, d.vertices, 0);
+                pass.encoder
+                    .set_index_buffer(d.indices, 0, IndexFormat::U32);
+                pass.encoder
+                    .draw_indexed(d.index_count, 1, d.first_index, 0, d.record);
+            }
+        }
     }
 }

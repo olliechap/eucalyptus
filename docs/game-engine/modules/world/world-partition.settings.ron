@@ -215,6 +215,21 @@
             spec: "HLOD",
             live: true,
         ),
+        // Read by euc_world_render's HLOD feature (WPART-31): proxy meshes cast into lighting's
+        // shadow maps, and the proxies' impostor groups cast or not.
+        (
+            key: "world.hlod_shadows",
+            name: "HLOD proxy shadows",
+            help: "Distant cells drawn as merged stand-ins cast shadows, fading with them. Off saves shadow-map draws; far regions then cast no shadow.",
+            section: "HLOD and origin",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            cost: [Gpu],
+            phase: 4,
+            spec: "HLOD",
+            live: true,
+        ),
         (
             key: "world.hlod_max_triangles",
             name: "HLOD proxy triangles",
