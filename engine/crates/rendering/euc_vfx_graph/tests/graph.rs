@@ -197,10 +197,28 @@ fn compile_is_deterministic() {
 #[test]
 fn the_builtin_registry_covers_every_v1_module() {
     let registry = ModuleRegistry::builtin();
-    assert_eq!(registry.iter().count(), 21);
+    assert_eq!(registry.iter().count(), 22);
     for stage in Stage::ALL {
         assert!(registry.iter().any(|m| m.stage == stage), "{stage:?}");
     }
+}
+
+/// `CollideScene` (VFX-20) goes through version 1, the graph and back unchanged.
+#[test]
+fn scene_collision_lowers_both_ways() {
+    let registry = ModuleRegistry::builtin();
+    let v1 = VfxSystem::from_ron(
+        "(version: 1, name: \"snow\", category: Weather, bounds_m: 12.0, emitters: [(name: \
+         \"flakes\", max_particles: 512, modules: [SpawnRate(per_second: 100.0), \
+         Lifetime(min_s: 2.0, max_s: 2.0), Gravity(acceleration: (0.0, -1.0, 0.0)), \
+         CollideScene(bounce: 0.1, friction: 0.9, kill: true)])])",
+    )
+    .unwrap();
+    let graph = VfxGraph::from_v1(&v1);
+    let lowered = graph.lower(&registry).unwrap();
+    assert_eq!(lowered, v1);
+    assert_eq!(VfxGraph::from_ron(&graph.to_ron().unwrap()).unwrap(), graph);
+    assert!(v1.compile().unwrap().emitters[0].collides_with_scene());
 }
 
 /// The weather modules (VFX-12) go through version 1, the graph and back unchanged, and a

@@ -243,7 +243,7 @@ pub struct ZoneLog {
 
 pub struct ZoneGuard<'a> {
     name: &'static str,
-    start: std::time::Instant,
+    start: web_time::Instant,
     log: &'a ZoneLog,
 }
 
@@ -255,7 +255,7 @@ impl ZoneLog {
     pub fn begin(&self, name: &'static str) -> ZoneGuard<'_> {
         ZoneGuard {
             name,
-            start: std::time::Instant::now(),
+            start: web_time::Instant::now(),
             log: self,
         }
     }
@@ -299,7 +299,7 @@ pub fn copy_crash_tail(src: &[u8], dst: &mut [u8]) -> usize {
 /// [`TracyProfiler::job`].
 pub fn frame_tax_ns(samples: u32) -> u128 {
     let hooks = TracyProfiler::new();
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     let samples = samples.max(1);
     for _ in 0..samples {
         hooks.job("euc.frame", || {});

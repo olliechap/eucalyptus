@@ -49,7 +49,11 @@ pub const SETTING_KEYS: &[&str] = &[
     "vfx.budget.cinematic.particles",
     "vfx.competitive_smoke_floor",
     "vfx.occluding_particles",
+    "vfx.cpu_collision_queries",
 ];
+
+/// `vfx.cpu_collision_queries`' default: the scene field's rays a frame (VFX-20).
+pub const DEFAULT_CPU_COLLISION_QUERIES: u32 = 256;
 
 /// `vfx.occluding_particles`' default.
 pub const DEFAULT_OCCLUDING_PARTICLES: u32 = 200_000;
@@ -70,6 +74,8 @@ pub struct VfxSettings {
     /// `vfx.occluding_particles`: most live particles painting occluding smoke, whatever the
     /// tier (VFX-22). Over it an occluding effect runs with no paint; its volume still draws.
     pub occluding_particles: u32,
+    /// `vfx.cpu_collision_queries`: most rays the scene field casts a frame (VFX-20).
+    pub cpu_collision_queries: u32,
 }
 
 impl Default for VfxSettings {
@@ -89,6 +95,7 @@ impl Default for VfxSettings {
             decal_pool: crate::DEFAULT_DECAL_POOL,
             smoke_floor: 1.0,
             occluding_particles: DEFAULT_OCCLUDING_PARTICLES,
+            cpu_collision_queries: DEFAULT_CPU_COLLISION_QUERIES,
         }
     }
 }
@@ -119,6 +126,10 @@ impl VfxSettings {
         }
         if key == "vfx.occluding_particles" {
             self.occluding_particles = number.min(4_000_000);
+            return true;
+        }
+        if key == "vfx.cpu_collision_queries" {
+            self.cpu_collision_queries = number.min(1024);
             return true;
         }
         if key == "vfx.heap_mb" {
@@ -164,6 +175,14 @@ mod tests {
         assert!(s.apply("vfx.competitive_smoke_floor", &SettingValue::Float(3.0)));
         assert_eq!(s.smoke_floor, 1.0, "clamped to the setting's range");
         assert!(!s.apply("vfx.competitive_smoke_floor", &SettingValue::Float(-1.0)));
+        assert_eq!(s.cpu_collision_queries, 256);
+        assert!(s.apply("vfx.cpu_collision_queries", &SettingValue::Int(4000)));
+        assert_eq!(
+            s.cpu_collision_queries, 1024,
+            "clamped to the setting's range"
+        );
+        assert!(s.apply("vfx.cpu_collision_queries", &SettingValue::Int(0)));
+        assert_eq!(s.cpu_collision_queries, 0);
         // The default heap holds the spec's High budget of about 2M live particles twice over.
         assert!(VfxSettings::default().heap_pages() * PAGE_PARTICLES > 4_000_000);
     }

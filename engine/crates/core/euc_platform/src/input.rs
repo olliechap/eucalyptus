@@ -8,9 +8,9 @@
 //! Gamepads come from SDL3 on their own thread, `euc-pad-input` (PLAT-10), or on macOS from
 //! gilrs, polled in `pump`, until SDL runs there (PLAT-13). Only one backend runs at a time.
 
+use crate::time::Instant;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::OnceLock;
-use std::time::Instant;
 
 use euc_reflect::settings::SettingValue;
 

@@ -18,14 +18,15 @@
 //!   without it, the first access allocates, which would recurse into this allocator, so a
 //!   console port must check that first.
 //! - Under Miri the backend is the system allocator, since Miri cannot run mimalloc's C code;
-//!   everything above it, the header arithmetic included, is the same code (MEM-10).
+//!   everything above it, the header arithmetic included, is the same code (MEM-10). A browser
+//!   build (wasm32) uses the system allocator too.
 //! - With a leak sample rate set, it also records sampled blocks for [`crate::LeakTracker`].
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
-#[cfg(not(miri))]
+#[cfg(not(any(miri, target_arch = "wasm32")))]
 use mimalloc::MiMalloc;
 
 use crate::{leak, MemTag};
@@ -43,9 +44,9 @@ const FLUSH_BYTES: i64 = 64 * 1024;
 const FLUSH_COUNT: u32 = 128;
 const TAGS: usize = 256;
 
-#[cfg(not(miri))]
+#[cfg(not(any(miri, target_arch = "wasm32")))]
 static BACKEND: MiMalloc = MiMalloc;
-#[cfg(miri)]
+#[cfg(any(miri, target_arch = "wasm32"))]
 static BACKEND: System = System;
 
 /// What [`EucAllocator`] has counted for one tag across the process.

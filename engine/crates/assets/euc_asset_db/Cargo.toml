@@ -20,6 +20,10 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 
+# A browser build (wasm32) takes uuid's random bits from the page's crypto.getRandomValues.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+uuid = { workspace = true, features = ["js"] }
+
 [dev-dependencies]
 euc_verify_harness = { workspace = true }
 
