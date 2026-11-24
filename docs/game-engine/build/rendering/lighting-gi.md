@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [rendering/lighting-gi.md](../../modules/rendering/lighting-gi.md) |
-| Crates | `euc_lighting` (L3); `euc_lighting_bake` is specified, not built (the baker lives in `euc_lighting`) |
+| Crates | `euc_lighting` (L3); `euc_lighting_bake` (L3, tool side: the probe bake as a cook step, LGT-07) |
 | Level now | P2 path: clustered direct, cascades, local shadows, GTAO, SSGI, probes |
 | Next level | v1 gaps for the 3D slice (P3a), VSM and real-time GI (P4), RT GI and the night city (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -32,9 +32,12 @@
   and read in O(1) by `fwd_volume_irradiance` (LGT-16, review).
 - Shadow maps switch casters to their impostors by geometry's rule and band, measured from the
   view's camera, and draw them with geometry's impostor pipeline (LGT-19, review).
-- **Missing:** VSM and RT shadows, lightmaps, SDF and HWRT GI, ReSTIR,
+- `euc_lighting_bake`: `BakeScene`, a deterministic CPU path tracer and `ProbeBakeStep`
+  (`euc.lighting.probe_bake`), which bakes L2 SH probe volumes in `ProbeVolume`'s format through
+  the derived-data cache; goldens against the reference (LGT-07, review).
+- **Missing:** VSM and RT shadows, SDF and HWRT GI, ReSTIR,
   the path-traced reference, reflection captures (LGT-17) and traced reflections, IES and tube lights, night-city
-  aggregation, half-res GTAO, runtime probe relighting, the bake crate split, most of the agent surface,
+  aggregation, half-res GTAO, runtime probe relighting, lightmaps and bake scenes from cooked content (LGT-20 to 22), most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
 ## Work packages
@@ -141,16 +144,193 @@ list, for floodlights and signage.
 
 **Spec.** Task slicing step 3.
 
-### LGT-07 Bake crate and lightmaps
+### LGT-07 Bake crate and the probe bake processor
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | APIPE-09 | todo |
+| P4 | M | APIPE-09 | review |
 
-**Scope.** Move the baker to `euc_lighting_bake` as an asset-pipeline processor; lightmaps and the
-`r.shadow.method = baked` option for low-end. Gate: goldens against LGT-03.
+**Goal.** Baked lighting is cooked, not rendered at run time: a new tool-side crate,
+`euc_lighting_bake`, bakes L2 SH probe volumes by path tracing a static scene on the CPU, as a
+cook step through APIPE-09's step harness, so a volume is baked once per input and then read
+from the derived-data cache, local or shared, by every machine. The bytes are the format the
+runtime already loads (`ProbeVolume`), the bake is the same bytes on every machine and worker
+count, and its lighting matches the path-traced reference (LGT-03). The outline's lightmaps and
+`r.shadow.method = baked` are split off as LGT-20 and LGT-21, and bake scenes made from cooked
+cell content as LGT-22 (see "Split" below).
 
-**Spec.** Task slicing step 6.
+**Read first.** Module spec: What to build item 15, "Baked fallback", "Light probes" under
+"Phase 2 path", "Data formats" (baked GI), Task slicing step 6, invariant 1, Known traps (fudge
+factors). Asset-pipeline spec: "Cook graph and cache keys", "Determinism rules"; APIPE-09's
+Decisions (`CookStep`, `CookCtx`, `StepRunner`, `Determinism::Strict`). `euc_ddc/src/step.rs`.
+`euc_env_render_cook` (ENV-21) as the pattern for a module's cook crate. `euc_lighting`:
+`src/probes.rs` (`ShL2`, `ProbeVolume`, `to_bytes`, `from_bytes`, `project_cube`,
+`bake_probes`), `src/reference.rs` (`RefScene`, `Bvh`, `trace_cpu`, `RefCamera`, the estimator)
+and LGT-03's Built paragraph. The Built paragraphs of LGT-04, LGT-05 (emitter parts are left out
+of probe bakes), LGT-19 and WPART-31 (shadow casters from other features, which a bake scene
+will have to hold too).
+
+**Change.** New `engine/crates/rendering/euc_lighting_bake/` (`side = "tool"`, `ships = false`,
+`unsafe_code = "forbid"`, the determinism clippy denies; dependencies `euc_ddc`, `euc_lighting`,
+`euc_math`, `thiserror`; dev-dependency `euc_lighting` with `reference`): `src/lib.rs` (settings,
+the bake, the step, the cooker), `src/scene.rs` (the scene and its encoding), `src/trace.rs` (the
+BVH and the estimator), `tests/goldens.rs`, `tests/cook.rs`. `engine/Cargo.toml` (member and
+`[workspace.dependencies]`), `engine/layers.ron` (a layer-3 row and the peer edge
+`("euc_lighting_bake", "euc_lighting")`; a protected file). `euc_lighting` is not changed. Docs:
+the module spec's Implementation status, this build spec, `progress.md`.
+
+**API.**
+
+```rust
+pub const PROBE_BAKE_STEP: &str = "euc.lighting.probe_bake";
+pub const PROBE_BAKE_STEP_VERSION: u32 = 1;
+pub const MAX_RAYS_PER_PROBE: u32 = 1 << 20;
+pub const MAX_TRIANGLES: u32 = 1 << 24;   // also MAX_MATERIALS 1 << 16, MAX_POINT_LIGHTS 1 << 10
+
+pub struct BakeMaterial { pub albedo: [f32; 3], pub emission: [f32; 3], pub one_sided: bool }
+pub struct BakeSun { pub direction: [f32; 3], pub illuminance: [f32; 3] }   // lux
+pub struct BakePoint { pub position: [f32; 3], pub intensity: [f32; 3] }    // candela
+pub struct BakeScene {
+    pub origin: WorldPos,                       // positions are f32 metres relative to it
+    pub triangles: Vec<[[f32; 3]; 3]>, pub triangle_material: Vec<u32>,
+    pub materials: Vec<BakeMaterial>,
+    pub sky_upper: [f32; 3], pub sky_lower: [f32; 3],   // nits, SkyLight's two hemispheres
+    pub sun: Option<BakeSun>, pub points: Vec<BakePoint>,
+}
+impl BakeScene {
+    pub fn new(origin: WorldPos) -> Self;  pub fn with_sky(self, radiance: [f32; 3]) -> Self;
+    pub fn material(&mut self, m: BakeMaterial) -> u32;
+    pub fn triangle(..); pub fn quad(..); pub fn cuboid(..);   // cuboids wound to face out
+    pub fn check(&self) -> Result<(), BakeError>;
+    pub fn encode(&self) -> Vec<u8>;                              // "MBKS" v1
+    pub fn decode(bytes: &[u8]) -> Result<Self, BakeError>;       // never panics
+}
+pub struct ProbeBakeSettings { pub origin: WorldPos, pub spacing_m: f32, pub dims: [u32; 3],
+    pub rays_per_probe: u32, pub max_bounces: u32, pub buried_fraction: f32, pub seed: u32 }
+impl ProbeBakeSettings { pub fn new(..) -> Self; pub fn with_rays(self, n: u32) -> Self;
+    pub fn count(&self) -> u64; pub fn check(&self) -> Result<(), BakeError>;
+    pub fn encode(&self) -> Vec<u8>; pub fn decode(bytes: &[u8]) -> Result<Self, BakeError> }  // "MBKP" v1
+pub fn bake_probe_volume(scene: &BakeScene, settings: &ProbeBakeSettings)
+    -> Result<ProbeVolume, BakeError>;
+pub struct ProbeBakeStep;                       // CookStep: inputs "scene", "probes"
+pub struct ProbeBaker<'a> { pub runner: &'a StepRunner }
+impl ProbeBaker<'_> {
+    pub fn bake(&self, scene: &BakeScene, settings: &ProbeBakeSettings)
+        -> Result<ProbeBakeCook, BakeError>;
+    pub fn key(&self, scene: &BakeScene, settings: &ProbeBakeSettings) -> CacheKey;
+}
+pub struct ProbeBakeCook { pub volume: ProbeVolume, pub bytes: Vec<u8>, pub key: CacheKey,
+    pub cache_hit: bool, pub verified: Option<bool> }
+pub enum BakeError { BadScene(String), BadSettings(String), Step(StepError), Decode(LightingError) }
+```
+
+**Steps.**
+1. The scene. Triangles with Lambertian materials (albedo, emitted radiance in nits from both
+   sides), the sky's two hemispheres split at the horizon as `SkyLight` has them, a sun and point
+   lights as delta lights, in the lighting module's units. Positions are `f32` relative to the
+   scene's `WorldPos` origin, so a cell far out keeps its precision. `check` refuses non-finite
+   values, out-of-range albedo, negative radiance, a material index that is not there and
+   oversized lists; the encoding is little-endian and versioned, and `decode` refuses truncated,
+   damaged or trailing bytes without panicking and without allocating for a damaged count.
+2. The tracer. A median-split BVH (ties in index order) and one estimator: from a point along a
+   direction, emission where the path hits it, the sun and the point lights by shadow rays at
+   every bounce, one emissive triangle (picked by area times luminance) sampled by a shadow ray
+   at every bounce and weighted against the bounce that would hit it by the power heuristic,
+   cosine-weighted bounces, Russian roulette from the fourth bounce. Both sides of every surface
+   are lit, as in the reference.
+3. Determinism. Only `f32` add, subtract, multiply, divide, square root, min and max, and integer
+   hashing (the reference's PCG): directions are drawn by rejection from a square or cube and
+   normalised, never through `sin` and `cos`, whose results differ between C libraries. Each
+   probe has its own random numbers from (probe index, ray, seed). So the step is `Strict`.
+4. A probe. `rays_per_probe` directions uniform on the sphere, each a full path, projected onto
+   L2 SH with weight 4π / N. A probe holds all the light arriving at it but the direct sun and
+   point lights, which the resolve adds itself; that is what the reference's camera rays see.
+   A probe is invalid when more than `buried_fraction` of its first hits are the back of a
+   one-sided surface or nearer than a tenth of the spacing.
+5. The step. `ProbeBakeStep` decodes `scene` and `probes`, bakes the probes through
+   `CookCtx::par_map` (joined in order) and returns `ProbeVolume::to_bytes`; a volume whose
+   probes are all buried bakes with a warning. `ProbeBaker` runs it on a cook's `StepRunner`.
+   `bake_probe_volume` is the same bake on the calling thread, bit for bit.
+6. `euc_lighting::bake_probes` (cube maps rendered through the live renderer) stays where it is,
+   as the in-editor preview: it shades with everything the renderer has, but its bytes depend on
+   the GPU, so it cannot be a strict cook step.
+
+**Tests.** `tests/goldens.rs`, each bake against the reference's cube map at the probe (six 90°
+faces of 8² texels at 192 paths a texel through `trace_cpu`, projected by `project_cube`), the
+worst irradiance difference over ten normals and three channels, relative to the brightest:
+`cornell_box_probe_matches_the_reference` (emissive triangles; within 5%),
+`sunlit_yard_probe_matches_the_reference` (sun, sky, bounce off walls; 3%),
+`lamp_lit_room_probe_matches_the_reference` (point lights in a closed room; 4%). Analytic:
+`closed_furnace_converges_to_emission_over_one_minus_albedo` (mean within 0.5%, irradiance
+within 2%: emitter sampling and its weights conserve energy), `an_empty_scene_holds_its_two_tone_sky`
+(against `hemisphere_irradiance`), `probes_inside_solids_or_against_walls_are_invalid`.
+`tests/cook.rs`: `the_cooked_volume_is_the_bake_on_any_worker_count` (four workers double-cooked,
+three workers in another cache, one worker a hit; the bytes equal `bake_probe_volume`'s, load
+with `ProbeVolume::from_bytes`, and every input changes the key), `the_bake_bytes_are_pinned`,
+`scenes_and_settings_round_trip_and_damage_never_panics`,
+`bad_scenes_and_settings_are_refused_with_a_reason`. Unit tests: random directions and cosine
+samples, the BVH against brute force.
+
+**Settings.** None. Bake quality is the step's input (`ProbeBakeSettings`), part of the cache key;
+`light.bake`'s quality presets come with LGT-22.
+
+**Done when.** `cargo test -p euc_lighting_bake`, `cargo run -p xtask -- check-deps`,
+`check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No `sin`, `cos`, `exp`, `log` or `powf` in the tracer; no map with a default hasher;
+the step reads nothing but its inputs. The goldens' tolerances are not tuned by fudge factors:
+the furnace holds the mean to 0.5%. `euc_lighting` does not depend on its baker, and no game or
+server crate links `euc_lighting_bake`.
+
+**Split.** The outline's scope is three pieces; this WP is the first.
+- LGT-20: lightmap UVs, the per-cell atlas and the texel bake (the same tracer, a new step).
+- LGT-21: lightmaps at run time and `r.shadow.method = baked` for low-end hardware.
+- LGT-22: bake scenes from cooked cell content, probe placement per cell and time of day, and the
+  `light.bake` tool, so a game's world is baked by the cook.
+
+**Built (review).** As above. Provisional on: nothing (APIPE-09 is `done`). Choices made here (the
+owner delegated design decisions; no Open section is marked Decided):
+- **The cooked bake is a CPU path tracer, not the GPU cube-map bake moved.** The outline said to
+  move the baker. `bake_probes` renders through the live renderer, so its bytes depend on the GPU
+  and driver, and a cook step whose bytes differ between machines cannot be shared through the
+  cache or pass the double-cook. The bake that ships is therefore a CPU tracer, and `bake_probes`
+  stays in `euc_lighting` as the editor's preview (moving it would have meant publishing the
+  feature's `begin_bake` and `end_bake` for no gain). The spec's "GPU path-traced bake" can come
+  back later as a `PerHost` step or a preview; the CPU bake is the reference it must match.
+- **Strict determinism by construction.** No transcendental functions in the tracer: directions by
+  rejection from a square or cube (Malley's method for cosine samples), so every operation is
+  correctly rounded and the bytes are the same on every machine, not just every run. The f16
+  packing in `ProbeVolume::to_bytes` calls `log2`, but its result is unchanged by a log2 that is one
+  unit off near a power of two (it renormalises the mantissa), so it does not break this.
+  `the_bake_bytes_are_pinned` holds the bytes of a small bake, so a change to the tracer is seen
+  and must bump `PROBE_BAKE_STEP_VERSION`; it passed in both debug and release builds here.
+- **Its own tracer, not the reference's.** The reference is behind a feature that keeps it off
+  shipping paths, and its estimator uses `sin` and `cos`. The bake's tracer is written separately
+  (it borrows the reference's BVH shape and PCG hash), which also makes the goldens a comparison
+  of two implementations rather than one with itself. The bake samples emissive triangles by
+  shadow rays with MIS, which the reference does not, so they agree only where both converge.
+- **Lambertian only, and no spot or area lights in a bake scene.** Probes hold low-frequency
+  diffuse light; a glossy surface's view-dependent radiance does not belong in them. Spot and
+  area lights are added when LGT-22 builds scenes from levels that have them.
+- **Validity by back faces and nearness.** A one-sided material marks the outside of a solid, so a
+  probe inside it sees back faces; the nearness rule is the preview bake's (a tenth of the
+  spacing), so the two bakes agree on what counts as buried.
+- **No settings.** Quality is the step's input and part of its key; presets for `light.bake` come
+  with LGT-22.
+
+Still open:
+- Lightmaps, the `baked` shadow method and bake scenes from cooked content: LGT-20, LGT-21 and
+  LGT-22 (P4, outline).
+- No benchmark of the bake's time yet; with 4,096 rays a probe it is CPU-bound and scales with
+  workers. A budget row belongs with LGT-22, when real cells are baked.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- `engine/layers.ron` gains the row `euc_lighting_bake: 3` and the peer edge
+  `("euc_lighting_bake", "euc_lighting")` (protected file).
+- The golden tolerances (5%, 3%, 4% of the brightest irradiance) against the reference.
+- Run `the_bake_bytes_are_pinned` on another platform (Windows or macOS, another CPU) to confirm
+  the bake's bytes are the same there.
 
 ### LGT-08 Surface cards and mesh SDFs
 
@@ -880,6 +1060,56 @@ Person check:
 - Look at a far tree's impostor shadow in the sun's cascades and under a spot light against its
   mesh's, on real content, with TAA and shadow filtering (the band's screen door is in shadow
   texels, so PCF blurs it into a partial shadow).
+
+### LGT-20 Lightmap UVs and the lightmap bake
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | LGT-07 | todo |
+
+**Scope.** Lightmaps for static geometry, baked by `euc_lighting_bake`: lightmap UVs (a mesh's
+second UV set where it has one, MAT-02, else charts made and packed by the bake), a per-cell
+atlas with padding and texel density from a setting, and a cook step that traces every texel's
+irradiance through LGT-07's tracer (the same determinism rules), with a directional term for
+normal maps, stored as BC6H (data formats, baked GI). Filed by LGT-07 (the outline's second part).
+Gate: a lightmapped floor and wall against the reference within tolerance; cook determinism;
+seams within one texel's error.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", What to
+build 15, Task slicing step 6).
+
+### LGT-21 Runtime lightmaps and the baked shadow method
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-20 | todo |
+
+**Scope.** The resolve and forward passes read a static receiver's lightmap for its indirect
+light, and with `r.shadow.method = baked` its direct light from static lights, so low-end
+hardware skips cascades for static casters and draws only dynamic casters into a small map;
+probes stay the fallback for dynamic objects. The setting goes live, with the tier mapping and the
+competitive rule checked. Filed by LGT-07 (the outline's third part). Gate: goldens of a lightmapped
+scene against LGT-03; `r.shadow.method` toggles with no change on unlit content.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Shadows", "Baked fallback",
+What to build 15 and 18).
+
+### LGT-22 Bake scenes from cooked content
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-07 | todo |
+
+**Scope.** Bakes for a game's world: a `BakeScene` built from a cell's cooked static meshes,
+their materials (base colour and emission as Lambert, alpha-tested casters, other features'
+casters as WPART-31 gave lighting's maps) and the level's static lights; probe placement per
+cell (1 probe per 2–8 m, adaptive), time-of-day keys interpolated at run time, emitter parts left
+out as LGT-05 does, the `light.bake` agent tool and a `eucalyptus-cook` entry, all through
+LGT-07's step. Filed by LGT-07. Gate: cook determinism over a generated cell; a rebake after an
+edit cooks only the cells it touches.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", Agent
+surface `light.bake`).
 
 ## Module rules for implementers
 

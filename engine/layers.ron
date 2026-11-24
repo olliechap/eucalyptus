@@ -93,6 +93,10 @@
         "euc_geometry": 3,
         "euc_char_render": 3,
         "euc_lighting": 3,
+        // The lighting module's bake side: probe volumes (LGT-07), later lightmaps, as cached cook
+        // steps (lighting spec, Crate(s) and "Baked fallback"). Tool side: tools and the cook farm
+        // link it, a game never does.
+        "euc_lighting_bake": 3,
         "euc_env_render": 3,
         // The environment module's cook side: the cloud noise set (ENV-21), and later ocean
         // spectra and river flow maps (environment spec, Crate(s)). Tool side: tools and the cook
@@ -259,6 +263,9 @@
         // by; LGT-19); later VSM pages are culled by geometry's cull. Geometry never depends on
         // lighting.
         ("euc_lighting", "euc_geometry"),
+        // The baker writes the probe volume format lighting reads (lighting spec, Crate(s); LGT-07).
+        // euc_lighting never depends on its baker.
+        ("euc_lighting_bake", "euc_lighting"),
         ("euc_post", "euc_renderer"),
         // Post draws the post-process materials a view's stack names: their pipelines and
         // instances come from the material runtime (MAT-17).
