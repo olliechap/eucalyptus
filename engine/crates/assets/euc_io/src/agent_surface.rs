@@ -2,9 +2,15 @@
 //! the overlay's streaming page (IO-04). Every tool only reads. It lives here behind the `tools`
 //! feature (IO-11); `euc_engine_mcp` registers it.
 //!
-//! The server's IO service mounts the project's `content/` folder with the project's `io.*`
-//! settings and starts on the first call. Tests and hosts that run their own service hand it in
-//! with [`IoSurface::with_io`].
+//! Without `session`, a tool reads the server's own IO service, which mounts the project's
+//! `content/` folder with the project's `io.*` settings and starts on the first call. Tests and
+//! hosts that run their own service hand it in with [`IoSurface::with_io`].
+//!
+//! With `session`, a tool reads that headless session's IO service (IO-13): the [`SessionIo`]
+//! part a host attached with [`attach_session_io`], the service the session's streaming reads
+//! through, or else one started for the session over the project's `content/` on first use.
+//! The surface reaches sessions through the host's [`SessionAccess`]
+//! ([`IoSurface::with_sessions`]), as the other session surfaces do.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +19,7 @@ use crate::{
     DeadlineMiss, DirMount, Io, IoOverlay, IoPriority, IoSettings, IoSource, MountKind,
     ResidencyManager, StreamCategory, Vfs,
 };
+use euc_agent_surface::session::{session_arg, SessionAccess, SessionMut};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
@@ -21,10 +28,34 @@ use serde_json::{json, Value};
 /// The most residents `io_residency` returns.
 const MAX_TOP: u64 = 1000;
 
-/// Reads an IO service.
+/// A headless session's IO service, as a part of the session: the service its streaming reads
+/// through, which the `io_*` tools read when they are given the session.
+pub struct SessionIo(pub Arc<Io>);
+
+/// Makes `io` the service `io_*` reads for `session`. A host that streams a session through
+/// its own service (a world partition's `IoBridge`, a game's content) attaches it here.
+pub fn attach_session_io(session: &mut dyn SessionMut, io: Arc<Io>) {
+    session.insert_part(Box::new(SessionIo(io)));
+}
+
+/// The IO service of the project at `root`: its `content/` folder with its `io.*` settings.
+fn project_io(root: &Path) -> Result<Arc<Io>, ToolError> {
+    let settings = IoSettings::load(root).map_err(|err| ToolError::failed(err.to_string()))?;
+    let vfs = Vfs::new();
+    vfs.mount(Box::new(DirMount::new(root.join("content"))), 0);
+    let residency = ResidencyManager::new(settings.budgets());
+    Ok(Arc::new(Io::new(
+        Arc::new(vfs),
+        Arc::new(residency),
+        settings.io_config(),
+    )))
+}
+
+/// Reads an IO service: the server's own, or a session's.
 pub struct IoSurface {
     root: PathBuf,
     io: Option<Arc<Io>>,
+    sessions: Option<Arc<dyn SessionAccess>>,
 }
 
 impl IoSurface {
@@ -33,6 +64,7 @@ impl IoSurface {
         Self {
             root: root.to_path_buf(),
             io: None,
+            sessions: None,
         }
     }
 
@@ -41,23 +73,38 @@ impl IoSurface {
         Self {
             root: PathBuf::new(),
             io: Some(io),
+            sessions: None,
         }
     }
 
-    fn io(&mut self) -> Result<&Arc<Io>, ToolError> {
-        if self.io.is_none() {
-            let settings =
-                IoSettings::load(&self.root).map_err(|err| ToolError::failed(err.to_string()))?;
-            let vfs = Vfs::new();
-            vfs.mount(Box::new(DirMount::new(self.root.join("content"))), 0);
-            let residency = ResidencyManager::new(settings.budgets());
-            self.io = Some(Arc::new(Io::new(
-                Arc::new(vfs),
-                Arc::new(residency),
-                settings.io_config(),
-            )));
+    /// Reads a session's service when a tool is given `session`.
+    pub fn with_sessions(mut self, sessions: Arc<dyn SessionAccess>) -> Self {
+        self.sessions = Some(sessions);
+        self
+    }
+
+    fn io(&mut self, args: Args<'_>) -> Result<Arc<Io>, ToolError> {
+        if let Some(id) = args.str("session") {
+            let sessions = self.sessions.as_ref().ok_or_else(|| {
+                ToolError::invalid(
+                    "/session",
+                    "this server runs no sessions; leave out `session`",
+                )
+            })?;
+            let root = &self.root;
+            return sessions.with_session(id, |session| {
+                if session.get::<SessionIo>().is_none() {
+                    attach_session_io(session, project_io(root)?);
+                }
+                Ok(Arc::clone(
+                    &session.get::<SessionIo>().expect("attached above").0,
+                ))
+            });
         }
-        Ok(self.io.as_ref().expect("started above"))
+        if self.io.is_none() {
+            self.io = Some(project_io(&self.root)?);
+        }
+        Ok(Arc::clone(self.io.as_ref().expect("started above")))
     }
 }
 
@@ -108,8 +155,13 @@ fn kind_name(kind: MountKind) -> &'static str {
     }
 }
 
-fn no_args() -> Value {
-    json!({ "type": "object", "properties": {}, "additionalProperties": false })
+/// The only argument most tools take: the session whose service to read, if any.
+fn session_only() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "session": session_arg() },
+        "additionalProperties": false
+    })
 }
 
 fn stats(io: &Io) -> Value {
@@ -225,7 +277,7 @@ impl AgentSurface for IoSurface {
     }
 
     fn summary(&self) -> &'static str {
-        "The IO service: queue and read counters, residency by category, recent deadline misses, the mount stack and the overlay's streaming page."
+        "The IO service: queue and read counters, residency by category, recent deadline misses, the mount stack and the overlay's streaming page. Every tool reads the server's own service, or with `session` that headless session's."
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
@@ -236,7 +288,7 @@ impl AgentSurface for IoSurface {
                 "The IO service's counters: requests submitted, completed, failed and cancelled, the queue and reads in flight, bytes read, unclaimed and stored awaiting decode, decodes (and those on IO threads) with their time, device reads and coalesced requests, the prefetch share against io.prefetch_bandwidth_pct, promotions and deadline misses by priority.",
                 Permission::WorldRead,
             )
-            .input(no_args()),
+            .input(session_only()),
             ToolDesc::new(
                 "io_residency",
                 "Residency by category",
@@ -246,6 +298,7 @@ impl AgentSurface for IoSurface {
             .input(json!({
                 "type": "object",
                 "properties": {
+                    "session": session_arg(),
                     "category": { "enum": StreamCategory::ALL.iter().map(|c| c.name()).collect::<Vec<_>>() },
                     "top": { "type": "integer", "minimum": 0, "maximum": MAX_TOP }
                 },
@@ -257,21 +310,21 @@ impl AgentSurface for IoSurface {
                 "The most recent requests that finished after their deadline, newest first: what was read, its priority, category and tag, and how late it was.",
                 Permission::WorldRead,
             )
-            .input(no_args()),
+            .input(session_only()),
             ToolDesc::new(
                 "io_mounts",
                 "Mount stack",
                 "The IO service's mounts, highest priority first: id, name, priority and kind (package, loose, memory, mod or custom).",
                 Permission::WorldRead,
             )
-            .input(no_args()),
+            .input(session_only()),
             ToolDesc::new(
                 "io_overlay",
                 "Streaming overlay page",
                 "The diagnostics overlay's streaming page as data and as text lines: residency per category with fill, the queue, the prefetch share and the newest deadline misses.",
                 Permission::WorldRead,
             )
-            .input(no_args()),
+            .input(session_only()),
         ]
     }
 
@@ -281,7 +334,7 @@ impl AgentSurface for IoSurface {
         args: Args<'_>,
         _: &CallContext,
     ) -> Result<ToolOutput, ToolError> {
-        let io = Arc::clone(self.io()?);
+        let io = self.io(args)?;
         let value = match tool {
             "io_stats" => stats(&io),
             "io_residency" => residency(&io, args)?,
@@ -361,6 +414,13 @@ mod tests {
         let mut registry = Registry::new(Grants::all());
         registry.register(IoSurface::with_io(io)).unwrap();
         registry
+    }
+
+    #[test]
+    fn a_session_needs_a_host_that_runs_sessions() {
+        let mut registry = registry(service());
+        let err = call(&mut registry, "io_stats", json!({ "session": "s1" })).unwrap_err();
+        assert!(err.to_string().contains("no sessions"), "{err}");
     }
 
     #[test]

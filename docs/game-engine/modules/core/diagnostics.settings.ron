@@ -63,6 +63,7 @@
                 (value: "memory", name: "Memory", phase: 3, live: true),
                 (value: "jobs", name: "Jobs"),
                 (value: "net", name: "Net"),
+                (value: "streaming", name: "Streaming"),
                 (value: "spans", name: "Slowest spans", phase: 4),
             ]),
             default: "frame",

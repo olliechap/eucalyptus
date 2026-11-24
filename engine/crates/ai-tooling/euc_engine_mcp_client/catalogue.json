@@ -3168,7 +3168,7 @@
     },
     {
       "name": "io",
-      "summary": "The IO service: queue and read counters, residency by category, recent deadline misses, the mount stack and the overlay's streaming page.",
+      "summary": "The IO service: queue and read counters, residency by category, recent deadline misses, the mount stack and the overlay's streaming page. Every tool reads the server's own service, or with `session` that headless session's.",
       "tools": [
         {
           "examples": [
@@ -3179,7 +3179,12 @@
           ],
           "input": {
             "additionalProperties": false,
-            "properties": {},
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
             "type": "object"
           },
           "name": "io_misses",
@@ -3197,7 +3202,12 @@
           ],
           "input": {
             "additionalProperties": false,
-            "properties": {},
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
             "type": "object"
           },
           "name": "io_mounts",
@@ -3215,7 +3225,12 @@
           ],
           "input": {
             "additionalProperties": false,
-            "properties": {},
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
             "type": "object"
           },
           "name": "io_overlay",
@@ -3245,6 +3260,10 @@
                   "misc"
                 ]
               },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
               "top": {
                 "maximum": 1000,
                 "minimum": 0,
@@ -3268,7 +3287,12 @@
           ],
           "input": {
             "additionalProperties": false,
-            "properties": {},
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
             "type": "object"
           },
           "name": "io_stats",

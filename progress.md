@@ -453,6 +453,7 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - ed25519 package signing over the header, tables and Merkle root; `Vfs::mount_package_verified` refuses unsigned, changed or wrongly keyed packages; packaging signs staged `.mpak`s with its key (IO-03, done).
 - Read coalescing within `io.coalesce_gap_kb` and a prefetch share cap of `io.prefetch_bandwidth_pct` under contention (IO-02).
 - Read-only `io_*` engine tools (stats, residency, recent misses, mounts, overlay page) and the `IoOverlay` page model (IO-04, done).
+- The `io_*` tools read a headless session's IO service with `session`, and the client's diagnostics overlay has a streaming page (IO-13, review).
 - The `io_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (IO-11, done).
 - `.mpak` v2: blocks compress with zstd through `euc_compress` (libzstd 1.5.7, BSD-3-Clause), stored raw unless that saves a 4 KiB unit, with per-type dictionaries, hashes over the stored bytes, and decoding on kernel jobs when a job system is supplied; v1 packages still mount. The cook writes at `io.zstd_level` (IO-05).
 - A decode stage for game reads: IO threads read and check hashes, kernel jobs decode at the spec's priorities (the client's `kernel.workers` pool), and `io.max_in_flight_mb` admits a read when its stored and decoded sizes fit (IO-12).

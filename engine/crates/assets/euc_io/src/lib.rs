@@ -32,7 +32,7 @@ mod signing;
 mod sim;
 
 #[cfg(feature = "tools")]
-pub use agent_surface::IoSurface;
+pub use agent_surface::{attach_session_io, IoSurface, SessionIo};
 pub use overlay::{IoOverlay, OverlayCategory};
 pub use package::{
     PackageAsset, PackageCheck, PackageReader, PackageSummary, PackageWriter, StoredBlocks,

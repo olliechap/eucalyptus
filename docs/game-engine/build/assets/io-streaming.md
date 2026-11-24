@@ -614,7 +614,7 @@ them in `stats.cancelled` (reviews/ioadmit-pr316-review.md, N3).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | IO-04 | todo |
+| P4m | M | IO-04 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the IO-04 done ruling (`reviews/done-sweep/batch16-ruling-a.md` A4). `euc_engine_mcp`
 registers `IoSurface::new(root)`, an idle service of the server's own that no game reads through,
@@ -626,6 +626,11 @@ add the client overlay's streaming page.
 categories.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (agent surface and overlay).
+
+**Built (review).**
+- **A session's service.** Every `io_*` tool takes an optional `session`. Without it the tool reads the server's own service as before; with it, it reads that session's `SessionIo` part, the `Io` a host attached with `euc_io::attach_session_io` (the service a game's content or a world partition's `IoBridge` streams the session through), or else one started for the session on first use over the project's `content/` with its `io.*` settings, which the session then keeps. `IoSurface::with_sessions` takes the host's `SessionAccess`, and `euc_engine_mcp` registers it with its sessions, as the other session surfaces do. `session` on a host without sessions is an invalid argument; an unknown session is not found and names the open ones. `catalogue.json` is regenerated.
+- **The streaming page.** `OverlayPageId::Streaming` (`diag.overlay = "streaming"`, after net in the overlay key's cycle) shows the `euc.io.*` rows. While it shows, `euc_client` publishes its content's IO service each frame as `IO_METRICS` (`publish_io`): each category's resident bytes, the categories over budget, the queue, reads in flight, the prefetch share and the deadline misses. The rows are listed by name, like the other pages. Off the page nothing is read, since the residency report allocates.
+- **Tests.** `a_session_that_streams_an_asset_shows_it_in_io_residency` and `a_session_without_a_service_gets_one_over_the_projects_content` (`euc_engine_mcp/tests/io.rs`): a host attaches a game's service to session `s1`, a texture is read through it, and `io_residency`, `io_stats`, `io_mounts` and `io_overlay` with `session` show it while the server's own service stays empty. `a_session_needs_a_host_that_runs_sessions` (`euc_io`). `overlay_draws_the_streaming_page_categories` and `io_gauges_follow_the_categories` (`euc_client`): the page draws every category's row, with the texture's 4,096 bytes; `pages_cycle` (`euc_diagnostics`) includes the page.
 
 ## Module rules for implementers
 
