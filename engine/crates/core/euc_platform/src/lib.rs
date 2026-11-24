@@ -61,7 +61,7 @@ use time::Instant;
 
 #[cfg(unix)]
 pub use crash::CONCURRENT_CRASH_WAIT_MS;
-pub use crash::{gnu_build_id, CrashHook};
+pub use crash::{catch_expected, gnu_build_id, CrashHook, ExpectedPanic};
 #[cfg(all(unix, feature = "test-crash-gate"))]
 pub use crash::{set_crash_test_gate, CrashTestGate};
 #[cfg(feature = "window")]
