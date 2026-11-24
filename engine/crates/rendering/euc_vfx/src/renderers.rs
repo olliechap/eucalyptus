@@ -21,7 +21,7 @@
 
 use euc_materials::{
     Material, MaterialDomain, MaterialGraph, NodeId, NodeOp, ParticleBlend, ParticleLighting,
-    ParticleOptions, ParticleVertexStage,
+    ParticleOptions, ParticleVertexStage, ParticleVolumeEntries,
 };
 use euc_rhi::PrimitiveTopology;
 use euc_vfx_graph::{MeshShape, SpriteBlend, VfxRenderer};
@@ -99,6 +99,22 @@ fn vs_vfx_ribbon_lit(@builtin(vertex_index) v: u32) -> ParticleVarying {
     if (!k.live) { return k.out; }
     return vfx_light(k.out);
 }
+
+@vertex
+fn vs_vfx_ribbon_volume(@builtin(vertex_index) v: u32) -> ParticleVarying {
+    let k = vfx_ribbon_vertex(v);
+    let lit = vfx_light_volume(k.out, false);
+    if (!k.live) { return k.out; }
+    return lit;
+}
+
+@vertex
+fn vs_vfx_ribbon_volume_isotropic(@builtin(vertex_index) v: u32) -> ParticleVarying {
+    let k = vfx_ribbon_vertex(v);
+    let lit = vfx_light_volume(k.out, true);
+    if (!k.live) { return k.out; }
+    return lit;
+}
 "#;
 
 /// The beam stage's own text, after [`STAGE_PRELUDE_WGSL`].
@@ -159,6 +175,22 @@ fn vs_vfx_beam_lit(@builtin(vertex_index) v: u32) -> ParticleVarying {
     let k = vfx_beam_vertex(v);
     if (!k.live) { return k.out; }
     return vfx_light(k.out);
+}
+
+@vertex
+fn vs_vfx_beam_volume(@builtin(vertex_index) v: u32) -> ParticleVarying {
+    let k = vfx_beam_vertex(v);
+    let lit = vfx_light_volume(k.out, false);
+    if (!k.live) { return k.out; }
+    return lit;
+}
+
+@vertex
+fn vs_vfx_beam_volume_isotropic(@builtin(vertex_index) v: u32) -> ParticleVarying {
+    let k = vfx_beam_vertex(v);
+    let lit = vfx_light_volume(k.out, true);
+    if (!k.live) { return k.out; }
+    return lit;
 }
 "#;
 
@@ -235,6 +267,22 @@ fn vs_vfx_mesh_lit(@builtin(vertex_index) v: u32) -> ParticleVarying {
     let k = vfx_mesh_vertex(v);
     if (!k.live) { return k.out; }
     return vfx_light(k.out);
+}
+
+@vertex
+fn vs_vfx_mesh_volume(@builtin(vertex_index) v: u32) -> ParticleVarying {
+    let k = vfx_mesh_vertex(v);
+    let lit = vfx_light_volume(k.out, false);
+    if (!k.live) { return k.out; }
+    return lit;
+}
+
+@vertex
+fn vs_vfx_mesh_volume_isotropic(@builtin(vertex_index) v: u32) -> ParticleVarying {
+    let k = vfx_mesh_vertex(v);
+    let lit = vfx_light_volume(k.out, true);
+    if (!k.live) { return k.out; }
+    return lit;
 }
 "#;
 
@@ -373,23 +421,30 @@ fn stage(name: &str, body: &str, entry: &str) -> ParticleVertexStage {
         wgsl: format!("{STAGE_PRELUDE_WGSL}{body}"),
         entry: entry.into(),
         lit_entry: Some(format!("{entry}_lit")),
+        volume_entries: Some(ParticleVolumeEntries {
+            irradiance: format!("{entry}_volume"),
+            isotropic: format!("{entry}_volume_isotropic"),
+        }),
         layout: stage_layout(),
         topology: PrimitiveTopology::TriangleList,
         vertex_buffers: Vec::new(),
     }
 }
 
-/// The ribbon stage: `vs_vfx_ribbon` and lit `vs_vfx_ribbon_lit`, six vertices per segment.
+/// The ribbon stage: `vs_vfx_ribbon`, lit `vs_vfx_ribbon_lit`, and `vs_vfx_ribbon_volume` and
+/// `vs_vfx_ribbon_volume_isotropic` (VFX-27), six vertices per segment.
 pub fn ribbon_stage() -> ParticleVertexStage {
     stage(RIBBON_STAGE, RIBBON_STAGE_WGSL, "vs_vfx_ribbon")
 }
 
-/// The beam stage: `vs_vfx_beam` and lit `vs_vfx_beam_lit`, six vertices per particle.
+/// The beam stage: `vs_vfx_beam`, lit `vs_vfx_beam_lit`, and `vs_vfx_beam_volume` and
+/// `vs_vfx_beam_volume_isotropic` (VFX-27), six vertices per particle.
 pub fn beam_stage() -> ParticleVertexStage {
     stage(BEAM_STAGE, BEAM_STAGE_WGSL, "vs_vfx_beam")
 }
 
-/// The mesh stage: `vs_vfx_mesh` and lit `vs_vfx_mesh_lit`, [`MESH_VERTICES`] per particle.
+/// The mesh stage: `vs_vfx_mesh`, lit `vs_vfx_mesh_lit`, and `vs_vfx_mesh_volume` and
+/// `vs_vfx_mesh_volume_isotropic` (VFX-27), [`MESH_VERTICES`] per particle.
 pub fn mesh_stage() -> ParticleVertexStage {
     stage(
         MESH_STAGE,

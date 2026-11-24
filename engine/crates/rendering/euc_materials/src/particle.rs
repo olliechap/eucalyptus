@@ -9,20 +9,22 @@ use euc_rhi::{
     PrimitiveTopology, ShaderStages, Texture, VertexBufferLayout,
 };
 
-use euc_renderer::{forward_fog_layout_entries, forward_light_layout_entries};
+use euc_renderer::{
+    forward_fog_layout_entries, forward_light_layout_entries, forward_volume_layout_entries,
+};
 
 use crate::compile::{CompiledGraph, LineOrigin, ShaderVariant};
 use crate::material::{ParticleBlend, ParticleLighting, ParticleOptions};
 use crate::MaterialError;
 
-/// `u_mat.header.y` bit for `ParticleLighting::Lit` (`PARTICLE_LIT` in the template).
+/// `u_mat.header.y` bit for every lit `ParticleLighting` (`PARTICLE_LIT` in the template).
 pub(crate) const PARTICLE_LIT_FLAG: u32 = 2;
 /// `u_mat.header.y` bits 2..3 hold the blend (`PARTICLE_BLEND_SHIFT` in the template).
 pub(crate) const PARTICLE_BLEND_SHIFT: u32 = 2;
 
 /// The header bits a particle material's options set: lit, then the blend.
 pub(crate) fn option_bits(options: ParticleOptions) -> u32 {
-    let lit = if options.lighting == ParticleLighting::Lit {
+    let lit = if options.lighting.is_lit() {
         PARTICLE_LIT_FLAG
     } else {
         0
@@ -89,6 +91,11 @@ pub struct ParticleVertexStage {
     /// and the depth-only group 2, and the stage supplies `lighting` itself (MAT-07's
     /// behaviour).
     pub lit_entry: Option<String>,
+    /// The vertex entries Volume and VolumeIsotropic materials draw with (VFX-27), which light
+    /// each vertex from the renderer's lighting volume (FORWARD_VOLUME_WGSL's functions). Their
+    /// pipelines bind [`particle_volume_inputs_layout_desc`] at group 2. None: those materials
+    /// draw as `Lit` ones do.
+    pub volume_entries: Option<ParticleVolumeEntries>,
     /// Group 1.
     pub layout: BindGroupLayoutDesc,
     pub topology: PrimitiveTopology,
@@ -124,6 +131,17 @@ impl ParticleVertexStage {
                 self.name, self.entry
             )));
         }
+        if let Some(v) = &self.volume_entries {
+            let names = [&v.irradiance, &v.isotropic];
+            let taken = |n: &String| *n == self.entry || Some(n) == self.lit_entry.as_ref();
+            if names.iter().any(|n| n.is_empty() || taken(n)) || v.irradiance == v.isotropic {
+                return Err(MaterialError::Format(format!(
+                    "particle stage {}'s volume entries must be two vertex entries other than \
+                     its entry and lit_entry",
+                    self.name
+                )));
+            }
+        }
         for group in [0, 2, 3] {
             if self.wgsl.contains(&format!("@group({group})")) {
                 return Err(MaterialError::Format(format!(
@@ -134,6 +152,15 @@ impl ParticleVertexStage {
         }
         Ok(())
     }
+}
+
+/// A stage's two vertex entries that read the lighting volume (VFX-27).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParticleVolumeEntries {
+    /// For `ParticleLighting::Volume`: the irradiance along the vertex normal over π.
+    pub irradiance: String,
+    /// For `ParticleLighting::VolumeIsotropic`: the mean radiance at the vertex.
+    pub isotropic: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -158,23 +185,59 @@ pub enum ParticleInputs {
     Depth,
     /// [`particle_lit_inputs_layout_desc`]: binding 1 and the forward lighting at 2..=9.
     ForwardLit,
+    /// [`particle_volume_inputs_layout_desc`]: the lit group and the lighting volume at
+    /// 13..=15 (VFX-27).
+    ForwardVolume,
 }
 
 impl ParticleInputs {
-    /// Which group 2 a pipeline drawn with `lighting` and `stage` binds: the lit one only for
-    /// a Lit material on a stage with a `lit_entry`.
+    /// Which group 2 a pipeline drawn with `lighting` and `stage` binds: the volume one for a
+    /// Volume or VolumeIsotropic material on a stage with volume entries; the lit one for any
+    /// lit material on a stage with a `lit_entry` (a volume material on a stage without
+    /// volume entries is lit per vertex); otherwise the depth-only one.
     pub fn of(lighting: ParticleLighting, stage: &ParticleVertexStage) -> Self {
-        if lighting == ParticleLighting::Lit && stage.lit_entry.is_some() {
+        let volume = matches!(
+            lighting,
+            ParticleLighting::Volume | ParticleLighting::VolumeIsotropic
+        );
+        if volume && stage.volume_entries.is_some() {
+            ParticleInputs::ForwardVolume
+        } else if lighting.is_lit() && stage.lit_entry.is_some() {
             ParticleInputs::ForwardLit
         } else {
             ParticleInputs::Depth
         }
     }
 
+    /// The vertex entry of `stage` a pipeline drawn with `lighting` runs.
+    pub fn entry(lighting: ParticleLighting, stage: &ParticleVertexStage) -> &str {
+        match (
+            Self::of(lighting, stage),
+            &stage.lit_entry,
+            &stage.volume_entries,
+        ) {
+            (ParticleInputs::ForwardVolume, _, Some(v)) => {
+                if lighting == ParticleLighting::VolumeIsotropic {
+                    &v.isotropic
+                } else {
+                    &v.irradiance
+                }
+            }
+            (ParticleInputs::ForwardLit, Some(lit), _) => lit,
+            _ => &stage.entry,
+        }
+    }
+
+    /// Whether the pipeline reads the renderer's forward lighting (bindings 2..=9).
+    pub fn reads_forward_light(self) -> bool {
+        self != ParticleInputs::Depth
+    }
+
     pub fn layout_desc(self) -> BindGroupLayoutDesc {
         match self {
             ParticleInputs::Depth => particle_inputs_layout_desc(),
             ParticleInputs::ForwardLit => particle_lit_inputs_layout_desc(),
+            ParticleInputs::ForwardVolume => particle_volume_inputs_layout_desc(),
         }
     }
 }
@@ -207,6 +270,18 @@ pub fn particle_lit_inputs_layout_desc() -> BindGroupLayoutDesc {
     BindGroupLayoutDesc::new("materials.forward_lit", entries)
 }
 
+/// `materials.forward_volume`, group 2 of a volume entry's pipelines (VFX-27): the lit layout,
+/// then the renderer's lighting volume at bindings 13..=15
+/// (`euc_renderer::forward_volume_layout_entries`, LGT-16). Every binding is visible to both
+/// stages.
+pub fn particle_volume_inputs_layout_desc() -> BindGroupLayoutDesc {
+    let mut desc = particle_lit_inputs_layout_desc();
+    desc.label = "materials.forward_volume".into();
+    desc.entries
+        .extend(forward_volume_layout_entries(ShaderStages::VERTEX_FRAGMENT));
+    desc
+}
+
 /// Group 2 for a lit entry's pipeline: binding 1 = the opaque scene depth, then `forward`
 /// (bindings 2..=9, from `euc_renderer::ForwardLightReads::entries`) and `fog` (10..=12, from
 /// `euc_renderer::ForwardFogReads::entries`).
@@ -227,6 +302,21 @@ pub fn particle_lit_inputs_group(
         layout,
         entries,
     }
+}
+
+/// Group 2 for a volume entry's pipeline: [`particle_lit_inputs_group`]'s entries, then
+/// `volume` (bindings 13..=15, from `euc_renderer::ForwardVolumeReads::entries`).
+pub fn particle_volume_inputs_group(
+    layout: BindGroupLayout,
+    scene_depth: Texture,
+    forward: Vec<BindGroupEntry>,
+    fog: Vec<BindGroupEntry>,
+    volume: Vec<BindGroupEntry>,
+) -> BindGroupDesc {
+    let mut desc = particle_lit_inputs_group(layout, scene_depth, forward, fog);
+    desc.label = "materials.forward_volume".into();
+    desc.entries.extend(volume);
+    desc
 }
 
 /// Group 2 for a particle (or forward) pipeline: binding 1 = the opaque scene depth, then
@@ -250,7 +340,7 @@ pub fn particle_inputs_group(
 
 /// The CPU twin of `fs_material_particle` and `FORWARD_WGSL`, term for term.
 pub mod twin {
-    use crate::material::{ParticleBlend, ParticleLighting, ParticleOptions};
+    use crate::material::{ParticleBlend, ParticleOptions};
 
     /// 1 in front of the scene by `soft_m` or more, 0 behind it; a hard cut when `soft_m` is 0.
     /// `scene_view_depth` is `None` for the sky.
@@ -277,7 +367,7 @@ pub mod twin {
         lighting: [f32; 3],
         fade: f32,
     ) -> [f32; 4] {
-        let lit = options.lighting == ParticleLighting::Lit;
+        let lit = options.lighting.is_lit();
         let rgb: [f32; 3] = std::array::from_fn(|i| {
             let light = if lit { lighting[i].max(0.0) } else { 1.0 };
             base[i].max(0.0) * light + emissive[i].max(0.0)
@@ -379,6 +469,19 @@ mod tests {
         let bits = |lighting, blend| super::option_bits(ParticleOptions { lighting, blend });
         assert_eq!(bits(ParticleLighting::Unlit, ParticleBlend::Alpha), 0);
         assert_eq!(bits(ParticleLighting::Lit, ParticleBlend::Alpha), 2);
+        // Every lit variant sets the lit bit and nothing else (VFX-27).
+        assert_eq!(bits(ParticleLighting::Volume, ParticleBlend::Alpha), 2);
+        assert_eq!(
+            bits(ParticleLighting::VolumeIsotropic, ParticleBlend::Alpha),
+            2
+        );
+        assert_eq!(
+            bits(
+                ParticleLighting::VolumeIsotropic,
+                ParticleBlend::Premultiplied
+            ),
+            bits(ParticleLighting::Lit, ParticleBlend::Premultiplied)
+        );
         assert_eq!(
             bits(ParticleLighting::Unlit, ParticleBlend::Additive),
             1 << 2

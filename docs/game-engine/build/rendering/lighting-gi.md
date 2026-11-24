@@ -558,7 +558,7 @@ a 100,000-lux sun: at most 1% of the open air's irradiance on six normals; it me
 about 0.2 ms; not a budget.
 
 Still open:
-- VFX-27: lit particles read the volume (filed above, in the VFX build spec).
+- VFX-27: lit particles read the volume (VFX build spec; review).
 - The fog's light pass could read the volume for its local lights and ambient ("The fog's grid
   and this one"); the environment owner's call, unfiled.
 - Translucent surfaces keep `fwd_direct` and the contract's hemispheres: moving `ForwardLight`'s

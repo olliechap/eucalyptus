@@ -378,15 +378,41 @@ struct Bound {
 }
 
 /// A registered particle stage and the `standard.particle` fallback compiled for it: unlit,
-/// and lit when the stage has a `lit_entry`.
+/// lit when the stage has a `lit_entry`, and the two volume ones when it has volume entries.
 struct StageEntry {
     stage: ParticleVertexStage,
     fallback: StagePipe,
     lit_fallback: Option<PipelineHandle>,
+    /// Volume, then VolumeIsotropic (VFX-27).
+    volume_fallbacks: Option<[PipelineHandle; 2]>,
+}
+
+impl StageEntry {
+    /// The fallback pipeline a material drawn with `lighting` uses while its own compiles.
+    fn fallback_for(&self, lighting: ParticleLighting) -> Option<PipelineHandle> {
+        match ParticleInputs::of(lighting, &self.stage) {
+            ParticleInputs::Depth => Some(self.fallback.pipeline),
+            ParticleInputs::ForwardLit => self.lit_fallback,
+            ParticleInputs::ForwardVolume => self.volume_fallbacks.map(|[volume, isotropic]| {
+                if lighting == ParticleLighting::VolumeIsotropic {
+                    isotropic
+                } else {
+                    volume
+                }
+            }),
+        }
+    }
+
+    fn fallbacks(&self) -> impl Iterator<Item = PipelineHandle> + '_ {
+        std::iter::once(self.fallback.pipeline)
+            .chain(self.lit_fallback)
+            .chain(self.volume_fallbacks.into_iter().flatten())
+    }
 }
 
 /// The `standard.particle` fallback records for `stage`: `materials.fallback.particle.<stage>`,
-/// then, when the stage has a `lit_entry`, the lit one labelled `...<stage>.lit`.
+/// then, when the stage has a `lit_entry`, the lit one labelled `...<stage>.lit`, then, when it
+/// has volume entries, `...<stage>.volume` and `...<stage>.volume_isotropic` (VFX-27).
 pub(crate) fn fallback_records(
     fallback: &CompiledGraph,
     stage: &ParticleVertexStage,
@@ -399,11 +425,17 @@ pub(crate) fn fallback_records(
         ParticleLighting::Unlit,
         layouts,
     )];
+    let mut add = |lighting: ParticleLighting, suffix: &str| {
+        let mut record = particle_pipeline("fallback", fallback, stage, lighting, layouts);
+        record.label.push_str(suffix);
+        records.push(record);
+    };
     if stage.lit_entry.is_some() {
-        let mut lit =
-            particle_pipeline("fallback", fallback, stage, ParticleLighting::Lit, layouts);
-        lit.label.push_str(".lit");
-        records.push(lit);
+        add(ParticleLighting::Lit, ".lit");
+    }
+    if stage.volume_entries.is_some() {
+        add(ParticleLighting::Volume, ".volume");
+        add(ParticleLighting::VolumeIsotropic, ".volume_isotropic");
     }
     records
 }
@@ -2108,8 +2140,9 @@ impl MaterialRuntime {
         };
         let compiled = Arc::new(stage_compiled(&base, &stage));
         self.store.add(&compiled);
-        // The unlit fallback, then the lit one for a stage with a lit entry; both blocking.
-        let mut pipelines = Vec::with_capacity(2);
+        // The unlit fallback, the lit one for a stage with a lit entry and the two volume ones
+        // for a stage with volume entries; all blocking.
+        let mut pipelines = Vec::with_capacity(4);
         for record in fallback_records(&base, &stage, &self.layouts) {
             let pipeline = self.pso.get(&self.device, &self.store, &record, true)?;
             let cache = self.device.pipeline_cache();
@@ -2126,13 +2159,20 @@ impl MaterialRuntime {
             pipelines.push(pipeline);
         }
         let id = ParticleStageId(self.stages.len() as u32);
+        let mut rest = pipelines[1..].iter().copied();
+        let lit_fallback = stage.lit_entry.as_ref().and_then(|_| rest.next());
+        let volume_fallbacks = match stage.volume_entries {
+            Some(_) => rest.next().zip(rest.next()).map(|(a, b)| [a, b]),
+            None => None,
+        };
         self.stages.push(StageEntry {
             stage,
             fallback: StagePipe {
                 compiled,
                 pipeline: pipelines[0],
             },
-            lit_fallback: pipelines.get(1).copied(),
+            lit_fallback,
+            volume_fallbacks,
         });
         // Every particle module gets the stage's pipeline.
         let slots: Vec<(String, BTreeMap<String, bool>)> = self
@@ -2200,10 +2240,7 @@ impl MaterialRuntime {
             return None;
         }
         let inputs = ParticleInputs::of(m.material.particle.lighting, &stage_entry.stage);
-        let fallback_pipeline = match inputs {
-            ParticleInputs::ForwardLit => stage_entry.lit_fallback?,
-            ParticleInputs::Depth => stage_entry.fallback.pipeline,
-        };
+        let fallback_pipeline = stage_entry.fallback_for(m.material.particle.lighting)?;
         let options = option_bits(m.material.particle);
         if let Some(bound) = &entry.bound
             && let Some(module) = self.instance_module(entry)
@@ -3008,9 +3045,8 @@ impl MaterialRuntime {
             }
         }
         for stage in &self.stages {
-            cache.wait(stage.fallback.pipeline, timeout);
-            if let Some(lit) = stage.lit_fallback {
-                cache.wait(lit, timeout);
+            for pipe in stage.fallbacks() {
+                cache.wait(pipe, timeout);
             }
         }
         for stage in &self.terrain_stages {
@@ -4511,6 +4547,7 @@ mod tests {
             wgsl: String::new(),
             entry: "vs_unit".into(),
             lit_entry: None,
+            volume_entries: None,
             layout: euc_rhi::BindGroupLayoutDesc::new("unit", Vec::new()),
             topology: euc_rhi::PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
@@ -4523,6 +4560,7 @@ mod tests {
             let mut cook = PsoCook::new(MaterialSettings::default());
             let bad = ParticleVertexStage {
                 lit_entry: Some(lit.clone()),
+                volume_entries: None,
                 ..stage()
             };
             match cook.add_particle_stage(bad) {
@@ -4535,6 +4573,7 @@ mod tests {
         let mut cook = PsoCook::new(MaterialSettings::default());
         cook.add_particle_stage(ParticleVertexStage {
             lit_entry: Some("vs_unit_lit".into()),
+            volume_entries: None,
             ..stage()
         })
         .unwrap();

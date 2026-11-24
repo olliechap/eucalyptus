@@ -10,7 +10,7 @@
 
 use euc_materials::{
     Material, MaterialDomain, MaterialGraph, NodeId, NodeOp, ParticleBlend, ParticleLighting,
-    ParticleOptions, ParticleVertexStage,
+    ParticleOptions, ParticleVertexStage, ParticleVolumeEntries,
 };
 use euc_rhi::{
     BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, PrimitiveTopology, ShaderStages,
@@ -169,6 +169,23 @@ fn vfx_light(vertex: ParticleVarying) -> ParticleVarying {
     return out;
 }
 
+// `vertex`'s lighting from the renderer's lighting volume (VFX-27) along `vertex.normal`: the
+// irradiance over π, or with `isotropic` the mean radiance. Every vertex computes it, live or
+// not, so the caller tests liveness after and no uniform load sits in a branch some lanes left
+// (GEOM-27's lavapipe fault).
+fn vfx_light_volume(vertex: ParticleVarying, isotropic: bool) -> ParticleVarying {
+    var out = vertex;
+    let n = normalize(out.normal);
+    let px = fwd_pixel_of(out.world);
+    if (isotropic) {
+        out.lighting = fwd_volume_isotropic(out.world, px);
+    } else {
+        out.lighting = fwd_volume_irradiance(out.world, n, px) / FWD_PI;
+    }
+    out.normal = n;
+    return out;
+}
+
 "#;
 
 /// The sprite stage's own text, after [`STAGE_PRELUDE_WGSL`]; [`sprite_stage`] appends both to
@@ -256,6 +273,26 @@ fn vs_vfx_sprite_lit(@builtin(vertex_index) v: u32) -> ParticleVarying {
     out.normal = n;
     return out;
 }
+
+// The sprite's corner along the lit entry's bent normal, lit from the lighting volume.
+fn vfx_sprite_volume(v: u32, isotropic: bool) -> ParticleVarying {
+    let k = vfx_corner(v);
+    var out = k.out;
+    out.normal = vfx_bent_normal(normalize(u_view.camera_pos.xyz - k.centre), k.right, k.up, k.c, k.bend);
+    let lit = vfx_light_volume(out, isotropic);
+    if (!k.live) { return k.out; }
+    return lit;
+}
+
+@vertex
+fn vs_vfx_sprite_volume(@builtin(vertex_index) v: u32) -> ParticleVarying {
+    return vfx_sprite_volume(v, false);
+}
+
+@vertex
+fn vs_vfx_sprite_volume_isotropic(@builtin(vertex_index) v: u32) -> ParticleVarying {
+    return vfx_sprite_volume(v, true);
+}
 "#;
 
 /// Group 1 of every VFX particle stage: 0 emitter params, 1 particles, 2 sorted entries, 3 page
@@ -276,8 +313,9 @@ pub fn stage_layout() -> BindGroupLayoutDesc {
     )
 }
 
-/// The sprite stage: group 1 is [`stage_layout`]. Entries `vs_vfx_sprite` and lit
-/// `vs_vfx_sprite_lit`; TriangleList; no vertex buffers. Six vertices per particle,
+/// The sprite stage: group 1 is [`stage_layout`]. Entries `vs_vfx_sprite`, lit
+/// `vs_vfx_sprite_lit`, and `vs_vfx_sprite_volume` and `vs_vfx_sprite_volume_isotropic`, which
+/// read the lighting volume (VFX-27); TriangleList; no vertex buffers. Six vertices per particle,
 /// vertex-pulled (entry = vertex_index / 6).
 pub fn sprite_stage() -> ParticleVertexStage {
     ParticleVertexStage {
@@ -285,6 +323,10 @@ pub fn sprite_stage() -> ParticleVertexStage {
         wgsl: format!("{STAGE_PRELUDE_WGSL}{SPRITE_STAGE_WGSL}"),
         entry: "vs_vfx_sprite".into(),
         lit_entry: Some("vs_vfx_sprite_lit".into()),
+        volume_entries: Some(ParticleVolumeEntries {
+            irradiance: "vs_vfx_sprite_volume".into(),
+            isotropic: "vs_vfx_sprite_volume_isotropic".into(),
+        }),
         layout: stage_layout(),
         topology: PrimitiveTopology::TriangleList,
         vertex_buffers: Vec::new(),
@@ -371,7 +413,9 @@ pub fn default_sprite_materials() -> [Material; 3] {
 /// reference. The fragment twin is `euc_materials::particle::twin`.
 pub mod twin {
     use euc_math::Vec3;
-    use euc_renderer::forward_light::twin::{direct, irradiance_from, ForwardInputs};
+    use euc_renderer::forward_light::twin::{
+        direct, irradiance_from, volume_irradiance, volume_isotropic, ForwardInputs,
+    };
     use euc_renderer::ForwardLight;
 
     /// The camera axes the stage uses: right and up rows of view_m, position relative to the
@@ -408,6 +452,22 @@ pub mod twin {
         let (diffuse, _) = direct(light, inputs, n, v, [1.0; 3], 1.0, 0.0);
         let ambient = irradiance_from(light, inputs.probe.as_ref(), n);
         std::array::from_fn(|i| diffuse[i] + ambient[i] / std::f32::consts::PI)
+    }
+
+    /// The volume entries' lighting at one vertex (VFX-27), given the lighting volume's
+    /// coefficients there (`volume_sample` of the read-back volume at the vertex):
+    /// `volume_irradiance(light, cell, n) / π`, or with `isotropic` `volume_isotropic`.
+    pub fn corner_lighting_volume(
+        light: &ForwardLight,
+        cell: &[[f32; 4]; 4],
+        n: Vec3,
+        isotropic: bool,
+    ) -> [f32; 3] {
+        if isotropic {
+            volume_isotropic(light, cell)
+        } else {
+            volume_irradiance(light, cell, n).map(|c| c / std::f32::consts::PI)
+        }
     }
 
     /// What the rasteriser gives at quad coordinate c ∈ [-1, 1]² from the four corner values:
@@ -507,6 +567,82 @@ pub(crate) mod tests {
             }
         }
         names
+    }
+
+    /// The body of `fn name(` in `wgsl`, to its closing brace in column 0.
+    fn body<'a>(wgsl: &'a str, name: &str) -> &'a str {
+        let start = wgsl
+            .find(&format!("fn {name}("))
+            .unwrap_or_else(|| panic!("{name}"));
+        &wgsl[start..start + wgsl[start..].find("\n}\n").unwrap()]
+    }
+
+    #[test]
+    fn every_stage_has_volume_entries_that_read_only_the_volume() {
+        use crate::renderers::{beam_stage, mesh_stage, ribbon_stage};
+        let light = body(STAGE_PRELUDE_WGSL, "vfx_light_volume");
+        assert!(light.contains("fwd_volume_irradiance") && light.contains("fwd_volume_isotropic"));
+        assert!(!light.contains("fwd_direct"), "{light}");
+        for stage in [sprite_stage(), ribbon_stage(), beam_stage(), mesh_stage()] {
+            let entries = stage.volume_entries.clone().expect("volume entries");
+            assert_eq!(entries.irradiance, format!("{}_volume", stage.entry));
+            assert_eq!(
+                entries.isotropic,
+                format!("{}_volume_isotropic", stage.entry)
+            );
+            for (entry, isotropic) in [(&entries.irradiance, false), (&entries.isotropic, true)] {
+                assert!(
+                    stage.wgsl.contains(&format!("@vertex\nfn {entry}(")),
+                    "{entry}"
+                );
+                let text = body(&stage.wgsl, entry);
+                assert!(
+                    !text.contains("fwd_direct") && !text.contains("vfx_light("),
+                    "{text}"
+                );
+                // The lighting is computed before the liveness test (GEOM-27).
+                if stage.entry != "vs_vfx_sprite" {
+                    let call = text
+                        .find(&format!("vfx_light_volume(k.out, {isotropic})"))
+                        .unwrap_or_else(|| panic!("{text}"));
+                    assert!(call < text.find("k.live").unwrap(), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn volume_lighting_twin_is_the_volume_readers() {
+        use euc_renderer::forward_light::twin::{volume_irradiance, volume_isotropic};
+        use euc_renderer::{ForwardDirectional, ForwardLight};
+        let light = ForwardLight {
+            directional: vec![ForwardDirectional {
+                direction: Vec3::new(0.0, -1.0, 0.0),
+                color: [3.0, 2.0, 1.0],
+            }],
+            ..ForwardLight::default()
+        };
+        let cell = [
+            [1.0, 0.5, 0.25, 0.5],
+            [0.1, 0.2, 0.0, 0.0],
+            [0.0, -0.1, 0.3, 0.0],
+            [0.2, 0.0, 0.1, 0.0],
+        ];
+        let n = Vec3::new(0.3, 0.8, -0.2).normalize_or_zero();
+        let e = volume_irradiance(&light, &cell, n);
+        let lit = corner_lighting_volume(&light, &cell, n, false);
+        for c in 0..3 {
+            assert!((lit[c] - e[c] / std::f32::consts::PI).abs() < 1e-6);
+        }
+        assert_eq!(
+            corner_lighting_volume(&light, &cell, n, true),
+            volume_isotropic(&light, &cell)
+        );
+        // Isotropic lighting does not depend on the normal.
+        assert_eq!(
+            corner_lighting_volume(&light, &cell, n, true),
+            corner_lighting_volume(&light, &cell, n * -1.0, true)
+        );
     }
 
     #[test]
