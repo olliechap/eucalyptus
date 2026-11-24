@@ -78,7 +78,7 @@ use crate::shaders::{
 };
 use crate::shadow::{
     build_caster_draws, build_impostor_draws, cascade_splits, collect_casters, fit_cascades,
-    group_casters, pick_shadowed, point_shadow, split_near, spot_shadow, switch_casters, Caster,
+    group_casters, pick_shadowed, point_shadow, split_near, spot_shadow, switch_groups, Caster,
     ImpostorRuns, ShadowMap,
 };
 use crate::timing::GpuTimer;
@@ -208,6 +208,8 @@ pub struct LightingStats {
     pub cascades: u32,
     pub local_shadow_layers: u32,
     pub shadow_draws: u32,
+    /// Casters drawn as their mesh, cross-fading ones included, summed over every shadow map.
+    pub shadow_meshes: u32,
     /// Casters drawn as their impostor, summed over every shadow map (LGT-19).
     pub shadow_impostors: u32,
     /// Casters whose mesh was drawn cross-fading with their impostor, summed over every shadow
@@ -1747,6 +1749,7 @@ impl RenderFeature for LightingFeature {
             ("shadows.cascades", s.cascades as u64),
             ("shadows.local_layers", s.local_shadow_layers as u64),
             ("shadows.draws", s.shadow_draws as u64),
+            ("shadows.meshes", s.shadow_meshes as u64),
             ("shadows.impostors", s.shadow_impostors as u64),
             ("shadows.fading", s.shadow_fading as u64),
             ("froxels", s.froxels as u64),
@@ -1935,6 +1938,7 @@ impl LightingFeature {
         // Shadow views, caster culling and draws.
         let all_maps: Vec<&ShadowMap> = cascades.iter().chain(local.iter().map(|l| &l.0)).collect();
         let mut shadow_draws = 0u32;
+        let mut shadow_meshes = 0u32;
         let mut shadow_impostors = 0u32;
         let mut shadow_fading = 0u32;
         let mut cascade_job = None;
@@ -1975,17 +1979,10 @@ impl LightingFeature {
                 }
                 _ => Default::default(),
             };
+            let (switched, impostor_casters) =
+                switch_groups(group_casters(&self.casters, &materials), &switch, eye);
             let mut groups = Vec::new();
-            let mut impostor_casters = Vec::new();
-            for (group, list) in group_casters(&self.casters, &materials)
-                .into_iter()
-                .enumerate()
-            {
-                // Masked casters switch at the distance: the materials' alpha-tested shadow
-                // stage does not leave an impostor's texels.
-                let band = if group == 0 { switch.band_m() } else { 0.0 };
-                let (list, fading, impostors) = switch_casters(&list, &switch, eye, band);
-                impostor_casters.extend(impostors);
+            for (group, (list, fading)) in switched.into_iter().enumerate() {
                 if group > 0 && list.is_empty() {
                     continue;
                 }
@@ -2002,7 +1999,6 @@ impl LightingFeature {
                     ));
                 }
             }
-            impostor_casters.sort_by_key(|c| c.impostor);
             let mut entries = Vec::new();
             let runs = build_impostor_draws(&impostor_casters, &plane_sets, &mut entries);
             shadow_impostors = (entries.len() / 4) as u32;
@@ -2061,21 +2057,21 @@ impl LightingFeature {
                 })
                 .collect();
             shadow_draws = draws.iter().map(|d| d.len() as u32).sum();
-            shadow_fading = groups
-                .iter()
-                .filter(|g| g.1)
-                .flat_map(|g| g.2.iter())
-                .map(|per_map| {
-                    per_map
-                        .iter()
-                        .map(|(offset, count)| {
-                            (0..*count as usize)
-                                .map(|k| word(*offset as usize + k * 20 + 4))
-                                .sum::<u32>()
-                        })
-                        .sum::<u32>()
-                })
-                .sum();
+            // Instances over every map: the second word of each draw.
+            let instances = |fading_only: bool| -> u32 {
+                groups
+                    .iter()
+                    .filter(|g| g.1 || !fading_only)
+                    .flat_map(|g| g.2.iter().flatten())
+                    .map(|(offset, count)| {
+                        (0..*count as usize)
+                            .map(|k| word(*offset as usize + k * 20 + 4))
+                            .sum::<u32>()
+                    })
+                    .sum()
+            };
+            shadow_meshes = instances(false);
+            shadow_fading = instances(true);
             let template =
                 |texture: Texture, layers: Vec<(u32, u32, Vec<ShadowDraw>, ImpostorRuns)>| {
                     ShadowJob {
@@ -2387,6 +2383,7 @@ impl LightingFeature {
             s.stats.cascades = s.stats.cascades.max(cascades.len() as u32);
             s.stats.local_shadow_layers = s.stats.local_shadow_layers.max(local.len() as u32);
             s.stats.shadow_draws += shadow_draws;
+            s.stats.shadow_meshes += shadow_meshes;
             s.stats.shadow_impostors += shadow_impostors;
             s.stats.shadow_fading += shadow_fading;
             s.stats.froxels += grid.len();
@@ -2496,6 +2493,7 @@ impl LightingFeature {
         }
         let cascade_view = state.cascades.filter(|_| !cascades.is_empty());
         let local_view = state.local.filter(|_| !local.is_empty());
+        let shadow_arrays = (cascade_view, local_view);
 
         // 3. Linear depth.
         graph.create_texture(LINEAR_DEPTH, GraphTextureDesc::new(w, h, Format::R32Float));
@@ -2981,7 +2979,20 @@ impl LightingFeature {
             {
                 let mut s = self.shared.lock();
                 for name in &captures {
-                    let Some(desc) = graph.texture(name).and_then(|t| graph.texture_desc(t)) else {
+                    // The shadow maps are imported, so their description is the array's.
+                    let array = match name.as_str() {
+                        CASCADE_SHADOWS => shadow_arrays.0,
+                        LOCAL_SHADOWS => shadow_arrays.1,
+                        _ => None,
+                    };
+                    let imported = array.map(|a| GraphTextureDesc {
+                        layers: a.layers as u16,
+                        ..GraphTextureDesc::new(a.res, a.res, Format::Depth32Float)
+                    });
+                    let Some(desc) = graph
+                        .texture(name)
+                        .and_then(|t| graph.texture_desc(t).or(imported))
+                    else {
                         continue;
                     };
                     // Depth with a stencil cannot be read back; plain depth (the shadow maps) can.

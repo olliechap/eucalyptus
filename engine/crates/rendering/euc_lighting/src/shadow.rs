@@ -307,6 +307,32 @@ pub fn switch_casters(
     (meshes, fading, impostors)
 }
 
+/// [`group_casters`]' groups through `switch` from a camera at `eye` (LGT-19): per group, its
+/// meshes and its cross-fading meshes; and every group's impostor casters, sorted by impostor.
+/// Group 0 (solid casters) takes the switch's band. Masked groups take the hard switch: the
+/// materials' alpha-tested shadow stage does not leave an impostor's texels, so a masked
+/// caster is its mesh before its impostor distance and its impostor from it.
+pub fn switch_groups(
+    groups: Vec<Vec<Caster>>,
+    switch: &CasterSwitch,
+    eye: Vec3,
+) -> (Vec<(Vec<Caster>, Vec<Caster>)>, Vec<ImpostorCaster>) {
+    let mut out = Vec::with_capacity(groups.len());
+    let mut impostors = Vec::new();
+    for (group, list) in groups.into_iter().enumerate() {
+        if switch.is_empty() {
+            out.push((list, Vec::new()));
+            continue;
+        }
+        let band = if group == 0 { switch.band_m() } else { 0.0 };
+        let (meshes, fading, casters) = switch_casters(&list, switch, eye, band);
+        impostors.extend(casters);
+        out.push((meshes, fading));
+    }
+    impostors.sort_by_key(|c| c.impostor);
+    (out, impostors)
+}
+
 /// One map's impostor draws: `(impostor, first entry, casters)`, a run of draw entries each.
 pub type ImpostorRuns = Vec<(ImpostorId, u32, u32)>;
 
@@ -747,5 +773,36 @@ mod tests {
         assert_eq!(runs[0], vec![(b, 0, 2), (a, 2, 1)]);
         assert_eq!(runs[1], vec![(b, 3, 2)]);
         assert_eq!(entries.len(), 5 * 4);
+
+        // Groups: the solid group fades, a masked group switches hard at the distance.
+        let masked: Vec<Caster> = casters
+            .iter()
+            .map(|c| Caster {
+                material: MaterialId(5),
+                ..*c
+            })
+            .collect();
+        let (groups, impostors) = switch_groups(vec![casters.clone(), masked], &switch, Vec3::ZERO);
+        assert_eq!(groups[0].1.len(), 1);
+        assert!(groups[1].1.is_empty());
+        assert_eq!(
+            groups[1].0.iter().map(|c| c.slot).collect::<Vec<_>>(),
+            vec![0, 1, 3]
+        );
+        // Solid: 2 (fading), 4 and 5; masked: 2, 4 and 5 at full, sorted by impostor.
+        assert_eq!(
+            impostors
+                .iter()
+                .map(|c| (c.impostor, c.entry))
+                .collect::<Vec<_>>(),
+            vec![
+                (b, draw_entry(2, 0, 10).unwrap()),
+                (b, 4),
+                (b, 2),
+                (b, 4),
+                (a, 5),
+                (a, 5)
+            ]
+        );
     }
 }
