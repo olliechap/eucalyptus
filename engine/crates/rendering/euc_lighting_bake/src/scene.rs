@@ -378,7 +378,7 @@ impl<'a> Reader<'a> {
     }
     /// A list length, refused above `max` or beyond what the rest of the bytes could hold at
     /// `each` bytes an entry, so a damaged count never allocates.
-    fn count(&mut self, max: u32, each: usize) -> Result<usize, BakeError> {
+    pub(crate) fn count(&mut self, max: u32, each: usize) -> Result<usize, BakeError> {
         let n = self.u32()?;
         let left = self.bytes.len() - self.at;
         if n > max || (n as usize).saturating_mul(each) > left {
