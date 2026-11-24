@@ -30,6 +30,9 @@
         // UI materials compile only with euc_ui's materials feature, which no workspace crate
         // turns on: a 2D client links no material system (MAT-18, KERN-16).
         (name: "clippy ui materials", step: Cargo(["clippy", "-p", "euc_ui", "--features", "materials", "--all-targets", "--", "-D", "warnings"])),
+        // The save store over world partition compiles only with euc_gameplay's world feature,
+        // which no workspace crate turns on: a 2D game links no partition (GAME-45).
+        (name: "clippy gameplay world saves", step: Cargo(["clippy", "-p", "euc_gameplay", "--features", "world", "--all-targets", "--", "-D", "warnings"])),
         // net-soak's process tests start the eucalyptus-session beside net-soak; `ci --affected`
         // may not test euc_engine_mcp, whose own tests are what build it (MCP-23).
         (name: "build the session child", step: Cargo(["build", "-p", "euc_engine_mcp", "--bin", "eucalyptus-session"])),
@@ -55,6 +58,8 @@
         (name: "test telemetry net", step: Cargo(["test", "-p", "euc_telemetry", "--features", "net", "--test", "net_adapters"])),
         // The same, tested: material quads drawn by their materials on an adapter (MAT-18).
         (name: "test ui materials", step: Cargo(["test", "-p", "euc_ui", "--features", "materials", "--test", "materials"])),
+        // The same, tested: cell deltas saved and loaded with a streamed world (GAME-45).
+        (name: "test gameplay world saves", step: Cargo(["test", "-p", "euc_gameplay", "--features", "world", "--test", "save_cells"])),
         (name: "determinism", step: Xtask(["determinism"])),
         // euc_memory's library tests under Miri on the nightly xtask pins, the virtual-memory tests
         // on its heap backend (MEM-15); then euc_kernel's scoped-job tests, whose jobs borrow

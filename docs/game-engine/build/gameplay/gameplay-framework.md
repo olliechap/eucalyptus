@@ -2129,7 +2129,7 @@ here too.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-13, GAME-43 | doing |
+| P4 | M | WPART-13, GAME-43 | review |
 
 **Goal.** A save of a streamed world holds what the player changed in each cell, and a load
 hands it back to world partition, which applies it as each cell streams in. The save side of
@@ -2261,6 +2261,53 @@ between the two keeps only the unplaced one global), `a_schema_4_save_is_refused
 path reads a clock or iterates a default-hasher container; the same play gives the same bytes.
 The store never blocks on the partition's lock. A refused load changes neither the world nor
 the partition.
+
+**Built (review).** As above. Provisional on: nothing (WPART-13 and GAME-43 are `done`).
+Choices made here:
+- **A hook in the core, the partition behind a feature.** `CellStore` is plain `euc_gameplay`
+  (it names no `euc_world` type); `save_world::PartitionCells` and the two free functions are
+  behind the `world` feature, an optional dependency one layer down. A 2D game links no
+  partition and an open-world game writes no glue. The free functions serve a game that holds
+  its partition some other way. No `layers.ron` change: L4 to L3 needs no peer edge.
+- **Cell content is saved in its cell.** The global tombstones leave out what a cell's delta
+  holds, and the pawns leave out persistent entities a live cell owns (new read-only
+  `Activation::owned_entities` in `euc_world`). Without the second rule a load into a fresh world
+  spawns such an entity bare before its cell streams in, and the cell then keeps the bare one
+  (a live guid wins) and loses the authored entity. A released entity is a pawn again.
+- **A streamed load is into a fresh partition.** The store hands the deltas over before the world
+  changes, and live cells refuse the load; the world, its tombstones and the partition are left
+  as they were. This is GAME-43's canonical load (fresh level, then restore) for a streamed
+  world. Loading in place into live cells would need an unload-everything step in world
+  partition; not built.
+- **The store never waits for the lock.** The saves system holds the world and the stream plugin
+  takes the partition first, so `PartitionCells` uses `try_lock`; a busy partition fails that
+  save or load with `SaveError::Cells` (in the single-threaded frame loop it is never busy).
+- **Schema 4 with a migration that changes nothing.** The JSON shape is the same; the meaning of
+  `global.tombstones` and `global.pawns` narrows, and a schema 3 build must refuse a file it
+  would load with destroyed cell content back. The migration checks the tombstones list is there.
+  A schema 3 list loads into `unplaced`, and each cell takes its own (tested with a schema 3
+  fixture across two cells, saved between them).
+- **Without a store** saves write `cells` empty as before, and a load that ignores cells warns.
+- **The bytes are not compressed** and `data` is still a JSON array of numbers inside the JSON
+  payload: the spec's zstd sections and binary payload are their own work.
+- **CI.** Two pre-merge steps (clippy, and `tests/save_cells.rs`) with the feature, which no
+  workspace crate turns on.
+
+Still open:
+- Person check: the save format: `SAVE_SCHEMA` 4 with `MIGRATE_CELL_TOMBSTONES` (3 to 4, payload
+  unchanged), `global.tombstones` without the guids cells hold, `global.pawns` without the
+  persistent entities live cells own, and `cells` filled with each cell's `euc_world::CellDelta`
+  bytes ascending by cell.
+- Person check: the new optional dependency `euc_gameplay` → `euc_world` behind the `world`
+  feature (a lower layer, so `layers.ron` is unchanged), and the two pre-merge CI steps.
+- A schema 3 save whose pawns include persistent cell content loads that entity bare, as before
+  this WP; no migration can tell cell content from other content.
+- Loading into a running streamed world (unload every cell, load, stream again) needs a reset in
+  world partition; until then a game loads into a fresh world and partition.
+- A released entity is saved as a bare pawn (guid, transform, movement, respawn point); one that
+  should come back whole is adopted by the cell it parks in.
+- Compression of the save (zstd through `euc_compress`) and the spec's background save of the
+  dirty set: not built.
 
 **Spec.** Gameplay-framework "Save/load in a streamed world"; world-partition "Done
 (persistence hooks, WPART-13)".
