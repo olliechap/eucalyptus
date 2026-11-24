@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [rendering/environment.md](../../modules/rendering/environment.md) |
-| Crates | `euc_env_render` (L3), `euc_env_water` (L3, shared; ENV-02); `euc_env_render_cook` is specified, not built |
+| Crates | `euc_env_render` (L3), `euc_env_water` (L3, shared; ENV-02), `euc_env_render_cook` (L3, tool; ENV-21) |
 | Level now | P2 stub: analytic sky, height fog, wind volume; the v1 atmosphere in review (ENV-03) |
 | Next level | settings (M1), v1 sky, clouds, fog and water queries (P4), v2 water and rain (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -54,10 +54,11 @@
 - The flat cloud layer (ENV-23): `r.env.cloud_mode = flat` draws no view's march; the cached
   layer beside ENV-22's table, marched a sixty-fourth a frame, is laid over sky pixels, and the
   shadow map is held and refreshed the same way.
+- Cooked cloud noise (ENV-21): `euc_env_render_cook` cooks the noise as a `CloudNoiseSet`
+  through the step cache; `set_cloud_noise` uploads it in place of the GPU bake.
 - Cloud goldens and the density view (ENV-25): six goldens on the software driver and the
   `cloud_density` view of `r.env.debug_view`.
-- **Missing:** cloud shadows on glass and translucent materials (ENV-26), the cooked cloud
-  noise (ENV-21), fly-through (ENV-24),
+- **Missing:** cloud shadows on glass and translucent materials (ENV-26), fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
   translucents, drawing water (ENV-07, ENV-08), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
@@ -2377,7 +2378,7 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-06 | doing |
+| P4 | M | ENV-06 | review |
 
 **Goal.** Split from ENV-16. The clouds' three noises (the shape noise, 128³; the detail noise,
 32³; the equalised coverage noise, 256²) become a cooked asset, `CloudNoiseSet`, made once by a
@@ -2476,8 +2477,6 @@ pub struct CloudNoiseStep;            // impl euc_ddc::CookStep
 pub struct CloudNoiseCooker<'a> { pub runner: &'a StepRunner }
 pub struct CloudNoiseCook { pub set: CloudNoiseSet, pub bytes: Vec<u8>, pub cache_hit: bool, pub verified: Option<bool> }
 impl CloudNoiseCooker<'_> { pub fn cook(&self, recipe: &CloudNoiseRecipe) -> Result<CloudNoiseCook, CloudNoiseCookError>; }
-/// The set's bytes made on `workers` threads, outside the cache (the step's body).
-pub fn cook_cloud_noise(recipe: &CloudNoiseRecipe, workers: usize) -> Result<Vec<u8>, String>;
 ```
 
 **Steps.**
@@ -2526,6 +2525,98 @@ client or server links depends on it. The step's bytes repeat across worker coun
 
 **Spec.** "Volumetric clouds"; "Data formats and schemas"; What to build 4; asset-pipeline's
 `Processor` (here a `CookStep`).
+
+**Built (review).** As above. `euc_env_render`: `noise_set.rs` (`CloudNoiseSet`,
+`CloudNoiseVolume`, `CloudNoiseError`, `CLOUD_NOISE_MAGIC`, `CLOUD_NOISE_VERSION`,
+`CLOUD_NOISE_GENERATOR_VERSION`); in `clouds.rs` the lattice tables (`Lattice`, `worley` and
+`perlin` read them; `worley_hashed` and `perlin_hashed` keep the definition), `cover_ranks`,
+`CloudTwin::with_noise`; in `clouds_gpu.rs` `CloudGpu::set_noise` (upload a set or bake);
+in `feature.rs` `EnvironmentHandle::set_cloud_noise`, `cloud_noise`, `cloud_noise_source`
+(`CloudNoiseSource`: none yet, baked, cooked) and `cloud_noise_textures`. The new crate
+`euc_env_render_cook`: `CLOUD_NOISE_STEP`, `CLOUD_NOISE_STEP_VERSION`, `CloudNoiseRecipe`
+(`engine`, `encode`, `decode`, `check`), `CloudNoiseStep`, `CloudNoiseCooker` (`cook`, `key`),
+`CloudNoiseCook`, `CloudNoiseCookError`; `bench_cloud_noise_cook`. `layers.ron`: the crate at
+L3 and the peer edge to `euc_env_render`. The module's budget table gains the cook's row
+(≤ 2 s, hard 4 s, four workers, a cache miss); `budgets-sync --write` added its baseline to
+`verify/baselines/reference/euc_env_render.json`, where the module's baselines are filed (the
+sync files a module's rows under its first crate, so the new crate has no file of its own).
+
+Provisional on: ENV-06 (review), and the module owner's review of the choices below.
+
+Choices:
+- **What the cooked noise is.** The CPU noise the twin always read, stored as the GPU stores
+  it, not a new noise. So with the set the GPU samples exactly the twin's texels, and against
+  the bake it differs only where the GPU's float rounding put a texel on the other 8-bit step:
+  on lavapipe 25 of the shape noise's 4,194,304 channel samples and 1 of the detail noise's
+  32,768; the coverage noise was always made on the CPU and is the same bits. The view march's
+  image in the twin test's scene (two layers, drift) was the bake's bit for bit; the shadow map
+  moved by at most 0.0008. Against the twin reading the same set the march is within 0.0037 in
+  transmittance and 0.55% in light, the shadow map within 0.0104 (ENV-06's bounds are 0.03, 6%
+  and 0.02).
+- **The bake stays the default.** A game opts in with `set_cloud_noise`; without a set nothing
+  changes, bit for bit (every ENV-06 to ENV-25 test, the six goldens included, passes unchanged).
+  The bake is also the fallback when a set is dropped. Making the set at run time on the CPU
+  would cost about a second on four cores (14 s on one in a debug build), so the runtime does
+  not do it; the cook does it once.
+- **A compact format of what the clouds read.** Shape as `RG8` (two channels: the Perlin-Worley
+  mix and the Worley fbm), detail as `R8`, coverage as `u16` ranks (`(v + ½) / 65536` is exact
+  for the equalised 256² noise): 4.3 MB, against the spec's "128³ RGBA8 base + 32³ RGB8 detail"
+  (8.4 MB). A set with more channels (a game's RGBA Nubis noise) is accepted and the extra
+  channels dropped; fewer is the spec's `InvalidCloudNoise` (`CloudNoiseError::MissingChannels`).
+  Sizes are recorded but must be the engine's (128, 32, 256), since the shaders and the twin
+  assume them; another version or trailing bytes are refused. The GPU textures stay as the bake
+  makes them (`Rgba8Unorm` with `b = 0, a = 1`, coverage in `Rgba32Float`), so the shaders did
+  not change.
+- **A cook step, not a `Processor`.** The asset pipeline's reflected `Processor` registry is not
+  built; other modules' bakes (WPART-19, TERR-23, GEOM-14) are `euc_ddc::CookStep`s on
+  `Cooker::step_runner`, and so is this one. Its one input is the recipe (the noise's version and
+  the sizes), so a change to the noise (`CLOUD_NOISE_GENERATOR_VERSION`) or to the step's output
+  (`CLOUD_NOISE_STEP_VERSION`) makes the set again and nothing else does. It is `Strict`: only
+  `f32` add, subtract, multiply, divide, floor and square root (each correctly rounded, no fused
+  multiply-add) and integer hashing; z slices go through `par_map` and are joined in order.
+- **Lattice tables.** Hashing 27 neighbours of every texel at every octave made the 128³ set
+  take minutes in a debug build; the noise now reads each octave's feature points and gradient
+  hashes from tables built once, with the same arithmetic on the same values, so every texel
+  keeps its bits (`the_lattice_tables_give_the_hashed_noise`; the twin and the goldens are
+  unchanged). The GPU bake still hashes, as before.
+- **The runtime takes a decoded set.** There is no runtime `AssetRef` to resolve yet, so a game
+  reads the cooked bytes (from its package or the cache), decodes them and hands the `Arc` to the
+  handle. One set serves every layer; the spec's per-layer `CloudLayer::noise` is not built.
+- **A change of noise re-marches what holds it.** The cloudy sky table is marched whole and the
+  flat mode's held shadow map anew; a view's temporal history reaches the new noise within its
+  16 frames, as a weather change does.
+- **Tool side.** `euc_env_render_cook` is `side = "tool"`, `ships = false`; nothing a client or
+  server links depends on it (`check-deps`, `check-server`). It denies the determinism lints.
+
+Tests: `noise_set.rs` `a_set_round_trips`, `decode_refuses_what_encode_cannot_write`,
+`extra_channels_are_dropped`, `the_procedural_texels_are_the_noise_as_the_gpu_stores_it`;
+`clouds.rs` `the_lattice_tables_give_the_hashed_noise`; `euc_env_render_cook`
+`a_recipe_round_trips_and_only_the_engines_is_made`, `tests/cook.rs`
+`the_cooked_set_is_the_procedural_set_on_any_worker_count` (four workers with a 100%
+double-cook, two workers into another cache, one worker as a cache hit: the same bytes, and those
+of `CloudNoiseSet::procedural().encode()`), `a_recipe_this_build_cannot_make_is_refused`.
+`tests/clouds.rs` (lavapipe): `the_cooked_noise_is_the_bake` (also: the textures hold the set's
+texels exactly once given, the cloudy sky table is marched whole again, the same set again
+uploads and marches nothing, and the set dropped bakes the first bake's bytes again),
+`cooked_noise_gives_the_twins_clouds`, and, with no GPU, `the_twin_with_the_procedural_set_is_the_twin`
+(8,000 densities and column covers bit for bit). `bench_cloud_noise_cook`: a median of 1.00 s
+over 15 cooks on four workers of the 4-core container, optimised.
+
+Still open:
+- Per-layer noise sets (`CloudLayer::noise` in the spec's sketch) and other sizes; both need the
+  shaders to take more textures or sizes as uniforms.
+- A runtime asset reference (`AssetRef<CloudNoiseSet>`) and the set in a game's package: the
+  packaging and asset modules have no runtime asset handle for a renderer feature yet. A
+  `eucalyptus-cook` subcommand for the set is not built either; a project calls the cooker.
+- The bake could be dropped once games ship the cooked set; it is kept as the fallback.
+- Person check: `layers.ron` (protected): the new crate at L3 and the edge
+  `euc_env_render_cook` → `euc_env_render`.
+- Person check: the new baseline row in `verify/baselines/reference/euc_env_render.json`
+  (`bench_cloud_noise_cook`, ≤ 2 s, hard 4 s) and its run on the reference runner; the 1.0 s
+  above is this container's.
+- Person check: a run on real GPU hardware: the one-step texels counted above are lavapipe's;
+  another driver's bake may round other texels, while the cooked set is the same everywhere.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### ENV-22 Clouds in the sky light
 
