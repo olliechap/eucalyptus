@@ -307,7 +307,10 @@ impl<S: HeadlessSession> BotWorld for SessionWorld<S> {
         #[allow(clippy::disallowed_methods)]
         let started = Instant::now();
         let stepped = self.session.step(1).map_err(|e| e.to_string())?;
-        self.tick_ms = started.elapsed().as_secs_f64() * 1e3;
+        // The same wall-time measurement.
+        #[allow(clippy::disallowed_methods)]
+        let tick_ms = started.elapsed().as_secs_f64() * 1e3;
+        self.tick_ms = tick_ms;
         self.tick = stepped.tick;
         self.refresh().map_err(|e| e.to_string())
     }

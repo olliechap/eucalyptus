@@ -240,6 +240,8 @@ impl SessionsService {
 
 fn random_u64() -> Result<u64, Status> {
     let mut bytes = [0u8; 8];
+    // Ids and keys are secret randomness by design; a service has no tick.
+    #[allow(clippy::disallowed_methods)]
     getrandom::fill(&mut bytes).map_err(|_| Status::internal("internal error"))?;
     Ok(u64::from_le_bytes(bytes))
 }
@@ -385,6 +387,8 @@ impl Sessions for SessionsService {
         let caller = caller(&request)?;
         let mode = ModeId(request.get_ref().mode);
         let mut id = [0u8; 16];
+        // Ids and keys are secret randomness by design; a service has no tick.
+        #[allow(clippy::disallowed_methods)]
         getrandom::fill(&mut id).map_err(|_| Status::internal("internal error"))?;
         let id = SessionId(u128::from_le_bytes(id));
         let now_s = self.clock.now_s();

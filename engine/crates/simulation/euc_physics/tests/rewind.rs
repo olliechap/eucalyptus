@@ -1085,6 +1085,8 @@ fn rays_16_bench(name: &str, walls: usize) {
         std::hint::black_box(hits);
         // The first run warms up.
         if sample > 0 {
+            // A wall-time measurement of the rewind work, outside the simulation.
+            #[allow(clippy::disallowed_methods)]
             samples.push(started.elapsed().as_secs_f64() * 1000.0);
         }
     }
@@ -1130,6 +1132,8 @@ fn bench_rewind_interval_320() {
         #[allow(clippy::disallowed_methods)]
         let started = std::time::Instant::now();
         let view = rewind.view_at(&live, t).unwrap();
+        // The same measurement.
+        #[allow(clippy::disallowed_methods)]
         let elapsed = started.elapsed().as_secs_f64() * 1e6;
         std::hint::black_box(view.collider_count());
         if sample > 0 {

@@ -41,6 +41,8 @@ fn tick(world: &mut FixtureMap, bot: &mut dyn PlaytestBot) -> f64 {
     #[allow(clippy::disallowed_methods)]
     let started = Instant::now();
     let frame = std::hint::black_box(bot.act(&obs, tick));
+    // The same wall-time measurement.
+    #[allow(clippy::disallowed_methods)]
     let us = started.elapsed().as_secs_f64() * 1e6;
     if bot.wants_snapshot()
         && let Some(id) = world.snapshot()

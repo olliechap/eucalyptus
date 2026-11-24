@@ -1113,6 +1113,8 @@ fn server_hitscan_view(
     if let (Some(started), true) = (timed, view.is_some())
         && let Some(timings) = world.resource_mut::<crate::hitreg::RewindTimings>()
     {
+        // A tools-only wall-time measurement of the rewind; it never steers the simulation.
+        #[allow(clippy::disallowed_methods)]
         timings.push(started.elapsed().as_nanos() as u64);
     }
     // The cover rule, for a shot rewound further than the grace (NETC-07).

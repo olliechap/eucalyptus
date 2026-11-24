@@ -526,6 +526,8 @@ fn run(scene: &mut Scene, ticks: u64) -> Run {
         #[allow(clippy::disallowed_methods)]
         let started = Instant::now();
         scene.server.step_frames(1, DT);
+        // The same wall-time measurement.
+        #[allow(clippy::disallowed_methods)]
         out.frame_ns.push(started.elapsed().as_nanos() as u64);
         let per = scene.frames_per_tick.max(1);
         for c in &mut scene.clients {

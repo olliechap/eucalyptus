@@ -694,6 +694,8 @@ fn bench_visibility_16() {
         let start = std::time::Instant::now();
         r.policy
             .filter(&view, &r.world, &mut cands, &mut out, &mut r.state);
+        // The same wall-time measurement.
+        #[allow(clippy::disallowed_methods)]
         times.push(start.elapsed().as_secs_f64() * 1000.0);
         std::hint::black_box(&out);
     }

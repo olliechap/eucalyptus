@@ -16,6 +16,8 @@ struct Key(ed25519_dalek::SigningKey);
 impl Key {
     fn new() -> Self {
         let mut seed = [0u8; 32];
+        // A test key: real randomness, never on the tick.
+        #[allow(clippy::disallowed_methods)]
         getrandom::fill(&mut seed).unwrap();
         Self(ed25519_dalek::SigningKey::from_bytes(&seed))
     }

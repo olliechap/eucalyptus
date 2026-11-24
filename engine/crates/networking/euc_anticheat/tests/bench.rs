@@ -270,12 +270,18 @@ fn bench_server_tick_150() {
         #[allow(clippy::disallowed_methods)]
         let start = std::time::Instant::now();
         live.poll();
+        // The same wall-time measurement.
+        #[allow(clippy::disallowed_methods)]
         let polled = start.elapsed().as_secs_f64() * 1000.0;
         f.receive(Some(&live.arrivals), flood);
         #[allow(clippy::disallowed_methods)]
         let mid = std::time::Instant::now();
         f.anticheat();
+        // The same wall-time measurement.
+        #[allow(clippy::disallowed_methods)]
         let ac = mid.elapsed().as_secs_f64() * 1000.0;
+        // The same wall-time measurement.
+        #[allow(clippy::disallowed_methods)]
         let whole = start.elapsed().as_secs_f64() * 1000.0;
         live.finish();
         if flood {
@@ -546,7 +552,10 @@ mod udp {
                 if seen >= self.sent {
                     break false;
                 }
-                if start.elapsed() > Duration::from_millis(50) {
+                // A wall-clock wait for loopback packets, outside the simulation.
+                #[allow(clippy::disallowed_methods)]
+                let waited = start.elapsed() > Duration::from_millis(50);
+                if waited {
                     break true;
                 }
                 std::thread::yield_now();
@@ -729,6 +738,8 @@ fn bench_server_tick_150_udp() {
         }
         f.receive(Some(&arrivals), kind == 1);
         f.anticheat();
+        // The same wall-time measurement.
+        #[allow(clippy::disallowed_methods)]
         let whole = start.elapsed().as_secs_f64() * 1000.0;
         drained[kind] += net.server.counters().datagrams_received - read_before;
         for (stage, (after, before)) in net.stages().into_iter().zip(stages_before).enumerate() {
@@ -955,6 +966,8 @@ fn bench_motion(players: usize, budget_ms: f64, row: &str) {
         #[allow(clippy::disallowed_methods)]
         let start = std::time::Instant::now();
         m.anticheat();
+        // The same wall-time measurement.
+        #[allow(clippy::disallowed_methods)]
         times.push(start.elapsed().as_secs_f64() * 1000.0);
     }
     times.sort_by(f64::total_cmp);

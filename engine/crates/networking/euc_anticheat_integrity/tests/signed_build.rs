@@ -254,6 +254,8 @@ fn hash_time_of_a_large_package() {
         #[allow(clippy::disallowed_methods)]
         let start = std::time::Instant::now();
         let build = SignedBuild::from_files(&root.join("game.exe"), &root, &manifest).unwrap();
+        // The same file-IO measurement.
+        #[allow(clippy::disallowed_methods)]
         times.push(start.elapsed());
         assert!(build.missing_modules().is_empty());
     }

@@ -553,6 +553,8 @@ fn bench_cover_rule_16() {
         }
         std::hint::black_box(covered);
         if sample > 0 {
+            // A wall-time measurement of the rewind work, outside the simulation.
+            #[allow(clippy::disallowed_methods)]
             samples.push(started.elapsed().as_secs_f64() * 1000.0);
             rays.push(views.rays() as f64);
         }

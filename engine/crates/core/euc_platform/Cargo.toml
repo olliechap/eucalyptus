@@ -76,7 +76,8 @@ libc = { workspace = true }
 unsafe_code = "allow"
 
 [lints.clippy]
-# This crate owns real time (clocks, timers, network and profiling timestamps), so the
-# determinism lints in clippy.toml do not apply to it.
+# This crate owns real time (clocks, timers, network and profiling timestamps), so the clock
+# and randomness lints in clippy.toml do not apply to it. Its maps and sets are still checked:
+# a lookup-only one takes a local allow (BUILD-22).
 disallowed_methods = "allow"
-disallowed_types = "allow"
+disallowed_types = "deny"
