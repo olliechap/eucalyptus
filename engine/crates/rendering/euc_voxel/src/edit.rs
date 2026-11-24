@@ -51,8 +51,8 @@ const TAG_RECT: u8 = 2;
 const TAG_DISC: u8 = 3;
 const OP_SET: u8 = 1;
 const OP_RAISE: u8 = 2;
-/// The fewest bytes one edit takes: a pixel set to a hole.
-const MIN_EDIT_BYTES: usize = 1 + 8 + 1 + 1 + 2;
+/// The fewest bytes one edit takes: a pixel raised.
+const MIN_EDIT_BYTES: usize = 1 + 8 + 1 + 2;
 
 impl VoxelEdit {
     /// Sets one pixel.
