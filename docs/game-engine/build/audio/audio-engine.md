@@ -171,7 +171,8 @@ doors and interiors.
 | P5 | L | AUD-07 | todo |
 
 **Scope.** `MusicState` with bar-quantised transitions, reverb zones, baked probe descriptors, a native
-`AudioDevice` on platform. Gate: bar-quantised transition test.
+`AudioDevice` on platform. Gate: bar-quantised transition test. Mix snapshots bring the
+`audio_snapshot` tool (`{asset, blend_ms}`, `world.write`) that AUD-18 left for them.
 
 **Spec.** Task slicing step 11; Evolution path v2.
 
@@ -478,7 +479,7 @@ checked against `MAX_ALLOCATION`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | AUD-04, AUD-11 | todo |
+| P4 | S | AUD-04, AUD-11 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the AUD-04 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C1). What to build item 21
 asks for setting parameters, golden audio compare and mix snapshots, and no WP owns them: add
@@ -490,6 +491,27 @@ the built `audio_*` names, the `ms` input and the capture directory.
 tools.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (Agent surface).
+
+**Built (review).** In `euc_audio`'s `AudioSurface` (`tools` feature) and `capture.rs`; `euc_engine_mcp` is unchanged apart from its doc table, and `catalogue.json` is regenerated.
+
+- `audio_stop {instance, fade_ms?}` and `audio_set_param {param, value, instance?, interp_ms?}` (`world.write`) call `AudioEngine::stop`, `set_param` and `set_global_param_over`. An instance that has ended or never played is `not_found`, since the engine's own calls ignore it silently and an agent would not learn its call did nothing. Milliseconds are capped at 65,535, the engine's `u16`.
+- `audio_golden_compare {wav, golden, tolerance_db?}` reads two project WAVs (no `..`, at most 24 MiB each) and compares them with the new library function `compare_pcm`, so a game's own tests can use the same compare without the tool. `match` is true only for the same rate, channels and length with every sample equal (the module spec's "bit-compare on the same platform"); it also returns `same_format`, `differing_samples`, `first_difference_frame` and `_ms`, `peak_db_error` and `rms_db_error` (null when identical), and `within_tolerance` when `tolerance_db` is given.
+- `audio_golden_compare` needs `asset.read`, not the spec's `world.read`: it reads project files and touches no engine, as the `asset_*` reads do.
+- `audio_mix` calls `update` after its render, so voices that ended in it are gone from the stats it returns and from a following `audio_list` or `audio_stop`. Before this a voice's end showed one call late. The mix is the same samples.
+- The module spec's Agent surface table now lists the nine built `audio_*` tools with their real inputs (`ms`, `bank`, project-relative paths) and outputs, the capture directory, and what is not served.
+
+Tests: `stop_and_set_param` (an instance parameter bound to volume takes the voice to -60 dB and back over a ramp, a global parameter reaches an instance without its own, a faded stop ends the voice, ended and unknown instances and an over-long fade are refused), `golden_compare_matches_a_capture` (a capture against its copy matches; one sample 512 LSB off gives frame 100, -36 dB, within -30 dB and not -60 dB; a different length and a non-WAV are refused or never match; `..` is refused), `readers_cannot_post_or_capture` (every write tool and the compare are `permission_denied` for a `world.read` grant), `compare_pcm_reports_differences`, and the engine MCP contract and catalogue tests over the new tools.
+
+Provisional on: AUD-08 making mix snapshots before `audio_snapshot` is added (now in AUD-08's scope).
+
+Still open:
+- `audio_snapshot`, with AUD-08.
+- Posting in 3D at an emitter position or at a tick, and reaching the engine of a running session or game rather than the server's own: neither is asked for by this WP.
+- `audio_invariants` from the spec's table footnote is not served.
+
+Person check:
+- `audio_golden_compare` needs `asset.read` rather than the spec's `world.read`.
+- `audio_stop` and `audio_set_param` refuse an ended instance (`not_found`) where the engine ignores it.
 
 ## Module rules for implementers
 
