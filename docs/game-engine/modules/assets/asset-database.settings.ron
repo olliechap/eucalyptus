@@ -59,6 +59,24 @@
             live: true,
             spec: "Data formats and schemas",
         ),
+        (
+            // ADB-06: `content.duplicate` reports a source whose bytes another, older source
+            // already has. Error makes a cook stop on one.
+            key: "assetdb.duplicate_severity",
+            name: "Duplicate sources",
+            help: "How a source whose bytes are the same as an older source's is reported. Error stops a cook until the copy is removed.",
+            section: "Validation",
+            kind: Choice([
+                (value: "info", name: "Note"),
+                (value: "warning", name: "Warning"),
+                (value: "error", name: "Error"),
+            ]),
+            default: "warning",
+            scope: Project,
+            phase: 4,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
     ],
     rules: [],
 )

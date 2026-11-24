@@ -219,7 +219,80 @@ pub fn builtin_rules() -> Vec<Box<dyn ValidationRule>> {
         Box::new(ConsentRequired),
         Box::new(BudgetRule),
         Box::new(DevOnlyReferences),
+        Box::new(DuplicateContent),
     ]
+}
+
+/// The engine's budget classes for generated props and foliage (ADB-06). An asset whose
+/// `.meta` names one of them (`budget: Some("foliage.tree")`) is checked against it when the
+/// project's `assetdb/budget_profiles.ron` has no profile of that name; a project profile of
+/// the same name replaces it. They select nothing by themselves (no types, no paths). Limits
+/// are per mesh (`triangles`, `vertices`) and per texture (`texture_px`), at warning
+/// severity, so an over-budget asset in a batch is reported, not refused; a project that
+/// wants a cook to stop copies the class and raises its severity.
+pub fn builtin_budget_profiles() -> Vec<BudgetProfile> {
+    // (name, triangles, vertices, texture_px)
+    const CLASSES: [(&str, f64, f64, f64); 7] = [
+        ("prop.small", 5_000.0, 7_500.0, 1024.0),
+        ("prop.medium", 20_000.0, 30_000.0, 2048.0),
+        ("prop.large", 60_000.0, 90_000.0, 4096.0),
+        ("foliage.tree", 30_000.0, 45_000.0, 2048.0),
+        ("foliage.bush", 6_000.0, 9_000.0, 1024.0),
+        ("foliage.rock", 4_000.0, 6_000.0, 1024.0),
+        ("foliage.ground_cover", 600.0, 900.0, 512.0),
+    ];
+    CLASSES
+        .iter()
+        .map(|&(name, triangles, vertices, texture_px)| BudgetProfile {
+            name: name.to_string(),
+            asset_types: Vec::new(),
+            paths: Vec::new(),
+            limits: vec![
+                (crate::metrics::TRIANGLES.to_string(), triangles),
+                (crate::metrics::VERTICES.to_string(), vertices),
+                (crate::metrics::TEXTURE_PX.to_string(), texture_px),
+            ],
+            severity: Severity::Warning,
+        })
+        .collect()
+}
+
+static BUILTIN_BUDGETS: std::sync::LazyLock<Vec<BudgetProfile>> =
+    std::sync::LazyLock::new(builtin_budget_profiles);
+
+/// `content.duplicate`: a source whose bytes are the same as an older source's (ADB-06), at
+/// the severity `assetdb.duplicate_severity` sets. The oldest of a group (the first id, see
+/// [`AssetDb::duplicates`]) is not reported; each other one names it. Delete the copy and
+/// point its referrers at the one kept.
+pub struct DuplicateContent;
+
+impl ValidationRule for DuplicateContent {
+    fn id(&self) -> &'static str {
+        "content.duplicate"
+    }
+    fn triggers(&self) -> TriggerMask {
+        TriggerMask::ALL
+    }
+    fn check(&self, ctx: &ValidationCtx<'_>, record: &AssetRecord) -> Vec<ValidationResult> {
+        if record.parent.is_some() {
+            return Vec::new();
+        }
+        let others = ctx.db.same_bytes(record.id);
+        match others.first() {
+            Some(kept) if *kept < record.id => vec![ValidationResult::new(
+                record.id,
+                self.id(),
+                ctx.db.settings().duplicate_severity,
+                format!(
+                    "the same bytes as {} ({} cop{} in all); keep that one and point this file's referrers at it",
+                    ctx.db.display_path(*kept),
+                    others.len() + 1,
+                    if others.len() + 1 == 1 { "y" } else { "ies" },
+                ),
+            )],
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// `deps.missing`: an edge to an asset the database does not know.
@@ -507,7 +580,11 @@ impl ValidationRule for BudgetRule {
             .or_else(|| ctx.source_of(record).budget.clone());
         let profiles = ctx.db.budget_profiles();
         let applicable: Vec<&BudgetProfile> = match &named {
-            Some(name) => match profiles.iter().find(|profile| &profile.name == name) {
+            Some(name) => match profiles
+                .iter()
+                .find(|profile| &profile.name == name)
+                .or_else(|| BUILTIN_BUDGETS.iter().find(|profile| &profile.name == name))
+            {
                 Some(profile)
                     if profile.asset_types.is_empty()
                         || profile.asset_types.contains(&record.type_id) =>
