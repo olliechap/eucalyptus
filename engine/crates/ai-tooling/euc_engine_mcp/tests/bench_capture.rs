@@ -12,7 +12,9 @@ use euc_rhi::Device;
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_capture_1080p() {
-    let Ok(device) = Device::headless() else {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut renderer = Renderer::new(&device, RendererDesc::default()).expect("renderer");

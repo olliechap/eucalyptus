@@ -1,0 +1,33 @@
+[package]
+name = "euc_lighting_bake"
+description = "The lighting module's bake side: a deterministic CPU path tracer that bakes L2 SH probe volumes as a cached cook step (LGT-07), and later lightmaps. Tools and the cook farm link it; a game never does."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "tool"
+ships = false
+
+[dependencies]
+# Each bake is a cached, double-cook-checked cook step (asset pipeline's step harness, APIPE-09).
+euc_ddc = { workspace = true }
+# The probe volume format the runtime reads (`ProbeVolume`, `ShL2`); lighting spec, Crate(s).
+euc_lighting = { workspace = true }
+euc_math = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The goldens compare bakes with the path-traced reference (LGT-03), which only tests turn on.
+euc_lighting = { workspace = true, features = ["reference"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Bake output is deterministic: the same bytes on every machine and worker count, so no wall
+# clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

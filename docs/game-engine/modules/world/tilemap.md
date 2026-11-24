@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-19 |
 | Author | Claude Opus 5.5 |
-| Last updated | 2026-11-07 |
+| Last updated | 2026-11-24 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -34,7 +34,9 @@
 
 **Done (draw-in, ragged edges and chunk windows, TILE-11 and TILE-12, done).** `ExploreMask::set_draw_in(Some(rate))` makes reveals raise targets that shown values rise toward through `advance(dt)`, with fractions carried; `set_edge_noise` moves reveal distances by world-space value noise so the rim is ragged. `take_chunk` and `insert_chunk` move a chunk out of the mask and back, keeping reveals made meanwhile. `StreamedGrid` (`stream.rs`) lists the square regions to load within one radius (nearest first) and unload beyond a larger one, for endless maps whose regions the game generates and adds with `CollisionWorld::insert_chunk`.
 
-**Still to do.** Object layers, Tiled (`.tmx`/`.tmj`) and LDtk import in the asset pipeline, autotiling rules, collision shapes per tile beyond cell classes and blockers, a chunked layer for drawing maps larger than memory (v2), an agent surface (`tilemap_*` tools to read and paint layers), and a tile painting tool in the world editor.
+**Built (object layers, TILE-02, review).** `TileMap::objects` holds `ObjectLayer`s (named, ordered like tile layers) of `MapObject`s: an id unique across the map, a name, the game's kind, an anchor in map pixels, a rotation (radians from +x toward +y about the anchor) and an `ObjectShape` (`Point`, `Rect`, `Polygon`; non-exhaustive), with `properties` of `PropertyValue`s (bool, int, float, text, another object's id). Placement follows Tiled: a rectangle extends right and down from its anchor, a polygon's points are offsets from it. Lookups by id, name and kind; `next_object_id`; `contains` (even-odd, edges inside, in the object's own frame), `outline` and `bounds`; `ObjectLayer::objects_at`. `TileMap::validate` checks every object (finite values, simple polygons of non-zero area, no solid points or flat solid rectangles) and that ids are unique. Objects marked `solid` become blockers through `TileMap::add_solids(world, ObjectPlacement)`, all or nothing: a rectangle as one oriented box, a polygon as convex pieces (`convex_pieces`: ear clipping and Hertel–Mehlhorn merging, pieces of at most 8 points, polygons of at most 256), returned as `ObjectBlockers` by object id so one object's blockers can be removed together. `CollisionWorld` takes convex polygons (`ConvexBlocker`, `add_convex`, `move_convex`) beside its boxes, in the same slots, index and tie rules; a world of boxes only gives the same results as before. `blocks_rays` false makes a solid that sight passes through. Maps saved without objects read back.
+
+**Still to do.** Tiled (`.tmx`/`.tmj`) and LDtk import in the asset pipeline, autotiling rules, collision shapes per tile beyond cell classes and blockers, a chunked layer for drawing maps larger than memory (v2), an agent surface (`tilemap_*` tools to read and paint layers), and a tile painting tool in the world editor.
 
 ## Purpose and scope
 
@@ -62,7 +64,7 @@ Tilemaps are the world format of 2D games: a grid of small images from one sheet
 1. `TileSet` with flags and animations, versioned RON, validated on load. Built.
 2. `Metatiles` and `TileLayer::from_metatiles`. Built.
 3. `TileLayer` and `TilePattern` visibility queries. Built.
-4. Multi-layer maps with draw order and parallax; object layers.
+4. Multi-layer maps with draw order and parallax; object layers, solid ones fed to the collision world as blockers. Built (TILE-01, done; TILE-02, review).
 5. Tiled and LDtk import into these types, in the asset pipeline.
 6. A chunked layer for streamed maps (v2).
 7. The agent surface and a world-editor paint tool.
@@ -97,6 +99,28 @@ impl TileLayer {
     pub fn get(&self, col: i32, row: i32) -> Option<TileId>;
     pub fn visible(&self, set: &TileSet, view: PixelRect, origin: (i32, i32), tick: u64) -> Vec<TileDraw>;
 }
+
+// Object layers (TILE-02). Map pixels; anchors and rotation as in Tiled.
+pub type ObjectId = u32;
+#[non_exhaustive]
+pub enum ObjectShape { Point, Rect { width: f32, height: f32 }, Polygon { points: Vec<(f32, f32)> } }
+pub enum PropertyValue { Bool(bool), Int(i64), Float(f64), Text(String), Object(ObjectId) }
+pub struct MapObject {
+    pub id: ObjectId, pub name: String, pub kind: String, pub x: f32, pub y: f32,
+    pub rotation: f32, pub shape: ObjectShape, pub solid: bool, pub blocks_rays: bool,
+    pub properties: BTreeMap<String, PropertyValue>,
+}
+pub struct ObjectLayer { pub name: String, pub order: i16, pub objects: Vec<MapObject> }
+impl TileMap {
+    pub fn object(&self, id: ObjectId) -> Option<&MapObject>;
+    pub fn objects_of_kind<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a MapObject> + 'a;
+    pub fn validate(&self) -> Result<(), TilemapError>;
+    pub fn add_solids(&self, world: &mut CollisionWorld, place: ObjectPlacement)
+        -> Result<ObjectBlockers, TilemapError>;
+}
+pub struct ConvexBlocker { /* up to MAX_CONVEX_POINTS (8) points */ pub blocks_rays: bool }
+impl CollisionWorld { pub fn add_convex(&mut self, blocker: ConvexBlocker) -> BlockerId; }
+pub fn convex_pieces(points: &[Vec2]) -> Result<Vec<Vec<Vec2>>, TilemapError>;
 ```
 
 ## Performance budgets

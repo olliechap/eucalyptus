@@ -126,7 +126,7 @@ impl Rig {
 
     /// With `env_first`, the environment is added before lighting, the wrong way round.
     fn build(blackout: bool, lighting: Option<LightingFeature>, env_first: bool) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let mut env = EnvironmentFeature::new();
         let handle = env.handle();
@@ -570,7 +570,7 @@ fn fog_settings_cap_distance_and_density_and_show_fog_views() {
 fn wind_volume_texture_matches_cpu() {
     use euc_env_render::{WindTexture, WindVolume};
     use euc_weather::WindField;
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let field = WindField::default();

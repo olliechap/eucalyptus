@@ -265,6 +265,8 @@ fn corridor_repairs_after_swap() {
 #[test]
 #[ignore = "bench: cargo test -p euc_nav_build --release --test dynamic -- --ignored bench_tilecache_carve"]
 fn bench_tilecache_carve() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     // One obstacle moved each sample: two 16 m tiles at 0.2 m voxels carved and swapped.
     let (mut cache, mut mesh) = cache();
     let id = cache.add_obstacle(crate_at(16.0, 8.0));

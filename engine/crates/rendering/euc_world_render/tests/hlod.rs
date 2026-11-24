@@ -213,7 +213,7 @@ struct Rig {
 }
 
 fn rig() -> Option<Rig> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let impostors = Impostors::new();
     let proxies = HlodProxies::new(impostors.clone());

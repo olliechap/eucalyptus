@@ -41,7 +41,7 @@ fn rotation(next: &mut impl FnMut() -> f64) -> Quat {
 }
 
 fn scene(max: u32) -> Option<(Device, GpuScene, GeometryId)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut scene = GpuScene::new(&device, max).ok()?;
     let mesh = scene
         .meshes_mut()
@@ -662,7 +662,7 @@ fn picture(device: &Device, r: &mut Renderer) -> Vec<u8> {
 }
 
 fn renderer(compact: bool) -> Option<(Device, Renderer)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let desc = RendererDesc {
         settings: RendererSettings {
             compact_static: compact,

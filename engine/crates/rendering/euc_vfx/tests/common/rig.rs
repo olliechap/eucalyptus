@@ -231,7 +231,7 @@ pub struct Rig {
 impl Rig {
     /// Materials, `extra`, VFX, then the capture; the camera of the lit golden.
     pub fn new(extra: Vec<Box<dyn RenderFeature>>) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let runtime = MaterialRuntime::new(&device, MaterialSettings::default())
             .expect("materials")

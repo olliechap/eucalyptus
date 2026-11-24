@@ -27,13 +27,7 @@ const MAX_OCCLUSION: f64 = 0.005;
 const MAX_SAME_INPUT_COLOUR: f64 = 0.001;
 
 fn device() -> Option<Device> {
-    match Device::headless() {
-        Ok(d) => Some(d),
-        Err(e) => {
-            eprintln!("euc_iso GPU pass test skipped: no GPU adapter ({e})");
-            None
-        }
-    }
+    Device::headless_for_test()
 }
 
 struct Gpu {

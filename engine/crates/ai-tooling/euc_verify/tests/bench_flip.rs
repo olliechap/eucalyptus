@@ -31,6 +31,8 @@ fn frame(seed: u64) -> Image {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_flip() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let reference = frame(1);
     let test = frame(2);
     euc_verify_harness::bench::measure("euc_verify::bench_flip", || {

@@ -20,7 +20,7 @@ fn setup() -> Option<(Renderer, CullStatsReader)> {
 }
 
 fn setup_with(culling: CullingFeature) -> Option<(Renderer, CullStatsReader)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let stats = culling.stats();
     r.add_feature(Box::new(culling)).unwrap();

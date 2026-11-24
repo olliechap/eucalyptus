@@ -105,7 +105,7 @@ fn rig_with(
     configure: impl FnOnce(ImpostorFeature) -> ImpostorFeature,
     culling: bool,
 ) -> Option<(Rig, ImpostorStatsReader)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     if culling {
         r.add_feature(Box::new(CullingFeature::new())).unwrap();
@@ -566,7 +566,7 @@ impl RenderFeature for TwinFeature {
 /// layouts and two grid sizes, away from the grid lines where rounding may pick either side.
 #[test]
 fn the_shader_picks_the_frames_its_cpu_twin_picks() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
@@ -1201,7 +1201,7 @@ fn switch_rig() -> Option<(Rig, CullStatsReader, InstanceCulling)> {
 
 /// [`switch_rig`] with a cross-fade band of `band_m` (GEOM-25); 0 is GEOM-24's hard switch.
 fn switch_rig_with_band(band_m: f32) -> Option<(Rig, CullStatsReader, InstanceCulling)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     if !device.caps().gpu_driven() {
         return None;
     }
@@ -1602,7 +1602,7 @@ fn switch_rig_on(
     InstanceCulling,
     euc_geometry::VisReader,
 )> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     if !device.caps().gpu_driven() {
         return None;
     }

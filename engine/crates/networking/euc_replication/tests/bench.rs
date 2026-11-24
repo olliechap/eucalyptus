@@ -100,6 +100,8 @@ fn timed_step(s: &mut Session) -> (f64, f64) {
 
 #[test]
 fn bench_fixture_smoke() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (mut s, entities) = fixture(4, 200);
     let mut rng = Rng(3);
     for _ in 0..30 {
@@ -116,6 +118,8 @@ fn bench_fixture_smoke() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_repl_16x60() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     run_16x60("bench_repl_16x60", None);
 }
 
@@ -124,6 +128,8 @@ fn bench_repl_16x60() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_repl_16x60_unbudgeted() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     run_16x60("bench_repl_16x60_unbudgeted", Some((1 << 20, 1 << 20)));
 }
 
@@ -198,6 +204,8 @@ fn run_16x60(name: &str, budget: Option<(u32, u32)>) {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_repl_16x60_join() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let name = "bench_repl_16x60_join";
     println!("{name}: {}", euc_verify_harness::bench::host_header());
     let (mut s, entities) = fixture(15, 2000);
@@ -254,6 +262,8 @@ fn bench_repl_16x60_join() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_repl_churn_16x60() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (mut s, mut entities) = fixture(16, 2000);
     let mut rng = Rng(13);
     let tick = |s: &mut Session, entities: &mut Vec<Entity>, rng: &mut Rng| {
@@ -333,6 +343,8 @@ fn view_at(x: f64, z: f64) -> euc_replication::ViewPoint {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_repl_relevancy_16x60() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut s = Session::with_builder(16, |_| None, &spatial_builder());
     s.server
         .core
@@ -416,6 +428,8 @@ fn bench_repl_relevancy_16x60() {
 #[test]
 #[ignore = "a measurement"]
 fn measure_relevancy_64x10k() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut s = Session::with_builder(0, |_| None, &spatial_builder());
     s.server
         .core
@@ -673,6 +687,8 @@ fn writer_caught_up(s: &Session) {
 /// does from bits, and its pawn components take the bitwise path.
 #[test]
 fn bench_replay_fixture_is_the_same_by_value() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (_, _, bits, manifest, registry) = replay_fixture(700, false);
     for name in ["Motion", "Pose", "Position"] {
         assert!(
@@ -694,6 +710,8 @@ fn bench_replay_fixture_is_the_same_by_value() {
 
 #[test]
 fn bench_replay_fixture_smoke() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (took, keyframes, bytes, manifest, _) = replay_fixture(700, false);
     assert_eq!(took.len(), 700);
     assert_eq!(keyframes.iter().filter(|k| **k).count(), 2);
@@ -715,6 +733,8 @@ fn bench_replay_fixture_smoke() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_replay_append() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     run_replay_append("bench_replay_append", false);
 }
 
@@ -723,6 +743,8 @@ fn bench_replay_append() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_replay_append_heavy() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     run_replay_append("bench_replay_append_heavy", true);
 }
 
@@ -831,6 +853,8 @@ fn run_replay_append(name: &str, heavy: bool) {
 #[test]
 #[ignore = "a measurement"]
 fn measure_replay_16x60() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     use euc_replication::{ReplayDesc, WhenBehind};
     let (mut s, entities) = fixture(16, 2000);
     let file = ReplayFile::default();

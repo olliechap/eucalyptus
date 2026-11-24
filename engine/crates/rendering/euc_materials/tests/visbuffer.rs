@@ -51,7 +51,7 @@ impl Rig {
 
     /// A rig on `pipeline`, with the test-only id raster or without it.
     fn on(settings: MaterialSettings, pipeline: PipelineKind, harness: bool) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let desc = RendererDesc {
             settings: RendererSettings {
                 pipeline,
@@ -1156,7 +1156,7 @@ fn manifest_materials() -> Vec<Material> {
 
 #[test]
 fn resolve_pipelines_enter_the_manifest_only_when_on() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut renderer = Renderer::new(&device, RendererDesc::default()).unwrap();

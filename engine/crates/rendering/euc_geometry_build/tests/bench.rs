@@ -87,6 +87,8 @@ fn throughput(threads: usize, runs: usize) -> Vec<f64> {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_cluster_cook() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     if cores < 16 {
         let measured = throughput(cores, 1);

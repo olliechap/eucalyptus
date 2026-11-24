@@ -12,6 +12,8 @@ use euc_verify_harness::bench;
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_cloud_noise_cook() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = bench::exclusive();
     let dir = std::env::temp_dir().join(format!("euc-cloud-noise-bench-{}", std::process::id()));
     let mut run = 0u32;
     let per_cook_ms = bench::measure("euc_env_render_cook::cloud_noise_x1", || {

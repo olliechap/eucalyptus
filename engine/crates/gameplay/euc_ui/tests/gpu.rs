@@ -146,7 +146,7 @@ fn pixel(image: &[u8], x: u32, y: u32) -> [u8; 4] {
 
 #[test]
 fn the_gpu_matches_the_canvas_at_every_pixel() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let text = text_tree("Ag UI 0123");
@@ -194,7 +194,7 @@ fn the_gpu_matches_the_canvas_at_every_pixel() {
 
 #[test]
 fn glyph_shadows_and_arcs_match_the_canvas() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut ui = UiTree::new(UiRootDesc {
@@ -272,7 +272,7 @@ fn glyph_shadows_and_arcs_match_the_canvas() {
 
 #[test]
 fn clips_hide_what_they_should() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let red = Color::rgba(1.0, 0.0, 0.0, 1.0);
@@ -341,7 +341,7 @@ fn clips_hide_what_they_should() {
 
 #[test]
 fn uploads_happen_once_for_repeated_frames() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut ui = text_tree("Ready");
@@ -403,7 +403,7 @@ fn uploads_happen_once_for_repeated_frames() {
 
 #[test]
 fn a_wrong_target_format_is_an_error() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut gpu = UiRenderer::new(&device, Format::Rgba8Unorm).unwrap();
@@ -421,7 +421,7 @@ fn view() -> View {
 
 #[test]
 fn the_feature_draws_a_menu_only_frame_in_the_renderer() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let desc = RendererDesc {
@@ -507,7 +507,7 @@ impl euc_renderer::RenderFeature for HalfScale {
 
 #[test]
 fn hud_lays_out_at_the_output_size_under_render_scale() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let desc = RendererDesc {
@@ -551,7 +551,7 @@ fn srgb(linear: f32) -> f32 {
 
 #[test]
 fn the_feature_draws_over_the_post_processed_frame_in_its_colour_space() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     // The deferred path with its sRGB output: tonemapped scene, then the UI.
@@ -605,7 +605,7 @@ fn the_feature_draws_over_the_post_processed_frame_in_its_colour_space() {
 
 #[test]
 fn an_unchanged_layer_keeps_its_instances() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut ui = text_tree("Hp 90");
@@ -649,7 +649,7 @@ fn an_unchanged_layer_keeps_its_instances() {
 
 #[test]
 fn new_glyphs_upload_only_the_changed_box() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut ui = text_tree("Ready");
@@ -690,7 +690,7 @@ fn new_glyphs_upload_only_the_changed_box() {
 
 #[test]
 fn the_renderer_reports_paper_white_on_a_float_output_only() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let make = |output_format| {

@@ -20,6 +20,8 @@ const BENCH: &str = "euc_verify::bench_synthetic_sleep";
 #[test]
 #[ignore = "a benchmark, run by the perf gate below"]
 fn bench_synthetic_sleep() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     euc_verify_harness::bench::measure(BENCH, || std::thread::sleep(Duration::from_millis(3)));
 }
 

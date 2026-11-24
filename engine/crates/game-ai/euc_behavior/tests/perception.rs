@@ -264,6 +264,8 @@ fn settings_configure_the_ray_budget() {
 #[test]
 #[ignore = "bench: cargo test -p euc_behavior --release --test perception -- --ignored bench_perceive"]
 fn bench_perceive() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     // 64 observers and 64 hostile targets all in view: 4,096 candidates, of which the default
     // budget of 4,096 rays checks 1,365 a tick.
     let (mut w, _) = arena();

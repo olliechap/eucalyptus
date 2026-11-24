@@ -78,7 +78,7 @@ fn the_device_free_cook_writes_a_payload() {
 
 #[test]
 fn the_device_free_cook_matches_the_runtime() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut renderer = Renderer::new(&device, RendererDesc::default()).unwrap();
@@ -104,7 +104,7 @@ fn the_device_free_cook_matches_the_runtime() {
 
 #[test]
 fn the_cook_matches_the_runtime_with_translucent_materials() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut renderer = Renderer::new(&device, RendererDesc::default()).unwrap();
@@ -233,7 +233,7 @@ fn cook_with_decals_and_particles(resolve: bool) -> (PsoManifest, PsoManifest) {
 
 #[test]
 fn the_cook_matches_the_runtime_with_decals_and_particles() {
-    if Device::headless().is_err() {
+    if Device::headless_for_test().is_none() {
         return;
     }
     let (cook, runtime) = cook_with_decals_and_particles(false);
@@ -300,7 +300,7 @@ fn vertex_colour_particle(name: &str, lighting: ParticleLighting) -> Material {
 
 #[test]
 fn the_cook_matches_the_runtime_with_lit_particle_stages() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let materials = || {

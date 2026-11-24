@@ -6,7 +6,14 @@
 disallowed-methods = [
     { path = "std::time::Instant::now", reason = "sim code reads time from euc_kernel (TickClock, TickTime); a diagnostics scope measures wall time" },
     { path = "std::time::SystemTime::now", reason = "sim code reads time from euc_kernel; wall-clock dates are not deterministic" },
+    { path = "std::time::Instant::elapsed", reason = "sim code reads time from euc_kernel (TickClock, TickTime); a diagnostics scope measures wall time" },
+    { path = "std::time::SystemTime::elapsed", reason = "sim code reads time from euc_kernel; wall-clock dates are not deterministic" },
     { path = "rand::thread_rng", reason = "use a seeded euc_math::Rng stream", allow-invalid = true },
+    { path = "rand::rng", reason = "use a seeded euc_math::Rng stream", allow-invalid = true },
+    { path = "rand::random", reason = "use a seeded euc_math::Rng stream", allow-invalid = true },
+    { path = "getrandom::fill", reason = "OS randomness differs every run; sim code uses a seeded euc_math::Rng stream, and a key or nonce takes a local allow", allow-invalid = true },
+    { path = "getrandom::u32", reason = "OS randomness differs every run; sim code uses a seeded euc_math::Rng stream, and a key or nonce takes a local allow", allow-invalid = true },
+    { path = "getrandom::u64", reason = "OS randomness differs every run; sim code uses a seeded euc_math::Rng stream, and a key or nonce takes a local allow", allow-invalid = true },
 ]
 disallowed-types = [
     { path = "std::collections::HashMap", reason = "iteration order changes between runs; use BTreeMap or sorted keys, or a lookup-only map with a fixed hasher and a local allow" },

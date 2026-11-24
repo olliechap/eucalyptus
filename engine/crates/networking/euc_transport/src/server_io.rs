@@ -1,6 +1,6 @@
 //! [`ServerUdpIo`]: a server's UDP sockets on network IO threads (TRAN-02).
 
-use std::hash::{BuildHasher, RandomState};
+use std::hash::BuildHasher;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -124,15 +124,20 @@ impl SourceBudget {
     }
 }
 
+/// The IO's keyed hash, with a key random at bind so a source cannot aim collisions. It only
+/// makes lookup keys and nothing iterates by it, so its randomness changes no result.
+#[allow(clippy::disallowed_types)]
+type KeyedHash = std::hash::RandomState;
+
 /// A source's key for the confirmed set: its address under the IO's keyed hash (TRAN-18). A
 /// collision only grants priority, and the key, random at bind, keeps it from being aimed.
-fn source_key(hasher: &RandomState, from: SocketAddr) -> u64 {
+fn source_key(hasher: &KeyedHash, from: SocketAddr) -> u64 {
     hasher.hash_one((from.ip(), from.port()))
 }
 
 /// An IP's key for the unconfirmed budget: IPv4 exact, IPv6 by its /64 (TRAN-14's rule), under
 /// the IO's keyed hash.
-fn ip_key(hasher: &RandomState, ip: IpAddr) -> u64 {
+fn ip_key(hasher: &KeyedHash, ip: IpAddr) -> u64 {
     match ip {
         IpAddr::V4(v4) => hasher.hash_one((4u8, v4.octets())),
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
@@ -258,7 +263,7 @@ struct Admission {
     source: SourceBudget,
     ip: IpBudget,
     confirmed: ConfirmedView,
-    hasher: RandomState,
+    hasher: KeyedHash,
 }
 
 impl Admission {
@@ -591,7 +596,7 @@ pub struct ServerUdpIo {
     confirmed: Arc<Confirmed>,
     spare: Vec<u64>,
     unpublished: bool,
-    hasher: RandomState,
+    hasher: KeyedHash,
 }
 
 impl std::fmt::Debug for ServerUdpIo {
@@ -711,7 +716,7 @@ impl ServerUdpIo {
             }),
             spare: Vec::with_capacity(limits.confirmed),
             unpublished: false,
-            hasher: RandomState::new(),
+            hasher: KeyedHash::new(),
         };
         for (i, socket) in sockets.into_iter().enumerate() {
             let inbox = Arc::new(Inbox::new(inbox_slots, limits.unconfirmed_cap));
@@ -1131,8 +1136,7 @@ mod tests {
 
     /// The key the IO thread gives a source, under one hasher for the whole test run.
     fn test_key(from: SocketAddr) -> u64 {
-        static HASHER: std::sync::LazyLock<RandomState> =
-            std::sync::LazyLock::new(RandomState::new);
+        static HASHER: std::sync::LazyLock<KeyedHash> = std::sync::LazyLock::new(KeyedHash::new);
         source_key(&HASHER, from)
     }
 
@@ -1201,7 +1205,7 @@ mod tests {
                 }),
                 limits.confirmed,
             ),
-            hasher: RandomState::new(),
+            hasher: KeyedHash::new(),
         }
     }
 
@@ -1535,7 +1539,7 @@ mod tests {
     /// TRAN-18: IPv4 is keyed exactly, IPv6 by its /64 and an IPv4-mapped address as its IPv4.
     #[test]
     fn ip_keys_group_ipv6_by_slash_64() {
-        let h = RandomState::new();
+        let h = KeyedHash::new();
         let v6 = |s: &str| s.parse::<IpAddr>().unwrap();
         assert_eq!(
             ip_key(&h, v6("2001:db8:1:2:aaaa::1")),
@@ -1553,7 +1557,7 @@ mod tests {
         // Keyed: another bind hashes differently.
         assert_ne!(
             ip_key(&h, v6("10.0.0.1")),
-            ip_key(&RandomState::new(), v6("10.0.0.1"))
+            ip_key(&KeyedHash::new(), v6("10.0.0.1"))
         );
     }
 
@@ -2001,6 +2005,8 @@ mod tests {
     #[test]
     #[ignore = "a benchmark"]
     fn bench_io_thread_drop_path() {
+        // Alone in this process for the whole bench (VER-26).
+        let _alone = euc_verify_harness::bench::exclusive();
         const N: usize = 1 << 20;
         let ns = |start: Instant, n: usize| start.elapsed().as_nanos() as f64 / n as f64;
         // Receive.

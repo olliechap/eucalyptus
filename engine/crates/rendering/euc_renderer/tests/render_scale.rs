@@ -31,7 +31,7 @@ impl RenderFeature for Scaler {
 }
 
 fn setup(scale: Option<f32>) -> Option<(Renderer, Arc<Mutex<Vec<View>>>)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let seen = Arc::new(Mutex::new(Vec::new()));
     r.add_feature(Box::new(Scaler {

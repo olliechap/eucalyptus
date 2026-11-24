@@ -15,14 +15,14 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
 }
 
 fn renderer_on(backing: StagingBacking) -> Option<Renderer> {
-    let device = Device::headless_with(&DeviceDesc {
+    // No adapter skips, unless EUC_REQUIRE_GPU=1 (VER-21).
+    let device = Device::for_test(Device::headless_with(&DeviceDesc {
         staging: StagingDesc {
             backing,
             ..StagingDesc::default()
         },
         ..DeviceDesc::default()
-    })
-    .ok()?;
+    }))?;
     Some(Renderer::new(&device, RendererDesc::default()).expect("renderer"))
 }
 

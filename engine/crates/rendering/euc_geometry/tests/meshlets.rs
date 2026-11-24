@@ -121,7 +121,7 @@ struct Rig {
 }
 
 fn rig(occlusion: bool) -> Option<Rig> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     if !device.caps().indirect_first_instance {
         return None;
     }

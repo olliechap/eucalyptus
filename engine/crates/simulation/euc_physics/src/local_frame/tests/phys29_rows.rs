@@ -819,6 +819,8 @@ fn a_height_field_contact_names_the_triangle_holding_its_witness() {
 #[test]
 #[ignore = "a benchmark"]
 fn composite_cost_against_phys24() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     use euc_verify_harness::bench::measure;
     use rapier3d::parry::shape::{Compound, SharedShape};
     let capsule = Capsule::new_y(HH, R);

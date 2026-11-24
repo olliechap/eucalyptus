@@ -44,6 +44,8 @@ fn the_bench_map_has_covered_and_open_cells() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_path_cost_500_blockers() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let world = world();
     euc_verify_harness::bench::measure("euc_tilemap::bench_path_cost_500_blockers", || {
         every_cell(&world)

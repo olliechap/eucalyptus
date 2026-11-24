@@ -490,6 +490,8 @@ fn bad_tracks_and_rails_are_refused() {
 #[test]
 #[ignore = "bench: cargo test -p euc_narrative --release -- --ignored bench_sequence"]
 fn bench_sequence() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     // Eight tracks sampled every tick, as the budget table counts them.
     let mut seq = ending();
     let extra = seq.tracks[..3].to_vec();

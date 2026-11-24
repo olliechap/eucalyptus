@@ -191,6 +191,8 @@ impl Resources {
         };
         let day = std::time::Duration::from_secs(24 * 3600);
         for entry in entries.flatten() {
+            // A store's age on disk is wall time by nature; nothing on the tick reads it.
+            #[allow(clippy::disallowed_methods)]
             let stale = entry
                 .metadata()
                 .and_then(|meta| meta.modified())

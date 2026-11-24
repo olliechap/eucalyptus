@@ -24,7 +24,7 @@ fn camera() -> View {
 
 /// A renderer with the character feature, one skinned cube mesh and one material.
 fn setup() -> Option<(Renderer, Characters, CharacterMeshId, MaterialId)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let feature = CharacterFeature::new();
     let characters = feature.characters();

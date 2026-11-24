@@ -228,6 +228,8 @@ fn phase_only_crowds_advance_without_a_graph() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_phase_only() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let clip = walk_clip();
     let mut crowd: Vec<PhaseOnly> = (0..1000)
         .map(|i| {

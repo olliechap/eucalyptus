@@ -154,6 +154,8 @@ fn filters_apply_to_projectiles() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_projectile_sweeps() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let world = thin_walls(50);
     let q = world.query();
     let batch = volley(2_000, 900.0, 0.02);

@@ -13,13 +13,7 @@ use crate::{
 };
 
 fn device() -> Option<Device> {
-    match Device::headless() {
-        Ok(d) => Some(d),
-        Err(e) => {
-            eprintln!("euc_iso GPU test skipped: no GPU adapter ({e})");
-            None
-        }
-    }
+    Device::headless_for_test()
 }
 
 /// Pixels where the two disagree on what is drawn, and the largest depth gap where they agree.

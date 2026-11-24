@@ -691,7 +691,7 @@ does as a dev-dependency).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | BUILD-04 | todo |
+| P4m | S | BUILD-04 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-04 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A1, the qa-lead's five ways
 round the lints).
@@ -708,6 +708,8 @@ round the lints).
 call, each failing clippy.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (determinism lints).
+
+**Built (review).** `engine/clippy.toml` adds `std::time::Instant::elapsed`, `std::time::SystemTime::elapsed`, `rand::rng`, `rand::random`, `getrandom::fill`, `getrandom::u32` and `getrandom::u64` to `disallowed-methods` (the rand and getrandom entries `allow-invalid`, since most crates link neither). The existing uses each take a statement-level `#[allow(clippy::disallowed_methods)]` with a comment: wall-time measurements in benches and budget checks (`euc_agent_surface` registry timing and store age, `euc_nav`'s time budget through one `since` helper, `euc_gameplay_net`'s tools-only rewind timing, `euc_verify_bots`, `euc_verify_scenes`' wall-second rows, `euc_online`'s agent call deadline, and the timing tests of `euc_physics`, `euc_netcode`, `euc_anticheat`, `euc_anticheat_integrity` and `euc_gameplay_net`), and keys and ids from OS randomness (`euc_online`'s dev and join keys, `euc_online_svc`'s ids, test keys). `euc_kernel`, `euc_platform`, `euc_diagnostics` and `euc_transport` now deny `disallowed_types`; the only map type they needed was the transport IO's keyed hash, now the alias `KeyedHash` with one allow, since it makes lookup keys only. `xtask check-deps`' side check (`sides::lint_errors`) fails a `shared` or `server` crate whose `[lints.clippy]` does not deny both lints, unless it is a proc-macro crate or, for methods only, in `METHODS_ALLOWED` (`euc_diagnostics`, `euc_io`, `euc_kernel`, `euc_platform`, `euc_transport`); `a_server_crate_must_deny_the_determinism_lints` tests it. The `clock_read` fixture adds `SystemTime::now`, a `RandomState`, and a `getrandom::fill` call through a stand-in `getrandom` path crate (so it builds offline); `xtask/tests/determinism_lints.rs` asserts each of those and the `Instant::elapsed` read fails clippy.
 
 ### BUILD-23 A changed manifest always reaches the manifest cross-check
 

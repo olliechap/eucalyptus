@@ -456,6 +456,8 @@ fn the_cover_rule_is_off_at_zero_grace_and_movers_are_never_cover() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_cover_rule_16() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let jobs = JobSystem::new(0);
     let mut physics = PhysicsWorld::new(PhysicsWorldDesc {
         deterministic: true,
@@ -553,6 +555,8 @@ fn bench_cover_rule_16() {
         }
         std::hint::black_box(covered);
         if sample > 0 {
+            // A wall-time measurement of the rewind work, outside the simulation.
+            #[allow(clippy::disallowed_methods)]
             samples.push(started.elapsed().as_secs_f64() * 1000.0);
             rays.push(views.rays() as f64);
         }

@@ -513,7 +513,7 @@ impl ChunkWriter {
         }
         let next = match self.pool.try_recv() {
             Ok(v) => Some(v),
-            Err(TryRecvError::Empty) if self.wait && !self.bounded => self.pool.recv().ok(),
+            Err(TryRecvError::Empty) if self.wait && !self.bounded => self.wait_for_buffer(),
             Err(_) => None,
         };
         let Some(next) = next else {
@@ -528,6 +528,21 @@ impl ChunkWriter {
         self.raw_bytes += self.buf.len() as u64;
         let full = std::mem::replace(&mut self.buf, next);
         self.send(Job::Data(full));
+    }
+
+    /// Waits for the writer to return a buffer. Polls rather than blocking in the channel: a
+    /// first blocking receive allocates on this thread (the channel's waiter list and the
+    /// thread's wait context), and the tick thread allocates nothing once warm (REPL-09).
+    fn wait_for_buffer(&self) -> Option<Vec<u8>> {
+        loop {
+            match self.pool.try_recv() {
+                Ok(v) => return Some(v),
+                Err(TryRecvError::Empty) => {
+                    std::thread::sleep(std::time::Duration::from_micros(100));
+                }
+                Err(TryRecvError::Disconnected) => return None,
+            }
+        }
     }
 
     fn send(&mut self, job: Job) {

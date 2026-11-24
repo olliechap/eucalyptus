@@ -88,7 +88,7 @@ fn packed(dir: &std::path::Path) -> std::path::PathBuf {
 
 #[test]
 fn an_installed_package_warms_its_pipelines_once_per_driver() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let dir = temp("warm");
@@ -121,7 +121,7 @@ fn an_installed_package_warms_its_pipelines_once_per_driver() {
 
 #[test]
 fn a_game_run_from_cargo_has_no_package_to_warm() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let dir = temp("cargo");
@@ -132,11 +132,11 @@ fn a_game_run_from_cargo_has_no_package_to_warm() {
 
 /// The game's device on this launch, with its on-disk pipeline cache at `cache`.
 fn launch(cache: &Path) -> Option<Device> {
-    Device::headless_with(&DeviceDesc {
+    // No adapter skips, unless EUC_REQUIRE_GPU=1 (VER-21).
+    Device::for_test(Device::headless_with(&DeviceDesc {
         pso_cache: Some(cache.to_path_buf()),
         ..DeviceDesc::default()
-    })
-    .ok()
+    }))
 }
 
 const WAIT: Duration = Duration::from_secs(120);

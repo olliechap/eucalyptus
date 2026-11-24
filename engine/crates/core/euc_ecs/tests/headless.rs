@@ -11,6 +11,10 @@
 //! The first run is serial: the deterministic executor on the calling thread. The second runs
 //! the same schedule on the parallel executor with a job pool of N threads, so the wave's two
 //! systems run at once. The test fails if the second run's plan has no wave of two systems.
+//! It then compares the serial run with a third, whose pool is `JobMode::Shuffle` with a fixed
+//! seed: a wave's jobs start in an order that differs from the serial one and is the same on
+//! every machine, so systems in one wave that share state the schedule cannot see are caught
+//! by construction, not by a thread race (VER-24).
 
 // The older entity lists stay covered until they are removed (ECS-02 deprecates them).
 #![allow(deprecated)]
@@ -22,7 +26,9 @@ use euc_ecs::SystemDesc;
 use euc_ecs::{
     Commands, Component, Entity, ExecutorMode, Query, ResMut, Resource, World, WorldDesc,
 };
-use euc_kernel::{App, AppDesc, AppMode, FramePhase, JobSystem, ProfilerHooks, TaskPriority};
+use euc_kernel::{
+    App, AppDesc, AppMode, FramePhase, JobMode, JobSystem, ProfilerHooks, TaskPriority,
+};
 use euc_math::{Rng, StreamId};
 use serde::{Deserialize, Serialize};
 
@@ -126,8 +132,37 @@ fn add_fixture(world: &mut World) {
     );
 }
 
-/// A headless world with [`ENTITIES`] entities from `seed`.
-fn world(seed: u64) -> World {
+/// The seed of the shuffled run's job order (VER-24).
+const SHUFFLE_SEED: u64 = 0x5EED_0024;
+
+/// What the order mutation's two systems share without the schedule seeing it: the last value
+/// `order_first` or `order_second` left, process-wide.
+static LAST_ORDER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// What `order_second` saw, folded tick by tick: on its own entity, so it is in the state the
+/// checker compares.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct OrderSeen(u32);
+impl Component for OrderSeen {}
+
+/// One half of the order mutation: shares a wave with `order_second`, which reads what this
+/// leaves in [`LAST_ORDER`]. Its only declared access is a read of `Vel`.
+fn order_first(_bodies: Query<&Vel>) {
+    LAST_ORDER.store(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The other half: what it reads depends on whether `order_first` ran before it this tick.
+fn order_second(mut seen: Query<&mut OrderSeen>) {
+    let last = LAST_ORDER.swap(2, std::sync::atomic::Ordering::SeqCst);
+    for seen in seen.iter_mut() {
+        seen.0 = seen.0.wrapping_mul(31).wrapping_add(last);
+    }
+}
+
+/// A headless world with [`ENTITIES`] entities from `seed`. With `order_mutation` it also
+/// has the order mutation's two systems, whose result depends on which of the two starts
+/// first in their wave.
+fn world_with(seed: u64, order_mutation: bool) -> World {
     let mut world = World::new(WorldDesc::default());
     world.register_reflected::<Pos>("Pos");
     world.register_reflected::<Vel>("Vel");
@@ -146,7 +181,26 @@ fn world(seed: u64) -> World {
     world.add_fn_system(respawn_outside).unwrap();
     #[cfg(feature = "determinism-fixture")]
     add_fixture(&mut world);
+    if order_mutation {
+        world.register_reflected::<OrderSeen>("OrderSeen");
+        let seen = world.spawn();
+        world.insert(seen, OrderSeen::default()).unwrap();
+        world.add_fn_system(order_first).unwrap();
+        world.add_fn_system(order_second).unwrap();
+    }
     world
+}
+
+/// How a run's systems are scheduled.
+#[derive(Clone, Copy, Debug)]
+enum Pool {
+    /// The deterministic executor on the calling thread.
+    Serial,
+    /// The parallel executor on a pool of this many threads.
+    Threads(usize),
+    /// The parallel executor on a pool that starts each wave's jobs in an order drawn from
+    /// this seed, on the thread that waits for them.
+    Shuffled(u64),
 }
 
 /// A kernel app in headless mode whose `Tick` phase runs the world's tick schedule.
@@ -178,6 +232,20 @@ impl Headless {
     /// (the deterministic executor). With more it runs the same schedule on the parallel
     /// executor, each wave's systems at once on a pool of `workers` threads.
     fn new(seed: u64, workers: usize) -> Self {
+        let pool = if workers > 1 {
+            Pool::Threads(workers)
+        } else {
+            Pool::Serial
+        };
+        Self::with_pool(seed, pool, false)
+    }
+
+    /// A run of [`world_with`] scheduled by `pool`.
+    fn with_pool(seed: u64, pool: Pool, order_mutation: bool) -> Self {
+        let workers = match pool {
+            Pool::Serial | Pool::Shuffled(_) => 1,
+            Pool::Threads(workers) => workers,
+        };
         let mut app = App::new(AppDesc {
             mode: AppMode::Headless,
             workers: Some(workers),
@@ -185,13 +253,17 @@ impl Headless {
             ..AppDesc::default()
         })
         .unwrap();
-        let mut world = world(seed);
+        let mut world = world_with(seed, order_mutation);
         let jobs = Arc::new(JobCounts::default());
-        if workers > 1 {
+        let job_system = match pool {
+            Pool::Serial => None,
+            Pool::Threads(workers) => Some(JobSystem::new(workers)),
+            Pool::Shuffled(seed) => Some(JobSystem::with_mode(0, JobMode::Shuffle { seed })),
+        };
+        if let Some(job_system) = job_system {
             world.set_executor(ExecutorMode::Parallel);
-            let pool = JobSystem::new(workers);
-            pool.set_profiler(jobs.clone());
-            world.set_job_system(Arc::new(pool));
+            job_system.set_profiler(jobs.clone());
+            world.set_job_system(Arc::new(job_system));
         }
         let world = Arc::new(Mutex::new(world));
         let ticked = Arc::clone(&world);
@@ -320,15 +392,30 @@ mod determinism {
     #[derive(Default)]
     struct Source {
         started: Mutex<Vec<Started>>,
+        /// The shuffled run's job-order seed: the second run uses a shuffling pool instead of
+        /// N threads (VER-24).
+        shuffle: Option<u64>,
+        /// Whether the worlds carry the order mutation.
+        order_mutation: bool,
     }
 
     impl SimSource for Source {
         fn name(&self) -> String {
-            "euc_ecs headless world (seed 7)".into()
+            match self.shuffle {
+                None => "euc_ecs headless world (seed 7)".into(),
+                Some(seed) => {
+                    format!("euc_ecs headless world (seed 7), shuffled wave order (seed {seed:#x})")
+                }
+            }
         }
 
         fn start(&self, workers: usize) -> Result<Box<dyn SimRun>, VerifyError> {
-            let run = Headless::new(7, workers);
+            let pool = match (workers, self.shuffle) {
+                (0 | 1, _) => Pool::Serial,
+                (_, Some(seed)) => Pool::Shuffled(seed),
+                (workers, None) => Pool::Threads(workers),
+            };
+            let run = Headless::with_pool(7, pool, self.order_mutation);
             self.started.lock().unwrap().push((
                 workers,
                 Arc::clone(&run.world),
@@ -390,6 +477,82 @@ mod determinism {
             workers[1],
             parallel.last_plan()
         );
+        drop(serial);
+        drop(parallel);
+        drop(started);
+
+        // VER-24: the serial run against one whose pool starts each wave's jobs in a seeded
+        // order, the same on every machine.
+        let shuffled = Source {
+            shuffle: Some(SHUFFLE_SEED),
+            ..Source::default()
+        };
+        let report = check_determinism(&shuffled, &check).unwrap();
+        println!("{}", report.summary());
+        assert!(report.passed(), "{}", report.summary());
+        assert_eq!(report.ticks_run, settings.determinism_smoke_ticks);
+        let started = shuffled.started.lock().unwrap();
+        let run = started[1].1.lock().unwrap();
+        assert_eq!(run.executor(), ExecutorMode::Parallel);
+        for system in ["integrate", "census"] {
+            assert_eq!(
+                started[1].2.of(system),
+                ticks,
+                "`{system}` ran as a shuffled job"
+            );
+        }
+        println!(
+            "shuffled run: seed {SHUFFLE_SEED:#x}, waves {:?}",
+            run.last_plan()
+        );
+    }
+
+    /// VER-24: two systems in one wave whose result depends on which starts first, through
+    /// state the schedule cannot see, fail the shuffled comparison, on every run: the order is
+    /// drawn from a fixed seed, not from a thread race. The serial runs agree with each other.
+    #[test]
+    fn a_wave_order_dependence_fails_the_shuffled_run() {
+        let check = DeterminismCheck {
+            ticks: 120,
+            workers: [1, 2],
+            ignore: Vec::new(),
+        };
+        for _ in 0..3 {
+            let source = Source {
+                shuffle: Some(SHUFFLE_SEED),
+                order_mutation: true,
+                ..Source::default()
+            };
+            let report = check_determinism(&source, &check).unwrap();
+            assert!(
+                !report.passed(),
+                "the shuffled run held: {}",
+                report.summary()
+            );
+            assert!(
+                report.summary().contains("OrderSeen"),
+                "{}",
+                report.summary()
+            );
+            let started = source.started.lock().unwrap();
+            let plan = started[1].1.lock().unwrap().last_plan().to_vec();
+            assert!(
+                plan.iter()
+                    .any(|wave| wave.contains(&"order_first") && wave.contains(&"order_second")),
+                "the two systems share a wave: {plan:?}"
+            );
+        }
+        // Without the shuffle both runs are serial, and the mutation's order never changes.
+        let serial = DeterminismCheck {
+            workers: [1, 1],
+            ..check
+        };
+        let source = Source {
+            order_mutation: true,
+            ..Source::default()
+        };
+        let report = check_determinism(&source, &serial).unwrap();
+        assert!(report.passed(), "{}", report.summary());
     }
 }
 

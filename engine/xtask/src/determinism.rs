@@ -2,7 +2,9 @@
 //! twice in lockstep through `euc_verify`'s determinism checker, in release mode, for
 //! `verify.determinism_smoke_ticks` ticks, and fails when the runs differ. It then runs the same
 //! test with the test-only `determinism-fixture` feature, which must diverge, so the step is
-//! known to still catch a divergence.
+//! known to still catch a divergence. The real run compares the serial run twice: with a run on
+//! N threads, and with a run whose pool starts each wave's jobs in a seeded shuffled order
+//! (VER-24); both must hold.
 
 use std::process::{Command, Stdio};
 
@@ -18,12 +20,23 @@ fn test_args(fixture: bool) -> Vec<&'static str> {
     args
 }
 
-/// The checker's one-line summary in a run's output.
-fn summary(output: &str) -> Option<&str> {
+/// The checker's one-line summaries in a run's output, in order.
+fn summaries(output: &str) -> Vec<&str> {
     output
         .lines()
-        .find(|line| line.contains(": deterministic over ") || line.contains(": diverged at tick "))
+        .filter(|line| {
+            line.contains(": deterministic over ") || line.contains(": diverged at tick ")
+        })
+        .collect()
 }
+
+/// The first summary in a run's output.
+fn summary(output: &str) -> Option<&str> {
+    summaries(output).into_iter().next()
+}
+
+/// The words in the shuffled comparison's scenario name.
+const SHUFFLED: &str = "shuffled wave order";
 
 /// One finished run: whether cargo succeeded, and what the test printed.
 struct RunOutput {
@@ -34,31 +47,35 @@ struct RunOutput {
 /// The step's verdict from the real run and the fixture run: the real run must hold and the
 /// fixture run must diverge with a report.
 fn judge(real: &RunOutput, fixture: &RunOutput) -> Result<String, String> {
-    let real_summary = summary(&real.stdout);
-    let Some(held) =
-        real_summary.filter(|line| real.passed && line.contains(": deterministic over "))
-    else {
-        return Err(match real_summary {
-            Some(line) => format!("determinism check failed: {line}"),
-            None => format!(
-                "the determinism test did not run to a result:\n{}",
-                real.stdout
-            ),
-        });
+    let lines = summaries(&real.stdout);
+    if let Some(line) = lines
+        .iter()
+        .find(|line| line.contains(": diverged at tick "))
+    {
+        return Err(format!("determinism check failed: {line}"));
+    }
+    let threads = lines.iter().find(|line| !line.contains(SHUFFLED));
+    let shuffled = lines.iter().find(|line| line.contains(SHUFFLED));
+    let (true, Some(threads), Some(shuffled)) = (real.passed, threads, shuffled) else {
+        return Err(format!(
+            "the determinism test did not run both comparisons to a result:\n{}",
+            real.stdout
+        ));
     };
+    let held = format!("{threads}\n{shuffled}");
     let caught = summary(&fixture.stdout).filter(|line| line.contains(": diverged at tick "));
     match (fixture.passed, caught) {
         (false, Some(line)) => {
             // The test's line on how the second run was scheduled, shown so the log says what
             // was compared.
-            let schedule = real
-                .stdout
-                .lines()
-                .find(|line| line.starts_with("second run: "));
-            Ok(match schedule {
-                Some(schedule) => format!("{held}\n{schedule}\nfixture caught: {line}"),
-                None => format!("{held}\nfixture caught: {line}"),
-            })
+            let mut verdict = held;
+            for line in real.stdout.lines().filter(|line| {
+                line.starts_with("second run: ") || line.starts_with("shuffled run: ")
+            }) {
+                verdict.push('\n');
+                verdict.push_str(line);
+            }
+            Ok(format!("{verdict}\nfixture caught: {line}"))
         }
         (true, _) => Err(
             "the determinism-fixture run held, so the checker no longer catches a divergence"
@@ -108,6 +125,8 @@ mod tests {
 
     const HELD: &str = "running 1 test\n\
         euc_ecs headless world (seed 7): deterministic over 1000 ticks with 1 and 4 workers\n\
+        euc_ecs headless world (seed 7), shuffled wave order (seed 0x5eed0024): deterministic \
+        over 1000 ticks with 1 and 4 workers\n\
         test determinism::determinism ... ok\n";
     const DIVERGED: &str = "running 1 test\n\
         euc_ecs headless world (seed 7): diverged at tick 1 between 1 and 4 workers in Pos \
@@ -141,15 +160,35 @@ mod tests {
 
     #[test]
     fn the_second_runs_schedule_is_shown() {
-        let held =
-            format!("{HELD}second run: parallel executor, 4 threads, waves [[\"a\", \"b\"]]\n");
+        let held = format!(
+            "{HELD}second run: parallel executor, 4 threads, waves [[\"a\", \"b\"]]\n\
+             shuffled run: seed 0x5eed0024, waves [[\"a\", \"b\"]]\n"
+        );
         let verdict = judge(&out(true, &held), &out(false, DIVERGED)).unwrap();
         let lines: Vec<&str> = verdict.lines().collect();
-        assert_eq!(lines.len(), 3, "{verdict}");
+        assert_eq!(lines.len(), 5, "{verdict}");
+        assert!(lines[1].contains("shuffled wave order"), "{verdict}");
         assert!(
-            lines[1].starts_with("second run: parallel executor, 4 threads"),
+            lines[2].starts_with("second run: parallel executor, 4 threads"),
             "{verdict}"
         );
+        assert!(lines[3].starts_with("shuffled run: seed"), "{verdict}");
+    }
+
+    /// VER-24: the shuffled comparison must run and hold too.
+    #[test]
+    fn a_run_without_the_shuffled_comparison_fails_the_step() {
+        let threads_only = "euc_ecs headless world (seed 7): deterministic over 1000 ticks \
+            with 1 and 4 workers\ntest determinism::determinism ... ok\n";
+        let err = judge(&out(true, threads_only), &out(false, DIVERGED)).unwrap_err();
+        assert!(err.contains("did not run both comparisons"), "{err}");
+        let shuffled_diverged = "euc_ecs headless world (seed 7): deterministic over 1000 \
+            ticks with 1 and 4 workers\neuc_ecs headless world (seed 7), shuffled wave order \
+            (seed 0x5eed0024): diverged at tick 3 between 1 and 4 workers in OrderSeen \
+            (entities 1000)\n";
+        let err = judge(&out(false, shuffled_diverged), &out(false, DIVERGED)).unwrap_err();
+        assert!(err.contains("shuffled wave order"), "{err}");
+        assert!(err.contains("diverged at tick 3"), "{err}");
     }
 
     #[test]
@@ -168,7 +207,7 @@ mod tests {
     #[test]
     fn a_run_that_never_reports_fails_the_step() {
         let err = judge(&out(false, "error[E0425]"), &out(false, DIVERGED)).unwrap_err();
-        assert!(err.contains("did not run to a result"), "{err}");
+        assert!(err.contains("did not run both comparisons"), "{err}");
         let err = judge(&out(true, HELD), &out(false, "error[E0425]")).unwrap_err();
         assert!(err.contains("without a divergence report"), "{err}");
     }

@@ -946,6 +946,7 @@ dependencies = [
  "euc_reflect",
  "euc_replication",
  "euc_transport",
+ "euc_verify_harness",
  "ron",
  "serde",
  "thiserror 2.0.21",
@@ -1558,6 +1559,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_lighting_bake"
+version = "0.1.0"
+dependencies = [
+ "euc_ddc",
+ "euc_lighting",
+ "euc_math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_materials"
 version = "0.1.0"
 dependencies = [
@@ -1805,6 +1816,7 @@ dependencies = [
  "euc_math",
  "euc_platform",
  "euc_reflect",
+ "euc_verify_harness",
  "gilrs",
  "libc",
  "libloading 0.9.0",
@@ -2027,6 +2039,7 @@ dependencies = [
  "euc_reflect",
  "euc_tls",
  "euc_transport",
+ "euc_verify_harness",
  "ron",
  "serde",
  "serde_json",

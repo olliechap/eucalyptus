@@ -1737,6 +1737,8 @@ mod tests {
     #[test]
     #[ignore = "a benchmark"]
     fn contact_cost_by_size() {
+        // Alone in this process for the whole bench (VER-26).
+        let _alone = euc_verify_harness::bench::exclusive();
         use euc_verify_harness::bench::measure;
         let capsule = Capsule::new_y(HH, R);
         let hull = |h: f32| -> rapier3d::parry::shape::ConvexPolyhedron {

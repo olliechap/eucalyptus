@@ -37,7 +37,7 @@ fn cell_of(p: WorldPos) -> CellFrame {
 }
 
 fn renderer() -> Option<(Device, Renderer, GeometryId)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let scene = r.scene_mut();
     let mesh = scene

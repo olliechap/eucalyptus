@@ -552,6 +552,8 @@ fn fixtures_run_in_smoke_mode() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_iter_simple() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut world = simple(1_000_000);
     let mut query = world.query::<(&A, &mut B)>();
     measure("euc_ecs::bench_iter_simple", || {
@@ -562,6 +564,8 @@ fn bench_iter_simple() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_par_iter_simple() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut world = sharded(1_000_000, Arc::new(JobSystem::new(14)));
     measure("euc_ecs::bench_par_iter_simple", || world.run_schedule());
 }
@@ -569,12 +573,16 @@ fn bench_par_iter_simple() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_spawn_batch() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     measure("euc_ecs::bench_spawn_batch", || spawn_batch(100_000));
 }
 
 #[test]
 #[ignore = "a benchmark"]
 fn bench_despawn_batch() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     timed(
         "euc_ecs::bench_despawn_batch",
         || {
@@ -593,6 +601,8 @@ fn bench_despawn_batch() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_despawn_tracked() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     timed(
         "euc_ecs::bench_despawn_tracked",
         || {
@@ -611,6 +621,8 @@ fn bench_despawn_tracked() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_archetype_move() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut world = simple(100_000);
     let entities: Vec<Entity> = world.entities().collect();
     per_op("euc_ecs::bench_archetype_move", entities.len() * 2, || {
@@ -621,6 +633,8 @@ fn bench_archetype_move() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_sparse_toggle() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (mut world, entities) = sparse_world(100_000);
     per_op("euc_ecs::bench_sparse_toggle", entities.len() * 2, || {
         toggle_tag(&mut world, &entities)
@@ -630,6 +644,8 @@ fn bench_sparse_toggle() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_random_get() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let world = simple(1_000_000);
     let order = shuffled(&world, 100_000);
     per_op("euc_ecs::bench_random_get", order.len(), || {
@@ -640,6 +656,8 @@ fn bench_random_get() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_schedule_500_systems() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut world = schedule_world(500);
     // The spec's row is per system per run.
     per_op("euc_ecs::bench_schedule_500_systems", 500, || {
@@ -650,6 +668,8 @@ fn bench_schedule_500_systems() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_snapshot() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let world = characters(100_000);
     measure("euc_ecs::bench_snapshot", || {
         world.snapshot_binary().unwrap()
@@ -659,6 +679,8 @@ fn bench_snapshot() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_changed_since() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (world, health, since) = changed_world(100_000);
     measure("euc_ecs::bench_changed_since", || {
         count_changed(&world, health, since)
@@ -668,6 +690,8 @@ fn bench_changed_since() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rollback_restore() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (world, snap, entities) = predicted_columns(2_000);
     let mut state = (world, 0.0f32);
     timed_on(
@@ -686,6 +710,8 @@ fn bench_rollback_restore() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rollback_capture_10k_x8() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (world, set, _) = rollback_world(10_000);
     let mut snap = world.capture_columns(&set).unwrap();
     measure("euc_ecs::bench_rollback_capture_10k_x8", || {
@@ -696,6 +722,8 @@ fn bench_rollback_capture_10k_x8() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rollback_restore_10k_x8() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (world, set, entities) = rollback_world(10_000);
     let snap = world.capture_columns(&set).unwrap();
     let mut world = world;
@@ -714,6 +742,8 @@ fn bench_rollback_restore_10k_x8() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rollback_restore_scoped() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (world, set) = scoped_world(100_000);
     let snap = world.capture_columns(&set).unwrap();
     let entities = snap.entities().to_vec();
@@ -732,6 +762,8 @@ fn bench_rollback_restore_scoped() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rollback_capture_scoped() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (world, set) = scoped_world(100_000);
     let mut snap = world.capture_columns(&set).unwrap();
     measure("euc_ecs::bench_rollback_capture_scoped", || {
