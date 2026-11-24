@@ -2037,15 +2037,153 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-20 | todo |
+| P4 | M | TERR-20 | doing |
 
-**Scope.** Split from TERR-20. The source tile files as asset-pipeline sources: a terrain
-processor that cooks a cell's `terrain`, `terrain_hlod` and `foliage` payloads from the files of
-the cells within two cells of it, keyed in the derived-data cache by those files' hashes, the
-splines and the layer table, so a save re-cooks only the stale region and a clean checkout cooks
-from the cache.
+**Goal.** A world's terrain cooks from its source tiles through the derived-data cache: each
+cell's `"terrain"`, `"terrain_hlod"` and `"foliage"` payload is a cook step keyed by exactly what
+it reads, so a cook after an edit cooks only the payloads whose inputs changed, and reads every
+other payload from the cache, local or shared, without decoding a source tile. A clean checkout
+cooks from the cache a cook farm filled; the editor's re-cook of an unsaved edit goes through the
+same steps and the same keys as the farm's cook of the saved files. The bytes are the ones the
+in-memory cooks give (`SourceSet::cook_all`, `cook_far`, `FoliageScatter::cook_all` and
+`TerrainDocument::recook`).
 
-**Spec.** What to build 16 and 19; Data formats (source tiles, cooked payloads); Integration
+Split from TERR-20. Worked examples: WPART-19 (`HlodCooker`: a step a proxy, children by bytes,
+meshes by checked hash), WPART-26 (`CellEntityCooker`) and GEOM-14.
+
+**Read first.** Module spec: What to build 16 and 17, Data formats (source tiles, cooked tile
+payload, foliage payload, HLOD heightfields), Integration points (asset-pipeline), the re-cook
+row of Performance budgets, invariants 3 and 4. `euc_ddc/src/step.rs` (`CookStep`, `CookCtx`,
+`StepInputs`, `StepRunner::run` and `double_cook`); `Cooker::step_runner` in the asset
+pipeline's `cook.rs`; `euc_world_cook/src/hlod_cache.rs`. In `euc_terrain_cook`: `SourceSet::cook`
+(the two-cell rule), `apply_roads` and `RoadCurve::bounds`, `cook_far` and `far_source`,
+`FoliageScatter::cook_cell` and `reach_m`, `TerrainDocument::cook_tiles` and `recook`,
+`read_source_dir`, and the `MTED` encoder (`edit_log.rs`).
+
+**Change.**
+- `euc_terrain_cook`: `src/cache.rs` (new: `TerrainSources`, `SourceDir`, `source_tile_hash`,
+  the four steps, `TerrainCooker`, `TerrainCook`, `TerrainStep`), `src/far.rs` (the far source
+  built a leaf tile at a time, so a step fetches the tiles it reads one by one; `cook_far` uses
+  the same code), `src/foliage.rs` (a spacing floor, so a cell's step with the placements near it
+  has the whole world's reach), `src/roads.rs` (the cells a road's conform reaches),
+  `src/source_files.rs` (one cell's files read on their own), `src/edit.rs`
+  (`TerrainDocument::cooker` and `recook_cached`), `src/lib.rs` (exports,
+  `TerrainCookError::Step`), `Cargo.toml` (`euc_ddc`, layer 0: no new edge in `layers.ron`),
+  `tests/cache.rs` (new).
+- The module spec's Implementation status; `progress.md`.
+
+**API.**
+
+```rust
+// euc_terrain_cook
+pub const TERRAIN_TILE_STEP: &str = "euc.terrain.tile";
+pub const TERRAIN_FAR_SOURCE_STEP: &str = "euc.terrain.far_source";
+pub const TERRAIN_FAR_STEP: &str = "euc.terrain.far";
+pub const TERRAIN_FOLIAGE_STEP: &str = "euc.terrain.foliage";
+pub const TERRAIN_STEP_VERSION: u32 = 1;
+
+/// Source tiles a cook reads, one cell at a time, each named by its content hash.
+pub trait TerrainSources: Sync {
+    fn grid(&self) -> GridDesc;
+    fn cells(&self) -> Vec<CellId>;                       // ascending
+    fn tile_hash(&self, cell: CellId) -> Option<[u8; 32]>;
+    fn tile(&self, cell: CellId) -> Result<Cow<'_, SourceTile>, TerrainCookError>;
+}
+impl TerrainSources for SourceSet { .. }
+/// A folder of source tiles (TERR-20's layout), read a cell at a time: opening hashes every
+/// tile once and keeps only the hashes.
+pub struct SourceDir { .. }
+impl SourceDir { pub fn open(dir: &Path, grid: GridDesc) -> Result<SourceDir, TerrainCookError>; }
+impl TerrainSources for SourceDir { .. }
+pub fn source_tile_hash(tile: &SourceTile) -> [u8; 32];   // BLAKE3 of the decoded tile
+
+pub enum TerrainStep { Tile, FarSource, Far, Foliage }
+pub struct TerrainCooker<'a> { .. }
+impl<'a> TerrainCooker<'a> {
+    pub fn new(sources: &'a dyn TerrainSources, splines: &[SplineRoad],
+               foliage: Option<&FoliageInputs>, runner: &'a StepRunner)
+        -> Result<TerrainCooker<'a>, TerrainCookError>;
+    pub fn with_far_levels(self, levels: u8) -> Self;   // far tiles of levels 1..=levels
+    pub fn with_workers(self, workers: usize) -> Self;  // threads over the cells of a step kind
+    /// Every payload of the world, or those of `region`'s leaf cells and the far cells over them.
+    pub fn cook(&self, region: Option<&[CellId]>) -> Result<TerrainCook, TerrainCookError>;
+    /// The steps whose two cooks past the cache differ: none, for a deterministic cook.
+    pub fn double_cook(&self) -> Result<Vec<(TerrainStep, CellId)>, TerrainCookError>;
+}
+pub struct TerrainCook {
+    pub tiles: Vec<(CellId, Vec<u8>)>,    // "terrain" payloads (MTRT), ascending
+    pub far: Vec<(CellId, Vec<u8>)>,      // "terrain_hlod" payloads (MTRT), by level then cell
+    pub foliage: Vec<(CellId, Vec<u8>)>,  // "foliage" payloads (MTFL), ascending
+    pub rebuilt: Vec<(TerrainStep, CellId)>,  // steps cooked this time, in cook order
+    pub cached: u32, pub verified: u32,
+}
+impl TerrainDocument {
+    pub fn cooker<'a>(&'a self, runner: &'a StepRunner) -> Result<TerrainCooker<'a>, _>;
+    /// `recook` through the cache: the stale tiles and foliage lists.
+    pub fn recook_cached(&mut self, runner: &StepRunner, terrain: &mut Terrain,
+                         foliage: &mut FoliageInstances) -> Result<TerrainCook, _>;
+}
+```
+
+**Steps.**
+1. `source_tile_hash`: BLAKE3 over a versioned raw form of the decoded tile (cell, resolution,
+   height bits, each layer's id and weights, the hole flags). The hash is of the tile, not of its
+   files, so the editor's unsaved tiles and the files a farm reads give the same keys. Not the
+   meta: a save stamps every cell's `meta.ron` with the stroke hash, and nothing the cook reads
+   is in it but what the other files repeat.
+2. `euc.terrain.tile`, one step a leaf cell with a source. Inputs: `cell` (the grid and the
+   cell), `sources` (the cell and hash of every source within two cells, ascending) and `roads`
+   (an `MTED` log of the splines whose conform reaches one of those cells, by id). Sources go
+   in by hash, as WPART-19's meshes do: the step fetches each tile from `TerrainSources` and
+   refuses one whose hash is not the one keyed. It applies the roads to that region and cooks
+   the cell: the `MTRT` payload.
+3. `euc.terrain.far_source`, one step a cell of each far level: inputs `cell` and the hashes of
+   the leaf sources its samples come from (the leaf cells under it and the ring one cell wide
+   around them, for the edge owners). It builds the far source a leaf tile at a time, so it
+   never holds more than one, and outputs it in the raw form of step 1 (empty for no source).
+   `euc.terrain.far`: inputs `cell` and the far sources within two far cells, by bytes; it cooks
+   the far tile as `cook_far` does. A far source that cooks to the same bytes after an edit stops
+   the chain, as a WPART-19 child does.
+4. `euc.terrain.foliage`, one step a leaf cell when the world has foliage. Inputs: `cell`;
+   `rules` (the types, the rules, the world seed and the world's widest spacing); `placements`,
+   `exclusions` and `roads` (`MTED` logs of those within the scatter's reach of the cell, in the
+   world's order; roads only when a rule measures spline distance); `ground` (the cooked tiles
+   within the reach, by bytes: the tile steps' outputs). The widest spacing sets the reach, so a
+   cell's step with only the placements near it scatters what the whole world's does; types and
+   rules are re-encoded in the step and checked against the input.
+5. `TerrainCooker::cook` runs the tile steps, the far steps level by level and the foliage steps,
+   the cells of each kind on up to `workers` threads, results in cell order so the first error
+   does not depend on the thread count. A region cooks the tiles and foliage of its cells (and
+   the tiles their foliage reads) and the far cells within three far cells of them; anything
+   whose inputs did not change is a hit.
+6. `TerrainDocument::recook_cached` cooks the stale region through the cooker and puts the tiles,
+   far tiles and foliage lists into the world as `recook` does.
+
+**Tests.** `euc_terrain_cook/tests/cache.rs`, on a 4×4-cell world with layers, holes, a hero tile,
+two roads and foliage: the cached cook equals the in-memory cooks bit for bit (tiles, far tiles
+of levels 1 and 2, foliage) on 1, 2 and 7 workers; a second cook is all hits and fetches no
+source tile; a reopened cache and a second machine through a `FolderShare` cook nothing; a
+`SourceDir` over the saved files gives the same keys and bytes as the `SourceSet`; after a
+stroke in one corner only the tiles within two cells of it, the far tiles over them and the
+foliage within reach are cooked again, and undoing it is all hits; moving a road re-cooks only
+what its old and new footprints reach; a placement re-cooks only the foliage near it; a region
+cook equals the whole cook for its cells; `recook_cached` gives the `Terrain` and
+`FoliageInstances` `recook` gives; the double cook and a 100% sample find nothing; a source that
+changed under its hash is a step error that caches nothing.
+
+**Settings.** None. The cache, its shared address, the double-cook sample and the workers are
+the asset pipeline's (`ddc.*`, `cook.verify_sample_pct`, `cook.workers`), carried by the
+`StepRunner`.
+
+**Done when.** `cargo test -p euc_terrain_cook`, `cargo test -p euc_terrain_cook --features tools`,
+`cargo run -p xtask -- check-deps` and `cargo run -p xtask -- ci` pass.
+
+**Review.** Each step's inputs hold everything it reads, and the sources it fetches are checked
+against their keyed hashes. No step output depends on the worker count, the region asked for or
+what else is in the cache. The gate test fails if a tile's key takes in a source more than two
+cells away, or a foliage key a placement outside its reach.
+
+**Spec.** What to build 16 and 17; Data formats (source tiles, cooked payloads); Integration
 points (asset pipeline).
 
 ### TERR-24 Editor: debug views captured as images
