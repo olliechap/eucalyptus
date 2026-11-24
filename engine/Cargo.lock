@@ -1311,6 +1311,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_env_render_cook"
+version = "0.1.0"
+dependencies = [
+ "euc_ddc",
+ "euc_env_render",
+ "euc_verify_harness",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_env_water"
 version = "0.1.0"
 dependencies = [
@@ -1330,6 +1340,7 @@ dependencies = [
  "blake3",
  "euc_agent_surface",
  "euc_animation",
+ "euc_asset_db",
  "euc_audio_types",
  "euc_behavior",
  "euc_ecs",
@@ -1342,6 +1353,8 @@ dependencies = [
  "euc_platform",
  "euc_reflect",
  "euc_vfx",
+ "euc_world",
+ "euc_world_cook",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

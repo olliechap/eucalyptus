@@ -13,6 +13,9 @@ ships = true
 [features]
 # The `gameplay_*` agent surface (GAME-25): tools builds only. `euc_engine_mcp` registers it.
 tools = ["dep:euc_agent_surface"]
+# The save store over world partition (GAME-45, `save_world`): an open-world game turns it on;
+# a 2D game that links this crate links no world partition.
+world = ["dep:euc_world"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
@@ -31,6 +34,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 blake3 = { workspace = true }
+euc_world = { workspace = true, optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -48,7 +52,14 @@ euc_platform = { workspace = true }
 euc_vfx = { workspace = true }
 # tests/present_record_alloc.rs counts allocations.
 euc_memory = { workspace = true }
+# tests/save_cells.rs cooks small worlds to stream (GAME-45).
+euc_world_cook = { workspace = true }
+euc_asset_db = { workspace = true }
 
 [[test]]
 name = "present_record_alloc"
 harness = false
+
+[[test]]
+name = "save_cells"
+required-features = ["world"]
