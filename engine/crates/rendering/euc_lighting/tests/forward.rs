@@ -15,17 +15,17 @@ use euc_lighting::units::{
 };
 use euc_lighting::{
     ltc, ClusterGrid, GpuLight, LightDesc, LightingFeature, LightingHandle, LightingSettings,
-    ProbeVolume, LIT_HDR,
+    ProbeVolume, SunOcclusion, LIT_HDR,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::forward_light::twin;
 use euc_renderer::{
-    ForwardLocalLight, ForwardProbeGrid, ForwardViewLight, FrameInput, InstanceDesc, InstanceId,
-    MaterialParams, MeshData, Renderer, RendererDesc, View, ViewId, FLAG_CAST_SHADOW, FLAG_HIDDEN,
-    MATERIAL_FLAG_TRANSLUCENT,
+    ForwardLocalLight, ForwardProbeGrid, ForwardSunOcclusion, ForwardViewLight, FrameInput,
+    InstanceDesc, InstanceId, MaterialParams, MeshData, Renderer, RendererDesc, View, ViewId,
+    FLAG_CAST_SHADOW, FLAG_HIDDEN, MATERIAL_FLAG_TRANSLUCENT,
 };
-use euc_rhi::Device;
+use euc_rhi::{Device, Format, TextureDesc, TextureRegion, TextureUsage};
 
 fn at(x: f32, y: f32, z: f32) -> WorldPos {
     WorldPos(DVec3::new(x as f64, y as f64, z as f64))
@@ -315,6 +315,8 @@ struct Run {
     slat: bool,
     locals: bool,
     cascades: u32,
+    /// A sun occlusion map ([`OCCLUSION_SIZE`]², [`occlusion_texel`]) over the scene (ENV-26).
+    occluded: bool,
 }
 
 const A: Run = Run {
@@ -323,12 +325,32 @@ const A: Run = Run {
     slat: true,
     locals: true,
     cascades: 0,
+    occluded: false,
 };
+
+const OCCLUSION_SIZE: u32 = 8;
+
+/// The test's sun occlusion map: 0.2 to 0.9 across x, a little across z.
+fn occlusion_texel(x: u32, z: u32) -> f32 {
+    0.2 + 0.1 * x as f32 + 0.01 * z as f32
+}
+
+/// Where the test's map lies, relative to the world origin: 4 m above the ground, over the
+/// pane and the ground under it, fully faded in 1 m above the plane.
+fn occlusion_frame() -> ForwardSunOcclusion {
+    ForwardSunOcclusion {
+        centre: Vec3::new(0.0, 4.0, 0.0),
+        extent_m: 4.0,
+        to_light: sun_dir() * -1.0,
+        fade_m: 1.0,
+    }
+}
 
 struct Shot {
     hdr: Vec<[f32; 4]>,
     counters: Vec<(&'static str, u64)>,
     view_light: Option<ForwardViewLight>,
+    origin: WorldPos,
     errors: usize,
 }
 
@@ -480,11 +502,41 @@ fn shoot(run: Run) -> Option<Shot> {
         );
         h.set_probes(Some(probes([3, 3, 3], at(-2.0, -0.5, -3.0), 2.0)));
     }
+    if run.occluded {
+        let n = OCCLUSION_SIZE;
+        let device = rig.r.device().clone();
+        let texture = device
+            .create_texture(&TextureDesc::d2(
+                "test.sun_occlusion",
+                n,
+                n,
+                Format::R32Float,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+            ))
+            .unwrap();
+        let bytes: Vec<u8> = (0..n * n)
+            .flat_map(|i| occlusion_texel(i % n, i / n).to_le_bytes())
+            .collect();
+        device
+            .write_texture(texture, &TextureRegion::full(n, n), &bytes, None)
+            .unwrap();
+        let frame = occlusion_frame();
+        let c = frame.centre;
+        h.set_sun_occlusion(Some(SunOcclusion {
+            texture,
+            size: n,
+            centre: at(c.x, c.y, c.z),
+            extent_m: frame.extent_m,
+            to_light: frame.to_light,
+            fade_m: frame.fade_m,
+        }));
+    }
     let hdr = rig.render(&[pane_view()], 3);
     Some(Shot {
         hdr,
         counters: rig.r.feature_counters("renderer.translucency"),
         view_light: rig.lighting.forward_view_light(ViewId(0)),
+        origin: rig.r.scene().origin(),
         errors: rig.r.device().take_validation_errors().len(),
     })
 }
@@ -654,6 +706,94 @@ fn one_cascade_still_shadows_translucent_surfaces() {
     );
     assert_eq!(b1.view_light.expect("published").cascades.len(), 1);
     assert_eq!((b1.errors, c1.errors), (0, 0));
+}
+
+#[test]
+fn a_cloud_shadow_dims_translucent_surfaces_as_it_dims_opaque_ones() {
+    // ENV-26: sun only, no slat, under lighting's sun occlusion map. With no ambient light the
+    // pane is the sun alone, so the occluded pane over the clear one is the map at the pane.
+    let run = Run {
+        slat: false,
+        locals: false,
+        occluded: true,
+        ..A
+    };
+    let Some(opaque) = shoot(run) else { return };
+    let glass = Run {
+        translucent: true,
+        ..run
+    };
+    let b = shoot(glass).unwrap();
+    let clear = shoot(Run {
+        occluded: false,
+        ..glass
+    })
+    .unwrap();
+
+    // Lighting published the map's frame, relative to the scene origin.
+    let frame = occlusion_frame();
+    let published = b
+        .view_light
+        .as_ref()
+        .and_then(|v| v.sun_occlusion)
+        .expect("a sun occlusion frame");
+    let c = frame.centre;
+    let centre = at(c.x, c.y, c.z).relative_to(b.origin);
+    assert!(
+        (published.centre - centre).length() <= 1e-4,
+        "{published:?}"
+    );
+    assert_eq!(
+        (published.extent_m, published.to_light, published.fade_m),
+        (frame.extent_m, frame.to_light, frame.fade_m)
+    );
+    assert!(clear.view_light.unwrap().sun_occlusion.is_none());
+
+    let twin_view = ForwardViewLight {
+        sun_occlusion: Some(frame),
+        ..ForwardViewLight::default()
+    };
+    let n = OCCLUSION_SIZE;
+    let texels: Vec<f32> = (0..n * n).map(|i| occlusion_texel(i % n, i / n)).collect();
+    let view = pane_view();
+    let pixels = compared(&view);
+    assert!(pixels.len() >= 1200, "{} compared pixels", pixels.len());
+    let (mut tight, mut matches, mut worst) = (0, 0, 0.0f32);
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for &(i, _) in &pixels {
+        // The translucent pane against the opaque resolve, test 12's bound.
+        let (av, bv) = (opaque.hdr[i], b.hdr[i]);
+        let within = (0..3).all(|ch| (bv[ch] - av[ch]).abs() <= 3e-3 + 2e-2 * av[ch].abs());
+        tight += usize::from(within);
+        // The occluded pane over the clear one against the twin's map at the pane.
+        let (x, y) = (i as u32 % SIZE, i as u32 / SIZE);
+        let (eye, dir) = pixel_ray(&view, x, y);
+        let (t, _) = PANE.hit(eye, dir).unwrap();
+        let want = twin::sun_occlusion(&twin_view, n, &texels, eye + dir * t);
+        (lo, hi) = (lo.min(want), hi.max(want));
+        let got = lum(b.hdr[i]) / lum(clear.hdr[i]).max(1e-6);
+        let err = (got - want).abs();
+        worst = worst.max(err);
+        matches += usize::from(err <= 0.01 + 0.02 * want);
+    }
+    println!(
+        "{} compared: {tight} within the opaque bound, {matches} on the twin's map \
+         (worst {worst}), the map {lo} to {hi} over the pane",
+        pixels.len()
+    );
+    assert!(hi - lo >= 0.2, "the map varies over the pane: {lo} to {hi}");
+    assert!(
+        tight * 100 >= pixels.len() * 98,
+        "{tight} of {}",
+        pixels.len()
+    );
+    assert!(
+        matches * 100 >= pixels.len() * 98,
+        "{matches} of {}",
+        pixels.len()
+    );
+    assert!(worst <= 0.05, "worst {worst}");
+    assert_eq!((opaque.errors, b.errors, clear.errors), (0, 0, 0));
 }
 
 #[test]

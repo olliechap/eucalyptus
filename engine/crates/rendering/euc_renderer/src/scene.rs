@@ -1936,7 +1936,7 @@ mod tests {
         let b = scene.forward_bindings();
         assert_eq!(b.light, scene.forward_light_buffer());
         for (buffer, size) in [
-            (b.view_light, 432),
+            (b.view_light, 464),
             (b.lights, 64),
             (b.froxel_grid, 8),
             (b.froxel_lights, 4),
@@ -1954,6 +1954,12 @@ mod tests {
         assert_eq!(
             (desc.extent, desc.array_layers, desc.format),
             ([1, 1, 1], 1, euc_rhi::Format::Depth32Float)
+        );
+        // The sun occlusion map (ENV-26): one texel of 1, nothing occluded.
+        let desc = device.texture_desc(b.sun_occlusion).unwrap();
+        assert_eq!(
+            (desc.extent, desc.format),
+            ([1, 1, 1], euc_rhi::Format::R32Float)
         );
         // The fog part (ENV-19): a zero grid, no fog, and a volume that lets all through.
         let bytes = device.read_buffer(b.fog, 0, 32).unwrap();

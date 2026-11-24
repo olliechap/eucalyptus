@@ -104,6 +104,7 @@ fn published(origin: WorldPos) -> Published {
             spacing_m: 4.0,
             dims: [2, 2, 2],
         }),
+        sun_occlusion: None,
     };
     Published {
         view,
