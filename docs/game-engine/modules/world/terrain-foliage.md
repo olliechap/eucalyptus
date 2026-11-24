@@ -147,6 +147,20 @@ rest through a temporary file and a rename; the reader checks every size before 
 Each cell's `meta.ron` keeps its procgen source, and a save stamps it with the BLAKE3 hash of the
 history's `MTED` edit log.
 
+The cook through the derived-data cache (TERR-23, review): `euc_terrain_cook::TerrainCooker`
+cooks each leaf cell's tile (`euc.terrain.tile`), each far cell's source and tile
+(`euc.terrain.far_source`, `euc.terrain.far`) and each leaf cell's foliage list
+(`euc.terrain.foliage`) as `euc_ddc` cook steps through the asset pipeline's `StepRunner`. A
+tile is keyed by the content hashes of the sources within two cells (`source_tile_hash`, of the
+decoded tile, so the editor's unsaved tiles and the files on disk give the same keys) and the
+splines whose conform reaches them; a far tile by the far sources around it; a foliage list by
+the types and rules, the placements, exclusions and splines within the scatter's reach and the
+cooked tiles there. A cook after an edit cooks again only the steps whose inputs changed, and a
+second cook, or a clean checkout behind a shared cache, cooks nothing and reads no source tile.
+Sources come from a `TerrainSources`: the document's `SourceSet` or a `SourceDir` that reads a
+folder a cell at a time. `TerrainDocument::recook_cached` is `recook` through the cache. The
+bytes are the in-memory cooks'.
+
 Layers (TERR-05, done): `TerrainLayer` (a colour, a roughness, a blend contrast and the wetness
 and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
 eight weighted layers per pixel into the G-buffer, with no virtual texture.
@@ -203,13 +217,17 @@ ground positions with a pressure, not `WorldPos`; undo is a linear history, not 
 the stroke log is the binary `MTED` edit log, not RON; `erode` is not built; agent tools are
 `terrain_*` (the registry's rule) with foliage tools under `terrain_foliage_*`, and the edit
 tools need `world.write` because they change the session's document, not project files.
+For the cached cook (TERR-23): the steps live in `euc_terrain_cook` over `euc_ddc` and take the
+asset pipeline's `StepRunner`, not a `Processor` registered in the asset pipeline (no command
+cooks a world's terrain yet); far tiles are cooked from the sources as authored, without the
+roads, as `cook_far` is; the layer table is in no key, because no cooked payload reads it.
 
 **Still to do.** Everything else: far heightfields drawn (they stream and sample, but the render
 feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
 them from assets), compressed layer maps, the virtual texture, ground-cover meshes from cooked geometry assets and their LODs, the collider export with its
-per-quad physics materials, the asset-pipeline cook of an edit from the source tile files (TERR-23), captured debug images (TERR-24), `erode` (TERR-25), the brush and re-cook benches (TERR-26) and the scatter rule preview (TERR-27). For drawing: hero-detail tiles at their own density, the drawn debug
+per-quad physics materials, captured debug images (TERR-24), `erode` (TERR-25), the brush and re-cook benches (TERR-26) and the scatter rule preview (TERR-27). For drawing: hero-detail tiles at their own density, the drawn debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
 re-cook.
