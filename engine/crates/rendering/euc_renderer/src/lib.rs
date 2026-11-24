@@ -20,6 +20,7 @@ pub mod preview;
 pub mod render_world;
 pub mod renderer;
 pub mod scene;
+mod scene_readback;
 pub mod settings;
 pub mod shaders;
 pub mod shading_model;
@@ -92,6 +93,7 @@ pub use scene::{
     MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED,
     MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED,
 };
+pub use scene_readback::GpuInstance;
 pub use settings::RendererSettings;
 pub use shading_model::{ShadingModelDesc, ShadingModelResource, ShadingModelTable};
 pub use static_instance::{

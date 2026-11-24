@@ -186,8 +186,8 @@ struct MatGBufferOut {
 // The renderer's thin G-buffer layout (see euc_renderer::deferred).
 fn mat_gbuffer(px: MatPixel, m: MaterialOutput, n: vec3<f32>) -> MatGBufferOut {
     // The instance's overrides: a tint on the base colour and added emission.
-    let tint = instance_overrides[px.ids.x * 2u].rgb;
-    let glow = instance_overrides[px.ids.x * 2u + 1u].rgb;
+    let tint = instance_tint(px.ids.x).rgb;
+    let glow = instance_emission(px.ids.x);
     var base = clamp(m.base_color * tint, vec3<f32>(0.0), vec3<f32>(1.0));
     var emissive = max(m.emissive + glow, vec3<f32>(0.0));
     // r.mat.debug_bins: colour by material bin.
@@ -246,7 +246,7 @@ fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<
     // The LOD, and the impostor's share of a fading instance above it (GEOM-25).
     out.ids = vec2<u32>(slot, draw_lod(entry) | (draw_fade(entry) << 8u));
     // Instances of other materials: outside every view, dropped before raster.
-    if (instance_info[slot].y != u_mat.header.x) {
+    if (instance_material(slot) != u_mat.header.x) {
         out.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
     return out;
@@ -279,7 +279,7 @@ fn vs_material_skinned(
 ) -> MatVsOut {
     let entry = visible[instance];
     let slot = draw_slot(entry);
-    let base = instance_info[slot].w;
+    let base = instance_palette(slot);
     var local = position;
     var prev_local = position;
     var local_normal = normal;
@@ -361,7 +361,7 @@ fn mat_resolve(pos: vec4<f32>) -> MatResolved {
     }
     let c = vis_cluster(ct.x);
     // Another material's pixel.
-    if (instance_info[c.slot].y != u_mat.header.x) {
+    if (instance_material(c.slot) != u_mat.header.x) {
         return r;
     }
     let tri = vis_triangle(c, ct.y);
@@ -485,7 +485,7 @@ fn fs_material_decal(in: DecalVsOut) -> DecalOut {
     let local = decal_rotate(inv, world - r.position_fade.xyz) / r.size.xyz;
     // The receiving instance and material.
     let slot = select(0u, (ids & SLOT_MASK) - 1u, ids != 0u);
-    let info = instance_info[slot];
+    let info = instance_info(slot);
     let receiver = material_flags(info.y);
     let n_s = oct_decode(packed.xy);
     let axis = decal_rotate(r.rotation, vec3<f32>(0.0, 0.0, 1.0));
@@ -639,11 +639,11 @@ pub const MATERIAL_FORWARD_WGSL: &str = r#"
 // colour, tint alpha on the opacity, added emission). r.mat.debug_bins shades it unlit in
 // its bin colour. `pixel` is the fragment's @builtin(position).xy.
 fn mat_forward(px: MatPixel, s: SurfaceContext, m: MaterialOutput, n: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
-    let tint = instance_overrides[px.ids.x * 2u];
+    let tint = instance_tint(px.ids.x);
     var t: TranslucentSurface;
     t.base_color = m.base_color * tint.rgb;
     t.opacity = m.opacity * tint.a;
-    t.emissive = m.emissive + instance_overrides[px.ids.x * 2u + 1u].rgb;
+    t.emissive = m.emissive + instance_emission(px.ids.x);
     t.roughness = m.roughness;
     t.metallic = m.metallic;
     t.normal = n;

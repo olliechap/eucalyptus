@@ -85,28 +85,6 @@ fn random_desc(
     }
 }
 
-fn floats(device: &Device, buffer: euc_rhi::Buffer, count: u64) -> Vec<f32> {
-    device
-        .read_buffer(buffer, 0, count * 4)
-        .expect("readback")
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| f32::from_le_bytes(*b))
-        .collect()
-}
-
-fn words(device: &Device, buffer: euc_rhi::Buffer, count: u64) -> Vec<u32> {
-    device
-        .read_buffer(buffer, 0, count * 4)
-        .expect("readback")
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| u32::from_le_bytes(*b))
-        .collect()
-}
-
 /// The GPU's columns for every slot.
 struct Columns {
     transforms: Vec<f32>,
@@ -116,14 +94,14 @@ struct Columns {
 }
 
 impl Columns {
-    fn read(device: &Device, scene: &GpuScene) -> Self {
-        let [transforms, previous, bounds, info] = scene.instance_buffers();
-        let n = u64::from(scene.len());
+    /// What the scene's accessors give every slot: what every shader reads (REND-32).
+    fn read(device: &Device, scene: &mut GpuScene) -> Self {
+        let slots = scene.read_instances(device).expect("readback");
         Self {
-            transforms: floats(device, transforms, n * 12),
-            previous: floats(device, previous, n * 12),
-            bounds: floats(device, bounds, n * 4),
-            info: words(device, info, n * 4),
+            transforms: slots.iter().flat_map(|s| s.transform).collect(),
+            previous: slots.iter().flat_map(|s| s.previous).collect(),
+            bounds: slots.iter().flat_map(|s| s.sphere).collect(),
+            info: slots.iter().flat_map(|s| s.info).collect(),
         }
     }
 
@@ -149,7 +127,7 @@ fn distance(a: DVec3, b: DVec3) -> f64 {
 /// Checks every instance's GPU columns against what the scene says on the CPU: the transform
 /// and bounds within `tolerance_m` (and a like part of the scale), the info exactly, and the
 /// previous transform equal to the current one for everything at rest.
-fn assert_matches_cpu(device: &Device, scene: &GpuScene, tolerance_m: f32, what: &str) {
+fn assert_matches_cpu(device: &Device, scene: &mut GpuScene, tolerance_m: f32, what: &str) {
     let columns = Columns::read(device, scene);
     for slot in 0..scene.len() {
         let id = scene.slot_instance(slot).unwrap();
@@ -213,7 +191,7 @@ fn compact_instances_are_exact_100_km_from_the_world_origin() {
     }
     scene.upload(&device).unwrap();
     assert_eq!(scene.compact_len(), 2000);
-    let columns = Columns::read(&device, &scene);
+    let columns = Columns::read(&device, &mut scene);
     let origin = scene.origin();
     let (mut worst, mut worst_vs_full, mut worst_rotation) = (0.0f64, 0.0f64, 0.0f32);
     for (desc, compact, full) in &spawned {
@@ -245,7 +223,7 @@ fn compact_instances_are_exact_100_km_from_the_world_origin() {
     );
     // 0.008 degrees of rotation.
     assert!(worst_rotation < 3.0e-4, "{worst_rotation}");
-    assert_matches_cpu(&device, &scene, 1.0e-4, "after the first upload");
+    assert_matches_cpu(&device, &mut scene, 1.0e-4, "after the first upload");
 }
 
 /// 32 bytes go to the GPU for a static instance (and 4 to say which slot to expand), where the
@@ -318,7 +296,7 @@ fn an_origin_move_costs_per_cell_and_moves_nothing() {
         movers.push((desc, scene.spawn(desc).unwrap()));
     }
     scene.upload(&device).unwrap();
-    let before = Columns::read(&device, &scene);
+    let before = Columns::read(&device, &mut scene);
 
     scene.rebase(new);
     let shift = scene.last_rebase().unwrap();
@@ -331,7 +309,7 @@ fn an_origin_move_costs_per_cell_and_moves_nothing() {
         "six cell entries and the forty full instances"
     );
     assert_eq!(stats.expanded_slots, 3000);
-    let after = Columns::read(&device, &scene);
+    let after = Columns::read(&device, &mut scene);
 
     let mut worst = 0.0f64;
     let mut worst_truth = 0.0f64;
@@ -355,13 +333,13 @@ fn an_origin_move_costs_per_cell_and_moves_nothing() {
     // Both frames are within an f32 step at their distance from the origin (0.12 mm at 2 km).
     assert!(worst < 2.5e-4, "{worst} m");
     assert!(worst_truth < 1.5e-4, "{worst_truth} m");
-    assert_matches_cpu(&device, &scene, 1.5e-4, "after the move");
+    assert_matches_cpu(&device, &mut scene, 1.5e-4, "after the move");
 
     // Moving back gives the bits the scene had before: the GPU state is a function of the
     // origin, not of the path to it.
     scene.rebase(old);
     scene.upload(&device).unwrap();
-    let back = Columns::read(&device, &scene);
+    let back = Columns::read(&device, &mut scene);
     assert_eq!(back.transforms, before.transforms);
     assert_eq!(back.bounds, before.bounds);
     assert_eq!(back.info, before.info);
@@ -429,7 +407,7 @@ fn changes_a_record_cannot_hold_make_the_instance_full() {
     scene.upload(&device).unwrap();
 
     // The moved one shows motion this frame: its previous transform is where the record was.
-    let columns = Columns::read(&device, &scene);
+    let columns = Columns::read(&device, &mut scene);
     let previous = &columns.previous[slot as usize * 12..][..12];
     for (a, b) in previous.iter().zip(was) {
         assert!((a - b).abs() < 1.0e-4, "{a} {b}");
@@ -437,7 +415,7 @@ fn changes_a_record_cannot_hold_make_the_instance_full() {
     assert_ne!(columns.rows(slot), previous);
     scene.end_frame();
     scene.upload(&device).unwrap();
-    assert_matches_cpu(&device, &scene, 1.0e-4, "after the changes");
+    assert_matches_cpu(&device, &mut scene, 1.0e-4, "after the changes");
 
     // An instance that never fitted is full from the start, and still the cell's.
     let stretched = InstanceDesc {
@@ -461,7 +439,7 @@ fn changes_a_record_cannot_hold_make_the_instance_full() {
     assert!(scene.slot(free).is_some());
     assert!(scene.spawn_static(id, outside).is_err(), "the cell is gone");
     scene.upload(&device).unwrap();
-    assert_matches_cpu(&device, &scene, 1.0e-4, "after the cell went");
+    assert_matches_cpu(&device, &mut scene, 1.0e-4, "after the cell went");
 }
 
 /// Random spawns, despawns, moves, cell removals, growth past the first buffers and origin
@@ -558,7 +536,12 @@ fn the_gpu_follows_every_change() {
             compact_seen = compact_seen.max(stats.compact_instances);
             assert_eq!(stats.instances, scene.len());
             // An f32 has 0.24 mm steps 2 to 4 km from the origin.
-            assert_matches_cpu(&device, &scene, 6.0e-4, &format!("{mode:?} step {step}"));
+            assert_matches_cpu(
+                &device,
+                &mut scene,
+                6.0e-4,
+                &format!("{mode:?} step {step}"),
+            );
             scene.end_frame();
         }
         println!(

@@ -87,7 +87,7 @@ fn locate(i: u32) -> vec2<u32> {
 }
 
 fn key_of(word: u32) -> u32 {
-    let g = instance_info[draw_slot(word)].x;
+    let g = instance_geometry(draw_slot(word));
     return min(g, bp.keys / 4u - 1u) * 4u + ((word >> 28u) & 3u);
 }
 
