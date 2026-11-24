@@ -236,7 +236,7 @@ live.
 wall clock in the result); the caches stay disposable; a project's own profile always wins
 over an engine class.
 
-**Built (review).** As above.
+**Built (review).** Built as the Change list says.
 
 Provisional on: the budget class numbers, which are first guesses for a High-tier PC game and
 not measured against a real generated batch.
@@ -257,9 +257,13 @@ not measured against a real generated batch.
 - **Foliage placements are not assets.** TERR-08 and TERR-10 cook placements into cell
   payloads from foliage types; only the types' meshes and textures pass through the
   database, which is where provenance and approval apply.
-- Measured, release build, 4-vCPU cloud VM: the volume test's 5,000 sources commit in one
-  transaction (5,000 `.meta` files) in about 0.6 s, hash in about 0.2 s, and the cached
-  refresh takes about 0.03 s.
+- Measured with a release build on a 4-vCPU cloud VM while another build ran, 5,000 small
+  generated sources: the create transaction writes 5,000 `.meta` files in 0.24 s; an open
+  reading every sidecar 0.14 s, and from the index cache 0.15 s (the folder walk and stats
+  dominate); hashing every source 36 ms, from the source-hash cache 31 ms; `duplicates`
+  2 ms; a `PreShip` check of every record 10 ms; one approval transaction with its on-save
+  checks 0.32 s. Real meshes are larger, so the first hash grows with their bytes and the
+  cached refresh does not.
 
 Still open:
 - Holding the exact batch a person reviewed: a file regenerated between the move to review
