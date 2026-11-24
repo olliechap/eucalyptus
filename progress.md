@@ -965,6 +965,7 @@ Roadmap: P1 — · P2 S · P3 **v1** combat bots · P4 ↑ · P5 v2 perception, 
 - Position queries' path cost runs navigation's bounded query and spends its expansions from the evaluation budget (BEH-18, done).
 - The `ai_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (BEH-19, done).
 - A brain's transition log keeps its 16 latest changes (BEH-22, review).
+- The ten-minute bot soak runs in the nightly and release gate `gate.bot_soak` (BEH-21, review; gate approved by qa-lead 2026-11-24).
 
 **To do**
 - **P3 (v1):** a faster perceive, the studio's debugger panel, brains that request paths.

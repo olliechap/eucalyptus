@@ -93,6 +93,21 @@
         flake_policy: (retries: Some(0)),
         run: Cargo(["test", "--release", "{crates}", "--", "--ignored", "bench_"]),
     ),
+    // Added in BEH-21, approved by qa-lead (2026-11-24). The ten-minute combat bot soak: 36,000
+    // ticks of the arena with its bots, judged by check_soak: no bot still for 600 ticks while
+    // asked to move, at most two shooters at once on Normal, and every bot fires and walks 20 m.
+    // The test is #[ignore]d, so cargo test skips it. Measured on 2026-11-24: a release build
+    // takes about 2 minutes and the test body 6.4 s, well inside timeout_s.
+    (
+        id: "gate.bot_soak",
+        kind: Soak,
+        scope: (crates: ["euc_gameplay_weapons", "euc_behavior", "euc_gameplay", "euc_physics", "euc_animation"]),
+        triggers: [Nightly, Release],
+        owner: "qa-lead",
+        timeout_s: 1800,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["test", "--release", "-p", "euc_gameplay_weapons", "--test", "arena", "--", "--ignored", "bot_soak_ten_minutes", "--exact"]),
+    ),
     // Added in APIPE-03, approved in the protected-file review (2026-10-23). The importer mutation
     // runs at full length: every importer over 50,000 mutated inputs (FBX over 2,000) with fixed
     // seeds; any panic or allocation over 64 MiB fails with the seed and case. `cargo test` runs
