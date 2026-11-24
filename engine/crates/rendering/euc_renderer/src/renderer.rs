@@ -1,6 +1,7 @@
 //! The renderer: owns the GPU scene, the features and the per-frame graph.
 
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use euc_kernel::JobSystem;
@@ -177,6 +178,21 @@ pub struct Renderer {
     frame_timings_pending: VecDeque<(u64, euc_rhi::TimestampReadback)>,
     /// The newest frame whose whole-frame GPU time came back.
     gpu_frame: Option<GpuFrameTime>,
+    /// Per-frame lists kept from frame to frame (REND-30).
+    scratch: FrameScratch,
+}
+
+/// What [`Renderer::render`] fills every frame and keeps for the next, so a steady frame reuses
+/// it instead of allocating (REND-30).
+#[derive(Default)]
+struct FrameScratch {
+    /// The views and their uniform buffers, as executors see them.
+    context: FrameContext,
+    /// Enabled features' names, and the resources they create, for [`BuildContext`].
+    names: Vec<&'static str>,
+    created: Vec<&'static str>,
+    /// A graph name being looked up.
+    name: String,
 }
 
 /// Frames of pass timings in flight at most; an older frame's are dropped unread.
@@ -232,6 +248,7 @@ impl Renderer {
             gpu_frame: None,
             last_report: FrameReport::default(),
             jobs: None,
+            scratch: FrameScratch::default(),
         };
         renderer
             .scene
@@ -629,6 +646,9 @@ impl Renderer {
     /// Renders one frame of `input.views` and submits it.
     pub fn render(&mut self, input: &FrameInput<'_>) -> Result<FrameReport, RenderError> {
         let device = self.device.clone();
+        let jobs = self.jobs.clone();
+        let zone = |name| jobs.as_ref().map(|jobs| jobs.zone(name));
+        let prepare_zone = zone("euc.render.prepare");
         self.take_pass_timings();
         self.take_frame_timings();
         let gpu_frame = self.gpu_frame;
@@ -673,7 +693,10 @@ impl Renderer {
 
         // Render scale and then jitter from the feature that owns them (post's upscaler), then
         // view uniforms with last frame's camera for motion vectors.
-        let mut views = input.views.to_vec();
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let mut views = std::mem::take(&mut scratch.context.views);
+        views.clear();
+        views.extend_from_slice(input.views);
         for view in &mut views {
             let frame = self.frame;
             (view.output_width, view.output_height) = (view.width.max(1), view.height.max(1));
@@ -709,7 +732,8 @@ impl Renderer {
             }
         }
         let origin = self.scene.origin();
-        let mut view_buffers = Vec::new();
+        let mut view_buffers = std::mem::take(&mut scratch.context.view_buffers);
+        view_buffers.clear();
         for view in &views {
             let buffer = match self.view_buffers.get(&view.id) {
                 Some(buffer) => *buffer,
@@ -748,21 +772,28 @@ impl Renderer {
             view_buffers.push((view.id, buffer));
         }
 
+        drop(prepare_zone);
         // Build: every enabled feature adds passes for every view.
-        let names: Vec<&'static str> = self
-            .features
-            .iter()
-            .filter(|slot| slot.enabled)
-            .map(|slot| slot.feature.name())
-            .collect();
-        let mut created: Vec<&'static str> = self
-            .features
-            .iter()
-            .filter(|slot| slot.enabled)
-            .flat_map(|slot| slot.uses.iter())
-            .filter(|u| u.kind == UseKind::Create)
-            .map(|u| u.resource)
-            .collect();
+        let build_zone = zone("euc.render.build");
+        let names = &mut scratch.names;
+        names.clear();
+        names.extend(
+            self.features
+                .iter()
+                .filter(|slot| slot.enabled)
+                .map(|slot| slot.feature.name()),
+        );
+        let names = &*names;
+        let created = &mut scratch.created;
+        created.clear();
+        created.extend(
+            self.features
+                .iter()
+                .filter(|slot| slot.enabled)
+                .flat_map(|slot| slot.uses.iter())
+                .filter(|u| u.kind == UseKind::Create)
+                .map(|u| u.resource),
+        );
         created.sort_unstable();
         created.dedup();
         let mut graph = RenderGraph::new();
@@ -805,8 +836,8 @@ impl Renderer {
                     .as_ref()
                     .map_or(&[], |(_, p)| p.as_slice()),
                 frame: self.frame,
-                features: &names,
-                created: &created,
+                features: names,
+                created,
                 translucent: &self.translucent,
             };
             self.translucent.clear();
@@ -818,6 +849,8 @@ impl Renderer {
             translucent_late += self.translucent.clear() as u64;
             graph.end_view();
         }
+        drop(build_zone);
+        let compile_zone = zone("euc.render.compile");
         let options = CompileOptions {
             alias_transients: self.settings.alias_transients,
             validate: self.settings.validate_graph,
@@ -841,8 +874,12 @@ impl Renderer {
             staging: euc_rhi::StagingStats::default(),
             translucent_late,
         };
-        let mut frame_ctx = FrameContext::new(views.clone(), self.frame, view_buffers);
-        frame_ctx.time = input.time;
+        drop(compile_zone);
+        let execute_zone = zone("euc.render.execute");
+        let mut frame_ctx = std::mem::take(&mut scratch.context);
+        (frame_ctx.views, frame_ctx.view_buffers) = (views, view_buffers);
+        (frame_ctx.frame_index, frame_ctx.time) = (self.frame, input.time);
+        frame_ctx.jobs.clone_from(&jobs);
         // A timed frame records into one list: the timer's slots are in recording order.
         let mut timer = if self.timing_passes() {
             self.timing_pool(compiled.execution_order().len() as u32)
@@ -879,6 +916,8 @@ impl Renderer {
                 (executed, vec![encoder.finish()])
             }
         };
+        drop(execute_zone);
+        let _submit_zone = zone("euc.render.submit");
         report.command_lists = lists.len();
         // The frame's start and end stamps, in lists of their own around the frame's.
         let frame_pool = if self.timing_frames() {
@@ -915,14 +954,14 @@ impl Renderer {
             self.timings_pending.push_back((self.frame, pending));
         }
         self.outputs.clear();
-        for view in &views {
-            if let Some(texture) = executed.exported(&format!("view{}/{OUTPUT}", view.id.0)) {
-                self.outputs.insert(view.id, texture);
-            }
-            if let Some(texture) =
-                executed.exported(&format!("view{}/{}", view.id.0, crate::SHADOW_DEPTH))
-            {
-                self.outputs.insert(view.id, texture);
+        let name = &mut scratch.name;
+        for view in &frame_ctx.views {
+            for exported in [OUTPUT, crate::SHADOW_DEPTH] {
+                name.clear();
+                let _ = write!(name, "view{}/{exported}", view.id.0);
+                if let Some(texture) = executed.exported(name) {
+                    self.outputs.insert(view.id, texture);
+                }
             }
             self.previous_cameras.insert(
                 view.id,
@@ -935,6 +974,8 @@ impl Renderer {
                 },
             );
         }
+        scratch.context = frame_ctx;
+        self.scratch = scratch;
         self.pool.end_frame(&device);
         device.end_frame(self.frame);
         report.staging = device.staging().stats();

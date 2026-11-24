@@ -602,6 +602,20 @@ struct DecalGpu {
     order_slots: Vec<u32>,
 }
 
+/// How a decal of one material instance draws this frame.
+#[derive(Clone, Copy)]
+enum DecalTarget {
+    /// Not a ready Decal-domain material: counted invalid.
+    Invalid,
+    /// Its pipelines are still compiling.
+    Pending,
+    Ready {
+        pipeline: PipelineHandle,
+        bind_group: BindGroup,
+        needs_merge: bool,
+    },
+}
+
 struct InstanceEntry {
     def: MaterialInstance,
     /// `None` for an instance that is only a parent.
@@ -709,6 +723,11 @@ pub struct MaterialRuntime {
     decals: Decals,
     decal_gpu: Option<DecalGpu>,
     frame_decals: Vec<DecalRun>,
+    /// Each decal-drawing instance's state this frame, by id: kept so a steady frame refills
+    /// it without allocating (REND-30).
+    decal_targets: HashMap<MaterialId, DecalTarget>,
+    /// Every instance's name, in map order, for the frame's walk over them (REND-30).
+    instance_names: Vec<String>,
     decal_counts: [u32; 3],
     stages: Vec<StageEntry>,
     particle_fallback: Option<ParticleFallback>,
@@ -774,6 +793,8 @@ impl MaterialRuntime {
             decals: Decals::new(),
             decal_gpu: None,
             frame_decals: Vec::new(),
+            decal_targets: HashMap::new(),
+            instance_names: Vec::new(),
             decal_counts: [0; 3],
             stages: Vec::new(),
             particle_fallback: None,
@@ -2054,51 +2075,69 @@ impl MaterialRuntime {
             table.order_dirty = false;
         }
         gpu.origin = origin;
-        // Runs of consecutive entries with the same ready Decal-domain instance.
-        let by_id: HashMap<MaterialId, &InstanceEntry> = self
-            .instances
-            .values()
-            .filter_map(|i| i.id.map(|id| (id, i)))
-            .collect();
-        let mut runs: Vec<DecalRun> = Vec::new();
+        // Each instance's state, then runs of consecutive entries with the same ready
+        // Decal-domain instance, in lists kept from the last frame (REND-30).
+        let targets = &mut self.decal_targets;
+        targets.clear();
+        for instance in self.instances.values() {
+            let Some(id) = instance.id else { continue };
+            let material = self
+                .materials
+                .get(&instance.material)
+                .filter(|m| m.material.graph.domain == MaterialDomain::Decal);
+            let ready = instance
+                .bound
+                .as_ref()
+                .and_then(|b| Some((b.bind_group, b.pipes?)));
+            let target = match (material, ready) {
+                (None, _) => DecalTarget::Invalid,
+                (Some(material), Some((bind_group, pipes))) => DecalTarget::Ready {
+                    pipeline: pipes[0],
+                    bind_group,
+                    needs_merge: material.material.decal.channels.needs_merge(),
+                },
+                (Some(_), None) => DecalTarget::Pending,
+            };
+            targets.insert(id, target);
+        }
+        let runs = &mut self.frame_decals;
+        runs.clear();
         let (mut pending, mut invalid) = (0, 0);
         for (position, slot) in gpu.order_slots.iter().enumerate() {
             let Some(desc) = table.desc_at(*slot) else {
                 continue;
             };
-            let material = by_id
-                .get(&desc.material)
-                .and_then(|i| Some((*i, self.materials.get(&i.material)?)));
-            let Some((instance, material)) =
-                material.filter(|(_, m)| m.material.graph.domain == MaterialDomain::Decal)
-            else {
-                invalid += 1;
-                continue;
-            };
-            let Some((bound, pipes)) = instance.bound.as_ref().and_then(|b| Some((b, b.pipes?)))
-            else {
-                pending += 1;
-                continue;
+            let (pipeline, bind_group, needs_merge) = match targets.get(&desc.material) {
+                Some(&DecalTarget::Ready {
+                    pipeline,
+                    bind_group,
+                    needs_merge,
+                }) => (pipeline, bind_group, needs_merge),
+                Some(DecalTarget::Pending) => {
+                    pending += 1;
+                    continue;
+                }
+                Some(DecalTarget::Invalid) | None => {
+                    invalid += 1;
+                    continue;
+                }
             };
             let position = position as u32;
             match runs.last_mut() {
-                Some(run)
-                    if run.bind_group == bound.bind_group && run.first + run.count == position =>
-                {
+                Some(run) if run.bind_group == bind_group && run.first + run.count == position => {
                     run.count += 1;
                 }
                 _ => runs.push(DecalRun {
-                    pipeline: pipes[0],
-                    bind_group: bound.bind_group,
+                    pipeline,
+                    bind_group,
                     first: position,
                     count: 1,
-                    needs_merge: material.material.decal.channels.needs_merge(),
+                    needs_merge,
                 }),
             }
         }
         let drawn = runs.iter().map(|r| r.count).sum();
         drop(table);
-        self.frame_decals = runs;
         self.decal_counts = [drawn, pending, invalid];
         Ok(())
     }
@@ -3128,15 +3167,30 @@ impl MaterialRuntime {
         scene: &mut GpuScene,
         record: bool,
     ) -> Result<(), MaterialError> {
-        // Make sure every placed instance's slot exists and has its cull variant.
-        let needs: Vec<(String, BTreeMap<String, bool>, bool)> = self
-            .instances
-            .values()
-            .filter(|i| i.id.is_some())
-            .map(|i| (i.material.clone(), i.switches.clone(), i.two_sided))
-            .collect();
-        for (material, switches, two_sided) in needs {
-            self.ensure_slot(&material, &switches, two_sided)?;
+        // The instances' names, kept until the set changes (REND-30).
+        let mut names = std::mem::take(&mut self.instance_names);
+        if !self.instances.keys().eq(names.iter()) {
+            names.clear();
+            names.extend(self.instances.keys().cloned());
+        }
+        // Make sure every placed instance's slot exists and has its cull variant. The entry
+        // lends its material name and switches for the call (`ensure_slot` reads no instance),
+        // so a steady frame clones neither.
+        for name in &names {
+            let Some(entry) = self.instances.get_mut(name).filter(|i| i.id.is_some()) else {
+                continue;
+            };
+            let material = std::mem::take(&mut entry.material);
+            let switches = std::mem::take(&mut entry.switches);
+            let two_sided = entry.two_sided;
+            let result = self.ensure_slot(&material, &switches, two_sided);
+            if let Some(entry) = self.instances.get_mut(name) {
+                (entry.material, entry.switches) = (material, switches);
+            }
+            if let Err(err) = result {
+                self.instance_names = names;
+                return Err(err);
+            }
         }
         // Modules compiled in the caller (`mat.uber_fallback` off) are ready now.
         self.settle_pending();
@@ -3149,10 +3203,13 @@ impl MaterialRuntime {
             self.fallback = 0;
             self.resolvable = 0;
         }
-        let names: Vec<String> = self.instances.keys().cloned().collect();
-        for name in names {
-            self.update_instance(&name, scene, record)?;
+        for name in &names {
+            if let Err(err) = self.update_instance(name, scene, record) {
+                self.instance_names = names;
+                return Err(err);
+            }
         }
+        self.instance_names = names;
         if record {
             scene.set_masked_shadow_draws(self.frame_shadow.clone());
             scene.set_translucent_draws(self.frame_translucent.clone());

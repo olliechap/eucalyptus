@@ -21,6 +21,16 @@ euc_reflect = { workspace = true }
 euc_rhi = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# VOX-05: a chunk's edits ride world partition's cell deltas; the test runs real activation.
+euc_world = { workspace = true }
+euc_world_cook = { workspace = true }
+euc_ecs = { workspace = true }
+euc_asset_db = { workspace = true }
+euc_math = { workspace = true }
+# The rebuild bench.
+euc_verify_harness = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

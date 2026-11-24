@@ -60,3 +60,7 @@ disallowed_types = "allow"
 [[test]]
 name = "stream_alloc"
 harness = false
+
+[[test]]
+name = "bench_frame_steady_state"
+harness = false
