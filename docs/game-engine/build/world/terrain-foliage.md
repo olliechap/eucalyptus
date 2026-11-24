@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the editor data model, debug views and agent surface (TERR-12, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the editor data model, debug views and agent surface (TERR-12, review), source tiles on disk (TERR-20, review), the cook through the derived-data cache (TERR-23, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -2037,7 +2037,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-20 | doing |
+| P4 | M | TERR-20 | review |
 
 **Goal.** A world's terrain cooks from its source tiles through the derived-data cache: each
 cell's `"terrain"`, `"terrain_hlod"` and `"foliage"` payload is a cook step keyed by exactly what
@@ -2182,6 +2182,54 @@ the asset pipeline's (`ddc.*`, `cook.verify_sample_pct`, `cook.workers`), carrie
 against their keyed hashes. No step output depends on the worker count, the region asked for or
 what else is in the cache. The gate test fails if a tile's key takes in a source more than two
 cells away, or a foliage key a placement outside its reach.
+
+**Built (review).** As above. Provisional on: TERR-20, TERR-12 and TERR-08 (review; the
+source files, the document and the foliage cook these steps wrap). Choices made here:
+- **The steps live in `euc_terrain_cook` over `euc_ddc`, not as a `Processor` in the asset
+  pipeline.** `euc_ddc` is layer 0 and links no engine crate; the asset pipeline is layer 1 and
+  would bring its importers into the terrain cook. The caller hands over
+  `Cooker::step_runner()` (cache, shared cache, double-cook sample, host tag), as WPART-19's
+  `HlodCooker` does. No new edge in `layers.ron`.
+- **Sources are keyed by the hash of the decoded tile, not of their files.** The editor's unsaved
+  tiles and a farm's files then give the same keys, so a clean checkout reads what the farm
+  cooked and the editor reads what a clean checkout cooked. `meta.ron` is in no key: a save
+  stamps every cell's meta with the stroke hash, and the cook reads nothing else from it. The
+  cost is that `SourceDir::open` decodes each tile once to hash it (decoding is cheap; zstd
+  encoding is the slow side), and keeps only the hashes.
+- **Sources go in by hash and are checked in the step; cooked tiles and far sources go in by
+  bytes.** The WPART-19 split: a key never hashes 25 neighbouring source tiles' bytes, and a step
+  that would read a changed tile fails and caches nothing. A cooked tile or far source that comes
+  out the same after an edit stops the chain above it.
+- **Each key holds only what reaches the cell.** Splines by their conform footprint for tiles and
+  by the rules' spline reach for foliage (none when no rule measures spline distance);
+  placements and exclusions within the scatter's reach. The world's widest spacing is an input
+  of its own (a crate-private spacing floor on `FoliageScatter`), so a cell's step with only the
+  placements near it has the whole world's reach. The tests hold every such step to the
+  in-memory cooks bit for bit, and its rebuilt cells to the document's stale sets.
+- **A far source is built a leaf tile at a time.** `cook_far` now uses the same code, which a
+  test holds to TERR-02's point-by-point build on worlds with a hero tile, ragged edges and more
+  than eight layers. A far step never holds more than one leaf tile, and the far tile is keyed
+  by the 25 far sources around it rather than by thousands of leaf hashes at level 7.
+- **Strict determinism.** The cook uses only `f64` add, multiply, divide, round and square
+  root, integer hashing and `euc_math::det`, so every kind of host shares entries; the double
+  cook and a 100% sample find nothing.
+- **A region cooks its cells' tiles and foliage (and the tiles their foliage reads) and the far
+  cells within three far cells.** Anything whose inputs did not change is a hit, so a generous
+  region costs keys, not cooks.
+- **The layer table is in no key**: no cooked payload reads it. Far tiles are cooked from the
+  sources as authored, without the roads, as `cook_far` is.
+- Not built: a command that cooks a world's terrain with the `Cooker`'s runner (no world cook
+  command writes terrain payloads yet; WPART-28's is HLOD only), the road meshes and `MTRD` lane
+  data as steps, the `ShelterMask` blob, and the re-cook bench (TERR-26).
+
+Still open:
+- Person check: the step names, versions and inputs are a cache format: changing how an input
+  is written empties every terrain cache entry, local and shared (`TERRAIN_STEP_VERSION`).
+- Person check: far tiles keep TERR-02's rule of no roads; whether far ground should carry the
+  roads' conform is a look decision.
+- `tests/cache.rs` takes about a minute in a debug build (full cooks of a 4×4-cell forest with
+  foliage on three worker counts).
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
 
 **Spec.** What to build 16 and 17; Data formats (source tiles, cooked payloads); Integration
 points (asset pipeline).
