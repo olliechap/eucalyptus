@@ -1957,3 +1957,298 @@ fn cloud_goldens() {
         "the moon does not light the clouds"
     );
 }
+
+// ENV-21: the cooked noise set.
+
+/// The procedural set, made once for every test of this binary (about 14 s in a debug build).
+fn procedural_set() -> Arc<euc_env_render::CloudNoiseSet> {
+    static SET: std::sync::OnceLock<Arc<euc_env_render::CloudNoiseSet>> =
+        std::sync::OnceLock::new();
+    Arc::clone(SET.get_or_init(|| Arc::new(euc_env_render::CloudNoiseSet::procedural())))
+}
+
+/// The three noise textures read back: the shape and detail noise's RGBA bytes, slice by
+/// slice, and the coverage noise's values.
+fn read_noise(rig: &Rig) -> (Vec<u8>, Vec<u8>, Vec<f32>) {
+    let [shape, detail, cover] = rig.env.cloud_noise_textures().expect("noise textures");
+    let device = rig.r.device();
+    let slices = |texture: Texture, n: u32| -> Vec<u8> {
+        (0..n)
+            .flat_map(|z| device.read_texture(texture, 0, z).expect("read").bytes)
+            .collect()
+    };
+    let cover = rig.read(cover, 0).iter().map(|t| t[0]).collect();
+    (slices(shape, 128), slices(detail, 32), cover)
+}
+
+#[test]
+fn the_cooked_noise_is_the_bake() {
+    let Some(mut rig) = Rig::new(false) else {
+        return;
+    };
+    rig.env.set_atmosphere(Some(sky()));
+    rig.env.set_sky_inputs(inputs(Vec3::new(0.5, 0.6, -0.3)));
+    rig.env.set_clouds(Some(cumulus(0.5)));
+    rig.env.set_sky_capture(true);
+    let view = camera(at(0.0, 20.0, 0.0), at(0.0, 20.5, -1.0));
+    assert_eq!(
+        rig.env.cloud_noise_source(),
+        euc_env_render::CloudNoiseSource::None
+    );
+    rig.frame(&view);
+    assert_eq!(
+        rig.env.cloud_noise_source(),
+        euc_env_render::CloudNoiseSource::Baked
+    );
+    let (shape, detail, cover) = read_noise(&rig);
+    let set = procedural_set();
+
+    // The bake against the cooked set: within one 8-bit step everywhere, and few texels off.
+    let compare = |baked: &[u8], cooked: &[u8], channels: usize, what: &str| -> (usize, usize) {
+        let mut off = 0;
+        for (t, (b, c)) in baked
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(cooked.chunks_exact(channels))
+            .enumerate()
+        {
+            for k in 0..channels {
+                let d = b[k].abs_diff(c[k]);
+                assert!(
+                    d <= 1,
+                    "{what} texel {t} channel {k}: baked {} cooked {}",
+                    b[k],
+                    c[k]
+                );
+                off += usize::from(d != 0);
+            }
+            assert_eq!(
+                &b[channels..],
+                &[0, 0, 255][channels - 1..],
+                "{what} texel {t}"
+            );
+        }
+        (off, cooked.len())
+    };
+    let cooked_shape: Vec<u8> = set.shape().iter().flatten().copied().collect();
+    let (shape_off, shape_n) = compare(&shape, &cooked_shape, 2, "shape");
+    let (detail_off, detail_n) = compare(&detail, set.detail(), 1, "detail");
+    println!(
+        "texels one step off the bake: shape {shape_off} of {shape_n} ({:.4}%), detail \
+         {detail_off} of {detail_n} ({:.4}%)",
+        100.0 * shape_off as f64 / shape_n as f64,
+        100.0 * detail_off as f64 / detail_n as f64,
+    );
+    assert!(shape_off * 100 < shape_n && detail_off * 100 < detail_n);
+    // The coverage noise is made on the CPU either way.
+    assert_eq!(cover, set.cover_values());
+
+    // With the set the textures hold its texels exactly, and the cloudy sky table is marched
+    // whole again.
+    settle_cloud_sky(&mut rig, &view);
+    let marches = rig.env.cloud_sky_marches();
+    rig.env.set_cloud_noise(Some(Arc::clone(&set)));
+    rig.frame(&view);
+    assert_eq!(
+        rig.env.cloud_noise_source(),
+        euc_env_render::CloudNoiseSource::Cooked
+    );
+    let [w, h] = CLOUD_SKY_SIZE;
+    assert_eq!(rig.env.cloud_sky_marches(), marches + u64::from(w * h));
+    let (up_shape, up_detail, up_cover) = read_noise(&rig);
+    let expand = |cooked: &[u8], channels: usize| -> Vec<u8> {
+        cooked
+            .chunks_exact(channels)
+            .flat_map(|c| {
+                let mut t = [0, 0, 0, 255];
+                t[..channels].copy_from_slice(c);
+                t
+            })
+            .collect()
+    };
+    assert!(
+        up_shape == expand(&cooked_shape, 2),
+        "the shape noise is not the set's"
+    );
+    assert!(
+        up_detail == expand(set.detail(), 1),
+        "the detail noise is not the set's"
+    );
+    assert_eq!(up_cover, set.cover_values());
+    // A frame with the same set uploads nothing new and marches nothing.
+    let marches = rig.env.cloud_sky_marches();
+    rig.frame(&view);
+    assert_eq!(rig.env.cloud_sky_marches(), marches);
+
+    // The set dropped: the bake again, bit for bit.
+    rig.env.set_cloud_noise(None);
+    rig.frame(&view);
+    assert_eq!(
+        rig.env.cloud_noise_source(),
+        euc_env_render::CloudNoiseSource::Baked
+    );
+    let again = read_noise(&rig);
+    assert!(
+        again.0 == shape && again.1 == detail,
+        "the bake is not the first bake"
+    );
+    assert_eq!(again.2, cover);
+}
+
+#[test]
+fn cooked_noise_gives_the_twins_clouds() {
+    let Some(mut rig) = Rig::new(false) else {
+        return;
+    };
+    let sky = sky();
+    let inputs = inputs(Vec3::new(0.5, 0.6, -0.3));
+    let clouds = Clouds {
+        layers: vec![
+            CloudLayer {
+                cover: CloudCover::Fixed(0.6),
+                ..CloudLayer::cumulus()
+            },
+            CloudLayer {
+                cover: CloudCover::Fixed(0.7),
+                extinction_per_m: 0.004,
+                ..CloudLayer::cirrus()
+            },
+        ],
+        wind_m_s: None,
+    };
+    let drift = [1_234.5, -987.0];
+    rig.env.set_atmosphere(Some(sky));
+    rig.env.set_sky_inputs(inputs);
+    rig.env.set_clouds(Some(clouds.clone()));
+    rig.env.set_cloud_drift(drift);
+    rig.set("r.env.cloud_steps", SettingValue::Int(32));
+    rig.set("r.env.cloud_light_steps", SettingValue::Int(4));
+    rig.set("r.env.cloud_temporal", SettingValue::Bool(false));
+    let eye = at(300.0, 50.0, -200.0);
+    let view = camera(eye, at(301.0, 50.7, -200.4));
+
+    // The bake's march and shadow map, then the cooked set's.
+    rig.frame(&view);
+    let out = rig.env.cloud_outputs(ViewId(0)).expect("cloud outputs");
+    let baked = rig.read(out.clouds, 0);
+    let (_, baked_shadow) = rig.shadow();
+    let set = procedural_set();
+    rig.env.set_cloud_noise(Some(Arc::clone(&set)));
+    rig.frame(&view);
+    let out = rig.env.cloud_outputs(ViewId(0)).expect("cloud outputs");
+    let cooked = rig.read(out.clouds, 0);
+    let (frame, cooked_shadow) = rig.shadow();
+
+    // Against the twin reading the same set, at ENV-06's bounds.
+    let params = sky.params_for(&inputs);
+    let luts = AtmosphereLuts::build(&params);
+    let light = CloudLighting::new(&sky, &inputs, None);
+    let mut twin = CloudTwin::new(
+        &clouds,
+        CloudCoverage::uniform(inputs.cloud_cover, 0.0),
+        drift,
+        params.planet_radius_km * 1000.0,
+    )
+    .with_noise(Arc::clone(&set));
+    let (mut cloudy, mut worst) = (0, (0.0f32, 0.0f32));
+    for y in (0..16).step_by(3) {
+        for x in (0..16).step_by(3) {
+            let dir = dir_at(&view, (x as f32 + 0.5) * 4.0, (y as f32 + 0.5) * 4.0);
+            let want = twin.march(
+                &luts,
+                &light,
+                eye,
+                eye.0.y as f32 - sky.sea_level_m as f32,
+                dir,
+                f32::INFINITY,
+                32,
+                4,
+                cloud_jitter(x, y),
+            );
+            let got = cooked[(y * 16 + x) as usize];
+            let dt = (got[3] - want.transmittance).abs();
+            worst.0 = worst.0.max(dt);
+            assert!(dt < 0.03, "T at {x},{y}: {got:?} vs {want:?}");
+            let scale = want.scattered.iter().fold(1.0f32, |a, v| a.max(*v));
+            for c in 0..3 {
+                let d = (got[c] - want.scattered[c]).abs() / scale;
+                worst.1 = worst.1.max(d);
+                assert!(d < 0.06, "light {c} at {x},{y}: {got:?} vs {want:?}");
+            }
+            cloudy += usize::from(want.transmittance < 0.9);
+        }
+    }
+    assert!(cloudy >= 4, "only {cloudy} cloudy texels");
+    let mut worst_shadow = 0.0f32;
+    for j in (0..256).step_by(13) {
+        for i in (0..256).step_by(13) {
+            let (x, z) = frame.texel_xz(i, j);
+            let want = twin.shadow(x, z, frame.plane_m, frame.to_light);
+            let got = cooked_shadow[(j * 256 + i) as usize];
+            worst_shadow = worst_shadow.max((got - want).abs());
+            assert!((got - want).abs() < 0.02, "shadow {i},{j}: {got} vs {want}");
+        }
+    }
+
+    // Against the bake: the one-step texels move the image by little.
+    let mut image = (0.0f32, 0.0f32);
+    for (b, c) in baked.iter().zip(&cooked) {
+        image.0 = image.0.max((b[3] - c[3]).abs());
+        let scale = b[..3].iter().fold(1.0f32, |a, v| a.max(*v));
+        for k in 0..3 {
+            image.1 = image.1.max((b[k] - c[k]).abs() / scale);
+        }
+    }
+    let shadow_vs_bake = baked_shadow
+        .iter()
+        .zip(&cooked_shadow)
+        .fold(0.0f32, |a, (b, c)| a.max((b - c).abs()));
+    println!(
+        "against the twin: worst transmittance {:.4}, light {:.4}, shadow {worst_shadow:.4}; \
+         against the bake: transmittance {:.2e}, light {:.2e}, shadow {shadow_vs_bake:.2e}",
+        worst.0, worst.1, image.0, image.1
+    );
+    assert!(image.0 < 0.002 && image.1 < 0.002 && shadow_vs_bake < 0.005);
+}
+
+/// No GPU needed: the twin reading the procedural set is the twin making its own texels, bit
+/// for bit, so the cooked set gives the clouds the procedural noise gives on the CPU.
+#[test]
+fn the_twin_with_the_procedural_set_is_the_twin() {
+    let clouds = Clouds {
+        layers: vec![
+            CloudLayer {
+                cover: CloudCover::Fixed(0.6),
+                ..CloudLayer::cumulus()
+            },
+            CloudLayer {
+                cover: CloudCover::Fixed(0.8),
+                ..CloudLayer::stratus()
+            },
+        ],
+        wind_m_s: None,
+    };
+    let coverage = CloudCoverage::uniform(0.5, 0.3);
+    let drift = [517.25, -3_001.5];
+    let mut own = CloudTwin::new(&clouds, coverage.clone(), drift, 6.36e6);
+    let mut cooked = CloudTwin::new(&clouds, coverage, drift, 6.36e6).with_noise(procedural_set());
+    let mut cloudy = 0;
+    for k in 0..4_000u32 {
+        let x = f64::from(k) * 37.3 - 70_000.0;
+        let z = f64::from(k % 97) * 211.7 - 9_000.0;
+        for layer in 0..2 {
+            let l = clouds.layers[layer];
+            let alt = l.base_m + l.thickness_m * ((k % 13) as f32 + 0.5) / 13.0;
+            let a = own.density(layer, x, z, alt);
+            let b = cooked.density(layer, x, z, alt);
+            assert_eq!(a.to_bits(), b.to_bits(), "layer {layer} at {x},{z},{alt}");
+            assert_eq!(
+                own.column_cover(layer, x, z).to_bits(),
+                cooked.column_cover(layer, x, z).to_bits()
+            );
+            cloudy += usize::from(a > 0.0);
+        }
+    }
+    assert!(cloudy > 1_000, "only {cloudy} cloudy samples");
+}

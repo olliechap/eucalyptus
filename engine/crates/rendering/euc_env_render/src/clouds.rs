@@ -13,6 +13,7 @@
 //! hemispheres; each step is Hillaire's energy-conserving integral.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::{Mat4Ext, View};
@@ -22,6 +23,7 @@ use crate::atmosphere::{
     air_in_front, atmosphere_sky_light_shadowed, ground_light, transmittance_to_top,
     AtmosphereLight, AtmosphereLuts, AtmosphereSky, SkyInputs,
 };
+use crate::noise_set::CloudNoiseSet;
 use crate::sky::{DEFAULT_NITS_PER_LUX, SUN_DISC_MAX_NITS};
 
 /// The kind of a cloud layer, which sets its height profile.
@@ -389,9 +391,104 @@ fn wrap(i: i32, period: u32) -> u32 {
     i.rem_euclid(period as i32) as u32
 }
 
+/// Feature points of a Worley octave or gradient hashes of a Perlin octave, one per lattice
+/// cell of a period, read in place of hashing every neighbour of every texel (ENV-21). The
+/// values are the hashes' own, so a texel keeps its bits.
+struct Lattice {
+    salt: u32,
+    period: u32,
+    /// `unit` of the cell's hash and its next two PCG steps: the feature point in the cell.
+    points: Vec<[f32; 3]>,
+    /// The cell's hash, low four bits: the Perlin gradient.
+    grads: Vec<u8>,
+}
+
+impl Lattice {
+    fn new(salt: u32, period: u32) -> Self {
+        let n = period as usize;
+        let mut points = Vec::with_capacity(n * n * n);
+        let mut grads = Vec::with_capacity(n * n * n);
+        for z in 0..period {
+            for y in 0..period {
+                for x in 0..period {
+                    let h = hash3(x, y, z, salt);
+                    let h2 = pcg(h);
+                    let h3 = pcg(h2);
+                    points.push([unit(h), unit(h2), unit(h3)]);
+                    grads.push((h & 15) as u8);
+                }
+            }
+        }
+        Self {
+            salt,
+            period,
+            points,
+            grads,
+        }
+    }
+
+    fn index(&self, x: i32, y: i32, z: i32) -> usize {
+        let p = self.period;
+        ((wrap(z, p) * p + wrap(y, p)) * p + wrap(x, p)) as usize
+    }
+}
+
+/// Every (salt, period) the clouds' noise reads.
+fn lattices() -> &'static [Lattice] {
+    static LATTICES: std::sync::OnceLock<Vec<Lattice>> = std::sync::OnceLock::new();
+    LATTICES.get_or_init(|| {
+        let mut out = Vec::new();
+        for p in [4, 8, 16, 32] {
+            out.push(Lattice::new(SALT_WORLEY, p));
+        }
+        for p in [4, 8, 16] {
+            out.push(Lattice::new(SALT_PERLIN, p));
+        }
+        for p in [2, 4, 8] {
+            out.push(Lattice::new(SALT_DETAIL, p));
+        }
+        let c = COVER_NOISE_CELLS;
+        for p in [c, c * 2, c * 4] {
+            out.push(Lattice::new(SALT_COVER_WORLEY, p));
+            out.push(Lattice::new(SALT_COVER_PERLIN, p));
+        }
+        out
+    })
+}
+
+fn lattice(salt: u32, period: u32) -> Option<&'static Lattice> {
+    lattices()
+        .iter()
+        .find(|l| l.salt == salt && l.period == period)
+}
+
 /// Periodic Worley noise (one minus the distance to the nearest feature point) at `q`, in
 /// cells, with `period` cells.
 fn worley(q: [f32; 3], period: u32, salt: u32) -> f32 {
+    let Some(table) = lattice(salt, period) else {
+        return worley_hashed(q, period, salt);
+    };
+    let c = q.map(f32::floor);
+    let f = [q[0] - c[0], q[1] - c[1], q[2] - c[2]];
+    let ci = c.map(|v| v as i32);
+    let mut best = 9.0f32;
+    for oz in -1..=1 {
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let p = table.points[table.index(ci[0] + ox, ci[1] + oy, ci[2] + oz)];
+                let dx = ox as f32 + p[0] - f[0];
+                let dy = oy as f32 + p[1] - f[1];
+                let dz = oz as f32 + p[2] - f[2];
+                best = best.min(dx * dx + dy * dy + dz * dz);
+            }
+        }
+    }
+    1.0 - best.sqrt().clamp(0.0, 1.0)
+}
+
+/// [`worley`] by hashing every neighbour, as the bake shader does: the definition the lattice
+/// tables hold.
+fn worley_hashed(q: [f32; 3], period: u32, salt: u32) -> f32 {
     let c = q.map(f32::floor);
     let f = [q[0] - c[0], q[1] - c[1], q[2] - c[2]];
     let ci = c.map(|v| v as i32);
@@ -436,6 +533,21 @@ fn fade(t: f32) -> f32 {
 
 /// Periodic Perlin gradient noise at `q`, in cells, with `period` cells; about `-1..1`.
 fn perlin(q: [f32; 3], period: u32, salt: u32) -> f32 {
+    let Some(table) = lattice(salt, period) else {
+        return perlin_hashed(q, period, salt);
+    };
+    let c = q.map(f32::floor);
+    let f = [q[0] - c[0], q[1] - c[1], q[2] - c[2]];
+    let ci = c.map(|v| v as i32);
+    let g = |ox: i32, oy: i32, oz: i32| {
+        let h = u32::from(table.grads[table.index(ci[0] + ox, ci[1] + oy, ci[2] + oz)]);
+        grad(h, f[0] - ox as f32, f[1] - oy as f32, f[2] - oz as f32)
+    };
+    perlin_blend(f, g)
+}
+
+/// [`perlin`] by hashing every corner, as the bake shader does.
+fn perlin_hashed(q: [f32; 3], period: u32, salt: u32) -> f32 {
     let c = q.map(f32::floor);
     let f = [q[0] - c[0], q[1] - c[1], q[2] - c[2]];
     let ci = c.map(|v| v as i32);
@@ -448,6 +560,11 @@ fn perlin(q: [f32; 3], period: u32, salt: u32) -> f32 {
         );
         grad(h, f[0] - ox as f32, f[1] - oy as f32, f[2] - oz as f32)
     };
+    perlin_blend(f, g)
+}
+
+/// The corners' gradients blended by the fade of `f`, the position in the cell.
+fn perlin_blend(f: [f32; 3], g: impl Fn(i32, i32, i32) -> f32) -> f32 {
     let (u, v, w) = (fade(f[0]), fade(f[1]), fade(f[2]));
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let x00 = lerp(g(0, 0, 0), g(1, 0, 0), u);
@@ -504,10 +621,8 @@ fn cover_noise_raw(u: [f32; 2]) -> f32 {
     remap(p, w - 1.0, 1.0)
 }
 
-/// The coverage noise, equalised: each texel holds its rank among all of them, `(rank + ½) / n`,
-/// so its values are uniform on `0..1` and the share of texels over `1 − c` is `c`. Row-major,
-/// x fastest.
-pub fn cover_noise() -> Vec<f32> {
+/// Each coverage noise texel's rank among all of them (ties by index), row-major, x fastest.
+pub(crate) fn cover_ranks() -> Vec<u16> {
     let n = COVER_NOISE_SIZE;
     let raw: Vec<f32> = (0..n * n)
         .map(|i| {
@@ -517,12 +632,22 @@ pub fn cover_noise() -> Vec<f32> {
         .collect();
     let mut order: Vec<u32> = (0..n * n).collect();
     order.sort_by(|a, b| raw[*a as usize].total_cmp(&raw[*b as usize]).then(a.cmp(b)));
-    let mut out = vec![0.0; (n * n) as usize];
-    let count = (n * n) as f32;
+    let mut out = vec![0u16; (n * n) as usize];
     for (rank, i) in order.iter().enumerate() {
-        out[*i as usize] = (rank as f32 + 0.5) / count;
+        out[*i as usize] = rank as u16;
     }
     out
+}
+
+/// The coverage noise, equalised: each texel holds its rank among all of them, `(rank + ½) / n`,
+/// so its values are uniform on `0..1` and the share of texels over `1 − c` is `c`. Row-major,
+/// x fastest.
+pub fn cover_noise() -> Vec<f32> {
+    const _: () = assert!(COVER_NOISE_SIZE * COVER_NOISE_SIZE == 65_536);
+    cover_ranks()
+        .into_iter()
+        .map(crate::noise_set::cover_value)
+        .collect()
 }
 
 /// What an 8-bit unorm texel stores for `v`.
@@ -851,6 +976,8 @@ pub struct CloudTwin {
     cover_noise: Vec<f32>,
     shape: HashMap<u32, [f32; 2]>,
     detail: HashMap<u32, f32>,
+    /// A cooked set to read in place of the procedural noise (ENV-21).
+    noise: Option<Arc<CloudNoiseSet>>,
 }
 
 impl CloudTwin {
@@ -868,7 +995,19 @@ impl CloudTwin {
             cover_noise: cover_noise(),
             shape: HashMap::new(),
             detail: HashMap::new(),
+            noise: None,
         }
+    }
+
+    /// The twin reading `set`'s texels, as the GPU does once the set is given to the feature
+    /// ([`crate::EnvironmentHandle::set_cloud_noise`]). The procedural set reads the same values
+    /// the twin makes without one.
+    pub fn with_noise(mut self, set: Arc<CloudNoiseSet>) -> Self {
+        self.cover_noise = set.cover_values();
+        self.shape.clear();
+        self.detail.clear();
+        self.noise = Some(set);
+        self
     }
 
     pub fn layers(&self) -> &[CloudLayer] {
@@ -878,6 +1017,9 @@ impl CloudTwin {
     fn shape_texel(&mut self, x: u32, y: u32, z: u32) -> [f32; 2] {
         let n = SHAPE_NOISE_SIZE;
         let key = (z * n + y) * n + x;
+        if let Some(set) = &self.noise {
+            return set.shape_texel(x, y, z);
+        }
         *self.shape.entry(key).or_insert_with(|| {
             let u = [x, y, z].map(|i| (i as f32 + 0.5) / n as f32);
             shape_noise(u).map(unorm8)
@@ -887,6 +1029,9 @@ impl CloudTwin {
     fn detail_texel(&mut self, x: u32, y: u32, z: u32) -> f32 {
         let n = DETAIL_NOISE_SIZE;
         let key = (z * n + y) * n + x;
+        if let Some(set) = &self.noise {
+            return set.detail_texel(x, y, z);
+        }
         *self.detail.entry(key).or_insert_with(|| {
             let u = [x, y, z].map(|i| (i as f32 + 0.5) / n as f32);
             unorm8(detail_noise(u))
@@ -1439,6 +1584,28 @@ pub fn cloud_sky_radiance(
 mod tests {
     use super::*;
     use crate::atmosphere::AtmosphereParams;
+
+    #[test]
+    fn the_lattice_tables_give_the_hashed_noise() {
+        // Every (salt, period) the noise reads, at points across and outside the period.
+        for l in lattices() {
+            for k in 0..200u32 {
+                let q = [
+                    (k as f32 * 0.37) % (l.period as f32 * 1.5) - 0.25 * l.period as f32,
+                    (k as f32 * 0.61) % l.period as f32,
+                    (k as f32 * 0.113) % (l.period as f32 + 3.0),
+                ];
+                assert_eq!(
+                    worley(q, l.period, l.salt).to_bits(),
+                    worley_hashed(q, l.period, l.salt).to_bits()
+                );
+                assert_eq!(
+                    perlin(q, l.period, l.salt).to_bits(),
+                    perlin_hashed(q, l.period, l.salt).to_bits()
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_noise_repeats_and_stays_in_range() {

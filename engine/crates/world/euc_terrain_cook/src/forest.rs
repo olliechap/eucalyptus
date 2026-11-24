@@ -355,3 +355,43 @@ pub fn forest_document(cells_per_side: u32) -> TerrainDocument {
     TerrainDocument::new(set, layers, vec![road], Some(foliage))
         .expect("the forest's inputs are valid")
 }
+
+/// [`forest_document`] of 3 × 3 cells whose centre cell is a 513² hero-detail tile (TERR-26):
+/// the editor benchmarks' world. The hero tile takes each of its samples' heights and weights
+/// from the standard sample at or below it, so it cooks to the same kind of ground; its road
+/// and foliage are the forest's.
+pub fn forest_hero_document() -> TerrainDocument {
+    let forest = forest_document(3);
+    let sources = forest.sources();
+    let cells: Vec<CellId> = sources.cells().collect();
+    let centre = cells[4];
+    let mut tiles = Vec::with_capacity(cells.len());
+    for cell in &cells {
+        let tile = sources.tile(*cell).expect("a forest tile").clone();
+        if *cell != centre {
+            tiles.push(tile);
+            continue;
+        }
+        let n = usize::from(tile.resolution);
+        let at = |i: usize, j: usize| (j / 4).min(n - 1) * n + (i / 4).min(n - 1);
+        let mut hero = SourceTile::from_fn(*cell, 513, |i, j| tile.heights[at(i, j)]);
+        hero.layers = tile
+            .layers
+            .iter()
+            .map(|l| SourceLayer {
+                id: l.id,
+                weights: (0..513 * 513)
+                    .map(|k| l.weights[at(k % 513, k / 513)])
+                    .collect(),
+            })
+            .collect();
+        tiles.push(hero);
+    }
+    TerrainDocument::new(
+        SourceSet::new(*sources.grid(), tiles).expect("the hero forest's sources"),
+        forest.layers().to_vec(),
+        forest.splines().cloned().collect(),
+        forest.foliage().cloned(),
+    )
+    .expect("the hero forest is valid")
+}

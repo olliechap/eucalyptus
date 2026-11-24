@@ -596,3 +596,98 @@ fn debug_views_read_the_cooked_ground() {
     assert!(DebugGrid::over([1.0, 0.0], [0.0, 1.0], 1.0).is_none());
     assert!(DebugGrid::over([0.0, 0.0], [1.0, 1.0], 0.0).is_none());
 }
+
+/// The middle cell of a 3 × 3 document: the hero tile of `forest_hero_document`.
+fn hero_cell(doc: &TerrainDocument) -> euc_world::CellId {
+    doc.sources().cells().nth(4).unwrap()
+}
+
+#[test]
+fn undo_keeps_only_what_a_stroke_touched_and_puts_it_back_exactly() {
+    let mut doc = euc_terrain_cook::forest::forest_hero_document();
+    let centre = hero_cell(&doc);
+    assert_eq!(doc.sources().tile(centre).unwrap().resolution, 513);
+    let b = centre.bounds(doc.grid());
+    let (cx, cz) = ((b.min.0.x + b.max.0.x) * 0.5, (b.min.0.z + b.max.0.z) * 0.5);
+    let tile_bytes = {
+        let t = doc.sources().tile(centre).unwrap();
+        t.heights.len() * 4 + t.layers.iter().map(|l| l.weights.len()).sum::<usize>()
+    };
+    let original = doc.clone();
+    let edits = [
+        stroke(BrushOp::Raise, &[(cx, cz), (cx + 3.0, cz + 1.0)], 4.0, 2.0),
+        stroke(
+            BrushOp::Paint { layer: FOREST_ROCK },
+            &[(cx - 5.0, cz)],
+            3.0,
+            0.7,
+        ),
+        stroke(BrushOp::Smooth, &[(cx + 2.0, cz - 2.0)], 5.0, 0.8),
+        stroke(
+            BrushOp::Hole { cut: true },
+            &[(cx + 6.0, cz + 6.0)],
+            2.0,
+            1.0,
+        ),
+        stroke(
+            BrushOp::Flatten { height_m: 10.0 },
+            &[(cx, cz + 8.0)],
+            3.0,
+            0.5,
+        ),
+    ];
+    let mut states = vec![doc.clone()];
+    for edit in edits {
+        let before = doc.undo_bytes();
+        doc.apply(edit).unwrap();
+        let kept = doc.undo_bytes() - before;
+        // A first hole cut keeps nothing but that the tile had no holes.
+        assert!(
+            doc.history().len() == states.len(),
+            "the stroke is in the history"
+        );
+        assert!(
+            kept * 50 < tile_bytes,
+            "a small stroke keeps {kept} of the hero tile's {tile_bytes} bytes"
+        );
+        states.push(doc.clone());
+    }
+    // Undo walks back through every state bit for bit; redo walks forward again.
+    for want in states.iter().rev().skip(1) {
+        doc.undo().unwrap();
+        assert!(same_sources(&doc, want));
+    }
+    assert!(same_sources(&doc, &original));
+    for want in states.iter().skip(1) {
+        doc.redo().unwrap();
+        assert!(same_sources(&doc, want));
+    }
+    // A stroke over the whole tile keeps the tile.
+    let wide = stroke(BrushOp::Raise, &[(cx, cz)], 200.0, 1.0);
+    let before = doc.undo_bytes();
+    doc.apply(wide).unwrap();
+    assert!(doc.undo_bytes() - before >= tile_bytes);
+    doc.undo().unwrap();
+    assert!(same_sources(&doc, states.last().unwrap()));
+}
+
+#[test]
+fn a_paint_that_adds_a_layer_undoes_to_the_prior_layer_list() {
+    let mut doc = bare(1);
+    let cell = doc.sources().cells().next().unwrap();
+    let min = cell.bounds(doc.grid()).min.0;
+    // Paint each of the forest's layers once: a layer the tile lacks is added by the stroke.
+    for layer in [FOREST_ROCK, FOREST_MEADOW, FOREST_ROAD, TerrainLayerId(0)] {
+        let before = doc.clone();
+        doc.apply(stroke(
+            BrushOp::Paint { layer },
+            &[(min.x + 20.0, min.z + 20.0)],
+            6.0,
+            1.0,
+        ))
+        .unwrap();
+        doc.undo().unwrap();
+        assert!(same_sources(&doc, &before));
+        doc.redo().unwrap();
+    }
+}

@@ -66,6 +66,19 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/rendering/environment.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_env_render::bench_cloud_noise_cook",
+      "metric": "Cloud noise set cook (128³ + 32³ + 256², 4 workers, cache miss)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 2.0,
+      "hard_limit": 4.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/environment.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

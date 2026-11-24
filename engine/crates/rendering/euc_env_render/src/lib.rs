@@ -16,6 +16,7 @@ mod clouds_gpu;
 mod feature;
 pub mod fog;
 mod fog_gpu;
+pub mod noise_set;
 pub mod settings;
 pub mod sky;
 pub mod stars;
@@ -47,10 +48,11 @@ pub use clouds::{
 };
 pub use clouds_gpu::CLOUD_FORMAT;
 pub use feature::{
-    AtmosphereOutputs, CloudOutputs, EnvironmentFeature, EnvironmentHandle, FogOutputs,
-    ATMOSPHERE_PASS, CLOUDS_APPLY_PASS, CLOUDS_FLAT_PASS, CLOUDS_PASS, CLOUD_DENSITY_PASS,
-    CLOUD_SHADOW_PASS, CLOUD_SKY_PASS, FOG_APPLY_PASS, FOG_INJECT_PASS, FOG_INTEGRATE_PASS,
-    FOG_LIGHT_PASS, SKY_CAPTURE_PASS, SKY_CUBEMAP_PASS, SKY_FOG_PASS, STARS_PASS,
+    AtmosphereOutputs, CloudNoiseSource, CloudOutputs, EnvironmentFeature, EnvironmentHandle,
+    FogOutputs, ATMOSPHERE_PASS, CLOUDS_APPLY_PASS, CLOUDS_FLAT_PASS, CLOUDS_PASS,
+    CLOUD_DENSITY_PASS, CLOUD_SHADOW_PASS, CLOUD_SKY_PASS, FOG_APPLY_PASS, FOG_INJECT_PASS,
+    FOG_INTEGRATE_PASS, FOG_LIGHT_PASS, SKY_CAPTURE_PASS, SKY_CUBEMAP_PASS, SKY_FOG_PASS,
+    STARS_PASS,
 };
 pub use fog::{
     add_smoke, fog_jitter, henyey_greenstein, integrate_column, lit_point, medium_at,
@@ -59,6 +61,10 @@ pub use fog::{
     FOG_REJECT_FLOOR, FOG_REJECT_RATIO, FOG_TILE_PX, MAX_FOG_VOLUMES,
 };
 pub use fog_gpu::{fog_inject_stage, FOG_FORMAT, FOG_INJECT_STAGE};
+pub use noise_set::{
+    CloudNoiseError, CloudNoiseSet, CloudNoiseVolume, CLOUD_NOISE_GENERATOR_VERSION,
+    CLOUD_NOISE_MAGIC, CLOUD_NOISE_VERSION,
+};
 pub use settings::{CloudMode, EnvDebugView, EnvSettings};
 pub use sky::{
     composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_radiance,
