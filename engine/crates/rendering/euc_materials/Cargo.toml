@@ -31,6 +31,8 @@ serde_json = { workspace = true }
 # Scenes from source, through the importers (KERN-18).
 euc_asset_pipeline = { workspace = true, features = ["mesh"] }
 euc_lighting = { workspace = true }
+# The counting allocator of the decal steady-state test (REND-30).
+euc_memory = { workspace = true }
 # The shared visibility-buffer test scene (MAT-03).
 euc_renderer = { workspace = true, features = ["test-scene"] }
 
@@ -42,3 +44,7 @@ unsafe_code = "forbid"
 # lints in clippy.toml do not apply to it.
 disallowed_methods = "allow"
 disallowed_types = "allow"
+
+[[test]]
+name = "decal_steady_state"
+harness = false

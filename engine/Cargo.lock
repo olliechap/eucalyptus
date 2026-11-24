@@ -1581,6 +1581,7 @@ dependencies = [
  "euc_asset_pipeline",
  "euc_lighting",
  "euc_math",
+ "euc_memory",
  "euc_reflect",
  "euc_renderer",
  "euc_rhi",
