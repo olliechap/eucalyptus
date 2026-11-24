@@ -754,6 +754,27 @@ impl VfxWorld {
         out
     }
 
+    /// Every emitter run whose particles may be in a view this frame (as
+    /// [`Self::draw_candidates`]: sleeping effects are left out): its first heap slot, its
+    /// capacity and its parameter row. The fog's smoke reads these (ENV-18).
+    pub fn particle_runs(&self) -> Vec<(u32, u32, u32)> {
+        let mut out = Vec::new();
+        for instance in self.slots.iter().filter_map(|s| s.live.as_ref()) {
+            if !instance.occluding() && instance.unseen > OFFSCREEN_GRACE_STEPS {
+                continue;
+            }
+            let params = self.param_base[instance.spawn.system.0 as usize];
+            for (k, run) in instance.runs.iter().enumerate() {
+                out.push((
+                    run.page_first * PAGE_PARTICLES,
+                    run.capacity,
+                    run.row.unwrap_or(params + k as u32),
+                ));
+            }
+        }
+        out
+    }
+
     /// The views effects are drawn in. An effect outside all of them is not drawn, and after
     /// [`OFFSCREEN_GRACE_STEPS`] not simulated; with no views every effect counts as seen.
     pub fn set_views(&mut self, views: Vec<ViewFrustum>) {

@@ -14,7 +14,7 @@
 use std::f32::consts::PI;
 
 use euc_math::{DVec3, Vec3, WorldPos};
-use euc_renderer::{Mat4Ext, MaterialId, View};
+use euc_renderer::{media_from_fixed, Mat4Ext, MaterialId, View};
 use euc_weather::{WeatherKind, WeatherState};
 
 const DZERO: DVec3 = DVec3::new(0.0, 0.0, 0.0);
@@ -417,6 +417,31 @@ pub fn medium_at_with(
     }
 }
 
+/// A froxel of the media target (ENV-18, `euc_renderer::MEDIA_TARGET`) as metres⁻¹: its
+/// extinction and its scattering coefficient (r, g, b).
+pub fn smoke_medium(words: [u32; 4]) -> (f32, [f32; 3]) {
+    let s = media_from_fixed(words);
+    (s[0], [s[1], s[2], s[3]])
+}
+
+/// `m` with a froxel of the media target added, as the light pass adds it: extinctions
+/// summed, the albedo weighted by extinction and clamped to [0, 1]; emission unchanged. A
+/// froxel with no extinction leaves `m` as it was.
+pub fn add_smoke(m: Medium, words: [u32; 4]) -> Medium {
+    if words[0] == 0 {
+        return m;
+    }
+    let (sigma, scatter) = smoke_medium(words);
+    let density = m.density + sigma;
+    let albedo =
+        [0, 1, 2].map(|i| ((m.albedo[i] * m.density + scatter[i]) / density).clamp(0.0, 1.0));
+    Medium {
+        density,
+        albedo,
+        emission: m.emission,
+    }
+}
+
 /// The Henyey-Greenstein phase function for the angle between the light's travel and the
 /// way it scatters, per steradian.
 pub fn henyey_greenstein(cos_theta: f32, g: f32) -> f32 {
@@ -711,6 +736,41 @@ impl FroxelGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smoke_adds_extinction_and_mixes_albedo() {
+        use euc_renderer::media_fixed;
+        let fog = Medium {
+            density: 0.02,
+            albedo: [0.9, 0.8, 0.7],
+            emission: [0.1, 0.0, 0.0],
+        };
+        assert_eq!(add_smoke(fog, [0; 4]), fog);
+        let words = [
+            media_fixed(0.06),
+            media_fixed(0.0),
+            media_fixed(0.03),
+            media_fixed(0.06),
+        ];
+        let (sigma, scatter) = smoke_medium(words);
+        assert!((sigma - 0.06).abs() < 1e-4 && (scatter[1] - 0.03).abs() < 1e-4);
+        let m = add_smoke(fog, words);
+        assert!((m.density - 0.08).abs() < 1e-4);
+        let want = [0.018 / 0.08, (0.016 + 0.03) / 0.08, (0.014 + 0.06) / 0.08];
+        for (got, want) in m.albedo.iter().zip(want) {
+            assert!((got - want).abs() < 1e-3, "{m:?}");
+        }
+        assert_eq!(m.emission, fog.emission);
+        // Scattering past the extinction (a writer's rounding) clamps the albedo to 1.
+        let bright = add_smoke(
+            Medium {
+                density: 0.0,
+                ..fog
+            },
+            [10, 20, 20, 20],
+        );
+        assert_eq!(bright.albedo, [1.0; 3]);
+    }
 
     fn at(x: f64, y: f64, z: f64) -> WorldPos {
         WorldPos(DVec3::new(x, y, z))

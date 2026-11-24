@@ -20,6 +20,8 @@ pub const AERIAL_FAR_KM: &str = "r.env.aerial_far_km";
 pub const FOG_SLICES: &str = "r.env.fog_slices";
 /// `r.env.fog_temporal`: jittered froxel samples blended with last frame's (ENV-17).
 pub const FOG_TEMPORAL: &str = "r.env.fog_temporal";
+/// `r.env.fog_smoke`: the media target VFX's smoke writes into the fog (ENV-18).
+pub const FOG_SMOKE: &str = "r.env.fog_smoke";
 
 /// `r.env.cloud_steps`: view march steps through a cloud layer (ENV-06).
 pub const CLOUD_STEPS: &str = "r.env.cloud_steps";
@@ -42,6 +44,7 @@ pub const KEYS: &[&str] = &[
     AERIAL_FAR_KM,
     FOG_SLICES,
     FOG_TEMPORAL,
+    FOG_SMOKE,
     CLOUD_STEPS,
     CLOUD_LIGHT_STEPS,
     CLOUD_RES_DIV,
@@ -86,6 +89,7 @@ pub struct EnvSettings {
     pub aerial_far_km: f32,
     pub fog_slices: u32,
     pub fog_temporal: bool,
+    pub fog_smoke: bool,
     pub cloud_steps: u32,
     pub cloud_light_steps: u32,
     pub cloud_res_div: u32,
@@ -104,6 +108,7 @@ impl Default for EnvSettings {
             aerial_far_km: 64.0,
             fog_slices: 64,
             fog_temporal: true,
+            fog_smoke: true,
             cloud_steps: 64,
             cloud_light_steps: 6,
             cloud_res_div: 4,
@@ -156,6 +161,13 @@ impl EnvSettings {
             FOG_TEMPORAL => match value.as_bool() {
                 Some(on) => {
                     self.fog_temporal = on;
+                    true
+                }
+                None => false,
+            },
+            FOG_SMOKE => match value.as_bool() {
+                Some(on) => {
+                    self.fog_smoke = on;
                     true
                 }
                 None => false,
@@ -238,6 +250,10 @@ mod tests {
         assert!(s.apply(FOG_TEMPORAL, &SettingValue::Bool(false)));
         assert!(!s.fog_temporal);
         assert!(!s.apply(FOG_TEMPORAL, &SettingValue::Int(0)));
+        assert!(s.fog_smoke);
+        assert!(s.apply(FOG_SMOKE, &SettingValue::Bool(false)));
+        assert!(!s.fog_smoke);
+        assert!(!s.apply(FOG_SMOKE, &SettingValue::Int(0)));
         assert!(s.apply(AERIAL_FAR_KM, &SettingValue::Float(1.0)));
         assert_eq!(s.aerial_far_km, 8.0);
         assert!(s.apply(AERIAL_FAR_KM, &SettingValue::Int(128)));

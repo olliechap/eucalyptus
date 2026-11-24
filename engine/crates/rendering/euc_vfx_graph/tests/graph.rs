@@ -197,7 +197,7 @@ fn compile_is_deterministic() {
 #[test]
 fn the_builtin_registry_covers_every_v1_module() {
     let registry = ModuleRegistry::builtin();
-    assert_eq!(registry.iter().count(), 22);
+    assert_eq!(registry.iter().count(), 23);
     for stage in Stage::ALL {
         assert!(registry.iter().any(|m| m.stage == stage), "{stage:?}");
     }
@@ -271,4 +271,51 @@ fn wind_and_wrap_lower_both_ways() {
          \"e\", max_particles: 8, modules: [SpawnRate(per_second: 1.0), \
          Lifetime(min_s: 1.0, max_s: 1.0), Wind(response_per_s: 1.0), Wind(response_per_s: 2.0)])])";
     assert!(VfxSystem::from_ron(twice).is_err());
+}
+
+/// `FogMedium` (ENV-18) goes through version 1, the graph and back unchanged, lands in the
+/// compiled emitter and leaves the parameter block alone; bad values are refused.
+#[test]
+fn fog_medium_lowers_both_ways() {
+    let registry = ModuleRegistry::builtin();
+    let effect = |medium: &str| {
+        format!(
+            "(version: 1, name: \"plume\", category: Ambient, bounds_m: 12.0, emitters: [(name: \
+             \"smoke\", max_particles: 256, modules: [SpawnRate(per_second: 20.0), \
+             Lifetime(min_s: 4.0, max_s: 4.0), InitSize(min_m: 2.0, max_m: 3.0){medium}])])"
+        )
+    };
+    let v1 = VfxSystem::from_ron(&effect(
+        ", FogMedium(density_per_m: 0.4, albedo: (0.3, 0.35, 0.4))",
+    ))
+    .unwrap();
+    let graph = VfxGraph::from_v1(&v1);
+    assert!(graph.emitters[0]
+        .nodes
+        .iter()
+        .any(|n| n.module == "FogMedium"));
+    let lowered = graph.lower(&registry).unwrap();
+    assert_eq!(lowered, v1);
+    assert_eq!(VfxGraph::from_ron(&graph.to_ron().unwrap()).unwrap(), graph);
+    let compiled = v1.compile().unwrap();
+    assert_eq!(lowered.compile().unwrap(), compiled);
+    assert_eq!(
+        compiled.emitters[0].medium,
+        Some(EmitterMedium {
+            density_per_m: 0.4,
+            albedo: [0.3, 0.35, 0.4],
+        })
+    );
+    let plain = VfxSystem::from_ron(&effect("")).unwrap().compile().unwrap();
+    assert_eq!(plain.emitters[0].medium, None);
+    assert_eq!(plain.emitters[0].params, compiled.emitters[0].params);
+    for bad in [
+        ", FogMedium(density_per_m: -1.0, albedo: (0.5, 0.5, 0.5))",
+        ", FogMedium(density_per_m: 1000.0, albedo: (0.5, 0.5, 0.5))",
+        ", FogMedium(density_per_m: 1.0, albedo: (1.5, 0.5, 0.5))",
+        ", FogMedium(density_per_m: 1.0, albedo: (0.5, 0.5, 0.5)), \
+         FogMedium(density_per_m: 1.0, albedo: (0.5, 0.5, 0.5))",
+    ] {
+        assert!(VfxSystem::from_ron(&effect(bad)).is_err(), "{bad}");
+    }
 }
