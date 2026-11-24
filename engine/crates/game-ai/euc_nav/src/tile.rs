@@ -239,6 +239,30 @@ impl NavTile {
         if has_detail && parts.detail_meshes.len() != parts.polys.len() {
             return Err(NavError::Corrupt("one detail mesh per polygon".into()));
         }
+        // Each polygon's detail triangles are its own: overlapping ranges are refused before
+        // any triangle is read, so the check below reads each triangle at most once and costs
+        // time linear in the tile's bytes (NAV-15).
+        if has_detail {
+            let mut ranges: Vec<(u64, u64, usize)> = parts
+                .detail_meshes
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.tri_count > 0)
+                .map(|(i, d)| {
+                    let start = u64::from(d.tri_base);
+                    (start, start + u64::from(d.tri_count), i)
+                })
+                .collect();
+            ranges.sort_unstable();
+            for pair in ranges.windows(2) {
+                if pair[1].0 < pair[0].1 {
+                    return Err(NavError::Corrupt(format!(
+                        "polygons {} and {} share detail triangles",
+                        pair[0].2, pair[1].2
+                    )));
+                }
+            }
+        }
         for (i, p) in parts.polys.iter().enumerate() {
             let n = usize::from(p.vert_count);
             if !(3..=MAX_VERTS_PER_POLY).contains(&n) {
