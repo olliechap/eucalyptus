@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use euc_asset_db::AssetId;
-use euc_geometry::{ImpostorId, ImpostorPlacement, Impostors};
+use euc_geometry::{ImpostorId, ImpostorPlacement, ImpostorRange, Impostors};
 use euc_math::WorldPos;
 use euc_renderer::MaterialParams;
 use euc_world::{hlod_origin, CellId, GridDesc, HlodDesc, HlodRuntime};
@@ -174,6 +174,8 @@ pub(crate) struct Table {
     pub entries: BTreeMap<CellId, Entry>,
     alpha: f32,
     pub enabled: bool,
+    /// `world.hlod_shadows`: whether the proxies' impostor groups cast.
+    shadows: bool,
     next_mesh: u64,
     counters: HlodDrawCounters,
 }
@@ -195,6 +197,7 @@ impl HlodProxies {
                 entries: BTreeMap::new(),
                 alpha: 0.0,
                 enabled: true,
+                shadows: true,
                 next_mesh: 1,
                 counters: HlodDrawCounters::default(),
             })),
@@ -303,6 +306,11 @@ impl HlodProxies {
                             .set_group(draw.cell.to_bits(), placements)
                             .is_ok()
                     {
+                        if !entry.group && !table.shadows {
+                            let _ = self
+                                .impostors
+                                .set_range(draw.cell.to_bits(), Self::range(false));
+                        }
                         entry.group = true;
                         table.counters.impostors_placed += count;
                         entry.waiting = waiting;
@@ -335,6 +343,27 @@ impl HlodProxies {
             entry.drawn = interpolate_opacity(entry.previous, entry.current, alpha);
             if entry.group {
                 impostors.set_opacity(cell.to_bits(), if enabled { entry.drawn } else { 0.0 });
+            }
+        }
+    }
+
+    /// The range a proxy's impostor group has: every distance, casting or not.
+    fn range(shadows: bool) -> ImpostorRange {
+        ImpostorRange {
+            shadows,
+            ..ImpostorRange::ALL
+        }
+    }
+
+    /// `world.hlod_shadows`: whether the proxies' impostor groups cast (WPART-31).
+    pub(crate) fn set_shadows(&self, shadows: bool) {
+        let mut table = self.lock();
+        table.shadows = shadows;
+        for (cell, entry) in &table.entries {
+            if entry.group {
+                let _ = self
+                    .impostors
+                    .set_range(cell.to_bits(), Self::range(shadows));
             }
         }
     }
