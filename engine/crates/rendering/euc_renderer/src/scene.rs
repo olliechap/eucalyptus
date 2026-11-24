@@ -373,6 +373,9 @@ pub struct GpuScene {
     free_cells: Vec<u32>,
     live_cells: u32,
     cells_dirty: bool,
+    /// Every full instance's data is written again at the next upload (an origin move): their
+    /// records do not change, so their slots are not marked.
+    full_moved: bool,
     compact_count: u32,
     /// `r.scene.compact_static`: off stores every static instance in the full layout.
     compact_static: bool,
@@ -466,6 +469,7 @@ impl GpuScene {
             free_cells: Vec::new(),
             live_cells: 0,
             cells_dirty: false,
+            full_moved: false,
             compact_count: 0,
             compact_static: true,
             origin_revision: 0,
@@ -1113,9 +1117,7 @@ impl GpuScene {
         });
         self.origin = origin;
         self.cells_dirty = true;
-        for at in 0..self.full.len() {
-            self.mark(self.full[at].slot);
-        }
+        self.full_moved = true;
     }
 
     /// Counts moves of the origin. A feature that keeps positions measured from the origin
@@ -1391,8 +1393,16 @@ impl GpuScene {
         for (start, end) in coalesce(&slots) {
             self.write_records(device, start, end, &mut stats)?;
         }
-        for (start, end) in coalesce(&full) {
-            self.write_full(device, start, end, &mut stats)?;
+        if std::mem::take(&mut self.full_moved) {
+            // The origin moved: every full instance's data in one range, which covers the
+            // changed ones too.
+            if !self.full.is_empty() {
+                self.write_full(device, 0, self.full.len() as u32, &mut stats)?;
+            }
+        } else {
+            for (start, end) in coalesce(&full) {
+                self.write_full(device, start, end, &mut stats)?;
+            }
         }
         for slot in slots {
             if let Some(flag) = self.dirty.get_mut(slot as usize) {

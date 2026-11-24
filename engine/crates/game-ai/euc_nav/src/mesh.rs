@@ -16,7 +16,8 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct GateId(pub u32);
 
-/// An off-mesh link registered with a [`NavMesh`]. Ids are not reused.
+/// An off-mesh link registered with a [`NavMesh`]. Ids are handed out in order and not reused,
+/// so a stale id never names another link.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct LinkId(pub u32);
 
@@ -33,12 +34,13 @@ pub(crate) struct Conn {
     pub link: Option<(LinkId, bool)>,
 }
 
+/// A registered link. It is live while it is in the mesh's map: a tile's baked links leave
+/// with the tile and a runtime link when it is removed (NAV-15).
 #[derive(Clone, Debug)]
 struct LinkEntry {
     link: NavLink,
     layer: NavLayer,
     owner: Option<NavTileKey>,
-    live: bool,
     ends: Option<(PolyRef, WorldPos, PolyRef, WorldPos)>,
 }
 
@@ -55,7 +57,9 @@ pub(crate) struct Slot {
 pub struct NavMesh {
     pub(crate) slots: Vec<Slot>,
     index: BTreeMap<NavTileKey, u32>,
-    links: Vec<LinkEntry>,
+    links: BTreeMap<LinkId, LinkEntry>,
+    /// The id the next link gets.
+    next_link: u32,
     gates: BTreeMap<GateId, bool>,
     version: u64,
 }
@@ -126,6 +130,8 @@ impl NavMesh {
         if self.slots.len() + add.len().saturating_sub(free) > 1 << 24 {
             return Err(NavError::TooLarge("2^24 tiles".into()));
         }
+        let new_links: usize = add.iter().map(|t| t.links.len()).sum();
+        self.reserve_link_ids(new_links)?;
         let mut removed = Vec::with_capacity(remove.len());
         let mut gone = Vec::with_capacity(remove.len());
         for key in remove {
@@ -146,11 +152,10 @@ impl NavMesh {
                     conns.retain(|c| !gone.contains(&c.to.tile_slot()));
                 }
             }
-            for entry in &mut self.links {
-                if entry.owner.is_some_and(|owner| remove.contains(&owner)) {
-                    entry.live = false;
-                }
-            }
+            // A removed tile's baked links leave the mesh, so what it stores and what
+            // `refresh` walks follow the loaded tiles, not the session's history.
+            self.links
+                .retain(|_, entry| !entry.owner.is_some_and(|owner| remove.contains(&owner)));
         }
         for tile in add {
             self.insert_tile(tile);
@@ -182,14 +187,37 @@ impl NavMesh {
             }
         }
         for link in &tile.links {
-            self.links.push(LinkEntry {
-                link: link.clone(),
-                layer: key.layer,
-                owner: Some(key),
-                live: true,
-                ends: None,
-            });
+            let id = self.take_link_id();
+            self.links.insert(
+                id,
+                LinkEntry {
+                    link: link.clone(),
+                    layer: key.layer,
+                    owner: Some(key),
+                    ends: None,
+                },
+            );
         }
+    }
+
+    /// Refuses when `count` more links would run past the last id: ids are never reused.
+    fn reserve_link_ids(&self, count: usize) -> Result<(), NavError> {
+        if u64::from(self.next_link) + count as u64 > u64::from(u32::MAX) {
+            return Err(NavError::TooLarge("2^32 link ids in one mesh".into()));
+        }
+        Ok(())
+    }
+
+    fn take_link_id(&mut self) -> LinkId {
+        let id = LinkId(self.next_link);
+        self.next_link += 1;
+        id
+    }
+
+    /// Links registered now: the baked links of loaded tiles and the runtime links. What the
+    /// mesh stores and what each refresh walks.
+    pub fn link_count(&self) -> usize {
+        self.links.len()
     }
 
     /// Swaps in a rebuilt tile in one step: the old one (if loaded) is removed and handles into
@@ -277,53 +305,46 @@ impl NavMesh {
     /// loaded.
     pub fn add_link(&mut self, layer: NavLayer, link: NavLink) -> Result<LinkId, NavError> {
         link.validate()?;
-        let id = LinkId(self.links.len() as u32);
-        self.links.push(LinkEntry {
-            link,
-            layer,
-            owner: None,
-            live: true,
-            ends: None,
-        });
+        self.reserve_link_ids(1)?;
+        let id = self.take_link_id();
+        self.links.insert(
+            id,
+            LinkEntry {
+                link,
+                layer,
+                owner: None,
+                ends: None,
+            },
+        );
         self.refresh();
         Ok(id)
     }
 
     /// Removes a runtime link. Links baked into a tile go with their tile.
     pub fn remove_link(&mut self, id: LinkId) -> Result<(), NavError> {
-        let entry = self
-            .links
-            .get_mut(id.0 as usize)
-            .filter(|e| e.live && e.owner.is_none())
-            .ok_or(NavError::UnknownLink(id))?;
-        entry.live = false;
+        if !self.links.get(&id).is_some_and(|e| e.owner.is_none()) {
+            return Err(NavError::UnknownLink(id));
+        }
+        self.links.remove(&id);
         self.refresh();
         Ok(())
     }
 
     /// A live link.
     pub fn link(&self, id: LinkId) -> Option<&NavLink> {
-        self.links
-            .get(id.0 as usize)
-            .filter(|e| e.live)
-            .map(|e| &e.link)
+        self.links.get(&id).map(|e| &e.link)
     }
 
     /// The polygons and snapped points a live link joins, when both ends are loaded.
     pub fn link_ends(&self, id: LinkId) -> Option<(PolyRef, WorldPos, PolyRef, WorldPos)> {
-        self.links
-            .get(id.0 as usize)
-            .filter(|e| e.live)
-            .and_then(|e| e.ends)
+        self.links.get(&id).and_then(|e| e.ends)
     }
 
     /// Every live link with its id and whether both ends are on the mesh.
     pub fn links(&self) -> impl Iterator<Item = (LinkId, &NavLink, bool)> {
         self.links
             .iter()
-            .enumerate()
-            .filter(|(_, e)| e.live)
-            .map(|(i, e)| (LinkId(i as u32), &e.link, e.ends.is_some()))
+            .map(|(id, e)| (*id, &e.link, e.ends.is_some()))
     }
 
     /// Opens or shuts a gate. Gates start open.
@@ -459,27 +480,28 @@ impl NavMesh {
         }
         let filter = QueryFilter::default();
         let mut resolved = Vec::with_capacity(self.links.len());
-        for entry in &self.links {
-            if !entry.live {
-                resolved.push(None);
-                continue;
-            }
+        for (id, entry) in &self.links {
             let r = entry.link.radius_m;
             let ext = Vec3::new(r, r.max(1.5), r);
             let start = self.nearest_poly(entry.layer, entry.link.start, ext, &filter);
             let end = self.nearest_poly(entry.layer, entry.link.end, ext, &filter);
-            resolved.push(match (start, end) {
-                (Some((sp, s)), Some((ep, e))) => Some((sp, s, ep, e)),
-                _ => None,
-            });
+            resolved.push((
+                *id,
+                match (start, end) {
+                    (Some((sp, s)), Some((ep, e))) => Some((sp, s, ep, e)),
+                    _ => None,
+                },
+            ));
         }
-        for (i, ends) in resolved.into_iter().enumerate() {
-            self.links[i].ends = ends;
+        for (id, ends) in resolved {
+            let Some(entry) = self.links.get_mut(&id) else {
+                continue;
+            };
+            entry.ends = ends;
+            let bidirectional = entry.link.bidirectional;
             let Some((sp, s, ep, e)) = ends else {
                 continue;
             };
-            let id = LinkId(i as u32);
-            let bidirectional = self.links[i].link.bidirectional;
             self.push_link_conn(sp, s, ep, id, false);
             if bidirectional {
                 self.push_link_conn(ep, e, sp, id, true);

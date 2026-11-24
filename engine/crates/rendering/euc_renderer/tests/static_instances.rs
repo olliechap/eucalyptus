@@ -341,8 +341,8 @@ fn an_origin_move_costs_per_cell_and_moves_nothing() {
     let stats = scene.upload(&device).unwrap();
     assert_eq!(
         stats.uploaded_bytes,
-        6 * STATIC_CELL_STRIDE + 40 * FULL_BYTES,
-        "six cell entries and the forty full instances"
+        6 * STATIC_CELL_STRIDE + 40 * FULL_INSTANCE_BYTES,
+        "six cell entries and the forty full instances' data; no record changes"
     );
     let after = Columns::read(&device, &mut scene);
 

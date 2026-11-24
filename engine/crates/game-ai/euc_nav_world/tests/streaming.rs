@@ -8,7 +8,9 @@
 use euc_asset_db::AssetId;
 use euc_ecs::{World, WorldDesc};
 use euc_math::{DVec3, Vec3, WorldPos};
-use euc_nav::{AgentProfile, AreaId, NavLayer, NavMesh, NavTile, QueryFilter};
+use euc_nav::{
+    AgentProfile, AreaId, NavLayer, NavLink, NavLinkKind, NavMesh, NavTile, QueryFilter,
+};
 use euc_nav_build::{bake_block, HeightGrid, NavBuildConfig, NavInput};
 use euc_nav_world::{NavCellData, NavCellLayout, NavTileKind, StreamedNavMesh, NAV_KIND};
 use euc_world::{
@@ -473,4 +475,56 @@ fn cooking_a_cell_twice_gives_the_same_bytes() {
     sorted.sort_by_key(|(x, z)| (*z, *x));
     assert_eq!(keys, sorted);
     assert_eq!(keys.len(), 16);
+}
+
+/// `data` with a one-way jump baked into each of its tiles, across the tile.
+fn with_jumps(mut data: NavCellData) -> NavCellData {
+    for tile in &mut data.tiles {
+        let mut parts = tile.to_parts();
+        let o = parts.origin.0;
+        let size = f64::from(parts.size_m);
+        let y = ground(o.x, o.z) as f64;
+        parts.links.push(NavLink::new(
+            NavLinkKind::Jump,
+            at(o.x + 1.0, o.z + 1.0),
+            WorldPos(DVec3::new(o.x + size - 1.0, y, o.z + size - 1.0)),
+            false,
+        ));
+        *tile = NavTile::from_parts(parts).unwrap();
+    }
+    data
+}
+
+#[test]
+fn streamed_cells_keep_links_bounded() {
+    // NAV-15: a cell that streams in and out leaves no link entries behind, so the mesh's
+    // links (and the work of each refresh) follow the loaded tiles, not the session.
+    let payloads = vec![
+        (cell(0), None, with_jumps(cook(cell(0), None)).encode()),
+        (cell(1), None, with_jumps(cook(cell(1), None)).encode()),
+    ];
+    let mut rig = Rig::new(&payloads, PartitionRole::Client);
+    let (a, b) = (cell(0), cell(1));
+    rig.streamer.set_wanted(a, true, None);
+    rig.run(12);
+    let baked = |rig: &Rig| rig.mesh().tiles().map(|t| t.links().len()).sum::<usize>();
+    assert_eq!(baked(&rig), 16);
+    assert_eq!(rig.mesh().link_count(), 16);
+    for _ in 0..40 {
+        rig.streamer.set_wanted(b, true, None);
+        rig.run(12);
+        assert_eq!(rig.streamer.state(b), CellState::Active);
+        assert_eq!(rig.mesh().link_count(), 32);
+        assert_eq!(baked(&rig), 32);
+        rig.streamer.set_wanted(b, false, None);
+        rig.run(12);
+        assert_eq!(rig.streamer.state(b), CellState::Unloaded);
+        assert_eq!(rig.mesh().link_count(), 16);
+    }
+    // The links of the cell that stayed still join their polygons.
+    assert_eq!(
+        rig.mesh().links().filter(|(_, _, joined)| *joined).count(),
+        16
+    );
+    assert_eq!(rig.nav().refused_swaps(), 0);
 }
