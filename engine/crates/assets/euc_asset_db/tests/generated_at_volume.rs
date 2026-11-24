@@ -34,17 +34,17 @@ impl Drop for Scratch {
 }
 
 fn bytes(i: usize) -> Vec<u8> {
-    let source = if i % COPY_EVERY == 0 { i - 1 } else { i };
+    let source = if i.is_multiple_of(COPY_EVERY) { i - 1 } else { i };
     format!("glTF stand-in for generated asset {source}\n").into_bytes()
 }
 
 fn path(i: usize) -> String {
-    let folder = if i % 2 == 0 { "props" } else { "foliage" };
+    let folder = if i.is_multiple_of(2) { "props" } else { "foliage" };
     format!("{folder}/{i:04}.glb")
 }
 
 fn class(i: usize) -> &'static str {
-    if i % 2 == 0 {
+    if i.is_multiple_of(2) {
         "prop.small"
     } else {
         "foliage.tree"
@@ -95,7 +95,7 @@ fn make_batch(root: &std::path::Path) -> AssetDb {
 fn triangles(db: &mut AssetDb) {
     for i in 1..=BATCH {
         let id = db.by_path(&path(i)).unwrap();
-        let count = if i % OVER_EVERY == 0 { 6_000 } else { 1_000 };
+        let count = if i.is_multiple_of(OVER_EVERY) { 6_000 } else { 1_000 };
         let mut metadata = MetadataMap::new();
         metadata.insert(metrics::TRIANGLES.into(), SettingValue::Int(count));
         db.set_metadata(id, metadata);
