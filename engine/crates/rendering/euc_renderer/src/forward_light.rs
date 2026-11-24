@@ -104,7 +104,10 @@ pub const FORWARD_FROXEL_GRID: &str = "forward.froxel_grid";
 /// Storage: light slots per froxel, u32, packed.
 pub const FORWARD_FROXEL_LIGHTS: &str = "forward.froxel_lights";
 /// Storage: 9 `vec4<f32>` per probe, x fastest (`(z·dy + y)·dx + x`): L2 SH radiance rgb;
-/// coefficient 0's `w` is 1 for a valid probe, every other `w` is 0.
+/// coefficient 0's `w` is 1 for a valid probe; coefficients 1 to 4's `w` hold the probe's
+/// static shadow channels where the volume has them (LGT-23), and while
+/// [`FORWARD_FLAG_PROBE_SUN_SHADOW`] is set coefficient 1's is the share of directional light 0
+/// that reaches the probe past the static casters the cascades leave out; every other `w` is 0.
 pub const FORWARD_PROBES: &str = "forward.probes";
 /// Depth32Float 2D texture, reverse-Z, one layer per cascade of directional light 0 and at
 /// least two layers, so its default view is a 2D array.
@@ -119,6 +122,10 @@ pub const FORWARD_FLAG_LOCAL_LIGHTS: u32 = 1;
 pub const FORWARD_FLAG_SUN_SHADOW: u32 = 2;
 pub const FORWARD_FLAG_PROBES: u32 = 4;
 pub const FORWARD_FLAG_SUN_OCCLUSION: u32 = 8;
+/// Directional light 0's static casters are left out of the cascades (lighting's
+/// `r.shadow.method = baked`, LGT-23) and coefficient 1's `w` of [`FORWARD_PROBES`] holds its
+/// visibility past them: `fwd_direct` multiplies light 0 by the probes' blend of it.
+pub const FORWARD_FLAG_PROBE_SUN_SHADOW: u32 = 16;
 /// `ForwardLocalLight.dir_kind.w` codes and the area flag in `color.w`; a publisher's light
 /// record uses the same.
 pub const FORWARD_KIND_POINT: u32 = 0;
@@ -371,6 +378,9 @@ pub struct ForwardViewLight {
     pub probes: Option<ForwardProbeGrid>,
     /// None: nothing beyond the cascades occludes light 0 (ENV-26).
     pub sun_occlusion: Option<ForwardSunOcclusion>,
+    /// The probes' first shadow channel is light 0's static visibility (LGT-23); read only
+    /// while the probes are live.
+    pub probe_sun_shadow: bool,
 }
 
 impl ForwardViewLight {
@@ -404,6 +414,9 @@ impl ForwardViewLight {
         }
         if self.sun_occlusion.is_some() {
             flags |= FORWARD_FLAG_SUN_OCCLUSION;
+        }
+        if self.probe_sun_shadow && self.live_probes().is_some() {
+            flags |= FORWARD_FLAG_PROBE_SUN_SHADOW;
         }
         flags
     }
@@ -1216,6 +1229,49 @@ pub mod twin {
         v + (1.0 - v) * above
     }
 
+    /// `fwd_probe_sun` (LGT-23): directional light 0's static visibility at `p`, coefficient
+    /// 1's `w` blended as [`probe_sh`] blends the probes; 1 when
+    /// [`FORWARD_FLAG_PROBE_SUN_SHADOW`] is clear or no valid probe covers `p`. `fwd_direct`
+    /// multiplies light 0 by it: pass the product as [`ForwardInputs::sun_visibility`].
+    pub fn probe_sun(view: &ForwardViewLight, probes: &[[f32; 4]], p: Vec3) -> f32 {
+        if view.flags() & super::FORWARD_FLAG_PROBE_SUN_SHADOW == 0 {
+            return 1.0;
+        }
+        let Some(grid) = view.live_probes() else {
+            return 1.0;
+        };
+        let dims = grid.dims;
+        let g = (p - grid.origin) * (1.0 / grid.spacing_m);
+        let g = [g.x, g.y, g.z];
+        if (0..3).any(|i| g[i] < 0.0 || g[i] > dims[i] as f32 - 1.0) {
+            return 1.0;
+        }
+        let base: [u32; 3] = std::array::from_fn(|i| (g[i].floor() as u32).min(dims[i].max(2) - 2));
+        let t: [f32; 3] = std::array::from_fn(|i| (g[i] - base[i] as f32).clamp(0.0, 1.0));
+        let (mut sum, mut weight) = (0.0f32, 0.0f32);
+        for corner in 0..8u32 {
+            let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+            let c: [u32; 3] = std::array::from_fn(|i| (base[i] + o[i]).min(dims[i] - 1));
+            let index = ((c[2] * dims[1] + c[1]) * dims[0] + c[0]) as usize;
+            if (index + 1) * 9 > probes.len() || probes[index * 9][3] < 0.5 {
+                continue;
+            }
+            let w: f32 = (0..3)
+                .map(|i| if o[i] == 1 { t[i] } else { 1.0 - t[i] })
+                .product();
+            if w <= 0.0 {
+                continue;
+            }
+            sum += probes[index * 9 + 1][3] * w;
+            weight += w;
+        }
+        if weight <= 1e-6 {
+            1.0
+        } else {
+            sum / weight
+        }
+    }
+
     /// `fwd_cascade_index` over the packed cascades.
     pub fn cascade_index(view: &ForwardViewLight, view_depth: f32) -> usize {
         let count = view.cascades.len().min(MAX_FORWARD_CASCADES);
@@ -1626,13 +1682,15 @@ mod tests {
                 to_light: Vec3::new(0.6, 0.0, 0.8),
                 fade_m: 300.0,
             }),
+            probe_sun_shadow: true,
         };
         let b = view.to_bytes();
         assert_eq!(b.len() as u64, ForwardViewLight::BYTES);
         let all = FORWARD_FLAG_LOCAL_LIGHTS
             | FORWARD_FLAG_SUN_SHADOW
             | FORWARD_FLAG_PROBES
-            | FORWARD_FLAG_SUN_OCCLUSION;
+            | FORWARD_FLAG_SUN_OCCLUSION
+            | FORWARD_FLAG_PROBE_SUN_SHADOW;
         // counts: four of five cascades, the flags, samples 0 packs as 1.
         assert_eq!(
             [word(&b, 0), word(&b, 1), word(&b, 2), word(&b, 3)],
@@ -2255,5 +2313,41 @@ mod tests {
         assert!((c[2] - 1.0).abs() < 1e-5);
         let c = twin::volume_coord(&volume, [0.0, 0.0], 2.1, false);
         assert!((c[2] - 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_probe_sun_twin_blends_coefficient_one_over_valid_probes() {
+        // Two probes along x, 2 m apart: the first sees the sun, the second does not.
+        let mut probes = vec![[0.0f32; 4]; 18];
+        probes[0][3] = 1.0;
+        probes[1][3] = 1.0;
+        probes[9][3] = 1.0;
+        probes[10][3] = 0.0;
+        let mut view = ForwardViewLight {
+            probes: Some(ForwardProbeGrid {
+                origin: Vec3::new(0.0, 0.0, 0.0),
+                spacing_m: 2.0,
+                dims: [2, 1, 1],
+            }),
+            ..ForwardViewLight::default()
+        };
+        let p = Vec3::new(0.5, 0.0, 0.0);
+        // Flag clear: unshadowed.
+        assert_eq!(twin::probe_sun(&view, &probes, p), 1.0);
+        view.probe_sun_shadow = true;
+        assert_ne!(view.flags() & FORWARD_FLAG_PROBE_SUN_SHADOW, 0);
+        assert!((twin::probe_sun(&view, &probes, p) - 0.75).abs() < 1e-6);
+        // Outside the grid, or with only invalid probes around, the sun is not held back.
+        assert_eq!(
+            twin::probe_sun(&view, &probes, Vec3::new(-1.0, 0.0, 0.0)),
+            1.0
+        );
+        probes[0][3] = 0.0;
+        assert_eq!(twin::probe_sun(&view, &probes, p), 0.0);
+        probes[9][3] = 0.0;
+        assert_eq!(twin::probe_sun(&view, &probes, p), 1.0);
+        // Without live probes the flag is not packed.
+        view.probes = None;
+        assert_eq!(view.flags() & FORWARD_FLAG_PROBE_SUN_SHADOW, 0);
     }
 }

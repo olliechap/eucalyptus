@@ -1210,6 +1210,7 @@ const FWD_LOCAL_LIGHTS: u32 = 1u;
 const FWD_SUN_SHADOW: u32 = 2u;
 const FWD_PROBES: u32 = 4u;
 const FWD_SUN_OCCLUSION: u32 = 8u;
+const FWD_PROBE_SUN_SHADOW: u32 = 16u;
 const FWD_KIND_SPOT: u32 = 1u;
 const FWD_KIND_QUAD: u32 = 2u;
 const FWD_KIND_DISC: u32 = 3u;
@@ -1460,6 +1461,43 @@ struct ForwardDirect {
     specular: vec3<f32>,
 };
 
+// Light 0's static visibility at p from the probes (LGT-23): coefficient 1's w blended over the
+// valid probes as fwd_probe_sh blends them; 1 without FWD_PROBE_SUN_SHADOW or outside them.
+fn fwd_probe_sun(p: vec3<f32>) -> f32 {
+    if ((fwd_view_light.counts.y & FWD_PROBE_SUN_SHADOW) == 0u || fwd_view_light.probe_dims.w == 0u) {
+        return 1.0;
+    }
+    let dims = fwd_view_light.probe_dims.xyz;
+    let g = (p - fwd_view_light.probe_origin.xyz) / fwd_view_light.probe_origin.w;
+    let hi = vec3<f32>(dims) - vec3<f32>(1.0);
+    if (any(g < vec3<f32>(0.0)) || any(g > hi)) {
+        return 1.0;
+    }
+    let base = min(vec3<u32>(floor(g)), max(dims, vec3<u32>(2u)) - vec3<u32>(2u));
+    let t = clamp(g - vec3<f32>(base), vec3<f32>(0.0), vec3<f32>(1.0));
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var corner = 0u; corner < 8u; corner = corner + 1u) {
+        let o = vec3<u32>(corner & 1u, (corner >> 1u) & 1u, (corner >> 2u) & 1u);
+        let c = min(base + o, dims - vec3<u32>(1u));
+        let index = (c.z * dims.y + c.y) * dims.x + c.x;
+        if ((index + 1u) * 9u > arrayLength(&fwd_probes) || fwd_probes[index * 9u].w < 0.5) {
+            continue;
+        }
+        let w3 = select(vec3<f32>(1.0) - t, t, o == vec3<u32>(1u));
+        let w = w3.x * w3.y * w3.z;
+        if (w <= 0.0) {
+            continue;
+        }
+        sum = sum + fwd_probes[index * 9u + 1u].w * w;
+        weight = weight + w;
+    }
+    if (weight <= 1e-6) {
+        return 1.0;
+    }
+    return sum / weight;
+}
+
 // Direct light at world point p seen along v with normal n, for a fragment at `pixel`
 // (render pixels, @builtin(position).xy): ForwardLight's directional lights, light 0 through
 // the view's cascades and the sun occlusion map, then the local lights in the pixel's froxel.
@@ -1475,7 +1513,7 @@ fn fwd_direct(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pixel: vec2<f32>, base: 
         let b = fwd_brdf(n, v, l, base, roughness, metallic);
         var shadow = 1.0;
         if (i == 0u) {
-            shadow = fwd_sun_shadow(p, n, l, view_depth, phi) * fwd_sun_occlusion(p);
+            shadow = fwd_sun_shadow(p, n, l, view_depth, phi) * fwd_sun_occlusion(p) * fwd_probe_sun(p);
         }
         out.diffuse = out.diffuse + b[0] * light.color.rgb * shadow;
         out.specular = out.specular + b[1] * light.color.rgb * shadow;

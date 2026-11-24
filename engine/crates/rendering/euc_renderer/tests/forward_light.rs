@@ -105,6 +105,7 @@ fn published(origin: WorldPos) -> Published {
             dims: [2, 2, 2],
         }),
         sun_occlusion: None,
+        probe_sun_shadow: false,
     };
     Published {
         view,

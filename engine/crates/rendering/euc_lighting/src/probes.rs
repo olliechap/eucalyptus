@@ -165,12 +165,24 @@ pub struct ProbeVolume {
     pub probes: Vec<ShL2>,
     /// False for probes that should not be used (buried in geometry).
     pub valid: Vec<bool>,
+    /// The first shadow channel holds the sun (LGT-23): the static lights' visibility at each
+    /// probe, in the order a lightmap's shadow mask holds them (the sun, then point lights).
+    pub shadow_sun: bool,
+    /// Point lights in the shadow channels after the sun.
+    pub shadow_points: u32,
+    /// Per probe, the visibility of each shadow channel's light from the probe, 0 to 1 (the
+    /// static casters of the bake scene); channels past [`Self::shadow_channels`] are 0.
+    /// Empty when the volume has no channels.
+    pub shadow: Vec<[f32; 4]>,
 }
 
 /// File magic of a cooked probe volume.
 pub const PROBE_MAGIC: [u8; 4] = *b"MPRB";
-/// Current probe volume format version.
-pub const PROBE_VERSION: u32 = 1;
+/// Current probe volume format version: 2 adds the shadow channels (LGT-23). A volume without
+/// channels is still written as version 1, byte for byte as before.
+pub const PROBE_VERSION: u32 = 2;
+/// Most shadow channels a volume holds: as many as a lightmap's shadow mask.
+pub const PROBE_SHADOW_LIGHTS: usize = crate::lightmap::SHADOW_MASK_LIGHTS;
 /// Most probes a volume may hold.
 pub const MAX_PROBES: u32 = 1 << 20;
 
@@ -184,16 +196,31 @@ impl ProbeVolume {
             dims,
             probes: vec![ShL2::default(); count],
             valid: vec![true; count],
+            shadow_sun: false,
+            shadow_points: 0,
+            shadow: Vec::new(),
         }
     }
 
+    /// Shadow channels: the sun's, then the point lights'.
+    pub fn shadow_channels(&self) -> usize {
+        usize::from(self.shadow_sun) + self.shadow_points as usize
+    }
+
     /// The GPU buffer's entries: nine per probe in index order, rgb, with `w` 1 on coefficient
-    /// 0 of a valid probe and 0 everywhere else.
+    /// 0 of a valid probe, shadow channel `k`'s visibility in the `w` of coefficient `k + 1`
+    /// (LGT-23), and 0 everywhere else.
     pub fn gpu_coefficients(&self) -> Vec<[f32; 4]> {
         let mut out = Vec::with_capacity(self.probes.len() * SH_COEFFS);
-        for (probe, valid) in self.probes.iter().zip(&self.valid) {
+        let channels = self.shadow_channels().min(PROBE_SHADOW_LIGHTS);
+        for (i, (probe, valid)) in self.probes.iter().zip(&self.valid).enumerate() {
+            let shadow = self.shadow.get(i).copied().unwrap_or([0.0; 4]);
             for (k, c) in probe.coeffs.iter().enumerate() {
-                let w = if k == 0 && *valid { 1.0 } else { 0.0 };
+                let w = match k {
+                    0 => f32::from(u8::from(*valid)),
+                    k if k <= channels => shadow[k - 1],
+                    _ => 0.0,
+                };
                 out.push([c[0], c[1], c[2], w]);
             }
         }
@@ -259,12 +286,53 @@ impl ProbeVolume {
         })
     }
 
+    /// The shadow channels around `p` blended as [`Self::sample`] blends the probes: `None`
+    /// outside the volume, with no valid neighbour or without channels. The CPU twin of the
+    /// shaders' `probe_shadow` (LGT-23).
+    pub fn sample_shadow(&self, p: WorldPos) -> Option<[f32; 4]> {
+        if self.shadow.len() != self.probes.len() || self.shadow_channels() == 0 {
+            return None;
+        }
+        let local = p.relative_to(self.origin) * (1.0 / self.spacing_m.max(1e-6));
+        let max = |d: u32| d.saturating_sub(1) as f32;
+        let g = [local.x, local.y, local.z];
+        if (0..3).any(|i| g[i] < 0.0 || g[i] > max(self.dims[i])) {
+            return None;
+        }
+        let base = [0, 1, 2].map(|i| (g[i].floor() as u32).min(self.dims[i].saturating_sub(2)));
+        let t = [0, 1, 2].map(|i| (g[i] - base[i] as f32).clamp(0.0, 1.0));
+        let mut sum = [0.0f32; 4];
+        let mut weight = 0.0;
+        for corner in 0..8u32 {
+            let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+            let c = [0, 1, 2].map(|i| (base[i] + o[i]).min(self.dims[i].saturating_sub(1)));
+            let index = self.index(c[0], c[1], c[2]);
+            if !self.valid.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            let w: f32 = (0..3)
+                .map(|i| if o[i] == 1 { t[i] } else { 1.0 - t[i] })
+                .product();
+            if w <= 0.0 {
+                continue;
+            }
+            for (s, v) in sum.iter_mut().zip(self.shadow[index]) {
+                *s += v * w;
+            }
+            weight += w;
+        }
+        (weight > 1e-6).then(|| sum.map(|s| s / weight))
+    }
+
     /// The cooked form: magic, version, origin (3 × f64), spacing, dims, then 27 `f16` per probe
-    /// and a validity bit mask.
+    /// and a validity bit mask. Version 2 (only when the volume has shadow channels) follows
+    /// with the sun channel (a byte, 0 or 1), the point channels (a byte) and four unorm bytes
+    /// a probe, rounded to nearest; a volume without channels is version 1.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(48 + self.probes.len() * 54 + self.probes.len() / 8 + 1);
+        let channels = self.shadow_channels() > 0;
+        let mut out = Vec::with_capacity(50 + self.probes.len() * 58 + self.probes.len() / 8 + 1);
         out.extend(PROBE_MAGIC);
-        out.extend(PROBE_VERSION.to_le_bytes());
+        out.extend(if channels { PROBE_VERSION } else { 1 }.to_le_bytes());
         for v in [self.origin.0.x, self.origin.0.y, self.origin.0.z] {
             out.extend(v.to_le_bytes());
         }
@@ -286,6 +354,14 @@ impl ProbeVolume {
             }
         }
         out.extend(mask);
+        if channels {
+            out.push(u8::from(self.shadow_sun));
+            out.push(self.shadow_points.min(u32::from(u8::MAX)) as u8);
+            for i in 0..self.probes.len() {
+                let v = self.shadow.get(i).copied().unwrap_or([1.0; 4]);
+                out.extend(v.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
+            }
+        }
         out
     }
 
@@ -305,7 +381,7 @@ impl ProbeVolume {
         }
         let u32_at = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         let version = u32_at(take(4)?);
-        if version != PROBE_VERSION {
+        if version != 1 && version != PROBE_VERSION {
             return Err(bad(&format!("version {version} is not supported")));
         }
         let mut origin = [0.0f64; 3];
@@ -340,6 +416,30 @@ impl ProbeVolume {
         let valid = (0..count)
             .map(|i| mask[i / 8] & (1 << (i % 8)) != 0)
             .collect();
+        let (mut shadow_sun, mut shadow_points, mut shadow) = (false, 0, Vec::new());
+        if version == PROBE_VERSION {
+            let head = take(2)?;
+            if head[0] > 1 {
+                return Err(bad("bad sun channel"));
+            }
+            shadow_sun = head[0] == 1;
+            shadow_points = u32::from(head[1]);
+            let channels = usize::from(shadow_sun) + shadow_points as usize;
+            if channels == 0 || channels > PROBE_SHADOW_LIGHTS {
+                return Err(bad("a version 2 volume holds 1 to 4 shadow channels"));
+            }
+            let raw = take(count * 4)?;
+            shadow = raw
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| {
+                    let mut v = c.map(|b| f32::from(b) / 255.0);
+                    v[channels..].fill(0.0);
+                    v
+                })
+                .collect();
+        }
         if at != bytes.len() {
             return Err(bad("trailing bytes"));
         }
@@ -349,6 +449,9 @@ impl ProbeVolume {
             dims,
             probes,
             valid,
+            shadow_sun,
+            shadow_points,
+            shadow,
         })
     }
 }
@@ -562,6 +665,75 @@ mod tests {
         for cut in 0..bytes.len() {
             let _ = ProbeVolume::from_bytes(&bytes[..cut]);
         }
+    }
+
+    #[test]
+    fn shadow_channels_round_trip_as_version_2_and_version_1_is_unchanged() {
+        let mut volume = ProbeVolume::new(WorldPos(DVec3::new(1.5, -2.0, 3.0)), 2.0, [2, 2, 1]);
+        volume.probes[2].coeffs[0] = [0.5, 0.25, 0.125];
+        volume.valid[1] = false;
+        let v1 = volume.to_bytes();
+        assert_eq!(u32::from_le_bytes([v1[4], v1[5], v1[6], v1[7]]), 1);
+        assert_eq!(ProbeVolume::from_bytes(&v1).unwrap().shadow_channels(), 0);
+        // No channels: the GPU coefficients' w are validity, then 0.
+        let gpu = volume.gpu_coefficients();
+        assert_eq!((gpu[0][3], gpu[9][3], gpu[1][3]), (1.0, 0.0, 0.0));
+
+        volume.shadow_sun = true;
+        volume.shadow_points = 2;
+        volume.shadow = vec![
+            [1.0, 0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.5, 0.25, 1.0, 0.0],
+            [0.0; 4],
+        ];
+        let v2 = volume.to_bytes();
+        assert_eq!(
+            u32::from_le_bytes([v2[4], v2[5], v2[6], v2[7]]),
+            PROBE_VERSION
+        );
+        assert_eq!(&v2[..8 - 4], &v1[..4]);
+        assert_eq!(&v2[8..v1.len()], &v1[8..]);
+        assert_eq!(v2.len(), v1.len() + 2 + 4 * 4);
+        let back = ProbeVolume::from_bytes(&v2).unwrap();
+        assert!(back.shadow_sun);
+        assert_eq!(back.shadow_points, 2);
+        for (a, b) in back.shadow.iter().zip(&volume.shadow) {
+            for (x, y) in a.iter().zip(b) {
+                assert!((x - y).abs() <= 0.5 / 255.0 + 1e-6, "{a:?} {b:?}");
+            }
+        }
+        // Channel k in the w of coefficient k + 1.
+        let gpu = volume.gpu_coefficients();
+        assert_eq!(
+            [gpu[18][3], gpu[19][3], gpu[20][3], gpu[21][3], gpu[22][3]],
+            [1.0, 0.5, 0.25, 1.0, 0.0]
+        );
+        // Damage is refused or read, never a panic; a fifth channel is refused.
+        for cut in 0..v2.len() {
+            assert!(ProbeVolume::from_bytes(&v2[..cut]).is_err());
+        }
+        for at in 0..v2.len() {
+            let mut damaged = v2.clone();
+            damaged[at] ^= 0x5A;
+            let _ = ProbeVolume::from_bytes(&damaged);
+        }
+        let mut five = v2.clone();
+        five[v1.len() + 1] = 4;
+        assert!(ProbeVolume::from_bytes(&five).is_err());
+    }
+
+    #[test]
+    fn shadow_samples_blend_valid_neighbours_as_the_probes_do() {
+        let mut volume = ProbeVolume::new(WorldPos::ORIGIN, 1.0, [2, 1, 1]);
+        assert!(volume.sample_shadow(WorldPos::ORIGIN).is_none());
+        volume.shadow_sun = true;
+        volume.shadow = vec![[0.0; 4], [1.0, 0.0, 0.0, 0.0]];
+        let at = |x: f32| WorldPos::ORIGIN.offset(Vec3::new(x, 0.0, 0.0));
+        assert!((volume.sample_shadow(at(0.25)).unwrap()[0] - 0.25).abs() < 1e-6);
+        volume.valid[0] = false;
+        assert_eq!(volume.sample_shadow(at(0.25)).unwrap()[0], 1.0);
+        assert!(volume.sample_shadow(at(-0.5)).is_none());
     }
 
     #[test]
