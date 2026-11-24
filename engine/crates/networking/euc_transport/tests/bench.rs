@@ -299,7 +299,13 @@ fn bench_seal_send() {
 fn bench_recv_open() {
     // Alone in this process for the whole bench (VER-26).
     let _alone = euc_verify_harness::bench::exclusive();
-    let mut w = MemWorld::new(1);
+    // Each batch arrives in 25.6 ms of simulated time, far over the default per-connection
+    // receive budget (TRAN-17), which would drop half of it unopened. The budget is still
+    // checked for every datagram; it is only set high enough to admit them all.
+    let mut w = MemWorld::with_config(1, |c| {
+        c.recv_datagrams_per_s = 1_000_000;
+        c.recv_burst = 4 * BATCH as u32;
+    });
     let size = w.message_for_datagram();
     let body = vec![6u8; size];
     let id = w.ids[0];
