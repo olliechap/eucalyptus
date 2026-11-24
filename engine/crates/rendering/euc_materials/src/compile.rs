@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use euc_renderer::shaders::{
-    FORWARD_LIGHT_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL, VIEW_WGSL, VIS_FETCH_WGSL, VIS_RESOLVE_WGSL,
+    FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL, VIEW_WGSL, VIS_FETCH_WGSL,
+    VIS_RESOLVE_WGSL,
 };
 use euc_renderer::GBUFFER_MODEL_WGSL;
 use euc_rhi::ContentHash;
@@ -1901,8 +1902,10 @@ pub fn compile(
         MaterialDomain::Decal => module.push_text(DECAL_TEMPLATE_WGSL, LineOrigin::Generated),
         MaterialDomain::Particle => {
             // The renderer's forward lighting, for a stage's lit entry (VFX-07); the fragment
-            // entry never calls it, so unlit pipelines bind only the scene depth.
+            // entry never calls it, so unlit pipelines bind only the scene depth and the fog,
+            // which every particle takes in front of it (ENV-19).
             module.push_text(FORWARD_LIGHT_WGSL, LineOrigin::Generated);
+            module.push_text(FORWARD_FOG_WGSL, LineOrigin::Generated);
             module.push_text(FORWARD_WGSL, LineOrigin::Generated);
             module.push_text(PARTICLE_VARYING_WGSL, LineOrigin::Generated);
             module.push_text(PARTICLE_TEMPLATE_WGSL, LineOrigin::Generated);
@@ -1935,6 +1938,7 @@ pub fn compile(
             // include FORWARD_WGSL: binding 1 stays reserved for the scene depth.
             if graph.domain == MaterialDomain::Translucent {
                 module.push_text(FORWARD_LIGHT_WGSL, LineOrigin::Generated);
+                module.push_text(FORWARD_FOG_WGSL, LineOrigin::Generated);
                 module.push_text(TRANSLUCENT_WGSL, LineOrigin::Generated);
                 module.push_text(MATERIAL_FORWARD_WGSL, LineOrigin::Generated);
             }

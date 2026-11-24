@@ -656,7 +656,8 @@ fn mat_forward(px: MatPixel, s: SurfaceContext, m: MaterialOutput, n: vec3<f32>,
         t.emissive = vec3<f32>(0.0);
         options = options & ~TRANSLUCENT_LIT;
     }
-    return translucent_shade(t, options);
+    // The fog between the eye and the surface (ENV-19).
+    return fwd_fog_apply(translucent_shade(t, options), s.world_position, pixel);
 }
 "#;
 
@@ -721,13 +722,14 @@ fn fs_material_particle(in: ParticleVarying) -> @location(0) vec4<f32> {
     let rgb = base * select(vec3<f32>(1.0), max(in.lighting, vec3<f32>(0.0)), lit) + emissive;
     let a = clamp(m.opacity, 0.0, 1.0) * fade;
     let blend = (u_mat.header.y >> PARTICLE_BLEND_SHIFT) & 3u;
+    var out = vec4<f32>(rgb * a, a);
     if (blend == 1u) {
-        return vec4<f32>(rgb * a, 0.0);
+        out = vec4<f32>(rgb * a, 0.0);
+    } else if (blend == 2u) {
+        out = vec4<f32>(rgb * fade, a);
     }
-    if (blend == 2u) {
-        return vec4<f32>(rgb * fade, a);
-    }
-    return vec4<f32>(rgb * a, a);
+    // The fog between the eye and the sprite (ENV-19); additive sprites only dim (a = 0).
+    return fwd_fog_apply(out, in.world, in.clip.xy);
 }
 "#;
 
@@ -2058,14 +2060,16 @@ mod tests {
         let (entry, group) = parts(&unlit_record);
         assert_eq!(entry, "vs_unit");
         assert_eq!(*group, particle_inputs_layout_desc());
-        assert_eq!(group.entries.len(), 1);
+        // The scene depth, then the renderer's fog (ENV-19).
+        let bindings: Vec<u32> = group.entries.iter().map(|e| e.binding).collect();
+        assert_eq!(bindings, [1, 10, 11, 12]);
 
         let lit_record = particle_pipeline("m", &compiled, &lit, ParticleLighting::Lit, &scene);
         let (entry, group) = parts(&lit_record);
         assert_eq!(entry, "vs_lit");
         assert_eq!(*group, particle_lit_inputs_layout_desc());
         let bindings: Vec<u32> = group.entries.iter().map(|e| e.binding).collect();
-        assert_eq!(bindings, (1..=9).collect::<Vec<_>>());
+        assert_eq!(bindings, (1..=12).collect::<Vec<_>>());
         assert!(group
             .entries
             .iter()

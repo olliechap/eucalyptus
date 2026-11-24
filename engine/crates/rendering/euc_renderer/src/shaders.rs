@@ -1378,6 +1378,47 @@ fn fwd_ambient_radiance(p: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
 }
 "#;
 
+/// The fog part of the forward contract (ENV-19), after [`VIEW_WGSL`]: group 2 bindings
+/// 10..=12 ([`crate::forward_light::forward_fog_layout_entries`]). `fwd_fog_at` is the fog
+/// between the eye and a view depth at a render pixel, as the environment's opaque composite
+/// reads it; `fwd_fog_apply` puts it in front of a premultiplied colour drawn with the blend
+/// `src + dst·(1 − src.a)`. [`crate::forward_light::twin::fog_apply`] is its CPU copy.
+pub const FORWARD_FOG_WGSL: &str = r#"
+struct ForwardFog {
+    // Tiles x, y, slices (0: no fog), tile size in render pixels.
+    grid: vec4<u32>,
+    // Far distance in metres, 0, 0, 0.
+    params: vec4<f32>,
+};
+@group(2) @binding(10) var<uniform> fwd_fog: ForwardFog;
+@group(2) @binding(11) var fwd_fog_volume: texture_3d<f32>;
+@group(2) @binding(12) var fwd_fog_sampler: sampler;
+
+// In-scattered light (rgb) and transmittance (a) from the eye to `view_depth` (clamped to the
+// far distance) at render pixel `px`. The volume holds each slice's far side, so it is read
+// half a slice back; inside the first slice the fog fades to nothing at the eye.
+fn fwd_fog_at(px: vec2<f32>, view_depth: f32) -> vec4<f32> {
+    let n = f32(fwd_fog.grid.z);
+    let far = fwd_fog.params.x;
+    let s = n * sqrt(max(min(view_depth, far), 0.0) / far);
+    let u = px / (vec2<f32>(fwd_fog.grid.xy) * f32(fwd_fog.grid.w));
+    let v = textureSampleLevel(fwd_fog_volume, fwd_fog_sampler, vec3<f32>(u, max(s - 0.5, 0.5) / n), 0.0);
+    let k = clamp(s, 0.0, 1.0);
+    return vec4<f32>(v.rgb * k, 1.0 - k * (1.0 - v.a));
+}
+
+// A premultiplied colour (c, a) at `position` (relative to the scene origin) and render pixel
+// `px`, with the fog in front of it: (T c + a S, a). What lies behind already holds the fog up
+// to its own depth, so the blend needs nothing else. Unchanged when the view has no fog.
+fn fwd_fog_apply(color: vec4<f32>, position: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
+    if (fwd_fog.grid.z == 0u) {
+        return color;
+    }
+    let f = fwd_fog_at(px, -(u_view.view_m * vec4<f32>(position, 1.0)).z);
+    return vec4<f32>(color.rgb * f.a + f.rgb * color.a, color.a);
+}
+"#;
+
 /// Forward shading of translucent surfaces (REND-07), after [`FORWARD_LIGHT_WGSL`]:
 /// `translucent_shade`, which the default translucent pipelines and materials' translucent
 /// modules share. [`crate::translucency::twin`] is its CPU copy.
@@ -1455,8 +1496,8 @@ fn translucent_shade(s: TranslucentSurface, options: u32) -> vec4<f32> {
 }
 "#;
 
-/// The renderer's default translucent material (REND-07), after [`GBUFFER_WGSL`] and
-/// [`TRANSLUCENT_WGSL`].
+/// The renderer's default translucent material (REND-07), after [`GBUFFER_WGSL`],
+/// [`FORWARD_FOG_WGSL`] and [`TRANSLUCENT_WGSL`]; the fog in front of it since ENV-19.
 pub const TRANSLUCENT_DEFAULT_WGSL: &str = r#"
 // The renderer's default translucent material: the GPU scene's entry (base colour alpha is the
 // opacity) and the instance's overrides, with the default options.
@@ -1483,7 +1524,7 @@ fn fs_translucent_default(in: VsOut, @builtin(front_facing) front: bool) -> @loc
     s.view_dir = tl_view_dir(world);
     s.position = world;
     s.pixel = in.clip.xy;
-    return translucent_shade(s, TRANSLUCENT_DEFAULT_OPTIONS);
+    return fwd_fog_apply(translucent_shade(s, TRANSLUCENT_DEFAULT_OPTIONS), world, in.clip.xy);
 }
 "#;
 

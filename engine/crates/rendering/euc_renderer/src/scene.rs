@@ -2201,6 +2201,29 @@ mod tests {
             (desc.extent, desc.array_layers, desc.format),
             ([1, 1, 1], 1, euc_rhi::Format::Depth32Float)
         );
+        // The fog part (ENV-19): a zero grid, no fog, and a volume that lets all through.
+        let bytes = device.read_buffer(b.fog, 0, 32).unwrap();
+        assert!(
+            bytes.iter().all(|&x| x == 0),
+            "the fog fallback is not zero"
+        );
+        let desc = device.texture_desc(b.fog_volume).unwrap();
+        assert_eq!(
+            (desc.extent, desc.dimension, desc.format),
+            (
+                [1, 1, 1],
+                euc_rhi::TextureDimension::D3,
+                euc_rhi::Format::Rgba16Float
+            )
+        );
+        assert_eq!(
+            device
+                .read_texture(b.fog_volume, 0, 0)
+                .unwrap()
+                .to_f32()
+                .unwrap(),
+            [[0.0, 0.0, 0.0, 1.0]]
+        );
         assert_eq!(device.validation_error_count(), 0);
     }
 
