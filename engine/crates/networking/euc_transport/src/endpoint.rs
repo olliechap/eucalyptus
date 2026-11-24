@@ -1268,6 +1268,7 @@ impl Endpoint {
         conn.wire_id = wire_id;
         conn.server_info = info;
         conn.state = ConnectionState::Connected;
+        conn.note_connected(now);
         conn.last_recv = now;
         // TRAN-24: the response's round trip, by the datagram's arrival.
         if let Some((sent, last, once)) = response_sent {

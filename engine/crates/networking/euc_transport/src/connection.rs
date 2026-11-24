@@ -72,6 +72,15 @@ fn connected_ack_off() -> bool {
     }
     false
 }
+/// Whether TRAN-31's probe gate is off on this thread (`faults::set_probe_gate_off`); always
+/// `false` without the `test-faults` feature.
+fn probe_gate_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::probe_gate_off() {
+        return true;
+    }
+    false
+}
 /// Whether J10's cap on a seed in doubt is off on this thread (`faults::set_seed_cap_off`);
 /// always `false` without the `test-faults` feature.
 fn seed_cap_off() -> bool {
@@ -377,6 +386,9 @@ pub struct Connection {
     seed_lower_us: Option<u64>,
     /// A data packet's ack has given a round-trip sample (TRAN-24 follow-up).
     data_sampled: bool,
+    /// When this end became connected: the server on `Connected`'s first send, the client on
+    /// its arrival. Starts TRAN-31's probe gate ([`Connection::probe_held`]).
+    connected_at: Option<NetInstant>,
     cc: Congestion,
     budget: u32,
     bucket: f64,
@@ -536,6 +548,7 @@ impl Connection {
             rtt: RttEstimator::default(),
             seed_lower_us: None,
             data_sampled: false,
+            connected_at: (init.state == ConnectionState::Connected).then_some(init.now),
             budget,
             bucket: 0.0,
             last_bucket: None,
@@ -787,6 +800,23 @@ impl Connection {
     /// no unit is resent. Acks, keep-alives, the timeout and handshake resends go on as ever.
     fn handshake_open(&self, now: NetInstant) -> bool {
         self.handshake_unclosed() && self.connected_since(now) < HANDSHAKE_HOLD_US
+    }
+
+    /// TRAN-31's probe gate, the one predicate both ends use (R14): no path MTU probe until this
+    /// end's first data sample, at most [`HANDSHAKE_HOLD_US`] after it became connected. A probe
+    /// is acked without a sample (Karn), so one sent in the first flush can be the newest packet
+    /// the peer's first ack names, and starve the first sample a round trip or more.
+    fn probe_held(&self, now: NetInstant) -> bool {
+        !probe_gate_off()
+            && !self.data_sampled
+            && self
+                .connected_at
+                .is_some_and(|at| now.since(at) < HANDSHAKE_HOLD_US)
+    }
+
+    /// Marks the client connected at `now`, on `Connected`'s arrival (TRAN-31's probe gate).
+    pub(crate) fn note_connected(&mut self, now: NetInstant) {
+        self.connected_at = Some(now);
     }
 
     /// `Connected` is out and nothing has closed its round trip: no sample, no packet from the
@@ -2044,7 +2074,7 @@ impl Connection {
     /// flush as `Connected`, it would be the client's newest ack, which never samples, and push
     /// `Connected` into the ack bits; the seed would then be the bound.
     fn send_probe(&mut self, now: NetInstant, out: &mut Vec<Vec<u8>>, spare: &mut FreeList) {
-        if self.state != ConnectionState::Connected {
+        if self.state != ConnectionState::Connected || self.probe_held(now) {
             return;
         }
         let Some(size) = self.pmtu.next_probe(now) else {
