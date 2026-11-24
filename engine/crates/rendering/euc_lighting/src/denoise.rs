@@ -4,9 +4,7 @@
 
 use std::collections::HashMap;
 
-use euc_renderer::graph::{
-    GraphTextureDesc, InsertionPoint, PassKind, RenderGraph, TextureRead, TextureWrite,
-};
+use euc_renderer::graph::{InsertionPoint, PassKind, RenderGraph, TextureRead, TextureWrite};
 use euc_renderer::{
     BuildContext, PrepareContext, RenderError, View, ViewId, GBUFFER_MOTION, GBUFFER_NORMAL,
 };
@@ -200,7 +198,7 @@ impl Denoiser for TemporalAtrous {
     ) {
         let Some(gpu) = self.gpu else { return };
         let (w, h) = (view.width, view.height);
-        let desc = GraphTextureDesc::new(w, h, Format::Rgba16Float);
+        let desc = view.render_desc(Format::Rgba16Float);
         let history = graph.history_texture(view.id, &format!("{}.history", inputs.output), desc);
         let view_layout = ctx.view_layout;
         let output = inputs.output.to_string();

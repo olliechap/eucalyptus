@@ -47,6 +47,7 @@ mod cache;
 mod debug;
 mod edit;
 mod edit_log;
+mod erosion;
 mod far;
 mod foliage;
 pub mod forest;
@@ -78,6 +79,11 @@ pub use edit::{
     MAX_STROKE_SAMPLES, MAX_UNDO,
 };
 pub use edit_log::{decode_edits, encode_edits, EDIT_LOG_MAGIC, EDIT_LOG_VERSION};
+use erosion::erode_sources;
+pub use erosion::{
+    ErodeRegion, Erosion, MAX_EROSION_ITERATIONS, MAX_EROSION_SAMPLES, MAX_RAIN_M_PER_S,
+    MAX_TALUS_SLOPE,
+};
 pub use foliage::{FoliageScatter, ScatterExclusion, MAX_SCATTER_LATTICE_CELLS, SCATTER_ROUNDS};
 pub use junctions::{
     find_junctions, open_spans, Junction, JunctionArm, JunctionParams, JunctionSpan,

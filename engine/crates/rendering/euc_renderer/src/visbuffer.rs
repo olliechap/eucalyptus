@@ -234,7 +234,8 @@ var<workgroup> tile_default: atomic<u32>;
 
 // The material of the pixel's triangle, or NO_BIN.
 fn pixel_material(p: vec2<u32>) -> u32 {
-    let size = textureDimensions(vis_ids);
+    // The render rectangle: the ids may be allocated larger (POST-18).
+    let size = vec2<u32>(u_view.viewport.xy);
     if (p.x >= size.x || p.y >= size.y) {
         return NO_BIN;
     }
@@ -632,10 +633,13 @@ impl RenderFeature for VisBufferFeature {
         else {
             return;
         };
-        let (width, height) = (depth_desc.width, depth_desc.height);
+        // Buffers sized for the allocation, so a dynamic-resolution step keeps them; tiles
+        // cover the rectangle drawn this frame (POST-18).
+        let (alloc_w, alloc_h) = (depth_desc.width, depth_desc.height);
+        let [width, height] = depth_desc.drawn_size();
         let scene = ctx.scene;
         let bins = default_bin(scene.material_slots());
-        let capacity = tile_capacity(width, height, scene.material_slots());
+        let capacity = tile_capacity(alloc_w, alloc_h, scene.material_slots());
         let device = ctx.device;
         let params = match self.write_params(device, view.id, [bins, bins, capacity, 0]) {
             Ok(params) => params,
@@ -658,7 +662,12 @@ impl RenderFeature for VisBufferFeature {
             graph.import_buffer(VIS_CLUSTERS, clusters, AccessScope::COPY_DST);
             graph.create_texture(
                 VIS_IDS,
-                GraphTextureDesc::new(width, height, Format::R32Uint),
+                GraphTextureDesc {
+                    format: Format::R32Uint,
+                    mips: 1,
+                    layers: 1,
+                    ..depth_desc
+                },
             );
         }
         graph.create_buffer(

@@ -91,6 +91,8 @@ pub struct Fixture {
     pub client: PredictionClient,
     pub entities: Vec<Entity>,
     tick: u64,
+    /// States arrive this many ticks old: render time runs past every entity's newest state.
+    stale: u64,
 }
 
 impl Fixture {
@@ -130,8 +132,60 @@ impl Fixture {
             client,
             entities,
             tick: 1000,
+            stale: 0,
         };
         for _ in 0..60 {
+            f.frame();
+        }
+        f
+    }
+
+    /// NETC-46's worst case: every one of `n` entities extrapolating every frame, each with a
+    /// capsule collider over a static floor, so every run-on is swept until the frame's budget
+    /// of sweeps is spent and the rest hold.
+    pub fn extrapolating(n: usize) -> Self {
+        let mut f = Self::new(n);
+        let mut physics = euc_physics::PhysicsWorld::new(euc_physics::PhysicsWorldDesc {
+            deterministic: true,
+            gravity: Vec3::ZERO,
+            ..euc_physics::PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let floor = physics
+            .create_body(&euc_physics::BodyDesc::new(
+                euc_physics::BodyKind::Static,
+                WorldPos(DVec3::new(0.0, -1.5, 0.0)),
+            ))
+            .unwrap();
+        physics
+            .attach_collider(
+                floor,
+                &euc_physics::ColliderDesc::new(euc_physics::ShapeRef::Box {
+                    half_extents: Vec3::new(1000.0, 0.5, 1000.0),
+                }),
+            )
+            .unwrap();
+        physics.step(&euc_kernel::JobSystem::new(0), DT);
+        f.world.insert_resource(physics);
+        for &e in &f.entities {
+            f.world
+                .insert(
+                    e,
+                    euc_physics::Collider::new(euc_physics::ShapeRef::Capsule {
+                        half_height: 0.5,
+                        radius: 0.3,
+                    }),
+                )
+                .unwrap();
+        }
+        // Two ticks past the delay: inside the pawn cap of 6 ticks, so every sample runs on.
+        let delay = f
+            .world
+            .resource::<InterpolationClock>()
+            .unwrap()
+            .delay_ticks();
+        f.stale = delay.ceil() as u64 + 2;
+        for _ in 0..30 {
             f.frame();
         }
         f
@@ -146,11 +200,12 @@ impl Fixture {
         clock.on_server_tick(self.tick);
         let now = clock.now_s();
         for (i, &e) in self.entities.iter().enumerate() {
-            let s = state(i, self.tick);
+            let at = self.tick - self.stale;
+            let s = state(i, at);
             self.world
                 .get_mut::<InterpolationBuffer<Remote>>(e)
                 .unwrap()
-                .push(self.tick, now, s);
+                .push(at, now, s);
             *self.world.get_mut::<WorldTransform>(e).unwrap() =
                 WorldTransform::at(s.pose().unwrap().0);
         }

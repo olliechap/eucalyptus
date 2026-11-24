@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use euc_math::{DVec3, WorldPos};
 use euc_renderer::{
-    BuildContext, CanvasFrame, CanvasQuad, InstanceDesc, MaterialParams, MeshData, RenderFeature,
-    RenderGraph, Renderer, RendererDesc, View, ViewId,
+    BuildContext, CanvasFrame, CanvasQuad, FrameInput, InstanceDesc, MaterialParams, MeshData,
+    RenderFeature, RenderGraph, Renderer, RendererDesc, View, ViewId,
 };
 use euc_rhi::Device;
 
@@ -176,4 +176,151 @@ fn canvas_lays_out_at_the_output_size() {
         assert!(green(&a, x, y) && green(&b, x, y), "({x}, {y})");
     }
     assert!(!green(&b, 26, 16));
+}
+
+// ---- Dynamic resolution without reallocation (POST-18) ----
+
+/// Answers a scripted render scale and a fixed largest scale, as dynamic resolution does.
+struct Sweeper {
+    scale: Arc<Mutex<f32>>,
+    max: Option<f32>,
+}
+
+impl RenderFeature for Sweeper {
+    fn name(&self) -> &'static str {
+        "test.sweeper"
+    }
+
+    fn render_scale(&mut self, _view: &View, _frame: u64) -> Option<f32> {
+        Some(*self.scale.lock().unwrap())
+    }
+
+    fn max_render_scale(&mut self, _view: &View, _frame: u64) -> Option<f32> {
+        self.max
+    }
+
+    fn build(&mut self, _view: &View, _graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {}
+}
+
+fn sweeper(max: Option<f32>, start: f32) -> Option<(Renderer, Arc<Mutex<f32>>)> {
+    let (mut r, _) = setup(None)?;
+    let scale = Arc::new(Mutex::new(start));
+    r.add_feature(Box::new(Sweeper {
+        scale: scale.clone(),
+        max,
+    }))
+    .unwrap();
+    Some((r, scale))
+}
+
+/// Every 1/32 step from 1 down to 0.5 and back up.
+fn steps() -> Vec<f32> {
+    let down: Vec<f32> = (16..=32).rev().map(|k| k as f32 / 32.0).collect();
+    let mut all = down.clone();
+    all.extend(down.iter().rev().skip(1));
+    all
+}
+
+/// Graph pool textures and buffers, and the device's textures and buffers, made so far.
+fn made(r: &Renderer) -> [u64; 4] {
+    let memory = r.device().memory_report();
+    [
+        r.pool().created(),
+        r.pool().buffers_created(),
+        memory.textures_created,
+        memory.buffers_created,
+    ]
+}
+
+#[test]
+fn a_scale_sweep_allocates_nothing_after_the_first_pass() {
+    let Some((mut r, scale)) = sweeper(Some(1.0), 1.0) else {
+        return;
+    };
+    let view = camera();
+    let mut widths = Vec::new();
+    let mut after = Vec::new();
+    for _ in 0..3 {
+        for s in steps() {
+            *scale.lock().unwrap() = s;
+            r.render(&FrameInput {
+                views: std::slice::from_ref(&view),
+                time: 0.0,
+            })
+            .unwrap();
+            widths.push(desc_of(r.graph_json().unwrap(), "scene.hdr").to_string());
+        }
+        after.push(made(&r));
+    }
+    eprintln!("made after each pass: {after:?}");
+    assert_eq!(after[0], after[1], "nothing allocated in the second pass");
+    assert_eq!(after[1], after[2], "nor the third");
+    assert!(
+        widths.iter().all(|d| d == "64x48"),
+        "scene textures stay at the allocation: {widths:?}"
+    );
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn without_a_largest_scale_each_step_takes_its_own_size() {
+    // The fixed render scale of POST-03 is unchanged: no answer allocates at the render size.
+    let Some((mut r, _)) = sweeper(None, 0.5) else {
+        return;
+    };
+    r.render_and_capture(&[camera()], ViewId(0)).unwrap();
+    assert_eq!(desc_of(r.graph_json().unwrap(), "scene.hdr"), "32x24");
+    // So the same sweep allocates again on every pass: the control for the test above.
+    let Some((mut r, scale)) = sweeper(None, 1.0) else {
+        return;
+    };
+    let view = camera();
+    let mut after = Vec::new();
+    for _ in 0..2 {
+        for s in steps() {
+            *scale.lock().unwrap() = s;
+            r.render(&FrameInput {
+                views: std::slice::from_ref(&view),
+                time: 0.0,
+            })
+            .unwrap();
+        }
+        after.push(made(&r));
+    }
+    assert!(after[1][0] > after[0][0], "{after:?}");
+}
+
+#[test]
+fn a_scale_reached_by_a_sweep_draws_what_it_draws_when_set() {
+    let target = 24.0 / 32.0;
+    let Some((mut swept, scale)) = sweeper(Some(1.0), 1.0) else {
+        return;
+    };
+    let view = camera();
+    for s in steps().into_iter().chain([0.5, 0.875, target]) {
+        *scale.lock().unwrap() = s;
+        swept
+            .render(&FrameInput {
+                views: std::slice::from_ref(&view),
+                time: 0.0,
+            })
+            .unwrap();
+    }
+    let swept_image = swept
+        .render_and_capture(std::slice::from_ref(&view), ViewId(0))
+        .unwrap();
+    assert_eq!(desc_of(swept.graph_json().unwrap(), "scene.hdr"), "64x48");
+    // Set from the start, in a rectangle of the same allocation and in a texture of its own.
+    for max in [Some(1.0), None] {
+        let Some((mut set, _)) = sweeper(max, target) else {
+            return;
+        };
+        let image = set
+            .render_and_capture(std::slice::from_ref(&view), ViewId(0))
+            .unwrap();
+        assert_eq!(
+            image.bytes, swept_image.bytes,
+            "the same frame at {target} (largest scale {max:?})"
+        );
+    }
 }

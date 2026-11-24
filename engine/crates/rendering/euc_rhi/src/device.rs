@@ -264,6 +264,9 @@ struct Resources {
     views: Pool<ViewEntry>,
     bind_groups: Pool<wgpu::BindGroup>,
     timestamps: Pool<TimestampEntry>,
+    /// Textures and buffers this device has created, external textures excepted.
+    textures_created: u64,
+    buffers_created: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -330,6 +333,11 @@ pub struct RhiMemoryReport {
     pub readback_bytes: u64,
     /// Readback chunks closed and not yet retired.
     pub readback_in_flight_bytes: u64,
+    /// Textures created since the device was made (external textures excepted); flat while
+    /// nothing allocates.
+    pub textures_created: u64,
+    /// Buffers created since the device was made, staging and readback chunks excepted.
+    pub buffers_created: u64,
 }
 
 /// A texture read back to the CPU, rows tightly packed.
@@ -1093,10 +1101,9 @@ impl Device {
         let mut stored = desc.clone();
         stored.usage = usage;
         stored.size = size;
-        let handle = self
-            .resources_mut()
-            .buffers
-            .insert(BufferEntry { raw, desc: stored });
+        let mut resources = self.resources_mut();
+        resources.buffers_created += 1;
+        let handle = resources.buffers.insert(BufferEntry { raw, desc: stored });
         Ok(Buffer(handle))
     }
 
@@ -1270,7 +1277,9 @@ impl Device {
             dimension: Some(default_view_dimension(desc).to_wgpu()),
             ..Default::default()
         });
-        let handle = self.resources_mut().textures.insert(TextureEntry {
+        let mut resources = self.resources_mut();
+        resources.textures_created += 1;
+        let handle = resources.textures.insert(TextureEntry {
             raw,
             desc: desc.clone(),
             view,
@@ -2323,6 +2332,8 @@ impl Device {
             staging_in_flight_bytes: staging.in_flight_bytes,
             readback_bytes: readback.pooled_bytes + readback.dedicated_bytes,
             readback_in_flight_bytes: readback.in_flight_bytes,
+            textures_created: resources.textures_created,
+            buffers_created: resources.buffers_created,
         }
     }
 

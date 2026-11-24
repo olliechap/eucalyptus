@@ -354,3 +354,78 @@ fn two_sided_materials_draw_their_back_faces_through_culling() {
     let inside = pixel(&r, view.id, SIZE / 2, SIZE / 2);
     assert!(inside[0] > 200 && inside[1] < 30, "{inside:?}");
 }
+
+/// Answers a scripted render scale under a largest scale of 1, as dynamic resolution does.
+struct Sweeper(std::sync::Arc<std::sync::Mutex<f32>>);
+
+impl euc_renderer::RenderFeature for Sweeper {
+    fn name(&self) -> &'static str {
+        "test.sweeper"
+    }
+
+    fn render_scale(&mut self, _view: &View, _frame: u64) -> Option<f32> {
+        Some(*self.0.lock().unwrap())
+    }
+
+    fn max_render_scale(&mut self, _view: &View, _frame: u64) -> Option<f32> {
+        Some(1.0)
+    }
+
+    fn build(
+        &mut self,
+        _view: &View,
+        _graph: &mut euc_renderer::RenderGraph,
+        _ctx: &euc_renderer::BuildContext<'_>,
+    ) {
+    }
+}
+
+#[test]
+fn the_hzb_survives_every_dynamic_resolution_step() {
+    // POST-18: the pyramid is allocated once over the view's allocation and tested with the
+    // render size it was built at, so every frame of a sweep through the 1/32 steps culls the
+    // hidden cube with last frame's pyramid, and nothing is allocated after the first pass.
+    let Some((mut r, stats)) = setup() else {
+        return;
+    };
+    let scale = std::sync::Arc::new(std::sync::Mutex::new(1.0));
+    r.add_feature(Box::new(Sweeper(scale.clone()))).unwrap();
+    let small = cube(&mut r, 0.3);
+    let wall = cube(&mut r, 1.0);
+    let scene = r.scene_mut();
+    scene
+        .spawn(InstanceDesc::new(wall, at(0.0, 0.0, -3.0)))
+        .unwrap();
+    scene
+        .spawn(InstanceDesc::new(small, at(0.0, 0.0, -8.0)))
+        .unwrap();
+    scene
+        .spawn(InstanceDesc::new(small, at(3.5, 0.0, -8.0)))
+        .unwrap();
+    let view = camera(WorldPos::ORIGIN);
+    frame(&mut r, &stats, &view);
+    let down: Vec<f32> = (16..=32).rev().map(|k| k as f32 / 32.0).collect();
+    let steps: Vec<f32> = down
+        .iter()
+        .chain(down.iter().rev().skip(1))
+        .copied()
+        .collect();
+    let mut after = Vec::new();
+    for _ in 0..3 {
+        for &s in &steps {
+            *scale.lock().unwrap() = s;
+            let c = frame(&mut r, &stats, &view);
+            assert_eq!((c.visible, c.occlusion_culled), (2, 1), "at {s}: {c:?}");
+        }
+        let memory = r.device().memory_report();
+        after.push([
+            r.pool().created(),
+            r.pool().buffers_created(),
+            memory.textures_created,
+            memory.buffers_created,
+        ]);
+    }
+    assert_eq!(after[0], after[1], "nothing allocated in the second pass");
+    assert_eq!(after[1], after[2]);
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}

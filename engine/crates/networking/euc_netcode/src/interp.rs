@@ -31,7 +31,7 @@ use std::marker::PhantomData;
 
 use euc_ecs::{Component, Entity, QueryState, Resource, With, Without, World};
 use euc_math::{det, DVec3, Quat, Vec3, WorldPos};
-use euc_physics::{VisualOffset, WorldTransform};
+use euc_physics::{Collider, VisualOffset, WorldTransform};
 use euc_replication::Replicated;
 
 use crate::smooth::{compose, NetVisualOffset, NoVisualSmoothing, SmoothingConfig};
@@ -40,6 +40,22 @@ use crate::Predicted;
 
 /// States each [`InterpolationBuffer`] keeps.
 pub const INTERPOLATION_STATES: usize = 8;
+
+/// The most states a multiplied type's buffer holds (NETC-46): [`INTERPOLATION_STATES`] ×
+/// [`MAX_DELAY_MULTIPLIER`].
+pub const MAX_INTERPOLATION_STATES: usize = 32;
+
+/// How many states a type drawn `delay × multiplier` behind keeps (NETC-46):
+/// [`INTERPOLATION_STATES`] × ⌈multiplier⌉, at most [`MAX_INTERPOLATION_STATES`], so the
+/// multiplied delay spans as many states as the plain delay does in a plain buffer.
+pub fn buffer_states(multiplier: f32) -> usize {
+    let m = if multiplier.is_finite() {
+        multiplier.ceil().clamp(1.0, MAX_DELAY_MULTIPLIER) as usize
+    } else {
+        1
+    };
+    (INTERPOLATION_STATES * m).min(MAX_INTERPOLATION_STATES)
+}
 
 /// A replicated component remote entities are drawn with, between received states.
 ///
@@ -226,24 +242,74 @@ impl<T> Sampled<T> {
 pub struct InterpolationBuffer<T> {
     /// `(server tick, arrival on the render clock in seconds, state)`, ticks ascending.
     states: VecDeque<(u64, f64, T)>,
+    /// The most states it keeps: [`INTERPOLATION_STATES`], or more for a multiplied type.
+    capacity: usize,
     tick_s: f64,
     /// Two states have bracketed render time: from now on, running past the newest is
     /// starvation.
     pub(crate) primed: bool,
     /// The pose the sampler last drew the entity at.
     pub(crate) drawn: Option<(WorldPos, Quat)>,
+    /// The last frame's sampled pose, blend included, whether it ran on past the newest state,
+    /// and the newest tick it had (NETC-46).
+    last: Option<LastSample>,
+    /// The extrapolation error being blended out since data resumed (NETC-46).
+    blend: Option<ExtrapolationBlend>,
+    /// The entity's collider shape, built once for its extrapolation sweeps (NETC-46); `None`
+    /// until its first run-on.
+    sweep: Option<(euc_physics::ShapeRef, euc_physics::SweepShape)>,
+    /// Its type's delay multiplier was refused for it, its collider hit-relevant: counted once,
+    /// and gone with the buffer (NETC-46).
+    multiplier_refused: bool,
+}
+
+/// At most this many extrapolation sweeps a frame, over every interpolated type (NETC-46): an
+/// entity past it holds its newest state, counted.
+pub const MAX_EXTRAPOLATION_SWEEPS: u32 = 32;
+
+/// A run-on stops this far short of static geometry it would pass into (NETC-46).
+const SWEEP_STOP_M: f32 = 0.02;
+
+/// Data resumes after extrapolation: the error between where the entity ran on to and where the
+/// new data puts it is blended out over this long (NETC-46).
+pub const EXTRAPOLATION_BLEND_S: f64 = 0.15;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LastSample {
+    pose: (WorldPos, Quat),
+    ran_on: bool,
+    newest: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ExtrapolationBlend {
+    translation: Vec3,
+    rotation: Quat,
+    from_tick: f64,
 }
 
 impl<T: Send + Sync + 'static> Component for InterpolationBuffer<T> {}
 
 impl<T: Interpolated> InterpolationBuffer<T> {
-    /// An empty buffer for a server ticking at `tick_hz`.
+    /// An empty buffer of [`INTERPOLATION_STATES`] for a server ticking at `tick_hz`.
     pub fn new(tick_hz: u32) -> Self {
+        Self::with_states(tick_hz, INTERPOLATION_STATES)
+    }
+
+    /// An empty buffer of `states` (1 to [`MAX_INTERPOLATION_STATES`]), allocated once here:
+    /// pushing never allocates.
+    pub fn with_states(tick_hz: u32, states: usize) -> Self {
+        let capacity = states.clamp(1, MAX_INTERPOLATION_STATES);
         Self {
-            states: VecDeque::with_capacity(INTERPOLATION_STATES),
+            states: VecDeque::with_capacity(capacity),
+            capacity,
             tick_s: 1.0 / f64::from(tick_hz.max(1)),
             primed: false,
             drawn: None,
+            last: None,
+            blend: None,
+            sweep: None,
+            multiplier_refused: false,
         }
     }
 
@@ -258,7 +324,7 @@ impl<T: Interpolated> InterpolationBuffer<T> {
             *s = (tick, arrival_s, value);
             return;
         }
-        if self.states.len() == INTERPOLATION_STATES {
+        if self.states.len() == self.capacity {
             if at == 0 {
                 return;
             }
@@ -273,6 +339,11 @@ impl<T: Interpolated> InterpolationBuffer<T> {
         self.states.len()
     }
 
+    /// The most states it keeps.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
     pub fn is_empty(&self) -> bool {
         self.states.is_empty()
     }
@@ -283,6 +354,12 @@ impl<T: Interpolated> InterpolationBuffer<T> {
 
     pub fn oldest_tick(&self) -> Option<u64> {
         self.states.front().map(|s| s.0)
+    }
+
+    /// Whether an extrapolation error is still being blended out (NETC-46): the entity is drawn
+    /// off its sampled pose by what is left of it.
+    pub fn is_blending_out(&self) -> bool {
+        self.blend.is_some()
     }
 
     /// The newest state.
@@ -325,6 +402,63 @@ impl<T: Interpolated> InterpolationBuffer<T> {
         )))
     }
 
+    /// `pose` sampled at `render_tick`, with what is left of an extrapolation error blended
+    /// out on top (NETC-46). Read-only: for a press view.
+    pub(crate) fn blended_at(&self, render_tick: f64, pose: (WorldPos, Quat)) -> (WorldPos, Quat) {
+        let Some(b) = self.blend else {
+            return pose;
+        };
+        let span = EXTRAPOLATION_BLEND_S / self.tick_s;
+        let left = (1.0 - (render_tick - b.from_tick) / span).clamp(0.0, 1.0) as f32;
+        if left <= 0.0 {
+            return pose;
+        }
+        let t = b.translation * left;
+        (
+            WorldPos(DVec3::new(
+                pose.0 .0.x + f64::from(t.x),
+                pose.0 .0.y + f64::from(t.y),
+                pose.0 .0.z + f64::from(t.z),
+            )),
+            compose(slerp(Quat::IDENTITY, b.rotation, left), pose.1),
+        )
+    }
+
+    /// Draws `pose`, sampled at `render_tick` (`ran_on` past the newest state), blending out
+    /// the error when new data arrives after the entity ran on (NETC-46): the gap between the
+    /// last frame's pose and this one becomes an offset that falls to nothing over
+    /// [`EXTRAPOLATION_BLEND_S`]. Returns the pose to draw and whether a blend began.
+    pub(crate) fn blend_pose(
+        &mut self,
+        render_tick: f64,
+        pose: (WorldPos, Quat),
+        ran_on: bool,
+    ) -> ((WorldPos, Quat), bool) {
+        let newest = self.newest_tick().unwrap_or(0);
+        let mut began = false;
+        if let Some(last) = self.last
+            && last.ran_on
+            && newest > last.newest
+        {
+            self.blend = Some(ExtrapolationBlend {
+                translation: delta(last.pose.0, pose.0),
+                rotation: compose(last.pose.1, pose.1.inverse()),
+                from_tick: render_tick,
+            });
+            began = true;
+        }
+        let shown = self.blended_at(render_tick, pose);
+        if shown == pose {
+            self.blend = None;
+        }
+        self.last = Some(LastSample {
+            pose: shown,
+            ran_on,
+            newest,
+        });
+        (shown, began)
+    }
+
     /// Whether render time `server_tick` has run past the newest state.
     pub fn starved(&self, server_tick: f64) -> bool {
         self.states
@@ -352,8 +486,59 @@ pub struct InterpolationConfig {
     pub delay_min_ms: f32,
     /// `netcode.interp_delay_max_ms`.
     pub delay_max_ms: f32,
-    /// `netcode.extrapolate_cap_ms.pawn`: how far past the newest state an entity runs on.
+    /// `netcode.extrapolate_cap_ms.pawn`: how far past the newest state an entity of
+    /// [`InterpClass::Pawn`] runs on.
     pub extrapolate_cap_ms: f32,
+    /// `netcode.extrapolate_cap_ms.vehicle`: the same for [`InterpClass::Vehicle`] (NETC-46).
+    pub extrapolate_cap_vehicle_ms: f32,
+}
+
+/// Which extrapolation cap an interpolated type runs on past its newest state (NETC-46): a
+/// character's (`netcode.extrapolate_cap_ms.pawn`, the default) or a vehicle's or aircraft's
+/// (`netcode.extrapolate_cap_ms.vehicle`). Set by [`crate::Prediction::interpolation_class`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InterpClass {
+    #[default]
+    Pawn,
+    Vehicle,
+}
+
+/// The largest delay multiplier an interpolated type may have (NETC-46).
+pub const MAX_DELAY_MULTIPLIER: f32 = 4.0;
+
+/// An interpolated type's options (NETC-46), set by
+/// [`crate::Prediction::interpolation_options`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InterpOptions {
+    pub class: InterpClass,
+    /// Drawn `delay × delay_multiplier` behind the server: 1 to [`MAX_DELAY_MULTIPLIER`].
+    pub delay_multiplier: f32,
+}
+
+impl Default for InterpOptions {
+    fn default() -> Self {
+        Self {
+            class: InterpClass::Pawn,
+            delay_multiplier: 1.0,
+        }
+    }
+}
+
+/// Each class's extrapolation cap, in seconds, for one frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ExtrapolationCaps {
+    pub pawn_s: f32,
+    pub vehicle_s: f32,
+}
+
+impl ExtrapolationCaps {
+    pub fn for_class(&self, class: InterpClass) -> f32 {
+        match class {
+            InterpClass::Pawn => self.pawn_s,
+            InterpClass::Vehicle => self.vehicle_s,
+        }
+    }
 }
 
 impl Default for InterpolationConfig {
@@ -363,6 +548,7 @@ impl Default for InterpolationConfig {
             delay_min_ms: 16.0,
             delay_max_ms: 100.0,
             extrapolate_cap_ms: 100.0,
+            extrapolate_cap_vehicle_ms: 250.0,
         }
     }
 }
@@ -383,6 +569,25 @@ pub struct InterpolationStats {
     pub held: u64,
     /// Of those, samples past the newest state by more than the cap: held at the cap.
     pub capped: u64,
+    /// Times data resumed after an entity ran on and the error began to blend out (NETC-46).
+    pub blend_outs: u64,
+    /// Entities of a type with a delay multiplier drawn at 1 because their collider is
+    /// hit-relevant, each once (NETC-46).
+    pub multiplier_refused: u64,
+    /// Draws of a multiplied type whose full buffer's oldest state is newer than its multiplied
+    /// render time: held at the oldest state (NETC-46). Never silent.
+    pub multiplier_clamped: u64,
+    /// Live `netcode.interp_delay_max_ms` changes held down to the ceiling every multiplied
+    /// type's buffer and the client's history fit (NETC-46).
+    pub delay_max_clamped: u64,
+    /// Server states buffers started from when their entity left prediction (NETC-46).
+    pub seeded_states: u64,
+    /// Extrapolation sweeps cast against static geometry (NETC-46).
+    pub sweeps: u64,
+    /// Of those, run-ons stopped short of static geometry.
+    pub blocked: u64,
+    /// Run-ons past a frame's [`MAX_EXTRAPOLATION_SWEEPS`], held at the newest state.
+    pub sweeps_over_budget: u64,
 }
 
 impl InterpolationStats {
@@ -405,6 +610,12 @@ pub(crate) struct SampleFrame {
     pub extrapolated: u64,
     pub held: u64,
     pub capped: u64,
+    pub blend_outs: u64,
+    pub multiplier_refused: u64,
+    pub multiplier_clamped: u64,
+    pub sweeps: u32,
+    pub blocked: u64,
+    pub sweeps_over_budget: u64,
 }
 
 /// Arrival smoothing: the server-time offset follows each sample by this much.
@@ -439,6 +650,9 @@ pub struct InterpolationClock {
     /// The last frame starved.
     starving: bool,
     stats: InterpolationStats,
+    /// Each multiplied type's buffer size (NETC-46); every other type keeps
+    /// [`INTERPOLATION_STATES`].
+    buffer_states: Vec<(&'static str, usize)>,
 }
 
 impl Resource for InterpolationClock {}
@@ -458,7 +672,26 @@ impl InterpolationClock {
             render_tick: None,
             starving: false,
             stats: InterpolationStats::default(),
+            buffer_states: Vec::new(),
         }
+    }
+
+    /// The buffer size of each type with more than [`INTERPOLATION_STATES`] (NETC-46).
+    pub(crate) fn set_buffer_states(&mut self, sizes: Vec<(&'static str, usize)>) {
+        self.buffer_states = sizes;
+    }
+
+    /// How many states a buffer of type `name` keeps.
+    pub fn buffer_states_of(&self, name: &str) -> usize {
+        self.buffer_states
+            .iter()
+            .find(|s| s.0 == name)
+            .map_or(INTERPOLATION_STATES, |s| s.1)
+    }
+
+    /// Counts a live delay ceiling held down to what the buffers and history fit (NETC-46).
+    pub(crate) fn note_delay_clamped(&mut self) {
+        self.stats.delay_max_clamped += 1;
     }
 
     pub fn config(&self) -> &InterpolationConfig {
@@ -556,6 +789,11 @@ impl InterpolationClock {
         self.render_tick
     }
 
+    /// The delay in server ticks.
+    pub fn delay_ticks(&self) -> f64 {
+        self.delay_s / self.tick_s
+    }
+
     pub fn delay_ms(&self) -> f32 {
         (self.delay_s * 1000.0) as f32
     }
@@ -568,12 +806,37 @@ impl InterpolationClock {
         (self.interval_s * 1000.0) as f32
     }
 
+    /// A pawn's extrapolation cap, in seconds.
     pub fn extrapolate_cap_s(&self) -> f32 {
         self.config.extrapolate_cap_ms.max(0.0) / 1000.0
     }
 
+    /// Every class's extrapolation cap (NETC-46).
+    pub fn extrapolate_caps(&self) -> ExtrapolationCaps {
+        ExtrapolationCaps {
+            pawn_s: self.extrapolate_cap_s(),
+            vehicle_s: self.config.extrapolate_cap_vehicle_ms.max(0.0) / 1000.0,
+        }
+    }
+
+    /// Takes new delay bounds and caps from the settings (NETC-46, read live). The tick rate
+    /// stays; the delay moves into the new bounds now and render time never goes back.
+    pub fn set_config(&mut self, config: InterpolationConfig) {
+        self.config = InterpolationConfig {
+            tick_hz: self.config.tick_hz,
+            ..config
+        };
+        let (lo, hi) = self.bounds_s();
+        self.delay_s = self.delay_s.clamp(lo, hi);
+    }
+
     pub fn stats(&self) -> InterpolationStats {
         self.stats
+    }
+
+    /// Server states an entity's new buffer started from when it left prediction (NETC-46).
+    pub(crate) fn note_seeded(&mut self, states: u64) {
+        self.stats.seeded_states += states;
     }
 
     pub(crate) fn record(&mut self, frame: &SampleFrame) {
@@ -586,6 +849,12 @@ impl InterpolationClock {
         self.stats.extrapolated += frame.extrapolated;
         self.stats.held += frame.held;
         self.stats.capped += frame.capped;
+        self.stats.blend_outs += frame.blend_outs;
+        self.stats.multiplier_refused += frame.multiplier_refused;
+        self.stats.multiplier_clamped += frame.multiplier_clamped;
+        self.stats.sweeps += u64::from(frame.sweeps);
+        self.stats.blocked += frame.blocked;
+        self.stats.sweeps_over_budget += frame.sweeps_over_budget;
     }
 }
 
@@ -595,7 +864,8 @@ pub(crate) trait Sampler: Send + Sync {
         &mut self,
         world: &mut World,
         render_tick: f64,
-        cap_s: f32,
+        delay_ticks: f64,
+        caps: ExtrapolationCaps,
         smoothing: &SmoothingConfig,
         frame: &mut SampleFrame,
     );
@@ -607,9 +877,15 @@ pub(crate) trait Sampler: Send + Sync {
         &mut self,
         world: &World,
         render_tick: f64,
-        cap_s: f32,
+        delay_ticks: f64,
+        caps: ExtrapolationCaps,
         out: &mut Vec<(Entity, VisualOffset)>,
     );
+
+    /// Sets the type's options (NETC-46).
+    fn set_options(&mut self, options: InterpOptions);
+
+    fn options(&self) -> InterpOptions;
 }
 
 type PressQuery<T> = QueryState<
@@ -618,8 +894,14 @@ type PressQuery<T> = QueryState<
         &'static InterpolationBuffer<T>,
         &'static WorldTransform,
         Option<&'static NetVisualOffset>,
+        Option<&'static Collider>,
     ),
-    (Without<Predicted>, Without<Unspawned>, With<VisualOffset>),
+    (
+        Without<Predicted>,
+        Without<Unspawned>,
+        Without<crate::Lingering>,
+        With<VisualOffset>,
+    ),
 >;
 
 type Remote<T> = QueryState<
@@ -630,6 +912,7 @@ type Remote<T> = QueryState<
         Option<&'static mut VisualOffset>,
         Option<&'static mut NetVisualOffset>,
         Option<&'static HandBack>,
+        Option<&'static Collider>,
     ),
     (Without<Predicted>, Without<Unspawned>),
 >;
@@ -674,6 +957,10 @@ pub(crate) struct TypedSampler<T: Component> {
     handed: Vec<Entity>,
     /// Sampled values of a type without a pose, for [`Drawn`], reused.
     values: Vec<(Entity, T)>,
+    /// Its class and delay multiplier (NETC-46).
+    options: InterpOptions,
+    /// Whether that has been logged for this type.
+    warned: bool,
     _t: PhantomData<fn() -> T>,
 }
 
@@ -688,6 +975,8 @@ impl<T: Component> TypedSampler<T> {
             nets: Vec::new(),
             handed: Vec::new(),
             values: Vec::new(),
+            options: InterpOptions::default(),
+            warned: false,
             _t: PhantomData,
         }
     }
@@ -698,10 +987,12 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         &mut self,
         world: &mut World,
         render_tick: f64,
-        cap_s: f32,
+        delay_ticks: f64,
+        caps: ExtrapolationCaps,
         smoothing: &SmoothingConfig,
         frame: &mut SampleFrame,
     ) {
+        let cap_s = caps.for_class(self.options.class);
         // Entities the client predicts now: their buffer goes, and their drawn pose eases from
         // the interpolated one through the smoothing offset.
         self.left.clear();
@@ -722,7 +1013,35 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         self.handed.clear();
         let half_life_s = smoothing.half_life_ms as f32 / 1000.0;
         let remote = self.remote.get_or_insert_with(|| QueryState::new(world));
-        for (e, buffer, wt, drawn, net, handback) in remote.iter_mut(world) {
+        let multiplier = self.options.delay_multiplier;
+        let mut refused_now = 0u64;
+        let scene = world
+            .resource::<euc_physics::PhysicsWorld>()
+            .map(|p| p.query());
+        for (e, buffer, wt, drawn, net, handback, collider) in remote.iter_mut(world) {
+            // The type's multiplier, unless this entity's collider is hit-relevant: lag
+            // compensation rewinds it to the shooter's one view time, so it is drawn there
+            // (NETC-46; decided per entity on every draw, the collider flag the authority).
+            let render_tick = if multiplier > 1.0 {
+                if collider.is_some_and(|c| c.hit_relevant) {
+                    if !buffer.multiplier_refused {
+                        buffer.multiplier_refused = true;
+                        refused_now += 1;
+                    }
+                    render_tick
+                } else {
+                    render_tick - delay_ticks * f64::from(multiplier - 1.0)
+                }
+            } else {
+                render_tick
+            };
+            // A multiplied draw past a full buffer's oldest state is held there, counted.
+            if multiplier > 1.0
+                && buffer.len() == buffer.capacity()
+                && buffer.oldest_tick().is_some_and(|o| render_tick < o as f64)
+            {
+                frame.multiplier_clamped += 1;
+            }
             if !buffer.primed && buffer.brackets(render_tick) {
                 buffer.primed = true;
             }
@@ -732,9 +1051,11 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
             };
             frame.samples += 1;
             let pose = sampled.value().pose();
+            let mut ran_on = false;
             if let Sampled::Extrapolated { age_s, .. } = &sampled {
                 // Run on from the newest state, or held there (a still entity).
                 let moved = pose != buffer.newest().and_then(Interpolated::pose);
+                ran_on = moved;
                 frame.extrapolated += u64::from(moved);
                 frame.held += u64::from(!moved);
                 frame.capped += u64::from(*age_s > cap_s);
@@ -747,6 +1068,16 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
             let Some(wt) = wt else {
                 continue;
             };
+            // A run-on stops short of static geometry (NETC-46): swept with the entity's own
+            // collider, cast only while extrapolating, at most a frame's budget of casts.
+            let pose = match (ran_on, scene.as_deref(), collider) {
+                (true, Some(scene), Some(c)) => {
+                    sweep_run_on(scene, buffer, c, pose, frame).unwrap_or(pose)
+                }
+                _ => pose,
+            };
+            let (pose, began) = buffer.blend_pose(render_tick, pose, ran_on);
+            frame.blend_outs += u64::from(began);
             // The first draw of an entity the client stopped predicting keeps it where it was
             // last drawn, and the difference eases out like a correction.
             let mut net = net;
@@ -784,6 +1115,16 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
                 None => self.insert.push((e, offset)),
             }
         }
+        if refused_now > 0 {
+            frame.multiplier_refused += refused_now;
+            if !self.warned {
+                self.warned = true;
+                tracing::warn!(
+                    "netcode: {} has a delay multiplier of {multiplier} but an entity of it has a hit-relevant collider; drawn at 1",
+                    T::NAME
+                );
+            }
+        }
         for &(e, offset) in &self.insert {
             let _ = world.insert(e, offset);
             // Drawn in the past from here on, so never between ticks as well (REND-17).
@@ -809,19 +1150,116 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         &mut self,
         world: &World,
         render_tick: f64,
-        cap_s: f32,
+        delay_ticks: f64,
+        caps: ExtrapolationCaps,
         out: &mut Vec<(Entity, VisualOffset)>,
     ) {
+        let cap_s = caps.for_class(self.options.class);
         let press = self.press.get_or_insert_with(|| QueryState::new(world));
-        for (e, buffer, wt, net) in press.iter(world) {
+        let multiplier = self.options.delay_multiplier;
+        for (e, buffer, wt, net, collider) in press.iter(world) {
+            let render_tick = if multiplier > 1.0 && !collider.is_some_and(|c| c.hit_relevant) {
+                render_tick - delay_ticks * f64::from(multiplier - 1.0)
+            } else {
+                render_tick
+            };
             let Some(pose) = buffer
                 .sample(render_tick, cap_s)
                 .and_then(|s| s.value().pose())
             else {
                 continue;
             };
+            let pose = buffer.blended_at(render_tick, pose);
             out.push((e, remote_offset(wt, pose, net)));
         }
+    }
+
+    fn set_options(&mut self, options: InterpOptions) {
+        self.options = options;
+    }
+
+    fn options(&self) -> InterpOptions {
+        self.options
+    }
+}
+
+/// Sweeps `buffer`'s entity from its newest state's pose to its run-on `to` against static
+/// geometry, with its collider's shape (built once), and returns where it stops: 2 cm short of
+/// a hit, or `to`. Past the frame's budget it holds the newest pose. `None` when it has no pose
+/// or its collider's shape cannot be swept. Visual only: nothing lag compensation reads moves.
+fn sweep_run_on<T: Interpolated>(
+    scene: &euc_physics::SceneQuery,
+    buffer: &mut InterpolationBuffer<T>,
+    collider: &Collider,
+    to: (WorldPos, Quat),
+    frame: &mut SampleFrame,
+) -> Option<(WorldPos, Quat)> {
+    let from = buffer.newest().and_then(Interpolated::pose)?;
+    if frame.sweeps >= MAX_EXTRAPOLATION_SWEEPS {
+        frame.sweeps_over_budget += 1;
+        return Some(from);
+    }
+    if buffer
+        .sweep
+        .as_ref()
+        .is_none_or(|(s, _)| *s != collider.shape)
+    {
+        let built = euc_physics::SweepShape::new(&sweep_bound(&collider.shape)?).ok()?;
+        buffer.sweep = Some((collider.shape.clone(), built));
+    }
+    let (_, shape) = buffer.sweep.as_ref()?;
+    let step = delta(to.0, from.0);
+    let dist = step.length();
+    if !dist.is_finite() || dist <= f32::EPSILON {
+        return Some(to);
+    }
+    let dir = step / dist;
+    let local = from.1.rotate(collider.local.translation);
+    let origin = WorldPos(DVec3::new(
+        from.0 .0.x + f64::from(local.x),
+        from.0 .0.y + f64::from(local.y),
+        from.0 .0.z + f64::from(local.z),
+    ));
+    let rot = compose(from.1, collider.local.rotation);
+    frame.sweeps += 1;
+    let Some(hit) = scene.sweep_statics(shape, origin, rot, dir, dist, &Default::default()) else {
+        return Some(to);
+    };
+    frame.blocked += 1;
+    let go = (hit.distance - SWEEP_STOP_M).max(0.0);
+    let moved = dir * go;
+    Some((
+        WorldPos(DVec3::new(
+            from.0 .0.x + f64::from(moved.x),
+            from.0 .0.y + f64::from(moved.y),
+            from.0 .0.z + f64::from(moved.z),
+        )),
+        to.1,
+    ))
+}
+
+/// The shape an extrapolation sweep casts for `shape` (NETC-46): a sphere, capsule or box as it
+/// is, and a box bounding a cylinder or convex hull. A mesh, height field or cooked shape is not
+/// swept: it is static geometry in practice, which never extrapolates.
+fn sweep_bound(shape: &euc_physics::ShapeRef) -> Option<euc_physics::ShapeRef> {
+    use euc_physics::ShapeRef;
+    match shape {
+        ShapeRef::Sphere { .. } | ShapeRef::Capsule { .. } | ShapeRef::Box { .. } => {
+            Some(shape.clone())
+        }
+        ShapeRef::Cylinder {
+            half_height,
+            radius,
+        } => Some(ShapeRef::Box {
+            half_extents: Vec3::new(*radius, *half_height, *radius),
+        }),
+        ShapeRef::ConvexHull { points } => {
+            let half = points.iter().fold(Vec3::ZERO, |m, p| {
+                Vec3::new(m.x.max(p.x.abs()), m.y.max(p.y.abs()), m.z.max(p.z.abs()))
+            });
+            Some(ShapeRef::Box { half_extents: half })
+        }
+        _ => None,
     }
 }
 

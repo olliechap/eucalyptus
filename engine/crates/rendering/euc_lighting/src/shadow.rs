@@ -168,6 +168,8 @@ fn perspective_map(
         height: res,
         output_width: res,
         output_height: res,
+        alloc_width: res,
+        alloc_height: res,
         jitter: [0.0; 2],
         target: Default::default(),
     };
