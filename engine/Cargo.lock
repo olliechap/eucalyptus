@@ -1558,6 +1558,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_lighting_bake"
+version = "0.1.0"
+dependencies = [
+ "euc_ddc",
+ "euc_lighting",
+ "euc_math",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_materials"
 version = "0.1.0"
 dependencies = [
