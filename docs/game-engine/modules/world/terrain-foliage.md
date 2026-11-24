@@ -113,6 +113,16 @@ Ground cover casts into shadow views by each type's `ShadowMode`: `Near` within
 every view fades the tufts by their distance from the main view, so shadows fall from exactly
 the tufts the camera sees. `GroundCoverFeature::new` takes the material runtime.
 
+Ground cover drawn as meshes (TERR-22, review): a type's draw entry is a tuft or one of the
+feature's meshes (`GroundCoverShape`, `GroundCoverMesh`, one LOD given as data through
+`GroundCoverFeature::with_meshes`). After the scatter, a compaction pass
+(`foliage.ground_cover_compact`) sorts each chunk's mesh instances by type into a list with one
+`draw_indirect` a mesh type, and a second Foliage stage (`ground_cover_mesh`) pulls the mesh's
+vertices and draws them in the ground-cover and shadow passes, faded, swaying and casting like
+tufts, each mesh type with its own material (`GroundCoverHandle::set_type_material`). What grows
+is unchanged; on the test adapter every chunk's list equals the CPU scatter's instances of each
+mesh type.
+
 Editing (TERR-12, review): `euc_terrain_cook::TerrainDocument` holds a world's authored
 inputs (float source tiles, the layer table, the splines and the persistent foliage's types,
 rules, placements and exclusions) and takes `TerrainEdit`s, plain data commands: a
@@ -190,7 +200,7 @@ tools need `world.write` because they change the session's document, not project
 feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
-them from assets), compressed layer maps, the virtual texture, ground cover drawn as meshes (TERR-22), the collider export with its
+them from assets), compressed layer maps, the virtual texture, ground-cover meshes from cooked geometry assets and their LODs, the collider export with its
 per-quad physics materials, source tiles on disk with the asset-pipeline cook of an edit, captured debug images, `erode`, and the brush and re-cook benches (TERR-20). For drawing: hero-detail tiles at their own density, the drawn debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
