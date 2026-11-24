@@ -21,9 +21,9 @@ use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::forward_light::twin;
 use euc_renderer::{
-    ForwardLocalLight, ForwardProbeGrid, ForwardSunOcclusion, ForwardViewLight, FrameInput, InstanceDesc, InstanceId,
-    MaterialParams, MeshData, Renderer, RendererDesc, View, ViewId, FLAG_CAST_SHADOW, FLAG_HIDDEN,
-    MATERIAL_FLAG_TRANSLUCENT,
+    ForwardLocalLight, ForwardProbeGrid, ForwardSunOcclusion, ForwardViewLight, FrameInput,
+    InstanceDesc, InstanceId, MaterialParams, MeshData, Renderer, RendererDesc, View, ViewId,
+    FLAG_CAST_SHADOW, FLAG_HIDDEN, MATERIAL_FLAG_TRANSLUCENT,
 };
 use euc_rhi::{Device, Format, TextureDesc, TextureRegion, TextureUsage};
 
@@ -739,7 +739,10 @@ fn a_cloud_shadow_dims_translucent_surfaces_as_it_dims_opaque_ones() {
         .expect("a sun occlusion frame");
     let c = frame.centre;
     let centre = at(c.x, c.y, c.z).relative_to(b.origin);
-    assert!((published.centre - centre).length() <= 1e-4, "{published:?}");
+    assert!(
+        (published.centre - centre).length() <= 1e-4,
+        "{published:?}"
+    );
     assert_eq!(
         (published.extent_m, published.to_light, published.fade_m),
         (frame.extent_m, frame.to_light, frame.fade_m)

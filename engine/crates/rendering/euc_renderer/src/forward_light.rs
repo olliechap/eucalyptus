@@ -1698,7 +1698,10 @@ mod tests {
         assert_eq!(off.flags(), 0);
         let b = off.to_bytes();
         assert_eq!(word(&b, 0), 0);
-        assert!((4..12).chain(16..28).chain(108..116).all(|i| word(&b, i) == 0));
+        assert!((4..12)
+            .chain(16..28)
+            .chain(108..116)
+            .all(|i| word(&b, i) == 0));
     }
 
     #[test]
@@ -1828,7 +1831,10 @@ mod tests {
         assert!(at(&view, -25.0, 0.0, -15.0).abs() < 1e-5);
         assert!((at(&view, -5.0, 0.0, -15.0) - 2.0).abs() < 1e-5);
         // Too few texels: nothing occluded.
-        assert_eq!(twin::sun_occlusion(&view, 4, &texels[..15], Vec3::ZERO), 1.0);
+        assert_eq!(
+            twin::sun_occlusion(&view, 4, &texels[..15], Vec3::ZERO),
+            1.0
+        );
     }
 
     #[test]
@@ -2108,7 +2114,7 @@ mod tests {
             .collect();
         assert!(entries.iter().all(|(b, _)| !light.contains(b)));
         let desc = crate::translucent_layout_desc();
-        assert!(desc.entries.iter().all(|e| e.binding < 13));
+        assert!(desc.entries.iter().all(|e| !(13..=15).contains(&e.binding)));
         let wgsl = crate::shaders::FORWARD_VOLUME_WGSL;
         for (binding, decl) in [
             (13, "var<uniform> fwd_volume: ForwardVolume;"),

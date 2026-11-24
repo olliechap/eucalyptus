@@ -56,9 +56,11 @@
   shadow map is held and refreshed the same way.
 - Cooked cloud noise (ENV-21): `euc_env_render_cook` cooks the noise as a `CloudNoiseSet`
   through the step cache; `set_cloud_noise` uploads it in place of the GPU bake.
+- Cloud shadows on translucent surfaces (ENV-26): lighting publishes the cloud shadow map into
+  the renderer's forward lighting (binding 16), and `fwd_direct` multiplies the sun by it.
 - Cloud goldens and the density view (ENV-25): six goldens on the software driver and the
   `cloud_density` view of `r.env.debug_view`.
-- **Missing:** cloud shadows on glass and translucent materials (ENV-26), fly-through (ENV-24),
+- **Missing:** fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
   translucents, drawing water (ENV-07, ENV-08), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
@@ -3116,7 +3118,7 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ENV-06, ENV-19 | in_progress |
+| P4 | S | ENV-06, ENV-19 | review |
 
 **Scope.** Split from ENV-22. Glass and Translucent-domain materials take the sun through the
 renderer's `fwd_direct`, which multiplies it by the cascades but not by lighting's sun
@@ -3147,8 +3149,9 @@ output and a forward pass that takes the lighting part needs it to light light 0
 does, so a separate part would only be a second way to get the sun wrong. `euc_renderer`:
 `src/forward_light.rs` and `src/shaders.rs` (the contract), `src/lib.rs` (exports).
 `euc_lighting`: `src/feature.rs` (publishes the map and its frame). Test-only edits where a test
-spells `ForwardViewLight` out field by field. `euc_env_render`: `tests/` (the end-to-end test).
-No material, VFX or environment source changes: they take the lighting part through
+spells `ForwardViewLight` out field by field or counts the layout's bindings (`euc_materials`,
+`euc_vfx`), and lighting's `tests/forward.rs` (the GPU test). No material, VFX or environment
+source changes: they take the lighting part through
 `forward_light_layout_entries` and `ForwardLightReads::entries`, which grow by the binding.
 
 **API.**
@@ -3183,10 +3186,12 @@ pub fn sun_occlusion(view: &ForwardViewLight, size: u32, texels: &[f32], p: Vec3
 4. The twin's `sun_occlusion`, `SunOcclusion::at` over the forward frame.
 
 **Tests.** `euc_renderer`: the packing (the frame's words and flag; a view with no occlusion
-packs as before) and the layout (binding 16). `euc_env_render` `tests/` (lavapipe): a glass pane
-under a cloud's shadow is lit, against the twin with the occlusion read back at the pane, within
-the translucency tests' bound, and darker than the same pane with the clouds off; with the clouds
-off the pane is the same as before the change.
+packs as before), the layout (binding 16), the fallback, and the twin's `sun_occlusion`.
+`euc_lighting` `tests/forward.rs` (lavapipe): a glass pane under a sun occlusion map (lighting's
+`SunOcclusion`, the hand-off the clouds use, filled by the test so the map is known) matches the
+same pane drawn opaque, which the resolve lights, within test 12's bound, and the occluded pane
+over the clear one is the twin's map at the pane; lighting publishes the frame. With no map
+every existing forward and translucency test passes unchanged.
 
 **Settings.** None.
 
@@ -3197,6 +3202,47 @@ translucent and lit-particle PSOs are cooked again. The fog stays shadowed once,
 
 **Spec.** "Volumetric clouds" (shadows on translucents); Integration points (lighting-gi:
 `cloud_shadow`).
+
+**Built (review).** As above: `FORWARD_SUN_OCCLUSION`, `FORWARD_FLAG_SUN_OCCLUSION`,
+`ForwardSunOcclusion`, `ForwardViewLight::sun_occlusion` (464 bytes), `ForwardBindings::sun_occlusion`
+and `twin::sun_occlusion` in `euc_renderer`; `fwd_sun_occlusion` in `FORWARD_LIGHT_WGSL`, which
+`fwd_direct` multiplies light 0 by; lighting imports its `SunOcclusion` texture under
+`forward.sun_occlusion` for each view and writes the frame into `forward.view_light`. The
+environment needed no change: it already hands lighting the cloud shadow map (ENV-06), so glass,
+Translucent-domain materials and particles lit through `fwd_direct` (VFX `Lit`) now take the
+cloud shadow wherever the opaque scene does. Provisional on: ENV-06 and ENV-19 (review). Choices
+made here:
+- **Within the lighting part, at binding 16**, not a part of its own: a forward pass that takes
+  the lighting part gets the sun as the resolve gives it, with no second opt-in to forget, and
+  every existing user (`translucency.rs`, materials' particle layouts, VFX, the fog's light
+  pass) picks it up through `forward_light_layout_entries` and `ForwardLightReads::entries`
+  without a source change. 10..=15 were taken (fog, volume), so it is the first free binding;
+  17 and up stay reserved.
+- **Read with `textureLoad`**, as the resolve reads it: the map is `R32Float` (not filterable on
+  every adapter), the bilinear is the resolve's own, and no sampler binding is added.
+- **The frame in `forward.view_light`** (two `vec4`s after the cascades), gated by a flag; with
+  no map the function returns exactly 1, so every forward pixel is as before, bit for bit.
+- **The fog's light pass is unchanged**: it calls `fwd_sun_shadow`, not `fwd_direct`, and applies
+  the cloud shadow itself (ENV-06), so the fog is not shadowed twice.
+
+Tests: `euc_renderer` `forward_view_light_packs_like_the_wgsl`, `forward_constants_match_the_wgsl`,
+`forward_layout_is_bindings_2_to_9_and_16_and_the_fog_10_to_12`,
+`twin_sun_occlusion_reads_the_map_along_the_light`, `forward_bindings_are_the_fallbacks`;
+`euc_lighting` `a_cloud_shadow_dims_translucent_surfaces_as_it_dims_opaque_ones` (lavapipe: 2,358
+pane pixels under a map that runs from 0.37 to 0.82 over the pane, every one within test 12's
+bound of the opaque resolve, and the occluded pane over the clear one within 5.6e-4 of the
+twin's map at the pane). The existing translucency, forward lighting, particle and VFX tests pass
+unchanged.
+
+Still open:
+- **Every pipeline that includes `FORWARD_LIGHT_WGSL` changes its hash**: translucent materials,
+  lit and volume-lit particles, and the fog's light pass. Cooked translucent PSOs must be cooked
+  again.
+- Particles lit through lighting's volume already took the cloud shadow (LGT-16); unlit
+  particles take none, as before.
+- Person check: a run on real GPU hardware (lavapipe only), and the renderer, lighting and
+  materials owners' read of the contract change.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### ENV-07 Ocean
 
