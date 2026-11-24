@@ -109,11 +109,16 @@ pub const FORWARD_PROBES: &str = "forward.probes";
 /// Depth32Float 2D texture, reverse-Z, one layer per cascade of directional light 0 and at
 /// least two layers, so its default view is a 2D array.
 pub const FORWARD_CASCADES: &str = "forward.cascades";
+/// `R32Float` 2D texture (ENV-26): how much of directional light 0 gets through occluders the
+/// cascades do not hold, such as clouds, laid out as [`ForwardSunOcclusion`] says. Lighting
+/// imports it from its `SunOcclusion`; `fwd_direct` multiplies light 0 by it.
+pub const FORWARD_SUN_OCCLUSION: &str = "forward.sun_occlusion";
 
 /// `ForwardViewLight.counts.y` bits.
 pub const FORWARD_FLAG_LOCAL_LIGHTS: u32 = 1;
 pub const FORWARD_FLAG_SUN_SHADOW: u32 = 2;
 pub const FORWARD_FLAG_PROBES: u32 = 4;
+pub const FORWARD_FLAG_SUN_OCCLUSION: u32 = 8;
 /// `ForwardLocalLight.dir_kind.w` codes and the area flag in `color.w`; a publisher's light
 /// record uses the same.
 pub const FORWARD_KIND_POINT: u32 = 0;
@@ -339,6 +344,20 @@ pub struct ForwardProbeGrid {
     pub dims: [u32; 3],
 }
 
+/// Where [`FORWARD_SUN_OCCLUSION`] lies (ENV-26; lighting's `SunOcclusion`): a square map over
+/// `extent_m` on the horizontal plane at `centre`'s height, read where the ray toward the light
+/// through a point crosses that plane (bilinear, held at the edge), fading to no occlusion over
+/// `fade_m` above the plane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ForwardSunOcclusion {
+    /// The map's centre, relative to the scene origin.
+    pub centre: Vec3,
+    pub extent_m: f32,
+    /// Toward the light (unit; its y is held at 1e-3 or more when packed).
+    pub to_light: Vec3,
+    pub fade_m: f32,
+}
+
 /// The per-view half of forward lighting (LGT-14), written by the publisher into
 /// [`FORWARD_VIEW_LIGHT`]. `Default` lights nothing beyond [`ForwardLight`].
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -350,10 +369,12 @@ pub struct ForwardViewLight {
     pub shadow: ForwardShadowFilter,
     /// None: ambient light is the sky's.
     pub probes: Option<ForwardProbeGrid>,
+    /// None: nothing beyond the cascades occludes light 0 (ENV-26).
+    pub sun_occlusion: Option<ForwardSunOcclusion>,
 }
 
 impl ForwardViewLight {
-    pub const BYTES: u64 = 432;
+    pub const BYTES: u64 = 464;
 
     /// The froxels, when every dimension is non-zero.
     fn live_froxels(&self) -> Option<&ForwardFroxels> {
@@ -381,15 +402,18 @@ impl ForwardViewLight {
         if self.live_probes().is_some() {
             flags |= FORWARD_FLAG_PROBES;
         }
+        if self.sun_occlusion.is_some() {
+            flags |= FORWARD_FLAG_SUN_OCCLUSION;
+        }
         flags
     }
 
     /// The uniform block `FORWARD_LIGHT_WGSL` reads as `ForwardViewLight`.
-    pub fn to_bytes(&self) -> [u8; 432] {
-        let mut words = [0u32; 108];
+    pub fn to_bytes(&self) -> [u8; 464] {
+        let mut words = [0u32; 116];
         let flags = self.flags();
         if flags == 0 && *self == Self::default() {
-            return [0; 432];
+            return [0; 464];
         }
         let cascades: Vec<&ForwardCascade> =
             self.cascades.iter().take(MAX_FORWARD_CASCADES).collect();
@@ -442,7 +466,17 @@ impl ForwardViewLight {
             }
             words[at + 16..at + 20].copy_from_slice(&[f(c.texel_m), f(c.depth_m), f(c.far_m), 0]);
         }
-        let mut out = [0u8; 432];
+        if let Some(o) = &self.sun_occlusion {
+            let (c, l) = (o.centre, o.to_light);
+            words[108..112].copy_from_slice(&[f(c.x), f(c.y), f(c.z), f(o.extent_m.max(1e-3))]);
+            words[112..116].copy_from_slice(&[
+                f(l.x),
+                f(l.y.max(1e-3)),
+                f(l.z),
+                f(o.fade_m.max(1e-3)),
+            ]);
+        }
+        let mut out = [0u8; 464];
         for (chunk, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
             chunk.copy_from_slice(&w.to_le_bytes());
         }
@@ -460,9 +494,10 @@ const DEPTH_2D_ARRAY: BindingType = BindingType::SampledTexture {
 /// Group 2 bindings 2..=9 of every forward pipeline, visible to `visibility`:
 /// 2 ForwardLight (uniform), 3 ForwardViewLight (uniform), 4 lights, 5 froxel grid,
 /// 6 froxel lights, 7 probes (storage, read), 8 cascades (depth, 2D array),
-/// 9 shadow sampler (comparison). Bindings 0 and 1 are the pipeline's own (the translucent
+/// 9 shadow sampler (comparison), and 16 the sun occlusion map (ENV-26; float, not filterable,
+/// 2D, read with `textureLoad`). Bindings 0 and 1 are the pipeline's own (the translucent
 /// list; materials' scene depth); 10..=12 are the fog ([`forward_fog_layout_entries`]),
-/// 13..=15 the lighting volume ([`forward_volume_layout_entries`]); 16 and up are reserved
+/// 13..=15 the lighting volume ([`forward_volume_layout_entries`]); 17 and up are reserved
 /// (local shadows or VSM, captures).
 pub fn forward_light_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLayoutEntry> {
     let entry = |binding, ty| BindGroupLayoutEntry::new(binding, visibility, ty);
@@ -475,6 +510,7 @@ pub fn forward_light_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLa
         entry(7, BindingType::STORAGE_READ),
         entry(8, DEPTH_2D_ARRAY),
         entry(9, BindingType::Sampler(SamplerKind::Comparison)),
+        entry(16, BindingType::TEXTURE_2D_UNFILTERED),
     ]
 }
 
@@ -524,7 +560,7 @@ pub fn forward_volume_layout_entries(visibility: ShaderStages) -> Vec<BindGroupL
 pub struct ForwardBindings {
     /// Binding 2: [`crate::GpuScene::forward_light_buffer`].
     pub light: Buffer,
-    /// Fallbacks for 3 to 8: a zero ForwardViewLight (432 bytes), one zero light (64), one
+    /// Fallbacks for 3 to 8: a zero ForwardViewLight (464 bytes), one zero light (64), one
     /// empty froxel (8), one index (4), one invalid probe (144), and a 1×1, one-layer
     /// Depth32Float texture (SAMPLED | DEPTH_STENCIL) as an explicit D2Array view.
     pub view_light: Buffer,
@@ -548,6 +584,8 @@ pub struct ForwardBindings {
     /// is [`Self::fog_sampler`].
     pub volume: Buffer,
     pub volume_texture: TextureView,
+    /// Fallback for 16 (ENV-26): a 1×1 `R32Float` texture of 1 (nothing occluded).
+    pub sun_occlusion: Texture,
 }
 
 impl ForwardBindings {
@@ -623,6 +661,19 @@ impl ForwardBindings {
                 ..TextureViewDesc::default()
             },
         )?;
+        let sun_occlusion = device.create_texture(&TextureDesc::d2(
+            "renderer.forward.sun_occlusion",
+            1,
+            1,
+            Format::R32Float,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
+        ))?;
+        device.write_texture(
+            sun_occlusion,
+            &TextureRegion::full(1, 1),
+            &1.0f32.to_le_bytes(),
+            None,
+        )?;
         let fog_sampler = device.create_sampler(&SamplerDesc {
             label: "renderer.forward.fog".into(),
             mag_filter: FilterMode::Linear,
@@ -658,6 +709,7 @@ impl ForwardBindings {
                 BufferUsage::UNIFORM,
             )?,
             volume_texture,
+            sun_occlusion,
         })
     }
 }
@@ -672,6 +724,7 @@ pub struct ForwardLightReads {
     froxel_lights: Option<GraphBuffer>,
     probes: Option<GraphBuffer>,
     cascades: Option<GraphTexture>,
+    sun_occlusion: Option<GraphTexture>,
 }
 
 impl ForwardLightReads {
@@ -689,6 +742,9 @@ impl ForwardLightReads {
         let cascades = pass
             .texture(FORWARD_CASCADES)
             .map(|t| pass.read_texture(t, TextureRead::Sampled));
+        let sun_occlusion = pass
+            .texture(FORWARD_SUN_OCCLUSION)
+            .map(|t| pass.read_texture(t, TextureRead::Sampled));
         Self {
             view_light,
             lights,
@@ -696,6 +752,7 @@ impl ForwardLightReads {
             froxel_lights,
             probes,
             cascades,
+            sun_occlusion,
         }
     }
 
@@ -704,7 +761,7 @@ impl ForwardLightReads {
         self.view_light.is_some()
     }
 
-    /// Entries for bindings 2..=9 in binding order: each published resource, else its
+    /// Entries for bindings 2..=9 and 16 in binding order: each published resource, else its
     /// fallback. A published `forward.cascades` whose texture has fewer than two array layers
     /// binds the fallback.
     pub fn entries(
@@ -740,11 +797,20 @@ impl ForwardLightReads {
             cascades,
             BindingResource::Sampler(bindings.shadow_sampler),
         ];
-        resources
+        let sun_occlusion = self
+            .sun_occlusion
+            .and_then(|t| ctx.texture(t))
+            .unwrap_or(bindings.sun_occlusion);
+        let mut entries: Vec<BindGroupEntry> = resources
             .into_iter()
             .zip(2..)
             .map(|(resource, binding)| BindGroupEntry { binding, resource })
-            .collect()
+            .collect();
+        entries.push(BindGroupEntry {
+            binding: 16,
+            resource: BindingResource::Texture(sun_occlusion),
+        });
+        entries
     }
 }
 
@@ -1118,6 +1184,38 @@ pub mod twin {
         Some((slice * g[1] + tile[1].min(g[1] - 1)) * g[0] + tile[0].min(g[0] - 1))
     }
 
+    /// `fwd_sun_occlusion` (ENV-26): the map of `size`² texels `texels` (x fastest) under
+    /// `view`'s occlusion frame, read at `p` (relative to the scene origin) as lighting's
+    /// `SunOcclusion::at` reads it. 1 when the view has no frame or the texels are short.
+    /// `fwd_direct` multiplies light 0's cascade visibility by it: pass the product as
+    /// [`ForwardInputs::sun_visibility`].
+    pub fn sun_occlusion(view: &ForwardViewLight, size: u32, texels: &[f32], p: Vec3) -> f32 {
+        let Some(o) = &view.sun_occlusion else {
+            return 1.0;
+        };
+        let n = size.max(1) as i32;
+        if texels.len() < (n * n) as usize {
+            return 1.0;
+        }
+        let (m, extent, fade) = (o.centre, o.extent_m.max(1e-3), o.fade_m.max(1e-3));
+        let l = Vec3::new(o.to_light.x, o.to_light.y.max(1e-3), o.to_light.z);
+        let t = (m.y - p.y) / l.y;
+        let qx = (p.x - m.x) + l.x * t;
+        let qz = (p.z - m.z) + l.z * t;
+        let top = (n - 1) as f32;
+        let fx = (qx * (n as f32 / extent) + (0.5 * n as f32 - 0.5)).clamp(0.0, top);
+        let fz = (qz * (n as f32 / extent) + (0.5 * n as f32 - 0.5)).clamp(0.0, top);
+        let (x0, z0) = (fx.floor(), fz.floor());
+        let (wx, wz) = (fx - x0, fz - z0);
+        let (x0, z0) = (x0 as i32, z0 as i32);
+        let (x1, z1) = ((x0 + 1).min(n - 1), (z0 + 1).min(n - 1));
+        let at = |x: i32, z: i32| texels[(z * n + x) as usize];
+        let top_row = at(x0, z0) + (at(x1, z0) - at(x0, z0)) * wx;
+        let v = top_row + ((at(x0, z1) + (at(x1, z1) - at(x0, z1)) * wx) - top_row) * wz;
+        let above = ((p.y - m.y) / fade).clamp(0.0, 1.0);
+        v + (1.0 - v) * above
+    }
+
     /// `fwd_cascade_index` over the packed cascades.
     pub fn cascade_index(view: &ForwardViewLight, view_depth: f32) -> usize {
         let count = view.cascades.len().min(MAX_FORWARD_CASCADES);
@@ -1343,7 +1441,8 @@ pub mod twin {
         pub position: Vec3,
         /// The local lights its froxel lists, in list order.
         pub locals: &'a [ForwardLocalLight],
-        /// Directional light 0's cascade visibility (1 unshadowed).
+        /// Directional light 0's visibility: the cascades' times [`sun_occlusion`] (1
+        /// unshadowed).
         pub sun_visibility: f32,
         /// probe_sh at `position`, or None for the sky.
         pub probe: Option<[[f32; 3]; 9]>,
@@ -1504,7 +1603,7 @@ mod tests {
 
     #[test]
     fn forward_view_light_packs_like_the_wgsl() {
-        assert_eq!(ForwardViewLight::default().to_bytes(), [0u8; 432]);
+        assert_eq!(ForwardViewLight::default().to_bytes(), [0u8; 464]);
         assert_eq!(ForwardViewLight::default().flags(), 0);
         let view = ForwardViewLight {
             froxels: Some(froxels([16, 9, 24])),
@@ -1521,10 +1620,19 @@ mod tests {
                 spacing_m: 4.0,
                 dims: [2, 3, 4],
             }),
+            sun_occlusion: Some(ForwardSunOcclusion {
+                centre: Vec3::new(5.0, 1_500.0, -7.0),
+                extent_m: 0.0,
+                to_light: Vec3::new(0.6, 0.0, 0.8),
+                fade_m: 300.0,
+            }),
         };
         let b = view.to_bytes();
         assert_eq!(b.len() as u64, ForwardViewLight::BYTES);
-        let all = FORWARD_FLAG_LOCAL_LIGHTS | FORWARD_FLAG_SUN_SHADOW | FORWARD_FLAG_PROBES;
+        let all = FORWARD_FLAG_LOCAL_LIGHTS
+            | FORWARD_FLAG_SUN_SHADOW
+            | FORWARD_FLAG_PROBES
+            | FORWARD_FLAG_SUN_OCCLUSION;
         // counts: four of five cascades, the flags, samples 0 packs as 1.
         assert_eq!(
             [word(&b, 0), word(&b, 1), word(&b, 2), word(&b, 3)],
@@ -1576,15 +1684,24 @@ mod tests {
                 [c.texel_m, c.depth_m, c.far_m, 0.0]
             );
         }
+        // The sun occlusion frame at 432 and 448 (ENV-26): extent and light y held off zero.
+        assert_eq!(
+            (108..116).map(|i| float(&b, i)).collect::<Vec<_>>(),
+            [5.0, 1_500.0, -7.0, 1e-3, 0.6, 1e-3, 0.8, 300.0]
+        );
         // A zero dimension turns local lights off; spacing 0 turns probes off.
         let mut off = view.clone();
         off.froxels = Some(froxels([16, 0, 24]));
         off.probes.as_mut().unwrap().spacing_m = 0.0;
         off.cascades.clear();
+        off.sun_occlusion = None;
         assert_eq!(off.flags(), 0);
         let b = off.to_bytes();
         assert_eq!(word(&b, 0), 0);
-        assert!((4..12).chain(16..28).all(|i| word(&b, i) == 0));
+        assert!((4..12)
+            .chain(16..28)
+            .chain(108..116)
+            .all(|i| word(&b, i) == 0));
     }
 
     #[test]
@@ -1621,6 +1738,7 @@ mod tests {
         assert_eq!(constant("FWD_LOCAL_LIGHTS"), FORWARD_FLAG_LOCAL_LIGHTS);
         assert_eq!(constant("FWD_SUN_SHADOW"), FORWARD_FLAG_SUN_SHADOW);
         assert_eq!(constant("FWD_PROBES"), FORWARD_FLAG_PROBES);
+        assert_eq!(constant("FWD_SUN_OCCLUSION"), FORWARD_FLAG_SUN_OCCLUSION);
         assert_eq!(constant("FWD_KIND_SPOT"), FORWARD_KIND_SPOT);
         assert_eq!(constant("FWD_KIND_QUAD"), FORWARD_KIND_QUAD);
         assert_eq!(constant("FWD_KIND_DISC"), FORWARD_KIND_DISC);
@@ -1629,10 +1747,10 @@ mod tests {
     }
 
     #[test]
-    fn forward_layout_is_bindings_2_to_9_and_the_fog_10_to_12() {
+    fn forward_layout_is_bindings_2_to_9_and_16_and_the_fog_10_to_12() {
         let entries = forward_light_layout_entries(ShaderStages::FRAGMENT);
         let bindings: Vec<u32> = entries.iter().map(|e| e.binding).collect();
-        assert_eq!(bindings, (2..=9).collect::<Vec<_>>());
+        assert_eq!(bindings, [2, 3, 4, 5, 6, 7, 8, 9, 16]);
         let types: Vec<BindingType> = entries.iter().map(|e| e.ty).collect();
         assert_eq!(
             types,
@@ -1645,13 +1763,14 @@ mod tests {
                 BindingType::STORAGE_READ,
                 DEPTH_2D_ARRAY,
                 BindingType::Sampler(SamplerKind::Comparison),
+                BindingType::TEXTURE_2D_UNFILTERED,
             ]
         );
         let desc = crate::translucent_layout_desc();
         let mut bindings: Vec<u32> = desc.entries.iter().map(|e| e.binding).collect();
         bindings.sort_unstable();
-        // The fog part (ENV-19) follows at 10..=12.
-        assert_eq!(bindings, [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        // The fog part (ENV-19) follows at 10..=12; the sun occlusion map (ENV-26) is at 16.
+        assert_eq!(bindings, [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16]);
         let fog: Vec<(u32, BindingType)> = forward_fog_layout_entries(ShaderStages::FRAGMENT)
             .iter()
             .map(|e| (e.binding, e.ty))
@@ -1677,6 +1796,45 @@ mod tests {
         assert_eq!(count(BindingType::Sampler(SamplerKind::Comparison)), 1);
         assert_eq!(count(FLOAT_3D), 1);
         assert_eq!(count(BindingType::Sampler(SamplerKind::Filtering)), 1);
+    }
+
+    #[test]
+    fn twin_sun_occlusion_reads_the_map_along_the_light() {
+        // A 4 × 4 map over 40 m at y = 100, its texel (x, z) holding x + 4 z, the light
+        // straight down then slanted.
+        let texels: Vec<f32> = (0..16).map(|i| i as f32).collect();
+        let mut view = ForwardViewLight::default();
+        assert_eq!(twin::sun_occlusion(&view, 4, &texels, Vec3::ZERO), 1.0);
+        let frame = ForwardSunOcclusion {
+            centre: Vec3::new(0.0, 100.0, 0.0),
+            extent_m: 40.0,
+            to_light: Vec3::new(0.0, 1.0, 0.0),
+            fade_m: 50.0,
+        };
+        view.sun_occlusion = Some(frame);
+        // Texel centres are at -15, -5, 5 and 15 m.
+        let at = |view: &ForwardViewLight, x: f32, y: f32, z: f32| {
+            twin::sun_occlusion(view, 4, &texels, Vec3::new(x, y, z))
+        };
+        assert_eq!(at(&view, -15.0, 0.0, -15.0), 0.0);
+        assert_eq!(at(&view, 5.0, 0.0, -5.0), 6.0);
+        // Bilinear between texels, held at the edge.
+        assert_eq!(at(&view, 0.0, 0.0, -15.0), 1.5);
+        assert_eq!(at(&view, 900.0, 0.0, 900.0), 15.0);
+        // Faded above the plane: halfway through the fade, half of the way to 1.
+        assert_eq!(at(&view, -15.0, 125.0, -15.0), 0.5);
+        // A slanted light reads where its ray crosses the plane: 100 m below, 10 m along x.
+        view.sun_occlusion = Some(ForwardSunOcclusion {
+            to_light: Vec3::new(0.1, 1.0, 0.0),
+            ..frame
+        });
+        assert!(at(&view, -25.0, 0.0, -15.0).abs() < 1e-5);
+        assert!((at(&view, -5.0, 0.0, -15.0) - 2.0).abs() < 1e-5);
+        // Too few texels: nothing occluded.
+        assert_eq!(
+            twin::sun_occlusion(&view, 4, &texels[..15], Vec3::ZERO),
+            1.0
+        );
     }
 
     #[test]
@@ -1956,7 +2114,7 @@ mod tests {
             .collect();
         assert!(entries.iter().all(|(b, _)| !light.contains(b)));
         let desc = crate::translucent_layout_desc();
-        assert!(desc.entries.iter().all(|e| e.binding < 13));
+        assert!(desc.entries.iter().all(|e| !(13..=15).contains(&e.binding)));
         let wgsl = crate::shaders::FORWARD_VOLUME_WGSL;
         for (binding, decl) in [
             (13, "var<uniform> fwd_volume: ForwardVolume;"),

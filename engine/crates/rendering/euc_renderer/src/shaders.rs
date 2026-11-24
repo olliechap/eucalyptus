@@ -1137,8 +1137,9 @@ fn fs_gpu_timings(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
 /// Forward lighting (REND-07 v1, LGT-14 v2), after [`VIEW_WGSL`]: the frame's
 /// [`crate::ForwardLight`] at group 2 binding 2 and the view's [`crate::ForwardViewLight`] and
-/// published inputs at bindings 3..=9 ([`crate::forward_light_layout_entries`]). `fwd_direct`
-/// lights a point by the directional lights (the first through the sun's cascades) and the
+/// published inputs at bindings 3..=9 and 16 ([`crate::forward_light_layout_entries`]).
+/// `fwd_direct` lights a point by the directional lights (the first through the sun's cascades
+/// and its occlusion map) and the
 /// local lights in its froxel; `fwd_ambient_irradiance` and `fwd_ambient_radiance` by the
 /// probes or the sky. Forward passes (translucent surfaces; later particles and water) prepend
 /// it to their shading. [`crate::forward_light::twin`] is its CPU copy.
@@ -1190,6 +1191,10 @@ struct ForwardViewLight {
     probe_origin: vec4<f32>,
     probe_dims: vec4<u32>,
     cascades: array<ForwardCascade, 4>,
+    // The sun occlusion map's centre (relative to the scene origin) and extent; the direction
+    // toward the light (y at least 1e-3) and the fade above the plane (ENV-26).
+    occlusion_map: vec4<f32>,
+    occlusion_dir: vec4<f32>,
 };
 @group(2) @binding(3) var<uniform> fwd_view_light: ForwardViewLight;
 @group(2) @binding(4) var<storage, read> fwd_lights: array<ForwardLocalLight>;
@@ -1198,11 +1203,13 @@ struct ForwardViewLight {
 @group(2) @binding(7) var<storage, read> fwd_probes: array<vec4<f32>>;
 @group(2) @binding(8) var fwd_cascades: texture_depth_2d_array;
 @group(2) @binding(9) var fwd_shadow_sampler: sampler_comparison;
+@group(2) @binding(16) var fwd_occlusion_tex: texture_2d<f32>;
 
 const FWD_PI: f32 = 3.14159265;
 const FWD_LOCAL_LIGHTS: u32 = 1u;
 const FWD_SUN_SHADOW: u32 = 2u;
 const FWD_PROBES: u32 = 4u;
+const FWD_SUN_OCCLUSION: u32 = 8u;
 const FWD_KIND_SPOT: u32 = 1u;
 const FWD_KIND_QUAD: u32 = 2u;
 const FWD_KIND_DISC: u32 = 3u;
@@ -1309,6 +1316,34 @@ fn fwd_sun_shadow(p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, view_depth: f32, phi
     let last = fwd_view_light.splits[count - 1u];
     let fade = clamp((view_depth - last * 0.9) / (last * 0.1), 0.0, 1.0);
     return mix(s, 1.0, fade);
+}
+
+// Lighting's sun_occlusion (euc_lighting::SunOcclusion::at) over forward.sun_occlusion: the map
+// where the ray toward light 0 through p crosses its plane, bilinear and held at the edge,
+// faded out above the plane. 1 without a published map (ENV-26).
+fn fwd_sun_occlusion(p: vec3<f32>) -> f32 {
+    if ((fwd_view_light.counts.y & FWD_SUN_OCCLUSION) == 0u) {
+        return 1.0;
+    }
+    let m = fwd_view_light.occlusion_map;
+    let l = fwd_view_light.occlusion_dir;
+    let n = i32(textureDimensions(fwd_occlusion_tex).x);
+    let t = (m.y - p.y) / l.y;
+    let q = (p.xz - m.xz) + l.xz * t;
+    let top = f32(n - 1);
+    let f = clamp(q * (f32(n) / m.w) + vec2<f32>(0.5 * f32(n) - 0.5), vec2<f32>(0.0), vec2<f32>(top));
+    let f0 = floor(f);
+    let w = f - f0;
+    let i0 = vec2<i32>(f0);
+    let i1 = min(i0 + vec2<i32>(1), vec2<i32>(n - 1));
+    let a = textureLoad(fwd_occlusion_tex, i0, 0).r;
+    let b = textureLoad(fwd_occlusion_tex, vec2<i32>(i1.x, i0.y), 0).r;
+    let c = textureLoad(fwd_occlusion_tex, vec2<i32>(i0.x, i1.y), 0).r;
+    let d = textureLoad(fwd_occlusion_tex, i1, 0).r;
+    let top_row = a + (b - a) * w.x;
+    let v = top_row + ((c + (d - c) * w.x) - top_row) * w.y;
+    let above = clamp((p.y - m.y) / l.w, 0.0, 1.0);
+    return v + (1.0 - v) * above;
 }
 
 // Lighting's froxel_of, with guards that change nothing for lighting's data.
@@ -1427,7 +1462,8 @@ struct ForwardDirect {
 
 // Direct light at world point p seen along v with normal n, for a fragment at `pixel`
 // (render pixels, @builtin(position).xy): ForwardLight's directional lights, light 0 through
-// the view's cascades, then the local lights in the pixel's froxel. Each times n.l.
+// the view's cascades and the sun occlusion map, then the local lights in the pixel's froxel.
+// Each times n.l.
 fn fwd_direct(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pixel: vec2<f32>, base: vec3<f32>, roughness: f32, metallic: f32) -> ForwardDirect {
     var out: ForwardDirect;
     let view_depth = fwd_view_distance(p);
@@ -1439,7 +1475,7 @@ fn fwd_direct(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pixel: vec2<f32>, base: 
         let b = fwd_brdf(n, v, l, base, roughness, metallic);
         var shadow = 1.0;
         if (i == 0u) {
-            shadow = fwd_sun_shadow(p, n, l, view_depth, phi);
+            shadow = fwd_sun_shadow(p, n, l, view_depth, phi) * fwd_sun_occlusion(p);
         }
         out.diffuse = out.diffuse + b[0] * light.color.rgb * shadow;
         out.specular = out.specular + b[1] * light.color.rgb * shadow;

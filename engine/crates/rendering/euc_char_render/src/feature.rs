@@ -18,7 +18,9 @@
 //!    profile ([`Characters::set_skin`]) also writes the skin model's word (id
 //!    [`crate::SKIN_MODEL_ID`], its family) and its mesh's per-vertex curvature into the
 //!    metallic slot ([`crate::skin`]); the feature puts the skin table in the graph as
-//!    [`crate::SKIN_LUT`] for lighting. A character faded with
+//!    [`crate::SKIN_LUT`] for lighting. A character with a normal map
+//!    ([`Characters::set_normal_map`], [`crate::normal_map`]) has its normal turned by the map
+//!    through the skinned tangent frame. A character faded with
 //!    [`Characters::set_fade`] loses that share of its pixels to a screen-door dither that moves
 //!    every frame, which temporal anti-aliasing blends into a fade.
 //! 3. `char.shadow_depth` (raster, shadow views): depth of characters that cast shadows. A fade
@@ -53,17 +55,19 @@ use euc_renderer::{
     GBUFFER_MOTION, GBUFFER_NORMAL, SHADOW_DEPTH,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, CullMode, DepthState, Device,
-    Format, GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc, PipelineHandle, RasterState,
-    ShaderStages, StoreOp, Texture, TextureDesc, TextureRegion, TextureState, TextureUsage,
-    VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+    AddressMode, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, CullMode,
+    DepthState, Device, Format, GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc,
+    PipelineHandle, RasterState, Sampler, SamplerDesc, SamplerKind, ShaderStages, StoreOp, Texture,
+    TextureDesc, TextureRegion, TextureState, TextureUsage, VertexAttribute, VertexBufferLayout,
+    VertexFormat, VertexStepMode,
 };
 
 use crate::components::{CharacterMorphWeights, CharacterPose, CharacterSkin, SkinnedCharacter};
 use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
 use crate::lut::{valid_path, LutJobs, DEFAULT_SLOT};
+use crate::normal_map::{CharacterNormalMap, NORMAL_MAP_WGSL};
 use crate::skin::{
     skin_param, vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT, SKIN_LUT_FAMILIES,
     SKIN_LUT_SIZE, SKIN_MODEL_ID,
@@ -80,7 +84,7 @@ pub const DEFORMED_STRIDE: u64 = euc_geometry::SKINNED_STRIDE;
 const GBUFFER_PASS: &str = "char.gbuffer";
 
 /// Words per draw in the visible list.
-const DRAW_WORDS: usize = 6;
+const DRAW_WORDS: usize = 8;
 /// Bit of a draw's model word that turns on the profile debug view's colours.
 const PROFILE_DEBUG_BIT: u32 = 1 << 16;
 
@@ -88,8 +92,9 @@ const PROFILE_DEBUG_BIT: u32 = 1 << 16;
 /// [`DRAW_WORDS`] words in the visible list: the character's scene slot, as for the renderer's
 /// own draws; its fade as `f32` bits; its model word (0 for the standard model) with
 /// [`PROFILE_DEBUG_BIT`]; the offset from its vertex index to its mesh's curvature in
-/// `char_curvature`, as `i32` bits (skin); and an eye's two words
-/// ([`EyeProfile::draw_words`]), 0 otherwise.
+/// `char_curvature`, as `i32` bits (skin); an eye's two words
+/// ([`EyeProfile::draw_words`]), 0 otherwise; and its normal map's two words
+/// ([`CharacterNormalMap::draw_words`]), 0 without one.
 const DRAW_WGSL: &str = r#"
 @group(2) @binding(1) var<storage, read> char_curvature: array<f32>;
 
@@ -110,6 +115,8 @@ struct CharOut {
     @location(7) curvature: f32,
     @location(8) world: vec3<f32>,
     @location(9) @interpolate(flat) eye: vec2<u32>,
+    @location(10) tangent: vec4<f32>,
+    @location(11) @interpolate(flat) normal_map: vec2<u32>,
 };
 
 @vertex
@@ -120,6 +127,7 @@ fn vs_deformed(
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) previous: vec3<f32>,
+    @location(4) tangent: vec4<f32>,
 ) -> CharOut {
     let base = {DRAW_WORDS}u * instance;
     let entry = visible[base];
@@ -133,7 +141,8 @@ fn vs_deformed(
     let world = instance_point(slot, position);
     let v = finish(entry, world, prev_instance_point(slot, previous), instance_normal(slot, normal), uv);
     let eye = vec2<u32>(visible[base + 4u], visible[base + 5u]);
-    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, bitcast<f32>(visible[base + 1u]), word, curvature, world, eye);
+    let normal_map = vec2<u32>(visible[base + 6u], visible[base + 7u]);
+    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, bitcast<f32>(visible[base + 1u]), word, curvature, world, eye, instance_tangent(slot, tangent), normal_map);
 }
 
 // Unit vector from `world` to the camera; the view's forward axis for orthographic views.
@@ -164,10 +173,19 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
     let dp2 = dpdy(in.world);
     let duv1 = dpdx(in.uv);
     let duv2 = dpdy(in.uv);
+    // The normal map is sampled before any branch too: its mip comes from the UV derivatives.
+    let map_texel = textureSample(char_normal_tex, char_normal_sampler, in.uv).rgb;
+    let map_strength = bitcast<f32>(in.normal_map.x);
     if (in.fade > 0.0 && fade_noise(in.clip.xy) < in.fade) {
         discard;
     }
-    var out = gbuffer_out(VsOut(in.clip, in.normal, in.uv, in.cur_clip, in.prev_clip, in.ids), front);
+    // A strength of 0 is no map: the interpolated normal goes on exactly as without one.
+    var normal = in.normal;
+    if (map_strength > 0.0) {
+        let tn = char_unpack_normal(map_texel, map_strength, (in.normal_map.y & 1u) != 0u);
+        normal = char_perturb_normal(normalize(in.normal), in.tangent, tn, dp1, dp2, duv1, duv2);
+    }
+    var out = gbuffer_out(VsOut(in.clip, normal, in.uv, in.cur_clip, in.prev_clip, in.ids), front);
     let id = in.word & 15u;
     if (id != 0u) {
         out.emissive.a = gb_model_word(id, (in.word >> 4u) & 127u);
@@ -175,7 +193,7 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
     if (id == {SKIN_MODEL_ID}u) {
         out.normal_material.w = clamp(in.curvature / SKIN_CURVATURE_MAX_INV_M, 0.0, 1.0);
     } else if (id == {EYE_MODEL_ID}u) {
-        var n = normalize(in.normal);
+        var n = normalize(normal);
         if (!front) {
             n = -n;
         }
@@ -325,6 +343,8 @@ struct CharacterEntry {
     eye: Option<EyeProfile>,
     /// Its teeth profile, when it is teeth (and has no skin or eye).
     teeth: Option<TeethProfile>,
+    /// Its normal map (CHAR-16).
+    normal_map: Option<CharacterNormalMap>,
 }
 
 /// A skin family whose live characters disagree on the mean free path
@@ -551,6 +571,7 @@ impl Characters {
                 skin: None,
                 eye: None,
                 teeth: None,
+                normal_map: None,
             },
         );
         Ok(CharacterId(id))
@@ -755,6 +776,31 @@ impl Characters {
         self.lock().characters.get(&id.0).and_then(|e| e.teeth)
     }
 
+    /// Draws a character with `map`, a tangent-space normal map turned by its skinned tangents
+    /// ([`crate::normal_map`]), or without one for `None`. A map of strength 0 draws as none.
+    /// Refuses a strength that is not finite or is negative.
+    pub fn set_normal_map(
+        &self,
+        id: CharacterId,
+        map: Option<CharacterNormalMap>,
+    ) -> Result<(), CharacterError> {
+        if map.is_some_and(|m| !m.is_valid()) {
+            return Err(CharacterError::InvalidNormalMap);
+        }
+        let mut state = self.lock();
+        let entry = state
+            .characters
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        entry.normal_map = map;
+        Ok(())
+    }
+
+    /// The character's normal map, from [`Self::set_normal_map`].
+    pub fn normal_map(&self, id: CharacterId) -> Option<CharacterNormalMap> {
+        self.lock().characters.get(&id.0).and_then(|e| e.normal_map)
+    }
+
     /// The character's fade, from [`Self::set_fade`].
     pub fn fade(&self, id: CharacterId) -> Option<f32> {
         self.lock().characters.get(&id.0).map(|e| e.fade)
@@ -920,12 +966,19 @@ struct Draw {
     base_vertex: i32,
     cast_shadow: bool,
     instance: InstanceId,
+    /// Its normal map's texture, when it has one at a strength above 0.
+    normal_map: Option<Texture>,
 }
 
 struct Gpu {
     gbuffer: PipelineHandle,
     depth: PipelineHandle,
     visible_layout: BindGroupLayout,
+    /// Group 3 of the G-buffer pipeline: a normal map and its sampler.
+    normal_layout: BindGroupLayout,
+    normal_sampler: Sampler,
+    /// The texture characters without a normal map bind.
+    flat_normal: Texture,
     visible: Option<(Buffer, u32)>,
     /// Every mesh's vertex curvature, in mesh order.
     curvature: Option<(Buffer, u32)>,
@@ -1182,6 +1235,8 @@ fn deformed_layout() -> VertexBufferLayout {
             attribute(1, VertexFormat::Float32x3, 12),
             attribute(2, VertexFormat::Float32x2, 24),
             attribute(3, VertexFormat::Float32x3, 32),
+            // The skinned tangent (REND-05), after the padding word.
+            attribute(4, VertexFormat::Float32x4, 48),
         ],
     }
 }
@@ -1289,9 +1344,36 @@ impl RenderFeature for CharacterFeature {
                 })
                 .collect(),
         ))?;
+        // The normal map and its sampler, for the G-buffer pipeline's fragments (CHAR-16).
+        let normal_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "char.normal_map",
+            vec![
+                BindGroupLayoutEntry::new(0, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
+                BindGroupLayoutEntry::new(
+                    1,
+                    ShaderStages::FRAGMENT,
+                    BindingType::Sampler(SamplerKind::Filtering),
+                ),
+            ],
+        ))?;
+        let normal_sampler = device.create_sampler(&SamplerDesc {
+            address: AddressMode::Repeat,
+            ..SamplerDesc::linear("char.normal_map")
+        })?;
+        // What characters without a map bind: one flat texel, never read past the strength test.
+        let flat_normal = device.create_texture_with_levels(
+            &TextureDesc::d2(
+                "char.flat_normal",
+                1,
+                1,
+                Format::Rgba8Unorm,
+                TextureUsage::SAMPLED,
+            ),
+            &[&[128, 128, 255, 255]],
+        )?;
         let scene_layout = ctx.scene.layout();
         let draw_source = format!(
-            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{GBUFFER_MODEL_WGSL}{}{EYE_SURFACE_WGSL}",
+            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{GBUFFER_MODEL_WGSL}{NORMAL_MAP_WGSL}{}{EYE_SURFACE_WGSL}",
             draw_wgsl()
         );
         let make = |label: &str, fragment: bool| {
@@ -1301,6 +1383,7 @@ impl RenderFeature for CharacterFeature {
             desc.layouts = vec![ctx.view_layout, scene_layout, visible_layout];
             desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
             if fragment {
+                desc.layouts.push(normal_layout);
                 desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_character"));
                 desc.color_targets = vec![
                     ColorTarget::new(Format::Rgba8UnormSrgb),
@@ -1328,6 +1411,9 @@ impl RenderFeature for CharacterFeature {
             gbuffer,
             depth,
             visible_layout,
+            normal_layout,
+            normal_sampler,
+            flat_normal,
             visible: None,
             curvature: None,
             lut: None,
@@ -1444,12 +1530,17 @@ impl RenderFeature for CharacterFeature {
             visible.extend(delta.to_le_bytes());
             visible.extend(eye[0].to_le_bytes());
             visible.extend(eye[1].to_le_bytes());
+            let normal_map = entry.normal_map.filter(|m| m.strength > 0.0);
+            let words = normal_map.map_or([0; 2], |m| m.draw_words());
+            visible.extend(words[0].to_le_bytes());
+            visible.extend(words[1].to_le_bytes());
             self.draws.push(Draw {
                 first_index: mesh.first_index,
                 index_count: mesh.index_count,
                 base_vertex: first as i32,
                 cast_shadow: entry.cast_shadow,
                 instance: entry.instance,
+                normal_map: normal_map.map(|m| m.texture),
             });
             vertices += mesh.source.vertex_count;
         }
@@ -1558,6 +1649,8 @@ impl RenderFeature for CharacterFeature {
         let indices = ctx.scene.meshes().indices();
         let view_layout = ctx.view_layout;
         let visible_layout = gpu.visible_layout;
+        let (normal_layout, normal_sampler, flat_normal) =
+            (gpu.normal_layout, gpu.normal_sampler, gpu.flat_normal);
         let pipeline = if shadow { gpu.depth } else { gpu.gbuffer };
         let timed = !shadow && self.timed_frame != Some(ctx.frame);
         if timed {
@@ -1626,7 +1719,25 @@ impl RenderFeature for CharacterFeature {
                 );
                 ctx.encoder.set_vertex_buffer(0, output, 0);
                 ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
+                // Group 3 is the G-buffer pipeline's: each draw's normal map, bound when it
+                // changes.
+                let mut bound: Option<Texture> = None;
                 for (k, draw) in &draws {
+                    let map = draw.normal_map.unwrap_or(flat_normal);
+                    if !shadow && bound != Some(map) {
+                        ctx.encoder.bind_transient(
+                            3,
+                            &BindGroupDesc::sequential(
+                                "char.normal_map",
+                                normal_layout,
+                                vec![
+                                    BindingResource::Texture(map),
+                                    BindingResource::Sampler(normal_sampler),
+                                ],
+                            ),
+                        );
+                        bound = Some(map);
+                    }
                     ctx.encoder.draw_indexed(
                         draw.index_count,
                         1,

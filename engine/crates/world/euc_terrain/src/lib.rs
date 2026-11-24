@@ -18,7 +18,9 @@
 //! (TERR-08); ground cover's scatter in integers ([`GroundCoverRules`], [`GroundCoverTile`],
 //! [`scatter_ground_cover`]), the CPU twin of `euc_terrain_render`'s GPU pass (TERR-09); debug
 //! views of the resident tiles and foliage as numbers ([`Terrain::debug_grid`]) and lines
-//! ([`draw_tiles`]) (TERR-12). The plain-data types the rest of the module is written
+//! ([`draw_tiles`]) (TERR-12); foliage removal as a deterministic event ([`FoliageRemoved`],
+//! keyed by [`FoliageKey`]) kept through world partition's cell deltas ([`remove_foliage`])
+//! (TERR-10). The plain-data types the rest of the module is written
 //! against are here too: [`TerrainLayerId`], [`FoliageInstanceId`], [`FoliageTier`],
 //! [`CollisionClass`], [`ShadowMode`], [`SplineKind`], [`SplinePoint`] and [`TerrainError`].
 //! Colliders and layers as assets are later work packages, and the type that needs
@@ -37,6 +39,7 @@
 
 mod debug;
 mod foliage;
+mod foliage_removal;
 mod foliage_type;
 mod format;
 mod ground_cover;
@@ -52,6 +55,10 @@ pub use debug::{draw_tiles, DebugGrid, TerrainDataView, MAX_DEBUG_GRID_POINTS};
 pub use foliage::{
     encode_scale, FoliageCellData, FoliageInstance, FoliageInstances, FOLIAGE_MAGIC,
     FOLIAGE_VERSION,
+};
+pub use foliage_removal::{
+    apply_foliage_removals, foliage_removals_guid, register_foliage_removals, remove_foliage,
+    FoliageKey, FoliageRemoval, FoliageRemovals, FoliageRemoved,
 };
 pub use foliage_type::{
     DensityCurve, FoliagePlacement, FoliageType, ScatterNoise, ScatterRule, FOLIAGE_FLAG_PLACED,

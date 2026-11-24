@@ -347,7 +347,7 @@ stays.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-05 | todo |
+| P4 | S | REND-05 | review |
 
 **Scope.** Character rendering's draw samples a character material's normal map through the
 skinned tangent frame REND-05 built, so a skinned character shows its normal-mapped detail. Tests
@@ -364,6 +364,26 @@ Still open:
   character rendering's draw uses normal maps; making it is agent work, and approving it is this
   check. Under Ollie's delegation, a delegated reviewer can give the approval. Passing is a recorded
   approval naming the golden.
+
+**Built (review).** `euc_char_render::normal_map`: `CharacterNormalMap { texture, two_channel, strength }` (`new`, `from_uploaded` from `upload_cooked_texture`'s `UploadedTexture`), set per character with `Characters::set_normal_map` (refused with `CharacterError::InvalidNormalMap` for a strength that is not finite or is negative) and read with `normal_map`. `char.gbuffer` reads the deformed vertex's skinned tangent (vertex attribute 4, byte 48 of geometry's 64-byte vertex), turns it by the instance (`instance_tangent`), samples the map at the top of `fs_character` and, for a strength above 0, perturbs the normal before the G-buffer and the eye's iris use it. Draw words grow from 6 to 8 (the strength's bits and a two-channel bit). `unpack_normal` and `perturb_normal` are CPU twins of the shader's `char_unpack_normal` and `char_perturb_normal`.
+
+Provisional on: the map belonging to the character rather than to its material, until the GPU scene's materials can name textures.
+
+Choices:
+- **The character holds the map, not the material.** The scene's standard `Material` is three vec4 of factors, the textured materials live in `euc_materials`, and this crate has no edge to it (adding one is a layer change, and characters draw outside materials' bins). Taking a texture on the character keeps the crate's edges as they are; the app passes the texture the character's material names as `normal_map`, the same way it passes a skin profile. When the scene's materials gain texture slots (bindless or otherwise), the draw should read the material's map and `set_normal_map` become a shim.
+- **The frame and unpacking are copied from `euc_materials`' shader** (`mat_unpack_normal`, `mat_unpack_normal_rg`, `mat_perturb_normal`), glTF's convention, so a map looks the same on a character as on a static mesh with that material. Meshes without tangents use the same screen-difference frame materials fall back to, so old skinned data still draws a map (REND-05's review asked that old data still load).
+- **Strength 0 or no map is exact.** The perturbation runs only for a strength above 0, so frames without maps keep their bits; the test compares them bit for bit, and the existing skin, eye and teeth twins and goldens pass unchanged.
+- **Sampled with `textureSample` before any branch** (the fade discard, the model branches), for its implicit derivatives and the GEOM-27 lavapipe rule. One linear, repeating, mipmapped sampler, anisotropy off; characters without a map bind a flat 1 × 1 texture, and the bind group is rebound only when the next draw's texture differs.
+- **No setting.** Nothing is tunable that a setting should own; quality tiers can drop a map by setting strength 0.
+
+**⚠ PSO change.** The `char.gbuffer` and `char.depth` pipelines change: a fifth vertex attribute, two more varyings, and a fourth bind group on the G-buffer pipeline. Character PSOs need a re-cook. No material hash changes.
+
+Still open:
+- Person check: approval into `goldens` of `engine/crates/rendering/euc_char_render/tests/goldens/character_normal_mapped.png` (the character golden with a normal map REND-05's Tests asked for, blessed on lavapipe here) — the check above.
+- Person check: the character-held map instead of a material-held one (choice 1), and whether a later WP should give the GPU scene's materials texture slots so characters, and the renderer's own skinned bin, read the material's maps.
+- Person check: the extra texture sample on every character pixel, against the character fragment budget, once a hero scene is measured.
+- Not built: per-submesh maps (one map per character), detail maps, a `CharacterNormalMap` ECS component (ECS characters get a map through the handle only), and maps in the shadow pass (not needed for depth).
+- The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri are not installed here.
 
 ### CHAR-17 Bound the skin table jobs
 

@@ -188,6 +188,8 @@
             live: true,
         ),
         (
+            // The field is always 256 by 256 texels (TERR-10), so the size sets the texel:
+            // 0.25 m at the default.
             key: "foliage.interaction_window_m",
             name: "Interaction field size",
             help: "Size of the area around the camera where characters and vehicles bend grass and leave trails.",
@@ -198,7 +200,23 @@
             scope: Game,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
+        ),
+        (
+            // The spec says the field "decays over ~20 s" and gives no setting; this one and its
+            // range are chosen here (TERR-10).
+            key: "foliage.interaction_decay_s",
+            name: "Grass trail time",
+            help: "Seconds grass laid flat by a character or vehicle takes to stand straight again.",
+            section: "Foliage",
+            kind: Float(min: 1.0, max: 120.0),
+            default: 20.0,
+            unit: "s",
+            scope: Game,
+            phase: 4,
+            live: true,
+            spec: "Foliage and scatter",
         ),
         (
             key: "terrain.debug_view",

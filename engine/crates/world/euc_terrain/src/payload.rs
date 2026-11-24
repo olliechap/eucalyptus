@@ -12,6 +12,7 @@ use euc_ecs::World;
 use euc_world::{Activation, CellId, CellPayloadKind, DataLayerId, GridDesc, WorldError};
 
 use crate::foliage::{FoliageCellData, FoliageInstances};
+use crate::foliage_removal::{apply_foliage_removals, register_foliage_removals};
 use crate::{HeightfieldTile, Terrain};
 
 /// The payload kind of a leaf cell's terrain tile.
@@ -146,8 +147,8 @@ impl CellPayloadKind for TerrainTileKind {
 }
 
 /// The `"foliage"` payload kind: a leaf cell's cooked [`FoliageCellData`], which becomes
-/// part of the world's [`FoliageInstances`] while the cell is active. Servers load it: trees
-/// and rocks collide.
+/// part of the world's [`FoliageInstances`] while the cell is active, with the cell's recorded
+/// removals applied (TERR-10). Servers load it: trees and rocks collide.
 #[derive(Debug, Default)]
 pub struct FoliageKind {
     staged: BTreeMap<CellId, FoliageCellData>,
@@ -178,8 +179,10 @@ impl CellPayloadKind for FoliageKind {
         cell: CellId,
         _layer: Option<DataLayerId>,
         bytes: &[u8],
-        _world: &mut World,
+        world: &mut World,
     ) -> Result<(), WorldError> {
+        // Before the cell's entities exist, so its delta can spawn its removals entity.
+        register_foliage_removals(world);
         let data = FoliageCellData::decode(bytes)
             .map_err(|err| decode_error(cell, FOLIAGE_KIND, err.to_string()))?;
         if data.cell != cell {
@@ -203,6 +206,8 @@ impl CellPayloadKind for FoliageKind {
         if let Some(instances) = world.resource_mut::<FoliageInstances>() {
             instances.insert(data);
         }
+        // The cell's delta spawned its removals entity before this, if it has one.
+        apply_foliage_removals(world, cell);
     }
 
     fn on_deactivate(&mut self, cell: CellId, world: &mut World) {
