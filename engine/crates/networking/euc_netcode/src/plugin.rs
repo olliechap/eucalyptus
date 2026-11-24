@@ -348,6 +348,8 @@ pub struct SentInput {
 
 struct ClientState {
     sync: ClockSync,
+    /// The hit confirms already sent on as `HitConfirmed` (NETC-32).
+    confirms: crate::ConfirmSeen,
     predict: PredictionClient,
     history: InputHistory,
     sender: InputSender,
@@ -367,6 +369,8 @@ struct ClientState {
     counts: StepCounts,
     /// Each input message sent, while a soak records them (NETC-25); `None` records nothing.
     sent_log: Option<Vec<SentInput>>,
+    /// The confirm record, on only for a soak (NETC-32).
+    confirm_log: Option<Vec<crate::HitConfirmed>>,
     /// `NetcodeConfig::view_press_buttons` (NETC-18).
     press_buttons: u64,
     /// The last built frame's buttons, for a press with no edge.
@@ -458,6 +462,7 @@ impl NetcodeClientPlugin {
         );
         let state = ClientState {
             sync: ClockSync::new(config.clock)?,
+            confirms: crate::ConfirmSeen::new(),
             predict,
             history: InputHistory::new(config.input_history),
             sender: InputSender::new(config.input_redundancy),
@@ -473,6 +478,7 @@ impl NetcodeClientPlugin {
             last_sent: None,
             counts: StepCounts::default(),
             sent_log: None,
+            confirm_log: None,
             press_buttons: config.view_press_buttons,
             last_buttons: 0,
             capture,
@@ -575,6 +581,14 @@ impl EnginePlugin for NetcodeClientPlugin {
                             .map_or(&none, |c| c.stats());
                         st.sync.on_server_report(&report, stats);
                         st.history.ack_through(report.last_input_tick_applied);
+                        // Each fire event's confirm once, however often it repeats (NETC-32).
+                        let log = &mut st.confirm_log;
+                        st.confirms.take(report.server_tick, &report.confirms, |c| {
+                            if let Some(log) = log.as_mut() {
+                                log.push(c);
+                            }
+                            world.send_event(c);
+                        });
                     }
                     Some(Err(e)) => tracing::warn!("netcode: a bad timing report: {e}"),
                     None => {}
@@ -854,6 +868,28 @@ impl NetcodeClient {
         }
     }
 
+    /// Turns the confirm record on or off (NETC-32, for a soak): every `HitConfirmed` sent,
+    /// kept until drained, so an observer between frames misses none when a frame runs two
+    /// ticks and the event buffer flips past it. Off, nothing is recorded.
+    pub fn set_confirm_record(&self, on: bool) {
+        if let Some(mut st) = lock(&self.state, "netcode") {
+            match (on, st.confirm_log.is_some()) {
+                (true, false) => st.confirm_log = Some(Vec::new()),
+                (false, true) => st.confirm_log = None,
+                _ => {}
+            }
+        }
+    }
+
+    /// Moves the hit confirms sent on since the last drain into `out`.
+    pub fn drain_confirm_record(&self, out: &mut Vec<crate::HitConfirmed>) {
+        if let Some(mut st) = lock(&self.state, "netcode")
+            && let Some(log) = &mut st.confirm_log
+        {
+            out.append(log);
+        }
+    }
+
     /// Moves the messages sent since the last drain into `out`.
     pub fn drain_send_record(&self, out: &mut Vec<SentInput>) {
         if let Some(mut st) = lock(&self.state, "netcode")
@@ -1016,6 +1052,8 @@ struct ServerState {
     late_claim_ticks: u64,
     /// Each connection's `(srtt_ms, rttvar_ms)` from its newest receive.
     rtt: BTreeMap<ConnectionId, (f32, f32)>,
+    /// Each connection's hit confirms not yet acked (NETC-32).
+    confirms: BTreeMap<ConnectionId, crate::ConfirmRing>,
     /// The last ticks' resolved hits, for `netcode_hit` (NETC-08): only with `tools`.
     #[cfg(feature = "tools")]
     hits: HitLog,
@@ -1140,6 +1178,7 @@ impl NetcodeServerPlugin {
             tick_us: 1e6 / f64::from(hz),
             late_claim_ticks: config.prediction.ring_ticks() as u64,
             rtt: BTreeMap::new(),
+            confirms: BTreeMap::new(),
             #[cfg(feature = "tools")]
             hits: HitLog::new(),
         };
@@ -1184,6 +1223,10 @@ pub struct ServerBufferStatus {
     pub stats: crate::InputBufferStats,
     /// `(srtt_ms, rttvar_ms)` at the newest receive.
     pub rtt_ms: (f32, f32),
+    /// Hit confirms held for it, not yet acked (NETC-32).
+    pub confirms_pending: usize,
+    /// Hit confirms dropped unacked, pushed out or too old: 0 at the gate's link.
+    pub confirms_overflowed: u64,
 }
 
 /// The running server, shared with its plugin's callbacks. Each call locks netcode's state (and
@@ -1217,6 +1260,8 @@ impl NetcodeServer {
             arrival_margin: b.arrival_margin(),
             stats: *b.stats(),
             rtt_ms: st.rtt.get(&conn).copied().unwrap_or_default(),
+            confirms_pending: st.confirms.get(&conn).map_or(0, |r| r.len()),
+            confirms_overflowed: st.confirms.get(&conn).map_or(0, |r| r.overflowed()),
         })
     }
 
@@ -1506,7 +1551,6 @@ impl EnginePlugin for NetcodeServerPlugin {
         );
         let state = Arc::clone(&self.state);
         let core = Arc::clone(&self.core);
-        #[cfg(feature = "tools")]
         let host = self.host.clone();
         app.frame_loop_mut().add_phase_callback(
             FramePhase::NetSend,
@@ -1519,14 +1563,42 @@ impl EnginePlugin for NetcodeServerPlugin {
                 let Some(mut st) = lock(&state, "netcode") else {
                     return;
                 };
-                // The tick's resolved hits into the tools' log (NETC-08).
-                #[cfg(feature = "tools")]
-                if let Some(world) = lock(host.world(), "world") {
-                    let hits = world.read_events::<crate::HitResolved>();
-                    st.hits.put(ctx.tick.0, &hits);
+                let st = &mut *st;
+                let now = ctx.tick.0;
+                // The tick's fire events (NETC-32) and resolved hits.
+                let outcomes = match lock(host.world(), "world") {
+                    Some(world) => {
+                        // Into the tools' log (NETC-08).
+                        #[cfg(feature = "tools")]
+                        {
+                            let hits = world.read_events::<crate::HitResolved>();
+                            st.hits.put(now, &hits);
+                        }
+                        world.read_events::<crate::FireOutcome>()
+                    }
+                    None => Vec::new(),
+                };
+                st.confirms.retain(|c, _| st.buffers.contains_key(c));
+                for (conn, ring) in &mut st.confirms {
+                    ring.settle(core.slot_acked_tick(*conn), now);
+                }
+                for o in &outcomes {
+                    if !st.buffers.contains_key(&o.shooter) {
+                        continue;
+                    }
+                    // A hit counts only on a target the shooter's client has in view (the
+                    // NETC-32 ruling's leak bound): relevant to it as of the last send.
+                    let confirm = o.confirm(|net| core.is_relevant(o.shooter, net));
+                    st.confirms
+                        .entry(o.shooter)
+                        .or_default()
+                        .push(confirm, o.tick);
                 }
                 for (conn, buffer) in &mut st.buffers {
-                    let report = buffer.timing_report(ctx.tick.0);
+                    let mut report = buffer.timing_report(now);
+                    if let Some(ring) = st.confirms.get_mut(conn) {
+                        ring.fill(&mut report.confirms, now);
+                    }
                     if let Err(e) = send_timing_report(&mut core, *conn, &report) {
                         tracing::debug!("netcode: no timing report for {conn:?}: {e}");
                     }

@@ -621,6 +621,7 @@ impl ServerInputBuffer {
             input_buffer_target_ticks: self.target as f32,
             inputs_late: self.stats.late as u16,
             inputs_dropped: self.stats.dropped_out_of_window as u16,
+            confirms: crate::HitConfirms::NONE,
         }
     }
 

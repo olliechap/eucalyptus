@@ -309,6 +309,11 @@ struct ClientState {
     /// Netcode's owner slot for the next send (REPL-08), and whether it is set.
     slot: Vec<u8>,
     slot_set: bool,
+    /// The `SnapshotMsg`s that carried the owner slot and are not settled yet, with their send
+    /// ticks, oldest first; at most [`SLOT_FLIGHTS`] (NETC-32).
+    slot_flights: VecDeque<(MessageId, u64)>,
+    /// The send tick of the newest acked `SnapshotMsg` that carried the owner slot.
+    slot_acked: Option<u64>,
     /// `ToClient` RPCs for the next send, encoded, with their reliability (REPL-05).
     rpc_out: Vec<(bool, Vec<u8>)>,
     /// The rate-limit buckets of the `ToServer` RPCs this client has sent.
@@ -1073,6 +1078,13 @@ impl ReplicationServer {
         view.spawned.get(net)?.covered(tick).map(|c| c.tick)
     }
 
+    /// The send tick of the newest `SnapshotMsg` that carried `connection`'s owner slot and
+    /// that the client acked, `None` before the first (NETC-32: netcode drops the hit confirms
+    /// such a snapshot carried). Read-only.
+    pub fn slot_acked_tick(&self, connection: ConnectionId) -> Option<u64> {
+        self.clients.get(&connection)?.slot_acked
+    }
+
     /// The tick of the last send, `None` before the first.
     pub fn last_send_tick(&self) -> Option<u64> {
         self.last_sent
@@ -1172,11 +1184,13 @@ impl ReplicationServer {
                 if view.hello_id == Some(msg) {
                     view.hello_acked = true;
                 }
+                settle_slot(view, msg, true);
                 settle(view, msg, true, now);
             }
         }
         for &(id, msg) in &events.lost {
             if let Some(view) = self.clients.get_mut(&id) {
+                settle_slot(view, msg, false);
                 settle(view, msg, false, now);
             }
         }
@@ -2655,6 +2669,31 @@ fn stalled_events(
     tick.saturating_sub(at) > RELIABLE_STALL_TIMEOUT_S * u64::from(hz.max(1))
 }
 
+/// Slot-carrying snapshots remembered until settled; past it the oldest is forgotten, which only
+/// delays the acked tick netcode reads.
+const SLOT_FLIGHTS: usize = 64;
+
+/// A `SnapshotMsg` that carried the owner slot went as `id` at `tick`.
+fn note_slot(view: &mut ClientState, id: MessageId, tick: u64) {
+    if view.slot_flights.len() == SLOT_FLIGHTS {
+        view.slot_flights.pop_front();
+    }
+    view.slot_flights.push_back((id, tick));
+}
+
+/// Transport acked (`true`) or lost `msg`: if it carried the owner slot, it is settled, and an
+/// ack moves the acked slot tick.
+fn settle_slot(view: &mut ClientState, msg: MessageId, acked: bool) {
+    let Some(at) = view.slot_flights.iter().position(|(id, _)| *id == msg) else {
+        return;
+    };
+    if let Some((_, tick)) = view.slot_flights.remove(at)
+        && acked
+    {
+        view.slot_acked = Some(view.slot_acked.map_or(tick, |t| t.max(tick)));
+    }
+}
+
 /// Transport acked (`true`) or lost `msg`: the baselines of its entities move.
 fn settle(view: &mut ClientState, msg: MessageId, acked: bool, now: u64) {
     let Ok(at) = view.flights.binary_search_by_key(&msg.0, |f| f.id.0) else {
@@ -3873,7 +3912,9 @@ fn send_slot(
         report.encode_errors += 1;
         return;
     };
-    let _ = put(conn, cx.channels.snapshot, &cx.scratch.msg[..len], report);
+    if let Put::Sent(id) = put(conn, cx.channels.snapshot, &cx.scratch.msg[..len], report) {
+        note_slot(view, id, cx.tick);
+    }
 }
 
 /// The bits the view's owner slot adds to a `SnapshotMsg`, when it is set.
@@ -4780,6 +4821,9 @@ fn flush_plan(
     };
     let result = match put {
         Put::Sent(id) => {
+            if view.slot_set {
+                note_slot(view, id, tick);
+            }
             view.slot_set = false;
             let start = view.member_base + view.members.len() as u64;
             for p in plan.iter() {
