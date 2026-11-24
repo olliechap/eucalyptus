@@ -43,7 +43,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use euc_ecs::{Entity, QueryState, World};
 use euc_geometry::{MorphTargets, SkinSource, Skinning, SkinningMethod};
 use euc_math::{Quat, Vec3, WorldPos};
-use euc_physics::{drawn_transform, WorldTransform};
+use euc_physics::{drawn_snaps, drawn_transform, WorldTransform};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, model_word, ready_pipeline, GBUFFER_MODEL_WGSL};
 use euc_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
@@ -631,6 +631,24 @@ impl Characters {
         Ok(())
     }
 
+    /// Moves a character with no motion: last frame's place, and its joints' last palette,
+    /// become this frame's, so motion vectors do not smear a teleport. Call it after the
+    /// frame's pose ([`set_pose`](Self::set_pose)).
+    pub fn teleport(
+        &self,
+        scene: &mut GpuScene,
+        id: CharacterId,
+        position: WorldPos,
+        rotation: Quat,
+        scale: Vec3,
+    ) -> Result<(), CharacterError> {
+        let instance = self
+            .instance(id)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        scene.teleport(instance, position, rotation, scale)?;
+        Ok(())
+    }
+
     /// Fades a character out: `fade` runs from 0, solid, to 1, gone, and is clamped to that.
     /// The G-buffer draw drops that share of the character's pixels with a dither that moves
     /// every frame, so temporal anti-aliasing blends it into a fade. Its shadow stays whole.
@@ -1060,6 +1078,9 @@ struct ExtractedCharacter {
     rows: Option<Vec<[f32; 12]>>,
     morph_weights: Option<Vec<f32>>,
     skin: Option<SkinProfile>,
+    /// `euc_physics::drawn_snaps`: a change since the last extract draws the new pose with
+    /// no motion (REND-28).
+    snaps: u32,
 }
 
 /// The feature's slot of the render world.
@@ -1118,12 +1139,6 @@ impl CharacterFeature {
                     if was.material != c.material {
                         let _ = scene.set_material(instance, c.material);
                     }
-                    if (entry.last.position, entry.last.rotation, was.scale)
-                        != (x.position, x.rotation, c.scale)
-                    {
-                        let _ =
-                            characters.set_transform(scene, id, x.position, x.rotation, c.scale);
-                    }
                     if entry.last.rows != x.rows {
                         let _ = match &x.rows {
                             Some(rows) => characters.set_pose_rows(scene, id, rows),
@@ -1133,6 +1148,16 @@ impl CharacterFeature {
                                 characters.set_pose(scene, id, &vec![Mat4::IDENTITY; joints])
                             }
                         };
+                    }
+                    // After the pose: a snap (a teleport, a respawn) is no motion for the
+                    // character or its joints on the frame that draws it (REND-28).
+                    if entry.last.snaps != x.snaps {
+                        let _ = characters.teleport(scene, id, x.position, x.rotation, c.scale);
+                    } else if (entry.last.position, entry.last.rotation, was.scale)
+                        != (x.position, x.rotation, c.scale)
+                    {
+                        let _ =
+                            characters.set_transform(scene, id, x.position, x.rotation, c.scale);
                     }
                     if was.fade != c.fade {
                         let _ = characters.set_fade(id, c.fade);
@@ -1446,6 +1471,7 @@ impl RenderFeature for CharacterFeature {
                     rows: pose.map(|p| p.rows.clone()),
                     morph_weights: morphs.map(|m| m.0.clone()),
                     skin: skin.map(|s| s.0),
+                    snaps: drawn_snaps(world, entity),
                 }
             })
             .collect();

@@ -1773,14 +1773,119 @@ removed the normal stream draws, which the old code dropped. The RHI test device
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-17 | todo |
+| P4 | S | REND-17 | review |
 
-**Scope.** When a tracked entity snaps (`PreviousTransform::snap`, a teleport or respawn), its instance calls
-`GpuScene::teleport` on the frame that draws the new pose, so motion vectors and temporal
-upscaling do not smear it across the map. Test: a snapped instance's motion vector is zero on that
-frame and normal on the next.
+**Goal.** When a tracked entity snaps (`PreviousTransform::snap`, or a `shift` with `teleport`:
+a teleport, a respawn, a correction past netcode's snap distance), the instance that draws it
+moves with `GpuScene::teleport` on the first frame that draws the new pose, so its motion
+vectors are zero on that frame and TAA, motion blur and temporal upscaling do not smear it
+across the screen. The next frame's motion is normal again. Skinned characters lose their
+joints' motion too, so a respawn that resets the animation does not smear the limbs.
+
+**Read first.** Renderer spec, Implementation status (the REND-17 paragraph, which names this
+gap) and GPU scene; physics spec, "Done (tick interpolation of the drawn pose, REND-17)";
+character-rendering spec, CHAR-01's ECS path. `euc_physics/src/tick_interp.rs`
+(`PreviousTransform`, `TickRecorder::record`, `drawn_blended`) and `src/ecs.rs`
+(`drawn_transform`); `euc_renderer/src/scene.rs` (`set_transform`, `teleport`, `end_frame`,
+`set_skin`, the palette and its previous copy); `euc_char_render/src/feature.rs` (`extract`,
+`sync_ecs`, `Characters::set_transform`).
+
+**Change.**
+- `euc_physics/src/tick_interp.rs`: `PreviousTransform` gains `snaps: u32`, a wrapping count
+  of the entity's discontinuities. `snap`, and `shift` with `teleport`, add one; the record and
+  `hand_over` keep it. New `drawn_snaps(world, entity) -> u32`: the count of the nearest
+  tracked holder at or above the entity (the one `drawn_transform` blends with), 0 with none.
+- `euc_renderer/src/scene.rs`: `teleport` also copies a skinned instance's current joint
+  palette to its previous one, so a teleport after `set_skin` is no motion for the joints
+  either. New `previous_transform(id) -> Option<Mat4>`, the CPU twin of the previous
+  transform the GPU reads, beside `transform`.
+- `euc_char_render/src/feature.rs`: `ExtractedCharacter` carries `snaps` from
+  `drawn_snaps`; `sync_ecs` poses first, then teleports a character whose count changed
+  since the last extract (`Characters::teleport`, new) and moves the rest as before.
+
+**Why a count and not the flag.** `teleport` is cleared by the next tick's record. A frame
+that runs two or more ticks (a catch-up frame, a hitch) can record over a snap before anything
+draws it, and the drawn pose then jumps with no flag set. A count that only grows is seen
+however many ticks ran, and costs four bytes on an entity that is already tracked. The
+drawer keeps the last count it saw per entity, as the character feature already keeps the
+last extract.
+
+**API.**
+
+```rust
+// euc_physics
+pub struct PreviousTransform { pub pose: WorldTransform, pub teleport: bool, pub snaps: u32 }
+pub fn drawn_snaps(world: &World, entity: Entity) -> u32;
+// euc_renderer
+impl GpuScene { pub fn previous_transform(&self, id: InstanceId) -> Option<Mat4>; }
+// euc_char_render
+impl Characters {
+    pub fn teleport(&self, scene: &mut GpuScene, id: CharacterId, position: WorldPos,
+        rotation: Quat, scale: Vec3) -> Result<(), CharacterError>;
+}
+```
+
+**Steps.** The count and `drawn_snaps` with physics tests; `GpuScene::previous_transform`
+and the palette catch-up with scene tests; the character feature's teleport with an ECS test
+through the real `TickRecorder`, `publish_tick_alpha` and `GpuScene`; the docs.
+
+**Tests.**
+- `euc_physics/tests/tick_interp.rs`: `snaps_count_discontinuities_and_survive_the_record`
+  (snap, a teleporting shift and two records; a plain shift and `track` add none; a child
+  reads its holder's count; an untracked entity reads 0).
+- `euc_renderer` scene: `a_teleport_is_no_motion_for_the_instance_or_its_joints`
+  (`previous_transform` equals `transform` after a teleport, the previous palette equals the
+  palette, and a later `set_transform` has the old pose as previous).
+- `euc_char_render`: `a_snapped_character_has_no_motion_on_its_first_frame`: a tracked pawn
+  moving every tick is drawn with motion; it snaps across the map, and the frame that draws it
+  there has previous equal to current; the next frame between ticks has motion again; a
+  snap recorded over by two ticks in one frame still teleports.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_physics --test tick_interp`; `cargo test -p euc_renderer
+scene`; `cargo test -p euc_char_render`, with an adapter; `cargo run -p xtask -- ci`.
+
+**Review.** The count is cosmetic like the rest of `PreviousTransform` (not reflected, in no
+state hash); spawn and origin moves were already no motion (`GpuScene::spawn` starts previous
+at current, `rebase` moves both); no shader or material changes.
 
 **Spec.** Renderer spec, Implementation status (REND-17); physics spec `PreviousTransform`.
+
+**Built (review).** As the Change list says, in three crates:
+- `euc_physics`: `PreviousTransform::snaps` and `drawn_snaps`. The record now writes the pose
+  and the flag in place instead of a new struct, so the count survives it.
+- `euc_renderer`: `GpuScene::teleport` copies a skinned instance's palette to its previous
+  palette; `GpuScene::previous_transform` is new.
+- `euc_char_render`: `ExtractedCharacter::snaps`, `Characters::teleport`, and `sync_ecs` now
+  poses before it moves, so the teleport's palette copy sees this frame's joints.
+
+Provisional on: nothing (REND-17 is `done`).
+
+Choices:
+- **A count, not the flag**, for the reason above. The flag stays as it was for the blend.
+- **The joints too.** A respawn usually resets the animation, and a teleport that left the
+  previous palette alone would still smear the limbs locally. A teleport made before this
+  frame's `set_skin` keeps the old behaviour for the joints, which is why the feature poses
+  first.
+- **Spawn and origin moves** needed nothing: `spawn` starts the previous pose at the current
+  one, and `rebase` moves both (the REND-10 and REND-33 tests cover it).
+- **Only characters** read the count. They are the only instances drawn from the ECS through
+  `drawn_transform` today; lights, audio and VFX attachments keep no motion history.
+
+Tests: `snaps_count_discontinuities_and_survive_the_record` (physics),
+`a_teleport_is_no_motion_for_the_instance_or_its_joints` (scene), and
+`a_snapped_character_has_no_motion_on_its_first_frame` (`euc_char_render/tests/ecs.rs`,
+through `TickRecorder`, `publish_tick_alpha`, the renderer and `read_instances`; it fails with
+the teleport taken out).
+
+Still open:
+- Particles attached to a snapped entity (`euc_vfx::attach`) still emit along the jump for one
+  frame; VFX keeps its own history and would read `drawn_snaps` the same way.
+- A game that draws instances from its own ECS components through `GpuScene` must read
+  `drawn_snaps` itself; there is no generic ECS mesh-instance feature yet.
+- `hand_over` copies the count with the pose, so the entity taking another's place teleports
+  when the two counts differ, and not when they happen to match.
 
 ### REND-29 Tick interpolation for 2D entities
 
