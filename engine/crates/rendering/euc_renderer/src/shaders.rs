@@ -65,16 +65,78 @@ struct Material {
     emissive: vec4<f32>,
     params: vec4<f32>,
 };
-@group(1) @binding(0) var<storage, read> transforms: array<vec4<f32>>;
-@group(1) @binding(1) var<storage, read> prev_transforms: array<vec4<f32>>;
-@group(1) @binding(2) var<storage, read> bounds: array<vec4<f32>>;
-@group(1) @binding(3) var<storage, read> instance_info: array<vec4<u32>>;
+// The per-instance columns are private to this prelude: shaders read an instance through the
+// accessors below (`instance_transform`, `prev_instance_transform`, `instance_sphere`,
+// `instance_info` and its fields, `instance_tint`, `instance_emission`), never the bindings, so
+// the scene can change how it stores an instance without touching them (REND-32).
+@group(1) @binding(0) var<storage, read> scene_transforms: array<vec4<f32>>;
+@group(1) @binding(1) var<storage, read> scene_prev_transforms: array<vec4<f32>>;
+@group(1) @binding(2) var<storage, read> scene_bounds: array<vec4<f32>>;
+@group(1) @binding(3) var<storage, read> scene_info: array<vec4<u32>>;
 @group(1) @binding(4) var<storage, read> materials: array<Material>;
 @group(1) @binding(5) var<storage, read> geometries: array<GeometryEntry>;
 @group(1) @binding(6) var<storage, read> palette: array<vec4<f32>>;
 @group(1) @binding(7) var<storage, read> prev_palette: array<vec4<f32>>;
 // Two per slot: the tint, then emission added to the material's (GpuScene::set_overrides).
-@group(1) @binding(8) var<storage, read> instance_overrides: array<vec4<f32>>;
+@group(1) @binding(8) var<storage, read> scene_overrides: array<vec4<f32>>;
+
+// An instance's world-from-model transform relative to the scene origin: three affine rows.
+struct InstanceTransform {
+    r0: vec4<f32>,
+    r1: vec4<f32>,
+    r2: vec4<f32>,
+};
+
+// The transform of the instance in `slot` this frame.
+fn instance_transform(slot: u32) -> InstanceTransform {
+    let row = slot * 3u;
+    return InstanceTransform(scene_transforms[row], scene_transforms[row + 1u], scene_transforms[row + 2u]);
+}
+
+// The transform of the instance in `slot` at the end of the previous frame.
+fn prev_instance_transform(slot: u32) -> InstanceTransform {
+    let row = slot * 3u;
+    return InstanceTransform(scene_prev_transforms[row], scene_prev_transforms[row + 1u], scene_prev_transforms[row + 2u]);
+}
+
+// The world bounding sphere of the instance in `slot`: centre from the scene origin, radius.
+fn instance_sphere(slot: u32) -> vec4<f32> {
+    return scene_bounds[slot];
+}
+
+// `[geometry, material, flags, joint palette offset or NO_SKIN]` of the instance in `slot`.
+fn instance_info(slot: u32) -> vec4<u32> {
+    return scene_info[slot];
+}
+
+fn instance_geometry(slot: u32) -> u32 {
+    return instance_info(slot).x;
+}
+
+fn instance_material(slot: u32) -> u32 {
+    return instance_info(slot).y;
+}
+
+// `FLAG_*` bits of the instance in `slot`, `FLAG_MIRRORED` included.
+fn instance_flags(slot: u32) -> u32 {
+    return instance_info(slot).z;
+}
+
+// The first joint of the instance's palette, or NO_SKIN.
+fn instance_palette(slot: u32) -> u32 {
+    return instance_info(slot).w;
+}
+
+// The instance's tint (InstanceOverrides::tint): multiplies the material's base colour and,
+// in alpha, a translucent surface's opacity.
+fn instance_tint(slot: u32) -> vec4<f32> {
+    return scene_overrides[slot * 2u];
+}
+
+// Linear radiance the instance adds to its material's emission.
+fn instance_emission(slot: u32) -> vec3<f32> {
+    return scene_overrides[slot * 2u + 1u].rgb;
+}
 
 const NO_SKIN: u32 = 0xffffffffu;
 const SLOT_MASK: u32 = 0x0fffffffu;
@@ -124,7 +186,7 @@ const MATERIAL_TRANSLUCENT: u32 = 32u;
 
 // True when the instance in `slot` is mirrored, so its counter-clockwise triangles face away.
 fn instance_mirrored(slot: u32) -> bool {
-    return (instance_info[slot].z & INSTANCE_MIRRORED) != 0u;
+    return (instance_flags(slot) & INSTANCE_MIRRORED) != 0u;
 }
 
 fn material_flags(material: u32) -> u32 {
@@ -151,23 +213,27 @@ fn affine_normal(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, n: vec3<f32>) -> v
 }
 
 fn instance_point(slot: u32, p: vec3<f32>) -> vec3<f32> {
-    return affine_point(transforms[slot * 3u], transforms[slot * 3u + 1u], transforms[slot * 3u + 2u], p);
+    let m = instance_transform(slot);
+    return affine_point(m.r0, m.r1, m.r2, p);
 }
 
 fn prev_instance_point(slot: u32, p: vec3<f32>) -> vec3<f32> {
-    return affine_point(prev_transforms[slot * 3u], prev_transforms[slot * 3u + 1u], prev_transforms[slot * 3u + 2u], p);
+    let m = prev_instance_transform(slot);
+    return affine_point(m.r0, m.r1, m.r2, p);
 }
 
 fn instance_normal(slot: u32, n: vec3<f32>) -> vec3<f32> {
-    return affine_normal(transforms[slot * 3u], transforms[slot * 3u + 1u], transforms[slot * 3u + 2u], n);
+    let m = instance_transform(slot);
+    return affine_normal(m.r0, m.r1, m.r2, n);
 }
 
 // A tangent (xyz, bitangent sign in w) to world space: xyz by the 3x3 part, and w flipped by a
 // mirroring transform so `cross(normal, tangent) * w` stays the bitangent. Zero stays zero.
 fn instance_tangent(slot: u32, t: vec4<f32>) -> vec4<f32> {
-    let r0 = transforms[slot * 3u];
-    let r1 = transforms[slot * 3u + 1u];
-    let r2 = transforms[slot * 3u + 2u];
+    let m = instance_transform(slot);
+    let r0 = m.r0;
+    let r1 = m.r1;
+    let r2 = m.r2;
     let c0 = vec3<f32>(r0.x, r1.x, r2.x);
     let c1 = vec3<f32>(r0.y, r1.y, r2.y);
     let c2 = vec3<f32>(r0.z, r1.z, r2.z);
@@ -336,7 +402,7 @@ struct VisWorldVertex {
 // result and `tangent` `instance_tangent`'s, what the raster pipelines pass to their fragments.
 fn vis_world_vertex(slot: u32, source: u32, vertex: u32) -> VisWorldVertex {
     let v = vis_vertex(source, vertex);
-    let base = instance_info[slot].w;
+    let base = instance_palette(slot);
     var local = v.position;
     var prev_local = v.position;
     var local_normal = v.normal;
@@ -496,10 +562,9 @@ struct GBufferOut {
 // interpolated, unnormalised world normal, `front` whether the pixel sees the triangle's front,
 // and the clip positions this frame's and last frame's.
 fn gbuffer_pixel(slot: u32, lod: u32, normal: vec3<f32>, front: bool, uv: vec2<f32>, cur_clip: vec4<f32>, prev_clip: vec4<f32>) -> GBufferOut {
-    let info = instance_info[slot];
-    var s = material_surface(materials[info.y], uv);
-    s.base_color = s.base_color * instance_overrides[slot * 2u].rgb;
-    s.emissive = s.emissive + instance_overrides[slot * 2u + 1u].rgb;
+    var s = material_surface(materials[instance_material(slot)], uv);
+    s.base_color = s.base_color * instance_tint(slot).rgb;
+    s.emissive = s.emissive + instance_emission(slot);
     var n = normalize(normal);
     if (!front) {
         n = -n;
@@ -562,7 +627,7 @@ fn static_vertex(instance: u32, position: vec3<f32>, normal: vec3<f32>, uv: vec2
 // triangles are dropped before raster.
 fn drop_material(out: VsOut, flags: u32) -> VsOut {
     var result = out;
-    if ((material_flags(instance_info[out.ids.x].y) & flags) != 0u) {
+    if ((material_flags(instance_material(out.ids.x)) & flags) != 0u) {
         result.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
     return result;
@@ -650,7 +715,7 @@ fn skinned_vertex(
 ) -> VsOut {
     let entry = visible[instance];
     let slot = draw_slot(entry);
-    let base = instance_info[slot].w;
+    let base = instance_palette(slot);
     var local = position;
     var prev_local = position;
     var local_normal = normal;
@@ -864,7 +929,7 @@ fn fs_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         case 9u: {
             if (ids != 0u) {
-                c = hash_color(instance_info[(ids & SLOT_MASK) - 1u].y + 1u);
+                c = hash_color(instance_material((ids & SLOT_MASK) - 1u) + 1u);
             }
         }
         case 10u: { c = heat(textureLoad(overdraw_tex, p, 0).r / 8.0); }
@@ -1504,12 +1569,12 @@ pub const TRANSLUCENT_DEFAULT_WGSL: &str = r#"
 @fragment
 fn fs_translucent_default(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let slot = in.ids.x;
-    let material = materials[instance_info[slot].y];
-    let tint = instance_overrides[slot * 2u];
+    let material = materials[instance_material(slot)];
+    let tint = instance_tint(slot);
     var s: TranslucentSurface;
     s.base_color = material.base_color.rgb * tint.rgb;
     s.opacity = material.base_color.a * tint.a;
-    s.emissive = material.emissive.rgb + instance_overrides[slot * 2u + 1u].rgb;
+    s.emissive = material.emissive.rgb + instance_emission(slot);
     s.roughness = material.params.x;
     s.metallic = material.params.y;
     var n = normalize(in.normal);

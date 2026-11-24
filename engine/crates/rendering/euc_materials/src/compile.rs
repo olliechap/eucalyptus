@@ -2254,8 +2254,10 @@ mod tests {
     use super::*;
     use crate::params::{BuiltinTexture, ParameterDecl, TextureRef};
 
-    /// The standard opaque module's hash before TERR-21 (see `other_modules_hash_as_before`).
-    const STANDARD_OPAQUE_HASH: &str = "ContentHash(4357457279617358560)";
+    /// The standard opaque module's hash (see `other_modules_hash_as_before`). REND-32 changed
+    /// it, and every module that includes `SCENE_WGSL` with it: the scene's per-instance
+    /// columns are read through accessor functions, so cooked PSO payloads are cooked again.
+    const STANDARD_OPAQUE_HASH: &str = "ContentHash(10900403765204773647)";
 
     fn options(variant: ShaderVariant) -> CompileOptions {
         CompileOptions {
@@ -2731,7 +2733,12 @@ mod tests {
     fn particle_modules_have_no_scene_group() {
         let graph = crate::standard_particle_material().graph;
         let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
-        for absent in ["@group(1)", "fn mat_gbuffer", "instance_overrides"] {
+        for absent in [
+            "@group(1)",
+            "fn mat_gbuffer",
+            "scene_overrides",
+            "instance_tint",
+        ] {
             assert!(!compiled.wgsl.contains(absent), "{absent}");
         }
         assert!(compiled.wgsl.contains(FS_PARTICLE));

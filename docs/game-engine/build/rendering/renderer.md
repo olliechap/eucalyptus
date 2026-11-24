@@ -1967,7 +1967,7 @@ Still open:
   processor that writes them from a level's static mesh objects is world partition's.
 - **No game client calls `sync` yet.** The engine has no streaming client loop; a game wires it
   as the crate docs show.
-- REND-32 (GPU memory) and REND-33 (the precision row, `bench_rebase`) as split below.
+- REND-32 and REND-34 (GPU memory) and REND-33 (the precision row, `bench_rebase`) as split below.
 - The `eucalyptus` board was not updated: its MCP server does not connect in this container.
 
 Person check:
@@ -1983,17 +1983,147 @@ benchmark, independent of both.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-10 | todo |
+| P4 | M | REND-10 | review |
 
-**Scope.** Split from REND-31. Today the GPU holds a static instance's 32-byte record and the
-160 expanded bytes the expansion pass writes for it. Accessor functions in `SCENE_WGSL`
-(transform, previous transform, bounds, info, overrides by slot) that decode a compact record
-from its cell entry, every shader site in the feature crates (renderer, geometry, materials,
-terrain render, iso, VFX; about 27) moved onto them, and the full columns indexed through a
-slot-to-full-instance table so a compact slot holds no expanded bytes. Test: GPU bytes per
-static instance; every column the accessors return equals what the expansion wrote; frames
-byte-equal to the expanded path. Changes every material module's hash: cooked PSO payloads must
-be cooked again.
+**Goal.** Every shader in the engine reads a GPU scene instance through accessor functions in
+`SCENE_WGSL`, never through the per-instance bindings, so the scene can change how it stores an
+instance without touching a feature crate. This is the first of two pieces (see Split below):
+the shaders move onto the accessors here, and REND-34 then stores a static instance as its
+32-byte record alone, read in place by the same accessors, which drops the 160 expanded bytes a
+static instance still costs on the GPU.
+
+**Read first.** Module spec: GPU scene, Data formats (the compact layout). REND-10 and REND-31
+above (their Built paragraphs). `euc_renderer/src/shaders.rs` (`SCENE_WGSL` and every shader
+in that file), `src/visbuffer.rs`, `src/scene.rs` (group 1, `instance_buffers`),
+`src/static_instance.rs` (`STATIC_EXPAND_WGSL`), `tests/static_instances.rs`. Geometry build
+spec: the Built paragraphs of GEOM-15 (instance cull), GEOM-19 (per-instance cull data),
+GEOM-23 (meshlet cull), GEOM-24 (impostor handoff) and GEOM-25 (impostor cross-fade): each
+reads instance data in its shaders. World partition: WPART-27 (the HLOD feature, which
+prepends `SCENE_WGSL`). `euc_materials/src/shader.rs` and `compile.rs` (the module hash).
+
+**Change.** `euc_renderer`: `src/shaders.rs`, `src/visbuffer.rs`, `src/scene_readback.rs`
+(new), `src/lib.rs`, `tests/scene_accessors.rs` (new), `tests/static_instances.rs`.
+`euc_geometry`: `src/culling.rs`, `src/meshlet.rs`, `src/impostor.rs`, `src/instancing.rs`,
+`src/skinning.rs`, `tests/skinning.rs`. `euc_materials`: `src/shader.rs`, `src/compile.rs`
+(the pinned module hash and a test's names). No Rust API of a feature crate changes; no
+buffer, binding number or upload changes.
+
+**API.**
+
+```wgsl
+// SCENE_WGSL: the per-instance bindings are renamed scene_transforms, scene_prev_transforms,
+// scene_bounds, scene_info and scene_overrides, and only these functions read them.
+struct InstanceTransform { r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32> };
+fn instance_transform(slot: u32) -> InstanceTransform;
+fn prev_instance_transform(slot: u32) -> InstanceTransform;
+fn instance_sphere(slot: u32) -> vec4<f32>;   // centre from the scene origin, radius
+fn instance_info(slot: u32) -> vec4<u32>;     // geometry, material, flags, palette or NO_SKIN
+fn instance_geometry(slot: u32) -> u32;
+fn instance_material(slot: u32) -> u32;
+fn instance_flags(slot: u32) -> u32;
+fn instance_palette(slot: u32) -> u32;
+fn instance_tint(slot: u32) -> vec4<f32>;
+fn instance_emission(slot: u32) -> vec3<f32>;
+// instance_point, prev_instance_point, instance_normal, instance_tangent and
+// instance_mirrored keep their signatures and read through the accessors.
+```
+
+```rust
+pub struct GpuInstance {
+    pub transform: [f32; 12], pub previous: [f32; 12], pub sphere: [f32; 4],
+    pub info: [u32; 4], pub tint: [f32; 4], pub emission: [f32; 3],
+}
+impl GpuScene {
+    pub fn read_instances(&mut self, device: &Device) -> Result<Vec<GpuInstance>, RenderError>;
+}
+```
+
+**Steps.**
+1. Add the accessors to `SCENE_WGSL` and rename its five per-instance bindings with a `scene_`
+   prefix, so a shader that still indexes a column fails to compile instead of reading the
+   wrong thing after REND-34.
+2. Move every site onto them: the renderer's own shaders (vertex placement, the G-buffer
+   pixel, material drops, the debug views, the default translucent material, the visibility
+   buffer's classify and resolve), geometry's instance cull and its occlusion pass, the meshlet
+   cull, the impostor handoff's placement fetch, the batch keys of instanced draws and
+   skinning, and the material graph's G-buffer, decal and translucent stages.
+3. `GpuScene::read_instances`: one compute dispatch of `SCENE_WGSL` with a small entry point
+   that calls each accessor for every slot and writes the results, then a blocking read. The
+   static instance tests read the GPU through it instead of the raw buffers, so they keep
+   checking what a shader sees when REND-34 changes the storage.
+
+**Tests.** `tests/scene_accessors.rs`:
+`no_shader_outside_the_scene_prelude_reads_a_column` (no source file under `engine/crates`
+other than `shaders.rs` names a per-instance binding); `the_accessors_give_what_the_scene_stored`
+(compact and full instances 100 km out, a mirrored one, flags, a material, overrides and a
+moved instance: every accessor's result equals the column bit for bit, and the flags, tint and
+emission what the CPU holds). `tests/static_instances.rs` unchanged in what it asserts, reading
+through `read_instances`. Every existing renderer, geometry and materials test, goldens
+included, passes unchanged: the pictures are byte-identical.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer -p euc_geometry -p euc_materials` and
+`cargo run -p xtask -- ci`.
+
+**Review.** No shader outside `SCENE_WGSL` names a per-instance binding. No binding, buffer,
+upload or golden changes. Every material module's hash changes (the prelude is in every
+module): cooked PSO payloads must be cooked again.
+
+**Built (review).** As above. Provisional on: nothing (REND-10 is done). Bytes per static
+instance on the GPU are unchanged by this piece: 192 (the 32-byte record and the 160 expanded
+bytes: 48 transform, 48 previous transform, 16 bounds, 16 info, 32 overrides), and 160 for a
+full instance; REND-34 is the piece that changes them. Storage buffers a stage are unchanged
+(nine in group 1; the visibility-buffer cull still binds 19). Choices made here:
+- **Split in two, the shaders first.** The outline put the accessors, the site moves and the
+  storage change in one WP. Moving 25 sites in five crates is mechanical and checkable on its
+  own (the pictures and every golden stay byte-identical, and a test keeps new sites off the
+  columns); the storage change is then confined to `euc_renderer` and reviewable as a memory
+  layout, with its own numbers. Every material module's hash changes in each piece, which
+  costs one more re-cook of PSO payloads than one WP would; none is shipped yet.
+- **Accessors return whole values (`InstanceTransform`, the info `vec4`), plus field
+  helpers.** A compact record decodes its rows together, so a call site that wants all three
+  rows asks once; a site that wants one field (`instance_material`) says so, and REND-34 can
+  read one word for it.
+- **The bindings are renamed, not hidden.** WGSL has no private module scope; a `scene_`
+  prefix makes any missed or new site fail to compile once REND-34 removes a column, and the
+  source test catches one before that.
+- **`read_instances` runs the accessors on the GPU** rather than reading buffers, so tests and
+  tools see what a shader sees whatever the storage. It needs compute and one storage buffer a
+  stage beyond the scene's; it is not on any frame path.
+- Character rendering, terrain, HLOD, VFX and iso had no site: they place instances through
+  `instance_point` and its kin, or keep their own instance data.
+
+Still open:
+- REND-34 (below): records read in place, the expansion removed, the bytes per static
+  instance measured before and after.
+- The `eucalyptus` board was not updated: its MCP server does not connect in this container.
+- Person check: every material module's hash changed (the standard opaque module's is pinned
+  again in `euc_materials`): cooked PSO payloads must be cooked again before they are used.
+- Person check: a run on real GPU hardware; the tests ran on lavapipe only. No golden is added
+  or changed.
+
+**Split.** The outline is two WPs: this one (the shaders read through accessors) and REND-34
+(the scene stores a static instance as its record alone, read in place).
+
+### REND-34 Compact static instances stored and read in place
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-32 | todo |
+
+**Scope.** Split from REND-32. The scene stores a static instance as its 32-byte record alone
+and `SCENE_WGSL`'s accessors decode it in place from its cell's entry; the expanded columns
+hold full instances only, indexed through the slot's record. Expected shape: per slot a 32-byte
+record (a compact instance's, or for a full instance its index, palette, flags, geometry and
+material), per full instance its transforms, bounds and overrides together, and the cell table
+in group 1, in fewer storage buffers a stage than today's nine; `STATIC_EXPAND_WGSL`, its
+dispatch and the CPU expansion are removed, and an origin move writes the cell table and the
+full instances only. Tests: bytes per static instance on the GPU before and after (192 today);
+every accessor through `read_instances` against the CPU's `f64` decode within an `f32` step;
+the static instance tests unchanged; frames of compact and full instances as REND-10 compared
+them; the visibility-buffer cull's storage buffer count. Changes every material module's hash
+again.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (GPU scene, static instances).
 
