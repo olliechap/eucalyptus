@@ -225,3 +225,36 @@ fn full_swap_keeps_state_and_refuses_a_bad_library() {
     eprintln!("full swap: {swap_us} us (target under 2 s)");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn names_taken_from_a_library_plugins_world_outlive_the_library() {
+    // SCRIPT-15: the world keeps its own copies of the names a library registers, so a name
+    // taken from it is still readable once the library is unloaded.
+    let _turn = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("euc_plugin_names_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = dir.join(format!("fixture_1{}", std::env::consts::DLL_SUFFIX));
+    build("1", &lib);
+    let output = Command::new(host_exe())
+        .arg("--names")
+        .arg(&lib)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{:?}\n{text}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].starts_with("v1 mapped "), "{}", lines[0]);
+    assert_unloaded(lines[0], "the unloaded v1 library");
+    assert_eq!(lines[1], "system fixture.play timed fixture.play");
+    assert!(
+        lines[2].starts_with("components [") && lines[2].contains("Score,Spin"),
+        "{}",
+        lines[2]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

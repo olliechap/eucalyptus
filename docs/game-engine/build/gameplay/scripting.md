@@ -281,7 +281,7 @@ PR may do both WPs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-13 | todo |
+| P4m | S | SCRIPT-13 | review |
 
 **Goal.** Filed by the review of PR #559 (`reviews/p3b-batch1-pr559-review.md` P4). SCRIPT-13 made
 `LoadedPlugin::plugin()` and `snapshot_names` borrow, but `GamePlugin::name` and the `World`
@@ -294,6 +294,8 @@ library name into the host when it is registered.
 unloaded.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
+**Built (review).** The world copies each name into the heap when it is registered, and the five accessors keep their `&'static str`: `euc_ecs`'s private `intern` keeps one leaked copy per distinct text, in a `Mutex<BTreeSet>`, and the registry, reflected-component, reflected-resource, snapshot-codec and system entries store that copy (`register_component`, `register_reflected`, `register_reflect`, `register_reflect_resource`, `push_system` and `add_system_between`). A library calls its own copy of `euc_ecs`, so its copies come from its own set, but they live on the heap, which an unload does not unmap; each library load adds at most one copy per name. Copying was chosen over borrowed or owned returns because those accessors, `reflected_path`, `reflected_resource_path` and `last_plan` hand names to about 25 callers across nine crates, some of which keep them, and a borrowed name would have changed every signature while the copies are bounded and paid once per name. `GamePlugin::name` now returns `&str`, borrowed from the plugin (an implementation may still return `&'static str`); this change went in with SCRIPT-14's commit. Tests: `names_taken_from_a_library_plugins_world_outlive_the_library` (`tests/plugin_reload.rs`: the example host takes the system name, its timing name and every component name from v1's world, unloads v1, checks it is unmapped on Linux, then prints them; it fails with the copy disabled) and `euc_ecs`'s `registered_names_are_the_worlds_own_copies`. Not covered, being outside the five accessors: `reflected_info` and `reflected_resource_info` return the library's `&'static TypeInfo`, `SystemDesc::reads`/`writes` and the system anchors stay library slices, and query access names come from `type_name` in the library.
 
 ### SCRIPT-16 Migrations across a dylib fixture crate
 

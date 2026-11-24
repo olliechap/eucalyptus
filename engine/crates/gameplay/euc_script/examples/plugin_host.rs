@@ -14,10 +14,13 @@
 //! replaces the world, so the load unwinds with LATE's code still in the caller's world: the
 //! library must be leaked, not unloaded, and the world must keep running. Then a host that
 //! loaded V1 is dropped before its world, which must keep running too.
+//!
+//! With `--names V1` (SCRIPT-15) the host takes the names V1 registered from the world, unloads
+//! V1 and then prints the names, which must still be readable.
 
 use std::path::{Path, PathBuf};
 
-use euc_ecs::{World, WorldDesc};
+use euc_ecs::{ComponentId, World, WorldDesc};
 use euc_platform::DynLib;
 use euc_script::ScriptHost;
 
@@ -114,6 +117,26 @@ fn setup_panics(late: &Path, v1: &Path) {
     println!("dropped");
 }
 
+/// Names taken from a library plugin's world, read after the library is unloaded (SCRIPT-15).
+fn names(v1: &Path) {
+    let mut host = ScriptHost::new();
+    host.set_world_setup(|| World::new(WorldDesc::default()));
+    let mut world = World::new(WorldDesc::default());
+    host.load_plugin(v1, &mut world).expect("load v1");
+    world.run_schedule();
+    let system: &'static str = world.system_names().next().expect("a system");
+    let timed: &'static str = world.system_timings()[0].0;
+    let components: Vec<&'static str> = (0..u16::MAX)
+        .map_while(|id| world.component_name(ComponentId(id)))
+        .collect();
+    host.unload_plugin(&mut world).expect("unload");
+    drop(world);
+    println!("v1 mapped {}", mapped(v1));
+    // Were these still pointers into V1, they would read unmapped memory here.
+    println!("system {system} timed {timed}");
+    println!("components [{}]", components.join(","));
+}
+
 fn main() {
     let paths: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     if let [flag, late, v1] = paths.as_slice()
@@ -126,10 +149,15 @@ fn main() {
     {
         return setup_panics(late, v1);
     }
+    if let [flag, v1] = paths.as_slice()
+        && flag.as_os_str() == "--names"
+    {
+        return names(v1);
+    }
     let [v1, v2, bad] = paths.as_slice() else {
         eprintln!(
             "usage: plugin_host V1 V2 BAD | plugin_host --first-load LATE V1 \
-             | plugin_host --setup-panics LATE V1"
+             | plugin_host --setup-panics LATE V1 | plugin_host --names V1"
         );
         std::process::exit(2);
     };
