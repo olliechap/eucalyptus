@@ -361,7 +361,10 @@ fn the_shadow_fades_with_the_proxy_and_a_release_does_not_pop() {
     assert_eq!(after.2, 0, "every content cell was released");
     assert!((after.3 - 1.0).abs() < 1e-6, "the proxy is fully in");
     let lowest = samples.iter().map(|s| s.4).min().unwrap();
-    eprintln!("{} samples over the release, the fewest {lowest} texels", samples.len());
+    eprintln!(
+        "{} samples over the release, the fewest {lowest} texels",
+        samples.len()
+    );
     for (tick, alpha, cells, drawn, texels) in &samples {
         assert!(
             *texels as f32 >= before.min(after.4) as f32 * 0.95,
