@@ -2392,7 +2392,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-12 | in_progress |
+| P4 | S | TERR-12 | review |
 
 **Goal.** Split from TERR-20. Measure the two editor rows of the module spec's Performance budgets
 (brush stroke apply, radius 50 m on a 513² hero tile, ≤ 8 ms; region re-cook after a stroke, one
@@ -2449,11 +2449,45 @@ the tiles before and after, not from the brush).
 
 **Spec.** Performance budgets (editor rows); What to build 16.
 
+**Built (review).** As the Steps above. Measured with `--release` on a 4-core container (not
+reference hardware), on `forest::forest_hero_document` (new: the 3 × 3 forest with its centre a
+513² hero tile, its road and foliage):
+- `bench_brush_stroke` (a 32-dab raise, radius 50 m, along 40 m): median 18.5 ms, **over** the
+  8 ms row and its 16 ms limit; `bench_brush_dab` (one dab): 1.4 ms; `bench_brush_paint`: 64 ms.
+- `bench_region_recook`: 475 ms for the 9 tiles and 9 foliage lists one stroke on the hero tile
+  makes stale, within the 1 s row.
+- A small stroke of each op on the hero tile keeps under 2% of its 1.8 MB in the undo history (a
+  first hole cut keeps nothing but that the tile had no holes); before, each kept the whole tile.
+
+Provisional on: TERR-12, TERR-20, TERR-23, TERR-25 (review). Choices made here:
+- **Patches from comparing the tiles, not from the brush.** The rectangle is every sample whose
+  height bits or any layer weight differ, and the hole flags separately, so erosion, smoothing at
+  tile edges and the cook's edge rules can never leave a changed value outside it. The compare
+  costs a pass over each changed tile (part of the 1.4 ms a dab).
+- **The whole tile when the shape changes** (a paint that adds a layer to the tile) or when the
+  rectangle is over half the tile; a hole list made or emptied keeps the prior list whole (often
+  empty). Undo stays exact by construction; the tests walk five strokes back and forward bit for
+  bit.
+- **What a stroke is.** The row says "brush stroke apply (radius 50 m)"; a stroke here is 32 dabs
+  over 40 m, a typical drag, timed over `TerrainDocument::apply` (validation, dabs, the compare
+  and the undo). The single-dab bench shows the per-sample cost an interactive brush pays per
+  frame. The rows now name the benchmarks; `budgets-sync --write` added their two baseline rows
+  (empty samples) to `verify/baselines/reference/euc_terrain.json`.
+- **Re-cook without VT.** The virtual texture is not built; its invalidation is the render side's.
+
+Still open:
+- The stroke row is over budget. Each dab walks every sample of its square footprint in `f64`
+  with a smoothstep; a paint dab renormalises every layer per sample. Faster kernels (one pass over
+  a stroke's footprint, `f32` weights, skipping zero-weight samples) are a follow-up, unfiled.
+- Person check: the benchmarks on reference hardware, and their baseline rows (protected path,
+  qa-lead).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
 ### TERR-27 Editor: scatter rule preview
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-12 | in_progress |
+| P4 | S | TERR-12 | review |
 
 **Goal.** Split from TERR-20. `foliage.rule_preview`: the instances a scatter rule would place in
 a region, as data and debug lines, without changing the document, so a person or an agent can
@@ -2506,6 +2540,29 @@ more than 16 cells is refused. The tool on a session: counts and instances as th
 **Review.** The preview is the cook's own result, not an approximation.
 
 **Spec.** Agent surface; What to build 19.
+
+**Built (review).** As the Steps above, in `src/preview.rs`. On the 2 × 2 forest, over a 100 m
+square across its four cells: a sparse new rule keeps 4,840 instances, adds 16 and removes 31
+(other types lose room to it); tripling the first rule's density adds 45 and removes 235; removing
+the second rule removes 8 and adds 38. Each side equals what a document with the change cooks,
+type by type.
+
+Provisional on: TERR-12 and TERR-08 (review). Choices made here:
+- **Both sides are the cook's own lists**, from the caller's cooked ground, so a preview shows
+  what thinning does to other rules too, which is what tuning a rule needs to see. An instance is
+  kept when the same type, quantised offset, rotation, scale and flags are in both lists.
+- **At most 16 leaf cells** a preview: each is cooked twice with the scatter's full reach.
+- **A tool of its own, `terrain_foliage_preview`**, beside the other `terrain_foliage_*` tools
+  (the spec's `foliage.rule_preview` predates the `terrain_*` namespace), `world.read` because it
+  changes nothing. The rule is JSON in the tool's schema; no rule asset format is added.
+- **Lines have no colour** (`DebugDraw`), so the shape tells changes apart. The spec's heatmap
+  image is not built (TERR-24 captures debug images).
+- The tool catalogue (`euc_engine_mcp_client/catalogue.json`) is regenerated for the new tool,
+  outside the terrain crates.
+
+Still open:
+- Person check: the tool's description and rule schema, read as an agent would.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 ### TERR-13 v2: mesh shaders, virtual foliage, deformation
 

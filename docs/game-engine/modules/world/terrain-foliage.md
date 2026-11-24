@@ -235,12 +235,16 @@ asset pipeline's `StepRunner`, not a `Processor` registered in the asset pipelin
 cooks a world's terrain yet); far tiles are cooked from the sources as authored, without the
 roads, as `cook_far` is; the layer table is in no key, because no cooked payload reads it.
 
+Editor benches and undo patches (TERR-26, review): undo of a stroke or an erosion keeps, per tile, only the rectangle of samples whose height or weight changed and the hole flags it changed (taken by comparing the tile before and after), or the whole tile when its layer list changed or the change covers most of it; `TerrainDocument::undo_bytes` reports what the history holds. A small stroke on a 513² hero tile keeps under 2% of its 1.8 MB. `tests/bench_editor.rs` names the two editor rows on `forest::forest_hero_document` (3 × 3 forest cells, the centre a hero tile): `bench_brush_stroke` (a 32-dab raise, radius 50 m) 18.5 ms, over the 8 ms row; `bench_brush_dab` (one dab) 1.4 ms; `bench_brush_paint` 64 ms; `bench_region_recook` (9 tiles and 9 foliage lists after one stroke) 475 ms, within 1 s. Optimised build on a 4-core container, not reference hardware.
+
+Scatter rule preview (TERR-27, review): `TerrainDocument::preview_rule` cooks the leaf cells a rectangle touches (at most 16) from the caller's cooked ground twice, with the rules as they are and with a `RuleChange` (add, replace or remove a rule), and lists every instance in the rectangle as kept, added or removed, with counts by type; the document is not changed. Other rules' instances that make or lose room show too, since both sides are the cook's own lists. `draw_rule_preview` draws them (+ added, x removed, a tick kept). The tool is `terrain_foliage_preview` (`world.read`), with the rule as JSON (type, density, seed, slope, altitude, layer and spline curves, noise); the spec's `foliage.rule_preview` heatmap image is not built.
+
 **Still to do.** Everything else: far heightfields drawn (they stream and sample, but the render
 feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
 them from assets), compressed layer maps, the virtual texture, ground-cover meshes from cooked geometry assets and their LODs, the collider export with its
-per-quad physics materials, captured debug images (TERR-24), an agent tool for erosion, the brush and re-cook benches (TERR-26) and the scatter rule preview (TERR-27). For drawing: hero-detail tiles at their own density, the drawn debug
+per-quad physics materials, captured debug images (TERR-24), an agent tool for erosion, and brush kernels fast enough for the 8 ms stroke row (TERR-26 measured a 32-dab stroke at 18.5 ms). For drawing: hero-detail tiles at their own density, the drawn debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
 re-cook.
