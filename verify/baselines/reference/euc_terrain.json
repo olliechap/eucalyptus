@@ -53,6 +53,32 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/world/terrain-foliage.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_terrain::bench_brush_stroke",
+      "metric": "Brush stroke apply (radius 50 m, 513² hero tile)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.008,
+      "hard_limit": 0.016,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/world/terrain-foliage.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_terrain::bench_region_recook",
+      "metric": "Region re-cook after stroke (one cell, incl. VT invalidation)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.0,
+      "hard_limit": 3.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/world/terrain-foliage.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

@@ -704,8 +704,8 @@ Console baseline, 4K output with upscaling from 1440p internal unless stated.
 | GPU memory (tile pool + VT cache + instance buffers) | ≤ 1.2 GB | 1.6 GB | renderer budget report |
 | CPU memory (`MemTag::Terrain`, resident) | ≤ 300 MB | 450 MB | memory report |
 | Visible persistent foliage instances | 2M at target cost | — | `foliage.instances_visible` |
-| Brush stroke apply (radius 50 m, 513² hero tile) | ≤ 8 ms | 16 ms | editor bench |
-| Region re-cook after stroke (one cell, incl. VT invalidation) | ≤ 1 s | 3 s | editor bench |
+| Brush stroke apply (radius 50 m, 513² hero tile) | ≤ 8 ms | 16 ms | `bench_brush_stroke`: `TerrainDocument::apply` of a 32-dab stroke on the hero tile of `forest_hero_document`; `bench_brush_dab` one dab, `bench_brush_paint` a paint stroke (TERR-26) |
+| Region re-cook after stroke (one cell, incl. VT invalidation) | ≤ 1 s | 3 s | `bench_region_recook`: `TerrainDocument::recook` after one stroke on the hero tile (9 tiles and 9 foliage lists; VT invalidation is the render side's and not in it; TERR-26) |
 
 Engine context: README §2.3 gives a 16 ms GPU frame at 60 fps; terrain + foliage together
 (excluding shadows) target ≤ 3.7 ms, hard 6.3 ms, in the worst-case dense forest view.

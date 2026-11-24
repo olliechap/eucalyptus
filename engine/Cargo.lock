@@ -2046,6 +2046,7 @@ dependencies = [
  "euc_nav",
  "euc_nav_build",
  "euc_terrain",
+ "euc_verify_harness",
  "euc_world",
  "euc_world_cook",
  "ron",
