@@ -32,6 +32,8 @@ euc_geometry_build = { workspace = true }
 euc_geometry_format = { workspace = true }
 # PNG goldens and FLIP.
 euc_verify = { workspace = true }
+# Lighting's shadow maps the proxies cast into (WPART-31).
+euc_lighting = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

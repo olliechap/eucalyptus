@@ -47,8 +47,8 @@ mod statics;
 
 pub use feature::{HlodFeature, HlodFeatureCounters, HLOD_DRAW, HLOD_PASS, HLOD_SHADOWS};
 pub use proxies::{
-    interpolate_opacity, HlodAssets, HlodDrawCounters, HlodProxies, NoHlodAssets, ProxyMesh,
-    ProxySubmesh,
+    drawn_opacity, interpolate_opacity, HlodAssets, HlodDrawCounters, HlodProxies, NoHlodAssets,
+    ProxyMesh, ProxySubmesh,
 };
 pub use statics::{
     static_cell_frame, StaticAssets, StaticCounters, StaticMeshesKind, WorldStatics,
