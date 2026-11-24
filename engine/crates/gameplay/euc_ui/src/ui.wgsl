@@ -1,7 +1,8 @@
 // UI quads: one instance per draw command, drawn in list order with alpha blending.
 // Every colour is straight-alpha sRGB, as in the draw list. Shapes and their coverage follow
 // `raster.rs`: a pixel's centre is shaded, signed-distance boxes, discs and arcs get one pixel
-// of anti-aliasing, glyphs and images are read nearest, glyph shadows sum a tent of taps.
+// of anti-aliasing, glyphs and images are read nearest, glyph shadows sum a tent of taps, and
+// distance-field glyphs are read bilinearly by hand.
 
 struct Globals {
     // Target size in pixels.
@@ -196,6 +197,47 @@ fn shadow_coverage(rect: vec4<f32>, uv: vec4<f32>, blur: f32, p: vec2<f32>) -> f
     return sum / (norm * norm);
 }
 
+// One texel of a distance-field glyph, clamped into its texel box `uv`.
+fn field_texel(uv: vec4<f32>, i: i32, j: i32) -> vec4<f32> {
+    let x0 = i32(uv.x);
+    let y0 = i32(uv.y);
+    let x = clamp(i, x0, x0 + i32(uv.z) - 1);
+    let y = clamp(j, y0, y0 + i32(uv.w) - 1);
+    return textureLoad(page, vec2<i32>(x, y), 0);
+}
+
+// `draw::field_coverage`: the field read bilinearly by hand, then the median's outline with one
+// pixel of anti-aliasing, or with `blur` the true distance under a Gaussian edge.
+fn field_coverage(rect: vec4<f32>, uv: vec4<f32>, range: f32, blur: f32, p: vec2<f32>) -> f32 {
+    if rect.z <= 0.0 || rect.w <= 0.0 || uv.z < 1.0 || uv.w < 1.0 {
+        return 0.0;
+    }
+    let u = uv.x + (p.x - rect.x) / rect.z * uv.z - 0.5;
+    let v = uv.y + (p.y - rect.y) / rect.w * uv.w - 0.5;
+    let fu = floor(u);
+    let fv = floor(v);
+    let tu = u - fu;
+    let tv = v - fv;
+    let i = i32(fu);
+    let j = i32(fv);
+    let a = field_texel(uv, i, j);
+    let b = field_texel(uv, i + 1, j);
+    let c = field_texel(uv, i, j + 1);
+    let d = field_texel(uv, i + 1, j + 1);
+    let top = a + (b - a) * tu;
+    let bottom = c + (d - c) * tu;
+    let t = top + (bottom - top) * tv;
+    let scale = rect.z / uv.z;
+    if blur <= 0.0 {
+        let m = max(min(t.x, t.y), min(max(t.x, t.y), t.z));
+        let dist = (m - 0.5) * range * scale;
+        return clamp(dist + 0.5, 0.0, 1.0);
+    }
+    let dist = (t.w - 0.5) * range * scale;
+    let k = 0.70710677 / max(blur * 0.5, 0.5);
+    return clamp(0.5 + 0.5 * erf_poly(dist * k), 0.0, 1.0);
+}
+
 // `draw::arc_distance`: the signed distance to an arc band with round ends.
 fn arc_distance(d: vec2<f32>, radius: f32, width: f32, frame: vec4<f32>, full: bool) -> f32 {
     let half_width = width * 0.5;
@@ -313,6 +355,10 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         }
         case 9u: {
             let c = box_shadow_coverage(in.a, in.params.y, in.params.z, p);
+            out = vec4<f32>(in.color.rgb, in.color.a * c);
+        }
+        case 11u: {
+            let c = field_coverage(in.a, in.b, in.params.y, in.params.z, p);
             out = vec4<f32>(in.color.rgb, in.color.a * c);
         }
         default: {}

@@ -86,6 +86,9 @@ const CUBIC_TOLERANCE: f64 = 0.05;
 /// Most quadratic pieces one cubic is split into.
 const CUBIC_PIECES: u32 = 16;
 
+/// A texel this near an edge, in texels, has a change of fill among its neighbours.
+const CRACK_DISTANCE: f64 = 0.35;
+
 /// A neighbour differing by more than this, in texels, in two channels is a clash.
 const CLASH_THRESHOLD: f64 = 1.001;
 
@@ -593,8 +596,9 @@ impl Field {
     }
 }
 
-/// The non-zero winding of `segs` at each texel centre of row `y`, from crossings of the row.
-fn row_fill(monotone: &[Seg], y: f64, width: u32, out: &mut Vec<bool>) {
+/// Where the row at height `y` crosses `monotone` edges, with each edge's direction there (1
+/// going down). An end counts on the edge whose upper end it is, so a vertex counts once.
+fn crossings(monotone: &[Seg], y: f64) -> Vec<(f64, i32)> {
     let mut crossings: Vec<(f64, i32)> = Vec::new();
     for seg in monotone {
         let (a, b) = (seg.start(), seg.end());
@@ -624,6 +628,22 @@ fn row_fill(monotone: &[Seg], y: f64, width: u32, out: &mut Vec<bool>) {
         };
         crossings.push((x, dir));
     }
+    crossings
+}
+
+/// The non-zero fill at `p`: the winding of the edges crossing the ray to its right.
+fn filled(monotone: &[Seg], p: P) -> bool {
+    crossings(monotone, p.1)
+        .iter()
+        .filter(|(x, _)| *x > p.0)
+        .map(|(_, d)| d)
+        .sum::<i32>()
+        != 0
+}
+
+/// The non-zero fill at each texel centre of row `y`.
+fn row_fill(monotone: &[Seg], y: f64, width: u32, out: &mut Vec<bool>) {
+    let crossings = crossings(monotone, y);
     out.clear();
     for i in 0..width {
         let cx = f64::from(i) + 0.5;
@@ -634,6 +654,143 @@ fn row_fill(monotone: &[Seg], y: f64, width: u32, out: &mut Vec<bool>) {
             .sum();
         out.push(winding != 0);
     }
+}
+
+/// How far either side of an edge its two sides are looked at, in texels.
+const SIDE_STEP: f64 = 1e-3;
+
+/// Samples along an edge per texel of its length, when looking for stretches inside the fill.
+const SIDE_SAMPLES_PER_TEXEL: f64 = 2.0;
+
+/// The fill on either side of the point of `seg` at `t`: `(left, right)` of its direction.
+fn sides(monotone: &[Seg], seg: &Seg, t: f64) -> (bool, bool) {
+    let p = seg.point(t);
+    let d = normalize(seg.direction(t));
+    let n = (-d.1 * SIDE_STEP, d.0 * SIDE_STEP);
+    (filled(monotone, add(p, n)), filled(monotone, sub(p, n)))
+}
+
+fn reversed(seg: Seg) -> Seg {
+    match seg {
+        Seg::Line(a, b) => Seg::Line(b, a),
+        Seg::Quad(a, c, b) => Seg::Quad(b, c, a),
+    }
+}
+
+/// The outline of the fill when edges lie inside it (overlapping or self-crossing contours) or
+/// run the other way round from the rest: each edge keeps only its stretches on the outline,
+/// found by sampling and refined by bisection, each turned so the fill is on its left, and the
+/// stretches are chained end to start into new contours. `Ok(None)` when every edge is on the
+/// outline with the fill on one same side; `Err` when the stretches do not close.
+fn outline_of_fill(contours: &[Vec<Seg>], monotone: &[Seg]) -> Result<Option<Vec<Vec<Seg>>>, ()> {
+    // Each sample: 0 off the outline, 1 with the fill on its left, 2 on its right.
+    let state = |seg: &Seg, t: f64| match sides(monotone, seg, t) {
+        (true, false) => 1u8,
+        (false, true) => 2,
+        _ => 0,
+    };
+    let mut pieces: Vec<Seg> = Vec::new();
+    let mut seen = [false; 3];
+    let mut split = false;
+    for seg in contours.iter().flatten() {
+        let b = seg.bounds();
+        let size = (b[2] - b[0]).max(b[3] - b[1]);
+        let n = ((size * SIDE_SAMPLES_PER_TEXEL).ceil() as usize).clamp(4, 256);
+        let at = |k: usize| (k as f64 + 0.5) / n as f64;
+        let marks: Vec<u8> = (0..n).map(|k| state(seg, at(k))).collect();
+        for m in &marks {
+            seen[usize::from(*m)] = true;
+        }
+        let keep = |piece: Seg, m: u8, out: &mut Vec<Seg>| match m {
+            1 => out.push(piece),
+            2 => out.push(reversed(piece)),
+            _ => {}
+        };
+        if marks.iter().all(|m| *m == marks[0]) {
+            keep(*seg, marks[0], &mut pieces);
+            continue;
+        }
+        split = true;
+        // Where the state changes between samples, by bisection.
+        let edge = |k: usize| {
+            let (mut lo, mut hi) = (at(k), at(k + 1));
+            let want = marks[k];
+            for _ in 0..50 {
+                let mid = 0.5 * (lo + hi);
+                if mid <= lo || mid >= hi {
+                    break;
+                }
+                if state(seg, mid) == want {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            0.5 * (lo + hi)
+        };
+        let mut t0 = 0.0;
+        for k in 0..n - 1 {
+            if marks[k] != marks[k + 1] {
+                let t = edge(k);
+                keep(seg.piece(t0, t), marks[k], &mut pieces);
+                t0 = t;
+            }
+        }
+        keep(seg.piece(t0, 1.0), marks[n - 1], &mut pieces);
+    }
+    // Every edge on the outline with the fill on one same side: the contours stand.
+    if !split && !seen[0] && !(seen[1] && seen[2]) {
+        return Ok(None);
+    }
+    // Chain: each piece's end meets the start of exactly one other.
+    const MEET: f64 = 1e-3;
+    let mut used = vec![false; pieces.len()];
+    let mut out = Vec::new();
+    for first in 0..pieces.len() {
+        if used[first] {
+            continue;
+        }
+        used[first] = true;
+        let mut contour = vec![pieces[first]];
+        loop {
+            let end = contour.last().map(Seg::end).unwrap_or_default();
+            let start = pieces[first].start();
+            let next = (0..pieces.len())
+                .filter(|k| !used[*k])
+                .map(|k| (len(sub(pieces[k].start(), end)), k))
+                .filter(|(d, _)| *d < MEET)
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let closes = len(sub(start, end));
+            match next {
+                Some((d, k)) if d <= closes || closes >= MEET => {
+                    used[k] = true;
+                    // Join exactly, so corners are measured on one point.
+                    let joined = match pieces[k] {
+                        Seg::Line(_, b) => Seg::Line(end, b),
+                        Seg::Quad(_, c, b) => Seg::Quad(end, c, b),
+                    };
+                    contour.push(joined);
+                }
+                _ if closes < MEET => {
+                    if let Some(Seg::Line(_, b) | Seg::Quad(_, _, b)) = contour.first_mut() {
+                        let _ = b;
+                    }
+                    let first_seg = contour[0];
+                    contour[0] = match first_seg {
+                        Seg::Line(_, b) => Seg::Line(end, b),
+                        Seg::Quad(_, c, b) => Seg::Quad(end, c, b),
+                    };
+                    break;
+                }
+                _ => return Err(()),
+            }
+        }
+        contour.retain(|s| len(sub(s.end(), s.start())) > 1e-9);
+        if !contour.is_empty() {
+            out.push(contour);
+        }
+    }
+    Ok(Some(out))
 }
 
 /// Edges split where y turns, so each is monotonic in y.
@@ -672,7 +829,20 @@ fn box_distance(b: &[f64; 4], p: P) -> f64 {
 /// `(i + 0.5, j + 0.5)` in the shape's coordinates. Distances are not clamped: the range is
 /// chosen when the field is stored ([`Field::to_rgba8`]).
 pub fn generate(shape: &Shape, width: u32, height: u32) -> Field {
-    let contours = shape.closed();
+    let original = shape.closed();
+    let all: Vec<Seg> = original.iter().flatten().copied().collect();
+    let fill_edges = monotone(&all);
+    // Edges inside the fill (overlaps, self-crossings) would draw false edges: keep the
+    // outline of the fill only.
+    let mut suspect = 0;
+    let contours = match outline_of_fill(&original, &fill_edges) {
+        Ok(Some(outline)) => outline,
+        Ok(None) => original,
+        Err(()) => {
+            suspect += 1;
+            original
+        }
+    };
     let mut edges: Vec<Edge> = Vec::new();
     for contour in &contours {
         for (seg, color) in color_contour(contour) {
@@ -683,8 +853,6 @@ pub fn generate(shape: &Shape, width: u32, height: u32) -> Field {
             });
         }
     }
-    let all: Vec<Seg> = contours.iter().flatten().copied().collect();
-    let fill_edges = monotone(&all);
 
     let count = (width * height) as usize;
     let mut texels = vec![[0.0f64; 4]; count];
@@ -753,7 +921,6 @@ pub fn generate(shape: &Shape, width: u32, height: u32) -> Field {
             }
         }
     }
-    let mut suspect = 0;
     for (t, fill) in texels.iter_mut().zip(&fills) {
         let m = median(t[0], t[1], t[2]);
         if (m > 0.0) != *fill && m != 0.0 {
@@ -768,11 +935,13 @@ pub fn generate(shape: &Shape, width: u32, height: u32) -> Field {
             t[3] = -t[3];
         }
     }
-    // An edge the field draws where the fill does not change: overlapping contours.
+    // An edge where the fill does not change: overlapping contours. A real edge this near a
+    // texel centre always has the other side among its eight neighbours. The median is not
+    // asked, since near a concave corner it is rightly nearer than any edge.
     for j in 0..height {
         for i in 0..width {
             let t = texels[(j * width + i) as usize];
-            if median(t[0], t[1], t[2]).abs() >= 0.5 {
+            if t[3].abs() >= CRACK_DISTANCE {
                 continue;
             }
             let here = fills[(j * width + i) as usize];
@@ -1040,11 +1209,31 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_contours_are_flagged() {
+    fn overlapping_contours_draw_the_outline_of_their_union() {
+        // Two squares overlapping in x 8..14, y 4..12.
         let mut shape = Shape::new();
         square(&mut shape, 2.0, 2.0, 14.0, 14.0, true);
         square(&mut shape, 8.0, 4.0, 20.0, 12.0, true);
-        assert!(generate(&shape, 24, 16).suspect > 0);
+        let field = generate(&shape, 24, 16);
+        assert_eq!(field.suspect, 0);
+        // In the overlap the nearest outline is the corner at (14, 12), 4.3 texels away;
+        // the squares' own edges at x = 8 and x = 14 lie inside the union and are dropped.
+        let near = len(sub((11.5, 8.5), (14.0, 12.0)));
+        let t = field.texels[(8 * 24 + 11) as usize];
+        assert!((f64::from(t[3]) - near).abs() < 1e-3, "alpha {}", t[3]);
+        // The median measures to the concave corner's extended edges, 2.5 texels away.
+        assert!(f64::from(field.median(11, 8)) >= 2.5 - 1e-3);
+        // A contour crossing itself: a bow tie of two triangles filled by the non-zero rule.
+        let mut bow = Shape::new();
+        bow.move_to((2.0, 2.0));
+        bow.line_to((22.0, 14.0));
+        bow.line_to((22.0, 2.0));
+        bow.line_to((2.0, 14.0));
+        bow.close();
+        let field = generate(&bow, 24, 16);
+        assert_eq!(field.suspect, 0);
+        assert!(field.median(3, 8) > 0.0 && field.median(20, 8) > 0.0);
+        assert!(field.median(12, 3) < 0.0 && field.median(12, 12) < 0.0);
     }
 
     #[test]

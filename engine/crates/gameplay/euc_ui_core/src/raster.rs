@@ -5,7 +5,8 @@
 //! nearest. A GPU render feature should match it to within a few levels per channel.
 
 use crate::draw::{
-    arc_distance, arc_frame, box_shadow_area, box_shadow_coverage, line_area, line_distance,
+    arc_distance, arc_frame, box_shadow_area, box_shadow_coverage, field_coverage, line_area,
+    line_distance,
     shadow_area, shadow_coverage, turned_area, turned_sample, DrawCmd, DrawList, ImageStore,
 };
 use crate::geom::{Color, Rect};
@@ -111,6 +112,24 @@ impl Canvas {
                         let v = uv.y + (y - rect.y) / rect.h * uv.h;
                         let c = page.coverage(u.max(0.0) as u32, v.max(0.0) as u32);
                         (*color, f32::from(c) / 255.0)
+                    });
+                }
+                DrawCmd::FieldGlyph {
+                    rect,
+                    page,
+                    uv,
+                    color,
+                    range,
+                    blur,
+                } => {
+                    let Some(page) = atlas.pages().get(usize::from(*page)) else {
+                        continue;
+                    };
+                    self.fill(*rect, clip, |x, y| {
+                        let c = field_coverage(*rect, *uv, *range, *blur, x, y, |u, v| {
+                            page.texel(u, v)
+                        });
+                        (*color, c)
                     });
                 }
                 DrawCmd::GlyphShadow {

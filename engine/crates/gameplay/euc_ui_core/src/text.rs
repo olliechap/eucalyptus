@@ -1,8 +1,11 @@
 //! Text: font loading with a fallback chain, shaping and glyph rasterisation through swash
 //! (wrapped here and nowhere else), greedy word wrap, and a glyph atlas.
 //!
-//! Glyphs are hinted alpha bitmaps rasterised at the drawn pixel size. Distance-field glyphs
-//! (`ui.msdf.min_px`), BiDi and complex-script line breaking are not built yet.
+//! Small glyphs are hinted alpha bitmaps rasterised at the drawn pixel size. Text at or above
+//! `ui.msdf.min_px` (or whose style asks for it, [`TextRendering`]) is drawn from distance-field
+//! glyphs (UI-10): each glyph's MTSDF ([`crate::field`]) is made once from its outline at
+//! [`FIELD_EM_PX`] and serves every size and scale. BiDi and complex-script line breaking are
+//! not built yet.
 //!
 //! Each font knows its family, full name and weight from its own name and OS/2 tables, so a
 //! style's `font-family` and `font-weight` pick a font with [`TextSystem::find_font`]. The
@@ -24,7 +27,8 @@ use swash::text::cluster::Whitespace;
 use swash::zeno::Format;
 use swash::{CacheKey, FontRef, StringId};
 
-use crate::style::TextAlign;
+use crate::field::{generate, Shape};
+use crate::style::{TextAlign, TextRendering};
 use crate::UiError;
 
 /// A loaded font, in fallback order.
@@ -158,11 +162,13 @@ pub struct AtlasGlyph {
     pub top: i32,
 }
 
-/// One R8 coverage page.
+/// One atlas page: R8 coverage, or RGBA8 distance fields ([`AtlasPage::channels`]).
 #[derive(Clone, Debug)]
 pub struct AtlasPage {
     pub size: u32,
+    /// `size * size * channels` bytes, row by row.
     pub pixels: Vec<u8>,
+    channels: u32,
     shelves: Vec<(u32, u32, u32)>,
     revision: u64,
     /// The boxes written lately, with the revision of each, so a renderer can upload only
@@ -176,15 +182,21 @@ pub struct AtlasPage {
 const PAGE_CHANGES: usize = 64;
 
 impl AtlasPage {
-    fn new(size: u32) -> Self {
+    fn new(size: u32, channels: u32) -> Self {
         Self {
             size,
-            pixels: vec![0; (size * size) as usize],
+            pixels: vec![0; (size * size * channels) as usize],
+            channels,
             shelves: Vec::new(),
             revision: 0,
             changes: Vec::new(),
             forgotten: 0,
         }
+    }
+
+    /// Bytes a texel: 1 for a coverage page (R8), 4 for a distance-field page (RGBA8).
+    pub fn channels(&self) -> u32 {
+        self.channels
     }
 
     /// The atlas revision at which this page's pixels last changed. A renderer uploads the
@@ -221,12 +233,13 @@ impl AtlasPage {
         union.or(Some(full))
     }
 
-    /// The texels of box `[x, y, w, h]`, row by row.
+    /// The texels of box `[x, y, w, h]`, row by row, [`Self::channels`] bytes each.
     pub fn region_pixels(&self, [x, y, w, h]: [u32; 4]) -> Vec<u8> {
-        let mut out = Vec::with_capacity((w * h) as usize);
+        let c = self.channels as usize;
+        let mut out = Vec::with_capacity((w * h) as usize * c);
         for row in y..y + h {
-            let at = (row * self.size + x) as usize;
-            out.extend_from_slice(&self.pixels[at..at + w as usize]);
+            let at = (row * self.size + x) as usize * c;
+            out.extend_from_slice(&self.pixels[at..at + w as usize * c]);
         }
         out
     }
@@ -249,12 +262,25 @@ impl AtlasPage {
         Some((0, y))
     }
 
-    /// Coverage at a texel; outside the page reads 0.
+    /// Coverage at a texel (the first channel); outside the page reads 0.
     pub fn coverage(&self, x: u32, y: u32) -> u8 {
         if x >= self.size || y >= self.size {
             return 0;
         }
-        self.pixels[(y * self.size + x) as usize]
+        self.pixels[((y * self.size + x) * self.channels) as usize]
+    }
+
+    /// A texel's channels, the missing ones 0; outside the page reads 0 (far outside).
+    pub fn texel(&self, x: u32, y: u32) -> [u8; 4] {
+        if x >= self.size || y >= self.size {
+            return [0; 4];
+        }
+        let at = ((y * self.size + x) * self.channels) as usize;
+        let mut out = [0; 4];
+        for (c, v) in out.iter_mut().enumerate().take(self.channels as usize) {
+            *v = self.pixels[at + c];
+        }
+        out
     }
 }
 
@@ -271,8 +297,18 @@ pub struct GlyphAtlas {
 
 /// Atlas page edge in texels.
 pub const ATLAS_PAGE: u32 = 1024;
-/// Pages kept before the atlas is cleared and refilled.
+/// Pages of each kind (coverage, field) kept before the atlas is cleared and refilled.
 const ATLAS_PAGES: usize = 4;
+
+/// The em size, in pixels, a glyph's distance field is made at. One field serves every size.
+pub const FIELD_EM_PX: f32 = 48.0;
+/// The distances a field's bytes cover, in field texels: `FIELD_RANGE / 2` each side of the
+/// outline. Field glyphs carry that much padding, which text shadows blur into.
+pub const FIELD_RANGE: f32 = 12.0;
+/// The atlas key size of a glyph's field (coverage keys are quarter pixels, at least 4).
+const FIELD_KEY: u32 = u32::MAX;
+/// The default `ui.msdf.min_px`.
+pub const FIELD_MIN_PX: f32 = 24.0;
 
 impl GlyphAtlas {
     pub fn pages(&self) -> &[AtlasPage] {
@@ -287,31 +323,37 @@ impl GlyphAtlas {
         self.revision
     }
 
-    fn insert(&mut self, w: u32, h: u32, data: &[u8]) -> Option<(u16, u32, u32)> {
+    /// Places a `w` by `h` box of `channels`-byte texels on a page of that kind.
+    fn insert(&mut self, channels: u32, w: u32, h: u32, data: &[u8]) -> Option<(u16, u32, u32)> {
         let mut spot = None;
         for (i, page) in self.pages.iter_mut().enumerate() {
+            if page.channels != channels {
+                continue;
+            }
             if let Some((x, y)) = page.alloc(w, h) {
                 spot = Some((i, x, y));
                 break;
             }
         }
         if spot.is_none() {
-            if self.pages.len() >= ATLAS_PAGES {
+            let of_kind = self.pages.iter().filter(|p| p.channels == channels).count();
+            if of_kind >= ATLAS_PAGES {
                 self.pages.clear();
                 self.glyphs.clear();
                 self.generation += 1;
             }
-            let mut page = AtlasPage::new(ATLAS_PAGE);
+            let mut page = AtlasPage::new(ATLAS_PAGE, channels);
             let (x, y) = page.alloc(w, h)?;
             self.pages.push(page);
             spot = Some((self.pages.len() - 1, x, y));
         }
         let (i, x, y) = spot?;
         let page = &mut self.pages[i];
-        for row in 0..h {
-            let src = &data[(row * w) as usize..((row + 1) * w) as usize];
-            let at = ((y + row) * page.size + x) as usize;
-            page.pixels[at..at + w as usize].copy_from_slice(src);
+        let row_bytes = (w * channels) as usize;
+        for row in 0..h as usize {
+            let src = &data[row * row_bytes..(row + 1) * row_bytes];
+            let at = ((y as usize + row) * page.size as usize + x as usize) * channels as usize;
+            page.pixels[at..at + row_bytes].copy_from_slice(src);
         }
         self.revision += 1;
         page.revision = self.revision;
@@ -335,6 +377,8 @@ pub struct TextSystem {
     atlas: GlyphAtlas,
     missing: BTreeSet<char>,
     shaped: u64,
+    /// `ui.msdf.min_px`: `auto` text at or above it draws from distance fields.
+    field_min_px: f32,
 }
 
 /// Layouts kept before the cache is emptied.
@@ -365,6 +409,7 @@ impl TextSystem {
             atlas: GlyphAtlas::default(),
             missing: BTreeSet::new(),
             shaped: 0,
+            field_min_px: FIELD_MIN_PX,
         }
     }
 
@@ -853,6 +898,135 @@ impl TextSystem {
         entry
     }
 
+    /// `ui.msdf.min_px`: text drawn at or above this many pixels with `text-rendering: auto`
+    /// uses distance-field glyphs. Clamped to 1 and above.
+    pub fn set_field_min_px(&mut self, px: f32) {
+        self.field_min_px = if px.is_finite() {
+            px.max(1.0)
+        } else {
+            FIELD_MIN_PX
+        };
+    }
+
+    pub fn field_min_px(&self) -> f32 {
+        self.field_min_px
+    }
+
+    /// Whether glyphs of `font` drawn at `size_px` come from distance fields: always for
+    /// [`TextRendering::Geometric`], never for [`TextRendering::Hinted`] or a bitmap font, and
+    /// at or above `ui.msdf.min_px` for [`TextRendering::Auto`].
+    pub fn uses_field(&self, font: FontId, size_px: f32, rendering: TextRendering) -> bool {
+        if usize::from(font.0) >= self.fonts.len() {
+            return false;
+        }
+        match rendering {
+            TextRendering::Geometric => true,
+            TextRendering::Hinted => false,
+            TextRendering::Auto => size_px >= self.field_min_px,
+        }
+    }
+
+    /// The atlas entry of a glyph's distance field, made on first use: an RGBA8 MTSDF at
+    /// [`FIELD_EM_PX`], [`FIELD_RANGE`] texels of distance with half of it as padding. `left`
+    /// and `top` are in field texels at that em size; drawn at `size` pixels, the glyph's box
+    /// is the entry scaled by `size / FIELD_EM_PX` from the pen.
+    ///
+    /// `None` for glyphs with no ink, bitmap fonts, and outlines whose contours overlap (the
+    /// generator does not resolve them; such glyphs draw from coverage bitmaps).
+    pub fn field_glyph(&mut self, font: FontId, id: u16) -> Option<AtlasGlyph> {
+        if usize::from(font.0) >= self.fonts.len() {
+            return None;
+        }
+        let key = (font, id, FIELD_KEY);
+        if let Some(found) = self.atlas.glyphs.get(&key) {
+            return *found;
+        }
+        let entry = self.make_field(font, id);
+        self.atlas.glyphs.insert(key, entry);
+        entry
+    }
+
+    /// The outline of a glyph at [`FIELD_EM_PX`], unhinted, as a [`Shape`] in field texels,
+    /// with the field's box: `(shape, left, top, width, height)`.
+    fn field_shape(&mut self, font: FontId, id: u16) -> Option<(Shape, i32, i32, u32, u32)> {
+        let font_data = self.fonts.get(usize::from(font.0))?;
+        let mut scaler = self
+            .scale
+            .builder(font_data.as_ref())
+            .size(FIELD_EM_PX)
+            .hint(false)
+            .build();
+        let outline = scaler.scale_outline(id)?;
+        let points = outline.points();
+        if points.is_empty() {
+            return None;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in points {
+            x0 = x0.min(p.x);
+            y0 = y0.min(p.y);
+            x1 = x1.max(p.x);
+            y1 = y1.max(p.y);
+        }
+        let pad = (FIELD_RANGE * 0.5).ceil();
+        let left = x0.floor() - pad;
+        let top = y1.ceil() + pad;
+        let w = x1.ceil() + pad - left;
+        let h = top - (y0.floor() - pad);
+        if !(w >= 1.0 && h >= 1.0 && w < ATLAS_PAGE as f32 && h < ATLAS_PAGE as f32) {
+            return None;
+        }
+        // Outline points are y up from the baseline; the field's texels are y down from `top`.
+        let at = |p: &swash::zeno::Point| (f64::from(p.x - left), f64::from(top - p.y));
+        let mut shape = Shape::new();
+        let mut i = 0;
+        for verb in outline.verbs() {
+            use swash::zeno::Verb;
+            let need = match verb {
+                Verb::MoveTo | Verb::LineTo => 1,
+                Verb::QuadTo => 2,
+                Verb::CurveTo => 3,
+                Verb::Close => 0,
+            };
+            if i + need > points.len() {
+                return None;
+            }
+            match verb {
+                Verb::MoveTo => shape.move_to(at(&points[i])),
+                Verb::LineTo => shape.line_to(at(&points[i])),
+                Verb::QuadTo => shape.quad_to(at(&points[i]), at(&points[i + 1])),
+                Verb::CurveTo => {
+                    shape.cubic_to(at(&points[i]), at(&points[i + 1]), at(&points[i + 2]))
+                }
+                Verb::Close => shape.close(),
+            }
+            i += need;
+        }
+        if shape.is_empty() {
+            return None;
+        }
+        Some((shape, left as i32, top as i32, w as u32, h as u32))
+    }
+
+    fn make_field(&mut self, font: FontId, id: u16) -> Option<AtlasGlyph> {
+        let (shape, left, top, w, h) = self.field_shape(font, id)?;
+        let field = generate(&shape, w, h);
+        if field.suspect > 0 {
+            return None;
+        }
+        let data = field.to_rgba8(f64::from(FIELD_RANGE));
+        let (page, x, y) = self.atlas.insert(4, w, h, &data)?;
+        Some(AtlasGlyph {
+            page,
+            x,
+            y,
+            w,
+            h,
+            left,
+            top,
+        })
+    }
+
     fn rasterize_bitmap(&mut self, font: FontId, cell: u16, scale: u32) -> Option<AtlasGlyph> {
         let face = self.bitmap(font)?;
         if u32::from(cell) >= face.cells {
@@ -868,7 +1042,7 @@ impl TextSystem {
         if data.iter().all(|c| *c == 0) {
             return None;
         }
-        let (page, x, y) = self.atlas.insert(w, h, &data)?;
+        let (page, x, y) = self.atlas.insert(1, w, h, &data)?;
         Some(AtlasGlyph {
             page,
             x,
@@ -896,7 +1070,7 @@ impl TextSystem {
         if w == 0 || h == 0 || image.data.len() < (w * h) as usize {
             return None;
         }
-        let (page, x, y) = self.atlas.insert(w, h, &image.data)?;
+        let (page, x, y) = self.atlas.insert(1, w, h, &image.data)?;
         Some(AtlasGlyph {
             page,
             x,
@@ -912,6 +1086,8 @@ impl TextSystem {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::draw::field_coverage;
+    use crate::geom::Rect;
 
     /// The engine's UI font, under `engine/content/fonts/`.
     pub(crate) fn font_path() -> std::path::PathBuf {
@@ -922,6 +1098,153 @@ pub(crate) mod tests {
         let mut text = TextSystem::new();
         text.load_font(&font_path()).expect("engine font");
         text
+    }
+
+    /// The glyphs of a string in the engine font.
+    fn glyph_ids(text: &mut TextSystem, s: &str) -> Vec<(FontId, u16)> {
+        let layout = text.layout(s, 20.0, None, TextAlign::Start);
+        layout.lines[0]
+            .glyphs
+            .iter()
+            .map(|g| (g.font, g.id))
+            .collect()
+    }
+
+    const FIELD_SAMPLE: &str = "AaBgHkMQRSWx@&8%ilj";
+
+    /// Draws each glyph from its field at `size` and compares it, pixel by pixel, with swash's
+    /// unhinted coverage of the outline at that size. Returns the mean error over pixels
+    /// either one inks, and the worst.
+    fn field_error(text: &mut TextSystem, size: f32) -> (f32, f32) {
+        let ids = glyph_ids(text, FIELD_SAMPLE);
+        let (mut sum, mut n, mut worst) = (0.0f32, 0u32, 0.0f32);
+        for (font, id) in ids {
+            let entry = text.field_glyph(font, id).expect("every Latin glyph has a field");
+            let mut scaler = text
+                .scale
+                .builder(text.fonts[usize::from(font.0)].as_ref())
+                .size(size)
+                .hint(false)
+                .build();
+            let image = Render::new(&[Source::Outline])
+                .format(Format::Alpha)
+                .render(&mut scaler, id)
+                .expect("ink");
+            let (iw, ih) = (image.placement.width as i32, image.placement.height as i32);
+            let (il, it) = (image.placement.left, image.placement.top);
+            let reference = |x: i32, y: i32| {
+                let (i, j) = (x - il, y + it);
+                if i < 0 || j < 0 || i >= iw || j >= ih {
+                    0.0
+                } else {
+                    f32::from(image.data[(j * iw + i) as usize]) / 255.0
+                }
+            };
+            let k = size / FIELD_EM_PX;
+            let rect = Rect::new(
+                entry.left as f32 * k,
+                -entry.top as f32 * k,
+                entry.w as f32 * k,
+                entry.h as f32 * k,
+            );
+            let uv = Rect::new(
+                entry.x as f32,
+                entry.y as f32,
+                entry.w as f32,
+                entry.h as f32,
+            );
+            let page = &text.atlas().pages()[usize::from(entry.page)];
+            for y in rect.y.floor() as i32..rect.bottom().ceil() as i32 {
+                for x in rect.x.floor() as i32..rect.right().ceil() as i32 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let field = if rect.contains(px, py) {
+                        field_coverage(rect, uv, FIELD_RANGE, 0.0, px, py, |u, v| {
+                            page.texel(u, v)
+                        })
+                    } else {
+                        0.0
+                    };
+                    let want = reference(x, y);
+                    if field > 0.0 || want > 0.0 {
+                        let e = (field - want).abs();
+                        sum += e;
+                        n += 1;
+                        worst = worst.max(e);
+                    }
+                }
+            }
+        }
+        (sum / n.max(1) as f32, worst)
+    }
+
+    #[test]
+    fn field_glyphs_match_the_outline_at_every_size() {
+        let mut text = text_system();
+        for size in [24.0, 48.0, 96.0, 200.0] {
+            let (mean, worst) = field_error(&mut text, size);
+            eprintln!("{size} px: mean {mean:.4}, worst {worst:.3}");
+            assert!(mean < 0.04, "{size} px: mean error {mean}");
+            // Edges near a junction move by up to a few tenths of a pixel at 200 px; a hole or a
+            // stray blot would be near 1.
+            assert!(worst < 0.65, "{size} px: a stray pixel, error {worst}");
+        }
+        // One field per glyph serves every size.
+        let fields = text
+            .atlas()
+            .pages()
+            .iter()
+            .filter(|p| p.channels() == 4)
+            .count();
+        assert_eq!(fields, 1);
+    }
+
+    #[test]
+    fn field_bytes_do_not_depend_on_the_order_glyphs_are_made_in() {
+        let mut a = text_system();
+        let mut b = text_system();
+        let ids = glyph_ids(&mut a, FIELD_SAMPLE);
+        for (font, id) in &ids {
+            a.field_glyph(*font, *id);
+        }
+        for (font, id) in ids.iter().rev() {
+            b.field_glyph(*font, *id);
+        }
+        for (font, id) in &ids {
+            let (ea, eb) = (
+                a.field_glyph(*font, *id).unwrap(),
+                b.field_glyph(*font, *id).unwrap(),
+            );
+            assert_eq!((ea.w, ea.h, ea.left, ea.top), (eb.w, eb.h, eb.left, eb.top));
+            let pa = a.atlas().pages()[usize::from(ea.page)].region_pixels([ea.x, ea.y, ea.w, ea.h]);
+            let pb = b.atlas().pages()[usize::from(eb.page)].region_pixels([eb.x, eb.y, eb.w, eb.h]);
+            assert_eq!(pa, pb, "glyph {id}");
+            assert_eq!(pa.len(), (ea.w * ea.h * 4) as usize);
+        }
+    }
+
+    #[test]
+    fn the_threshold_and_text_rendering_pick_fields() {
+        let mut text = text_system();
+        let font = FontId(0);
+        assert!(!text.uses_field(font, 23.0, TextRendering::Auto));
+        assert!(text.uses_field(font, 24.0, TextRendering::Auto));
+        assert!(text.uses_field(font, 8.0, TextRendering::Geometric));
+        assert!(!text.uses_field(font, 96.0, TextRendering::Hinted));
+        text.set_field_min_px(40.0);
+        assert!(!text.uses_field(font, 24.0, TextRendering::Auto));
+        let cell = vec![0u8; 8 * 8 * 4];
+        let desc = BitmapFontDesc {
+            glyph_w: 8,
+            glyph_h: 8,
+            columns: 1,
+            first_char: 'A',
+            map: Vec::new(),
+        };
+        let pixel = text.add_bitmap_font("pixel", desc, &cell).unwrap();
+        assert!(!text.uses_field(pixel, 64.0, TextRendering::Geometric));
+        assert_eq!(text.field_glyph(pixel, 0), None);
+        let space = glyph_ids(&mut text, "a b")[1];
+        assert_eq!(text.field_glyph(space.0, space.1), None, "no ink");
     }
 
     #[test]

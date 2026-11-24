@@ -35,12 +35,12 @@ pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use style::{
     Align, BoxShadow, Display, Easing, FlexDirection, Justify, Length, States, Style,
-    StyleDiagnostic, StyleSheet, StyleTarget, TextAlign, TextShadow, Track, Transition,
+    StyleDiagnostic, StyleSheet, StyleTarget, TextAlign, TextRendering, TextShadow, Track, Transition,
     TransitionProperty, DEFAULT_THEME,
 };
 pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,
-    TextSystem, ATLAS_PAGE,
+    TextSystem, ATLAS_PAGE, FIELD_EM_PX, FIELD_MIN_PX, FIELD_RANGE,
 };
 pub use tree::{
     nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput, UiNodeId,
