@@ -1,7 +1,7 @@
 //! Kinematic queries over cell grids for 2D games: what a cell value means ([`CellClass`], the
 //! game's table), grids of cell values from an image channel or a tile layer ([`CellGrid`]),
 //! and a [`CollisionWorld`] that keeps them in chunks beside solid oriented boxes
-//! ([`Blocker`]) and answers `move_circle`, `raycast`, `line_of_sight`, `class_at` and
+//! ([`Blocker`]) and convex polygons ([`ConvexBlocker`]) and answers `move_circle`, `raycast`, `line_of_sight`, `class_at` and
 //! `path_cost`.
 //!
 //! World space is metres, x right and y down; cell rows grow down. Queries run on the fixed
@@ -18,7 +18,8 @@ use std::collections::BTreeMap;
 use euc_math::Vec2;
 use serde::{Deserialize, Serialize};
 
-use crate::{TileLayer, TileSet, TilemapError};
+use crate::convex::Convex;
+use crate::{ConvexBlocker, TileLayer, TileSet, TilemapError};
 
 /// The gap `move_circle` leaves between a circle and what it was pushed out of, in metres.
 const SKIN: f32 = 1e-4;
@@ -243,7 +244,7 @@ struct Slot {
     generation: u32,
     used: bool,
     /// `None` for a blocker that is in use but inert: one with a value that is not finite.
-    shape: Option<Shape>,
+    shape: Option<Piece>,
     /// Where the index keeps it; `None` while it has no shape.
     span: Option<Span>,
 }
@@ -338,7 +339,7 @@ impl CollisionWorld {
     /// the box at every rotation, and a bad centre or size gives a blocker that is kept (its id
     /// stays valid) but blocks nothing, since no box is the closed answer to it.
     pub fn add_blocker(&mut self, blocker: Blocker) -> BlockerId {
-        let shape = Shape::of(blocker);
+        let shape = Shape::of(blocker).map(Piece::Box);
         debug_assert!(
             [
                 blocker.center.x,
@@ -354,7 +355,7 @@ impl CollisionWorld {
         self.insert_blocker(shape)
     }
 
-    fn insert_blocker(&mut self, shape: Option<Shape>) -> BlockerId {
+    fn insert_blocker(&mut self, shape: Option<Piece>) -> BlockerId {
         let index = match self.blockers.iter().position(|slot| !slot.used) {
             Some(index) => index,
             None => {
@@ -405,7 +406,22 @@ impl CollisionWorld {
             .all(|v| v.is_finite()),
             "move_blocker: every value must be finite: {blocker:?}"
         );
-        self.place(id.index, Shape::of(blocker));
+        self.place(id.index, Shape::of(blocker).map(Piece::Box));
+        true
+    }
+
+    /// Adds a solid convex polygon. It shares the slots, index and tie rules of the boxes.
+    pub fn add_convex(&mut self, blocker: ConvexBlocker) -> BlockerId {
+        self.insert_blocker(Some(Piece::Convex(Convex::of(&blocker))))
+    }
+
+    /// Replaces a blocker's shape with a convex polygon, keeping its id; false when the id is
+    /// stale. A slot holds whichever shape it was given last, box or polygon.
+    pub fn move_convex(&mut self, id: BlockerId, blocker: ConvexBlocker) -> bool {
+        if !self.is_live(id) {
+            return false;
+        }
+        self.place(id.index, Some(Piece::Convex(Convex::of(&blocker))));
         true
     }
 
@@ -416,7 +432,7 @@ impl CollisionWorld {
     }
 
     /// Gives a slot a new shape, moving its index entries.
-    fn place(&mut self, slot: u32, shape: Option<Shape>) {
+    fn place(&mut self, slot: u32, shape: Option<Piece>) {
         match self.blockers[slot as usize].span.take() {
             Some(Span::Wide) => remove_sorted(&mut self.index.wide, slot),
             Some(Span::Buckets(lo, hi)) => {
@@ -470,17 +486,13 @@ impl CollisionWorld {
 
     /// The buckets a shape's bounds cover, padded by 1% of a cell so a contact or hit on a
     /// bucket edge finds the shape from either side.
-    fn span_of(&self, shape: &Shape) -> Span {
-        let h = shape.blocker.half_extents;
-        let reach = Vec2::new(
-            shape.u.x.abs() * h.x + shape.v.x.abs() * h.y,
-            shape.u.y.abs() * h.x + shape.v.y.abs() * h.y,
-        ) + Vec2::splat(self.cell_size * 0.01);
-        let c = shape.blocker.center;
-        let (lo, hi) = (self.bucket_at(c - reach), self.bucket_at(c + reach));
+    fn span_of(&self, piece: &Piece) -> Span {
+        let (lo, hi) = piece.bounds(self.cell_size * 0.01);
+        let finite = [lo.x, lo.y, hi.x, hi.y].iter().all(|v| v.is_finite());
+        let (lo, hi) = (self.bucket_at(lo), self.bucket_at(hi));
         let count =
             (i64::from(hi.0) - i64::from(lo.0) + 1) * (i64::from(hi.1) - i64::from(lo.1) + 1);
-        if !(reach.x.is_finite() && reach.y.is_finite()) || count > MAX_BUCKETS_PER_BLOCKER {
+        if !finite || count > MAX_BUCKETS_PER_BLOCKER {
             Span::Wide
         } else {
             Span::Buckets(lo, hi)
@@ -489,7 +501,7 @@ impl CollisionWorld {
 
     /// Calls `f` once for every blocker whose bounds may meet the box `lo..=hi`, wide ones
     /// first. The order is not slot order; `f` breaks ties by slot.
-    fn near(&self, lo: Vec2, hi: Vec2, mut f: impl FnMut(u32, &Shape)) {
+    fn near(&self, lo: Vec2, hi: Vec2, mut f: impl FnMut(u32, &Piece)) {
         for &slot in &self.index.wide {
             if let Some(shape) = &self.blockers[slot as usize].shape {
                 f(slot, shape);
@@ -524,7 +536,7 @@ impl CollisionWorld {
     /// Calls `f` for every blocker in the buckets a ray from `origin` along the unit `d` crosses,
     /// nearest bucket first, until a bucket starts past the distance `f` last returned (the
     /// nearest hit so far, or the ray's limit). A blocker may be offered more than once.
-    fn along(&self, origin: Vec2, d: Vec2, limit: f32, mut f: impl FnMut(u32, &Shape) -> f32) {
+    fn along(&self, origin: Vec2, d: Vec2, limit: f32, mut f: impl FnMut(u32, &Piece) -> f32) {
         let mut stop = limit;
         for &slot in &self.index.wide {
             if let Some(shape) = &self.blockers[slot as usize].shape {
@@ -660,11 +672,7 @@ impl CollisionWorld {
         let cost = self.class(cell).path_cost?;
         let center = self.cell_center(cell);
         let mut covered = false;
-        self.near(center, center, |_, shape| {
-            let local = shape.local(center);
-            covered |= local.x.abs() <= shape.blocker.half_extents.x
-                && local.y.abs() <= shape.blocker.half_extents.y;
-        });
+        self.near(center, center, |_, piece| covered |= piece.covers(center));
         (!covered).then_some(cost)
     }
 
@@ -742,7 +750,7 @@ impl CollisionWorld {
         // the same distance wins only over a later slot, as a scan in slot order gives.
         let mut best: Option<(RayHit, Option<u32>)> = cells.map(|hit| (hit, None));
         self.along(origin, d, limit, |slot, shape| {
-            if shape.blocker.blocks_rays
+            if shape.blocks_rays()
                 && let Some(hit) = shape.ray(origin, d)
                 && hit.distance <= limit
                 && best.is_none_or(|(b, from)| {
@@ -921,6 +929,64 @@ impl CollisionWorld {
             },
             u: Vec2::new(1.0, 0.0),
             v: Vec2::new(0.0, 1.0),
+        }
+    }
+}
+
+/// What a blocker slot holds: an oriented box or a convex polygon.
+#[derive(Clone, Copy, Debug)]
+enum Piece {
+    Box(Shape),
+    Convex(Convex),
+}
+
+impl Piece {
+    fn blocks_rays(&self) -> bool {
+        match self {
+            Piece::Box(shape) => shape.blocker.blocks_rays,
+            Piece::Convex(convex) => convex.blocks_rays,
+        }
+    }
+
+    /// The bounds, grown by `pad` on every side.
+    fn bounds(&self, pad: f32) -> (Vec2, Vec2) {
+        match self {
+            Piece::Box(shape) => {
+                let h = shape.blocker.half_extents;
+                let reach = Vec2::new(
+                    shape.u.x.abs() * h.x + shape.v.x.abs() * h.y,
+                    shape.u.y.abs() * h.x + shape.v.y.abs() * h.y,
+                ) + Vec2::splat(pad);
+                let c = shape.blocker.center;
+                (c - reach, c + reach)
+            }
+            Piece::Convex(convex) => convex.bounds(pad),
+        }
+    }
+
+    /// Whether the piece holds `p`, edges included.
+    fn covers(&self, p: Vec2) -> bool {
+        match self {
+            Piece::Box(shape) => {
+                let local = shape.local(p);
+                local.x.abs() <= shape.blocker.half_extents.x
+                    && local.y.abs() <= shape.blocker.half_extents.y
+            }
+            Piece::Convex(convex) => convex.covers(p),
+        }
+    }
+
+    fn push(&self, pos: Vec2, radius: f32) -> Option<(Vec2, f32)> {
+        match self {
+            Piece::Box(shape) => shape.push(pos, radius),
+            Piece::Convex(convex) => convex.push(pos, radius),
+        }
+    }
+
+    fn ray(&self, origin: Vec2, d: Vec2) -> Option<RayHit> {
+        match self {
+            Piece::Box(shape) => shape.ray(origin, d),
+            Piece::Convex(convex) => convex.ray(origin, d),
         }
     }
 }
@@ -1634,6 +1700,47 @@ mod tests {
         for _ in 0..20 {
             ids.push(world.add_blocker(random(&mut rng)));
         }
+        // Convex polygons (TILE-02): some new, some the exact square of a box so they tie, and
+        // slots changing kind both ways.
+        let convex = |rng: &mut Rng| {
+            let k = rng.range_u32(3..9) as usize;
+            let center = Vec2::new(rng.f32() * 84.0 - 10.0, rng.f32() * 84.0 - 10.0);
+            let r = 0.2 + rng.f32() * 3.0;
+            let base = rng.f32() * 6.3;
+            let points: Vec<Vec2> = (0..k)
+                .map(|i| {
+                    let a = base + (i as f32 + rng.f32() * 0.5) * std::f32::consts::TAU / k as f32;
+                    center + Vec2::new(euc_math::det::cos(a), euc_math::det::sin(a)) * r
+                })
+                .collect();
+            ConvexBlocker::new(&points, rng.chance(0.7)).unwrap()
+        };
+        for _ in 0..40 {
+            if rng.chance(0.2) {
+                let b = random(&mut rng);
+                let h = b.half_extents;
+                ids.push(world.add_blocker(Blocker { angle: 0.0, ..b }));
+                let square = [
+                    b.center - h,
+                    b.center + Vec2::new(h.x, -h.y),
+                    b.center + h,
+                    b.center + Vec2::new(-h.x, h.y),
+                ];
+                ids.push(world.add_convex(ConvexBlocker::new(&square, b.blocks_rays).unwrap()));
+            } else {
+                ids.push(world.add_convex(convex(&mut rng)));
+            }
+        }
+        for _ in 0..20 {
+            let id = ids[rng.range_u32(0..ids.len() as u32) as usize];
+            if rng.chance(0.5) {
+                let c = convex(&mut rng);
+                world.move_convex(id, c);
+            } else {
+                let b = random(&mut rng);
+                world.move_blocker(id, b);
+            }
+        }
         (world, ids)
     }
 
@@ -1789,7 +1896,7 @@ mod tests {
         };
         assert!(Shape::of(nan).is_none());
         let mut world = walled();
-        let id = world.insert_blocker(Shape::of(nan));
+        let id = world.insert_blocker(Shape::of(nan).map(Piece::Box));
         let moved = world.move_circle(Vec2::new(2.0, 2.0), 0.3, Vec2::new(1.0, 0.0));
         assert!(!moved.blocked);
         assert_eq!(
@@ -1809,5 +1916,204 @@ mod tests {
         // `add_blocker` asserts on one in debug builds.
         let added = std::panic::catch_unwind(move || walled().add_blocker(nan));
         assert_eq!(added.is_err(), cfg!(debug_assertions));
+    }
+
+    fn convex(points: &[(f32, f32)], blocks_rays: bool) -> ConvexBlocker {
+        let points: Vec<Vec2> = points.iter().map(|&(x, y)| Vec2::new(x, y)).collect();
+        ConvexBlocker::new(&points, blocks_rays).unwrap()
+    }
+
+    #[test]
+    fn convex_blocker_rejects_bad_polygons() {
+        let p = |points: &[(f32, f32)]| {
+            let points: Vec<Vec2> = points.iter().map(|&(x, y)| Vec2::new(x, y)).collect();
+            ConvexBlocker::new(&points, true)
+        };
+        assert!(p(&[(0.0, 0.0), (1.0, 0.0)]).is_err());
+        assert!(p(&[(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)]).is_err());
+        assert!(
+            p(&[(0.0, 0.0), (2.0, 0.0), (1.0, 0.5), (1.0, 2.0)]).is_err(),
+            "dented"
+        );
+        assert!(p(&[(0.0, 0.0), (f32::INFINITY, 0.0), (0.0, 1.0)]).is_err());
+        assert!(p(&[(0.0, 0.0); 9]).is_err());
+        // A pentagram turns the same way at every point but goes round twice.
+        let star: Vec<(f32, f32)> = (0..5)
+            .map(|i| {
+                let a = i as f32 * 2.0 * std::f32::consts::TAU / 5.0;
+                (euc_math::det::cos(a), euc_math::det::sin(a))
+            })
+            .collect();
+        assert!(p(&star).is_err());
+        // Either winding, with a repeated and a collinear point dropped.
+        let square = p(&[
+            (0.0, 0.0),
+            (0.0, 1.0),
+            (0.0, 1.0),
+            (1.0, 1.0),
+            (1.0, 0.5),
+            (1.0, 0.0),
+        ])
+        .unwrap();
+        assert_eq!(square.points().len(), 4);
+        assert!(crate::convex::twice_area(square.points()) > 0.0);
+    }
+
+    #[test]
+    fn move_circle_slides_along_a_convex_slope() {
+        let mut world =
+            CollisionWorld::single(classes(), 1.0, CellGrid::filled(20, 20, OPEN), WALL);
+        // A ramp from (2, 10) up to (12, 5): its top face runs at about -26.6 degrees.
+        world.add_convex(convex(&[(2.0, 10.0), (12.0, 5.0), (12.0, 10.0)], true));
+        let start = Vec2::new(6.0, 4.0);
+        let mut pos = start;
+        let mut normal = None;
+        for _ in 0..40 {
+            let moved = world.move_circle(pos, 0.4, Vec2::new(0.0, 0.2));
+            pos = moved.pos;
+            normal = moved.normal.or(normal);
+        }
+        // It ends resting on the face, pushed along it toward lower ground, never inside.
+        let n = normal.expect("touched the slope");
+        let face = Vec2::new(-5.0, -10.0) * (1.0 / 125f32.sqrt());
+        assert!((n - face).length() < 1e-4, "{n:?}");
+        let on_face = (pos - Vec2::new(2.0, 10.0)).dot(face);
+        assert!((on_face - 0.4).abs() < 1e-2, "{on_face}");
+        assert!(pos.x < start.x, "slid down the slope: {pos:?}");
+        // A move into the side stops at the vertical face.
+        let moved = world.move_circle(Vec2::new(14.0, 8.0), 0.5, Vec2::new(-3.0, 0.0));
+        assert!(
+            moved.blocked && (moved.pos.x - 12.5).abs() < 1e-3,
+            "{moved:?}"
+        );
+        assert_eq!(moved.normal, Some(Vec2::new(1.0, 0.0)));
+    }
+
+    #[test]
+    fn raycast_hits_a_convex_blocker_with_its_face_normal() {
+        let mut world =
+            CollisionWorld::single(classes(), 1.0, CellGrid::filled(20, 20, OPEN), WALL);
+        world.add_convex(convex(
+            &[(5.0, 5.0), (8.0, 2.0), (11.0, 5.0), (8.0, 8.0)],
+            true,
+        ));
+        let hit = world
+            .raycast(Vec2::new(1.0, 5.0), Vec2::new(1.0, 0.0), 30.0)
+            .unwrap();
+        assert!((hit.distance - 4.0).abs() < 1e-5, "{hit:?}");
+        // The left corner: either face it touches gives a normal facing back at the ray.
+        assert!(hit.normal.x < 0.0);
+        let hit = world
+            .raycast(Vec2::new(4.0, 2.0), Vec2::new(1.0, 1.0), 30.0)
+            .unwrap();
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((hit.normal - Vec2::new(-s, -s)).length() < 1e-5, "{hit:?}");
+        assert!((hit.point - Vec2::new(6.0, 4.0)).length() < 1e-4, "{hit:?}");
+        // From inside: a hit at 0 facing back along the ray.
+        let inside = world
+            .raycast(Vec2::new(8.0, 5.0), Vec2::new(0.0, 1.0), 30.0)
+            .unwrap();
+        assert_eq!(
+            (inside.distance, inside.normal),
+            (0.0, Vec2::new(0.0, -1.0))
+        );
+        assert_eq!(
+            world.raycast(Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0), 15.0),
+            None
+        );
+        // One that does not block rays stops moves only.
+        let mut glass =
+            CollisionWorld::single(classes(), 1.0, CellGrid::filled(20, 20, OPEN), WALL);
+        glass.add_convex(convex(
+            &[(5.0, 5.0), (8.0, 2.0), (11.0, 5.0), (8.0, 8.0)],
+            false,
+        ));
+        assert!(glass.line_of_sight(Vec2::new(1.0, 5.0), Vec2::new(15.0, 5.0)));
+        assert!(
+            glass
+                .move_circle(Vec2::new(3.0, 5.0), 0.5, Vec2::new(3.0, 0.0))
+                .blocked
+        );
+    }
+
+    #[test]
+    fn path_cost_skips_cells_under_convex_blockers() {
+        let mut world =
+            CollisionWorld::single(classes(), 1.0, CellGrid::filled(10, 10, OPEN), WALL);
+        // A triangle over the centres of (2, 2), (3, 2) and (2, 3) but not (3, 3).
+        let id = world.add_convex(convex(&[(2.0, 2.0), (4.0, 2.0), (2.0, 4.0)], true));
+        assert_eq!(world.path_cost((2, 2)), None);
+        assert_eq!(
+            world.path_cost((3, 2)),
+            None,
+            "a centre on the edge is covered"
+        );
+        assert_eq!(world.path_cost((2, 3)), None);
+        assert_eq!(world.path_cost((3, 3)), Some(1.0));
+        // Moving the slot to a box keeps the id and changes what it covers.
+        assert!(world.move_blocker(
+            id,
+            Blocker {
+                center: Vec2::new(3.5, 3.5),
+                half_extents: Vec2::new(0.5, 0.5),
+                angle: 0.0,
+                blocks_rays: true,
+            }
+        ));
+        assert_eq!(world.path_cost((2, 2)), Some(1.0));
+        assert_eq!(world.path_cost((3, 3)), None);
+        assert!(world.move_convex(id, convex(&[(2.0, 2.0), (4.0, 2.0), (2.0, 4.0)], true)));
+        assert_eq!(world.path_cost((3, 3)), Some(1.0));
+        assert!(world.remove_blocker(id));
+        assert!(!world.move_convex(id, convex(&[(2.0, 2.0), (4.0, 2.0), (2.0, 4.0)], true)));
+        assert_eq!(world.path_cost((2, 2)), Some(1.0));
+    }
+
+    #[test]
+    fn a_square_convex_blocker_matches_the_box() {
+        use euc_math::{Rng, StreamId};
+        let ground =
+            || CollisionWorld::single(classes(), 1.0, CellGrid::filled(24, 24, OPEN), WALL);
+        let (mut boxed, mut poly) = (ground(), ground());
+        boxed.add_blocker(Blocker {
+            center: Vec2::new(12.0, 12.0),
+            half_extents: Vec2::new(3.0, 2.0),
+            angle: 0.0,
+            blocks_rays: true,
+        });
+        poly.add_convex(convex(
+            &[(9.0, 10.0), (15.0, 10.0), (15.0, 14.0), (9.0, 14.0)],
+            true,
+        ));
+        let mut rng = Rng::stream(3, StreamId::from_name("tile02 square"));
+        let near = |a: Vec2, b: Vec2| (a - b).length() < 1e-4;
+        for i in 0..2000 {
+            let a = Vec2::new(rng.f32() * 24.0, rng.f32() * 24.0);
+            let b = Vec2::new(rng.f32() * 24.0, rng.f32() * 24.0);
+            match (boxed.raycast(a, b - a, 40.0), poly.raycast(a, b - a, 40.0)) {
+                (Some(x), Some(y)) => {
+                    assert!((x.distance - y.distance).abs() < 1e-4, "{i}: {x:?} {y:?}");
+                    assert!(near(x.point, y.point), "{i}: {x:?} {y:?}");
+                    // At an exact corner the faces may differ; elsewhere they agree.
+                    if x.distance > 0.0
+                        && (x.point.x - 9.0).abs().min((x.point.x - 15.0).abs()) > 1e-3
+                        && (x.point.y - 10.0).abs().min((x.point.y - 14.0).abs()) > 1e-3
+                    {
+                        assert_eq!(x.normal, y.normal, "{i}");
+                    }
+                }
+                (x, y) => assert_eq!(x.is_some(), y.is_some(), "{i}: {x:?} {y:?}"),
+            }
+            let cell = boxed.cell_at(a);
+            assert_eq!(boxed.path_cost(cell), poly.path_cost(cell), "{i}");
+            let delta = Vec2::new(rng.f32() * 4.0 - 2.0, rng.f32() * 4.0 - 2.0);
+            let radius = 0.2 + rng.f32();
+            let (x, y) = (
+                boxed.move_circle(a, radius, delta),
+                poly.move_circle(a, radius, delta),
+            );
+            assert!(near(x.pos, y.pos), "{i}: {x:?} {y:?}");
+            assert_eq!(x.blocked, y.blocked, "{i}");
+        }
     }
 }
