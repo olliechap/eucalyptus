@@ -198,7 +198,9 @@ fn renderer_frames_match_with_parallel_record() {
     use euc_renderer::{InstanceDesc, MeshData, Renderer, RendererDesc, View, ViewId};
 
     let capture = |jobs: Option<Arc<JobSystem>>| {
-        let mut r = Renderer::headless(RendererDesc::default()).ok()?;
+        // No adapter skips, unless EUC_REQUIRE_GPU=1; any other error fails (VER-21).
+        let device = euc_rhi::Device::headless_for_test()?;
+        let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         r.set_jobs(jobs);
         let device = r.device().clone();
         let mesh = r

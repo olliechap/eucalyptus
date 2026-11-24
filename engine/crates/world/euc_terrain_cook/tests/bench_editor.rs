@@ -68,6 +68,8 @@ fn apply(name: &str, op: BrushOp, strength: f32, count: u32) {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_brush_stroke() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     apply("euc_terrain::bench_brush_stroke", BrushOp::Raise, 0.5, 32);
 }
 
@@ -75,12 +77,16 @@ fn bench_brush_stroke() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_brush_dab() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     apply("euc_terrain::bench_brush_dab", BrushOp::Raise, 0.5, 1);
 }
 
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_brush_paint() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     apply(
         "euc_terrain::bench_brush_paint",
         BrushOp::Paint {
@@ -94,6 +100,8 @@ fn bench_brush_paint() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_region_recook() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut doc = forest_hero_document();
     let mut terrain = Terrain::new(*doc.grid());
     let mut foliage = FoliageInstances::default();

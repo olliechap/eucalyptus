@@ -132,11 +132,11 @@ fn a_game_run_from_cargo_has_no_package_to_warm() {
 
 /// The game's device on this launch, with its on-disk pipeline cache at `cache`.
 fn launch(cache: &Path) -> Option<Device> {
-    Device::headless_with(&DeviceDesc {
+    // No adapter skips, unless EUC_REQUIRE_GPU=1 (VER-21).
+    Device::for_test(Device::headless_with(&DeviceDesc {
         pso_cache: Some(cache.to_path_buf()),
         ..DeviceDesc::default()
-    })
-    .ok()
+    }))
 }
 
 const WAIT: Duration = Duration::from_secs(120);

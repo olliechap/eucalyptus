@@ -739,9 +739,16 @@ fn device_for_test(made: Result<Device, RhiError>, required: bool) -> Option<Dev
         Ok(device) => {
             NAMED.call_once(|| {
                 let info = device.info();
-                eprintln!(
+                // Straight to the stderr handle: the test harness captures eprintln! from a
+                // passing test, and the log must name the adapter.
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
                     "GPU tests run on adapter {:?} ({:?}, {:?}, driver {:?})",
-                    info.name, info.device_type, info.backend, info.driver_version
+                    info.name,
+                    info.device_type,
+                    info.backend,
+                    info.driver_version
                 );
             });
             Some(device)

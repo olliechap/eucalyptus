@@ -24,7 +24,11 @@ fn registry(grants: Grants) -> Registry {
 fn gpu(result: Result<Value, ToolError>) -> Option<Value> {
     match result {
         Ok(out) => Some(out),
-        Err(err) if err.to_string().contains("no GPU adapter") => None,
+        Err(err) if err.to_string().contains("no GPU adapter") => {
+            // No adapter skips, unless EUC_REQUIRE_GPU=1 (VER-21).
+            assert!(!euc_rhi::gpu_required(), "{err}");
+            None
+        }
         Err(err) => panic!("{err}"),
     }
 }
@@ -141,7 +145,11 @@ fn capture_returns_a_png_and_its_sidecar() {
         &CallContext::new("test"),
     ) {
         Ok(out) => out,
-        Err(err) if err.to_string().contains("no GPU adapter") => return,
+        Err(err) if err.to_string().contains("no GPU adapter") => {
+            // No adapter skips, unless EUC_REQUIRE_GPU=1 (VER-21).
+            assert!(!euc_rhi::gpu_required(), "{err}");
+            return;
+        }
         Err(err) => panic!("{err}"),
     };
     let sidecar = &out.value["sidecar"];

@@ -132,6 +132,10 @@ The list came from a search: an `assert!`, `assert_eq!` or `assert_ne!` within t
 
 - line 153: `/// The spec's sweep_projectiles budget row: 2,000 projectiles against a scene of walls.`
 
+## `build-ops/euc_telemetry/src/sink.rs`
+
+- line 389: `assert!(per < 50e-6, "{per} s per emit");` in `bench_emit`, a plain test (not ignored) that runs in every `cargo test`; its only check is this 50 µs budget per emit (added from the #665 review, S2).
+
 ## `core/euc_platform/src/net.rs`
 
 - line 875: `assert!(start.elapsed().as_secs() < 5, "datagram never arrived");`

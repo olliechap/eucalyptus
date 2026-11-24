@@ -133,7 +133,11 @@ fn pass_timings_name_the_lighting_passes() {
         json!({ "frames": 2, "tier": "low" }),
     ) {
         Ok(out) => out,
-        Err(err) if err.to_string().contains("no GPU adapter") => return,
+        Err(err) if err.to_string().contains("no GPU adapter") => {
+            // No adapter skips, unless EUC_REQUIRE_GPU=1 (VER-21).
+            assert!(!euc_rhi::gpu_required(), "{err}");
+            return;
+        }
         Err(err) => panic!("{err}"),
     };
     assert_eq!(out["frames"], 2);

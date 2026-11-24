@@ -375,6 +375,8 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // Times the sink on the wall clock; not sim code.
     fn bench_emit() {
+        // Alone in this process for the whole bench (VER-26).
+        let _alone = euc_verify_harness::bench::exclusive();
         let r = Arc::new(EventRegistry::engine().unwrap());
         let sink = BatchingSink::new(r.clone(), Consent::Full);
         let events: Vec<_> = (0..4000).map(|i| perf(&r, i as f64)).collect();

@@ -1,5 +1,6 @@
 mod affected;
 mod agent_code;
+mod bench_guard;
 mod build;
 mod determinism;
 mod filing;
@@ -156,6 +157,11 @@ fn check_deps() {
         (
             "agent code check",
             agent_code::check_agent_code(&root).map(|_| ()),
+        ),
+        // Every benchmark takes the benches' process-wide guard (VER-26).
+        (
+            "bench guard check",
+            bench_guard::check_bench_guards(&root.join("crates")).map(|_| ()),
         ),
     ];
     let mut failed = false;
