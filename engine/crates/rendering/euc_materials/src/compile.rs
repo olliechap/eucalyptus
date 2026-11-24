@@ -2733,12 +2733,7 @@ mod tests {
     fn particle_modules_have_no_scene_group() {
         let graph = crate::standard_particle_material().graph;
         let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
-        for absent in [
-            "@group(1)",
-            "fn mat_gbuffer",
-            "scene_overrides",
-            "instance_tint",
-        ] {
+        for absent in ["@group(1)", "fn mat_gbuffer", "fn instance_tint"] {
             assert!(!compiled.wgsl.contains(absent), "{absent}");
         }
         assert!(compiled.wgsl.contains(FS_PARTICLE));

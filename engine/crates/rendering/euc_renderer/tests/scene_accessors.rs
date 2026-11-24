@@ -113,8 +113,12 @@ fn the_accessors_give_what_the_scene_stored() {
         let f = f64::from(i);
         let desc = InstanceDesc {
             position: at(far + 3.0 * f, 40.0 + f, far + 2.0 * f),
-            rotation: Quat::from_rotation_y(0.1 * i as f32),
-            scale: Vec3::splat(1.0 + 0.05 * i as f32),
+            rotation: Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 0.1 * i as f32),
+            scale: Vec3::new(
+                1.0 + 0.05 * i as f32,
+                1.0 + 0.05 * i as f32,
+                1.0 + 0.05 * i as f32,
+            ),
             material: if i % 3 == 0 {
                 material
             } else {
