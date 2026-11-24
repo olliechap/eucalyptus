@@ -40,11 +40,15 @@
 - Fog on translucent surfaces and particles (ENV-19): the integrated volume is published as the
   renderer's `forward.fog_volume`, and glass, translucent materials and particles call
   `fwd_fog_apply`, the lookup `env.fog_apply` shares.
-- **Missing:** clouds in the sky capture, light pollution, temporal clouds and the flat cloud layer
-  (ENV-16), VFX smoke in the fog (ENV-18), the height fog and aerial perspective on
+- Temporal clouds (ENV-16): with `r.env.cloud_temporal` one texel of each 4 × 4 block of the
+  cloud image is marched a frame and the rest reprojected from a graph history pair through
+  the camera's motion and the wind.
+- **Missing:** clouds in the sky capture and on forward surfaces (ENV-22), the cooked cloud
+  noise (ENV-21), the flat cloud layer (ENV-23), fly-through (ENV-24), cloud goldens (ENV-25),
+  light pollution, VFX smoke in the fog (ENV-18), the height fog and aerial perspective on
   translucents, drawing water (ENV-07, ENV-08), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
-  Settings: 19 keys, 11 live.
+  Settings: 20 keys, 12 live.
 
 ## Work packages
 
@@ -1964,8 +1968,8 @@ pass unchanged. On lavapipe at 64 × 64 (16 × 16 marched) `env.clouds` took abo
 `env.clouds_apply` 2.2 ms; not a budget.
 
 Still open:
-- ENV-16: temporal reprojection and the temporal test, cloud goldens, the cooked noise set,
-  fly-through, the flat competitive layer (`r.env.cloud_mode`), clouds in the sky capture (an
+- ENV-16 (split again into ENV-16 and ENV-21 to ENV-25): temporal reprojection and the
+  temporal test, cloud goldens, the cooked noise set, fly-through, the flat competitive layer (`r.env.cloud_mode`), clouds in the sky capture (an
   overcast sky still lights the scene with the clear sky's light), cloud shadows on
   translucents and particles, the cloud density debug view.
 - A receiver among or above the clouds (a mountain or an aircraft) gets the whole column's
@@ -1979,23 +1983,252 @@ Still open:
 - Person check: the look of clouds across a day and the cover and rain mapping in a game.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
-### ENV-16 Temporal clouds, cooked cloud noise and the flat layer
+### ENV-16 Temporal clouds
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ENV-06 | todo |
+| P4 | M | ENV-06 | review |
 
-**Scope.** Split from ENV-06. Temporal reprojection of the cloud march: a 1/16 checkerboard
-per frame at quarter resolution, reprojected with the cloud motion (wind) and the camera, with
-history rejection, and the spec's temporal test (300 km/h camera and 500 km/h flight, at most
-2% of pixels rejected) and cloud goldens. The cloud noise as a cooked `CloudNoiseSet` asset
-(`euc_env_render_cook`) in place of the runtime bake; fly-through (the near-field full-rate
-march inside the shell); `r.env.cloud_mode = flat` (the competitive 2D layer and cached
-volumes); clouds in the sky capture, so an overcast sky lights the scene grey; cloud shadows
-on translucent surfaces and particles through the forward-lighting contract (with the renderer
-owner); the cloud density debug views.
+**Goal.** The spec's temporal clouds ("Volumetric clouds": "a checkerboard of 1/16 pixels per
+frame, reprojected using cloud motion (wind)"): `env.clouds` marches one texel of every 4 × 4
+block of its image a frame and reprojects the other fifteen from last frame's image through the
+camera's motion and the wind, so the march costs a sixteenth of ENV-06's and the image stays as
+sharp. Split from ENV-06's follow-up: the cooked noise set, the sky capture, forward cloud
+shadows, the flat layer, fly-through and the goldens are ENV-21 to ENV-25.
 
-**Spec.** What to build 4 and 14; "Volumetric clouds"; "Risks and open questions" (cloud cost).
+**Read first.** Module spec: "Volumetric clouds", the test table's "Temporal" row, "Risks and
+open questions" (cloud cost), ENV-D2, the known trap (more steps are not the fix). Build specs:
+ENV-06 (the passes, the twin), ENV-17 (the same pattern for the fog: a graph history pair per
+view, bit for bit when off). Code: `euc_env_render` `src/clouds.rs` (`CloudTwin`,
+`cloud_jitter`, `CloudTwin::periods`), `src/clouds_gpu.rs` (`cs_clouds`, `cloud_ray`,
+`cloud_uniform`), `src/feature.rs` (`prepare_clouds`, `build_clouds`, `build_fog`'s history);
+the render graph's history pairs (`RenderGraph::history_texture`,
+`ResolvedResources::history_valid`) and `ViewUniforms::prev_view_proj`.
+
+**Change.** `euc_env_render` only: `src/clouds.rs` (the update order, the reprojection, the
+history read and the reach test as twins; the drift's direction), `src/clouds_gpu.rs` (a
+per-view temporal uniform, the history bindings, the reprojection in `cs_clouds`, the ray),
+`src/feature.rs` (a history pair per view, the clouds' motion since last frame, the outputs),
+`src/settings.rs`, `src/lib.rs`, `tests/clouds.rs`; `environment.settings.ron`
+(`r.env.cloud_temporal`). No renderer change, no new crate edge: the history is a graph history
+pair, so a camera cut, a resize or a skipped frame drops it as it drops TAA's and the fog's.
+
+**API.**
+```rust
+// clouds.rs
+/// Texels a side of the block in which one texel is marched a frame (1/16 of the image).
+pub const CLOUD_UPDATE_BLOCK: u32 = 4;
+pub const CLOUD_UPDATE_FRAMES: u64 = 16;
+/// History holds where last frame's march reached within this factor of this frame's.
+pub const CLOUD_REACH_RATIO: f32 = 1.02;
+/// A reprojected point this close to a texel centre (texels, each axis) reads that texel alone.
+pub const CLOUD_SNAP_TEXELS: f32 = 0.01;
+/// Frame `frame`'s texel of each block: a 4 × 4 Bayer order.
+pub fn cloud_update_texel(frame: u64) -> [u32; 2];
+/// `p` (relative to `view`'s eye) in `view`'s cloud image at `1/div`, `size` texels: continuous
+/// texel coordinates, None behind the eye or outside.
+pub fn cloud_texel_coord(view: &View, p: Vec3, div: u32, size: [u32; 2]) -> Option<[f32; 2]>;
+pub fn cloud_snap(g: [f32; 2]) -> [f32; 2];
+pub fn cloud_nearest(g: [f32; 2], size: [u32; 2]) -> [u32; 2];
+/// Last frame's image at `g`: bilinear, held at the edge, after `cloud_snap`.
+pub fn cloud_history_at(history: &[[f32; 4]], size: [u32; 2], g: [f32; 2]) -> [f32; 4];
+pub fn cloud_reach_matches(now_m: f32, then_m: f32) -> bool;
+// feature.rs
+pub struct CloudOutputs { /* ... */ pub update: Option<[u32; 2]>, pub history: bool }
+```
+
+**Steps.**
+1. The twins in `clouds.rs`: the update order, `cloud_texel_coord`, the snap, the bilinear
+   history read, the reach test.
+2. `cs_clouds`: a texel off the frame's texel of its block, with history usable, takes the
+   distance last frame's image held at the same texel, puts the point that far along this
+   frame's ray, moves it back by the clouds' motion since last frame, and projects it through
+   `u_view.prev_view_proj` (made relative to this frame's scene origin, so an origin shift
+   costs nothing). Outside last frame's image or behind its eye, or where the history's reach
+   (how far its march went before geometry) differs from this frame's by more than 2%, the
+   texel is marched. Kept texels read the history bilinearly with four loads (snapped to a
+   centre within 0.01 texel, so a still camera keeps its values exactly) and the distance and
+   reach at the nearest texel. Every texel writes the view's output and the history's current
+   half. Every uniform the pass reads is loaded before any invocation leaves or branches
+   (GEOM-27's lavapipe fault), and the march is skipped by giving it no spans, not by a branch.
+3. A per-view uniform (two `vec4`s: temporal on, history usable, the frame's texel, the
+   clouds' motion) written in the pass once the graph says whether the history is valid;
+   `CloudUniform`, shared with the shadow and the composite, is unchanged. With temporal off
+   the arithmetic is ENV-06's to the bit.
+4. `build_clouds`: a history pair per view (`env.cloud_history`, `Rgba16Float`, and
+   `env.cloud_history_aux`, `Rg32Float`: distance and reach) at the image's size while temporal
+   is on; `prepare_clouds` measures the drift's step since the last prepare.
+5. `r.env.cloud_temporal`, live. Docs: the module spec's Implementation status, `progress.md`.
+
+**Tests.** Unit (`clouds.rs`): the update order visits every texel of a block once in 16
+frames, never two neighbours running; a texel centre's ray reprojects to that texel at 50 m,
+3 km and 250 km and to None behind the eye or past the edge; the history read snaps, blends
+and holds the edge; the reach test; the clouds move downwind. GPU (lavapipe, `tests/clouds.rs`):
+`a_still_sky_keeps_the_full_march` (off marches every texel and repeats; on, the first frame
+marches everything and the next twenty hold that image and its distances bit for bit);
+`one_texel_in_sixteen_is_marched_a_frame` (the cover thickens: after each frame exactly the
+texels of the blocks' visited positions hold the new march, bit for bit, the rest the old);
+`a_turning_camera_reprojects_the_history` (a turn and a step: the frame's texels and the
+rejected ones are the full march bit for bit, the rest the twin's reprojection of last frame's
+image); `the_wind_carries_the_history` (a still camera, the clouds moved 670 m between frames);
+`a_camera_cut_or_new_geometry_drops_the_cloud_history`; `fast_cameras_keep_almost_all_of_the_history`
+(300 km/h at 10 m and 500 km/h at 1 km, turning 20° a second at 60 fps: every kept texel is the
+twin's, at most 2% rejected).
+
+**Settings.** `r.env.cloud_temporal` (Toggle, default on, on at every tier: it is the cheaper
+path), live.
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Off is ENV-06 to the bit (except the two fixes below, which change ENV-06's image
+too). The history costs an `Rgba16Float` and an `Rg32Float` image a view at the clouds'
+resolution, twice. No neighbourhood clamp. Nothing in the simulation reads the clouds.
+
+**Spec.** "Volumetric clouds"; the test table's "Temporal" row; "Risks and open questions"
+(cloud cost).
+
+**Built (review).** As above. `clouds.rs`: `CLOUD_UPDATE_BLOCK`, `CLOUD_UPDATE_FRAMES`,
+`CLOUD_REACH_RATIO`, `CLOUD_SNAP_TEXELS`, `cloud_update_texel`, `cloud_texel_coord`,
+`cloud_snap`, `cloud_nearest`, `cloud_history_at`, `cloud_reach_matches`. `clouds_gpu.rs`: the
+temporal uniform (`CLOUD_TEMPORAL_BYTES`, bindings 12 to 16 of `env.clouds`, 1 × 1 stand-ins
+while off), the reprojection in `cs_clouds`. `feature.rs`: the history pair
+(`env.cloud_history`, `env.cloud_history_aux`), `CloudOutputs::update` and `history`.
+`r.env.cloud_temporal` is live. ENV-06's tests pass with it on. With it off, the march's
+outputs and the shadow map over three frames of the twin test's scene (drift 0) were compared
+with the previous code's on lavapipe before the ray fix below: identical bytes.
+
+Provisional on: ENV-06 (review), and the module owner's review of the choices below.
+
+Choices:
+- **1/16 of the cloud image, not of the screen.** The history is the image `env.clouds` already
+  makes, at `1/r.env.cloud_res_div` of the view, and one texel of each 4 × 4 block of it is
+  marched a frame. At the default divisor of 4 that is the spec's reading: a quarter-resolution
+  image of which 1/16 is marched each frame. A game that wants Horizon's reading (a quarter of
+  the screen's pixels marched into a full-resolution history) sets the divisor to 1; nothing
+  else changes.
+- **A marched texel replaces its history; it is not blended.** The march's jitter is ENV-06's
+  fixed per-texel jitter, so a still scene holds the full march exactly (a test can say so bit
+  for bit) and nothing shimmers. Averaging the march's step noise over frames needs a jitter
+  that changes per frame and a blend; left open (below).
+- **Reprojection by the history's own distance.** The point is placed at the distance last
+  frame's image held at the same texel, along this frame's ray: one guess, no iteration.
+  Clouds are kilometres away and a camera moves metres a frame, so the guess is close; the
+  fast-camera test holds the result to the twin within 0.5%.
+- **Rejection by image, cut and reach only**, no colour clamp: a texel's history is dropped
+  where its point was outside last frame's image or behind its eye, after a camera cut, a
+  resize or a skipped frame (the graph's history), or where the farthest surface under it moved
+  by more than 2% (so clouds a wall used to hide come back at once). A weather change, a sun
+  that moves or a new cover reaches every texel within 16 frames, a quarter second at 60 fps.
+- **The wind moves the history.** The clouds' motion since last frame is the drift's step,
+  measured in prepare; a point is moved back by it before it is projected.
+- **The clouds now drift downwind.** ENV-06 sampled the noise at `x + drift` while the drift
+  grows with the wind, so the pattern moved upwind; it is `x − drift` now in the twin and the
+  shaders (`the_clouds_move_downwind`). The twin test changed with it and still passes.
+- **A precise ray.** `cloud_ray` took the direction between two points 0.1 m apart by the near
+  plane, which loses about 6e-4 radians to rounding a kilometre from the scene origin and
+  6e-3 at ten: a hundredth of a texel at quarter resolution, enough to drift a reprojected
+  history. It now takes the eye to the pixel's point 10,000 near distances out. This changes
+  ENV-06's image by rounding; its twin test passes within its bounds.
+- **On at every tier.** Temporal is the cheaper path; off is kept for comparison and for a
+  game that changes its clouds faster than 16 frames.
+
+Tests: in `clouds.rs`, `the_clouds_move_downwind`,
+`the_update_order_visits_every_texel_of_a_block_once`, `a_texel_centre_reprojects_to_itself`,
+`the_history_read_snaps_blends_and_holds_the_edge`, `history_holds_only_for_the_same_reach`;
+in `settings.rs`, `cloud_settings_are_read_and_clamped` (extended). `tests/clouds.rs`
+(lavapipe): `a_still_sky_keeps_the_full_march`, `one_texel_in_sixteen_is_marched_a_frame`,
+`a_turning_camera_reprojects_the_history` (every kept texel within 0.5% of the twin, mean
+under 0.1%), `the_wind_carries_the_history`, `a_camera_cut_or_new_geometry_drops_the_cloud_history`,
+`fast_cameras_keep_almost_all_of_the_history` (0 of 1,200 texels rejected over five frames at
+each speed). ENV-06's eight GPU tests pass unchanged.
+
+Still open:
+- The march's jitter is fixed, so the history does not average the step noise; a per-frame
+  jitter with a blend would let fewer steps converge (the spec's 64 steps at High would then
+  have room to drop). The module owner should pick.
+- Cloud features that change on their own (the weather's cover, the sun) reach a texel when
+  its turn comes, within 16 frames; a colour clamp of the history against the marched texels
+  of its block would catch a fast change sooner.
+- `env.clouds_apply` still takes its ray between two points by the near plane; it only picks
+  the air's colour in front of the clouds, so the rounding is not visible there.
+- The rest of ENV-06's follow-up: ENV-21 to ENV-25.
+
+Person checks:
+- The spec's "Temporal" row (no visible ghost trails under a 300 km/h camera and a 500 km/h
+  flight, at most 2% of pixels flagged) on a real scene and GPU. The numbers test above holds
+  the 2% on a 16 × 16 image over five frames; ghosting needs a person's eye.
+- The cloud budget (0.8 ms at quarter resolution, hard 1.2 ms) on the reference GPU, now that
+  one texel in 16 is marched; the tests ran on lavapipe only. No golden was added.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+### ENV-21 Cooked cloud noise
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-06 | todo |
+
+**Scope.** Split from ENV-16. The cloud noise as a cooked `CloudNoiseSet` asset made by
+`euc_env_render_cook` (the module's cook crate, specified, not built) in place of ENV-06's
+runtime bake: the shape (128³), detail (32³) and coverage (256²) noise with the spec's
+`CloudNoiseSetError` for missing channels, loaded through the asset pipeline, with the runtime
+bake kept as the fallback and the twin reading the same texels. A game may ship its own set.
+
+**Spec.** "Volumetric clouds"; "Data formats and schemas"; What to build 4; asset-pipeline's
+`Processor`.
+
+### ENV-22 Clouds in the sky light and on forward surfaces
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-16, ENV-19 | todo |
+
+**Scope.** Split from ENV-16. The clouds reach the light the scene takes: `env.sky_capture`
+and the sky cubemap see the clouds drawn, so an overcast sky lights and reflects grey instead
+of the clear sky's light (the analytic sky's placeholder goes); and translucent surfaces and
+particles take the cloud shadow map through the renderer's forward contract (a part like
+ENV-19's forward fog), so glass and smoke in cloud shadow darken with the ground. With the
+renderer and lighting owners.
+
+**Spec.** "Volumetric clouds"; Integration points (lighting-gi: `cloud_shadow`); What to build 4.
+
+### ENV-23 The flat cloud layer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-16 | todo |
+
+**Scope.** Split from ENV-16. `r.env.cloud_mode = flat`, the competitive tier: a 2D cloud
+layer drawn from the same coverage and noise, and the 3D clouds cached and refreshed at 1/64
+a frame, within the competitive budget (clouds 2D + fog Low ≤ 0.8 ms in `bench_150_pocket`).
+`r.env.cloud_mode` becomes live.
+
+**Spec.** "Risks and open questions" (cloud cost); "Performance budgets"; What to build 14.
+
+### ENV-24 Flying through clouds
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-16 | todo |
+
+**Scope.** Split from ENV-16 (the spec puts fly-through in v2). With the camera inside the
+cloud shell, a full-resolution near-field march over the first 500 m before the reduced
+march; the temporal history rejects across the transition; a receiver among the clouds gets
+the shadow of the clouds above it alone, not the whole column's.
+
+**Spec.** "Volumetric clouds" (fly-through); the version table (v2).
+
+### ENV-25 Cloud goldens and the density debug view
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ENV-16 | todo |
+
+**Scope.** Split from ENV-16. Cloud goldens (cumulus and cirrus over a day, overcast, a
+front, a night under a moon) for one GPU class, and the `cloud_density` view of
+`r.env.debug_view` (density slices through the layers).
+
+**Spec.** "Volumetric clouds"; the test table; "Definition of done (v1)".
 
 ### ENV-07 Ocean
 
