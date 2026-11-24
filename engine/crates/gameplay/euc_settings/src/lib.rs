@@ -109,7 +109,7 @@ pub use menu::{
 pub use player::{
     db_to_percent, device_facts, engine_modules, known_facts, percent_to_db, renderer_tier,
     FrameCap, PlayerSettings, PlayerSettingsDesc, RowControl, RowInput, ScreenEffect,
-    SettingsApplied, SettingsView, ViewRow, ENGINE_SETTINGS,
+    SettingsApplied, SettingsView, ViewRow, ENGINE_SETTINGS, HDR_KEYS,
 };
 pub use probe::{recommend, timed_tier, AdapterCaps, AdapterFacts, AdapterKind, VENDOR_APPLE};
 pub use screen::{

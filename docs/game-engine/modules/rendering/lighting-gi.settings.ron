@@ -238,6 +238,7 @@
             tiers: (low: 60, medium: 100, high: 150, ultra: 250),
             unit: "m",
             scope: Game,
+            player: Machine,
             cost: [Gpu],
             phase: 2,
             live: true,

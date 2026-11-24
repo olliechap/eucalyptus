@@ -181,11 +181,95 @@ client, with no crate edge between settings and online services.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POST-05 | todo |
+| P4 | M | POST-05 | review |
 
 **Scope.** View distance, foliage, motion blur, depth of field, dynamic resolution and HDR rows.
 
+**Goal.** The P4 row of the spec's "Pages by phase" table on the Graphics page: view distance,
+foliage, volumetrics, shadow distance, motion blur and depth of field (default off), dynamic
+resolution, and HDR output with its calibration only when the display reports HDR. Each row is a
+live engine setting the owning module already reads; the quality presets set the ones that scale
+with quality through their `tiers`.
+
+**Read first.** The spec's "Pages by phase", "Two stores" and "Telemetry"; `docs/game-engine/settings.md`
+(`player`, `tiers`, presets); the `.settings.ron` files of geometry, terrain-foliage, environment,
+lighting-gi and post-upscaling; `euc_settings`'s `menu.rs` (`Page::of`) and `player.rs`
+(`ENGINE_SETTINGS`, `PlayerSettings::shown`, `applied`).
+
+**Change.**
+- Rows already there and live: ground-cover distance and density, motion blur, depth of field,
+  dynamic resolution, HDR output, paper white and HDR peak (post-upscaling, terrain-foliage).
+  They stay as they are.
+- New player rows (`player: Machine`), on keys that are already `live`:
+  - View distance: `foliage.impostor_distance_m` (tree impostor distance) and
+    `geo.error_threshold_px` (geometry detail), each with `tiers`.
+  - Shadow distance: `r.shadow.distance_m`, whose `tiers` are already there.
+  - Volumetrics: `r.env.cloud_mode` and `r.env.fog_far_m`, each with `tiers`.
+  No key is added and none becomes `live` here.
+- Pages: `geo.` and `terrain.` keys go on the Graphics page, not Gameplay. `env.` (time of day
+  and weather simulation) and `world.` (streaming) stay where they are: neither is a graphics row.
+- HDR: the three HDR rows are hidden until the game says the display reports HDR. The platform
+  does not report it yet; the swapchain's format does, so the game passes it in.
+- `settings.applied` reports HDR on only for an HDR mode, not for `sdr`.
+
+**API.** `PlayerSettings::set_display_hdr(bool)` and `display_hdr()`. `HDR_KEYS` lists the
+rows it hides.
+
+**Steps.**
+1. Tag the rows and give them tiers; add geometry's file to `ENGINE_SETTINGS`.
+2. `Page::of` for `geo.` and `terrain.`.
+3. The HDR flag in `PlayerSettings::shown`; the `applied` fix.
+4. Tests; spec Implementation status; `progress.md`.
+
+**Tests** (`tests/open_world.rs`): every P4 row is on the Graphics page as a machine row; each
+preset sets the view-distance, shadow and volumetric rows to its tier; the HDR rows appear only
+with an HDR display; `settings.applied` says HDR is off for SDR and on for HDR10; the competitive
+lock on cloud rendering still holds on the new row.
+
+**Settings.** The rows above in their modules' `.settings.ron`; no new key.
+
+**Done when.** `cargo test -p euc_settings`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Machine rows never roam; competitive locks still cover the rows they named; the tier
+values are a choice made here and say so.
+
 **Spec.** Evolution path v1 (P4).
+
+**Built (review).**
+- Provisional on: POST-05 (review), whose dynamic resolution and HDR rows this page shows
+  unchanged.
+- New machine player rows, each already live:
+  - `foliage.impostor_distance_m`, tiers 200 / 300 / 400 / 800 m;
+  - `geo.error_threshold_px`, tiers 2.0 / 1.5 / 1.0 / 0.75 px;
+  - `r.env.cloud_mode`, flat at Low and volumetric above;
+  - `r.env.fog_far_m`, tiers 1000 / 1500 / 2000 / 3000 m;
+  - `r.shadow.distance_m`, with the tiers it already had.
+  High keeps each default, so a player on the default preset sees no change. Geometry's
+  settings file joined `ENGINE_SETTINGS`.
+- View distance is these rows, not one new scale key fanned out to several distances: each
+  module keeps its own row and the preset moves them together. `world.load_radius_*` stays a
+  game value, because it changes what is simulated, not only what is drawn; `world.hlod_draw`
+  stays a developer row, because turning it off leaves an empty horizon.
+- `Page::of` sends `geo.` and `terrain.` to the Graphics page; `env.` and `world.` keys are
+  simulation and streaming and stay on Gameplay.
+- HDR: `PlayerSettings::set_display_hdr` (off until the game says so) shows `HDR_KEYS`. The
+  game knows from the swapchain format; `MonitorInfo` has no HDR flag, and adding one is the
+  platform's change.
+- Fixed: `SettingsApplied.hdr` compared the mode with `off`, which is not one of its values, so
+  SDR reported HDR on.
+- Tests (`tests/open_world.rs`): the rows' page, scope and liveness; geometry and terrain
+  pages; motion blur and depth of field off; each preset's values and Custom after an edit;
+  HDR rows on an HDR display only; `settings.applied` HDR; the competitive lock on cloud
+  rendering over an Ultra choice that comes back when the mode ends.
+- Board: not updated (the engine's MCP server did not connect).
+
+Still open:
+- Person check: the four new tier lists, chosen here.
+- Person check: `r.env.cloud_mode` at Low takes the flat layer, the value the competitive rule
+  pins.
+- The platform reporting HDR per monitor, so the game need not pass it in.
+- Wheel rows (only with a wheel connected) and an HDR calibration screen are not built.
 
 ### SET-07 Accessibility, ray tracing and console presets
 
