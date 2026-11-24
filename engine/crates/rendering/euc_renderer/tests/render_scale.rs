@@ -307,7 +307,7 @@ fn a_scale_reached_by_a_sweep_draws_what_it_draws_when_set() {
             .unwrap();
     }
     let swept_image = swept
-        .render_and_capture(&[view.clone()], ViewId(0))
+        .render_and_capture(std::slice::from_ref(&view), ViewId(0))
         .unwrap();
     assert_eq!(desc_of(swept.graph_json().unwrap(), "scene.hdr"), "64x48");
     // Set from the start, in a rectangle of the same allocation and in a texture of its own.
@@ -315,7 +315,9 @@ fn a_scale_reached_by_a_sweep_draws_what_it_draws_when_set() {
         let Some((mut set, _)) = sweeper(max, target) else {
             return;
         };
-        let image = set.render_and_capture(&[view.clone()], ViewId(0)).unwrap();
+        let image = set
+            .render_and_capture(std::slice::from_ref(&view), ViewId(0))
+            .unwrap();
         assert_eq!(
             image.bytes, swept_image.bytes,
             "the same frame at {target} (largest scale {max:?})"

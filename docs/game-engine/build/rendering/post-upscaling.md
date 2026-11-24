@@ -25,11 +25,12 @@
   (POST-09, review). Post-process materials from `euc_materials`
   before the grade, named by a view's stack and blended by its volumes (MAT-17, review).
   Dynamic resolution: a latency-matched controller on the renderer's whole-frame GPU time
-  picks the render scale within `r.post.drs_*` bounds (POST-05, review).
+  picks the render scale within `r.post.drs_*` bounds (POST-05, review), and a step allocates
+  nothing: render-size targets at the largest scale, drawn in a rectangle (POST-18, review).
   The `Upscaler` trait with post's TAAU built in and an FSR 1 plugin (EASU and RCAS ported
   from AMD's MIT source), selected by `r.post.upscaler` (POST-06, review). 27 of 30 settings live.
 - **Missing:** the temporal FSR and vendor plugins (POST-19, POST-20), ML upscaling, frame
-  generation, DRS without reallocation (POST-18), a wide-gamut display transform, the rest of the `post.*` surface (`set_stack`,
+  generation, a wide-gamut display transform, the rest of the `post.*` surface (`set_stack`,
   upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
   limiter (tightened by POST-16, review: a rise limit per unit of time and at most three flashes
   a second) and the colour-vision matrices, from the
@@ -1293,7 +1294,7 @@ optional setting on, a native TAA view creates no `post.taa_lock`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | POST-05 | doing |
+| P4 | L | POST-05 | review |
 
 **Goal.** Invariant 4: a dynamic-resolution scale change allocates nothing. Today (POST-05) each
 1/32 step takes graph textures of the new size from the pool, rebuilds the fog and cloud views,
@@ -1438,13 +1439,17 @@ pub struct RhiMemoryReport { /* … */ pub textures_created: u64, pub buffers_cr
     pool counts flat after the first pass; no validation errors; TAA history valid every frame
     after the first);
   - `dynamic_resolution_at_full_scale_draws_what_native_draws` (kept: texel for texel);
-  - `a_drs_frame_is_the_same_reached_by_a_sweep_or_set` (TAA off so no history: the frame at a
-    scale after the sweep equals the frame at that scale set from the start);
-  - `bilinear_upscale_reads_only_the_render_rectangle` (garbage outside the rectangle does not
-    reach the output).
-- The client's lit scene (lighting, fog, clouds, VFX smoke, HZB culling) swept through every
-  step: no allocation after the first pass and no validation errors (`euc_post` dev-dependency
-  test or the feature crates' own GPU tests, whichever reaches all of them).
+  - `a_drs_frame_is_the_same_reached_by_a_sweep_or_set` (TAA off so no history, a fixed
+    exposure: the frame at a scale after a sweep that drew larger frames first, so the bilinear
+    upscale would see stale texels past the rectangle if it read them, equals the frame at that
+    scale set from the start);
+  - `dynamic_resolution_sweeps_a_spatial_upscaler_without_allocating` (FSR, TAA at the render
+    size into a render-size history).
+- The feature crates' own GPU tests, swept through every step: `euc_env_render`'s
+  `a_scale_sweep_keeps_the_lit_scene_and_its_histories` (lighting, temporal fog, temporal
+  clouds: nothing allocated after the first pass, the cloud history kept at every step) and
+  `euc_geometry`'s `the_hzb_survives_every_dynamic_resolution_step` (the hidden cube culled with
+  last frame's pyramid at every step).
 - Existing tests unchanged, except `STANDARD_OPAQUE_HASH` and lighting's slot stride.
 
 **Settings.** None new. `r.post.drs_max_scale` now also sets the allocation size (its
@@ -1466,6 +1471,51 @@ description says so).
 **Follow-ups (named, not in this WP).**
 - Limit the fog, cluster and cloud dispatches to the columns the render rectangle covers.
 - Per-view allocation sizes when several views render scaled with different budgets.
+
+**Built (review).** As above. On lavapipe at a 64-pixel view, a sweep through all 33 steps from
+1 down to 0.5 and back, three times, creates no graph texture or buffer and no device texture or
+buffer after the first pass: in the renderer alone, in post with TAA and TAAU and with FSR after
+TAA at the render size, and in the lit scene with lighting's histories, temporal fog and
+temporal clouds (`[27, 0, 55, 49]` made after every pass); the same sweep without a largest
+scale allocates on every pass. The HZB culls a cube behind a wall with last frame's pyramid at
+every step, the cloud history is kept at every step, and a frame at 75% is byte for byte the same
+whether reached by the sweep or set directly, in the renderer and through post.
+
+Choices made, beyond the decisions above:
+- **The HZB covers the allocation** rather than tracking a valid size per mip: the G-buffer
+  depth is cleared over the whole texture to the far plane, so the texels past the rectangle can
+  never hide anything, and the reduce and its odd-edge fold need no change. The cost is building
+  the pyramid over the allocation (4× the texels at 50%), which is small next to the frame; the
+  test maps NDC with the render size of the frame that built the pyramid (`u_view.prev_viewport`
+  for the first cull pass, `u_view.viewport` for the late one), so `CullParams::hzb_width` and
+  `hzb_height` are no longer read.
+- **Cloud texels past the rectangle are not marched**: the compute returns for them, and the
+  apply and the history clamp to the texels over the rectangle (this frame's and last frame's).
+- **Post's stage captures** are as large as their source and remember the drawn rectangle,
+  which `PostHandle::read_capture` crops, so capturing every frame allocates nothing either.
+- **Lighting's edge reads** that relied on an out-of-bounds load returning 0 (the SSGI march
+  and history, contact shadows) clamp to the rectangle; an SSGI history UV of exactly 1 is now
+  outside, as in the temporal pass.
+- **`VIEW_WGSL` helpers** (`render_texel`, `prev_render_texel`, `render_uv`, `prev_render_uv`)
+  rather than per-feature arithmetic, so the next reader of a render-size texture has one way
+  to do it.
+- `ResourcePool::created` now also counts history textures.
+
+Provisional on: POST-05 (review), DIAG-05 (review; the frame timings the post tests drive DRS
+with).
+
+Still open:
+- **Every material module's hash and PSO key changed** (`VIEW_WGSL` grew); cooked PSO payloads
+  must be cooked again. `STANDARD_OPAQUE_HASH` is updated.
+- Person check: run a real scene on a real GPU with DRS on and the scale stepping, and look at
+  the right and bottom edges of the image for texels from past the rectangle (bilinear reads in
+  features this WP did not find would show there), and at fog, clouds, SSR and SSGI across a
+  step; nothing here was measured above 64 pixels or off lavapipe.
+- Person check: the cost of fog, cluster and cloud work over the allocation while the scale is
+  low (the dispatches still cover the allocation; a named follow-up limits them).
+- Person check: `layers.ron` is unchanged; no new crate edge. `euc_rhi` gained two counters in
+  `RhiMemoryReport`.
+- Person check: the board was not updated; the `eucalyptus` MCP server did not connect.
 
 ### POST-19 Temporal FSR (FSR 2/3) as an upscaler plugin
 
