@@ -161,6 +161,16 @@ Sources come from a `TerrainSources`: the document's `SourceSet` or a `SourceDir
 folder a cell at a time. `TerrainDocument::recook_cached` is `recook` through the cache. The
 bytes are the in-memory cooks'.
 
+Erosion (TERR-25, review): `BrushOp::Erode` erodes a stroke's footprint once, and
+`TerrainEdit::Erode` (`ErodeRegion`) a rectangle; each is thermal (`Erosion::Thermal`, talus
+slides) or hydraulic (`Erosion::Hydraulic`, the virtual pipe model), the models of procgen's
+erosion nodes but terrain's own code. One erosion runs on one lattice at the spacing of the
+finest tile it touches, starting from the cook's edge-owned heights, with the rectangle's edge
+closed so material is kept and nothing outside changes; each sample moves by its weight (the
+strongest dab, or the region's strength) and is written to every tile that holds it. It is
+undone and redone like a stroke, deterministic in `f32`, and logged as `MTED` version 2; a log
+without erosion is still written as version 1.
+
 Layers (TERR-05, done): `TerrainLayer` (a colour, a roughness, a blend contrast and the wetness
 and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
 eight weighted layers per pixel into the G-buffer, with no virtual texture.
@@ -214,9 +224,12 @@ the main view. For editing (TERR-12): the editor model is
 `TerrainDocument` in `euc_terrain_cook`, not a `TerrainEditor` trait in `euc_terrain` behind an
 `editor` feature (it edits source tiles, which only the cook has); a stroke's samples are
 ground positions with a pressure, not `WorldPos`; undo is a linear history, not a patch by id;
-the stroke log is the binary `MTED` edit log, not RON; `erode` is not built; agent tools are
+the stroke log is the binary `MTED` edit log, not RON; agent tools are
 `terrain_*` (the registry's rule) with foliage tools under `terrain_foliage_*`, and the edit
 tools need `world.write` because they change the session's document, not project files.
+For erosion (TERR-25): terrain's own kernels, not procgen's nodes through a crate edge
+(procgen depends on terrain); a stroke erodes its footprint once, weighed by the strongest dab,
+rather than once a dab; the `terrain_*` agent surface has no erosion tool yet.
 For the cached cook (TERR-23): the steps live in `euc_terrain_cook` over `euc_ddc` and take the
 asset pipeline's `StepRunner`, not a `Processor` registered in the asset pipeline (no command
 cooks a world's terrain yet); far tiles are cooked from the sources as authored, without the
@@ -227,7 +240,7 @@ feature stops at its last range) and their baked thumbnails, colliders, the plug
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
 them from assets), compressed layer maps, the virtual texture, ground-cover meshes from cooked geometry assets and their LODs, the collider export with its
-per-quad physics materials, captured debug images (TERR-24), `erode` (TERR-25), the brush and re-cook benches (TERR-26) and the scatter rule preview (TERR-27). For drawing: hero-detail tiles at their own density, the drawn debug
+per-quad physics materials, captured debug images (TERR-24), an agent tool for erosion, the brush and re-cook benches (TERR-26) and the scatter rule preview (TERR-27). For drawing: hero-detail tiles at their own density, the drawn debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
 re-cook.
@@ -599,7 +612,9 @@ pub enum TerrainError {
   last_stroke_hash)`, the hash being 64 hex digits of BLAKE3 over the history's `MTED` log.
   Exact layout: `euc_terrain_cook/src/source_files.rs`.
 - **Brush stroke log**: RON list of `BrushStroke` per editing session, kept for collaboration
-  replay and as the undo stack's persistent form; squashed into source tiles on save.
+  replay and as the undo stack's persistent form; squashed into source tiles on save. As built
+  (TERR-12, TERR-25) it is the binary `MTED` edit log, version 1, or 2 when an edit erodes
+  (brush op 6 and edit tag 5); exact layout: `euc_terrain_cook/src/edit_log.rs`.
 - **Cooked tile payload** (`CellPayloadKind` name `"terrain"`): `{magic "MTRT", version u16,
   resolution u16, cell u64, spacing f32, height_scale_log2 i8, layer_count u8, reserved u16,
   height_offset_steps i32, layer ids [u16; 8]}` + heights (`u16`, row-major),
