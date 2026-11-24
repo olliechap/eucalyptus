@@ -136,8 +136,24 @@ pub enum ParticleLighting {
     /// base + emissive. The cheap default.
     #[default]
     Unlit,
-    /// base × the stage's `lighting` + emissive.
+    /// base × the stage's `lighting` + emissive: the stage lights each vertex from the
+    /// renderer's forward lighting (VFX-07).
     Lit,
+    /// base × the lighting volume's irradiance along the vertex normal / π + emissive (VFX-27):
+    /// local lights with their shadows, the probes or the sky's SH, and the directional lights,
+    /// in O(1) a vertex whatever the number of lights. A stage without volume entries lights
+    /// it as `Lit`.
+    Volume,
+    /// base × the lighting volume's mean radiance + emissive (VFX-27): for sprites that
+    /// scatter light every way alike (smoke, dust), so they do not darken facing away.
+    VolumeIsotropic,
+}
+
+impl ParticleLighting {
+    /// Every variant but `Unlit`: the fragment multiplies base colour by the stage's lighting.
+    pub fn is_lit(self) -> bool {
+        self != ParticleLighting::Unlit
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -76,8 +76,8 @@ use crate::shaders::{
     VOLUME_WGSL,
 };
 use crate::shadow::{
-    build_caster_draws, cascade_splits, collect_casters, fit_cascades, pick_shadowed, point_shadow,
-    split_near, spot_shadow, Caster, ShadowMap,
+    build_caster_draws, cascade_splits, collect_casters, fit_cascades, group_casters,
+    pick_shadowed, point_shadow, split_near, spot_shadow, Caster, ShadowMap,
 };
 use crate::timing::GpuTimer;
 use crate::volume::{VolumeData, VolumeGrid, VOLUME_PASS};
@@ -1890,20 +1890,13 @@ impl LightingFeature {
             // Casters of a material with an alpha-tested shadow pipeline draw with it; the rest
             // draw solid with the renderer's shadow pipelines.
             let masked: Vec<MaskedShadowDraw> = ctx.scene.masked_shadow_draws().to_vec();
-            let group_of = |c: &Caster| {
-                masked
-                    .iter()
-                    .position(|m| m.material == c.material)
-                    .map_or(0, |k| k + 1)
-            };
+            let materials: Vec<euc_renderer::MaterialId> =
+                masked.iter().map(|m| m.material).collect();
             let mut groups = Vec::new();
-            for group in 0..=masked.len() {
-                let list: Vec<Caster> = self
-                    .casters
-                    .iter()
-                    .filter(|c| group_of(c) == group)
-                    .copied()
-                    .collect();
+            for (group, list) in group_casters(&self.casters, &materials)
+                .into_iter()
+                .enumerate()
+            {
                 if group > 0 && list.is_empty() {
                     continue;
                 }

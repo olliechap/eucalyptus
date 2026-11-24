@@ -80,17 +80,22 @@ pub struct VisCluster {
     pub base_vertex: i32,
     pub triangles: u32,
     pub source: VertexSource,
+    /// The impostor's share of the instance's pixels in sixteenths (1 to 15) while it is in its
+    /// impostor cross-fade band, else 0 (GEOM-26): the id raster leaves the pixels
+    /// `euc_renderer`'s `mesh_faded_out` gives the impostor.
+    pub fade: u32,
 }
 
 impl VisCluster {
-    /// `[slot | min(lod, 15) << 28, first_index, base_vertex as u32, triangles | source << 8]`.
-    /// Bits 12 to 31 of word 3 are 0 (reserved). Word 0 is a visible-list entry.
+    /// `[slot | min(lod, 15) << 28, first_index, base_vertex as u32,
+    /// triangles | source << 8 | fade << 12]`. Bits 16 to 31 of word 3 are 0 (reserved). Word
+    /// 0 is a visible-list entry.
     pub fn to_words(&self) -> [u32; 4] {
         [
             (self.slot & 0x0fff_ffff) | (self.lod.min(15) << 28),
             self.first_index,
             self.base_vertex as u32,
-            (self.triangles & 0xff) | ((self.source as u32) << 8),
+            (self.triangles & 0xff) | ((self.source as u32) << 8) | ((self.fade & 0xf) << 12),
         ]
     }
 
@@ -106,6 +111,7 @@ impl VisCluster {
             } else {
                 VertexSource::Static
             },
+            fade: (words[3] >> 12) & 0xf,
         }
     }
 
@@ -133,6 +139,7 @@ pub fn clusters_of(slot: u32, lod: u32, range: MeshRange, source: VertexSource) 
                 base_vertex: range.base_vertex,
                 triangles: (triangles - first).min(VIS_CLUSTER_TRIANGLES),
                 source,
+                fade: 0,
             }
         })
         .collect()
@@ -346,6 +353,7 @@ mod tests {
                 base_vertex: -40,
                 triangles: 128,
                 source: VertexSource::Skinned,
+                fade: 15,
             },
             VisCluster {
                 slot: 3,
@@ -354,10 +362,25 @@ mod tests {
                 base_vertex: 9000,
                 triangles: 1,
                 source: VertexSource::Static,
+                fade: 0,
+            },
+            VisCluster {
+                slot: 9,
+                lod: 2,
+                first_index: 30,
+                base_vertex: 4,
+                triangles: 77,
+                source: VertexSource::Static,
+                fade: 6,
             },
         ] {
             let words = cluster.to_words();
-            assert_eq!(words[3] >> 12, 0, "reserved bits are zero");
+            assert_eq!(words[3] >> 16, 0, "reserved bits are zero");
+            assert_eq!(
+                (words[3] & 0xff, (words[3] >> 8) & 0xf),
+                (cluster.triangles, cluster.source as u32),
+                "the share leaves the count and source as the shaders read them"
+            );
             assert_eq!(VisCluster::from_words(words), cluster);
         }
         // LODs past 15 are clamped as the ids target clamps them.
@@ -368,6 +391,7 @@ mod tests {
             base_vertex: 0,
             triangles: 3,
             source: VertexSource::Static,
+            fade: 0,
         };
         assert_eq!(VisCluster::from_words(deep.to_words()).lod, 15);
     }

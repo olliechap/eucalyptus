@@ -37,18 +37,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_materials::{
     particle_inputs_group, particle_inputs_layout_desc, particle_lit_inputs_group,
-    particle_lit_inputs_layout_desc, MaterialDomain, MaterialInstance, MaterialRuntime,
+    particle_lit_inputs_layout_desc, particle_volume_inputs_group,
+    particle_volume_inputs_layout_desc, MaterialDomain, MaterialInstance, MaterialRuntime,
     ParticleInputs, ParticleStageId, SharedRuntime, FORWARD_WGSL, MAX_INSTANCE_DEPTH,
     PARTICLE_DEPTH, PARTICLE_VARYING_WGSL,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
-use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, MEDIA_WGSL, VIEW_WGSL};
+use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, FORWARD_VOLUME_WGSL, MEDIA_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    media_layout_entries, BuildContext, ForwardFogReads, ForwardLightReads, GraphTextureDesc,
-    InsertionPoint, Mat4Ext, MediaWrites, PassKind, PrepareContext, QualityTier, RenderError,
-    RenderFeature, RenderGraph, ResourceUse, SortView, TextureRead, TranslucentItem,
+    media_layout_entries, BuildContext, ForwardFogReads, ForwardLightReads, ForwardVolumeReads,
+    GraphTextureDesc, InsertionPoint, Mat4Ext, MediaWrites, PassKind, PrepareContext, QualityTier,
+    RenderError, RenderFeature, RenderGraph, ResourceUse, SortView, TextureRead, TranslucentItem,
     TranslucentLayer, TranslucentOrdered, TranslucentSetup, UseKind, View, ViewId, ViewKind,
     GBUFFER_DEPTH, GBUFFER_NORMAL, SCENE_HDR, TRANSLUCENT_QUEUE,
 };
@@ -855,6 +856,8 @@ struct QueuedDraw {
     group_slots: Vec<u32>,
     /// Whether a run binds the lit group 2.
     lit: bool,
+    /// Whether a run binds the volume group 2 (VFX-27).
+    volume: bool,
 }
 
 /// An item of the queue's `After` layer: `tie` orders VFX's composites.
@@ -893,6 +896,7 @@ struct ViewBuffers {
 struct DrawCounters {
     runs: u64,
     lit_runs: u64,
+    volume_runs: u64,
     dropped: u64,
     collapsed: u64,
 }
@@ -928,6 +932,9 @@ struct Shared {
     emitter_local_bounds: Vec<([f32; 3], [f32; 3])>,
     /// Whether any drawn emitter is lit this frame, so the views read the forward lighting.
     lit_live: bool,
+    /// Whether any drawn emitter reads the lighting volume (VFX-27), so the views read it and
+    /// lighting's volume pass runs.
+    volume_live: bool,
     material_missing: u32,
     counters: DrawCounters,
     /// Whether effects run their fused kernels (VFX-04); off runs every effect on the shared one.
@@ -1322,9 +1329,11 @@ struct Gpu {
     gather_layout: BindGroupLayout,
     /// The sprite stage's group 1.
     sprite_layout: BindGroupLayout,
-    /// The two group 2 layouts: `materials.forward` and `materials.forward_lit`.
+    /// The three group 2 layouts: `materials.forward`, `materials.forward_lit` and
+    /// `materials.forward_volume`.
     inputs_layout: BindGroupLayout,
     lit_inputs_layout: BindGroupLayout,
+    volume_inputs_layout: BindGroupLayout,
     reset: PipelineHandle,
     update: PipelineHandle,
     reserve: PipelineHandle,
@@ -1407,6 +1416,7 @@ impl VfxFeature {
                 emitter_unlit_draws: Vec::new(),
                 emitter_local_bounds: Vec::new(),
                 lit_live: false,
+                volume_live: false,
                 material_missing: 0,
                 counters: DrawCounters::default(),
                 fused_kernels: true,
@@ -1712,7 +1722,7 @@ impl VfxFeature {
                     occluding: false,
                 };
                 let draw = id.and_then(|id| runtime.particle_draw(id, stage)).map(key);
-                if draw.is_some_and(|d| d.inputs == ParticleInputs::ForwardLit) {
+                if draw.is_some_and(|d| d.inputs.reads_forward_light()) {
                     unlit_draws[*index as usize] = runtime
                         .material_id(&default_instance_name(*renderer, *blend))
                         .and_then(|id| runtime.particle_draw(id, stage))
@@ -1725,7 +1735,11 @@ impl VfxFeature {
         state.lit_live = draws
             .iter()
             .flatten()
-            .any(|k| k.inputs == ParticleInputs::ForwardLit);
+            .any(|k| k.inputs.reads_forward_light());
+        state.volume_live = draws
+            .iter()
+            .flatten()
+            .any(|k| k.inputs == ParticleInputs::ForwardVolume);
         state.emitter_draws = draws;
         state.emitter_unlit_draws = unlit_draws;
         state.material_missing = missing;
@@ -1950,11 +1964,14 @@ impl RenderFeature for VfxFeature {
         let inputs_layout = device.create_bind_group_layout(&particle_inputs_layout_desc())?;
         let lit_inputs_layout =
             device.create_bind_group_layout(&particle_lit_inputs_layout_desc())?;
+        let volume_inputs_layout =
+            device.create_bind_group_layout(&particle_volume_inputs_layout_desc())?;
         let view_layout = ctx.view_layout;
         let sim_source = format!("{VIEW_WGSL}{COMMON_WGSL}{SIM_WGSL}{SHARED_KERNEL_WGSL}");
         let gather_source = format!("{VIEW_WGSL}{COMMON_WGSL}{GATHER_WGSL}");
         let draw_source = format!(
-            "{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_WGSL}{PARTICLE_VARYING_WGSL}\
+            "{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_VOLUME_WGSL}{FORWARD_WGSL}\
+             {PARTICLE_VARYING_WGSL}\
              {STAGE_PRELUDE_WGSL}{SPRITE_STAGE_WGSL}{RIBBON_STAGE_WGSL}{BEAM_STAGE_WGSL}{}\
              {MESH_STAGE_WGSL}{OVERDRAW_WGSL}",
             mesh_tables_wgsl()
@@ -2143,6 +2160,7 @@ impl RenderFeature for VfxFeature {
             sprite_layout,
             inputs_layout,
             lit_inputs_layout,
+            volume_inputs_layout,
             reset,
             update,
             reserve,
@@ -2378,7 +2396,7 @@ impl RenderFeature for VfxFeature {
             self.resolve_draws();
         }
         let Some(gpu) = &self.gpu else { return };
-        let (heap, origin, lit_live) = {
+        let (heap, origin, lit_live, volume_live) = {
             let mut state = self.lock();
             if self.simulated_frame != Some(ctx.frame) {
                 state.world.set_camera(view.position);
@@ -2395,7 +2413,7 @@ impl RenderFeature for VfxFeature {
                 .heap
                 .as_ref()
                 .map(|h| (h.particles, h.dead, h.page_params, h.counters));
-            (heap, origin, state.lit_live)
+            (heap, origin, state.lit_live, state.volume_live)
         };
         let Some((particles, dead, page_params, counters)) = heap else {
             return;
@@ -2711,6 +2729,7 @@ impl RenderFeature for VfxFeature {
         let (gather_layout, sprite_layout, draw_jobs) =
             (gpu.gather_layout, gpu.sprite_layout, gpu.draw_jobs);
         let (inputs_layout, lit_inputs_layout) = (gpu.inputs_layout, gpu.lit_inputs_layout);
+        let volume_inputs_layout = gpu.volume_inputs_layout;
         let (clear, gather, sort, runs) = (gpu.clear, gpu.gather, gpu.sort, gpu.runs);
         let (overdraw, debug_layout) = (gpu.overdraw, gpu.debug_layout);
         let (debug_lines, debug_quads) = (gpu.debug_lines, gpu.debug_quads);
@@ -2815,7 +2834,12 @@ impl RenderFeature for VfxFeature {
                     c.lit_runs += plan
                         .runs
                         .iter()
-                        .filter(|k| !k.occluding && k.inputs == ParticleInputs::ForwardLit)
+                        .filter(|k| !k.occluding && k.inputs.reads_forward_light())
+                        .count() as u64;
+                    c.volume_runs += plan
+                        .runs
+                        .iter()
+                        .filter(|k| !k.occluding && k.inputs == ParticleInputs::ForwardVolume)
                         .count() as u64;
                     c.dropped += plan.dropped as u64;
                     c.collapsed += plan.collapsed as u64;
@@ -2883,6 +2907,10 @@ impl RenderFeature for VfxFeature {
                                 .runs
                                 .iter()
                                 .any(|k| k.inputs == ParticleInputs::ForwardLit),
+                            volume: plan
+                                .runs
+                                .iter()
+                                .any(|k| k.inputs == ParticleInputs::ForwardVolume),
                             runs: plan.runs,
                             group_slots: plan.group_slots,
                         },
@@ -2950,10 +2978,18 @@ impl RenderFeature for VfxFeature {
                 } else {
                     ForwardLightReads::default()
                 };
+                // Only a view with a volume run reads lighting's volume (VFX-27), so its pass
+                // is culled otherwise.
+                let volume_reads = if volume_live {
+                    ForwardVolumeReads::declare(pass)
+                } else {
+                    ForwardVolumeReads::default()
+                };
                 // Every sprite takes the fog in front of it (ENV-19).
                 let fog = ForwardFogReads::declare(pass);
-                // This frame's group 2s, made on the first span.
-                let mut groups: Option<(BindGroup, Option<BindGroup>)> = None;
+                // This frame's group 2s, made on the first span: depth-only, lit, volume.
+                type Groups = (BindGroup, Option<BindGroup>, Option<BindGroup>);
+                let mut groups: Option<Groups> = None;
                 Box::new(move |ctx, span| {
                     let Some(&first) = span.first() else { return };
                     let Some(view_buffer) = ctx.view_uniforms() else {
@@ -2973,7 +3009,8 @@ impl RenderFeature for VfxFeature {
                     let Some(&key) = d.runs.get(slot as usize) else {
                         return;
                     };
-                    let (entries, args, uniforms, lit) = (d.entries, d.args, d.uniforms, d.lit);
+                    let (entries, args, uniforms) = (d.entries, d.args, d.uniforms);
+                    let (lit, volume) = (d.lit, d.volume);
                     if groups.is_none() {
                         let depth_tex = depth.and_then(|t| ctx.texture(t)).unwrap_or(dummy_depth);
                         let fog = fog.entries(ctx, &bindings);
@@ -2984,30 +3021,46 @@ impl RenderFeature for VfxFeature {
                         )) else {
                             return;
                         };
-                        let lit_group = if lit {
-                            let desc = particle_lit_inputs_group(
+                        let forward = reads.entries(ctx, &bindings);
+                        let mut made = vec![depth_group];
+                        // A lit or volume run never draws with the depth-only group.
+                        let mut make = |desc: BindGroupDesc| match device.create_bind_group(&desc) {
+                            Ok(group) => {
+                                made.push(group);
+                                Some(group)
+                            }
+                            Err(_) => None,
+                        };
+                        let lit_group = lit.then(|| {
+                            make(particle_lit_inputs_group(
                                 lit_inputs_layout,
                                 depth_tex,
-                                reads.entries(ctx, &bindings),
+                                forward.clone(),
+                                fog.clone(),
+                            ))
+                        });
+                        let volume_group = volume.then(|| {
+                            make(particle_volume_inputs_group(
+                                volume_inputs_layout,
+                                depth_tex,
+                                forward,
                                 fog,
-                            );
-                            // A lit run never draws with the depth-only group.
-                            let Ok(group) = device.create_bind_group(&desc) else {
-                                device.destroy_bind_group(depth_group);
-                                return;
-                            };
-                            Some(group)
-                        } else {
-                            None
-                        };
-                        if let Some(bufs) = state.views.get_mut(&view_id) {
-                            bufs.groups.push(depth_group);
-                            bufs.groups.extend(lit_group);
+                                volume_reads.entries(ctx, &bindings),
+                            ))
+                        });
+                        if lit_group == Some(None) || volume_group == Some(None) {
+                            for group in made {
+                                device.destroy_bind_group(group);
+                            }
+                            return;
                         }
-                        groups = Some((depth_group, lit_group));
+                        if let Some(bufs) = state.views.get_mut(&view_id) {
+                            bufs.groups.extend(made);
+                        }
+                        groups = Some((depth_group, lit_group.flatten(), volume_group.flatten()));
                     }
                     drop(state);
-                    let Some((depth_group, lit_group)) = groups else {
+                    let Some((depth_group, lit_group, volume_group)) = groups else {
                         return;
                     };
                     let over = debug == VfxDebugView::Overdraw;
@@ -3016,6 +3069,7 @@ impl RenderFeature for VfxFeature {
                     } else {
                         let g2 = match key.inputs {
                             ParticleInputs::ForwardLit => lit_group.unwrap_or(depth_group),
+                            ParticleInputs::ForwardVolume => volume_group.unwrap_or(depth_group),
                             ParticleInputs::Depth => depth_group,
                         };
                         (key.pipeline, g2)
@@ -3146,6 +3200,7 @@ impl RenderFeature for VfxFeature {
             ("drawn_capacity", state.draw_total as u64),
             ("draw_runs", state.counters.runs),
             ("lit_runs", state.counters.lit_runs),
+            ("volume_runs", state.counters.volume_runs),
             ("draw_runs_dropped", state.counters.dropped),
             ("draw_runs_collapsed", state.counters.collapsed),
             ("scene_field_rays", state.field_rays as u64),
@@ -3345,7 +3400,7 @@ fn plan_view(state: &mut Shared, view: ViewId, frame: u64, camera: Vec3) -> View
             key.chain = job.record + 1;
         }
         // Occluding paint lights the same way on every tier: unlit (VFX-11 rule 4).
-        if key.inputs == ParticleInputs::ForwardLit {
+        if key.inputs.reads_forward_light() {
             let unlit = state.emitter_unlit_draws.get(index).copied().flatten();
             if !state.smoke_lit_logged.contains(&job.system) {
                 fallbacks.push((job.system, unlit.is_some()));
