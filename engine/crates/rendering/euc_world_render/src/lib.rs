@@ -8,6 +8,10 @@
 //! a screen-door fade, and the descriptors' impostors draw through geometry's
 //! [`euc_geometry::ImpostorFeature`] as one group per proxy, at the same opacity.
 //!
+//! Shadows (WPART-31): [`HlodFeature::casters`] casts the proxy meshes into lighting's shadow
+//! maps at the same opacity, and lighting casts the proxies' impostor groups through
+//! `with_impostors`; `world.hlod_shadows` turns both off.
+//!
 //! Static meshes (REND-31): [`WorldStatics`] puts a streamed world's `static_meshes` payloads
 //! into the GPU scene as compact static instances, one static cell per world cell (and data
 //! layer), and hands the partition's local origin to the renderer
@@ -19,7 +23,12 @@
 //! let impostors = Impostors::new();
 //! let proxies = HlodProxies::new(impostors.clone());
 //! renderer.add_feature(Box::new(ImpostorFeature::new(impostors)))?;
-//! renderer.add_feature(Box::new(HlodFeature::new(proxies.clone())))?;
+//! let hlod = HlodFeature::new(proxies.clone());
+//! let lighting = LightingFeature::new()
+//!     .with_impostors(impostors.clone())
+//!     .with_casters(hlod.casters());
+//! renderer.add_feature(Box::new(hlod))?;
+//! renderer.add_feature(Box::new(lighting))?;
 //! // Each tick, after the partition's update:
 //! proxies.sync(partition.hlod(), partition.manifest().grid(), &mut assets);
 //! // Each frame, before render:
@@ -36,10 +45,10 @@ mod feature;
 mod proxies;
 mod statics;
 
-pub use feature::{HlodFeature, HlodFeatureCounters, HLOD_DRAW, HLOD_PASS};
+pub use feature::{HlodFeature, HlodFeatureCounters, HLOD_DRAW, HLOD_PASS, HLOD_SHADOWS};
 pub use proxies::{
-    interpolate_opacity, HlodAssets, HlodDrawCounters, HlodProxies, NoHlodAssets, ProxyMesh,
-    ProxySubmesh,
+    drawn_opacity, interpolate_opacity, HlodAssets, HlodDrawCounters, HlodProxies, NoHlodAssets,
+    ProxyMesh, ProxySubmesh,
 };
 pub use statics::{
     static_cell_frame, StaticAssets, StaticCounters, StaticMeshesKind, WorldStatics,
