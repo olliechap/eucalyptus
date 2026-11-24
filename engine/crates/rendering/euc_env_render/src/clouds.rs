@@ -577,6 +577,29 @@ pub fn cloud_update_texel(frame: u64) -> [u32; 2] {
     ORDER[(frame % CLOUD_UPDATE_FRAMES) as usize]
 }
 
+/// Texels a side of the block of which the flat mode refreshes one texel a frame (ENV-23): the
+/// cached cloud layer and the held shadow map are marched a sixty-fourth a frame.
+pub const CLOUD_FLAT_BLOCK: u32 = 8;
+
+/// The texel of each `block` × `block` block that frame `frame` updates: a Bayer order over
+/// `block²` frames, `block` a power of two from 1 to 8. Block 4 is [`cloud_update_texel`];
+/// block 8 visits the four 4 × 4 orders in turn, each a texel of every 2 × 2 cell.
+pub fn cloud_update_texel_in(frame: u64, block: u32) -> [u32; 2] {
+    match block {
+        0 | 1 => [0, 0],
+        2 => {
+            const ORDER: [[u32; 2]; 4] = [[0, 0], [1, 1], [1, 0], [0, 1]];
+            ORDER[(frame % 4) as usize]
+        }
+        4 => cloud_update_texel(frame),
+        _ => {
+            let coarse = cloud_update_texel(frame);
+            let fine = cloud_update_texel_in((frame / 16) % 4, 2);
+            [coarse[0] * 2 + fine[0], coarse[1] * 2 + fine[1]]
+        }
+    }
+}
+
 /// Where `p` (relative to the eye of `view`) lies in `view`'s cloud image, marched at
 /// `1 / div` of the view and `size` texels: continuous texel coordinates with centres at whole
 /// numbers. None behind the eye or outside the image (more than half a texel past an edge).
@@ -1197,6 +1220,48 @@ pub fn density_from(d0: f32, shape: [f32; 2], detail: f32, rain_mm_per_h: f32) -
     d * (1.0 + RAIN_THICKENS * rain)
 }
 
+/// The square the `cloud_density` view's horizontal slices cover about the eye, and the
+/// length of its vertical slices (ENV-25).
+pub const CLOUD_DENSITY_SPAN_M: f32 = 32_000.0;
+
+/// Where render pixel `(px, py)` (continuous: centres at halves) of a `size` view lands in the
+/// `cloud_density` debug view (ENV-25): the frame is split into a column a layer; in each, the
+/// top two thirds are a horizontal slice at the layer's middle over [`CLOUD_DENSITY_SPAN_M`]
+/// about the eye (x across, z down the frame), the bottom third a vertical slice through the eye
+/// along x, the layer's top at its top and its base at the bottom. Returns the layer, the world
+/// x and z and the altitude above sea level; None with no layers.
+pub fn cloud_density_point(
+    layers: &[CloudLayer],
+    eye: WorldPos,
+    size: [u32; 2],
+    px: f32,
+    py: f32,
+) -> Option<(usize, f64, f64, f32)> {
+    let n = layers.len().min(MAX_CLOUD_LAYERS);
+    if n == 0 {
+        return None;
+    }
+    let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
+    let column = w / n as f32;
+    let li = ((px / column).floor().max(0.0) as usize).min(n - 1);
+    let u = (px - li as f32 * column) / column;
+    let split = h * 2.0 / 3.0;
+    let l = &layers[li];
+    let x = eye.0.x + f64::from((u - 0.5) * CLOUD_DENSITY_SPAN_M);
+    if py < split {
+        let v = py / split;
+        let z = eye.0.z + f64::from((v - 0.5) * CLOUD_DENSITY_SPAN_M);
+        Some((li, x, z, l.base_m + 0.5 * l.thickness_m))
+    } else {
+        let v = (py - split) / (h - split);
+        Some((li, x, eye.0.z, l.top_m() - v * l.thickness_m))
+    }
+}
+
+/// A held shadow map (ENV-23) is made again once the light turns more than this (as a cosine:
+/// half a degree).
+pub const CLOUD_FLAT_LIGHT_COS: f32 = 0.999_962;
+
 /// Where the shadow map lies: a square of `extent_m` on the plane at the lowest base, centred
 /// where the light's ray through the eye crosses that plane, snapped to whole texels so it does
 /// not crawl; made along `to_light` (its y at least [`CLOUD_MIN_LIGHT_Y`]).
@@ -1247,6 +1312,21 @@ impl CloudShadowFrame {
             plane_m: shell.0,
             depth_m: (shell.1 - shell.0).max(1.0),
         }
+    }
+
+    /// Whether a map made for `self` still serves the frame `now` in the flat mode (ENV-23):
+    /// the same size and plane, the light within [`CLOUD_FLAT_LIGHT_COS`], and `now`'s centre
+    /// within an eighth of the extent of `self`'s, so the eye stays well inside the map.
+    pub fn holds(&self, now: &CloudShadowFrame) -> bool {
+        let reach = f64::from(self.extent_m) / 8.0;
+        self.size == now.size
+            && self.extent_m == now.extent_m
+            && self.plane_m == now.plane_m
+            && self.depth_m == now.depth_m
+            && self.centre.0.y == now.centre.0.y
+            && self.to_light.dot(now.to_light) >= CLOUD_FLAT_LIGHT_COS
+            && (self.centre.0.x - now.centre.0.x).abs() <= reach
+            && (self.centre.0.z - now.centre.0.z).abs() <= reach
     }
 
     /// Lighting's [`euc_lighting::SunOcclusion`] for the map `texture` made for this frame.
@@ -1809,5 +1889,95 @@ mod tests {
             assert!((got[c] - want).abs() <= 1e-4 * want, "{got:?}");
             assert!(t_air[c] > 0.9 && t_air[c] < 1.0, "{t_air:?}");
         }
+    }
+
+    #[test]
+    fn the_eight_by_eight_order_visits_every_texel_once_and_nests_the_four_by_four() {
+        for frame in 0..16 {
+            assert_eq!(cloud_update_texel_in(frame, 4), cloud_update_texel(frame));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut last = cloud_update_texel_in(63, 8);
+        for frame in 0..64 {
+            let t = cloud_update_texel_in(frame, 8);
+            assert!(t[0] < 8 && t[1] < 8, "{t:?}");
+            assert!(seen.insert(t), "{t:?} twice");
+            // Never the texel next to the last one.
+            let (dx, dy) = (t[0].abs_diff(last[0]), t[1].abs_diff(last[1]));
+            assert!(dx.max(dy) > 1, "{last:?} then {t:?}");
+            // The first sixteen frames take one texel of every 2 × 2 cell.
+            if frame < 16 {
+                assert_eq!([t[0] % 2, t[1] % 2], [0, 0]);
+            }
+            last = t;
+        }
+        assert_eq!(cloud_update_texel_in(64, 8), cloud_update_texel_in(0, 8));
+    }
+
+    #[test]
+    fn a_held_shadow_frame_serves_until_the_eye_or_the_light_moves_on() {
+        let light = Vec3::new(0.3, 0.8, 0.2).normalize_or_zero();
+        let at = |x: f64, z: f64, l: Vec3| {
+            CloudShadowFrame::new(
+                WorldPos(euc_math::DVec3::new(x, 10.0, z)),
+                0.0,
+                (1_500.0, 3_000.0),
+                l,
+                1_024,
+            )
+        };
+        let held = at(0.0, 0.0, light);
+        assert!(held.holds(&held));
+        assert!(held.holds(&at(3_000.0, -3_000.0, light)));
+        assert!(!held.holds(&at(4_500.0, 0.0, light)));
+        assert!(!held.holds(&at(0.0, -4_500.0, light)));
+        let turned = |deg: f32| {
+            let r = deg.to_radians();
+            Vec3::new(
+                light.x * r.cos() - light.z * r.sin(),
+                light.y,
+                light.x * r.sin() + light.z * r.cos(),
+            )
+        };
+        assert!(held.holds(&at(0.0, 0.0, turned(0.2))));
+        assert!(!held.holds(&at(0.0, 0.0, turned(3.0))));
+        let mut bigger = at(0.0, 0.0, light);
+        bigger.size = 2_048;
+        assert!(!held.holds(&bigger));
+    }
+
+    #[test]
+    fn the_density_view_slices_each_layer() {
+        let layers = [CloudLayer::cumulus(), CloudLayer::cirrus()];
+        let eye = WorldPos(euc_math::DVec3::new(1_000.0, 30.0, -2_000.0));
+        let size = [200, 90];
+        // The left column is the first layer, the right the second.
+        assert_eq!(
+            cloud_density_point(&layers, eye, size, 10.0, 10.0)
+                .unwrap()
+                .0,
+            0
+        );
+        assert_eq!(
+            cloud_density_point(&layers, eye, size, 190.0, 10.0)
+                .unwrap()
+                .0,
+            1
+        );
+        // The horizontal slice's centre is above the eye, at the layer's middle.
+        let (_, x, z, alt) = cloud_density_point(&layers, eye, size, 50.0, 30.0).unwrap();
+        assert!((x - eye.0.x).abs() < 1e-6 && (z - eye.0.z).abs() < 1e-6);
+        let mid = layers[0].base_m + 0.5 * layers[0].thickness_m;
+        assert!((alt - mid).abs() < 1e-3);
+        // Its corners are half the span out.
+        let (_, x, z, _) = cloud_density_point(&layers, eye, size, 99.999, 0.0).unwrap();
+        assert!((x - (eye.0.x + 16_000.0)).abs() < 1.0 && (z - (eye.0.z - 16_000.0)).abs() < 1.0);
+        // The vertical slice runs from the top down to the base, through the eye's z.
+        let (_, _, z, top) = cloud_density_point(&layers, eye, size, 150.0, 60.0).unwrap();
+        assert!((z - eye.0.z).abs() < 1e-6);
+        assert!((top - layers[1].top_m()).abs() < 1e-3);
+        let (_, _, _, base) = cloud_density_point(&layers, eye, size, 150.0, 90.0).unwrap();
+        assert!((base - layers[1].base_m).abs() < 1e-3);
+        assert_eq!(cloud_density_point(&[], eye, size, 1.0, 1.0), None);
     }
 }

@@ -33,6 +33,9 @@ pub const CLOUD_RES_DIV: &str = "r.env.cloud_res_div";
 pub const CLOUD_SHADOW_RES: &str = "r.env.cloud_shadow_res";
 /// `r.env.cloud_temporal`: one texel in 16 marched a frame, the rest reprojected (ENV-16).
 pub const CLOUD_TEMPORAL: &str = "r.env.cloud_temporal";
+/// `r.env.cloud_mode`: `volumetric`, or `flat` for the cached layer of the competitive tier
+/// (ENV-23).
+pub const CLOUD_MODE: &str = "r.env.cloud_mode";
 
 /// Every key [`EnvSettings::apply`] reads.
 pub const KEYS: &[&str] = &[
@@ -50,7 +53,20 @@ pub const KEYS: &[&str] = &[
     CLOUD_RES_DIV,
     CLOUD_SHADOW_RES,
     CLOUD_TEMPORAL,
+    CLOUD_MODE,
 ];
+
+/// How the clouds are drawn (`r.env.cloud_mode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CloudMode {
+    /// Every view marches its clouds (ENV-06, ENV-16).
+    #[default]
+    Volumetric,
+    /// The competitive tier (ENV-23): no view marches; the clouds are a layer on the sky,
+    /// marched from the main view's eye a sixty-fourth a frame and laid over sky pixels, and the
+    /// shadow map is held and refreshed the same way.
+    Flat,
+}
 
 /// What the environment pass shows in place of the scene.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -64,6 +80,9 @@ pub enum EnvDebugView {
     /// The atmosphere's tables: the sky view over the transmittance and the multi-scattering.
     /// Nothing without [`crate::EnvironmentHandle::set_atmosphere`].
     AtmosphereLuts,
+    /// Density slices through the cloud layers (ENV-25, [`crate::cloud_density_point`]): Off
+    /// unless clouds draw.
+    CloudDensity,
 }
 
 impl EnvDebugView {
@@ -74,6 +93,7 @@ impl EnvDebugView {
             EnvDebugView::FogMedia => 1.0,
             EnvDebugView::FogInscatter => 2.0,
             EnvDebugView::AtmosphereLuts => 3.0,
+            EnvDebugView::CloudDensity => 4.0,
         }
     }
 }
@@ -95,6 +115,7 @@ pub struct EnvSettings {
     pub cloud_res_div: u32,
     pub cloud_shadow_res: u32,
     pub cloud_temporal: bool,
+    pub cloud_mode: CloudMode,
 }
 
 impl Default for EnvSettings {
@@ -114,6 +135,7 @@ impl Default for EnvSettings {
             cloud_res_div: 4,
             cloud_shadow_res: 2_048,
             cloud_temporal: true,
+            cloud_mode: CloudMode::Volumetric,
         }
     }
 }
@@ -143,8 +165,9 @@ impl EnvSettings {
                     Some("fog_media") => EnvDebugView::FogMedia,
                     Some("fog_inscatter") => EnvDebugView::FogInscatter,
                     Some("atmosphere_luts") => EnvDebugView::AtmosphereLuts,
-                    // Cloud density, ocean, flow and wetness views need features this crate
-                    // does not have yet.
+                    Some("cloud_density") => EnvDebugView::CloudDensity,
+                    // Ocean, flow and wetness views need features this crate does not have
+                    // yet.
                     Some(_) => EnvDebugView::Off,
                     None => return false,
                 };
@@ -172,6 +195,14 @@ impl EnvSettings {
                 }
                 None => false,
             },
+            CLOUD_MODE => {
+                self.cloud_mode = match value.as_str() {
+                    Some("volumetric") => CloudMode::Volumetric,
+                    Some("flat") => CloudMode::Flat,
+                    _ => return false,
+                };
+                true
+            }
             CLOUD_TEMPORAL => match value.as_bool() {
                 Some(on) => {
                     self.cloud_temporal = on;
@@ -233,6 +264,8 @@ mod tests {
         assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("fog_media".into())));
         assert_eq!(s.debug_view, EnvDebugView::FogMedia);
         assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("cloud_density".into())));
+        assert_eq!(s.debug_view, EnvDebugView::CloudDensity);
+        assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("ocean_cascades".into())));
         assert_eq!(
             s.debug_view,
             EnvDebugView::Off,
@@ -304,5 +337,13 @@ mod tests {
         assert!(s.apply(CLOUD_TEMPORAL, &SettingValue::Bool(false)));
         assert!(!s.cloud_temporal);
         assert!(!s.apply(CLOUD_TEMPORAL, &SettingValue::Int(1)));
+        assert_eq!(s.cloud_mode, CloudMode::Volumetric);
+        assert!(s.apply(CLOUD_MODE, &SettingValue::Text("flat".into())));
+        assert_eq!(s.cloud_mode, CloudMode::Flat);
+        assert!(!s.apply(CLOUD_MODE, &SettingValue::Text("puffy".into())));
+        assert!(!s.apply(CLOUD_MODE, &SettingValue::Int(1)));
+        assert_eq!(s.cloud_mode, CloudMode::Flat);
+        assert!(s.apply(CLOUD_MODE, &SettingValue::Text("volumetric".into())));
+        assert_eq!(s.cloud_mode, CloudMode::Volumetric);
     }
 }

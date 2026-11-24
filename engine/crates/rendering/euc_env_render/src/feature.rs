@@ -61,8 +61,8 @@ use crate::atmosphere_gpu::{
 };
 use crate::capture::{cube_mip_size, SkySh, SKY_CAPTURE_GROUPS, SKY_CUBEMAP_MIPS};
 use crate::clouds::{
-    cloud_update_texel, CloudCoverage, CloudLighting, CloudShadowFrame, Clouds, CLOUD_UPDATE_BLOCK,
-    CLOUD_UPDATE_FRAMES,
+    cloud_update_texel, cloud_update_texel_in, CloudCoverage, CloudLighting, CloudShadowFrame,
+    Clouds, CLOUD_UPDATE_BLOCK,
 };
 use crate::clouds_gpu::{
     cloud_temporal_bytes, target, CloudFrame, CloudGpu, CLOUD_FORMAT, CLOUD_HISTORY_AUX_FORMAT,
@@ -74,7 +74,7 @@ use crate::fog_gpu::{
     fog_inject_stage, fog_texture, fog_uniform, inject_target_bytes, FogGpu, FOG_FORMAT,
     FOG_HISTORY_FLAG_OFFSET, FOG_UNIFORM_BYTES, INJECT_TARGET_STRIDE, MEDIA_ACC_BYTES,
 };
-use crate::settings::{self, EnvDebugView, EnvSettings};
+use crate::settings::{self, CloudMode, EnvDebugView, EnvSettings};
 use crate::sky::{
     sky_ambient, sky_scale, AnalyticSky, FogSettings, SkyBrightness, Sun, SUN_DISC_MAX_NITS,
 };
@@ -101,6 +101,12 @@ pub const SKY_CUBEMAP_PASS: &str = "env.sky_cubemap";
 /// (ENV-22).
 pub const CLOUD_SKY_PASS: &str = "env.cloud_sky";
 const CLOUD_SKY_TABLE: &str = "env.cloud_sky_table";
+/// The cached cloud layer the flat mode lays over the sky (ENV-23), beside the table.
+const CLOUD_SKY_LAYER: &str = "env.cloud_layer";
+/// Lays the cached cloud layer over a view's sky pixels in the flat mode (ENV-23).
+pub const CLOUDS_FLAT_PASS: &str = "env.clouds_flat";
+/// Draws the `cloud_density` debug view in place of the frame (ENV-25).
+pub const CLOUD_DENSITY_PASS: &str = "env.cloud_density";
 /// All six faces of the sky cubemap, one bit each.
 const ALL_FACES: u8 = 0b11_1111;
 /// The pass that lights the fog's medium at every froxel (ENV-05).
@@ -383,6 +389,7 @@ struct Shared {
     cloud_frames: u64,
     /// The cloudy sky table once marched whole (ENV-22), and its marches in sixteenths.
     cloud_sky: Option<Texture>,
+    cloud_layer: Option<Texture>,
     cloud_sky_marches: u64,
 }
 
@@ -555,9 +562,20 @@ impl EnvironmentHandle {
         self.lock().cloud_sky
     }
 
-    /// Sixteenths of the cloudy sky table marched so far (a whole march counts 16).
+    /// Texels of the cloudy sky table marched so far: the whole table counts
+    /// [`crate::CLOUD_SKY_SIZE`]'s area, a sixteenth of it (ENV-22) or a sixty-fourth (the flat
+    /// mode, ENV-23) that share.
     pub fn cloud_sky_marches(&self) -> u64 {
         self.lock().cloud_sky_marches
+    }
+
+    /// The cached cloud layer (ENV-23), once marched whole: the clouds' light with the air in
+    /// front of them (rgb, premultiplied) and their transmittance (a), on the cloudy sky
+    /// table's grid. With `r.env.cloud_mode = flat` every view lays it over its sky pixels in
+    /// place of marching; it is marched with the table, so it also exists while sky capture is
+    /// on.
+    pub fn cloud_layer(&self) -> Option<Texture> {
+        self.lock().cloud_layer
     }
 
     /// The sky cubemap (ENV-14), once all six faces have been drawn: with sky capture on,
@@ -826,6 +844,11 @@ struct FrameClouds {
     temporal: bool,
     /// How far the clouds moved since last frame's prepare (x, z in metres).
     moved_m: [f32; 2],
+    /// `r.env.cloud_mode = flat` (ENV-23): no view marches; the cached layer is laid over the
+    /// sky.
+    flat: bool,
+    /// The `cloud_density` debug view replaces the frame (ENV-25).
+    density: bool,
 }
 
 /// A view's fog volumes and uniform.
@@ -890,8 +913,9 @@ pub struct EnvironmentFeature {
     cubed_this_frame: bool,
     /// The sky cubemap this feature gave lighting.
     cube_given: Option<SkyCubemap>,
-    /// The cloudy sky table (ENV-22) and whether it has been marched whole.
-    cloud_sky_table: Option<Texture>,
+    /// The cloudy sky table (ENV-22) and the cloud layer (ENV-23), and whether they have been
+    /// marched whole.
+    cloud_sky_table: Option<(Texture, Texture)>,
     cloud_sky_whole: bool,
     /// The step of the table's 16-frame cycle due next (0: a cycle may start).
     cloud_sky_step: u64,
@@ -915,6 +939,9 @@ pub struct EnvironmentFeature {
     drift_time: Option<f64>,
     /// The drift at the last prepare, from which the next frame's cloud motion is measured.
     prepared_drift: Option<[f64; 2]>,
+    /// The flat mode's held shadow frame and the step of its refresh (ENV-23).
+    held_shadow: Option<CloudShadowFrame>,
+    held_shadow_step: u64,
     /// The sun occlusion this feature gave lighting, to take back when clouds stop.
     occlusion_given: bool,
     /// Evaluates fog volumes' Volume materials (ENV-15).
@@ -976,6 +1003,8 @@ impl EnvironmentFeature {
             frame_fog: None,
             cloud_gpu: None,
             cloud_views: HashMap::new(),
+            held_shadow: None,
+            held_shadow_step: 0,
             frame_clouds: None,
             cloud_eye: None,
             prepared_drift: None,
@@ -1164,26 +1193,37 @@ impl EnvironmentFeature {
         }
         // ENV-22: while clouds draw and capture is on, the cloudy sky table is marched before
         // the capture and the cube read it: whole the first frame, then one texel of each 4 × 4
-        // block a frame while anything moved, and a full refresh makes both due again.
+        // block a frame while anything moved, and a full refresh makes both due again. The
+        // flat mode (ENV-23) marches it, and the cloud layer beside it, one texel of each 8 × 8
+        // block a frame.
         let mut cloud_sky_march: Option<(u32, [u32; 2], bool)> = None;
         if view.kind == ViewKind::Main && !frame.debug && !self.captured_this_frame {
             self.cloud_sky_dirty |= rebake;
             let capture_on = self.shared.lock().sky_capture;
+            let flat = self.frame_clouds.is_some_and(|c| c.flat);
             let drawing = self.frame_clouds.is_some() && self.cloud_gpu.is_some();
-            if capture_on && drawing {
+            if (capture_on || flat) && drawing {
                 let fresh = self.cloud_sky_table.is_none();
                 if fresh {
-                    match crate::clouds_gpu::target(
-                        ctx.device,
-                        CLOUD_SKY_TABLE,
-                        crate::clouds::CLOUD_SKY_SIZE,
-                        CLOUD_FORMAT,
-                    ) {
-                        Ok(table) => self.cloud_sky_table = Some(table),
+                    let made = (|| -> Result<(Texture, Texture), RenderError> {
+                        let size = crate::clouds::CLOUD_SKY_SIZE;
+                        Ok((
+                            target(ctx.device, CLOUD_SKY_TABLE, size, CLOUD_FORMAT)?,
+                            target(ctx.device, CLOUD_SKY_LAYER, size, CLOUD_FORMAT)?,
+                        ))
+                    })();
+                    match made {
+                        Ok(tables) => self.cloud_sky_table = Some(tables),
                         Err(_) => return,
                     }
                     self.cloud_sky_whole = false;
                 }
+                let block = if flat {
+                    crate::clouds::CLOUD_FLAT_BLOCK
+                } else {
+                    CLOUD_UPDATE_BLOCK
+                };
+                let cycle = u64::from(block * block);
                 let mut key = self.cloud_sky_key_now.clone();
                 for v in [view.position.0.x, view.position.0.y, view.position.0.z] {
                     key.extend_from_slice(&v.to_le_bytes());
@@ -1204,30 +1244,31 @@ impl EnvironmentFeature {
                         self.cloud_sky_key = key;
                         self.cloud_sky_dirty = false;
                     }
-                    cloud_sky_march = Some((
-                        CLOUD_UPDATE_BLOCK,
-                        cloud_update_texel(self.cloud_sky_step),
-                        false,
-                    ));
-                    self.cloud_sky_step = (self.cloud_sky_step + 1) % CLOUD_UPDATE_FRAMES;
+                    let step = self.cloud_sky_step % cycle;
+                    cloud_sky_march = Some((block, cloud_update_texel_in(step, block), false));
+                    self.cloud_sky_step = (step + 1) % cycle;
                     cycle_done = self.cloud_sky_step == 0;
                 }
                 let mut s = self.shared.lock();
-                s.cloud_sky = self.cloud_sky_table;
+                s.cloud_sky = self.cloud_sky_table.map(|t| t.0);
+                s.cloud_layer = self.cloud_sky_table.map(|t| t.1);
                 if let Some((stride, _, _)) = cloud_sky_march {
-                    s.cloud_sky_marches += if stride == 1 { CLOUD_UPDATE_FRAMES } else { 1 };
+                    let [w, h] = crate::clouds::CLOUD_SKY_SIZE;
+                    s.cloud_sky_marches += u64::from((w / stride) * (h / stride));
                 }
                 if cycle_done {
                     s.capture_need = true;
                     s.cube_due = ALL_FACES;
                 }
-            } else if let Some(table) = self.cloud_sky_table.take() {
+            } else if let Some((table, layer)) = self.cloud_sky_table.take() {
                 ctx.device.destroy_texture(table);
+                ctx.device.destroy_texture(layer);
                 self.cloud_sky_whole = false;
                 self.cloud_sky_step = 0;
                 self.cloud_sky_key.clear();
                 let mut s = self.shared.lock();
                 s.cloud_sky = None;
+                s.cloud_layer = None;
                 if s.sky_capture {
                     s.capture_need = true;
                     s.cube_due = ALL_FACES;
@@ -1235,9 +1276,11 @@ impl EnvironmentFeature {
             }
         }
         // The capture and the cube read the table once it is whole.
-        let cloud_sky = self
+        let cloud_tables = self
             .cloud_sky_table
             .filter(|_| self.cloud_sky_whole && view.kind == ViewKind::Main && !frame.debug);
+        let capture_on = self.shared.lock().sky_capture;
+        let cloud_sky = cloud_tables.map(|t| t.0).filter(|_| capture_on);
         let capture = view.kind == ViewKind::Main && !frame.debug && !self.captured_this_frame && {
             let mut s = self.shared.lock();
             s.capture_need |= rebake;
@@ -1409,17 +1452,15 @@ impl EnvironmentFeature {
             );
         }
 
-        if let Some(table) = cloud_sky {
+        if let Some((table, layer)) = cloud_tables {
             let fresh = cloud_sky_march.is_some_and(|(_, _, fresh)| fresh);
-            graph.import_texture(
-                CLOUD_SKY_TABLE,
-                table,
-                if fresh {
-                    TextureState::Undefined
-                } else {
-                    TextureState::ShaderRead
-                },
-            );
+            let state = if fresh {
+                TextureState::Undefined
+            } else {
+                TextureState::ShaderRead
+            };
+            graph.import_texture(CLOUD_SKY_TABLE, table, state);
+            graph.import_texture(CLOUD_SKY_LAYER, layer, state);
         }
         if let (Some((stride, first, _)), Some(clouds), Some(frame_clouds)) =
             (cloud_sky_march, &self.cloud_gpu, self.frame_clouds)
@@ -1445,6 +1486,8 @@ impl EnvironmentFeature {
                 .flat_map(|v| v.to_le_bytes())
                 .collect();
             let bytes = view_bytes.clone();
+            let shared = self.shared.clone();
+            let name = format!("view{}/{CLOUD_SKY_PASS}", view.id.0);
             graph.add_pass(
                 CLOUD_SKY_PASS,
                 InsertionPoint::Lighting,
@@ -1458,16 +1501,24 @@ impl EnvironmentFeature {
                     let out = pass
                         .texture(CLOUD_SKY_TABLE)
                         .map(|t| pass.write_texture(t, TextureWrite::Storage));
+                    let layer_out = pass
+                        .texture(CLOUD_SKY_LAYER)
+                        .map(|t| pass.write_texture(t, TextureWrite::Storage));
                     Box::new(move |ctx| {
-                        let (Some(sky_lut), Some(out), Some(view_uniforms)) = (
+                        let (Some(sky_lut), Some(out), Some(layer_out), Some(view_uniforms)) = (
                             sky_lut.and_then(|t| ctx.texture(t)),
                             out.and_then(|t| ctx.texture(t)),
+                            layer_out.and_then(|t| ctx.texture(t)),
                             ctx.view_uniforms(),
                         ) else {
                             return;
                         };
                         ctx.encoder.update_buffer(view_buffer, 0, &bytes);
                         ctx.encoder.update_buffer(pick, 0, &pick_bytes);
+                        let slot = shared.lock().span(&name);
+                        if let Some((pool, slot)) = slot {
+                            ctx.encoder.write_timestamp(pool.at(slot));
+                        }
                         ctx.encoder
                             .begin_compute_pass(&ComputePassDesc::new(CLOUD_SKY_PASS));
                         ctx.encoder.set_pipeline(pipeline);
@@ -1486,6 +1537,7 @@ impl EnvironmentFeature {
                             BindingResource::Texture(shadow_map),
                             BindingResource::buffer(pick),
                             BindingResource::Texture(out),
+                            BindingResource::Texture(layer_out),
                         ]);
                         ctx.encoder.bind_transient(
                             1,
@@ -1495,6 +1547,10 @@ impl EnvironmentFeature {
                         ctx.encoder
                             .dispatch((w / stride).div_ceil(8), (h / stride).div_ceil(8), 1);
                         ctx.encoder.end_compute_pass();
+                        if let Some((pool, slot)) = slot {
+                            ctx.encoder.write_timestamp(pool.at(slot + 1));
+                            ctx.encoder.resolve_timestamps(pool, slot, 2);
+                        }
                     })
                 },
             );
@@ -1730,6 +1786,8 @@ impl EnvironmentFeature {
         }
         if !frame.debug {
             self.build_clouds(view, graph, ctx, view_buffer, atmosphere);
+        } else if self.frame_clouds.is_some_and(|c| c.density) {
+            self.build_cloud_density(graph, ctx);
         }
     }
 
@@ -2538,6 +2596,7 @@ impl EnvironmentFeature {
                 ctx.device.destroy_buffer(old.temporal);
             }
             self.prepared_drift = None;
+            self.held_shadow = None;
             self.drop_cloud_sky(ctx.device);
             let mut s = self.shared.lock();
             s.cloud_outputs.clear();
@@ -2558,13 +2617,29 @@ impl EnvironmentFeature {
         let lighting = CloudLighting::new(&frame.sky, &frame.inputs, sky_light);
         let layers = clouds.used();
         let shell = clouds.shell_m().unwrap_or((0.0, 1.0));
-        let shadow = CloudShadowFrame::new(
+        let now = CloudShadowFrame::new(
             eye,
             frame.sky.sea_level_m,
             shell,
             lighting.to_light,
             settings.cloud_shadow_res,
         );
+        // The flat mode (ENV-23) holds the shadow map's frame while it serves, and marches one
+        // texel of each 8 × 8 block of it a frame; a new frame is marched whole.
+        let flat = settings.cloud_mode == CloudMode::Flat;
+        let (shadow, shadow_pick) = match self.held_shadow {
+            Some(held) if flat && held.holds(&now) => {
+                let block = crate::clouds::CLOUD_FLAT_BLOCK;
+                let step = self.held_shadow_step % u64::from(block * block);
+                self.held_shadow_step = step + 1;
+                (held, Some((block, cloud_update_texel_in(step, block))))
+            }
+            _ => {
+                self.held_shadow = flat.then_some(now);
+                self.held_shadow_step = 0;
+                (now, None)
+            }
+        };
         let cloud_frame = CloudFrame {
             layers,
             steps: settings.cloud_steps,
@@ -2585,7 +2660,7 @@ impl EnvironmentFeature {
         ctx.device.write_buffer(gpu.uniform, 0, &uniform)?;
         // What the cloudy sky table depends on, less the eye (ENV-22).
         self.cloud_sky_key_now = uniform;
-        let map = gpu.run_shadow(ctx.device, shadow.size)?;
+        let map = gpu.run_shadow(ctx.device, shadow.size, shadow_pick)?;
         let occlusion = shadow.occlusion(map);
         if let Some(lighting) = &self.lighting {
             lighting.set_sun_occlusion(Some(occlusion));
@@ -2600,6 +2675,8 @@ impl EnvironmentFeature {
             occlusion,
             temporal: settings.cloud_temporal,
             moved_m,
+            flat,
+            density: false,
         });
         let mut s = self.shared.lock();
         s.cloud_shadow = Some((shadow, map));
@@ -2610,19 +2687,154 @@ impl EnvironmentFeature {
     /// Lets the cloudy sky table go (ENV-22): the clouds or the capture stopped. With capture
     /// on, the clear sky is captured again.
     fn drop_cloud_sky(&mut self, device: &Device) {
-        let Some(table) = self.cloud_sky_table.take() else {
+        let Some((table, layer)) = self.cloud_sky_table.take() else {
             return;
         };
         device.destroy_texture(table);
+        device.destroy_texture(layer);
         self.cloud_sky_whole = false;
         self.cloud_sky_step = 0;
         self.cloud_sky_key.clear();
         let mut s = self.shared.lock();
         s.cloud_sky = None;
+        s.cloud_layer = None;
         if s.sky_capture {
             s.capture_need = true;
             s.cube_due = ALL_FACES;
         }
+    }
+
+    /// The `cloud_density` debug view (ENV-25): slices of the layers' density in place of the
+    /// frame, after the sky pass drew it black.
+    fn build_cloud_density(&self, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let Some(gpu) = &self.cloud_gpu else { return };
+        let Some((cover_map, _)) = &gpu.cover_map else {
+            return;
+        };
+        let resources = vec![
+            BindingResource::buffer(gpu.uniform),
+            BindingResource::Texture(*cover_map),
+            BindingResource::Texture(gpu.cover_noise),
+            BindingResource::Texture(gpu.shape),
+            BindingResource::Texture(gpu.detail),
+            BindingResource::Sampler(gpu.noise_sampler),
+        ];
+        let (pipeline, layout) = (gpu.density_pipeline, gpu.density_layout);
+        let view_layout = ctx.view_layout;
+        graph.add_pass(
+            CLOUD_DENSITY_PASS,
+            InsertionPoint::Lighting,
+            PassKind::Raster,
+            move |pass| {
+                if let Some(hdr) = pass.texture(SCENE_HDR) {
+                    pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let Some(view_uniforms) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    if ctx.begin_render_pass() {
+                        ctx.encoder.set_pipeline(pipeline);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "env.view",
+                                view_layout,
+                                vec![BindingResource::buffer(view_uniforms)],
+                            ),
+                        );
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(CLOUD_DENSITY_PASS, layout, resources),
+                        );
+                        ctx.encoder.draw(3, 1, 0, 0);
+                        ctx.end_render_pass();
+                    }
+                })
+            },
+        );
+    }
+
+    /// The flat mode's composite for a view (ENV-23): the cached cloud layer over its sky
+    /// pixels. The view's march targets and history go.
+    fn build_flat_clouds(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        if let Some(old) = self.cloud_views.remove(&view.id) {
+            ctx.device.destroy_texture(old.color);
+            ctx.device.destroy_texture(old.distance);
+            ctx.device.destroy_buffer(old.temporal);
+        }
+        self.shared.lock().cloud_outputs.remove(&view.id);
+        let (Some(gpu), Some((_, layer))) = (&self.cloud_gpu, self.cloud_sky_table) else {
+            return;
+        };
+        if !self.cloud_sky_whole {
+            return;
+        }
+        // The main view imported the layer with the table it marched.
+        if view.kind != ViewKind::Main {
+            graph.import_texture(CLOUD_SKY_LAYER, layer, TextureState::ShaderRead);
+        }
+        let (pipeline, layout) = (gpu.flat_pipeline, gpu.flat_layout);
+        let view_layout = ctx.view_layout;
+        let shared = self.shared.clone();
+        let name = format!("view{}/{CLOUDS_FLAT_PASS}", view.id.0);
+        graph.add_pass(
+            CLOUDS_FLAT_PASS,
+            InsertionPoint::Lighting,
+            PassKind::Raster,
+            move |pass| {
+                let depth = pass
+                    .texture(GBUFFER_DEPTH)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                let layer = pass
+                    .texture(CLOUD_SKY_LAYER)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                if let Some(hdr) = pass.texture(SCENE_HDR) {
+                    pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let (Some(depth), Some(layer), Some(view_uniforms)) = (
+                        depth.and_then(|t| ctx.texture(t)),
+                        layer.and_then(|t| ctx.texture(t)),
+                        ctx.view_uniforms(),
+                    ) else {
+                        return;
+                    };
+                    let slot = shared.lock().span(&name);
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot));
+                    }
+                    if ctx.begin_render_pass() {
+                        ctx.encoder.set_pipeline(pipeline);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "env.view",
+                                view_layout,
+                                vec![BindingResource::buffer(view_uniforms)],
+                            ),
+                        );
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(
+                                CLOUDS_FLAT_PASS,
+                                layout,
+                                vec![
+                                    BindingResource::Texture(depth),
+                                    BindingResource::Texture(layer),
+                                ],
+                            ),
+                        );
+                        ctx.encoder.draw(3, 1, 0, 0);
+                        ctx.end_render_pass();
+                    }
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot + 1));
+                        ctx.encoder.resolve_timestamps(pool, slot, 2);
+                    }
+                })
+            },
+        );
     }
 
     /// A view's cloud passes: the march at a fraction of its size and the composite.
@@ -2638,6 +2850,10 @@ impl EnvironmentFeature {
             return;
         };
         if !matches!(view.projection, Projection::Perspective { .. }) {
+            return;
+        }
+        if frame.flat {
+            self.build_flat_clouds(view, graph, ctx);
             return;
         }
         let Some((cover_map, _)) = &gpu.cover_map else {
@@ -3157,8 +3373,16 @@ impl RenderFeature for EnvironmentFeature {
         let sun = lit_sun.unwrap_or(own_sun);
         let in_atmosphere = self.frame_atmosphere.is_some();
         // The table view needs the atmosphere's tables.
+        // The density view needs clouds, which need the atmosphere.
+        let clouds_drawn = self
+            .shared
+            .lock()
+            .clouds
+            .as_ref()
+            .is_some_and(|c| !c.used().is_empty());
         let debug_view = match settings.debug_view {
             EnvDebugView::AtmosphereLuts if !in_atmosphere => EnvDebugView::Off,
+            EnvDebugView::CloudDensity if !in_atmosphere || !clouds_drawn => EnvDebugView::Off,
             view => view,
         };
         self.active = sky_on
@@ -3170,6 +3394,9 @@ impl RenderFeature for EnvironmentFeature {
             frame.debug = debug_view != EnvDebugView::Off;
         }
         self.prepare_clouds(ctx, &settings)?;
+        if let Some(clouds) = self.frame_clouds.as_mut() {
+            clouds.density = debug_view == EnvDebugView::CloudDensity;
+        }
         // Lighting's sky light, as the hemispheres to match; before lighting has one, the sun.
         let follows_lighting = sky.brightness == SkyBrightness::Lighting;
         let sky = match sky.brightness {

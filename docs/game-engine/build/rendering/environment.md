@@ -51,12 +51,17 @@
   256 × 128 table of the cloudy sky from the main view's eye, a sixteenth a frame while anything
   moves, and the capture and the cube read it; the clouds keep the clear sky's capture for their
   ambient.
+- The flat cloud layer (ENV-23): `r.env.cloud_mode = flat` draws no view's march; the cached
+  layer beside ENV-22's table, marched a sixty-fourth a frame, is laid over sky pixels, and the
+  shadow map is held and refreshed the same way.
+- Cloud goldens and the density view (ENV-25): six goldens on the software driver and the
+  `cloud_density` view of `r.env.debug_view`.
 - **Missing:** cloud shadows on glass and translucent materials (ENV-26), the cooked cloud
-  noise (ENV-21), the flat cloud layer (ENV-23), fly-through (ENV-24), cloud goldens (ENV-25),
+  noise (ENV-21), fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
   translucents, drawing water (ENV-07, ENV-08), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
-  Settings: 21 keys, 13 live.
+  Settings: 21 keys, 14 live.
 
 ## Work packages
 
@@ -2450,7 +2455,7 @@ pub const CLOUD_SKY_PASS: &str = "env.cloud_sky";
 impl EnvironmentHandle {
     /// The cloudy sky table once marched whole (rgb radiance, a the clouds' transmittance).
     pub fn cloud_sky(&self) -> Option<Texture>;
-    /// Sixteenths of the table marched so far.
+    /// Texels of the table marched so far (ENV-23 made it texels; it was sixteenths).
     pub fn cloud_sky_marches(&self) -> u64;
     /// The clear sky's capture, which lights the clouds themselves.
     pub fn clear_sky_sh(&self) -> Option<SkySh>;
@@ -2585,14 +2590,165 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-16 | todo |
+| P4 | M | ENV-16, ENV-22 | review |
 
-**Scope.** Split from ENV-16. `r.env.cloud_mode = flat`, the competitive tier: a 2D cloud
-layer drawn from the same coverage and noise, and the 3D clouds cached and refreshed at 1/64
-a frame, within the competitive budget (clouds 2D + fog Low ≤ 0.8 ms in `bench_150_pocket`).
-`r.env.cloud_mode` becomes live.
+**Goal.** Split from ENV-16. `r.env.cloud_mode = flat`, the competitive tier the spec names for
+120 fps ("Risks and open questions": "competitive tier uses 2D cloud layer + cached 3D clouds
+updated at 1/64 per frame"): no view marches its clouds. The 3D clouds are cached as a 2D layer
+on the sky (ENV-22's latitude-longitude table, marched from the main view's eye) refreshed one
+texel of each 8 × 8 block a frame, and each view lays that layer over its sky pixels at full
+resolution with four loads a pixel. The cloud shadow map is held still and refreshed the same
+way. `r.env.cloud_mode` becomes live; the settings' competitive rule already sets it.
+
+**Read first.** Module spec: "Volumetric clouds", "Risks and open questions" (cloud cost),
+"Performance budgets" (competitive: clouds 2D + fog Low ≤ 0.8 ms), What to build 14. Build
+specs: ENV-06 (the passes and the shadow map), ENV-16 (the Bayer order), ENV-22 (the cloudy sky
+table and its schedule), POST-18 (render-size targets: the composite reads the view's own
+pixels only). Code: `euc_env_render` `src/feature.rs` (`prepare_clouds`, `build_clouds`,
+`build_atmosphere`'s table schedule), `src/clouds_gpu.rs` (`cs_cloud_sky`, `cs_cloud_shadow`,
+`fs_clouds_apply`, `run_shadow`), `src/clouds.rs` (`cloud_update_texel`, `CloudShadowFrame`),
+`src/settings.rs`; `environment.settings.ron` (`r.env.cloud_mode`, its competitive rule).
+
+**Change.** `euc_env_render` only: `src/clouds.rs` (the Bayer order for any power-of-two block;
+the held shadow frame), `src/clouds_gpu.rs` (the table pass's second output, the layer; a pick
+uniform for the shadow pass; `env.clouds_flat`), `src/feature.rs` (the mode, the table's block,
+the held shadow map, the flat composite in place of the march), `src/settings.rs`, `src/lib.rs`,
+`tests/clouds.rs`; `environment.settings.ron` (`r.env.cloud_mode` live). No new crate edge.
+
+**API.**
+
+```rust
+// clouds.rs
+/// The texel of each `block` × `block` block that frame `frame` updates: a Bayer order over
+/// `block²` frames (`block` a power of two; 4 is `cloud_update_texel`).
+pub fn cloud_update_texel_in(frame: u64, block: u32) -> [u32; 2];
+/// Texels a side of the block of which the flat mode refreshes one texel a frame (1/64).
+pub const CLOUD_FLAT_BLOCK: u32 = 8;
+impl CloudShadowFrame {
+    /// Whether a map made for `self` still serves `now`: the same size and plane, the light
+    /// within `CLOUD_FLAT_LIGHT_COS`, and `now`'s centre within an eighth of the extent.
+    pub fn holds(&self, now: &CloudShadowFrame) -> bool;
+}
+// settings.rs
+pub enum CloudMode { Volumetric, Flat }
+pub struct EnvSettings { /* ... */ pub cloud_mode: CloudMode }
+// feature.rs
+pub const CLOUDS_FLAT_PASS: &str = "env.clouds_flat";
+impl EnvironmentHandle {
+    /// The cached cloud layer (ENV-23): the clouds' light with the air in front (rgb,
+    /// premultiplied) and their transmittance (a), on the cloudy sky table's grid.
+    pub fn cloud_layer(&self) -> Option<Texture>;
+}
+```
+
+**Steps.**
+1. `cloud_update_texel_in` (block 4 is ENV-16's order; block 8 nests it) and
+   `CloudShadowFrame::holds`.
+2. `env.cloud_sky` writes a second `Rgba16Float` table beside ENV-22's, the layer:
+   `(t_air·S + (1 − T)·s_air, T)`, the part of the cloudy sky the clouds add over the clear sky.
+3. The schedule: the table runs while capture is on or the mode is flat, with one texel of
+   each 8 × 8 block a frame in flat mode (4 × 4 otherwise); a cycle starts only when something
+   moved, as in ENV-22.
+4. Flat mode per view: no `env.clouds` march and no history; `env.clouds_flat` (raster, where
+   `env.clouds_apply` runs) reads the layer at each sky pixel's direction (the precise ray of
+   ENV-16) and blends it premultiplied. Pixels with geometry are left alone: in flat mode clouds
+   do not cover distant terrain.
+5. The shadow map in flat mode: the frame is held while it `holds` the frame the eye and light
+   now give; while held, one texel of each 8 × 8 block is marched a frame (the shadow pass takes
+   a pick uniform; volumetric mode marches every texel as before); a new frame marches the whole
+   map once.
+6. `r.env.cloud_mode` live. Docs: the module spec, `progress.md`.
+
+**Tests.** Unit: the 8 × 8 order visits every texel once in 64 frames, nests the 4 × 4 one and
+never visits two neighbours in a row; `holds` (a step inside the eighth holds, past it or with
+the light turned a degree it does not); the setting reads both values and refuses others. GPU
+(lavapipe, `tests/clouds.rs`): `flat_clouds_lay_the_cached_layer_over_the_sky` (sky pixels are the
+clouds-off image under the layer read at their direction, within the half float's error;
+pixels with geometry are the clouds-off image bit for bit; no view marches); 
+`the_cloud_layer_matches_the_cpu_twin` (the layer's light against `CloudTwin::march` and
+`air_in_front`); `flat_mode_refreshes_a_sixty_fourth_a_frame` (the table's marched texels per frame;
+nothing while still); `the_flat_shadow_map_is_held_and_refreshed_in_place` (the first frame is
+the volumetric map bit for bit; with the drift moving, each frame changes only the frame's texels;
+a 5 km step marches it whole). Volumetric mode: the shadow map and the march are unchanged bit
+for bit (hash against the previous code on lavapipe); ENV-06's, ENV-16's and ENV-22's tests pass.
+Pass timings printed for both modes (lavapipe, not a budget).
+
+**Settings.** `r.env.cloud_mode` (Choice, default `volumetric`; the competitive rule sets
+`flat`), live.
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Volumetric is unchanged. Flat mode costs, a frame, 512 table marches (and 1/64 of
+the shadow map) plus a full-resolution composite of four loads a sky pixel; the
+`bench_150_pocket` budget on the reference GPU is a Person check. Nothing in the simulation
+reads the clouds, so the modes differ in the image only.
 
 **Spec.** "Risks and open questions" (cloud cost); "Performance budgets"; What to build 14.
+
+**Built (review).** As above. `clouds.rs`: `CLOUD_FLAT_BLOCK`, `cloud_update_texel_in`,
+`CLOUD_FLAT_LIGHT_COS`, `CloudShadowFrame::holds`; `settings.rs`: `CloudMode`, `CLOUD_MODE`;
+`clouds_gpu.rs`: the layer output of `cs_cloud_sky`, the shadow pass's pick uniform
+(`run_shadow`'s `pick`), `env.clouds_flat` (`fs_clouds_flat`); `feature.rs`: `CLOUDS_FLAT_PASS`,
+`EnvironmentHandle::cloud_layer`, the held shadow frame, the table's 8 × 8 schedule in flat mode,
+`build_flat_clouds`. `r.env.cloud_mode` is live. `cloud_sky_marches` now counts texels.
+
+Provisional on: ENV-22 (review), ENV-16 (review).
+
+Choices:
+- **The cached 3D clouds are ENV-22's table.** The spec's "2D cloud layer + cached 3D clouds" is
+  read as one thing: the volumetric clouds marched into a layer on the sky (the
+  latitude-longitude table ENV-22 marches for the sky light, from the main view's eye) and drawn
+  as a 2D layer. The pass writes a second texture beside the table, the clouds' part alone:
+  `(t_air·S + (1 − T)·s_air, T)`, which is what `env.clouds_apply` lays over the sky. So the
+  flat layer is the volumetric model's clouds, not a second, cheaper model, and a player switching
+  modes sees the same sky.
+- **A sixty-fourth a frame.** One texel of each 8 × 8 block (an 8 × 8 Bayer order that visits
+  the 4 × 4 order's texels in turn) is marched a frame while anything moves, 512 marches; the
+  whole table the first frame; nothing while still. At 120 fps a change reaches every texel in
+  about half a second.
+- **Sky pixels only.** The composite draws where the depth is the sky; geometry keeps its
+  colour bit for bit. A competitive map's geometry is near, and its clouds are kilometres up,
+  so clouds in front of distant terrain are what is lost; that and parallax (the layer is
+  marched from the main view's eye and holds for every view) are the flat mode's limits.
+- **The shadow map is held and refreshed in place.** Marching 2048² texels a frame is the
+  biggest cloud cost the flat mode would keep, so its frame is held while the eye stays within
+  an eighth of its extent (4 km) of the held centre and the light within half a degree; while
+  held, one texel of each 8 × 8 block is marched a frame along the held frame (the drift moves a
+  few metres in the 64 frames, under a texel), and lighting and the fog read it as before. A new
+  frame is marched whole. In volumetric mode the shadow pass marches every texel exactly as
+  before (its pick is stride 1).
+- **No per-view work.** In flat mode a view has no march, no history and no cloud targets
+  (`cloud_outputs` is None); `env.clouds_flat` is one full-screen pass of four loads a sky
+  pixel.
+
+Tests: in `clouds.rs`, `the_eight_by_eight_order_visits_every_texel_once_and_nests_the_four_by_four`,
+`a_held_shadow_frame_serves_until_the_eye_or_the_light_moves_on`; in `settings.rs`,
+`cloud_settings_are_read_and_clamped` (extended). `tests/clouds.rs` (lavapipe):
+`flat_clouds_lay_the_cached_layer_over_the_sky` (2,694 sky pixels, 2,560 cloudy: each the
+clouds-off pixel under the layer read at its direction, worst 0.08% outside the reads a
+twentieth of a texel about the twin's point, which covers the GPU's `atan2` and `asin`; 1,152
+ground pixels the clouds-off image bit for bit; no view marched),
+`flat_mode_refreshes_a_sixty_fourth_a_frame`, `the_flat_shadow_map_is_held_and_refreshed_in_place`
+(the first flat frame is the volumetric map bit for bit; for 64 frames of a new drift each frame
+changes only its texels; then the whole map is the volumetric map at that drift bit for bit; a
+5 km step makes a new frame); `the_cloud_sky_table_matches_the_cpu_twin` now checks the layer too.
+Volumetric mode's shadow map, march and image hashed to the previous code's bits on lavapipe.
+Timings on lavapipe at 64 × 64 (not budgets): `env.clouds_flat` about 1.9 ms.
+
+Still open:
+- Parallax: every view reads the main view's layer, and the layer follows the eye only as it is
+  re-marched; a view far from the main one (a second player) sees the main view's sky.
+- Clouds do not cover distant terrain in flat mode.
+- The held shadow map is re-marched whole when the eye leaves its eighth: a spike of one full
+  march every 4 km travelled.
+
+Person checks:
+- The competitive budget (`bench_150_pocket`: clouds 2D + fog Low ≤ 0.8 ms, hard 1.0 ms) on the
+  reference GPU; the timings above are lavapipe's.
+- The look of the flat layer beside the volumetric clouds, and whether losing clouds in front of
+  distant terrain is acceptable for competitive maps; a run on real GPU hardware. No golden.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### ENV-24 Flying through clouds
 
@@ -2611,13 +2767,120 @@ the shadow of the clouds above it alone, not the whole column's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ENV-16 | todo |
+| P4 | S | ENV-16 | review |
 
-**Scope.** Split from ENV-16. Cloud goldens (cumulus and cirrus over a day, overcast, a
-front, a night under a moon) for one GPU class, and the `cloud_density` view of
-`r.env.debug_view` (density slices through the layers).
+**Goal.** Split from ENV-16. The clouds get what the sky got in ENV-03: goldens that hold their
+look on one GPU class (cumulus and cirrus over a day, an overcast, a front, a night under a
+moon), and the `cloud_density` view of `r.env.debug_view`, which shows density slices through
+the layers so a person can see what the march walks through.
 
-**Spec.** "Volumetric clouds"; the test table; "Definition of done (v1)".
+**Read first.** Module spec: "Volumetric clouds", What to build 15 (debug views: "cloud density
+slices"), the test table, "Definition of done (v1)". Build specs: ENV-03 (the sky goldens:
+`against_golden`, `EUC_ENV_BLESS`, FLIP ≤ 0.01 on the software driver), ENV-01 (the debug view
+setting), ENV-06 (the density). Code: `euc_env_render` `src/settings.rs` (`EnvDebugView`),
+`src/feature.rs` (`prepare`'s debug view, `frame.debug`), `src/atmosphere_gpu.rs`
+(`fs_env_atmo`'s debug branch), `src/clouds_gpu.rs` (`cloud_density`), `src/clouds.rs`
+(`CloudTwin::density`); `tests/atmosphere.rs` (the goldens' helpers).
+
+**Change.** `euc_env_render` only: `src/settings.rs` (`EnvDebugView::CloudDensity`),
+`src/clouds.rs` (where a pixel of the view lands: `cloud_density_point`), `src/clouds_gpu.rs`
+(`env.cloud_density`), `src/feature.rs` (the pass in place of the frame),
+`src/atmosphere_gpu.rs` (the sky pass draws black under it), `src/lib.rs`; `tests/clouds.rs`,
+`tests/goldens/clouds_*.png` (new). No setting is added: `r.env.debug_view` already lists
+`cloud_density`.
+
+**API.**
+
+```rust
+// settings.rs
+pub enum EnvDebugView { /* ... */ CloudDensity }
+// clouds.rs
+/// The slices the `cloud_density` view shows: the frame split into a column a layer; in each,
+/// the top two thirds a horizontal slice at the layer's middle over 32 km about the eye (x
+/// across, z down), the bottom third a vertical slice through the eye along x, the layer's top
+/// at its top. The world point and altitude of render pixel (px, py) of a `size` view.
+pub fn cloud_density_point(layers: &[CloudLayer], eye: WorldPos, size: [u32; 2],
+    px: f32, py: f32) -> Option<(usize, f64, f64, f32)>;
+pub const CLOUD_DENSITY_SPAN_M: f32 = 32_000.0;
+// feature.rs
+pub const CLOUD_DENSITY_PASS: &str = "env.cloud_density";
+```
+
+**Steps.**
+1. `EnvDebugView::CloudDensity` (code 4), on only while clouds draw over the atmosphere (else
+   Off, as the table view is without the atmosphere).
+2. `cloud_density_point` and `env.cloud_density`: a full-screen pass after the sky pass that
+   writes the density (grey, clamped to 1) at each pixel's slice point, from the same
+   `cloud_density` the march calls. The sky pass draws black under it.
+3. Goldens in `tests/clouds.rs` on the software driver, with ENV-03's tone map and blessing:
+   `clouds_morning`, `clouds_noon`, `clouds_evening` (cumulus and cirrus at a sun of 8°, 60° and
+   3°), `clouds_overcast` (a raining stratus at full cover), `clouds_front` (a game's map of
+   10% cover giving way to 90% across the view), `clouds_night` (cumulus under a three-quarter
+   moon). Each frame is the first after the clouds are set, which marches every texel, so it
+   does not depend on history.
+
+**Tests.** Unit: the slice points (the columns, the horizontal slice's corners and centre at the
+eye, the vertical slice's top and bottom at the layer's top and base); the setting reads
+`cloud_density`. GPU (lavapipe): `the_density_view_shows_the_twins_density` (every pixel of a
+two-layer view against `CloudTwin::density` at its slice point within 0.02; off, or without
+clouds, the view is Off); `cloud_goldens` (the six frames against their goldens, FLIP mean ≤ 0.01,
+and numbers that hold on any GPU: the overcast's sky is grey, the front's cloudy share rises across
+the frame, the night is dark but its clouds are moonlit above the sky between them).
+
+**Settings.** None new; `r.env.debug_view`'s `cloud_density` value now draws (the key stays a
+Session setting without `live`, as ENV-01 left it).
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The goldens hold one GPU class (lavapipe); a person approves each image and a run
+on real hardware. The debug view replaces the frame, as the other environment views do.
+
+**Spec.** "Volumetric clouds"; the test table; "Definition of done (v1)"; What to build 15.
+
+**Built (review).** As above. `settings.rs`: `EnvDebugView::CloudDensity` (code 4);
+`clouds.rs`: `CLOUD_DENSITY_SPAN_M`, `cloud_density_point`; `clouds_gpu.rs`: `env.cloud_density`
+(`fs_cloud_density`, from the march's own `cloud_density`); `feature.rs`: `CLOUD_DENSITY_PASS`,
+the view's gate and pass; `atmosphere_gpu.rs`: the sky pass draws black under it;
+`tests/goldens/clouds_{morning,noon,evening,overcast,front,night}.png` (64 × 64, lavapipe).
+
+Provisional on: ENV-16 (review).
+
+Choices:
+- **Two slices a layer, side by side.** A horizontal slice at the layer's middle over 32 km
+  about the eye (the shadow map's extent) shows the coverage and the cells; a vertical slice
+  through the eye along x shows the height profile (cumulus heaped, stratus a slab, cirrus a
+  band). Each layer gets a column, so a two-layer sky shows both at once. Grey is the density
+  clamped to 1 (rain can triple it). The view replaces the frame, as ENV-01's and ENV-03's views
+  do; it is Off unless clouds draw.
+- **The march's own density.** The pass calls the same `cloud_density` the march and the shadow
+  map call, at points `cloud_density_point` gives, so what the view shows is what is marched,
+  drift included.
+- **Goldens at the view's 64 × 64, on the first frame after the clouds are set.** That frame
+  marches every texel (temporal or not), so the image needs no history; ENV-03's tone map
+  (exposure from the median, a soft shoulder, sRGB) and FLIP mean ≤ 0.01 on the software
+  driver, blessed with `EUC_ENV_BLESS=1`. Each golden also has a check that holds on any GPU:
+  the overcast's upper third is grey (blue over red within 0.8 to 1.25), the front's sky is
+  cloudy low over the horizon (beyond the front) and clear overhead (1.0 against 0.05 of the
+  texels), and the night is dark (0.018 nits mean) with its thick clouds moonlit above the
+  clear sky between them (0.027 against 0.0008 nits).
+
+Tests: in `clouds.rs`, `the_density_view_slices_each_layer`; in `settings.rs`,
+`settings_read_known_keys_and_clamp` (extended). `tests/clouds.rs` (lavapipe):
+`the_density_view_shows_the_twins_density` (all 4,096 pixels within 0.02 of
+`CloudTwin::density` at their slice point, worst 0.009; without clouds the frame is the usual
+one), `cloud_goldens` (six frames).
+
+Still open:
+- The goldens are small (the clouds test rig's 64 × 64, a 16 × 16 march); a larger frame would
+  show the cells' shape better and cost the test more.
+- No golden for the flat mode (ENV-23) or for clouds in the sky light (ENV-22): both are held by
+  numbers tests.
+
+Person checks:
+- Approve each of the six goldens (`tests/goldens/clouds_*.png`): they hold lavapipe's image
+  only. A run on real GPU hardware.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### ENV-26 Cloud shadows on translucent surfaces
 

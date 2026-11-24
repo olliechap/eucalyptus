@@ -394,16 +394,20 @@ const CLOUD_SHADOW_WGSL: &str = r#"
 @group(0) @binding(4) var detail_tex: texture_3d<f32>;
 @group(0) @binding(5) var noise_samp: sampler;
 @group(0) @binding(6) var shadow_out: texture_storage_2d<r32float, write>;
+// The texel stride, then the first texel (x, y): every texel, or one of each block (ENV-23).
+@group(0) @binding(7) var<uniform> shadow_pick: vec4<u32>;
 
 // CloudTwin::shadow at the texel's centre.
 @compute @workgroup_size(8, 8, 1)
 fn cs_cloud_shadow(@builtin(global_invocation_id) id: vec3<u32>) {
+    let pick = shadow_pick;
     let n = u32(clouds.shadow.w);
-    if (id.x >= n || id.y >= n) {
+    let at = id.xy * pick.x + pick.yz;
+    if (at.x >= n || at.y >= n) {
         return;
     }
     let texel = clouds.shadow.z / f32(n);
-    let q = clouds.shadow.xy - vec2<f32>(0.5 * clouds.shadow.z) + (vec2<f32>(id.xy) + vec2<f32>(0.5)) * texel;
+    let q = clouds.shadow.xy - vec2<f32>(0.5 * clouds.shadow.z) + (vec2<f32>(at) + vec2<f32>(0.5)) * texel;
     let l = clouds.shadow_dir.xyz;
     let plane = clouds.shadow_dir.w;
     var od = 0.0;
@@ -422,7 +426,7 @@ fn cs_cloud_shadow(@builtin(global_invocation_id) id: vec3<u32>) {
             od = od + layer.shape.z * d * ds;
         }
     }
-    textureStore(shadow_out, vec2<i32>(id.xy), vec4<f32>(exp(-od), 0.0, 0.0, 0.0));
+    textureStore(shadow_out, vec2<i32>(at), vec4<f32>(exp(-od), 0.0, 0.0, 0.0));
 }
 "#;
 
@@ -886,6 +890,8 @@ const CLOUD_SKY_WGSL: &str = r#"
 // The texel stride, then the first texel (x, y) of the frame's set.
 @group(1) @binding(13) var<uniform> sky_pick: vec4<u32>;
 @group(1) @binding(14) var cloud_sky_out: texture_storage_2d<rgba16float, write>;
+// ENV-23: the clouds' part alone, the layer the flat mode lays over the sky.
+@group(1) @binding(15) var cloud_layer_out: texture_storage_2d<rgba16float, write>;
 
 // SunOcclusion::at for a point on the ground (sea level): the shadow map where the light's
 // ray from it crosses the map's plane, bilinear, held at the edge.
@@ -952,6 +958,65 @@ fn cs_cloud_sky(@builtin(global_invocation_id) id: vec3<u32>) {
     let t = m.color.a;
     let out = atmo_limit(clear * t + air[0] * m.color.rgb + (1.0 - t) * air[1]);
     textureStore(cloud_sky_out, vec2<i32>(texel), vec4<f32>(out, t));
+    let layer = air[0] * m.color.rgb + (1.0 - t) * air[1];
+    textureStore(cloud_layer_out, vec2<i32>(texel), vec4<f32>(atmo_limit(layer), t));
+}
+"#;
+
+/// `env.cloud_density` (ENV-25): density slices through the layers, `cloud_density_point`'s.
+const CLOUD_DENSITY_WGSL: &str = r#"
+@group(1) @binding(0) var<uniform> clouds: CloudUniform;
+@group(1) @binding(1) var cover_map: texture_2d<f32>;
+@group(1) @binding(2) var cover_noise: texture_2d<f32>;
+@group(1) @binding(3) var shape_tex: texture_3d<f32>;
+@group(1) @binding(4) var detail_tex: texture_3d<f32>;
+@group(1) @binding(5) var noise_samp: sampler;
+
+@fragment
+fn fs_cloud_density(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let n = max(min(clouds.counts.x, MAX_CLOUD_LAYERS), 1u);
+    let size = u_view.viewport.xy;
+    let eye = u_view.camera_pos.xyz;
+    let column = size.x / f32(n);
+    let li = min(u32(max(floor(pos.x / column), 0.0)), n - 1u);
+    let u = (pos.x - f32(li) * column) / column;
+    let split = size.y * 2.0 / 3.0;
+    let layer = clouds.layers[li];
+    let x = eye.x + (u - 0.5) * CLOUD_DENSITY_SPAN_M;
+    var z = eye.z;
+    var alt = layer.shape.x + 0.5 * layer.shape.y;
+    if (pos.y < split) {
+        z = eye.z + (pos.y / split - 0.5) * CLOUD_DENSITY_SPAN_M;
+    } else {
+        alt = layer.shape.x + layer.shape.y - (pos.y - split) / (size.y - split) * layer.shape.y;
+    }
+    let g = min(cloud_density(li, vec2<f32>(x, z), alt), 1.0);
+    return vec4<f32>(g, g, g, 1.0);
+}
+"#;
+
+/// `env.clouds_flat` (ENV-23): the cached cloud layer over the view's sky pixels.
+const CLOUD_FLAT_WGSL: &str = r#"
+@group(1) @binding(0) var depth_tex: texture_depth_2d;
+@group(1) @binding(1) var cloud_sky: texture_2d<f32>;
+
+@fragment
+fn fs_clouds_flat(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    // The ray as env.clouds takes it (ENV-16): to the pixel's point far out.
+    let uv = pos.xy * u_view.viewport.zw;
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let b = u_view.inv_view_proj * vec4<f32>(ndc, 1e-4, 1.0);
+    let dir = normalize(b.xyz / b.w - u_view.camera_pos.xyz);
+    let depth = textureLoad(depth_tex, vec2<i32>(pos.xy), 0);
+    if (depth > 0.0) {
+        discard;
+    }
+    let c = cloud_sky_read(dir);
+    if (c.a >= 0.9999) {
+        discard;
+    }
+    // Premultiplied: the sky behind keeps the clouds' transmittance.
+    return vec4<f32>(c.rgb, 1.0 - c.a);
 }
 "#;
 
@@ -1132,6 +1197,14 @@ pub(crate) struct CloudGpu {
     pub sky_layout: BindGroupLayout,
     /// The texels `env.cloud_sky` marches: the stride and the first texel.
     pub sky_pick: Buffer,
+    /// The shadow pass's texels (ENV-23).
+    shadow_pick: Buffer,
+    /// `env.clouds_flat` (ENV-23).
+    pub flat_pipeline: PipelineHandle,
+    pub flat_layout: BindGroupLayout,
+    /// `env.cloud_density` (ENV-25).
+    pub density_pipeline: PipelineHandle,
+    pub density_layout: BindGroupLayout,
     /// Stand-ins for a view's history pair while `r.env.cloud_temporal` is off: colour and
     /// distance to read, colour and distance to write (never written: the flag is off).
     pub no_history: [Texture; 4],
@@ -1290,6 +1363,7 @@ impl CloudGpu {
         ];
         let mut shadow_types = maps.to_vec();
         shadow_types.push(storage(Format::R32Float, ViewDimension::D2));
+        shadow_types.push(BindingType::UniformBuffer);
         let shadow_layout = layout(device, "env.cloud_shadow", comp, &shadow_types)?;
         let shadow_pipeline = compute(
             "env.cloud_shadow",
@@ -1385,6 +1459,7 @@ impl CloudGpu {
                 BindingType::TEXTURE_2D_UNFILTERED,
                 BindingType::UniformBuffer,
                 storage(CLOUD_FORMAT, ViewDimension::D2),
+                storage(CLOUD_FORMAT, ViewDimension::D2),
             ],
         )?;
         let sky_pipeline = compute(
@@ -1397,6 +1472,43 @@ impl CloudGpu {
             "cs_cloud_sky",
             vec![ctx.view_layout, sky_layout],
         )?;
+
+        let flat_layout = layout(
+            device,
+            "env.clouds_flat",
+            frag,
+            &[BindingType::DEPTH_2D, BindingType::TEXTURE_2D_UNFILTERED],
+        )?;
+        let source = format!(
+            "{VIEW_WGSL}{FULLSCREEN_WGSL}{}{CLOUD_FLAT_WGSL}",
+            cloud_sky_map_wgsl(true)
+        );
+        let mut desc = GraphicsPipelineDesc::new(
+            "env.clouds_flat",
+            ctx.shaders.stage(&source, "vs_fullscreen"),
+        );
+        desc.fragment = Some(ctx.shaders.stage(&source, "fs_clouds_flat"));
+        desc.color_targets = vec![ColorTarget::blended(
+            Format::Rgba16Float,
+            BlendMode::Premultiplied,
+        )];
+        desc.layouts = vec![ctx.view_layout, flat_layout];
+        let flat_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+
+        let density_layout = layout(device, "env.cloud_density", frag, &maps)?;
+        let source = format!(
+            "{VIEW_WGSL}{FULLSCREEN_WGSL}{consts}const CLOUD_DENSITY_SPAN_M: f32 = {:?};\n\
+             {CLOUD_COMMON_WGSL}{CLOUD_DENSITY_WGSL}",
+            crate::clouds::CLOUD_DENSITY_SPAN_M
+        );
+        let mut desc = GraphicsPipelineDesc::new(
+            "env.cloud_density",
+            ctx.shaders.stage(&source, "vs_fullscreen"),
+        );
+        desc.fragment = Some(ctx.shaders.stage(&source, "fs_cloud_density"));
+        desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
+        desc.layouts = vec![ctx.view_layout, density_layout];
+        let density_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
 
         let stand_in = |label: &str, format: Format, usage: TextureUsage| {
             device.create_texture(&TextureDesc::d2(label, 1, 1, format, usage))
@@ -1453,6 +1565,15 @@ impl CloudGpu {
                 16,
                 BufferUsage::UNIFORM | BufferUsage::COPY_DST,
             ))?,
+            shadow_pick: device.create_buffer(&BufferDesc::new(
+                "env.cloud_shadow_pick",
+                16,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            ))?,
+            flat_pipeline,
+            flat_layout,
+            density_pipeline,
+            density_layout,
         })
     }
 
@@ -1481,12 +1602,20 @@ impl CloudGpu {
     }
 
     /// Marches the shadow map for the frame whose uniform was written, on its own
-    /// submission. Returns the map.
-    pub fn run_shadow(&mut self, device: &Device, size: u32) -> Result<Texture, RenderError> {
+    /// submission: every texel, or with `pick` one texel of each block (the stride and the
+    /// block's texel, ENV-23), unless the map is new. Returns the map.
+    pub fn run_shadow(
+        &mut self,
+        device: &Device,
+        size: u32,
+        pick: Option<(u32, [u32; 2])>,
+    ) -> Result<Texture, RenderError> {
         let size = size.max(1);
+        let mut pick = pick;
         let texture = match self.shadow {
             Some((t, n)) if n == size => t,
             _ => {
+                pick = None;
                 if let Some((old, _)) = self.shadow.take() {
                     device.destroy_texture(old);
                 }
@@ -1509,14 +1638,22 @@ impl CloudGpu {
                 BindingResource::Texture(self.detail),
                 BindingResource::Sampler(self.noise_sampler),
                 BindingResource::Texture(texture),
+                BindingResource::buffer(self.shadow_pick),
             ],
         );
+        let (stride, first) = pick.unwrap_or((1, [0, 0]));
+        let bytes: Vec<u8> = [stride.max(1), first[0], first[1], 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        device.write_buffer(self.shadow_pick, 0, &bytes)?;
+        let groups = size.div_ceil(stride.max(1)).div_ceil(8);
         let pipeline = self.shadow_pipeline;
         device.submit_with(crate::feature::CLOUD_SHADOW_PASS, |encoder| {
             encoder.begin_compute_pass(&ComputePassDesc::new(crate::feature::CLOUD_SHADOW_PASS));
             encoder.set_pipeline(pipeline);
             encoder.bind_transient(0, &group);
-            encoder.dispatch(size.div_ceil(8), size.div_ceil(8), 1);
+            encoder.dispatch(groups, groups, 1);
             encoder.end_compute_pass();
         });
         Ok(texture)
