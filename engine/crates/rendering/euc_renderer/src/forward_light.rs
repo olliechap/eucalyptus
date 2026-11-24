@@ -10,6 +10,12 @@
 //! and [`FORWARD_FOG`], and a forward pass that declares [`ForwardFogReads`] and calls
 //! `fwd_fog_apply` ([`crate::shaders::FORWARD_FOG_WGSL`]) takes the fog between the eye and its
 //! surface. The fog's own light pass reads the lighting part only.
+//!
+//! The volume part (LGT-16) sits at bindings 13..=15, after the fog part: a lighting feature
+//! publishes a coarse lighting volume under [`FORWARD_VOLUME`] and [`FORWARD_LIGHTING_VOLUME`],
+//! and a forward pass that declares [`ForwardVolumeReads`] and calls `fwd_volume_irradiance`
+//! ([`crate::shaders::FORWARD_VOLUME_WGSL`]) is lit in O(1) a point, whatever the number of
+//! lights.
 
 use euc_math::{Mat4, Vec3};
 use euc_rhi::{
@@ -159,6 +165,74 @@ impl ForwardFog {
             chunk.copy_from_slice(&w.to_le_bytes());
         }
         out
+    }
+}
+
+/// Graph names a lighting feature imports per view for the volume part (LGT-16; one publisher
+/// per view). Uniform, [`ForwardVolume::BYTES`].
+pub const FORWARD_VOLUME: &str = "forward.volume";
+/// `Rgba16Float` 2D array, one layer a slice of cells (at least two layers, so its default view
+/// is an array), [`FORWARD_VOLUME_BLOCKS`] blocks of `dims[0]` texels along x, one a
+/// coefficient of the light arriving at the cell's centre: block 0 is L0 (rgb) and the share of
+/// directional light 0 that reaches the centre (a); blocks 1, 2 and 3 are the L1 coefficients
+/// of y, z and x (rgb). Radiance SH in the probes' basis ([`FORWARD_PROBES`]); directional
+/// lights are not in it. Sampled with a linear filter.
+pub const FORWARD_LIGHTING_VOLUME: &str = "forward.lighting_volume";
+pub const FORWARD_VOLUME_BLOCKS: u32 = 4;
+
+/// The cell grid of a view's lighting volume: cell `(x, y, z)` covers render pixels
+/// `[x, x + 1) × cell_px` and slice coordinates `[z, z + 1)`, where a view distance `d` is at
+/// `ln(d / near_m) × slice_scale` (perspective) or `(d − near_m) × slice_scale`
+/// (orthographic). `Default` (all zero) is no volume.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ForwardVolume {
+    pub dims: [u32; 3],
+    pub near_m: f32,
+    pub slice_scale: f32,
+    pub cell_px: f32,
+}
+
+impl ForwardVolume {
+    pub const BYTES: u64 = 32;
+
+    /// Every dimension, the cell size and the near distance are positive.
+    pub fn is_live(&self) -> bool {
+        self.dims.iter().all(|d| *d > 0)
+            && self.cell_px > 0.0
+            && self.near_m > 0.0
+            && self.slice_scale > 0.0
+    }
+
+    /// The uniform block `FORWARD_VOLUME_WGSL` reads: `grid` (the dims, 0), then `params` (near,
+    /// slice scale, cell size, 0). Zero when the grid is not live.
+    pub fn to_bytes(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        if !self.is_live() {
+            return out;
+        }
+        let words = [
+            self.dims[0],
+            self.dims[1],
+            self.dims[2],
+            0,
+            self.near_m.to_bits(),
+            self.slice_scale.to_bits(),
+            self.cell_px.to_bits(),
+            0,
+        ];
+        for (chunk, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            chunk.copy_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+
+    /// The texture's size: `(BLOCKS × dims[0], dims[1])` texels and `max(dims[2], 2)` layers.
+    pub fn texture_size(&self) -> (u32, u32, u32) {
+        (
+            FORWARD_VOLUME_BLOCKS * self.dims[0].max(1),
+            self.dims[1].max(1),
+            self.dims[2].max(2),
+        )
     }
 }
 
@@ -387,7 +461,9 @@ const DEPTH_2D_ARRAY: BindingType = BindingType::SampledTexture {
 /// 2 ForwardLight (uniform), 3 ForwardViewLight (uniform), 4 lights, 5 froxel grid,
 /// 6 froxel lights, 7 probes (storage, read), 8 cascades (depth, 2D array),
 /// 9 shadow sampler (comparison). Bindings 0 and 1 are the pipeline's own (the translucent
-/// list; materials' scene depth); 10 and up are reserved (local shadows or VSM, fog, captures).
+/// list; materials' scene depth); 10..=12 are the fog ([`forward_fog_layout_entries`]),
+/// 13..=15 the lighting volume ([`forward_volume_layout_entries`]); 16 and up are reserved
+/// (local shadows or VSM, captures).
 pub fn forward_light_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLayoutEntry> {
     let entry = |binding, ty| BindGroupLayoutEntry::new(binding, visibility, ty);
     vec![
@@ -421,6 +497,27 @@ pub fn forward_fog_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLayo
     ]
 }
 
+/// The volume binding's type: a filterable float 2D array.
+const FLOAT_2D_ARRAY: BindingType = BindingType::SampledTexture {
+    sample: SampleKind::Float { filterable: true },
+    dimension: ViewDimension::D2Array,
+    multisampled: false,
+};
+
+/// Group 2 bindings 13..=15 of a forward pipeline that reads the lighting volume (LGT-16),
+/// visible to `visibility`: 13 ForwardVolume (uniform), 14 the volume (float, 2D array), 15 the
+/// renderer's linear, clamping sampler (the one the fog part binds at 12). It also needs bindings 2..=9
+/// ([`forward_light_layout_entries`]): the volume's reader takes the directional lights from
+/// them, and their ambient where nothing is published.
+pub fn forward_volume_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLayoutEntry> {
+    let entry = |binding, ty| BindGroupLayoutEntry::new(binding, visibility, ty);
+    vec![
+        entry(13, BindingType::UniformBuffer),
+        entry(14, FLOAT_2D_ARRAY),
+        entry(15, BindingType::Sampler(SamplerKind::Filtering)),
+    ]
+}
+
 /// What the GPU scene keeps for forward passes: the frame's ForwardLight and a fallback for
 /// every input a feature may not publish ([`crate::GpuScene::forward_bindings`]).
 #[derive(Clone, Copy, Debug)]
@@ -446,6 +543,11 @@ pub struct ForwardBindings {
     /// Binding 12, always the renderer's: linear, clamped to the edge. The environment's opaque
     /// composite samples its volume with it too.
     pub fog_sampler: Sampler,
+    /// Fallbacks for 13 and 14 (LGT-16): a zero ForwardVolume (32 bytes; no volume) and a
+    /// 4 × 1, two-layer `Rgba16Float` texture of zeros as an explicit D2Array view. Binding 15
+    /// is [`Self::fog_sampler`].
+    pub volume: Buffer,
+    pub volume_texture: TextureView,
 }
 
 impl ForwardBindings {
@@ -504,6 +606,23 @@ impl ForwardBindings {
             &[0, 0, 0, 0, 0, 0, one[0], one[1]],
             None,
         )?;
+        let volume_texture = device.create_texture(
+            &TextureDesc::d2(
+                "renderer.forward.lighting_volume",
+                FORWARD_VOLUME_BLOCKS,
+                1,
+                Format::Rgba16Float,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
+            )
+            .with_layers(2),
+        )?;
+        let volume_texture = device.create_texture_view(
+            volume_texture,
+            &TextureViewDesc {
+                dimension: Some(ViewDimension::D2Array),
+                ..TextureViewDesc::default()
+            },
+        )?;
         let fog_sampler = device.create_sampler(&SamplerDesc {
             label: "renderer.forward.fog".into(),
             mag_filter: FilterMode::Linear,
@@ -533,6 +652,12 @@ impl ForwardBindings {
             )?,
             fog_volume,
             fog_sampler,
+            volume: zeros(
+                "renderer.forward.volume",
+                ForwardVolume::BYTES,
+                BufferUsage::UNIFORM,
+            )?,
+            volume_texture,
         })
     }
 }
@@ -679,6 +804,77 @@ impl ForwardFogReads {
     }
 }
 
+/// A forward pass's reads of its view's published lighting volume (LGT-16). Declared in setup,
+/// resolved in the executor.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ForwardVolumeReads {
+    volume: Option<GraphBuffer>,
+    texture: Option<GraphTexture>,
+}
+
+impl ForwardVolumeReads {
+    /// Declares a read of [`FORWARD_VOLUME`] (`BufferRead::Uniform`) and
+    /// [`FORWARD_LIGHTING_VOLUME`] (`TextureRead::Sampled`) when the pass's view has both;
+    /// otherwise neither. The read is what keeps the publisher's pass from being culled.
+    pub fn declare(pass: &mut PassBuilder<'_>) -> Self {
+        let (Some(volume), Some(texture)) = (
+            pass.buffer(FORWARD_VOLUME),
+            pass.texture(FORWARD_LIGHTING_VOLUME),
+        ) else {
+            return Self::default();
+        };
+        Self {
+            volume: Some(pass.read_buffer(volume, BufferRead::Uniform)),
+            texture: Some(pass.read_texture(texture, TextureRead::Sampled)),
+        }
+    }
+
+    /// The view has a lighting volume published for it.
+    pub fn published(&self) -> bool {
+        self.volume.is_some()
+    }
+
+    /// Entries for bindings 13..=15: the published volume, else the fallbacks (no volume). A
+    /// published texture with fewer than two layers binds the fallbacks.
+    pub fn entries(
+        &self,
+        ctx: &PassContext<'_>,
+        bindings: &ForwardBindings,
+    ) -> Vec<BindGroupEntry> {
+        let published = self.volume.and_then(|b| ctx.buffer(b)).zip(
+            self.texture.and_then(|t| ctx.texture(t)).filter(|t| {
+                let layers = ctx.device.texture_desc(*t).map_or(0, |d| d.array_layers);
+                debug_assert!(
+                    layers >= 2,
+                    "{FORWARD_LIGHTING_VOLUME} needs at least two layers, has {layers}"
+                );
+                layers >= 2
+            }),
+        );
+        let (volume, texture) = match published {
+            Some((buffer, texture)) => (buffer, BindingResource::Texture(texture)),
+            None => (
+                bindings.volume,
+                BindingResource::View(bindings.volume_texture),
+            ),
+        };
+        vec![
+            BindGroupEntry {
+                binding: 13,
+                resource: BindingResource::buffer(volume),
+            },
+            BindGroupEntry {
+                binding: 14,
+                resource: texture,
+            },
+            BindGroupEntry {
+                binding: 15,
+                resource: BindingResource::Sampler(bindings.fog_sampler),
+            },
+        ]
+    }
+}
+
 /// The CPU copy of `FORWARD_LIGHT_WGSL`, term for term: the goldens' reference.
 pub mod twin {
     use std::f32::consts::PI;
@@ -686,8 +882,9 @@ pub mod twin {
     use euc_math::Vec3;
 
     use super::{
-        ForwardLight, ForwardLocalLight, ForwardViewLight, FORWARD_AREA_TWO_SIDED,
-        FORWARD_KIND_QUAD, FORWARD_KIND_SPOT, FORWARD_KIND_TRIANGLE, MAX_FORWARD_CASCADES,
+        ForwardLight, ForwardLocalLight, ForwardViewLight, ForwardVolume, FORWARD_AREA_TWO_SIDED,
+        FORWARD_KIND_QUAD, FORWARD_KIND_SPOT, FORWARD_KIND_TRIANGLE, FORWARD_VOLUME_BLOCKS,
+        MAX_FORWARD_CASCADES,
     };
 
     pub(crate) fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -1009,6 +1206,135 @@ pub mod twin {
         });
         out.map(|c| c.max(0.0))
     }
+
+    /// L0's and L1's basis constants, as `fwd_sh_basis`.
+    const SH_Y0: f32 = 0.282095;
+    const SH_Y1: f32 = 0.488603;
+
+    /// `fwd_volume_coord`: the continuous cell coordinates of a point at render pixel `pixel`
+    /// and view distance `view_depth`. Cell `(x, y, z)` spans `[x, x + 1)` and so on; its centre
+    /// is at `x + 0.5`.
+    pub fn volume_coord(
+        volume: &ForwardVolume,
+        pixel: [f32; 2],
+        view_depth: f32,
+        perspective: bool,
+    ) -> [f32; 3] {
+        let near = volume.near_m.max(1e-6);
+        let k = if perspective {
+            (view_depth.max(1e-6) / near).ln() * volume.slice_scale
+        } else {
+            (view_depth - near) * volume.slice_scale
+        };
+        let cell = volume.cell_px.max(1e-6);
+        [pixel[0].max(0.0) / cell, pixel[1].max(0.0) / cell, k]
+    }
+
+    /// `fwd_volume_at` with exact weights: each block bilinear within the block (clamped half
+    /// a texel inside it) and linear between the two nearest layers. `texels` is the texture
+    /// as read back, layer by layer, row by row, `BLOCKS × dims[0]` texels a row.
+    pub fn volume_sample(
+        volume: &ForwardVolume,
+        texels: &[[f32; 4]],
+        coord: [f32; 3],
+    ) -> [[f32; 4]; 4] {
+        let (width, height, layers) = volume.texture_size();
+        let [dx, dy, dz] = volume.dims.map(|d| d.max(1));
+        let at = |x: u32, y: u32, layer: u32| {
+            texels
+                .get(((layer * height + y) * width + x) as usize)
+                .copied()
+                .unwrap_or([0.0; 4])
+        };
+        let axis = |c: f32, n: u32| {
+            let f = c.clamp(0.5, n as f32 - 0.5) - 0.5;
+            let i0 = f.floor() as u32;
+            (i0.min(n - 1), (i0 + 1).min(n - 1), f - f.floor())
+        };
+        let (x0, x1, tx) = axis(coord[0], dx);
+        let (y0, y1, ty) = axis(coord[1], dy);
+        let z = (coord[2] - 0.5).clamp(0.0, (dz - 1) as f32);
+        let (z0, tz) = (z.floor() as u32, z - z.floor());
+        let z1 = (z0 + 1).min(dz - 1).min(layers - 1);
+        let lerp = |a: [f32; 4], b: [f32; 4], t: f32| -> [f32; 4] {
+            std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+        };
+        std::array::from_fn(|block| {
+            let base = block as u32 * dx;
+            let layer = |l: u32| {
+                let top = lerp(at(base + x0, y0, l), at(base + x1, y0, l), tx);
+                let bottom = lerp(at(base + x0, y1, l), at(base + x1, y1, l), tx);
+                lerp(top, bottom, ty)
+            };
+            lerp(layer(z0), layer(z1), tz)
+        })
+    }
+
+    /// The SH part of `fwd_volume_irradiance`: L0 and L1 of `cell` convolved with the cosine
+    /// lobe for normal `n`, clamped at 0.
+    pub fn volume_sh_irradiance(cell: &[[f32; 4]; 4], n: Vec3) -> [f32; 3] {
+        let l1 = 2.0 * PI / 3.0 * SH_Y1;
+        std::array::from_fn(|c| {
+            (PI * SH_Y0 * cell[0][c]
+                + l1 * (cell[1][c] * n.y + cell[2][c] * n.z + cell[3][c] * n.x))
+                .max(0.0)
+        })
+    }
+
+    /// `fwd_volume_irradiance` given the volume's coefficients at the point: each directional
+    /// light by `max(n·l, 0)` (light 0 times the visibility in `cell[0][3]`), plus the SH's.
+    pub fn volume_irradiance(light: &ForwardLight, cell: &[[f32; 4]; 4], n: Vec3) -> [f32; 3] {
+        let mut out = volume_sh_irradiance(cell, n);
+        for (i, d) in light.packed().iter().enumerate() {
+            let visibility = if i == 0 { cell[0][3] } else { 1.0 };
+            let nl = n.dot(d.direction * -1.0).max(0.0);
+            out = add(out, scale(d.color, nl * visibility));
+        }
+        out
+    }
+
+    /// `fwd_volume_isotropic`: the mean radiance over the sphere at the point, for scatterers
+    /// that send light every way alike (smoke, dust): L0 and each directional light over 4π.
+    pub fn volume_isotropic(light: &ForwardLight, cell: &[[f32; 4]; 4]) -> [f32; 3] {
+        let mut out: [f32; 3] = std::array::from_fn(|c| (SH_Y0 * cell[0][c]).max(0.0));
+        for (i, d) in light.packed().iter().enumerate() {
+            let visibility = if i == 0 { cell[0][3] } else { 1.0 };
+            out = add(out, scale(d.color, visibility / (4.0 * PI)));
+        }
+        out
+    }
+
+    /// `fwd_volume_irradiance` where no volume is published: the directional lights unshadowed
+    /// and the forward ambient (`probe` as `probe_sh` gives it).
+    pub fn volume_irradiance_unpublished(
+        light: &ForwardLight,
+        probe: Option<&[[f32; 3]; 9]>,
+        n: Vec3,
+    ) -> [f32; 3] {
+        let mut out = irradiance_from(light, probe, n);
+        for d in light.packed() {
+            out = add(out, scale(d.color, n.dot(d.direction * -1.0).max(0.0)));
+        }
+        out
+    }
+
+    /// `fwd_volume_isotropic` where no volume is published: the probes' or the sky's mean and
+    /// the directional lights over 4π, unshadowed.
+    pub fn volume_isotropic_unpublished(
+        light: &ForwardLight,
+        probe: Option<&[[f32; 3]; 9]>,
+    ) -> [f32; 3] {
+        let mut out = match probe {
+            Some(sh) => sh[0].map(|c| (SH_Y0 * c).max(0.0)),
+            None => scale(add(light.sky_up, light.sky_down), 0.5),
+        };
+        for d in light.packed() {
+            out = add(out, scale(d.color, 1.0 / (4.0 * PI)));
+        }
+        out
+    }
+
+    const _: () = assert!(FORWARD_VOLUME_BLOCKS == 4);
 
     /// What one fragment's forward lighting sees beyond ForwardLight, already looked up.
     #[derive(Clone, Copy, Debug)]
@@ -1549,5 +1875,227 @@ mod tests {
         };
         let none = twin::direct(&ForwardLight::default(), &inputs, n, v, [0.5; 3], 0.5, 0.0);
         assert_eq!(sum(none), 0.0);
+    }
+
+    #[test]
+    fn forward_volume_packs_and_nothing_without_one() {
+        let volume = ForwardVolume {
+            dims: [80, 46, 64],
+            near_m: 0.1,
+            slice_scale: 7.5,
+            cell_px: 32.0,
+        };
+        let bytes = volume.to_bytes();
+        assert_eq!(bytes.len() as u64, ForwardVolume::BYTES);
+        assert_eq!(
+            (0..4).map(|i| word(&bytes, i)).collect::<Vec<_>>(),
+            [80, 46, 64, 0]
+        );
+        assert_eq!(
+            [
+                float(&bytes, 4),
+                float(&bytes, 5),
+                float(&bytes, 6),
+                float(&bytes, 7)
+            ],
+            [0.1, 7.5, 32.0, 0.0]
+        );
+        assert_eq!(volume.texture_size(), (320, 46, 64));
+        assert_eq!(
+            ForwardVolume {
+                dims: [3, 2, 1],
+                ..volume
+            }
+            .texture_size(),
+            (12, 2, 2),
+            "at least two layers"
+        );
+        for empty in [
+            ForwardVolume::default(),
+            ForwardVolume {
+                dims: [80, 0, 64],
+                ..volume
+            },
+            ForwardVolume {
+                cell_px: 0.0,
+                ..volume
+            },
+            ForwardVolume {
+                near_m: 0.0,
+                ..volume
+            },
+            ForwardVolume {
+                slice_scale: 0.0,
+                ..volume
+            },
+        ] {
+            assert!(!empty.is_live());
+            assert_eq!(empty.to_bytes(), [0; 32], "{empty:?}");
+        }
+    }
+
+    #[test]
+    fn forward_volume_layout_is_bindings_13_to_15() {
+        let entries: Vec<(u32, BindingType)> = forward_volume_layout_entries(ShaderStages::VERTEX)
+            .iter()
+            .map(|e| (e.binding, e.ty))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                (13, BindingType::UniformBuffer),
+                (14, FLOAT_2D_ARRAY),
+                (15, BindingType::Sampler(SamplerKind::Filtering)),
+            ]
+        );
+        // Beside the lighting part, never over it, and not in the translucent layout: no
+        // existing pipeline changes.
+        let light: Vec<u32> = forward_light_layout_entries(ShaderStages::VERTEX)
+            .iter()
+            .map(|e| e.binding)
+            .collect();
+        assert!(entries.iter().all(|(b, _)| !light.contains(b)));
+        let desc = crate::translucent_layout_desc();
+        assert!(desc.entries.iter().all(|e| e.binding < 13));
+        let wgsl = crate::shaders::FORWARD_VOLUME_WGSL;
+        for (binding, decl) in [
+            (13, "var<uniform> fwd_volume: ForwardVolume;"),
+            (14, "var fwd_volume_tex: texture_2d_array<f32>;"),
+            (15, "var fwd_volume_sampler: sampler;"),
+        ] {
+            assert!(
+                wgsl.contains(&format!("@group(2) @binding({binding}) {decl}")),
+                "{binding}"
+            );
+        }
+    }
+
+    #[test]
+    fn volume_wgsl_declares_the_twin_functions() {
+        let wgsl = crate::shaders::FORWARD_VOLUME_WGSL;
+        for name in [
+            "fwd_volume_coord",
+            "fwd_volume_block",
+            "fwd_volume_at",
+            "fwd_volume_directional",
+            "fwd_volume_irradiance",
+            "fwd_volume_isotropic",
+        ] {
+            assert!(wgsl.contains(&format!("fn {name}(")), "{name}");
+        }
+        // It builds on the lighting part's functions and declares none of them again.
+        for used in [
+            "fwd_view_distance",
+            "fwd_ambient_irradiance",
+            "fwd_probe_sh",
+        ] {
+            assert!(wgsl.contains(used));
+            assert!(!wgsl.contains(&format!("fn {used}(")));
+            assert!(crate::shaders::FORWARD_LIGHT_WGSL.contains(&format!("fn {used}(")));
+        }
+    }
+
+    fn sun_light(direction: Vec3, color: [f32; 3]) -> ForwardLight {
+        ForwardLight {
+            directional: vec![ForwardDirectional { direction, color }],
+            sky_up: [0.0; 3],
+            sky_down: [0.0; 3],
+        }
+    }
+
+    #[test]
+    fn volume_twin_is_exact_for_the_sun_and_l1() {
+        // The sun alone, half shadowed: max(n.l, 0) times the visibility.
+        let light = sun_light(Vec3::new(0.0, -1.0, 0.0), [10.0, 20.0, 30.0]);
+        let mut cell = [[0.0f32; 4]; 4];
+        cell[0][3] = 0.5;
+        let up = twin::volume_irradiance(&light, &cell, Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(up, [5.0, 10.0, 15.0]);
+        let side = Vec3::new(1.0, 1.0, 0.0).normalize_or_zero();
+        let e = twin::volume_irradiance(&light, &cell, side);
+        for (c, want) in e.iter().zip([5.0, 10.0, 15.0]) {
+            assert!((c - want * side.y).abs() < 1e-5);
+        }
+        assert_eq!(
+            twin::volume_irradiance(&light, &cell, Vec3::new(0.0, -1.0, 0.0)),
+            [0.0; 3]
+        );
+        let iso = twin::volume_isotropic(&light, &cell);
+        for (c, want) in iso.iter().zip([10.0f32, 20.0, 30.0]) {
+            assert!((c - want * 0.5 / (4.0 * std::f32::consts::PI)).abs() < 1e-6);
+        }
+
+        // A uniform radiance L in L0 (c0 = L·√(4π)): irradiance πL on every normal, mean L.
+        let l = 2.0f32;
+        let c0 = l * (4.0 * std::f32::consts::PI).sqrt();
+        let mut cell = [[0.0f32; 4]; 4];
+        cell[0] = [c0, c0, c0, 1.0];
+        let none = ForwardLight::default();
+        for n in [Vec3::X, Vec3::Y, Vec3::Z * -1.0, side] {
+            for c in twin::volume_irradiance(&none, &cell, n) {
+                assert!((c - std::f32::consts::PI * l).abs() < 1e-3, "{c}");
+            }
+        }
+        for c in twin::volume_isotropic(&none, &cell) {
+            assert!((c - l).abs() < 1e-4);
+        }
+
+        // L1 along +x: the linear lobe, clamped at 0 on the far side.
+        let mut cell = [[0.0f32; 4]; 4];
+        cell[0] = [1.0, 1.0, 1.0, 1.0];
+        cell[3] = [1.0, 1.0, 1.0, 0.0];
+        let (y0, y1) = (0.282095f32, 0.488603f32);
+        let pi = std::f32::consts::PI;
+        let e_x = twin::volume_irradiance(&none, &cell, Vec3::X)[0];
+        assert!((e_x - (pi * y0 + 2.0 * pi / 3.0 * y1)).abs() < 1e-5);
+        let e_minus = twin::volume_irradiance(&none, &cell, Vec3::X * -1.0)[0];
+        assert_eq!(e_minus, 0.0, "pi*y0 < 2pi/3*y1, so it clamps");
+        let e_y = twin::volume_irradiance(&none, &cell, Vec3::Y)[0];
+        assert!((e_y - pi * y0).abs() < 1e-5);
+
+        // Nothing published: the directional lights unshadowed and the forward ambient.
+        let mut light = sun_light(Vec3::new(0.0, -1.0, 0.0), [1.0; 3]);
+        light.sky_up = [0.25; 3];
+        light.sky_down = [0.05; 3];
+        let e = twin::volume_irradiance_unpublished(&light, None, Vec3::Y);
+        assert!((e[0] - (1.0 + pi * 0.25)).abs() < 1e-5);
+        let iso = twin::volume_isotropic_unpublished(&light, None);
+        assert!((iso[0] - (0.15 + 1.0 / (4.0 * pi))).abs() < 1e-6);
+    }
+
+    #[test]
+    fn volume_sample_filters_within_blocks_and_between_layers() {
+        let volume = ForwardVolume {
+            dims: [2, 1, 2],
+            near_m: 0.1,
+            slice_scale: 1.0,
+            cell_px: 8.0,
+        };
+        let (w, h, layers) = volume.texture_size();
+        assert_eq!((w, h, layers), (8, 1, 2));
+        // Texel value: block × 100 + x + layer × 10, in every channel.
+        let texels: Vec<[f32; 4]> = (0..layers)
+            .flat_map(|layer| {
+                (0..w).map(move |x| {
+                    let (block, cx) = (x / 2, x % 2);
+                    [(block * 100 + cx + layer * 10) as f32; 4]
+                })
+            })
+            .collect();
+        // Centre of cell (0, 0, 0): exactly its texels.
+        let at = twin::volume_sample(&volume, &texels, [0.5, 0.5, 0.5]);
+        assert_eq!(at.map(|c| c[0]), [0.0, 100.0, 200.0, 300.0]);
+        // Halfway between the two cells in x and the two layers in z.
+        let at = twin::volume_sample(&volume, &texels, [1.0, 0.5, 1.0]);
+        assert_eq!(at.map(|c| c[0]), [5.5, 105.5, 205.5, 305.5]);
+        // Past the edge: held at the last cell of its own block, never the next block's.
+        let at = twin::volume_sample(&volume, &texels, [9.0, -3.0, 9.0]);
+        assert_eq!(at.map(|c| c[0]), [11.0, 111.0, 211.0, 311.0]);
+        // The coordinate of a view distance is the slice mapping times the cells.
+        let c = twin::volume_coord(&volume, [12.0, 4.0], 0.1 * std::f32::consts::E, true);
+        assert!((c[0] - 1.5).abs() < 1e-6 && (c[1] - 0.5).abs() < 1e-6);
+        assert!((c[2] - 1.0).abs() < 1e-5);
+        let c = twin::volume_coord(&volume, [0.0, 0.0], 2.1, false);
+        assert!((c[2] - 2.0).abs() < 1e-5);
     }
 }

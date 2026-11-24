@@ -1072,6 +1072,11 @@ made here, for a person to confirm:
   cull, holds: each froxel looks up lighting's froxel at its centre (`fwd_froxel`) and walks that
   list. It does not wait for LGT-16, which is a coarse irradiance volume for particles (ambient
   plus a dominant direction, no shadows) and cannot carry shafts; the two can share data later.
+  LGT-16 (review) keeps the two grids apart and says what each is for: this grid holds the
+  medium and must be fine for shafts; lighting's volume holds light on lighting's coarse light
+  grid for particles and cards. The fog's light pass may later read that volume for its local
+  lights and ambient and keep its own sun shadow per froxel; that is this module's call,
+  measured on a real GPU (LGT-16, "The fog's grid and this one").
 - **Lit through the renderer's forward-lighting contract**, not lighting's internals: the light
   pass binds `forward.*` at group 2 bindings 2..=9 like a translucent surface (the sun through
   lighting's cascades, no shadow pass of its own; probes or sky for ambient). It works with no
