@@ -656,11 +656,167 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VFX-12 | todo |
+| P4 | M | VFX-12 | review |
 
-**Scope.** Collision for particles the depth buffer cannot see: the global distance field from
-lighting for GPU particles off-screen, and `VfxCollisionQuery` over physics' `SceneQuery` for
-flagged emitters on the CPU (at most `vfx.cpu_collision_queries` a frame). Split from VFX-12.
+**Goal.** Rain, snow and dust stop on the surfaces physics knows about, on screen and off it.
+Today particles collide only with the main view's depth buffer (`CollideDepth`), so rain falls
+through a roof the camera is not looking at, and weather wrapped around the camera pours through
+every surface behind it. After this WP an emitter with `CollideScene` collides with a
+**scene field**: a top-down height field around the camera, filled from physics' `SceneQuery` by
+at most `vfx.cpu_collision_queries` downward rays a frame, uploaded as a texture the simulation
+samples. Rain can die where it lands, snow can rest. The field is the CPU-scene half of the
+spec's collision; the global-SDF half needs lighting's distance fields, which do not exist yet
+(see Split).
+
+**Split.** The outline was the global SDF from lighting for GPU particles and `VfxCollisionQuery`
+over physics for flagged emitters. Lighting has no global distance field (LGT's SDF tracing is
+not built) and physics offers ray, shape and overlap queries, not distance fields. This WP builds
+the physics half; GPU collision against a global SDF stays open until lighting publishes one, and
+is listed as Still open rather than a new WP, since its shape depends on lighting's.
+
+**Read first.** Module spec: What to build 16, the `VfxCollisionQuery` sketch, the physics and
+lighting rows of Integration points, the `vfx.cpu_collision_queries` setting. VFX-12 above (the
+weather effects and the wrap box). `euc_physics::query` (`SceneQuery::raycast`, `Ray`,
+`QueryFilter`, `RayHit`): the public query API only. `euc_vfx_graph`: `v1.rs` (`CollideDepth`,
+the parameter block), `graph.rs`, `modules.rs`, `compile.rs` (`GpuEmitContext`, the kernel
+contract). `euc_vfx`: `feature.rs` (`SIM_WGSL`, `collide`, the step uniform, the sim layout),
+`weather.rs` (the example effects).
+
+**Change.** `euc_vfx_graph`: `v1.rs` (`CollideScene`; the collide slot's `x` becomes flags),
+`graph.rs`, `modules.rs`, `compile.rs` (`GpuEmitContext::bool`, the contract). `euc_vfx`:
+`src/collision.rs` (new: the query trait, the physics adapter, `SceneField`), `src/feature.rs`
+(the field texture at sim binding 10, two `vec4`s in the step uniform, `collide_scene`, the
+kill flag), `src/lib.rs`, `src/settings.rs` (`vfx.cpu_collision_queries`), the three weather
+examples (`CollideScene`), `tests/collision.rs` (new). Docs: this WP, the VFX module spec's
+Implementation status, `vfx.settings.ron` (`live: true`), `progress.md`.
+
+**API.**
+
+```rust
+// euc_vfx_graph: one Update module
+/// Collides with the runtime's scene field: a particle that crosses the highest surface below
+/// it this step lands on it, or dies when `kill`.
+EmitterModule::CollideScene { bounce: f32, friction: f32, kill: bool }
+
+// euc_vfx::collision
+pub struct VfxRay { pub origin: WorldPos, pub dir: Vec3, pub max_dist: f32 }
+pub struct VfxRayHit { pub position: WorldPos, pub normal: Vec3, pub distance: f32 }
+/// Off-screen collision queries (module spec sketch); the field casts through it.
+pub trait VfxCollisionQuery: Send + Sync {
+    fn raycast_batch(&self, rays: &[VfxRay], out: &mut [Option<VfxRayHit>]);
+}
+/// Over one physics snapshot: solids only, the layers a game gives.
+pub struct PhysicsCollision { /* Arc<SceneQuery>, QueryFilter */ }
+impl PhysicsCollision { pub fn new(scene: Arc<SceneQuery>, layers: LayerMask) -> Self; }
+impl VfxCollisionQuery for PhysicsCollision { .. }
+
+/// A square of `SCENE_FIELD_CELLS`² cells of `SCENE_FIELD_CELL_M` about the camera, each the
+/// height of the highest surface a ray down its centre hits, or none.
+pub struct SceneField { .. }
+impl SceneField {
+    pub fn new(cells: u32, cell_m: f32) -> Self;
+    pub fn recentre(&mut self, camera: WorldPos);          // cells that move in go stale
+    pub fn refresh(&mut self, query: &dyn VfxCollisionQuery, budget: u32) -> u32; // rays cast
+    pub fn height(&self, at: WorldPos) -> Option<f64>;
+}
+impl Vfx {
+    pub fn set_collision_query(&self, query: Option<Arc<dyn VfxCollisionQuery>>);
+    pub fn scene_field_height(&self, at: WorldPos) -> Option<f64>;
+}
+```
+
+**Steps.**
+1. Graph: `CollideScene` in v1 and the registry (bounce and friction 0 to 1, `kill`). The
+   parameter block keeps its size: the collide slot's `x` becomes flags (1 depth, 2 scene), `w`
+   the kill. `CollideDepth` and `CollideScene` in one emitter share bounce and friction, so the
+   compile refuses two different pairs. The fused kernel emits `collide_scene(...)`.
+2. `SceneField`: a toroidal grid (a cell keeps its texel as the window moves, so moving one
+   cell re-casts one row). `recentre` snaps the window to whole cells around the camera and marks
+   the cells that came in stale. `refresh` casts up to `budget` rays: stale cells first, nearest
+   the camera first, then the oldest cast cells in turn, so a field over a still camera keeps
+   refreshing for moving bodies. Rays start `SCENE_FIELD_TOP_M` above the camera and reach
+   `SCENE_FIELD_DEPTH_M` down. A cell holds the hit's height, or none.
+3. The feature: with a query set and a live emitter that has `CollideScene`, the prepare
+   re-centres on the last camera, refreshes within `vfx.cpu_collision_queries` and uploads the
+   changed field (R32Float; none is −1e30); otherwise no ray is cast. The step uniform gains the
+   field's corner, cell size, size and texel offset; binding 10 holds the field (a 1×1 texture
+   with none).
+4. `collide_scene` in `SIM_WGSL`: the particle's cell; when the particle is at or below the
+   cell's height and was above it before this step's move, it lands on the surface (velocity
+   reflected about up with `bounce`, sideways kept by `1 − friction`), or, with `kill`, dies (a
+   private flag the update reads, so no kernel signature changes). A particle that starts under a
+   surface (indoors) is never lifted onto it.
+5. The three weather examples collide: rain and dust die where they land, snow rests.
+6. Counters: `scene_field_rays` (cast this frame), `scene_field_cells` (cells with a height).
+
+**Tests.**
+- Unit (`collision.rs`): a field over a mock query fills stale cells nearest first within the
+  budget; re-centring by one cell re-casts one row and keeps the rest; `height` reads the right
+  cell either side of a cell edge and at negative coordinates; the physics adapter hits a box in
+  a `PhysicsWorld` (solids, not sensors).
+- Graph: `CollideScene` packs flags, refuses bounce outside 0..1 and a second pair that differs
+  from `CollideDepth`'s; the fused kernel calls `collide_scene` and matches the shared kernel.
+- `tests/collision.rs` (lavapipe; numbers, read back with `read_particles`):
+  `rain_dies_on_a_roof_off_screen`: a falling effect over a physics roof, the camera looking away:
+  with the field no particle is below the roof after the fall time, and without it most are.
+  `snow_rests_on_the_roof`: with `kill: false, bounce: 0, friction: 1` particles stay at the
+  roof's height (within a step's fall) and keep there. `particles_under_a_roof_are_not_lifted`:
+  an effect spawned under the roof falls to the floor of the field's column untouched by it.
+  `no_query_no_rays`: with no query or no colliding emitter, `scene_field_rays` is 0.
+
+**Settings.** `vfx.cpu_collision_queries` (256) becomes live: the field's rays a frame.
+
+**Done when.** `cargo test -p euc_vfx -p euc_vfx_graph`, `cargo run -p xtask -- ci`.
+
+**Review.** Physics is read only through `SceneQuery::raycast`; no `euc_physics` change. The
+query count is bounded per frame. A field that is not set casts nothing. No particle is moved up
+through a surface it was under. The sim kernel's shared text changes, so every effect's
+simulation pipeline is new: cooked PSOs are cooked again.
+
+**Built (review).** As the Steps above. On lavapipe, with the camera looking away from a 12 m
+physics roof: 200 particles falling with `CollideScene(kill: true)` are all gone by step 58 and
+were all above the roof at step 20, while without a query all 200 fall below it; with
+`kill: false, bounce: 0, friction: 1` every particle rests within 2 cm of the roof's top and stays;
+particles spawned under the roof fall past it untouched; the fused and shared kernels give the
+same positions within 1e-4 with bounce; with no query, or no colliding effect, no ray is cast.
+- Provisional on: VFX-12 (done).
+- **The CPU scene as a top-down height field.** The spec's CPU path was per-particle
+  `SceneQuery` rays for flagged emitters, but GPU particle positions never come back to the CPU
+  (module rule 2), so rays cannot follow particles. The field turns the same budget of rays into
+  something the GPU samples for every particle at once, on screen and off it, at the cost of
+  seeing only the first surface of each column. That is what weather needs (roofs, ground,
+  awnings); sideways collision off screen is the global distance field's job.
+- **Crossing, not inside.** A particle collides only when it crosses its cell's surface in a step,
+  so effects spawned indoors or under a bridge are never lifted onto the roof above them.
+- **Shared bounce and friction.** The parameter block keeps its 304 bytes: the collide slot's `x`
+  is now flags (1 depth, 2 scene) and `w` the kill; an emitter with both modules must give one
+  pair. Existing effects' blocks are byte-identical.
+- **Kill without a signature change.** `collide_scene` sets a private flag the update reads, so
+  fused update functions keep their arguments; the field's uniforms are copied to private
+  variables before any thread returns (GEOM-27's lavapipe fault).
+- **Field constants**: 64 × 64 cells of 1 m (64 m about the camera, wider than the examples'
+  24 m boxes), rays from 60 m above the camera reaching 200 m down; 4,096 cells refresh in 16
+  frames at the default 256 rays. These were chosen here and are constants, not settings, until
+  a game needs them changed.
+- **Wiring.** A game hands `Vfx::set_collision_query` a `PhysicsCollision` over the frame's
+  `PhysicsWorld::query()` snapshot; VFX does not reach into the ECS for physics. With no query
+  nothing is cast and `CollideScene` does nothing.
+- The examples collide: rain and dust die where they land, snow rests.
+- The simulation kernel's shared text changed (the step uniform, binding 10, `collide_scene`), so
+  every effect's simulation pipeline is new: cooked PSOs are cooked again.
+
+Still open:
+- **Global distance field collision** (the spec's GPU path off screen): lighting has no global SDF
+  yet and physics offers none, so sideways collision off screen waits for lighting's distance
+  fields. Not filed as a WP: its shape depends on lighting's.
+- Splashes where rain dies (collision events that spawn child effects) stay VFX-23's.
+- The field holds one surface per column: particles under a roof that is in the field fall through
+  the floor beneath it off screen.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: run `tests/collision.rs` and the `euc_vfx` suite on real GPU hardware, and look at
+  the rain example under a roof in a game. No golden is added.
+- Person check: confirm the height-field reading of the spec's CPU collision (above), and the
+  field's size, cell and ray reach.
 
 **Spec.** What to build 16; the `VfxCollisionQuery` sketch; task slicing step 12.
 
