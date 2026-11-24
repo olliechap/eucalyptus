@@ -203,12 +203,15 @@ impl ReplicationSink for PredictionSink {
 
     fn remove(
         &mut self,
-        _world: &mut World,
+        world: &mut World,
         entity: Entity,
-        _tick: u64,
+        tick: u64,
         component: ComponentNetId,
-        _why: SinkRemoval,
+        why: SinkRemoval,
     ) {
+        if why == SinkRemoval::Despawned {
+            crate::linger::on_despawned(world, entity, tick);
+        }
         // Which component is not needed: whatever the reason, the entity's pending values go.
         let _ = component;
         for c in lock(&self.shared).iter_mut() {
@@ -259,7 +262,7 @@ impl ReplicationSink for InterpolationSink {
         &mut self,
         world: &mut World,
         entity: Entity,
-        _tick: u64,
+        tick: u64,
         component: ComponentNetId,
         why: SinkRemoval,
     ) {
@@ -267,6 +270,9 @@ impl ReplicationSink for InterpolationSink {
         // the client now predicts the entity.
         if why == SinkRemoval::Rerouted {
             return;
+        }
+        if why == SinkRemoval::Despawned {
+            crate::linger::on_despawned(world, entity, tick);
         }
         if let Some(e) = self.entry(component) {
             (e.remove)(world, entity);
@@ -497,7 +503,11 @@ impl PredictionClient {
             return;
         };
         clock.advance(frame_dt_s);
-        let (Some(render_tick), caps) = (clock.render_tick(), clock.extrapolate_caps()) else {
+        let (Some(render_tick), caps, delay_ticks) = (
+            clock.render_tick(),
+            clock.extrapolate_caps(),
+            clock.delay_ticks(),
+        ) else {
             return;
         };
         // What a press handled before the next `Extract` sees (NETC-18).
@@ -509,11 +519,13 @@ impl PredictionClient {
             sampler.run(
                 world,
                 render_tick,
+                delay_ticks,
                 caps,
                 &self.config.smoothing,
                 &mut frame,
             );
         }
+        crate::linger::end_due(world, render_tick);
         if let Some(clock) = world.resource_mut::<InterpolationClock>() {
             frame.starved = frame.primed && clock.starved();
             clock.record(&frame);
@@ -529,15 +541,21 @@ impl PredictionClient {
     /// Allocates nothing once warm.
     pub fn begin_press_view(&mut self, world: &mut World, render_tick: f64) {
         self.end_press_view(world);
-        let Some(caps) = world
+        let Some((caps, delay_ticks)) = world
             .resource::<InterpolationClock>()
-            .map(InterpolationClock::extrapolate_caps)
+            .map(|c| (c.extrapolate_caps(), c.delay_ticks()))
         else {
             return;
         };
         self.press_scratch.clear();
         for (_, sampler) in &mut self.prediction.samplers {
-            sampler.offsets_at(world, render_tick, caps, &mut self.press_scratch);
+            sampler.offsets_at(
+                world,
+                render_tick,
+                delay_ticks,
+                caps,
+                &mut self.press_scratch,
+            );
         }
         for &(e, offset) in &self.press_scratch {
             if let Some(v) = world.get_mut::<VisualOffset>(e) {
@@ -554,6 +572,12 @@ impl PredictionClient {
                 *v = saved;
             }
         }
+    }
+
+    /// The highest interpolation delay ceiling that keeps every type's `delay × multiplier`
+    /// within the history (NETC-46): a live `netcode.interp_delay_max_ms` is held to it.
+    pub(crate) fn delay_ceiling_ms(&self) -> f32 {
+        self.config.max_rewind_ms as f32 / self.prediction.max_delay_multiplier()
     }
 
     /// Entities posed at a press view now (0 outside a tick's prediction).
@@ -598,6 +622,7 @@ impl PredictionClient {
             .filter_map(|e| client.map().net(e))
             .collect();
         client.request_full_state(&owned);
+        crate::clear_afterimages(world);
         self.stats.resyncs += 1;
     }
 
@@ -709,8 +734,14 @@ impl PredictionClient {
                 } else {
                     crate::smooth::detach_offsets(world, entity);
                 }
+                let mut seeded = 0;
                 for c in lock(&self.shared).iter_mut() {
+                    // Its buffer starts from the server's last states (NETC-46).
+                    seeded += c.seed(world, entity) as u64;
                     c.release(entity);
+                }
+                if let Some(clock) = world.resource_mut::<InterpolationClock>() {
+                    clock.note_seeded(seeded);
                 }
             }
         }

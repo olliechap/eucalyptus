@@ -871,17 +871,17 @@ the dilated tick clock (NETC-01 review).
   - Only predicted component types can be interpolated: props, doors, NPCs and `AnimNetState`
     have no path yet. NETC-17 plans it. (Built by NETC-17: `Prediction::interpolate_only`.)
   - Remote projectiles vanish about one interpolation delay early: the despawn is applied at once,
-    not at render time. Filed as NETC-46.
-  - The spec's per-class delay multiplier for entities updated at lower rates. Filed as NETC-46.
-  - Blending out the extrapolation error over 150 ms when data resumes. Filed as NETC-46.
-  - A swept check of extrapolation against static collision. Filed as NETC-46.
-  - Per-class caps: everything uses the pawn cap. Filed as NETC-46.
+    not at render time. Filed as NETC-46; built there (review).
+  - The spec's per-class delay multiplier for entities updated at lower rates. Filed as NETC-46; built there (review).
+  - Blending out the extrapolation error over 150 ms when data resumes. Filed as NETC-46; built there (review).
+  - A swept check of extrapolation against static collision. Filed as NETC-46; built there (review).
+  - Per-class caps: everything uses the pawn cap. Filed as NETC-46; built there (review).
   - The `#[interpolated]` derive (NETC-17).
   - The input message's interp delay (NETC-06's message version): done, as each frame's view lag
     (NETC-06 part A).
-  - Seeding a buffer from the reconciler's states when an entity leaves prediction. Filed as NETC-46.
+  - Seeding a buffer from the reconciler's states when an entity leaves prediction. Filed as NETC-46; built there (review).
   - Nothing reads `netcode.interp_delay_*` or `extrapolate_cap_ms` from settings yet;
-    `NetcodeConfig` passes them. Filed as NETC-46.
+    `NetcodeConfig` passes them. Filed as NETC-46; built there (review).
 
 **From REPL-07.** Under a saturated budget an entity is sent at least every `tick_rate / min_hz`
 ticks, and lower priorities wait that long. With the default class `min_hz` of 1, a far prop can
@@ -1938,7 +1938,7 @@ If this is the cause, the fault is in the evidence method, not the engine.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | NETC-05 | todo |
+| P4m | M | NETC-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the NETC-05 done ruling (`reviews/done-sweep/batch17-ruling-a.md` A5), for NETC-05's unfiled
 Still open items: remote projectiles despawn at render time, not one interpolation delay early; the
@@ -1951,6 +1951,29 @@ seeding a buffer from the reconciler's states when an entity leaves prediction; 
 **Tests.** One per item, on the NETC-05 fixtures.
 
 **Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md) (interpolation).
+
+**Built.** One PR, on the plan the delegated review ruled (`reviews/p4m/netc46-plan.md`, ruling of
+2026-11-24: Q1 afterimage, Q2 code-only multiplier refused for hit-relevant types, Q3 shape cast).
+
+- **Settings.** The four keys are read live and are `live: true`; a live delay ceiling is held
+  where `delay × the largest multiplier` fits `max_rewind_ms`, as the plugin's construction
+  requires of the configured one.
+- **Classes and caps.** `InterpOptions { class, delay_multiplier }` through
+  `Prediction::interpolation_options`; `InterpClass::{Pawn, Vehicle}` run on for their own caps.
+- **Multiplier.** 1 to 4, code only. Refused for a type declared `Prediction::hit_relevant` in
+  either order; any entity with a hit-relevant `Collider` is drawn at 1, decided every draw,
+  counted once per entity (`multiplier_refused`) with one warning per type.
+- **Blend-out.** 150 ms linear, a constant (`EXTRAPOLATION_BLEND_S`), counted in `blend_outs`.
+- **Sweep.** `SceneQuery::sweep_statics` with a `SweepShape` built once per entity from its
+  collider, statics only, stopping 2 cm short (`blocked`); only run-ons are cast, at most
+  `MAX_EXTRAPOLATION_SWEEPS` (32) a frame, the rest held (`sweeps_over_budget`). Visual only.
+- **Seeding.** At most the last 8 server states, never predicted ones (`seeded_states`).
+- **Afterimages.** `Prediction::linger::<T>()` and `linger_carry::<C>()`; `Lingering`,
+  `Afterimages` (cap 64, the oldest ended early and counted), `RenderDespawn` (one per opted-in
+  proxy despawn, at render time), `clear_afterimages` (resync, no connection, unload).
+  `euc_gameplay_net` declares `NetPawn` hit-relevant and opts `NetProjectile` in.
+- **Benches.** `bench_interp_450` is unchanged in steady state (nothing is cast);
+  `bench_interp_extrapolating_450` reports every entity extrapolating at the sweep budget.
 
 ## Module rules for implementers
 

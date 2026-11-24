@@ -3129,14 +3129,45 @@ fn giving_a_pawn_back_eases_its_drawn_pose() {
     }
     let mut path = Path::default();
     let mut predicted = Vec::new();
+    // NETC-46: the buffer the hand-back starts is seeded from server states only: at most 8,
+    // none newer than the newest server tick heard (a predicted state would be ahead of it).
+    let mut seeded: Option<(usize, u64, u64)> = None;
     for _ in 0..240 {
         s.frame(&mut |i, w| {
             if i == 0 {
                 path.push(w, own);
                 predicted.push(w.get::<Predicted>(own).is_some());
+                if seeded.is_none()
+                    && let Some(b) = w.get::<InterpolationBuffer<PawnState>>(own)
+                {
+                    let heard = w
+                        .resource::<InterpolationClock>()
+                        .unwrap()
+                        .newest_tick()
+                        .unwrap();
+                    seeded = Some((b.len(), b.newest_tick().unwrap(), heard));
+                }
             }
         });
     }
+    let stats = s.clients[0]
+        .netcode
+        .inspect(|_, w, _| w.resource::<InterpolationClock>().unwrap().stats())
+        .unwrap();
+    assert!(
+        (1..=8).contains(&stats.seeded_states),
+        "seeded {} states",
+        stats.seeded_states
+    );
+    let (len, newest, heard) = seeded.expect("a buffer after the hand-back");
+    assert!(
+        len >= 2,
+        "the first draw interpolates along the server's path: {len} states"
+    );
+    assert!(
+        newest <= heard,
+        "a state at {newest}, past the server's {heard}"
+    );
     let k = predicted
         .iter()
         .position(|p| !p)
@@ -3165,6 +3196,135 @@ fn giving_a_pawn_back_eases_its_drawn_pose() {
     // Settled on the interpolated pose: behind the newest by about the delay at 1 m/s.
     let settled = dist(*path.drawn.last().unwrap(), *path.simulated.last().unwrap());
     assert!(settled < 0.1, "{settled}");
+}
+
+// ---------- NETC-46: interpolation follow-ups ----------
+
+/// A remote proxy of an opted-in type that the server despawns, through either netcode sink
+/// (a predicted type's, and an interpolated-only one's), is drawn on as an afterimage that
+/// carries no gameplay component, ends when render time reaches the despawn, and yields one
+/// render-time cue.
+#[test]
+fn despawned_proxies_are_drawn_on_to_render_time_with_one_cue_each() {
+    let make = || {
+        let mut p = prediction();
+        p.linger::<PawnState>().unwrap();
+        p.linger::<Npc>().unwrap();
+        p
+    };
+    let mut s = Scene::with_prediction(&|i| link(i as u64 + 7, 0.0), [None, None], true, &make);
+    let [_, npc, _] = s.spawn_props();
+    s.connect();
+    s.frames(120);
+    {
+        let mut w = s.server_world.lock().unwrap();
+        w.despawn(s.pawns[1]).unwrap();
+        w.despawn(npc).unwrap();
+    }
+    let mut lived = [0u32; 2];
+    for _ in 0..60 {
+        s.frame(&mut |i, w| {
+            let mut q = euc_ecs::QueryState::<Entity, With<euc_netcode::Lingering>>::new(w);
+            let images: Vec<Entity> = q.iter(w).collect();
+            lived[i] += images.len() as u32;
+            for e in images {
+                assert!(w.get::<PawnState>(e).is_none() && w.get::<Npc>(e).is_none());
+                assert!(w.get::<Collider>(e).is_none() && w.get::<RigidBody>(e).is_none());
+                assert!(w.get::<VisualOffset>(e).is_some());
+            }
+        });
+    }
+    for (i, c) in s.clients.iter().enumerate() {
+        let (stats, mut cues) = c
+            .netcode
+            .inspect(|_, w, _| {
+                let a = w.resource_mut::<euc_netcode::Afterimages>().unwrap();
+                let cues: Vec<_> = a.drain_despawns().map(|d| d.component).collect();
+                (a.stats(), cues)
+            })
+            .unwrap();
+        assert_eq!(
+            (stats.spawned, stats.ended),
+            (2, 2),
+            "client {i}: {stats:?}"
+        );
+        assert!(lived[i] >= 2, "client {i}: drawn {} frames", lived[i]);
+        cues.sort_unstable();
+        assert_eq!(cues.len(), 2, "client {i}: {cues:?}");
+        assert!(
+            cues[0].ends_with("Npc") && cues[1].ends_with("PawnState"),
+            "{cues:?}"
+        );
+        assert!(c
+            .netcode
+            .inspect(|_, w, _| w.resource::<euc_netcode::Afterimages>().unwrap().is_empty())
+            .unwrap());
+    }
+}
+
+/// The four interpolation settings are read live, within their ranges, a ceiling below the
+/// floor raised to it; a client's live delay ceiling is held where every type's
+/// `delay × multiplier` stays within its history.
+#[test]
+fn interpolation_settings_are_read_live() {
+    use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../../docs/game-engine/modules/networking/prediction-lag-compensation.settings.ron"
+    );
+    let module = ModuleSettings::from_ron(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let catalogue = Catalogue::new(vec![module]);
+    let mut config = NetcodeConfig::default();
+    let mut values = Values::new();
+    for (key, v) in [
+        ("netcode.interp_delay_min_ms", 20),
+        ("netcode.interp_delay_max_ms", 200),
+        ("netcode.extrapolate_cap_ms.pawn", 150),
+        ("netcode.extrapolate_cap_ms.vehicle", 400),
+    ] {
+        values.set(key, SettingValue::Int(v));
+    }
+    let r = catalogue.resolve(&values, None);
+    config.apply_settings(&r);
+    let i = config.interpolation;
+    assert_eq!(
+        (
+            i.delay_min_ms,
+            i.delay_max_ms,
+            i.extrapolate_cap_ms,
+            i.extrapolate_cap_vehicle_ms
+        ),
+        (20.0, 200.0, 150.0, 400.0)
+    );
+
+    // NPCs drawn two delays behind: a 200 ms ceiling would put them 400 ms back, past the
+    // 250 ms history, so the client holds it at 125 ms.
+    let make = || {
+        let mut p = prediction();
+        p.interpolation_options::<Npc>(euc_netcode::InterpOptions {
+            delay_multiplier: 2.0,
+            ..euc_netcode::InterpOptions::default()
+        })
+        .unwrap();
+        p
+    };
+    let mut s = Scene::with_prediction(&|i| link(i as u64 + 7, 0.0), [None, None], true, &make);
+    s.connect();
+    s.frames(10);
+    let c = &s.clients[0].netcode;
+    c.apply_settings(&r);
+    let live = c
+        .inspect(|_, w, _| *w.resource::<InterpolationClock>().unwrap().config())
+        .unwrap();
+    assert_eq!(
+        (
+            live.delay_min_ms,
+            live.delay_max_ms,
+            live.extrapolate_cap_ms,
+            live.extrapolate_cap_vehicle_ms
+        ),
+        (20.0, 125.0, 150.0, 400.0)
+    );
 }
 
 // ---------- NETC-08: captures and the agent surface ----------

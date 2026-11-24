@@ -453,6 +453,15 @@ impl NetcodeClientPlugin {
                 config.view_press_buttons
             )));
         }
+        // A multiplied type is drawn delay × multiplier behind; at the delay's ceiling that must
+        // stay within the history the client keeps (NETC-46, review Q2).
+        let deepest_ms = config.interpolation.delay_max_ms * prediction.max_delay_multiplier();
+        if deepest_ms > config.prediction.max_rewind_ms as f32 {
+            return Err(NetcodeError::Plugin(format!(
+                "an interpolation delay multiplier puts remote entities {deepest_ms} ms behind; the client's history keeps {} ms (netcode.max_rewind_ms)",
+                config.prediction.max_rewind_ms
+            )));
+        }
         let host = replication.host().clone();
         let input = {
             let mut world = host.world().lock().map_err(|_| poisoned_error("world"))?;
@@ -467,6 +476,7 @@ impl NetcodeClientPlugin {
             });
             world.insert_resource(InterpolationClock::new(config.interpolation));
             world.insert_resource(crate::HitConfirmInbox::default());
+            world.insert_resource(prediction.afterimages());
             world.insert_resource(ClaimOutbox::default());
             world.insert_resource(PressViews::default());
             let endpoint = host
@@ -621,6 +631,10 @@ impl EnginePlugin for NetcodeClientPlugin {
                     }
                     Some(Err(e)) => tracing::warn!("netcode: a bad timing report: {e}"),
                     None => {}
+                }
+                // Afterimages are pictures of a session: none outlive the connection (NETC-46).
+                if server_connection(&endpoint).is_none() || !events.disconnected.is_empty() {
+                    crate::clear_afterimages(&mut world);
                 }
                 st.predict.reconcile(&mut world, &st.history);
                 st.reconciled = true;
@@ -956,6 +970,11 @@ impl NetcodeClient {
             ..NetcodeConfig::default()
         };
         config.apply_settings(values);
+        // A multiplied type is drawn delay × multiplier behind: a live ceiling stays within the
+        // history, as the plugin's construction requires of the configured one (NETC-46).
+        let i = &mut config.interpolation;
+        i.delay_max_ms = i.delay_max_ms.min(st.predict.delay_ceiling_ms());
+        i.delay_min_ms = i.delay_min_ms.min(i.delay_max_ms);
         if let Some(mut world) = lock(&self.world, "world")
             && let Some(clock) = world.resource_mut::<InterpolationClock>()
         {

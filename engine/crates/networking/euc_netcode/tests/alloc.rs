@@ -72,6 +72,19 @@ fn main() {
     assert_eq!(f.world.archetype_count(), archetypes);
     println!("netcode alloc: steady interpolation allocates nothing");
 
+    // NETC-46: every entity extrapolating every frame, each run-on swept against the static
+    // floor up to the frame's budget and the rest held: the sweeps' shapes are built once.
+    let mut x = interp_fixture::Fixture::extrapolating(64);
+    let archetypes = x.world.archetype_count();
+    let before = allocations();
+    for _ in 0..600 {
+        x.frame();
+    }
+    let allocated = allocations() - before;
+    assert_eq!(allocated, 0, "extrapolating allocated {allocated} times");
+    assert_eq!(x.world.archetype_count(), archetypes);
+    println!("netcode alloc: extrapolation and its sweeps allocate nothing");
+
     // NETC-18: a press every frame, stamped and taken as the view of the tick, with every remote
     // entity posed at it for the tick's prediction and put back.
     f.world.insert_resource(PressViews::default());

@@ -31,7 +31,7 @@ use std::marker::PhantomData;
 
 use euc_ecs::{Component, Entity, QueryState, Resource, With, Without, World};
 use euc_math::{det, DVec3, Quat, Vec3, WorldPos};
-use euc_physics::{VisualOffset, WorldTransform};
+use euc_physics::{Collider, VisualOffset, WorldTransform};
 use euc_replication::Replicated;
 
 use crate::smooth::{compose, NetVisualOffset, NoVisualSmoothing, SmoothingConfig};
@@ -237,7 +237,17 @@ pub struct InterpolationBuffer<T> {
     last: Option<LastSample>,
     /// The extrapolation error being blended out since data resumed (NETC-46).
     blend: Option<ExtrapolationBlend>,
+    /// The entity's collider shape, built once for its extrapolation sweeps (NETC-46); `None`
+    /// until its first run-on.
+    sweep: Option<(euc_physics::ShapeRef, euc_physics::SweepShape)>,
 }
+
+/// At most this many extrapolation sweeps a frame, over every interpolated type (NETC-46): an
+/// entity past it holds its newest state, counted.
+pub const MAX_EXTRAPOLATION_SWEEPS: u32 = 32;
+
+/// A run-on stops this far short of static geometry it would pass into (NETC-46).
+const SWEEP_STOP_M: f32 = 0.02;
 
 /// Data resumes after extrapolation: the error between where the entity ran on to and where the
 /// new data puts it is blended out over this long (NETC-46).
@@ -269,6 +279,7 @@ impl<T: Interpolated> InterpolationBuffer<T> {
             drawn: None,
             last: None,
             blend: None,
+            sweep: None,
         }
     }
 
@@ -452,6 +463,27 @@ pub enum InterpClass {
     Vehicle,
 }
 
+/// The largest delay multiplier an interpolated type may have (NETC-46).
+pub const MAX_DELAY_MULTIPLIER: f32 = 4.0;
+
+/// An interpolated type's options (NETC-46), set by
+/// [`crate::Prediction::interpolation_options`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InterpOptions {
+    pub class: InterpClass,
+    /// Drawn `delay × delay_multiplier` behind the server: 1 to [`MAX_DELAY_MULTIPLIER`].
+    pub delay_multiplier: f32,
+}
+
+impl Default for InterpOptions {
+    fn default() -> Self {
+        Self {
+            class: InterpClass::Pawn,
+            delay_multiplier: 1.0,
+        }
+    }
+}
+
 /// Each class's extrapolation cap, in seconds, for one frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ExtrapolationCaps {
@@ -498,6 +530,17 @@ pub struct InterpolationStats {
     pub capped: u64,
     /// Times data resumed after an entity ran on and the error began to blend out (NETC-46).
     pub blend_outs: u64,
+    /// Entities of a type with a delay multiplier drawn at 1 because their collider is
+    /// hit-relevant, each once (NETC-46).
+    pub multiplier_refused: u64,
+    /// Server states buffers started from when their entity left prediction (NETC-46).
+    pub seeded_states: u64,
+    /// Extrapolation sweeps cast against static geometry (NETC-46).
+    pub sweeps: u64,
+    /// Of those, run-ons stopped short of static geometry.
+    pub blocked: u64,
+    /// Run-ons past a frame's [`MAX_EXTRAPOLATION_SWEEPS`], held at the newest state.
+    pub sweeps_over_budget: u64,
 }
 
 impl InterpolationStats {
@@ -521,6 +564,10 @@ pub(crate) struct SampleFrame {
     pub held: u64,
     pub capped: u64,
     pub blend_outs: u64,
+    pub multiplier_refused: u64,
+    pub sweeps: u32,
+    pub blocked: u64,
+    pub sweeps_over_budget: u64,
 }
 
 /// Arrival smoothing: the server-time offset follows each sample by this much.
@@ -672,6 +719,11 @@ impl InterpolationClock {
         self.render_tick
     }
 
+    /// The delay in server ticks.
+    pub fn delay_ticks(&self) -> f64 {
+        self.delay_s / self.tick_s
+    }
+
     pub fn delay_ms(&self) -> f32 {
         (self.delay_s * 1000.0) as f32
     }
@@ -712,6 +764,11 @@ impl InterpolationClock {
         self.stats
     }
 
+    /// Server states an entity's new buffer started from when it left prediction (NETC-46).
+    pub(crate) fn note_seeded(&mut self, states: u64) {
+        self.stats.seeded_states += states;
+    }
+
     pub(crate) fn record(&mut self, frame: &SampleFrame) {
         self.starving = frame.starved;
         if frame.primed {
@@ -723,6 +780,10 @@ impl InterpolationClock {
         self.stats.held += frame.held;
         self.stats.capped += frame.capped;
         self.stats.blend_outs += frame.blend_outs;
+        self.stats.multiplier_refused += frame.multiplier_refused;
+        self.stats.sweeps += u64::from(frame.sweeps);
+        self.stats.blocked += frame.blocked;
+        self.stats.sweeps_over_budget += frame.sweeps_over_budget;
     }
 }
 
@@ -732,6 +793,7 @@ pub(crate) trait Sampler: Send + Sync {
         &mut self,
         world: &mut World,
         render_tick: f64,
+        delay_ticks: f64,
         caps: ExtrapolationCaps,
         smoothing: &SmoothingConfig,
         frame: &mut SampleFrame,
@@ -744,12 +806,15 @@ pub(crate) trait Sampler: Send + Sync {
         &mut self,
         world: &World,
         render_tick: f64,
+        delay_ticks: f64,
         caps: ExtrapolationCaps,
         out: &mut Vec<(Entity, VisualOffset)>,
     );
 
-    /// Sets the type's extrapolation class (NETC-46).
-    fn set_class(&mut self, class: InterpClass);
+    /// Sets the type's options (NETC-46).
+    fn set_options(&mut self, options: InterpOptions);
+
+    fn options(&self) -> InterpOptions;
 }
 
 type PressQuery<T> = QueryState<
@@ -758,8 +823,14 @@ type PressQuery<T> = QueryState<
         &'static InterpolationBuffer<T>,
         &'static WorldTransform,
         Option<&'static NetVisualOffset>,
+        Option<&'static Collider>,
     ),
-    (Without<Predicted>, Without<Unspawned>, With<VisualOffset>),
+    (
+        Without<Predicted>,
+        Without<Unspawned>,
+        Without<crate::Lingering>,
+        With<VisualOffset>,
+    ),
 >;
 
 type Remote<T> = QueryState<
@@ -770,6 +841,7 @@ type Remote<T> = QueryState<
         Option<&'static mut VisualOffset>,
         Option<&'static mut NetVisualOffset>,
         Option<&'static HandBack>,
+        Option<&'static Collider>,
     ),
     (Without<Predicted>, Without<Unspawned>),
 >;
@@ -814,8 +886,13 @@ pub(crate) struct TypedSampler<T: Component> {
     handed: Vec<Entity>,
     /// Sampled values of a type without a pose, for [`Drawn`], reused.
     values: Vec<(Entity, T)>,
-    /// Its extrapolation class (NETC-46).
-    class: InterpClass,
+    /// Its class and delay multiplier (NETC-46).
+    options: InterpOptions,
+    /// Entities of a multiplied type drawn at 1 because their collider is hit-relevant, each
+    /// counted once (NETC-46).
+    refused: std::collections::BTreeSet<u64>,
+    /// Whether that has been logged for this type.
+    warned: bool,
     _t: PhantomData<fn() -> T>,
 }
 
@@ -830,7 +907,9 @@ impl<T: Component> TypedSampler<T> {
             nets: Vec::new(),
             handed: Vec::new(),
             values: Vec::new(),
-            class: InterpClass::Pawn,
+            options: InterpOptions::default(),
+            refused: std::collections::BTreeSet::new(),
+            warned: false,
             _t: PhantomData,
         }
     }
@@ -841,11 +920,12 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         &mut self,
         world: &mut World,
         render_tick: f64,
+        delay_ticks: f64,
         caps: ExtrapolationCaps,
         smoothing: &SmoothingConfig,
         frame: &mut SampleFrame,
     ) {
-        let cap_s = caps.for_class(self.class);
+        let cap_s = caps.for_class(self.options.class);
         // Entities the client predicts now: their buffer goes, and their drawn pose eases from
         // the interpolated one through the smoothing offset.
         self.left.clear();
@@ -866,7 +946,27 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         self.handed.clear();
         let half_life_s = smoothing.half_life_ms as f32 / 1000.0;
         let remote = self.remote.get_or_insert_with(|| QueryState::new(world));
-        for (e, buffer, wt, drawn, net, handback) in remote.iter_mut(world) {
+        let multiplier = self.options.delay_multiplier;
+        let mut refused_now = 0u64;
+        let scene = world
+            .resource::<euc_physics::PhysicsWorld>()
+            .map(|p| p.query());
+        for (e, buffer, wt, drawn, net, handback, collider) in remote.iter_mut(world) {
+            // The type's multiplier, unless this entity's collider is hit-relevant: lag
+            // compensation rewinds it to the shooter's one view time, so it is drawn there
+            // (NETC-46; decided per entity on every draw, the collider flag the authority).
+            let render_tick = if multiplier > 1.0 {
+                if collider.is_some_and(|c| c.hit_relevant) {
+                    if self.refused.insert(e.to_bits()) {
+                        refused_now += 1;
+                    }
+                    render_tick
+                } else {
+                    render_tick - delay_ticks * f64::from(multiplier - 1.0)
+                }
+            } else {
+                render_tick
+            };
             if !buffer.primed && buffer.brackets(render_tick) {
                 buffer.primed = true;
             }
@@ -892,6 +992,14 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
             // A pose is drawn as an offset from the simulated one; none yet, nothing to draw.
             let Some(wt) = wt else {
                 continue;
+            };
+            // A run-on stops short of static geometry (NETC-46): swept with the entity's own
+            // collider, cast only while extrapolating, at most a frame's budget of casts.
+            let pose = match (ran_on, scene.as_deref(), collider) {
+                (true, Some(scene), Some(c)) => {
+                    sweep_run_on(scene, buffer, c, pose, frame).unwrap_or(pose)
+                }
+                _ => pose,
             };
             let (pose, began) = buffer.blend_pose(render_tick, pose, ran_on);
             frame.blend_outs += u64::from(began);
@@ -932,6 +1040,16 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
                 None => self.insert.push((e, offset)),
             }
         }
+        if refused_now > 0 {
+            frame.multiplier_refused += refused_now;
+            if !self.warned {
+                self.warned = true;
+                tracing::warn!(
+                    "netcode: {} has a delay multiplier of {multiplier} but an entity of it has a hit-relevant collider; drawn at 1",
+                    T::NAME
+                );
+            }
+        }
         for &(e, offset) in &self.insert {
             let _ = world.insert(e, offset);
             // Drawn in the past from here on, so never between ticks as well (REND-17).
@@ -957,12 +1075,19 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         &mut self,
         world: &World,
         render_tick: f64,
+        delay_ticks: f64,
         caps: ExtrapolationCaps,
         out: &mut Vec<(Entity, VisualOffset)>,
     ) {
-        let cap_s = caps.for_class(self.class);
+        let cap_s = caps.for_class(self.options.class);
         let press = self.press.get_or_insert_with(|| QueryState::new(world));
-        for (e, buffer, wt, net) in press.iter(world) {
+        let multiplier = self.options.delay_multiplier;
+        for (e, buffer, wt, net, collider) in press.iter(world) {
+            let render_tick = if multiplier > 1.0 && !collider.is_some_and(|c| c.hit_relevant) {
+                render_tick - delay_ticks * f64::from(multiplier - 1.0)
+            } else {
+                render_tick
+            };
             let Some(pose) = buffer
                 .sample(render_tick, cap_s)
                 .and_then(|s| s.value().pose())
@@ -974,8 +1099,92 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         }
     }
 
-    fn set_class(&mut self, class: InterpClass) {
-        self.class = class;
+    fn set_options(&mut self, options: InterpOptions) {
+        self.options = options;
+    }
+
+    fn options(&self) -> InterpOptions {
+        self.options
+    }
+}
+
+/// Sweeps `buffer`'s entity from its newest state's pose to its run-on `to` against static
+/// geometry, with its collider's shape (built once), and returns where it stops: 2 cm short of
+/// a hit, or `to`. Past the frame's budget it holds the newest pose. `None` when it has no pose
+/// or its collider's shape cannot be swept. Visual only: nothing lag compensation reads moves.
+fn sweep_run_on<T: Interpolated>(
+    scene: &euc_physics::SceneQuery,
+    buffer: &mut InterpolationBuffer<T>,
+    collider: &Collider,
+    to: (WorldPos, Quat),
+    frame: &mut SampleFrame,
+) -> Option<(WorldPos, Quat)> {
+    let from = buffer.newest().and_then(Interpolated::pose)?;
+    if frame.sweeps >= MAX_EXTRAPOLATION_SWEEPS {
+        frame.sweeps_over_budget += 1;
+        return Some(from);
+    }
+    if buffer
+        .sweep
+        .as_ref()
+        .is_none_or(|(s, _)| *s != collider.shape)
+    {
+        let built = euc_physics::SweepShape::new(&sweep_bound(&collider.shape)?).ok()?;
+        buffer.sweep = Some((collider.shape.clone(), built));
+    }
+    let (_, shape) = buffer.sweep.as_ref()?;
+    let step = delta(to.0, from.0);
+    let dist = step.length();
+    if !dist.is_finite() || dist <= f32::EPSILON {
+        return Some(to);
+    }
+    let dir = step / dist;
+    let local = from.1.rotate(collider.local.translation);
+    let origin = WorldPos(DVec3::new(
+        from.0 .0.x + f64::from(local.x),
+        from.0 .0.y + f64::from(local.y),
+        from.0 .0.z + f64::from(local.z),
+    ));
+    let rot = compose(from.1, collider.local.rotation);
+    frame.sweeps += 1;
+    let Some(hit) = scene.sweep_statics(shape, origin, rot, dir, dist, &Default::default()) else {
+        return Some(to);
+    };
+    frame.blocked += 1;
+    let go = (hit.distance - SWEEP_STOP_M).max(0.0);
+    let moved = dir * go;
+    Some((
+        WorldPos(DVec3::new(
+            from.0 .0.x + f64::from(moved.x),
+            from.0 .0.y + f64::from(moved.y),
+            from.0 .0.z + f64::from(moved.z),
+        )),
+        to.1,
+    ))
+}
+
+/// The shape an extrapolation sweep casts for `shape` (NETC-46): a sphere, capsule or box as it
+/// is, and a box bounding a cylinder or convex hull. A mesh, height field or cooked shape is not
+/// swept: it is static geometry in practice, which never extrapolates.
+fn sweep_bound(shape: &euc_physics::ShapeRef) -> Option<euc_physics::ShapeRef> {
+    use euc_physics::ShapeRef;
+    match shape {
+        ShapeRef::Sphere { .. } | ShapeRef::Capsule { .. } | ShapeRef::Box { .. } => {
+            Some(shape.clone())
+        }
+        ShapeRef::Cylinder {
+            half_height,
+            radius,
+        } => Some(ShapeRef::Box {
+            half_extents: Vec3::new(*radius, *half_height, *radius),
+        }),
+        ShapeRef::ConvexHull { points } => {
+            let half = points.iter().fold(Vec3::ZERO, |m, p| {
+                Vec3::new(m.x.max(p.x.abs()), m.y.max(p.y.abs()), m.z.max(p.z.abs()))
+            });
+            Some(ShapeRef::Box { half_extents: half })
+        }
+        _ => None,
     }
 }
 
