@@ -246,7 +246,7 @@ fn pixel_material(p: vec2<u32>) -> u32 {
     if (cluster >= arrayLength(&vis_clusters)) {
         return NO_BIN;
     }
-    let material = instance_info[vis_clusters[cluster].x & SLOT_MASK].y;
+    let material = instance_material(vis_clusters[cluster].x & SLOT_MASK);
     if (material >= params.x) {
         return NO_BIN;
     }
@@ -339,7 +339,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> GBufferOut {
     }
     let c = vis_cluster(ct.x);
     // A feature resolves its own materials.
-    if ((material_flags(instance_info[c.slot].y) & (MATERIAL_FEATURE_DRAWN | MATERIAL_TRANSLUCENT)) != 0u) {
+    if ((material_flags(instance_material(c.slot)) & (MATERIAL_FEATURE_DRAWN | MATERIAL_TRANSLUCENT)) != 0u) {
         discard;
     }
     let tri = vis_triangle(c, ct.y);

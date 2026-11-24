@@ -65,16 +65,163 @@ struct Material {
     emissive: vec4<f32>,
     params: vec4<f32>,
 };
-@group(1) @binding(0) var<storage, read> transforms: array<vec4<f32>>;
-@group(1) @binding(1) var<storage, read> prev_transforms: array<vec4<f32>>;
-@group(1) @binding(2) var<storage, read> bounds: array<vec4<f32>>;
-@group(1) @binding(3) var<storage, read> instance_info: array<vec4<u32>>;
-@group(1) @binding(4) var<storage, read> materials: array<Material>;
-@group(1) @binding(5) var<storage, read> geometries: array<GeometryEntry>;
-@group(1) @binding(6) var<storage, read> palette: array<vec4<f32>>;
-@group(1) @binding(7) var<storage, read> prev_palette: array<vec4<f32>>;
-// Two per slot: the tint, then emission added to the material's (GpuScene::set_overrides).
-@group(1) @binding(8) var<storage, read> instance_overrides: array<vec4<f32>>;
+// The per-instance bindings are private to this prelude: shaders read an instance through the
+// accessors below (`instance_transform`, `prev_instance_transform`, `instance_sphere`,
+// `instance_info` and its fields, `instance_tint`, `instance_emission`), never the bindings
+// (REND-32). A slot's record is a compact static instance's 32 bytes, decoded in place from its
+// cell's entry, or a full instance's index into `scene_full` (REND-34).
+//
+// Record words (two vec4<u32> a slot): a compact instance's are `StaticInstance`'s; a full
+// instance's are [index in scene_full, palette or NO_SKIN, flags, 0, geometry, material,
+// SCENE_NO_CELL, 0]. Word 6's low 20 bits are the cell, or SCENE_NO_CELL for a full instance.
+@group(1) @binding(0) var<storage, read> scene_records: array<vec4<u32>>;
+// Nine per full instance: transform (3 rows), previous transform (3), sphere, tint, emission.
+@group(1) @binding(1) var<storage, read> scene_full: array<vec4<f32>>;
+// Two per static cell: [frame origin from the scene origin, horizontal step], [vertical step].
+@group(1) @binding(2) var<storage, read> scene_cells: array<vec4<f32>>;
+@group(1) @binding(3) var<storage, read> materials: array<Material>;
+@group(1) @binding(4) var<storage, read> geometries: array<GeometryEntry>;
+@group(1) @binding(5) var<storage, read> palette: array<vec4<f32>>;
+@group(1) @binding(6) var<storage, read> prev_palette: array<vec4<f32>>;
+
+const SCENE_NO_CELL: u32 = 0xfffffu;
+const SCENE_FULL_STRIDE: u32 = 9u;
+
+// An instance's world-from-model transform relative to the scene origin: three affine rows.
+struct InstanceTransform {
+    r0: vec4<f32>,
+    r1: vec4<f32>,
+    r2: vec4<f32>,
+};
+
+// True when `slot` holds a compact static instance (REND-10), read in place.
+fn instance_compact(slot: u32) -> bool {
+    return (scene_records[slot * 2u + 1u].z & SCENE_NO_CELL) != SCENE_NO_CELL;
+}
+
+fn scene_smallest(q: u32) -> f32 {
+    return (f32(q & 0x7fffu) / 32767.0) * (2.0 * 0.70710678) - 0.70710678;
+}
+
+// A compact record's transform: the middle of its position's steps in its cell's frame, plus the
+// frame's offset from the scene origin; the smallest-three rotation; the uniform scale.
+fn static_transform(lo: vec4<u32>, hi: vec4<u32>) -> InstanceTransform {
+    let cell = hi.z & SCENE_NO_CELL;
+    let frame = scene_cells[cell * 2u];
+    let v_step = scene_cells[cell * 2u + 1u].x;
+    // The vertical step number is centred on the frame's reference height first, so heights
+    // near it keep every bit.
+    let y = i32((lo.x >> 24u) | ((lo.y >> 24u) << 8u) | ((lo.w >> 18u) << 16u)) - (1 << 29);
+    let local = vec3<f32>(
+        (f32(lo.x & 0xffffffu) + 0.5) * frame.w,
+        (f32(y) + 0.5) * v_step,
+        (f32(lo.y & 0xffffffu) + 0.5) * frame.w,
+    );
+    let t = frame.xyz + local;
+    // Smallest three: the dropped component is the largest and positive.
+    let largest = lo.z & 3u;
+    let a = scene_smallest(lo.z >> 2u);
+    let b = scene_smallest(lo.z >> 17u);
+    let c = scene_smallest(lo.w);
+    let d = sqrt(max(1.0 - a * a - b * b - c * c, 0.0));
+    var q = vec4<f32>(d, a, b, c);
+    if (largest == 1u) {
+        q = vec4<f32>(a, d, b, c);
+    } else if (largest == 2u) {
+        q = vec4<f32>(a, b, d, c);
+    } else if (largest == 3u) {
+        q = vec4<f32>(a, b, c, d);
+    }
+    q = normalize(q);
+    let s = bitcast<f32>(hi.w);
+    let x2 = q.x + q.x;
+    let y2 = q.y + q.y;
+    let z2 = q.z + q.z;
+    return InstanceTransform(
+        vec4<f32>(s * (1.0 - q.y * y2 - q.z * z2), s * (q.x * y2 - q.w * z2), s * (q.x * z2 + q.w * y2), t.x),
+        vec4<f32>(s * (q.x * y2 + q.w * z2), s * (1.0 - q.x * x2 - q.z * z2), s * (q.y * z2 - q.w * x2), t.y),
+        vec4<f32>(s * (q.x * z2 - q.w * y2), s * (q.y * z2 + q.w * x2), s * (1.0 - q.x * x2 - q.y * y2), t.z),
+    );
+}
+
+fn full_rows(slot: u32, first: u32) -> InstanceTransform {
+    let at = scene_records[slot * 2u].x * SCENE_FULL_STRIDE + first;
+    return InstanceTransform(scene_full[at], scene_full[at + 1u], scene_full[at + 2u]);
+}
+
+// The transform of the instance in `slot` this frame.
+fn instance_transform(slot: u32) -> InstanceTransform {
+    let hi = scene_records[slot * 2u + 1u];
+    if ((hi.z & SCENE_NO_CELL) != SCENE_NO_CELL) {
+        return static_transform(scene_records[slot * 2u], hi);
+    }
+    return full_rows(slot, 0u);
+}
+
+// The transform of the instance in `slot` at the end of the previous frame. A static instance
+// never moves: its previous transform is its transform.
+fn prev_instance_transform(slot: u32) -> InstanceTransform {
+    let hi = scene_records[slot * 2u + 1u];
+    if ((hi.z & SCENE_NO_CELL) != SCENE_NO_CELL) {
+        return static_transform(scene_records[slot * 2u], hi);
+    }
+    return full_rows(slot, 3u);
+}
+
+// The world bounding sphere of the instance in `slot`: centre from the scene origin, radius.
+fn instance_sphere(slot: u32) -> vec4<f32> {
+    let hi = scene_records[slot * 2u + 1u];
+    if ((hi.z & SCENE_NO_CELL) != SCENE_NO_CELL) {
+        let m = static_transform(scene_records[slot * 2u], hi);
+        let sphere = geometries[hi.x].sphere;
+        let centre = vec4<f32>(sphere.xyz, 1.0);
+        return vec4<f32>(dot(m.r0, centre), dot(m.r1, centre), dot(m.r2, centre), sphere.w * bitcast<f32>(hi.w));
+    }
+    return scene_full[scene_records[slot * 2u].x * SCENE_FULL_STRIDE + 6u];
+}
+
+// `[geometry, material, flags, joint palette offset or NO_SKIN]` of the instance in `slot`.
+fn instance_info(slot: u32) -> vec4<u32> {
+    let lo = scene_records[slot * 2u];
+    let hi = scene_records[slot * 2u + 1u];
+    let compact = (hi.z & SCENE_NO_CELL) != SCENE_NO_CELL;
+    return vec4<u32>(hi.x, hi.y, select(lo.z, hi.z >> 20u, compact), select(lo.y, 0xffffffffu, compact));
+}
+
+fn instance_geometry(slot: u32) -> u32 {
+    return scene_records[slot * 2u + 1u].x;
+}
+
+fn instance_material(slot: u32) -> u32 {
+    return scene_records[slot * 2u + 1u].y;
+}
+
+// `FLAG_*` bits of the instance in `slot`, `FLAG_MIRRORED` included.
+fn instance_flags(slot: u32) -> u32 {
+    return instance_info(slot).z;
+}
+
+// The first joint of the instance's palette, or NO_SKIN.
+fn instance_palette(slot: u32) -> u32 {
+    return instance_info(slot).w;
+}
+
+// The instance's tint (InstanceOverrides::tint): multiplies the material's base colour and,
+// in alpha, a translucent surface's opacity. A static instance has none.
+fn instance_tint(slot: u32) -> vec4<f32> {
+    if (instance_compact(slot)) {
+        return vec4<f32>(1.0);
+    }
+    return scene_full[scene_records[slot * 2u].x * SCENE_FULL_STRIDE + 7u];
+}
+
+// Linear radiance the instance adds to its material's emission.
+fn instance_emission(slot: u32) -> vec3<f32> {
+    if (instance_compact(slot)) {
+        return vec3<f32>(0.0);
+    }
+    return scene_full[scene_records[slot * 2u].x * SCENE_FULL_STRIDE + 8u].rgb;
+}
 
 const NO_SKIN: u32 = 0xffffffffu;
 const SLOT_MASK: u32 = 0x0fffffffu;
@@ -124,7 +271,7 @@ const MATERIAL_TRANSLUCENT: u32 = 32u;
 
 // True when the instance in `slot` is mirrored, so its counter-clockwise triangles face away.
 fn instance_mirrored(slot: u32) -> bool {
-    return (instance_info[slot].z & INSTANCE_MIRRORED) != 0u;
+    return (instance_flags(slot) & INSTANCE_MIRRORED) != 0u;
 }
 
 fn material_flags(material: u32) -> u32 {
@@ -151,23 +298,27 @@ fn affine_normal(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, n: vec3<f32>) -> v
 }
 
 fn instance_point(slot: u32, p: vec3<f32>) -> vec3<f32> {
-    return affine_point(transforms[slot * 3u], transforms[slot * 3u + 1u], transforms[slot * 3u + 2u], p);
+    let m = instance_transform(slot);
+    return affine_point(m.r0, m.r1, m.r2, p);
 }
 
 fn prev_instance_point(slot: u32, p: vec3<f32>) -> vec3<f32> {
-    return affine_point(prev_transforms[slot * 3u], prev_transforms[slot * 3u + 1u], prev_transforms[slot * 3u + 2u], p);
+    let m = prev_instance_transform(slot);
+    return affine_point(m.r0, m.r1, m.r2, p);
 }
 
 fn instance_normal(slot: u32, n: vec3<f32>) -> vec3<f32> {
-    return affine_normal(transforms[slot * 3u], transforms[slot * 3u + 1u], transforms[slot * 3u + 2u], n);
+    let m = instance_transform(slot);
+    return affine_normal(m.r0, m.r1, m.r2, n);
 }
 
 // A tangent (xyz, bitangent sign in w) to world space: xyz by the 3x3 part, and w flipped by a
 // mirroring transform so `cross(normal, tangent) * w` stays the bitangent. Zero stays zero.
 fn instance_tangent(slot: u32, t: vec4<f32>) -> vec4<f32> {
-    let r0 = transforms[slot * 3u];
-    let r1 = transforms[slot * 3u + 1u];
-    let r2 = transforms[slot * 3u + 2u];
+    let m = instance_transform(slot);
+    let r0 = m.r0;
+    let r1 = m.r1;
+    let r2 = m.r2;
     let c0 = vec3<f32>(r0.x, r1.x, r2.x);
     let c1 = vec3<f32>(r0.y, r1.y, r2.y);
     let c2 = vec3<f32>(r0.z, r1.z, r2.z);
@@ -336,7 +487,7 @@ struct VisWorldVertex {
 // result and `tangent` `instance_tangent`'s, what the raster pipelines pass to their fragments.
 fn vis_world_vertex(slot: u32, source: u32, vertex: u32) -> VisWorldVertex {
     let v = vis_vertex(source, vertex);
-    let base = instance_info[slot].w;
+    let base = instance_palette(slot);
     var local = v.position;
     var prev_local = v.position;
     var local_normal = v.normal;
@@ -496,10 +647,9 @@ struct GBufferOut {
 // interpolated, unnormalised world normal, `front` whether the pixel sees the triangle's front,
 // and the clip positions this frame's and last frame's.
 fn gbuffer_pixel(slot: u32, lod: u32, normal: vec3<f32>, front: bool, uv: vec2<f32>, cur_clip: vec4<f32>, prev_clip: vec4<f32>) -> GBufferOut {
-    let info = instance_info[slot];
-    var s = material_surface(materials[info.y], uv);
-    s.base_color = s.base_color * instance_overrides[slot * 2u].rgb;
-    s.emissive = s.emissive + instance_overrides[slot * 2u + 1u].rgb;
+    var s = material_surface(materials[instance_material(slot)], uv);
+    s.base_color = s.base_color * instance_tint(slot).rgb;
+    s.emissive = s.emissive + instance_emission(slot);
     var n = normalize(normal);
     if (!front) {
         n = -n;
@@ -562,7 +712,7 @@ fn static_vertex(instance: u32, position: vec3<f32>, normal: vec3<f32>, uv: vec2
 // triangles are dropped before raster.
 fn drop_material(out: VsOut, flags: u32) -> VsOut {
     var result = out;
-    if ((material_flags(instance_info[out.ids.x].y) & flags) != 0u) {
+    if ((material_flags(instance_material(out.ids.x)) & flags) != 0u) {
         result.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
     return result;
@@ -650,7 +800,7 @@ fn skinned_vertex(
 ) -> VsOut {
     let entry = visible[instance];
     let slot = draw_slot(entry);
-    let base = instance_info[slot].w;
+    let base = instance_palette(slot);
     var local = position;
     var prev_local = position;
     var local_normal = normal;
@@ -864,7 +1014,7 @@ fn fs_debug(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         case 9u: {
             if (ids != 0u) {
-                c = hash_color(instance_info[(ids & SLOT_MASK) - 1u].y + 1u);
+                c = hash_color(instance_material((ids & SLOT_MASK) - 1u) + 1u);
             }
         }
         case 10u: { c = heat(textureLoad(overdraw_tex, p, 0).r / 8.0); }
@@ -1608,12 +1758,12 @@ pub const TRANSLUCENT_DEFAULT_WGSL: &str = r#"
 @fragment
 fn fs_translucent_default(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let slot = in.ids.x;
-    let material = materials[instance_info[slot].y];
-    let tint = instance_overrides[slot * 2u];
+    let material = materials[instance_material(slot)];
+    let tint = instance_tint(slot);
     var s: TranslucentSurface;
     s.base_color = material.base_color.rgb * tint.rgb;
     s.opacity = material.base_color.a * tint.a;
-    s.emissive = material.emissive.rgb + instance_overrides[slot * 2u + 1u].rgb;
+    s.emissive = material.emissive.rgb + instance_emission(slot);
     s.roughness = material.params.x;
     s.metallic = material.params.y;
     var n = normalize(in.normal);

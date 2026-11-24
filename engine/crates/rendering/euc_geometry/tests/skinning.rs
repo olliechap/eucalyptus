@@ -105,7 +105,7 @@ fn reference(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = bitcast<vec3<f32>>(vec3<u32>(source[s + 3u], source[s + 4u], source[s + 5u]));
     let joints = vec4<u32>(source[s + 8u] & 0xffffu, source[s + 8u] >> 16u, source[s + 9u] & 0xffffu, source[s + 9u] >> 16u);
     let w = bitcast<vec4<f32>>(vec4<u32>(source[s + 10u], source[s + 11u], source[s + 12u], source[s + 13u]));
-    let base = instance_info[job.x].w;
+    let base = instance_palette(job.x);
     let now = skin_point(base, joints, w, p, false);
     let before = skin_point(base, joints, w, p, true);
     let normal = normalize(skin_normal(base, joints, w, n));

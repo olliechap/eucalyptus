@@ -501,7 +501,7 @@ fn meshlet_cull(
     let head = items[lo * 2u];
     let meshlet = head.y + (w - items[lo * 2u + 1u].x);
     let slot = head.x;
-    let info = instance_info[slot];
+    let info = instance_info(slot);
     // Materials an id raster does not draw stay with their features.
     if ((info.z & INSTANCE_HIDDEN) != 0u || !id_raster_draws(info.y)) {
         return;
@@ -512,7 +512,7 @@ fn meshlet_cull(
     if ((params.flags & FLAG_CULL_DATA) != 0u) {
         let data = cull_data[slot];
         if (u_view.camera_pos.w > 0.0) {
-            let distance = length(bounds[slot].xyz - u_view.camera_pos.xyz);
+            let distance = length(instance_sphere(slot).xyz - u_view.camera_pos.xyz);
             if (distance < data.y || (data.z > 0.0 && distance >= data.z)) {
                 return;
             }
@@ -522,16 +522,17 @@ fn meshlet_cull(
         }
         threshold = threshold * exp2(data.x);
     }
-    if ((params.flags & FLAG_LOD_HANDOFF) != 0u && pick_lod(bounds[slot].xyz, bounds[slot].w, info.x, threshold) != 0u) {
+    if ((params.flags & FLAG_LOD_HANDOFF) != 0u && pick_lod(instance_sphere(slot).xyz, instance_sphere(slot).w, info.x, threshold) != 0u) {
         return;
     }
     atomicAdd(&stats[0], 1u);
     let m0 = bitcast<vec4<f32>>(meshlets[meshlet * 3u]);
     let m1 = bitcast<vec4<f32>>(meshlets[meshlet * 3u + 1u]);
     let m2 = meshlets[meshlet * 3u + 2u];
-    let r0 = transforms[slot * 3u];
-    let r1 = transforms[slot * 3u + 1u];
-    let r2 = transforms[slot * 3u + 2u];
+    let m = instance_transform(slot);
+    let r0 = m.r0;
+    let r1 = m.r1;
+    let r2 = m.r2;
     let l = vec3<f32>(length(vec3<f32>(r0.x, r1.x, r2.x)), length(vec3<f32>(r0.y, r1.y, r2.y)), length(vec3<f32>(r0.z, r1.z, r2.z)));
     let scale = max(l.x, max(l.y, l.z));
     let c = affine_point(r0, r1, r2, m0.xyz);

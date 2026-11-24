@@ -20,6 +20,7 @@ pub mod preview;
 pub mod render_world;
 pub mod renderer;
 pub mod scene;
+mod scene_readback;
 pub mod settings;
 pub mod shaders;
 pub mod shading_model;
@@ -88,10 +89,11 @@ pub use renderer::{FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc
 pub use scene::{
     GpuScene, InstanceDesc, InstanceId, InstanceOverrides, MaskedShadowDraw, MaterialId,
     MaterialParams, SceneRebase, SceneStats, StaticCellId, TranslucentDraw, FLAG_CAST_SHADOW,
-    FLAG_HIDDEN, FLAG_MIRRORED, FLAG_NO_DECALS, MATERIAL_FLAG_FEATURE_DRAWN,
+    FLAG_HIDDEN, FLAG_MIRRORED, FLAG_NO_DECALS, FULL_INSTANCE_BYTES, MATERIAL_FLAG_FEATURE_DRAWN,
     MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED,
-    MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED,
+    MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, SCENE_STORAGE_BUFFERS,
 };
+pub use scene_readback::GpuInstance;
 pub use settings::RendererSettings;
 pub use shading_model::{ShadingModelDesc, ShadingModelResource, ShadingModelTable};
 pub use static_instance::{

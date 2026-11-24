@@ -82,10 +82,11 @@ pub const IMPOSTER_FADE_M: &str = "geo.imposter_fade_m";
 /// The first pass's occlusion-culled instances, per view: a count, three words of padding,
 /// then one `slot | lod << 28` word each.
 const LATE_CANDIDATES: &str = "geometry.late.candidates";
-/// Storage buffers per stage the cull's `visbuffer` variant binds: the scene's nine, and its own
-/// ten. Adapters with fewer (D3D12 resource binding tiers 1 and 2 report 16) cull without it,
-/// and the renderer's own id raster draws the visibility buffer there.
-pub const VIS_CULL_STORAGE_BUFFERS: u32 = 19;
+/// Storage buffers per stage the cull's `visbuffer` variant binds: the scene's seven
+/// ([`euc_renderer::SCENE_STORAGE_BUFFERS`]), and its own ten. Adapters with fewer (D3D12
+/// resource binding tiers 1 and 2 report 16) cull without it, and the renderer's own id raster
+/// draws the visibility buffer there.
+pub const VIS_CULL_STORAGE_BUFFERS: u32 = 17;
 /// `u32` counters in a view's stats buffer ([`CullStats`]).
 const STATS_WORDS: u64 = 16;
 /// The batcher's table, per view ([`crate::instancing`]).
@@ -343,7 +344,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (slot >= params.instance_count) {
         return;
     }
-    let info = instance_info[slot];
+    let info = instance_info(slot);
     if ((info.z & INSTANCE_HIDDEN) != 0u) {
         return;
     }
@@ -351,7 +352,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     atomicAdd(&stats[0], 1u);
-    let sphere = bounds[slot];
+    let sphere = instance_sphere(slot);
     let c = sphere.xyz;
     let r = sphere.w;
     for (var i = 0u; i < 6u; i = i + 1u) {
@@ -440,11 +441,11 @@ fn cull_late(@builtin(global_invocation_id) gid: vec3<u32>) {
     let word = atomicLoad(&candidates[4u + gid.x]);
     let slot = word & 0x0fffffffu;
     let lod = word >> 28u;
-    let sphere = bounds[slot];
+    let sphere = instance_sphere(slot);
     if (occluded_in(sphere.xyz, sphere.w, u_view.view_proj)) {
         return;
     }
-    let info = instance_info[slot];
+    let info = instance_info(slot);
     atomicSub(&stats[2], 1u);
     atomicAdd(&stats[3], 1u);
     atomicAdd(&stats[4u + lod], 1u);
@@ -1845,7 +1846,7 @@ mod tests {
         let storage = |source: &str| source.matches("var<storage").count() as u32;
         // The cull without records fits the 16 that D3D12 binding tiers 1 and 2 give a stage,
         // the impostor hand-over included.
-        assert_eq!(storage(&cull_source(false)), 16);
+        assert_eq!(storage(&cull_source(false)), 14);
         assert_eq!(storage(&cull_source(true)), VIS_CULL_STORAGE_BUFFERS);
     }
 }

@@ -2,44 +2,44 @@
 //! incrementally. Only instances that changed since the last upload are written, coalesced into
 //! contiguous ranges.
 //!
-//! Per instance slot (group 1 of every scene pass, see [`crate::shaders::SCENE_WGSL`]):
+//! Group 1 of every scene pass (see [`crate::shaders::SCENE_WGSL`], whose accessors are the only
+//! readers of the per-instance bindings):
 //!
 //! | Binding | Content | Bytes |
 //! |---|---|---|
-//! | 0 | transform, 3 affine rows relative to the scene origin | 48 |
-//! | 1 | previous frame's transform | 48 |
-//! | 2 | world bounding sphere `[x, y, z, radius]` | 16 |
-//! | 3 | `[geometry, material, flags, joint palette offset or !0]` | 16 |
-//! | 4 | materials ([`MaterialParams`]) | 48 each |
-//! | 5 | geometry table ([`crate::mesh::GEOMETRY_STRIDE`]) | 112 each |
-//! | 6, 7 | joint palette and last frame's palette, 3 affine rows per joint | 48 each |
-//! | 8 | per-instance overrides ([`InstanceOverrides`]): tint, then added emission | 32 |
+//! | 0 | per slot, a record: a compact static instance's ([`StaticInstance`]), or a full instance's index, palette offset, flags, geometry and material | 32 |
+//! | 1 | per full instance: transform and previous transform (3 affine rows each, relative to the scene origin), world bounding sphere, tint, added emission ([`InstanceOverrides`]) | 144 |
+//! | 2 | per static cell: its frame's origin from the scene origin and its step sizes | 32 |
+//! | 3 | materials ([`MaterialParams`]) | 48 each |
+//! | 4 | geometry table ([`crate::mesh::GEOMETRY_STRIDE`]) | 112 each |
+//! | 5, 6 | joint palette and last frame's palette, 3 affine rows per joint | 48 each |
 //!
 //! A removed material's entry goes back to the default parameters and is reused by the next
 //! [`GpuScene::add_material`].
 //!
-//! Slots stay dense: removing an instance moves the last one into its slot. The previous
-//! transform is the transform at the end of the previous frame, so motion vectors are right for
-//! anything moved once or many times per frame.
+//! Slots stay dense: removing an instance moves the last one into its slot, and removing a full
+//! instance moves the last full one into its index. The previous transform is the transform at
+//! the end of the previous frame, so motion vectors are right for anything moved once or many
+//! times per frame.
 //!
-//! # Static instances (REND-10)
+//! # Static instances (REND-10, REND-34)
 //!
 //! An instance spawned with [`GpuScene::spawn_static`] belongs to a static cell
 //! ([`GpuScene::add_static_cell`]) and, when it fits, is kept as a 32-byte
 //! [`StaticInstance`]: its position in step numbers of the cell's frame, not in world
-//! coordinates. The CPU keeps that record in place of a full instance, the upload sends
-//! those 32 bytes in place of 160, and a compute pass expands them into the columns above
-//! (on a device without compute the CPU expands them). The scene keeps where each cell is
-//! from the origin in a small table, so [`GpuScene::rebase`] rewrites one entry per cell and
-//! runs the expansion once: static instances cost nothing per instance on the CPU when the
-//! origin moves. Anything a record cannot hold (a move, a skin, overrides, a non-uniform
-//! scale) puts the instance in the full layout, where it behaves as any other.
+//! coordinates. The CPU keeps that record in place of a full instance, the upload sends those
+//! 32 bytes, and the GPU keeps nothing else for it: the accessors decode its transform, bounds
+//! and info from the record and its cell's entry wherever a shader reads them. The scene keeps
+//! where each cell is from the origin in a small table, so [`GpuScene::rebase`] rewrites one
+//! entry per cell: static instances cost nothing per instance when the origin moves. Anything a
+//! record cannot hold (a move, a skin, overrides, a non-uniform scale) puts the instance in the
+//! full layout, where it behaves as any other.
 
 use euc_math::{CellFrame, Quat, Vec3, WorldPos};
 use euc_rhi::{
     BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
-    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc,
-    ComputePipelineDesc, Device, PipelineDesc, PipelineHandle, ShaderLibrary, ShaderStages,
+    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, Device, PipelineHandle,
+    ShaderStages,
 };
 
 use crate::deferred::BinPipelines;
@@ -48,7 +48,7 @@ use crate::math::{Mat4, Mat4Ext};
 use crate::mesh::{GeometryId, MeshPool, RangeAllocator};
 use crate::shading_model::{ShadingModelDesc, ShadingModelTable};
 use crate::static_instance::{
-    cell_entry, StaticInstance, MAX_STATIC_CELLS, NO_CELL, STATIC_CELL_STRIDE, STATIC_EXPAND_WGSL,
+    cell_entry, StaticInstance, MAX_STATIC_CELLS, NO_CELL, STATIC_CELL_STRIDE,
     STATIC_INSTANCE_BYTES,
 };
 use crate::RenderError;
@@ -118,6 +118,14 @@ pub struct TranslucentDraw {
 pub const NO_SKIN: u32 = u32::MAX;
 
 const INITIAL_INSTANCES: u32 = 1024;
+const INITIAL_FULL: u32 = 256;
+const INITIAL_CELLS: u32 = 16;
+/// Storage buffers the scene binds in group 1 (REND-34): records, full instances, cells,
+/// materials, geometries and the two palettes.
+pub const SCENE_STORAGE_BUFFERS: u32 = 7;
+/// Bytes of a full instance's data: transform and previous transform (three affine rows each),
+/// the bounding sphere, the tint and the emission (REND-34).
+pub const FULL_INSTANCE_BYTES: u64 = 144;
 const INITIAL_MATERIALS: u32 = 64;
 const INITIAL_JOINTS: u32 = 1024;
 /// Dirty slots closer than this are uploaded as one range.
@@ -216,26 +224,6 @@ impl Default for InstanceOverrides {
     }
 }
 
-impl InstanceOverrides {
-    fn to_bytes(self) -> [u8; 32] {
-        let values = [
-            self.tint[0],
-            self.tint[1],
-            self.tint[2],
-            self.tint[3],
-            self.emissive[0],
-            self.emissive[1],
-            self.emissive[2],
-            0.0,
-        ];
-        let mut out = [0u8; 32];
-        for (chunk, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(values) {
-            chunk.copy_from_slice(&v.to_le_bytes());
-        }
-        out
-    }
-}
-
 /// What to spawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InstanceDesc {
@@ -322,27 +310,16 @@ struct Slot {
 #[derive(Clone, Copy)]
 struct Unpacked {
     current: Pose,
-    previous: Pose,
     geometry: GeometryId,
-    material: MaterialId,
-    flags: u32,
-    skin: Option<(u32, u32)>,
-    overrides: InstanceOverrides,
 }
 
-/// The buffers and pipeline of the GPU expansion of compact instances.
-struct StaticGpu {
-    records: Buffer,
-    cell_table: Buffer,
-    cell_capacity: u32,
-    list: Buffer,
-    list_capacity: u32,
-    params: Buffer,
-    layout: BindGroupLayout,
-    pipeline: PipelineHandle,
-    bind_group: Option<BindGroup>,
-    /// `(scene epoch, mesh epoch)` the bind group was made for.
-    bound: Option<(u64, u64)>,
+impl Unpacked {
+    fn of(i: &Instance) -> Self {
+        Self {
+            current: i.current,
+            geometry: i.geometry,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -374,8 +351,6 @@ pub struct SceneStats {
     /// Instances kept in the compact static layout.
     pub compact_instances: u32,
     pub static_cells: u32,
-    /// Compact instances the last upload expanded into the columns, on the GPU or the CPU.
-    pub expanded_slots: u32,
 }
 
 /// Persistent instance, material, geometry and skinning data on the GPU.
@@ -401,16 +376,6 @@ pub struct GpuScene {
     compact_count: u32,
     /// `r.scene.compact_static`: off stores every static instance in the full layout.
     compact_static: bool,
-    /// The device has what the GPU expansion needs; without it the CPU expands.
-    expand_on_gpu: bool,
-    static_gpu: Option<StaticGpu>,
-    /// Per slot: the GPU's record there is a compact instance, so a full instance taking the
-    /// slot must clear it.
-    record_live: Vec<bool>,
-    /// Every compact instance needs expanding at the next upload (the origin moved or the
-    /// buffers were replaced).
-    expand_all: bool,
-    static_shaders: ShaderLibrary,
     origin_revision: u64,
     last_rebase: Option<SceneRebase>,
     /// Per id index: `(slot or NO_SLOT, generation)`.
@@ -423,11 +388,14 @@ pub struct GpuScene {
     origin: WorldPos,
     capacity: u32,
     max_instances: u32,
-    transforms: Buffer,
-    previous: Buffer,
-    bounds: Buffer,
-    info: Buffer,
-    overrides: Buffer,
+    /// Per slot: a compact instance's record, or a full instance's ([`full_record`]).
+    records: Buffer,
+    /// Per full instance, by its index in `full`: [`FULL_INSTANCE_BYTES`].
+    full_buffer: Buffer,
+    full_capacity: u32,
+    /// Per static cell: [`STATIC_CELL_STRIDE`] bytes ([`cell_entry`]).
+    cell_buffer: Buffer,
+    cell_capacity: u32,
     material_buffer: Buffer,
     /// Counts spawns, despawns and geometry changes ([`Self::draw_revision`]).
     draw_revision: u64,
@@ -470,11 +438,11 @@ impl GpuScene {
             ForwardLight::BYTES,
             BufferUsage::UNIFORM | BufferUsage::COPY_DST,
         ))?;
-        // A device with too few storage buffers in a stage for the scene's nine (WebGL2 has
+        // A device with too few storage buffers in a stage for the scene's seven (WebGL2 has
         // none) gets an empty layout, so a 2D renderer still opens on it: 2D pipelines never
         // bind the scene.
         let entries = if Self::bindable(device) {
-            (0..9)
+            (0..SCENE_STORAGE_BUFFERS)
                 .map(|binding| {
                     BindGroupLayoutEntry::new(binding, ShaderStages::ALL, BindingType::STORAGE_READ)
                 })
@@ -500,12 +468,6 @@ impl GpuScene {
             cells_dirty: false,
             compact_count: 0,
             compact_static: true,
-            expand_on_gpu: device.caps().compute
-                && device.caps().max_storage_buffers_per_stage >= 9,
-            static_gpu: None,
-            record_live: Vec::new(),
-            expand_all: false,
-            static_shaders: ShaderLibrary::new(),
             origin_revision: 0,
             last_rebase: None,
             ids: Vec::new(),
@@ -517,11 +479,23 @@ impl GpuScene {
             origin: WorldPos::ORIGIN,
             capacity,
             max_instances: max_instances.max(1),
-            transforms: storage(device, "renderer.scene.transforms", capacity as u64 * 48)?,
-            previous: storage(device, "renderer.scene.previous", capacity as u64 * 48)?,
-            bounds: storage(device, "renderer.scene.bounds", capacity as u64 * 16)?,
-            info: storage(device, "renderer.scene.info", capacity as u64 * 16)?,
-            overrides: storage(device, "renderer.scene.overrides", capacity as u64 * 32)?,
+            records: storage(
+                device,
+                "renderer.scene.records",
+                capacity as u64 * STATIC_INSTANCE_BYTES,
+            )?,
+            full_buffer: storage(
+                device,
+                "renderer.scene.full",
+                INITIAL_FULL as u64 * FULL_INSTANCE_BYTES,
+            )?,
+            full_capacity: INITIAL_FULL,
+            cell_buffer: storage(
+                device,
+                "renderer.scene.cells",
+                INITIAL_CELLS as u64 * STATIC_CELL_STRIDE,
+            )?,
+            cell_capacity: INITIAL_CELLS,
             material_buffer: storage(
                 device,
                 "renderer.scene.materials",
@@ -557,9 +531,10 @@ impl GpuScene {
         Ok(scene)
     }
 
-    /// Whether `device` can bind the scene: nine storage buffers in every stage.
+    /// Whether `device` can bind the scene: [`SCENE_STORAGE_BUFFERS`] storage buffers in every
+    /// stage.
     pub fn bindable(device: &Device) -> bool {
-        device.caps().max_storage_buffers_per_stage >= 9
+        device.caps().max_storage_buffers_per_stage >= SCENE_STORAGE_BUFFERS
     }
 
     pub fn meshes(&self) -> &MeshPool {
@@ -813,16 +788,6 @@ impl GpuScene {
         self.compact_static = on;
     }
 
-    /// Expands compact instances on the CPU from now on, as a device without compute does.
-    /// For tests of that path on a device that has compute; call it before the first upload
-    /// of a static instance.
-    #[doc(hidden)]
-    pub fn expand_static_on_cpu(&mut self) {
-        if self.static_gpu.is_none() {
-            self.expand_on_gpu = false;
-        }
-    }
-
     fn static_cell(&self, cell: StaticCellId) -> Option<&StaticCell> {
         self.cells
             .get(cell.index as usize)
@@ -919,8 +884,10 @@ impl GpuScene {
                 if let Some((offset, joints)) = instance.skin {
                     self.palette_alloc.free(offset, joints);
                 }
-                if let Some(moved) = self.full.get(index as usize) {
-                    self.slots[moved.slot as usize].kind = SlotKind::Full(index);
+                // The last full instance takes the index: its record and its data move.
+                if let Some(moved) = self.full.get(index as usize).map(|m| m.slot) {
+                    self.slots[moved as usize].kind = SlotKind::Full(index);
+                    self.mark(moved);
                 }
                 instance.cell
             }
@@ -1129,8 +1096,8 @@ impl GpuScene {
 
     /// Moves the origin. Every position the scene gives or uploads from now on is measured
     /// from `origin`: instances in the full layout are written again from their `f64`
-    /// positions at the next upload, and compact static instances are expanded again from
-    /// their cells' new offsets, with no work per instance on the CPU. Previous transforms
+    /// positions at the next upload, and compact static instances follow their cells' entries,
+    /// which are written again: no work per static instance on the CPU or the GPU. Previous transforms
     /// move with the current ones, so the move itself is no motion. The renderer calls this
     /// for the origin its owner set ([`crate::Renderer::set_origin`]) or, with no owner, when
     /// the main camera strays far from the origin.
@@ -1146,15 +1113,8 @@ impl GpuScene {
         });
         self.origin = origin;
         self.cells_dirty = true;
-        if self.expand_on_gpu {
-            self.expand_all = true;
-            for at in 0..self.full.len() {
-                self.mark(self.full[at].slot);
-            }
-        } else {
-            for slot in 0..self.slots.len() as u32 {
-                self.mark(slot);
-            }
+        for at in 0..self.full.len() {
+            self.mark(self.full[at].slot);
         }
     }
 
@@ -1336,26 +1296,33 @@ impl GpuScene {
             let capacity = needed
                 .next_power_of_two()
                 .min(self.max_instances.next_power_of_two());
-            for (buffer, label, stride) in [
-                (&mut self.transforms, "renderer.scene.transforms", 48),
-                (&mut self.previous, "renderer.scene.previous", 48),
-                (&mut self.bounds, "renderer.scene.bounds", 16),
-                (&mut self.info, "renderer.scene.info", 16),
-                (&mut self.overrides, "renderer.scene.overrides", 32),
-            ] {
-                device.destroy_buffer(*buffer);
-                *buffer = storage(device, label, capacity as u64 * stride)?;
-            }
+            device.destroy_buffer(self.records);
+            self.records = storage(
+                device,
+                "renderer.scene.records",
+                capacity as u64 * STATIC_INSTANCE_BYTES,
+            )?;
             self.capacity = capacity;
             self.epoch += 1;
-            if let Some(gpu) = self.static_gpu.as_mut() {
-                device.destroy_buffer(gpu.records);
-                gpu.records = empty_records(device, capacity)?;
-                stats.uploaded_bytes += capacity as u64 * STATIC_INSTANCE_BYTES;
-                self.record_live.fill(false);
-            }
             for slot in 0..self.slots.len() as u32 {
                 self.mark(slot);
+            }
+        }
+        let full_needed = (self.full.len() as u32).max(1);
+        if full_needed > self.full_capacity {
+            let capacity = full_needed
+                .next_power_of_two()
+                .min(self.max_instances.next_power_of_two());
+            device.destroy_buffer(self.full_buffer);
+            self.full_buffer = storage(
+                device,
+                "renderer.scene.full",
+                capacity as u64 * FULL_INSTANCE_BYTES,
+            )?;
+            self.full_capacity = capacity;
+            self.epoch += 1;
+            for at in 0..self.full.len() {
+                self.mark(self.full[at].slot);
             }
         }
         if self.materials_dirty {
@@ -1405,69 +1372,27 @@ impl GpuScene {
             stats.uploaded_bytes += self.palette.len() as u64 * 96;
             self.palette_dirty = false;
         }
-        let on_gpu = self.expand_on_gpu && (self.compact_count > 0 || self.static_gpu.is_some());
-        if on_gpu {
-            self.prepare_static_gpu(device, &mut stats)?;
+        if self.cells_dirty {
+            self.write_cells(device, &mut stats)?;
         }
         let mut slots = std::mem::take(&mut self.dirty_slots);
         slots.sort_unstable();
         slots.dedup();
-        // Sort the changed slots by where their data goes: the columns (written from the CPU),
-        // the compact records, and the list of records to expand.
-        let mut columns = Vec::new();
-        let mut records = Vec::new();
-        let mut expand = Vec::new();
-        for &slot in &slots {
-            let compact = matches!(self.slots[slot as usize].kind, SlotKind::Compact(_));
-            if !on_gpu {
-                columns.push(slot);
-                stats.expanded_slots += compact as u32;
-            } else if compact {
-                records.push(slot);
-                expand.push(slot);
-            } else {
-                columns.push(slot);
-                if self
-                    .record_live
-                    .get(slot as usize)
-                    .copied()
-                    .unwrap_or(false)
-                {
-                    records.push(slot);
-                }
-            }
+        // Every changed slot's record, then the data of the full instances among them, each in
+        // coalesced ranges: of slots, and of indices in `full`.
+        let mut full: Vec<u32> = slots
+            .iter()
+            .filter_map(|&slot| match self.slots[slot as usize].kind {
+                SlotKind::Full(at) => Some(at),
+                SlotKind::Compact(_) => None,
+            })
+            .collect();
+        full.sort_unstable();
+        for (start, end) in coalesce(&slots) {
+            self.write_records(device, start, end, &mut stats)?;
         }
-        let mut i = 0;
-        while i < columns.len() {
-            let start = columns[i];
-            let mut end = start;
-            // On the GPU path a range never crosses a compact slot: the expansion owns its
-            // columns.
-            while i + 1 < columns.len()
-                && columns[i + 1] <= end + COALESCE_GAP
-                && (!on_gpu
-                    || (end + 1..columns[i + 1])
-                        .all(|s| matches!(self.slots[s as usize].kind, SlotKind::Full(_))))
-            {
-                i += 1;
-                end = columns[i];
-            }
-            i += 1;
-            self.write_range(device, start, end + 1, &mut stats)?;
-        }
-        if on_gpu {
-            let mut i = 0;
-            while i < records.len() {
-                let start = records[i];
-                let mut end = start;
-                while i + 1 < records.len() && records[i + 1] <= end + COALESCE_GAP {
-                    i += 1;
-                    end = records[i];
-                }
-                i += 1;
-                self.write_records(device, start, end + 1, &mut stats)?;
-            }
-            self.expand(device, &expand, &mut stats)?;
+        for (start, end) in coalesce(&full) {
+            self.write_full(device, start, end, &mut stats)?;
         }
         for slot in slots {
             if let Some(flag) = self.dirty.get_mut(slot as usize) {
@@ -1481,232 +1406,97 @@ impl GpuScene {
         Ok(stats)
     }
 
-    /// Creates the expansion's buffers and pipeline on first use, and writes the cell table
-    /// when a cell or the origin changed.
-    fn prepare_static_gpu(
-        &mut self,
-        device: &Device,
-        stats: &mut SceneStats,
-    ) -> Result<(), RenderError> {
-        if self.static_gpu.is_none() {
-            let compute = ShaderStages::COMPUTE;
-            let mut entries = vec![BindGroupLayoutEntry::new(
-                0,
-                compute,
-                BindingType::UniformBuffer,
-            )];
-            entries.extend(
-                (1..5).map(|b| BindGroupLayoutEntry::new(b, compute, BindingType::STORAGE_READ)),
-            );
-            entries.extend(
-                (5..10).map(|b| BindGroupLayoutEntry::new(b, compute, BindingType::STORAGE_RW)),
-            );
-            let layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
-                "renderer.scene.expand",
-                entries,
-            ))?;
-            let pipeline = crate::deferred::ready_pipeline(
+    /// Writes the cell table: where each static cell's frame is from the origin, and its steps.
+    fn write_cells(&mut self, device: &Device, stats: &mut SceneStats) -> Result<(), RenderError> {
+        if self.cells.len() as u32 > self.cell_capacity {
+            self.cell_capacity = (self.cells.len() as u32).next_power_of_two();
+            device.destroy_buffer(self.cell_buffer);
+            self.cell_buffer = storage(
                 device,
-                &self.static_shaders,
-                PipelineDesc::Compute(ComputePipelineDesc {
-                    label: "renderer.scene.expand".into(),
-                    shader: self.static_shaders.stage(STATIC_EXPAND_WGSL, "cs_expand"),
-                    layouts: vec![layout],
-                    push_constant_bytes: 0,
-                }),
+                "renderer.scene.cells",
+                self.cell_capacity as u64 * STATIC_CELL_STRIDE,
             )?;
-            let cell_capacity = (self.cells.len() as u32).next_power_of_two().max(16);
-            self.static_gpu = Some(StaticGpu {
-                records: empty_records(device, self.capacity)?,
-                cell_table: storage(
-                    device,
-                    "renderer.scene.cells",
-                    cell_capacity as u64 * STATIC_CELL_STRIDE,
-                )?,
-                cell_capacity,
-                list: storage(device, "renderer.scene.expand_list", 1024 * 4)?,
-                list_capacity: 1024,
-                params: device.create_buffer(&BufferDesc::new(
-                    "renderer.scene.expand_params",
-                    16,
-                    BufferUsage::UNIFORM | BufferUsage::COPY_DST,
-                ))?,
-                layout,
-                pipeline,
-                bind_group: None,
-                bound: None,
-            });
-            stats.uploaded_bytes += self.capacity as u64 * STATIC_INSTANCE_BYTES;
-            self.record_live.clear();
-            self.cells_dirty = true;
+            self.epoch += 1;
         }
-        if self.record_live.len() < self.capacity as usize {
-            self.record_live.resize(self.capacity as usize, false);
-        }
-        let Some(gpu) = self.static_gpu.as_mut() else {
-            return Ok(());
-        };
-        if self.cells_dirty {
-            if self.cells.len() as u32 > gpu.cell_capacity {
-                gpu.cell_capacity = (self.cells.len() as u32).next_power_of_two();
-                device.destroy_buffer(gpu.cell_table);
-                gpu.cell_table = storage(
-                    device,
-                    "renderer.scene.cells",
-                    gpu.cell_capacity as u64 * STATIC_CELL_STRIDE,
-                )?;
-                gpu.bound = None;
-            }
-            let origin = self.origin;
-            let cells = &self.cells;
-            let bytes = cells.len() as u64 * STATIC_CELL_STRIDE;
-            if bytes > 0 {
-                device.write_buffer_with(gpu.cell_table, 0, bytes, |out| {
-                    let rows = out.as_chunks_mut::<{ STATIC_CELL_STRIDE as usize }>().0;
-                    for (slot, entry) in cells.iter().zip(rows) {
-                        let values = slot
-                            .cell
-                            .as_ref()
-                            .map_or([0.0; 8], |c| cell_entry(&c.frame, origin));
-                        for (b, v) in entry.as_chunks_mut::<4>().0.iter_mut().zip(values) {
-                            b.copy_from_slice(&v.to_le_bytes());
-                        }
+        let origin = self.origin;
+        let cells = &self.cells;
+        let bytes = cells.len() as u64 * STATIC_CELL_STRIDE;
+        if bytes > 0 {
+            device.write_buffer_with(self.cell_buffer, 0, bytes, |out| {
+                let rows = out.as_chunks_mut::<{ STATIC_CELL_STRIDE as usize }>().0;
+                for (slot, entry) in cells.iter().zip(rows) {
+                    let values = slot
+                        .cell
+                        .as_ref()
+                        .map_or([0.0; 8], |c| cell_entry(&c.frame, origin));
+                    for (b, v) in entry.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                        b.copy_from_slice(&v.to_le_bytes());
                     }
-                })?;
-                stats.uploaded_bytes += bytes;
-            }
-            self.cells_dirty = false;
+                }
+            })?;
+            stats.uploaded_bytes += bytes;
         }
+        self.cells_dirty = false;
         Ok(())
     }
 
-    /// Writes the compact records of slots `start..end`: an instance's record, or the empty
-    /// record where a full instance is.
+    /// Writes the records of slots `start..end`: a compact instance's own, or a full instance's
+    /// ([`full_record`]).
     fn write_records(
-        &mut self,
+        &self,
         device: &Device,
         start: u32,
         end: u32,
         stats: &mut SceneStats,
     ) -> Result<(), RenderError> {
-        let Some(gpu) = self.static_gpu.as_ref() else {
-            return Ok(());
-        };
         let slots = &self.slots[start as usize..end as usize];
         let stride = STATIC_INSTANCE_BYTES;
         let bytes = (end - start) as u64 * stride;
-        device.write_buffer_with(gpu.records, start as u64 * stride, bytes, |out| {
+        device.write_buffer_with(self.records, start as u64 * stride, bytes, |out| {
             let rows = out.as_chunks_mut::<{ STATIC_INSTANCE_BYTES as usize }>().0;
             for (slot, row) in slots.iter().zip(rows) {
-                match slot.kind {
-                    SlotKind::Compact(record) => record.write(row),
-                    SlotKind::Full(_) => StaticInstance::NONE.write(row),
-                }
+                let record = match slot.kind {
+                    SlotKind::Compact(record) => record,
+                    SlotKind::Full(at) => full_record(at, &self.full[at as usize]),
+                };
+                record.write(row);
             }
         })?;
-        for (slot, live) in slots
-            .iter()
-            .zip(&mut self.record_live[start as usize..end as usize])
-        {
-            *live = matches!(slot.kind, SlotKind::Compact(_));
-        }
+        stats.uploaded_slots += end - start;
         stats.upload_ranges += 1;
         stats.uploaded_bytes += bytes;
         Ok(())
     }
 
-    /// Runs the expansion over `list`, or over every slot when the origin moved or the buffers
-    /// were replaced.
-    fn expand(
-        &mut self,
+    /// Writes the data of the full instances `start..end` (indices in `full`): transform,
+    /// previous transform, bounds and overrides.
+    fn write_full(
+        &self,
         device: &Device,
-        list: &[u32],
+        start: u32,
+        end: u32,
         stats: &mut SceneStats,
     ) -> Result<(), RenderError> {
-        let all = std::mem::take(&mut self.expand_all);
-        let epoch = (self.epoch, self.meshes.epoch);
-        let len = self.slots.len() as u32;
-        let compact = self.compact_count;
-        let buffers = [
-            self.meshes.geometry_table(),
-            self.transforms,
-            self.previous,
-            self.bounds,
-            self.info,
-            self.overrides,
-        ];
-        let Some(gpu) = self.static_gpu.as_mut() else {
-            return Ok(());
-        };
-        let count = if all { len } else { list.len() as u32 };
-        if count == 0 || compact == 0 {
-            return Ok(());
-        }
-        if !all {
-            if count > gpu.list_capacity {
-                gpu.list_capacity = count.next_power_of_two();
-                device.destroy_buffer(gpu.list);
-                gpu.list = storage(
-                    device,
-                    "renderer.scene.expand_list",
-                    gpu.list_capacity as u64 * 4,
-                )?;
-                gpu.bound = None;
-            }
-            device.write_buffer_with(gpu.list, 0, count as u64 * 4, |out| {
-                for (b, slot) in out.as_chunks_mut::<4>().0.iter_mut().zip(list) {
-                    b.copy_from_slice(&slot.to_le_bytes());
+        let instances = &self.full[start as usize..end as usize];
+        let stride = FULL_INSTANCE_BYTES;
+        let bytes = (end - start) as u64 * stride;
+        device.write_buffer_with(self.full_buffer, start as u64 * stride, bytes, |out| {
+            let rows = out.as_chunks_mut::<{ FULL_INSTANCE_BYTES as usize }>().0;
+            for (instance, row) in instances.iter().zip(rows) {
+                let mut values = [0.0f32; (FULL_INSTANCE_BYTES / 4) as usize];
+                values[0..12].copy_from_slice(&self.matrix(&instance.current).to_affine_rows());
+                values[12..24].copy_from_slice(&self.matrix(&instance.previous).to_affine_rows());
+                let (c, r) = self.sphere(&Unpacked::of(instance));
+                values[24..28].copy_from_slice(&[c.x, c.y, c.z, r]);
+                values[28..32].copy_from_slice(&instance.overrides.tint);
+                values[32..35].copy_from_slice(&instance.overrides.emissive);
+                for (b, v) in row.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                    b.copy_from_slice(&v.to_le_bytes());
                 }
-            })?;
-            stats.uploaded_bytes += count as u64 * 4;
-        }
-        // One invocation per slot, 64 to a group, in rows of at most 32,768 groups.
-        let groups = count.div_ceil(64);
-        let x = groups.min(32_768);
-        let y = groups.div_ceil(x);
-        let params = [count, all as u32, x * 64, 0];
-        let bytes: Vec<u8> = params.iter().flat_map(|v| v.to_le_bytes()).collect();
-        device.write_buffer(gpu.params, 0, &bytes)?;
-        if gpu.bound != Some(epoch) {
-            if let Some(old) = gpu.bind_group.take() {
-                device.destroy_bind_group(old);
             }
-            let [geometries, transforms, previous, bounds, info, overrides] = buffers;
-            gpu.bind_group = Some(
-                device.create_bind_group(&BindGroupDesc::sequential(
-                    "renderer.scene.expand",
-                    gpu.layout,
-                    [
-                        gpu.params,
-                        gpu.records,
-                        gpu.cell_table,
-                        geometries,
-                        gpu.list,
-                        transforms,
-                        previous,
-                        bounds,
-                        info,
-                        overrides,
-                    ]
-                    .into_iter()
-                    .map(BindingResource::buffer)
-                    .collect(),
-                ))?,
-            );
-            gpu.bound = Some(epoch);
-        }
-        let (pipeline, group) = (gpu.pipeline, gpu.bind_group);
-        if let Some(group) = group {
-            device.submit_with("renderer.scene.expand", |encoder| {
-                encoder.begin_compute_pass(&ComputePassDesc::new("renderer.scene.expand"));
-                encoder.set_pipeline(pipeline);
-                encoder.set_bind_group(0, group);
-                encoder.dispatch(x, y, 1);
-                encoder.end_compute_pass();
-            });
-        }
-        stats.expanded_slots += if all { compact } else { count };
-        stats.uploaded_slots += if all { 0 } else { count };
+        })?;
+        stats.upload_ranges += 1;
+        stats.uploaded_bytes += bytes;
         Ok(())
     }
 
@@ -1772,18 +1562,7 @@ impl GpuScene {
     /// its record and its cell's frame in `f64`.
     fn unpacked(&self, slot: u32) -> Option<Unpacked> {
         Some(match self.slots.get(slot as usize)?.kind {
-            SlotKind::Full(at) => {
-                let i = &self.full[at as usize];
-                Unpacked {
-                    current: i.current,
-                    previous: i.previous,
-                    geometry: i.geometry,
-                    material: i.material,
-                    flags: i.flags,
-                    skin: i.skin,
-                    overrides: i.overrides,
-                }
-            }
+            SlotKind::Full(at) => Unpacked::of(&self.full[at as usize]),
             SlotKind::Compact(record) => {
                 let frame = self.cells[record.cell() as usize].cell.as_ref()?.frame;
                 let pose = Pose {
@@ -1793,12 +1572,7 @@ impl GpuScene {
                 };
                 Unpacked {
                     current: pose,
-                    previous: pose,
                     geometry: record.geometry(),
-                    material: record.material(),
-                    flags: record.flags(),
-                    skin: None,
-                    overrides: InstanceOverrides::default(),
                 }
             }
         })
@@ -1819,15 +1593,13 @@ impl GpuScene {
         // features never set it, and a 3D pipeline on such a device fails when it is made.
         let buffers = if Self::bindable(device) {
             vec![
-                self.transforms,
-                self.previous,
-                self.bounds,
-                self.info,
+                self.records,
+                self.full_buffer,
+                self.cell_buffer,
                 self.material_buffer,
                 self.meshes.geometry_table(),
                 self.palette_buffer,
                 self.prev_palette_buffer,
-                self.overrides,
             ]
         } else {
             Vec::new()
@@ -1847,9 +1619,10 @@ impl GpuScene {
         self.layout
     }
 
-    /// `[transforms, previous, bounds, info]` buffers.
-    pub fn instance_buffers(&self) -> [Buffer; 4] {
-        [self.transforms, self.previous, self.bounds, self.info]
+    /// `[records, full instances, cells]`: group 1's bindings 0 to 2. Shaders read them only
+    /// through `SCENE_WGSL`'s accessors; [`Self::read_instances`] reads what those give.
+    pub fn instance_buffers(&self) -> [Buffer; 3] {
+        [self.records, self.full_buffer, self.cell_buffer]
     }
 
     fn slot_or_err(&self, id: InstanceId) -> Result<u32, RenderError> {
@@ -1884,84 +1657,35 @@ impl GpuScene {
         let scale = s.x.abs().max(s.y.abs()).max(s.z.abs());
         (m.transform_point(center), radius * scale)
     }
-
-    fn write_range(
-        &mut self,
-        device: &Device,
-        start: u32,
-        end: u32,
-        stats: &mut SceneStats,
-    ) -> Result<(), RenderError> {
-        let count = (end - start) as usize;
-        let this = &*self;
-        let instances: Vec<Unpacked> = (start..end).filter_map(|s| this.unpacked(s)).collect();
-        debug_assert_eq!(instances.len(), count);
-        let words = |out: &mut [u8], stride: usize, row: &dyn Fn(&Unpacked, &mut [u8])| {
-            for (instance, bytes) in instances.iter().zip(out.chunks_exact_mut(stride)) {
-                row(instance, bytes);
-            }
-        };
-        let put = |bytes: &mut [u8], values: &[f32]| {
-            for (slot, v) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(values) {
-                slot.copy_from_slice(&v.to_le_bytes());
-            }
-        };
-        // Each range fills the staging ring in place, rows in instance order.
-        let at = |stride: u64| start as u64 * stride;
-        let len = |stride: u64| count as u64 * stride;
-        device.write_buffer_with(this.transforms, at(48), len(48), |out| {
-            words(out, 48, &|i, b| {
-                put(b, &this.matrix(&i.current).to_affine_rows())
-            })
-        })?;
-        device.write_buffer_with(this.previous, at(48), len(48), |out| {
-            words(out, 48, &|i, b| {
-                put(b, &this.matrix(&i.previous).to_affine_rows())
-            })
-        })?;
-        device.write_buffer_with(this.bounds, at(16), len(16), |out| {
-            words(out, 16, &|i, b| {
-                let (c, r) = this.sphere(i);
-                put(b, &[c.x, c.y, c.z, r]);
-            })
-        })?;
-        device.write_buffer_with(this.info, at(16), len(16), |out| {
-            words(out, 16, &|i, b| {
-                let skin = i.skin.map_or(NO_SKIN, |(offset, _)| offset);
-                let values = [
-                    i.geometry.0,
-                    i.material.0,
-                    i.flags | mirrored_flag(&i.current),
-                    skin,
-                ];
-                for (slot, v) in b.as_chunks_mut::<4>().0.iter_mut().zip(values) {
-                    slot.copy_from_slice(&v.to_le_bytes());
-                }
-            })
-        })?;
-        device.write_buffer_with(this.overrides, at(32), len(32), |out| {
-            words(out, 32, &|i, b| b.copy_from_slice(&i.overrides.to_bytes()))
-        })?;
-        stats.uploaded_slots += count as u32;
-        stats.upload_ranges += 1;
-        stats.uploaded_bytes += (count * 160) as u64;
-        Ok(())
-    }
 }
 
-/// A records buffer for `capacity` slots with the empty record in every one.
-fn empty_records(device: &Device, capacity: u32) -> Result<Buffer, RenderError> {
-    let buffer = storage(
-        device,
-        "renderer.scene.records",
-        capacity as u64 * STATIC_INSTANCE_BYTES,
-    )?;
-    device.write_buffer_with(buffer, 0, capacity as u64 * STATIC_INSTANCE_BYTES, |out| {
-        for row in out.as_chunks_mut::<{ STATIC_INSTANCE_BYTES as usize }>().0 {
-            StaticInstance::NONE.write(row);
+/// The record of a slot that holds instance `at` of the full layout: its index in `full`, its
+/// palette offset, all its flags (with [`FLAG_MIRRORED`]), and its geometry and material where a
+/// compact record keeps them; [`NO_CELL`] in the cell bits says it is not compact.
+fn full_record(at: u32, i: &Instance) -> StaticInstance {
+    StaticInstance([
+        at,
+        i.skin.map_or(NO_SKIN, |(offset, _)| offset),
+        i.flags | mirrored_flag(&i.current),
+        0,
+        i.geometry.0,
+        i.material.0,
+        NO_CELL,
+        0,
+    ])
+}
+
+/// Sorted, deduplicated values as half-open ranges, joining values closer than
+/// [`COALESCE_GAP`].
+fn coalesce(values: &[u32]) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for &v in values {
+        match out.last_mut() {
+            Some((_, end)) if v < *end + COALESCE_GAP => *end = v + 1,
+            _ => out.push((v, v + 1)),
         }
-    })?;
-    Ok(buffer)
+    }
+    out
 }
 
 const IDENTITY_ROWS: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
@@ -2168,10 +1892,9 @@ mod tests {
         WorldPos(DVec3::new(x, 0.0, 0.0))
     }
 
-    fn read_f32(device: &Device, buffer: Buffer, offset: u64, n: u64) -> Vec<f32> {
-        let bytes = device.read_buffer(buffer, offset, n * 4).unwrap();
-        let (chunks, _) = bytes.as_chunks::<4>();
-        chunks.iter().map(|c| f32::from_le_bytes(*c)).collect()
+    /// What the accessors give `slot` (REND-32).
+    fn read(device: &Device, scene: &mut GpuScene, slot: usize) -> crate::GpuInstance {
+        scene.read_instances(device).unwrap()[slot]
     }
 
     #[test]
@@ -2240,7 +1963,8 @@ mod tests {
             })
             .collect();
         let stats = scene.upload(&device).unwrap();
-        assert_eq!((stats.uploaded_slots, stats.upload_ranges), (100, 1));
+        // One range of records, one of full instances.
+        assert_eq!((stats.uploaded_slots, stats.upload_ranges), (100, 2));
         // Nothing changed: nothing written.
         scene.end_frame();
         assert_eq!(scene.upload(&device).unwrap().uploaded_slots, 0);
@@ -2250,19 +1974,18 @@ mod tests {
                 .set_transform(ids[i], at(500.0), Quat::IDENTITY, Vec3::ONE)
                 .unwrap();
         }
+        // Records and full instances each in two ranges.
         let stats = scene.upload(&device).unwrap();
-        assert_eq!((stats.uploaded_slots, stats.upload_ranges), (4, 2));
-        let row = read_f32(&device, scene.instance_buffers()[0], 80 * 48, 12);
-        assert_eq!(row[3], 500.0);
+        assert_eq!((stats.uploaded_slots, stats.upload_ranges), (4, 4));
+        let gpu = read(&device, &mut scene, 80);
+        assert_eq!(gpu.transform[3], 500.0);
         // Previous transform still holds the old place until the next frame.
-        let prev = read_f32(&device, scene.instance_buffers()[1], 80 * 48, 12);
-        assert_eq!(prev[3], 80.0);
+        assert_eq!(gpu.previous[3], 80.0);
         scene.end_frame();
         let stats = scene.upload(&device).unwrap();
         // Slots 10..=12 coalesce (11 rides along) and 80 is its own range.
-        assert_eq!((stats.uploaded_slots, stats.upload_ranges), (4, 2));
-        let prev = read_f32(&device, scene.instance_buffers()[1], 80 * 48, 12);
-        assert_eq!(prev[3], 500.0);
+        assert_eq!((stats.uploaded_slots, stats.upload_ranges), (4, 4));
+        assert_eq!(read(&device, &mut scene, 80).previous[3], 500.0);
     }
 
     #[test]
@@ -2305,8 +2028,7 @@ mod tests {
             .is_err());
         let stats = scene.upload(&device).unwrap();
         assert_eq!(stats.uploaded_slots, 1);
-        let row = read_f32(&device, scene.instance_buffers()[0], 0, 12);
-        assert_eq!(row[3], 3.0);
+        assert_eq!(read(&device, &mut scene, 0).transform[3], 3.0);
         // A reused id index gets a new generation.
         let d = scene.spawn(InstanceDesc::new(geometry, at(4.0))).unwrap();
         assert_ne!(d, a);
@@ -2359,9 +2081,9 @@ mod tests {
         let stats = scene.upload(&device).unwrap();
         assert_eq!(stats.capacity, 2048);
         assert_eq!(stats.uploaded_slots, 1500);
-        let row = read_f32(&device, scene.instance_buffers()[0], 1499 * 48, 12);
-        assert_eq!(row[3], 1499.0);
-        let sphere = read_f32(&device, scene.instance_buffers()[2], 10 * 16, 4);
+        let gpu = scene.read_instances(&device).unwrap();
+        assert_eq!(gpu[1499].transform[3], 1499.0);
+        let sphere = gpu[10].sphere;
         assert_eq!(sphere[0], 10.0);
         assert!((sphere[3] - 3f32.sqrt()).abs() < 1e-5);
     }
