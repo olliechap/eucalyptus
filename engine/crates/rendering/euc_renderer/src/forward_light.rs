@@ -782,6 +782,15 @@ impl ForwardLightReads {
         ctx: &PassContext<'_>,
         bindings: &ForwardBindings,
     ) -> Vec<BindGroupEntry> {
+        self.bind_entries(ctx, bindings).into()
+    }
+
+    /// [`Self::entries`] without a heap allocation, for [`PassContext::bind`] (REND-30).
+    pub fn bind_entries(
+        &self,
+        ctx: &PassContext<'_>,
+        bindings: &ForwardBindings,
+    ) -> [BindGroupEntry; 9] {
         let buffer = |read: Option<GraphBuffer>, fallback: Buffer| {
             BindingResource::buffer(read.and_then(|b| ctx.buffer(b)).unwrap_or(fallback))
         };
@@ -814,16 +823,16 @@ impl ForwardLightReads {
             .sun_occlusion
             .and_then(|t| ctx.texture(t))
             .unwrap_or(bindings.sun_occlusion);
-        let mut entries: Vec<BindGroupEntry> = resources
-            .into_iter()
-            .zip(2..)
-            .map(|(resource, binding)| BindGroupEntry { binding, resource })
-            .collect();
-        entries.push(BindGroupEntry {
+        let mut binding = 1;
+        let [a, b, c, d, e, f, g, h] = resources.map(|resource| {
+            binding += 1;
+            BindGroupEntry { binding, resource }
+        });
+        let sun_occlusion = BindGroupEntry {
             binding: 16,
             resource: BindingResource::Texture(sun_occlusion),
-        });
-        entries
+        };
+        [a, b, c, d, e, f, g, h, sun_occlusion]
     }
 }
 
@@ -861,12 +870,21 @@ impl ForwardFogReads {
         ctx: &PassContext<'_>,
         bindings: &ForwardBindings,
     ) -> Vec<BindGroupEntry> {
+        self.bind_entries(ctx, bindings).into()
+    }
+
+    /// [`Self::entries`] without a heap allocation, for [`PassContext::bind`] (REND-30).
+    pub fn bind_entries(
+        &self,
+        ctx: &PassContext<'_>,
+        bindings: &ForwardBindings,
+    ) -> [BindGroupEntry; 3] {
         let published = self
             .fog
             .and_then(|b| ctx.buffer(b))
             .zip(self.volume.and_then(|t| ctx.texture(t)));
         let (fog, volume) = published.unwrap_or((bindings.fog, bindings.fog_volume));
-        vec![
+        [
             BindGroupEntry {
                 binding: 10,
                 resource: BindingResource::buffer(fog),
@@ -920,6 +938,15 @@ impl ForwardVolumeReads {
         ctx: &PassContext<'_>,
         bindings: &ForwardBindings,
     ) -> Vec<BindGroupEntry> {
+        self.bind_entries(ctx, bindings).into()
+    }
+
+    /// [`Self::entries`] without a heap allocation, for [`PassContext::bind`] (REND-30).
+    pub fn bind_entries(
+        &self,
+        ctx: &PassContext<'_>,
+        bindings: &ForwardBindings,
+    ) -> [BindGroupEntry; 3] {
         let published = self.volume.and_then(|b| ctx.buffer(b)).zip(
             self.texture.and_then(|t| ctx.texture(t)).filter(|t| {
                 let layers = ctx.device.texture_desc(*t).map_or(0, |d| d.array_layers);
@@ -937,7 +964,7 @@ impl ForwardVolumeReads {
                 BindingResource::View(bindings.volume_texture),
             ),
         };
-        vec![
+        [
             BindGroupEntry {
                 binding: 13,
                 resource: BindingResource::buffer(volume),

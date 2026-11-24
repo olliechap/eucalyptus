@@ -1176,6 +1176,24 @@ the device is lost, and the marker is cleared on frame 1's fence.
 
 **Built (review).** The pipeline cache holds its device's timeline. `mark_first_frame` does nothing on a lost device; otherwise its first call notes the newest submit, and the marker is removed once that submit's fence has completed, by that call or a later one (the client calls it every frame). The cache's close keeps the marker when the device is lost, so `recover_device`'s drop no longer clears it. Tests in `tests/gpu.rs`: `a_lost_first_frame_keeps_the_marker` (`simulate_loss` before the first frame; the next device reports `CrashMarker` and gets no blob) and `the_marker_clears_on_the_first_frames_fence`.
 
+### RHI-32 Command recording without allocating
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | todo |
+
+**Scope.** Filed by REND-30. A steady frame's pass executors still allocate about 130 times in
+release (171 in debug) inside `euc_rhi` and `wgpu`, all traced: `begin_render_pass` makes a
+texture view per attachment every pass (`make_view`) and collects its attachments into fresh
+`Vec`s; `set_vertex_buffer`, `set_index_buffer` and the draw checks clone `BufferDesc` and
+`TextureDesc` (each with a label `String`) to validate; breadcrumbs copy the pass label; the
+encoder's bound-pipeline list grows from empty each frame. Keep default views per texture, check
+against borrowed descriptions, and reuse the encoder's lists, so `euc_renderer`'s
+`bench_frame_steady_state` can hold its `euc.render.record` zone to 0. Gate: that bench with its
+`RECORD_LIMIT` at 0.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md); renderer invariant 8.
+
 ## Module rules for implementers
 
 1. Misuse is a validation error, never a panic.

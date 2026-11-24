@@ -48,11 +48,11 @@ use std::sync::{Arc, Mutex};
 use euc_math::Vec3;
 use euc_reflect::settings::SettingValue;
 use euc_rhi::{
-    AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc,
-    BindGroupLayoutEntry, BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage,
-    ColorTarget, CullMode, DepthState, Device, Format, FrontFace, GraphicsPipelineDesc,
-    IndexFormat, LoadOp, PipelineDesc, PipelineHandle, PipelineStatus, PolygonMode, RasterState,
-    RhiError, ShaderLibrary, ShaderStages, SpriteDraw, SpriteRenderer, StoreOp, TextureState,
+    AccessScope, BindGroup, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget,
+    CullMode, DepthState, Device, Format, FrontFace, GraphicsPipelineDesc, IndexFormat, LoadOp,
+    PipelineDesc, PipelineHandle, PipelineStatus, PolygonMode, RasterState, RhiError,
+    ShaderLibrary, ShaderStages, SpriteDraw, SpriteRenderer, StoreOp, TextureState,
     VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
@@ -780,22 +780,18 @@ impl SceneDraw {
         };
         for bin in bins {
             ctx.encoder.set_pipeline(pipeline(bin));
-            ctx.encoder.bind_transient(
+            ctx.bind_sequential(
                 0,
-                &BindGroupDesc::sequential(
-                    "renderer.view",
-                    self.view_layout,
-                    vec![BindingResource::buffer(view)],
-                ),
+                "renderer.view",
+                self.view_layout,
+                [BindingResource::buffer(view)],
             );
             ctx.encoder.set_bind_group(1, self.scene_group);
-            ctx.encoder.bind_transient(
+            ctx.bind_sequential(
                 2,
-                &BindGroupDesc::sequential(
-                    "renderer.visible",
-                    self.draw_layout,
-                    vec![BindingResource::buffer(visible)],
-                ),
+                "renderer.visible",
+                self.draw_layout,
+                [BindingResource::buffer(visible)],
             );
             ctx.encoder
                 .set_vertex_buffer(0, self.vertices[bin_is_skinned(bin) as usize], 0);
@@ -820,6 +816,12 @@ pub struct DirectDrawFeature {
     capacity: u32,
     written: [u32; DRAW_BINS as usize],
     draws: [u32; DRAW_BINS as usize],
+    /// This frame's `(bin, first_index, base_vertex, index_count, slot)`, kept so a steady
+    /// frame refills it without allocating (REND-30).
+    items: Vec<(u32, u32, i32, u32, u32)>,
+    /// One bin's visible list and draw arguments as bytes, reused bin to bin.
+    entries: Vec<u8>,
+    args: Vec<u8>,
 }
 
 impl DirectDrawFeature {
@@ -871,29 +873,37 @@ impl RenderFeature for DirectDrawFeature {
             return Ok(());
         };
         // (bin, first_index, base_vertex, index_count, slot)
-        let mut items: Vec<(u32, u32, i32, u32, u32)> = scene
-            .draw_items()
-            .filter(|(_, _, flags)| flags & FLAG_HIDDEN == 0)
-            .filter_map(|(slot, geometry, flags)| {
-                let range = scene.meshes().lod_range(geometry, 0)?;
-                let two_sided = scene.slot_material(slot).is_some_and(|m| {
-                    scene.uploaded_material_flags(m) & MATERIAL_FLAG_TWO_SIDED != 0
-                });
-                Some((
-                    bin_of(range.skinned, flags & FLAG_MIRRORED != 0, two_sided),
-                    range.first_index,
-                    range.base_vertex,
-                    range.index_count,
-                    slot,
-                ))
-            })
-            .collect();
+        let items = &mut self.items;
+        items.clear();
+        items.extend(
+            scene
+                .draw_items()
+                .filter(|(_, _, flags)| flags & FLAG_HIDDEN == 0)
+                .filter_map(|(slot, geometry, flags)| {
+                    let range = scene.meshes().lod_range(geometry, 0)?;
+                    let two_sided = scene.slot_material(slot).is_some_and(|m| {
+                        scene.uploaded_material_flags(m) & MATERIAL_FLAG_TWO_SIDED != 0
+                    });
+                    Some((
+                        bin_of(range.skinned, flags & FLAG_MIRRORED != 0, two_sided),
+                        range.first_index,
+                        range.base_vertex,
+                        range.index_count,
+                        slot,
+                    ))
+                }),
+        );
         items.sort_unstable();
+        let (entries, arg_bytes) = (&mut self.entries, &mut self.args);
         for bin in 0..DRAW_BINS as usize {
             let base = bin as u32 * capacity;
-            let list: Vec<_> = items.iter().filter(|i| i.0 == bin as u32).collect();
-            let entries: Vec<u8> = list.iter().flat_map(|i| i.4.to_le_bytes()).collect();
-            let mut arg_bytes = Vec::new();
+            // Sorted by bin first, so a bin's items are one run.
+            let from = items.partition_point(|i| i.0 < bin as u32);
+            let to = items.partition_point(|i| i.0 <= bin as u32);
+            let list = &items[from..to];
+            entries.clear();
+            entries.extend(list.iter().flat_map(|i| i.4.to_le_bytes()));
+            arg_bytes.clear();
             let mut start = 0;
             let mut draws = 0u32;
             while start < list.len() {
@@ -919,15 +929,23 @@ impl RenderFeature for DirectDrawFeature {
             let stale = self.written[bin].saturating_sub(draws) as usize;
             arg_bytes.resize(arg_bytes.len() + stale * DRAW_ARGS_STRIDE as usize, 0);
             if !arg_bytes.is_empty() {
-                device.write_buffer(args, base as u64 * DRAW_ARGS_STRIDE, &arg_bytes)?;
+                device.write_buffer(args, base as u64 * DRAW_ARGS_STRIDE, arg_bytes)?;
             }
             if !entries.is_empty() {
-                device.write_buffer(visible, base as u64 * 4, &entries)?;
+                device.write_buffer(visible, base as u64 * 4, entries)?;
             }
             self.written[bin] = draws;
             self.draws[bin] = draws;
         }
-        let count_bytes: Vec<u8> = self.draws.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut count_bytes = [0u8; DRAW_BINS as usize * 4];
+        for (bytes, draws) in count_bytes
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(self.draws)
+        {
+            *bytes = draws.to_le_bytes();
+        }
         device.write_buffer(counts, 0, &count_bytes)?;
         Ok(())
     }
@@ -1420,7 +1438,7 @@ impl RenderFeature for DeferredFeature {
             move |pass| {
                 let inputs = sampled(
                     pass,
-                    &[
+                    [
                         GBUFFER_ALBEDO,
                         GBUFFER_NORMAL,
                         GBUFFER_EMISSIVE,
@@ -1431,16 +1449,20 @@ impl RenderFeature for DeferredFeature {
                     pass.color_target(0, hdr, LoadOp::Clear([0.0; 4]), StoreOp::Store);
                 }
                 Box::new(move |ctx| {
-                    let Some(mut resources) = resolve(ctx, &inputs) else {
+                    let Some(textures) = resolve(ctx, &inputs) else {
                         return;
                     };
-                    resources.push(BindingResource::buffer(light_buffer));
+                    let resources = textures.map(BindingResource::Texture);
                     fullscreen_draw(
                         ctx,
                         lighting,
                         view_layout,
                         None,
-                        &[(1, lighting_layout, resources)],
+                        1,
+                        lighting_layout,
+                        resources
+                            .into_iter()
+                            .chain([BindingResource::buffer(light_buffer)]),
                     );
                 })
             },
@@ -1453,7 +1475,7 @@ impl RenderFeature for DeferredFeature {
             InsertionPoint::Post,
             PassKind::Raster,
             move |pass| {
-                let inputs = sampled(pass, &[SCENE_HDR]);
+                let inputs = sampled(pass, [SCENE_HDR]);
                 if let Some(output) = pass.texture(OUTPUT) {
                     pass.color_target(
                         0,
@@ -1463,16 +1485,20 @@ impl RenderFeature for DeferredFeature {
                     );
                 }
                 Box::new(move |ctx| {
-                    let Some(mut resources) = resolve(ctx, &inputs) else {
+                    let Some([hdr]) = resolve(ctx, &inputs) else {
                         return;
                     };
-                    resources.push(BindingResource::buffer(tonemap_buffer));
                     fullscreen_draw(
                         ctx,
                         tonemap,
                         view_layout,
                         None,
-                        &[(1, tonemap_layout, resources)],
+                        1,
+                        tonemap_layout,
+                        [
+                            BindingResource::Texture(hdr),
+                            BindingResource::buffer(tonemap_buffer),
+                        ],
                     );
                 })
             },
@@ -1507,7 +1533,9 @@ impl RenderFeature for DeferredFeature {
                             pipeline,
                             view_layout,
                             Some(scene_group),
-                            &[(2, timings_layout, vec![BindingResource::buffer(buffer)])],
+                            2,
+                            timings_layout,
+                            [BindingResource::buffer(buffer)],
                         );
                     })
                 },
@@ -1600,7 +1628,7 @@ impl RenderFeature for DeferredFeature {
                 };
                 let inputs = sampled(
                     pass,
-                    &[
+                    [
                         GBUFFER_ALBEDO,
                         GBUFFER_NORMAL,
                         GBUFFER_EMISSIVE,
@@ -1619,7 +1647,7 @@ impl RenderFeature for DeferredFeature {
                     );
                 }
                 Box::new(move |ctx| {
-                    let Some(resources) = resolve(ctx, &inputs) else {
+                    let Some(textures) = resolve(ctx, &inputs) else {
                         return;
                     };
                     fullscreen_draw(
@@ -1627,7 +1655,9 @@ impl RenderFeature for DeferredFeature {
                         debug,
                         view_layout,
                         Some(scene_group),
-                        &[(2, debug_layout, resources)],
+                        2,
+                        debug_layout,
+                        textures.map(BindingResource::Texture),
                     );
                 })
             },
@@ -1710,32 +1740,39 @@ impl DrawTemplate {
     }
 }
 
-fn sampled(pass: &mut PassBuilder<'_>, names: &[&str]) -> Vec<Option<crate::graph::GraphTexture>> {
-    names
-        .iter()
-        .map(|name| {
-            pass.texture(name)
-                .map(|t| pass.read_texture(t, TextureRead::Sampled))
-        })
-        .collect()
+fn sampled<const N: usize>(
+    pass: &mut PassBuilder<'_>,
+    names: [&str; N],
+) -> [Option<crate::graph::GraphTexture>; N] {
+    names.map(|name| {
+        pass.texture(name)
+            .map(|t| pass.read_texture(t, TextureRead::Sampled))
+    })
 }
 
-fn resolve(
+/// The sampled inputs' textures this frame; `None` when one did not resolve.
+fn resolve<const N: usize>(
     ctx: &PassContext<'_>,
-    inputs: &[Option<crate::graph::GraphTexture>],
-) -> Option<Vec<BindingResource>> {
-    inputs
-        .iter()
-        .map(|t| t.and_then(|t| ctx.texture(t)).map(BindingResource::Texture))
-        .collect()
+    inputs: &[Option<crate::graph::GraphTexture>; N],
+) -> Option<[euc_rhi::Texture; N]> {
+    let mut out = [None; N];
+    for (slot, input) in out.iter_mut().zip(inputs) {
+        *slot = Some(ctx.texture((*input)?)?);
+    }
+    Some(out.map(|t| t.expect("every input resolved")))
 }
 
+/// One full-screen triangle with the view at group 0, `scene_group` at 1 when given, and
+/// `resources` (bindings 0, 1, 2...) at group `index`.
+#[allow(clippy::too_many_arguments)]
 fn fullscreen_draw(
     ctx: &mut PassContext<'_>,
     pipeline: PipelineHandle,
     view_layout: BindGroupLayout,
     scene_group: Option<BindGroup>,
-    groups: &[(u32, BindGroupLayout, Vec<BindingResource>)],
+    index: u32,
+    layout: BindGroupLayout,
+    resources: impl IntoIterator<Item = BindingResource>,
 ) {
     let Some(view) = ctx.view_uniforms() else {
         return;
@@ -1744,23 +1781,16 @@ fn fullscreen_draw(
         return;
     }
     ctx.encoder.set_pipeline(pipeline);
-    ctx.encoder.bind_transient(
+    ctx.bind_sequential(
         0,
-        &BindGroupDesc::sequential(
-            "renderer.view",
-            view_layout,
-            vec![BindingResource::buffer(view)],
-        ),
+        "renderer.view",
+        view_layout,
+        [BindingResource::buffer(view)],
     );
     if let Some(group) = scene_group {
         ctx.encoder.set_bind_group(1, group);
     }
-    for (index, layout, resources) in groups {
-        ctx.encoder.bind_transient(
-            *index,
-            &BindGroupDesc::sequential("renderer.fullscreen", *layout, resources.clone()),
-        );
-    }
+    ctx.bind_sequential(index, "renderer.fullscreen", layout, resources);
     ctx.encoder.draw(3, 1, 0, 0);
     ctx.end_render_pass();
 }
