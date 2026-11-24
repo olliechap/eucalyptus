@@ -844,28 +844,28 @@ fn parse_rule(value: Option<&Value>) -> Result<ScatterRule, ToolError> {
         .get("type")
         .and_then(Value::as_u64)
         .and_then(|v| u16::try_from(v).ok())
-        .ok_or_else(|| ToolError::invalid(&at("type"), "expected a foliage type index"))?;
+        .ok_or_else(|| ToolError::invalid(at("type"), "expected a foliage type index"))?;
     let density = rule
         .get("density")
         .and_then(Value::as_f64)
-        .ok_or_else(|| ToolError::invalid(&at("density"), "expected instances per m²"))?;
+        .ok_or_else(|| ToolError::invalid(at("density"), "expected instances per m²"))?;
     let seed = rule
         .get("seed")
         .and_then(Value::as_u64)
-        .ok_or_else(|| ToolError::invalid(&at("seed"), "expected an integer seed"))?;
+        .ok_or_else(|| ToolError::invalid(at("seed"), "expected an integer seed"))?;
     let mut out = ScatterRule::new(type_index, density as f32, seed);
     out.slope_deg = parse_curve(rule.get("slope_deg"), &at("slope_deg"))?;
     out.altitude_m = parse_curve(rule.get("altitude_m"), &at("altitude_m"))?;
     if let Some(layers) = rule.get("layers") {
         let layers = layers
             .as_array()
-            .ok_or_else(|| ToolError::invalid(&at("layers"), "expected a list"))?;
+            .ok_or_else(|| ToolError::invalid(at("layers"), "expected a list"))?;
         for l in layers {
             let id = l
                 .get("layer")
                 .and_then(Value::as_u64)
                 .and_then(|v| u8::try_from(v).ok())
-                .ok_or_else(|| ToolError::invalid(&at("layers"), "expected a layer id"))?;
+                .ok_or_else(|| ToolError::invalid(at("layers"), "expected a layer id"))?;
             let curve = parse_curve(l.get("curve"), &at("layers"))?;
             out.layer_weights.push((TerrainLayerId(id.into()), curve));
         }
@@ -878,7 +878,7 @@ fn parse_rule(value: Option<&Value>) -> Result<ScatterRule, ToolError> {
             Some("rail") => SplineKind::Rail,
             _ => {
                 return Err(ToolError::invalid(
-                    &at("spline/kind"),
+                    at("spline/kind"),
                     "expected road, river, path or rail",
                 ))
             }
@@ -891,7 +891,7 @@ fn parse_rule(value: Option<&Value>) -> Result<ScatterRule, ToolError> {
             scale_m: noise
                 .get("scale_m")
                 .and_then(Value::as_f64)
-                .ok_or_else(|| ToolError::invalid(&at("noise/scale_m"), "expected metres"))?
+                .ok_or_else(|| ToolError::invalid(at("noise/scale_m"), "expected metres"))?
                 as f32,
             curve: parse_curve(noise.get("curve"), &at("noise/curve"))?,
         });
@@ -908,7 +908,7 @@ fn foliage_preview(world: &World, id: &str, args: Args<'_>) -> Result<Value, Too
     let index = |key: &str| {
         args.u64(key)
             .map(|v| v as usize)
-            .ok_or_else(|| ToolError::invalid(&format!("/{key}"), "expected a rule index"))
+            .ok_or_else(|| ToolError::invalid(format!("/{key}"), "expected a rule index"))
     };
     let change = match args.required_str("change")? {
         "add" => RuleChange::Add(parse_rule(args.get("rule"))?),
