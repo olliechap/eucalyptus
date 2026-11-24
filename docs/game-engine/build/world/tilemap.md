@@ -20,8 +20,12 @@
   layer), and `CollisionWorld` with chunks, oriented-box blockers, `move_circle`, `raycast`,
   `line_of_sight`, `class_at` and `path_cost`; a bucket index of blockers and `move_blocker`
   (TILE-07, done). The crate depends on `euc_math`.
-- **Missing:** object layers, Tiled and LDtk import, autotiling,
-  collision shapes, chunked layers, the agent surface, the editor paint tool.
+- `src/objects.rs`, `src/polygon.rs`, `src/convex.rs` (TILE-02, review): object layers of
+  points, rectangles and polygons on `TileMap::objects`; convex polygon blockers in
+  `CollisionWorld`; `convex_pieces` splits simple polygons; `TileMap::add_solids` feeds solid
+  objects to a collision world.
+- **Missing:** Tiled and LDtk import, autotiling, per-tile collision shapes, chunked layers,
+  the agent surface, the editor paint tool.
 
 v2 has no phase: it starts when a 2D game needs it. Its WPs sit under P4 as a placeholder and can
 move earlier.
@@ -79,7 +83,7 @@ check-settings`; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TILE-01, TILE-06 | doing |
+| P4 | M | TILE-01, TILE-06 | review |
 
 **Goal.** A 2D map carries more than tiles: spawn points, trigger areas, doors, patrol corners
 and the slopes and odd shapes of its walls. A `TileMap` holds named object layers of points,
@@ -223,7 +227,7 @@ pub enum TilemapError { /* … */ Object(String) }
    worlds give the same bits. `move_blocker` and `move_convex` may change a slot's kind.
 2. `polygon.rs`: drop exactly collinear and repeated points, check finiteness, at least 3
    points, at most `MAX_POLYGON_POINTS`, no two non-adjacent edges touching, non-zero area;
-   orientation tests in `f64` so they are exact for `f32` inputs. Ear clipping (the first ear
+   orientation tests in `f64`. Ear clipping (the first ear
    in point order each round), then Hertel–Mehlhorn: walk the diagonals in the order they
    were made and remove one when the merged piece is still convex and has at most
    `MAX_CONVEX_POINTS` points. A convex input is returned whole, or fanned into pieces of up
@@ -241,7 +245,7 @@ pub enum TilemapError { /* … */ Object(String) }
 **Tests.** `collision.rs`: `convex_blocker_rejects_bad_polygons`,
 `move_circle_slides_along_a_convex_slope`, `raycast_hits_a_convex_blocker_with_its_face_normal`,
 `path_cost_skips_cells_under_convex_blockers`, `a_square_convex_blocker_matches_the_box`
-(the same square as both kinds gives the same moves and hits), and the seeded comparison with
+(the same square as both kinds gives the same moves and hits to within 0.1 mm), and the seeded comparison with
 the scan extended with convex blockers. `polygon.rs`: `convex_pieces_cover_the_polygon_exactly`
 (area sums and sampled points against the even-odd test, for an L, a U, a star, a comb and a
 seeded set of random simple polygons), `pieces_are_convex_and_small`,
@@ -263,6 +267,57 @@ seeded set of random simple polygons), `pieces_are_convex_and_small`,
 strings the game defines. Feeding is all or nothing. Queries still do not allocate (convex
 pieces are fixed arrays), use only + − × ÷ and `sqrt`, and a world with only boxes gives the
 same bits as before. The comparison with the slot-order scan covers convex blockers.
+
+**Built (review).** As above, all in `euc_tilemap` (`objects.rs`, `polygon.rs`, `convex.rs`,
+`objects_tests.rs`, and the slot change in `collision.rs`); no other crate, no new dependency,
+no layer edge, no setting, no renderer change.
+
+Provisional on: the person review of this package; TILE-03 confirming that Tiled's and LDtk's
+objects map onto these types without loss for the cases it imports.
+
+Choices made here, and why:
+- **Polygons are exact convex blockers, not boxes or cells.** `CollisionWorld`'s slots now hold
+  a box or a convex polygon of up to 8 points (`ConvexBlocker`, `add_convex`, `move_convex`),
+  under the same index, slot order and tie rules. A slope then slides a circle along its real
+  face; boxes or cells would give steps. Queries still do not allocate (fixed arrays), use only
+  + − × ÷ and `sqrt`, and a world of boxes only gives the same bits as before: the box's
+  bounds, cover test, push and ray are the old code moved behind a `match`.
+- **Concave polygons are split when fed** (`convex_pieces`: ear clipping, then
+  Hertel–Mehlhorn merging, at most 256 points): an L is 2 pieces, a U 3. One object may own
+  several blocker ids, so `add_solids` returns `ObjectBlockers` by object id, and
+  `remove_object` takes all of an object's blockers away at once (a door opens).
+- **Tiled's conventions for placement** (anchor at the top-left of a rectangle, polygon
+  points as offsets, rotation about the anchor), in radians from +x toward +y like `Blocker`,
+  because TILE-03 imports Tiled first and LDtk's pivots convert to it. Objects stay in map
+  pixels; `ObjectPlacement` (metres per pixel and an offset) moves them into the collision
+  world's metres.
+- **`solid` and `blocks_rays` are fields, not a property the engine reads**, so the engine
+  never names a property key; an importer maps the source's own marking onto them. A solid
+  object that does not block rays is a window.
+- **`ObjectShape` is `#[non_exhaustive]`** so TILE-03 can add ellipses, polylines and tile
+  objects without breaking games that match on it.
+- **Feeding is all or nothing:** `add_solids` validates the whole map (every object, ids unique
+  across the map) and the placement, makes every blocker, and only then adds them.
+- **Areas use the even-odd rule with edges inside**, in the object's own frame, so a rotated
+  trigger area tests a point without rotating its outline.
+- **The seeded comparison against the slot-order scan** now also holds 40 convex blockers per
+  seed, squares that tie exactly with boxes, and slots that change kind both ways.
+
+Still open:
+- Ellipses, polylines, tile objects and text objects (Tiled) and entity references beyond
+  `PropertyValue::Object`: TILE-03 adds what its importers need.
+- Map- and layer-level properties are not stored yet; TILE-03 adds them with serde defaults if
+  an importer needs them.
+- Objects are static data: a game that moves a solid object calls `move_blocker` or
+  `move_convex` on its ids itself.
+
+Person check:
+- `CollisionWorld` gains convex polygon blockers beside boxes (`collision.rs`'s `Piece`), a
+  change to a `done` package's code (TILE-06, TILE-07): every earlier collision test passes
+  unchanged.
+- The 8-point cap on a convex piece and the 256-point cap on a fed polygon.
+- No game names in the API: kinds and property keys are the game's strings.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### TILE-03 Tiled and LDtk import
 
