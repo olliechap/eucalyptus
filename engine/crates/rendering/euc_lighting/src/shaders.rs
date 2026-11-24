@@ -1477,32 +1477,10 @@ fn fs_atrous(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 /// `euc_renderer::GBUFFER_MODEL_WGSL` and [`shading_models_wgsl`]: punctual lights go through
 /// `model_cos`, which runs the standard BRDF on standard pixels and dispatches the others on
 /// the model word.
-pub const RESOLVE_WGSL: &str = r#"
-@group(1) @binding(0) var albedo_tex: texture_2d<f32>;
-@group(1) @binding(1) var normal_tex: texture_2d<f32>;
-@group(1) @binding(2) var emissive_tex: texture_2d<f32>;
-@group(1) @binding(3) var depth_tex: texture_2d<f32>;
-@group(1) @binding(4) var ao_tex: texture_2d<f32>;
-@group(1) @binding(5) var gi_tex: texture_2d<f32>;
-@group(1) @binding(6) var reflections_tex: texture_2d<f32>;
-@group(2) @binding(0) var<uniform> lighting: Lighting;
-@group(2) @binding(1) var<storage, read> lights: array<GpuLight>;
-@group(2) @binding(2) var<storage, read> froxels: array<vec2<u32>>;
-@group(2) @binding(3) var<storage, read> froxel_lights: array<u32>;
-@group(2) @binding(4) var<storage, read> layers: array<ShadowLayer>;
-@group(2) @binding(5) var<storage, read> shadow_slots: array<u32>;
-@group(2) @binding(6) var<storage, read> probes: array<vec4<f32>>;
-@group(3) @binding(0) var cascade_tex: texture_depth_2d_array;
-@group(3) @binding(1) var local_tex: texture_depth_2d_array;
-@group(3) @binding(2) var shadow_sampler: sampler_comparison;
-// Bindings 3 to 5 of group 3 are the LTC table, declared in `LTC_WGSL`.
-@group(3) @binding(6) var occlusion_tex: texture_2d<f32>;
-@group(3) @binding(7) var sky_cube: texture_cube<f32>;
-
-fn sky_cube_at(d: vec3<f32>, lod: f32) -> vec3<f32> {
-    return textureSampleLevel(sky_cube, ltc_sampler, d, lod).rgb;
-}
-
+/// Shadow lookups the resolve and the lighting volume share: the sun occlusion map, the
+/// cascades and the local shadow maps. A shader that includes it declares `lighting`,
+/// `layers`, `shadow_slots`, `cascade_tex`, `local_tex`, `shadow_sampler` and `occlusion_tex`.
+pub const SHADOW_LOOKUP_WGSL: &str = r#"
 // `SunOcclusion::at`: the occlusion map where the light's ray through p crosses its plane,
 // bilinear and held at the edge, faded out above the plane.
 fn sun_occlusion(p: vec3<f32>) -> f32 {
@@ -1528,64 +1506,6 @@ fn sun_occlusion(p: vec3<f32>) -> f32 {
     let v = top_row + ((c + (d - c) * w.x) - top_row) * w.y;
     let above = clamp((p.y - m.y) / l.w, 0.0, 1.0);
     return v + (1.0 - v) * above;
-}
-
-// Contact rays start off their surface: a floor, plus a share of view depth as precision falls.
-const CONTACT_NORMAL_OFFSET_M: f32 = 0.005;
-const CONTACT_NORMAL_OFFSET_SCALE: f32 = 0.001;
-// How deep a depth-buffer surface is assumed to be, so a ray passing behind it stays lit.
-const CONTACT_THICKNESS_M: f32 = 0.1;
-const CONTACT_THICKNESS_SCALE: f32 = 0.02;
-// A sample at or behind the receiver's own plane, less this tolerance, is the receiver itself:
-// depth is one value per pixel, so a low ray over a plane would otherwise find the plane in
-// front of it by up to half a pixel's depth step. A floor above the error of reverse-Z depth
-// and below any relief worth a contact shadow, and one pixel's depth step of the plane, which
-// covers the half-pixel offset twice over plus gentle curvature.
-const CONTACT_SAME_SURFACE_M: f32 = 0.002;
-const CONTACT_SAME_SURFACE_PX: f32 = 1.0;
-
-// Visibility along a short screen-space ray from view-space point `pv` (shading normal `nv`)
-// toward the light (`lv`), up to `max_len` metres: 0 at the first sample behind the depth
-// buffer that is not the receiver's own `plane`.
-fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32>, max_len: f32, pixel: vec2<f32>, salt: f32) -> f32 {
-    let d = -pv.z;
-    let near = max(u_view.params.x, 1e-3);
-    let origin = pv + nv * max(CONTACT_NORMAL_OFFSET_M, CONTACT_NORMAL_OFFSET_SCALE * d);
-    let end = origin + lv * max_len;
-    if (-end.z > near && length(project_view(end).xy - project_view(origin).xy) < 1.0) {
-        return 1.0;
-    }
-    let steps = max(u32(lighting.sun_bias.w), 1u);
-    let jitter = ign(pixel, salt);
-    let start = vec2<i32>(pixel);
-    for (var k = 0u; k < steps; k = k + 1u) {
-        let q = origin + lv * ((f32(k) + jitter) / f32(steps) * max_len);
-        if (-q.z <= near) {
-            return 1.0;
-        }
-        let at = project_view(q);
-        if (at.z < 0.5) {
-            return 1.0;
-        }
-        let sp = vec2<i32>(at.xy);
-        if (all(sp == start)) {
-            continue;
-        }
-        let sd = textureLoad(depth_tex, sp, 0).x;
-        if (sd <= 0.0) {
-            continue;
-        }
-        let own = plane_depth(plane, vec2<f32>(sp) + vec2<f32>(0.5));
-        let tol = max(CONTACT_SAME_SURFACE_M, CONTACT_SAME_SURFACE_PX * own.y);
-        if (own.x > 0.0 && sd >= own.x - tol) {
-            continue;
-        }
-        let gap = -q.z - sd;
-        if (gap > 0.0 && gap < max(CONTACT_THICKNESS_M, CONTACT_THICKNESS_SCALE * sd)) {
-            return 0.0;
-        }
-    }
-    return 1.0;
 }
 
 fn vogel(i: u32, count: u32, phi: f32) -> vec2<f32> {
@@ -1688,6 +1608,300 @@ fn local_shadow(slot: u32, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, dist: f32, 
     }
     return filter_local(layer, uv, ndc.z, phi);
 }
+"#;
+
+/// The lighting volume (LGT-16), after [`COMMON_WGSL`], [`AMBIENT_WGSL`] and
+/// [`SHADOW_LOOKUP_WGSL`]: one invocation a cell, writing its four texels. The CPU twin is
+/// [`crate::volume::volume_cell`] (lights and ambient) beside the shadow lookups.
+pub const VOLUME_WGSL: &str = r#"
+@group(1) @binding(0) var<uniform> lighting: Lighting;
+@group(1) @binding(1) var<storage, read> lights: array<GpuLight>;
+@group(1) @binding(2) var<storage, read> froxels: array<vec2<u32>>;
+@group(1) @binding(3) var<storage, read> froxel_lights: array<u32>;
+@group(1) @binding(4) var<storage, read> layers: array<ShadowLayer>;
+@group(1) @binding(5) var<storage, read> shadow_slots: array<u32>;
+@group(1) @binding(6) var<storage, read> probes: array<vec4<f32>>;
+// Cells x, y, z, cells per froxel along each axis.
+@group(1) @binding(7) var<uniform> volume_dims: vec4<u32>;
+@group(2) @binding(0) var cascade_tex: texture_depth_2d_array;
+@group(2) @binding(1) var local_tex: texture_depth_2d_array;
+@group(2) @binding(2) var shadow_sampler: sampler_comparison;
+@group(2) @binding(3) var occlusion_tex: texture_2d<f32>;
+@group(2) @binding(4) var volume_out: texture_storage_2d_array<rgba16float, write>;
+
+// `volume::VOLUME_HALF_MAX`.
+const VOLUME_HALF_MAX: f32 = 65000.0;
+const SH_Y0: f32 = 0.282095;
+const SH_Y1: f32 = 0.488603;
+
+struct Incident {
+    // Toward the light.
+    l: vec3<f32>,
+    // Irradiance across a surface facing it; 0 when the light gives nothing.
+    e: vec3<f32>,
+    dist: f32,
+};
+
+// `volume::incident`: point and spot lights by the resolve's windowed inverse square, area
+// lights as cosine-lobed points at their centre; no light nearer than sqrt(min2).
+fn volume_incident(light: GpuLight, p: vec3<f32>, min2: f32) -> Incident {
+    var out = Incident(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), 1.0);
+    let range = light.pos_range.w;
+    let kind = light_kind(light);
+    if (kind >= KIND_QUAD) {
+        let two_sided = (area_flags(light) & AREA_TWO_SIDED) != 0u;
+        let normal = area_normal(light);
+        if (!two_sided && dot(normal, p - light.pos_range.xyz) <= 0.0) {
+            return out;
+        }
+        let ce = area_center_extent(light);
+        let d = max(length(p - ce.xyz) - ce.w, 0.0);
+        let ratio = d * d / max(range * range, 1e-8);
+        let w = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+        let window = w * w;
+        let to = ce.xyz - p;
+        let d2 = max(dot(to, to), 1e-8);
+        let dist = sqrt(d2);
+        let l = to / dist;
+        var cos_l = -dot(normal, l);
+        if (two_sided) {
+            cos_l = abs(cos_l);
+        } else {
+            cos_l = max(cos_l, 0.0);
+        }
+        var size = 3.14159265 * light.cone.x * light.cone.x;
+        if (kind == KIND_QUAD) {
+            size = 4.0 * length(cross(light.cone.xyz, light.dir_kind.xyz));
+        } else if (kind == KIND_TRIANGLE) {
+            size = 0.5 * length(cross(light.dir_kind.xyz, light.cone.xyz));
+        }
+        let s = size * cos_l / max(d2, min2) * window;
+        return Incident(l, light.color.rgb * max(s, 0.0), dist);
+    }
+    let to = light.pos_range.xyz - p;
+    let dist2 = dot(to, to);
+    if (dist2 >= range * range) {
+        return out;
+    }
+    let dist = sqrt(dist2);
+    let l = to / max(dist, 1e-5);
+    let ratio = dist2 / (range * range);
+    let window = clamp(1.0 - ratio * ratio, 0.0, 1.0);
+    var attenuation = window * window / max(dist2, min2);
+    if (kind == KIND_SPOT) {
+        let a = clamp(dot(-l, light.dir_kind.xyz) * light.cone.y + light.cone.z, 0.0, 1.0);
+        attenuation = attenuation * a * a;
+    }
+    return Incident(l, light.color.rgb * max(attenuation, 0.0), dist);
+}
+
+// The centre of the on-screen part of cell i along an axis of `size` pixels.
+fn volume_pixel_centre(i: u32, cell: f32, size: f32) -> f32 {
+    return 0.5 * (min(f32(i) * cell, size) + min(f32(i + 1u) * cell, size));
+}
+
+fn volume_clamp(v: vec3<f32>) -> vec3<f32> {
+    return clamp(v, vec3<f32>(-VOLUME_HALF_MAX), vec3<f32>(VOLUME_HALF_MAX));
+}
+
+@compute @workgroup_size(64)
+fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
+    // Every uniform the cell needs is read before anything branches on the invocation, and no
+    // invocation returns early: only the store is skipped past the last cell.
+    let dims = volume_dims;
+    let g = lighting.grid;
+    let cluster = lighting.cluster;
+    let flags = lighting.counts.w;
+    let dir_count = lighting.counts.x;
+    let size = u_view.viewport.xy;
+    let scale = vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]);
+    let perspective = is_perspective();
+    let detail = max(dims.w, 1u);
+    // One dispatch row a slice of cells: x and y from gid.x, the slice from gid.y.
+    let plane = dims.x * dims.y;
+    let in_grid = gid.x < plane && gid.y < dims.z;
+    let f = min(gid.x, max(plane, 1u) - 1u);
+    let x = f % max(dims.x, 1u);
+    let y = f / max(dims.x, 1u);
+    let z = min(gid.y, max(dims.z, 1u) - 1u);
+
+    // The cell's centre, as `VolumeGrid::cell_centre`.
+    let cell = cluster.w / f32(detail);
+    let px = vec2<f32>(volume_pixel_centre(x, cell, size.x), volume_pixel_centre(y, cell, size.y));
+    let s = (f32(z) + 0.5) / f32(detail);
+    let near = cluster.x;
+    var d = near + s / cluster.z;
+    if (perspective) {
+        d = near * exp(s / cluster.z);
+    }
+    let ndc = vec2<f32>(px.x / size.x * 2.0 - 1.0, 1.0 - px.y / size.y * 2.0);
+    var vxy = ndc / scale;
+    var width = cell * 2.0 / (size.x * scale.x);
+    if (perspective) {
+        vxy = vxy * d;
+        width = width * d;
+    }
+    let p = view_to_world(vec3<f32>(vxy, -d));
+    let min2 = max(0.25 * width * width, 1e-4);
+
+    // The local lights of the froxel that holds the cell, each shadowed where it has a map.
+    var c0 = vec3<f32>(0.0);
+    var c1y = vec3<f32>(0.0);
+    var c1z = vec3<f32>(0.0);
+    var c1x = vec3<f32>(0.0);
+    let fx = min(x / detail, max(g.x, 1u) - 1u);
+    let fy = min(y / detail, max(g.y, 1u) - 1u);
+    let fz = min(z / detail, max(g.z, 1u) - 1u);
+    let froxel = froxels[min((fz * g.y + fy) * g.x + fx, arrayLength(&froxels) - 1u)];
+    let count = min(froxel.y, g.w);
+    let total_slots = arrayLength(&froxel_lights);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let at = froxel.x + i;
+        if (at >= total_slots) {
+            break;
+        }
+        let slot = froxel_lights[at];
+        let light = lights[slot];
+        let inc = volume_incident(light, p, min2);
+        if (all(inc.e <= vec3<f32>(0.0))) {
+            continue;
+        }
+        let e = inc.e * local_shadow(slot, p, vec3<f32>(0.0), inc.l, inc.dist, 0.0);
+        c0 = c0 + e * SH_Y0;
+        c1y = c1y + e * (SH_Y1 * inc.l.y);
+        c1z = c1z + e * (SH_Y1 * inc.l.z);
+        c1x = c1x + e * (SH_Y1 * inc.l.x);
+    }
+
+    // Ambient: the probes where they cover the cell, else the sky's SH, else the hemispheres.
+    var probe = probe_sh(p);
+    if ((flags & FLAG_PROBES) != 0u && probe[0].w > 0.0) {
+        c0 = c0 + probe[0].rgb;
+        c1y = c1y + probe[1].rgb;
+        c1z = c1z + probe[2].rgb;
+        c1x = c1x + probe[3].rgb;
+    } else if ((flags & FLAG_SKY_SH) != 0u) {
+        c0 = c0 + lighting.sky_sh[0].rgb;
+        c1y = c1y + lighting.sky_sh[1].rgb;
+        c1z = c1z + lighting.sky_sh[2].rgb;
+        c1x = c1x + lighting.sky_sh[3].rgb;
+    } else {
+        c0 = c0 + (SH_Y0 * 2.0 * PI) * (lighting.sky_up.rgb + lighting.sky_down.rgb);
+        c1y = c1y + (SH_Y1 * PI) * (lighting.sky_up.rgb - lighting.sky_down.rgb);
+    }
+
+    // How much of directional light 0 reaches the centre: its cascades, then the sun
+    // occlusion map, as the resolve shadows it (with no surface, so no normal bias).
+    var visibility = 1.0;
+    if (dir_count > 0u) {
+        let sun = lighting.dirs[0];
+        if (sun.color.w > 0.5) {
+            visibility = sun_shadow(p, vec3<f32>(0.0), -sun.dir.xyz, d, 0.0);
+        }
+        visibility = visibility * sun_occlusion(p);
+    }
+
+    if (in_grid) {
+        let layer = i32(z);
+        textureStore(volume_out, vec2<i32>(i32(x), i32(y)), layer, vec4<f32>(volume_clamp(c0), visibility));
+        textureStore(volume_out, vec2<i32>(i32(dims.x + x), i32(y)), layer, vec4<f32>(volume_clamp(c1y), 0.0));
+        textureStore(volume_out, vec2<i32>(i32(2u * dims.x + x), i32(y)), layer, vec4<f32>(volume_clamp(c1z), 0.0));
+        textureStore(volume_out, vec2<i32>(i32(3u * dims.x + x), i32(y)), layer, vec4<f32>(volume_clamp(c1x), 0.0));
+    }
+}
+"#;
+
+pub const RESOLVE_WGSL: &str = r#"
+@group(1) @binding(0) var albedo_tex: texture_2d<f32>;
+@group(1) @binding(1) var normal_tex: texture_2d<f32>;
+@group(1) @binding(2) var emissive_tex: texture_2d<f32>;
+@group(1) @binding(3) var depth_tex: texture_2d<f32>;
+@group(1) @binding(4) var ao_tex: texture_2d<f32>;
+@group(1) @binding(5) var gi_tex: texture_2d<f32>;
+@group(1) @binding(6) var reflections_tex: texture_2d<f32>;
+@group(2) @binding(0) var<uniform> lighting: Lighting;
+@group(2) @binding(1) var<storage, read> lights: array<GpuLight>;
+@group(2) @binding(2) var<storage, read> froxels: array<vec2<u32>>;
+@group(2) @binding(3) var<storage, read> froxel_lights: array<u32>;
+@group(2) @binding(4) var<storage, read> layers: array<ShadowLayer>;
+@group(2) @binding(5) var<storage, read> shadow_slots: array<u32>;
+@group(2) @binding(6) var<storage, read> probes: array<vec4<f32>>;
+@group(3) @binding(0) var cascade_tex: texture_depth_2d_array;
+@group(3) @binding(1) var local_tex: texture_depth_2d_array;
+@group(3) @binding(2) var shadow_sampler: sampler_comparison;
+// Bindings 3 to 5 of group 3 are the LTC table, declared in `LTC_WGSL`.
+@group(3) @binding(6) var occlusion_tex: texture_2d<f32>;
+@group(3) @binding(7) var sky_cube: texture_cube<f32>;
+
+fn sky_cube_at(d: vec3<f32>, lod: f32) -> vec3<f32> {
+    return textureSampleLevel(sky_cube, ltc_sampler, d, lod).rgb;
+}
+
+
+// Contact rays start off their surface: a floor, plus a share of view depth as precision falls.
+const CONTACT_NORMAL_OFFSET_M: f32 = 0.005;
+const CONTACT_NORMAL_OFFSET_SCALE: f32 = 0.001;
+// How deep a depth-buffer surface is assumed to be, so a ray passing behind it stays lit.
+const CONTACT_THICKNESS_M: f32 = 0.1;
+const CONTACT_THICKNESS_SCALE: f32 = 0.02;
+// A sample at or behind the receiver's own plane, less this tolerance, is the receiver itself:
+// depth is one value per pixel, so a low ray over a plane would otherwise find the plane in
+// front of it by up to half a pixel's depth step. A floor above the error of reverse-Z depth
+// and below any relief worth a contact shadow, and one pixel's depth step of the plane, which
+// covers the half-pixel offset twice over plus gentle curvature.
+const CONTACT_SAME_SURFACE_M: f32 = 0.002;
+const CONTACT_SAME_SURFACE_PX: f32 = 1.0;
+
+// Visibility along a short screen-space ray from view-space point `pv` (shading normal `nv`)
+// toward the light (`lv`), up to `max_len` metres: 0 at the first sample behind the depth
+// buffer that is not the receiver's own `plane`.
+fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32>, max_len: f32, pixel: vec2<f32>, salt: f32) -> f32 {
+    let d = -pv.z;
+    let near = max(u_view.params.x, 1e-3);
+    let origin = pv + nv * max(CONTACT_NORMAL_OFFSET_M, CONTACT_NORMAL_OFFSET_SCALE * d);
+    let end = origin + lv * max_len;
+    if (-end.z > near && length(project_view(end).xy - project_view(origin).xy) < 1.0) {
+        return 1.0;
+    }
+    let steps = max(u32(lighting.sun_bias.w), 1u);
+    let jitter = ign(pixel, salt);
+    let start = vec2<i32>(pixel);
+    for (var k = 0u; k < steps; k = k + 1u) {
+        let q = origin + lv * ((f32(k) + jitter) / f32(steps) * max_len);
+        if (-q.z <= near) {
+            return 1.0;
+        }
+        let at = project_view(q);
+        if (at.z < 0.5) {
+            return 1.0;
+        }
+        let sp = vec2<i32>(at.xy);
+        if (all(sp == start)) {
+            continue;
+        }
+        let sd = textureLoad(depth_tex, sp, 0).x;
+        if (sd <= 0.0) {
+            continue;
+        }
+        let own = plane_depth(plane, vec2<f32>(sp) + vec2<f32>(0.5));
+        let tol = max(CONTACT_SAME_SURFACE_M, CONTACT_SAME_SURFACE_PX * own.y);
+        if (own.x > 0.0 && sd >= own.x - tol) {
+            continue;
+        }
+        let gap = -q.z - sd;
+        if (gap > 0.0 && gap < max(CONTACT_THICKNESS_M, CONTACT_THICKNESS_SCALE * sd)) {
+            return 0.0;
+        }
+    }
+    return 1.0;
+}
+
+
+
+
+
+
+
 
 fn froxel_of(px: vec2<f32>, view_depth: f32) -> u32 {
     let g = lighting.grid;

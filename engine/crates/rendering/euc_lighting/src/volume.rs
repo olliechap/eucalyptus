@@ -18,6 +18,8 @@ use crate::probes::ShL2;
 pub const VOLUME_PASS: &str = "lighting.volume";
 /// Most cells per froxel along each axis (`r.light.volume_detail`).
 pub const MAX_VOLUME_DETAIL: u32 = 4;
+/// Most slices of cells, the texture's layers: the detail is lowered to stay within it.
+pub const MAX_VOLUME_LAYERS: u32 = 256;
 /// What the pass clamps every coefficient to: below the half float's largest value, so a
 /// light inside a cell never writes infinity.
 pub const VOLUME_HALF_MAX: f32 = 65_000.0;
@@ -37,7 +39,9 @@ pub struct VolumeGrid {
 
 impl VolumeGrid {
     pub fn for_grid(config: &ClusterConfig, grid: &ClusterGrid, detail: u32) -> Self {
-        let d = detail.clamp(1, MAX_VOLUME_DETAIL);
+        let d = detail
+            .clamp(1, MAX_VOLUME_DETAIL)
+            .min((MAX_VOLUME_LAYERS / grid.z.max(1)).max(1));
         Self {
             dims: [grid.x * d, grid.y * d, grid.z * d],
             detail: d,
@@ -431,6 +435,9 @@ mod tests {
                         }
                     }
                 }
+                // Never more slices of cells than a texture has layers.
+                let deep = ClusterGrid { z: 100, ..grid };
+                assert_eq!(VolumeGrid::for_grid(&config, &deep, 4).detail, 2);
                 // The slice cells split each slice evenly.
                 let (a, b) = slice_range(&config, orthographic, 3);
                 let mid = volume.depth_of(&config, orthographic, 3 * detail + detail / 2);
