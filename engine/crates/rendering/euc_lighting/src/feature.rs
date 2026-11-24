@@ -29,7 +29,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::World;
-use euc_geometry::{ImpostorCasterKit, Impostors};
+use euc_geometry::{
+    CasterMaps, ImpostorCasterKit, Impostors, MapCasterDraws, MapCasterPass, MapCasters,
+};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::drawn_transform;
 use euc_reflect::settings::SettingValue;
@@ -216,6 +218,9 @@ pub struct LightingStats {
     /// Casters whose mesh was drawn cross-fading with their impostor, summed over every shadow
     /// map (LGT-19). Each is counted in `shadow_impostors` too.
     pub shadow_fading: u32,
+    /// Casters other features drew through a [`MapCasters`] hook (impostor placement groups,
+    /// HLOD proxies; WPART-31), summed over every shadow map.
+    pub shadow_feature_casters: u32,
     pub froxels: u32,
     /// Area lights (rectangles, discs, triangles), emissive-mesh parts included.
     pub area_lights: u32,
@@ -762,6 +767,8 @@ struct ViewState {
     visible: Option<Grown>,
     /// Impostor casters' draw entries, every map's runs (LGT-19).
     impostor_entries: Option<Grown>,
+    /// What other features' casters read (WPART-31).
+    feature_casters: Option<Grown>,
     layers: Option<Grown>,
     slot_map: Option<Grown>,
     cascades: Option<ShadowArray>,
@@ -796,6 +803,7 @@ impl ViewState {
             shadow_views: None,
             visible: None,
             impostor_entries: None,
+            feature_casters: None,
             layers: None,
             slot_map: None,
             cascades: None,
@@ -821,6 +829,7 @@ impl ViewState {
             self.shadow_views,
             self.visible,
             self.impostor_entries,
+            self.feature_casters,
             self.layers,
             self.slot_map,
         ]
@@ -937,6 +946,8 @@ struct ShadowJob {
     layers: Vec<(u32, u32, Vec<ShadowDraw>, ImpostorRuns)>,
     /// Geometry's impostor pipeline and the buffer of the runs' draw entries (LGT-19).
     impostors: Option<(ImpostorCasterKit, Buffer)>,
+    /// Other features' casters and the buffer they read (WPART-31).
+    casters: Option<(Vec<Arc<dyn MapCasterDraws>>, Buffer)>,
     views: Buffer,
     visible: Buffer,
     pipelines: ScenePipelines,
@@ -1044,6 +1055,18 @@ impl ShadowJob {
                     }
                 }
             }
+            // Other features' casters: impostor placement groups, HLOD proxies (WPART-31).
+            if let Some((casters, data)) = &self.casters {
+                for c in casters {
+                    c.record(&mut MapCasterPass {
+                        encoder: &mut *ctx.encoder,
+                        map: *slot as usize,
+                        view: &view_group,
+                        scene: self.scene_group,
+                        data: *data,
+                    });
+                }
+            }
             ctx.encoder.end_render_pass();
         }
     }
@@ -1061,6 +1084,8 @@ pub struct LightingFeature {
     casters: Vec<Caster>,
     /// Geometry's impostors, whose switch the shadow maps follow (LGT-19).
     impostors: Option<Impostors>,
+    /// Other features' casters in the shadow maps (WPART-31).
+    map_casters: Vec<Arc<dyn MapCasters>>,
     views: HashMap<ViewId, ViewState>,
     denoiser: TemporalAtrous,
     timer: GpuTimer,
@@ -1087,8 +1112,21 @@ impl LightingFeature {
     /// with this table and its instance culling lays out, and the impostors are drawn with the
     /// [`euc_geometry::ImpostorFeature`]'s pipeline while it draws impostor shadows; without
     /// those, or with `geo.imposters` off, every caster is its mesh.
+    ///
+    /// The table's placement groups cast into the maps too ([`Impostors::group_casters`],
+    /// WPART-31), as they cast in the renderer's shadow views.
     pub fn with_impostors(mut self, impostors: Impostors) -> Self {
+        self.map_casters.push(impostors.group_casters());
         self.impostors = Some(impostors);
+        self
+    }
+
+    /// Casters another feature draws into every shadow map (WPART-31): once a view and frame
+    /// `casters` culls its own against the maps and records them in each map's depth pass,
+    /// after the GPU scene's casters and their impostors. World partition's HLOD proxy meshes
+    /// cast this way (`euc_world_render::HlodFeature::casters`).
+    pub fn with_casters(mut self, casters: Arc<dyn MapCasters>) -> Self {
+        self.map_casters.push(casters);
         self
     }
 
@@ -1103,6 +1141,7 @@ impl LightingFeature {
             shadow_candidates: Vec::new(),
             casters: Vec::new(),
             impostors: None,
+            map_casters: Vec::new(),
             views: HashMap::new(),
             denoiser: TemporalAtrous::new(),
             timer: GpuTimer::default(),
@@ -1753,6 +1792,7 @@ impl RenderFeature for LightingFeature {
             ("shadows.meshes", s.shadow_meshes as u64),
             ("shadows.impostors", s.shadow_impostors as u64),
             ("shadows.fading", s.shadow_fading as u64),
+            ("shadows.feature_casters", s.shadow_feature_casters as u64),
             ("froxels", s.froxels as u64),
             ("lights.area", s.area_lights as u64),
             ("lights.emitter_parts", s.emitter_parts as u64),
@@ -1945,6 +1985,7 @@ impl LightingFeature {
         let mut shadow_meshes = 0u32;
         let mut shadow_impostors = 0u32;
         let mut shadow_fading = 0u32;
+        let mut shadow_feature_casters = 0u32;
         let mut cascade_job = None;
         let mut local_job = None;
         if !all_maps.is_empty() {
@@ -2024,6 +2065,37 @@ impl LightingFeature {
                 }
                 _ => None,
             };
+            // Other features' casters (WPART-31): each culls against the maps and appends
+            // what it reads to one buffer.
+            let mut feature_data = Vec::new();
+            let feature_maps = CasterMaps {
+                frame: ctx.frame,
+                origin,
+                eye,
+                perspective: matches!(view.projection, Projection::Perspective { .. }),
+                planes: &plane_sets,
+            };
+            let hooked: Vec<Arc<dyn MapCasterDraws>> = self
+                .map_casters
+                .iter()
+                .filter_map(|c| c.cast(&feature_maps, &mut feature_data))
+                .collect();
+            shadow_feature_casters = hooked.iter().map(|h| h.casters()).sum();
+            let casters_job = if hooked.is_empty() {
+                None
+            } else {
+                let (buffer, _) = grow(
+                    device,
+                    &mut state.feature_casters,
+                    "lighting.shadow_feature_casters",
+                    feature_data.len() as u64,
+                    BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                )?;
+                if !feature_data.is_empty() {
+                    device.write_buffer(buffer, 0, &feature_data)?;
+                }
+                Some((hooked, buffer))
+            };
             if visible.is_empty() {
                 visible.extend(0u32.to_le_bytes());
             }
@@ -2082,6 +2154,7 @@ impl LightingFeature {
                         texture,
                         layers,
                         impostors: impostor_job.clone(),
+                        casters: casters_job.clone(),
                         views: views_buffer,
                         visible: visible_buffer,
                         pipelines: gpu.scene,
@@ -2390,6 +2463,7 @@ impl LightingFeature {
             s.stats.shadow_meshes += shadow_meshes;
             s.stats.shadow_impostors += shadow_impostors;
             s.stats.shadow_fading += shadow_fading;
+            s.stats.shadow_feature_casters += shadow_feature_casters;
             s.stats.froxels += grid.len();
         }
 

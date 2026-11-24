@@ -15,6 +15,7 @@ pub mod culling;
 pub mod debug;
 pub mod impostor;
 pub mod instancing;
+pub mod map_casters;
 pub mod meshlet;
 pub mod skinning;
 mod timing;
@@ -34,6 +35,9 @@ pub use impostor::{
 };
 pub use instancing::{
     batch_draws, BatchError, BatchTransform, InstanceBatch, InstanceCullData, InstanceCulling,
+};
+pub use map_casters::{
+    pad_to, sphere_in_planes, CasterMaps, MapCasterDraws, MapCasterPass, MapCasters,
 };
 pub use meshlet::{
     build_meshlets, meshlet_dispatch, meshlet_test, meshlet_work_item, order_by_meshlets,
