@@ -488,10 +488,11 @@ impl<'a> TerrainCooker<'a> {
                     }
                 }
             }
-            let source_cells: Vec<CellId> = source_cells
+            let mut source_cells: Vec<CellId> = source_cells
                 .into_iter()
                 .filter_map(|(x, y)| CellId::new(level, x, y, 0))
                 .collect();
+            source_cells.sort();
             let mut wanted = BTreeSet::new();
             for cell in &source_cells {
                 wanted.extend(self.far_leaves(*cell, &all));
@@ -515,11 +516,13 @@ impl<'a> TerrainCooker<'a> {
                 .zip(far_sources)
                 .filter(|(_, bytes)| !bytes.is_empty())
                 .collect();
-            let far_cells: Vec<CellId> = far_cells
+            let mut far_cells: Vec<CellId> = far_cells
                 .into_iter()
                 .filter(|xy| far_sources.contains_key(xy))
                 .filter_map(|(x, y)| CellId::new(level, x, y, 0))
                 .collect();
+            // Ascending by cell, as `cook_far` gives them.
+            far_cells.sort();
             let far = self.run_kind(
                 TerrainStep::Far,
                 &FarStep,
