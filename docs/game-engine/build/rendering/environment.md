@@ -3116,7 +3116,7 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ENV-06, ENV-19 | todo |
+| P4 | S | ENV-06, ENV-19 | in_progress |
 
 **Scope.** Split from ENV-22. Glass and Translucent-domain materials take the sun through the
 renderer's `fwd_direct`, which multiplies it by the cascades but not by lighting's sun
@@ -3126,6 +3126,74 @@ forward contract gains the occlusion map (a part like ENV-19's fog, or within th
 part), published by lighting from its `SunOcclusion`, and `fwd_direct` applies it to light 0.
 Every Translucent-domain material module's hash changes: cooked translucent PSOs are cooked
 again. With the renderer, lighting and materials owners.
+
+**Goal.** A translucent surface (glass, Translucent-domain materials, VFX sprites lit by
+`fwd_direct`) under a cloud's shadow takes the same sun the opaque surface beside it takes:
+light 0 times the cascades times lighting's sun occlusion at the point, the resolve's
+`sun_occlusion`.
+
+**Read first.** Module spec "Volumetric clouds" (shadows on translucents) and Integration points
+(lighting-gi: `cloud_shadow`). Build specs: ENV-06 (the shadow map and `SunOcclusion`), ENV-19
+(the fog part at 10..=12; its light pass reads `fwd_sun_shadow` and applies the cloud shadow
+itself), LGT-16 (the volume part at 13..=15), REND-14. Code: `euc_renderer`
+`src/forward_light.rs` (`ForwardViewLight`, `forward_light_layout_entries`, `ForwardBindings`,
+`ForwardLightReads`, `twin`), `src/shaders.rs` (`FORWARD_LIGHT_WGSL`, `fwd_direct`); `euc_lighting`
+`src/feature.rs` (`SunOcclusion`, the `forward.view_light` it publishes), `src/shaders.rs`
+(`SHADOW_LOOKUP_WGSL`'s `sun_occlusion`); `euc_env_render` `src/feature.rs` (`prepare_clouds`, which
+hands lighting the map).
+
+**Change.** Within the lighting part, not a part of its own: the occlusion map is lighting's
+output and a forward pass that takes the lighting part needs it to light light 0 as the resolve
+does, so a separate part would only be a second way to get the sun wrong. `euc_renderer`:
+`src/forward_light.rs` and `src/shaders.rs` (the contract), `src/lib.rs` (exports).
+`euc_lighting`: `src/feature.rs` (publishes the map and its frame). Test-only edits where a test
+spells `ForwardViewLight` out field by field. `euc_env_render`: `tests/` (the end-to-end test).
+No material, VFX or environment source changes: they take the lighting part through
+`forward_light_layout_entries` and `ForwardLightReads::entries`, which grow by the binding.
+
+**API.**
+
+```rust
+// euc_renderer::forward_light
+/// Graph name lighting imports per view: an `R32Float` 2D texture of how much of directional
+/// light 0 gets through occluders the cascades do not hold (clouds), read at binding 16.
+pub const FORWARD_SUN_OCCLUSION: &str = "forward.sun_occlusion";
+/// `ForwardViewLight.counts.y`: the sun occlusion frame is live.
+pub const FORWARD_FLAG_SUN_OCCLUSION: u32 = 8;
+/// Where the occlusion map lies (lighting's `SunOcclusion`, relative to the scene origin).
+pub struct ForwardSunOcclusion { pub centre: Vec3, pub extent_m: f32, pub to_light: Vec3, pub fade_m: f32 }
+pub struct ForwardViewLight { /* as before */ pub sun_occlusion: Option<ForwardSunOcclusion> }
+impl ForwardViewLight { pub const BYTES: u64 = 464; }
+pub struct ForwardBindings { /* as before */ pub sun_occlusion: Texture }
+// twin
+pub fn sun_occlusion(view: &ForwardViewLight, size: u32, texels: &[f32], p: Vec3) -> f32;
+```
+
+**Steps.**
+1. The contract: binding 16 (a non-filterable float 2D texture, read with `textureLoad` so it
+   needs no sampler of its own) in `forward_light_layout_entries`; the frame as two `vec4`s
+   after the cascades in `ForwardViewLight` (432 to 464 bytes) and its flag; a 1 × 1 fallback of
+   1.0 in `ForwardBindings`; `ForwardLightReads` declares and binds `forward.sun_occlusion`.
+2. `FORWARD_LIGHT_WGSL`: `fwd_sun_occlusion(p)`, the resolve's `sun_occlusion` over the
+   forward binding, gated by the flag; `fwd_direct` multiplies light 0's cascade visibility by
+   it. `fwd_sun_shadow` is unchanged, so the fog's light pass, which applies the cloud shadow
+   itself, is unchanged.
+3. Lighting: while it has a `SunOcclusion`, each view imports its texture under
+   `forward.sun_occlusion` and writes its frame into `forward.view_light`.
+4. The twin's `sun_occlusion`, `SunOcclusion::at` over the forward frame.
+
+**Tests.** `euc_renderer`: the packing (the frame's words and flag; a view with no occlusion
+packs as before) and the layout (binding 16). `euc_env_render` `tests/` (lavapipe): a glass pane
+under a cloud's shadow is lit, against the twin with the occlusion read back at the pane, within
+the translucency tests' bound, and darker than the same pane with the clouds off; with the clouds
+off the pane is the same as before the change.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer -p euc_lighting -p euc_materials -p euc_vfx -p euc_env_render`; `cargo run -p xtask -- ci`.
+
+**Review.** Every pipeline that includes `FORWARD_LIGHT_WGSL` changes its shader hash: cooked
+translucent and lit-particle PSOs are cooked again. The fog stays shadowed once, not twice.
 
 **Spec.** "Volumetric clouds" (shadows on translucents); Integration points (lighting-gi:
 `cloud_shadow`).

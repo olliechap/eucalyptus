@@ -39,11 +39,13 @@ use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
 use euc_renderer::shaders::VIEW_WGSL;
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, ForwardCascade, ForwardDirectional, ForwardFroxels,
-    ForwardLight, ForwardProbeGrid, ForwardShadowFilter, ForwardViewLight, ForwardVolume,
+    ForwardLight, ForwardProbeGrid, ForwardShadowFilter, ForwardSunOcclusion, ForwardViewLight,
+    ForwardVolume,
     GraphTexture, GraphTextureDesc, InsertionPoint, MaskedShadowDraw, Mat4, Mat4Ext, PassKind,
     PrepareContext, Projection, QualityTier, RenderError, RenderFeature, RenderGraph, RenderWorld,
     ResourceUse, ShadingModelTable, TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind,
-    ViewUniforms, FORWARD_LIGHTING_VOLUME, FORWARD_PROBES, FORWARD_VIEW_LIGHT, FORWARD_VOLUME,
+    ViewUniforms, FORWARD_LIGHTING_VOLUME, FORWARD_PROBES, FORWARD_SUN_OCCLUSION, FORWARD_VIEW_LIGHT,
+    FORWARD_VOLUME,
     GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MODEL_WGSL, GBUFFER_MOTION,
     GBUFFER_NORMAL, SCENE_HDR,
 };
@@ -2441,6 +2443,13 @@ impl LightingFeature {
                 spacing_m: spacing,
                 dims,
             }),
+            // The cloud shadow on translucent surfaces (ENV-26): the frame the resolve reads.
+            sun_occlusion: sun_occlusion.map(|o| ForwardSunOcclusion {
+                centre: o.centre.relative_to(origin),
+                extent_m: o.extent_m,
+                to_light: o.to_light,
+                fade_m: o.fade_m,
+            }),
         };
         device.write_buffer(state.forward, 0, &forward.to_bytes())?;
 
@@ -2478,6 +2487,10 @@ impl LightingFeature {
         graph.import_buffer(SUN, state.sun, AccessScope::UNIFORM);
         graph.import_buffer(FORWARD_VIEW_LIGHT, state.forward, AccessScope::UNIFORM);
         graph.import_buffer(FORWARD_PROBES, probes_buffer, AccessScope::SHADER_READ);
+        if let Some(o) = sun_occlusion {
+            // Its owner filled it before the frame's graph (ENV-26).
+            graph.import_texture(FORWARD_SUN_OCCLUSION, o.texture, TextureState::ShaderRead);
+        }
         graph.import_buffer(LIGHT_BUFFER, lights_buffer, AccessScope::SHADER_READ);
         graph.import_buffer(FROXEL_GRID, froxels, AccessScope::SHADER_READ);
         graph.import_buffer(FROXEL_LIGHTS, indices, AccessScope::SHADER_READ);
