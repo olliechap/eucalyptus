@@ -8,7 +8,6 @@
 //! have run some of its passes. The native backends (P4) will write real GPU breadcrumbs behind
 //! the same encoder calls.
 
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -30,6 +29,9 @@ pub(crate) struct LossState {
     reason: Mutex<Option<String>>,
     /// Reads polled as futures; a loss wakes each once, so it sees the loss.
     pub(crate) wakers: Arc<Wakers>,
+    /// The test fault hook (RHI-30): the next poll fails as `wgpu` 30's does on a hal loss.
+    #[cfg(test)]
+    fault: AtomicBool,
 }
 
 impl LossState {
@@ -71,20 +73,52 @@ impl LossState {
         device: &wgpu::Device,
         poll: wgpu::PollType,
     ) -> Option<Result<wgpu::PollStatus, wgpu::PollError>> {
-        self.guard(|| device.poll(poll))
+        self.guard(|| {
+            #[cfg(test)]
+            self.fire_fault();
+            device.poll(poll)
+        })
+    }
+
+    /// Makes the next [`Self::poll`] do what `wgpu` 30's `Device::poll` does on a hal loss:
+    /// mark the loss (its lost callback) and then panic, so tests drive the timeline's waits
+    /// and the staging ring through a real panicking poll (RHI-30).
+    #[cfg(test)]
+    pub(crate) fn fail_next_poll(&self) {
+        self.fault.store(true, Ordering::Release);
+    }
+
+    /// Whether a fault set by [`Self::fail_next_poll`] has not fired yet.
+    #[cfg(test)]
+    pub(crate) fn fault_armed(&self) -> bool {
+        self.fault.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    fn fire_fault(&self) {
+        if self.fault.swap(false, Ordering::AcqRel) {
+            self.mark("Parent device is lost (fault hook)");
+            panic!("Error in Device::poll: Parent device is lost (fault hook)");
+        }
     }
 
     /// Runs `call` unless the device is lost. A panic in it while the device became lost is
-    /// the loss; any other panic is a bug, not a loss, and goes on unwinding.
+    /// the loss; any other panic is a bug, not a loss, and goes on unwinding. The panic is
+    /// caught with `euc_platform::catch_expected`, so the crash handler writes a `Panic` report
+    /// only for a panic that is not a loss (RHI-30): a recovered loss is reported as a device
+    /// loss, not as a crash.
     pub(crate) fn guard<T>(&self, call: impl FnOnce() -> T) -> Option<T> {
         if self.is_lost() {
             return None;
         }
-        match catch_unwind(AssertUnwindSafe(call)) {
+        match euc_platform::catch_expected(call) {
             Ok(value) if !self.is_lost() => Some(value),
             Ok(_) => None,
-            Err(_) if self.is_lost() => None,
-            Err(payload) => resume_unwind(payload),
+            Err(panic) if self.is_lost() => {
+                panic.recovered();
+                None
+            }
+            Err(panic) => panic.resume(),
         }
     }
 }
@@ -97,6 +131,8 @@ pub const GPU_CRASH_ATTACHMENT: &str = "rhi.gpu_crash";
 pub struct LostPass {
     pub name: String,
     pub pipelines: Vec<String>,
+    /// Pipelines the pass bound that its breadcrumb's cap dropped ([`PassMark::dropped`]).
+    pub dropped_pipelines: u32,
 }
 
 /// What a lost device was doing.
@@ -149,6 +185,7 @@ impl DeviceLostInfo {
                     .iter()
                     .map(|&p| label(p).unwrap_or_else(|| format!("pipeline {}", p.0)))
                     .collect(),
+                dropped_pipelines: pass.dropped,
             })
             .collect();
         Self {
@@ -187,6 +224,8 @@ impl DeviceLostInfo {
             "last_finished_pass": self.last_finished_pass,
             "pass_names": self.in_flight_passes.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
             "pipeline_keys": pipelines,
+            // Pipelines the in-flight passes bound past their breadcrumbs' cap, not listed.
+            "pipelines_dropped": self.in_flight_passes.iter().map(|p| u64::from(p.dropped_pipelines)).sum::<u64>(),
             "validation_tail": self.validation_tail.iter().map(|e| e.to_string()).collect::<Vec<_>>(),
         })
         .to_string()
@@ -216,7 +255,10 @@ impl DeviceLostInfo {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::AssertUnwindSafe;
+
     use super::*;
+    use crate::command::MAX_MARK_PIPELINES;
 
     /// Pipeline handles 0.. are named by `NAMES`.
     const NAMES: [&str; 4] = ["shadow", "pbr", "tonemap", "fxaa"];
@@ -228,6 +270,7 @@ mod tests {
                 .iter()
                 .map(|p| PipelineHandle(NAMES.iter().position(|n| n == p).unwrap() as u32))
                 .collect(),
+            dropped: 0,
         }
     }
 
@@ -355,5 +398,183 @@ mod tests {
             .unwrap()
             .message
             .contains("Parent device is lost"));
+    }
+
+    #[test]
+    fn a_pass_over_the_pipeline_cap_keeps_the_last_ones_and_counts_the_rest() {
+        let mut pass = PassMark {
+            name: "busy".into(),
+            ..PassMark::default()
+        };
+        let cap = MAX_MARK_PIPELINES as u32;
+        for p in 0..cap + 4 {
+            pass.note(PipelineHandle(p));
+        }
+        let kept: Vec<u32> = pass.pipelines.iter().map(|p| p.0).collect();
+        assert_eq!(
+            kept,
+            (4..cap + 4).collect::<Vec<_>>(),
+            "the last 16, oldest first"
+        );
+        assert_eq!(pass.dropped, 4);
+        // A pipeline bound again moves to the newest end and drops nothing.
+        pass.note(PipelineHandle(4));
+        assert_eq!(pass.pipelines.last(), Some(&PipelineHandle(4)));
+        assert_eq!(pass.pipelines.len(), MAX_MARK_PIPELINES);
+        assert_eq!(pass.dropped, 4);
+        // The loss report carries the count.
+        let snapshot = LostSnapshot {
+            reason: "reset".into(),
+            completed: 0,
+            submitted: 1,
+            breadcrumbs: vec![(1, vec![pass])],
+        };
+        let info = DeviceLostInfo::new(snapshot, 1, Vec::new(), |_| None);
+        assert_eq!(info.in_flight_passes[0].dropped_pipelines, 4);
+        assert_eq!(info.in_flight_passes[0].pipelines.len(), MAX_MARK_PIPELINES);
+        let json: serde_json::Value = serde_json::from_str(&info.to_json()).unwrap();
+        assert_eq!(json["pipelines_dropped"], 4);
+    }
+
+    const REPORT_CHILD: &str = "EUC_RHI_LOSS_REPORT_DIR";
+
+    /// In a child run of this test binary (see the test below): install the crash handler,
+    /// lose the device through a panicking poll, then panic for real once, caught.
+    #[test]
+    fn child_recovers_a_loss_under_the_crash_handler() {
+        let Some(dir) = std::env::var_os(REPORT_CHILD) else {
+            return;
+        };
+        let _hook = euc_platform::CrashHook::install(dir.into(), "dev").unwrap();
+        let Some(device) = crate::Device::headless_for_test() else {
+            println!("no device");
+            return;
+        };
+        device.submit_with("work", |encoder| encoder.breadcrumb("work"));
+        device.shared.timeline.loss.fail_next_poll();
+        assert!(device.wait_idle().is_err());
+        assert!(device.is_lost());
+        // A panic that is not a loss still writes a report.
+        let other = LossState::default();
+        let bug = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            other.guard(|| -> u8 { panic!("a wgpu bug, not a loss") })
+        }));
+        assert!(bug.is_err());
+        println!("recovered");
+    }
+
+    #[test]
+    fn a_recovered_loss_writes_no_panic_report() {
+        let dir = std::env::temp_dir().join(format!("euc_rhi_loss_report_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "lost::tests::child_recovers_a_loss_under_the_crash_handler",
+            ])
+            .args(["--nocapture", "--test-threads", "1"])
+            .env(REPORT_CHILD, &dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        if text.contains("no device") {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert!(text.contains("recovered"), "{text}");
+        let reports = euc_diagnostics::find_crash_reports(&dir).unwrap();
+        let messages: Vec<&str> = reports.iter().map(|(_, r)| r.message.as_str()).collect();
+        assert_eq!(messages.len(), 1, "only the bug is reported: {messages:?}");
+        assert!(
+            messages[0].starts_with("a wgpu bug, not a loss"),
+            "{messages:?}"
+        );
+        assert_eq!(reports[0].1.kind, euc_diagnostics::CrashKind::Panic);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_fault_hook_turns_a_timeline_wait_into_a_loss() {
+        let Some(device) = crate::Device::headless_for_test() else {
+            return;
+        };
+        let timeline = &device.shared.timeline;
+        let loss = &timeline.loss;
+        // A wait for finished work returns before it polls, so retry until one polls: the
+        // order of `wgpu`'s callbacks decides how many submits that takes, not time.
+        let mut result = Ok(());
+        for _ in 0..64 {
+            let serial = device.submit_with("work", |encoder| encoder.breadcrumb("work"));
+            loss.fail_next_poll();
+            result = timeline.wait(serial, None);
+            if !loss.fault_armed() {
+                break;
+            }
+            loss.fault.store(false, Ordering::Release);
+        }
+        assert!(!loss.fault_armed(), "a wait polled");
+        match result {
+            Err(crate::RhiError::DeviceLost(reason)) => {
+                assert!(reason.contains("fault hook"), "{reason}")
+            }
+            other => panic!("the panicking poll is a loss: {other:?}"),
+        }
+        assert!(device.is_lost());
+        let info = device.lost_info().expect("lost info");
+        assert!(info.reason.contains("fault hook"), "{}", info.reason);
+        // After it, waits return at once without calling `wgpu`.
+        assert!(matches!(
+            device.wait_idle(),
+            Err(crate::RhiError::DeviceLost(_))
+        ));
+
+        // `wait_idle` always polls.
+        let Some(device) = crate::Device::headless_for_test() else {
+            return;
+        };
+        device.submit_with("work", |encoder| encoder.breadcrumb("work"));
+        device.shared.timeline.loss.fail_next_poll();
+        assert!(matches!(
+            device.wait_idle(),
+            Err(crate::RhiError::DeviceLost(_))
+        ));
+        assert!(device.is_lost());
+    }
+
+    #[test]
+    fn the_fault_hook_turns_a_staging_poll_into_a_loss() {
+        let Some(device) = crate::Device::headless_for_test() else {
+            return;
+        };
+        let chunk = crate::staging::STAGING_CHUNK_BYTES;
+        let staging = device.staging();
+        // Fill a chunk, close it with a submit and let the GPU finish it, without a frame end
+        // to retire it: the next full-chunk slice must poll before it grows the ring.
+        let _ = staging
+            .alloc(chunk, 8, |bytes| bytes.fill(1))
+            .expect("first slice");
+        device.submit_with("upload", |_| {});
+        // The timeline's own wait: the device's would also retire the chunk.
+        device.shared.timeline.wait_idle().expect("idle");
+        let loss = &device.shared.timeline.loss;
+        loss.fail_next_poll();
+        let second = staging.alloc(chunk, 8, |bytes| bytes.fill(2));
+        assert!(!loss.fault_armed(), "the ring polled");
+        assert!(
+            device.is_lost(),
+            "the panicking poll is a loss, not a panic"
+        );
+        assert!(device
+            .lost_info()
+            .expect("lost info")
+            .reason
+            .contains("fault hook"));
+        // Whatever the slice did, later calls report the loss and nothing panics.
+        drop(second);
+        assert!(matches!(
+            device.wait_idle(),
+            Err(crate::RhiError::DeviceLost(_))
+        ));
     }
 }
