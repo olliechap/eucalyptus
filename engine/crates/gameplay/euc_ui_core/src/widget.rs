@@ -16,7 +16,7 @@ use crate::draw::{DrawCmd, DrawList, ImageId};
 use crate::geom::{Color, Rect, Size};
 use crate::loc::{LocArg, Strings};
 use crate::style::{States, Style, TextAlign};
-use crate::text::{FontId, TextSystem};
+use crate::text::{FontId, TextSystem, FIELD_EM_PX, FIELD_RANGE};
 
 /// Where a widget's text comes from.
 #[derive(Clone, Debug, PartialEq)]
@@ -330,7 +330,31 @@ impl PaintCx<'_> {
                 TextAlign::End => area.right() - line.width,
             };
             let baseline = (top + line.baseline).round();
+            let rendering = self.style.text_rendering;
             for glyph in &line.glyphs {
+                // A distance-field glyph keeps its fractional pen position and scales its
+                // field's box from the field's em size.
+                if self.text.uses_field(glyph.font, size, rendering)
+                    && let Some(entry) = self.text.field_glyph(glyph.font, glyph.id)
+                {
+                    let k = size / FIELD_EM_PX;
+                    let x = start + glyph.x + entry.left as f32 * k;
+                    let y = baseline + glyph.dy - entry.top as f32 * k;
+                    self.list.push(DrawCmd::FieldGlyph {
+                        rect: Rect::new(x, y, entry.w as f32 * k, entry.h as f32 * k),
+                        page: entry.page,
+                        uv: Rect::new(
+                            entry.x as f32,
+                            entry.y as f32,
+                            entry.w as f32,
+                            entry.h as f32,
+                        ),
+                        color,
+                        range: FIELD_RANGE,
+                        blur: 0.0,
+                    });
+                    continue;
+                }
                 let Some(entry) = self.text.glyph(glyph.font, glyph.id, size) else {
                     continue;
                 };
@@ -371,6 +395,20 @@ impl PaintCx<'_> {
                         page: *page,
                         uv: *uv,
                         color: shade,
+                    }),
+                    DrawCmd::FieldGlyph {
+                        rect,
+                        page,
+                        uv,
+                        range,
+                        ..
+                    } => Some(DrawCmd::FieldGlyph {
+                        rect: rect.translate(dx, dy),
+                        page: *page,
+                        uv: *uv,
+                        color: shade,
+                        range: *range,
+                        blur: blur.max(0.0),
                     }),
                     _ => None,
                 })

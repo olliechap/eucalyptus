@@ -57,6 +57,8 @@ const KIND_BOX_SHADOW: f32 = 9.0;
 /// A material quad (MAT-18): drawn by its material's pipeline, never by the UI's own shader.
 /// `euc_materials::UI_KIND_MATERIAL`.
 const KIND_MATERIAL: f32 = 10.0;
+/// A glyph from its distance field (UI-10).
+const KIND_FIELD_GLYPH: f32 = 11.0;
 
 static NEXT_RENDERER: AtomicUsize = AtomicUsize::new(1);
 
@@ -110,6 +112,8 @@ pub struct UiRenderStats {
 struct PageUpload {
     index: u16,
     size: u32,
+    /// Bytes a texel: 1 for coverage (R8), 4 for distance fields (RGBA8).
+    channels: u32,
     region: [u32; 4],
     pixels: Vec<u8>,
 }
@@ -216,6 +220,7 @@ impl UiFrameHandle {
                     None => s.pages.push(PageUpload {
                         index,
                         size: page.size,
+                        channels: page.channels(),
                         region: changed,
                         pixels: page.region_pixels(changed),
                     }),
@@ -461,6 +466,8 @@ pub struct UiRenderer {
     globals: Vec<(GlobalsKey, Buffer, BindGroup)>,
     generation: u64,
     pages: Vec<Option<Texture>>,
+    /// Bytes a texel of each page's texture.
+    page_channels: Vec<u32>,
     images: HashMap<u32, ImageTexture>,
     blank_page: Texture,
     blank_image: Texture,
@@ -547,6 +554,7 @@ impl UiRenderer {
             globals: Vec::new(),
             generation: 0,
             pages: Vec::new(),
+            page_channels: Vec::new(),
             images: HashMap::new(),
             blank_page,
             blank_image,
@@ -791,6 +799,7 @@ impl UiRenderer {
             for texture in self.pages.drain(..).flatten() {
                 self.device.destroy_texture(texture);
             }
+            self.page_channels.clear();
             self.clear_groups();
             textures_changed = true;
         }
@@ -919,18 +928,31 @@ impl UiRenderer {
     fn upload_page(&mut self, page: &PageUpload) -> Result<bool, UiRenderError> {
         let index = usize::from(page.index);
         let [x, y, w, h] = page.region;
-        let texels = w as usize * h as usize;
+        let format = match page.channels {
+            1 => Format::R8Unorm,
+            4 => Format::Rgba8Unorm,
+            _ => return Ok(false),
+        };
+        let bytes = w as usize * h as usize * page.channels as usize;
         if page.size == 0
             || w == 0
             || h == 0
             || x + w > page.size
             || y + h > page.size
-            || page.pixels.len() < texels
+            || page.pixels.len() < bytes
         {
             return Ok(false);
         }
         if self.pages.len() <= index {
             self.pages.resize(index + 1, None);
+            self.page_channels.resize(index + 1, 0);
+        }
+        if self.page_channels[index] != page.channels
+            && let Some(old) = self.pages[index].take()
+        {
+            // The page changed kind: a new texture of the other format.
+            self.device.destroy_texture(old);
+            self.clear_groups();
         }
         let mut created = false;
         let texture = match self.pages[index] {
@@ -940,10 +962,11 @@ impl UiRenderer {
                     "euc_ui.glyph_page",
                     page.size,
                     page.size,
-                    Format::R8Unorm,
+                    format,
                     TextureUsage::SAMPLED | TextureUsage::COPY_DST,
                 ))?;
                 self.pages[index] = Some(texture);
+                self.page_channels[index] = page.channels;
                 created = true;
                 texture
             }
@@ -954,9 +977,9 @@ impl UiRenderer {
             ..TextureRegion::full(page.size, page.size)
         };
         self.device
-            .write_texture(texture, &region, &page.pixels[..texels], None)?;
+            .write_texture(texture, &region, &page.pixels[..bytes], None)?;
         self.stats.page_uploads += 1;
-        self.stats.page_upload_bytes += texels as u64;
+        self.stats.page_upload_bytes += bytes as u64;
         Ok(created)
     }
 
@@ -1014,6 +1037,7 @@ impl UiRenderer {
         for texture in self.pages.drain(..).flatten() {
             self.device.destroy_texture(texture);
         }
+        self.page_channels.clear();
         for (_, image) in self.images.drain() {
             self.device.destroy_texture(image.texture);
         }
@@ -1253,6 +1277,30 @@ impl UiRenderer {
                     color: *color,
                     color2: Color::TRANSPARENT,
                     params: [KIND_GLYPH, 0.0, 0.0, 0.0],
+                    page: Some(*page),
+                    image: None,
+                    material: None,
+                }
+            }
+            DrawCmd::FieldGlyph {
+                rect,
+                page,
+                uv,
+                color,
+                range,
+                blur,
+            } => {
+                self.pages.get(usize::from(*page)).copied().flatten()?;
+                if rect.w <= 0.0 || rect.h <= 0.0 || uv.w < 1.0 || uv.h < 1.0 {
+                    return None;
+                }
+                Quad {
+                    area: *rect,
+                    a: rect4(rect),
+                    b: rect4(uv),
+                    color: *color,
+                    color2: Color::TRANSPARENT,
+                    params: [KIND_FIELD_GLYPH, *range, blur.max(0.0), 0.0],
                     page: Some(*page),
                     image: None,
                     material: None,
