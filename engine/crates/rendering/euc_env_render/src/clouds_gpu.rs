@@ -1610,7 +1610,12 @@ impl CloudGpu {
         let (shape_pipeline, detail_pipeline, bake_layout) = self.bake;
         device.submit_with("env.cloud_noise", |encoder| {
             for (pipeline, texture, n, label) in [
-                (shape_pipeline, self.shape, SHAPE_NOISE_SIZE, "env.cloud_shape"),
+                (
+                    shape_pipeline,
+                    self.shape,
+                    SHAPE_NOISE_SIZE,
+                    "env.cloud_shape",
+                ),
                 (
                     detail_pipeline,
                     self.detail,

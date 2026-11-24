@@ -131,7 +131,9 @@ fn make_set(ctx: &CookCtx<'_>) -> Result<CloudNoiseSet, String> {
         .flatten()
         .collect();
     let detail = ctx
-        .par_map(&detail_slices, |z| CloudNoiseSet::procedural_detail_slice(*z))
+        .par_map(&detail_slices, |z| {
+            CloudNoiseSet::procedural_detail_slice(*z)
+        })
         .into_iter()
         .flatten()
         .collect();

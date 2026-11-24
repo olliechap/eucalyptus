@@ -10,10 +10,8 @@ use euc_env_render::CloudNoiseSet;
 use euc_env_render_cook::{CloudNoiseCookError, CloudNoiseCooker, CloudNoiseRecipe};
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "euc-env-render-cook-{name}-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("euc-env-render-cook-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }

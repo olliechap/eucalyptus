@@ -293,7 +293,9 @@ impl CloudNoiseSet {
         let _reserved = r.u16()?;
         let shape = r.volume(CloudNoiseVolume::Shape, |s| [s[0], s[1]])?;
         let detail = r.volume(CloudNoiseVolume::Detail, |s| s[0])?;
-        let cover = r.volume(CloudNoiseVolume::Cover, |s| u16::from_le_bytes([s[0], s[1]]))?;
+        let cover = r.volume(CloudNoiseVolume::Cover, |s| {
+            u16::from_le_bytes([s[0], s[1]])
+        })?;
         if r.at != bytes.len() {
             return Err(CloudNoiseError::TrailingBytes);
         }
@@ -393,7 +395,10 @@ mod tests {
         let set = pattern();
         let bytes = set.encode();
         assert_eq!(&bytes[..4], b"MCNS");
-        assert_eq!(bytes.len(), 8 + 12 + 128 * 128 * 128 * 2 + 32 * 32 * 32 + 256 * 256 * 2);
+        assert_eq!(
+            bytes.len(),
+            8 + 12 + 128 * 128 * 128 * 2 + 32 * 32 * 32 + 256 * 256 * 2
+        );
         assert_eq!(CloudNoiseSet::decode(&bytes).unwrap(), set);
     }
 
@@ -496,15 +501,19 @@ mod tests {
             let slice = CloudNoiseSet::procedural_shape_slice(z);
             for (i, pair) in slice.iter().enumerate().step_by(97) {
                 let (x, y) = (i as u32 % 128, i as u32 / 128);
-                let want = shape_noise([texel_u(x, 128), texel_u(y, 128), texel_u(z, 128)])
-                    .map(unorm8);
+                let want =
+                    shape_noise([texel_u(x, 128), texel_u(y, 128), texel_u(z, 128)]).map(unorm8);
                 assert_eq!(pair.map(|b| f32::from(b) / 255.0), want);
             }
         }
         let slice = CloudNoiseSet::procedural_detail_slice(19);
         for (i, d) in slice.iter().enumerate() {
             let (x, y) = (i as u32 % 32, i as u32 / 32);
-            let want = unorm8(detail_noise([texel_u(x, 32), texel_u(y, 32), texel_u(19, 32)]));
+            let want = unorm8(detail_noise([
+                texel_u(x, 32),
+                texel_u(y, 32),
+                texel_u(19, 32),
+            ]));
             assert_eq!(f32::from(*d) / 255.0, want);
         }
         let cover = CloudNoiseSet::procedural_cover();
@@ -516,4 +525,3 @@ mod tests {
         assert!(sorted.iter().enumerate().all(|(i, v)| *v as usize == i));
     }
 }
-

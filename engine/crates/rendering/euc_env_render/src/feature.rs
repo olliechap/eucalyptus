@@ -69,12 +69,12 @@ use crate::clouds_gpu::{
     CLOUD_TEMPORAL_BYTES,
 };
 use crate::fog::fog_jitter;
-use crate::noise_set::CloudNoiseSet;
 use crate::fog::{FogMedia, FogVolume, FroxelGrid, FOG_TILE_PX};
 use crate::fog_gpu::{
     fog_inject_stage, fog_texture, fog_uniform, inject_target_bytes, FogGpu, FOG_FORMAT,
     FOG_HISTORY_FLAG_OFFSET, FOG_UNIFORM_BYTES, INJECT_TARGET_STRIDE, MEDIA_ACC_BYTES,
 };
+use crate::noise_set::CloudNoiseSet;
 use crate::settings::{self, CloudMode, EnvDebugView, EnvSettings};
 use crate::sky::{
     sky_ambient, sky_scale, AnalyticSky, FogSettings, SkyBrightness, Sun, SUN_DISC_MAX_NITS,
@@ -395,6 +395,7 @@ struct Shared {
     /// The cooked noise set the clouds sample (ENV-21); `None` bakes it.
     cloud_noise: Option<Arc<CloudNoiseSet>>,
     cloud_noise_source: CloudNoiseSource,
+    cloud_noise_textures: Option<[Texture; 3]>,
 }
 
 /// Which noise the clouds sample (ENV-21).
@@ -697,6 +698,12 @@ impl EnvironmentHandle {
     /// Which noise the clouds sampled in the last frame that drew them.
     pub fn cloud_noise_source(&self) -> CloudNoiseSource {
         self.lock().cloud_noise_source
+    }
+
+    /// The clouds' noise textures once made: the shape noise (`Rgba8Unorm`, 128³), the detail
+    /// noise (`Rgba8Unorm`, 32³) and the coverage noise (`Rgba32Float`, 256²).
+    pub fn cloud_noise_textures(&self) -> Option<[Texture; 3]> {
+        self.lock().cloud_noise_textures
     }
 
     /// How far the wind has carried the clouds so far: x and z in metres.
@@ -2649,11 +2656,13 @@ impl EnvironmentFeature {
                 self.cloud_sky_whole = false;
                 self.held_shadow = None;
             }
-            self.shared.lock().cloud_noise_source = if noise.is_some() {
+            let mut s = self.shared.lock();
+            s.cloud_noise_source = if noise.is_some() {
                 CloudNoiseSource::Cooked
             } else {
                 CloudNoiseSource::Baked
             };
+            s.cloud_noise_textures = Some([gpu.shape, gpu.detail, gpu.cover_noise]);
         }
         let coverage = coverage
             .or_else(|| self.world_coverage.as_ref().map(|(c, _)| c.clone()))
