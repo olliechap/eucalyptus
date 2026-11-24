@@ -5,7 +5,7 @@
 | Module spec | [assets/asset-database.md](../../modules/assets/asset-database.md) |
 | Crates | `euc_asset_db` (L1); `euc_asset_db_index` is specified, not built |
 | Level now | v1 |
-| Next level | index cache, placeholders and agent surface (M1), runtime registry (P3a), generated content at scale (P4) |
+| Next level | index cache, placeholders and agent surface (M1), runtime registry (P3a), generated content at scale (P4, review) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -22,9 +22,12 @@
   removed in October 2026 and its content went with it.
 - ADB-05 (done): `registry.rs` writes and reads `.mreg`; the cook writes `content.mreg` and
   `Content::read_id` reads a package by id through it.
+- ADB-06 (review): cached source hashes (`refresh_source_hashes`), duplicate sources
+  (`duplicates`, `content.duplicate`, `asset_duplicates`), engine prop and foliage budget
+  classes, and a 5,000-source volume test.
 - **Missing:** placeholders by asset id, semantic search, the rest of the agent surface (moves, merges, redirects, closure, licence report, schema). `credits.rs` and
   `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, done).
-  Settings: 4 keys, 2 live.
+  Settings: 5 keys, 3 live.
 
 ## Work packages
 
@@ -145,10 +148,134 @@ row.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ADB-02 | todo |
+| P4 | M | ADB-02 | review |
 
-**Scope.** Provenance and approval for thousands of generated assets per batch: batch approval by
-task, duplicate detection by content hash, budget profiles for props and foliage.
+**Goal.** A task whose harness generates thousands of props and foliage sources (meshes,
+textures) stays reviewable and cheap to check. The database knows each source's current bytes
+without reading unchanged files again, finds sources that are byte-for-byte copies of older
+ones, checks generated content against engine budget classes for props and foliage that a
+project can replace, and a person's batch approval of the task (the task board's, built by
+the agent-orchestration WPs) runs over cached hashes. A 5,000-source batch goes through
+creation, hashing, duplicate and budget checks and one approval in a test.
+
+**Read first.** Module spec: What to build items 15, 16 and 19, "Provenance and licence flow",
+the budget profiles and cvars in "Data formats and schemas", Performance budgets (incremental
+update after 1k changes), Agent surface, Evolution path v1 → v2, invariants 5 and 7. ADB-01's
+Built text (the index cache's stamp rules, which the source-hash cache copies) and ADB-02
+(`asset_*` tools, read-only opens). `euc_agents/src/approval.rs` (`approve_task_assets`: a
+task's batch is every source whose current bytes have an unapproved generated or third-party
+entry naming the task or in its write set). TERR-08 and TERR-10 for what foliage is: placed
+instances of foliage *types* whose meshes are ordinary assets, so the database sees the
+meshes and textures, not the millions of placements (those are cooked cell payloads and need
+no provenance of their own).
+
+**Change.**
+- `euc_asset_db`:
+  - `cache.rs`: `SourceHashCache` at `SOURCE_HASH_CACHE_PATH`
+    (`.eucalyptus/assetdb/sources.bin`), with the index cache's header (magic, version,
+    blake3 of the body) and stamp rules; the two caches share their encode and decode.
+  - `db.rs`: `refresh_source_hashes() -> HashStats`; a hash index of source records
+    (kept by `set_source_hash`, record removal and commits); `duplicates() ->
+    Vec<DuplicateGroup>` and `same_bytes(id)`; `DbSettings::duplicate_severity`; a write
+    transaction's created set becomes a `BTreeSet` (it was a list searched once per record).
+  - `validate.rs`: the `content.duplicate` rule (`DuplicateContent`) in `builtin_rules`;
+    `builtin_budget_profiles()`, used by `budget.profile` for a named profile the project
+    does not define.
+  - `tests/generated_at_volume.rs` (new).
+- `euc_asset_pipeline`: the `asset_duplicates` tool in the asset surface's database tools.
+- `euc_agents`: `approve_task_assets` and `task_assets` take each source's hash from
+  `refresh_source_hashes` instead of reading every file.
+- Settings: `assetdb.duplicate_severity`. The tool catalogue is regenerated.
+- No new crate, dependency or layer edge.
+
+**API.**
+
+```rust
+// euc_asset_db
+pub const SOURCE_HASH_CACHE_PATH: &str = ".eucalyptus/assetdb/sources.bin";
+pub const SOURCE_HASH_CACHE_VERSION: u32 = 1;
+pub struct HashStats { pub cached: usize, pub hashed: usize, pub missing: usize }
+pub struct DuplicateGroup { pub hash: ContentHash, pub ids: Vec<AssetId> } // id order, first kept
+impl AssetDb {
+    pub fn refresh_source_hashes(&mut self) -> HashStats;
+    pub fn duplicates(&self) -> Vec<DuplicateGroup>;       // sorted by the kept asset's path
+    pub fn same_bytes(&self, id: AssetId) -> Vec<AssetId>;
+}
+pub struct DbSettings { /* … */ pub duplicate_severity: Severity }
+pub struct DuplicateContent;                               // rule `content.duplicate`
+pub fn builtin_budget_profiles() -> Vec<BudgetProfile>;    // prop.* and foliage.* classes
+```
+
+Tool: `asset_duplicates {content?, path_prefix?, limit?}` → `{groups: [{hash, kept: {id,
+path}, copies: [{id, path}]}], total_groups, total_copies, truncated, sources: {hashed, cached,
+missing}}`, `asset.read`.
+
+**Steps.**
+1. The source-hash cache and `refresh_source_hashes`, with the read-only open writing none.
+2. The hash index, `duplicates`, `same_bytes` and the rule, with the setting.
+3. The budget classes and the named-profile fallback.
+4. The batch approval over cached hashes; the tool; the volume test.
+
+**Tests.** `a_generated_batch_at_volume` (5,000 generated sources in one transaction: 5,000
+hashed, then 5,000 from the cache; 50 duplicate groups with the older id kept and 50
+`content.duplicate` warnings, none on a kept source; the `prop.small` class flags the 20
+over budget with no project profiles; 5,000 approval gaps before and none after one approval
+transaction; after a reopen one changed file is hashed again and is the one unapproved
+source), `duplicates_follow_settings_edits_and_deletes` (empty files are not duplicates;
+`error` severity blocks; editing or deleting a source ends its group; a read-only open writes
+no cache), `project_profiles_replace_a_builtin_class`, the asset surface's read-only test with
+`asset_duplicates`, and `euc_agents`' approval tests unchanged.
+
+**Settings.** `assetdb.duplicate_severity` (`info`, `warning`, `error`; default `warning`),
+live.
+
+**Done when.** `cargo test -p euc_asset_db -p euc_asset_pipeline -p euc_agents`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** No tool approves; hashes and duplicates are deterministic (sorted maps, no
+wall clock in the result); the caches stay disposable; a project's own profile always wins
+over an engine class.
+
+**Built (review).** Built as the Change list says.
+
+Provisional on: the budget class numbers, which are first guesses for a High-tier PC game and
+not measured against a real generated batch.
+
+- **Hashes are cached, not stored in `.meta`.** A source's hash is a fact about a file on
+  this disk, not reviewed data, so it lives beside the index cache under the same rules and
+  is never committed. The pipeline's own `set_source_hash` (cook, source-list import) still
+  sets it; `refresh_source_hashes` is for tools that have not scanned.
+- **The oldest id is kept.** A group's ids are in id order, and UUIDv7 ids are made in time
+  order, so the first one is normally the asset made first and the one referrers already
+  name. Path order would change with a move.
+- **Duplicates are reported, not merged.** Merging rewrites referrers and needs `asset.merge`
+  and `admin` (module spec), which are not built. The rule says which copy to keep.
+- **Classes apply when named.** The engine classes select nothing on their own (no types, no
+  paths), so a project that names none sees no change; a generator writes `budget:
+  "foliage.tree"` into each `.meta` it makes. The limits are per mesh and per texture, which
+  is what the extracted metrics are.
+- **Foliage placements are not assets.** TERR-08 and TERR-10 cook placements into cell
+  payloads from foliage types; only the types' meshes and textures pass through the
+  database, which is where provenance and approval apply.
+- Measured with a release build on a 4-vCPU cloud VM while another build ran, 5,000 small
+  generated sources: the create transaction writes 5,000 `.meta` files in 0.24 s; an open
+  reading every sidecar 0.14 s, and from the index cache 0.15 s (the folder walk and stats
+  dominate); hashing every source 36 ms, from the source-hash cache 31 ms; `duplicates`
+  2 ms; a `PreShip` check of every record 10 ms; one approval transaction with its on-save
+  checks 0.32 s. Real meshes are larger, so the first hash grows with their bytes and the
+  cached refresh does not.
+
+Still open:
+- Holding the exact batch a person reviewed: a file regenerated between the move to review
+  and the approval is approved at its new bytes if it still names the task. That is the
+  task board's state (agent-orchestration), not the database's.
+- `asset.merge` and redirect fix-up for removing copies; duplicates by perceptual hash (v3).
+- Budget classes per quality tier and per batch totals.
+
+Person check:
+- The seven budget classes and their numbers (`builtin_budget_profiles`).
+- `content.duplicate` at warning by default rather than error.
+- The new cache file `.eucalyptus/assetdb/sources.bin` (git-ignored like the index cache).
 
 **Spec.** [Evolution path](../../modules/assets/asset-database.md#evolution-path) v1 → v2.
 

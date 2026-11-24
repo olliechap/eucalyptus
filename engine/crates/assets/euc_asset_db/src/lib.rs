@@ -29,11 +29,13 @@ mod search;
 mod sources;
 mod validate;
 
-pub use cache::{OpenStats, CACHE_PATH, CACHE_VERSION};
+pub use cache::{
+    OpenStats, CACHE_PATH, CACHE_VERSION, SOURCE_HASH_CACHE_PATH, SOURCE_HASH_CACHE_VERSION,
+};
 pub use credits::{credits, credits_markdown, Credit, CREDITS_FILE};
 pub use db::{
-    relative, AssetDb, AssetRecordChanged, CommitInfo, DbSettings, DeletePolicy, NewAsset,
-    SubAssetIdPolicy, ValidationIssue, WriteTxn,
+    relative, AssetDb, AssetRecordChanged, CommitInfo, DbSettings, DeletePolicy, DuplicateGroup,
+    HashStats, NewAsset, SubAssetIdPolicy, ValidationIssue, WriteTxn,
 };
 pub use graph::{CycleError, DependencyGraph, EdgeKind, EdgeMask};
 pub use id::{AssetId, ContentHash, ContentHasher, UserId};
@@ -55,9 +57,10 @@ pub use sources::{
     spdx_for_licence_name, vendor_of, SourceFile, SourceImport, SourceList, SOURCE_LIST_FILE,
 };
 pub use validate::{
-    builtin_rules, edge_word, load_budget_profiles, parse_budget_profiles, BudgetProfile, Severity,
-    ThirdPartyProvenance, Trigger, TriggerMask, ValidationCtx, ValidationReport, ValidationResult,
-    ValidationRule, BUDGET_PROFILES_PATH, CONSENT_TAGS,
+    builtin_budget_profiles, builtin_rules, edge_word, load_budget_profiles, parse_budget_profiles,
+    BudgetProfile, DuplicateContent, Severity, ThirdPartyProvenance, Trigger, TriggerMask,
+    ValidationCtx, ValidationReport, ValidationResult, ValidationRule, BUDGET_PROFILES_PATH,
+    CONSENT_TAGS,
 };
 
 /// Errors from the asset database.
