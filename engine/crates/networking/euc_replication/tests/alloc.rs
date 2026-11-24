@@ -1,5 +1,5 @@
-//! A steady send allocates nothing, and what a steady client receive allocates is reported
-//! (REPL-04; REPL-22 gates the client). The RPC decoders take 20,000 seeded random messages
+//! A steady send allocates nothing (REPL-04), and neither does a steady client receive, world
+//! and event queues included (REPL-23). The RPC decoders take 20,000 seeded random messages
 //! each without a panic or an allocation over 64 KB (REPL-05). A spatial send with moving views
 //! allocates nothing either (REPL-06). Its own test binary without libtest's harness, so nothing
 //! else allocates on another thread while the counting allocator counts.
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use common::*;
-use euc_ecs::{Entity, World};
+use euc_ecs::{Entity, World, WorldDesc};
 use euc_memory::CountingAllocator;
 use euc_replication::{
     ComponentNetId, RegisteredComponent, ReplicationSink, SinkRemoval, SinkValue,
@@ -57,6 +57,8 @@ fn step_counting(s: &mut Session) -> (u64, u64) {
 fn main() {
     steady_send_allocates_nothing();
     println!("steady_send_allocates_nothing ... ok");
+    a_steady_client_receive_allocates_nothing();
+    println!("a_steady_client_receive_allocates_nothing ... ok");
     a_routed_component_allocates_no_more();
     println!("a_routed_component_allocates_no_more ... ok");
     rpc_decoders_take_random_messages();
@@ -496,6 +498,23 @@ impl ReplicationSink for Quiet {
     fn remove(&mut self, _: &mut World, _: Entity, _: u64, _: ComponentNetId, _: SinkRemoval) {}
 }
 
+/// A sink that takes `Pose` and allocates nothing.
+struct QuietPose(Arc<AtomicU64>);
+
+impl ReplicationSink for QuietPose {
+    fn accepts(&self, component: &RegisteredComponent, _owned: bool) -> bool {
+        component.name.ends_with("::Pose")
+    }
+
+    fn receive(&mut self, _: &mut World, _: Entity, _: u64, value: SinkValue<'_>) {
+        if value.downcast_ref::<Pose>().is_some() {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn remove(&mut self, _: &mut World, _: Entity, _: u64, _: ComponentNetId, _: SinkRemoval) {}
+}
+
 /// A steady receive with `Position` routed to a sink allocates no more than with it in the
 /// world (REPL-22; REPL-23 gates the total at 0).
 fn a_routed_component_allocates_no_more() {
@@ -547,6 +566,123 @@ fn a_routed_component_allocates_no_more() {
     assert!(handed > 1000, "{handed}");
     assert!(routed <= plain, "routed {routed} > in the world {plain}");
     println!("client receive allocations: {plain} in the world, {routed} routed");
+}
+
+/// What the client fixture adds to a steady receive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fixture {
+    /// Value changes only: gated at 0.
+    Steady,
+    /// And one entity spawned and one despawned a tick: reported.
+    Structural,
+    /// And change events turned on for both components: reported.
+    Notify,
+}
+
+/// The receives a client warms for before the client gates count.
+const WARM_RECEIVES: usize = 1000;
+
+/// REPL-23's gate: a steady client receive allocates nothing in total, the world and event
+/// queues included. 4 clients, 200 entities, 20 value changes a tick (15 `Position`, in the
+/// world, and 5 `Pose`, routed to a sink), no structural change and no change events;
+/// [`WARM_RECEIVES`] receives a client to warm, then 200 counted. The structural and change-event fixtures are
+/// reported, not gated.
+fn a_steady_client_receive_allocates_nothing() {
+    let (steady, handed) = client_receives(Fixture::Steady);
+    assert!(handed > 1000, "{handed} routed values");
+    assert_eq!(steady, 0, "allocations in 800 steady client receives");
+    let (structural, _) = client_receives(Fixture::Structural);
+    let (notify, _) = client_receives(Fixture::Notify);
+    println!(
+        "client receive allocations in 800 receives: steady {steady}, with a spawn and a despawn \
+         a tick {structural}, with change events {notify}"
+    );
+}
+
+/// The allocations of 200 counted receives on each of 4 clients, and the values the sinks took.
+fn client_receives(fixture: Fixture) -> (u64, u64) {
+    let handed = Arc::new(AtomicU64::new(0));
+    let mut s = Session::new(4);
+    for c in &mut s.clients {
+        c.core
+            .add_sink(Box::new(QuietPose(Arc::clone(&handed))))
+            .unwrap();
+        if fixture == Fixture::Notify {
+            c.core.notify::<Position>().unwrap();
+            c.core.notify::<Pose>().unwrap();
+        }
+    }
+    s.connect_all();
+    let mut entities: Vec<_> = (0..200)
+        .map(|k| {
+            let e = s.spawn();
+            let p = Position {
+                x: k as f32,
+                y: 0.0,
+            };
+            s.server.world.insert(e, p).unwrap();
+            s.server.world.insert(e, Pose { lean: 0.25 }).unwrap();
+            e
+        })
+        .collect();
+    let mut rng = Rng(29);
+    let bare_run = schedule_run_cost();
+    let mut tick = |s: &mut Session| {
+        for k in 0..20 {
+            let e = entities[rng.below(entities.len() as u64) as usize];
+            if k < 15 {
+                let p = Position {
+                    x: rng.unit() * 500.0,
+                    y: rng.unit() * 500.0,
+                };
+                s.server.world.insert(e, p).unwrap();
+            } else {
+                let lean = rng.unit() * 2.0 - 1.0;
+                s.server.world.insert(e, Pose { lean }).unwrap();
+            }
+        }
+        if fixture == Fixture::Structural {
+            let gone = entities.swap_remove(rng.below(entities.len() as u64) as usize);
+            s.server.world.despawn(gone).unwrap();
+            let e = s.spawn();
+            s.server
+                .world
+                .insert(e, Position { x: 1.0, y: 2.0 })
+                .unwrap();
+            s.server.world.insert(e, Pose { lean: 0.5 }).unwrap();
+            entities.push(e);
+        }
+        let mut used = step_counting(s).1;
+        // The frame's schedule run flips the event queues the receive filled: counted too, less
+        // the run's own cost on an empty world (euc_ecs's sync list, one a run, not the
+        // receive's).
+        for c in &mut s.clients {
+            let before = allocations();
+            c.world.run_schedule();
+            used += (allocations() - before).saturating_sub(bare_run);
+        }
+        used
+    };
+    // Long enough for every entity's history index to reach the most states it holds at once
+    // (it starts small and grows: REPL-23 review S2).
+    for _ in 0..WARM_RECEIVES {
+        tick(&mut s);
+    }
+    let counted: u64 = (0..200).map(|_| tick(&mut s)).sum();
+    s.check_complete().unwrap();
+    (counted, handed.load(Ordering::Relaxed))
+}
+
+/// What one schedule run on an empty world allocates: the schedule's own cost, which the client
+/// gate takes off each counted run.
+fn schedule_run_cost() -> u64 {
+    let mut world = World::new(WorldDesc::default());
+    for _ in 0..10 {
+        world.run_schedule();
+    }
+    let before = allocations();
+    world.run_schedule();
+    allocations() - before
 }
 
 fn steady_send_allocates_nothing() {
@@ -628,7 +764,7 @@ fn steady_send_allocates_nothing() {
     }
     assert!(sent > 1000, "{sent}");
     assert_eq!(total, 0, "allocations in 200 steady sends");
-    // Reported, not gated: the client history moves to arenas before REPL-23 gates it.
+    // Reported here; `a_steady_client_receive_allocates_nothing` gates the client.
     let receives = 200 * s.clients.len() as u64;
     println!(
         "steady client receive: {} allocations per receive, {:.1} per applied delta \

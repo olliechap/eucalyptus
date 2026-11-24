@@ -1894,3 +1894,36 @@ fn a_write_error_stops_the_recording_and_is_reported() {
     assert!(recovered);
     assert!(played.unwrap() >= 2);
 }
+
+/// REPL-28: the replay reader's fuzz seeds (`engine/fuzz/seeds/replay_file/`): the short
+/// recording, which plays whole, and the batch 15 H3 case, an index entry and a chunk header
+/// that agree on a first tick near `u64::MAX`, which random bytes would not reach. The
+/// checked-in files must match what this test writes today; `EUC_FUZZ_BLESS=1` rewrites them.
+#[test]
+fn the_replay_fuzz_seeds_are_current() {
+    let recording = short();
+    assert_eq!(play(&recording).unwrap(), 60);
+    let header = recording[..HEADER_LEN].to_vec();
+    let first = u64::MAX - 1;
+    let raw = tick_bytes(&[empty(first), empty(u64::MAX)]);
+    let crafted = chunk_of(first, 3, &block(&raw));
+    let near_max = file_of(&header, &[crafted], &[first], true);
+    let _ = play(&near_max);
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fuzz/seeds/replay_file");
+    let bless = std::env::var_os("EUC_FUZZ_BLESS").is_some();
+    for (name, bytes) in [("short", &recording), ("index_near_u64_max", &near_max)] {
+        let path = dir.join(name);
+        if bless {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }
+        let on_disk = std::fs::read(&path)
+            .unwrap_or_else(|err| panic!("{}: {err}; run with EUC_FUZZ_BLESS=1", path.display()));
+        assert!(
+            on_disk == *bytes,
+            "{} is stale; run with EUC_FUZZ_BLESS=1",
+            path.display()
+        );
+    }
+}

@@ -51,6 +51,7 @@ type ReadValueFn = fn(&mut BitReader<'_>, &mut Vec<u8>) -> Result<u32, Replicati
 type DecodeWithFn =
     fn(&mut BitReader<'_>, &mut dyn FnMut(&dyn std::any::Any)) -> Result<(), ReplicationError>;
 type HasFn = fn(&World, Entity) -> bool;
+type NotifyFn = fn(&mut World, Entity, crate::NetEntity, u64);
 
 /// What [`ReplicationRegistryBuilder`] refuses.
 #[derive(thiserror::Error, Debug, Clone, PartialEq)]
@@ -207,6 +208,8 @@ pub struct RegisteredComponent {
     pub(crate) decode_with: DecodeWithFn,
     /// Whether the entity holds the component.
     pub(crate) has: HasFn,
+    /// Sends its [`crate::NetReplicated`] change event (REPL-23).
+    pub(crate) notify: NotifyFn,
 }
 
 #[derive(Clone, Debug)]
@@ -297,6 +300,7 @@ impl ReplicationRegistryBuilder {
                 read_value: read_value::<T>,
                 decode_with: decode_with::<T>,
                 has: has::<T>,
+                notify: notify::<T>,
             },
         });
         Ok(())
@@ -878,6 +882,10 @@ fn decode_with<T: Replicated>(
 
 fn has<T: Replicated>(world: &World, entity: Entity) -> bool {
     world.get::<T>(entity).is_some()
+}
+
+fn notify<T: Replicated>(world: &mut World, entity: Entity, net: crate::NetEntity, tick: u64) {
+    world.send_event(crate::NetReplicated::<T>::new(entity, net, tick));
 }
 
 fn append_encoding<T: Replicated>(value: &T, arena: &mut Vec<u8>) -> Result<u32, ReplicationError> {
