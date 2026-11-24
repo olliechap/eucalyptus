@@ -1185,7 +1185,7 @@ timed-out calls with no frame running leave the queue bounded.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | MCP-04 | todo |
+| P4m | M | MCP-04 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-04 with MCP-27 plan ruling
 (`reviews/mcp04-mcp27-plan-review.md` P7). `HttpServer::serve` handles one connection at a time on
@@ -1211,6 +1211,8 @@ can stop a `--token-key` server bound beyond loopback (`reviews/mcp04-mcp27-pr53
 fake listener, a connection error leaves `serve` serving and a listener error stops it.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (transports).
+
+**Built (review).** `HttpServer::serve` keeps every session on its own thread and runs each call there, one at a time, so the session table, `TokenLedger` and the session caps see one request at a time as before; nothing about quotas changes. A thread of its own accepts connections, and each connection gets a reader thread (`mcp-http-read`): it reads the head under the 30 s deadline, sends it to the serving thread to decide (a `Job::Decide`), reads the body, sends the whole request (`Job::Handle`) and writes the reply under the reply deadline. Time a request waits on the serving thread moves its request deadline out by as much, so another client's slow call is not charged to it. A `Gate` admits at most 64 connections (`MAX_CONNECTIONS`) and 16 from one IP address (`MAX_CONNECTIONS_PER_PEER`); a connection beyond either gets 503 with `Retry-After: 1`, written without blocking, and is closed. Behind an SSH tunnel every client shares the tunnel's address and its 16. An `initialize` checks the session limits again when it is served, since other requests may have opened sessions after its head was decided. `serve` goes on accepting after `ConnectionAborted`, `ConnectionReset` and `Interrupted`, and returns any other `accept` error. `serve_one` still answers one connection on the calling thread. Tests in `http.rs`: `trickling_connections_do_not_delay_a_whole_request` (32 connections trickling a byte every 100 ms; a whole `initialize` from a 33rd is answered 200 in under 5 s; the per-address limit is raised in the test because every connection comes from 127.0.0.1), `one_address_holds_at_most_its_share_of_readers` (a limit of 2: the third gets 503 at once, and a place comes back when a connection closes) and `a_connection_error_keeps_serving_and_a_listener_error_stops` (a fake `accept` that returns `ConnectionAborted`, `ConnectionReset`, a real connection, then a listener error: the connection is answered and `serve` returns the last error). The module docs in `http.rs` and the module spec say how many connections are read at once.
 
 ### MCP-30 A server-wide child budget across HTTP sessions
 

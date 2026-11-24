@@ -52,16 +52,26 @@
 //! (SSH or WireGuard) to a loopback bind with `--token-key`; bind beyond loopback only on a
 //! network you trust, with a short token lifetime.
 //!
-//! Requests are handled one at a time, one per connection (`Connection: close`), on the
-//! thread that calls [`HttpServer::serve`]. The deadline bounds one slow client, but a client
-//! that keeps reconnecting can still hold that thread, with no token, so anyone who can reach
-//! the port can stall the server (MCP-29).
+//! # Threads (MCP-29)
+//!
+//! [`HttpServer::serve`] keeps every session on the thread that calls it, and runs every call
+//! there, one at a time, as before: quotas, caps and the session table see one request at a
+//! time. A thread of its own accepts connections, and each connection gets a reader thread,
+//! which reads the request under the deadlines above, asks the serving thread to decide on its
+//! head, reads the body, hands the whole request over, and writes the reply. A client that
+//! sends or takes its bytes slowly holds only its own reader, never the serving thread. At
+//! most 64 connections are open at once, and at most 16 from one address; a connection beyond
+//! either gets 503 at once and is closed. Behind a tunnel or proxy every client has the
+//! tunnel's address, so they share the 16. `serve` keeps accepting after an error that
+//! belongs to one connection (a peer that reset before it was accepted), and returns on the
+//! listener's own errors.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use euc_agent_surface::{Registry, TokenClaims, TokenVerifier};
@@ -91,6 +101,13 @@ const MAX_SESSIONS: usize = 32;
 /// The most sessions one capability token holds at once (429 beyond it), so one token cannot
 /// take every session: enough for one harness run with retries.
 pub const MAX_SESSIONS_PER_TOKEN: usize = 4;
+
+/// The most connections open at once, each with its reader thread (503 beyond it).
+const MAX_CONNECTIONS: usize = 64;
+
+/// The most connections open at once from one address (503 beyond it), so one client cannot
+/// hold every reader.
+const MAX_CONNECTIONS_PER_PEER: usize = 16;
 
 /// How long one read or write on a connection may wait.
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -178,6 +195,7 @@ pub fn check_bind(bind: &str, auth: &HttpAuth) -> Result<Vec<SocketAddr>, String
 }
 
 /// A request's head: what the server decides on before it reads any body.
+#[derive(Clone)]
 struct Head {
     method: String,
     path: String,
@@ -353,6 +371,9 @@ struct Deadline<'a, C: Conn> {
     reply_ready: Option<Duration>,
     /// When reading a refused request's body to discard it must end.
     drain_until: Option<Duration>,
+    /// Time the request spent waiting on the serving thread, which is not the client's: the
+    /// request deadline moves out by it.
+    waited: Duration,
 }
 
 impl<'a, C: Conn> Deadline<'a, C> {
@@ -361,7 +382,18 @@ impl<'a, C: Conn> Deadline<'a, C> {
             conn,
             reply_ready: None,
             drain_until: None,
+            waited: Duration::ZERO,
         }
+    }
+
+    /// The connection's clock.
+    fn elapsed(&self) -> Duration {
+        self.conn.elapsed()
+    }
+
+    /// Moves the request deadline out by `wait`, time spent on the server's side.
+    fn credit(&mut self, wait: Duration) {
+        self.waited += wait;
     }
 
     /// Ends the reply, and gives the rest of a refused request's body [`DRAIN_WINDOW`] to
@@ -395,7 +427,7 @@ impl<'a, C: Conn> Deadline<'a, C> {
 
 impl<C: Conn> Read for Deadline<'_, C> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.arm(self.drain_until.unwrap_or(REQUEST_DEADLINE))?;
+        self.arm(self.drain_until.unwrap_or(REQUEST_DEADLINE + self.waited))?;
         self.conn.read(buf)
     }
 }
@@ -565,6 +597,9 @@ pub struct HttpServer<F> {
     /// Unix milliseconds, for idle sessions and token times.
     clock: fn() -> u64,
     idle_ms: u64,
+    /// [`MAX_CONNECTIONS`] and [`MAX_CONNECTIONS_PER_PEER`], which a test may change.
+    max_connections: usize,
+    max_per_peer: usize,
 }
 
 impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
@@ -582,6 +617,8 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
             sessions: BTreeMap::new(),
             clock: unix_ms,
             idle_ms: DEFAULT_SESSION_IDLE_S * 1000,
+            max_connections: MAX_CONNECTIONS,
+            max_per_peer: MAX_CONNECTIONS_PER_PEER,
         })
     }
 
@@ -607,14 +644,41 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
         self.sessions.len()
     }
 
-    /// Handles connections until the listener fails.
+    /// Serves until the listener fails: this thread holds the sessions and runs every call,
+    /// while a thread of its own accepts connections and each connection's reader thread does
+    /// its reading and writing (MCP-29).
     pub fn serve(&mut self) -> io::Result<()> {
-        loop {
-            self.serve_one()?;
-        }
+        let listener = self.listener.try_clone()?;
+        self.serve_from(move || listener.accept())
     }
 
-    /// Accepts one connection and answers its request.
+    /// [`serve`](Self::serve), with connections from `accept`.
+    fn serve_from(
+        &mut self,
+        accept: impl FnMut() -> io::Result<(TcpStream, SocketAddr)> + Send + 'static,
+    ) -> io::Result<()> {
+        let (jobs, queue) = mpsc::channel();
+        let gate = Gate::new(self.max_connections, self.max_per_peer);
+        std::thread::Builder::new()
+            .name("mcp-http-accept".into())
+            .spawn(move || accept_loop(accept, &jobs, &gate))?;
+        // The accept thread holds a sender for as long as it runs, so the queue ends only
+        // after it has sent why it stopped.
+        for job in queue {
+            match job {
+                Job::Decide(head, reply) => {
+                    let _ = reply.send(self.decide_head(&head));
+                }
+                Job::Handle(request, reply) => {
+                    let _ = reply.send(self.handle(*request));
+                }
+                Job::Stop(error) => return Err(error),
+            }
+        }
+        Err(io::Error::other("the accept thread ended"))
+    }
+
+    /// Accepts one connection and answers its request, all on this thread.
     pub fn serve_one(&mut self) -> io::Result<()> {
         let (stream, _) = self.listener.accept()?;
         self.exchange(&mut TcpConn {
@@ -624,55 +688,31 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
         Ok(())
     }
 
-    /// Reads one request from `conn` within the request deadline, and writes its reply within
-    /// the reply deadline, which starts when the reply is ready.
+    /// Reads one request from `conn` and writes its reply, on this thread.
     fn exchange(&mut self, conn: &mut impl Conn) {
-        let mut reader = BufReader::new(Deadline::new(conn));
-        let (response, unread) = self.answer(&mut reader);
-        reader.get_mut().reply_is_ready();
-        // A client that went away, or will not take its reply, is not the server's failure.
-        if write_response(reader.get_mut(), &response).is_err() || unread == 0 {
-            return;
-        }
-        // The request was refused before its body was read. Closing with those bytes unread
-        // makes the kernel reset the connection, and a reset can reach the client before it
-        // reads the reply, which it then loses. So the reply is ended, and the body taken and
-        // thrown away, up to MAX_DRAIN and within DRAIN_WINDOW.
-        if reader.get_mut().start_drain().is_ok() {
-            let _ = io::copy(
-                &mut (&mut reader).take(unread.min(MAX_DRAIN) as u64),
-                &mut io::sink(),
-            );
-        }
+        exchange(self, conn);
     }
 
-    /// The reply, and how many bytes of the request's body were left unread.
-    fn answer(&mut self, reader: &mut impl BufRead) -> (Response, usize) {
-        let head = match read_head(reader) {
-            Ok(head) => head,
-            Err(refused) => return (refused, 0),
-        };
+    /// Decides on a request's head, after ending the sessions that are due to end.
+    fn decide_head(&mut self, head: &Head) -> Result<Plan, Response> {
         self.sweep();
-        // Everything that can refuse a request without its body does so before the body is
-        // read, so a client with no token or session costs the server one head.
-        let reply = match self.decide(&head) {
-            Err(reply) => {
-                let unread = head
-                    .header("content-length")
-                    .and_then(|text| text.parse::<usize>().ok())
-                    .unwrap_or(0);
-                return (reply, unread);
+        self.decide(head)
+    }
+
+    /// Answers a request whose head [`decide_head`](Self::decide_head) accepted.
+    fn handle(&mut self, request: Request) -> Response {
+        let Request { head, plan, body } = request;
+        match plan {
+            Plan::Initialize { token, .. } => {
+                // Other requests were served since the head was decided: the session limits
+                // are checked again.
+                if let Err(refused) = self.room_for(token.as_ref().map(|(_, claims)| claims)) {
+                    return refused;
+                }
+                self.initialize(&head, token, &body)
             }
-            Ok(Plan::Initialize { length, token }) => match read_body(reader, length) {
-                Ok(body) => self.initialize(&head, token, &body),
-                Err(refused) => refused,
-            },
-            Ok(Plan::Message { key, length }) => match read_body(reader, length) {
-                Ok(body) => self.message(key, &body),
-                Err(refused) => refused,
-            },
-        };
-        (reply, 0)
+            Plan::Message { key, .. } => self.message(key, &body),
+        }
     }
 
     /// Ends the sessions that have been idle too long, and the ones whose token has expired.
@@ -772,7 +812,13 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
         if length > MAX_PRE_SESSION_BODY {
             return Err(too_large());
         }
-        if let Some((_, claims)) = &token {
+        self.room_for(token.as_ref().map(|(_, claims)| claims))?;
+        Ok(Plan::Initialize { length, token })
+    }
+
+    /// Whether a new session fits: one more for the token `claims` names, and one more in all.
+    fn room_for(&self, claims: Option<&TokenClaims>) -> Result<(), Response> {
+        if let Some(claims) = claims {
             let held = self
                 .sessions
                 .values()
@@ -795,7 +841,7 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
                 "too many open sessions; end one with DELETE",
             ));
         }
-        Ok(Plan::Initialize { length, token })
+        Ok(())
     }
 
     /// The key of the open session `id`, for a request allowed to use it: in
@@ -906,11 +952,252 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
     }
 }
 
+/// A request whose head was accepted, with its body: what a reader hands the serving thread.
+struct Request {
+    head: Head,
+    plan: Plan,
+    body: Vec<u8>,
+}
+
+/// The thread that holds the sessions, as a connection's reader sees it: it decides on a head,
+/// then answers the whole request.
+trait Backend {
+    fn decide(&mut self, head: &Head) -> Result<Plan, Response>;
+    fn answer(&mut self, request: Request) -> Response;
+}
+
+impl<F: FnMut() -> Result<Registry, String>> Backend for HttpServer<F> {
+    fn decide(&mut self, head: &Head) -> Result<Plan, Response> {
+        self.decide_head(head)
+    }
+
+    fn answer(&mut self, request: Request) -> Response {
+        self.handle(request)
+    }
+}
+
+/// What a reader thread, or the accept thread, sends the serving thread.
+enum Job {
+    Decide(Head, mpsc::Sender<Result<Plan, Response>>),
+    Handle(Box<Request>, mpsc::Sender<Response>),
+    /// The listener failed, and `serve` returns this.
+    Stop(io::Error),
+}
+
+/// The serving thread, from a reader thread.
+struct Remote {
+    jobs: mpsc::Sender<Job>,
+}
+
+/// The reply when the serving thread has stopped.
+fn stopping() -> Response {
+    Response::error(503, "the server is stopping")
+}
+
+impl Backend for Remote {
+    fn decide(&mut self, head: &Head) -> Result<Plan, Response> {
+        let (reply, answer) = mpsc::channel();
+        self.jobs
+            .send(Job::Decide(head.clone(), reply))
+            .map_err(|_| stopping())?;
+        answer.recv().unwrap_or_else(|_| Err(stopping()))
+    }
+
+    fn answer(&mut self, request: Request) -> Response {
+        let (reply, answer) = mpsc::channel();
+        if self
+            .jobs
+            .send(Job::Handle(Box::new(request), reply))
+            .is_err()
+        {
+            return stopping();
+        }
+        answer.recv().unwrap_or_else(|_| stopping())
+    }
+}
+
+/// Reads one request from `conn` within the request deadline, and writes its reply within the
+/// reply deadline, which starts when the reply is ready.
+fn exchange(backend: &mut impl Backend, conn: &mut impl Conn) {
+    let mut reader = BufReader::new(Deadline::new(conn));
+    let (response, unread) = answer(backend, &mut reader);
+    reader.get_mut().reply_is_ready();
+    // A client that went away, or will not take its reply, is not the server's failure.
+    if write_response(reader.get_mut(), &response).is_err() || unread == 0 {
+        return;
+    }
+    // The request was refused before its body was read. Closing with those bytes unread makes
+    // the kernel reset the connection, and a reset can reach the client before it reads the
+    // reply, which it then loses. So the reply is ended, and the body taken and thrown away,
+    // up to MAX_DRAIN and within DRAIN_WINDOW.
+    if reader.get_mut().start_drain().is_ok() {
+        let _ = io::copy(
+            &mut (&mut reader).take(unread.min(MAX_DRAIN) as u64),
+            &mut io::sink(),
+        );
+    }
+}
+
+/// The reply, and how many bytes of the request's body were left unread.
+fn answer<C: Conn>(
+    backend: &mut impl Backend,
+    reader: &mut BufReader<Deadline<'_, C>>,
+) -> (Response, usize) {
+    let head = match read_head(reader) {
+        Ok(head) => head,
+        Err(refused) => return (refused, 0),
+    };
+    // Everything that can refuse a request without its body does so before the body is read,
+    // so a client with no token or session costs the server one head. Time spent waiting for
+    // the decision is the server's, not the client's.
+    let asked = reader.get_ref().elapsed();
+    let decided = backend.decide(&head);
+    let waited = reader.get_ref().elapsed().saturating_sub(asked);
+    reader.get_mut().credit(waited);
+    let plan = match decided {
+        Err(reply) => {
+            let unread = head
+                .header("content-length")
+                .and_then(|text| text.parse::<usize>().ok())
+                .unwrap_or(0);
+            return (reply, unread);
+        }
+        Ok(plan) => plan,
+    };
+    let length = match &plan {
+        Plan::Initialize { length, .. } | Plan::Message { length, .. } => *length,
+    };
+    let reply = match read_body(reader, length) {
+        Ok(body) => backend.answer(Request { head, plan, body }),
+        Err(refused) => refused,
+    };
+    (reply, 0)
+}
+
+/// Whether an `accept` error belongs to one connection, so the server goes on accepting: a
+/// peer that reset before it was accepted (`ECONNABORTED` on macOS and the BSDs), or a signal.
+fn one_connection(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
+    )
+}
+
+/// The open connections, in all and by address.
+struct Gate {
+    open: Mutex<(usize, BTreeMap<IpAddr, usize>)>,
+    max: usize,
+    max_per_peer: usize,
+}
+
+/// One open connection's place at the [`Gate`], given back when it drops.
+struct Admitted {
+    gate: Arc<Gate>,
+    peer: IpAddr,
+}
+
+impl Gate {
+    fn new(max: usize, max_per_peer: usize) -> Arc<Self> {
+        Arc::new(Self {
+            open: Mutex::new((0, BTreeMap::new())),
+            max,
+            max_per_peer,
+        })
+    }
+
+    /// A place for a connection from `peer`, or `None` when the server or the address holds
+    /// all it may.
+    fn admit(self: &Arc<Self>, peer: IpAddr) -> Option<Admitted> {
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (total, by_peer) = &mut *open;
+        let held = by_peer.entry(peer).or_insert(0);
+        if *total >= self.max || *held >= self.max_per_peer {
+            if *held == 0 {
+                by_peer.remove(&peer);
+            }
+            return None;
+        }
+        *held += 1;
+        *total += 1;
+        Some(Admitted {
+            gate: Arc::clone(self),
+            peer,
+        })
+    }
+}
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        let mut open = self
+            .gate
+            .open
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (total, by_peer) = &mut *open;
+        *total -= 1;
+        if let Some(held) = by_peer.get_mut(&self.peer) {
+            *held -= 1;
+            if *held == 0 {
+                by_peer.remove(&self.peer);
+            }
+        }
+    }
+}
+
+/// Accepts connections and starts a reader thread for each, until the listener fails; then
+/// tells the serving thread why.
+fn accept_loop(
+    mut accept: impl FnMut() -> io::Result<(TcpStream, SocketAddr)>,
+    jobs: &mpsc::Sender<Job>,
+    gate: &Arc<Gate>,
+) {
+    loop {
+        let (stream, peer) = match accept() {
+            Ok(accepted) => accepted,
+            Err(error) if one_connection(&error) => continue,
+            Err(error) => {
+                let _ = jobs.send(Job::Stop(error));
+                return;
+            }
+        };
+        let accepted = Instant::now();
+        let Some(admitted) = gate.admit(peer.ip()) else {
+            refuse_busy(stream);
+            continue;
+        };
+        let mut remote = Remote { jobs: jobs.clone() };
+        let spawned = std::thread::Builder::new()
+            .name("mcp-http-read".into())
+            .spawn(move || {
+                let _admitted = admitted;
+                exchange(&mut remote, &mut TcpConn { stream, accepted });
+            });
+        // A thread that could not start drops its connection, and its place, with it.
+        drop(spawned);
+    }
+}
+
+/// Answers a connection the gate turned away with 503, without waiting on it: the reply fits
+/// in a new socket's send buffer, and what is not written at once is not written.
+fn refuse_busy(mut stream: TcpStream) {
+    if stream.set_nonblocking(true).is_ok() {
+        let mut response = Response::error(503, "too many open connections; try again");
+        response.headers.push(("Retry-After", "1".into()));
+        let _ = write_response(&mut stream, &response);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::collections::VecDeque;
     use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use euc_agent_surface::{
         issue, AgentSurface, Args, CallContext, Grants, Permission, Quotas, TokenLedger, ToolDesc,
@@ -1945,5 +2232,170 @@ mod tests {
         let text = over_tcp(&mut harness, &request(&[("Mcp-Session-Id", "nope")]))
             .expect("the reply, not a reset");
         assert!(text.starts_with("HTTP/1.1 404 "), "{text}");
+    }
+
+    /// Serves `harness` as `serve` does, with an accept thread and reader threads, until
+    /// `done` is set and one more connection arrives; what `serve` returned.
+    fn serve_until(harness: &mut Harness, done: &Arc<AtomicBool>) -> io::Error {
+        let listener = harness.server.listener.try_clone().unwrap();
+        let done = Arc::clone(done);
+        harness
+            .server
+            .serve_from(move || {
+                let accepted = listener.accept()?;
+                if done.load(Ordering::SeqCst) {
+                    return Err(io::Error::other("the test is over"));
+                }
+                Ok(accepted)
+            })
+            .unwrap_err()
+    }
+
+    /// Connects to `addr` and sends the start of a head, then a byte every 100 ms until `stop`.
+    fn trickle(addr: SocketAddr, stop: &Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+        let stop = Arc::clone(stop);
+        std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let _ = stream.write_all(b"POST /mcp HTTP/1.1\r\nX-Slow: ");
+            while !stop.load(Ordering::SeqCst) {
+                if stream.write_all(b"a").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    }
+
+    /// Sends `request` to `addr` and reads the whole reply.
+    fn request_over_tcp(addr: SocketAddr, request: &[u8]) -> String {
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
+        client.write_all(request).unwrap();
+        let mut text = String::new();
+        client.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    /// Ends `serve_until` from a client thread: sets `done` and makes the one connection that
+    /// lets the accept thread see it.
+    fn stop_serving(addr: SocketAddr, done: &AtomicBool) {
+        done.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(addr);
+    }
+
+    /// MCP-29: 32 clients that send their heads a byte at a time hold only their own readers.
+    /// A client with a whole request is served at once, where one serving thread would have
+    /// waited out each trickler's 30 s deadline in turn. The limit for one address is raised
+    /// so all 32 reach a reader: every connection here comes from 127.0.0.1.
+    #[test]
+    fn trickling_connections_do_not_delay_a_whole_request() {
+        let mut harness = Harness::local();
+        harness.server.max_per_peer = MAX_CONNECTIONS;
+        let addr = harness.server.local_addr().unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let client = {
+            let done = Arc::clone(&done);
+            std::thread::spawn(move || {
+                let stop = Arc::new(AtomicBool::new(false));
+                let tricklers: Vec<_> = (0..32).map(|_| trickle(addr, &stop)).collect();
+                std::thread::sleep(Duration::from_millis(500));
+                let body = initialize().to_string();
+                let mut request = head("POST", &[], body.len());
+                request.extend_from_slice(body.as_bytes());
+                let started = Instant::now();
+                let text = request_over_tcp(addr, &request);
+                let took = started.elapsed();
+                stop.store(true, Ordering::SeqCst);
+                for trickler in tricklers {
+                    trickler.join().unwrap();
+                }
+                stop_serving(addr, &done);
+                (text, took)
+            })
+        };
+        let stopped = serve_until(&mut harness, &done);
+        assert_eq!(stopped.to_string(), "the test is over");
+        let (text, took) = client.join().unwrap();
+        assert!(text.starts_with("HTTP/1.1 200 "), "{text}");
+        assert!(text.contains("Mcp-Session-Id"), "{text}");
+        assert!(took < Duration::from_secs(5), "the request waited {took:?}");
+        assert_eq!(harness.server.session_count(), 1);
+    }
+
+    /// One address holds at most its share of the readers: beyond it a connection gets 503 at
+    /// once, and its place comes back when one of its connections closes.
+    #[test]
+    fn one_address_holds_at_most_its_share_of_readers() {
+        let mut harness = Harness::local();
+        harness.server.max_per_peer = 2;
+        let addr = harness.server.local_addr().unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let client = {
+            let done = Arc::clone(&done);
+            std::thread::spawn(move || {
+                let stop = Arc::new(AtomicBool::new(false));
+                let tricklers: Vec<_> = (0..2).map(|_| trickle(addr, &stop)).collect();
+                std::thread::sleep(Duration::from_millis(500));
+                let refused = request_over_tcp(addr, b"");
+                stop.store(true, Ordering::SeqCst);
+                for trickler in tricklers {
+                    trickler.join().unwrap();
+                }
+                // The tricklers' readers see them close and give their places back.
+                let mut served = String::new();
+                for _ in 0..50 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    served =
+                        request_over_tcp(addr, b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+                    if !served.starts_with("HTTP/1.1 503 ") {
+                        break;
+                    }
+                }
+                stop_serving(addr, &done);
+                (refused, served)
+            })
+        };
+        serve_until(&mut harness, &done);
+        let (refused, served) = client.join().unwrap();
+        assert!(refused.starts_with("HTTP/1.1 503 "), "{refused}");
+        assert!(refused.contains("Retry-After: 1"), "{refused}");
+        assert!(served.starts_with("HTTP/1.1 405 "), "{served}");
+    }
+
+    /// An `accept` error that belongs to one connection leaves `serve` serving; the listener's
+    /// own error stops it, and `serve` returns it.
+    #[test]
+    fn a_connection_error_keeps_serving_and_a_listener_error_stops() {
+        let mut harness = Harness::local();
+        let real = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = real.local_addr().unwrap();
+        let (answered, wait) = mpsc::channel::<()>();
+        let client = std::thread::spawn(move || {
+            let text = request_over_tcp(addr, b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            answered.send(()).unwrap();
+            text
+        });
+        let mut step = 0;
+        let error = harness
+            .server
+            .serve_from(move || {
+                step += 1;
+                match step {
+                    1 => Err(io::ErrorKind::ConnectionAborted.into()),
+                    2 => Err(io::ErrorKind::ConnectionReset.into()),
+                    3 => real.accept(),
+                    _ => {
+                        // The client has its reply before the listener fails.
+                        wait.recv().unwrap();
+                        Err(io::Error::other("the listener failed"))
+                    }
+                }
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "the listener failed");
+        let text = client.join().unwrap();
+        assert!(text.starts_with("HTTP/1.1 405 "), "{text}");
     }
 }
