@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the editor data model, debug views and agent surface (TERR-12, review), source tiles on disk (TERR-20, review), the cook through the derived-data cache (TERR-23, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the editor data model, debug views and agent surface (TERR-12, review), source tiles on disk (TERR-20, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -2250,11 +2250,141 @@ agent to look at beside the numbers `terrain_debug_view` gives.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-12 | todo |
+| P4 | M | TERR-12 | review |
 
-**Scope.** Split from TERR-20. `erode` as a brush op and a whole-region edit: thermal and
-hydraulic erosion on the float sources, deterministic (fixed iteration count, no wall clock),
-undoable like any stroke, and recorded in the `MTED` edit log (a version bump).
+**Goal.** A person or an agent can weather the authored ground: `erode` as a brush op and as
+a whole-rectangle edit, thermal (steep ground slides until it holds) or hydraulic (rain runs
+downhill, picks up soil where it runs fast and drops it where it slows). Erosion works on the
+float sources like any stroke, is undoable like any stroke, lands in the `MTED` edit log, and
+gives the same bits on every machine, so a replayed or collaborator's log builds the same
+world.
+
+Split from TERR-20. **The question this WP answers**: reuse procgen's erosion nodes
+(`terrain.erode_thermal@1`, `terrain.erode_hydraulic@1`, PROC-06/07) through a terrain → procgen
+crate edge, or give terrain its own erosion edit.
+
+**Read first.** Module spec: What to build 16 (the stroke log names "erode-lite"), the
+`BrushStroke` schema (`BrushOp::Erode`), Data formats (brush stroke log), invariant 4 (float
+sources), and Dependencies (procedural-generation: "procgen depends on us"). The procgen
+spec's erosion nodes and `euc_procgen_nodes_offline/src/erosion.rs`. `TerrainDocument::stroke`
+and `dab_tile` (`src/edit.rs`), the edge rule `SourceSet::point` (`src/lib.rs`), the `MTED`
+log (`src/edit_log.rs`). `docs/game-engine/layers.ron` (procgen and terrain crates).
+
+**Change.**
+- `euc_terrain_cook`: `src/erosion.rs` (new: `Erosion`, `ErodeRegion`, the limits, the shared
+  lattice and both kernels), `src/edit.rs` (`BrushOp::Erode`, `TerrainEdit::Erode`, the
+  document applying them, stale marking), `src/edit_log.rs` (version 2: the new op and edit),
+  `src/agent_surface.rs` (the edit's history line only), `src/lib.rs` (exports), `tests/erosion.rs`
+  (new).
+- Docs: this WP, the module spec's Implementation status and Data formats, `progress.md`.
+- No new crate, dependency or layer edge.
+
+**API.**
+
+```rust
+// euc_terrain_cook
+pub const MAX_EROSION_ITERATIONS: u16;      // 256
+pub const MAX_EROSION_SAMPLES: usize;       // 1,050,625 lattice points (1,025²) in one erosion
+pub const MAX_TALUS_SLOPE: f32;             // 16 (rise over run)
+pub const MAX_RAIN_M_PER_S: f32;            // 1
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Erosion {
+    Thermal { iterations: u16, talus_slope: f32 },
+    Hydraulic { iterations: u16, rain_m_per_s: f32 },
+}
+pub enum BrushOp { /* ... */ Erode(Erosion) }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ErodeRegion { pub min: [f64; 2], pub max: [f64; 2], pub erosion: Erosion, pub strength: f32 }
+pub enum TerrainEdit { /* ... */ Erode(ErodeRegion) }  // kind "erode"
+pub const EDIT_LOG_VERSION: u16;            // 2; a log without erosion is still written as 1
+```
+
+**Steps.**
+1. One lattice for an erosion: the rectangle's fine-lattice points at the step of the finest
+   tile it touches (a hero tile's spacing when one is in reach). A point a tile holds starts at
+   its owner's height (the cook's edge rule); a point between a standard tile's samples starts
+   on that tile's bilinear surface; a point no tile covers is absent and acts as a wall.
+2. The kernels, in `f32` with the procgen nodes' models: thermal moves `rate × (drop − talus)`
+   to each of the four side neighbours; hydraulic is the virtual-pipe model (rain, outflow
+   scaled to what a cell holds, water and sediment moved, erosion and deposition toward the
+   carrying capacity, evaporation). The rectangle's edge is closed: nothing crosses it, so
+   material is kept and nothing outside changes. Hydraulic drops the sediment still in the
+   water at the end.
+3. A brush stroke erodes once over the stroke's footprint; a point's weight is the strongest
+   dab there (the dab weight times pressure) times strength. A region edit weighs every point
+   by its strength. Each sample takes `start + weight × (eroded − start)`, written to every tile
+   that holds it so seams agree; a sample whose change is zero keeps its bits.
+4. Document: checks (iterations 1..=256, talus 0..=16, rain 0..=1, strength 0..=1, the
+   lattice at most 1,048,576 points, a non-empty finite rectangle), undo as whole tiles, stale
+   marking as for a stroke.
+5. `MTED` version 2: brush op 6 (`Erode`) and edit tag 5 (region erosion). The writer writes
+   version 1 when no edit erodes, so every existing log, stroke hash and TERR-23 cache key stays
+   byte for byte; the reader reads both and refuses erosion in a version-1 log.
+
+**Tests** (`tests/erosion.rs`, unit tests in `src/erosion.rs`).
+- Thermal relaxes a spike and a cliff to the talus slope or flatter; total height is kept to
+  float rounding inside a closed rectangle; nothing outside the rectangle changes.
+- Hydraulic on a cone carves its flanks and drops material at its foot; total volume is kept
+  to rounding.
+- An erosion across tile edges leaves every shared sample equal in every tile that holds it;
+  one across a hero tile's edge erodes at the hero spacing.
+- A stroke with zero strength, or on flat ground, changes nothing; undo puts back the bits;
+  redo and a replayed log give the same bits; two runs give the same bits.
+- The log round-trips both edits; a log without erosion is version 1 and byte-identical to
+  before; erosion in a version-1 log, a NaN or out-of-range parameter, and an oversized lattice
+  are refused.
+- The document's stale sets after an erosion cover the changed cells and their neighbours.
+
+**Settings.** None: the limits are format bounds like `MAX_BRUSH_RADIUS_M`, not tuning.
+
+**Done when.** Both edits apply, undo, redo and replay bit for bit; the log changes are
+documented; the tests pass; `xtask ci` passes.
+
+**Review.** The choice of terrain's own erosion over procgen's nodes; the version-2 log; the
+closed rectangle edge.
+
+**Built (review).** `src/erosion.rs`, the document, the log and `tests/erosion.rs` as above.
+Provisional on: TERR-12 and TERR-20 (both review), whose document, edge rule and log this
+extends.
+
+- **Terrain's own erosion, not procgen's nodes.** The module spec has procgen depending on
+  terrain (procgen writes source tiles through terrain's API; PROC-20 asks for that
+  procgen → terrain edge). Reusing `terrain.erode_*` from `euc_terrain_cook` would add the
+  reverse edge between the same two modules, a protected `layers.ron` change that makes the
+  two depend on each other's crates and ties a saved edit's result to a procgen node's version
+  and its `ProcNode`/`Field`/`Params` interface. Erosion as an edit also needs what the nodes
+  do not have: a weight per sample from the brush, the cook's edge-ownership across tiles of two
+  densities, and a closed rectangle so an edit never reaches past what it marks stale. The
+  kernels are short (about 200 lines) and use the same models, so the two read the same and
+  could later share one copy in a crate both may depend on (`euc_terrain`, which procgen will
+  depend on anyway) if a person wants them identical.
+- **One lattice at the finest touched spacing**, starting from the owner's heights and a
+  standard tile's bilinear surface between its samples; written back to every holder, so seams
+  agree and a hero tile erodes at its own density. A sample whose change is zero keeps its
+  bits, so an erosion that moves nothing changes no tile and marks nothing stale.
+- **A closed edge.** Material is kept (thermal exactly up to rounding; hydraulic drops what the
+  water still carries at the end) and nothing outside the rectangle or the stroke's footprint
+  moves. The cost is a visible rim when a region's edge cuts a steep slope at full strength; the
+  brush's falloff hides it.
+- **A stroke erodes once**, weighed at each point by its strongest dab, rather than once per
+  dab: a stroke of 4,096 dabs would otherwise run 4,096 simulations. Its cost is bounded by the
+  lattice limit (1,025², 8 × 8 standard tiles) and 256 iterations.
+- **Fixed rates.** Only iterations and talus slope (thermal) or rain (hydraulic) are
+  parameters; the other rates are procgen's defaults, so a log entry is 7 bytes of erosion and
+  the format need not change to tune them.
+- **`MTED` version 2 only when needed.** A log without erosion is still written as version 1,
+  so every existing log, stroke hash and TERR-23 cache key keeps its bytes.
+- Not built: an agent tool (`terrain_stroke` op `erode` and a region tool), which needs the
+  tool catalogue regenerated in `euc_engine_mcp_client`, outside the terrain crates; erosion of
+  layer weights (a sediment or flow mask painted as a layer).
+
+Still open:
+- Person check: terrain's own erosion rather than a terrain → procgen edge, and whether the
+  kernels should later move to one shared copy.
+- Person check: `MTED` version 2 (brush op 6, edit tag 5) is a saved format.
+- Person check: the closed rectangle edge and once-per-stroke erosion are behaviour an artist
+  will see.
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
 
 **Spec.** What to build 16; Data formats (brush stroke log).
 
