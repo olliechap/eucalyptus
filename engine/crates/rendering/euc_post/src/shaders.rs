@@ -99,7 +99,8 @@ fn cs_histogram(
 ) {
     atomicStore(&local_bins[li], 0u);
     workgroupBarrier();
-    let size = textureDimensions(hdr_tex);
+    // The render rectangle: the scene may be allocated larger (POST-18).
+    let size = vec2<u32>(u_view.viewport.xy);
     if (gid.x < size.x && gid.y < size.y) {
         let c = max(textureLoad(hdr_tex, vec2<i32>(gid.xy), 0).rgb, vec3<f32>(0.0));
         let ev = log2(max(dot(c, LUMA), 1e-10) * 8.0);
@@ -346,8 +347,11 @@ fn clip_aabb(h: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
     return h;
 }
 
-// Catmull-Rom history sample from nine bilinear taps.
-fn sample_history(uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
+// Catmull-Rom history sample from nine bilinear taps. `size` is the history's drawn size; in a
+// history allocated larger (TAA at the render size under dynamic resolution, POST-18) `inset`
+// keeps the taps inside the drawn rectangle and `scale` (drawn over allocated size) maps them
+// into the texture.
+fn sample_history(uv: vec2<f32>, size: vec2<f32>, scale: vec2<f32>, inset: bool) -> vec3<f32> {
     let pos = uv * size;
     let t1 = floor(pos - 0.5) + 0.5;
     let f = pos - t1;
@@ -356,9 +360,16 @@ fn sample_history(uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
     let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
     let w3 = f * f * (-0.5 + 0.5 * f);
     let w12 = w1 + w2;
-    let t0 = (t1 - 1.0) / size;
-    let t3 = (t1 + 2.0) / size;
-    let t12 = (t1 + w2 / w12) / size;
+    var t0 = (t1 - 1.0) / size;
+    var t3 = (t1 + 2.0) / size;
+    var t12 = (t1 + w2 / w12) / size;
+    if (inset) {
+        let lo = 0.5 / size;
+        let hi = vec2<f32>(1.0) - lo;
+        t0 = clamp(t0, lo, hi) * scale;
+        t3 = clamp(t3, lo, hi) * scale;
+        t12 = clamp(t12, lo, hi) * scale;
+    }
     var c = vec3<f32>(0.0);
     c = c + textureSampleLevel(history_tex, lin, vec2<f32>(t0.x, t0.y), 0.0).rgb * w0.x * w0.y;
     c = c + textureSampleLevel(history_tex, lin, vec2<f32>(t12.x, t0.y), 0.0).rgb * w12.x * w0.y;
@@ -405,6 +416,11 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
     let at_render = params.taa.w != 0.0;
     let out_size = select(u_view.output.xy, u_view.viewport.xy, at_render);
     let out_last = vec2<i32>(out_size) - vec2<i32>(1);
+    // Last frame's drawn history: at the render size it is last frame's render rectangle of a
+    // history allocated at the view's largest render scale (POST-18).
+    let hist_size = select(u_view.output.xy, u_view.prev_viewport.xy, at_render);
+    let hist_last = vec2<i32>(hist_size) - vec2<i32>(1);
+    let hist_scale = select(vec2<f32>(1.0), u_view.prev_viewport.xy / u_view.alloc.xy, at_render);
     let size = u_view.viewport.xy;
     let last = vec2<i32>(size) - vec2<i32>(1);
     let uv = pos.xy / out_size;
@@ -477,7 +493,7 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
     }
     let inside = all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0));
     if (view_flags.flags.x != 0u && inside) {
-        let prev_p = clamp(vec2<i32>(prev_uv * out_size), vec2<i32>(0), out_last);
+        let prev_p = clamp(vec2<i32>(prev_uv * hist_size), vec2<i32>(0), hist_last);
         let prev_depth = textureLoad(history_depth, prev_p, 0).r;
         let prev_lock = textureLoad(lock_history, prev_p, 0);
         lock_motion = prev_lock.yz;
@@ -511,7 +527,7 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
         }
         if (visible) {
             hist_len = textureLoad(history_tex, prev_p, 0).a;
-            let h = to_ycocg(sample_history(prev_uv, out_size) * exposure);
+            let h = to_ycocg(sample_history(prev_uv, hist_size, hist_scale, at_render) * exposure);
             var clipped = clip_aabb(h, box_lo, box_hi);
             if (lock > 0.0 && !force_clip) {
                 // A thin feature the jittered samples missed this frame keeps its history.
@@ -600,7 +616,8 @@ fn target_uv(pos: vec4<f32>, size: vec2<f32>) -> vec2<f32> {
 // The bilinear upscale when TAA does not run under render scale: render size to output size.
 @fragment
 fn fs_upscale(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(src_at(pos.xy / u_view.output.xy), 0.0);
+    // Inside the render rectangle of a scene that may be allocated larger (POST-18).
+    return vec4<f32>(src_at(render_uv(pos.xy / u_view.output.xy)), 0.0);
 }
 
 @fragment
@@ -841,7 +858,8 @@ const TAU: f32 = 6.2831853;
 // The signed circle of confusion at `uv`, as a diameter in output pixels
 // (`DofSettings::coc` times the view height).
 fn coc_px(uv: vec2<f32>) -> f32 {
-    let size = vec2<i32>(textureDimensions(depth_tex));
+    // The render size: the depth may be allocated larger (POST-18).
+    let size = vec2<i32>(u_view.viewport.xy);
     let p = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
     let d = view_distance(textureLoad(depth_tex, p, 0));
     let c = params.dof.y * (d - params.dof.x) / max(d, 1e-4);
@@ -1011,7 +1029,8 @@ fn fs_mblur_neighbors(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f3
 }
 
 fn distance_at(q: vec2<f32>) -> f32 {
-    let size = vec2<i32>(textureDimensions(depth_tex));
+    // The render size: the depth may be allocated larger (POST-18).
+    let size = vec2<i32>(u_view.viewport.xy);
     let uv = q / u_view.output.xy;
     let p = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
     return view_distance(textureLoad(depth_tex, p, 0));

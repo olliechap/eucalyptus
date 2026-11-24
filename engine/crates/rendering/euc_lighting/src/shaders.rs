@@ -1137,7 +1137,7 @@ fn fs_ssgi(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             if (hit.z < 0.5) {
                 break;
             }
-            let hp = vec2<i32>(hit.xy);
+            let hp = render_texel(hit.xy);
             if (all(hp == pixel)) {
                 continue;
             }
@@ -1150,8 +1150,9 @@ fn fs_ssgi(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 if (history_ok) {
                     let motion = textureLoad(motion_tex, hp, 0).xy;
                     let prev = (vec2<f32>(hp) + vec2<f32>(0.5)) * u_view.viewport.zw - motion;
-                    if (all(prev >= vec2<f32>(0.0)) && all(prev <= vec2<f32>(1.0))) {
-                        let pp = vec2<i32>(prev * u_view.viewport.xy);
+                    if (all(prev >= vec2<f32>(0.0)) && all(prev < vec2<f32>(1.0))) {
+                        // Last frame's rectangle, which a dynamic-resolution step changes.
+                        let pp = prev_render_texel(prev);
                         radiance = textureLoad(history_tex, pp, 0).rgb;
                         hits = hits + 1.0;
                     }
@@ -1345,7 +1346,7 @@ fn fs_ssr(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv >= vec2<f32>(1.0))) {
         return vec4<f32>(fallback, 0.0);
     }
-    let hit_radiance = textureLoad(history_tex, vec2<i32>(prev_uv * u_view.viewport.xy), 0).rgb;
+    let hit_radiance = textureLoad(history_tex, prev_render_texel(prev_uv), 0).rgb;
     let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
     let edge_fade = clamp(edge / SSR_EDGE_FADE, 0.0, 1.0);
     let rough_fade = 1.0 - smoothstep(0.5 * max_roughness, max_roughness, roughness);
@@ -1401,7 +1402,8 @@ fn fs_temporal(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let motion = textureLoad(motion_tex, pixel, 0).xy;
         let prev = (pos.xy) * u_view.viewport.zw - motion;
         if (all(prev >= vec2<f32>(0.0)) && all(prev < vec2<f32>(1.0))) {
-            let pp = vec2<i32>(prev * u_view.viewport.xy);
+            // Last frame's rectangle, which a dynamic-resolution step changes.
+            let pp = prev_render_texel(prev);
             let world = view_to_world(view_pos(pos.xy, d));
             let clip = u_view.prev_view_proj * vec4<f32>(world, 1.0);
             var expected = clip.w;
@@ -1875,7 +1877,7 @@ fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32
         if (at.z < 0.5) {
             return 1.0;
         }
-        let sp = vec2<i32>(at.xy);
+        let sp = render_texel(at.xy);
         if (all(sp == start)) {
             continue;
         }

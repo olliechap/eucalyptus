@@ -1376,6 +1376,22 @@ impl RenderFeature for PostFeature {
         (scale < 1.0 && matches!(view.kind, ViewKind::Main | ViewKind::Editor)).then_some(scale)
     }
 
+    /// While dynamic resolution is on, the highest scale it may pick, so render-size targets
+    /// are allocated once at that size and a step only changes the drawn rectangle (POST-18).
+    /// A fixed `r.post.scale` allocates at its own size, as without this.
+    fn max_render_scale(&mut self, view: &View, _frame: u64) -> Option<f32> {
+        let s = self.shared.lock();
+        if !s.stack.drs.enabled || !matches!(view.kind, ViewKind::Main | ViewKind::Editor) {
+            return None;
+        }
+        let caps = s.selected_caps();
+        let (_, max) = s.stack.drs.bounds();
+        Some(
+            max.clamp(caps.min_scale, caps.max_scale.max(caps.min_scale))
+                .min(1.0),
+        )
+    }
+
     /// Dynamic resolution reads the renderer's whole-frame GPU time while it is on.
     fn wants_gpu_frame_time(&self) -> bool {
         self.shared.lock().stack.drs.enabled
@@ -1645,20 +1661,22 @@ impl RenderFeature for PostFeature {
         let mut color_source = SCENE_HDR.to_string();
         if temporal {
             // At the output size, or at the render size before a spatial plugin.
-            let (tw, th) = if taa_at_render { (w, h) } else { (ow, oh) };
-            let desc = GraphTextureDesc::new(tw, th, Format::Rgba16Float);
-            let history = graph.history_texture(view.id, TAA_HISTORY, desc);
-            let depth_history = graph.history_texture(
-                view.id,
-                TAA_DEPTH,
-                GraphTextureDesc::new(tw, th, Format::R32Float),
-            );
+            // At the render size it is a render-size texture: allocated at the view's largest
+            // render scale, so dynamic resolution keeps it (POST-18).
+            let hist_desc = |format| {
+                if taa_at_render {
+                    view.render_desc(format)
+                } else {
+                    GraphTextureDesc::new(ow, oh, format)
+                }
+            };
+            let history =
+                graph.history_texture(view.id, TAA_HISTORY, hist_desc(Format::Rgba16Float));
+            let depth_history =
+                graph.history_texture(view.id, TAA_DEPTH, hist_desc(Format::R32Float));
             // The thin-feature lock, at native resolution and under render scale (POST-14).
-            let lock_history = graph.history_texture(
-                view.id,
-                TAA_LOCK,
-                GraphTextureDesc::new(tw, th, Format::Rgba16Float),
-            );
+            let lock_history =
+                graph.history_texture(view.id, TAA_LOCK, hist_desc(Format::Rgba16Float));
             let taa_pipe = gpu.taa;
             let (taa_layout, dummy) = (gpu.taa_layout, gpu.dummy);
             let t = timer.clone();
@@ -2290,25 +2308,34 @@ impl RenderFeature for PostFeature {
             InsertionPoint::Post,
             PassKind::Copy,
             move |pass| {
-                let sources: Vec<(Stage, Option<GraphTexture>)> = names
+                // A render-size stage is copied from the rectangle drawn this frame (POST-18).
+                let sources: Vec<(Stage, Option<GraphTexture>, Option<[u32; 2]>)> = names
                     .iter()
                     .map(|(stage, name)| {
+                        let texture = pass.texture(name);
+                        let drawn = texture
+                            .and_then(|t| pass.texture_desc(t))
+                            .map(|d| d.drawn_size());
                         (
                             *stage,
-                            pass.texture(name)
-                                .map(|t| pass.read_texture(t, TextureRead::Copy)),
+                            texture.map(|t| pass.read_texture(t, TextureRead::Copy)),
+                            drawn,
                         )
                     })
                     .collect();
                 pass.side_effect();
                 Box::new(move |ctx| {
-                    for (stage, source) in sources {
+                    for (stage, source, drawn) in sources {
                         let Some(src) = source.and_then(|t| ctx.texture(t)) else {
                             continue;
                         };
-                        let Some(desc) = ctx.device.texture_desc(src) else {
+                        let Some(mut desc) = ctx.device.texture_desc(src) else {
                             continue;
                         };
+                        if let Some([w, h]) = drawn {
+                            desc.extent[0] = w.min(desc.extent[0]);
+                            desc.extent[1] = h.min(desc.extent[1]);
+                        }
                         let mut s = shared.lock();
                         let existing = s.captured.get(&(view_id, stage)).copied();
                         let target = match existing {

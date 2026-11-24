@@ -331,10 +331,11 @@ fn reset(@builtin(global_invocation_id) id: vec3<u32>) {
 
 fn collide(x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, bounce: f32, friction: f32, dt: f32) {
     let clip = u_view.view_proj * vec4<f32>(*x, 1.0);
+    // The render size: the depth may be allocated larger (POST-18). Read before any return.
+    let size = u_view.viewport.xy;
     if (clip.w <= 0.0) { return; }
     let ndc = clip.xyz / clip.w;
     if (abs(ndc.x) >= 1.0 || abs(ndc.y) >= 1.0) { return; }
-    let size = vec2<f32>(textureDimensions(depth_tex));
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     let px = vec2<i32>(clamp(uv * size, vec2<f32>(0.0), size - 1.0));
     let d = textureLoad(depth_tex, px, 0);
@@ -759,7 +760,8 @@ fn vs_smoke(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_smoke(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(frag.xy);
-    let size = vec2<f32>(textureDimensions(smoke_depth));
+    // The render size: the depth may be allocated larger (POST-18).
+    let size = u_view.viewport.xy;
     let ndc = vec2<f32>(frag.x / size.x * 2.0 - 1.0, 1.0 - frag.y / size.y * 2.0);
     // Reverse-Z: the near plane is 1; 0 is the far plane or no surface.
     let near = smoke_unproject(ndc, 1.0);
@@ -1557,7 +1559,13 @@ impl VfxFeature {
         let fog_bindings = build.scene.forward_bindings();
         let paint = graph.create_texture(
             SMOKE_PAINT,
-            GraphTextureDesc::new(size.width, size.height, Format::Rgba16Float),
+            // The scene's allocation and the rectangle drawn in it (POST-18).
+            GraphTextureDesc {
+                format: Format::Rgba16Float,
+                mips: 1,
+                layers: 1,
+                ..size
+            },
         );
         let shared = self.shared.clone();
         graph.add_pass(

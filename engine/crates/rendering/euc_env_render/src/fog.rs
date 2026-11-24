@@ -542,7 +542,8 @@ pub fn fog_jitter(frame: u64) -> [f32; 3] {
 }
 
 /// Clip coordinates through a perspective camera to continuous froxel coordinates of `grid`
-/// for a `width` × `height` render: `cs_fog_light`'s reprojection.
+/// for a `width` × `height` render: `cs_fog_light`'s reprojection. The grid may cover a larger
+/// allocation (POST-18); only the froxels over the render rectangle count.
 fn reproject(grid: &FroxelGrid, clip: [f32; 4], width: u32, height: u32) -> Option<[f32; 3]> {
     let w = clip[3];
     if w <= 1e-6 || !w.is_finite() {
@@ -552,7 +553,12 @@ fn reproject(grid: &FroxelGrid, clip: [f32; 4], width: u32, height: u32) -> Opti
     let px = (clip[0] / w * 0.5 + 0.5) * width as f32;
     let py = (0.5 - clip[1] / w * 0.5) * height as f32;
     let f = [px / tile - 0.5, py / tile - 0.5, grid.slice_of(w) - 0.5];
-    let inside = (0..3).all(|a| f[a] >= -0.5 && f[a] <= grid.size[a] as f32 - 0.5);
+    let drawn = [
+        grid.size[0].min(width.max(1).div_ceil(FOG_TILE_PX)),
+        grid.size[1].min(height.max(1).div_ceil(FOG_TILE_PX)),
+        grid.size[2],
+    ];
+    let inside = (0..3).all(|a| f[a] >= -0.5 && f[a] <= drawn[a] as f32 - 0.5);
     inside.then_some(f)
 }
 

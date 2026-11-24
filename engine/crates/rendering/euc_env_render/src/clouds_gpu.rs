@@ -575,11 +575,16 @@ fn cs_clouds(@builtin(global_invocation_id) id: vec3<u32>) {
     let moved = temporal.moved.xy;
     let prev_view_proj = u_view.prev_view_proj;
     let viewport = u_view.viewport.xy;
-    let size = textureDimensions(cloud_out);
+    let prev_viewport = u_view.prev_viewport.xy;
+    let div = clouds.counts.w;
+    // The targets cover the view's allocation; this frame draws the texels over its render
+    // rectangle, and last frame's history holds those over its own (POST-18).
+    let dims = textureDimensions(cloud_out);
+    let size = min(dims, (vec2<u32>(viewport) + vec2<u32>(div - 1u)) / div);
+    let prev_size = min(dims, (vec2<u32>(prev_viewport) + vec2<u32>(div - 1u)) / div);
     if (id.x >= size.x || id.y >= size.y) {
         return;
     }
-    let div = clouds.counts.w;
     let vp = vec2<i32>(u_view.viewport.xy);
     // The farthest surface under the texel's block; the sky reaches the march's end.
     let reach = clouds.ambient_down.w;
@@ -608,13 +613,13 @@ fn cs_clouds(@builtin(global_invocation_id) id: vec3<u32>) {
     var kept = vec4<f32>(0.0);
     var kept_aux = vec2<f32>(0.0);
     if (tflags.y != 0u && any((id.xy % vec2<u32>(CLOUD_UPDATE_BLOCK)) != tflags.zw)) {
-        let n = vec2<i32>(size);
+        let n = vec2<i32>(prev_size);
         let d0 = textureLoad(history_aux, vec2<i32>(id.xy), 0).x;
         let p = eye + dir * d0 - vec3<f32>(moved.x, 0.0, moved.y);
         let clip = prev_view_proj * vec4<f32>(p, 1.0);
         if (clip.w > 0.0) {
             let ndc = clip.xy / clip.w;
-            let g = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * viewport / f32(div) - vec2<f32>(0.5);
+            let g = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * prev_viewport / f32(div) - vec2<f32>(0.5);
             if (all(g >= vec2<f32>(-0.5)) && all(g <= vec2<f32>(n) - vec2<f32>(0.5))) {
                 let near = floor(g + vec2<f32>(0.5));
                 var gs = g;
@@ -740,8 +745,11 @@ fn fs_clouds_apply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> 
     }
     // Depth-aware bilinear upsampling: a texel whose clouds lie beyond the surface does not
     // cover it.
-    let size = vec2<i32>(textureDimensions(cloud_tex));
-    let g = pos.xy / f32(clouds.counts.w) - vec2<f32>(0.5);
+    // The texels over the render rectangle: the targets cover the allocation (POST-18).
+    let div = clouds.counts.w;
+    let drawn = (vec2<u32>(u_view.viewport.xy) + vec2<u32>(div - 1u)) / div;
+    let size = vec2<i32>(min(textureDimensions(cloud_tex), drawn));
+    let g = pos.xy / f32(div) - vec2<f32>(0.5);
     let g0 = floor(g);
     let t = g - g0;
     var acc = vec4<f32>(0.0);

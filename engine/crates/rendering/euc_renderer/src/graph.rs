@@ -137,6 +137,12 @@ pub struct GraphTextureDesc {
     pub format: Format,
     pub mips: u16,
     pub layers: u16,
+    /// The top-left rectangle this frame draws, when it is smaller than the texture: a
+    /// render-size texture allocated at its view's largest render scale
+    /// ([`crate::View::render_desc`]). Render passes on it get this viewport and scissor. Not
+    /// part of what the pool, aliasing and history pairs key on ([`Self::physical`]), so a
+    /// dynamic-resolution step reuses the same texture.
+    pub viewport: Option<[u32; 2]>,
 }
 
 impl GraphTextureDesc {
@@ -147,6 +153,31 @@ impl GraphTextureDesc {
             format,
             mips: 1,
             layers: 1,
+            viewport: None,
+        }
+    }
+
+    /// Draws only `[0, viewport[0]) × [0, viewport[1])` this frame; `None` when that is the
+    /// whole texture.
+    pub fn with_viewport(mut self, viewport: [u32; 2]) -> Self {
+        let viewport = [
+            viewport[0].clamp(1, self.width),
+            viewport[1].clamp(1, self.height),
+        ];
+        self.viewport = (viewport != [self.width, self.height]).then_some(viewport);
+        self
+    }
+
+    /// The size this frame draws: the viewport, or the whole texture.
+    pub fn drawn_size(&self) -> [u32; 2] {
+        self.viewport.unwrap_or([self.width, self.height])
+    }
+
+    /// The desc without its viewport: what is allocated.
+    pub fn physical(&self) -> Self {
+        Self {
+            viewport: None,
+            ..*self
         }
     }
 
@@ -803,7 +834,7 @@ impl RenderGraph {
             })
             .collect();
         let desc_of = |r: u32| match self.resources[r as usize].kind {
-            ResourceKind::Texture(desc) => desc,
+            ResourceKind::Texture(desc) => desc.physical(),
             _ => GraphTextureDesc::new(1, 1, Format::Rgba8Unorm),
         };
         transients.sort_by_key(|&r| (std::cmp::Reverse(desc_of(r).bytes()), r));
@@ -1852,7 +1883,13 @@ impl CompiledGraph {
             .map(|(position, &pass)| {
                 let view_id = self.pass_views[pass].map(|v| self.views[v]);
                 let (color, depth) = self.attachments[position].clone();
+                let viewport = color
+                    .iter()
+                    .map(|c| c.texture.id)
+                    .chain(depth.map(|d| d.texture.id))
+                    .find_map(|id| self.resources[id as usize].desc.and_then(|d| d.viewport));
                 RecordItem {
+                    viewport,
                     barriers: self.barriers[position]
                         .iter()
                         .filter_map(|b| to_rhi(b, resolved))
@@ -1909,6 +1946,7 @@ struct RecordItem<'f> {
     view_buffer: Option<Buffer>,
     color: Vec<ColorTargetDecl>,
     depth: Option<DepthTargetDecl>,
+    viewport: Option<[u32; 2]>,
     executor: Option<PassExecutor>,
 }
 
@@ -1938,6 +1976,7 @@ fn record_into(
                 view_buffer: item.view_buffer,
                 color: item.color,
                 depth: item.depth,
+                viewport: item.viewport,
                 name: &item.name,
             };
             executor(&mut context);
@@ -2034,6 +2073,8 @@ pub struct PassContext<'a> {
     view_buffer: Option<Buffer>,
     color: Vec<ColorTargetDecl>,
     depth: Option<DepthTargetDecl>,
+    /// The rectangle the attachments draw, from their descs ([`GraphTextureDesc::viewport`]).
+    viewport: Option<[u32; 2]>,
     name: &'a str,
 }
 
@@ -2098,7 +2139,16 @@ impl PassContext<'_> {
             depth,
             timestamps: None,
         });
+        if let Some([w, h]) = self.viewport {
+            self.encoder.set_viewport(0.0, 0.0, w as f32, h as f32);
+            self.encoder.set_scissor(0, 0, w, h);
+        }
         true
+    }
+
+    /// The rectangle this pass's attachments draw this frame, when smaller than they are.
+    pub fn viewport(&self) -> Option<[u32; 2]> {
+        self.viewport
     }
 
     pub fn end_render_pass(&mut self) {
@@ -2114,6 +2164,7 @@ pub struct ResourcePool {
     history: HashMap<(ViewId, String), HistoryPair>,
     frame: u64,
     created: u64,
+    buffers_created: u64,
 }
 
 struct Pooled<T> {
@@ -2164,6 +2215,11 @@ impl ResourcePool {
         self.created
     }
 
+    /// Transient buffers created since the pool was made; stays flat once frames repeat.
+    pub fn buffers_created(&self) -> u64 {
+        self.buffers_created
+    }
+
     fn acquire_texture(
         &mut self,
         device: &Device,
@@ -2171,6 +2227,7 @@ impl ResourcePool {
         usage: TextureUsage,
     ) -> Result<Texture, RenderError> {
         let usage = usage | TextureUsage::COPY_SRC;
+        let desc = &desc.physical();
         let key = (*desc, usage.bits(), 0);
         if let Some(entry) = self.textures.iter_mut().find(|e| !e.in_use && e.key == key) {
             entry.in_use = true;
@@ -2208,6 +2265,7 @@ impl ResourcePool {
             return Ok(entry.handle);
         }
         let buffer = device.create_buffer(&BufferDesc::new("graph.buffer", size, usage))?;
+        self.buffers_created += 1;
         self.buffers.push(Pooled {
             key,
             handle: buffer,
@@ -2233,6 +2291,7 @@ impl ResourcePool {
         frame: u64,
     ) -> Result<HistoryView, RenderError> {
         let key = (view, name.to_string());
+        let desc = &desc.physical();
         let stale = self
             .history
             .get(&key)
@@ -2257,6 +2316,7 @@ impl ResourcePool {
                 | TextureUsage::COPY_DST
                 | target
                 | storage;
+            self.created += 2;
             let mut rhi = desc.rhi(usage);
             rhi.label = format!("history.{name}.a");
             let a = device.create_texture(&rhi)?;
