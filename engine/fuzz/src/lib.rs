@@ -1,0 +1,41 @@
+//! Shared fixtures for the fuzz targets. The replication targets (REPL-28, REPL-34) decode with
+//! the registry `euc_replication`'s own tests use, compiled from the same file, so the seeds
+//! its tests write (`seeds/replay_file`, `server_rpc`, `client_rpc`, `client_batch`) open here
+//! exactly as they do there. No feature a shipped build lacks is turned on.
+
+#![allow(dead_code, unused_imports)]
+
+#[path = "../../crates/networking/euc_replication/tests/common/mod.rs"]
+pub mod repl_common;
+
+use std::sync::Arc;
+
+use euc_ecs::World;
+use euc_replication::{ReplicationChannels, ReplicationRegistry};
+
+/// The registry, its channels and a world to decode into.
+pub struct Replication {
+    pub registry: Arc<ReplicationRegistry>,
+    pub channels: ReplicationChannels,
+    pub world: World,
+}
+
+/// A fresh replication fixture for one input (REPL-28 review N1): a new world and its
+/// registry, so no input depends on the ones before it, a crash reproduces from its artifact
+/// alone, and nothing an input leaves in the world grows across a run.
+pub fn replication() -> Replication {
+    let (world, registry) = repl_common::world_with(&repl_common::rpcs::rpc_builder());
+    let channels = ReplicationChannels::from_layout(&repl_common::layout()).unwrap();
+    Replication {
+        registry,
+        channels,
+        world,
+    }
+}
+
+/// An RPC target's input: the first byte's bit 0 says the message came on the events channel;
+/// the rest is the message (the layout `euc_replication`'s `tests/fuzz_seeds.rs` writes).
+pub fn rpc_input(bytes: &[u8]) -> Option<(bool, &[u8])> {
+    let (&flags, message) = bytes.split_first()?;
+    Some((flags & 1 != 0, message))
+}

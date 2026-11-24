@@ -36,8 +36,11 @@ pub use capture::{
     SKY_CUBEMAP_MIPS, SKY_CUBEMAP_SIZE, SKY_PREFILTER_SAMPLES,
 };
 pub use clouds::{
-    cloud_jitter, cloud_light_energy, layer_span, CloudCover, CloudCoverage, CloudKind, CloudLayer,
-    CloudLighting, CloudSample, CloudShadowFrame, CloudTwin, Clouds, MAX_CLOUD_LAYERS,
+    cloud_history_at, cloud_jitter, cloud_light_energy, cloud_nearest, cloud_reach_matches,
+    cloud_snap, cloud_texel_coord, cloud_update_texel, layer_span, CloudCover, CloudCoverage,
+    CloudKind, CloudLayer, CloudLighting, CloudSample, CloudShadowFrame, CloudTwin, Clouds,
+    CLOUD_REACH_RATIO, CLOUD_SNAP_TEXELS, CLOUD_UPDATE_BLOCK, CLOUD_UPDATE_FRAMES,
+    MAX_CLOUD_LAYERS,
 };
 pub use clouds_gpu::CLOUD_FORMAT;
 pub use feature::{

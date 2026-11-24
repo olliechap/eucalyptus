@@ -26,6 +26,8 @@ pub const CONTACT_LENGTH: &str = "r.shadow.contact_length_m";
 pub const CONTACT_STEPS: &str = "r.shadow.contact_steps";
 pub const AREA_SHADING: &str = "r.light.area_shading";
 pub const EMISSIVE_MESHES: &str = "r.light.emissive_meshes";
+pub const VOLUME: &str = "r.light.volume";
+pub const VOLUME_DETAIL: &str = "r.light.volume_detail";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -52,6 +54,8 @@ pub const KEYS: &[&str] = &[
     CONTACT_STEPS,
     AREA_SHADING,
     EMISSIVE_MESHES,
+    VOLUME,
+    VOLUME_DETAIL,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -168,6 +172,10 @@ pub struct LightingSettings {
     pub area_shading: AreaShading,
     /// Emissive-mesh lights light their surroundings; off, they only glow.
     pub emissive_meshes: bool,
+    /// Lighting publishes the lighting volume for forward passes (LGT-16).
+    pub volume: bool,
+    /// The volume's cells per froxel of the light grid along each axis, 1 to 4.
+    pub volume_detail: u32,
 }
 
 impl Default for LightingSettings {
@@ -218,6 +226,8 @@ impl LightingSettings {
                 AreaShading::Ltc
             },
             emissive_meshes: true,
+            volume: true,
+            volume_detail: pick([1, 1, 2, 2]),
         }
     }
 
@@ -287,6 +297,8 @@ impl LightingSettings {
                 .as_bool()
                 .map(|on| self.emissive_meshes = on)
                 .is_some(),
+            VOLUME => value.as_bool().map(|on| self.volume = on).is_some(),
+            VOLUME_DETAIL => set(&mut self.volume_detail, int(1, 4)),
             _ => false,
         }
     }
@@ -368,6 +380,22 @@ mod tests {
         assert!(s.apply(CONTACT_SHADOWS, &SettingValue::Bool(false)));
         assert!(!s.contact_shadows);
         assert!(!s.apply(CONTACT_SHADOWS, &SettingValue::Int(1)));
+    }
+
+    #[test]
+    fn volume_settings_are_read_and_clamped() {
+        let mut s = LightingSettings::for_tier(QualityTier::Medium);
+        assert!(s.volume);
+        assert_eq!(s.volume_detail, 1);
+        assert_eq!(LightingSettings::default().volume_detail, 2);
+        assert!(s.apply(VOLUME_DETAIL, &SettingValue::Int(9)));
+        assert_eq!(s.volume_detail, 4);
+        assert!(s.apply(VOLUME_DETAIL, &SettingValue::Int(0)));
+        assert_eq!(s.volume_detail, 1);
+        assert!(s.apply(VOLUME, &SettingValue::Bool(false)));
+        assert!(!s.volume);
+        assert!(!s.apply(VOLUME, &SettingValue::Int(1)));
+        assert!(!s.apply(VOLUME_DETAIL, &SettingValue::Text("x".into())));
     }
 
     #[test]

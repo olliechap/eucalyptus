@@ -36,20 +36,22 @@ use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
 use euc_renderer::shaders::VIEW_WGSL;
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, ForwardCascade, ForwardDirectional, ForwardFroxels,
-    ForwardLight, ForwardProbeGrid, ForwardShadowFilter, ForwardViewLight, GraphTexture,
-    GraphTextureDesc, InsertionPoint, MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext,
-    Projection, QualityTier, RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse,
-    ShadingModelTable, TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, ViewUniforms,
-    FORWARD_PROBES, FORWARD_VIEW_LIGHT, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
-    GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
+    ForwardLight, ForwardProbeGrid, ForwardShadowFilter, ForwardViewLight, ForwardVolume,
+    GraphTexture, GraphTextureDesc, InsertionPoint, MaskedShadowDraw, Mat4, Mat4Ext, PassKind,
+    PrepareContext, Projection, QualityTier, RenderError, RenderFeature, RenderGraph, RenderWorld,
+    ResourceUse, ShadingModelTable, TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind,
+    ViewUniforms, FORWARD_LIGHTING_VOLUME, FORWARD_PROBES, FORWARD_VIEW_LIGHT, FORWARD_VOLUME,
+    GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MODEL_WGSL, GBUFFER_MOTION,
+    GBUFFER_NORMAL, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
     BufferDesc, BufferUsage, CompareFunction, ComputePassDesc, ComputePipelineDesc,
     DepthAttachment, Device, FilterMode, Format, IndexFormat, LoadOp, PassTimestamps, PipelineDesc,
     PipelineHandle, RenderPassDesc, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderLibrary,
-    ShaderStages, StoreOp, Texture, TextureData, TextureDesc, TextureDimension, TextureRegion,
-    TextureState, TextureUsage, TextureView, TextureViewDesc, ViewDimension, ViewRef,
+    ShaderStages, StorageAccess, StoreOp, Texture, TextureData, TextureDesc, TextureDimension,
+    TextureRegion, TextureState, TextureUsage, TextureView, TextureViewDesc, ViewDimension,
+    ViewRef,
 };
 
 use crate::cluster::{ClusterConfig, ClusterGrid};
@@ -70,13 +72,15 @@ use crate::reflections::{add_ssr_pass, SsrPass};
 use crate::settings::{AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, KEYS};
 use crate::shaders::{
     shading_models_wgsl, AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LTC_WGSL,
-    PREPARE_WGSL, RESOLVE_WGSL, SPECULAR_AMBIENT_WGSL, SSGI_WGSL, SSR_WGSL,
+    PREPARE_WGSL, RESOLVE_WGSL, SHADOW_LOOKUP_WGSL, SPECULAR_AMBIENT_WGSL, SSGI_WGSL, SSR_WGSL,
+    VOLUME_WGSL,
 };
 use crate::shadow::{
     build_caster_draws, cascade_splits, collect_casters, fit_cascades, pick_shadowed, point_shadow,
     split_near, spot_shadow, Caster, ShadowMap,
 };
 use crate::timing::GpuTimer;
+use crate::volume::{VolumeData, VolumeGrid, VOLUME_PASS};
 use crate::{
     LightingError, AO, CASCADE_SHADOWS, DEPTH_HISTORY, DIFFUSE_INDIRECT, FROXEL_GRID,
     FROXEL_LIGHTS, GI_SOURCE, HDR_HISTORY, LIGHT_BUFFER, LINEAR_DEPTH, LOCAL_SHADOWS, REFLECTIONS,
@@ -262,6 +266,8 @@ struct Shared {
     froxels: HashMap<ViewId, FroxelReadback>,
     /// What each view published to `forward.view_light` in its last build.
     forward_views: BTreeMap<ViewId, ForwardViewLight>,
+    /// Each view's lighting volume grid in its last build (LGT-16); absent while it is off.
+    volumes: BTreeMap<ViewId, (VolumeGrid, ForwardVolume)>,
     packed: Vec<GpuLight>,
     sun: Option<SunState>,
     stats: LightingStats,
@@ -291,6 +297,7 @@ impl Default for Shared {
             captured: HashMap::new(),
             froxels: HashMap::new(),
             forward_views: BTreeMap::new(),
+            volumes: BTreeMap::new(),
             packed: Vec::new(),
             sun: None,
             stats: LightingStats::default(),
@@ -553,6 +560,45 @@ impl LightingHandle {
         Ok(device.read_texture(texture, 0, 0)?)
     }
 
+    /// The lighting volume of `view` (LGT-16) as of its last frame, decoded: captured when
+    /// [`FORWARD_LIGHTING_VOLUME`] is in [`Self::request_capture`]'s names (which also keeps the
+    /// volume pass from being culled). An error while the volume is off or was not captured.
+    pub fn read_volume(&self, device: &Device, view: ViewId) -> Result<VolumeData, LightingError> {
+        let (captured, grid) = {
+            let s = self.lock();
+            (
+                s.captured
+                    .get(&(view, FORWARD_LIGHTING_VOLUME.to_string()))
+                    .copied(),
+                s.volumes.get(&view).copied(),
+            )
+        };
+        let (Some((texture, desc)), Some((grid, forward))) = (captured, grid) else {
+            return Err(LightingError::Capture(format!(
+                "{FORWARD_LIGHTING_VOLUME} was not captured for that view"
+            )));
+        };
+        if (desc.width, desc.height, desc.layers as u32) != forward.texture_size() {
+            return Err(LightingError::Capture(
+                "the captured volume is from another grid".into(),
+            ));
+        }
+        let layers = (0..grid.dims[2])
+            .map(|layer| {
+                let data = device.read_texture(texture, 0, layer)?;
+                data.to_f32().ok_or_else(|| {
+                    LightingError::Capture("the volume's texels did not decode".into())
+                })
+            })
+            .collect::<Result<Vec<_>, LightingError>>()?;
+        Ok(VolumeData::from_layers(grid, forward, &layers))
+    }
+
+    /// The lighting volume grid `view` was given in its last build; `None` while it is off.
+    pub fn volume_grid(&self, view: ViewId) -> Option<(VolumeGrid, ForwardVolume)> {
+        self.lock().volumes.get(&view).copied()
+    }
+
     /// The froxel grid of `view` and each froxel's light slots, read back from the GPU.
     pub fn read_froxels(
         &self,
@@ -682,6 +728,9 @@ struct ViewState {
     sun: Buffer,
     /// The view's `forward.view_light` (LGT-14).
     forward: Buffer,
+    /// The view's `forward.volume` and the volume pass's cell counts (LGT-16).
+    volume: Buffer,
+    volume_dims: Buffer,
     pass_params: Buffer,
     counter: Buffer,
     froxels: Option<Grown>,
@@ -708,6 +757,8 @@ impl ViewState {
             uniform: uniform("lighting.uniform", UNIFORM_SIZE)?,
             sun: uniform("lighting.sun", 32)?,
             forward: uniform("lighting.forward_view_light", ForwardViewLight::BYTES)?,
+            volume: uniform("lighting.forward_volume", ForwardVolume::BYTES)?,
+            volume_dims: uniform("lighting.volume_dims", 16)?,
             // SSGI's slot at 0, SSR's at 256.
             pass_params: uniform("lighting.pass_params", 512)?,
             counter: device.create_buffer(&BufferDesc::new(
@@ -731,6 +782,8 @@ impl ViewState {
             self.uniform,
             self.sun,
             self.forward,
+            self.volume,
+            self.volume_dims,
             self.pass_params,
             self.counter,
         ] {
@@ -804,6 +857,10 @@ struct Gpu {
     prepare_layout: BindGroupLayout,
     cluster: PipelineHandle,
     cluster_layout: BindGroupLayout,
+    /// The lighting volume pass (LGT-16): the lighting data, then the shadow maps and its target.
+    volume: PipelineHandle,
+    volume_data_layout: BindGroupLayout,
+    volume_maps_layout: BindGroupLayout,
     gtao: PipelineHandle,
     tex2_layout: BindGroupLayout,
     uniform_layout: BindGroupLayout,
@@ -1023,6 +1080,7 @@ impl LightingFeature {
                 LTC_WGSL,
                 GBUFFER_MODEL_WGSL,
                 &model_part,
+                SHADOW_LOOKUP_WGSL,
                 RESOLVE_WGSL,
             ],
             "fs_resolve",
@@ -1127,6 +1185,55 @@ impl RenderFeature for LightingFeature {
                 label: "lighting.clusters".into(),
                 shader: ctx.shaders.stage(&cluster_source, "build_clusters"),
                 layouts: vec![view, cluster_layout],
+                push_constant_bytes: 0,
+            }),
+        )?;
+        let volume_data_layout = layout(
+            device,
+            "lighting.volume_data",
+            &[
+                (c, uniform),
+                (c, read),
+                (c, read),
+                (c, read),
+                (c, read),
+                (c, read),
+                (c, read),
+                (c, uniform),
+            ],
+        )?;
+        let depth_array = BindingType::SampledTexture {
+            sample: SampleKind::Depth,
+            dimension: ViewDimension::D2Array,
+            multisampled: false,
+        };
+        let volume_maps_layout = layout(
+            device,
+            "lighting.volume_maps",
+            &[
+                (c, depth_array),
+                (c, depth_array),
+                (c, BindingType::Sampler(SamplerKind::Comparison)),
+                (c, tex),
+                (
+                    c,
+                    BindingType::StorageTexture {
+                        format: Format::Rgba16Float,
+                        access: StorageAccess::WriteOnly,
+                        dimension: ViewDimension::D2Array,
+                    },
+                ),
+            ],
+        )?;
+        let volume_source =
+            format!("{VIEW_WGSL}{COMMON_WGSL}{AMBIENT_WGSL}{SHADOW_LOOKUP_WGSL}{VOLUME_WGSL}");
+        let volume = ready_pipeline(
+            device,
+            ctx.shaders,
+            PipelineDesc::Compute(ComputePipelineDesc {
+                label: VOLUME_PASS.into(),
+                shader: ctx.shaders.stage(&volume_source, "build_volume"),
+                layouts: vec![view, volume_data_layout, volume_maps_layout],
                 push_constant_bytes: 0,
             }),
         )?;
@@ -1275,6 +1382,9 @@ impl RenderFeature for LightingFeature {
             prepare_layout,
             cluster,
             cluster_layout,
+            volume,
+            volume_data_layout,
+            volume_maps_layout,
             gtao,
             tex2_layout,
             uniform_layout,
@@ -2572,6 +2682,121 @@ impl LightingFeature {
             },
         );
 
+        // 7b. The lighting volume (LGT-16): a transient that forward passes read by name, so
+        // the pass is culled with it in a view where nothing reads it.
+        let volume_grid = settings
+            .volume
+            .then(|| VolumeGrid::for_grid(&config, &grid, settings.volume_detail));
+        if let Some(volume_grid) = volume_grid {
+            let forward_volume = volume_grid.forward(&config, orthographic);
+            let (tw, th, tl) = forward_volume.texture_size();
+            device.write_buffer(state.volume, 0, &forward_volume.to_bytes())?;
+            let dims = [
+                volume_grid.dims[0],
+                volume_grid.dims[1],
+                volume_grid.dims[2],
+                volume_grid.detail,
+            ];
+            let dims_bytes: Vec<u8> = dims.iter().flat_map(|v| v.to_le_bytes()).collect();
+            device.write_buffer(state.volume_dims, 0, &dims_bytes)?;
+            graph.import_buffer(FORWARD_VOLUME, state.volume, AccessScope::UNIFORM);
+            let mut desc = GraphTextureDesc::new(tw, th, Format::Rgba16Float);
+            desc.layers = tl as u16;
+            graph.create_texture(FORWARD_LIGHTING_VOLUME, desc);
+            self.shared
+                .lock()
+                .volumes
+                .insert(view.id, (volume_grid, forward_volume));
+            let volume_dims = state.volume_dims;
+            let timer = self.timer.clone();
+            let groups = [
+                (volume_grid.dims[0] * volume_grid.dims[1]).div_ceil(64),
+                volume_grid.dims[2],
+            ];
+            graph.add_pass(
+                VOLUME_PASS,
+                InsertionPoint::Lighting,
+                PassKind::Compute { async_ok: true },
+                move |pass| {
+                    let mut buffer = |name: &str| {
+                        pass.buffer(name)
+                            .map(|b| pass.read_buffer(b, BufferRead::Storage))
+                    };
+                    let lights = buffer(LIGHT_BUFFER);
+                    let grid_b = buffer(FROXEL_GRID);
+                    let list_b = buffer(FROXEL_LIGHTS);
+                    for name in [CASCADE_SHADOWS, LOCAL_SHADOWS] {
+                        if let Some(t) = pass.texture(name) {
+                            pass.read_texture(t, TextureRead::Sampled);
+                        }
+                    }
+                    let out = pass
+                        .texture(FORWARD_LIGHTING_VOLUME)
+                        .map(|t| pass.write_texture(t, TextureWrite::Storage));
+                    Box::new(move |ctx| {
+                        let (Some(lights), Some(grid_b), Some(list_b), Some(out), Some(view)) = (
+                            lights.and_then(|b| ctx.buffer(b)),
+                            grid_b.and_then(|b| ctx.buffer(b)),
+                            list_b.and_then(|b| ctx.buffer(b)),
+                            out.and_then(|t| ctx.texture(t)),
+                            ctx.view_uniforms(),
+                        ) else {
+                            return;
+                        };
+                        let timestamps = timer.pass(ctx.pass_name());
+                        ctx.encoder.begin_compute_pass(&ComputePassDesc {
+                            label: ctx.pass_name().to_string(),
+                            timestamps,
+                        });
+                        ctx.encoder.set_pipeline(gpu.volume);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "lighting.view",
+                                view_layout,
+                                vec![BindingResource::buffer(view)],
+                            ),
+                        );
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(
+                                "lighting.volume_data",
+                                gpu.volume_data_layout,
+                                vec![
+                                    BindingResource::buffer(uniform),
+                                    BindingResource::buffer(lights),
+                                    BindingResource::buffer(grid_b),
+                                    BindingResource::buffer(list_b),
+                                    BindingResource::buffer(layers_buffer),
+                                    BindingResource::buffer(slot_buffer),
+                                    BindingResource::buffer(probes_buffer),
+                                    BindingResource::buffer(volume_dims),
+                                ],
+                            ),
+                        );
+                        ctx.encoder.bind_transient(
+                            2,
+                            &BindGroupDesc::sequential(
+                                "lighting.volume_maps",
+                                gpu.volume_maps_layout,
+                                vec![
+                                    BindingResource::View(cascade_view),
+                                    BindingResource::View(local_view),
+                                    BindingResource::Sampler(gpu.sampler),
+                                    BindingResource::Texture(occlusion),
+                                    BindingResource::Texture(out),
+                                ],
+                            ),
+                        );
+                        ctx.encoder.dispatch(groups[0], groups[1], 1);
+                        ctx.encoder.end_compute_pass();
+                    })
+                },
+            );
+        } else {
+            self.shared.lock().volumes.remove(&view.id);
+        }
+
         // 8. Histories for next frame.
         let mut copies = Vec::new();
         if hdr_history.is_some() {
@@ -2633,18 +2858,27 @@ impl LightingFeature {
                             if let Some((t, _)) = other {
                                 device.destroy_texture(t);
                             }
-                            let t = device.create_texture(&TextureDesc::d2(
-                                format!("lighting.capture.{name}"),
-                                desc.width,
-                                desc.height,
-                                desc.format,
-                                TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
-                            ))?;
+                            let t = device.create_texture(
+                                &TextureDesc::d2(
+                                    format!("lighting.capture.{name}"),
+                                    desc.width,
+                                    desc.height,
+                                    desc.format,
+                                    TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
+                                )
+                                .with_layers(desc.layers.max(1)),
+                            )?;
                             s.captured.insert(key, (t, desc));
                             t
                         }
                     };
-                    targets.push((name.clone(), texture, desc.width, desc.height));
+                    targets.push((
+                        name.clone(),
+                        texture,
+                        desc.width,
+                        desc.height,
+                        desc.layers.max(1) as u32,
+                    ));
                 }
             }
             graph.add_pass(
@@ -2655,17 +2889,18 @@ impl LightingFeature {
                     pass.side_effect();
                     let copies: Vec<_> = targets
                         .into_iter()
-                        .map(|(name, dst, w, h)| {
+                        .map(|(name, dst, w, h, layers)| {
                             let src = pass
                                 .texture(&name)
                                 .map(|t| pass.read_texture(t, TextureRead::Copy));
-                            (src, dst, w, h)
+                            (src, dst, w, h, layers)
                         })
                         .collect();
                     Box::new(move |ctx| {
-                        for (src, dst, w, h) in copies {
+                        for (src, dst, w, h, layers) in copies {
                             if let Some(src) = src.and_then(|t| ctx.texture(t)) {
-                                let region = TextureRegion::full(w, h);
+                                let mut region = TextureRegion::full(w, h);
+                                region.extent[2] = layers;
                                 ctx.encoder.copy_texture(src, &region, dst, &region);
                             }
                         }

@@ -32,6 +32,7 @@ pub mod shaders;
 pub mod shadow;
 pub mod timing;
 pub mod units;
+pub mod volume;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::LightSurface;
@@ -50,6 +51,7 @@ pub use lights::{GpuLight, LightKey, LightList};
 pub use probes::{bake_probes, ProbeBakeDesc, ProbeVolume, ShL2};
 pub use settings::{AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod};
 pub use shadow::cascade_splits;
+pub use volume::{ShL1, VolumeData, VolumeGrid, VOLUME_PASS};
 
 /// The lit HDR colour of a view after the resolve: the renderer's `scene.hdr`, Rgba16Float in
 /// linear light (nits). Post and the sky read and add to it.

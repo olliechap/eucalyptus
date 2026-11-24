@@ -77,6 +77,18 @@ pub(crate) fn take(connection: ConnectionId, bytes: &[u8]) -> Option<SendFault> 
 thread_local! {
     static DELIVERY_RULE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static JOIN_ACKS_FORGOTTEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PRUNED_HEAL_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Turns the client's heal for a pruned buffered state (REPL-23, from REPL-33's N5) off on
+/// this thread (`true`) or back on. Only for tests that show what REPL-33's server rule does
+/// without the client's defence.
+pub fn set_pruned_heal_off(off: bool) {
+    PRUNED_HEAL_OFF.with(|c| c.set(off));
+}
+
+pub(crate) fn pruned_heal_off() -> bool {
+    PRUNED_HEAL_OFF.with(|c| c.get())
 }
 
 /// Makes the server read every catch-up batch's ack state as `Unknown` on this thread (`true`),
