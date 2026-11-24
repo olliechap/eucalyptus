@@ -2153,7 +2153,8 @@ image is the impostor's alone, byte for byte.
 Still open:
 - Lighting's own shadow maps (cascades, spot and point maps) cull casters on the CPU and draw
   every caster's mesh; they never switch to impostors, so neither the switch nor the fade
-  reaches them. That is lighting's caster path, not this WP's.
+  reaches them. That is lighting's caster path, not this WP's (LGT-19: the same switch and
+  fade on lighting's CPU caster path; review).
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:

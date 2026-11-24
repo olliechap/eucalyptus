@@ -448,9 +448,9 @@ struct Table {
     groups: BTreeMap<(u32, u64), Group>,
     /// Impostors added or removed since the feature last uploaded.
     dirty: bool,
-    /// The culling feature's instance culling and its band (`geo.imposter_fade_m`), told each
-    /// frame, for [`Impostors::caster_switch`].
-    caster_source: Option<(InstanceCulling, f32)>,
+    /// The culling feature's instance culling, its band (`geo.imposter_fade_m`) and the frame
+    /// it told them for, for [`Impostors::caster_switch`].
+    caster_source: Option<(InstanceCulling, f32, u64)>,
     /// The switch last built, and what it was built for.
     caster_switch: Option<(SwitchKey, CasterSwitch)>,
     /// The impostor feature's kit, published each frame it draws impostor shadows.
@@ -552,23 +552,24 @@ impl Impostors {
         !self.lock().off
     }
 
-    /// The culling feature's instance culling and band, for [`Self::caster_switch`].
-    pub(crate) fn set_caster_source(&self, culling: Option<(InstanceCulling, f32)>) {
+    /// The culling feature's instance culling, band and frame, for [`Self::caster_switch`].
+    pub(crate) fn set_caster_source(&self, culling: Option<(InstanceCulling, f32, u64)>) {
         self.lock().caster_source = culling;
     }
 
     /// Which of `scene`'s slots switch to an impostor in a shadow map culled on the CPU, and
     /// from how far (LGT-19): the instances the culling feature (with this table and an
-    /// [`InstanceCulling`] table) hands over, with its band. Built again only when the scene's
-    /// slots or geometries, the culling table or the geometry map changed. Empty while
-    /// `geo.imposters` is off, without such a culling feature, or when no instance switches.
-    pub fn caster_switch(&self, scene: &GpuScene) -> CasterSwitch {
+    /// [`InstanceCulling`] table) hands over in `frame`, with its band. Built again only when
+    /// the scene's slots or geometries, the culling table or the geometry map changed. Empty
+    /// while `geo.imposters` is off, when no such culling feature prepared `frame`, or when no
+    /// instance switches.
+    pub fn caster_switch(&self, scene: &GpuScene, frame: u64) -> CasterSwitch {
         let (culling, band_m, map_revision, cached) = {
             let table = self.lock();
-            let Some((culling, band_m)) = table.caster_source.clone() else {
+            let Some((culling, band_m, told)) = table.caster_source.clone() else {
                 return CasterSwitch::default();
             };
-            if table.off || table.geometry_impostors.is_empty() {
+            if told != frame || table.off || table.geometry_impostors.is_empty() {
                 return CasterSwitch::default();
             }
             (

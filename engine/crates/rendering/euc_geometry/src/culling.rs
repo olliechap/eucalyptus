@@ -1777,7 +1777,7 @@ impl RenderFeature for CullingFeature {
             impostors.set_caster_source(
                 self.instance_cull
                     .as_ref()
-                    .map(|c| (c.table.clone(), self.imposter_fade_m)),
+                    .map(|c| (c.table.clone(), self.imposter_fade_m, ctx.frame)),
             );
         }
         Ok(())

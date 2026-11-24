@@ -1975,7 +1975,7 @@ impl LightingFeature {
             // main views draw them.
             let switch = match (&self.impostors, view.projection) {
                 (Some(impostors), Projection::Perspective { .. }) => {
-                    impostors.caster_switch(ctx.scene)
+                    impostors.caster_switch(ctx.scene, ctx.frame)
                 }
                 _ => Default::default(),
             };
