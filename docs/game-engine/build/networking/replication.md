@@ -2529,7 +2529,7 @@ in the world. A sink owns a routed component's value.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | REPL-22 | todo |
+| P4m | M | REPL-22 | review |
 
 **Goal.** A steady client receive allocates nothing. The spec's `Replicated<T>` change events
 (item 14) exist for the types that ask for them.
@@ -2565,6 +2565,17 @@ change). Not required by REPL-33.
 is this WP's (arenas and change events), not the budgeter's.
 
 **From the REPL-08 done review** (`reviews/done-sweep/batch14-ruling-a.md` A2, N1). When the client replaces an entity's `pending` owner change, it does not remove the old `(old_at, net)` entry from `owner_due` (`client.rs`:1523). Fix when the file next changes (XS): `owner_due.remove(&(old_at, net))` when `pending` is replaced.
+
+**Built (review).**
+- **Arenas.** `src/client/history.rs`: one arena a tick of the ring (`tick % ring_ticks`), each its components and encodings; per entity a sorted deque of `(tick, place)` (24 bytes an entry) that starts at 8 entries, grows to 32 when full, then doubles, capped at the ring plus two, and keeps its capacity when the entity leaves (review S2). So an entity costs 192 bytes of index, 768 once it has held more than 8 states at once, and at most 24 × (ring + 2): 3.1 KB at the default ring of 128, 12.3 KB at the largest a server may announce (512), for one that changed nearly every tick of the ring. Each held state is bytes the server sent inside the ring, so a hostile server grows an index no faster than it fills the arenas; the entities it can make a client hold are 1,024 unmapped (`MAX_BUFFERED`) and, as before this WP, any number of mapped proxies. A tick that needs an arena whose tick left the ring reclaims it: a state there that is still its entity's newest moves to a kept store (pooled slots), and any other leaves its entity's index. A state is held while it is in the ring or is its entity's newest, as the spec says; one older than the ring is no longer kept as a baseline just because nothing newer reached the entity. `Staged` decodes into a reused `Decoded` (entities, components, bytes, the sorted entity list for the duplicate check and a delta's flags), and a `Spawn` applies a buffered state through a reused copy.
+- **Gate.** `tests/alloc.rs` `a_steady_client_receive_allocates_nothing`: 4 clients, 200 entities, 15 `Position` changes a tick in the world and 5 `Pose` changes routed to a test sink, 1,000 warm and 200 counted receives a client, each receive's schedule run (which flips the event queues) counted too, less that run's own cost on an empty world (euc_ecs's sync list, one allocation a run, not the receive's): **0** (it was 145 a receive; the history and its decode were all of them). The warm-up is longer than the WP's 400 because indexes grow to their peak (review S2); with 400 the growth left 4 allocations in the counted window. Reported, not gated: a spawn and a despawn a tick, 30,788 in 800 receives; change events on for both components, 14,552 (each ECS event is a box). `steady_send_allocates_nothing` still reports 0 a receive.
+- **Change events.** `ReplicationClient::notify::<T>()` before the first `receive` (`NotifyClosed` after it, `ComponentNotRegistered` for a type not in the registry) turns on `NetReplicated<T> { entity, net, tick }` and `NetRemoved { entity, net, component, tick }` for `T`. They are held until the message that carried them has applied and dropped if it failed. A value counts when the world's changes (`apply` returns true), when a routed value's record changes, or on a `Spawn`; a removal counts when the proxy stays (a despawn sends `NetDespawned` only). `NetReplicated` is the spec's `Replicated<T>`: the derive trait has that name in the same crate. Test: `tests/notify.rs` `replicated_events_fire_on_change_only` (spawn, same value, new value, a stale state, removal, a despawn, and a client with none on), `notify_refuses_a_type_not_registered`.
+- **REPL-33's N5.** A buffered state the prune drops is remembered (at most 1,024 entities); a `Spawn` older than it, with nothing newer held, asks for full state in the same receive's `SnapshotNack` and counts `pruned_heals`. `tests/notify.rs` `a_spawn_older_than_a_pruned_state_asks_for_full_state`; `tests/delivery.rs` `the_client_heal_corrects_a_held_spawn_without_the_rule` shows it corrects REPL-33's case with the server rule off, so every REPL-33 case with the rule on runs with the heal off (`faults::set_pruned_heal_off`) and asserts `pruned_heals` stayed 0, and `without_the_rule_a_held_spawn_leaves_the_client_behind` turns both off (review S1): `head_of_line`, `a_spawn_held_at_the_front_of_events_is_corrected`, `a_quiet_entity_gets_one_full_state_once_its_spawn_is_delivered`.
+- **REPL-08 N1.** A replaced pending owner change removes its old `owner_due` entry: `a_replaced_owner_change_leaves_the_queue`.
+- **History tests (review point 1).** `src/client/history.rs`: `a_reclaim_keeps_the_newest_state`, `a_state_older_than_the_ring_is_gone_unless_it_is_the_newest`, `a_stale_owner_entry_after_remove_and_reinsert_is_skipped`, `an_index_grows_with_its_states_and_stops_at_the_ring`. `src/client/tests.rs` `a_late_delta_against_a_baseline_older_than_the_ring_applies_nothing`: a late message's delta against a baseline inside its own ring but older than the client's counts `missing_baseline` and applies nothing; only the newest message nacks, so the same delta there asks for full state. `a_failed_message_drops_its_change_events` (N4).
+- **Waived and filed.** The Step moving the sink record into the index is waived by the delegated review (2026-11-23): the record stays in `Sinks::records`, per entity and component, its bytes reused in place, and the gate shows a steady routed receive allocates nothing. It costs one copy of each routed component per entity, which referring to the newest held state would have saved. The REPL-07 note on the server's gather (62 µs a tick) is server-side, which the client arenas do not reach: it is [REPL-39](#repl-39-server-gather-cost).
+- **Bench.** `cargo test -p euc_replication --release --test bench -- --ignored`, same machine, against main a16e453 run after it (`ci-logs/p4m/repl23-bench.log`): client receive mean `bench_repl_16x60` 0.214 ms (0.293 before), `bench_repl_16x60_unbudgeted` 0.372 ms (0.598 before). Candidates, writes and bytes a client are identical, so the wire is unchanged.
+
 
 ### REPL-24 Owned entities in every snapshot
 
@@ -3004,6 +3015,28 @@ the lossy case byte for byte again, without the net-id renaming it allows until 
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (replays).
 
+### REPL-39 Server gather cost
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | REPL-23 | todo |
+
+**Goal.** Filed by the REPL-23 review (`reviews/p4m-b3c-pr641-review.md`, point 4). REPL-07 found
+gather took 62 µs a tick on `bench_repl_16x60` at P3b for 200 changes, about 300 ns a change shared
+by every client, in the gatherer and change iteration, and gave it to REPL-23. REPL-23's arenas are
+the client's, so the server's gather is still untouched. Measure it, and cut it where the gatherer
+and change iteration spend it.
+
+**Tests.** The bench prints gather's mean a tick beside the server mean, before and after.
+`steady_send_allocates_nothing` stays at 0.
+
+**Done when.** `cargo test -p euc_replication --release --test bench -- --ignored` with the gather
+figure in the Built note; `cargo run -p xtask -- ci`.
+
+**Review.** Networking code, a person's review (module rule 4).
+
+**Spec.** [replication.md](../../modules/networking/replication.md) (server data model).
+
 ## Module rules for implementers
 
 1. The server is authoritative; clients never decide replicated state.
@@ -3037,7 +3070,7 @@ and nothing is applied.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-09 | todo |
+| P4m | S | REPL-09 | review |
 
 **Goal.** A `cargo fuzz` target in `engine/fuzz` that calls `euc_replication::fuzz::replay_file`,
 with seeds from `tests/replay.rs`'s short recording, for the spec's fuzz row (zero crashes, no
@@ -3055,6 +3088,8 @@ decompressed bytes per compressed byte across the file would bound it
 **Done when.** `cargo fuzz run replay_file -- -runs=10000` from `engine/fuzz`; `cargo run -p xtask -- ci`.
 
 **Review.** The target links no feature a shipped build lacks.
+
+**Built (review).** `engine/fuzz/fuzz_targets/replay_file.rs` opens each input with `fuzz::replay_file` and plays it to its end into a client of its own, with `euc_replication`'s test registry (`tests/common`, included by path from `engine/fuzz/src/lib.rs`), in a fresh world and registry for each input, so no input depends on the ones before it and a crash reproduces from its artifact alone (review N1). The registry's names carry their crate's module path, so this copy hashes differently from the tests'; the target writes its own `schema_hash` and `class_table_hash` into bytes 8 to 24 of each input before reading, so seeds and mutations reach the chunks, blocks and records (the hash check itself is `a_header_of_another_format_version_or_registry_is_refused`). Seeds, written and checked by `tests/replay.rs` `the_replay_fuzz_seeds_are_current`: `short`, 60 ticks of the seeded recording, and `index_near_u64_max`, a file whose chunk header and matched index entry sit at `u64::MAX - 1` (A4 H3). A stale seed fails the test; `EUC_FUZZ_BLESS=1` rewrites it. Log: `ci-logs/p4m/repl28-34-fuzz-90ddcd4.log`, every run passing `-malloc_limit_mb=64 -rss_limit_mb=2048 -max_len=16384` (none is a cargo-fuzz default). 10,000 runs pass with no crash or artifact, coverage 4,117 to 4,486 edges. Then 15 minutes with `-timeout=5 -report_slow_units=1` (time per input, N2): 619,971 runs, no slow unit and no finding, coverage 5,186 edges, the input length limit grown to 4,693 bytes, and memory level at 452 to 455 MB from the first minute to the last (`-print_final_stats`: peak 455 MB). The level is the allocator's high water from a world a run, not growth. The fuzz crate is its own workspace on its nightly toolchain, outside `xtask ci`; its `deny.toml` now carries the engine's `webpki-root-certs` exception, which `euc_online` already reached through `euc_tls`. Scheduling the nightly hour is not part of this WP.
 
 ### REPL-29 Field names in the replay privacy check
 
@@ -3120,7 +3155,7 @@ still goes on `events` with no ack round trip.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-10, REPL-28 | todo |
+| P4m | S | REPL-10, REPL-28 | review |
 
 **Goal.** `cargo fuzz` targets in `engine/fuzz` for `euc_replication::fuzz::server_rpc`,
 `client_rpc` and `client_batch`, beside REPL-28's `replay_file`, so every replication decoder a
@@ -3134,6 +3169,8 @@ then. Filed by the REPL-10 PR review (`reviews/repl10-pr431-review.md`, N4).
 `cargo run -p xtask -- ci`.
 
 **Review.** The targets link no feature a shipped build lacks.
+
+**Built (review).** `server_rpc`, `client_rpc` and `client_batch` targets beside `replay_file`, each calling its `euc_replication::fuzz` entry with a fresh world and registry for each input. An RPC input is a flags byte, bit 0 meaning the message came on `events` (a reliable RPC is refused anywhere else), then the message. Seeds come from `tests/fuzz_seeds.rs` rather than `rpc.rs` and `join.rs`, so each is built with the registry the target uses and checked against its entry: `server_rpc` chat, aim, a reload the validator refuses, spray and upload (accepted, accepted, refused, accepted, accepted); `client_rpc` hint, ping, a wave about an entity and download; `client_batch` three entities, one, and a count its entries do not fill (3, 1, refused). 10,000 runs of each pass with no crash or artifact under `-malloc_limit_mb=64` (`ci-logs/p4m/repl28-34-fuzz-90ddcd4.log`; coverage `server_rpc` 1,873, `client_rpc` 1,859, `client_batch` 2,824 edges). Every target uses `euc_replication`'s default features only.
 
 ### REPL-35 The replay recorder's shared costs: `value_at` and the plan sort
 

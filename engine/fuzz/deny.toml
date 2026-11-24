@@ -28,6 +28,14 @@ allow = [
 ]
 confidence-threshold = 0.8
 
+# The engine's exception (delegated review 2026-11-01, reviews/p3b-crates-tran04-decision.md):
+# Mozilla's root store as data, reached only through rustls-platform-verifier on wasm32. This
+# file checks every target, so it needs the same exception (euc_online and euc_transport reach
+# it through euc_tls).
+[[licenses.exceptions]]
+crate = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "allow"

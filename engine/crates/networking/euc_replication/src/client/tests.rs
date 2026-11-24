@@ -50,10 +50,9 @@ fn setup() -> (World, ReplicationClient, ComponentNetId, ComponentNetId) {
     let base = Spot { x: 3.0, tag: 2 };
     let bytes = msg(|w| base.encode(w).unwrap());
     let bits = body_bits(|w| base.encode(w).unwrap());
-    client.history.insert(
-        NetEntity::new(1, 0).unwrap(),
-        [(5, vec![(spot, bits, bytes)])].into_iter().collect(),
-    );
+    client
+        .history
+        .insert_parts(NetEntity::new(1, 0).unwrap(), 5, &[(spot, bits, &bytes)]);
     (world, client, spot, mood)
 }
 
@@ -219,10 +218,10 @@ fn feed(world: &mut World, client: &mut ReplicationClient, bytes: &[u8]) {
     if client.validate_event(bytes).is_ok() {
         client.apply_event(world, bytes, &mut report).unwrap();
     }
-    if let Ok((tick, staged)) = client.decode_snapshot(bytes, &mut Vec::new()) {
+    if let Ok((tick, staged)) = client.decode(bytes) {
         let mut nacks = Vec::new();
         client
-            .apply_snapshot(world, tick, staged, &mut nacks, &mut report)
+            .apply_snapshot(world, tick, &staged, &mut nacks, &mut report)
             .unwrap();
         assert!(nacks.len() <= MAX_NACK);
     }
@@ -233,7 +232,7 @@ fn the_seeds_are_valid() {
     let (mut world, mut client, spot, mood) = setup();
     for (i, m) in seeds(spot, mood).iter().enumerate() {
         let event = client.validate_event(m);
-        let chunk = client.decode_snapshot(m, &mut Vec::new()).map(|_| ());
+        let chunk = client.decode(m).map(|_| ());
         assert!(
             event.is_ok() != chunk.is_ok(),
             "seed {i}: {event:?} {chunk:?}"
@@ -244,9 +243,9 @@ fn the_seeds_are_valid() {
         if client.validate_event(&m).is_ok() {
             client.apply_event(&mut world, &m, &mut report).unwrap();
         } else {
-            let (tick, staged) = client.decode_snapshot(&m, &mut Vec::new()).unwrap();
+            let (tick, staged) = client.decode(&m).unwrap();
             client
-                .apply_snapshot(&mut world, tick, staged, &mut Vec::new(), &mut report)
+                .apply_snapshot(&mut world, tick, &staged, &mut Vec::new(), &mut report)
                 .unwrap();
         }
     }
@@ -299,7 +298,7 @@ fn huge_counts_are_refused_without_allocating() {
         w.write_varuint(u64::MAX >> 1).unwrap();
     });
     assert!(matches!(
-        client.decode_snapshot(&groups, &mut Vec::new()),
+        client.decode(&groups),
         Err(ReplicationError::Protocol { .. })
     ));
     let components = snapshot(
@@ -313,7 +312,7 @@ fn huge_counts_are_refused_without_allocating() {
         )],
     );
     assert!(matches!(
-        client.decode_snapshot(&components, &mut Vec::new()),
+        client.decode(&components),
         Err(ReplicationError::Protocol { .. })
     ));
     let spawn = msg(|w| {
@@ -439,7 +438,7 @@ fn ownership_for_an_unknown_entity_is_counted() {
 #[test]
 fn hostile_snapshots_are_refused_whole() {
     let (_world, client, spot, mood) = setup();
-    let refused = |m: &[u8]| client.decode_snapshot(m, &mut Vec::new()).is_err();
+    let refused = |m: &[u8]| client.decode(m).is_err();
     let full = |id: u16| -> BodyFn<'static> {
         Box::new(move |w: &mut BitWriter<'_>| {
             w.write_varuint(1).unwrap();
@@ -559,9 +558,10 @@ fn an_entity_keeps_only_the_ring() {
             vec![(0, vec![(0, spot_body(spot, tick as f32 * 0.25))])],
         );
         feed(&mut world, &mut client, &m);
-        let held = &client.history[&NetEntity::new(0, 0).unwrap()];
-        assert!(held.len() <= ring, "{} states at tick {tick}", held.len());
-        assert_eq!(held.last_key_value().map(|(at, _)| *at), Some(tick));
+        let zero = NetEntity::new(0, 0).unwrap();
+        let held = client.history.len(zero);
+        assert!(held <= ring, "{held} states at tick {tick}");
+        assert_eq!(client.history.newest_tick(zero), Some(tick));
     }
 }
 
@@ -594,20 +594,17 @@ fn a_snapshot_at_the_last_tick_does_not_overflow() {
             (0, vec![(0, spot_body(spot, 1.0))]),
         ],
     );
-    let (tick, staged) = client.decode_snapshot(&m, &mut Vec::new()).unwrap();
+    let (tick, staged) = client.decode(&m).unwrap();
     assert_eq!(tick, u64::MAX);
     let (mut nacks, mut report) = (Vec::new(), ApplyReport::default());
     client
-        .apply_snapshot(&mut world, tick, staged, &mut nacks, &mut report)
+        .apply_snapshot(&mut world, tick, &staged, &mut nacks, &mut report)
         .unwrap();
     assert_eq!(report.missing_baseline, 2);
     assert_eq!(nacks, [three], "entity 2's nack is still within its gap");
     assert!(!client.nack_due(two, u64::MAX));
     assert!(client.nack_due(three, u64::MAX));
-    assert_eq!(
-        client.history[&zero].last_key_value().map(|(at, _)| *at),
-        Some(u64::MAX)
-    );
+    assert_eq!(client.history.newest_tick(zero), Some(u64::MAX));
     // Both nacks are inside the ring of the newest tick, so the prune keeps them.
     client.prune(&mut report);
     assert!(client.nacked.contains_key(&two) && client.nacked.contains_key(&three));
@@ -627,8 +624,8 @@ fn at_most_1024_entities_are_buffered() {
     assert_eq!(client.buffered.len(), MAX_BUFFERED);
     let unmapped = client
         .history
-        .keys()
-        .filter(|n| !client.map.contains(**n))
+        .entities()
+        .filter(|n| !client.map.contains(*n))
         .count();
     assert_eq!(unmapped, MAX_BUFFERED);
 }
@@ -717,4 +714,132 @@ fn the_last_spawn_batch_seq_is_refused() {
         join.done,
         "the join ends on the batch before the refused one"
     );
+}
+
+/// The REPL-08 done review's N1: a pending owner change that a later `Ownership` replaces
+/// leaves the queue, so only the change that stands is due.
+#[test]
+fn a_replaced_owner_change_leaves_the_queue() {
+    let (mut world, mut client, _, _) = setup();
+    let net = NetEntity::new(2, 0).unwrap();
+    let ownership = |tick: u64, owned: bool, at: u64| {
+        msg(|w| {
+            w.write_bits(u64::from(KIND_OWNERSHIP), 8).unwrap();
+            w.write_bits(tick, 64).unwrap();
+            w.write_bits(u64::from(net.to_bits()), 32).unwrap();
+            w.write_bool(owned).unwrap();
+            w.write_bits(at, 64).unwrap();
+        })
+    };
+    let mut report = ApplyReport::default();
+    for (tick, owned, at) in [(10, true, 30), (11, false, 40), (12, true, 50)] {
+        let m = ownership(tick, owned, at);
+        client.validate_event(&m).unwrap();
+        client.apply_event(&mut world, &m, &mut report).unwrap();
+    }
+    assert_eq!(report.ownership, 3);
+    assert_eq!(
+        client.owner_due.iter().copied().collect::<Vec<_>>(),
+        [(50, net)]
+    );
+}
+
+/// REPL-23 review, point 1: a late `SnapshotMsg` whose delta names a baseline still inside its
+/// own ring but older than the client's, and not the entity's newest, finds no baseline. It
+/// takes the missing-baseline path and applies nothing. Only the newest message nacks (a late
+/// one's entity comes again in newer ones), so this one asks for nothing; the same delta in the
+/// newest message asks for full state.
+#[test]
+fn a_late_delta_against_a_baseline_older_than_the_ring_applies_nothing() {
+    let (mut world, mut client, spot, _) = setup();
+    let ring = u64::from(client.ring_ticks);
+    let one = NetEntity::new(1, 0).unwrap();
+    let full = |tick: u64, index: u32, x: f32| {
+        snapshot(tick, vec![(0, vec![(index, spot_body(spot, x))])])
+    };
+    // Entity 1's states at 10 and 12, then the newest snapshot moves the ring past both.
+    feed(&mut world, &mut client, &full(10, 1, 1.0));
+    feed(&mut world, &mut client, &full(12, 1, 2.0));
+    feed(&mut world, &mut client, &full(ring + 15, 0, 9.0));
+    assert_eq!(client.history.newest_tick(one), Some(12));
+    assert!(client.history.get(one, 10).is_none());
+    let proxy = client.map.entity(one).unwrap();
+    let before = world.get::<Spot>(proxy).cloned();
+    assert!(before.as_ref().is_some_and(|s| (s.x - 2.0).abs() < 0.01));
+    // A message from tick 9 + ring, late: a delta against tick 10, inside its own ring.
+    let late = ring + 9;
+    let m = snapshot(
+        late,
+        vec![(
+            late - 10,
+            vec![(
+                1,
+                Box::new(|w: &mut BitWriter<'_>| {
+                    w.write_bool(false).unwrap();
+                    w.write_bool(false).unwrap();
+                }) as BodyFn<'_>,
+            )],
+        )],
+    );
+    let (tick, staged) = client.decode(&m).unwrap();
+    assert_eq!(staged.entities.len(), 1);
+    assert!(staged.entities[0].state.is_none(), "the body was skipped");
+    let (mut nacks, mut report) = (Vec::new(), ApplyReport::default());
+    client
+        .apply_snapshot(&mut world, tick, &staged, &mut nacks, &mut report)
+        .unwrap();
+    assert_eq!(report.missing_baseline, 1);
+    assert!(nacks.is_empty(), "a late message nacks nothing");
+    assert_eq!(world.get::<Spot>(proxy).cloned(), before, "nothing applied");
+    assert_eq!(client.history.newest_tick(one), Some(12));
+    // The same delta in the newest message: no baseline, a nack for full state.
+    let newest = ring + 16;
+    let m = snapshot(
+        newest,
+        vec![(
+            newest - 20,
+            vec![(
+                1,
+                Box::new(|w: &mut BitWriter<'_>| {
+                    w.write_bool(false).unwrap();
+                    w.write_bool(false).unwrap();
+                }) as BodyFn<'_>,
+            )],
+        )],
+    );
+    let (tick, staged) = client.decode(&m).unwrap();
+    let (mut nacks, mut report) = (Vec::new(), ApplyReport::default());
+    client
+        .apply_snapshot(&mut world, tick, &staged, &mut nacks, &mut report)
+        .unwrap();
+    assert_eq!((report.missing_baseline, nacks), (1, vec![one]));
+    assert_eq!(world.get::<Spot>(proxy).cloned(), before, "nothing applied");
+}
+
+/// REPL-23 review, N4: change events queued while a message applies are sent once it has
+/// applied, and dropped when it failed.
+#[test]
+fn a_failed_message_drops_its_change_events() {
+    let (mut world, mut client, spot, _) = setup();
+    client.notify::<Spot>().unwrap();
+    let apply = |world: &mut World, client: &mut ReplicationClient, tick: u64| {
+        let m = snapshot(tick, vec![(0, vec![(2, spot_body(spot, tick as f32))])]);
+        let (tick, staged) = client.decode(&m).unwrap();
+        let (mut nacks, mut report) = (Vec::new(), ApplyReport::default());
+        client
+            .apply_snapshot(world, tick, &staged, &mut nacks, &mut report)
+            .unwrap();
+        assert_eq!(client.notices.len(), 1, "one change queued");
+    };
+    let sent = |world: &mut World| {
+        world.run_schedule();
+        world.read_events::<crate::NetReplicated<Spot>>().len()
+    };
+    apply(&mut world, &mut client, 20);
+    client.end_message(&mut world, &Err::<(), _>(ReplicationError::NotifyClosed));
+    assert!(client.notices.is_empty());
+    assert_eq!(sent(&mut world), 0, "the failed message sent nothing");
+    apply(&mut world, &mut client, 21);
+    client.end_message(&mut world, &Ok(()));
+    assert_eq!(sent(&mut world), 1);
 }

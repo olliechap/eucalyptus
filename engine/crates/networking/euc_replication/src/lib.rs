@@ -201,8 +201,8 @@ pub use server::{
 };
 pub use sink::{ReplicationSink, SinkId, SinkRemoval, SinkValue};
 pub use state::{
-    ApplyReport, JoinStatus, NetDespawned, NetEntityMap, NetOwnership, NetSpawned, ReplicatedState,
-    SendReport,
+    ApplyReport, JoinStatus, NetDespawned, NetEntityMap, NetOwnership, NetRemoved, NetReplicated,
+    NetSpawned, ReplicatedState, SendReport,
 };
 #[cfg(feature = "tools")]
 pub use surface::ReplSurface;
@@ -290,6 +290,12 @@ pub enum ReplicationError {
     /// [`ReplicationClient::add_sink`] after the first `receive`, or past 255 sinks.
     #[error("replication sinks are added before the first receive, at most 255")]
     SinksClosed,
+    /// [`ReplicationClient::notify`] after the first `receive`.
+    #[error("replication change events are turned on before the first receive")]
+    NotifyClosed,
+    /// The component type is not in the registry.
+    #[error("component `{name}` is not registered for replication")]
+    ComponentNotRegistered { name: &'static str },
     /// A [`NetRole`] whose replication is not built yet.
     #[error("replication does not run as {0:?} yet")]
     UnsupportedRole(NetRole),

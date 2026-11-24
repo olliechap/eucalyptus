@@ -143,13 +143,34 @@ fn x_on_client(s: &Session, e: Entity) -> Option<f32> {
 /// A new entity spawned behind the held message moves for `moving` ticks, then is quiet;
 /// `events` is released after `held` ticks. Returns the client's last `x`, the server's, and
 /// the session's check that every client state existed on the server.
+///
+/// The client's heal (REPL-23) is off, so only the server's rule (REPL-33) can correct the
+/// client, and a run where the heal acted (`pruned_heals` above 0) cannot pass as the rule's.
 fn head_of_line(
     rule: bool,
     mode: SendMode,
     moving: u64,
     held: u64,
 ) -> (Option<f32>, f32, Result<(), String>) {
+    let (client, server, check, heals) = head_of_line_with(rule, false, mode, moving, held);
+    if rule {
+        assert_eq!(heals, 0, "with the rule on, the heal never acted");
+    }
+    (client, server, check)
+}
+
+/// [`head_of_line`] with the server's rule (REPL-33) and the client's heal (REPL-23) each on or
+/// off. The fourth value is the client's `pruned_heals` over the run: the times the heal asked
+/// for full state.
+fn head_of_line_with(
+    rule: bool,
+    heal: bool,
+    mode: SendMode,
+    moving: u64,
+    held: u64,
+) -> (Option<f32>, f32, Result<(), String>, u32) {
     faults::set_delivery_rule_off(!rule);
+    faults::set_pruned_heal_off(!heal);
     let mut s = session(mode);
     let a = blocker(&mut s);
     hold(&mut s, a);
@@ -160,6 +181,7 @@ fn head_of_line(
         .unwrap();
     let mut x = 1.0;
     let mut bytes = 0;
+    let mut heals = 0;
     for t in 0..held {
         // The blocker keeps moving, so snapshots keep reaching the client and its buffer ages.
         let ax = t as f32 * 0.5;
@@ -173,6 +195,7 @@ fn head_of_line(
         }
         s.step();
         bytes += s.last_send.bytes;
+        heals += pruned_heals(&s);
     }
     assert!(
         s.proxy(0, b).is_none(),
@@ -182,10 +205,20 @@ fn head_of_line(
     for _ in 0..180 {
         s.step();
         bytes += s.last_send.bytes;
+        heals += pruned_heals(&s);
     }
-    println!("rule {rule}, moving {moving}, held {held}: {bytes} bytes to the client");
+    println!(
+        "rule {rule}, heal {heal}, moving {moving}, held {held}: {bytes} bytes to the client, \
+         {heals} pruned heals"
+    );
     faults::set_delivery_rule_off(false);
-    (x_on_client(&s, b), x, s.check_all())
+    faults::set_pruned_heal_off(false);
+    (x_on_client(&s, b), x, s.check_all(), heals)
+}
+
+/// The client's `pruned_heals` in its last receive.
+fn pruned_heals(s: &Session) -> u32 {
+    s.clients[0].last.as_ref().map_or(0, |r| r.pruned_heals)
 }
 
 #[test]
@@ -202,6 +235,17 @@ fn a_spawn_acked_behind_a_held_message_is_corrected() {
 fn transport_before_tran_24(off: bool) {
     euc_transport::faults::set_handshake_seed_off(off);
     euc_transport::faults::set_ack_delay_allowance_off(off);
+}
+
+/// REPL-23's client heal (REPL-33's N5) is a defence of its own: with the server's rule off,
+/// the `Spawn` that applies behind the pruned state asks for full state, and the client
+/// catches up.
+#[test]
+fn the_client_heal_corrects_a_held_spawn_without_the_rule() {
+    let (client, server, check, heals) = head_of_line_with(false, true, SendMode::Delta, 20, 120);
+    check.unwrap();
+    assert!(same(client, server), "{client:?} against {server}");
+    assert!(heals > 0, "the heal corrected it");
 }
 
 #[test]
@@ -233,6 +277,9 @@ fn without_the_rule_a_held_spawn_leaves_the_client_behind() {
 fn a_spawn_held_at_the_front_of_events_is_corrected() {
     // The `Spawn` itself is what is held: its `BigNote` makes it too large for the path, and
     // nothing is ahead of it on `events`, so it is the channel's oldest undelivered message.
+    // The client's heal is off: the server's rule alone corrects it.
+    faults::set_pruned_heal_off(true);
+    let mut heals = 0;
     let mut s = session(SendMode::Delta);
     let a = blocker(&mut s);
     s.clients[0]
@@ -261,6 +308,7 @@ fn a_spawn_held_at_the_front_of_events_is_corrected() {
             s.server.world.insert(b, Position { x, y: 1.0 }).unwrap();
         }
         s.step();
+        heals += pruned_heals(&s);
     }
     assert!(s.proxy(0, b).is_none(), "the `Spawn` itself was held");
     let ax = x_on_client(&s, a);
@@ -269,10 +317,15 @@ fn a_spawn_held_at_the_front_of_events_is_corrected() {
         "snapshots of `a` kept arriving: {ax:?}"
     );
     release(&mut s);
-    s.run(180);
+    for _ in 0..180 {
+        s.step();
+        heals += pruned_heals(&s);
+    }
+    faults::set_pruned_heal_off(false);
     s.check_all().unwrap_or_else(|e| panic!("{e}"));
     let client = x_on_client(&s, b);
     assert!(same(client, x), "{client:?} against {x}");
+    assert_eq!(heals, 0, "the heal never acted");
 }
 
 #[test]
@@ -309,6 +362,9 @@ fn full_state_mode_is_unchanged_by_the_rule() {
 
 #[test]
 fn a_quiet_entity_gets_one_full_state_once_its_spawn_is_delivered() {
+    // The client's heal is off: the server's one full state is what corrects it.
+    faults::set_pruned_heal_off(true);
+    let mut heals = 0;
     let mut s = session(SendMode::Delta);
     let a = blocker(&mut s);
     hold(&mut s, a);
@@ -344,7 +400,9 @@ fn a_quiet_entity_gets_one_full_state_once_its_spawn_is_delivered() {
         s.step();
         full += s.last_send.full_states;
         unsettled += s.last_send.unsettled_records;
+        heals += pruned_heals(&s);
     }
+    faults::set_pruned_heal_off(false);
     assert_eq!(
         (full, unsettled),
         (1, 1),
@@ -352,6 +410,7 @@ fn a_quiet_entity_gets_one_full_state_once_its_spawn_is_delivered() {
     );
     assert!(same(x_on_client(&s, b), 3.0));
     s.check_all().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(heals, 0, "the heal never acted");
 }
 
 #[test]
