@@ -46,6 +46,7 @@ euc_asset_pipeline = { workspace = true, features = ["mesh"] }
 euc_io = { workspace = true }
 euc_renderer = { path = ".", features = ["test-scene"] }
 euc_verify = { workspace = true }
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

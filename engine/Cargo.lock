@@ -1900,6 +1900,7 @@ dependencies = [
  "euc_renderer",
  "euc_rhi",
  "euc_verify",
+ "euc_verify_harness",
  "font8x8",
  "serde",
  "serde_json",

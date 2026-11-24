@@ -2238,13 +2238,134 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-10 | todo |
+| P4 | S | REND-10, REND-34 | review |
 
 **Scope.** Split from REND-31. The module spec's precision row as written: a 1 mm checker 100 km
 from the world origin against the same checker at the origin (FLIP ≤ 0.005), and no jitter over
-0.1 px across 600 frames of camera motion with origin moves. `bench_rebase` (16M compact
-instances, the rebase's GPU time) built as a `bench_*` test and logged; its budget is checked on
-real hardware (VER-20).
+0.1 px across 600 frames of camera motion with origin moves. `bench_rebase` built as a `bench_*`
+test and logged; its budget is checked on real hardware (VER-20).
+
+**Re-scoped (after REND-34).** The outline's `bench_rebase` (16M compact instances, the rebase's
+GPU time) measured a pass that no longer exists. Since REND-34, an origin move:
+- writes one 32-byte entry per static cell, and the full instances again;
+- does nothing per compact instance, on the CPU or the GPU;
+- costs the GPU only the copy of those bytes.
+
+So the benchmark measures what a move does cost: CPU time and upload bytes for N cells and M full
+instances. The budget row's "How measured" is restated to match. The precision row is stated with REND-10's and
+REND-34's numbers (27.8 µm worst against `f64` 100 km out) and measured as written.
+
+**Goal.** The precision row is measured, gated and stated: the checker against the origin
+render, jitter over 600 frames with origin moves, and the positional error. An origin move's cost
+is a benchmark the perf gate reads.
+
+**Read first.**
+- The Built paragraphs of REND-10 and REND-34 above.
+- Module spec: Precision (D11), RENDER-D5, Testing (the precision row) and Performance budgets.
+- In `euc_renderer`: `tests/static_instances.rs`, `src/scene.rs` (`rebase`, `upload`), and `src/view.rs` (`ViewUniforms`).
+- `euc_world`'s `origin.rs`: `OriginConfig`'s defaults, a 1 km snap and a 2 km rebase distance.
+- `euc_verify_harness::bench`.
+
+**Change.**
+- `euc_renderer`:
+  - new `tests/precision.rs` and `tests/bench_rebase.rs`;
+  - `src/scene.rs`: a move rewrites the full instances' data, not their records, which do not depend on the origin;
+  - `tests/static_instances.rs`: the bytes of a move;
+  - `Cargo.toml`: `euc_verify_harness` as a dev-dependency (not checked by `layers.ron`).
+- Docs: the module spec's Testing and budget rows, its Implementation status, and `progress.md`.
+
+**API.** None public. `GpuScene::rebase` keeps its signature; the next upload after it writes
+`STATIC_CELL_STRIDE` a cell plus `FULL_INSTANCE_BYTES` a full instance (was
+`FULL_INSTANCE_BYTES + STATIC_INSTANCE_BYTES`).
+
+**Steps.**
+1. Checker. 16 by 16 compact cubes of 1 mm in two materials, seen from 17 mm at 128 pixels
+   (about 7 pixels a millimetre).
+   - The reference is the checker at the world origin, with the origin on it.
+   - The test is the same checker 100 km out, with the origin where a rule puts it.
+   - Compare them with `euc_verify::flip`.
+2. Jitter. A camera flies 6 km in 600 frames past posts beside its path, 100 km out. The origin is
+   moved by the default policy's rule.
+   - Each frame, project every post on screen twice: from the GPU's instance data (read back after
+     every move) with the frame's `f32` `ViewUniforms`, as the vertex shader does, and in `f64`.
+   - The error is the difference. The jitter is its change from one frame to the next.
+3. `bench_rebase`: moves back and forth between two grid points over 4,096 cells, 262,144 compact
+   and 16,384 full instances.
+   - Time `rebase` and the upload.
+   - Record the bytes as `bench_rebase_bytes`.
+   - `bench_rebase_cells` measures the cells alone.
+
+**Tests.**
+- `a_millimetre_checker_100_km_out_draws_what_it_draws_at_the_origin`: FLIP mean ≤ 0.005 with the
+  origin at the camera.
+- `the_checker_against_the_camera_distance_from_the_origin`: the FLIP curve from 16 m to 2 km and
+  at the policy's grid point, each under a measured limit.
+- `nothing_jitters_over_600_frames_with_origin_moves`: at least two moves; jitter ≤ 0.1 px at
+  2560×1440.
+- `an_origin_move_costs_per_cell_and_moves_nothing`: six cell entries and forty full instances'
+  data.
+- `bench_rebase` and `bench_rebase_cells`: ignored; run with `--release -- --ignored`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer` and `cargo run -p xtask -- ci`.
+
+**Review.** The benchmark measures CPU and bytes, not GPU time, and the row says so. The FLIP part
+of the row holds as written only with the origin near the camera: read the curve.
+
+**Built (review).** As above. Provisional on: REND-34 (review). Measured on lavapipe and the
+2.1 GHz container:
+- **Checker.** FLIP mean 0.0046 (p99 0.13) with the origin at the camera. Against the camera's
+  distance from the origin:
+
+  | Distance | FLIP mean |
+  |---|---|
+  | 16 m | 0.0041 |
+  | 64 m | 0.0069 |
+  | 256 m | 0.018 |
+  | 1 km | 0.024 |
+  | 2 km | 0.061 |
+  | The policy's grid point, 387 m away | 0.037 |
+
+  At 2 km the `f32` step is 0.12 mm, an eighth of a tile at 7 pixels a millimetre.
+- **Jitter.** Three origin moves in 600 frames. 191,400 post samples on screen at 2560×1440. The
+  worst error against `f64` is 0.015 px. The worst jitter is 0.014 px (the row: 0.1).
+- **Position.** As REND-10 and REND-34: 27.8 µm worst against `f64` 100 km out, and 34 µm across
+  a 1.1 km move.
+- **`bench_rebase`.** 4,096 cells, 262,144 compact and 16,384 full instances:
+  - 2.49 MB a move (3.01 MB before this WP stopped rewriting full records), none of it per
+    compact instance;
+  - median 4.4 ms (5.1 ms before);
+  - about 265 ns a full instance: two matrices from `f64` poses and 144 bytes.
+
+  `bench_rebase_cells`: 128 KB in 21 µs.
+
+Choices made:
+- **The row's FLIP part is measured with the origin at the camera**, where the renderer's own rule
+  moves it. That is the best an origin-relative `f32` scene can do. The curve is pinned, not
+  hidden.
+- **Jitter is measured on projections, not pixels.** A 0.1 px bound cannot be read from rasterised
+  edges. Projecting the GPU's own instance data with the frame's own `f32` uniforms covers
+  everything up to the rasteriser.
+- **A move leaves full instances' records alone.** They hold an index, flags, geometry and
+  material, none of which depends on the origin. Their data is written in one range.
+- **The budget row's "How measured" is restated** for CPU time over cells and full instances.
+  Its metric name and numbers (≤ 1.5 ms, 3 ms hard) are kept, so the protected baseline in
+  `verify/baselines/reference/euc_renderer.json` is unchanged.
+
+Still open:
+- **Person check (the row).** With world partition's default policy (moves at 2 km), a 1 mm
+  checker seen at 7 pixels a millimetre has a FLIP mean up to 0.061, not 0.005. Either restate
+  the row for the policy's distance, lower the client's rebase distance, or make cell entries
+  and the camera relative to each view (128 KB a view a frame for 4,096 cells; full instances
+  would follow). The jitter part holds as written.
+- **Person check (the budget).** The restated `bench_rebase` row on reference hardware (VER-20).
+  The container's 4.4 ms is over the 3 ms hard limit, almost all of it for the 16,384 full
+  instances. Writing full instances relative to their cells as well would make a move
+  per-cell only.
+- Person check: `layers.ron` is unchanged; `euc_verify_harness` is a new dev-dependency of
+  `euc_renderer` (dev-dependencies are not checked).
+- The `eucalyptus` board was not updated: its MCP server does not connect in this container.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Testing, Performance budgets).
 
