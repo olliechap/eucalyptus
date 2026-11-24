@@ -118,6 +118,21 @@ pub(crate) fn tools() -> Vec<ToolDesc> {
         )
         .input(asset_arg()),
         ToolDesc::new(
+            "asset_duplicates",
+            "Find duplicate sources",
+            "Sources in the content folder whose bytes are the same, by content hash (ADB-06): each group's kept asset (the oldest id) and its copies, sorted by the kept asset's path. Hashes come from the source-hash cache where files have not changed. Empty files are not counted.",
+            Permission::AssetRead,
+        )
+        .input(json!({
+            "type": "object",
+            "properties": {
+                "content": content_arg(),
+                "path_prefix": { "type": "string", "description": "Only groups with a source under this content-relative prefix." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 }
+            },
+            "additionalProperties": false
+        })),
+        ToolDesc::new(
             "asset_record_write",
             "Record an agent's write",
             "Records that this agent wrote the file at `path` (content-relative): hashes its bytes and appends an agent provenance entry with this run and `task`, creating the asset's record and .meta when it has none. Bytes already recorded add nothing. It never approves; a person does that on the task board.",
@@ -187,6 +202,7 @@ impl AssetSurface {
                     "entries": serde_json::to_value(&source.provenance.entries).map_err(fail)?,
                 }))
             }),
+            "asset_duplicates" => self.db(args).and_then(|mut db| duplicates(&mut db, args)),
             "asset_record_write" => self.record_write(args, ctx),
             _ => return None,
         };
@@ -444,6 +460,42 @@ fn walk(db: &AssetDb, args: Args<'_>, backwards: bool) -> Result<Value, ToolErro
     Ok(json!({ "root": root.to_string(), "nodes": nodes, "edges": edges, "truncated": truncated }))
 }
 
+/// `asset_duplicates`: groups of sources with the same bytes, read-only.
+fn duplicates(db: &mut AssetDb, args: Args<'_>) -> Result<Value, ToolError> {
+    let prefix = args.str("path_prefix").unwrap_or("");
+    let limit = args.u64("limit").unwrap_or(100).clamp(1, 500) as usize;
+    let hashed = db.refresh_source_hashes();
+    let entry = |id: AssetId| json!({ "id": id.to_string(), "path": db.display_path(id) });
+    let groups: Vec<_> = db
+        .duplicates()
+        .into_iter()
+        .filter(|g| {
+            g.ids
+                .iter()
+                .any(|id| db.display_path(*id).starts_with(prefix))
+        })
+        .collect();
+    let copies: usize = groups.iter().map(|g| g.ids.len() - 1).sum();
+    let listed: Vec<Value> = groups
+        .iter()
+        .take(limit)
+        .map(|g| {
+            json!({
+                "hash": g.hash.to_string(),
+                "kept": entry(g.ids[0]),
+                "copies": g.ids[1..].iter().map(|id| entry(*id)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "groups": listed,
+        "total_groups": groups.len(),
+        "total_copies": copies,
+        "truncated": groups.len() > limit,
+        "sources": { "hashed": hashed.hashed, "cached": hashed.cached, "missing": hashed.missing },
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,6 +641,7 @@ mod tests {
             ("asset_dependencies", one.clone()),
             ("asset_dependents", one.clone()),
             ("asset_provenance", one.clone()),
+            ("asset_duplicates", json!({})),
         ] {
             let out = call(&mut readers, tool, args).unwrap();
             assert_ne!(out, Value::Null, "{tool}");
@@ -597,6 +650,24 @@ mod tests {
             assert_eq!(snapshot(&project.0), before, "{tool} changed the project");
         }
         assert!(!content.join(euc_asset_db::CACHE_PATH).exists());
+        assert!(!content.join(euc_asset_db::SOURCE_HASH_CACHE_PATH).exists());
+
+        // The two textures are the same bytes: one group, the older id kept.
+        let found = call(&mut readers, "asset_duplicates", json!({})).unwrap();
+        assert_eq!(found["total_groups"], 1, "{found}");
+        assert_eq!(found["total_copies"], 1);
+        assert_eq!(found["sources"]["hashed"], 2);
+        let group = &found["groups"][0];
+        let paths = [&group["kept"]["path"], &group["copies"][0]["path"]];
+        assert!(paths.contains(&&json!("textures/one.png")), "{group}");
+        assert!(paths.contains(&&json!("textures/two.png")), "{group}");
+        let none = call(
+            &mut readers,
+            "asset_duplicates",
+            json!({ "path_prefix": "levels/" }),
+        )
+        .unwrap();
+        assert_eq!(none["total_groups"], 0);
     }
 
     #[test]
