@@ -12,7 +12,10 @@ use euc_agent_surface::{
 use euc_ecs::{World, WorldDesc};
 use euc_terrain::{FoliageInstances, Terrain};
 use euc_terrain_cook::forest::forest_document;
-use euc_terrain_cook::{install_document, SessionTerrain, TerrainSurface, TERRAIN_INVARIANTS};
+use euc_terrain_cook::{
+    install_document, CaptureRequest, CaptureView, DebugViewCapture, SessionTerrain,
+    TerrainSurface, TERRAIN_INVARIANTS,
+};
 use serde_json::{json, Value};
 
 /// A host that is not `euc_engine_mcp`: sessions that are a world, a tick count and a rate. A
@@ -442,7 +445,7 @@ fn every_tool_meets_the_contract_and_its_permission() {
     let host = Host::with(&["s1"]);
     let surface = TerrainSurface::new(host.clone() as Arc<dyn SessionAccess>);
     let tools = surface.tools();
-    assert_eq!(tools.len(), 16);
+    assert_eq!(tools.len(), 17);
     for tool in &tools {
         assert_eq!(check_contract(tool), vec![], "{}", tool.name);
         assert!(tool.name.starts_with("terrain_"));
@@ -491,6 +494,140 @@ fn every_tool_meets_the_contract_and_its_permission() {
         };
         assert_eq!(tool.permission, expect, "{}", tool.name);
     }
+}
+
+/// TERR-25's tools: a region erosion and an erode stroke weather the ground, are undoable and
+/// land in the history; bad parameters name their field or are refused by the document.
+#[test]
+fn erosion_weathers_the_ground_and_undoes() {
+    let (_, mut reg) = terrain(json!({ "cells_per_side": 1, "foliage": false }));
+    // A spike to erode.
+    ok(
+        &mut reg,
+        "terrain_stroke",
+        json!({ "session": "s1", "op": "raise", "samples": [[64, 40]], "radius_m": 3, "strength": 30, "falloff": 0 }),
+    );
+    let spike = height(&mut reg, 64.0, 40.0);
+    let out = ok(
+        &mut reg,
+        "terrain_erode",
+        json!({ "session": "s1", "min": [40, 16], "max": [88, 64], "erosion": "thermal", "talus_slope": 0.5, "iterations": 128 }),
+    );
+    assert_eq!(out["edit"], 2);
+    let settled = height(&mut reg, 64.0, 40.0);
+    assert!(settled < spike - 5.0, "{spike} {settled}");
+    // Nothing outside the rectangle moves.
+    let far = height(&mut reg, 20.0, 100.0);
+    let history = ok(&mut reg, "terrain_history", json!({ "session": "s1" }));
+    assert_eq!(history["undo"][1]["kind"], "erode");
+    ok(&mut reg, "terrain_undo", json!({ "session": "s1" }));
+    assert_eq!(height(&mut reg, 64.0, 40.0), spike);
+    assert_eq!(height(&mut reg, 20.0, 100.0), far);
+
+    let out = ok(
+        &mut reg,
+        "terrain_stroke",
+        json!({ "session": "s1", "op": "erode", "erosion": "hydraulic", "rain_m_per_s": 0.05, "iterations": 64, "samples": [[64, 40]], "radius_m": 20, "strength": 1 }),
+    );
+    assert!(!out["changed_cells"].as_array().unwrap().is_empty());
+    assert_ne!(height(&mut reg, 64.0, 40.0), spike);
+
+    for (args, pointer) in [
+        (
+            json!({ "session": "s1", "min": [0, 0], "max": [8, 8], "erosion": "wind" }),
+            "/erosion",
+        ),
+        (
+            json!({ "session": "s1", "min": [0, 0], "max": [8, 8], "iterations": 70000 }),
+            "/iterations",
+        ),
+        (
+            json!({ "session": "s1", "min": [0, 0], "max": [8, 8], "strength": "all" }),
+            "/strength",
+        ),
+    ] {
+        let err = call(&mut reg, "terrain_erode", args).unwrap_err();
+        assert!(err.to_string().contains(pointer), "{pointer}: {err}");
+    }
+    for args in [
+        json!({ "session": "s1", "min": [0, 0], "max": [8, 8], "iterations": 0 }),
+        json!({ "session": "s1", "min": [0, 0], "max": [8, 8], "talus_slope": 20 }),
+        json!({ "session": "s1", "min": [0, 0], "max": [8, 8], "strength": 2 }),
+    ] {
+        assert!(
+            call(&mut reg, "terrain_erode", args.clone()).is_err(),
+            "{args}"
+        );
+    }
+}
+
+/// Draws nothing: a one-pixel PNG-shaped answer, and the requests it was given.
+#[derive(Default)]
+struct StubCapture(Mutex<Vec<CaptureRequest>>);
+
+impl DebugViewCapture for StubCapture {
+    fn capture(&self, terrain: &Terrain, request: &CaptureRequest) -> Result<Vec<u8>, String> {
+        assert!(terrain.tile_count() > 0);
+        self.0.lock().unwrap().push(*request);
+        Ok(b"\x89PNG stub".to_vec())
+    }
+}
+
+/// TERR-24: with a host's capture the surface lists `terrain_capture_debug_view` under
+/// `capture`, passes the camera through and returns the host's PNG as an image.
+#[test]
+fn a_hosts_capture_draws_the_debug_views() {
+    let host = Host::with(&["s1"]);
+    let stub = Arc::new(StubCapture::default());
+    let surface = TerrainSurface::new(host.clone() as Arc<dyn SessionAccess>)
+        .with_capture(stub.clone() as Arc<dyn DebugViewCapture>);
+    let tools = surface.tools();
+    assert_eq!(tools.len(), 18);
+    let tool = tools
+        .iter()
+        .find(|t| t.name == "terrain_capture_debug_view")
+        .unwrap();
+    assert_eq!(check_contract(tool), vec![]);
+    assert_eq!(tool.permission, Permission::Capture);
+    let mut reg = Registry::new(Grants::all());
+    reg.register(surface).unwrap();
+    let args = json!({ "session": "s1", "view": "weights", "eye": [10, 200, 10], "target": [64, 70, 64], "width": 64 });
+    let err = call(&mut reg, "terrain_capture_debug_view", args.clone()).unwrap_err();
+    assert!(err.to_string().contains("terrain_setup"), "{err}");
+    ok(
+        &mut reg,
+        "terrain_setup",
+        json!({ "session": "s1", "cells_per_side": 1, "foliage": false }),
+    );
+    let out = reg
+        .call(
+            "terrain_capture_debug_view",
+            &args,
+            &CallContext::new("test"),
+        )
+        .unwrap();
+    assert_eq!(out.images.len(), 1);
+    assert_eq!(out.images[0].bytes, b"\x89PNG stub");
+    assert_eq!(out.value["view"], "weights");
+    assert_eq!(
+        (out.value["width"].as_u64(), out.value["height"].as_u64()),
+        (Some(64), Some(512))
+    );
+    let seen = stub.0.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].view, CaptureView::Weights);
+    assert_eq!(seen[0].eye.0.y, 200.0);
+    assert_eq!(seen[0].fov_y_deg, 60.0);
+    // Reading the views needs capture, not world.read.
+    let mut readers = Registry::new(Grants::only([Permission::WorldRead]));
+    readers
+        .register(
+            TerrainSurface::new(host.clone() as Arc<dyn SessionAccess>)
+                .with_capture(stub as Arc<dyn DebugViewCapture>),
+        )
+        .unwrap();
+    let err = call(&mut readers, "terrain_capture_debug_view", args).unwrap_err();
+    assert!(matches!(err, ToolError::PermissionDenied { .. }), "{err}");
 }
 
 #[test]

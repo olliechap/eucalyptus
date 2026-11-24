@@ -7,11 +7,12 @@
 use std::sync::{Arc, Mutex};
 
 use euc_env_render::{
-    cloud_history_at, cloud_jitter, cloud_sky_at, cloud_sky_direction, cloud_sky_radiance,
-    cloud_texel_coord, ground_distance_km, sky_capture_direction, AtmosphereLuts, AtmosphereSky,
-    CloudCover, CloudCoverage, CloudKind, CloudLayer, CloudLighting, CloudTwin, Clouds,
-    EnvironmentFeature, EnvironmentHandle, FogMedia, FroxelGrid, SkyInputs, SkySh, CLOUD_SKY_SIZE,
-    CLOUD_UPDATE_BLOCK, CLOUD_UPDATE_FRAMES, SKY_CAPTURE_DIRECTIONS,
+    air_in_front, cloud_density_point, cloud_history_at, cloud_jitter, cloud_sky_at,
+    cloud_sky_coord, cloud_sky_direction, cloud_sky_radiance, cloud_texel_coord,
+    cloud_update_texel_in, ground_distance_km, sky_capture_direction, AtmosphereLuts,
+    AtmosphereSky, CloudCover, CloudCoverage, CloudKind, CloudLayer, CloudLighting, CloudTwin,
+    Clouds, EnvironmentFeature, EnvironmentHandle, FogMedia, FroxelGrid, SkyInputs, SkySh,
+    CLOUD_SKY_SIZE, CLOUD_UPDATE_BLOCK, CLOUD_UPDATE_FRAMES, SKY_CAPTURE_DIRECTIONS,
 };
 use euc_lighting::{LightDesc, LightingFeature, LightingHandle, SkyLight};
 use euc_math::{DVec3, Vec3, WorldPos};
@@ -1246,6 +1247,7 @@ fn the_cloud_sky_table_matches_the_cpu_twin() {
     let view = camera(eye, at(301.0, 50.7, -200.4));
     settle_cloud_sky(&mut rig, &view);
     let table = read_cloud_sky(&rig);
+    let layer = rig.read(rig.env.cloud_layer().expect("cloud layer"), 0);
     let (shadow_frame, shadow) = rig.shadow();
     let occlusion = shadow_frame.occlusion(rig.env.cloud_shadow().expect("shadow").1);
 
@@ -1303,6 +1305,20 @@ fn the_cloud_sky_table_matches_the_cpu_twin() {
                 assert!(
                     e < 0.08,
                     "light {c} at {x},{y} ({dir:?}): {got:?} vs {want:?}"
+                );
+            }
+            // The layer (ENV-23): the clouds' part alone.
+            let (t_air, s_air) =
+                air_in_front(&luts, &lights, altitude_km, dir, sample.distance_m, 32);
+            let part = layer[(y * w + x) as usize];
+            assert_eq!(part[3], got[3], "the layer's transmittance is the table's");
+            for c in 0..3 {
+                let want = t_air[c] * sample.scattered[c] + (1.0 - sample.transmittance) * s_air[c];
+                let e = (part[c] - want).abs() / scale;
+                worst.1 = worst.1.max(e);
+                assert!(
+                    e < 0.08,
+                    "layer {c} at {x},{y} ({dir:?}): {part:?} vs {want}"
                 );
             }
             cloudy += usize::from(sample.transmittance < 0.9);
@@ -1442,7 +1458,9 @@ fn the_cloud_sky_is_marched_a_sixteenth_a_frame_and_not_while_still() {
     rig.env.set_sky_capture(true);
     rig.frame(&view);
     // The whole table the first frame.
-    assert_eq!(rig.env.cloud_sky_marches(), 16);
+    let [w, h] = CLOUD_SKY_SIZE;
+    let whole = u64::from(w * h);
+    assert_eq!(rig.env.cloud_sky_marches(), whole);
     assert!(rig.env.cloud_sky().is_some());
     settle_cloud_sky(&mut rig, &view);
     let (marches, faces) = (rig.env.cloud_sky_marches(), rig.env.sky_cube_faces());
@@ -1461,7 +1479,7 @@ fn the_cloud_sky_is_marched_a_sixteenth_a_frame_and_not_while_still() {
     for k in 1..=32u64 {
         rig.env.set_cloud_drift([k as f64 * 3.0, 0.0]);
         rig.frame(&view);
-        assert_eq!(rig.env.cloud_sky_marches(), marches + k);
+        assert_eq!(rig.env.cloud_sky_marches(), marches + k * whole / 16);
     }
     assert!(rig.env.sky_captures() > captures);
     assert!(rig.env.sky_cube_faces() >= faces + 6);
@@ -1469,4 +1487,473 @@ fn the_cloud_sky_is_marched_a_sixteenth_a_frame_and_not_while_still() {
     rig.env.set_sky_capture(false);
     rig.frame(&view);
     assert_eq!(rig.env.cloud_sky(), None);
+}
+
+// ENV-23: the flat mode.
+
+/// The direction at continuous cloudy-sky-table coordinates `g` (texel centres at whole
+/// numbers): `cloud_sky_direction` between texels.
+fn coord_dir(g: [f32; 2]) -> Vec3 {
+    let [w, h] = CLOUD_SKY_SIZE;
+    let (u, v) = ((g[0] + 0.5) / w as f32, (g[1] + 0.5) / h as f32);
+    let phi = u * std::f32::consts::TAU;
+    let a = 0.5 - v;
+    let e = a.signum() * 4.0 * a * a * std::f32::consts::FRAC_PI_2;
+    Vec3::new(e.cos() * phi.cos(), e.sin(), e.cos() * phi.sin())
+}
+
+fn flat(rig: &mut Rig) {
+    rig.set("r.env.cloud_mode", SettingValue::Text("flat".into()));
+}
+
+#[test]
+fn flat_clouds_lay_the_cached_layer_over_the_sky() {
+    let Some(mut rig) = Rig::new(false) else {
+        return;
+    };
+    rig.env.set_atmosphere(Some(sky()));
+    rig.env.set_sky_inputs(inputs(Vec3::new(-0.3, 0.8, -0.2)));
+    rig.add_box(Vec3::new(0.0, -0.5, 0.0), Vec3::new(400.0, 1.0, 400.0));
+    let view = camera(at(0.0, 3.0, 0.0), at(0.0, 3.2, -1.0));
+    rig.frame(&view);
+    let clear = rig.image();
+    flat(&mut rig);
+    rig.env.set_clouds(Some(cumulus(0.6)));
+    rig.frame(&view);
+    let image = rig.image();
+    assert_eq!(rig.env.cloud_outputs(ViewId(0)), None, "a view marched");
+    let layer = rig.read(rig.env.cloud_layer().expect("layer"), 0);
+    let (mut sky_px, mut cloudy, mut ground) = (0, 0, 0);
+    let mut worst = 0.0f32;
+    for py in 0..SIZE {
+        for px in 0..SIZE {
+            let i = (py * SIZE + px) as usize;
+            let dir = dir_at(&view, px as f32 + 0.5, py as f32 + 0.5);
+            if dir.y < -0.03 {
+                // The ground: left alone, bit for bit.
+                assert_eq!(image[i], clear[i], "ground pixel {px},{py}");
+                ground += 1;
+            } else if dir.y > 0.02 {
+                // The GPU's atan2 and asin round differently: the layer is read within a
+                // twentieth of a texel of the twin's point, so the pixel lies between the
+                // composites at those points.
+                let g = cloud_sky_coord(dir);
+                let mut lo = [f32::MAX; 3];
+                let mut hi = [f32::MIN; 3];
+                let mut t = 1.0f32;
+                for (dx, dy) in [
+                    (-0.05, -0.05),
+                    (0.05, -0.05),
+                    (-0.05, 0.05),
+                    (0.05, 0.05),
+                    (0.0, 0.0),
+                ] {
+                    let c = cloud_sky_at(&layer, coord_dir([g[0] + dx, g[1] + dy]));
+                    t = t.min(c[3]);
+                    for k in 0..3 {
+                        let v = clear[i][k] * c[3] + c[k];
+                        lo[k] = lo[k].min(v);
+                        hi[k] = hi[k].max(v);
+                    }
+                }
+                for k in 0..3 {
+                    let slack = 2e-3 * hi[k].max(1.0);
+                    let e =
+                        (lo[k] - image[i][k]).max(image[i][k] - hi[k]).max(0.0) / hi[k].max(1.0);
+                    worst = worst.max(e);
+                    assert!(
+                        image[i][k] >= lo[k] - slack && image[i][k] <= hi[k] + slack,
+                        "sky pixel {px},{py}: {:?} vs {lo:?}..{hi:?}",
+                        image[i]
+                    );
+                }
+                sky_px += 1;
+                cloudy += usize::from(t < 0.9);
+            }
+        }
+    }
+    println!(
+        "flat clouds: {sky_px} sky pixels, {cloudy} cloudy, {ground} ground; worst {worst:.5}"
+    );
+    assert!(
+        cloudy > 100 && ground > 500,
+        "{cloudy} cloudy, {ground} ground"
+    );
+    for (pass, ms) in rig.env.pass_timings(rig.r.device()) {
+        println!("{pass}: {ms:.3} ms");
+    }
+}
+
+#[test]
+fn flat_mode_refreshes_a_sixty_fourth_a_frame() {
+    let Some(mut rig) = Rig::new(false) else {
+        return;
+    };
+    rig.env.set_atmosphere(Some(sky()));
+    rig.env.set_sky_inputs(inputs(Vec3::new(0.5, 0.6, -0.3)));
+    rig.env.set_clouds(Some(cumulus(0.5)));
+    flat(&mut rig);
+    let view = camera(at(0.0, 20.0, 0.0), at(0.0, 20.5, -1.0));
+    rig.frame(&view);
+    let [w, h] = CLOUD_SKY_SIZE;
+    let whole = u64::from(w * h);
+    assert_eq!(rig.env.cloud_sky_marches(), whole);
+    // Nothing moves: nothing is marched.
+    for _ in 0..10 {
+        rig.frame(&view);
+    }
+    assert_eq!(rig.env.cloud_sky_marches(), whole);
+    // The clouds drift: a sixty-fourth a frame.
+    for k in 1..=70u64 {
+        rig.env.set_cloud_drift([k as f64 * 5.0, 0.0]);
+        rig.frame(&view);
+        assert_eq!(rig.env.cloud_sky_marches(), whole + k * whole / 64);
+    }
+    // Back to volumetric: the table goes with nothing reading it.
+    rig.set("r.env.cloud_mode", SettingValue::Text("volumetric".into()));
+    rig.frame(&view);
+    assert_eq!(rig.env.cloud_layer(), None);
+    assert!(rig.env.cloud_outputs(ViewId(0)).is_some());
+}
+
+#[test]
+fn the_flat_shadow_map_is_held_and_refreshed_in_place() {
+    let Some(mut rig) = Rig::new(false) else {
+        return;
+    };
+    rig.env.set_atmosphere(Some(sky()));
+    rig.env.set_sky_inputs(inputs(Vec3::new(0.3, 0.8, 0.4)));
+    rig.env.set_clouds(Some(cumulus(0.5)));
+    let view = camera(at(0.0, 20.0, 0.0), at(0.0, 20.0, -1.0));
+    rig.frame(&view);
+    let (frame, volumetric) = rig.shadow();
+    // The first flat frame marches the whole map: the volumetric one, bit for bit.
+    flat(&mut rig);
+    rig.frame(&view);
+    let (held, first) = rig.shadow();
+    assert_eq!(held, frame);
+    assert_eq!(first, volumetric);
+    // The clouds drift: each frame marches one texel of each 8 × 8 block, the rest is kept.
+    rig.env.set_cloud_drift([700.0, -300.0]);
+    let n = frame.size;
+    let mut last = first;
+    for step in 0..64u64 {
+        rig.frame(&view);
+        let (now, texels) = rig.shadow();
+        assert_eq!(now, held, "the frame moved");
+        let pick = cloud_update_texel_in(step, 8);
+        let mut changed = 0;
+        for j in 0..n {
+            for i in 0..n {
+                let k = (j * n + i) as usize;
+                if [i % 8, j % 8] == pick {
+                    changed += usize::from(texels[k] != last[k]);
+                } else {
+                    assert_eq!(
+                        texels[k], last[k],
+                        "step {step}: texel {i},{j} off the pick"
+                    );
+                }
+            }
+        }
+        if step == 0 {
+            assert!(changed > 50, "only {changed} texels changed");
+        }
+        last = texels;
+    }
+    // After 64 frames every texel holds this drift's march: the volumetric map, bit for bit.
+    rig.set("r.env.cloud_mode", SettingValue::Text("volumetric".into()));
+    rig.frame(&view);
+    let (_, fresh) = rig.shadow();
+    assert_eq!(last, fresh);
+    // A step of 5 km in flat mode makes a new frame.
+    flat(&mut rig);
+    rig.frame(&view);
+    rig.frame(&camera(at(5_000.0, 20.0, 0.0), at(5_000.0, 20.0, -1.0)));
+    let (moved, _) = rig.shadow();
+    assert_ne!(moved, held);
+}
+
+// ENV-25: the density view and the goldens.
+
+#[test]
+fn the_density_view_shows_the_twins_density() {
+    let Some(mut rig) = Rig::new(false) else {
+        return;
+    };
+    let sky = sky();
+    let inputs = inputs(Vec3::new(0.3, 0.7, -0.2));
+    let clouds = two_layers(0.6);
+    rig.env.set_atmosphere(Some(sky));
+    rig.env.set_sky_inputs(inputs);
+    rig.env.set_cloud_drift([321.0, 77.0]);
+    let eye = at(1_500.0, 40.0, -800.0);
+    let view = camera(eye, at(1_500.0, 40.0, -801.0));
+    // Without clouds the view is off: the frame is drawn as usual.
+    rig.frame(&view);
+    let plain = rig.image();
+    rig.set(
+        "r.env.debug_view",
+        SettingValue::Text("cloud_density".into()),
+    );
+    rig.frame(&view);
+    assert_eq!(rig.image(), plain, "the density view drew without clouds");
+    rig.env.set_clouds(Some(clouds.clone()));
+    rig.frame(&view);
+    let image = rig.image();
+    let params = sky.params_for(&inputs);
+    let mut twin = CloudTwin::new(
+        &clouds,
+        CloudCoverage::uniform(inputs.cloud_cover, 0.0),
+        [321.0, 77.0],
+        params.planet_radius_km * 1000.0,
+    );
+    let layers = clouds.used();
+    let (mut worst, mut dense) = (0.0f32, 0);
+    for py in 0..SIZE {
+        for px in 0..SIZE {
+            let (li, x, z, alt) =
+                cloud_density_point(&layers, eye, [SIZE, SIZE], px as f32 + 0.5, py as f32 + 0.5)
+                    .expect("a layer");
+            let want = twin.density(li, x, z, alt).min(1.0);
+            let got = image[(py * SIZE + px) as usize];
+            let e = (got[0] - want).abs();
+            worst = worst.max(e);
+            assert!(e < 0.02, "pixel {px},{py} (layer {li}): {got:?} vs {want}");
+            assert_eq!([got[1], got[2], got[3]], [got[0], got[0], 1.0]);
+            dense += usize::from(want > 0.1);
+        }
+    }
+    println!("density view: worst {worst:.4}, {dense} dense pixels");
+    assert!(dense > 200, "only {dense} dense pixels");
+    // Off again: the clouds draw as before.
+    rig.set("r.env.debug_view", SettingValue::Text("off".into()));
+    rig.frame(&view);
+    assert_ne!(rig.image(), image);
+}
+
+fn golden_tonemap(radiance: &[[f32; 4]], exposure: f32) -> euc_verify::image::Image {
+    let mut rgba = Vec::with_capacity(radiance.len() * 4);
+    for px in radiance {
+        for c in &px[..3] {
+            let v = 1.0 - (-c.max(0.0) * exposure * 1.5).exp();
+            let srgb = if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            rgba.push((srgb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        }
+        rgba.push(255);
+    }
+    euc_verify::image::Image::new(SIZE, SIZE, rgba).expect("image")
+}
+
+/// On a software driver, `image` against golden `name` (FLIP mean at most 0.01, ENV-03's
+/// threshold), or written with `EUC_ENV_BLESS=1`.
+fn against_golden(device: &Device, name: &str, image: &euc_verify::image::Image) {
+    if !device.info().is_software() {
+        eprintln!("{name}: not a software driver, golden skipped");
+        return;
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/goldens")
+        .join(format!("{name}.png"));
+    if std::env::var_os("EUC_ENV_BLESS").is_some() {
+        image.save_png(&path).unwrap();
+        eprintln!("{name}: wrote {}", path.display());
+        return;
+    }
+    let golden = euc_verify::image::Image::load_png(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}; bless it with EUC_ENV_BLESS=1", path.display()));
+    let result =
+        euc_verify::image::flip(&golden, image, euc_verify::image::DEFAULT_PPD, &[]).expect("flip");
+    assert!(
+        result.mean <= 0.01,
+        "{name}: FLIP mean {} against the golden (p99 {}, max {})",
+        result.mean,
+        result.p99,
+        result.max
+    );
+}
+
+fn luma(c: [f32; 4]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+fn sun_at(elevation_deg: f32, azimuth_deg: f32) -> Vec3 {
+    let (e, a) = (elevation_deg.to_radians(), azimuth_deg.to_radians());
+    Vec3::new(e.cos() * a.sin(), e.sin(), -e.cos() * a.cos())
+}
+
+/// The frame after clouds are set (every texel marched), tone-mapped about its median against
+/// golden `name`.
+fn shoot(
+    rig: &mut Rig,
+    view: &View,
+    name: &str,
+    inputs: SkyInputs,
+    clouds: Clouds,
+) -> Vec<[f32; 4]> {
+    rig.env.set_clouds(None);
+    rig.frame(view);
+    rig.env.set_sky_inputs(inputs);
+    rig.env.set_clouds(Some(clouds));
+    rig.frame(view);
+    let image = rig.image();
+    let mut lumas: Vec<f32> = image.iter().map(|p| luma(*p)).collect();
+    lumas.sort_by(f32::total_cmp);
+    let median = lumas[lumas.len() / 2];
+    against_golden(
+        rig.r.device(),
+        name,
+        &golden_tonemap(&image, 0.18 / median.max(1e-3)),
+    );
+    image
+}
+
+fn day(elevation: f32, azimuth: f32) -> SkyInputs {
+    SkyInputs {
+        to_sun: sun_at(elevation, azimuth),
+        to_moon: Vec3::new(0.3, -0.8, 0.5).normalize_or_zero(),
+        ..SkyInputs::default()
+    }
+}
+
+/// Cumulus and cirrus over a day, an overcast, a front and a moonlit night against their
+/// goldens on the software driver, with numbers that hold on any GPU.
+#[test]
+fn cloud_goldens() {
+    let Some(mut rig) = Rig::new(false) else {
+        return;
+    };
+    rig.env.set_atmosphere(Some(AtmosphereSky {
+        star_brightness: 0.0,
+        moon_angular_radius_rad: 0.02,
+        ..AtmosphereSky::default()
+    }));
+    let view = camera(at(0.0, 20.0, 0.0), at(0.0, 20.35, -1.0));
+    for (name, elevation, azimuth) in [
+        ("clouds_morning", 8.0, -50.0),
+        ("clouds_noon", 60.0, 150.0),
+        ("clouds_evening", 3.0, 20.0),
+    ] {
+        let image = shoot(
+            &mut rig,
+            &view,
+            name,
+            day(elevation, azimuth),
+            two_layers(0.5),
+        );
+        assert!(
+            image.iter().all(|p| p.iter().all(|c| c.is_finite())),
+            "{name}"
+        );
+    }
+    // An overcast: a raining stratus over the whole sky lights the frame grey.
+    let overcast = Clouds {
+        layers: vec![CloudLayer {
+            cover: CloudCover::Fixed(1.0),
+            ..CloudLayer::stratus()
+        }],
+        wind_m_s: None,
+    };
+    rig.env
+        .set_cloud_coverage(Some(CloudCoverage::uniform(1.0, 4.0)));
+    let image = shoot(
+        &mut rig,
+        &view,
+        "clouds_overcast",
+        day(40.0, 30.0),
+        overcast,
+    );
+    let upper = &image[..(SIZE * SIZE / 3) as usize];
+    let mean = |c: usize| upper.iter().map(|p| p[c]).sum::<f32>() / upper.len() as f32;
+    let blue_over_red = mean(2) / mean(0);
+    assert!(
+        (0.8..1.25).contains(&blue_over_red),
+        "the overcast is not grey: {blue_over_red}"
+    );
+    // A front: 10% cover giving way to 90% six kilometres ahead.
+    rig.env.set_cloud_coverage(Some(CloudCoverage::from_fn(
+        64,
+        1_000.0,
+        (-32_000.0, -32_000.0),
+        |_, z| if z > -6_000.0 { (0.1, 0.0) } else { (0.9, 0.0) },
+    )));
+    let front = Clouds {
+        layers: vec![CloudLayer {
+            cover: CloudCover::Weather { scale: 1.0 },
+            ..CloudLayer::cumulus()
+        }],
+        wind_m_s: None,
+    };
+    shoot(&mut rig, &view, "clouds_front", day(35.0, 120.0), front);
+    let out = rig.env.cloud_outputs(ViewId(0)).expect("outputs");
+    let march = rig.read(out.clouds, 0);
+    let w = out.size[0];
+    // Low over the horizon the rays reach the overcast beyond the front; high up they meet the
+    // clouds over the eye, where the cover is a tenth.
+    let (mut far, mut near) = ((0, 0), (0, 0));
+    for y in 0..out.size[1] {
+        for x in 0..w {
+            let d = dir_at(&view, (x as f32 + 0.5) * 4.0, (y as f32 + 0.5) * 4.0);
+            let cloudy = usize::from(march[(y * w + x) as usize][3] < 0.5);
+            if d.y > 0.03 && d.y < 0.15 {
+                far.0 += cloudy;
+                far.1 += 1;
+            } else if d.y > 0.5 {
+                near.0 += cloudy;
+                near.1 += 1;
+            }
+        }
+    }
+    let (far, near) = (
+        far.0 as f32 / far.1.max(1) as f32,
+        near.0 as f32 / near.1.max(1) as f32,
+    );
+    println!("front: {far} cloudy low, {near} high");
+    assert!(far > near + 0.3, "the front: {far} cloudy low, {near} high");
+    rig.env.set_cloud_coverage(None);
+    // A night under a three-quarter moon: dark, and the clouds lit above the sky between them.
+    let night = SkyInputs {
+        to_sun: Vec3::new(0.2, -0.7, 0.6).normalize_or_zero(),
+        to_moon: Vec3::new(-0.3, 0.6, -0.7).normalize_or_zero(),
+        moon_phase: 0.75,
+        ..SkyInputs::default()
+    };
+    let image = shoot(&mut rig, &view, "clouds_night", night, two_layers(0.5));
+    let out = rig.env.cloud_outputs(ViewId(0)).expect("outputs");
+    let march = rig.read(out.clouds, 0);
+    let w = out.size[0];
+    let (mut thick, mut clear) = (Vec::new(), Vec::new());
+    for py in 0..SIZE {
+        for px in 0..SIZE {
+            if dir_at(&view, px as f32 + 0.5, py as f32 + 0.5).y < 0.05 {
+                continue;
+            }
+            let t = march[((py / 4) * w + px / 4) as usize][3];
+            let l = luma(image[(py * SIZE + px) as usize]);
+            if t < 0.3 {
+                thick.push(l);
+            } else if t > 0.98 {
+                clear.push(l);
+            }
+        }
+    }
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+    let all = image.iter().map(|p| luma(*p)).sum::<f32>() / image.len() as f32;
+    println!(
+        "night: mean {all} nits; moonlit clouds {} nits over {} pixels, clear sky {} over {}",
+        mean(&thick),
+        thick.len(),
+        mean(&clear),
+        clear.len()
+    );
+    assert!(all < 1.0, "the night is {all} nits");
+    assert!(!thick.is_empty() && !clear.is_empty());
+    assert!(
+        mean(&thick) > mean(&clear),
+        "the moon does not light the clouds"
+    );
 }

@@ -708,6 +708,10 @@ fn fs_env_atmo(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (fog_on) {
         f = 1.0 - exp(-fog_depth(eye_y, dir.y, min(surface_m, params.extra.x)));
     }
+    if (params.extra.y > 3.5) {
+        // The cloud density view (ENV-25) draws over black.
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
     if (params.extra.y > 2.5) {
         return vec4<f32>(atmo_debug(uv), 1.0);
     }

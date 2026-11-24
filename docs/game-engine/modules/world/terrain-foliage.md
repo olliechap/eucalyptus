@@ -169,7 +169,15 @@ finest tile it touches, starting from the cook's edge-owned heights, with the re
 closed so material is kept and nothing outside changes; each sample moves by its weight (the
 strongest dab, or the region's strength) and is written to every tile that holds it. It is
 undone and redone like a stroke, deterministic in `f32`, and logged as `MTED` version 2; a log
-without erosion is still written as version 1.
+without erosion is still written as version 1. Its agent tools, `terrain_stroke` op `erode` and
+`terrain_erode`, came with TERR-24.
+
+Debug views as pictures (TERR-24, review): `euc_terrain_render::capture_debug_view` draws a
+`Terrain` offscreen with a `TerrainDebugView` (levels of detail, or the first three layer slots'
+weights) and reads the G-buffer's albedo back. The cook crate's surface takes a host's
+`DebugViewCapture` (`TerrainSurface::with_capture`) and then lists `terrain_capture_debug_view`
+(`capture` permission), which returns a PNG; `euc_engine_mcp` gives it one that draws on a
+headless device.
 
 Layers (TERR-05, done): `TerrainLayer` (a colour, a roughness, a blend contrast and the wetness
 and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
@@ -244,7 +252,7 @@ feature stops at its last range) and their baked thumbnails, colliders, the plug
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
 them from assets), compressed layer maps, the virtual texture, ground-cover meshes from cooked geometry assets and their LODs, the collider export with its
-per-quad physics materials, captured debug images (TERR-24), an agent tool for erosion, and brush kernels fast enough for the 8 ms stroke row (TERR-26 measured a 32-dab stroke at 18.5 ms). For drawing: hero-detail tiles at their own density, the drawn debug
+per-quad physics materials, captured surface and density views (only the level and weights views are drawn), and brush kernels fast enough for the 8 ms stroke row (TERR-26 measured a 32-dab stroke at 18.5 ms). For drawing: hero-detail tiles at their own density, the drawn debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
 re-cook.

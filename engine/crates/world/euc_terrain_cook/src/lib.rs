@@ -67,7 +67,10 @@ use euc_terrain::{
 use euc_world::{CellId, GridDesc};
 
 #[cfg(feature = "tools")]
-pub use agent_surface::{install_document, SessionTerrain, TerrainSurface, TERRAIN_INVARIANTS};
+pub use agent_surface::{
+    install_document, CaptureRequest, CaptureView, DebugViewCapture, SessionTerrain,
+    TerrainSurface, TERRAIN_INVARIANTS,
+};
 pub use cache::{
     source_tile_hash, SourceDir, TerrainCook, TerrainCooker, TerrainSources, TerrainStep,
     TERRAIN_FAR_SOURCE_STEP, TERRAIN_FAR_STEP, TERRAIN_FOLIAGE_STEP, TERRAIN_STEP_VERSION,
