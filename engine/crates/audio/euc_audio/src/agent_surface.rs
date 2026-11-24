@@ -56,6 +56,16 @@ impl AudioSurface {
 
     /// A project-relative file's bytes; paths cannot leave the root.
     fn read(&self, relative: &str, pointer: &str) -> Result<Vec<u8>, ToolError> {
+        self.read_limited(relative, pointer, None)
+    }
+
+    /// [`Self::read`], refusing a file over `max` bytes before reading it.
+    fn read_limited(
+        &self,
+        relative: &str,
+        pointer: &str,
+        max: Option<u64>,
+    ) -> Result<Vec<u8>, ToolError> {
         let path = Path::new(relative);
         if !path
             .components()
@@ -77,6 +87,14 @@ impl AudioSurface {
             return Err(ToolError::invalid(
                 pointer,
                 "the path leaves the project root",
+            ));
+        }
+        if let Some(max) = max
+            && fs::metadata(&real).is_ok_and(|meta| meta.len() > max)
+        {
+            return Err(ToolError::invalid(
+                pointer,
+                format!("the file is over {} MiB", max >> 20),
             ));
         }
         fs::read(&full).map_err(|e| ToolError::failed(format!("{relative}: {e}")))
@@ -253,9 +271,8 @@ impl AudioSurface {
         }
         let diff = compare_pcm(pcm(&wav), pcm(&golden));
         let peak_db = diff.peak_error_db();
-        let within = tolerance_db.map(|tol| {
-            diff.same_format && peak_db.is_none_or(|db| f64::from(db) <= tol)
-        });
+        let within = tolerance_db
+            .map(|tol| diff.same_format && peak_db.is_none_or(|db| f64::from(db) <= tol));
         let format = |w: &PcmWav| {
             json!({
                 "sample_rate": w.sample_rate,
@@ -280,20 +297,8 @@ impl AudioSurface {
         }))
     }
 
-    fn read_wav(
-        &self,
-        relative: &str,
-        pointer: &str,
-    ) -> Result<PcmWav, ToolError> {
-        if let Ok(meta) = fs::metadata(self.root.join(relative)) {
-            if meta.len() > MAX_COMPARE_BYTES {
-                return Err(ToolError::invalid(
-                    pointer,
-                    format!("the file is over {} MiB", MAX_COMPARE_BYTES >> 20),
-                ));
-            }
-        }
-        decode_wav(&self.read(relative, pointer)?)
+    fn read_wav(&self, relative: &str, pointer: &str) -> Result<PcmWav, ToolError> {
+        decode_wav(&self.read_limited(relative, pointer, Some(MAX_COMPARE_BYTES))?)
             .map_err(|e| ToolError::invalid(pointer, format!("{relative}: {e}")))
     }
 
@@ -716,7 +721,10 @@ mod tests {
             json!({ "instance": 999 }),
             json!({ "instance": hum, "fade_ms": 70000 }),
         ] {
-            assert!(call(&mut reg, "audio_stop", args.clone()).is_err(), "{args}");
+            assert!(
+                call(&mut reg, "audio_stop", args.clone()).is_err(),
+                "{args}"
+            );
         }
         assert!(call(
             &mut reg,
@@ -795,7 +803,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            (&other["match"], &other["same_format"], &other["within_tolerance"]),
+            (
+                &other["match"],
+                &other["same_format"],
+                &other["within_tolerance"]
+            ),
             (&json!(false), &json!(false), &json!(false))
         );
         assert!(call(
