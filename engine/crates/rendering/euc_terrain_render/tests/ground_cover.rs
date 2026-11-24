@@ -35,10 +35,10 @@ use euc_terrain::{
     ScatterNoise, ScatterRule, ShadowMode, SplineKind, Terrain, TerrainLayerId, TileParts,
 };
 use euc_terrain_render::{
-    GroundCoverFeature, GroundCoverHandle, GroundCoverTypeDraw, GroundCoverWind, GroundWindVolume,
-    LodConfig, TerrainDebugView, TerrainFeature, TerrainRenderConfig, GROUND_COVER_DENSITY,
-    GROUND_COVER_DISTANCE, GROUND_COVER_PASS, GROUND_COVER_SHADOW_DISTANCE, MAX_SCATTERS_PER_FRAME,
-    SCATTER_PASS,
+    GroundCoverFeature, GroundCoverHandle, GroundCoverMesh, GroundCoverShape, GroundCoverTypeDraw,
+    GroundCoverWind, GroundWindVolume, LodConfig, TerrainDebugView, TerrainFeature,
+    TerrainRenderConfig, GROUND_COVER_DENSITY, GROUND_COVER_DISTANCE, GROUND_COVER_PASS,
+    GROUND_COVER_SHADOW_DISTANCE, MAX_SCATTERS_PER_FRAME, SCATTER_PASS,
 };
 use euc_world::{CellId, GridDesc};
 
@@ -184,6 +184,7 @@ fn green_draw(height_m: f32) -> GroundCoverTypeDraw {
         stiffness_m_s: 4.0,
         cull_distance_m: 0.0,
         shadows: ShadowMode::All,
+        shape: GroundCoverShape::Tuft,
     }
 }
 
@@ -201,6 +202,18 @@ impl Rig {
         terrain: Terrain,
         rules: &[ScatterRule],
         draw: Vec<Option<GroundCoverTypeDraw>>,
+        settings: &[(&str, f64)],
+        draw_ground: bool,
+    ) -> Option<Rig> {
+        Rig::with_meshes(terrain, rules, draw, Vec::new(), settings, draw_ground)
+    }
+
+    /// [`Rig::new`] with the feature's meshes (TERR-22).
+    fn with_meshes(
+        terrain: Terrain,
+        rules: &[ScatterRule],
+        draw: Vec<Option<GroundCoverTypeDraw>>,
+        meshes: Vec<GroundCoverMesh>,
         settings: &[(&str, f64)],
         draw_ground: bool,
     ) -> Option<Rig> {
@@ -224,7 +237,10 @@ impl Rig {
             r.add_feature(Box::new(ground)).expect("terrain");
         }
         let rules = GroundCoverRules::new(42, &types(), rules).unwrap();
-        let mut feature = GroundCoverFeature::new(shared.clone(), grid(), rules, draw).unwrap();
+        let mut feature = GroundCoverFeature::new(shared.clone(), grid(), rules, draw)
+            .unwrap()
+            .with_meshes(meshes)
+            .unwrap();
         for (key, value) in settings {
             assert!(feature.apply_setting(key, &SettingValue::Float(*value)));
         }
@@ -1314,4 +1330,365 @@ fn an_alpha_cut_material_draws_and_casts_nothing() {
         .unwrap();
     assert!(!rig.shadow_texels(&main, &shadow).is_empty());
     assert!(rig.albedo().iter().filter(|p| grassy(p)).count() > 50);
+}
+
+// ---------- TERR-22: ground cover drawn as meshes ----------
+
+/// A 0.2 m pyramid on a 0.3 m square.
+fn pyramid() -> GroundCoverMesh {
+    GroundCoverMesh {
+        positions: vec![
+            [-0.15, 0.0, -0.15],
+            [0.15, 0.0, -0.15],
+            [0.15, 0.0, 0.15],
+            [-0.15, 0.0, 0.15],
+            [0.0, 0.2, 0.0],
+        ],
+        indices: vec![0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4],
+        ..GroundCoverMesh::default()
+    }
+}
+
+/// Half the side of [`plate`].
+const PLATE_HALF_M: f32 = 0.2;
+const PLATE_Y_M: f32 = 0.05;
+
+/// A flat square 0.4 m wide, 5 cm over the ground.
+fn plate() -> GroundCoverMesh {
+    let (h, y) = (PLATE_HALF_M, PLATE_Y_M);
+    GroundCoverMesh {
+        positions: vec![[-h, y, -h], [h, y, -h], [h, y, h], [-h, y, h]],
+        normals: vec![[0.0, 1.0, 0.0]; 4],
+        uv0: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        ..GroundCoverMesh::default()
+    }
+}
+
+/// Mesh `mesh` for `types()[ty]`, coloured `colour`, still in any wind.
+fn mesh_draw(ty: usize, mesh: u16, colour: [f32; 3]) -> GroundCoverTypeDraw {
+    GroundCoverTypeDraw {
+        base_colour: colour,
+        tip_colour: colour,
+        stiffness_m_s: f32::INFINITY,
+        ..GroundCoverTypeDraw::mesh(&types()[ty], mesh)
+    }
+}
+
+#[test]
+fn the_compaction_sorts_each_chunks_mesh_instances_by_type() {
+    // Grass as tufts, flowers as pyramids, trees left to the cook.
+    let rules = mixed_rules();
+    let Some(mut rig) = Rig::with_meshes(
+        hilly_terrain(),
+        &rules,
+        vec![Some(green_draw(0.5)), Some(mesh_draw(1, 0, [1.0; 3]))],
+        vec![pyramid()],
+        &[(GROUND_COVER_DISTANCE, 120.0)],
+        false,
+    ) else {
+        return;
+    };
+    let cpu_rules = GroundCoverRules::new(42, &types(), &rules).unwrap();
+    for _ in 0..24 {
+        rig.frame(&sky_view(at(64.0, 60.0, 64.0)), 0.0);
+    }
+    // What grows is unchanged: every chunk equals the CPU twin.
+    let chunks = rig.check_against_cpu(&cpu_rules);
+    assert!(chunks.len() > 20, "{} chunks", chunks.len());
+    let g = grid();
+    let (mut flowers, mut grass) = (0, 0);
+    for chunk in chunks {
+        let tile = rig.terrain().tile(chunk.cell(&g)).unwrap();
+        let mut cpu = Vec::new();
+        scatter_ground_cover(
+            &GroundCoverTile::new(tile, &g).unwrap(),
+            &cpu_rules,
+            chunk,
+            &g,
+            &mut cpu,
+        );
+        cpu.sort_unstable();
+        let want: Vec<_> = cpu
+            .iter()
+            .filter(|i| i.type_index() == 1)
+            .copied()
+            .collect();
+        grass += cpu.len() - want.len();
+        let lists = rig
+            .handle
+            .read_mesh_instances(rig.r.device(), chunk)
+            .expect("mesh lists");
+        assert_eq!(lists.len(), 1, "one mesh type");
+        assert_eq!(lists[0].0, 1);
+        assert!(
+            lists[0].1 == want,
+            "{chunk:?}: the flowers' list differs from the CPU's"
+        );
+        flowers += want.len();
+    }
+    assert!(
+        flowers > 1000 && grass > 10_000,
+        "{flowers} flowers, {grass} grass"
+    );
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+impl Rig {
+    /// The CPU scatter's instances (type, world x and z) in the nine 64 m chunks around the
+    /// origin's.
+    fn plants(&self, rules: &[ScatterRule]) -> Vec<(u16, [f64; 2])> {
+        let g = grid();
+        let rules = GroundCoverRules::new(42, &types(), rules).unwrap();
+        let mut out = Vec::new();
+        for (x, z) in [-56.0, 8.0, 72.0]
+            .into_iter()
+            .flat_map(|x| [-56.0, 8.0, 72.0].map(|z| (x, z)))
+        {
+            let chunk = GroundCoverChunk::containing(at(x, 0.0, z), &g);
+            let tile = self.terrain().tile(chunk.cell(&g)).unwrap();
+            let mut found = Vec::new();
+            scatter_ground_cover(
+                &GroundCoverTile::new(tile, &g).unwrap(),
+                &rules,
+                chunk,
+                &g,
+                &mut found,
+            );
+            let corner = chunk.min_corner(&g).0;
+            out.extend(found.iter().map(|i| {
+                let o = i.offset_m();
+                (
+                    i.type_index(),
+                    [corner.x + f64::from(o.x), corner.z + f64::from(o.z)],
+                )
+            }));
+        }
+        out
+    }
+
+    /// The world (x, z) where each pixel of `view` that `keep` accepts meets the plane
+    /// `y = PLATE_Y_M`.
+    fn pixels_on_plates(&mut self, view: &View, keep: &dyn Fn(&[u8; 4]) -> bool) -> Vec<[f64; 2]> {
+        let albedo = self.albedo();
+        let origin = self.r.scene_mut().origin();
+        let inv = view.view_proj(origin).inverse().expect("invertible");
+        let mut out = Vec::new();
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                if !keep(&albedo[(y * SIZE + x) as usize]) {
+                    continue;
+                }
+                let ndc = [
+                    (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0,
+                    1.0 - (y as f32 + 0.5) / SIZE as f32 * 2.0,
+                ];
+                let a = inv.project_point(Vec3::new(ndc[0], ndc[1], 1.0));
+                let b = inv.project_point(Vec3::new(ndc[0], ndc[1], 0.5));
+                let dir = b - a;
+                let plane = (f64::from(PLATE_Y_M) - origin.0.y) as f32;
+                let t = (plane - a.y) / dir.y;
+                let hit = a + dir * t;
+                out.push([f64::from(hit.x) + origin.0.x, f64::from(hit.z) + origin.0.z]);
+            }
+        }
+        out
+    }
+}
+
+/// Looking straight down at the origin from 8 m.
+fn plate_view() -> View {
+    View::perspective(ViewId(0), at(0.0, 8.0, 0.0), 1.2, SIZE, SIZE).looking_at(at(0.0, 0.0, 0.01))
+}
+
+/// The nearest plant of `ty` to `p`, in metres.
+fn nearest(plants: &[(u16, [f64; 2])], ty: u16, p: [f64; 2]) -> f64 {
+    plants
+        .iter()
+        .filter(|(t, _)| *t == ty)
+        .map(|(_, q)| (q[0] - p[0]).hypot(q[1] - p[1]))
+        .fold(f64::MAX, f64::min)
+}
+
+/// A pixel on a plate lies within its half-diagonal (0.28 m, 0.34 m at type 0's largest scale
+/// of 1.2) and a pixel's width (9 cm at 8 m) of the plant.
+const ON_PLATE_M: f64 = 0.45;
+
+#[test]
+fn mesh_ground_cover_draws_where_the_scatter_put_it() {
+    let rules = [ScatterRule::new(1, 0.4, 17)];
+    let Some(mut rig) = Rig::with_meshes(
+        flat_terrain(),
+        &rules,
+        vec![None, Some(mesh_draw(1, 0, [1.0, 0.0, 0.0]))],
+        vec![plate()],
+        &[(GROUND_COVER_DISTANCE, 40.0)],
+        false,
+    ) else {
+        return;
+    };
+    let view = plate_view();
+    for _ in 0..10 {
+        rig.frame(&view, 0.0);
+    }
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+    assert!(rig.counter("ground_cover.mesh_drawn") > 0);
+    let plants = rig.plants(&rules);
+    let red = rig.pixels_on_plates(&view, &|p: &[u8; 4]| is_red(p));
+    assert!(red.len() > 300, "{} red pixels", red.len());
+    for p in &red {
+        let d = nearest(&plants, 1, *p);
+        assert!(d < ON_PLATE_M, "{p:?} is {d} m from every plate");
+    }
+    // Every plate well inside the view covers pixels at its centre.
+    let seen: Vec<[f64; 2]> = plants
+        .iter()
+        .filter(|(_, q)| q[0].abs() < 4.0 && q[1].abs() < 4.0)
+        .map(|(_, q)| *q)
+        .collect();
+    assert!(seen.len() > 10, "{} plates in view", seen.len());
+    let drawn = seen
+        .iter()
+        .filter(|q| red.iter().any(|p| (p[0] - q[0]).hypot(p[1] - q[1]) < 0.12))
+        .count();
+    assert!(
+        drawn * 100 >= seen.len() * 95,
+        "{drawn} of {} plates drawn",
+        seen.len()
+    );
+}
+
+fn is_blue(p: &[u8; 4]) -> bool {
+    p[2] > 200 && p[0] < 30 && p[1] < 30
+}
+
+fn is_white(p: &[u8; 4]) -> bool {
+    p[0] > 180 && p[1] > 180 && p[2] > 180
+}
+
+#[test]
+fn each_mesh_type_draws_with_its_own_material() {
+    let rules = [ScatterRule::new(0, 0.3, 21), ScatterRule::new(1, 0.3, 22)];
+    let Some(mut rig) = Rig::with_meshes(
+        flat_terrain(),
+        &rules,
+        vec![
+            Some(mesh_draw(0, 0, [1.0; 3])),
+            Some(mesh_draw(1, 0, [1.0; 3])),
+        ],
+        vec![plate()],
+        &[(GROUND_COVER_DISTANCE, 40.0)],
+        false,
+    ) else {
+        return;
+    };
+    let view = plate_view();
+    let plants = rig.plants(&rules);
+    let on = |rig: &mut Rig, keep: &dyn Fn(&[u8; 4]) -> bool, ty: u16| -> usize {
+        rig.frame(&view, 0.0);
+        let pixels = rig.pixels_on_plates(&view, keep);
+        for p in &pixels {
+            assert!(
+                nearest(&plants, ty, *p) < ON_PLATE_M,
+                "{p:?} is off type {ty}'s plates"
+            );
+        }
+        pixels.len()
+    };
+    for _ in 0..10 {
+        rig.frame(&view, 0.0);
+    }
+    // standard.foliage: white plates of both types.
+    let white = rig.pixels_on_plates(&view, &is_white).len();
+    assert!(white > 300, "{white} white pixels");
+    let red = rig.instance(
+        flat_colour_material("plate.flat", [1.0, 0.0, 0.0, 1.0]),
+        "plate.red",
+        &[],
+    );
+    let blue = rig.instance(
+        flat_colour_material("plate.flat", [1.0, 0.0, 0.0, 1.0]),
+        "plate.blue",
+        &[("colour", ParameterValue::Vec4([0.0, 0.0, 1.0, 1.0]))],
+    );
+    rig.handle.set_type_material(0, Some(red));
+    rig.handle.set_type_material(1, Some(blue));
+    assert_eq!(rig.handle.type_material(1), Some(blue));
+    let reds = on(&mut rig, &is_red, 0);
+    let blues = on(&mut rig, &is_blue, 1);
+    assert!(reds > 100 && blues > 100, "{reds} red, {blues} blue pixels");
+    // Cleared: type 1 falls back to the ground cover's material, standard.foliage here...
+    rig.handle.set_type_material(1, None);
+    assert_eq!(on(&mut rig, &is_blue, 1), 0);
+    assert!(on(&mut rig, &is_white, 1) > 100);
+    assert_eq!(on(&mut rig, &is_red, 0), reds);
+    // ...or the one the handle names.
+    rig.handle.set_material(Some(blue));
+    assert_eq!(on(&mut rig, &is_blue, 1), blues);
+    assert_eq!(on(&mut rig, &is_red, 0), reds);
+    assert_eq!(rig.counter("ground_cover.fallback"), 0);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn mesh_ground_cover_casts_shadows_by_its_shadow_mode() {
+    let rules = [ScatterRule::new(1, 1.0, 13)];
+    let caster_mesh = |shadows| {
+        Some(GroundCoverTypeDraw {
+            shadows,
+            ..mesh_draw(1, 0, [1.0; 3])
+        })
+    };
+    let Some(mut rig) = Rig::with_meshes(
+        flat_terrain(),
+        &rules,
+        vec![None, caster_mesh(ShadowMode::All)],
+        vec![pyramid()],
+        &[(GROUND_COVER_DISTANCE, 40.0)],
+        false,
+    ) else {
+        return;
+    };
+    let (main, shadow) = (caster_view(), shadow_view());
+    let texels = rig.shadow_texels(&main, &shadow);
+    let origin = rig.r.scene_mut().origin();
+    let roots: Vec<[f64; 2]> = rig.plants(&rules).into_iter().map(|(_, q)| q).collect();
+    let shades = shades(&shadow, origin, &roots);
+    assert!(rig.counter("ground_cover.shadow_drawn") > 0);
+    // Every covered texel is on some pyramid (0.2 m tall, 0.21 m from its axis).
+    assert!(texels.len() > 300, "{} covered texels", texels.len());
+    for p in &texels {
+        let near = shades
+            .iter()
+            .map(|s| to_segment(*p, s.root, s.top))
+            .fold(f32::MAX, f32::min);
+        assert!(near < 0.3, "{p:?} is {near} m from every pyramid's shadow");
+    }
+    // Every pyramid well inside the view casts at its root.
+    let seen: Vec<&Shade> = shades.iter().filter(|s| inside(s, 1.0)).collect();
+    assert!(seen.len() > 100, "{} pyramids in view", seen.len());
+    let cast = seen
+        .iter()
+        .filter(|s| texels.iter().any(|p| dist2(*p, s.root) < ROOT_REACH_M))
+        .count();
+    assert!(
+        cast * 100 >= seen.len() * 95,
+        "{cast} of {} pyramids cast",
+        seen.len()
+    );
+
+    // A mesh type that casts no shadow draws nothing into shadow views, but is drawn.
+    let Some(mut none) = Rig::with_meshes(
+        flat_terrain(),
+        &rules,
+        vec![None, caster_mesh(ShadowMode::None)],
+        vec![pyramid()],
+        &[(GROUND_COVER_DISTANCE, 40.0)],
+        false,
+    ) else {
+        return;
+    };
+    assert!(none.shadow_texels(&main, &shadow).is_empty());
+    assert_eq!(none.counter("ground_cover.shadow_drawn"), 0);
+    assert!(none.counter("ground_cover.mesh_drawn") > 0);
 }
