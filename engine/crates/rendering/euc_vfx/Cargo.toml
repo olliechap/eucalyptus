@@ -39,6 +39,9 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# An effect on an animated socket follower (ANIM-19). Test only: euc_vfx follows the follower's
+# `WorldTransform` and has no animation edge.
+euc_animation = { workspace = true }
 # The sun's cascades for the lit particle tests (VFX-07).
 euc_lighting = { workspace = true }
 # Counts allocations for the `sync_ecs` test (VFX-05).

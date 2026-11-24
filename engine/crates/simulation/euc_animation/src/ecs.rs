@@ -100,6 +100,9 @@ pub struct AnimStats {
     pub interpolated: u32,
     /// Graphs swapped by an [`AnimGraphReload`] this tick.
     pub hot_reloads: u32,
+    /// Socket followers `anim.sockets` could not place this tick (they keep their last
+    /// transform; [`crate::SocketFollower`]).
+    pub socket_errors: u32,
 }
 
 impl Resource for AnimStats {}
@@ -131,6 +134,15 @@ impl AnimationPlugin {
                 writes: &[ANIM_ACCESS],
             },
             evaluate_system,
+        );
+        world.add_system_after(
+            EVALUATE,
+            SystemDesc {
+                name: crate::socket::SOCKETS,
+                reads: &[PHYSICS_ACCESS],
+                writes: &[ANIM_ACCESS, TRANSFORM_ACCESS],
+            },
+            crate::socket::sockets_system,
         );
         world.add_scheduled_system(
             ScheduleLabel::Extract,

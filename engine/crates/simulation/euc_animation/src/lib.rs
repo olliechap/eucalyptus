@@ -60,6 +60,7 @@ mod ragdoll;
 mod rig;
 mod settings;
 mod skeleton;
+mod socket;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::AnimSurface;
@@ -106,6 +107,7 @@ pub use ragdoll::{
 pub use rig::{HumanoidMap, Retarget, SkeletonRig, Socket, SocketDecl, HUMANOID_SLOTS};
 pub use settings::{AnimConfig, SETTING_KEYS};
 pub use skeleton::{Skeleton, MAX_JOINTS};
+pub use socket::{SocketAttach, SocketFollower, SOCKETS};
 
 /// A scalar keyframe curve with linear sampling (phase 1).
 #[derive(Clone, Debug)]

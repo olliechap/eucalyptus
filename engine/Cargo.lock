@@ -2320,6 +2320,7 @@ name = "euc_vfx"
 version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
+ "euc_animation",
  "euc_asset_pipeline",
  "euc_audio_types",
  "euc_ecs",
