@@ -1293,21 +1293,179 @@ optional setting on, a native TAA view creates no `post.taa_lock`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | POST-05 | todo |
+| P4 | L | POST-05 | doing |
 
-**Scope.** Invariant 4: DRS never reallocates render targets at runtime. Split from POST-05,
-which changes the render size per frame through the renderer's render-scale hook, so graph
-textures and render-size history pairs are taken at each new size. Allocate a view's
-render-size targets at its largest scale and draw into a viewport of the current size: the
-renderer's view uniforms carry the viewport, the graph's texture descriptors stay at the
-largest size, and every feature that samples a render-size texture by UV (lighting, its
-denoiser, culling's HZB, VFX, post's TAA inputs) scales by the viewport. Render-size histories
-then survive a scale change, reprojected by the ratio. Touches the renderer and every scene
-feature, so it is its own WP. Gate: a DRS run through every scale step creates no texture after
-the first (`ResourcePool::created` flat) and keeps every history valid.
+**Goal.** Invariant 4: a dynamic-resolution scale change allocates nothing. Today (POST-05) each
+1/32 step takes graph textures of the new size from the pool, rebuilds the fog and cloud views,
+and restarts every render-size history (lighting's denoiser, culling's HZB, fog, clouds). Here a
+view's render-size targets are allocated once at the largest size its scale can take (its
+*allocation size*), the frame draws into the top-left rectangle of the current render size, and
+every render-size history survives a step, read back through the previous frame's rectangle. A
+scripted sweep through every scale step creates no texture or buffer after the first pass, and
+a frame drawn at a given scale is the same whether the scale was reached by the sweep or set
+directly.
 
-**Spec.** Dynamic resolution ("render targets are allocated at max size; scale changes only
-viewport"); renderer spec `Viewport`; invariant 4.
+**Read first.**
+- Module spec: [Dynamic resolution](../../modules/rendering/post-upscaling.md#dynamic-resolution)
+  ("render targets are allocated at max size; scale changes only viewport"), invariant 4.
+- Renderer spec: `View` (`viewport: Viewport`, a pixel rect within the target and render scale),
+  the render graph and transient pool.
+- POST-05's Built notes and decision "Render targets are reallocated on a size change"; POST-06
+  (`Upscaler`, `UpscaleInputs::render_size`).
+- `euc_renderer`: `View`, `ViewUniforms`, `VIEW_WGSL`, `Renderer::render` (render scale,
+  previous cameras), `graph.rs` (`GraphTextureDesc`, `ResourcePool`, history pairs,
+  `PassContext::begin_render_pass`), `visbuffer.rs` (tile counts), `deferred.rs`.
+- Every feature that creates or samples a render-size texture: `euc_lighting` (`feature.rs`,
+  `denoise.rs`, `reflections.rs`, the SSGI, SSR and temporal shaders, the cluster grid),
+  `euc_geometry` (`culling.rs` HZB, `meshlet.rs`, `impostor.rs`), `euc_env_render` (fog grid and
+  history, cloud views and history), `euc_vfx` (particle collision, smoke), `euc_materials`
+  (decals, forward scene depth, post-material depth), `euc_post` (histogram, TAA before a
+  spatial plugin, bilinear upscale, depth of field and motion blur depth reads).
+
+**What each feature assumed** (found when this WP was expanded).
+- **The graph and pool.** Textures, alias slots and history pairs are keyed by their desc, so a
+  new size is a new texture; a history pair whose desc changes is destroyed and restarts.
+  Render passes take wgpu's default viewport, the whole attachment.
+- **Shaders.** Nearly every render-size read is a `textureLoad` at pixel coordinates from
+  `@builtin(position)` or `u_view.viewport`, which stays right inside a larger texture. The
+  exceptions turn `textureDimensions` of a render-size texture into a size or a UV: post's
+  histogram and its depth-of-field and motion-blur depth reads, VFX particle collision and the
+  smoke composite, materials' decal, forward scene depth and post-material depth reads,
+  culling's HZB reduce and test clamp, and the visibility buffer's tile count. Post's bilinear
+  upscale samples the scene by UV. A few edge reads in lighting (SSGI march, SSGI history,
+  contact shadows) relied on an out-of-bounds load returning 0.
+- **Histories.** Lighting's SSGI, SSR and temporal passes, fog and clouds reproject a previous
+  UV with this frame's `u_view.viewport`; culling's HZB test uses this frame's size and mips
+  for last frame's pyramid. Each was right only because a size change restarted the history.
+- **Grids.** The fog froxel grid (16 render pixels a tile), lighting's cluster grid and forward
+  volume, and the cloud targets (1/div of the render size) are sized from the render size, so a
+  step that crosses a tile rebuilds them.
+- **TAA and upscalers.** Post's TAA at the output size and its history survive already; TAA
+  before a spatial plugin keeps its history at the render size. FSR's EASU reads its input by
+  pixel coordinates with an explicit render size; TAAU likewise.
+
+**Change.**
+- `euc_renderer`: `View::alloc_width`/`alloc_height` and `View::alloc_size`, `View::render_desc`;
+  `RenderFeature::max_render_scale`; the renderer sets each view's allocation size from it;
+  `GraphTextureDesc::viewport` (the drawn rectangle, not part of the pool key, the alias slot or
+  the history key); render passes set viewport and scissor to their attachments' rectangle;
+  `ViewUniforms` grows to 544 bytes with `alloc` and `prev_viewport`; `VIEW_WGSL` declares them;
+  the visibility buffer's tiles count the render size; `ResourcePool::buffers_created`.
+- `euc_rhi`: `RhiMemoryReport::textures_created` and `buffers_created` (monotonic counts).
+- Every feature above: render-size descs through `View::render_desc`, grids from the allocation
+  size, `textureDimensions` of render-size textures replaced by `u_view.viewport`, and histories
+  reprojected through `u_view.prev_viewport`.
+- `euc_post`: `max_render_scale` answers DRS's upper bound (within the upscaler's caps) while
+  DRS is on; the fixed `r.post.scale` keeps allocating at its own size, as before.
+
+**Decisions made here** (delegated; none marks an Open section Decided).
+- **The allocation size is the largest scale the view can take, not the output size.** While
+  DRS is on it is `scaled_size(output, drs_max_scale)` (within the upscaler's caps), so a game
+  that caps DRS at 85% does not pay for native targets. With DRS off the allocation size is the
+  render size, and every desc, uniform and pass is what it was: no change to frames that do not
+  use DRS, and a DRS view at its top scale draws exactly what a native view draws.
+- **The rectangle rides on the desc.** `GraphTextureDesc::viewport` says which top-left
+  rectangle of a texture this frame draws; it is `None` unless the allocation is larger than the
+  rectangle. The pool, aliasing and history pairs key on the desc without it, so a step reuses
+  the same textures. A render pass whose attachments carry a rectangle gets viewport and scissor
+  to it (attachments of one pass must agree). Features say which textures are render-size by
+  creating them through `View::render_desc`, rather than the graph guessing from sizes: an
+  output-size target can have the same size as an allocation.
+- **Two vec4s in the view uniforms** rather than spare lanes: `alloc` = (allocation width and
+  height, render over allocation per axis) for UV reads of render-size textures, and
+  `prev_viewport` = (last frame's render width and height and their reciprocals) for history
+  reads. The block grows from 512 to 544 bytes and lighting's per-view slot stride follows it.
+  **This edits `VIEW_WGSL`, so every material module hash and PSO key changes; cooked PSO
+  payloads must be cooked again.**
+- **Histories stay valid across a step and read through the previous rectangle.** A history
+  pair now survives a step (its physical desc is unchanged); every reader reprojects a previous
+  UV with `u_view.prev_viewport` and clamps to that rectangle. The HZB keeps the size and mip
+  count it was built at, and the first cull pass tests against those.
+- **Grids are sized from the allocation size.** The fog froxel grid, lighting's cluster grid and
+  forward volume, and the cloud targets keep their tile in render pixels and cover the
+  allocation; columns past the render rectangle clamp to its edge and cost a little, and nothing
+  is rebuilt on a step. The alternative, fractional tiles that keep the grid in screen UV, would
+  change the froxel layout every renderer and VFX shader shares and is not needed for the gate.
+- **Captures crop** render-size stages to the render rectangle.
+
+**API.**
+```rust
+// euc_renderer
+pub struct View { /* … */ pub alloc_width: u32, pub alloc_height: u32 }
+impl View {
+    pub fn alloc_size(&self) -> [u32; 2];
+    /// A render-size texture: allocated at `alloc_size`, drawn in `[0, width) × [0, height)`.
+    pub fn render_desc(&self, format: Format) -> GraphTextureDesc;
+}
+pub struct GraphTextureDesc { /* … */ pub viewport: Option<[u32; 2]> }
+impl GraphTextureDesc {
+    pub fn with_viewport(self, viewport: [u32; 2]) -> Self;
+    /// The drawn size: `viewport`, or the whole texture.
+    pub fn drawn_size(&self) -> [u32; 2];
+    /// The desc without its rectangle: what the pool allocates.
+    pub fn physical(&self) -> Self;
+}
+pub trait RenderFeature { /* … */
+    fn max_render_scale(&mut self, view: &View, frame: u64) -> Option<f32> { None }
+}
+pub struct ViewUniforms { /* … */ pub alloc: [f32; 4], pub prev_viewport: [f32; 4] }
+impl ResourcePool { pub fn buffers_created(&self) -> u64; }
+
+// euc_rhi
+pub struct RhiMemoryReport { /* … */ pub textures_created: u64, pub buffers_created: u64 }
+```
+
+**Steps.**
+1. `euc_rhi` counters; `GraphTextureDesc::viewport` with the pool, aliasing and history keyed on
+   `physical`; viewport and scissor in `begin_render_pass`.
+2. `View` allocation size, `max_render_scale`, the uniforms and `VIEW_WGSL`; previous render
+   sizes kept with the previous cameras.
+3. The renderer's own passes (deferred, visibility buffer, translucency) on `render_desc`.
+4. Each feature in turn: lighting, geometry, materials, environment, VFX, post.
+5. Post's `max_render_scale`; tests; docs.
+
+**Tests.**
+- `euc_renderer`: `a_render_desc_draws_a_rectangle_of_its_allocation` (graph unit test: pool,
+  alias slot and history keyed without the rectangle); `uniforms_carry_the_allocation_and_the_previous_viewport`
+  (544 bytes); in `tests/deferred.rs`, `a_scale_sweep_allocates_nothing_after_the_first_pass`
+  (a feature that answers `max_render_scale` and steps `render_scale` through every 1/32 step
+  down and up twice: `ResourcePool::created`, `buffers_created` and the device's
+  `textures_created`/`buffers_created` flat after the first pass) and
+  `a_scale_reached_by_a_sweep_draws_what_it_draws_when_set` (the output after the sweep equals
+  a fresh renderer drawn at that scale).
+- `euc_post/tests/gpu.rs`, with DRS driven by a scripted scale:
+  - `dynamic_resolution_sweeps_without_allocating` (the full post stack with TAA; device and
+    pool counts flat after the first pass; no validation errors; TAA history valid every frame
+    after the first);
+  - `dynamic_resolution_at_full_scale_draws_what_native_draws` (kept: texel for texel);
+  - `a_drs_frame_is_the_same_reached_by_a_sweep_or_set` (TAA off so no history: the frame at a
+    scale after the sweep equals the frame at that scale set from the start);
+  - `bilinear_upscale_reads_only_the_render_rectangle` (garbage outside the rectangle does not
+    reach the output).
+- The client's lit scene (lighting, fog, clouds, VFX smoke, HZB culling) swept through every
+  step: no allocation after the first pass and no validation errors (`euc_post` dev-dependency
+  test or the feature crates' own GPU tests, whichever reaches all of them).
+- Existing tests unchanged, except `STANDARD_OPAQUE_HASH` and lighting's slot stride.
+
+**Settings.** None new. `r.post.drs_max_scale` now also sets the allocation size (its
+description says so).
+
+**Done when.**
+- `cargo test -p euc_renderer -p euc_post --features euc_post/tools`
+- `cargo test -p euc_lighting -p euc_geometry -p euc_materials -p euc_env_render -p euc_vfx`
+- `cargo run -p xtask -- check-settings`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- With DRS off nothing changes: every desc has no rectangle, the allocation size is the render
+  size, and the uniforms' new lanes equal the old size.
+- No feature reads `textureDimensions` of a render-size texture for a size or a UV.
+- Every history reader uses the previous rectangle; none relies on a size change resetting it.
+- The PR says loudly that every material module hash changes.
+
+**Follow-ups (named, not in this WP).**
+- Limit the fog, cluster and cloud dispatches to the columns the render rectangle covers.
+- Per-view allocation sizes when several views render scaled with different budgets.
 
 ### POST-19 Temporal FSR (FSR 2/3) as an upscaler plugin
 
