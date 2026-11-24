@@ -8,7 +8,14 @@ use crate::util::*;
 fn instance() -> Option<Instance> {
     match Instance::new(&InstanceDesc::default()) {
         Ok(instance) if !instance.adapters().is_empty() => Some(instance),
-        Ok(_) | Err(RhiError::NoAdapter) => None,
+        // No adapter skips, unless EUC_REQUIRE_GPU=1 (VER-21).
+        Ok(_) | Err(RhiError::NoAdapter) => {
+            assert!(
+                !gpu_required(),
+                "{REQUIRE_GPU_VAR}=1 but this machine has no GPU adapter"
+            );
+            None
+        }
         Err(err) => panic!("instance: {err}"),
     }
 }

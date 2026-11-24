@@ -175,7 +175,7 @@ fn max_difference(a: &[u8], b: &[u8], channels: usize) -> u8 {
 
 #[test]
 fn bc7_samples_like_the_cpu_decode() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let bc7 = cooked(TextureUsage::Linear, Compression::Block, 16);
@@ -208,7 +208,7 @@ fn bc7_samples_like_the_cpu_decode() {
 
 #[test]
 fn uncompressed_and_partial_block_textures_upload() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     // RGBA8 goes as it is.
@@ -264,7 +264,7 @@ fn cpu_decode(texture: &CookedTexture) -> Vec<f32> {
 /// as RGBA16F).
 #[test]
 fn bc6h_samples_like_the_cpu_decode() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let side = 16u32;
@@ -304,7 +304,7 @@ fn bc6h_samples_like_the_cpu_decode() {
 /// anchor of 7, samples on the GPU exactly as the CPU decodes it.
 #[test]
 fn bc6h_every_index_matches_the_gpu() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (mut value, mut at) = (0u128, 0u32);

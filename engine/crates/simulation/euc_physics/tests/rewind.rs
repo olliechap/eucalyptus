@@ -995,12 +995,16 @@ fn removed_cover_counts_in_memory() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rewind_record_16() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     record_bench("euc_physics::bench_rewind_record_16", 32);
 }
 
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rewind_record_16_off() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     record_bench("euc_physics::bench_rewind_record_16_off", 0);
 }
 
@@ -1022,6 +1026,8 @@ fn record_bench(name: &str, rewind_ticks: u16) {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rewind_rays_16() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     rays_16_bench("euc_physics::bench_rewind_rays_16", 0);
 }
 
@@ -1030,6 +1036,8 @@ fn bench_rewind_rays_16() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rewind_rays_16_changed_statics() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     rays_16_bench("euc_physics::bench_rewind_rays_16_changed_statics", 8);
 }
 
@@ -1085,6 +1093,8 @@ fn rays_16_bench(name: &str, walls: usize) {
         std::hint::black_box(hits);
         // The first run warms up.
         if sample > 0 {
+            // A wall-time measurement of the rewind work, outside the simulation.
+            #[allow(clippy::disallowed_methods)]
             samples.push(started.elapsed().as_secs_f64() * 1000.0);
         }
     }
@@ -1096,6 +1106,8 @@ fn rays_16_bench(name: &str, walls: usize) {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rewind_view_320() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let jobs = JobSystem::new(0);
     let (mut w, bodies) = crowd(16, 20);
     for _ in 0..40 {
@@ -1115,6 +1127,8 @@ fn bench_rewind_view_320() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rewind_interval_320() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let jobs = JobSystem::new(0);
     let (mut w, bodies) = crowd(16, 20);
     for _ in 0..40 {
@@ -1130,6 +1144,8 @@ fn bench_rewind_interval_320() {
         #[allow(clippy::disallowed_methods)]
         let started = std::time::Instant::now();
         let view = rewind.view_at(&live, t).unwrap();
+        // The same measurement.
+        #[allow(clippy::disallowed_methods)]
         let elapsed = started.elapsed().as_secs_f64() * 1e6;
         std::hint::black_box(view.collider_count());
         if sample > 0 {
@@ -1144,6 +1160,8 @@ fn bench_rewind_interval_320() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rewind_rays() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     rays_bench("euc_physics::bench_rewind_rays", 4);
 }
 
@@ -1151,6 +1169,8 @@ fn bench_rewind_rays() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rewind_rays_serial() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     rays_bench("euc_physics::bench_rewind_rays_serial", 0);
 }
 

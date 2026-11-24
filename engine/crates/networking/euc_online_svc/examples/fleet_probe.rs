@@ -64,7 +64,10 @@ fn run() -> Result<(), String> {
         "allocate" => {
             let mut id = [0u8; 16];
             let mut key = [0u8; JOIN_KEY_BYTES];
+            // A probe's session id and join key are real randomness; there is no tick here.
+            #[allow(clippy::disallowed_methods)]
             getrandom::fill(&mut id).map_err(|e| e.to_string())?;
+            #[allow(clippy::disallowed_methods)]
             getrandom::fill(&mut key).map_err(|e| e.to_string())?;
             let session = SessionId(u128::from_be_bytes(id));
             let join_key = SessionJoinKey::from_bytes(JOIN_KEY_ID, session, key);

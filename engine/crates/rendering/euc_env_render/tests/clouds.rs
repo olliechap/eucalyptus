@@ -102,7 +102,7 @@ struct Rig {
 
 impl Rig {
     fn new(lighting: bool) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let mut env = EnvironmentFeature::new();
         let handle = env.handle();

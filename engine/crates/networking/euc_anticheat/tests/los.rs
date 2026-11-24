@@ -530,6 +530,8 @@ fn line_of_sight_cost_on_the_p3_row() {
         #[allow(clippy::disallowed_methods)]
         let start = std::time::Instant::now();
         sampler.inspect(&ctx, &mut out);
+        // The same wall-time measurement.
+        #[allow(clippy::disallowed_methods)]
         times.push(start.elapsed().as_secs_f64() * 1000.0);
         f.world.run_label(ScheduleLabel::Frame);
     }

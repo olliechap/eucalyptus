@@ -3567,7 +3567,7 @@ mod tests {
     fn the_feature_applies_every_settings_key_and_the_debug_view() {
         assert_eq!(&FEATURE_SETTINGS[..SETTING_KEYS.len()], SETTING_KEYS);
         assert_eq!(FEATURE_SETTINGS.last(), Some(&DEBUG_VIEW));
-        let Ok(device) = euc_rhi::Device::headless() else {
+        let Some(device) = euc_rhi::Device::headless_for_test() else {
             return;
         };
         let runtime = MaterialRuntime::new(&device, euc_materials::MaterialSettings::default())

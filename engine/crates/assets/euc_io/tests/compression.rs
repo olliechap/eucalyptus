@@ -630,6 +630,8 @@ fn bench_io_decode(name: &str, jobs: bool) {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_zstd_parallel() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     bench_io_decode(
         concat!(env!("CARGO_PKG_NAME"), "::bench_zstd_parallel"),
         true,
@@ -640,6 +642,8 @@ fn bench_zstd_parallel() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_zstd_io_thread() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     bench_io_decode(
         concat!(env!("CARGO_PKG_NAME"), "::bench_zstd_io_thread"),
         false,

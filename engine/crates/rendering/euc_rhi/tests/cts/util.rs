@@ -41,11 +41,7 @@ pub fn device() -> Option<Device> {
 
 /// A headless device from `desc`, or `None` without an adapter.
 pub fn device_with(desc: &DeviceDesc) -> Option<Device> {
-    match Device::headless_with(desc) {
-        Ok(device) => Some(device),
-        Err(RhiError::NoAdapter) => None,
-        Err(err) => panic!("device: {err}"),
-    }
+    Device::for_test(Device::headless_with(desc))
 }
 
 /// A device on the given staging backing.

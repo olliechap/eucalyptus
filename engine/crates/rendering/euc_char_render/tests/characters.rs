@@ -17,7 +17,7 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
 }
 
 fn setup() -> Option<(Renderer, Characters, euc_char_render::PassTimings)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let feature = CharacterFeature::new();
     let characters = feature.characters();

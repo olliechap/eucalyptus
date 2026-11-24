@@ -171,7 +171,7 @@ fn field_shadows_are_soft_and_under_every_glyph() {
 
 #[test]
 fn field_glyphs_and_their_shadows_match_the_canvas() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let ui = tree(

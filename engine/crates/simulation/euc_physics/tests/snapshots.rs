@@ -471,6 +471,8 @@ fn bench_world() -> PhysicsWorld {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_snapshot_restore() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut world = bench_world();
     let jobs = JobSystem::new(0);
     let filter = PhysicsSnapshotFilter::moving();
@@ -496,6 +498,8 @@ fn bench_snapshot_restore() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_snapshot_restore_bytes() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut world = bench_world();
     let jobs = JobSystem::new(0);
     let filter = PhysicsSnapshotFilter::moving();
@@ -525,6 +529,8 @@ fn bench_snapshot_restore_bytes() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_full_snapshot_restore() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut world = bench_world();
     measure("euc_physics::bench_full_snapshot_restore", || {
         let snapshot = world.snapshot();

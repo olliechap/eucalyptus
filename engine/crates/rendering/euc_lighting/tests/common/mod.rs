@@ -300,7 +300,7 @@ impl Rig {
         size: u32,
         jitter: Option<[f32; 2]>,
     ) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         if let Some(j) = jitter {
             r.add_feature(Box::new(FixedJitter(j))).expect("jitter");
@@ -543,7 +543,7 @@ pub fn flip_of(reference: &Image, test: &Image, roi: Rect) -> (f32, f32) {
 
 /// The reference at [`GOLDEN`] with `seed`.
 pub fn reference(setup: &Setup, seed: u32) -> Option<Vec<[f32; 3]>> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let tracer = PathTracer::new(&device, &setup.reference()).expect("tracer");
     Some(
         tracer

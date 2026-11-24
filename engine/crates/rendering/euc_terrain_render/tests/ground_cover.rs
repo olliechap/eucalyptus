@@ -219,7 +219,7 @@ impl Rig {
         settings: &[(&str, f64)],
         draw_ground: bool,
     ) -> Option<Rig> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let shared = MaterialRuntime::new(&device, MaterialSettings::default())
             .expect("materials")
@@ -1018,8 +1018,10 @@ fn setting_splines_scatters_the_chunks_again() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_ground_cover() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     const NAME: &str = "euc_terrain::bench_ground_cover";
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         println!("{NAME}: not measured: no GPU adapter");
         return;
     };

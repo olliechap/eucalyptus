@@ -1,8 +1,10 @@
 mod affected;
 mod agent_code;
+mod bench_guard;
 mod build;
 mod determinism;
 mod filing;
+mod gpu;
 mod hot;
 mod layers;
 mod lockfile;
@@ -155,6 +157,11 @@ fn check_deps() {
         (
             "agent code check",
             agent_code::check_agent_code(&root).map(|_| ()),
+        ),
+        // Every benchmark takes the benches' process-wide guard (VER-26).
+        (
+            "bench guard check",
+            bench_guard::check_bench_guards(&root.join("crates")).map(|_| ()),
         ),
     ];
     let mut failed = false;
@@ -466,6 +473,11 @@ fn ci(args: Vec<String>) {
         None
     };
     let exe = std::env::current_exe().unwrap_or_else(|_| "xtask".into());
+    // VER-21: with a Vulkan driver installed, a GPU test that finds no adapter fails.
+    let driver = gpu::vulkan_driver();
+    let caller_set = std::env::var(gpu::REQUIRE_GPU_VAR).ok();
+    let (require_gpu, why) = gpu::require_gpu(caller_set.as_deref(), driver.as_deref());
+    println!("ci: {why}");
     let report = run_pipeline(&pipeline, &mut |step| {
         println!("== {}", step.name);
         // A missing tool fails the run unless this run allows it (BUILD-19); an old cargo-deny
@@ -549,6 +561,9 @@ fn ci(args: Vec<String>) {
             }
         };
         command.current_dir(&root);
+        if require_gpu {
+            command.env(gpu::REQUIRE_GPU_VAR, "1");
+        }
         let elapsed = |started: std::time::Instant| started.elapsed().as_millis() as u64;
         match run_with_limit(&mut command, limit) {
             Ok(true) => StepOutcome::passed(elapsed(started)),

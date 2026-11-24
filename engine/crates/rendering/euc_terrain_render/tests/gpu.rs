@@ -177,7 +177,7 @@ impl Rig {
         debug_view: TerrainDebugView,
         setup: impl FnOnce(&mut TerrainFeature),
     ) -> Option<Rig> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         Some(Self::on(
             &device,
             MaterialSettings::default(),
@@ -914,7 +914,7 @@ fn striped_material() -> Material {
 fn a_terrain_material_of_ones_own_draws_the_ground_and_the_cook_has_its_pipeline() {
     let layer = TerrainLayer::new(TerrainLayerId(20), "plain", [0.2, 0.2, 0.2]);
     let ground = two_layer_terrain(vec![layer], |_, _| [255, 0]);
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     // With the fallback off, pipelines compile before anything draws.

@@ -858,7 +858,7 @@ mod tests {
     fn mesh_pool_buffers_bind_as_storage() {
         use crate::vis::vis_fetch_layout_desc;
         use euc_rhi::{BindGroupDesc, BindingResource, BufferDesc};
-        let Ok(device) = Device::headless() else {
+        let Some(device) = Device::headless_for_test() else {
             return;
         };
         let mut pool = MeshPool::new(&device).unwrap();

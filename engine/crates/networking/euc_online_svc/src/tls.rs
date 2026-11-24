@@ -335,6 +335,8 @@ mod tests {
         impl Dir {
             pub fn new() -> Self {
                 let mut name = [0u8; 8];
+                // A unique test directory name, not sim code.
+                #[allow(clippy::disallowed_methods)]
                 getrandom::fill(&mut name).unwrap();
                 let hex: String = name.iter().map(|b| format!("{b:02x}")).collect();
                 let path = std::env::temp_dir().join(format!("euc-onln18-{hex}"));

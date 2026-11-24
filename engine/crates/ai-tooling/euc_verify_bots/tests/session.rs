@@ -3,7 +3,8 @@
 
 use euc_agent_surface::{Grants, Registry};
 use euc_engine_mcp::{EcsSurface, InputSurface, SessionSurface, Sessions};
-use euc_verify::scenario::{HeadlessSession, McpSession};
+use euc_verify::scenario::{CallRecord, HeadlessSession, McpSession, Stepped};
+use euc_verify::VerifyError;
 use euc_verify_bots::fixture::FixtureMap;
 use euc_verify_bots::{
     BotRun, BotScript, BotSettings, BotSetup, BotWorld, Detector, DetectorObservation, ExplorerBot,
@@ -200,4 +201,115 @@ fn a_hitch_is_reported_once_per_world() {
     let report = run.run(5, &settings).unwrap();
     assert_eq!(report.findings.len(), 5, "{:?}", report.findings);
     assert!(report.findings.iter().all(|f| f.kind == FindingKind::Hitch));
+}
+
+/// A session whose first `session_observe` after a `session_restore` fails.
+struct BlindAfterRestore<S> {
+    inner: S,
+    blind: bool,
+}
+
+impl<S: HeadlessSession> HeadlessSession for BlindAfterRestore<S> {
+    fn step(&mut self, ticks: u64) -> Result<Stepped, VerifyError> {
+        self.inner.step(ticks)
+    }
+
+    fn call(&mut self, tool: &str, args: Value) -> Result<Value, VerifyError> {
+        if tool == "session_restore" {
+            self.blind = true;
+        } else if tool == "session_observe" && std::mem::take(&mut self.blind) {
+            return Err(VerifyError::Session("the observer is down".into()));
+        }
+        self.inner.call(tool, args)
+    }
+
+    fn count(&mut self, with: &[String]) -> Result<u64, VerifyError> {
+        self.inner.count(with)
+    }
+
+    fn close(&mut self) -> Result<(), VerifyError> {
+        self.inner.close()
+    }
+
+    fn call_log(&self) -> Vec<CallRecord> {
+        self.inner.call_log()
+    }
+}
+
+/// Counts its resets, which a run makes after every restore.
+struct Resets(std::sync::Arc<std::sync::atomic::AtomicU32>);
+
+impl Detector for Resets {
+    fn name(&self) -> &'static str {
+        "resets"
+    }
+
+    fn observe(
+        &mut self,
+        _obs: &DetectorObservation,
+        _tick: u64,
+    ) -> Option<euc_verify_bots::FindingDraft> {
+        None
+    }
+
+    fn reset(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// VER-25: a restore that rewinds the world but whose views cannot be read is still a restore:
+/// the run resets its detectors, and the failed read ends the run at the next step.
+#[test]
+fn a_restore_whose_refresh_fails_still_resets_the_detectors() {
+    let mut registry = registry();
+    let mut session = McpSession::open(&mut registry, "bots").unwrap();
+    pawn(&mut session, 0);
+    let session = BlindAfterRestore {
+        inner: session,
+        blind: false,
+    };
+    let world = SessionWorld::new(session, vec![0], SANDBOX_MOVE).unwrap();
+    let resets = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counted = resets.clone();
+    let settings = BotSettings::default();
+    let mut run = BotRun::new(world, 7, move || {
+        vec![Box::new(Resets(counted.clone())) as Box<dyn Detector>]
+    })
+    .with_bot(0, Box::new(ExplorerBot::for_settings(&settings)));
+    let error = run.run(seconds(30), &settings).unwrap_err();
+    assert!(error.contains("after a restore"), "{error}");
+    assert!(error.contains("the observer is down"), "{error}");
+    assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// VER-25: the same session and bot, run twice, give the same report.
+#[test]
+fn a_session_run_twice_gives_the_same_report() {
+    let play = || {
+        let mut registry = registry();
+        let mut session = McpSession::open(&mut registry, "bots").unwrap();
+        pawn(&mut session, 0);
+        let world = SessionWorld::new(session, vec![0], SANDBOX_MOVE)
+            .unwrap()
+            .with_navigable_cells(400, 1.0);
+        let settings = BotSettings::default();
+        let mut run = BotRun::new(world, 7, move || {
+            vec![Box::new(StuckDetector::new(&settings, SESSION_TICK_HZ)) as Box<dyn Detector>]
+        })
+        .with_bot(0, Box::new(ExplorerBot::for_settings(&settings)));
+        let report = run.run(seconds(20), &settings).unwrap();
+        let end = run.world().observe(0).pose.0;
+        // Wall time differs between runs; everything else is the play.
+        (
+            report.ticks,
+            format!("{:?}", report.findings),
+            format!("{:?}", report.coverage),
+            report.snapshots,
+            report.restores,
+            (end.x.to_bits(), end.y.to_bits(), end.z.to_bits()),
+        )
+    };
+    let first = play();
+    assert!(first.4 > 0, "the explorer restored: {first:?}");
+    assert_eq!(first, play());
 }

@@ -1,5 +1,5 @@
-//! The determinism lints in `engine/clippy.toml` fail a shared crate that reads the wall clock or
-//! uses a default-hasher map (BUILD-04).
+//! The determinism lints in `engine/clippy.toml` fail a shared crate that reads the wall clock,
+//! uses OS randomness or a random hash seed, or uses a default-hasher map (BUILD-04, BUILD-22).
 
 use std::path::Path;
 use std::process::Command;
@@ -36,4 +36,13 @@ fn a_shared_crate_that_reads_the_clock_fails_clippy() {
         stderr.contains("use of a disallowed type `std::collections::HashMap`"),
         "{stderr}"
     );
+    // BUILD-22: the wall-clock date, an elapsed read, a random hash seed and OS randomness.
+    for denied in [
+        "use of a disallowed method `std::time::SystemTime::now`",
+        "use of a disallowed method `std::time::Instant::elapsed`",
+        "use of a disallowed type `std::collections::hash_map::RandomState`",
+        "use of a disallowed method `getrandom::fill`",
+    ] {
+        assert!(stderr.contains(denied), "{denied}:\n{stderr}");
+    }
 }

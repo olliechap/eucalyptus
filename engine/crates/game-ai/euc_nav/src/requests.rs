@@ -303,7 +303,7 @@ impl PathRequests {
                     break 'queries;
                 }
                 if let (Some(t0), Some(limit)) = (started, time_budget)
-                    && t0.elapsed() >= limit
+                    && since(t0) >= limit
                 {
                     stats.budget_hit = true;
                     break 'queries;
@@ -388,8 +388,14 @@ impl PathRequests {
             self.pending.remove(i);
         }
         stats.rolled_over = self.pending.len() as u32;
-        stats.elapsed = started.map_or(Duration::ZERO, |t| t.elapsed());
+        stats.elapsed = started.map_or(Duration::ZERO, since);
         self.tick += 1;
         stats
     }
+}
+
+/// Wall time since `t0`: read only for a time budget, which a deterministic queue refuses.
+#[allow(clippy::disallowed_methods)]
+fn since(t0: Instant) -> Duration {
+    t0.elapsed()
 }

@@ -128,7 +128,11 @@ fn the_capture_shows_dual_quaternions_keeping_the_twisted_arm() {
     let (mut registry, _) = setup(Grants::all());
     let out = match call(&mut registry, "char_capture", json!({ "twist_deg": 170 })) {
         Ok(out) => out,
-        Err(e) if e.to_string().contains("no GPU adapter") => return,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            // No adapter skips, unless EUC_REQUIRE_GPU=1 (VER-21).
+            assert!(!euc_rhi::gpu_required(), "{e}");
+            return;
+        }
         Err(e) => panic!("{e}"),
     };
     let linear = out["arms"][0]["middle_ring_ratio"].as_f64().unwrap();

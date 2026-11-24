@@ -9,6 +9,8 @@ use rapier3d::parry::shape::{ConvexPolyhedron, Shape};
 #[test]
 #[ignore = "a benchmark"]
 fn phys30_contact_cost() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     use euc_verify_harness::bench::measure;
     let capsule = Capsule::new_y(HH, R);
     let hull = |h: f32| ConvexPolyhedron::from_convex_hull(&box_points(Vector::splat(h))).unwrap();

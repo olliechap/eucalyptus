@@ -69,7 +69,7 @@ fn scene(device: &Device, full: u32) -> GpuScene {
 /// Times moves of the origin back and forth between two grid points 1 km apart, and records
 /// the bytes each uploads, under `name` and `name_bytes`.
 fn rebase(name: &str, full: u32) {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let mut scene = scene(&device, full);
@@ -101,6 +101,8 @@ fn rebase(name: &str, full: u32) {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_rebase() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     rebase("euc_renderer::bench_rebase", FULL);
 }
 
@@ -108,5 +110,7 @@ fn bench_rebase() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_rebase_cells() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     rebase("euc_renderer::bench_rebase_cells", 0);
 }

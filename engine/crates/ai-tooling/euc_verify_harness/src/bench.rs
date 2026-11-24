@@ -1,7 +1,11 @@
 //! Benchmarks the perf gate reads: time a closure a number of times and record the samples.
 //!
-//! A benchmark is an ignored test named `bench_*` that calls [`measure`] (or [`record`] with
-//! samples it took itself). With `EUC_VERIFY_BENCH_LOG=<file>` set, as the perf gate sets it,
+//! A benchmark is an ignored test named `bench_*` (or `measure_*`) that first takes
+//! [`exclusive`], then calls [`measure`] (or [`record`] with samples it took itself). The
+//! guard is process-wide and covers the whole bench, set-up and helper threads included, so two
+//! benches in one test binary never run at once even when the binary runs its tests in
+//! parallel; [`record`] panics on a thread that does not hold it, so a bench cannot forget it
+//! (VER-26). With `EUC_VERIFY_BENCH_LOG=<file>` set, as the perf gate sets it,
 //! each call appends one JSON line `{"bench", "unit", "samples"}` to that file; the gate
 //! compares them with `verify/baselines/` and the module's hard limit. The sample count is
 //! `EUC_VERIFY_PERF_SAMPLES` when set (the gate passes `verify.perf_samples`), else 15.
@@ -10,6 +14,7 @@
 //! #[test]
 //! #[ignore = "a benchmark"]
 //! fn bench_spawn_batch() {
+//!     let _alone = euc_verify_harness::bench::exclusive();
 //!     euc_verify_harness::bench::measure(
 //!         concat!(env!("CARGO_PKG_NAME"), "::bench_spawn_batch"),
 //!         || spawn_100k(),
@@ -17,8 +22,10 @@
 //! }
 //! ```
 
+use std::cell::Cell;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use crate::json_string;
@@ -29,6 +36,42 @@ pub const BENCH_LOG_ENV: &str = "EUC_VERIFY_BENCH_LOG";
 pub const PERF_SAMPLES_ENV: &str = "EUC_VERIFY_PERF_SAMPLES";
 /// Samples per benchmark when the gate does not say.
 pub const DEFAULT_SAMPLES: usize = 15;
+
+/// The lock every bench in a process takes for its whole run.
+static EXCLUSIVE: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// How many [`Exclusive`] guards this thread holds: the first takes the lock, the rest
+    /// only count, so a bench may call a helper that takes it again.
+    static HELD: Cell<u32> = const { Cell::new(0) };
+}
+
+/// A bench's hold on the process: no other bench in this process runs until it drops.
+#[must_use = "a bench holds the guard for its whole body"]
+pub struct Exclusive {
+    _lock: Option<MutexGuard<'static, ()>>,
+}
+
+impl Drop for Exclusive {
+    fn drop(&mut self) {
+        HELD.with(|held| held.set(held.get() - 1));
+    }
+}
+
+/// Takes the process-wide bench lock, waiting for any other bench to finish. Every `bench_*`
+/// and `measure_*` test takes it first and holds it to its end. A bench that panicked under
+/// it does not poison it for the rest.
+pub fn exclusive() -> Exclusive {
+    let nested = HELD.with(|held| held.get() > 0);
+    let lock = (!nested).then(|| EXCLUSIVE.lock().unwrap_or_else(PoisonError::into_inner));
+    HELD.with(|held| held.set(held.get() + 1));
+    Exclusive { _lock: lock }
+}
+
+/// Whether this thread holds [`exclusive`].
+pub fn is_exclusive() -> bool {
+    HELD.with(|held| held.get() > 0)
+}
 
 /// The samples to take: `EUC_VERIFY_PERF_SAMPLES`, else [`DEFAULT_SAMPLES`].
 pub fn sample_count() -> usize {
@@ -57,6 +100,11 @@ pub fn measure<T>(bench: &str, mut body: impl FnMut() -> T) -> Vec<f64> {
 /// Appends `samples` of `bench`, in `unit` (`ns`, `µs`, `ms`, `s`, `B`, `MB`, ...), to the
 /// bench log when one is set. Also prints the median for people.
 pub fn record(bench: &str, unit: &str, samples: &[f64]) {
+    assert!(
+        is_exclusive(),
+        "{bench} recorded without holding euc_verify_harness::bench::exclusive(): take it first, \
+         for the whole bench"
+    );
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
     if let Some(median) = sorted.get(sorted.len() / 2) {
@@ -150,6 +198,8 @@ mod tests {
 
     #[test]
     fn measure_takes_the_configured_samples() {
+        // Alone in this process for the whole bench (VER-26).
+        let _alone = exclusive();
         let samples = measure("euc_verify_harness::bench_noop", || 1 + 1);
         assert_eq!(samples.len(), sample_count());
         assert!(samples.iter().all(|s| *s >= 0.0));

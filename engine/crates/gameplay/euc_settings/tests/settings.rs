@@ -520,9 +520,9 @@ fn the_gpu_probe_times_a_pass_once_per_gpu_or_skips_with_no_adapter() {
         passes: 2,
         budget: std::time::Duration::from_millis(100),
     };
-    let device = match euc_rhi::Device::headless() {
-        Ok(device) => device,
-        Err(_) => {
+    let device = match euc_rhi::Device::headless_for_test() {
+        Some(device) => device,
+        None => {
             // No adapter: the probe is skipped and nothing is cached.
             assert_eq!(store.probe_headless().unwrap(), None);
             assert_eq!(store.recommended(), None);

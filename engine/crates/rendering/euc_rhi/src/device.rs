@@ -721,6 +721,47 @@ pub(crate) struct Shared {
     _instance: wgpu::Instance,
 }
 
+/// The environment variable that makes GPU tests fail, instead of skipping, when the machine
+/// has no adapter: `1` turns it on (VER-21).
+pub const REQUIRE_GPU_VAR: &str = "EUC_REQUIRE_GPU";
+
+/// Whether [`REQUIRE_GPU_VAR`] is `1`.
+pub fn gpu_required() -> bool {
+    std::env::var(REQUIRE_GPU_VAR).is_ok_and(|value| value == "1")
+}
+
+/// What [`Device::for_test`] does with the result of making a device: the device, naming its
+/// adapter once; `None` to skip when there is no adapter, unless `required`; and a panic for
+/// any other error.
+fn device_for_test(made: Result<Device, RhiError>, required: bool) -> Option<Device> {
+    static NAMED: std::sync::Once = std::sync::Once::new();
+    match made {
+        Ok(device) => {
+            NAMED.call_once(|| {
+                let info = device.info();
+                // Straight to the stderr handle: the test harness captures eprintln! from a
+                // passing test, and the log must name the adapter.
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "GPU tests run on adapter {:?} ({:?}, {:?}, driver {:?})",
+                    info.name,
+                    info.device_type,
+                    info.backend,
+                    info.driver_version
+                );
+            });
+            Some(device)
+        }
+        Err(RhiError::NoAdapter) if required => panic!(
+            "{REQUIRE_GPU_VAR}=1 but this machine has no GPU adapter: GPU tests must not skip \
+             in this run"
+        ),
+        Err(RhiError::NoAdapter) => None,
+        Err(err) => panic!("device: {err}"),
+    }
+}
+
 /// The GPU device. Cheap to clone (`Arc` inside); every method is thread-safe.
 #[derive(Clone)]
 pub struct Device {
@@ -731,6 +772,21 @@ impl Device {
     /// A device without a window on the best adapter (lavapipe when nothing else is there).
     pub fn headless() -> Result<Device, RhiError> {
         Self::headless_with(&DeviceDesc::default())
+    }
+
+    /// A headless device for a test, or `None` so the test skips when the machine has no
+    /// adapter (VER-21). With [`REQUIRE_GPU_VAR`] set to `1`, which `xtask ci` does when a
+    /// Vulkan driver is installed, a missing adapter panics instead, so a run that must
+    /// exercise the GPU cannot pass by skipping; and the first device a test process makes
+    /// prints its adapter's name once, so the log names it. Any other error panics.
+    pub fn headless_for_test() -> Option<Device> {
+        Self::for_test(Self::headless())
+    }
+
+    /// [`headless_for_test`](Self::headless_for_test) for a device a test made its own way,
+    /// such as with [`headless_with`](Self::headless_with).
+    pub fn for_test(made: Result<Device, RhiError>) -> Option<Device> {
+        device_for_test(made, gpu_required())
     }
 
     pub fn headless_with(desc: &DeviceDesc) -> Result<Device, RhiError> {
@@ -2384,4 +2440,25 @@ fn _assert_send_sync() {
     fn check<T: Send + Sync>() {}
     check::<Device>();
     check::<HashMap<u32, Buffer>>();
+}
+
+#[cfg(test)]
+mod for_test_tests {
+    use super::*;
+
+    /// VER-21: without the variable a missing adapter skips; with it the test fails.
+    #[test]
+    fn a_missing_adapter_skips_unless_a_gpu_is_required() {
+        assert!(device_for_test(Err(RhiError::NoAdapter), false).is_none());
+        let required = std::panic::catch_unwind(|| device_for_test(Err(RhiError::NoAdapter), true));
+        let Err(message) = required else {
+            panic!("a required GPU panics");
+        };
+        let message = message
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(message.contains("EUC_REQUIRE_GPU=1"), "{message}");
+        assert!(message.contains("must not skip"), "{message}");
+    }
 }

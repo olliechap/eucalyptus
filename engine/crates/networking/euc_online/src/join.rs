@@ -516,6 +516,8 @@ pub fn create_key_file(path: &Path) -> Result<[u8; JOIN_KEY_BYTES], KeyFileError
         std::fs::create_dir_all(dir).map_err(|e| fail(&e))?;
     }
     let mut key = [0u8; JOIN_KEY_BYTES];
+    // A key is secret randomness by design; nothing on the tick reads it.
+    #[allow(clippy::disallowed_methods)]
     getrandom::fill(&mut key).map_err(|e| fail(&format!("random: {e}")))?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);

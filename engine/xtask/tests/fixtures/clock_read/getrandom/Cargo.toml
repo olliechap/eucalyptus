@@ -1,0 +1,10 @@
+# A stand-in for the getrandom crate, so the fixture builds offline: clippy matches the lint's
+# path `getrandom::fill` by crate name (BUILD-22).
+[package]
+name = "getrandom"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"

@@ -18,13 +18,7 @@ fn proj(w: u32, h: u32, ppm: f32) -> IsoProjection {
 }
 
 fn device() -> Option<Device> {
-    match Device::headless() {
-        Ok(d) => Some(d),
-        Err(e) => {
-            eprintln!("euc_iso GPU test skipped: no GPU adapter ({e})");
-            None
-        }
-    }
+    Device::headless_for_test()
 }
 
 /// How far the GPU frame is from the CPU one.

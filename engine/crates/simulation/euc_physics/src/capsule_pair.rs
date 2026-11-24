@@ -552,6 +552,8 @@ mod tests {
     #[test]
     #[ignore = "a benchmark"]
     fn bench_capsule_pair_contact() {
+        // Alone in this process for the whole bench (VER-26).
+        let _alone = euc_verify_harness::bench::exclusive();
         // 10,000 level pairs a sample: the segments, then parry's general path.
         use rapier3d::parry::query as pq;
         let pairs: Vec<Pose> = (0..10_000)

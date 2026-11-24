@@ -125,7 +125,7 @@ fn draw(r: &mut Renderer, mesh: &MeshData, distance: f32) -> Image {
 
 /// Mean FLIP of the cut at `threshold_px` pixels of error against the full mesh at each distance.
 fn flip_at(distances: &[f32], threshold_px: f32) -> Option<Vec<(f32, f32, u32, u32)>> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let source = rock(240, 320);
     let (clusters, stats) = build_cluster_mesh(&source, &ClusterBuildSettings::default()).unwrap();

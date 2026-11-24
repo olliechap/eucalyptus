@@ -57,6 +57,8 @@ fn the_bench_cycle_makes_the_tile_resident_and_takes_it_out() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_tile_activation() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut kind = TerrainTileKind::tiles(GridDesc::default());
     let mut world = World::new(WorldDesc::default());
     let bytes = payload();
