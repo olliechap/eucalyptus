@@ -145,7 +145,9 @@ struct Shared {
     stack: PostStack,
     reset_all: bool,
     captures: Vec<Stage>,
-    captured: HashMap<(ViewId, Stage), Texture>,
+    /// Each captured stage's copy, and the rectangle of it the last frame drew (a render-size
+    /// stage under dynamic resolution draws only part of its texture, POST-18).
+    captured: HashMap<(ViewId, Stage), (Texture, [u32; 2])>,
     exposure: HashMap<ViewId, Buffer>,
     /// A lens dirt mask to upload before the next frame: width, height and one byte a texel.
     dirt: Option<(u32, u32, Vec<u8>)>,
@@ -311,15 +313,16 @@ impl PostHandle {
         view: ViewId,
         stage: Stage,
     ) -> Result<TextureData, PostError> {
-        let texture = self
+        let (texture, [w, h]) = self
             .lock()
             .captured
             .get(&(view, stage))
             .copied()
             .ok_or_else(|| PostError::Capture(format!("{stage:?} was not captured")))?;
-        device
+        let data = device
             .read_texture(texture, 0, 0)
-            .map_err(|e| PostError::Capture(e.to_string()))
+            .map_err(|e| PostError::Capture(e.to_string()))?;
+        Ok(crop(data, w, h))
     }
 
     /// The view's exposure after the last frame. Waits for the GPU.
@@ -2329,15 +2332,15 @@ impl RenderFeature for PostFeature {
                         let Some(src) = source.and_then(|t| ctx.texture(t)) else {
                             continue;
                         };
-                        let Some(mut desc) = ctx.device.texture_desc(src) else {
+                        let Some(desc) = ctx.device.texture_desc(src) else {
                             continue;
                         };
-                        if let Some([w, h]) = drawn {
-                            desc.extent[0] = w.min(desc.extent[0]);
-                            desc.extent[1] = h.min(desc.extent[1]);
-                        }
+                        // The copy is as large as the source, so a dynamic-resolution step
+                        // allocates nothing; the drawn rectangle is copied and read back.
+                        let [w, h] = drawn.unwrap_or([desc.extent[0], desc.extent[1]]);
+                        let [w, h] = [w.min(desc.extent[0]), h.min(desc.extent[1])];
                         let mut s = shared.lock();
-                        let existing = s.captured.get(&(view_id, stage)).copied();
+                        let existing = s.captured.get(&(view_id, stage)).map(|c| c.0);
                         let target = match existing {
                             Some(t)
                                 if ctx.device.texture_desc(t).is_some_and(|d| {
@@ -2360,12 +2363,12 @@ impl RenderFeature for PostFeature {
                                 let Ok(t) = ctx.device.create_texture(&copy) else {
                                     continue;
                                 };
-                                s.captured.insert((view_id, stage), t);
                                 t
                             }
                         };
+                        s.captured.insert((view_id, stage), (target, [w, h]));
                         drop(s);
-                        let region = TextureRegion::full(desc.extent[0], desc.extent[1]);
+                        let region = TextureRegion::full(w, h);
                         ctx.encoder.copy_texture(src, &region, target, &region);
                     }
                 })
@@ -2392,5 +2395,28 @@ impl RenderFeature for PostFeature {
             ("post.lut_bakes", stats.lut_bakes),
             ("post.bloom_levels", u64::from(stats.bloom_levels)),
         ]
+    }
+}
+
+/// The top-left `width` by `height` texels of a read-back texture.
+fn crop(data: TextureData, width: u32, height: u32) -> TextureData {
+    if (width, height) == (data.width, data.height) || data.width == 0 || data.height == 0 {
+        return data;
+    }
+    let (width, height) = (width.min(data.width), height.min(data.height));
+    let texel = data.bytes.len() / (data.width as usize * data.height as usize);
+    let row = data.width as usize * texel;
+    let bytes = data
+        .bytes
+        .chunks_exact(row)
+        .take(height as usize)
+        .flat_map(|r| &r[..width as usize * texel])
+        .copied()
+        .collect();
+    TextureData {
+        width,
+        height,
+        bytes,
+        ..data
     }
 }

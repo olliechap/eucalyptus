@@ -2257,8 +2257,10 @@ mod tests {
     /// The standard opaque module's hash (see `other_modules_hash_as_before`). REND-32 and
     /// REND-34 changed it, and every module that includes `SCENE_WGSL` with it: the scene's
     /// per-instance data is read through accessors that decode compact records in place, so
-    /// cooked PSO payloads are cooked again.
-    const STANDARD_OPAQUE_HASH: &str = "ContentHash(4535385970784880661)";
+    /// cooked PSO payloads are cooked again. POST-18 changed it again, and every module's: the
+    /// view block (`VIEW_WGSL`) gained the allocation and last frame's render size, and the
+    /// render-rectangle helpers.
+    const STANDARD_OPAQUE_HASH: &str = "ContentHash(17464896303935854771)";
 
     fn options(variant: ShaderVariant) -> CompileOptions {
         CompileOptions {

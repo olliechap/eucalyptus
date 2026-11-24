@@ -2967,3 +2967,119 @@ fn unknown_upscalers_fall_back_to_taau() {
         assert_eq!(up.width, SIZE);
     }
 }
+
+// ---- Dynamic resolution without reallocation (POST-18) ----
+
+/// DRS on with a target no frame meets, so the scale sits on its lowest bound: setting
+/// `drs.min_scale` scripts the scale of the next frame, with or without GPU timings (without
+/// them the scale holds its start, 0.5, inside the bounds).
+fn scripted(mut stack: PostStack) -> PostStack {
+    for (key, value) in [
+        ("r.post.drs", SettingValue::Bool(true)),
+        ("r.post.drs_target_ms", SettingValue::Float(0.1)),
+        ("r.post.drs_min_scale", SettingValue::Float(1.0)),
+        ("r.post.drs_max_scale", SettingValue::Float(1.0)),
+    ] {
+        assert!(stack.apply_setting(key, &value), "{key}");
+    }
+    stack.upscale.scale = 0.5;
+    stack
+}
+
+/// Draws one frame at `scale` and returns its render width.
+fn frame_at(rig: &mut Rig, scale: f32) -> u32 {
+    rig.post.update(|s| s.drs.min_scale = scale);
+    drs_frame(rig)
+}
+
+/// Every 1/32 step from 1 down to 0.5 and back up.
+fn drs_steps() -> Vec<f32> {
+    let down: Vec<f32> = (16..=32).rev().map(|k| k as f32 / 32.0).collect();
+    let mut all = down.clone();
+    all.extend(down.iter().rev().skip(1));
+    all
+}
+
+/// Graph pool textures and buffers, and the device's textures and buffers, made so far.
+fn made(rig: &Rig) -> [u64; 4] {
+    let memory = rig.r.device().memory_report();
+    [
+        rig.r.pool().created(),
+        rig.r.pool().buffers_created(),
+        memory.textures_created,
+        memory.buffers_created,
+    ]
+}
+
+/// Sweeps every step three times; the counts after each pass.
+fn sweep(rig: &mut Rig) -> Vec<[u64; 4]> {
+    let mut after = Vec::new();
+    for _ in 0..3 {
+        for s in drs_steps() {
+            let width = frame_at(rig, s);
+            assert_eq!(width, euc_renderer::scaled_size([SIZE, SIZE], s)[0], "at {s}");
+        }
+        after.push(made(rig));
+    }
+    after
+}
+
+#[test]
+fn dynamic_resolution_sweeps_without_allocating() {
+    // TAA at the output size, TAAU between: post, the scene and the captures keep their
+    // textures and buffers through every step.
+    let mut stack = scripted(PostStack::default());
+    stack.taa.enabled = true;
+    let Some((mut rig, _)) = taa_rig(stack) else {
+        return;
+    };
+    let after = sweep(&mut rig);
+    eprintln!("made after each pass: {after:?}");
+    assert_eq!(after[0], after[1], "nothing allocated in the second pass");
+    assert_eq!(after[1], after[2], "nor the third");
+    assert!(
+        rig.post.stats().history_resets <= 1,
+        "only the first frame starts TAA's history; no step restarts it"
+    );
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn dynamic_resolution_sweeps_a_spatial_upscaler_without_allocating() {
+    // Before FSR, TAA resolves at the render size into a render-size history: it too is
+    // allocated once and read through last frame's rectangle.
+    let mut stack = scripted(PostStack::default());
+    stack.taa.enabled = true;
+    assert!(stack.apply_setting("r.post.upscaler", &SettingValue::Text("fsr".into())));
+    let Some((mut rig, _)) = taa_rig(stack) else {
+        return;
+    };
+    let after = sweep(&mut rig);
+    eprintln!("made after each pass: {after:?}");
+    assert_eq!(rig.post.active_upscaler(), "fsr");
+    assert_eq!(after[0], after[1]);
+    assert_eq!(after[1], after[2]);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn a_drs_frame_is_the_same_reached_by_a_sweep_or_set() {
+    // Without TAA (no history) and with a fixed exposure, the frame at a scale depends only
+    // on that scale: a sweep that drew larger frames first leaves nothing past the rectangle
+    // that reaches the bilinear upscale.
+    let target = 24.0 / 32.0;
+    let Some((mut swept, _)) = taa_rig(scripted(manual(9.0))) else {
+        return;
+    };
+    for s in drs_steps().into_iter().chain([1.0, 0.5, target]) {
+        frame_at(&mut swept, s);
+    }
+    let Some((mut set, _)) = taa_rig(scripted(manual(9.0))) else {
+        return;
+    };
+    frame_at(&mut set, target);
+    let [w, h] = euc_renderer::scaled_size([SIZE, SIZE], target);
+    assert_eq!(swept.read(Stage::PreUpscale).len(), (w * h) as usize);
+    assert_eq!(swept.read(Stage::PreUpscale), set.read(Stage::PreUpscale));
+    assert_eq!(swept.read(Stage::Final), set.read(Stage::Final));
+}

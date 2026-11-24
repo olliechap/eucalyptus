@@ -2544,6 +2544,59 @@ mod tests {
         CompileOptions::default()
     }
 
+    #[test]
+    fn a_render_desc_draws_a_rectangle_of_its_allocation() {
+        // POST-18: the rectangle is what a frame draws, not what is allocated.
+        let full = GraphTextureDesc::new(64, 48, Format::Rgba16Float);
+        assert_eq!(
+            full.with_viewport([64, 48]).viewport,
+            None,
+            "the whole texture"
+        );
+        let part = full.with_viewport([40, 30]);
+        assert_eq!(part.viewport, Some([40, 30]));
+        assert_eq!(part.drawn_size(), [40, 30]);
+        assert_eq!(full.drawn_size(), [64, 48]);
+        assert_eq!(part.physical(), full);
+        assert_eq!(part.bytes(), full.bytes());
+        assert_eq!(
+            full.with_viewport([99, 0]).viewport,
+            Some([64, 1]),
+            "clamped inside"
+        );
+        // Two transients that differ only in their rectangle share an alias slot.
+        let mut graph = RenderGraph::new();
+        graph.create_texture("a", part);
+        graph.create_texture("b", full.with_viewport([20, 10]));
+        for (name, write, point) in [
+            ("write_a", true, InsertionPoint::MaterialResolve),
+            ("read_a", false, InsertionPoint::Lighting),
+            ("write_b", true, InsertionPoint::Translucency),
+            ("read_b", false, InsertionPoint::PostOpaque),
+        ] {
+            let texture = if name.ends_with('a') { "a" } else { "b" };
+            graph.add_pass(name, point, PassKind::Raster, move |pb| {
+                let t = pb.texture(texture).unwrap();
+                if write {
+                    pb.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                } else {
+                    pb.read_texture(t, TextureRead::Sampled);
+                    pb.side_effect();
+                }
+                noop()
+            });
+        }
+        let compiled = graph
+            .compile(&CompileOptions {
+                alias_transients: true,
+                ..options()
+            })
+            .unwrap();
+        let slots = compiled.physical_slots();
+        assert_eq!(slots.len(), 1, "one physical texture for both");
+        assert_eq!(slots[0].desc, full);
+    }
+
     /// gbuffer -> lighting -> tonemap -> output, plus an unused pass.
     fn deferred_graph() -> RenderGraph {
         let mut graph = RenderGraph::new();

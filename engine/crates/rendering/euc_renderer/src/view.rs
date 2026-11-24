@@ -396,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn uniforms_are_512_bytes_and_camera_relative() {
+    fn uniforms_are_544_bytes_and_camera_relative() {
         let far = at(1.0e7, 0.0, 1.0e7);
         let view =
             View::perspective(ViewId(3), far, 1.0, 64, 32).looking_at(at(1.0e7, 0.0, 1.0e7 - 10.0));
@@ -409,6 +409,8 @@ mod tests {
         assert!((clip[0] / clip[3]).abs() < 1e-5 && (clip[1] / clip[3]).abs() < 1e-5);
         assert_eq!(uniforms.prev_view_proj, uniforms.view_proj);
         assert_eq!(uniforms.output, [64.0, 32.0, 1.0, 1.0]);
+        assert_eq!(uniforms.alloc, [64.0, 32.0, 1.0, 1.0]);
+        assert_eq!(uniforms.prev_viewport, uniforms.viewport);
         let mut scaled = view.clone();
         [scaled.width, scaled.height] = scaled_size(scaled.output_size(), 0.5);
         let half = ViewUniforms::new(&scaled, far, None, 7, 0.5, 2);
@@ -419,6 +421,35 @@ mod tests {
             .flat_map(|f| f.to_le_bytes())
             .collect();
         assert_eq!(half.to_bytes()[496..], tail[..]);
+    }
+
+    #[test]
+    fn uniforms_carry_the_allocation_and_the_previous_viewport() {
+        // POST-18: a view drawn at 32x24 in targets allocated at 64x48, after a frame at 48x36.
+        let mut view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 64, 48);
+        [view.width, view.height] = [32, 24];
+        [view.alloc_width, view.alloc_height] = [64, 48];
+        let uniforms = ViewUniforms::new(&view, WorldPos::ORIGIN, None, 0, 0.0, 0)
+            .with_prev_viewport([48, 36]);
+        assert_eq!(uniforms.viewport, [32.0, 24.0, 1.0 / 32.0, 1.0 / 24.0]);
+        assert_eq!(uniforms.alloc, [64.0, 48.0, 0.5, 0.5]);
+        assert_eq!(uniforms.prev_viewport, [48.0, 36.0, 1.0 / 48.0, 1.0 / 36.0]);
+        let bytes = uniforms.to_bytes();
+        assert_eq!(bytes.len() as u64, ViewUniforms::SIZE);
+        let lane = |i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        // The last two vec4s, after the 512 bytes the block had before.
+        assert_eq!(
+            (128..136).map(lane).collect::<Vec<_>>(),
+            [64.0, 48.0, 0.5, 0.5, 48.0, 36.0, 1.0 / 48.0, 1.0 / 36.0]
+        );
+        let desc = view.render_desc(Format::Rgba16Float);
+        assert_eq!(
+            (desc.width, desc.height, desc.viewport),
+            (64, 48, Some([32, 24]))
+        );
+        view.alloc_width = 32;
+        view.alloc_height = 24;
+        assert_eq!(view.render_desc(Format::Rgba16Float).viewport, None);
     }
 
     #[test]

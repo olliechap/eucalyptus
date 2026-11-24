@@ -115,7 +115,7 @@
         (
             key: "r.post.drs_max_scale",
             name: "Highest render scale",
-            help: "Dynamic resolution never raises the internal resolution above this fraction of the output on each axis.",
+            help: "Dynamic resolution never raises the internal resolution above this fraction of the output on each axis. Render-size targets are allocated once at this scale, so a lower value also saves memory.",
             section: "Dynamic resolution",
             kind: Float(min: 0.5, max: 1),
             default: 1.0,
