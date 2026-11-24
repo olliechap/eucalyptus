@@ -522,6 +522,20 @@ pub fn read_source_dir(
     dir: &Path,
     grid: GridDesc,
 ) -> Result<(SourceSet, BTreeMap<CellId, SourceMeta>), TerrainCookError> {
+    let cells = list_source_cells(dir)?;
+    let mut tiles = Vec::with_capacity(cells.len());
+    let mut metas = BTreeMap::new();
+    for (cell, path) in cells {
+        let (tile, meta) = read_source_cell(cell, &path)?;
+        metas.insert(cell, meta);
+        tiles.push(tile);
+    }
+    Ok((SourceSet::new(grid, tiles)?, metas))
+}
+
+/// The cell folders under `dir`, ascending by name: entries whose names start with a dot and
+/// plain files are skipped, and any other folder must be named for a level-0 cell.
+pub(crate) fn list_source_cells(dir: &Path) -> Result<Vec<(CellId, PathBuf)>, TerrainCookError> {
     let mut entries: Vec<(String, PathBuf)> = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|err| io(dir, err))? {
         let entry = entry.map_err(|err| io(dir, err))?;
@@ -538,46 +552,53 @@ pub fn read_source_dir(
         }
     }
     entries.sort();
+    entries
+        .into_iter()
+        .map(|(name, path)| {
+            let cell = parse_cell_dir(&name).ok_or_else(|| {
+                bad_path(&path, "a folder that is not named for a cell (<x>_<y>)")
+            })?;
+            Ok((cell, path))
+        })
+        .collect()
+}
+
+/// Reads and decodes the files of `cell` in its folder `path`, checking the files name the
+/// cell of their folder.
+pub(crate) fn read_source_cell(
+    cell: CellId,
+    path: &Path,
+) -> Result<(SourceTile, SourceMeta), TerrainCookError> {
     let hero = usize::from(HERO_TILE_RESOLUTION);
-    let mut tiles = Vec::with_capacity(entries.len());
-    let mut metas = BTreeMap::new();
-    for (name, path) in entries {
-        let cell = parse_cell_dir(&name)
-            .ok_or_else(|| bad_path(&path, "a folder that is not named for a cell (<x>_<y>)"))?;
-        let holes_path = path.join(HOLES_FILE);
-        let files = SourceTileFiles {
-            height: read_limited(&path.join(HEIGHT_FILE), zst_limit(hero * hero * 4))?,
-            weights: read_limited(
-                &path.join(WEIGHTS_FILE),
-                zst_limit(hero * hero * MAX_SOURCE_FILE_LAYERS),
-            )?,
-            holes: if holes_path.exists() {
-                Some(read_limited(&holes_path, (16 + hero * hero / 8) as u64)?)
-            } else {
-                None
-            },
-            meta: {
-                let meta_path = path.join(META_FILE);
-                let bytes = read_limited(&meta_path, MAX_META_BYTES as u64)?;
-                String::from_utf8(bytes).map_err(|_| bad_path(&meta_path, "not UTF-8"))?
-            },
-        };
-        let (tile, meta) = decode_source_tile(&files).map_err(|err| match err {
-            TerrainCookError::SourceFile { path: file, reason } => {
-                bad_path(&path.join(file), reason)
-            }
-            other => other,
-        })?;
-        if tile.cell != cell {
-            return Err(bad_path(
-                &path.join(META_FILE),
-                "the cell does not match its folder",
-            ));
-        }
-        metas.insert(cell, meta);
-        tiles.push(tile);
+    let holes_path = path.join(HOLES_FILE);
+    let files = SourceTileFiles {
+        height: read_limited(&path.join(HEIGHT_FILE), zst_limit(hero * hero * 4))?,
+        weights: read_limited(
+            &path.join(WEIGHTS_FILE),
+            zst_limit(hero * hero * MAX_SOURCE_FILE_LAYERS),
+        )?,
+        holes: if holes_path.exists() {
+            Some(read_limited(&holes_path, (16 + hero * hero / 8) as u64)?)
+        } else {
+            None
+        },
+        meta: {
+            let meta_path = path.join(META_FILE);
+            let bytes = read_limited(&meta_path, MAX_META_BYTES as u64)?;
+            String::from_utf8(bytes).map_err(|_| bad_path(&meta_path, "not UTF-8"))?
+        },
+    };
+    let (tile, meta) = decode_source_tile(&files).map_err(|err| match err {
+        TerrainCookError::SourceFile { path: file, reason } => bad_path(&path.join(file), reason),
+        other => other,
+    })?;
+    if tile.cell != cell {
+        return Err(bad_path(
+            &path.join(META_FILE),
+            "the cell does not match its folder",
+        ));
     }
-    Ok((SourceSet::new(grid, tiles)?, metas))
+    Ok((tile, meta))
 }
 
 /// Writes every tile of `sources` under `dir`, each with its cell's meta (or none), creating

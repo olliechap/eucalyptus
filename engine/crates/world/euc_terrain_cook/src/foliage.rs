@@ -81,6 +81,9 @@ pub struct FoliageScatter {
     max_half_width_m: f64,
     exclusions: Vec<ScatterExclusion>,
     seed: u64,
+    /// The least [`FoliageScatter::max_spacing_m`] gives: the whole world's widest spacing, for
+    /// a cell's cook made with only the placements near it (TERR-23).
+    spacing_floor_m: f64,
 }
 
 /// One candidate of a cell's cook.
@@ -151,6 +154,7 @@ impl FoliageScatter {
             max_half_width_m: 0.0,
             exclusions: Vec::new(),
             seed,
+            spacing_floor_m: 0.0,
         })
     }
 
@@ -235,8 +239,32 @@ impl FoliageScatter {
         self.types[usize::from(rule.type_index)].tier == FoliageTier::Persistent
     }
 
+    /// Makes [`FoliageScatter::reach_m`] at least what a spacing of `spacing_m` gives: a cell's
+    /// cook with the placements near it keeps the whole world's reach and thinning buckets.
+    pub(crate) fn with_spacing_floor(mut self, spacing_m: f64) -> FoliageScatter {
+        self.spacing_floor_m = spacing_m;
+        self
+    }
+
+    /// Whether any rule this cook scatters measures its distance from splines, and the
+    /// farthest such a rule's curve still changes.
+    pub(crate) fn spline_reach_m(&self) -> Option<f64> {
+        self.rules
+            .iter()
+            .filter(|r| self.cooks(r))
+            .filter_map(|r| r.spline_distance.as_ref())
+            .map(|(_, curve)| {
+                curve
+                    .points()
+                    .last()
+                    .map_or(0.0, |p| f64::from(p[0]))
+                    .max(0.0)
+            })
+            .reduce(f64::max)
+    }
+
     /// The widest spacing among the types this cook places.
-    fn max_spacing_m(&self) -> f64 {
+    pub(crate) fn max_spacing_m(&self) -> f64 {
         let rules = self
             .rules
             .iter()
@@ -246,7 +274,7 @@ impl FoliageScatter {
         rules
             .chain(placed)
             .map(|t| f64::from(self.types[usize::from(t)].min_spacing_m))
-            .fold(0.0, f64::max)
+            .fold(self.spacing_floor_m, f64::max)
     }
 
     /// How far outside a cell its instance list depends on the ground, the rules'

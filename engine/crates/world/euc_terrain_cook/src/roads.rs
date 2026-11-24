@@ -166,6 +166,12 @@ impl RoadCurve {
         self.bounds_grown(0.0)
     }
 
+    /// The leaf cells whose source tiles [`SourceSet::apply_roads`] can change for this road.
+    pub(crate) fn conform_cells(&self, grid: &euc_world::GridDesc) -> Vec<CellId> {
+        let margin = FLAT_MARGIN_SAMPLES * grid.leaf_size_m / 128.0;
+        grid.cell_range(0, self.bounds_grown(margin)).collect()
+    }
+
     fn bounds_grown(&self, extra_m: f64) -> DAabb {
         let reach = self.reach_m() + extra_m;
         let (mut min_x, mut min_z) = (f64::INFINITY, f64::INFINITY);
@@ -282,8 +288,7 @@ impl SourceSet {
         let mut changed = std::collections::BTreeSet::new();
         for curve in order {
             // The coarsest tile's samples set how far the flat margin can reach.
-            let margin = FLAT_MARGIN_SAMPLES * grid.leaf_size_m / 128.0;
-            for cell in grid.cell_range(0, curve.bounds_grown(margin)) {
+            for cell in curve.conform_cells(&grid) {
                 if let Some(tile) = self.tiles.get_mut(&cell) {
                     let x0 = f64::from(cell.x()) * grid.leaf_size_m - grid.world_half_extent_m;
                     let z0 = f64::from(cell.y()) * grid.leaf_size_m - grid.world_half_extent_m;
