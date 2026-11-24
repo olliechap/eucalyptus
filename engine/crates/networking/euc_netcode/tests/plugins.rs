@@ -2877,6 +2877,7 @@ fn doors_and_npcs_nothing_predicts_are_drawn_on_the_servers_path() {
     let mut path = Path::default();
     let mut last_phase: Option<u16> = None;
     let (mut checked, mut wrapped, mut stances) = (0u32, 0u32, std::collections::BTreeSet::new());
+    let mut blending = 0u32;
     for _ in 0..1800 {
         s.frame(&mut |i, w| {
             if i != 0 {
@@ -2893,13 +2894,21 @@ fn doors_and_npcs_nothing_predicts_are_drawn_on_the_servers_path() {
             let wt = *w.get::<WorldTransform>(npc).unwrap();
             assert_eq!((wt.position, wt.rotation), newest, "the newest server pose");
             let drawn = drawn_transform(w, npc).unwrap();
+            // After a run-on the error blends out over 150 ms (NETC-46): drawn off the sample
+            // by what is left of it, a few centimetres at most on this walk.
+            let (tol, yaw_tol) = if buffer.is_blending_out() {
+                blending += 1;
+                (0.05, 0.05)
+            } else {
+                (1e-3, 1e-3)
+            };
             assert!(
-                drawn.position.distance(sampled.0) < 1e-3,
+                drawn.position.distance(sampled.0) < tol,
                 "drawn {:?} sampled {:?}",
                 drawn.position,
                 sampled.0
             );
-            assert!((yaw_of(drawn.rotation) - yaw_of(sampled.1)).abs() < 1e-3);
+            assert!((yaw_of(drawn.rotation) - yaw_of(sampled.1)).abs() < yaw_tol);
             // On the circle the server walks.
             let d = drawn.position.0;
             let r =
@@ -2942,6 +2951,11 @@ fn doors_and_npcs_nothing_predicts_are_drawn_on_the_servers_path() {
         });
     }
     assert!(checked > 1700, "{checked}");
+    // Blend-outs follow the rare starved frames on this profile: a small share of the run.
+    assert!(
+        blending < checked / 10,
+        "{blending} of {checked} frames blending out"
+    );
     assert!(wrapped > 30, "the phase wrapped {wrapped} times");
     assert_eq!(stances.len(), 3, "{stances:?}");
     let (drawn, simulated) = (

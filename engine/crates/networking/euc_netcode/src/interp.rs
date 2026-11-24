@@ -321,6 +321,12 @@ impl<T: Interpolated> InterpolationBuffer<T> {
         self.states.front().map(|s| s.0)
     }
 
+    /// Whether an extrapolation error is still being blended out (NETC-46): the entity is drawn
+    /// off its sampled pose by what is left of it.
+    pub fn is_blending_out(&self) -> bool {
+        self.blend.is_some()
+    }
+
     /// The newest state.
     pub fn newest(&self) -> Option<&T> {
         self.states.back().map(|s| &s.2)
