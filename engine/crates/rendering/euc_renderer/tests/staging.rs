@@ -100,7 +100,8 @@ fn frame_uploads_go_through_the_staging_ring() {
             report.scene
         );
         assert!(
-            staging.frame_slices >= report.scene.upload_ranges * 5,
+            // One slice a range: a range of slot records or of full instances (REND-34).
+            staging.frame_slices >= report.scene.upload_ranges,
             "frame {frame}: {staging:?} {:?}",
             report.scene
         );

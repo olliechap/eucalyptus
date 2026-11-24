@@ -1382,7 +1382,7 @@ pub fn view_layout_desc() -> BindGroupLayoutDesc {
 pub fn scene_layout_desc() -> BindGroupLayoutDesc {
     BindGroupLayoutDesc::new(
         "renderer.scene",
-        (0..9)
+        (0..euc_renderer::SCENE_STORAGE_BUFFERS)
             .map(|b| BindGroupLayoutEntry::new(b, ShaderStages::ALL, BindingType::STORAGE_READ))
             .collect(),
     )

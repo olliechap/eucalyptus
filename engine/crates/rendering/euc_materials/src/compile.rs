@@ -2254,10 +2254,11 @@ mod tests {
     use super::*;
     use crate::params::{BuiltinTexture, ParameterDecl, TextureRef};
 
-    /// The standard opaque module's hash (see `other_modules_hash_as_before`). REND-32 changed
-    /// it, and every module that includes `SCENE_WGSL` with it: the scene's per-instance
-    /// columns are read through accessor functions, so cooked PSO payloads are cooked again.
-    const STANDARD_OPAQUE_HASH: &str = "ContentHash(10900403765204773647)";
+    /// The standard opaque module's hash (see `other_modules_hash_as_before`). REND-32 and
+    /// REND-34 changed it, and every module that includes `SCENE_WGSL` with it: the scene's
+    /// per-instance data is read through accessors that decode compact records in place, so
+    /// cooked PSO payloads are cooked again.
+    const STANDARD_OPAQUE_HASH: &str = "ContentHash(4535385970784880661)";
 
     fn options(variant: ShaderVariant) -> CompileOptions {
         CompileOptions {
