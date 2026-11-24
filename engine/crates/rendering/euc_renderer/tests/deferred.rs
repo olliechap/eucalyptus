@@ -16,7 +16,7 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
 }
 
 fn renderer() -> Option<Renderer> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     Some(Renderer::new(&device, RendererDesc::default()).expect("renderer"))
 }
 
@@ -392,7 +392,7 @@ fn shadow_and_main_views_render_in_one_graph() {
 
 #[test]
 fn forward2d_draws_sprites_through_the_sprite_feature() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let desc = RendererDesc {

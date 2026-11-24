@@ -96,7 +96,7 @@ impl Rig {
 }
 
 fn gpu_driven() -> Option<Device> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     device.caps().gpu_driven().then_some(device)
 }
 

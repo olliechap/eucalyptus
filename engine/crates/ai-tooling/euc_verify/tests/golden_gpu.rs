@@ -28,7 +28,7 @@ impl TaskBoard for Board {
 
 /// A box lit from `light`, seen from the front right, as an image. `None` without an adapter.
 fn render_box(light: Vec3) -> Option<(Image, String)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).ok()?;
     let mut lit = DeferredFeature::new();
     lit.light.direction = light;

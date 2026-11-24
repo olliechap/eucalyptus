@@ -599,7 +599,7 @@ mod tests {
             BindGroupLayoutDesc, ColorTarget, Device, Format, GraphicsPipelineDesc, PipelineDesc,
             PipelineStatus, ShaderLibrary,
         };
-        let Ok(device) = Device::headless() else {
+        let Some(device) = Device::headless_for_test() else {
             return;
         };
         let scene = crate::GpuScene::new(&device, 16).unwrap();

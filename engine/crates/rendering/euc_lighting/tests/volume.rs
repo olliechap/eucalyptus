@@ -76,7 +76,7 @@ impl Rig {
         capture: bool,
         extra: Vec<Box<dyn RenderFeature>>,
     ) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let feature = LightingFeature::new();
         let lighting = feature.handle();

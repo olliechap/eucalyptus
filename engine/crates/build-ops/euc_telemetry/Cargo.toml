@@ -40,6 +40,8 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # A TLS ingest made at test time (tests/tls.rs).
 euc_tls = { workspace = true, features = ["client", "server"] }
+# bench_emit takes the benches' process-wide guard (VER-26).
+euc_verify_harness = { workspace = true }
 
 # The adapters on a real loopback link; run by the `test telemetry net` pre-merge step.
 [[test]]

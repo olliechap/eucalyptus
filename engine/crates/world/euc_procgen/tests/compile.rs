@@ -762,6 +762,8 @@ fn the_bench_graph_compiles() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_compile() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut rng = Rng::stream(1, StreamId::from_name("bench_compile"));
     let graph = valid_graph(500, &mut rng);
     let registry = registry();

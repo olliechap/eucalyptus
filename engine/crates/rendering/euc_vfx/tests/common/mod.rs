@@ -19,7 +19,7 @@ pub const WAIT: Duration = Duration::from_secs(300);
 /// A renderer with `MaterialFeature` and a [`VfxFeature`] over the same runtime, its default
 /// sprite materials compiled. Returns `None` without an adapter.
 pub fn renderer() -> Option<(Renderer, SharedRuntime, VfxFeature)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     Some(renderer_on(&device, MaterialSettings::default()))
 }
 

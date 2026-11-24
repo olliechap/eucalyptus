@@ -98,7 +98,8 @@ pub enum WhenBehind {
     /// Stop recording and report it. The tick never waits. For a live server.
     #[default]
     Stop,
-    /// Wait for the writer. For a headless run faster than real time, and tests.
+    /// Wait for the writer. For a headless run faster than real time, and tests. The tick
+    /// thread waits by polling for a free buffer every 100 µs, which allocates nothing.
     Wait,
 }
 

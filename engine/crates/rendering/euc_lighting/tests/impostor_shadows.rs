@@ -111,7 +111,7 @@ struct Rig {
 /// Geometry's culling feature (instance culling and impostors, a band of `band_m`), its
 /// impostor feature, and lighting with the impostors; one baked slab with its impostor.
 fn rig(band_m: f32, settings: LightingSettings) -> Option<Rig> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     if !device.caps().gpu_driven() {
         return None;
     }

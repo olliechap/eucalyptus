@@ -37,7 +37,7 @@ struct Scene {
 impl Scene {
     /// A renderer with the lighting feature, direct light only (no AO, no SSGI).
     fn new() -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let feature = LightingFeature::new();
         let lighting = feature.handle();

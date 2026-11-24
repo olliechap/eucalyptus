@@ -17,7 +17,7 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
 
 /// Culling and its debug overlay.
 fn setup() -> Option<(Renderer, CullStatsReader)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let culling = CullingFeature::new();
     let stats = culling.stats();

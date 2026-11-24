@@ -204,7 +204,7 @@ impl RenderFeature for Decode {
 
 #[test]
 fn model_word_round_trips_through_the_gbuffer() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let (w, h) = (64u32, 32u32);
@@ -253,7 +253,7 @@ fn model_word_round_trips_through_the_gbuffer() {
 }
 
 fn scene(metallic: f32, stamp: Option<(u32, u32)>) -> Option<(Renderer, Capture, View)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     if let Some((id, param)) = stamp {
         r.add_feature(Box::new(Stamp::word(id, param)))

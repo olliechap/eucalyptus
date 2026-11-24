@@ -29,18 +29,24 @@ fn bench_decode(name: &str, codec: MediaCodec) {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_stream_decode_pcm16() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     bench_decode("euc_audio::bench_stream_decode_pcm16", MediaCodec::Pcm16);
 }
 
 #[test]
 #[ignore = "a benchmark"]
 fn bench_stream_decode_adpcm() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     bench_decode("euc_audio::bench_stream_decode_adpcm", MediaCodec::ImaAdpcm);
 }
 
 #[test]
 #[ignore = "a benchmark"]
 fn bench_stream_decode_opus() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     // A second of stereo at the music bitrate, decoded 20 ms at a time from seeks, as a stream
     // job refills; the seek pre-roll is part of the cost when a voice starts, not here.
     let bytes = euc_audio_codec::encode_opus(
@@ -66,6 +72,8 @@ fn bench_stream_decode_opus() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_adpcm_mix() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (mut audio, mut renderer) = AudioEngine::with_renderer(AudioConfig::default()).unwrap();
     let bytes = encode_media(MediaCodec::ImaAdpcm, &tone(48_000), 2, 48_000).unwrap();
     let media = audio.load_media_encoded("tone", bytes, 0).unwrap();

@@ -86,8 +86,8 @@ pub use command::{
     MAX_MARK_PIPELINES, MAX_PUSH_CONSTANT_BYTES,
 };
 pub use device::{
-    BackendPreference, Buffer, Device, DeviceDesc, Instance, InstanceDesc, Readback,
-    RhiMemoryReport, Sampler, Texture, TextureData, TimestampReadback,
+    gpu_required, BackendPreference, Buffer, Device, DeviceDesc, Instance, InstanceDesc, Readback,
+    RhiMemoryReport, Sampler, Texture, TextureData, TimestampReadback, REQUIRE_GPU_VAR,
 };
 pub use handle::RawHandle;
 pub use latency::{

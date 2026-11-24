@@ -144,7 +144,7 @@ fn the_canvas_draws_the_generated_font_texel_for_texel() {
 
 #[test]
 fn the_gpu_draws_bitmap_text_as_the_canvas_does() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let ui = tree("Ag9~", 16.0);

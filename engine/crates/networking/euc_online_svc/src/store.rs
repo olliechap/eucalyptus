@@ -347,6 +347,8 @@ impl MemoryStore {
 
 fn random<const N: usize>() -> Result<[u8; N], StoreError> {
     let mut bytes = [0u8; N];
+    // Ids and keys are secret randomness by design; a service has no tick.
+    #[allow(clippy::disallowed_methods)]
     getrandom::fill(&mut bytes).map_err(|_| StoreError::Internal)?;
     Ok(bytes)
 }

@@ -870,7 +870,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Scope.** GPU tests return early when the machine has no adapter, so a run with no adapter
 passes them silently and a test log cannot show they ran. When `EUC_REQUIRE_GPU=1` is set, the
@@ -881,6 +881,12 @@ the done sweep's ruling on GPU evidence (`reviews/done-sweep/batch1-ruling-b.md`
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test tiers), the RHI's
 `tests/gpu.rs`.
+
+**Built (review).** `euc_rhi` gains `REQUIRE_GPU_VAR` (`EUC_REQUIRE_GPU`), `gpu_required()`, `Device::headless_for_test()` and `Device::for_test(result)`.
+- **What the helpers return.** With an adapter, they return the device, and print the adapter's name, type, backend and driver once per test binary, straight to the stderr handle so the test harness does not capture it and the ci log names the adapter. With no adapter, they return `None`, so the test skips; with the variable set to `1`, they panic instead. Any other device error panics.
+- **Call sites.** Every GPU test's device helper and early return across the workspace now goes through them: 74 files of `Device::headless().ok()` and `let Ok(device) = Device::headless() else`, the RHI's own `device()` helpers (`tests/gpu.rs`, `lost.rs`, `staging.rs`, `cts/util.rs`), the iso helpers, and `is_err()` early returns. After the #665 review (B2), also `euc_package/tests/prewarm.rs`'s `launch`, `euc_renderer`'s `parallel_record.rs` (which made a `Renderer::headless(..).ok()`) and `staging.rs`, `euc_rhi`'s `driver_change_invalidates` and `cts/instance.rs` (an instance with no adapter asserts the variable is unset), and the `euc_engine_mcp` tool tests whose tool makes the device (`char.rs`, `lighting.rs`, `render.rs` twice, `terrain.rs`), which now assert `!gpu_required()` before skipping on "no GPU adapter". Left as they are: `euc_verify/tests/shots_gate.rs`, which skips only its GPU-class assertions with no GPU class, and `euc_lighting/tests/bench.rs`'s test of the no-hardware path. Production code keeps `Device::headless()`.
+- **`xtask ci`.** The new `xtask/src/gpu.rs` sets the variable for every step when a Vulkan driver manifest is installed. On Linux it looks at a file named by `VK_DRIVER_FILES` or `VK_ICD_FILENAMES`, else a `.json` in the loader's `icd.d` directories. A value the caller set wins. `ci` prints which applied. Other platforms are not detected, so the variable must be set by hand there.
+- **Tests.** `a_missing_adapter_skips_unless_a_gpu_is_required` (in `euc_rhi`), plus `a_driver_is_found_by_variable_or_directory` and `the_caller_decides_else_a_driver_does` (in xtask).
 
 ### VER-22 Third-party content audit of an earlier side game's imports
 
@@ -922,7 +928,7 @@ in this repository).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-01 | todo |
+| P4m | S | VER-01 | review |
 
 **Goal.** The determinism step catches by construction what it now catches only by chance:
 systems in one wave that share state the schedule cannot see (atomics, interior mutability,
@@ -934,6 +940,8 @@ ruling 1).
 
 **Done when.** The step runs the shuffled run; a mutation whose result depends on which of a
 wave's two systems starts first fails it on every run; `cargo run -p xtask -- ci`.
+
+**Built (review).** `euc_ecs/tests/headless.rs` gains a `Pool` (serial, N threads, or shuffled with a seed) and `Headless::with_pool`. The `determinism` test, after the N-thread comparison, runs `check_determinism` again with a source whose second run uses `JobSystem::with_mode(0, JobMode::Shuffle { seed: 0x5EED_0024 })` on the parallel executor, asserts it holds, that `integrate` and `census` ran as shuffled jobs every tick, and prints `shuffled run: seed …, waves …`. `xtask determinism`'s judge requires both summaries (`did not run both comparisons` otherwise), fails on a divergence in either, and shows both schedules; `a_run_without_the_shuffled_comparison_fails_the_step` tests it. The mutation is `world_with(seed, true)`: `order_first` (declares a read of `Vel`) and `order_second` (writes an `OrderSeen` component) share a wave and a process-wide atomic the schedule cannot see, so `order_second`'s result depends on which starts first. `a_wave_order_dependence_fails_the_shuffled_run` (not ignored) runs it three times through the shuffled comparison and each fails, naming `OrderSeen`, with the two systems in one wave; two serial runs of the same world agree.
 
 ### VER-23 Display-machine runs for carried checks
 
@@ -976,7 +984,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-11 | todo |
+| P4m | S | VER-11 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VER-11 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B5) for the review's four
 non-blocking items and its O(n) note, all still on main:
@@ -992,11 +1000,18 @@ lingers no tick; a session run twice gives the same report.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (playtest bots).
 
+**Built (review).** Each item, with its test:
+- **`restore_failed`.** It finds the cell through a `by_snapshot` index (a snapshot to its cell, kept as snapshots are taken and replaced) instead of walking the whole archive. Test: `a_dropped_snapshot_clears_only_its_cell`.
+- **`LINGER_MAX_S`.** It is now `STUCK_S_MAX` (600, the setting's maximum) plus `LINGER_MARGIN_S`, so the stuck detector fires even at the longest window. Test: `the_longest_stuck_window_still_lingers_past_it`.
+- **`with_linger_s(0.0)`.** The bot no longer lingers at all: lingering needs a linger tick left. Test: `zero_linger_lingers_no_tick`, which also shows that a 0.5 s linger runs and then gives up its cell.
+- **`SessionWorld::restore`.** It returns true once `session_restore` succeeds, so the run resets its detectors after a real rewind. A failed `session_observe` after it is kept and returned by the next `step`, which ends the run as a failed read after a step does. Test: `a_restore_whose_refresh_fails_still_resets_the_detectors` (`tests/session.rs`), which makes the first observe after a restore fail: one reset, and the run's error names the read.
+- **Double run.** Test: `a_session_run_twice_gives_the_same_report`. An explorer plays an engine-mcp session for 20 s twice, with the stuck detector; ticks, findings, coverage, snapshots, restores and the final pose match to the bit, and wall times are left out.
+
 ### VER-26 Benchmarks time alone
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Goal.** Off the P3b → P4 gate, but it lands before VER-20's reference-machine runs record any
 baseline. Filed by the REPL-04 done ruling (`reviews/done-sweep/batch14-ruling-a.md` A1): `bench_replay_append` failed when the
@@ -1030,6 +1045,20 @@ default parallel form, logged; and one logged run of `gate.perf`'s command over 
 (`cargo test --release --workspace -- --ignored bench_`) in its default form.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (benchmarks and budgets).
+
+**Built (review).**
+- **The guard.** `euc_verify_harness::bench` gains `exclusive() -> Exclusive`. It is a process-wide `Mutex` taken with `unwrap_or_else(PoisonError::into_inner)` and re-entrant on its own thread through a thread-local count, so a helper may take it again. It also gains `is_exclusive()`. `record` panics on a thread that does not hold the guard, and the module docs and their example take it.
+- **Where it is taken.** Every benchmark takes it as its first statement (`let _alone = euc_verify_harness::bench::exclusive();`): 128 tests, the `#[test]` functions named `bench_*` or `measure_*` and the tests that call `bench::measure` or `bench::record` under other names. The first pass missed nine, added after the #665 review (B1): `euc_asset_db`'s `bench_mreg_resolve`, `euc_telemetry`'s `bench_emit`, `euc_physics`' `contact_cost_by_size`, `composite_cost_against_phys24` and `phys30_contact_cost`, and `euc_terrain_cook`'s four editor benches. `euc_env_render_cook`'s `bench_cloud_noise_cook` (ENV-21, merged meanwhile) takes it too; the static check below found it on the rebase. It covers set-up, every run and any helper thread's life, because it is held until the test ends. `euc_platform`, `euc_anticheat` and `euc_telemetry` gain the harness as a dev-dependency. No assertion is changed: `tests/bench.rs`:639 stays.
+- **Tests (`euc_verify_harness/tests/exclusive.rs`).**
+  - `two_benches_in_one_binary_never_overlap`: four guarded spans, checked to be disjoint.
+  - `a_record_without_the_guard_fails`.
+  - `a_bench_that_panics_leaves_the_guard_usable`: covers the panic and a nested take.
+- **Inventory.** [bench-wall-time-asserts.md](bench-wall-time-asserts.md) lists the assertions, found by search, that read a wall time, a budget or a helper thread's progress in files with benches. Sorting each into a recorded row, a WP or a strike is filed as VER-29.
+- **The static check.** `xtask check-deps` (the ci "layer check" step) runs a bench guard check, `xtask/src/bench_guard.rs`: it reads every `.rs` file under `engine/crates` and fails, naming `path:line name`, each `#[test]` function named `bench_*` or `measure_*`, or whose body calls or imports `bench::measure` or `bench::record`, that does not call `exclusive()`. So a missing guard fails ci, not only the nightly perf gate. `a_bench_without_the_guard_is_found` and `the_workspace_benches_all_take_the_guard` test it.
+- **The gate.** `gate.perf`'s serial flag (`--test-threads=1`) is pending: it is a protected `verify/gates` line, kept out of this change and proposed on its own for qa-lead approval from the person who holds the role. The reviewer found the line technically right. Until it lands, `exclusive()` serialises the benches inside each test binary.
+- **Done-when runs** (logged in `ci-logs/p4m/b4b-ver26-benches-27b0e48.log`). `cargo test -p euc_replication --release --test bench -- --ignored` passes in its default parallel form (9 benches). `cargo test --release --workspace -- --ignored bench_` passes, run with `--no-fail-fast` so one failure could not hide another. The first workspace run found two failures, both fixed:
+  - `euc_transport`'s `bench_recv_open` sent each 1,024-datagram batch in 25.6 ms of simulated time, over TRAN-17's default per-connection receive budget, so half were dropped unopened. The bench now sets the budget to the setting's maximum, 100,000 a second with a burst of 25,000, through `MemWorld::with_config`, and asserts no datagram was dropped over it; the budget is still checked for every datagram.
+  - `euc_replication`'s `replay_alloc` (REPL-09) failed under load: when the writer fell behind, the tick thread's first blocking receive on the buffer pool allocated (2 allocations, 144 B). In wait mode the hand-over now polls `try_recv` with a 100 µs sleep (`WhenBehind::Wait` says so). It failed 2 of 6 runs beside four busy cores before, and passed 11 of 11 after (`ci-logs/p4m/b4b-replay-alloc-load.log` repeats the after runs). Parking instead of polling is filed as REPL-40.
 
 ### VER-27 SurfaceContract and DocFreshness gates over the catalogue export
 
@@ -1065,6 +1094,18 @@ P4 world.
 **Tests.** The nightly pipeline lists the full-length cases; the profile is logged.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (streaming gates).
+
+### VER-29 Sort the benches' wall-time assertions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | VER-26 | todo |
+
+**Goal.** Filed by VER-26 from its inventory ([bench-wall-time-asserts.md](bench-wall-time-asserts.md)). Each listed assertion that holds a bench to a wall time, or waits on a helper thread's progress, becomes a recorded row (README rule 11) or gets a WP of its own. An entry that belongs to a plain test, or that checks a count, is struck off the list with the reason. No assertion is removed or loosened to pass: `euc_replication/tests/bench.rs`'s "the writer fell behind" stays (VER-26).
+
+**Done when.** Every entry on the list is marked: a recorded row, a WP, or struck off with the reason.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (benchmarks and budgets).
 
 ## Module rules for implementers
 

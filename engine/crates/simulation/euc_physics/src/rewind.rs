@@ -1196,6 +1196,8 @@ mod tests {
     #[test]
     #[ignore = "a benchmark"]
     fn bench_rewind_record_320() {
+        // Alone in this process for the whole bench (VER-26).
+        let _alone = euc_verify_harness::bench::exclusive();
         let jobs = JobSystem::new(0);
         let mut w = PhysicsWorld::new(PhysicsWorldDesc {
             deterministic: true,

@@ -102,6 +102,8 @@ fn input_buffer_fixture_smoke() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_input_buffer_150() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut f = Fixture::new(4096);
     // Past the first 64 ticks, so no tick from the start is still waiting for a late frame.
     for _ in 0..100 {
@@ -136,6 +138,8 @@ fn interp_fixture_smoke() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_interp_450() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut f = interp_fixture::Fixture::new(450);
     measure("euc_netcode::bench_interp_450", || f.frame());
 }
@@ -173,6 +177,8 @@ fn interp_extrapolating_fixture_smoke() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_interp_extrapolating_450() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut f = interp_fixture::Fixture::extrapolating(450);
     measure("euc_netcode::bench_interp_extrapolating_450", || f.frame());
 }
@@ -182,6 +188,8 @@ fn bench_interp_extrapolating_450() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_interp_only_450() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut f = interp_fixture::Fixture::registered(450, true);
     measure("euc_netcode::bench_interp_only_450", || f.frame());
 }

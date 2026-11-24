@@ -432,6 +432,8 @@ pub fn run(sc: &Scene, passes: usize, probe: impl Fn() -> u64) -> Vec<Tick> {
                 #[allow(clippy::disallowed_methods)]
                 let t0 = std::time::Instant::now();
                 let r = move_and_slide(&q, &shape, feet[p], wish, &settings, &filter);
+                // The same measurement.
+                #[allow(clippy::disallowed_methods)]
                 let secs = t0.elapsed().as_secs_f64();
                 (r.position, secs, probe() - before)
             };

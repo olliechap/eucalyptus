@@ -48,6 +48,9 @@ pub struct SessionWorld<S: HeadlessSession> {
     input_active: BTreeMap<u8, bool>,
     snapshots: Vec<String>,
     tick_ms: f64,
+    /// A read of the views that failed after a restore that succeeded: the next step reports
+    /// it (VER-25).
+    unread: Option<String>,
 }
 
 impl<S: HeadlessSession> SessionWorld<S> {
@@ -98,6 +101,7 @@ impl<S: HeadlessSession> SessionWorld<S> {
             input_active: BTreeMap::new(),
             snapshots: Vec::new(),
             tick_ms: 0.0,
+            unread: None,
         };
         world.refresh()?;
         Ok(world)
@@ -287,6 +291,9 @@ impl<S: HeadlessSession> BotWorld for SessionWorld<S> {
     }
 
     fn step(&mut self, inputs: &[(u8, InputFrame)]) -> Result<(), String> {
+        if let Some(error) = self.unread.take() {
+            return Err(format!("could not read the views after a restore: {error}"));
+        }
         for (player, frame) in inputs {
             if frame.tick != self.tick {
                 return Err(format!(
@@ -307,7 +314,10 @@ impl<S: HeadlessSession> BotWorld for SessionWorld<S> {
         #[allow(clippy::disallowed_methods)]
         let started = Instant::now();
         let stepped = self.session.step(1).map_err(|e| e.to_string())?;
-        self.tick_ms = started.elapsed().as_secs_f64() * 1e3;
+        // The same wall-time measurement.
+        #[allow(clippy::disallowed_methods)]
+        let tick_ms = started.elapsed().as_secs_f64() * 1e3;
+        self.tick_ms = tick_ms;
         self.tick = stepped.tick;
         self.refresh().map_err(|e| e.to_string())
     }
@@ -330,6 +340,11 @@ impl<S: HeadlessSession> BotWorld for SessionWorld<S> {
             return false;
         }
         self.input_active.clear();
-        self.refresh().is_ok()
+        // The world has rewound, so this is a restore, and the run resets its detectors. A
+        // view that cannot be read now ends the run at its next step, as one after a step does.
+        if let Err(error) = self.refresh() {
+            self.unread = Some(error.to_string());
+        }
+        true
     }
 }

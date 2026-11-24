@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn timings_and_exposure_come_from_a_rendered_scene() {
-        if Device::headless().is_err() {
+        if Device::headless_for_test().is_none() {
             return;
         }
         let mut registry = post_registry(Grants::read_only());
@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn a_stage_capture_is_a_png_and_needs_the_capture_grant() {
-        if Device::headless().is_err() {
+        if Device::headless_for_test().is_none() {
             return;
         }
         let mut registry = post_registry(Grants::all());

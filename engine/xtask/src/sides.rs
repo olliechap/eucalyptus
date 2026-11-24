@@ -14,6 +14,10 @@
 //! must not ship, and no other crate may depend on one, not even through a dev or build
 //! dependency, so tokio stays out of every other crate's tests. `check-server` walks the
 //! resolved graph for the external packages; this check covers the workspace edges.
+//!
+//! A `shared` or `server` crate also denies both determinism lints in `[lints.clippy]`
+//! (`disallowed_methods` and `disallowed_types`, README rule 7), unless it is named in
+//! [`METHODS_ALLOWED`] (methods only) or is a proc-macro crate (BUILD-22).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -70,7 +74,8 @@ pub struct CrateSide {
 /// shared and service crates or ships, and any other crate that depends on a service crate.
 pub fn check_sides(root: &Path) -> Result<(), String> {
     let manifests = workspace_manifests(root)?;
-    let errors = side_errors(&manifests);
+    let mut errors = side_errors(&manifests);
+    errors.extend(lint_errors(&manifests));
     if errors.is_empty() {
         Ok(())
     } else {
@@ -139,6 +144,84 @@ fn side_errors(manifests: &BTreeMap<String, String>) -> Vec<String> {
         }
     }
     errors
+}
+
+/// The shared crates that own real time, the clocks and randomness the method lint names, so
+/// they allow `disallowed_methods`; each still denies `disallowed_types` (BUILD-22).
+pub const METHODS_ALLOWED: &[&str] = &[
+    "euc_diagnostics",
+    "euc_io",
+    "euc_kernel",
+    "euc_platform",
+    "euc_transport",
+];
+
+/// A shared or server crate that does not deny both determinism lints, outside the named
+/// exceptions. Proc-macro crates run in the compiler, never in a server, and are exempt.
+fn lint_errors(manifests: &BTreeMap<String, String>) -> Vec<String> {
+    let (sides, _) = read_sides(manifests);
+    let mut errors = Vec::new();
+    for (name, text) in manifests {
+        if !sides.get(name).is_some_and(|side| side.side.server_safe()) || proc_macro(text) {
+            continue;
+        }
+        let side = sides[name].side.name();
+        for lint in ["disallowed_methods", "disallowed_types"] {
+            if lint == "disallowed_methods" && METHODS_ALLOWED.contains(&name.as_str()) {
+                continue;
+            }
+            let level = clippy_level(text, lint);
+            if level.as_deref() != Some("deny") {
+                errors.push(format!(
+                    "{name} is {side} but its [lints.clippy] {lint} is {}; a crate a server links denies it (README rule 7)",
+                    level.as_deref().unwrap_or("not set")
+                ));
+            }
+        }
+    }
+    errors
+}
+
+/// The level `[lints.clippy]` gives `lint`, unquoted.
+fn clippy_level(manifest: &str, lint: &str) -> Option<String> {
+    let mut in_table = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_table = trimmed == "[lints.clippy]";
+            continue;
+        }
+        if !in_table {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if key.trim() == lint {
+            let value = value.split('#').next().unwrap_or_default().trim();
+            return Some(value.trim_matches('"').to_string());
+        }
+    }
+    None
+}
+
+/// Whether `[lib]` says `proc-macro = true`.
+fn proc_macro(manifest: &str) -> bool {
+    let mut in_lib = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_lib = trimmed == "[lib]";
+            continue;
+        }
+        if in_lib
+            && let Some((key, value)) = trimmed.split_once('=')
+            && key.trim() == "proc-macro"
+        {
+            return value.split('#').next().unwrap_or_default().trim() == "true";
+        }
+    }
+    false
 }
 
 fn read_sides(manifests: &BTreeMap<String, String>) -> (BTreeMap<String, CrateSide>, Vec<String>) {
@@ -248,6 +331,58 @@ mod tests {
         assert_eq!(sides["euc_ecs"].side, Side::Shared);
         assert_eq!(sides["euc_rhi"].side, Side::Client);
         assert!(!sides["xtask"].ships);
+    }
+
+    /// BUILD-22: a shared or server crate denies both determinism lints, outside the named
+    /// exceptions and proc-macro crates.
+    #[test]
+    fn a_server_crate_must_deny_the_determinism_lints() {
+        let lints = |methods: &str, types: &str| {
+            format!("\n[lints.clippy]\ndisallowed_methods = \"{methods}\"\ndisallowed_types = \"{types}\"\n")
+        };
+        let with = |name: &str, side: &str, extra: &str| {
+            let (name, text) = manifest(name, Some(side), &[]);
+            (name, text + extra)
+        };
+        let manifests: BTreeMap<String, String> = [
+            with("euc_sim", "shared", &lints("deny", "deny")),
+            with("euc_srv", "server", &lints("allow", "deny")),
+            with("euc_unset", "shared", ""),
+            with("euc_kernel", "shared", &lints("allow", "deny")),
+            with("euc_platform", "shared", &lints("allow", "allow")),
+            with("euc_render", "client", &lints("allow", "allow")),
+            with(
+                "euc_macros",
+                "shared",
+                &("\n[lib]\nproc-macro = true\n".to_string() + &lints("allow", "allow")),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let errors = lint_errors(&manifests);
+        assert_eq!(errors.len(), 4, "{errors:#?}");
+        assert!(
+            errors[0].contains(
+                "euc_platform is shared but its [lints.clippy] disallowed_types is allow"
+            ),
+            "{errors:#?}"
+        );
+        assert!(
+            errors[1]
+                .contains("euc_srv is server but its [lints.clippy] disallowed_methods is allow"),
+            "{errors:#?}"
+        );
+        assert!(
+            errors[2].contains(
+                "euc_unset is shared but its [lints.clippy] disallowed_methods is not set"
+            ),
+            "{errors:#?}"
+        );
+        assert!(
+            errors[3]
+                .contains("euc_unset is shared but its [lints.clippy] disallowed_types is not set"),
+            "{errors:#?}"
+        );
     }
 
     #[test]

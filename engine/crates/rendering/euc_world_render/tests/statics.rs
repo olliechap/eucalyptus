@@ -112,7 +112,7 @@ impl StaticAssets for Assets {
 
 impl Rig {
     fn new(payloads: &[Payload]) -> Option<Rig> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut renderer = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let meshes = renderer.scene_mut().meshes_mut();
         let rock = meshes.upload(&device, &MeshData::cube(0.5)).unwrap();

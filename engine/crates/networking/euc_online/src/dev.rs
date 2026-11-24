@@ -61,6 +61,8 @@ impl DevKey {
     /// A new random key.
     pub fn generate() -> Result<Self, DevError> {
         let mut key = [0u8; DEV_KEY_BYTES];
+        // A key is secret randomness by design; nothing on the tick reads it.
+        #[allow(clippy::disallowed_methods)]
         getrandom::fill(&mut key).map_err(|err| DevError::KeyFile(format!("random: {err}")))?;
         Ok(Self(key))
     }

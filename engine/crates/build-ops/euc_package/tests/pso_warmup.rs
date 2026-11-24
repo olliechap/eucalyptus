@@ -13,7 +13,7 @@ use euc_rhi::Device;
 
 #[test]
 fn the_materials_pso_payload_warms_a_new_device() {
-    let Ok(cook_device) = Device::headless() else {
+    let Some(cook_device) = Device::headless_for_test() else {
         return;
     };
     let dir = std::env::temp_dir().join(format!("euc_package_pso_{}", std::process::id()));

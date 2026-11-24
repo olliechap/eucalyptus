@@ -68,6 +68,13 @@ pub struct PreviousTransform {
     /// Set by a discontinuity: the current pose is drawn, with no blend, until the next tick
     /// begins.
     pub teleport: bool,
+    /// How many discontinuities the entity has had, wrapping: [`snap`](Self::snap), and
+    /// [`shift`](Self::shift) with `teleport`, add one, and [`hand_over`](Self::hand_over) copies it. The record
+    /// clears `teleport` as the next tick begins, which a frame that runs two ticks does before
+    /// it draws; this count is still changed then. A drawer that keeps the count it last drew
+    /// an entity with ([`drawn_snaps`]) and sees it change moves the entity's motion history
+    /// with it, as the character feature does with `GpuScene::teleport` (REND-28).
+    pub snaps: u32,
 }
 
 impl Component for PreviousTransform {}
@@ -117,6 +124,7 @@ impl PreviousTransform {
                 PreviousTransform {
                     pose,
                     teleport: false,
+                    snaps: 0,
                 },
             );
         }
@@ -128,6 +136,7 @@ impl PreviousTransform {
     pub fn snap(world: &mut World, entity: Entity) {
         if let Some(previous) = world.get_mut::<PreviousTransform>(entity) {
             previous.teleport = true;
+            previous.snaps = previous.snaps.wrapping_add(1);
         }
     }
 
@@ -147,6 +156,7 @@ impl PreviousTransform {
             previous.pose.position = previous.pose.position.offset(translation);
             previous.pose.rotation = quat_mul_normalized(rotation, previous.pose.rotation);
             previous.teleport |= teleport;
+            previous.snaps = previous.snaps.wrapping_add(u32::from(teleport));
         }
     }
 
@@ -166,7 +176,7 @@ impl PreviousTransform {
     }
 
     /// `to` takes `from`'s place on screen: it is let back into tick interpolation
-    /// ([`NoTickInterpolation`] removed) and gets `from`'s previous pose, `teleport` included,
+    /// ([`NoTickInterpolation`] removed) and gets `from`'s previous pose, `teleport` and `snaps` included,
     /// or loses its own when `from` has none. Give `to` the `WorldTransform` of `from` as well.
     /// Netcode calls it when the server's entity replaces a client's predicted copy (NETC-22):
     /// on a frame with no tick, `to` is then drawn where `from` would have been, not a part of
@@ -245,10 +255,8 @@ impl TickRecorder {
         );
         for &(e, pose) in &self.fresh {
             if let Some(previous) = world.get_mut::<PreviousTransform>(e) {
-                *previous = PreviousTransform {
-                    pose,
-                    teleport: false,
-                };
+                previous.pose = pose;
+                previous.teleport = false;
             }
         }
         let untracked = self.untracked.get_or_insert_with(|| QueryState::new(world));
@@ -265,6 +273,7 @@ impl TickRecorder {
                 PreviousTransform {
                     pose,
                     teleport: false,
+                    snaps: 0,
                 },
             );
         }
@@ -364,6 +373,27 @@ impl WorldTransform {
             rotation,
         }
     }
+}
+
+/// The [`snaps`](PreviousTransform::snaps) count of the nearest of `entity` and its `ChildOf`
+/// ancestors that is tracked: the holder [`drawn_transform`](crate::drawn_transform) blends
+/// `entity` with. 0 when none is tracked. A drawer that keeps motion history (motion vectors)
+/// compares it with the count it last drew `entity` with, and on a change draws the new pose
+/// with no motion (REND-28). It reads the same at every alpha.
+pub fn drawn_snaps(world: &World, entity: Entity) -> u32 {
+    let mut at = entity;
+    for _ in 0..DRAWN_DEPTH {
+        if let Some(previous) = world.get::<PreviousTransform>(at)
+            && world.get::<WorldTransform>(at).is_some()
+        {
+            return previous.snaps;
+        }
+        match world.get::<ChildOf>(at) {
+            Some(ChildOf(parent)) => at = *parent,
+            None => return 0,
+        }
+    }
+    0
 }
 
 /// A tracked entity on the walk: its current pose and the one it is drawn at.

@@ -201,7 +201,7 @@ impl Rig {
     }
 
     fn build(size: [u32; 2], fill: bool, lighting: Option<LightingFeature>) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let mut env = EnvironmentFeature::new();
         if let Some(lighting) = lighting {

@@ -430,6 +430,8 @@ fn settings_file_and_cvars_set_the_evaluation_budget() {
 #[test]
 #[ignore = "bench: cargo test -p euc_behavior --release --test cover -- --ignored bench_eqs_flank"]
 fn bench_eqs_flank() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let s = Scene::new();
     let q = EqsLibrary::builtin().get("flank_point").unwrap();
     let c = ctx(wp(6.0, 12.0), wp(33.0, 12.0));

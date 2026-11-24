@@ -64,6 +64,8 @@ fn the_bench_frame_covers_the_canvas() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_iso_frame_500_prims() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let jobs = JobSystem::new(4);
     let draws = crowd();
     let proj = proj();

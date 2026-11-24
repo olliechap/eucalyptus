@@ -57,6 +57,8 @@ fn main() {
             .map(|&e| drawn_transform(world, e).unwrap().position.0.x)
             .sum()
     };
+    // A wall-time measurement of the draw, outside the simulation.
+    #[allow(clippy::disallowed_methods)]
     let per = |started: Instant| started.elapsed().as_nanos() as f64 / f64::from(BODIES);
     // The best of a few runs: the machine is shared.
     const RUNS: usize = 20;

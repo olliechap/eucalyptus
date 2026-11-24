@@ -570,6 +570,8 @@ fn cooked_trees_round_trip_and_survive_random_bytes() {
 #[test]
 #[ignore = "bench: cargo test -p euc_behavior --release -- --ignored bench_bt_resume"]
 fn bench_bt_resume() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     // 1,000 brains on a 121-node tree, each resuming a running leaf deep in the tree.
     let reg = registry();
     let layout = layout();

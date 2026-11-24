@@ -509,7 +509,10 @@ impl AgentDriver {
                     }
                 }
             }
-            if started.elapsed() > CALL_DEADLINE {
+            // A call to the local agent has a wall-clock deadline; it is not sim code.
+            #[allow(clippy::disallowed_methods)]
+            let late = started.elapsed() > CALL_DEADLINE;
+            if late {
                 return Err(AgentError::CallFailed);
             }
             match tcp.read(&mut buf) {

@@ -131,22 +131,18 @@ fn fs() -> @location(0) vec4<f32> {
 
     #[test]
     fn headless_buffer_texture_and_pipeline() {
-        match GpuResources::headless() {
-            Ok(gpu) => {
-                let buffer = gpu.create_buffer("bytes", 16).unwrap();
-                assert_eq!(buffer.size, 16);
-                assert!(gpu.device().buffer_desc(buffer.buffer).is_some());
-                let texture = gpu.create_texture("color", 2, 2).unwrap();
-                assert_eq!((texture.width, texture.height), (2, 2));
-                assert!(gpu.device().texture_desc(texture.texture).is_some());
-                let pipeline = gpu.create_pipeline("solid", SHADER).unwrap();
-                assert_eq!(pipeline.label, "solid");
-                assert!(gpu.create_pipeline("broken", "fn nope(").is_err());
-                let report = gpu.device().memory_report();
-                assert_eq!((report.buffers, report.textures), (1, 1));
-            }
-            Err(crate::RhiError::NoAdapter) => {}
-            Err(err) => panic!("adapter: {err}"),
+        if let Some(gpu) = crate::Device::headless_for_test().map(GpuResources::new) {
+            let buffer = gpu.create_buffer("bytes", 16).unwrap();
+            assert_eq!(buffer.size, 16);
+            assert!(gpu.device().buffer_desc(buffer.buffer).is_some());
+            let texture = gpu.create_texture("color", 2, 2).unwrap();
+            assert_eq!((texture.width, texture.height), (2, 2));
+            assert!(gpu.device().texture_desc(texture.texture).is_some());
+            let pipeline = gpu.create_pipeline("solid", SHADER).unwrap();
+            assert_eq!(pipeline.label, "solid");
+            assert!(gpu.create_pipeline("broken", "fn nope(").is_err());
+            let report = gpu.device().memory_report();
+            assert_eq!((report.buffers, report.textures), (1, 1));
         }
     }
 }

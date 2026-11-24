@@ -68,7 +68,7 @@ impl Scene {
         hdr: bool,
         extra: impl FnOnce(&SharedRuntime) -> Vec<Box<dyn RenderFeature>>,
     ) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let runtime = MaterialRuntime::new(&device, settings)
             .expect("runtime")

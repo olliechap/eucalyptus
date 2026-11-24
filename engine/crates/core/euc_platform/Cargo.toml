@@ -62,6 +62,7 @@ gilrs = { workspace = true, optional = true }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+euc_verify_harness = { workspace = true }
 # The unit tests reach `force_recv_buffer` (TRAN-27), and tests/crash.rs the crash handler's
 # test gate (PLAT-02).
 euc_platform = { path = ".", default-features = false, features = ["test-net", "test-crash-gate"] }
@@ -76,7 +77,8 @@ libc = { workspace = true }
 unsafe_code = "allow"
 
 [lints.clippy]
-# This crate owns real time (clocks, timers, network and profiling timestamps), so the
-# determinism lints in clippy.toml do not apply to it.
+# This crate owns real time (clocks, timers, network and profiling timestamps), so the clock
+# and randomness lints in clippy.toml do not apply to it. Its maps and sets are still checked:
+# a lookup-only one takes a local allow (BUILD-22).
 disallowed_methods = "allow"
-disallowed_types = "allow"
+disallowed_types = "deny"

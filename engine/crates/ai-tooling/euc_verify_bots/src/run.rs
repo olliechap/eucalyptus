@@ -123,6 +123,8 @@ impl<W: BotWorld> BotRun<W> {
                 #[allow(clippy::disallowed_methods)]
                 let started = Instant::now();
                 let frame = seat.bot.act(&obs, tick);
+                // The same wall-time measurement.
+                #[allow(clippy::disallowed_methods)]
                 let us = started.elapsed().as_secs_f64() * 1e6;
                 report.act_us_max = report.act_us_max.max(us);
                 report.act_over_budget += u32::from(us > budget_us);

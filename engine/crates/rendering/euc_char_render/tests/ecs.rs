@@ -24,7 +24,7 @@ fn camera() -> View {
 
 /// A renderer with the character feature, one skinned cube mesh and one material.
 fn setup() -> Option<(Renderer, Characters, CharacterMeshId, MaterialId)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let feature = CharacterFeature::new();
     let characters = feature.characters();
@@ -186,4 +186,65 @@ fn debug_view_setting_tints_and_restores() {
     // An unknown value is refused and changes nothing.
     assert!(!set(&mut r, "sparkles").contains(&"r.char.debug_view".to_string()));
     assert_eq!(centre(&frame(&mut r)), plain);
+}
+
+/// REND-28. A tracked character that snaps (a teleport, a respawn) is drawn with no motion on
+/// the first frame that draws it there, and with normal motion again after; a snap that two
+/// ticks in one frame record over before anything draws it still counts.
+#[test]
+fn a_snapped_character_has_no_motion_on_its_first_frame() {
+    use euc_physics::{publish_tick_alpha, PreviousTransform, TickRecorder};
+    let Some((mut r, characters, mesh, material)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let mut world = World::new(WorldDesc::default());
+    let pawn = world.spawn();
+    world
+        .insert(pawn, SkinnedCharacter::new(mesh, material))
+        .unwrap();
+    world
+        .insert(pawn, WorldTransform::at(at(0.0, 0.0, 0.0)))
+        .unwrap();
+    world
+        .insert(pawn, CharacterPose { rows: rows(0.0) })
+        .unwrap();
+    assert!(PreviousTransform::track(&mut world, pawn));
+    let mut recorder = TickRecorder::new();
+    let mut move_to = |world: &mut World, x: f64, snap: bool| {
+        recorder.record(world);
+        world.get_mut::<WorldTransform>(pawn).unwrap().position = at(x, 0.0, 0.0);
+        // A respawn resets the pose as well.
+        world.get_mut::<CharacterPose>(pawn).unwrap().rows = rows(if snap { 0.3 } else { 0.0 });
+        if snap {
+            PreviousTransform::snap(world, pawn);
+        }
+    };
+    // Where the GPU draws the character this frame and where it was last frame, in x.
+    let draw = |r: &mut Renderer, world: &mut World, alpha: f32| {
+        publish_tick_alpha(world, alpha, 1, 1);
+        r.extract(world);
+        frame(r);
+        let gpu = r.scene_mut().read_instances(&device).unwrap()[0];
+        (gpu.transform[3], gpu.previous[3])
+    };
+    draw(&mut r, &mut world, 1.0);
+    // A tick moves it a metre: drawn halfway, with motion.
+    move_to(&mut world, 1.0, false);
+    assert_eq!(draw(&mut r, &mut world, 0.5), (0.5, 0.0));
+    // Across the map: no motion on the frame that draws it there, none on the next.
+    move_to(&mut world, 300.0, true);
+    assert_eq!(draw(&mut r, &mut world, 0.25), (300.0, 300.0));
+    assert_eq!(draw(&mut r, &mut world, 0.75), (300.0, 300.0));
+    // The next tick moves on from there with motion.
+    move_to(&mut world, 302.0, false);
+    assert_eq!(draw(&mut r, &mut world, 0.5), (301.0, 300.0));
+    // Two ticks in one frame: the snap's flag is cleared by the second record.
+    move_to(&mut world, -300.0, true);
+    move_to(&mut world, -298.0, false);
+    assert!(!world.get::<PreviousTransform>(pawn).unwrap().teleport);
+    assert_eq!(draw(&mut r, &mut world, 0.5), (-299.0, -299.0));
+    assert_eq!(draw(&mut r, &mut world, 0.75), (-298.5, -299.0));
+    assert_eq!(characters.len(), 1);
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
 }

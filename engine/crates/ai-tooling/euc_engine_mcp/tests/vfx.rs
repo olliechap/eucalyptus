@@ -169,7 +169,7 @@ fn spawn_sets_user_parameters() {
 
 #[test]
 fn a_capture_is_a_png_of_the_debug_view() {
-    if Device::headless().is_err() {
+    if Device::headless_for_test().is_none() {
         return;
     }
     let (mut reg, _) = setup("capture", Grants::all());

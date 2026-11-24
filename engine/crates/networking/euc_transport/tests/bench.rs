@@ -49,6 +49,8 @@ const VALUES: usize = 125_000;
 #[test]
 #[ignore = "a benchmark"]
 fn bench_bitpack() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut rng = Rng::stream(1, StreamId::from_name("bench_bitpack"));
     let mut v = || rng.range_u32(0..1024) as u16;
     let values: Vec<Packed> = (0..VALUES)
@@ -91,6 +93,8 @@ fn bench_bitpack() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_load_16x60() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     const CLIENTS: usize = 16;
     const WARM_UP: usize = 120;
     const MEASURED: usize = 600;
@@ -239,6 +243,8 @@ fn micros(samples: &[f64]) -> f64 {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_seal_send() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut w = MemWorld::new(1);
     let size = w.message_for_datagram();
     let body = vec![5u8; size];
@@ -291,7 +297,16 @@ fn bench_seal_send() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_recv_open() {
-    let mut w = MemWorld::new(1);
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
+    // Each batch arrives in 25.6 ms of simulated time (40,000 a second), over the default
+    // per-connection receive budget (TRAN-17), which would drop half of it unopened. The budget
+    // is set to `net.recv_datagrams_per_s`' maximum, with the burst the setting derives from
+    // it, and is still checked for every datagram; the bench asserts nothing was dropped.
+    let mut w = MemWorld::with_config(1, |c| {
+        c.recv_datagrams_per_s = 100_000;
+        c.recv_burst = 25_000;
+    });
     let size = w.message_for_datagram();
     let body = vec![6u8; size];
     let id = w.ids[0];
@@ -321,6 +336,12 @@ fn bench_recv_open() {
         let took = started.elapsed().as_secs_f64();
         let received = (w.server.counters().datagrams_received - before) as usize;
         assert_eq!(received, lengths.len());
+        let counters = w.server.counters();
+        assert_eq!(
+            (counters.rate_limited_drops, counters.flood_drops),
+            (0, 0),
+            "batch {batch}: nothing is dropped over the receive budget"
+        );
         let messages =
             w.ev.messages
                 .iter()
@@ -360,6 +381,8 @@ fn bench_recv_open() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_packet_key_alone() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     use chacha20poly1305::aead::inout::InOutBuf;
     use chacha20poly1305::{AeadInOut, ChaCha20Poly1305, KeyInit};
     const ROUNDS: usize = 200_000;
@@ -440,6 +463,8 @@ fn bench_packet_key_alone() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_load_16x60_sans_io() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     const CLIENTS: usize = 16;
     let mut w = MemWorld::new(CLIENTS);
     let up = [7u8; 800];
@@ -518,6 +543,8 @@ fn long_token(
 #[test]
 #[ignore = "a benchmark"]
 fn bench_full_inbox_150_udp() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     const CLIENTS: usize = 150;
     const PER_TICK: usize = 33;
     const TICK_US: u64 = 16_667;

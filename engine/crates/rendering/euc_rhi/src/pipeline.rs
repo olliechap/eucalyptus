@@ -1391,7 +1391,7 @@ mod tests {
     }
 
     fn device() -> Option<crate::Device> {
-        crate::Device::headless().ok()
+        crate::Device::headless_for_test()
     }
 
     /// MAT-15: shutting down with compiles queued joins the thread; the compile in flight
@@ -1580,11 +1580,8 @@ mod tests {
             pso_cache: Some(path.clone()),
             ..crate::DeviceDesc::default()
         };
-        let open = || match crate::Device::headless_with(&desc) {
-            Ok(device) => Some(device),
-            Err(crate::RhiError::NoAdapter) => None,
-            Err(err) => panic!("device: {err}"),
-        };
+        // No adapter skips, unless EUC_REQUIRE_GPU=1 (VER-21).
+        let open = || crate::Device::for_test(crate::Device::headless_with(&desc));
         let library = ShaderLibrary::new();
         let descs: Vec<PipelineDesc> = (1..=2)
             .map(|n| {

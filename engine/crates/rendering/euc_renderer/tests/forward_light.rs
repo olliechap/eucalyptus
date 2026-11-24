@@ -239,7 +239,7 @@ struct Rig {
 
 impl Rig {
     fn new(fixture: Option<ForwardFixture>) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         if let Some(fixture) = fixture {
             r.add_feature(Box::new(fixture)).unwrap();

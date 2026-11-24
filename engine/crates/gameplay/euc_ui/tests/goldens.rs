@@ -71,7 +71,7 @@ fn diff(a: &[u8], b: &[u8]) -> (u8, usize) {
 
 /// Checks a frame against the canvas and, on a software driver, against its golden.
 fn check(name: &str, ui: &UiTree) {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let gpu = render(&device, ui);
@@ -180,7 +180,7 @@ fn linear_to_srgb(c: f32) -> f32 {
 
 #[test]
 fn sample_hud_on_an_hdr_target_is_scaled_to_paper_white() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let driver = UiDriver::new(sample_hud(font(), W, H).unwrap(), ReactiveCx::new());
@@ -277,7 +277,7 @@ fn rotated_minimap() -> UiTree {
 
 #[test]
 fn rotated_round_minimap_matches_its_golden() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let ui = rotated_minimap();
@@ -345,7 +345,7 @@ fn box_shadow_matches_its_golden() {
     // The shadow's Gaussian is the same f32 maths on both sides: within one level everywhere
     // on a software adapter. A hardware GPU's `exp` and division are approximate, so there the
     // bound is the goldens' tolerance.
-    if let Ok(device) = Device::headless() {
+    if let Some(device) = Device::headless_for_test() {
         let bound = if device.info().device_type == DeviceType::Cpu {
             1
         } else {

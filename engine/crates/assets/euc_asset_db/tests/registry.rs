@@ -309,6 +309,8 @@ fn blake3_of(bytes: &[u8]) -> [u8; 32] {
 #[ignore = "a benchmark"]
 #[allow(clippy::disallowed_methods)] // Times resolves on the wall clock; not sim code.
 fn bench_mreg_resolve() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut w = RegistryWriter::new();
     w.package(PACKAGE).unwrap();
     let mut rng = Bytes(7);
