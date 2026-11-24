@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the editor data model, debug views and agent surface (TERR-12, review), source tiles on disk (TERR-20, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the editor data model, debug views and agent surface (TERR-12, review), source tiles on disk (TERR-20, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -33,7 +33,8 @@ the whole world; `forest_dense` is its test world. Editing (TERR-12, review): a
 `TerrainDocument` of authored sources, splines and foliage takes strokes, spline and foliage
 edits with undo and redo, saves them as the `MTED` edit log and cooks only the stale region
 again; debug views read the cooked ground as numbers and lines; the `terrain_*` agent surface
-drives it in a headless session. Nothing collides yet, and no plugin wires
+drives it in a headless session, and draws the level and weights views as pictures
+(TERR-24, review). Nothing collides yet, and no plugin wires
 the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
 
@@ -2238,13 +2239,119 @@ points (asset pipeline).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-12 | todo |
+| P4 | S | TERR-12 | review |
 
-**Scope.** Split from TERR-20. `terrain_capture_debug_view`: an image of the drawn level view and
-the layer views of `euc_terrain_render`'s `TerrainDebugView` from a headless session, for an
-agent to look at beside the numbers `terrain_debug_view` gives.
+**Goal.** An agent can look at the terrain as the renderer draws it, beside the numbers
+`terrain_debug_view` gives: `terrain_capture_debug_view` draws a session's cooked terrain from a
+camera with one of `euc_terrain_render`'s `TerrainDebugView`s (the level view or the layer
+weights) and returns a PNG through `ToolOutput::with_image`, as POP-05's heatmaps do.
 
-**Spec.** Agent surface; What to build 19.
+Split from TERR-20. **The question this WP answers**: where the tool lives. It must be a
+`terrain_*` tool, and the `terrain` namespace is `euc_terrain_cook`'s surface, but the cook crate
+links no renderer, and drawing needs `euc_terrain_render`, the renderer and a device.
+
+**Read first.** Module spec: Agent surface (`terrain.capture_debug_view` needs `capture`),
+What to build 19 (the debug views). `euc_terrain_render`'s `TerrainDebugView`,
+`TerrainFeature` and `tests/gpu.rs` (the rig that grabs the G-buffer's albedo after the terrain
+pass). `euc_terrain_cook/src/agent_surface.rs` (`TerrainSurface`, `debug_view`). The POP-05
+heatmap and `euc_post`'s capture (`encode_png`, `with_image`). `layers.ron` (engine MCP is layer
+6; terrain render 3).
+
+**Change.**
+- `euc_terrain_render`: `src/capture.rs` (new: `capture_debug_view`, `DebugCapture`,
+  `CaptureError`, a copy feature that grabs the albedo after the terrain pass), `src/lib.rs`.
+- `euc_terrain_cook`: `src/agent_surface.rs` (`DebugViewCapture`, `CaptureRequest`,
+  `CaptureView`, `TerrainSurface::with_capture`, the tool), `src/lib.rs` (exports),
+  `tests/agent_surface.rs`.
+- `euc_engine_mcp`: `src/terrain_capture.rs` (new: `TerrainGpuCapture`), `src/lib.rs`
+  (registration), `Cargo.toml` (`euc_terrain`, `euc_terrain_render`: downward edges, no
+  `layers.ron` change), `tests/terrain.rs`.
+- `euc_engine_mcp_client/catalogue.json` regenerated. It also carries TERR-25's agent tools
+  (`terrain_stroke` op `erode`, `terrain_erode`), which waited for a regenerated catalogue.
+- Docs: this WP, TERR-25's Built paragraph, the module spec's Implementation status,
+  `docs/agents.md`, `progress.md`.
+
+**API.**
+
+```rust
+// euc_terrain_render
+pub struct DebugCapture { pub view: TerrainDebugView, pub eye: WorldPos, pub target: WorldPos,
+    pub fov_y: f32, pub width: u32, pub height: u32, pub lod: LodConfig }
+pub fn capture_debug_view(device: &Device, terrain: &Terrain, capture: &DebugCapture)
+    -> Result<Vec<u8>, CaptureError>;            // opaque RGBA8 sRGB, black where no ground
+pub const CAPTURE_SIZE: RangeInclusive<u32>;      // 16..=2048 pixels a side
+pub const CAPTURE_POOL_SLOTS: u32;                // 1,024 tiles
+
+// euc_terrain_cook (tools)
+pub enum CaptureView { Lod, Weights }
+pub struct CaptureRequest { pub view: CaptureView, pub eye: WorldPos, pub target: WorldPos,
+    pub fov_y_deg: f32, pub width: u32, pub height: u32 }
+pub trait DebugViewCapture: Send + Sync {
+    fn capture(&self, terrain: &Terrain, request: &CaptureRequest) -> Result<Vec<u8>, String>;
+}
+impl TerrainSurface { pub fn with_capture(self, capture: Arc<dyn DebugViewCapture>) -> Self; }
+```
+
+`terrain_capture_debug_view {session, view: "lod" | "weights", eye, target, fov_deg?, width?,
+height?}` → `{view, eye, target, fov_deg, width, height}` and one PNG image. Permission
+`capture`. Defaults: 60°, 512 × 512; sides 16 to 1,024.
+
+**Steps.**
+1. `capture_debug_view`: a renderer on the device, the material feature, the terrain feature
+   synced to the terrain with the debug view, and a copy feature that copies `gbuffer.albedo`
+   at `PostOpaque`; one frame; read back; alpha forced to 255.
+2. The hook: the surface lists and serves the tool only when the host gave it a
+   `DebugViewCapture`; the request is parsed and checked before the session is touched.
+3. `TerrainGpuCapture` in the server: a headless device per capture, `capture_debug_view`,
+   `encode_png`. No adapter is an error naming it.
+4. Regenerate the client catalogue.
+
+**Tests.**
+- Cook surface, with a stub capture: the tool is listed only with a capture, meets the
+  contract, needs `capture`, refuses a session with no terrain, passes the camera and defaults
+  through and returns the host's bytes as an image.
+- Server, on the adapter present (skipped without one): the level view over the forest is
+  opaque, the size asked for, ground with no gaps below the horizon, more than one level's
+  colour, the same bytes twice; the weights view from above is all ground and differs; bad
+  view, point, size and field of view name their field; without a capture the tool is unknown.
+- TERR-25's tools: a region erosion and an erode stroke change the ground, undo restores it,
+  the history says `erode`, bad parameters are refused.
+
+**Settings.** None.
+
+**Done when.** The tool returns the pictures through the server; the tests pass; `xtask ci`
+passes.
+
+**Review.** The hook rather than a terrain → render edge or a second namespace; the views the
+render feature has (the module spec also names surface and density).
+
+**Built (review).** As above. Provisional on: TERR-12 (review), whose surface this extends, and
+TERR-25 (review), whose edits the new erosion tools drive.
+
+- **A hook, not an edge.** Tool names are `<namespace>_<verb>` and a namespace is registered
+  once, so the tool belongs to the cook crate's `terrain` surface. The cook crate links no
+  renderer (it runs in cook workers and the asset pipeline); a cook → render edge would pull the
+  GPU into every cook. So the surface takes a `DebugViewCapture` from its host and the engine's
+  MCP server, which already links renderers, gives it one that draws with
+  `euc_terrain_render`. A host without one, such as a cook worker, does not list the tool.
+- **The terrain alone, unlit.** The capture draws only the terrain feature and copies the
+  G-buffer's albedo after the terrain pass, so the debug colours reach the picture exactly, with
+  no sky, light, fog or tone mapping. Black where no ground was drawn, opaque.
+- **A device per capture.** Simple and stateless. A host that captures often can keep one in
+  its own `DebugViewCapture`.
+- **Two views.** `lod` and `weights` are what the render feature draws. Surface types and
+  foliage density are drawn by no shader yet; `terrain_debug_view` gives them as numbers.
+- **TERR-25's tools here**, since this PR regenerates the catalogue: `terrain_stroke` op
+  `erode` and `terrain_erode` (a rectangle), each with `erosion` (thermal by default),
+  `iterations` (32), `talus_slope` (1) and `rain_m_per_s` (0.01); the document checks ranges.
+
+Still open:
+- Surface-type and density views drawn on the GPU, so the picture covers every view the module
+  spec names.
+- Person check: the hook (`DebugViewCapture`) as the way a renderer reaches the cook crate's
+  surface.
+- Person check: open a capture on a real GPU; CI and this container have only lavapipe.
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
 
 ### TERR-25 Editor: erosion
 
@@ -2374,9 +2481,9 @@ extends.
   the format need not change to tune them.
 - **`MTED` version 2 only when needed.** A log without erosion is still written as version 1,
   so every existing log, stroke hash and TERR-23 cache key keeps its bytes.
-- Not built: an agent tool (`terrain_stroke` op `erode` and a region tool), which needs the
-  tool catalogue regenerated in `euc_engine_mcp_client`, outside the terrain crates; erosion of
-  layer weights (a sediment or flow mask painted as a layer).
+- Agent tools: `terrain_stroke` op `erode` and `terrain_erode` (a region), added with TERR-24,
+  which regenerated the tool catalogue.
+- Not built: erosion of layer weights (a sediment or flow mask painted as a layer).
 
 Still open:
 - Person check: terrain's own erosion rather than a terrain → procgen edge, and whether the
@@ -2392,26 +2499,177 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-12 | todo |
+| P4 | S | TERR-12 | review |
 
-**Scope.** Split from TERR-20. The brush apply bench (radius 50 m on a 513² tile, 8 ms) and the
-region re-cook bench (1 s) against the editor rows of Performance budgets; rectangle undo
-patches that keep only the touched samples, if the benches or memory show whole-tile undo costs
-too much.
+**Goal.** Split from TERR-20. Measure the two editor rows of the module spec's Performance budgets
+(brush stroke apply, radius 50 m on a 513² hero tile, ≤ 8 ms; region re-cook after a stroke, one
+cell, ≤ 1 s) with benchmarks that name them, and make undo keep only what a stroke touched, so
+the undo history of hero tiles stays bounded.
+
+**Evidence.** TERR-12's Built paragraph: "Undo keeps whole prior tiles ... about 1 MB for a 513²
+one; at most 256 edits are kept", rectangle patches left to TERR-20, and TERR-20 left them and
+the benches here. A 513² tile with eight layers is 1 MB of heights and 2 MB of weights, so 256
+small strokes on one hero tile hold about 800 MB of undo for changes of a few thousand samples.
+No benchmark names either editor row (`grep bench_ docs/.../terrain-foliage.md`).
+
+**Read first.** Module spec: Performance budgets (editor rows), What to build 16. TERR-12, TERR-20,
+TERR-23 and TERR-25 (their Built paragraphs). `euc_terrain_cook/src/edit.rs` (`TerrainDocument`,
+`Undo`, `apply_as`, `undo`, the stroke), `erosion.rs` (an erode's changed tiles), `lib.rs`
+(`SourceTile`). `euc_renderer/tests/bench_rebase.rs` (an ignored benchmark through
+`euc_verify_harness::bench`).
+
+**Change.** `euc_terrain_cook`: `src/edit.rs` (undo patches; `TerrainDocument::undo_bytes`),
+`tests/edit.rs`, `tests/bench_editor.rs` (new); `euc_verify_harness` as a dev-dependency. Module
+spec: the two rows name their benchmarks; `budgets-sync` if it asks.
+
+**API.**
+
+```rust
+impl TerrainDocument {
+    /// Bytes the undo history holds for source tiles: what its patches keep.
+    pub fn undo_bytes(&self) -> usize;
+}
+```
+
+**Steps.**
+1. Undo of a stroke or an erosion keeps, per changed tile, the rectangle of samples whose height
+   or any layer weight changed (and of quads whose hole flag changed), with the prior values in
+   it, plus the prior layer list when the stroke added a layer; undo writes the rectangle back,
+   bit for bit. A tile whose rectangle covers most of it keeps the whole tile, as before.
+2. `bench_brush_stroke`: a raise stroke of radius 50 m, 32 dabs along 40 m, on a 513² hero tile in
+   a 3 × 3 world, timed over `TerrainDocument::apply`, and the same stroke as paint.
+3. `bench_region_recook`: one such stroke on a world with persistent foliage, then
+   `TerrainDocument::recook` of the stale region (tiles and foliage lists). VT invalidation is
+   the render side's and not in it.
+
+**Tests.** `tests/edit.rs`: undo of strokes of every op, of an erosion and of a paint that adds a
+layer gives the prior tiles bit for bit (the property test as before); a small stroke on a 513²
+tile keeps under 2% of the tile's bytes; redo after undo gives the same tiles. The benchmarks are
+ignored tests run by hand with `--release -- --ignored`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_terrain_cook`; `cargo run -p xtask -- ci`.
+
+**Review.** Undo is exact; the patch never misses a changed sample (the rectangle is computed from
+the tiles before and after, not from the brush).
 
 **Spec.** Performance budgets (editor rows); What to build 16.
+
+**Built (review).** As the Steps above. Measured with `--release` on a 4-core container (not
+reference hardware), on `forest::forest_hero_document` (new: the 3 × 3 forest with its centre a
+513² hero tile, its road and foliage):
+- `bench_brush_stroke` (a 32-dab raise, radius 50 m, along 40 m): median 18.5 ms, **over** the
+  8 ms row and its 16 ms limit; `bench_brush_dab` (one dab): 1.4 ms; `bench_brush_paint`: 64 ms.
+- `bench_region_recook`: 475 ms for the 9 tiles and 9 foliage lists one stroke on the hero tile
+  makes stale, within the 1 s row.
+- A small stroke of each op on the hero tile keeps under 2% of its 1.8 MB in the undo history (a
+  first hole cut keeps nothing but that the tile had no holes); before, each kept the whole tile.
+
+Provisional on: TERR-12, TERR-20, TERR-23, TERR-25 (review). Choices made here:
+- **Patches from comparing the tiles, not from the brush.** The rectangle is every sample whose
+  height bits or any layer weight differ, and the hole flags separately, so erosion, smoothing at
+  tile edges and the cook's edge rules can never leave a changed value outside it. The compare
+  costs a pass over each changed tile (part of the 1.4 ms a dab).
+- **The whole tile when the shape changes** (a paint that adds a layer to the tile) or when the
+  rectangle is over half the tile; a hole list made or emptied keeps the prior list whole (often
+  empty). Undo stays exact by construction; the tests walk five strokes back and forward bit for
+  bit.
+- **What a stroke is.** The row says "brush stroke apply (radius 50 m)"; a stroke here is 32 dabs
+  over 40 m, a typical drag, timed over `TerrainDocument::apply` (validation, dabs, the compare
+  and the undo). The single-dab bench shows the per-sample cost an interactive brush pays per
+  frame. The rows now name the benchmarks; `budgets-sync --write` added their two baseline rows
+  (empty samples) to `verify/baselines/reference/euc_terrain.json`.
+- **Re-cook without VT.** The virtual texture is not built; its invalidation is the render side's.
+
+Still open:
+- The stroke row is over budget. Each dab walks every sample of its square footprint in `f64`
+  with a smoothstep; a paint dab renormalises every layer per sample. Faster kernels (one pass over
+  a stroke's footprint, `f32` weights, skipping zero-weight samples) are a follow-up, unfiled.
+- Person check: the benchmarks on reference hardware, and their baseline rows (protected path,
+  qa-lead).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 ### TERR-27 Editor: scatter rule preview
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-12 | todo |
+| P4 | S | TERR-12 | review |
 
-**Scope.** Split from TERR-20. `foliage.rule_preview`: the instances a scatter rule would place in
+**Goal.** Split from TERR-20. `foliage.rule_preview`: the instances a scatter rule would place in
 a region, as data and debug lines, without changing the document, so a person or an agent can
 tune a rule before applying it.
 
+**Read first.** Module spec: Agent surface, What to build 19. TERR-08 (`FoliageScatter`, the rules
+and the thinning), TERR-12 (`TerrainDocument`, the `terrain_*` tools, `debug.rs`).
+`euc_terrain_cook/src/foliage.rs`, `edit.rs` (`foliage_scatter`), `agent_surface.rs`.
+
+**Change.** `euc_terrain_cook`: `src/preview.rs` (new), `src/debug.rs` (the preview's lines),
+`src/agent_surface.rs` (`terrain_foliage_preview`), `tests/preview.rs` (new). The tool catalogue
+(`euc_engine_mcp_client/catalogue.json`) regenerated for the new tool.
+
+**API.**
+
+```rust
+pub enum RuleChange { Add(ScatterRule), Replace { index: usize, rule: ScatterRule }, Remove { index: usize } }
+pub enum PreviewChange { Kept, Added, Removed }
+pub struct PreviewInstance { pub type_index: u16, pub position: WorldPos, pub scale: f32, pub change: PreviewChange }
+pub struct RulePreview { pub cells: Vec<CellId>, pub instances: Vec<PreviewInstance>,
+    pub by_type: BTreeMap<u16, (u32, u32)> }  // before, after
+impl TerrainDocument {
+    pub fn preview_rule(&self, ground: &Terrain, change: &RuleChange, min: [f64; 2], max: [f64; 2])
+        -> Result<RulePreview, TerrainCookError>;
+}
+pub fn draw_rule_preview(preview: &RulePreview, origin: WorldPos, draw: &mut DebugDraw) -> usize;
+```
+
+**Steps.**
+1. The leaf cells the rectangle touches (at most 16) are cooked twice from `ground`'s tiles: with
+   the document's scatter, and with the scatter whose rules have the change. Instances inside the
+   rectangle are compared: kept (in both), added (after only), removed (before only), in the
+   cooks' order. The document is not changed; the preview is exactly what applying the change
+   and cooking would give.
+2. Debug lines: a cross a kept instance's scale wide, green added, red removed, grey kept.
+3. `terrain_foliage_preview` (`world.read`): a session, a rectangle, and a change (`add`, or
+   `replace` with an index, with a rule as JSON: type, density, seed, and optional slope,
+   altitude, layer and spline curves and noise; or `remove` with an index). Returns the counts by
+   type before and after and up to 4,096 instances; with `lines`, the debug lines too.
+
+**Tests** (`tests/preview.rs`). A rule added previews exactly the instances a document with the
+rule cooks in the rectangle; removing a rule previews its instances as removed; replacing a rule
+with itself changes nothing; the document's history and stale sets are unchanged; a rectangle over
+more than 16 cells is refused. The tool on a session: counts and instances as the API's.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_terrain_cook -p euc_engine_mcp_client`; `cargo run -p xtask -- ci`.
+
+**Review.** The preview is the cook's own result, not an approximation.
+
 **Spec.** Agent surface; What to build 19.
+
+**Built (review).** As the Steps above, in `src/preview.rs`. On the 2 × 2 forest, over a 100 m
+square across its four cells: a sparse new rule keeps 4,840 instances, adds 16 and removes 31
+(other types lose room to it); tripling the first rule's density adds 45 and removes 235; removing
+the second rule removes 8 and adds 38. Each side equals what a document with the change cooks,
+type by type.
+
+Provisional on: TERR-12 and TERR-08 (review). Choices made here:
+- **Both sides are the cook's own lists**, from the caller's cooked ground, so a preview shows
+  what thinning does to other rules too, which is what tuning a rule needs to see. An instance is
+  kept when the same type, quantised offset, rotation, scale and flags are in both lists.
+- **At most 16 leaf cells** a preview: each is cooked twice with the scatter's full reach.
+- **A tool of its own, `terrain_foliage_preview`**, beside the other `terrain_foliage_*` tools
+  (the spec's `foliage.rule_preview` predates the `terrain_*` namespace), `world.read` because it
+  changes nothing. The rule is JSON in the tool's schema; no rule asset format is added.
+- **Lines have no colour** (`DebugDraw`), so the shape tells changes apart. The spec's heatmap
+  image is not built (TERR-24 captures debug images).
+- The tool catalogue (`euc_engine_mcp_client/catalogue.json`) is regenerated for the new tool,
+  outside the terrain crates.
+
+Still open:
+- Person check: the tool's description and rule schema, read as an agent would.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 ### TERR-13 v2: mesh shaders, virtual foliage, deformation
 

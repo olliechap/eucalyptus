@@ -52,6 +52,7 @@ mod far;
 mod foliage;
 pub mod forest;
 mod junctions;
+mod preview;
 mod road_mesh;
 mod roads;
 mod source_files;
@@ -66,7 +67,10 @@ use euc_terrain::{
 use euc_world::{CellId, GridDesc};
 
 #[cfg(feature = "tools")]
-pub use agent_surface::{install_document, SessionTerrain, TerrainSurface, TERRAIN_INVARIANTS};
+pub use agent_surface::{
+    install_document, CaptureRequest, CaptureView, DebugViewCapture, SessionTerrain,
+    TerrainSurface, TERRAIN_INVARIANTS,
+};
 pub use cache::{
     source_tile_hash, SourceDir, TerrainCook, TerrainCooker, TerrainSources, TerrainStep,
     TERRAIN_FAR_SOURCE_STEP, TERRAIN_FAR_STEP, TERRAIN_FOLIAGE_STEP, TERRAIN_STEP_VERSION,
@@ -87,6 +91,9 @@ pub use erosion::{
 pub use foliage::{FoliageScatter, ScatterExclusion, MAX_SCATTER_LATTICE_CELLS, SCATTER_ROUNDS};
 pub use junctions::{
     find_junctions, open_spans, Junction, JunctionArm, JunctionParams, JunctionSpan,
+};
+pub use preview::{
+    draw_rule_preview, PreviewChange, PreviewInstance, RuleChange, RulePreview, MAX_PREVIEW_CELLS,
 };
 pub use road_mesh::{cook_road_data, extrude_roads, RoadMeshChunk, RoadMeshParams};
 pub use roads::{ground_cover_splines, RoadCurve, Station, STATION_SPACING_M};
