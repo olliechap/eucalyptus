@@ -20,8 +20,12 @@
   layer), and `CollisionWorld` with chunks, oriented-box blockers, `move_circle`, `raycast`,
   `line_of_sight`, `class_at` and `path_cost`; a bucket index of blockers and `move_blocker`
   (TILE-07, done). The crate depends on `euc_math`.
-- **Missing:** object layers, Tiled and LDtk import, autotiling,
-  collision shapes, chunked layers, the agent surface, the editor paint tool.
+- `src/objects.rs`, `src/polygon.rs`, `src/convex.rs` (TILE-02, review): object layers of
+  points, rectangles and polygons on `TileMap::objects`; convex polygon blockers in
+  `CollisionWorld`; `convex_pieces` splits simple polygons; `TileMap::add_solids` feeds solid
+  objects to a collision world.
+- **Missing:** Tiled and LDtk import, autotiling, per-tile collision shapes, chunked layers,
+  the agent surface, the editor paint tool.
 
 v2 has no phase: it starts when a 2D game needs it. Its WPs sit under P4 as a placeholder and can
 move earlier.
@@ -79,12 +83,241 @@ check-settings`; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TILE-01, TILE-06 | todo |
+| P4 | M | TILE-01, TILE-06 | review |
 
-**Scope.** Object layers (points, rectangles, polygons with properties), with rectangles and
-polygons marked solid feeding TILE-06's blockers. Per-tile collision moved to TILE-06.
+**Goal.** A 2D map carries more than tiles: spawn points, trigger areas, doors, patrol corners
+and the slopes and odd shapes of its walls. A `TileMap` holds named object layers of points,
+rectangles and polygons, each object with an id, a name, the game's kind and properties; a
+game finds objects by id, name or kind and asks which areas hold a point; and the objects
+marked solid become exact blockers in a `CollisionWorld`, removable one object at a time (a
+door opens). This is the shape TILE-03's Tiled and LDtk importers fill and TILE-04's tools
+read and paint.
 
-**Spec.** What to build item 4.
+**Read first.** The tilemap module spec (Purpose and scope, What to build item 4, module
+rules); `euc_tilemap/src/lib.rs` (`TileMap`, `MapLayer`, pixel space and `origin`) and
+`src/collision.rs` (`Blocker`, `Shape`, the TILE-07 index, `deepest`, `raycast`,
+`path_cost`, and the seeded comparison against the slot-order scan); TILE-06 and TILE-07
+above. Consumers: `euc_gameplay_topdown` builds `CollisionWorld`s and adds blockers; the
+renderer's pixel canvas draws `TileDraw`s a game hands it and draws nothing of a map itself,
+so objects need no renderer change (a game draws its objects' sprites).
+
+**Change.** `euc_tilemap` only: new `src/objects.rs` (the object types, queries and feeding
+blockers), new `src/polygon.rs` (validation and convex decomposition), new
+`src/objects_tests.rs`; `src/collision.rs` gains convex blockers beside boxes; `src/lib.rs`
+gains `TileMap::objects`, `TileMap::validate` and the exports. The module spec's Public API
+sketch, What to build item 4 and Implementation status; `progress.md` row 14a and the
+Tilemaps row of the milestone table. No new dependency, no layer edge, no renderer change.
+
+**Coordinates.** Objects are in the map's pixel space, like tiles: x right, y down, relative
+to the ground layer's top-left corner. Following Tiled, which TILE-03 imports: an object's
+`(x, y)` is its anchor; a rectangle extends `width` right and `height` down from it; a
+polygon's points are offsets from it; `rotation` is in radians from +x toward +y (clockwise
+on screen) about the anchor. Blockers are in metres, so feeding them takes an
+`ObjectPlacement { metres_per_pixel, offset }`; for a collision grid made from a tile layer
+with `cell_size` metres per tile, `metres_per_pixel` is `cell_size / tile_width`.
+
+**Why polygons are exact, not boxes or cells.** A polygon marked solid is a slope, a
+diagonal wall or a rock outline. Rasterising it into cells or covering it with boxes changes
+what it blocks and makes a circle catch on steps that are not there. So `CollisionWorld`
+takes convex polygons of up to `MAX_CONVEX_POINTS` (8) points as blockers beside the boxes,
+in the same slots, index and tie rules, and a concave polygon is split into convex pieces
+when it is fed (ear clipping, then Hertel–Mehlhorn merging of pieces while they stay convex
+and small enough). One object may therefore own several blocker ids.
+
+**API.**
+
+```rust
+// collision.rs
+pub const MAX_CONVEX_POINTS: usize = 8;
+/// A solid convex polygon beside the cells, in metres; points in either winding.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConvexBlocker { /* points, count, */ pub blocks_rays: bool }
+impl ConvexBlocker {
+    /// 3..=8 finite points, strictly convex once collinear points are dropped, non-zero area.
+    pub fn new(points: &[Vec2], blocks_rays: bool) -> Result<Self, TilemapError>;
+    pub fn points(&self) -> &[Vec2];
+}
+impl CollisionWorld {
+    pub fn add_convex(&mut self, blocker: ConvexBlocker) -> BlockerId;
+    /// Replaces a slot's shape with this polygon, keeping the id (as `move_blocker` does).
+    pub fn move_convex(&mut self, id: BlockerId, blocker: ConvexBlocker) -> bool;
+}
+
+// polygon.rs
+pub const MAX_POLYGON_POINTS: usize = 256;
+/// A simple polygon's convex pieces, each of at most MAX_CONVEX_POINTS points.
+pub fn convex_pieces(points: &[Vec2]) -> Result<Vec<Vec<Vec2>>, TilemapError>;
+
+// objects.rs
+pub type ObjectId = u32;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ObjectShape { Point, Rect { width: f32, height: f32 }, Polygon { points: Vec<(f32, f32)> } }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PropertyValue { Bool(bool), Int(i64), Float(f64), Text(String), Object(ObjectId) }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MapObject {
+    pub id: ObjectId, pub name: String, pub kind: String,
+    pub x: f32, pub y: f32, pub rotation: f32, pub shape: ObjectShape,
+    pub solid: bool, pub blocks_rays: bool,            // serde defaults: false, true
+    pub properties: BTreeMap<String, PropertyValue>,
+}
+impl MapObject {
+    pub fn new(id: ObjectId, kind: impl Into<String>, x: f32, y: f32, shape: ObjectShape) -> Self;
+    pub fn validate(&self) -> Result<(), TilemapError>;
+    /// The outline in map pixels after rotation: one point, four corners or the polygon.
+    pub fn outline(&self) -> Vec<(f32, f32)>;
+    /// Axis-aligned bounds of the outline: min x, min y, max x, max y.
+    pub fn bounds(&self) -> [f32; 4];
+    /// Whether an area holds `point` (edges included); a point object holds nothing.
+    pub fn contains(&self, point: (f32, f32)) -> bool;
+    pub fn property(&self, key: &str) -> Option<&PropertyValue>;
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObjectLayer { pub name: String, pub order: i16, pub objects: Vec<MapObject> }
+impl ObjectLayer {
+    pub fn new(name: impl Into<String>, order: i16) -> Self;
+    pub fn get(&self, id: ObjectId) -> Option<&MapObject>;
+    pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut MapObject>;
+    /// Objects whose area holds `point`, in layer order.
+    pub fn objects_at(&self, point: (f32, f32)) -> impl Iterator<Item = &MapObject>;
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectPlacement { pub metres_per_pixel: f32, pub offset: Vec2 }
+/// The blockers fed objects own, by object id.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjectBlockers { /* BTreeMap<ObjectId, Vec<BlockerId>> */ }
+impl ObjectBlockers {
+    pub fn get(&self, id: ObjectId) -> &[BlockerId];
+    pub fn iter(&self) -> impl Iterator<Item = (ObjectId, &[BlockerId])>;
+    pub fn len(&self) -> usize; pub fn is_empty(&self) -> bool;
+    /// Removes one object's blockers from the world (a door opens); false when it owns none.
+    pub fn remove_object(&mut self, world: &mut CollisionWorld, id: ObjectId) -> bool;
+    pub fn remove_all(&mut self, world: &mut CollisionWorld);
+}
+
+// lib.rs
+pub struct TileMap { pub layers: Vec<MapLayer>, pub objects: Vec<ObjectLayer>, pub animate: bool }
+impl TileMap {
+    pub fn push_objects(&mut self, layer: ObjectLayer);        // kept sorted by order, stable
+    pub fn object_layer(&self, name: &str) -> Option<&ObjectLayer>;
+    pub fn object(&self, id: ObjectId) -> Option<&MapObject>;
+    pub fn object_named(&self, name: &str) -> Option<&MapObject>; // first in layer order
+    pub fn objects_of_kind<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a MapObject> + 'a;
+    pub fn next_object_id(&self) -> ObjectId;                  // one past the largest
+    /// Object ids unique across the map, every object valid.
+    pub fn validate(&self) -> Result<(), TilemapError>;
+    /// Validates every solid object first, then adds its blockers in layer and object order:
+    /// a rectangle as one oriented box, a polygon as its convex pieces.
+    pub fn add_solids(&self, world: &mut CollisionWorld, place: ObjectPlacement)
+        -> Result<ObjectBlockers, TilemapError>;
+}
+pub enum TilemapError { /* … */ Object(String) }
+```
+
+**Steps.**
+1. `collision.rs`: the box `Shape` stays as it is; the slot holds a `Piece` that is a box or a
+   convex polygon, with `push`, `ray`, `covers` (a point, for `path_cost`), `blocks_rays` and
+   `bounds` on both. The convex polygon keeps its points, outward unit normals and plane
+   offsets, made once on add (normals need one `sqrt` each). Circle push: outside, the nearest
+   point over the edges; inside, out through the edge of least penetration, depth = radius +
+   distance to it, as the box does. Ray: clipping against the edge planes (Cyrus–Beck); an
+   origin inside is a hit at 0 with the normal against the ray, as the box gives. Index,
+   ties, `near` and `along` are unchanged; a box's bounds are computed as before, so box-only
+   worlds give the same bits. `move_blocker` and `move_convex` may change a slot's kind.
+2. `polygon.rs`: drop exactly collinear and repeated points, check finiteness, at least 3
+   points, at most `MAX_POLYGON_POINTS`, no two non-adjacent edges touching, non-zero area;
+   orientation tests in `f64`. Ear clipping (the first ear
+   in point order each round), then Hertel–Mehlhorn: walk the diagonals in the order they
+   were made and remove one when the merged piece is still convex and has at most
+   `MAX_CONVEX_POINTS` points. A convex input is returned whole, or fanned into pieces of up
+   to 8 points when it has more.
+3. `objects.rs`: the types, serde with defaults (`rotation` 0, `solid` false, `blocks_rays`
+   true, empty `properties`); `validate` (finite numbers, rectangle sizes ≥ 0 and > 0 when
+   solid, polygons through `convex_pieces`); `outline` with `euc_math::det::{sin, cos}`;
+   `contains` by an even-odd crossing test over the outline, edges counted inside; lookups.
+4. `TileMap`: `objects` with `#[serde(default)]`, so maps saved before read back; the lookups;
+   `validate`; `add_solids`, which validates every solid object before adding any blocker,
+   then makes a rectangle one `Blocker` (centre at the anchor plus the rotated half size,
+   angle = rotation) and a polygon one `ConvexBlocker` per piece, all through the placement.
+5. Tests generate every map; no game's names or content.
+
+**Tests.** `collision.rs`: `convex_blocker_rejects_bad_polygons`,
+`move_circle_slides_along_a_convex_slope`, `raycast_hits_a_convex_blocker_with_its_face_normal`,
+`path_cost_skips_cells_under_convex_blockers`, `a_square_convex_blocker_matches_the_box`
+(the same square as both kinds gives the same moves and hits to within 0.1 mm), and the seeded comparison with
+the scan extended with convex blockers. `polygon.rs`: `convex_pieces_cover_the_polygon_exactly`
+(area sums and sampled points against the even-odd test, for an L, a U, a star, a comb and a
+seeded set of random simple polygons), `pieces_are_convex_and_small`,
+`self_intersecting_and_degenerate_polygons_are_refused`, `decomposition_repeats_exactly`.
+`objects_tests.rs`: `object_layers_round_trip_through_ron_with_defaults`,
+`a_map_saved_without_objects_reads_back`, `ids_must_be_unique_across_the_map`,
+`objects_are_found_by_id_name_and_kind`, `areas_hold_points_after_rotation`,
+`solid_rectangles_and_polygons_become_blockers`, `non_solid_objects_add_nothing`,
+`a_see_through_solid_stops_moves_not_rays`, `opening_a_door_removes_its_blockers`,
+`a_bad_solid_object_adds_no_blockers`, `placement_scales_and_offsets`.
+
+**Settings.** None. Which objects are solid is map data, not a setting.
+
+**Done when.** `cargo test -p euc_tilemap -p euc_gameplay_topdown -p euc_iso`; `cargo clippy
+-p euc_tilemap --all-targets -- -D warnings`; `cargo run -p xtask -- check-server`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No game names (spawn, door, enemy) in the crate's API; kinds and properties are
+strings the game defines. Feeding is all or nothing. Queries still do not allocate (convex
+pieces are fixed arrays), use only + − × ÷ and `sqrt`, and a world with only boxes gives the
+same bits as before. The comparison with the slot-order scan covers convex blockers.
+
+**Built (review).** As above, all in `euc_tilemap` (`objects.rs`, `polygon.rs`, `convex.rs`,
+`objects_tests.rs`, and the slot change in `collision.rs`); no other crate, no new dependency,
+no layer edge, no setting, no renderer change.
+
+Provisional on: the person review of this package; TILE-03 confirming that Tiled's and LDtk's
+objects map onto these types without loss for the cases it imports.
+
+Choices made here, and why:
+- **Polygons are exact convex blockers, not boxes or cells.** `CollisionWorld`'s slots now hold
+  a box or a convex polygon of up to 8 points (`ConvexBlocker`, `add_convex`, `move_convex`),
+  under the same index, slot order and tie rules. A slope then slides a circle along its real
+  face; boxes or cells would give steps. Queries still do not allocate (fixed arrays), use only
+  + − × ÷ and `sqrt`, and a world of boxes only gives the same bits as before: the box's
+  bounds, cover test, push and ray are the old code moved behind a `match`.
+- **Concave polygons are split when fed** (`convex_pieces`: ear clipping, then
+  Hertel–Mehlhorn merging, at most 256 points): an L is 2 pieces, a U 3. One object may own
+  several blocker ids, so `add_solids` returns `ObjectBlockers` by object id, and
+  `remove_object` takes all of an object's blockers away at once (a door opens).
+- **Tiled's conventions for placement** (anchor at the top-left of a rectangle, polygon
+  points as offsets, rotation about the anchor), in radians from +x toward +y like `Blocker`,
+  because TILE-03 imports Tiled first and LDtk's pivots convert to it. Objects stay in map
+  pixels; `ObjectPlacement` (metres per pixel and an offset) moves them into the collision
+  world's metres.
+- **`solid` and `blocks_rays` are fields, not a property the engine reads**, so the engine
+  never names a property key; an importer maps the source's own marking onto them. A solid
+  object that does not block rays is a window.
+- **`ObjectShape` is `#[non_exhaustive]`** so TILE-03 can add ellipses, polylines and tile
+  objects without breaking games that match on it.
+- **Feeding is all or nothing:** `add_solids` validates the whole map (every object, ids unique
+  across the map) and the placement, makes every blocker, and only then adds them.
+- **Areas use the even-odd rule with edges inside**, in the object's own frame, so a rotated
+  trigger area tests a point without rotating its outline.
+- **The seeded comparison against the slot-order scan** now also holds 40 convex blockers per
+  seed, squares that tie exactly with boxes, and slots that change kind both ways.
+
+Still open:
+- Ellipses, polylines, tile objects and text objects (Tiled) and entity references beyond
+  `PropertyValue::Object`: TILE-03 adds what its importers need.
+- Map- and layer-level properties are not stored yet; TILE-03 adds them with serde defaults if
+  an importer needs them.
+- Objects are static data: a game that moves a solid object calls `move_blocker` or
+  `move_convex` on its ids itself.
+
+Person check:
+- `CollisionWorld` gains convex polygon blockers beside boxes (`collision.rs`'s `Piece`), a
+  change to a `done` package's code (TILE-06, TILE-07): every earlier collision test passes
+  unchanged.
+- The 8-point cap on a convex piece and the 256-point cap on a fed polygon.
+- No game names in the API: kinds and property keys are the game's strings.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### TILE-03 Tiled and LDtk import
 

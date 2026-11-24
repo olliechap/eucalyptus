@@ -17,11 +17,21 @@
 //! oriented [`Blocker`]s, and answers kinematic queries against them: `move_circle`, `raycast`,
 //! `line_of_sight`, `class_at` and `path_cost`. An [`ExploreMask`] records what has been seen,
 //! for fog of war, optionally limited by a collision world's line of sight.
+//!
+//! A map's [`ObjectLayer`]s hold points, rectangles and polygons with the game's kinds and
+//! properties (where things start, areas that trigger, wall outlines off the grid); those
+//! marked solid become blockers through [`TileMap::add_solids`], polygons as exact
+//! [`ConvexBlocker`] pieces.
 
 #![forbid(unsafe_code)]
 
 mod collision;
+mod convex;
 mod explore;
+mod objects;
+#[cfg(test)]
+mod objects_tests;
+mod polygon;
 mod query;
 #[cfg(test)]
 mod query_tests;
@@ -32,10 +42,15 @@ mod stream_tests;
 pub use collision::{
     Blocker, BlockerId, CellClass, CellClasses, CellGrid, CollisionWorld, Moved, RayHit,
 };
+pub use convex::{ConvexBlocker, MAX_CONVEX_POINTS};
 pub use explore::{
     EdgeNoise, ExploreMark, ExploreMask, ExploreSnapshot, MAX_EXPLORE_CHUNK,
     MAX_REVEAL_RADIUS_CELLS,
 };
+pub use objects::{
+    MapObject, ObjectBlockers, ObjectId, ObjectLayer, ObjectPlacement, ObjectShape, PropertyValue,
+};
+pub use polygon::{convex_pieces, MAX_POLYGON_POINTS};
 pub use query::{overlap_arc, overlap_circle, Body, BodyHit, Sector};
 pub use stream::{StreamChanges, StreamedGrid, MAX_STREAM_SPAN};
 
@@ -68,6 +83,8 @@ pub enum TilemapError {
     Explore(String),
     #[error("streamed grid: {0}")]
     Stream(String),
+    #[error("objects: {0}")]
+    Object(String),
 }
 
 /// A rectangle in pixels.
@@ -462,11 +479,14 @@ pub enum DrawPass {
     Above,
 }
 
-/// Several tile layers drawn in order. Layers stay sorted by `order`; layers with the same order
-/// keep the order they were pushed in.
+/// Several tile layers drawn in order, and object layers. Layers stay sorted by `order`;
+/// layers with the same order keep the order they were pushed in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TileMap {
     pub layers: Vec<MapLayer>,
+    /// Object layers, sorted by `order` like the tile layers.
+    #[serde(default)]
+    pub objects: Vec<ObjectLayer>,
     /// `tile.animate`: when off, every animated tile draws its first frame.
     #[serde(default = "animate_default")]
     pub animate: bool,
@@ -480,6 +500,7 @@ impl Default for TileMap {
     fn default() -> Self {
         Self {
             layers: Vec::new(),
+            objects: Vec::new(),
             animate: true,
         }
     }
@@ -499,6 +520,80 @@ impl TileMap {
     /// The layer named `name`.
     pub fn layer(&self, name: &str) -> Option<&MapLayer> {
         self.layers.iter().find(|l| l.name == name)
+    }
+
+    /// Adds an object layer after every object layer whose order is the same or lower.
+    pub fn push_objects(&mut self, layer: ObjectLayer) {
+        let at = self.objects.partition_point(|l| l.order <= layer.order);
+        self.objects.insert(at, layer);
+    }
+
+    /// The object layer named `name`.
+    pub fn object_layer(&self, name: &str) -> Option<&ObjectLayer> {
+        self.objects.iter().find(|l| l.name == name)
+    }
+
+    /// The object with id `id`, on any layer.
+    pub fn object(&self, id: ObjectId) -> Option<&MapObject> {
+        self.objects.iter().find_map(|l| l.get(id))
+    }
+
+    /// The first object named `name`, in layer order.
+    pub fn object_named(&self, name: &str) -> Option<&MapObject> {
+        self.objects
+            .iter()
+            .flat_map(|l| &l.objects)
+            .find(|o| o.name == name)
+    }
+
+    /// Every object of the game's `kind`, in layer order.
+    pub fn objects_of_kind<'a>(
+        &'a self,
+        kind: &'a str,
+    ) -> impl Iterator<Item = &'a MapObject> + 'a {
+        self.objects
+            .iter()
+            .flat_map(|l| &l.objects)
+            .filter(move |o| o.kind == kind)
+    }
+
+    /// One past the largest object id, or 1 for a map with no objects: the id an editor gives
+    /// the next object.
+    pub fn next_object_id(&self) -> ObjectId {
+        self.objects
+            .iter()
+            .flat_map(|l| &l.objects)
+            .map(|o| o.id.saturating_add(1))
+            .max()
+            .unwrap_or(1)
+    }
+
+    /// Checks every object, and that object ids are unique across the map.
+    pub fn validate(&self) -> Result<(), TilemapError> {
+        let mut seen = std::collections::BTreeSet::new();
+        for object in self.objects.iter().flat_map(|l| &l.objects) {
+            object.validate()?;
+            if !seen.insert(object.id) {
+                return Err(TilemapError::Object(format!(
+                    "object id {} is used twice",
+                    object.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the map's solid objects to `world` as blockers, in layer and object order: a
+    /// rectangle as one oriented box, a polygon as its convex pieces. It validates the map and
+    /// the placement and makes every blocker before adding any, so on an error the world is
+    /// unchanged.
+    pub fn add_solids(
+        &self,
+        world: &mut CollisionWorld,
+        place: ObjectPlacement,
+    ) -> Result<ObjectBlockers, TilemapError> {
+        self.validate()?;
+        objects::add_solids(&self.objects, world, place)
     }
 
     /// Applies one of this module's settings. True when the key is one of them and the value
