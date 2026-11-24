@@ -490,7 +490,7 @@ fn volume_rig(lights: &[LightDesc], capture: bool) -> Option<(Rig, LightingHandl
         lower_hemisphere_color: SKY.1,
     });
     for (i, light) in lights.iter().enumerate() {
-        handle.set_light(1 + i as u64, light.clone());
+        handle.set_light(1 + i as u64, *light);
     }
     if capture {
         handle.request_capture(&[FORWARD_LIGHTING_VOLUME]);
@@ -603,12 +603,11 @@ fn volume_sprites_match_the_cpu_twin() {
         // Controls: without the volume (the directional lights and the hemispheres), and with
         // the other volume reader, the twin is wrong for most pixels.
         let unpublished = |_: Vec3, n: Vec3, _: Vec3| {
-            let lit = if isotropic {
+            if isotropic {
                 volume_isotropic_unpublished(&light, None)
             } else {
                 volume_irradiance_unpublished(&light, None, n).map(|c| c / std::f32::consts::PI)
-            };
-            lit
+            }
         };
         let other = |p: Vec3, n: Vec3, v: Vec3| {
             let (px, depth) = pixel_and_depth(&view, p);
