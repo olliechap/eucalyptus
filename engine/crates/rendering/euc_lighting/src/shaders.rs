@@ -75,6 +75,10 @@ const FLAG_SUN_OCCLUSION: u32 = 1024u;
 const FLAG_SKY_SH: u32 = 2048u;
 // The specular sky is the sky cubemap.
 const FLAG_SKY_CUBE: u32 = 4096u;
+// Lightmapped pixels take their indirect light from `lighting.lightmap` (LGT-21).
+const FLAG_LIGHTMAP_GI: u32 = 8192u;
+// Lightmapped pixels take static lights' shadows from their lightmap's mask (LGT-21).
+const FLAG_LIGHTMAP_SHADOW: u32 = 16384u;
 
 // Light kinds (`dir_kind.w`) and area light flags (`color.w`), as `lights.rs` packs them.
 const KIND_SPOT: u32 = 1u;
@@ -1821,6 +1825,8 @@ pub const RESOLVE_WGSL: &str = r#"
 @group(1) @binding(4) var ao_tex: texture_2d<f32>;
 @group(1) @binding(5) var gi_tex: texture_2d<f32>;
 @group(1) @binding(6) var reflections_tex: texture_2d<f32>;
+// The lightmap pass's target (LGT-21): see `LIGHTMAP_WGSL`.
+@group(1) @binding(7) var lightmap_tex: texture_2d<u32>;
 @group(2) @binding(0) var<uniform> lighting: Lighting;
 @group(2) @binding(1) var<storage, read> lights: array<GpuLight>;
 @group(2) @binding(2) var<storage, read> froxels: array<vec2<u32>>;
@@ -1828,6 +1834,9 @@ pub const RESOLVE_WGSL: &str = r#"
 @group(2) @binding(4) var<storage, read> layers: array<ShadowLayer>;
 @group(2) @binding(5) var<storage, read> shadow_slots: array<u32>;
 @group(2) @binding(6) var<storage, read> probes: array<vec4<f32>>;
+// Per lightmap this frame, the light each mask channel holds: 0 none, LIGHTMAP_SUN the shadowed
+// directional light, slot + 1 a local light (LGT-21).
+@group(2) @binding(7) var<storage, read> lightmap_lights: array<vec4<u32>>;
 @group(3) @binding(0) var cascade_tex: texture_depth_2d_array;
 @group(3) @binding(1) var local_tex: texture_depth_2d_array;
 @group(3) @binding(2) var shadow_sampler: sampler_comparison;
@@ -1937,6 +1946,20 @@ fn heat(t: f32) -> vec3<f32> {
 const EMITTER_TOLERANCE_M: f32 = 0.01;
 const EMITTER_TOLERANCE_SCALE: f32 = 0.005;
 
+const LIGHTMAP_SUN: u32 = 0xffffffffu;
+
+// A light's share of its static shadow from the pixel's lightmap mask: 1 unless a channel holds
+// `light`.
+fn lightmap_mask(lights: vec4<u32>, mask: vec4<f32>, light: u32) -> f32 {
+    var v = 1.0;
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        if (lights[k] == light) {
+            v = mask[k];
+        }
+    }
+    return v;
+}
+
 struct ResolveOut {
     // `scene.hdr`.
     @location(0) hdr: vec4<f32>,
@@ -1974,6 +1997,22 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     }
     let phi = ign(pos.xy, 3.0) * 2.0 * PI;
     let flags = lighting.counts.w;
+    // The pixel's lightmap (LGT-21): its irradiance, mask and the lights the mask holds.
+    var lm_index = 0u;
+    var lm_irradiance = vec3<f32>(0.0);
+    var lm_mask = vec4<f32>(1.0);
+    var lm_lights = vec4<u32>(0u);
+    if ((flags & (FLAG_LIGHTMAP_GI | FLAG_LIGHTMAP_SHADOW)) != 0u) {
+        let w = textureLoad(lightmap_tex, pixel, 0);
+        lm_index = w.y >> 16u;
+        if (lm_index > 0u) {
+            lm_irradiance = vec3<f32>(unpack2x16float(w.x), unpack2x16float(w.y & 0xffffu).x);
+            lm_mask = unpack4x8unorm(w.z);
+            if ((flags & FLAG_LIGHTMAP_SHADOW) != 0u) {
+                lm_lights = lightmap_lights[min(lm_index - 1u, arrayLength(&lightmap_lights) - 1u)];
+            }
+        }
+    }
     let n_view = dir_to_view(n);
     var direct = vec3<f32>(0.0);
     var sun_visibility = 1.0;
@@ -1997,7 +2036,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
             shadow = min(shadow, sun_contact);
         }
         if (i == 0u) {
-            shadow = shadow * sun_occlusion(p);
+            shadow = shadow * sun_occlusion(p) * lightmap_mask(lm_lights, lm_mask, LIGHTMAP_SUN);
         }
         if (light.color.w > 0.5) {
             sun_visibility = shadow;
@@ -2078,7 +2117,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         if (attenuation <= 0.0) {
             continue;
         }
-        var shadow = local_shadow(slot, p, n, l, dist, phi);
+        var shadow = local_shadow(slot, p, n, l, dist, phi) * lightmap_mask(lm_lights, lm_mask, slot + 1u);
         let mapped = slot < arrayLength(&shadow_slots) && shadow_slots[min(slot, arrayLength(&shadow_slots) - 1u)] != 0u;
         if ((flags & FLAG_LOCAL_CONTACT) != 0u && light.cone.w > 0.5 && mapped && shadow > 0.0 && dot(n, l) > 0.0) {
             let len = min(lighting.sun_bias.z, 0.95 * dist);
@@ -2100,6 +2139,10 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         irradiance = textureLoad(gi_tex, pixel, 0).rgb;
     } else {
         irradiance = ambient_irradiance(p, n);
+    }
+    // `r.gi.method = baked`: a lightmapped pixel's indirect light is its lightmap's.
+    if ((flags & FLAG_LIGHTMAP_GI) != 0u && lm_index > 0u) {
+        irradiance = lm_irradiance;
     }
     let nv = max(dot(n, v), 1e-4);
     let f0 = mix(vec3<f32>(0.04), base, metallic);
@@ -2139,6 +2182,75 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         hdr = gi;
     }
     return ResolveOut(vec4<f32>(hdr, 1.0), vec4<f32>(gi, 1.0));
+}
+"#;
+
+/// The lightmap pass (LGT-21), after `euc_renderer`'s `VIEW_WGSL` and `SCENE_WGSL`: each
+/// receiver drawn from the static vertex buffer (position and the second UV set), tested
+/// against the G-buffer's depth, keeping only fragments of the instance the G-buffer holds. It
+/// writes `lighting.lightmap` (Rgba32Uint): `pack2x16float(E.rg)`; `pack2x16float(E.b, 0)` in
+/// the low half and the lightmap's index + 1 in the high half; `pack4x8unorm(mask)`; 0. `E` is
+/// the atlas's irradiance turned toward the G-buffer's normal by the directional term
+/// ([`crate::lightmap::lightmap_irradiance`]).
+pub const LIGHTMAP_WGSL: &str = r#"
+struct Receiver {
+    // Its GPU-scene slot, its lightmap's index this frame.
+    ids: vec4<u32>,
+    // The atlas rect: uv1 * xy + zw.
+    scale_offset: vec4<f32>,
+};
+
+@group(2) @binding(0) var<storage, read> receivers: array<Receiver>;
+@group(2) @binding(1) var gbuffer_normal: texture_2d<f32>;
+@group(2) @binding(2) var gbuffer_ids: texture_2d<u32>;
+@group(2) @binding(3) var lm_irradiance: texture_2d<f32>;
+@group(2) @binding(4) var lm_direction: texture_2d<f32>;
+@group(2) @binding(5) var lm_shadow: texture_2d<f32>;
+@group(2) @binding(6) var lm_sampler: sampler;
+
+const LIGHTMAP_MIN_REBALANCE: f32 = 0.25;
+const LIGHTMAP_SLOT_BITS: u32 = 0x0fffffffu;
+
+struct LightmapVsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) entry: u32,
+};
+
+@vertex
+fn vs_lightmap(
+    @builtin(instance_index) entry: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) uv1: vec2<f32>,
+) -> LightmapVsOut {
+    let r = receivers[entry];
+    var out: LightmapVsOut;
+    out.clip = u_view.view_proj * vec4<f32>(instance_point(r.ids.x, position), 1.0);
+    out.uv = uv1 * r.scale_offset.xy + r.scale_offset.zw;
+    out.entry = entry;
+    return out;
+}
+
+@fragment
+fn fs_lightmap(in: LightmapVsOut) -> @location(0) vec4<u32> {
+    let pixel = vec2<i32>(in.clip.xy);
+    let r = receivers[in.entry];
+    if ((textureLoad(gbuffer_ids, pixel, 0).x & LIGHTMAP_SLOT_BITS) != r.ids.x + 1u) {
+        discard;
+    }
+    let e = textureSampleLevel(lm_irradiance, lm_sampler, in.uv, 0.0).rgb;
+    let d = textureSampleLevel(lm_direction, lm_sampler, in.uv, 0.0);
+    let mask = textureSampleLevel(lm_shadow, lm_sampler, in.uv, 0.0);
+    let n = oct_decode(textureLoad(gbuffer_normal, pixel, 0).xy);
+    let q = d.xyz * 2.0 - vec3<f32>(1.0);
+    let k = max(0.5 + 0.5 * dot(n, q), 0.0) / max(d.w, LIGHTMAP_MIN_REBALANCE);
+    let lit = e * k;
+    return vec4<u32>(
+        pack2x16float(lit.rg),
+        (pack2x16float(vec2<f32>(lit.b, 0.0)) & 0xffffu) | ((r.ids.y + 1u) << 16u),
+        pack4x8unorm(mask),
+        0u,
+    );
 }
 "#;
 

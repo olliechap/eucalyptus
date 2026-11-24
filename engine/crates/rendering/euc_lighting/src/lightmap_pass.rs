@@ -1,0 +1,594 @@
+//! The run-time side of lightmaps (LGT-21) inside [`crate::LightingFeature`]: the atlases and
+//! receivers the handle holds, the frame's receiver draws and baked casters, and the lightmap
+//! pass that writes `lighting.lightmap` for the resolve.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use euc_math::Vec3;
+use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::mesh::{STATIC_STRIDE, STATIC_UV1_OFFSET};
+use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
+use euc_renderer::{
+    upload_cooked_texture, GpuScene, GraphTexture, InsertionPoint, PassKind, RenderError,
+    RenderGraph, TextureRead, View, GBUFFER_DEPTH, GBUFFER_IDS, GBUFFER_NORMAL,
+};
+use euc_rhi::{
+    BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, ColorAttachment,
+    ColorTarget, CompareFunction, CullMode, DepthAttachment, DepthState, Device, Format,
+    GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc, PipelineHandle, RasterState,
+    RenderPassDesc, Sampler, SamplerDesc, SamplerKind, ShaderLibrary, ShaderStages, StoreOp,
+    Texture, TextureUsage, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+};
+
+use crate::gpu::layout;
+use crate::lightmap::{Lightmap, LightmapId, LightmapReceiver, SHADOW_MASK_LIGHTS};
+use crate::lights::{LightKey, LightList};
+use crate::shaders::LIGHTMAP_WGSL;
+use crate::shadow::sphere_in_frustum;
+use crate::timing::GpuTimer;
+use crate::LightingError;
+
+/// The lightmap pass's target: per pixel the irradiance its lightmap gives the G-buffer's
+/// normal, the lightmap's index + 1 (0: none) and its shadow mask (Rgba32Uint, render size;
+/// [`crate::lightmap::LightmapTexel`] reads one texel).
+pub const LIGHTMAP_TARGET: &str = "lighting.lightmap";
+/// The pass that writes [`LIGHTMAP_TARGET`].
+pub const LIGHTMAP_PASS: &str = "lighting.lightmap";
+/// The resolve's word for a mask channel that holds the shadowed directional light.
+pub(crate) const SUN_CHANNEL: u32 = u32::MAX;
+/// Bytes of one receiver in the pass's storage buffer.
+const RECEIVER_BYTES: usize = 32;
+/// Depth bias toward the eye (reverse-Z), so a receiver passes the test against the G-buffer
+/// depth its own triangles wrote through another pipeline. The slot test drops any other
+/// surface it lets through.
+const DEPTH_BIAS: i32 = 8;
+const DEPTH_BIAS_SLOPE: f32 = 2.0;
+
+/// An atlas the handle holds.
+pub(crate) struct Entry {
+    pub(crate) lightmap: Lightmap,
+    /// The point lights of the mask's channels after the sun, in order.
+    pub(crate) points: Vec<LightKey>,
+    pub(crate) gpu: Option<[Texture; 3]>,
+}
+
+/// Lightmaps and receivers, kept in the handle's shared state.
+#[derive(Default)]
+pub(crate) struct LightmapStore {
+    pub(crate) entries: BTreeMap<LightmapId, Entry>,
+    pub(crate) next: u32,
+    pub(crate) user: BTreeMap<u64, LightmapReceiver>,
+    pub(crate) ecs: Vec<(u64, LightmapReceiver)>,
+    /// Textures of removed lightmaps, freed at the next prepare.
+    pub(crate) trash: Vec<Texture>,
+}
+
+impl LightmapStore {
+    pub(crate) fn add(
+        &mut self,
+        lightmap: Lightmap,
+        points: &[LightKey],
+    ) -> Result<LightmapId, LightingError> {
+        lightmap.check()?;
+        if points.len() != lightmap.shadow_points as usize {
+            return Err(LightingError::BadLightmap(format!(
+                "the mask holds {} point lights and {} were named",
+                lightmap.shadow_points,
+                points.len()
+            )));
+        }
+        let id = LightmapId(self.next);
+        self.next = self
+            .next
+            .checked_add(1)
+            .ok_or_else(|| LightingError::BadLightmap("too many lightmaps".into()))?;
+        self.entries.insert(
+            id,
+            Entry {
+                lightmap,
+                points: points.to_vec(),
+                gpu: None,
+            },
+        );
+        Ok(id)
+    }
+
+    pub(crate) fn remove(&mut self, id: LightmapId) {
+        if let Some(gpu) = self.entries.remove(&id).and_then(|e| e.gpu) {
+            self.trash.extend(gpu);
+        }
+    }
+
+    /// Frees removed atlases and uploads new ones: BC6H and BC7 as they are, or decoded on an
+    /// adapter without BC.
+    pub(crate) fn upload(&mut self, device: &Device) -> Result<(), RenderError> {
+        for t in self.trash.drain(..) {
+            device.destroy_texture(t);
+        }
+        for (id, entry) in &mut self.entries {
+            if entry.gpu.is_some() {
+                continue;
+            }
+            let l = &entry.lightmap;
+            let up = |name: &str, t| {
+                upload_cooked_texture(
+                    device,
+                    &format!("lighting.lightmap{}.{name}", id.0),
+                    t,
+                    TextureUsage::empty(),
+                )
+                .map(|u| u.texture)
+            };
+            entry.gpu = Some([
+                up("irradiance", &l.irradiance)?,
+                up("direction", &l.direction)?,
+                up("shadow", &l.shadow)?,
+            ]);
+        }
+        Ok(())
+    }
+
+    /// Every receiver, the caller's then the ECS's, by key.
+    fn receivers(&self) -> impl Iterator<Item = &LightmapReceiver> {
+        self.user.values().chain(self.ecs.iter().map(|(_, r)| r))
+    }
+}
+
+/// One receiver to draw.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReceiverDraw {
+    pub(crate) slot: u32,
+    /// Its lightmap's index this frame.
+    pub(crate) index: u32,
+    pub(crate) scale_offset: [f32; 4],
+    pub(crate) first_index: u32,
+    pub(crate) index_count: u32,
+    pub(crate) base_vertex: i32,
+    pub(crate) center: Vec3,
+    pub(crate) radius: f32,
+}
+
+/// What a baked caster leaves under `r.shadow.method = baked`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BakedOut {
+    /// The cascades.
+    pub(crate) sun: bool,
+    /// The maps of these light slots.
+    pub(crate) lights: BTreeSet<u32>,
+}
+
+/// The lightmaps of one frame, made in prepare.
+#[derive(Default)]
+pub(crate) struct LightmapFrame {
+    /// By index: the atlas's irradiance, direction and mask.
+    pub(crate) textures: Vec<[Texture; 3]>,
+    /// By index: what each mask channel holds (0, [`SUN_CHANNEL`] or slot + 1); all 0 unless
+    /// shadows are baked.
+    pub(crate) channels: Vec<[u32; 4]>,
+    /// Sorted by lightmap, mesh and slot.
+    pub(crate) draws: Vec<ReceiverDraw>,
+    /// By GPU-scene slot; empty unless shadows are baked.
+    pub(crate) baked: BTreeMap<u32, BakedOut>,
+    /// Receivers that could not be placed: no instance, lightmap or rect, or a skinned mesh.
+    pub(crate) skipped: u32,
+}
+
+impl LightmapFrame {
+    /// The frame's lightmaps from `store`. `sun` is whether a shadowed directional light leads
+    /// the list; `baked_shadows` whether `r.shadow.method = baked`.
+    pub(crate) fn new(
+        store: &LightmapStore,
+        scene: &GpuScene,
+        lights: &LightList,
+        sun: bool,
+        baked_shadows: bool,
+    ) -> Self {
+        let mut frame = Self::default();
+        let mut index_of = BTreeMap::new();
+        for (id, entry) in &store.entries {
+            let Some(gpu) = entry.gpu else {
+                continue;
+            };
+            let mut channels = [0u32; SHADOW_MASK_LIGHTS];
+            if baked_shadows {
+                let l = &entry.lightmap;
+                let first = usize::from(l.shadow_sun);
+                if l.shadow_sun && sun {
+                    channels[0] = SUN_CHANNEL;
+                }
+                for (k, key) in entry.points.iter().enumerate() {
+                    if let (Some(slot), Some(c)) = (lights.slot(*key), channels.get_mut(first + k))
+                    {
+                        *c = slot + 1;
+                    }
+                }
+            }
+            index_of.insert(*id, frame.textures.len() as u32);
+            frame.textures.push(gpu);
+            frame.channels.push(channels);
+        }
+        if store.user.is_empty() && store.ecs.is_empty() {
+            return frame;
+        }
+        // Each instance's geometry, once.
+        let geometry: BTreeMap<u32, _> = scene.draw_items().map(|(s, g, _)| (s, g)).collect();
+        // An instance placed twice keeps its first placement: the caller's keys, then the ECS's.
+        let mut placed = BTreeSet::new();
+        for r in store.receivers() {
+            let (Some(slot), Some(&index)) = (scene.slot(r.instance), index_of.get(&r.lightmap))
+            else {
+                frame.skipped += 1;
+                continue;
+            };
+            let k = index as usize;
+            if baked_shadows {
+                let out = frame.baked.entry(slot).or_default();
+                for c in frame.channels[k] {
+                    match c {
+                        0 => {}
+                        SUN_CHANNEL => out.sun = true,
+                        s => {
+                            out.lights.insert(s - 1);
+                        }
+                    }
+                }
+            }
+            let Some(rect) = r.rect else {
+                continue;
+            };
+            if !placed.insert(slot) {
+                frame.skipped += 1;
+                continue;
+            }
+            let entry = &store.entries[&r.lightmap];
+            let range = geometry
+                .get(&slot)
+                .and_then(|g| scene.meshes().lod_range(*g, 0));
+            let bounds = scene.slot_bounds(slot);
+            match (entry.lightmap.rects.get(rect as usize), range, bounds) {
+                (Some(_), Some(range), Some((center, radius))) if !range.skinned => {
+                    frame.draws.push(ReceiverDraw {
+                        slot,
+                        index,
+                        scale_offset: entry.lightmap.scale_offset(rect as usize),
+                        first_index: range.first_index,
+                        index_count: range.index_count,
+                        base_vertex: range.base_vertex,
+                        center,
+                        radius,
+                    });
+                }
+                _ => frame.skipped += 1,
+            }
+        }
+        frame
+            .draws
+            .sort_by_key(|d| (d.index, d.first_index, d.base_vertex, d.index_count, d.slot));
+        frame
+    }
+
+    /// Whether a caster at `slot` draws into a map: `light` is `None` for a cascade, else the
+    /// map's light slot.
+    pub(crate) fn casts(&self, slot: u32, light: Option<u32>) -> bool {
+        self.baked.get(&slot).is_none_or(|out| match light {
+            None => !out.sun,
+            Some(s) => !out.lights.contains(&s),
+        })
+    }
+
+    /// The resolve's channel table: four words a lightmap, at least one entry.
+    pub(crate) fn channel_bytes(&self) -> Vec<u8> {
+        let mut bytes: Vec<u8> = self
+            .channels
+            .iter()
+            .flatten()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        if bytes.is_empty() {
+            bytes = vec![0; 16];
+        }
+        bytes
+    }
+}
+
+/// The lightmap pipeline and its group 2.
+#[derive(Clone, Copy)]
+pub(crate) struct LightmapGpu {
+    pub(crate) pipeline: PipelineHandle,
+    pub(crate) layout: BindGroupLayout,
+    pub(crate) sampler: Sampler,
+    /// A 1 × 1 Rgba32Uint of zeros, bound in place of the target when the pass does not run.
+    pub(crate) no_target: Texture,
+}
+
+impl LightmapGpu {
+    pub(crate) fn new(
+        device: &Device,
+        shaders: &ShaderLibrary,
+        view_layout: BindGroupLayout,
+        scene_layout: BindGroupLayout,
+    ) -> Result<Self, RenderError> {
+        let vf = ShaderStages::VERTEX | ShaderStages::FRAGMENT;
+        let f = ShaderStages::FRAGMENT;
+        let group = layout(
+            device,
+            "lighting.lightmap",
+            &[
+                (vf, BindingType::STORAGE_READ),
+                (f, BindingType::TEXTURE_2D_UNFILTERED),
+                (f, BindingType::TEXTURE_2D_UINT),
+                (f, BindingType::TEXTURE_2D),
+                (f, BindingType::TEXTURE_2D),
+                (f, BindingType::TEXTURE_2D),
+                (f, BindingType::Sampler(SamplerKind::Filtering)),
+            ],
+        )?;
+        let source = format!("{VIEW_WGSL}{SCENE_WGSL}{LIGHTMAP_WGSL}");
+        let mut desc =
+            GraphicsPipelineDesc::new(LIGHTMAP_PASS, shaders.stage(&source, "vs_lightmap"));
+        desc.fragment = Some(shaders.stage(&source, "fs_lightmap"));
+        desc.vertex_buffers = vec![VertexBufferLayout {
+            stride: STATIC_STRIDE,
+            step: VertexStepMode::Vertex,
+            attributes: vec![
+                VertexAttribute {
+                    location: 0,
+                    format: VertexFormat::Float32x3,
+                    offset: 0,
+                },
+                VertexAttribute {
+                    location: 1,
+                    format: VertexFormat::Float32x2,
+                    offset: STATIC_UV1_OFFSET,
+                },
+            ],
+        }];
+        // Both windings and both faces: the depth and slot tests keep the G-buffer's surface.
+        desc.raster = RasterState {
+            cull: CullMode::None,
+            ..RasterState::default()
+        };
+        desc.depth = Some(DepthState {
+            format: Format::Depth32Float,
+            write: false,
+            compare: CompareFunction::GreaterEqual,
+            bias: DEPTH_BIAS,
+            bias_slope_scale: DEPTH_BIAS_SLOPE,
+        });
+        desc.color_targets = vec![ColorTarget::new(Format::Rgba32Uint)];
+        desc.layouts = vec![view_layout, scene_layout, group];
+        let pipeline = ready_pipeline(device, shaders, PipelineDesc::Graphics(desc))?;
+        let sampler = device.create_sampler(&SamplerDesc::linear("lighting.lightmap"))?;
+        let no_target = device.create_texture(&euc_rhi::TextureDesc::d2(
+            "lighting.no_lightmap",
+            1,
+            1,
+            Format::Rgba32Uint,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        device.write_texture(
+            no_target,
+            &euc_rhi::TextureRegion::full(1, 1),
+            &[0u8; 16],
+            None,
+        )?;
+        Ok(Self {
+            pipeline,
+            layout: group,
+            sampler,
+            no_target,
+        })
+    }
+}
+
+/// A run of receivers drawn instanced: one lightmap and one mesh.
+#[derive(Clone, Copy)]
+struct Run {
+    index: u32,
+    first_index: u32,
+    index_count: u32,
+    base_vertex: i32,
+    first: u32,
+    count: u32,
+}
+
+/// The receivers of `frame` that `view` sees, as the pass's storage bytes and draw runs.
+fn visible_runs(frame: &LightmapFrame, planes: &[[f32; 4]; 6]) -> (Vec<u8>, Vec<Run>) {
+    let mut bytes = Vec::new();
+    let mut runs: Vec<Run> = Vec::new();
+    for d in frame
+        .draws
+        .iter()
+        .filter(|d| sphere_in_frustum(planes, d.center, d.radius))
+    {
+        let entry = (bytes.len() / RECEIVER_BYTES) as u32;
+        for w in [d.slot, d.index, 0, 0] {
+            bytes.extend(w.to_le_bytes());
+        }
+        for v in d.scale_offset {
+            bytes.extend(v.to_le_bytes());
+        }
+        match runs.last_mut() {
+            Some(r)
+                if (r.index, r.first_index, r.index_count, r.base_vertex)
+                    == (d.index, d.first_index, d.index_count, d.base_vertex) =>
+            {
+                r.count += 1;
+            }
+            _ => runs.push(Run {
+                index: d.index,
+                first_index: d.first_index,
+                index_count: d.index_count,
+                base_vertex: d.base_vertex,
+                first: entry,
+                count: 1,
+            }),
+        }
+    }
+    (bytes, runs)
+}
+
+/// Adds the lightmap pass for `view` when it sees a receiver: `None` otherwise, and the resolve
+/// binds [`LightmapGpu::no_target`]. `receivers` is the view's grown storage buffer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_pass(
+    graph: &mut RenderGraph,
+    device: &Device,
+    view: &View,
+    planes: &[[f32; 4]; 6],
+    frame: &LightmapFrame,
+    gpu: LightmapGpu,
+    view_layout: BindGroupLayout,
+    receivers: &mut Option<(Buffer, u64)>,
+    scene: (euc_rhi::BindGroup, Buffer, Buffer),
+    timer: GpuTimer,
+) -> Result<Option<usize>, RenderError> {
+    if frame.draws.is_empty()
+        || graph.texture(GBUFFER_IDS).is_none()
+        || graph.texture(GBUFFER_NORMAL).is_none()
+    {
+        return Ok(None);
+    }
+    let (bytes, runs) = visible_runs(frame, planes);
+    if runs.is_empty() {
+        return Ok(None);
+    }
+    let needed = (bytes.len() as u64).next_power_of_two();
+    let buffer = match *receivers {
+        Some((b, size)) if size >= needed => b,
+        old => {
+            if let Some((b, _)) = old {
+                device.destroy_buffer(b);
+            }
+            let b = device.create_buffer(&euc_rhi::BufferDesc::new(
+                "lighting.lightmap_receivers",
+                needed,
+                euc_rhi::BufferUsage::STORAGE | euc_rhi::BufferUsage::COPY_DST,
+            ))?;
+            *receivers = Some((b, needed));
+            b
+        }
+    };
+    device.write_buffer(buffer, 0, &bytes)?;
+    graph.create_texture(LIGHTMAP_TARGET, view.render_desc(Format::Rgba32Uint));
+    let textures = frame.textures.clone();
+    let drawn = runs.iter().map(|r| r.count as usize).sum();
+    let (scene_group, vertices, indices) = scene;
+    graph.add_pass(
+        LIGHTMAP_PASS,
+        InsertionPoint::Lighting,
+        PassKind::Raster,
+        move |pass| {
+            let read = |pass: &mut euc_renderer::PassBuilder<'_>, name: &str| {
+                pass.texture(name)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled))
+            };
+            let normal = read(pass, GBUFFER_NORMAL);
+            let ids = read(pass, GBUFFER_IDS);
+            let depth: Option<GraphTexture> =
+                pass.texture(GBUFFER_DEPTH).map(|t| pass.depth_test(t));
+            let target = pass
+                .texture(LIGHTMAP_TARGET)
+                .map(|t| pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store));
+            Box::new(move |ctx| {
+                let (Some(normal), Some(ids), Some(depth), Some(target), Some(view_uniforms)) = (
+                    normal.and_then(|t| ctx.texture(t)),
+                    ids.and_then(|t| ctx.texture(t)),
+                    depth.and_then(|t| ctx.texture(t)),
+                    target.and_then(|t| ctx.texture(t)),
+                    ctx.view_uniforms(),
+                ) else {
+                    return;
+                };
+                let stamps = timer.pass(ctx.pass_name());
+                ctx.encoder.begin_render_pass(&RenderPassDesc {
+                    label: ctx.pass_name().to_string(),
+                    color: vec![ColorAttachment::clear(target, [0.0; 4])],
+                    depth: Some(DepthAttachment {
+                        read_only: true,
+                        ..DepthAttachment::load(depth)
+                    }),
+                    timestamps: stamps,
+                });
+                // The rectangle drawn this frame under dynamic resolution (POST-18).
+                if let Some([w, h]) = ctx.viewport() {
+                    ctx.encoder.set_viewport(0.0, 0.0, w as f32, h as f32);
+                    ctx.encoder.set_scissor(0, 0, w, h);
+                }
+                ctx.encoder.set_pipeline(gpu.pipeline);
+                ctx.encoder.bind_transient(
+                    0,
+                    &BindGroupDesc::sequential(
+                        "lighting.lightmap_view",
+                        view_layout,
+                        vec![BindingResource::buffer(view_uniforms)],
+                    ),
+                );
+                ctx.encoder.set_bind_group(1, scene_group);
+                ctx.encoder.set_vertex_buffer(0, vertices, 0);
+                ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
+                let mut bound = None;
+                for r in &runs {
+                    if bound != Some(r.index) {
+                        let [irradiance, direction, shadow] = textures[r.index as usize];
+                        ctx.encoder.bind_transient(
+                            2,
+                            &BindGroupDesc::sequential(
+                                "lighting.lightmap",
+                                gpu.layout,
+                                vec![
+                                    BindingResource::buffer(buffer),
+                                    BindingResource::Texture(normal),
+                                    BindingResource::Texture(ids),
+                                    BindingResource::Texture(irradiance),
+                                    BindingResource::Texture(direction),
+                                    BindingResource::Texture(shadow),
+                                    BindingResource::Sampler(gpu.sampler),
+                                ],
+                            ),
+                        );
+                        bound = Some(r.index);
+                    }
+                    ctx.encoder.draw_indexed(
+                        r.index_count,
+                        r.count,
+                        r.first_index,
+                        r.base_vertex,
+                        r.first,
+                    );
+                }
+                ctx.encoder.end_render_pass();
+            })
+        },
+    );
+    Ok(Some(drawn))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn baked_casters_leave_only_the_maps_their_masks_hold() {
+        let mut frame = LightmapFrame::default();
+        frame.baked.insert(
+            3,
+            BakedOut {
+                sun: true,
+                lights: [5].into_iter().collect(),
+            },
+        );
+        frame.baked.insert(4, BakedOut::default());
+        assert!(!frame.casts(3, None));
+        assert!(!frame.casts(3, Some(5)));
+        assert!(frame.casts(3, Some(6)));
+        assert!(frame.casts(4, None));
+        assert!(frame.casts(9, None));
+        assert_eq!(frame.channel_bytes(), vec![0; 16]);
+        frame.channels.push([SUN_CHANNEL, 6, 0, 0]);
+        assert_eq!(
+            &frame.channel_bytes()[..8],
+            &[255, 255, 255, 255, 6, 0, 0, 0]
+        );
+    }
+}

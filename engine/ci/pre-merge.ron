@@ -37,6 +37,10 @@
         // may not test euc_engine_mcp, whose own tests are what build it (MCP-23).
         (name: "build the session child", step: Cargo(["build", "-p", "euc_engine_mcp", "--bin", "eucalyptus-session"])),
         (name: "test", step: Cargo(["test"]), affected: true),
+        // The crates whose behaviour depends on debug info or the binary's layout, tested with
+        // the profiles' own debug setting whatever this run's is, in a target directory the
+        // step deletes afterwards (BUILD-20; approved by qa-lead, Ollie, 2026-11-24).
+        (name: "test with debug info", step: Xtask(["debug-test"])),
         // euc_memory's own tests turn on leak-sampling through their dev-dependency on the
         // crate, so the library is built once without it, as a shipping build has it; and
         // transport is tested without the tools feature euc_engine_mcp turns on in the

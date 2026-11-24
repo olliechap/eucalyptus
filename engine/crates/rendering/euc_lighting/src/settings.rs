@@ -4,6 +4,7 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::QualityTier;
 
 pub const GI_METHOD: &str = "r.gi.method";
+pub const SHADOW_METHOD: &str = "r.shadow.method";
 pub const AO_METHOD: &str = "r.gi.ao";
 pub const MAX_PER_FROXEL: &str = "r.light.max_per_froxel";
 pub const SHADOW_RESOLUTION: &str = "r.shadow.resolution";
@@ -32,6 +33,7 @@ pub const VOLUME_DETAIL: &str = "r.light.volume_detail";
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
     GI_METHOD,
+    SHADOW_METHOD,
     AO_METHOD,
     MAX_PER_FROXEL,
     SHADOW_RESOLUTION,
@@ -142,11 +144,34 @@ impl AreaShading {
     }
 }
 
+/// How shadows are drawn (`r.shadow.method`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShadowMethod {
+    /// Every caster in the shadow maps.
+    Cascaded,
+    /// Lightmapped surfaces take their shadows from static lights from the lightmap's shadow
+    /// mask, and the maps of those lights hold only the casters no lightmap baked (LGT-21).
+    Baked,
+}
+
+impl ShadowMethod {
+    /// Parses `r.shadow.method`. Methods not built yet (`vsm`, `vsm_rt_sun`, `ray_traced`) run
+    /// as [`ShadowMethod::Cascaded`].
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "baked" => Some(ShadowMethod::Baked),
+            "cascaded" | "vsm" | "vsm_rt_sun" | "ray_traced" => Some(ShadowMethod::Cascaded),
+            _ => None,
+        }
+    }
+}
+
 /// Everything the lighting feature reads from settings. Defaults are the High preset, as in the
 /// settings file.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightingSettings {
     pub gi_method: GiMethod,
+    pub shadow_method: ShadowMethod,
     pub ao: AoMethod,
     pub max_per_froxel: u32,
     pub shadow_resolution: u32,
@@ -200,6 +225,8 @@ impl LightingSettings {
             } else {
                 GiMethod::Screen
             },
+            // Every tier's method (VSM, ray traced) runs as cascades until it is built.
+            shadow_method: ShadowMethod::Cascaded,
             ao: AoMethod::Gtao,
             max_per_froxel: 256,
             shadow_resolution: pick([1024, 2048, 2048, 4096]),
@@ -245,6 +272,11 @@ impl LightingSettings {
                 .as_str()
                 .and_then(GiMethod::parse)
                 .map(|m| self.gi_method = m)
+                .is_some(),
+            SHADOW_METHOD => value
+                .as_str()
+                .and_then(ShadowMethod::parse)
+                .map(|m| self.shadow_method = m)
                 .is_some(),
             AO_METHOD => value
                 .as_str()
@@ -349,6 +381,11 @@ mod tests {
         assert!(s.apply(GI_METHOD, &SettingValue::Text("baked".into())));
         assert_eq!(s.gi_method, GiMethod::Baked);
         assert!(!s.apply(GI_METHOD, &SettingValue::Text("nonsense".into())));
+        assert!(s.apply(SHADOW_METHOD, &SettingValue::Text("baked".into())));
+        assert_eq!(s.shadow_method, ShadowMethod::Baked);
+        assert!(s.apply(SHADOW_METHOD, &SettingValue::Text("vsm_rt_sun".into())));
+        assert_eq!(s.shadow_method, ShadowMethod::Cascaded);
+        assert!(!s.apply(SHADOW_METHOD, &SettingValue::Text("nonsense".into())));
         assert!(s.apply(AO_METHOD, &SettingValue::Text("from_gi".into())));
         assert_eq!(s.ao, AoMethod::Gtao);
         assert!(s.apply(SHADOW_CASCADES, &SettingValue::Int(9)));
@@ -428,6 +465,7 @@ mod tests {
                 .map(|s| s.at_tier(Tier::Medium).clone())
         };
         let screen_keys = [
+            SHADOW_METHOD,
             REFLECTION_METHOD,
             CONTACT_SHADOWS,
             SSR_STEPS,

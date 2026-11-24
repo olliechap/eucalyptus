@@ -565,7 +565,7 @@ pub(crate) mod tests {
         dangling.executable = "missing".into();
         assert!(dangling.seal().is_err());
         let mut bad_name = sample();
-        bad_name.product = "two up".into();
+        bad_name.product = "sample name".into();
         assert!(bad_name.seal().is_err());
         let mut bad_chunks = sample();
         bad_chunks.files[0].size += 1;

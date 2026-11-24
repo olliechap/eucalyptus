@@ -20,6 +20,8 @@ reference = []
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+# Lightmaps are cooked textures (`MTEX`, BC6H and BC7) inside LGT-20's `MLMP` (LGT-21).
+euc_asset_format = { workspace = true }
 euc_ecs = { workspace = true }
 # Shadow maps switch casters to their impostors by geometry's rule and draw them with its
 # pipeline (LGT-19).

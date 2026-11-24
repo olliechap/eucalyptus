@@ -109,10 +109,22 @@ mod tests {
             "Before trailers\n\nAn old commit.",
             "Add a door\n\nTask: T-7\nHarness: claude-code\nGates: ci, review",
             "Fix the door\n\nTask: door\nHarness: claude-code\nGates: ci",
+            // AGENT-17: the trailers in a paragraph before Co-Authored-By.
+            "Paint the door\n\nTask: T-8\nHarness: claude-code\nGates: ci\n\nCo-Authored-By: Test <test@example.invalid>",
         ] {
             git(&repo, &["commit", "-q", "--allow-empty", "-m", message]);
         }
-        let commits = verify(&repo, "HEAD~2..HEAD").unwrap();
+        let misplaced = verify(&repo, "HEAD~1..HEAD").unwrap();
+        assert_eq!(misplaced.len(), 1);
+        assert!(matches!(&misplaced[0].provenance,
+            CommitProvenance::Malformed(p) if p == &[euc_agents::MISPLACED.to_string()]));
+        let (text, ok) = report(&misplaced);
+        assert!(!ok);
+        assert!(
+            text.contains("malformed: Task, Harness and Gates are in a paragraph before the last"),
+            "{text}"
+        );
+        let commits = verify(&repo, "HEAD~3..HEAD~1").unwrap();
         assert_eq!(commits.len(), 2, "the range, newest first");
         assert!(matches!(
             commits[0].provenance,
@@ -120,7 +132,7 @@ mod tests {
         ));
         assert!(matches!(&commits[1].provenance,
             CommitProvenance::Valid(t) if t.task == euc_agents::TaskRef::Board(7)));
-        let all = verify(&repo, "HEAD").unwrap();
+        let all = verify(&repo, "HEAD~1").unwrap();
         assert_eq!(all.len(), 3);
         assert_eq!(all[2].provenance, CommitProvenance::None);
         let (text, ok) = report(&all);
