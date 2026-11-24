@@ -138,6 +138,8 @@ impl LightmapStore {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ReceiverDraw {
     pub(crate) slot: u32,
+    /// The LOD drawn: the pass keeps the pixels `gbuffer.ids` holds at this slot and LOD.
+    pub(crate) lod: u32,
     /// Its lightmap's index this frame.
     pub(crate) index: u32,
     pub(crate) scale_offset: [f32; 4],
@@ -169,6 +171,9 @@ pub(crate) struct LightmapFrame {
     pub(crate) draws: Vec<ReceiverDraw>,
     /// By GPU-scene slot; empty unless shadows are baked.
     pub(crate) baked: BTreeMap<u32, BakedOut>,
+    /// The lights whose maps leave some baked caster out this frame (LGT-23): the union of
+    /// `baked`.
+    pub(crate) masked: BakedOut,
     /// Receivers that could not be placed: no instance, lightmap or rect, or a skinned mesh.
     pub(crate) skipped: u32,
 }
@@ -226,9 +231,13 @@ impl LightmapFrame {
                 for c in frame.channels[k] {
                     match c {
                         0 => {}
-                        SUN_CHANNEL => out.sun = true,
+                        SUN_CHANNEL => {
+                            out.sun = true;
+                            frame.masked.sun = true;
+                        }
                         s => {
                             out.lights.insert(s - 1);
+                            frame.masked.lights.insert(s - 1);
                         }
                     }
                 }
@@ -241,22 +250,38 @@ impl LightmapFrame {
                 continue;
             }
             let entry = &store.entries[&r.lightmap];
-            let range = geometry
+            // Every LOD that holds the layout (LGT-23): the fragment test keeps the pixels the
+            // G-buffer holds at each, whichever LOD the cull chose.
+            let lods = geometry
                 .get(&slot)
-                .and_then(|g| scene.meshes().lod_range(*g, 0));
+                .and_then(|g| scene.meshes().geometry(*g))
+                .map_or(0, |g| g.lods.len() as u32)
+                .min(r.lods.max(1));
+            let ranges: Vec<_> = (0..lods)
+                .map_while(|lod| {
+                    geometry
+                        .get(&slot)
+                        .and_then(|g| scene.meshes().lod_range(*g, lod as usize))
+                })
+                .collect();
             let bounds = scene.slot_bounds(slot);
-            match (entry.lightmap.rects.get(rect as usize), range, bounds) {
-                (Some(_), Some(range), Some((center, radius))) if !range.skinned => {
-                    frame.draws.push(ReceiverDraw {
-                        slot,
-                        index,
-                        scale_offset: entry.lightmap.scale_offset(rect as usize),
-                        first_index: range.first_index,
-                        index_count: range.index_count,
-                        base_vertex: range.base_vertex,
-                        center,
-                        radius,
-                    });
+            match (entry.lightmap.rects.get(rect as usize), bounds) {
+                (Some(_), Some((center, radius)))
+                    if !ranges.is_empty() && ranges.iter().all(|r| !r.skinned) =>
+                {
+                    for (lod, range) in ranges.iter().enumerate() {
+                        frame.draws.push(ReceiverDraw {
+                            slot,
+                            lod: lod as u32,
+                            index,
+                            scale_offset: entry.lightmap.scale_offset(rect as usize),
+                            first_index: range.first_index,
+                            index_count: range.index_count,
+                            base_vertex: range.base_vertex,
+                            center,
+                            radius,
+                        });
+                    }
                 }
                 _ => frame.skipped += 1,
             }
@@ -274,6 +299,27 @@ impl LightmapFrame {
             None => !out.sun,
             Some(s) => !out.lights.contains(&s),
         })
+    }
+
+    /// The probe channel table (`Lighting.probe_lights`, LGT-23): what each of the probe
+    /// volume's shadow channels holds (0, [`SUN_CHANNEL`] or slot + 1), naming a light only
+    /// when the volume holds it and its maps leave baked casters out this frame, so no light
+    /// is shadowed by its static casters twice. `sun` is whether the volume's first channel is
+    /// the sun; `points` the slots of its point channels' lights, in order.
+    pub(crate) fn probe_lights(&self, sun: bool, points: &[Option<u32>]) -> [u32; 4] {
+        let mut out = [0u32; SHADOW_MASK_LIGHTS];
+        let first = usize::from(sun);
+        if sun && self.masked.sun {
+            out[0] = SUN_CHANNEL;
+        }
+        for (k, slot) in points.iter().enumerate() {
+            if let (Some(slot), Some(c)) = (slot, out.get_mut(first + k))
+                && self.masked.lights.contains(slot)
+            {
+                *c = slot + 1;
+            }
+        }
+        out
     }
 
     /// The resolve's channel table: four words a lightmap, at least one entry.
@@ -381,7 +427,7 @@ impl LightmapGpu {
     }
 }
 
-/// A run of receivers drawn instanced: one lightmap and one mesh.
+/// A run of receivers drawn instanced: one lightmap and one mesh (a LOD's range).
 #[derive(Clone, Copy)]
 struct Run {
     index: u32,
@@ -392,17 +438,20 @@ struct Run {
     count: u32,
 }
 
-/// The receivers of `frame` that `view` sees, as the pass's storage bytes and draw runs.
-fn visible_runs(frame: &LightmapFrame, planes: &[[f32; 4]; 6]) -> (Vec<u8>, Vec<Run>) {
+/// The receivers of `frame` that `view` sees, as the pass's storage bytes, draw runs and the
+/// number of receivers (each drawn at one or more LODs).
+fn visible_runs(frame: &LightmapFrame, planes: &[[f32; 4]; 6]) -> (Vec<u8>, Vec<Run>, usize) {
     let mut bytes = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
+    let mut slots = BTreeSet::new();
     for d in frame
         .draws
         .iter()
         .filter(|d| sphere_in_frustum(planes, d.center, d.radius))
     {
+        slots.insert(d.slot);
         let entry = (bytes.len() / RECEIVER_BYTES) as u32;
-        for w in [d.slot, d.index, 0, 0] {
+        for w in [d.slot, d.index, d.lod, 0] {
             bytes.extend(w.to_le_bytes());
         }
         for v in d.scale_offset {
@@ -425,7 +474,7 @@ fn visible_runs(frame: &LightmapFrame, planes: &[[f32; 4]; 6]) -> (Vec<u8>, Vec<
             }),
         }
     }
-    (bytes, runs)
+    (bytes, runs, slots.len())
 }
 
 /// Adds the lightmap pass for `view` when it sees a receiver: `None` otherwise, and the resolve
@@ -449,7 +498,7 @@ pub(crate) fn add_pass(
     {
         return Ok(None);
     }
-    let (bytes, runs) = visible_runs(frame, planes);
+    let (bytes, runs, drawn) = visible_runs(frame, planes);
     if runs.is_empty() {
         return Ok(None);
     }
@@ -472,7 +521,6 @@ pub(crate) fn add_pass(
     device.write_buffer(buffer, 0, &bytes)?;
     graph.create_texture(LIGHTMAP_TARGET, view.render_desc(Format::Rgba32Uint));
     let textures = frame.textures.clone();
-    let drawn = runs.iter().map(|r| r.count as usize).sum();
     let (scene_group, vertices, indices) = scene;
     graph.add_pass(
         LIGHTMAP_PASS,
@@ -585,6 +633,17 @@ mod tests {
         assert!(frame.casts(4, None));
         assert!(frame.casts(9, None));
         assert_eq!(frame.channel_bytes(), vec![0; 16]);
+        // The probes name only the lights whose maps leave casters out.
+        assert_eq!(frame.probe_lights(true, &[Some(5)]), [0; 4]);
+        frame.masked = BakedOut {
+            sun: true,
+            lights: [5].into_iter().collect(),
+        };
+        assert_eq!(
+            frame.probe_lights(true, &[Some(6), Some(5), None]),
+            [SUN_CHANNEL, 0, 6, 0]
+        );
+        assert_eq!(frame.probe_lights(false, &[Some(5)]), [6, 0, 0, 0]);
         frame.channels.push([SUN_CHANNEL, 6, 0, 0]);
         assert_eq!(
             &frame.channel_bytes()[..8],

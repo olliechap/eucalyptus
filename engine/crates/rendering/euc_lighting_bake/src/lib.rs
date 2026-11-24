@@ -68,7 +68,7 @@ use trace::{Rng, Tracer};
 /// The name of the probe bake step in cache keys and cook reports.
 pub const PROBE_BAKE_STEP: &str = "euc.lighting.probe_bake";
 /// The step's version: bump it whenever the same inputs would bake different bytes.
-pub const PROBE_BAKE_STEP_VERSION: u32 = 1;
+pub const PROBE_BAKE_STEP_VERSION: u32 = 2;
 /// Most rays a probe may trace.
 pub const MAX_RAYS_PER_PROBE: u32 = 1 << 20;
 
@@ -215,14 +215,28 @@ impl ProbeBakeSettings {
     }
 }
 
-/// One probe: its L2 SH radiance and whether it is valid. `index` is the probe's index in the
-/// volume (`x` fastest), which also picks its random numbers.
+/// One baked probe: its L2 SH radiance, whether it is valid, and its shadow channels.
+type BakedProbe = (ShL2, bool, [f32; 4]);
+
+/// The shadow channels a bake of `scene` holds (LGT-23): the sun's first when there is one,
+/// then the first point lights, as many as a lightmap's shadow mask; the same lights a
+/// lightmap bake of the scene puts in its mask.
+fn shadow_channels(scene: &BakeScene) -> (bool, u32) {
+    let sun = scene.sun.is_some();
+    let points = (SHADOW_MASK_LIGHTS - usize::from(sun)).min(scene.points.len()) as u32;
+    (sun, points)
+}
+
+/// One probe: its L2 SH radiance, whether it is valid, and the visibility of each shadow
+/// channel's light from the probe's position (one shadow ray each, so 0 or 1; the run time
+/// blends neighbouring probes). `index` is the probe's index in the volume (`x` fastest),
+/// which also picks its random numbers.
 fn bake_probe(
     tracer: &Tracer<'_>,
     scene: &BakeScene,
     settings: &ProbeBakeSettings,
     index: u32,
-) -> (ShL2, bool) {
+) -> BakedProbe {
     let [dx, dy, _] = settings.dims;
     let (x, y, z) = (index % dx, index / dx % dy, index / (dx * dy));
     let at = settings
@@ -247,14 +261,39 @@ fn bake_probe(
         sh.add_sample(Vec3::new(dir[0], dir[1], dir[2]), radiance, weight);
     }
     let valid = buried as f32 <= settings.buried_fraction * rays as f32;
-    (sh, valid)
+    let (_, points) = shadow_channels(scene);
+    let mut shadow = [0.0f32; 4];
+    let mut channel = 0;
+    if let Some(s) = scene.sun {
+        shadow[channel] = f32::from(u8::from(!tracer.occluded(origin, s.direction, f32::MAX)));
+        channel += 1;
+    }
+    for light in &scene.points[..points as usize] {
+        let to = trace::sub(light.position, origin);
+        let dist = trace::dot(to, to).sqrt();
+        let l = trace::scale(to, 1.0 / dist.max(1e-12));
+        shadow[channel] = f32::from(u8::from(!tracer.occluded(origin, l, dist)));
+        channel += 1;
+    }
+    (sh, valid, shadow)
 }
 
-fn assemble(settings: &ProbeBakeSettings, probes: Vec<(ShL2, bool)>) -> ProbeVolume {
+fn assemble(
+    scene: &BakeScene,
+    settings: &ProbeBakeSettings,
+    probes: Vec<BakedProbe>,
+) -> ProbeVolume {
     let mut volume = ProbeVolume::new(settings.origin, settings.spacing_m, settings.dims);
-    for (i, (sh, valid)) in probes.into_iter().enumerate() {
+    let (sun, points) = shadow_channels(scene);
+    volume.shadow_sun = sun;
+    volume.shadow_points = points;
+    let channels = volume.shadow_channels() > 0;
+    for (i, (sh, valid, shadow)) in probes.into_iter().enumerate() {
         volume.probes[i] = sh;
         volume.valid[i] = valid;
+        if channels {
+            volume.shadow.push(shadow);
+        }
     }
     volume
 }
@@ -270,7 +309,7 @@ pub fn bake_probe_volume(
     let probes = (0..settings.count() as u32)
         .map(|i| bake_probe(&tracer, scene, settings, i))
         .collect();
-    Ok(assemble(settings, probes))
+    Ok(assemble(scene, settings, probes))
 }
 
 /// The probe bake cook step: `scene` and `probes` in, `ProbeVolume::to_bytes` out.
@@ -293,7 +332,7 @@ impl CookStep for ProbeBakeStep {
         let tracer = Tracer::new(&scene, settings.max_bounces);
         let indices: Vec<u32> = (0..settings.count() as u32).collect();
         let probes = ctx.par_map(&indices, |i| bake_probe(&tracer, &scene, &settings, *i));
-        let volume = assemble(&settings, probes);
+        let volume = assemble(&scene, &settings, probes);
         let invalid = volume.valid.iter().filter(|v| !**v).count();
         if invalid == volume.len() {
             ctx.warn("every probe is buried in geometry; the volume lights nothing");

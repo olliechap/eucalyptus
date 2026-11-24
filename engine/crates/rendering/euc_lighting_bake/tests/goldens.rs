@@ -282,3 +282,98 @@ fn probes_inside_solids_or_against_walls_are_invalid() {
     // A metre over it: valid.
     assert!(baked_sh(&scene, [6.0, 1.0, 0.0], 512).1);
 }
+
+/// LGT-23: every probe's shadow channels against shadow rays through the reference's BVH (a
+/// separate implementation): a roof on a ground plane with a wall, a sun and four point lights,
+/// of which the channels hold the sun and the first three, as a lightmap's mask does.
+#[test]
+fn probe_shadow_channels_match_the_reference() {
+    let mut scene = BakeScene::default().with_sky([0.3; 3]);
+    let ground = scene.material(BakeMaterial::diffuse([0.4; 3]));
+    let solid = scene.material(BakeMaterial::diffuse([0.6; 3]).solid());
+    scene.quad(
+        [
+            [-6.0, 0.0, -6.0],
+            [-6.0, 0.0, 6.0],
+            [6.0, 0.0, 6.0],
+            [6.0, 0.0, -6.0],
+        ],
+        ground,
+    );
+    // A roof 3 m up and a wall to one side.
+    scene.cuboid([-2.0, 2.9, -2.0], [2.0, 3.1, 2.0], solid);
+    scene.cuboid([3.0, 0.0, -4.0], [3.3, 2.5, 4.0], solid);
+    let s = [0.3f32, 1.0, 0.2];
+    let l = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+    scene.sun = Some(BakeSun {
+        direction: s.map(|c| c / l),
+        illuminance: [10_000.0; 3],
+    });
+    for p in [
+        [0.1, 2.0, 0.2],
+        [4.5, 1.0, 0.3],
+        [-4.0, 4.0, -3.5],
+        [0.0, 5.0, 0.0],
+    ] {
+        scene.points.push(BakePoint {
+            position: p,
+            intensity: [100.0; 3],
+        });
+    }
+    let origin = euc_math::WorldPos::ORIGIN.offset(Vec3::new(-4.83, 0.47, -4.91));
+    let settings = ProbeBakeSettings::new(origin, 1.07, [10, 4, 10]).with_rays(16);
+    let volume = bake_probe_volume(&scene, &settings).unwrap();
+    assert!(volume.shadow_sun);
+    assert_eq!(
+        volume.shadow_points, 3,
+        "the fourth point light is not held"
+    );
+    assert_eq!(volume.shadow.len(), volume.len());
+
+    let reference = to_reference(&scene);
+    let bvh = Bvh::build(&reference);
+    let sun = scene.sun.unwrap().direction;
+    let (mut lit, mut shadowed) = ([0u32; 4], [0u32; 4]);
+    for z in 0..10 {
+        for y in 0..4 {
+            for x in 0..10 {
+                let i = volume.index(x, y, z);
+                let p = volume.position(x, y, z).relative_to(scene.origin);
+                let p = [p.x, p.y, p.z];
+                let mut want = [0.0f32; 4];
+                want[0] = f32::from(u8::from(
+                    bvh.intersect(&reference, p, sun, f32::MAX).is_none(),
+                ));
+                for (k, light) in scene.points[..3].iter().enumerate() {
+                    let to = [0, 1, 2].map(|c| light.position[c] - p[c]);
+                    let d = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+                    let dir = to.map(|c| c / d);
+                    want[k + 1] =
+                        f32::from(u8::from(bvh.intersect(&reference, p, dir, d).is_none()));
+                }
+                assert_eq!(volume.shadow[i], want, "probe ({x}, {y}, {z}) at {p:?}");
+                for k in 0..4 {
+                    if want[k] > 0.5 {
+                        lit[k] += 1;
+                    } else {
+                        shadowed[k] += 1;
+                    }
+                }
+            }
+        }
+    }
+    // Every channel has probes on both sides of a shadow.
+    assert!(
+        lit.iter().chain(&shadowed).all(|n| *n >= 10),
+        "lit {lit:?}, shadowed {shadowed:?}"
+    );
+    // The blend between probes is the run time's (`ProbeVolume::sample_shadow`): under the
+    // roof's middle the sun is held back, out in the open it is not.
+    let under = volume
+        .sample_shadow(euc_math::WorldPos::ORIGIN.offset(Vec3::new(0.0, 1.0, 0.0)))
+        .unwrap();
+    let open = volume
+        .sample_shadow(euc_math::WorldPos::ORIGIN.offset(Vec3::new(-4.0, 1.0, 4.0)))
+        .unwrap();
+    assert!(under[0] < 0.01 && open[0] > 0.99, "{under:?} {open:?}");
+}

@@ -135,11 +135,16 @@ fn the_bake_bytes_are_pinned() {
     let (scene, mut settings) = yard();
     settings.dims = [2, 1, 2];
     settings.rays_per_probe = 64;
-    let bytes = bake_probe_volume(&scene, &settings).unwrap().to_bytes();
+    let volume = bake_probe_volume(&scene, &settings).unwrap();
+    // LGT-23: the yard has a sun and a point light, so the volume carries two shadow channels
+    // and is written as MPRB version 2 (step version 2).
+    assert!(volume.shadow_sun);
+    assert_eq!(volume.shadow_points, 1);
+    let bytes = volume.to_bytes();
     let hash = CacheKey::builder("pin", 1).input("volume", &bytes).finish();
     assert_eq!(
         hash.to_hex(),
-        "26204ba8ffc445e9c4074353156d674493be9df064052f99bd5a1fc9db59dd3f",
+        "2667be44690b70c9240451069a29834831776852dde6e134005807057633f632",
         "the probe bake's bytes changed: bump PROBE_BAKE_STEP_VERSION and repin"
     );
 }
