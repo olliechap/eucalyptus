@@ -52,6 +52,8 @@
 
 **Done (peers on one layer, BUILD-25, review).** A peer edge in the layer map joins two crates on one layer; a peer across layers is refused by every reader.
 
+**Done (no game content, checked by structure, BUILD-26, review).** `xtask check-deps` runs a content check over the repository's tracked and untracked files. It refuses a crate under `engine/crates` whose package is not named `euc_*` (outside `fixtures/` folders); any path under `engine/games/`, `games/` or `docs/game/` and any `game.ron`; a file under `engine/content/` that `engine/content/manifest.ron` does not list with its origin, and an entry that matches nothing; and an image, audio, font, model or archive file outside `engine/content/` and `engine/licence_texts/` that no entry of `engine/asset-allowlist.ron` covers with a reason. It holds no titles: each game keeps its own denylist.
+
 **Still to do.** The RON layer map checked against `cargo metadata`, the editor, console and cook-worker profiles, a remote sccache, the codegen tools the driver execs, the hot-build benchmark, cook and verify steps, `cargo-vet`, warm snapshots, the forge hook and the agent surface. Remote execution is v2.
 
 ## Purpose and scope

@@ -776,7 +776,7 @@ different layers, in one place (`LayerMap::load` or a `LayerMap::check`) that bo
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B5.2). A title grep cannot
 guard the engine without writing the titles into it, so an `xtask` check in `ci` refuses the shapes
@@ -792,6 +792,14 @@ neutral name with a space.
 **Tests.** Each refused shape, in a fixture tree, fails the check with its path.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md); README rules 2 and 3.
+
+**Built (review).** `xtask/src/content.rs`, run by `xtask check-deps` (the ci "layer check" step) as the content check over `git ls-files --cached --others --exclude-standard`, so an uncommitted file is caught too; outside a checkout it walks the tree, leaving out `.git` and `target`. It refuses, naming each path:
+- a `Cargo.toml` under `engine/crates` whose `[package]` name does not start with `euc_`, unless a folder on its path is `fixtures`;
+- any file under `engine/games/`, `games/` or `docs/game/`, and any file named `game.ron`;
+- a file under `engine/content/` that [`engine/content/manifest.ron`](../../../../engine/content/manifest.ron) does not list with a non-empty origin (a path ending in `/` covers a folder), and a manifest entry that matches no file;
+- a file with an image, audio, font, model or archive extension (case-insensitive) outside `engine/content/` and `engine/licence_texts/` that no entry of [`engine/asset-allowlist.ron`](../../../../engine/asset-allowlist.ron) (globs, `*` within a folder and `**` across) covers with a reason, and an entry with no reason or that matches nothing.
+
+The manifest lists the Ubuntu font and its licence, the sample box, the locomotion graph and the sample world; the allowlist has the renderers' test goldens and `euc_io`'s version 1 package fixture. `euc_package/src/manifest.rs`'s bad-name test value is now `"sample name"`. Tests in `content.rs`, each on a fixture tree built in a temporary folder: a clean tree passes; a non-`euc_` crate fails and a fixture crate does not; each game folder and a `game.ron` fail; unlisted content, content listed with an empty origin and a stale entry fail; five binary assets in other places fail; an allowlist entry with no reason or no match fails; the glob rules; and the repository itself passes.
 
 ### BUILD-27 `ci ok` names a non-default pipeline
 

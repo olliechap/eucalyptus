@@ -2,6 +2,7 @@ mod affected;
 mod agent_code;
 mod bench_guard;
 mod build;
+mod content;
 mod determinism;
 mod filing;
 mod gpu;
@@ -162,6 +163,11 @@ fn check_deps() {
         (
             "bench guard check",
             bench_guard::check_bench_guards(&root.join("crates")).map(|_| ()),
+        ),
+        // No game content in the engine (BUILD-26), over the whole repository.
+        (
+            "content check",
+            content::check_content(&root.join("..")).map(|_| ()),
         ),
     ];
     let mut failed = false;

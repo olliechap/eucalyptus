@@ -1378,6 +1378,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 - `xtask hot-build -p <plugin>` builds a plugin crate's library in the dev profile, copies it under a name of its own in `target/hot/` and reports the build fingerprint read back out of it; `xtask check-hot-reload` lints plugin crates for statics, thread-locals and `'static` borrows; `xtask codegen` and `xtask schema` run the codegen steps in order and name the crate and spec of any tool not built yet (BUILD-09, done).
 - a changed `Cargo.toml` selects xtask under `--affected`, and the manifest cross-check runs offline (BUILD-23, review).
 - a peer edge across two layers is refused by the layer map and the layer check alike (BUILD-25, review).
+- `xtask check-deps`' content check refuses game content by its shapes, with no titles: a non-`euc_` crate under `engine/crates`, game folders and `game.ron`, content `engine/content/manifest.ron` does not list with its origin, and binary assets outside the content folders that `engine/asset-allowlist.ron` does not allow (BUILD-26, review).
 
 **To do**
 - **P1 debt:** the layer map checked against `cargo metadata`; the editor, console and cook-worker profiles; the build-time baseline; the schema, cvar and bindgen tools the codegen driver runs; advisories and `cargo-vet`; forge hook; agent surface.
