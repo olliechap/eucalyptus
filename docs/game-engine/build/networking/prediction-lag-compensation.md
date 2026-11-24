@@ -3183,7 +3183,7 @@ the ring, the capture's per-component tick) before code.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | NETC-19, VER-05 | todo |
+| P4m | M | NETC-19, VER-05 | review |
 
 **Goal.** A compact hit confirm reaches the shooter in the first snapshot or reliable message
 after the tick that judged it, so a soak times its arrival directly instead of the tick it
@@ -3215,6 +3215,75 @@ in the PR.
 
 **Review.** Protected: its plan goes to the delegated review before any code. Networking code
 gets a person's review.
+
+**Built (review).** The plan was ruled with changes L1 to L6 (delegated review, 2026-11-24):
+- **The owner slot route.** A confirm rides `ServerTimingReport` in the owner slot, so
+  `schema_hash` and `Hello` do not move. `TIMING_REPORT_SCHEMA_VERSION` goes 1 → 2, which moves
+  the channel layout hash checked at connect; a v1 peer is refused
+  (`a_peer_without_hit_confirms_is_refused`, and a v1 case in `tests/input_pipeline.rs`). No
+  `euc_transport` file, handshake, `Hello` construction or `DisconnectReason` code changes.
+- **One confirm per fire event** (`HitConfirm`): the shooter's slot (3 bits), the shot (the low 8
+  bits of the event's first input seq), the hits (6 bits, 0 to 32) and the best zone (3 bits, only
+  when there is a hit). At most 8 per report (a 4-bit count): the worst-case report is 365 bits,
+  46 bytes of the 64-byte slot (v1: 201 bits, 26 bytes).
+- **A hit** is a server trace that hit a replicated target and was not covered: damage-based,
+  from `HitscanTraces`, not the claim verdict. A pellet counts only if its target was relevant to
+  the shooter as of the last send (`ReplicationServer::is_relevant`), so a confirm never names
+  what the shooter could not see. The best zone is by gameplay rank (Head, Torso, Body, Arm,
+  Leg), ties to the lower zone.
+- **Delivery.** The server keeps a ring of 8 confirms per connection (`ConfirmRing`), repeated
+  in every report until a snapshot sent at or after the confirm's tick is acked
+  (`ReplicationServer::slot_acked_tick`, new), dropped after 127 ticks; overflow is counted
+  (`ServerBufferStatus::confirms_overflowed`). The client deduplicates by (slot, shot) within a
+  127-tick window (`ConfirmSeen`, at most 256) and puts each in the client's
+  `HitConfirmInbox` (at most 64, the oldest dropped and counted), which games and the soaks
+  drain once a frame, and sends a `HitConfirmed` event for that frame's tick systems. A frame
+  that runs two ticks flips the event buffer past a confirm before a reader between frames sees
+  it, which first showed as 2 judged shots unconfirmed (review M8:
+  `a_confirm_on_a_frame_of_two_ticks_reaches_the_inbox_once`). The missing-confirm gate counts
+  only shots the server judged as hitscan (`FireOutcome`); the soaks' arsenal is the hitscan
+  rifle alone (`the_soak_arsenal_is_hitscan_only`).
+- **The rows turn on.** `INTERIM_VERDICT_P99_TICKS` and `INTERIM_VERDICT_MAX_TICKS` are gone.
+  `net_soak` judges each judged shot's fire-to-confirm ticks against the latency criterion
+  (criterion `hit_confirms`: 99% within the limit, none over the hard bound, none missing or
+  overflowed); the heard-tick proxy is reported only (L5). `net_soak_udp` reports the confirm
+  ticks (C10) and fails a judged shot with no confirm (`hit_verdicts`).
+- **The old bytes.** Under `test-net` (netcode's test seam, which `check-test-hooks` covers),
+  `faults::set_hit_confirms_off` writes v1 reports, reproducing the v1 bytes bit for bit
+  (`report::tests::the_switch_writes_version_one`). The WP named `test-faults`; netcode's seam is
+  `test-net`.
+- **Deviations.** Hitscan only: projectile and melee confirms are NETC-49. The proxy's removal
+  is NETC-50.
+
+### NETC-49 Hit confirms for projectiles and melee
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | NETC-32 | todo |
+
+**Goal.** NETC-32 confirms hitscan fire only. A projectile's impact and a melee swing reach the
+shooter the same way: a `FireOutcome` from the system that judges them, under the same
+visibility rule and ring. Filed by NETC-32 (delegated review, 2026-11-24).
+
+**Done when.** A projectile and a melee hit each confirmed in a test, and `cargo run -p xtask --
+ci`.
+
+**Review.** Networking code gets a person's review.
+
+### NETC-50 Remove the heard-tick verdict proxy
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | NETC-32 | todo |
+
+**Goal.** Once NETC-32's confirm rows have run green over a batch of soaks, the heard-tick
+proxy (`verdicts_heard`, `verdicts_unheard` and the shot-to-verdict ticks) goes from both soaks,
+leaving the confirm rows. Filed by NETC-32 (L5: the proxy is reported only).
+
+**Done when.** The proxy fields and their summary lines are gone, and `cargo run -p xtask --
+ci`.
+
+**Review.** Verification code: a person's review.
 
 ### NETC-33 A press counter for one-tick taps
 

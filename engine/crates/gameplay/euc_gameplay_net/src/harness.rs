@@ -780,6 +780,8 @@ pub struct ServerPart {
     pub pawns: Vec<Entity>,
     /// The server's replication core, for relevancy checks.
     pub replication: Arc<Mutex<euc_replication::ReplicationServer>>,
+    /// The server's netcode, for its per-connection status (NETC-32's confirm counts).
+    pub netcode: euc_netcode::NetcodeServer,
 }
 
 impl ServerPart {
@@ -874,6 +876,7 @@ impl ServerPart {
             records: server_records,
             pawns,
             replication: replication_server,
+            netcode: netcode.handle(),
         })
     }
 
@@ -1101,6 +1104,8 @@ pub struct Scene {
     pub frames_run: u64,
     /// The server's replication core, for relevancy checks.
     pub replication: Arc<Mutex<euc_replication::ReplicationServer>>,
+    /// The server's netcode, for its per-connection status (NETC-32's confirm counts).
+    pub server_netcode: euc_netcode::NetcodeServer,
 }
 
 /// Whether `EUC_HARNESS_TICK_INTERPOLATION` is set: every scene installs
@@ -1163,6 +1168,7 @@ impl Scene {
             frames_per_tick: setup.frames_per_tick,
             frames_run: 0,
             replication: server.replication,
+            server_netcode: server.netcode,
         }
     }
 

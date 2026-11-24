@@ -15,7 +15,7 @@ use euc_netcode::{
     NetcodeError, PredictedStep, ReceiveOutcome, ServerInputBuffer, ServerTimingReport, ShotClaim,
     TakenInput, INPUT_CHANNEL, INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION,
     MAX_CLAIMS_PER_FRAME, MAX_MESSAGES_PER_TICK, MAX_ORIGIN_CM, MAX_SENT_FRAMES, MAX_VIEW_LAG,
-    MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME,
+    MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION,
 };
 use euc_transport::wire::PACKET_OVERHEAD;
 use euc_transport::{Channel, ChannelDesc, ChannelLayout, TransportStats, MAX_MESSAGE_BYTES};
@@ -1083,7 +1083,7 @@ fn layout_carries_the_schemas() {
     let full = |b: euc_transport::ChannelLayoutBuilder| {
         b.schema("euc.input", schema.hash())
             .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
-            .schema(TIMING_REPORT_SCHEMA_NAME, 1)
+            .schema(TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION)
     };
     refuse(
         full(ChannelLayout::builder().channel("other", Channel::Unreliable, 0))
@@ -1113,7 +1113,7 @@ fn layout_carries_the_schemas() {
     refuse(
         channel()
             .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
-            .schema(TIMING_REPORT_SCHEMA_NAME, 1)
+            .schema(TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION)
             .build()
             .unwrap(),
         "no euc.input",
@@ -1122,7 +1122,7 @@ fn layout_carries_the_schemas() {
         channel()
             .schema("euc.input", other.hash())
             .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
-            .schema(TIMING_REPORT_SCHEMA_NAME, 1)
+            .schema(TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION)
             .build()
             .unwrap(),
         "other euc.input",
@@ -1130,7 +1130,7 @@ fn layout_carries_the_schemas() {
     refuse(
         channel()
             .schema("euc.input", schema.hash())
-            .schema(TIMING_REPORT_SCHEMA_NAME, 1)
+            .schema(TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION)
             .build()
             .unwrap(),
         "no message",
@@ -1139,7 +1139,7 @@ fn layout_carries_the_schemas() {
         channel()
             .schema("euc.input", schema.hash())
             .schema(INPUT_MESSAGE_SCHEMA_NAME, 1)
-            .schema(TIMING_REPORT_SCHEMA_NAME, 1)
+            .schema(TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION)
             .build()
             .unwrap(),
         "message version",
@@ -1156,7 +1156,17 @@ fn layout_carries_the_schemas() {
         channel()
             .schema("euc.input", schema.hash())
             .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
-            .schema(TIMING_REPORT_SCHEMA_NAME, 2)
+            .schema(TIMING_REPORT_SCHEMA_NAME, 3)
+            .build()
+            .unwrap(),
+        "timing version",
+    );
+    // A build from before NETC-32's hit confirms (1).
+    refuse(
+        channel()
+            .schema("euc.input", schema.hash())
+            .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
+            .schema(TIMING_REPORT_SCHEMA_NAME, 1)
             .build()
             .unwrap(),
         "timing version",
