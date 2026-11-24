@@ -1220,6 +1220,44 @@ pub fn density_from(d0: f32, shape: [f32; 2], detail: f32, rain_mm_per_h: f32) -
     d * (1.0 + RAIN_THICKENS * rain)
 }
 
+/// The square the `cloud_density` view's horizontal slices cover about the eye, and the
+/// length of its vertical slices (ENV-25).
+pub const CLOUD_DENSITY_SPAN_M: f32 = 32_000.0;
+
+/// Where render pixel `(px, py)` (continuous: centres at halves) of a `size` view lands in the
+/// `cloud_density` debug view (ENV-25): the frame is split into a column a layer; in each, the
+/// top two thirds are a horizontal slice at the layer's middle over [`CLOUD_DENSITY_SPAN_M`]
+/// about the eye (x across, z down the frame), the bottom third a vertical slice through the eye
+/// along x, the layer's top at its top and its base at the bottom. Returns the layer, the world
+/// x and z and the altitude above sea level; None with no layers.
+pub fn cloud_density_point(
+    layers: &[CloudLayer],
+    eye: WorldPos,
+    size: [u32; 2],
+    px: f32,
+    py: f32,
+) -> Option<(usize, f64, f64, f32)> {
+    let n = layers.len().min(MAX_CLOUD_LAYERS);
+    if n == 0 {
+        return None;
+    }
+    let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
+    let column = w / n as f32;
+    let li = ((px / column).floor().max(0.0) as usize).min(n - 1);
+    let u = (px - li as f32 * column) / column;
+    let split = h * 2.0 / 3.0;
+    let l = &layers[li];
+    let x = eye.0.x + f64::from((u - 0.5) * CLOUD_DENSITY_SPAN_M);
+    if py < split {
+        let v = py / split;
+        let z = eye.0.z + f64::from((v - 0.5) * CLOUD_DENSITY_SPAN_M);
+        Some((li, x, z, l.base_m + 0.5 * l.thickness_m))
+    } else {
+        let v = (py - split) / (h - split);
+        Some((li, x, eye.0.z, l.top_m() - v * l.thickness_m))
+    }
+}
+
 /// A held shadow map (ENV-23) is made again once the light turns more than this (as a cosine:
 /// half a degree).
 pub const CLOUD_FLAT_LIGHT_COS: f32 = 0.999_962;
@@ -1906,5 +1944,40 @@ mod tests {
         let mut bigger = at(0.0, 0.0, light);
         bigger.size = 2_048;
         assert!(!held.holds(&bigger));
+    }
+
+    #[test]
+    fn the_density_view_slices_each_layer() {
+        let layers = [CloudLayer::cumulus(), CloudLayer::cirrus()];
+        let eye = WorldPos(euc_math::DVec3::new(1_000.0, 30.0, -2_000.0));
+        let size = [200, 90];
+        // The left column is the first layer, the right the second.
+        assert_eq!(
+            cloud_density_point(&layers, eye, size, 10.0, 10.0)
+                .unwrap()
+                .0,
+            0
+        );
+        assert_eq!(
+            cloud_density_point(&layers, eye, size, 190.0, 10.0)
+                .unwrap()
+                .0,
+            1
+        );
+        // The horizontal slice's centre is above the eye, at the layer's middle.
+        let (_, x, z, alt) = cloud_density_point(&layers, eye, size, 50.0, 30.0).unwrap();
+        assert!((x - eye.0.x).abs() < 1e-6 && (z - eye.0.z).abs() < 1e-6);
+        let mid = layers[0].base_m + 0.5 * layers[0].thickness_m;
+        assert!((alt - mid).abs() < 1e-3);
+        // Its corners are half the span out.
+        let (_, x, z, _) = cloud_density_point(&layers, eye, size, 99.999, 0.0).unwrap();
+        assert!((x - (eye.0.x + 16_000.0)).abs() < 1.0 && (z - (eye.0.z - 16_000.0)).abs() < 1.0);
+        // The vertical slice runs from the top down to the base, through the eye's z.
+        let (_, _, z, top) = cloud_density_point(&layers, eye, size, 150.0, 60.0).unwrap();
+        assert!((z - eye.0.z).abs() < 1e-6);
+        assert!((top - layers[1].top_m()).abs() < 1e-3);
+        let (_, _, _, base) = cloud_density_point(&layers, eye, size, 150.0, 90.0).unwrap();
+        assert!((base - layers[1].base_m).abs() < 1e-3);
+        assert_eq!(cloud_density_point(&[], eye, size, 1.0, 1.0), None);
     }
 }

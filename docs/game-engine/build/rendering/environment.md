@@ -54,8 +54,10 @@
 - The flat cloud layer (ENV-23): `r.env.cloud_mode = flat` draws no view's march; the cached
   layer beside ENV-22's table, marched a sixty-fourth a frame, is laid over sky pixels, and the
   shadow map is held and refreshed the same way.
+- Cloud goldens and the density view (ENV-25): six goldens on the software driver and the
+  `cloud_density` view of `r.env.debug_view`.
 - **Missing:** cloud shadows on glass and translucent materials (ENV-26), the cooked cloud
-  noise (ENV-21), fly-through (ENV-24), cloud goldens (ENV-25),
+  noise (ENV-21), fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
   translucents, drawing water (ENV-07, ENV-08), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
@@ -2765,13 +2767,120 @@ the shadow of the clouds above it alone, not the whole column's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ENV-16 | todo |
+| P4 | S | ENV-16 | review |
 
-**Scope.** Split from ENV-16. Cloud goldens (cumulus and cirrus over a day, overcast, a
-front, a night under a moon) for one GPU class, and the `cloud_density` view of
-`r.env.debug_view` (density slices through the layers).
+**Goal.** Split from ENV-16. The clouds get what the sky got in ENV-03: goldens that hold their
+look on one GPU class (cumulus and cirrus over a day, an overcast, a front, a night under a
+moon), and the `cloud_density` view of `r.env.debug_view`, which shows density slices through
+the layers so a person can see what the march walks through.
 
-**Spec.** "Volumetric clouds"; the test table; "Definition of done (v1)".
+**Read first.** Module spec: "Volumetric clouds", What to build 15 (debug views: "cloud density
+slices"), the test table, "Definition of done (v1)". Build specs: ENV-03 (the sky goldens:
+`against_golden`, `EUC_ENV_BLESS`, FLIP ≤ 0.01 on the software driver), ENV-01 (the debug view
+setting), ENV-06 (the density). Code: `euc_env_render` `src/settings.rs` (`EnvDebugView`),
+`src/feature.rs` (`prepare`'s debug view, `frame.debug`), `src/atmosphere_gpu.rs`
+(`fs_env_atmo`'s debug branch), `src/clouds_gpu.rs` (`cloud_density`), `src/clouds.rs`
+(`CloudTwin::density`); `tests/atmosphere.rs` (the goldens' helpers).
+
+**Change.** `euc_env_render` only: `src/settings.rs` (`EnvDebugView::CloudDensity`),
+`src/clouds.rs` (where a pixel of the view lands: `cloud_density_point`), `src/clouds_gpu.rs`
+(`env.cloud_density`), `src/feature.rs` (the pass in place of the frame),
+`src/atmosphere_gpu.rs` (the sky pass draws black under it), `src/lib.rs`; `tests/clouds.rs`,
+`tests/goldens/clouds_*.png` (new). No setting is added: `r.env.debug_view` already lists
+`cloud_density`.
+
+**API.**
+
+```rust
+// settings.rs
+pub enum EnvDebugView { /* ... */ CloudDensity }
+// clouds.rs
+/// The slices the `cloud_density` view shows: the frame split into a column a layer; in each,
+/// the top two thirds a horizontal slice at the layer's middle over 32 km about the eye (x
+/// across, z down), the bottom third a vertical slice through the eye along x, the layer's top
+/// at its top. The world point and altitude of render pixel (px, py) of a `size` view.
+pub fn cloud_density_point(layers: &[CloudLayer], eye: WorldPos, size: [u32; 2],
+    px: f32, py: f32) -> Option<(usize, f64, f64, f32)>;
+pub const CLOUD_DENSITY_SPAN_M: f32 = 32_000.0;
+// feature.rs
+pub const CLOUD_DENSITY_PASS: &str = "env.cloud_density";
+```
+
+**Steps.**
+1. `EnvDebugView::CloudDensity` (code 4), on only while clouds draw over the atmosphere (else
+   Off, as the table view is without the atmosphere).
+2. `cloud_density_point` and `env.cloud_density`: a full-screen pass after the sky pass that
+   writes the density (grey, clamped to 1) at each pixel's slice point, from the same
+   `cloud_density` the march calls. The sky pass draws black under it.
+3. Goldens in `tests/clouds.rs` on the software driver, with ENV-03's tone map and blessing:
+   `clouds_morning`, `clouds_noon`, `clouds_evening` (cumulus and cirrus at a sun of 8°, 60° and
+   3°), `clouds_overcast` (a raining stratus at full cover), `clouds_front` (a game's map of
+   10% cover giving way to 90% across the view), `clouds_night` (cumulus under a three-quarter
+   moon). Each frame is the first after the clouds are set, which marches every texel, so it
+   does not depend on history.
+
+**Tests.** Unit: the slice points (the columns, the horizontal slice's corners and centre at the
+eye, the vertical slice's top and bottom at the layer's top and base); the setting reads
+`cloud_density`. GPU (lavapipe): `the_density_view_shows_the_twins_density` (every pixel of a
+two-layer view against `CloudTwin::density` at its slice point within 0.02; off, or without
+clouds, the view is Off); `cloud_goldens` (the six frames against their goldens, FLIP mean ≤ 0.01,
+and numbers that hold on any GPU: the overcast's sky is grey, the front's cloudy share rises across
+the frame, the night is dark but its clouds are moonlit above the sky between them).
+
+**Settings.** None new; `r.env.debug_view`'s `cloud_density` value now draws (the key stays a
+Session setting without `live`, as ENV-01 left it).
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The goldens hold one GPU class (lavapipe); a person approves each image and a run
+on real hardware. The debug view replaces the frame, as the other environment views do.
+
+**Spec.** "Volumetric clouds"; the test table; "Definition of done (v1)"; What to build 15.
+
+**Built (review).** As above. `settings.rs`: `EnvDebugView::CloudDensity` (code 4);
+`clouds.rs`: `CLOUD_DENSITY_SPAN_M`, `cloud_density_point`; `clouds_gpu.rs`: `env.cloud_density`
+(`fs_cloud_density`, from the march's own `cloud_density`); `feature.rs`: `CLOUD_DENSITY_PASS`,
+the view's gate and pass; `atmosphere_gpu.rs`: the sky pass draws black under it;
+`tests/goldens/clouds_{morning,noon,evening,overcast,front,night}.png` (64 × 64, lavapipe).
+
+Provisional on: ENV-16 (review).
+
+Choices:
+- **Two slices a layer, side by side.** A horizontal slice at the layer's middle over 32 km
+  about the eye (the shadow map's extent) shows the coverage and the cells; a vertical slice
+  through the eye along x shows the height profile (cumulus heaped, stratus a slab, cirrus a
+  band). Each layer gets a column, so a two-layer sky shows both at once. Grey is the density
+  clamped to 1 (rain can triple it). The view replaces the frame, as ENV-01's and ENV-03's views
+  do; it is Off unless clouds draw.
+- **The march's own density.** The pass calls the same `cloud_density` the march and the shadow
+  map call, at points `cloud_density_point` gives, so what the view shows is what is marched,
+  drift included.
+- **Goldens at the view's 64 × 64, on the first frame after the clouds are set.** That frame
+  marches every texel (temporal or not), so the image needs no history; ENV-03's tone map
+  (exposure from the median, a soft shoulder, sRGB) and FLIP mean ≤ 0.01 on the software
+  driver, blessed with `EUC_ENV_BLESS=1`. Each golden also has a check that holds on any GPU:
+  the overcast's upper third is grey (blue over red within 0.8 to 1.25), the front's sky is
+  cloudy low over the horizon (beyond the front) and clear overhead (1.0 against 0.05 of the
+  texels), and the night is dark (0.018 nits mean) with its thick clouds moonlit above the
+  clear sky between them (0.027 against 0.0008 nits).
+
+Tests: in `clouds.rs`, `the_density_view_slices_each_layer`; in `settings.rs`,
+`settings_read_known_keys_and_clamp` (extended). `tests/clouds.rs` (lavapipe):
+`the_density_view_shows_the_twins_density` (all 4,096 pixels within 0.02 of
+`CloudTwin::density` at their slice point, worst 0.009; without clouds the frame is the usual
+one), `cloud_goldens` (six frames).
+
+Still open:
+- The goldens are small (the clouds test rig's 64 × 64, a 16 × 16 march); a larger frame would
+  show the cells' shape better and cost the test more.
+- No golden for the flat mode (ENV-23) or for clouds in the sky light (ENV-22): both are held by
+  numbers tests.
+
+Person checks:
+- Approve each of the six goldens (`tests/goldens/clouds_*.png`): they hold lavapipe's image
+  only. A run on real GPU hardware.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### ENV-26 Cloud shadows on translucent surfaces
 

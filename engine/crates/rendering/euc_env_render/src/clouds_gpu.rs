@@ -963,6 +963,38 @@ fn cs_cloud_sky(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
+/// `env.cloud_density` (ENV-25): density slices through the layers, `cloud_density_point`'s.
+const CLOUD_DENSITY_WGSL: &str = r#"
+@group(1) @binding(0) var<uniform> clouds: CloudUniform;
+@group(1) @binding(1) var cover_map: texture_2d<f32>;
+@group(1) @binding(2) var cover_noise: texture_2d<f32>;
+@group(1) @binding(3) var shape_tex: texture_3d<f32>;
+@group(1) @binding(4) var detail_tex: texture_3d<f32>;
+@group(1) @binding(5) var noise_samp: sampler;
+
+@fragment
+fn fs_cloud_density(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let n = max(min(clouds.counts.x, MAX_CLOUD_LAYERS), 1u);
+    let size = u_view.viewport.xy;
+    let eye = u_view.camera_pos.xyz;
+    let column = size.x / f32(n);
+    let li = min(u32(max(floor(pos.x / column), 0.0)), n - 1u);
+    let u = (pos.x - f32(li) * column) / column;
+    let split = size.y * 2.0 / 3.0;
+    let layer = clouds.layers[li];
+    let x = eye.x + (u - 0.5) * CLOUD_DENSITY_SPAN_M;
+    var z = eye.z;
+    var alt = layer.shape.x + 0.5 * layer.shape.y;
+    if (pos.y < split) {
+        z = eye.z + (pos.y / split - 0.5) * CLOUD_DENSITY_SPAN_M;
+    } else {
+        alt = layer.shape.x + layer.shape.y - (pos.y - split) / (size.y - split) * layer.shape.y;
+    }
+    let g = min(cloud_density(li, vec2<f32>(x, z), alt), 1.0);
+    return vec4<f32>(g, g, g, 1.0);
+}
+"#;
+
 /// `env.clouds_flat` (ENV-23): the cached cloud layer over the view's sky pixels.
 const CLOUD_FLAT_WGSL: &str = r#"
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
@@ -1170,6 +1202,9 @@ pub(crate) struct CloudGpu {
     /// `env.clouds_flat` (ENV-23).
     pub flat_pipeline: PipelineHandle,
     pub flat_layout: BindGroupLayout,
+    /// `env.cloud_density` (ENV-25).
+    pub density_pipeline: PipelineHandle,
+    pub density_layout: BindGroupLayout,
     /// Stand-ins for a view's history pair while `r.env.cloud_temporal` is off: colour and
     /// distance to read, colour and distance to write (never written: the flag is off).
     pub no_history: [Texture; 4],
@@ -1460,6 +1495,21 @@ impl CloudGpu {
         desc.layouts = vec![ctx.view_layout, flat_layout];
         let flat_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
 
+        let density_layout = layout(device, "env.cloud_density", frag, &maps)?;
+        let source = format!(
+            "{VIEW_WGSL}{FULLSCREEN_WGSL}{consts}const CLOUD_DENSITY_SPAN_M: f32 = {:?};\n\
+             {CLOUD_COMMON_WGSL}{CLOUD_DENSITY_WGSL}",
+            crate::clouds::CLOUD_DENSITY_SPAN_M
+        );
+        let mut desc = GraphicsPipelineDesc::new(
+            "env.cloud_density",
+            ctx.shaders.stage(&source, "vs_fullscreen"),
+        );
+        desc.fragment = Some(ctx.shaders.stage(&source, "fs_cloud_density"));
+        desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
+        desc.layouts = vec![ctx.view_layout, density_layout];
+        let density_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+
         let stand_in = |label: &str, format: Format, usage: TextureUsage| {
             device.create_texture(&TextureDesc::d2(label, 1, 1, format, usage))
         };
@@ -1522,6 +1572,8 @@ impl CloudGpu {
             ))?,
             flat_pipeline,
             flat_layout,
+            density_pipeline,
+            density_layout,
         })
     }
 

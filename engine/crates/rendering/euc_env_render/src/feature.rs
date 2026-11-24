@@ -105,6 +105,8 @@ const CLOUD_SKY_TABLE: &str = "env.cloud_sky_table";
 const CLOUD_SKY_LAYER: &str = "env.cloud_layer";
 /// Lays the cached cloud layer over a view's sky pixels in the flat mode (ENV-23).
 pub const CLOUDS_FLAT_PASS: &str = "env.clouds_flat";
+/// Draws the `cloud_density` debug view in place of the frame (ENV-25).
+pub const CLOUD_DENSITY_PASS: &str = "env.cloud_density";
 /// All six faces of the sky cubemap, one bit each.
 const ALL_FACES: u8 = 0b11_1111;
 /// The pass that lights the fog's medium at every froxel (ENV-05).
@@ -845,6 +847,8 @@ struct FrameClouds {
     /// `r.env.cloud_mode = flat` (ENV-23): no view marches; the cached layer is laid over the
     /// sky.
     flat: bool,
+    /// The `cloud_density` debug view replaces the frame (ENV-25).
+    density: bool,
 }
 
 /// A view's fog volumes and uniform.
@@ -1782,6 +1786,8 @@ impl EnvironmentFeature {
         }
         if !frame.debug {
             self.build_clouds(view, graph, ctx, view_buffer, atmosphere);
+        } else if self.frame_clouds.is_some_and(|c| c.density) {
+            self.build_cloud_density(graph, ctx);
         }
     }
 
@@ -2670,6 +2676,7 @@ impl EnvironmentFeature {
             temporal: settings.cloud_temporal,
             moved_m,
             flat,
+            density: false,
         });
         let mut s = self.shared.lock();
         s.cloud_shadow = Some((shadow, map));
@@ -2695,6 +2702,57 @@ impl EnvironmentFeature {
             s.capture_need = true;
             s.cube_due = ALL_FACES;
         }
+    }
+
+    /// The `cloud_density` debug view (ENV-25): slices of the layers' density in place of the
+    /// frame, after the sky pass drew it black.
+    fn build_cloud_density(&self, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let Some(gpu) = &self.cloud_gpu else { return };
+        let Some((cover_map, _)) = &gpu.cover_map else {
+            return;
+        };
+        let resources = vec![
+            BindingResource::buffer(gpu.uniform),
+            BindingResource::Texture(*cover_map),
+            BindingResource::Texture(gpu.cover_noise),
+            BindingResource::Texture(gpu.shape),
+            BindingResource::Texture(gpu.detail),
+            BindingResource::Sampler(gpu.noise_sampler),
+        ];
+        let (pipeline, layout) = (gpu.density_pipeline, gpu.density_layout);
+        let view_layout = ctx.view_layout;
+        graph.add_pass(
+            CLOUD_DENSITY_PASS,
+            InsertionPoint::Lighting,
+            PassKind::Raster,
+            move |pass| {
+                if let Some(hdr) = pass.texture(SCENE_HDR) {
+                    pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let Some(view_uniforms) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    if ctx.begin_render_pass() {
+                        ctx.encoder.set_pipeline(pipeline);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "env.view",
+                                view_layout,
+                                vec![BindingResource::buffer(view_uniforms)],
+                            ),
+                        );
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(CLOUD_DENSITY_PASS, layout, resources),
+                        );
+                        ctx.encoder.draw(3, 1, 0, 0);
+                        ctx.end_render_pass();
+                    }
+                })
+            },
+        );
     }
 
     /// The flat mode's composite for a view (ENV-23): the cached cloud layer over its sky
@@ -3315,8 +3373,16 @@ impl RenderFeature for EnvironmentFeature {
         let sun = lit_sun.unwrap_or(own_sun);
         let in_atmosphere = self.frame_atmosphere.is_some();
         // The table view needs the atmosphere's tables.
+        // The density view needs clouds, which need the atmosphere.
+        let clouds_drawn = self
+            .shared
+            .lock()
+            .clouds
+            .as_ref()
+            .is_some_and(|c| !c.used().is_empty());
         let debug_view = match settings.debug_view {
             EnvDebugView::AtmosphereLuts if !in_atmosphere => EnvDebugView::Off,
+            EnvDebugView::CloudDensity if !in_atmosphere || !clouds_drawn => EnvDebugView::Off,
             view => view,
         };
         self.active = sky_on
@@ -3328,6 +3394,9 @@ impl RenderFeature for EnvironmentFeature {
             frame.debug = debug_view != EnvDebugView::Off;
         }
         self.prepare_clouds(ctx, &settings)?;
+        if let Some(clouds) = self.frame_clouds.as_mut() {
+            clouds.density = debug_view == EnvDebugView::CloudDensity;
+        }
         // Lighting's sky light, as the hemispheres to match; before lighting has one, the sun.
         let follows_lighting = sky.brightness == SkyBrightness::Lighting;
         let sky = match sky.brightness {

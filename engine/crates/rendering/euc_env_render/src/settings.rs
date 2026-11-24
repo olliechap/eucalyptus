@@ -80,6 +80,9 @@ pub enum EnvDebugView {
     /// The atmosphere's tables: the sky view over the transmittance and the multi-scattering.
     /// Nothing without [`crate::EnvironmentHandle::set_atmosphere`].
     AtmosphereLuts,
+    /// Density slices through the cloud layers (ENV-25, [`crate::cloud_density_point`]): Off
+    /// unless clouds draw.
+    CloudDensity,
 }
 
 impl EnvDebugView {
@@ -90,6 +93,7 @@ impl EnvDebugView {
             EnvDebugView::FogMedia => 1.0,
             EnvDebugView::FogInscatter => 2.0,
             EnvDebugView::AtmosphereLuts => 3.0,
+            EnvDebugView::CloudDensity => 4.0,
         }
     }
 }
@@ -161,8 +165,9 @@ impl EnvSettings {
                     Some("fog_media") => EnvDebugView::FogMedia,
                     Some("fog_inscatter") => EnvDebugView::FogInscatter,
                     Some("atmosphere_luts") => EnvDebugView::AtmosphereLuts,
-                    // Cloud density, ocean, flow and wetness views need features this crate
-                    // does not have yet.
+                    Some("cloud_density") => EnvDebugView::CloudDensity,
+                    // Ocean, flow and wetness views need features this crate does not have
+                    // yet.
                     Some(_) => EnvDebugView::Off,
                     None => return false,
                 };
@@ -259,6 +264,8 @@ mod tests {
         assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("fog_media".into())));
         assert_eq!(s.debug_view, EnvDebugView::FogMedia);
         assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("cloud_density".into())));
+        assert_eq!(s.debug_view, EnvDebugView::CloudDensity);
+        assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("ocean_cascades".into())));
         assert_eq!(
             s.debug_view,
             EnvDebugView::Off,

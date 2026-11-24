@@ -37,19 +37,20 @@ pub use capture::{
     SKY_CUBEMAP_MIPS, SKY_CUBEMAP_SIZE, SKY_PREFILTER_SAMPLES,
 };
 pub use clouds::{
-    cloud_history_at, cloud_jitter, cloud_light_energy, cloud_nearest, cloud_reach_matches,
-    cloud_sky_at, cloud_sky_coord, cloud_sky_direction, cloud_sky_radiance, cloud_snap,
-    cloud_texel_coord, cloud_update_texel, cloud_update_texel_in, layer_span, CloudCover,
-    CloudCoverage, CloudKind, CloudLayer, CloudLighting, CloudSample, CloudShadowFrame, CloudTwin,
-    Clouds, CLOUD_FLAT_BLOCK, CLOUD_FLAT_LIGHT_COS, CLOUD_REACH_RATIO, CLOUD_SKY_SIZE,
-    CLOUD_SNAP_TEXELS, CLOUD_UPDATE_BLOCK, CLOUD_UPDATE_FRAMES, MAX_CLOUD_LAYERS,
+    cloud_density_point, cloud_history_at, cloud_jitter, cloud_light_energy, cloud_nearest,
+    cloud_reach_matches, cloud_sky_at, cloud_sky_coord, cloud_sky_direction, cloud_sky_radiance,
+    cloud_snap, cloud_texel_coord, cloud_update_texel, cloud_update_texel_in, layer_span,
+    CloudCover, CloudCoverage, CloudKind, CloudLayer, CloudLighting, CloudSample, CloudShadowFrame,
+    CloudTwin, Clouds, CLOUD_DENSITY_SPAN_M, CLOUD_FLAT_BLOCK, CLOUD_FLAT_LIGHT_COS,
+    CLOUD_REACH_RATIO, CLOUD_SKY_SIZE, CLOUD_SNAP_TEXELS, CLOUD_UPDATE_BLOCK, CLOUD_UPDATE_FRAMES,
+    MAX_CLOUD_LAYERS,
 };
 pub use clouds_gpu::CLOUD_FORMAT;
 pub use feature::{
     AtmosphereOutputs, CloudOutputs, EnvironmentFeature, EnvironmentHandle, FogOutputs,
-    ATMOSPHERE_PASS, CLOUDS_APPLY_PASS, CLOUDS_FLAT_PASS, CLOUDS_PASS, CLOUD_SHADOW_PASS,
-    CLOUD_SKY_PASS, FOG_APPLY_PASS, FOG_INJECT_PASS, FOG_INTEGRATE_PASS, FOG_LIGHT_PASS,
-    SKY_CAPTURE_PASS, SKY_CUBEMAP_PASS, SKY_FOG_PASS, STARS_PASS,
+    ATMOSPHERE_PASS, CLOUDS_APPLY_PASS, CLOUDS_FLAT_PASS, CLOUDS_PASS, CLOUD_DENSITY_PASS,
+    CLOUD_SHADOW_PASS, CLOUD_SKY_PASS, FOG_APPLY_PASS, FOG_INJECT_PASS, FOG_INTEGRATE_PASS,
+    FOG_LIGHT_PASS, SKY_CAPTURE_PASS, SKY_CUBEMAP_PASS, SKY_FOG_PASS, STARS_PASS,
 };
 pub use fog::{
     add_smoke, fog_jitter, henyey_greenstein, integrate_column, lit_point, medium_at,
