@@ -78,7 +78,7 @@ const WHITE: u8 = RED | GREEN | BLUE;
 
 /// `sin(3.0)`: two edges meet at a corner when the sine of the angle between their directions
 /// is larger (a turn of more than about 8.1 degrees), or when they turn back.
-const CORNER_CROSS: f64 = 0.141_120_008_059_867_22;
+const CORNER_CROSS: f64 = 0.141_120_008_059_867_2;
 
 /// Largest distance, in texels, a cubic's quadratic pieces may stray from it.
 const CUBIC_TOLERANCE: f64 = 0.05;
@@ -106,11 +106,6 @@ struct SignedDistance {
 }
 
 impl SignedDistance {
-    const FAR: SignedDistance = SignedDistance {
-        d: -f64::MAX,
-        dot: 1.0,
-    };
-
     fn less(self, other: SignedDistance) -> bool {
         let (a, b) = (self.d.abs(), other.d.abs());
         a < b || (a == b && self.dot < other.dot)
@@ -256,14 +251,20 @@ impl Seg {
                 } else {
                     dot(normalize(self.direction(1.0)), normalize(sub(p2, p))).abs()
                 };
-                (SignedDistance { d: min, dot: dot_end }, param)
+                (
+                    SignedDistance {
+                        d: min,
+                        dot: dot_end,
+                    },
+                    param,
+                )
             }
         }
     }
 
     /// Turns a true distance found at `param` into a pseudo-distance: beyond an end, the
     /// distance to the edge's tangent line there, when that is nearer.
-    fn to_pseudo(&self, distance: &mut SignedDistance, p: P, param: f64) {
+    fn pseudo_distance(&self, distance: &mut SignedDistance, p: P, param: f64) {
         if param < 0.0 {
             let dir = normalize(self.direction(0.0));
             let aq = sub(p, self.start());
@@ -289,7 +290,8 @@ impl Seg {
 }
 
 /// The roots in `0..1` of `a t^3 + b t^2 + c t + d`, found on each stretch where it is
-/// monotonic by bisection, so only `+ - * /` and `sqrt` are used.
+/// monotonic by Newton's method kept inside a shrinking bracket, so only `+ - * /` and `sqrt`
+/// are used.
 fn cubic_roots_in_unit(a: f64, b: f64, c: f64, d: f64) -> impl Iterator<Item = f64> {
     let f = move |t: f64| ((a * t + b) * t + c) * t + d;
     // Where the slope 3a t^2 + 2b t + c is zero.
@@ -328,18 +330,32 @@ fn cubic_roots_in_unit(a: f64, b: f64, c: f64, d: f64) -> impl Iterator<Item = f
         if (flo < 0.0) == (fhi < 0.0) || fhi == 0.0 {
             continue;
         }
-        for _ in 0..60 {
-            let mid = 0.5 * (lo + hi);
-            if mid <= lo || mid >= hi {
+        let slope = |t: f64| (3.0 * a * t + 2.0 * b) * t + c;
+        let mut t = 0.5 * (lo + hi);
+        for _ in 0..40 {
+            let ft = f(t);
+            if ft == 0.0 {
                 break;
             }
-            if (f(mid) < 0.0) == (flo < 0.0) {
-                lo = mid;
+            if (ft < 0.0) == (flo < 0.0) {
+                lo = t;
             } else {
-                hi = mid;
+                hi = t;
             }
+            let df = slope(t);
+            let newton = if df != 0.0 { t - ft / df } else { f64::NAN };
+            let next = if newton > lo && newton < hi {
+                newton
+            } else {
+                0.5 * (lo + hi)
+            };
+            if (next - t).abs() <= 1e-13 || hi - lo <= 1e-13 {
+                t = next;
+                break;
+            }
+            t = next;
         }
-        roots[found] = 0.5 * (lo + hi);
+        roots[found] = t;
         found += 1;
         if found == 3 {
             break;
@@ -467,7 +483,12 @@ impl Shape {
             let b = seg.bounds();
             out = Some(match out {
                 None => b,
-                Some(o) => [o[0].min(b[0]), o[1].min(b[1]), o[2].max(b[2]), o[3].max(b[3])],
+                Some(o) => [
+                    o[0].min(b[0]),
+                    o[1].min(b[1]),
+                    o[2].max(b[2]),
+                    o[3].max(b[3]),
+                ],
             });
         }
         out
@@ -609,21 +630,30 @@ fn crossings(monotone: &[Seg], y: f64) -> Vec<(f64, i32)> {
         let dir = if b.1 > a.1 { 1 } else { -1 };
         let x = match *seg {
             Seg::Line(a, b) => a.0 + (b.0 - a.0) * ((y - a.1) / (b.1 - a.1)),
-            Seg::Quad(..) => {
-                // Monotonic in y: bisect for the crossing.
-                let (mut t0, mut t1) = (0.0, 1.0);
-                for _ in 0..60 {
-                    let mid = 0.5 * (t0 + t1);
-                    if mid <= t0 || mid >= t1 {
-                        break;
-                    }
-                    if (seg.point(mid).1 < y) == (dir > 0) {
-                        t0 = mid;
+            Seg::Quad(a, c, b) => {
+                // Monotonic in y: the one root in 0..1 of y(t) = y, in the stable form.
+                let qa = a.1 - 2.0 * c.1 + b.1;
+                let qb = 2.0 * (c.1 - a.1);
+                let qc = a.1 - y;
+                let t = if qa.abs() < 1e-12 {
+                    if qb != 0.0 {
+                        -qc / qb
                     } else {
-                        t1 = mid;
+                        0.0
                     }
-                }
-                seg.point(0.5 * (t0 + t1)).0
+                } else {
+                    let disc = (qb * qb - 4.0 * qa * qc).max(0.0).sqrt();
+                    let q = -0.5 * (qb + if qb < 0.0 { -disc } else { disc });
+                    let r1 = q / qa;
+                    let r2 = if q != 0.0 { qc / q } else { r1 };
+                    let off = |r: f64| (r.clamp(0.0, 1.0) - r).abs();
+                    if off(r1) <= off(r2) {
+                        r1
+                    } else {
+                        r2
+                    }
+                };
+                seg.point(t.clamp(0.0, 1.0)).0
             }
         };
         crossings.push((x, dir));
@@ -681,8 +711,11 @@ fn reversed(seg: Seg) -> Seg {
 /// run the other way round from the rest: each edge keeps only its stretches on the outline,
 /// found by sampling and refined by bisection, each turned so the fill is on its left, and the
 /// stretches are chained end to start into new contours. `Ok(None)` when every edge is on the
-/// outline with the fill on one same side; `Err` when the stretches do not close.
-fn outline_of_fill(contours: &[Vec<Seg>], monotone: &[Seg]) -> Result<Option<Vec<Vec<Seg>>>, ()> {
+/// outline with the fill on one same side; `Err` when the stretches do not close. The flag is
+/// whether the fill is on the left of the edges kept.
+type Outline = (Option<Vec<Vec<Seg>>>, bool);
+
+fn outline_of_fill(contours: &[Vec<Seg>], monotone: &[Seg]) -> Result<Outline, ()> {
     // Each sample: 0 off the outline, 1 with the fill on its left, 2 on its right.
     let state = |seg: &Seg, t: f64| match sides(monotone, seg, t) {
         (true, false) => 1u8,
@@ -740,7 +773,7 @@ fn outline_of_fill(contours: &[Vec<Seg>], monotone: &[Seg]) -> Result<Option<Vec
     }
     // Every edge on the outline with the fill on one same side: the contours stand.
     if !split && !seen[0] && !(seen[1] && seen[2]) {
-        return Ok(None);
+        return Ok((None, !seen[2]));
     }
     // Chain: each piece's end meets the start of exactly one other.
     const MEET: f64 = 1e-3;
@@ -790,7 +823,7 @@ fn outline_of_fill(contours: &[Vec<Seg>], monotone: &[Seg]) -> Result<Option<Vec
             out.push(contour);
         }
     }
-    Ok(Some(out))
+    Ok((Some(out), true))
 }
 
 /// Edges split where y turns, so each is monotonic in y.
@@ -826,23 +859,28 @@ fn box_distance(b: &[f64; 4], p: P) -> f64 {
 }
 
 /// The MTSDF of `shape` on a `width` by `height` grid of texels, texel `(i, j)` centred at
-/// `(i + 0.5, j + 0.5)` in the shape's coordinates. Distances are not clamped: the range is
-/// chosen when the field is stored ([`Field::to_rgba8`]).
-pub fn generate(shape: &Shape, width: u32, height: u32) -> Field {
+/// `(i + 0.5, j + 0.5)` in the shape's coordinates. Distances are exact up to `limit` texels;
+/// edges farther than that from a texel are not measured, and a channel with no edge of its
+/// colour within `limit` reads `limit` on the fill's side. A field stored with a range of
+/// `2 * limit` or less ([`Field::to_rgba8`]) is the same as one measured without a limit.
+#[allow(clippy::needless_range_loop)] // Channels index several arrays together.
+pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
     let original = shape.closed();
     let all: Vec<Seg> = original.iter().flatten().copied().collect();
     let fill_edges = monotone(&all);
     // Edges inside the fill (overlaps, self-crossings) would draw false edges: keep the
     // outline of the fill only.
     let mut suspect = 0;
-    let contours = match outline_of_fill(&original, &fill_edges) {
-        Ok(Some(outline)) => outline,
-        Ok(None) => original,
+    let (contours, fill_left) = match outline_of_fill(&original, &fill_edges) {
+        Ok((Some(outline), left)) => (outline, left),
+        Ok((None, left)) => (original, left),
         Err(()) => {
             suspect += 1;
-            original
+            (original, true)
         }
     };
+    // A point on an edge's left measures negative; the field is positive inside.
+    let orient = if fill_left { -1.0 } else { 1.0 };
     let mut edges: Vec<Edge> = Vec::new();
     for contour in &contours {
         for (seg, color) in color_contour(contour) {
@@ -863,13 +901,25 @@ pub fn generate(shape: &Shape, width: u32, height: u32) -> Field {
         fills[(j * width) as usize..((j + 1) * width) as usize].copy_from_slice(&row);
     }
 
+    // The edges nearest the last texel go first: their distances bound the rest, so most
+    // edges are passed over by their boxes alone.
+    let mut hint: [usize; 4] = [0; 4];
+    let mut order: Vec<usize> = Vec::with_capacity(edges.len() + 4);
     for j in 0..height {
         for i in 0..width {
             let p = (f64::from(i) + 0.5, f64::from(j) + 0.5);
             // Nearest edge per channel, then over all edges.
-            let mut best = [SignedDistance::FAR; 4];
+            let mut best = [SignedDistance { d: limit, dot: 1.0 }; 4];
             let mut near: [Option<(usize, f64)>; 4] = [None; 4];
-            for (k, edge) in edges.iter().enumerate() {
+            order.clear();
+            for k in hint {
+                if k < edges.len() && !order.contains(&k) {
+                    order.push(k);
+                }
+            }
+            order.extend((0..edges.len()).filter(|k| !hint.contains(k)));
+            for &k in &order {
+                let edge = &edges[k];
                 let mut reach = best[3].d.abs();
                 for c in 0..3 {
                     if edge.color & (1 << c) != 0 {
@@ -880,47 +930,54 @@ pub fn generate(shape: &Shape, width: u32, height: u32) -> Field {
                     continue;
                 }
                 let (d, param) = edge.seg.signed_distance(p);
+                if d.d.abs() > limit {
+                    continue;
+                }
+                // Exact ties go to the lower edge index, so the order edges are measured in
+                // never changes the field.
+                let better = |best: SignedDistance, near: Option<(usize, f64)>| match near {
+                    None => true,
+                    Some((b, _)) => d.less(best) || (!best.less(d) && k < b),
+                };
                 for c in 0..3 {
-                    if edge.color & (1 << c) != 0 && d.less(best[c]) {
+                    if edge.color & (1 << c) != 0 && better(best[c], near[c]) {
                         best[c] = d;
                         near[c] = Some((k, param));
                     }
                 }
-                if d.less(best[3]) {
+                if better(best[3], near[3]) {
                     best[3] = d;
                     near[3] = Some((k, param));
                 }
             }
-            let mut out = [0.0; 4];
             for c in 0..4 {
-                if c < 3 {
-                    if let Some((k, param)) = near[c] {
-                        edges[k].seg.to_pseudo(&mut best[c], p, param);
-                    } else {
-                        // No edge of this colour: follow the true distance.
-                        best[c] = best[3];
-                    }
+                if let Some((k, _)) = near[c] {
+                    hint[c] = k;
                 }
-                out[c] = if near[3].is_some() { best[c].d } else { -1e9 };
+            }
+            let mut out = [0.0; 4];
+            let side = if fills[(j * width + i) as usize] {
+                limit
+            } else {
+                -limit
+            };
+            for c in 0..4 {
+                out[c] = match near[c] {
+                    Some((k, param)) => {
+                        if c < 3 {
+                            edges[k].seg.pseudo_distance(&mut best[c], p, param);
+                        }
+                        (orient * best[c].d).clamp(-limit, limit)
+                    }
+                    // Nothing of this colour within the limit.
+                    None => side,
+                };
             }
             texels[(j * width + i) as usize] = out;
         }
     }
 
-    // Which way round the contours go: flip everything when most of the field disagrees with
-    // the fill, then each texel the fill still disagrees with.
-    let disagree = texels
-        .iter()
-        .zip(&fills)
-        .filter(|(t, f)| (t[3] > 0.0) != **f)
-        .count();
-    if disagree * 2 > count {
-        for t in &mut texels {
-            for d in t.iter_mut() {
-                *d = -*d;
-            }
-        }
-    }
+    // The fill has the last word on each texel's side.
     for (t, fill) in texels.iter_mut().zip(&fills) {
         let m = median(t[0], t[1], t[2]);
         if (m > 0.0) != *fill && m != 0.0 {
@@ -965,10 +1022,7 @@ pub fn generate(shape: &Shape, width: u32, height: u32) -> Field {
     Field {
         width,
         height,
-        texels: texels
-            .into_iter()
-            .map(|t| t.map(|d| d.clamp(-1e9, 1e9) as f32))
-            .collect(),
+        texels: texels.into_iter().map(|t| t.map(|d| d as f32)).collect(),
         suspect,
     }
 }
@@ -976,9 +1030,8 @@ pub fn generate(shape: &Shape, width: u32, height: u32) -> Field {
 /// Whether texels `a` and `b`, neighbours, would interpolate two channels across each other
 /// into a false edge; only the one of the pair farther from the outline counts.
 fn clash(a: &[f64; 4], b: &[f64; 4]) -> bool {
-    let inside = |t: &[f64; 4]| {
-        u8::from(t[0] > 0.0) + u8::from(t[1] > 0.0) + u8::from(t[2] > 0.0) >= 2
-    };
+    let inside =
+        |t: &[f64; 4]| u8::from(t[0] > 0.0) + u8::from(t[1] > 0.0) + u8::from(t[2] > 0.0) >= 2;
     if inside(a) != inside(b) {
         return false;
     }
@@ -1036,6 +1089,9 @@ fn correct_clashes(texels: &mut [[f64; 4]], width: u32, height: u32) {
 mod tests {
     use super::*;
 
+    /// Far enough that every distance in these small fields is exact.
+    const LIMIT: f64 = 100.0;
+
     fn square(shape: &mut Shape, x0: f64, y0: f64, x1: f64, y1: f64, clockwise: bool) {
         let pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
         shape.move_to(pts[0]);
@@ -1085,7 +1141,7 @@ mod tests {
         let b = [4.0, 5.0, 20.0, 15.0];
         let mut shape = Shape::new();
         square(&mut shape, b[0], b[1], b[2], b[3], true);
-        let field = generate(&shape, 24, 20);
+        let field = generate(&shape, 24, 20, LIMIT);
         assert_eq!(field.suspect, 0);
         for j in 0..20 {
             for i in 0..24 {
@@ -1104,7 +1160,7 @@ mod tests {
         let (c, r) = ((16.0, 16.0), 10.0);
         let mut shape = Shape::new();
         circle(&mut shape, c, r);
-        let field = generate(&shape, 32, 32);
+        let field = generate(&shape, 32, 32, LIMIT);
         assert_eq!(field.suspect, 0);
         // Eight quadratics stray from the circle by under 0.05 texels at this radius.
         for j in 0..32 {
@@ -1128,7 +1184,7 @@ mod tests {
         let mut ccw = Shape::new();
         square(&mut ccw, 3.0, 3.0, 13.0, 13.0, false);
         // Colours follow the edge order, so compare what is drawn: median and true distance.
-        let (a, b) = (generate(&cw, 16, 16), generate(&ccw, 16, 16));
+        let (a, b) = (generate(&cw, 16, 16, LIMIT), generate(&ccw, 16, 16, LIMIT));
         for j in 0..16 {
             for i in 0..16 {
                 assert_eq!(a.median(i, j), b.median(i, j));
@@ -1142,7 +1198,7 @@ mod tests {
         let mut ring = Shape::new();
         square(&mut ring, 2.0, 2.0, 22.0, 22.0, true);
         square(&mut ring, 8.0, 8.0, 16.0, 16.0, false);
-        let field = generate(&ring, 24, 24);
+        let field = generate(&ring, 24, 24, LIMIT);
         assert_eq!(field.suspect, 0);
         assert!(field.median(12, 12) < -3.0, "the hole is outside");
         assert!(field.median(4, 12) > 1.0, "the band is inside");
@@ -1153,7 +1209,7 @@ mod tests {
     fn the_median_keeps_a_corner_one_channel_rounds() {
         let mut shape = Shape::new();
         square(&mut shape, 4.0, 4.0, 12.0, 12.0, true);
-        let field = generate(&shape, 16, 16);
+        let field = generate(&shape, 16, 16, LIMIT);
         // Bilinear reads near the corner at (4, 4), just inside it.
         let read = |c: usize, x: f64, y: f64| {
             let (u, v) = (x - 0.5, y - 0.5);
@@ -1188,7 +1244,7 @@ mod tests {
         shape.quad_to((28.0, 0.0), (28.0, 16.0));
         shape.line_to((4.0, 16.0));
         shape.close();
-        let field = generate(&shape, 32, 20);
+        let field = generate(&shape, 32, 20, LIMIT);
         assert_eq!(field.suspect, 0);
         assert!(field.median(20, 12) > 0.0);
         assert!(field.median(2, 2) < 0.0);
@@ -1200,7 +1256,7 @@ mod tests {
         cubic.move_to((4.0, 20.0));
         cubic.cubic_to((4.0, 2.0), (28.0, 2.0), (28.0, 20.0));
         cubic.close();
-        let field = generate(&cubic, 32, 24);
+        let field = generate(&cubic, 32, 24, LIMIT);
         assert_eq!(field.suspect, 0);
         // The cubic's top is at y = 6.5 at x = 16.
         let top = 20.0 - 0.75 * 18.0;
@@ -1214,7 +1270,7 @@ mod tests {
         let mut shape = Shape::new();
         square(&mut shape, 2.0, 2.0, 14.0, 14.0, true);
         square(&mut shape, 8.0, 4.0, 20.0, 12.0, true);
-        let field = generate(&shape, 24, 16);
+        let field = generate(&shape, 24, 16, LIMIT);
         assert_eq!(field.suspect, 0);
         // In the overlap the nearest outline is the corner at (14, 12), 4.3 texels away;
         // the squares' own edges at x = 8 and x = 14 lie inside the union and are dropped.
@@ -1230,7 +1286,7 @@ mod tests {
         bow.line_to((22.0, 2.0));
         bow.line_to((2.0, 14.0));
         bow.close();
-        let field = generate(&bow, 24, 16);
+        let field = generate(&bow, 24, 16, LIMIT);
         assert_eq!(field.suspect, 0);
         assert!(field.median(3, 8) > 0.0 && field.median(20, 8) > 0.0);
         assert!(field.median(12, 3) < 0.0 && field.median(12, 12) < 0.0);
@@ -1241,8 +1297,8 @@ mod tests {
         let mut shape = Shape::new();
         circle(&mut shape, (12.0, 12.0), 8.0);
         square(&mut shape, 9.0, 9.0, 15.0, 15.0, false);
-        let a = generate(&shape, 24, 24).to_rgba8(8.0);
-        let b = generate(&shape.clone(), 24, 24).to_rgba8(8.0);
+        let a = generate(&shape, 24, 24, LIMIT).to_rgba8(8.0);
+        let b = generate(&shape.clone(), 24, 24, LIMIT).to_rgba8(8.0);
         assert_eq!(a, b);
         assert_eq!(a.len(), 24 * 24 * 4);
     }

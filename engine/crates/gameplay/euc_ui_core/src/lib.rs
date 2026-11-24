@@ -35,8 +35,8 @@ pub use raster::Canvas;
 pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use style::{
     Align, BoxShadow, Display, Easing, FlexDirection, Justify, Length, States, Style,
-    StyleDiagnostic, StyleSheet, StyleTarget, TextAlign, TextRendering, TextShadow, Track, Transition,
-    TransitionProperty, DEFAULT_THEME,
+    StyleDiagnostic, StyleSheet, StyleTarget, TextAlign, TextRendering, TextShadow, Track,
+    Transition, TransitionProperty, DEFAULT_THEME,
 };
 pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,

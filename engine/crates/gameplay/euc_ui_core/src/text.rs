@@ -1008,9 +1008,26 @@ impl TextSystem {
         Some((shape, left as i32, top as i32, w as u32, h as u32))
     }
 
+    /// Makes the distance fields of every glyph `text` shapes to in `font` (the chain's head
+    /// when `None`) now, so drawing it later does not. A field takes a few hundred
+    /// microseconds; a game calls this behind a loading screen for its large text. Returns the
+    /// number of glyphs that have a field.
+    pub fn prepare_fields(&mut self, font: Option<FontId>, text: &str) -> usize {
+        let layout = self.layout_in(font, text, FIELD_EM_PX, None, TextAlign::Start);
+        let mut made = 0;
+        for line in &layout.lines {
+            for glyph in &line.glyphs {
+                if self.field_glyph(glyph.font, glyph.id).is_some() {
+                    made += 1;
+                }
+            }
+        }
+        made
+    }
+
     fn make_field(&mut self, font: FontId, id: u16) -> Option<AtlasGlyph> {
         let (shape, left, top, w, h) = self.field_shape(font, id)?;
-        let field = generate(&shape, w, h);
+        let field = generate(&shape, w, h, f64::from(FIELD_RANGE) * 0.5 + 1.0);
         if field.suspect > 0 {
             return None;
         }
@@ -1119,7 +1136,9 @@ pub(crate) mod tests {
         let ids = glyph_ids(text, FIELD_SAMPLE);
         let (mut sum, mut n, mut worst) = (0.0f32, 0u32, 0.0f32);
         for (font, id) in ids {
-            let entry = text.field_glyph(font, id).expect("every Latin glyph has a field");
+            let entry = text
+                .field_glyph(font, id)
+                .expect("every Latin glyph has a field");
             let mut scaler = text
                 .scale
                 .builder(text.fonts[usize::from(font.0)].as_ref())
@@ -1158,9 +1177,7 @@ pub(crate) mod tests {
                 for x in rect.x.floor() as i32..rect.right().ceil() as i32 {
                     let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
                     let field = if rect.contains(px, py) {
-                        field_coverage(rect, uv, FIELD_RANGE, 0.0, px, py, |u, v| {
-                            page.texel(u, v)
-                        })
+                        field_coverage(rect, uv, FIELD_RANGE, 0.0, px, py, |u, v| page.texel(u, v))
                     } else {
                         0.0
                     };
@@ -1188,7 +1205,13 @@ pub(crate) mod tests {
             // stray blot would be near 1.
             assert!(worst < 0.65, "{size} px: a stray pixel, error {worst}");
         }
-        // One field per glyph serves every size.
+        // One field per glyph serves every size, and preparing them again makes none.
+        let before = text.atlas().revision();
+        assert_eq!(
+            text.prepare_fields(None, FIELD_SAMPLE),
+            FIELD_SAMPLE.chars().count()
+        );
+        assert_eq!(text.atlas().revision(), before);
         let fields = text
             .atlas()
             .pages()
@@ -1215,8 +1238,10 @@ pub(crate) mod tests {
                 b.field_glyph(*font, *id).unwrap(),
             );
             assert_eq!((ea.w, ea.h, ea.left, ea.top), (eb.w, eb.h, eb.left, eb.top));
-            let pa = a.atlas().pages()[usize::from(ea.page)].region_pixels([ea.x, ea.y, ea.w, ea.h]);
-            let pb = b.atlas().pages()[usize::from(eb.page)].region_pixels([eb.x, eb.y, eb.w, eb.h]);
+            let pa =
+                a.atlas().pages()[usize::from(ea.page)].region_pixels([ea.x, ea.y, ea.w, ea.h]);
+            let pb =
+                b.atlas().pages()[usize::from(eb.page)].region_pixels([eb.x, eb.y, eb.w, eb.h]);
             assert_eq!(pa, pb, "glyph {id}");
             assert_eq!(pa.len(), (ea.w * ea.h * 4) as usize);
         }

@@ -137,8 +137,8 @@ pub use session_browser::{
 };
 pub use style::{
     Align, Display, Easing, FlexDirection, Justify, Length, States, Style, StyleDiagnostic,
-    StyleSheet, StyleTarget, TextAlign, TextShadow, Track, Transition, TransitionProperty,
-    DEFAULT_THEME,
+    StyleSheet, StyleTarget, TextAlign, TextRendering, TextShadow, Track, Transition,
+    TransitionProperty, DEFAULT_THEME,
 };
 pub use template::{
     to_prop, BindKind, BindSource, BoundPath, ExtractStats, TemplateBinding, TemplateNode,
@@ -147,7 +147,7 @@ pub use template::{
 };
 pub use text::{
     AtlasGlyph, AtlasPage, BitmapFontDesc, FontId, GlyphAtlas, PlacedGlyph, TextLayout, TextLine,
-    TextSystem, ATLAS_PAGE,
+    TextSystem, ATLAS_PAGE, FIELD_EM_PX, FIELD_MIN_PX, FIELD_RANGE,
 };
 pub use text_field::{TextField, TextInput};
 pub use tree::{
@@ -166,6 +166,8 @@ pub const SCALE_KEY: &str = "ui.scale";
 pub const DEBUG_LAYOUT_KEY: &str = "ui.debug.layout";
 /// The reduced-motion accessibility setting.
 pub const REDUCED_MOTION_KEY: &str = "ui.reduced_motion";
+/// The size at and above which text draws from distance-field glyphs (UI-10).
+pub const FIELD_MIN_PX_KEY: &str = "ui.msdf.min_px";
 
 /// The live `ui.*` settings the runtime reads.
 #[derive(Clone, Debug, PartialEq)]
@@ -178,6 +180,9 @@ pub struct UiSettings {
     pub debug_layout: bool,
     /// `ui.reduced_motion`: style changes take effect without transitions.
     pub reduced_motion: bool,
+    /// `ui.msdf.min_px`, clamped to 8..=64: `text-rendering: auto` text at or above this
+    /// many pixels draws from distance-field glyphs.
+    pub field_min_px: f32,
 }
 
 impl Default for UiSettings {
@@ -187,6 +192,7 @@ impl Default for UiSettings {
             scale: 1.0,
             debug_layout: false,
             reduced_motion: false,
+            field_min_px: FIELD_MIN_PX,
         }
     }
 }
@@ -209,17 +215,21 @@ impl UiSettings {
         if let Some(v) = get(REDUCED_MOTION_KEY).and_then(|v| v.as_bool()) {
             s.reduced_motion = v;
         }
+        if let Some(v) = get(FIELD_MIN_PX_KEY).and_then(|v| v.as_f64()) {
+            s.field_min_px = (v as f32).clamp(8.0, 64.0);
+        }
         s
     }
 
     /// Applies the settings to a tree: the scale (times the display's own `display_scale`),
-    /// the layout debug view, reduced motion and the locale. An unknown locale is an error and leaves the
-    /// locale unchanged.
+    /// the layout debug view, reduced motion, the distance-field threshold and the locale. An
+    /// unknown locale is an error and leaves the locale unchanged.
     pub fn apply(&self, ui: &mut UiTree, display_scale: f32) -> Result<(), UiError> {
         let d = ui.desc();
         ui.set_viewport(d.width, d.height, self.scale * display_scale.max(0.1));
         ui.set_debug_layout(self.debug_layout);
         ui.set_reduced_motion(self.reduced_motion);
+        ui.set_field_min_px(self.field_min_px);
         ui.strings_mut().set_locale(&self.locale)
     }
 }
@@ -309,9 +319,12 @@ mod menu_tests {
         let s = UiSettings::from_settings(|k| match k {
             "ui.scale" => Some(euc_reflect::settings::SettingValue::Float(3.0)),
             "ui.locale" => Some(euc_reflect::settings::SettingValue::Text("fr".into())),
+            "ui.msdf.min_px" => Some(euc_reflect::settings::SettingValue::Int(100)),
             _ => None,
         });
         assert_eq!(s.scale, 2.0);
         assert_eq!(s.locale, "fr");
+        assert_eq!(s.field_min_px, 64.0);
+        assert_eq!(UiSettings::default().field_min_px, 24.0);
     }
 }

@@ -426,7 +426,10 @@ fn ring_meter_fills_clockwise_from_the_top_and_turns_alert_below_its_threshold()
 fn text_shadow_is_soft_and_under_every_glyph() {
     let (mut ui, screen) = hud(200.0, 60.0);
     ui.add_style_sheet(
-        ".hud Text { color: #ffffff; font-size: 28; text-shadow: 2 3 3 #000000; }\n\
+        // Hinted glyphs: the coverage atlas's tent-filtered shadows (field glyphs' shadows are
+        // in `tests/fields.rs`).
+        ".hud Text { color: #ffffff; font-size: 28; text-shadow: 2 3 3 #000000; \
+         text-rendering: optimizeLegibility; }\n\
          .hard Text { text-shadow: 2 2 #000000; }",
     )
     .unwrap();

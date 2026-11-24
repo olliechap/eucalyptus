@@ -6,8 +6,8 @@
 
 use crate::draw::{
     arc_distance, arc_frame, box_shadow_area, box_shadow_coverage, field_coverage, line_area,
-    line_distance,
-    shadow_area, shadow_coverage, turned_area, turned_sample, DrawCmd, DrawList, ImageStore,
+    line_distance, shadow_area, shadow_coverage, turned_area, turned_sample, DrawCmd, DrawList,
+    ImageStore,
 };
 use crate::geom::{Color, Rect};
 use crate::text::GlyphAtlas;
