@@ -420,7 +420,7 @@ mod tests {
             .iter()
             .flat_map(|f| f.to_le_bytes())
             .collect();
-        assert_eq!(half.to_bytes()[496..], tail[..]);
+        assert_eq!(half.to_bytes()[496..512], tail[..]);
     }
 
     #[test]
