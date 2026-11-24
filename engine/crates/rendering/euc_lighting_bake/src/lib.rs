@@ -1,5 +1,8 @@
 //! The lighting module's bake side (lighting spec, "Baked fallback"; LGT-07): probe volumes
-//! path-traced on the CPU as a cached cook step. Lightmaps come with LGT-20 and LGT-21.
+//! path-traced on the CPU as a cached cook step, and lightmaps (LGT-20): lightmap UVs laid out
+//! by `euc.lighting.lightmap_uvs` and atlases baked by `euc.lighting.lightmap_bake` with the
+//! same tracer and the same determinism (see `uv.rs` and `lightmap.rs`). LGT-21 reads them at
+//! run time.
 //!
 //! A [`BakeScene`] is the static scene: triangles with Lambertian materials, a two-hemisphere
 //! sky, a sun and point lights, in physical units. [`bake_probe_volume`] fills a
@@ -27,8 +30,10 @@
 
 #![forbid(unsafe_code)]
 
+mod lightmap;
 mod scene;
 mod trace;
+mod uv;
 
 use euc_ddc::{CacheKey, CookCtx, CookStep, StepError, StepInputs, StepRunner};
 use euc_lighting::probes::{ShL2, MAX_PROBES};
@@ -37,6 +42,18 @@ use euc_math::{DVec3, Vec3, WorldPos};
 
 pub use scene::{
     BakeMaterial, BakePoint, BakeScene, BakeSun, MAX_MATERIALS, MAX_POINT_LIGHTS, MAX_TRIANGLES,
+};
+
+pub use lightmap::{
+    bake_lightmap, BakedLightmap, Lightmap, LightmapBakeStep, LightmapBaker, LightmapCook,
+    LightmapInstance, LightmapReceivers, LightmapSettings, LightmapUvCook, LightmapUvStep,
+    TexelState, LIGHTMAP_BAKE_STEP, LIGHTMAP_BAKE_STEP_VERSION, LIGHTMAP_UV_STEP,
+    LIGHTMAP_UV_STEP_VERSION, MAX_RECEIVER_INSTANCES, MAX_RECEIVER_MESHES, MAX_SAMPLES_PER_TEXEL,
+    SHADOW_MASK_LIGHTS,
+};
+pub use uv::{
+    generate_lightmap_uvs, LightmapMesh, LightmapUvs, UvSettings, MAX_LIGHTMAP_SIZE,
+    MAX_MESH_VERTICES, MAX_PADDING,
 };
 
 use scene::{Reader, Writer};
@@ -57,8 +74,17 @@ const SETTINGS_VERSION: u16 = 1;
 pub enum BakeError {
     #[error("bad bake scene: {0}")]
     BadScene(String),
-    #[error("bad probe bake settings: {0}")]
+    #[error("bad bake settings: {0}")]
     BadSettings(String),
+    /// A lightmapped mesh or its UVs (LGT-20).
+    #[error("bad lightmap mesh: {0}")]
+    BadMesh(String),
+    /// Lightmap receivers: meshes and instances (LGT-20).
+    #[error("bad lightmap receivers: {0}")]
+    BadReceivers(String),
+    /// Bytes that are not a cooked lightmap (LGT-20).
+    #[error("bad lightmap: {0}")]
+    BadLightmap(String),
     #[error(transparent)]
     Step(#[from] StepError),
     /// The cache answered with bytes that are not a probe volume.

@@ -1259,19 +1259,75 @@ the packet's "What it does not do".
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
-**Scope.** `euc_settings`' session locks read `euc_post::PostProfileRules` (post's competitive
-profile rules), so every client links `euc_post`, including a 2D client built without the
-`world` feature, which otherwise has no use for it. Move `PostProfileRules` and the profile
-rules' types, which are pure data, below `euc_post` (or behind a gated edge), so `euc_settings`
-no longer links `euc_post` and a no-world client can drop it. The rules hash and the competitive
-floor do not change. Off the P3b → P4 gate. Filed from the KERN-16 review's out-of-scope finding
-(`reviews/kern16-pr242-review.md`, sections 4 and the recheck) by the done ruling
-(`reviews/done-sweep/layer0-ruling.md` S4).
+**Scope (as filed).** `euc_settings`' session locks read `euc_post::PostProfileRules` (post's
+competitive profile rules), so every client links `euc_post`, including a 2D client built
+without the `world` feature, which otherwise has no use for it. Move `PostProfileRules` and the
+profile rules' types, which are pure data, below `euc_post` (or behind a gated edge), so
+`euc_settings` no longer links `euc_post` and a no-world client can drop it. The rules hash and
+the competitive floor do not change. Off the P3b → P4 gate. Filed from the KERN-16 review's
+out-of-scope finding (`reviews/kern16-pr242-review.md`, sections 4 and the recheck) by the done
+ruling (`reviews/done-sweep/layer0-ruling.md` S4).
 
-**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (competitive profile),
-the player-settings module spec (session locks), KERN-16 in the runtime-kernel build spec.
+**Goal.** A client built without the `world` feature links no `euc_post`, and nothing keeps it
+from staying that way; post's profile rules, their hash and the competitive floor are unchanged.
+
+**Read first.** KERN-19 in the runtime-kernel build spec (built after this package was filed);
+`euc_settings/Cargo.toml` (the `post` feature) and `src/locks.rs`
+(`SessionLocks::from_post_rules`); `euc_client/Cargo.toml` (`world` turns on
+`euc_settings/post`); `xtask/src/server.rs` (the client's `LEAN` row); `euc_post/src/profile.rs`.
+
+**What is already true** (found when this package was expanded, on `main` at `d1a5d3e`).
+KERN-19 took the outline's second option, the gated edge: `euc_settings` depends on `euc_post`
+only through its `post` feature, which gates `SessionLocks::from_post_rules` alone, and only
+`euc_client`'s `world` feature turns it on. `cargo tree -p euc_client --no-default-features -e
+normal -i euc_post` finds no path, `cargo tree -p euc_settings -e normal -i euc_post` finds none
+either, and `xtask check-server` fails the build if one comes back, because the client's `LEAN`
+row lists `euc_post`. So the goal holds today.
+
+**Change.** None to code. This package records that the goal is met and why the first option
+(moving the types below `euc_post`) is not taken:
+- **Nothing would link less.** Every client that turns `post` on draws a 3D world and links
+  `euc_post` for `PostFeature` anyway; a 2D client links neither. No server or tool reads the
+  profile rules without post.
+- **The rules belong with what enforces them.** Post enforces its rules in one place,
+  `PostProfileRules::check` (`profile.rs`), and the build spec's module rule 2 has post enforce
+  competitive rules in code. Moving the data to a lower crate would split the rule's type from its
+  enforcement and add a crate or a layer edge (`layers.ron` is protected) for no gain.
+- **When to revisit.** If a server, a matchmaker or a lean client ever needs the rules or their
+  hash without post (to compare a client's profile hash, say), move the types then, into a
+  crate both sides can link, and leave a re-export in `euc_post` so the API stays.
+
+**API.** Unchanged.
+
+**Steps.** 1. Confirm the gated edge with `cargo tree` and `check-server` (above). 2. Record
+the finding here and in the post-upscaling spec's Implementation status.
+
+**Tests.** None new: `check-server`'s `LEAN` row is the test that keeps `euc_post` out of a
+no-world client, and `euc_settings`' lock tests (with `--features post`) cover the rules as locks.
+
+**Settings.** None.
+
+**Done when.** `cargo run -p xtask -- check-server`; `cargo run -p xtask -- check-plan`.
+
+**Review.** The `LEAN` row still lists `euc_post`; `euc_settings`' only use of `euc_post` is
+behind `post`; the competitive profile's hash is unchanged (no code changed).
+
+**Built (review).** No code change: KERN-19 (done) already delivered the outline's gated-edge
+option, checked here with `cargo tree` on `main` at `d1a5d3e` and by `check-server`.
+
+Provisional on: nothing.
+
+Still open:
+- Moving the rules into a crate below post, if a consumer without post appears (see "When to
+  revisit").
+
+Person check:
+- Agree that the gated edge meets the filing's goal and that the types stay in `euc_post`, and
+  mark this done; or say which consumer needs the types without post, and the move becomes a
+  new package.
+- The board was not updated; the `eucalyptus` MCP server did not connect.
 
 ### POST-17 GPU memory rows for TAA history and the lock
 

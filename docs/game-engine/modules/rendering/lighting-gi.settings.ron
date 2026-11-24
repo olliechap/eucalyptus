@@ -527,6 +527,34 @@
             spec: "Risks and open questions",
         ),
         (
+            // The spec gives no density; 4 texels a metre (25 cm texels) is a common default
+            // for static buildings, and the cook's bake settings (LightmapSettings::new) use it.
+            key: "r.gi.lightmap_texels_per_m",
+            name: "Lightmap density",
+            help: "Lightmap texels per metre on static surfaces when the cook bakes lightmaps. More is sharper light and shadow, and a larger atlas that takes longer to bake.",
+            section: "Baked lighting",
+            kind: Float(min: 0.25, max: 64.0),
+            default: 4.0,
+            unit: "1/m",
+            scope: Game,
+            phase: 4,
+            spec: "Baked fallback",
+        ),
+        (
+            // The spec gives no size; 4096 is the largest atlas every target uploads as one
+            // BC6H texture without a second page.
+            key: "r.gi.lightmap_max_size",
+            name: "Largest lightmap",
+            help: "The largest lightmap atlas side the cook makes for one cell. A cell whose surfaces need more at the chosen density fails its bake.",
+            section: "Baked lighting",
+            kind: Int(min: 256, max: 8192),
+            default: 4096,
+            unit: "px",
+            scope: Game,
+            phase: 4,
+            spec: "Baked fallback",
+        ),
+        (
             key: "r.gi.debug_view",
             name: "Lighting debug view",
             help: "Shows one of lighting's internal buffers in the viewport.",

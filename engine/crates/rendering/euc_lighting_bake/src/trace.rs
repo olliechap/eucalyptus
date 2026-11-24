@@ -20,6 +20,7 @@ const STACK: usize = 64;
 /// How far a box's exit distance is widened, so rounding never culls a hit on its face.
 const SLAB_SLACK: f32 = 1.0 + 1e-5;
 const INV_PI: f32 = 1.0 / std::f32::consts::PI;
+const PI: f32 = std::f32::consts::PI;
 
 pub(crate) fn add(a: V3, b: V3) -> V3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -27,7 +28,7 @@ pub(crate) fn add(a: V3, b: V3) -> V3 {
 pub(crate) fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn mul(a: V3, b: V3) -> V3 {
+pub(crate) fn mul(a: V3, b: V3) -> V3 {
     [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
 }
 pub(crate) fn scale(a: V3, s: f32) -> V3 {
@@ -51,7 +52,7 @@ pub(crate) fn normalize(a: V3) -> V3 {
         a
     }
 }
-fn luminance(c: V3) -> f32 {
+pub(crate) fn luminance(c: V3) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
@@ -104,8 +105,8 @@ impl Rng {
     }
 }
 
-/// Two unit vectors at right angles to unit `n` and to each other.
-fn basis(n: V3) -> (V3, V3) {
+/// Two unit vectors at right angles to unit `n` and to each other; `t × b = n`.
+pub(crate) fn basis(n: V3) -> (V3, V3) {
     let a = if n[0].abs() > 0.9 {
         [0.0, 1.0, 0.0]
     } else {
@@ -334,13 +335,13 @@ impl Emitters {
     }
 }
 
-fn area(tri: &[V3; 3]) -> f32 {
+pub(crate) fn area(tri: &[V3; 3]) -> f32 {
     let c = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
     0.5 * dot(c, c).sqrt()
 }
 
 /// The unit normal of a triangle's front (counter-clockwise) face.
-fn normal(tri: &[V3; 3]) -> V3 {
+pub(crate) fn normal(tri: &[V3; 3]) -> V3 {
     normalize(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0])))
 }
 
@@ -350,6 +351,17 @@ pub(crate) struct Tracer<'a> {
     bvh: Bvh,
     emitters: Emitters,
     pub(crate) max_bounces: u32,
+}
+
+/// One sample of [`Tracer::irradiance`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IrradianceSample {
+    /// Irradiance about the normal, in lux.
+    pub(crate) irradiance: V3,
+    /// The sample's directions weighted by the luminance each brought.
+    pub(crate) toward: V3,
+    /// What the bounce's first segment hit.
+    pub(crate) first: Option<FirstHit>,
 }
 
 /// What the first segment of a path hit, for probe validity.
@@ -378,7 +390,7 @@ impl<'a> Tracer<'a> {
         }
     }
 
-    fn occluded(&self, from: V3, dir: V3, t_max: f32) -> bool {
+    pub(crate) fn occluded(&self, from: V3, dir: V3, t_max: f32) -> bool {
         self.bvh
             .intersect(&self.scene.triangles, from, dir, t_max)
             .is_some()
@@ -390,6 +402,79 @@ impl<'a> Tracer<'a> {
     /// fourth bounce. Delta lights are never seen directly, so the result is what a probe at
     /// `origin` holds: everything but the direct sun and point lights.
     pub(crate) fn radiance(&self, origin: V3, dir: V3, rng: &mut Rng) -> (V3, Option<FirstHit>) {
+        self.path(origin, dir, None, rng)
+    }
+
+    /// One sample of the irradiance arriving at `point` on a surface facing unit `n`, about
+    /// `n` (LGT-20's lightmap texels): one emissive triangle by a shadow ray, weighted against
+    /// the cosine bounce that would find it, then that bounce's path, as at every bounce of
+    /// [`Self::radiance`]. Like a probe, it leaves out the direct sun and point lights.
+    pub(crate) fn irradiance(&self, point: V3, n: V3, rng: &mut Rng) -> IrradianceSample {
+        let mut irradiance = [0.0f32; 3];
+        let mut toward = [0.0f32; 3];
+        if let Some((emission, weight, l)) = self.sample_emitter(point, n, rng) {
+            let e = scale(emission, weight);
+            irradiance = add(irradiance, e);
+            toward = add(toward, scale(l, luminance(e)));
+        }
+        let dir = cosine_sample(n, rng);
+        let pdf = dot(n, dir).max(0.0) * INV_PI;
+        let (radiance, first) = self.path(point, dir, Some(pdf), rng);
+        let e = scale(radiance, PI);
+        irradiance = add(irradiance, e);
+        toward = add(toward, scale(dir, luminance(e)));
+        IrradianceSample {
+            irradiance,
+            toward,
+            first,
+        }
+    }
+
+    /// One emissive triangle sampled from `point` on a surface facing `n` by a shadow ray:
+    /// `(emission, weight, direction)`, where `emission × weight` is that sample's irradiance,
+    /// already weighted against the cosine bounce by the power heuristic. Draws three random
+    /// numbers whenever the scene has emitters.
+    fn sample_emitter(&self, point: V3, n: V3, rng: &mut Rng) -> Option<(V3, f32, V3)> {
+        if self.emitters.triangles.is_empty() {
+            return None;
+        }
+        let scene = self.scene;
+        let tris = &scene.triangles;
+        let pick = self.emitters.pick(rng.next());
+        let lt = &tris[pick as usize];
+        let (r1, r2) = (rng.next(), rng.next());
+        let s = r1.sqrt();
+        let (u, v) = (1.0 - s, r2 * s);
+        let target = add(
+            add(lt[0], scale(sub(lt[1], lt[0]), u)),
+            scale(sub(lt[2], lt[0]), v),
+        );
+        let to = sub(target, point);
+        let d2 = dot(to, to);
+        let dist = d2.sqrt();
+        let l = scale(to, 1.0 / dist.max(1e-12));
+        let cos = dot(n, l);
+        let cos_l = dot(normal(lt), l).abs();
+        if cos > 0.0 && cos_l > 0.0 && !self.occluded(point, l, dist * (1.0 - 1e-4) - EPSILON) {
+            let emission =
+                scene.materials[scene.triangle_material[pick as usize] as usize].emission;
+            let p_l = self.emitters.chance[pick as usize] * d2 / (area(lt) * cos_l);
+            let p_b = cos * INV_PI;
+            let w = power(p_l, p_b) * cos / p_l;
+            return Some((emission, w, l));
+        }
+        None
+    }
+
+    /// The path loop of [`Self::radiance`]; `prev_pdf` is the density the first direction was
+    /// drawn with by a cosine bounce, or none for a probe's ray.
+    fn path(
+        &self,
+        origin: V3,
+        dir: V3,
+        prev_pdf: Option<f32>,
+        rng: &mut Rng,
+    ) -> (V3, Option<FirstHit>) {
         let scene = self.scene;
         let tris = &scene.triangles;
         let mut origin = origin;
@@ -397,8 +482,8 @@ impl<'a> Tracer<'a> {
         let mut throughput = [1.0f32; 3];
         let mut radiance = [0.0f32; 3];
         let mut first = None;
-        // The density the last bounce chose `dir` with, per solid angle; none for the first ray.
-        let mut prev_pdf: Option<f32> = None;
+        // The density the last bounce chose `dir` with, per solid angle; none for a probe's ray.
+        let mut prev_pdf = prev_pdf;
         for bounce in 0..self.max_bounces.max(1) {
             let Some((t, tri)) = self.bvh.intersect(tris, origin, dir, f32::MAX) else {
                 radiance = add(radiance, mul(throughput, self.sky(dir)));
@@ -452,33 +537,8 @@ impl<'a> Tracer<'a> {
                     radiance = add(radiance, mul(diffuse, arriving));
                 }
             }
-            if !self.emitters.triangles.is_empty() {
-                let pick = self.emitters.pick(rng.next());
-                let lt = &tris[pick as usize];
-                let (r1, r2) = (rng.next(), rng.next());
-                let s = r1.sqrt();
-                let (u, v) = (1.0 - s, r2 * s);
-                let target = add(
-                    add(lt[0], scale(sub(lt[1], lt[0]), u)),
-                    scale(sub(lt[2], lt[0]), v),
-                );
-                let to = sub(target, point);
-                let d2 = dot(to, to);
-                let dist = d2.sqrt();
-                let l = scale(to, 1.0 / dist.max(1e-12));
-                let cos = dot(n, l);
-                let cos_l = dot(normal(lt), l).abs();
-                if cos > 0.0
-                    && cos_l > 0.0
-                    && !self.occluded(point, l, dist * (1.0 - 1e-4) - EPSILON)
-                {
-                    let emission =
-                        scene.materials[scene.triangle_material[pick as usize] as usize].emission;
-                    let p_l = self.emitters.chance[pick as usize] * d2 / (area(lt) * cos_l);
-                    let p_b = cos * INV_PI;
-                    let w = power(p_l, p_b) * cos / p_l;
-                    radiance = add(radiance, scale(mul(diffuse, emission), w));
-                }
+            if let Some((emission, w, _)) = self.sample_emitter(point, n, rng) {
+                radiance = add(radiance, scale(mul(diffuse, emission), w));
             }
             throughput = mul(throughput, material.albedo);
             if bounce >= ROULETTE_AFTER {
