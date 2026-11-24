@@ -31,6 +31,8 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # The skin tests light characters and read the G-buffer back (CHAR-02).
 euc_lighting = { workspace = true }
+# The normal-mapped character golden (CHAR-16): PNG goldens compared with FLIP.
+euc_verify = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

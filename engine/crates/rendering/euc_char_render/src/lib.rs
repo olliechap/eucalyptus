@@ -19,6 +19,7 @@ pub mod eye;
 mod feature;
 mod lod;
 mod lut;
+pub mod normal_map;
 mod sample;
 pub mod skin;
 pub mod teeth;
@@ -42,6 +43,7 @@ pub use feature::{
 pub use lod::{
     screen_distance, CharacterLod, CharacterLodChain, CharacterTier, REFERENCE_FOV_Y_DEG,
 };
+pub use normal_map::{perturb_normal, unpack_normal, CharacterNormalMap};
 pub use sample::{middle_ring_ratio, twist_arm_mesh, twist_pose, ARM_LENGTH, ARM_RADIUS};
 pub use skin::{
     curvature_slot, skin_lut_layer, skin_lut_sample, skin_param, skin_shading_model,
@@ -75,6 +77,8 @@ pub enum CharacterError {
     NotReady,
     #[error("a skin profile's mean free path must be finite and positive")]
     InvalidSkin,
+    #[error("a normal map's strength must be finite and not negative")]
+    InvalidNormalMap,
     #[error(transparent)]
     Render(#[from] RenderError),
     #[error(transparent)]
