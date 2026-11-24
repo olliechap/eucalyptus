@@ -427,7 +427,7 @@ mod tests {
     fn casters_group_by_masked_material_in_one_pass() {
         let caster = |material: u32, slot: u32| Caster {
             material: MaterialId(material),
-            skinned: slot % 5 == 0,
+            skinned: slot.is_multiple_of(5),
             first_index: slot % 7 * 36,
             base_vertex: 0,
             index_count: 36,
