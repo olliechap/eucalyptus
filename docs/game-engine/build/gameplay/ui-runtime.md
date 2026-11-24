@@ -346,7 +346,7 @@ A field glyph's GPU coverage stays within the canvas tolerance. The generator's 
 measured and stated against the `bench_msdf` budget.
 
 **Built (review).** As above, with these choices:
-- **MTSDF, made in the engine.** No crate: `fdsm` and msdfgen's Rust ports are young or C++,
+- **MTSDF, made in the engine.** No crate: msdfgen is C++ behind FFI and `fdsm`, its Rust port, is young,
   and swash already gives outlines. The generator follows msdfgen's published algorithms
   (simple edge colouring with a fixed seed, pseudo-distances, the legacy clash pass) written
   from the descriptions. The alpha channel's true distance is what soft shadows read, and is
