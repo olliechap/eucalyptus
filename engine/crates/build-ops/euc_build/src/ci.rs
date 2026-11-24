@@ -157,8 +157,40 @@ pub struct CiStepResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CiReport {
     pub pipeline: String,
+    /// The main run's debug setting, as [`debug_setting`] words it (BUILD-20): a run with debug
+    /// info off can pass where a debug-on build fails, so the report says which it was.
+    #[serde(default)]
+    pub debug: String,
     pub steps: Vec<CiStepResult>,
     pub ok: bool,
+}
+
+/// The crates whose behaviour depends on debug info or the binary's layout, which ci also tests
+/// with the profiles' own debug setting in a target directory of their own (BUILD-20).
+pub const DEBUG_SENSITIVE_CRATES: [&str; 5] = [
+    "euc_package",
+    "euc_diagnostics",
+    "euc_platform",
+    "euc_telemetry",
+    "euc_anticheat_integrity",
+];
+
+/// The environment variables that set the dev and test profiles' debug info.
+pub const DEBUG_VARS: [&str; 2] = ["CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"];
+
+/// The report header's debug line, from the values of [`DEBUG_VARS`] in the run's environment:
+/// `debug: CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`, with `unset` for one not set,
+/// or `debug: profile defaults` when neither is.
+pub fn debug_setting(dev: Option<&str>, test: Option<&str>) -> String {
+    if dev.is_none() && test.is_none() {
+        return "debug: profile defaults".to_string();
+    }
+    let [dev_var, test_var] = DEBUG_VARS;
+    format!(
+        "debug: {dev_var}={} {test_var}={}",
+        dev.unwrap_or("unset"),
+        test.unwrap_or("unset")
+    )
 }
 
 impl CiReport {
@@ -274,6 +306,7 @@ pub fn run_pipeline(
     }
     CiReport {
         pipeline: pipeline.id.clone(),
+        debug: String::new(),
         steps,
         ok,
     }
@@ -380,6 +413,33 @@ pub fn affected_crates(members: &[Member], changed: &[String]) -> Option<BTreeSe
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_debug_line_names_the_main_runs_setting() {
+        assert_eq!(debug_setting(None, None), "debug: profile defaults");
+        assert_eq!(
+            debug_setting(Some("0"), Some("0")),
+            "debug: CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0"
+        );
+        assert_eq!(
+            debug_setting(Some("line-tables-only"), None),
+            "debug: CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_TEST_DEBUG=unset"
+        );
+    }
+
+    #[test]
+    fn the_debug_sensitive_crates_are_the_build_specs() {
+        assert_eq!(
+            DEBUG_SENSITIVE_CRATES,
+            [
+                "euc_package",
+                "euc_diagnostics",
+                "euc_platform",
+                "euc_telemetry",
+                "euc_anticheat_integrity"
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -594,6 +654,7 @@ mod tests {
                 "clippy gameplay world saves",
                 "build the session child",
                 "test",
+                "test with debug info",
                 "clippy memory without leak sampling",
                 "test transport without tools",
                 "test 2d client",
@@ -617,6 +678,32 @@ mod tests {
             ]
         );
         assert!(pipeline.steps.iter().any(|s| s.affected));
+        // BUILD-20: the debug-info step runs xtask's, after the main tests.
+        let debug = pipeline
+            .steps
+            .iter()
+            .find(|s| s.name == "test with debug info")
+            .unwrap();
+        assert_eq!(debug.step, CiStep::Xtask(vec!["debug-test".to_string()]));
+    }
+
+    #[test]
+    fn the_report_carries_the_debug_line() {
+        let pipeline =
+            CiPipeline::from_ron(r#"(id: "p", steps: [(name: "a", step: Cargo([]))])"#).unwrap();
+        let mut report = run_pipeline(&pipeline, &mut |_| StepOutcome::passed(1));
+        report.debug = debug_setting(Some("0"), Some("0"));
+        let json = report.to_json();
+        assert!(
+            json.contains(
+                r#""debug": "debug: CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0""#
+            ),
+            "{json}"
+        );
+        // An older report without the line still reads.
+        let old: CiReport =
+            serde_json::from_str(r#"{"pipeline": "p", "steps": [], "ok": true}"#).unwrap();
+        assert_eq!(old.debug, "");
     }
 
     fn member(name: &str, deps: &[&str]) -> Member {

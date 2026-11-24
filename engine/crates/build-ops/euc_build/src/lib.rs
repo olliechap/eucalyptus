@@ -11,9 +11,9 @@ pub mod hot;
 mod profile;
 
 pub use ci::{
-    affected_crates, install_hint, run_pipeline, tool_floor, tool_missing, CiPipeline, CiReport,
-    CiSettings, CiStep, CiStepResult, Member, PipelineStep, StepOutcome, StepStatus, NIGHTLY,
-    PRE_MERGE, REPORT_PATH,
+    affected_crates, debug_setting, install_hint, run_pipeline, tool_floor, tool_missing,
+    CiPipeline, CiReport, CiSettings, CiStep, CiStepResult, Member, PipelineStep, StepOutcome,
+    StepStatus, DEBUG_SENSITIVE_CRATES, DEBUG_VARS, NIGHTLY, PRE_MERGE, REPORT_PATH,
 };
 pub use profile::{
     BuildHost, BuildProfile, BuildSettings, CargoPlan, DebugInfo, Lto, OptLevel, ProfileSide,

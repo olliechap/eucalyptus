@@ -1,0 +1,13 @@
+// Every file under engine/content/ and where it came from (BUILD-26). `xtask check-deps` fails a
+// file here that no entry lists with its origin, and an entry that matches nothing. A path ending
+// in `/` covers the folder under it. Engine content is samples and defaults the engine's own
+// tests and tools use; a game's content lives in the game's repository (docs/games.md).
+(
+    files: [
+        (path: "fonts/Ubuntu-Light.ttf", origin: "Ubuntu font family (Dalton Maag for Canonical), Ubuntu Font Licence 1.0; the licence is fonts/UFL.txt"),
+        (path: "fonts/UFL.txt", origin: "The Ubuntu Font Licence 1.0 text, shipped beside the font it covers"),
+        (path: "meshes/box.gltf", origin: "Engine sample box, written for the engine, CC0-1.0"),
+        (path: "graphs/locomotion.magraph", origin: "Sample animation graph written for the engine's animation tests, MIT OR Apache-2.0"),
+        (path: "world/sample/", origin: "Sample world cells and actors written for the engine's world tests, MIT OR Apache-2.0"),
+    ],
+)
