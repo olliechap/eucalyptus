@@ -1085,7 +1085,7 @@ fn forward_light_composes_with_the_particle_forward_template() {
         BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, ColorTarget, Device, Format,
         GraphicsPipelineDesc, PipelineDesc, PipelineStatus, ShaderLibrary, ShaderStages,
     };
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let r = euc_renderer::Renderer::new(&device, euc_renderer::RendererDesc::default())

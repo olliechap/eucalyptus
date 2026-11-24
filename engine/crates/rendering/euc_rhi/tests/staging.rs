@@ -17,14 +17,9 @@ fn device_on(backing: StagingBacking, frames: u8) -> Option<Device> {
         },
         ..DeviceDesc::default()
     };
-    match Device::headless_with(&desc) {
-        Ok(device) => {
-            assert_eq!(device.staging().backing(), backing);
-            Some(device)
-        }
-        Err(RhiError::NoAdapter) => None,
-        Err(err) => panic!("device: {err}"),
-    }
+    let device = Device::for_test(Device::headless_with(&desc))?;
+    assert_eq!(device.staging().backing(), backing);
+    Some(device)
 }
 
 /// Runs `body` on a device of each backing.

@@ -187,7 +187,7 @@ impl Rig {
         materials: bool,
         writer: Option<Box<dyn RenderFeature>>,
     ) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let mut env = EnvironmentFeature::new();
         let mut runtime = None;

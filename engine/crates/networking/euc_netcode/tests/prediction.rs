@@ -1628,6 +1628,8 @@ fn resim_window_smoke() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_resim_window() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (mut s, from) = resim_scene();
     let c = &mut s.clients[0];
     euc_verify_harness::bench::measure("euc_netcode::bench_resim_window", || {

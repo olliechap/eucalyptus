@@ -98,6 +98,8 @@ fn moves(q: &SceneQuery, from: WorldPos, step: Vec3) {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_move_and_slide_open_field() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let w = world();
     let q = w.query();
     both("bench_move_and_slide_open_field", || {
@@ -108,6 +110,8 @@ fn bench_move_and_slide_open_field() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_move_and_slide_along_a_wall() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut w = world();
     wall(&mut w, 0.37);
     let q = w.query();
@@ -119,6 +123,8 @@ fn bench_move_and_slide_along_a_wall() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_move_and_slide_pinch() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut w = world();
     wall(&mut w, 0.35);
     character(&mut w, -0.6, 0.0);
@@ -131,6 +137,8 @@ fn bench_move_and_slide_pinch() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_move_and_slide_crowd_16() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut w = world();
     let mut at = Vec::new();
     for i in 0..4 {
@@ -216,6 +224,8 @@ fn against_phys24(name: &str, mut body: impl FnMut()) {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_move_and_slide_on_a_trimesh_floor() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let w = trimesh_world(None);
     let q = w.query();
     against_phys24("bench_move_and_slide_on_a_trimesh_floor", || {
@@ -226,6 +236,8 @@ fn bench_move_and_slide_on_a_trimesh_floor() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_move_and_slide_along_a_trimesh_wall() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let w = trimesh_world(Some(0.37));
     let q = w.query();
     against_phys24("bench_move_and_slide_along_a_trimesh_wall", || {

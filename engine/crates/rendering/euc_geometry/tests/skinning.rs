@@ -262,7 +262,7 @@ struct Setup {
 /// A renderer with the skinning feature, and one bar instance it skins (also drawn by the
 /// renderer's own vertex-skinned bin).
 fn setup(reference: Option<Arc<Mutex<ReferenceState>>>) -> Option<Setup> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
     let feature = SkinningFeature::default();
     let skinning = feature.skinning();

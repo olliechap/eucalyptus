@@ -2005,6 +2005,8 @@ mod tests {
     #[test]
     #[ignore = "a benchmark"]
     fn bench_io_thread_drop_path() {
+        // Alone in this process for the whole bench (VER-26).
+        let _alone = euc_verify_harness::bench::exclusive();
         const N: usize = 1 << 20;
         let ns = |start: Instant, n: usize| start.elapsed().as_nanos() as f64 / n as f64;
         // Receive.

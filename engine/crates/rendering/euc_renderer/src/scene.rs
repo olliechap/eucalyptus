@@ -1909,7 +1909,7 @@ mod tests {
     }
 
     fn scene() -> Option<(Device, GpuScene, GeometryId)> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut scene = GpuScene::new(&device, 4096).ok()?;
         let mesh = scene
             .meshes_mut()

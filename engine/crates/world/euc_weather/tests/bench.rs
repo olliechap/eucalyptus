@@ -150,6 +150,8 @@ fn the_bench_fixtures_do_their_work() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_celestial() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     // One tick: the clock moves on and the sky is worked out for it.
     let settings = CelestialSettings::new(-33.9, 151.2);
     let mut clock = euc_weather::WorldClock::at(0, 120, 6.0);
@@ -171,6 +173,8 @@ fn bench_celestial() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_fronts() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     // One tick of a grid with the most fronts, at the default time scale (two game seconds a
     // tick): the fronts move, and now and then a region's decision falls due, as in a game
     // (about one tick in thirty; the count is printed).
@@ -196,6 +200,8 @@ fn bench_fronts() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_regions() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     // The worst tick: every one of the 256 regions takes its decision in the same update,
     // where the clock would slice them across the bucket. Each sample is one such update on a
     // fresh copy of the started grid, scaled to 256 decisions (a region whose dwell is short
@@ -220,6 +226,8 @@ fn bench_regions() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_wind_one() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     // One query is too short to time: time the batch's queries one at a time and record one.
     let (wind, t) = following_wind();
     let queries = wind_queries(t);
@@ -239,6 +247,8 @@ fn bench_wind_one() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_wind_batch() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let (wind, t) = following_wind();
     let queries = wind_queries(t);
     let mut out = vec![WindSample::default(); BATCH];
@@ -250,6 +260,8 @@ fn bench_wind_batch() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_wetness() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     // The tick in which the coarse surface integrates (once a game second): every region one
     // step. The budget names the P5 clipmap, which is not built; this times today's work.
     let (surface, grid) = wetness();

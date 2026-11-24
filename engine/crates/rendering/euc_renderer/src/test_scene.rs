@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn shared_scene_is_deterministic() {
-        let Ok(device) = Device::headless() else {
+        let Some(device) = Device::headless_for_test() else {
             return;
         };
         let build = || {

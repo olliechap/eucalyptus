@@ -1234,6 +1234,8 @@ mod tests {
     #[test]
     #[ignore = "measurement: prints LGT-18's band for NEAR_PLANE_BAND"]
     fn measure_disc_near_plane_band() {
+        // Alone in this process for the whole bench (VER-26).
+        let _alone = euc_verify_harness::bench::exclusive();
         for offset in [0.0f32, 1e-6, 3e-6, 1e-5, 3e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2] {
             let (worst, bad) = near_plane_band(offset);
             println!("offset {offset:e}: max |f32 - f64| {worst:.4e}, non-finite {bad}");

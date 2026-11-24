@@ -248,6 +248,8 @@ impl Live {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_server_tick_150() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut f = Fixture::new(4096);
     let mut live = Live::new();
     for _ in 0..400 {
@@ -675,6 +677,8 @@ mod udp {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_server_tick_150_udp() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut f = Fixture::new(4096);
     let Some(mut net) = udp::Net::new() else {
         return;
@@ -985,11 +989,15 @@ fn bench_motion(players: usize, budget_ms: f64, row: &str) {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_ac_16() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     bench_motion(16, 0.15, "bench_ac_16");
 }
 
 #[test]
 #[ignore = "a benchmark"]
 fn bench_ac_150x60() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     bench_motion(150, 0.50, "bench_ac_150x60");
 }

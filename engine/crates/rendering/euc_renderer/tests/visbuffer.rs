@@ -209,7 +209,7 @@ fn half(bits: u16) -> f32 {
 
 #[test]
 fn visbuffer_matches_the_deferred_raster_on_the_shared_scene() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     if !device.caps().gpu_driven() {
@@ -231,7 +231,7 @@ fn visbuffer_matches_the_deferred_raster_on_the_shared_scene() {
 
 #[test]
 fn a_removed_material_leaves_the_other_bins_in_place() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     if !device.caps().gpu_driven() {
@@ -246,7 +246,7 @@ fn a_removed_material_leaves_the_other_bins_in_place() {
 
 #[test]
 fn visbuffer_classifies_the_ids_another_feature_produces() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     if !device.caps().gpu_driven() {
@@ -273,7 +273,7 @@ fn visbuffer_classifies_the_ids_another_feature_produces() {
 
 #[test]
 fn a_feature_that_declares_the_ids_but_makes_none_leaves_the_raster_on() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     if !device.caps().gpu_driven() {
@@ -294,7 +294,7 @@ fn a_feature_that_declares_the_ids_but_makes_none_leaves_the_raster_on() {
 
 #[test]
 fn two_sided_default_materials_draw_both_faces() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     if !device.caps().gpu_driven() {
@@ -557,7 +557,7 @@ fn words(bytes: &[u8]) -> Vec<u32> {
 
 #[test]
 fn sixty_four_materials_bin_like_the_cpu_twin() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     if !device.caps().gpu_driven() {

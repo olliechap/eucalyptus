@@ -142,7 +142,9 @@ fn crowd_skinning(device: &Device, frames: usize) -> Vec<f64> {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_crowd_skinning() {
-    let Ok(device) = Device::headless() else {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
+    let Some(device) = Device::headless_for_test() else {
         println!("euc_geometry::bench_crowd_skinning: not measured: no GPU adapter");
         return;
     };
@@ -158,7 +160,7 @@ fn bench_crowd_skinning() {
 fn the_crowd_skins_headless() {
     // Any adapter, software ones included, skins the crowd; only the budget row needs real
     // hardware.
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let samples = crowd_skinning(&device, 2);
@@ -274,8 +276,10 @@ fn geometry_cpu(device: &Device, frames: usize) -> Vec<f64> {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_geometry_cpu() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     // CPU time: any adapter that runs the `visbuffer` pipeline measures it.
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         println!("euc_geometry::bench_geometry_cpu: not measured: no GPU adapter");
         return;
     };
@@ -376,7 +380,9 @@ fn forest_cull(device: &Device, trees: usize, frames: usize) -> Vec<f64> {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_forest() {
-    let Ok(device) = Device::headless() else {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
+    let Some(device) = Device::headless_for_test() else {
         println!("euc_geometry::bench_forest: not measured: no GPU adapter");
         return;
     };
@@ -395,7 +401,7 @@ fn bench_forest() {
 #[test]
 fn the_forest_batches_headless() {
     // Any adapter culls and batches a forest; 40,000 trees keep it quick on a software one.
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     if !device.caps().gpu_driven() {

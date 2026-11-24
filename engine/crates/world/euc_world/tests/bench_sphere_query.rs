@@ -104,6 +104,8 @@ fn the_bench_city_is_dense() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_sphere_query() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let index = city();
     let centres = centres();
     let mut out = Vec::with_capacity(1_024);

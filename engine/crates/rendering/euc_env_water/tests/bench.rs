@@ -112,6 +112,8 @@ fn the_bench_fixtures_do_their_work() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_water_sample() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let world = world();
     let points = points(SAMPLES);
     let mut tick = 0;
@@ -133,6 +135,8 @@ fn bench_water_sample() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_water_batch() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let world = world();
     let hull = hull();
     let mut out = vec![None; BATCH];

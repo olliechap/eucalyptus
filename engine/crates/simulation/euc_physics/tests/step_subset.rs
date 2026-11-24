@@ -841,6 +841,8 @@ fn subset_runs_are_deterministic_across_runs_and_workers() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_step_subset() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let jobs = JobSystem::new(0);
     let mut world = PhysicsWorld::new(PhysicsWorldDesc {
         deterministic: true,
@@ -897,6 +899,8 @@ fn bench_step_subset() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_step_subset_quiet() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let jobs = JobSystem::new(0);
     let mut world = PhysicsWorld::new(PhysicsWorldDesc {
         deterministic: true,

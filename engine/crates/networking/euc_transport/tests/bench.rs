@@ -49,6 +49,8 @@ const VALUES: usize = 125_000;
 #[test]
 #[ignore = "a benchmark"]
 fn bench_bitpack() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut rng = Rng::stream(1, StreamId::from_name("bench_bitpack"));
     let mut v = || rng.range_u32(0..1024) as u16;
     let values: Vec<Packed> = (0..VALUES)
@@ -91,6 +93,8 @@ fn bench_bitpack() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_load_16x60() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     const CLIENTS: usize = 16;
     const WARM_UP: usize = 120;
     const MEASURED: usize = 600;
@@ -239,6 +243,8 @@ fn micros(samples: &[f64]) -> f64 {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_seal_send() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut w = MemWorld::new(1);
     let size = w.message_for_datagram();
     let body = vec![5u8; size];
@@ -291,6 +297,8 @@ fn bench_seal_send() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_recv_open() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut w = MemWorld::new(1);
     let size = w.message_for_datagram();
     let body = vec![6u8; size];
@@ -360,6 +368,8 @@ fn bench_recv_open() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_packet_key_alone() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     use chacha20poly1305::aead::inout::InOutBuf;
     use chacha20poly1305::{AeadInOut, ChaCha20Poly1305, KeyInit};
     const ROUNDS: usize = 200_000;
@@ -440,6 +450,8 @@ fn bench_packet_key_alone() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_load_16x60_sans_io() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     const CLIENTS: usize = 16;
     let mut w = MemWorld::new(CLIENTS);
     let up = [7u8; 800];
@@ -518,6 +530,8 @@ fn long_token(
 #[test]
 #[ignore = "a benchmark"]
 fn bench_full_inbox_150_udp() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     const CLIENTS: usize = 150;
     const PER_TICK: usize = 33;
     const TICK_US: u64 = 16_667;

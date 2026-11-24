@@ -411,10 +411,9 @@ fn gpu_resources_build_raster_pipelines() {
 
 #[test]
 fn gpu_resources_open_headless() {
-    match GpuResources::headless() {
-        Ok(resources) => assert!(!resources.device().is_lost()),
-        Err(RhiError::NoAdapter) => {}
-        Err(err) => panic!("{err}"),
+    if let Some(device) = Device::headless_for_test() {
+        let resources = GpuResources::new(device);
+        assert!(!resources.device().is_lost());
     }
 }
 

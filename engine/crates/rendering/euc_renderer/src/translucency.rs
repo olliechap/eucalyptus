@@ -932,7 +932,7 @@ mod tests {
 
     /// Ids 0, 1, 2... from a scene, since ids have no public constructor.
     fn ids(n: usize) -> Option<Vec<InstanceId>> {
-        let device = euc_rhi::Device::headless().ok()?;
+        let device = euc_rhi::Device::headless_for_test()?;
         let mut scene = GpuScene::new(&device, 64).ok()?;
         let mesh = scene
             .meshes_mut()

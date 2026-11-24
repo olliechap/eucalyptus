@@ -1391,7 +1391,7 @@ mod tests {
     }
 
     fn device() -> Option<crate::Device> {
-        crate::Device::headless().ok()
+        crate::Device::headless_for_test()
     }
 
     /// MAT-15: shutting down with compiles queued joins the thread; the compile in flight

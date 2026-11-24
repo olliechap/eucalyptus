@@ -53,6 +53,14 @@
 
 **Done (soak desync by component and a dropped-fire fault, VER-13, review).** The net soak's desync row compares every replicated component of every held entity with the server's view (remote proxies at their state tick, predicted entities at the server's tick from the prediction history, predicted values within their tolerance), and two faults fail end to end: a corrupted `NetWeapon` on `desync` and a fire press the server drops on `unfired_shots`, naming the client.
 
+**Done (GPU tests cannot skip on a GPU machine, VER-21, review).** GPU tests get their device from `euc_rhi::Device::headless_for_test` (or `Device::for_test` for a device made their own way), which returns `None` to skip without an adapter, panics instead when `EUC_REQUIRE_GPU=1`, panics on any other device error, and prints the adapter's name, type, backend and driver once per test binary. `xtask ci` sets the variable for its steps when a Vulkan driver manifest is installed (Linux: `VK_DRIVER_FILES`, `VK_ICD_FILENAMES` or the loader's `icd.d` directories), unless the caller set it, and prints why.
+
+**Done (a seeded wave-order run in the determinism step, VER-24, review).** The determinism test compares the serial run a second time with a run on the parallel executor whose pool is `JobMode::Shuffle` with a fixed seed, so each wave's jobs start in an order that differs from the serial one and is the same on every machine; `xtask determinism` requires both comparisons to hold and prints both schedules. Systems in one wave that share state the schedule cannot see are caught by construction: `a_wave_order_dependence_fails_the_shuffled_run` fails the shuffled comparison on every run.
+
+**Done (explorer and session restore follow-ups, VER-25, review).** A dropped snapshot is found through an index, not a walk of the archive; the longest linger is past the longest stuck window; a linger of zero never lingers; a session restore that rewound the world counts as a restore even when its views cannot be read, and that read ends the run at the next step; a session run twice gives the same report.
+
+**Done (benchmarks time alone, VER-26, review).** Every `bench_*` and `measure_*` test holds `euc_verify_harness::bench::exclusive()`, a process-wide guard, for its whole body, so two benches in one binary never run at once and a bench's helper threads compete with no other bench; `record` panics without it. The assertions in bench files that read wall time are listed for VER-29.
+
 **Still to do.** No golden is approved yet, and no game has screenshot gates. A golden holds for one GPU class, so a CI runner of another class needs its own. The HUD in the bot observation, the RL, goal-driven, exploit-hunter and load bot kinds, the economy, memory and crash detectors, the net soak at 150 clients, fuzz and mutation workers, hidden variants, the CI step, a command to lift a quarantine, and goldens for the phase game once one exists.
 
 ## Purpose and scope

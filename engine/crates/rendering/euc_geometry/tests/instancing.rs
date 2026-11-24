@@ -23,7 +23,7 @@ fn at(x: f64, y: f64, z: f64) -> WorldPos {
 }
 
 fn renderer(culling: CullingFeature, max_instances: u32) -> Option<(Renderer, CullStatsReader)> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let desc = RendererDesc {
         settings: RendererSettings {
             max_instances,

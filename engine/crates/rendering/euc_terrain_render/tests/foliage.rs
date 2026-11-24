@@ -174,7 +174,7 @@ struct Rig {
 }
 
 fn rig(forest: &ForestDense, max_instances: u32) -> Option<Rig> {
-    let device = Device::headless().ok()?;
+    let device = Device::headless_for_test()?;
     let desc = RendererDesc {
         settings: RendererSettings {
             max_instances,
@@ -741,8 +741,10 @@ fn forest_dense_whole_world() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_forest_dense() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     const NAME: &str = "euc_terrain::bench_forest_dense";
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         println!("{NAME}: not measured: no GPU adapter");
         return;
     };

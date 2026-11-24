@@ -77,6 +77,8 @@ fn tail_us(bot: &mut dyn PlaytestBot) -> Vec<f64> {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_bot_act() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let budget_us = BotSettings::default().bot_act_budget_us as f64;
     let lap = BotScript {
         name: "lap".into(),

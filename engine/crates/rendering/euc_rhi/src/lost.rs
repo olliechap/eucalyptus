@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_driver_loss_and_a_caught_poll_panic_report_on_a_real_device() {
-        let Ok(device) = crate::Device::headless() else {
+        let Some(device) = crate::Device::headless_for_test() else {
             return;
         };
         device.submit_with("work", |encoder| encoder.breadcrumb("work"));
@@ -338,7 +338,7 @@ mod tests {
 
         // A poll that panics inside `wgpu` after its lost callback (a hal loss) becomes the
         // loss, on a fresh device.
-        let Ok(device) = crate::Device::headless() else {
+        let Some(device) = crate::Device::headless_for_test() else {
             return;
         };
         let loss = &device.shared.timeline.loss;

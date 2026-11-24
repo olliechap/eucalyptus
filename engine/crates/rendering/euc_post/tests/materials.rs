@@ -108,7 +108,7 @@ impl Rig {
     /// The material feature, post drawing materials when `materials` is set, and with
     /// `source` a known image in `scene.hdr`.
     fn new(source: bool, materials: bool) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let settings = MaterialSettings {
             param_buffer_mb: 16,

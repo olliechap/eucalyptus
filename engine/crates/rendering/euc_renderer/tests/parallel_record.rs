@@ -154,7 +154,7 @@ fn no_delay() -> Arc<dyn Fn(usize) -> Duration + Send + Sync> {
 
 #[test]
 fn parallel_record_matches_serial() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let jobs = JobSystem::new(3);
@@ -172,7 +172,7 @@ fn parallel_record_matches_serial() {
 
 #[test]
 fn record_order_is_graph_order() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let jobs = JobSystem::new(4);

@@ -29,6 +29,8 @@ fn city_day() -> Result<Vec<f64>, Unmeasurable> {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_city_day() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     if let Err(why) = city_day() {
         println!("euc_lighting::bench_city_day: not measured: {why}");
     }
@@ -79,6 +81,8 @@ fn city_night_rain() -> Result<Vec<f64>, Unmeasurable> {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_city_night_rain() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     if let Err(why) = city_night_rain() {
         println!("euc_lighting::bench_city_night_rain: not measured: {why}");
     }
@@ -116,6 +120,8 @@ fn city_night_rain_competitive() -> Result<Vec<f64>, Unmeasurable> {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_city_night_rain_competitive() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     if let Err(why) = city_night_rain_competitive() {
         println!("euc_lighting::bench_city_night_rain_competitive: not measured: {why}");
     }
@@ -165,6 +171,8 @@ fn city_night_signs() -> Result<Vec<f64>, Unmeasurable> {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_city_night_signs() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     if let Err(why) = city_night_signs() {
         println!("euc_lighting::bench_city_night_signs: not measured: {why}");
     }
@@ -201,7 +209,7 @@ fn benchmarks_skip_cleanly_without_hardware() {
 fn the_bench_scene_runs_headless() {
     // Any adapter, software ones included, renders the scene small; only the budget rows
     // need real hardware.
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let settings = LightingSettings::for_tier(QualityTier::Medium);
@@ -218,7 +226,7 @@ fn the_bench_scene_runs_headless() {
 
 #[test]
 fn the_wet_night_bench_scene_runs_headless() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let settings = LightingSettings::for_tier(QualityTier::High);
@@ -241,7 +249,7 @@ fn the_wet_night_bench_scene_runs_headless() {
 
 #[test]
 fn the_signs_bench_scene_runs_headless() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let settings = LightingSettings::for_tier(QualityTier::High);

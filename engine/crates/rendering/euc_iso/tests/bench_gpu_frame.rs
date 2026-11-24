@@ -62,13 +62,7 @@ fn proj() -> IsoProjection {
 }
 
 fn setup() -> Option<(Device, IsoGpu)> {
-    let device = match Device::headless() {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("euc_iso GPU bench skipped: no GPU adapter ({e})");
-            return None;
-        }
-    };
+    let device = Device::headless_for_test()?;
     let gpu = IsoGpu::new(&device).expect("pipeline");
     Some((device, gpu))
 }
@@ -99,6 +93,8 @@ fn the_bench_frame_draws() {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_iso_gpu_frame_500_prims() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let Some((device, gpu)) = setup() else {
         return;
     };

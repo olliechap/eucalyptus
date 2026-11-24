@@ -61,7 +61,7 @@ struct Rig {
 
 impl Rig {
     fn new(size: u32, sun: Vec3) -> Option<Self> {
-        let device = Device::headless().ok()?;
+        let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let feature = CharacterFeature::new();
         let characters = feature.characters();

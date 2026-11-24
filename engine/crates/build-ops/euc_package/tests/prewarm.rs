@@ -88,7 +88,7 @@ fn packed(dir: &std::path::Path) -> std::path::PathBuf {
 
 #[test]
 fn an_installed_package_warms_its_pipelines_once_per_driver() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let dir = temp("warm");
@@ -121,7 +121,7 @@ fn an_installed_package_warms_its_pipelines_once_per_driver() {
 
 #[test]
 fn a_game_run_from_cargo_has_no_package_to_warm() {
-    let Ok(device) = Device::headless() else {
+    let Some(device) = Device::headless_for_test() else {
         return;
     };
     let dir = temp("cargo");

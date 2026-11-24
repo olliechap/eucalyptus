@@ -648,6 +648,8 @@ fn install_refuses_a_world_with_no_physics_or_no_class() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_visibility_16() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut r = Rig::tuned(VisibilityTuning {
         hearing_m: 0.0,
         ..VisibilityTuning::default()
