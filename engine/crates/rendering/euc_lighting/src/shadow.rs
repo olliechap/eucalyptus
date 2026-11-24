@@ -307,6 +307,9 @@ pub fn switch_casters(
     (meshes, fading, impostors)
 }
 
+/// One caster group after the impostor switch: its meshes and its cross-fading meshes.
+pub type SwitchedGroup = (Vec<Caster>, Vec<Caster>);
+
 /// [`group_casters`]' groups through `switch` from a camera at `eye` (LGT-19): per group, its
 /// meshes and its cross-fading meshes; and every group's impostor casters, sorted by impostor.
 /// Group 0 (solid casters) takes the switch's band. Masked groups take the hard switch: the
@@ -316,7 +319,7 @@ pub fn switch_groups(
     groups: Vec<Vec<Caster>>,
     switch: &CasterSwitch,
     eye: Vec3,
-) -> (Vec<(Vec<Caster>, Vec<Caster>)>, Vec<ImpostorCaster>) {
+) -> (Vec<SwitchedGroup>, Vec<ImpostorCaster>) {
     let mut out = Vec::with_capacity(groups.len());
     let mut impostors = Vec::new();
     for (group, list) in groups.into_iter().enumerate() {

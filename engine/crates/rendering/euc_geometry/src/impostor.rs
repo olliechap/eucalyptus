@@ -369,8 +369,8 @@ impl CasterSwitch {
         let Some(&(at, kind)) = self.slots.get(slot as usize) else {
             return CasterForm::Mesh;
         };
-        // `!(>=)`, so a NaN distance keeps the mesh.
-        if kind == 0 || !(distance >= at) {
+        // A distance that is not a number keeps the mesh.
+        if kind == 0 || distance.is_nan() || distance < at {
             return CasterForm::Mesh;
         }
         let impostor = self.impostors[kind as usize - 1];
