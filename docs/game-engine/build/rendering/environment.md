@@ -43,12 +43,16 @@
 - Temporal clouds (ENV-16): with `r.env.cloud_temporal` one texel of each 4 × 4 block of the
   cloud image is marched a frame and the rest reprojected from a graph history pair through
   the camera's motion and the wind.
+- Smoke in the fog (ENV-18): with `r.env.fog_smoke` each view publishes the renderer's media
+  target (`media.target`, `media.grid`) on its froxel grid, cleared at `PreDepth`; VFX's
+  `FogMedium` emitters add their particles there at `MaterialResolve` and `env.fog_light` lights
+  the sum with the fog.
 - **Missing:** clouds in the sky capture and on forward surfaces (ENV-22), the cooked cloud
   noise (ENV-21), the flat cloud layer (ENV-23), fly-through (ENV-24), cloud goldens (ENV-25),
-  light pollution, VFX smoke in the fog (ENV-18), the height fog and aerial perspective on
+  light pollution, the height fog and aerial perspective on
   translucents, drawing water (ENV-07, ENV-08), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
-  Settings: 20 keys, 12 live.
+  Settings: 21 keys, 13 live.
 
 ## Work packages
 
@@ -1442,7 +1446,7 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-15, ENV-17 | todo |
+| P4 | M | ENV-15, ENV-17 | review |
 
 **Goal.** Particles' smoke becomes part of the fog: a smoke plume drifting through a sunlit
 courtyard catches light shafts, casts the sun's shadow onto the fog behind it, and dims the
@@ -1505,7 +1509,8 @@ impl MediaWrites {
     pub fn published(&self) -> bool;
     pub fn resolve(&self, ctx: &PassContext<'_>) -> Option<(Buffer, Buffer)>;
 }
-// shaders.rs: MEDIA_WGSL (media_froxel_point, media_slice_of, media_add)
+// shaders.rs: MEDIA_WGSL (media_frame, media_froxel_point, media_slice_of, media_index,
+// media_add)
 
 // euc_env_render::fog
 pub fn smoke_medium(words: [u32; 4]) -> (f32, [f32; 3]);
@@ -1556,6 +1561,93 @@ emitters. No crate edge, no change to the material accumulator. The competitive 
 bounds the summed extinction. Nothing in the simulation reads the fog.
 
 **Spec.** "Volumetric fog" (inject); Integration points (vfx).
+
+**Built (review).** As above. `euc_renderer`: `media.rs` (`MEDIA_GRID`, `MEDIA_TARGET`,
+`MEDIA_FIXED_PER_M`, `MEDIA_FROXEL_BYTES`, `MediaGrid` with `froxel_point`, `media_fixed`,
+`media_from_fixed`, `media_layout_entries`, `MediaWrites`) and `shaders::MEDIA_WGSL`.
+`euc_env_render`: `fog::smoke_medium` and `add_smoke`; the per-view target and grid, the clear
+pass `env.fog_smoke_clear` (`FOG_SMOKE_CLEAR_PASS`) and the light pass's binding 7 in
+`feature.rs` and `fog_gpu.rs`; `FogOutputs::smoke`; `r.env.fog_smoke` (live). `euc_vfx_graph`:
+`EmitterModule::FogMedium`, `EmitterMedium`, `CompiledEmitter::medium`,
+`MAX_FOG_MEDIUM_DENSITY`, the registry entry and the graph lowering both ways. `euc_vfx`:
+`fog_media.rs` (`FOG_MEDIA_PASS`, `FOG_MEDIA_MAX_FROXELS`, the kernel, `twin::ball`,
+`twin::splat`), `VfxWorld::particle_runs`, and the pass and its per-view buffers in
+`feature.rs`. With the setting off, nothing is made, imported or read and the fog uniform's
+smoke flag is 0, so `cs_fog_light` takes ENV-17's path; on with an empty target, the lit volume
+is the same bit for bit (`fog_smoke_off_is_unchanged`). ENV-05's, ENV-15's and ENV-17's GPU tests
+run with it on (the default) and pass unchanged.
+
+Provisional on: ENV-15 and ENV-17 (review); the VFX owner's review of the module and the writer.
+
+Choices:
+- **A contract in the renderer, not an edge between the two features.** The module spec's
+  `EnvironmentOutputs::media_density_target` would make VFX name the environment; the forward
+  fog (ENV-19) set the pattern instead: the renderer owns the names, the layout, the grid's
+  uniform and the WGSL, the environment publishes per view, VFX writes. Any feature can write
+  (a game's own volumetric effect, a future fluid sim), and neither crate gains an edge.
+- **Order by insertion point.** The graph orders passes at one insertion point by declaration,
+  so a writer at `Lighting` would run before or after `env.fog_light` depending on which feature
+  built first. The clear is at `PreDepth`, writers at `MaterialResolve` and the light pass at
+  `Lighting`, so the order holds whatever the registration order (the environment's test
+  registers its writer after the environment; VFX's registers its publisher before VFX).
+- **Writers read the target too** (`MediaWrites::declare` declares a read before its write).
+  They add with atomics, and the graph keeps a producer only for a pass that reads its
+  output: without the read, the publisher's clear was culled and the smoke built up frame on
+  frame.
+- **Its own target, not ENV-15's accumulator.** Many particles meet in a froxel, and WGSL has
+  only integer atomics, so the target is four `u32` a froxel in fixed point (1/65,536 per
+  metre); the accumulator stays packed halves written one volume a pass. 16 bytes a froxel,
+  as the accumulator: 15 MB at 1440p with 64 slices, made the first frame the setting is on.
+  Low turns it off.
+- **No emission.** Four words carry the extinction and the scattering colour; fire's glow in
+  the fog needs four more and waits for fire (VFX v2, P5).
+- **The writer samples where the fog samples**: `media_froxel_point` is the fog's
+  `fog_froxel_point_at` with the frame's jitter (published in the grid), so with temporal fog
+  (ENV-17) the smoke is supersampled as the fog is. A particle smaller than a froxel is caught
+  only when a sample point falls inside it; over the 16-frame jitter cycle the history
+  averages it to its share of the froxel. With temporal fog off, small particles flicker in
+  and out: the module owner may want a minimum footprint that keeps mass.
+- **The splat reads last frame's particles.** VFX steps at `Lighting` (it collides with this
+  frame's depth), after `MaterialResolve`, so the smoke in the fog trails the sprites by up to
+  a frame; the origin shift the coming step applies is added, so an origin shift moves nothing.
+- **One workgroup a particle slot**, its 64 invocations sharing the froxels of the ball's
+  box (from the box's corners, as `FroxelGrid::volume_range`). A particle reaching more than
+  65,536 froxels (a large puff within a metre or two of the camera) adds to the first 65,536 of
+  its box, its nearest slices. Dead slots return at once; the whole workgroup takes every
+  branch before the loop together.
+- **Density from the particle's alpha**, so `ColorOverLife` fades the smoke in the fog with
+  the sprite; the albedo is the module's, not the sprite's colour.
+- **Uniforms loaded once** (`media_frame()`) before any branch, so no uniform is read in a
+  branch a whole SIMD group may skip (GEOM-27's lavapipe bug).
+
+Tests: renderer unit (`the_grid_packs_its_words_or_nothing`, `fixed_point_rounds_and_saturates`);
+`euc_env_render` unit `smoke_adds_extinction_and_mixes_albedo` and GPU
+`smoke_in_the_target_is_lit_like_fog` (a stand-in writer's ball of smoke, every froxel within 1%
+of `lit_point` of `add_smoke` over three frames, and `MediaGrid::froxel_point` equal to
+`FroxelGrid::froxel_point`) and `fog_smoke_off_is_unchanged`; `euc_vfx_graph`
+`fog_medium_lowers_both_ways`; `euc_vfx` unit `jobs_follow_one_another_in_the_dispatch` and GPU
+`smoke_particles_fill_the_media_target` (24 still particles with alpha and size curves against
+`twin::splat` within 1% or 8 units, frames 2 and 3; empty before the first step) and
+`only_fog_medium_emitters_write_and_only_where_published`.
+
+Still open:
+- No test runs the environment and VFX together (no crate below the game links both); each is
+  held to the renderer's contract by a stand-in for the other.
+- Emission in the target, a minimum footprint for small particles, and splitting very near
+  particles over more than one workgroup.
+- The module spec's `EnvironmentOutputs::media_density_target` names a resource the
+  environment exposes; the renderer's contract replaces it. The module owner may update the
+  spec's API sketch (an Open section is not changed here).
+- Occluding smoke (VFX-11) can carry `FogMedium` too; its fairness floor is the composite's,
+  and the fog's competitive extinction cap still bounds what the medium adds.
+
+Person checks:
+- A real-GPU run: the writer's cost with a few thousand smoke particles near the camera, and the
+  fog budget (0.6 ms, hard 0.9 ms) with the clear and the extra load a froxel. Tests ran on
+  lavapipe only; no golden was added.
+- The VFX owner: the `FogMedium` module (its name, its fields, density from alpha) and the
+  writer in `euc_vfx`.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### ENV-19 Fog on translucent surfaces, water and particles
 
