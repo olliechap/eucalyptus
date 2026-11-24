@@ -9,7 +9,7 @@ use euc_rhi::{
     PrimitiveTopology, ShaderStages, Texture, VertexBufferLayout,
 };
 
-use euc_renderer::forward_light_layout_entries;
+use euc_renderer::{forward_fog_layout_entries, forward_light_layout_entries};
 
 use crate::compile::{CompiledGraph, LineOrigin, ShaderVariant};
 use crate::material::{ParticleBlend, ParticleLighting, ParticleOptions};
@@ -179,23 +179,23 @@ impl ParticleInputs {
     }
 }
 
-/// Group 2 of a particle (or forward) pipeline: binding 1 is the opaque scene depth. Binding 0
+/// Group 2 of a particle (or forward) pipeline: binding 1 is the opaque scene depth, bindings
+/// 10..=12 the renderer's fog (`euc_renderer::forward_fog_layout_entries`, ENV-19). Binding 0
 /// is left free for REND-07's visible list, and bindings 2..=9 for the renderer's forward
 /// lighting (`euc_renderer::forward_light_layout_entries`, LGT-14).
 pub fn particle_inputs_layout_desc() -> BindGroupLayoutDesc {
-    BindGroupLayoutDesc::new(
-        "materials.forward",
-        vec![BindGroupLayoutEntry::new(
-            1,
-            ShaderStages::VERTEX_FRAGMENT,
-            BindingType::DEPTH_2D,
-        )],
-    )
+    let mut entries = vec![BindGroupLayoutEntry::new(
+        1,
+        ShaderStages::VERTEX_FRAGMENT,
+        BindingType::DEPTH_2D,
+    )];
+    entries.extend(forward_fog_layout_entries(ShaderStages::VERTEX_FRAGMENT));
+    BindGroupLayoutDesc::new("materials.forward", entries)
 }
 
 /// `materials.forward_lit`, group 2 of a lit entry's pipelines: binding 1 the opaque scene
-/// depth, then the renderer's forward lighting at bindings 2..=9. Every binding is visible to
-/// both stages, so a per-pixel lit entry (VFX-17) binds the same layout.
+/// depth, then the renderer's forward lighting at bindings 2..=9 and its fog at 10..=12. Every
+/// binding is visible to both stages, so a per-pixel lit entry (VFX-17) binds the same layout.
 pub fn particle_lit_inputs_layout_desc() -> BindGroupLayoutDesc {
     let mut entries = vec![BindGroupLayoutEntry::new(
         1,
@@ -203,21 +203,25 @@ pub fn particle_lit_inputs_layout_desc() -> BindGroupLayoutDesc {
         BindingType::DEPTH_2D,
     )];
     entries.extend(forward_light_layout_entries(ShaderStages::VERTEX_FRAGMENT));
+    entries.extend(forward_fog_layout_entries(ShaderStages::VERTEX_FRAGMENT));
     BindGroupLayoutDesc::new("materials.forward_lit", entries)
 }
 
 /// Group 2 for a lit entry's pipeline: binding 1 = the opaque scene depth, then `forward`
-/// (bindings 2..=9, from `euc_renderer::ForwardLightReads::entries`).
+/// (bindings 2..=9, from `euc_renderer::ForwardLightReads::entries`) and `fog` (10..=12, from
+/// `euc_renderer::ForwardFogReads::entries`).
 pub fn particle_lit_inputs_group(
     layout: BindGroupLayout,
     scene_depth: Texture,
     forward: Vec<BindGroupEntry>,
+    fog: Vec<BindGroupEntry>,
 ) -> BindGroupDesc {
     let mut entries = vec![BindGroupEntry {
         binding: 1,
         resource: BindingResource::Texture(scene_depth),
     }];
     entries.extend(forward);
+    entries.extend(fog);
     BindGroupDesc {
         label: "materials.forward_lit".into(),
         layout,
@@ -225,15 +229,22 @@ pub fn particle_lit_inputs_group(
     }
 }
 
-/// Group 2 for a particle (or forward) pipeline: binding 1 = the opaque scene depth.
-pub fn particle_inputs_group(layout: BindGroupLayout, scene_depth: Texture) -> BindGroupDesc {
+/// Group 2 for a particle (or forward) pipeline: binding 1 = the opaque scene depth, then
+/// `fog` (bindings 10..=12, from `euc_renderer::ForwardFogReads::entries`).
+pub fn particle_inputs_group(
+    layout: BindGroupLayout,
+    scene_depth: Texture,
+    fog: Vec<BindGroupEntry>,
+) -> BindGroupDesc {
+    let mut entries = vec![BindGroupEntry {
+        binding: 1,
+        resource: BindingResource::Texture(scene_depth),
+    }];
+    entries.extend(fog);
     BindGroupDesc {
         label: "materials.forward".into(),
         layout,
-        entries: vec![BindGroupEntry {
-            binding: 1,
-            resource: BindingResource::Texture(scene_depth),
-        }],
+        entries,
     }
 }
 

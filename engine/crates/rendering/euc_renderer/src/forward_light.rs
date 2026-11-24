@@ -5,18 +5,24 @@
 //! below; anything not published is bound from the GPU scene's fallbacks
 //! ([`crate::GpuScene::forward_bindings`]), which shade as v1 does. No feature names another.
 //!
-//! The volume part (LGT-16) sits at bindings 13..=15, beside the lighting part: a lighting
-//! feature publishes a coarse lighting volume under [`FORWARD_VOLUME`] and
-//! [`FORWARD_LIGHTING_VOLUME`], and a forward pass that declares [`ForwardVolumeReads`] and calls
-//! `fwd_volume_irradiance` ([`crate::shaders::FORWARD_VOLUME_WGSL`]) is lit in O(1) a point,
-//! whatever the number of lights.
+//! The fog part (ENV-19) sits at bindings 10..=12, beside the lighting part and separate from
+//! it: an environment feature publishes its integrated fog volume under [`FORWARD_FOG_VOLUME`]
+//! and [`FORWARD_FOG`], and a forward pass that declares [`ForwardFogReads`] and calls
+//! `fwd_fog_apply` ([`crate::shaders::FORWARD_FOG_WGSL`]) takes the fog between the eye and its
+//! surface. The fog's own light pass reads the lighting part only.
+//!
+//! The volume part (LGT-16) sits at bindings 13..=15, after the fog part: a lighting feature
+//! publishes a coarse lighting volume under [`FORWARD_VOLUME`] and [`FORWARD_LIGHTING_VOLUME`],
+//! and a forward pass that declares [`ForwardVolumeReads`] and calls `fwd_volume_irradiance`
+//! ([`crate::shaders::FORWARD_VOLUME_WGSL`]) is lit in O(1) a point, whatever the number of
+//! lights.
 
 use euc_math::{Mat4, Vec3};
 use euc_rhi::{
     AddressMode, BindGroupEntry, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
     BufferDesc, BufferUsage, CompareFunction, Device, FilterMode, Format, SampleKind, Sampler,
-    SamplerDesc, SamplerKind, ShaderStages, TextureDesc, TextureUsage, TextureView,
-    TextureViewDesc, ViewDimension,
+    SamplerDesc, SamplerKind, ShaderStages, Texture, TextureDesc, TextureDimension, TextureRegion,
+    TextureUsage, TextureView, TextureViewDesc, ViewDimension,
 };
 
 use crate::graph::{BufferRead, GraphBuffer, GraphTexture, PassBuilder, PassContext, TextureRead};
@@ -118,6 +124,49 @@ pub const FORWARD_KIND_TRIANGLE: u32 = 4;
 pub const FORWARD_AREA_TWO_SIDED: u32 = 1;
 /// Most cascades packed.
 pub const MAX_FORWARD_CASCADES: usize = 4;
+
+/// Graph names an environment feature imports per view for the fog part (ENV-19; one
+/// publisher per view). Uniform, [`ForwardFog::BYTES`].
+pub const FORWARD_FOG: &str = "forward.fog";
+/// 3D `Rgba16Float`, one texel a froxel of [`ForwardFog`]'s grid: the in-scattered light (rgb)
+/// and the transmittance (a) from the eye to the far side of the froxel's slice. Sampled with
+/// a linear filter.
+pub const FORWARD_FOG_VOLUME: &str = "forward.fog_volume";
+
+/// The grid of a view's integrated fog volume: `dims[0]` × `dims[1]` tiles of `tile_px`
+/// render pixels, `dims[2]` slices spaced on the square of the view depth to `far_m` (slice
+/// coordinate `s = dims[2]·√(depth / far_m)`). `Default` (all zero) is no fog.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ForwardFog {
+    pub dims: [u32; 3],
+    pub tile_px: u32,
+    pub far_m: f32,
+}
+
+impl ForwardFog {
+    pub const BYTES: u64 = 32;
+
+    /// The uniform block `FORWARD_FOG_WGSL` reads: `grid` (the dims, the tile size), then
+    /// `params` (the far distance). Zero when any dimension, the tile or the distance is.
+    pub fn to_bytes(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        let live = self.dims.iter().all(|d| *d > 0) && self.tile_px > 0 && self.far_m > 0.0;
+        if !live {
+            return out;
+        }
+        let words = [
+            self.dims[0],
+            self.dims[1],
+            self.dims[2],
+            self.tile_px,
+            self.far_m.to_bits(),
+        ];
+        for (chunk, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            chunk.copy_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+}
 
 /// Graph names a lighting feature imports per view for the volume part (LGT-16; one publisher
 /// per view). Uniform, [`ForwardVolume::BYTES`].
@@ -412,9 +461,9 @@ const DEPTH_2D_ARRAY: BindingType = BindingType::SampledTexture {
 /// 2 ForwardLight (uniform), 3 ForwardViewLight (uniform), 4 lights, 5 froxel grid,
 /// 6 froxel lights, 7 probes (storage, read), 8 cascades (depth, 2D array),
 /// 9 shadow sampler (comparison). Bindings 0 and 1 are the pipeline's own (the translucent
-/// list; materials' scene depth); 13..=15 are the lighting volume
-/// ([`forward_volume_layout_entries`], LGT-16); the rest of 10 and up are reserved (local
-/// shadows or VSM, fog, captures).
+/// list; materials' scene depth); 10..=12 are the fog ([`forward_fog_layout_entries`]),
+/// 13..=15 the lighting volume ([`forward_volume_layout_entries`]); 16 and up are reserved
+/// (local shadows or VSM, captures).
 pub fn forward_light_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLayoutEntry> {
     let entry = |binding, ty| BindGroupLayoutEntry::new(binding, visibility, ty);
     vec![
@@ -429,6 +478,25 @@ pub fn forward_light_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLa
     ]
 }
 
+/// The volume binding's type: a filterable float 3D texture.
+const FLOAT_3D: BindingType = BindingType::SampledTexture {
+    sample: SampleKind::Float { filterable: true },
+    dimension: ViewDimension::D3,
+    multisampled: false,
+};
+
+/// Group 2 bindings 10..=12 of a forward pipeline that takes the fog (ENV-19), visible to
+/// `visibility`: 10 ForwardFog (uniform), 11 the integrated volume (3D float), 12 a linear,
+/// clamping sampler (the renderer's).
+pub fn forward_fog_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLayoutEntry> {
+    let entry = |binding, ty| BindGroupLayoutEntry::new(binding, visibility, ty);
+    vec![
+        entry(10, BindingType::UniformBuffer),
+        entry(11, FLOAT_3D),
+        entry(12, BindingType::Sampler(SamplerKind::Filtering)),
+    ]
+}
+
 /// The volume binding's type: a filterable float 2D array.
 const FLOAT_2D_ARRAY: BindingType = BindingType::SampledTexture {
     sample: SampleKind::Float { filterable: true },
@@ -437,8 +505,8 @@ const FLOAT_2D_ARRAY: BindingType = BindingType::SampledTexture {
 };
 
 /// Group 2 bindings 13..=15 of a forward pipeline that reads the lighting volume (LGT-16),
-/// visible to `visibility`: 13 ForwardVolume (uniform), 14 the volume (float, 2D array), 15 a
-/// linear, clamping sampler (the renderer's). It also needs bindings 2..=9
+/// visible to `visibility`: 13 ForwardVolume (uniform), 14 the volume (float, 2D array), 15 the
+/// renderer's linear, clamping sampler (the one the fog part binds at 12). It also needs bindings 2..=9
 /// ([`forward_light_layout_entries`]): the volume's reader takes the directional lights from
 /// them, and their ambient where nothing is published.
 pub fn forward_volume_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLayoutEntry> {
@@ -468,12 +536,18 @@ pub struct ForwardBindings {
     /// Binding 9, always the renderer's: a linear `GreaterEqual` comparison sampler for
     /// reverse-Z shadow maps.
     pub shadow_sampler: Sampler,
+    /// Fallbacks for 10 and 11: a zero ForwardFog (32 bytes; no fog) and a 1³ `Rgba16Float`
+    /// volume of (0, 0, 0, 1).
+    pub fog: Buffer,
+    pub fog_volume: Texture,
+    /// Binding 12, always the renderer's: linear, clamped to the edge. The environment's opaque
+    /// composite samples its volume with it too.
+    pub fog_sampler: Sampler,
     /// Fallbacks for 13 and 14 (LGT-16): a zero ForwardVolume (32 bytes; no volume) and a
-    /// 4 × 1, two-layer `Rgba16Float` texture of zeros as an explicit D2Array view.
+    /// 4 × 1, two-layer `Rgba16Float` texture of zeros as an explicit D2Array view. Binding 15
+    /// is [`Self::fog_sampler`].
     pub volume: Buffer,
     pub volume_texture: TextureView,
-    /// Binding 15, always the renderer's: linear, clamped to the edge.
-    pub volume_sampler: Sampler,
 }
 
 impl ForwardBindings {
@@ -515,6 +589,23 @@ impl ForwardBindings {
             anisotropy: 1,
             compare: Some(CompareFunction::GreaterEqual),
         })?;
+        let mut volume = TextureDesc::d2(
+            "renderer.forward.fog_volume",
+            1,
+            1,
+            Format::Rgba16Float,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
+        );
+        volume.dimension = TextureDimension::D3;
+        let fog_volume = device.create_texture(&volume)?;
+        // (0, 0, 0, 1) as halves: no light, all of it through.
+        let one = 0x3c00u16.to_le_bytes();
+        device.write_texture(
+            fog_volume,
+            &TextureRegion::full(1, 1),
+            &[0, 0, 0, 0, 0, 0, one[0], one[1]],
+            None,
+        )?;
         let volume_texture = device.create_texture(
             &TextureDesc::d2(
                 "renderer.forward.lighting_volume",
@@ -532,8 +623,8 @@ impl ForwardBindings {
                 ..TextureViewDesc::default()
             },
         )?;
-        let volume_sampler = device.create_sampler(&SamplerDesc {
-            label: "renderer.forward.volume".into(),
+        let fog_sampler = device.create_sampler(&SamplerDesc {
+            label: "renderer.forward.fog".into(),
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
             mip_filter: FilterMode::Nearest,
@@ -554,13 +645,19 @@ impl ForwardBindings {
             probes: zeros("renderer.forward.probes", 144, storage)?,
             cascades,
             shadow_sampler,
+            fog: zeros(
+                "renderer.forward.fog",
+                ForwardFog::BYTES,
+                BufferUsage::UNIFORM,
+            )?,
+            fog_volume,
+            fog_sampler,
             volume: zeros(
                 "renderer.forward.volume",
                 ForwardVolume::BYTES,
                 BufferUsage::UNIFORM,
             )?,
             volume_texture,
-            volume_sampler,
         })
     }
 }
@@ -651,6 +748,62 @@ impl ForwardLightReads {
     }
 }
 
+/// A forward pass's reads of its view's published fog (ENV-19). Declared in setup, resolved
+/// in the executor.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ForwardFogReads {
+    fog: Option<GraphBuffer>,
+    volume: Option<GraphTexture>,
+}
+
+impl ForwardFogReads {
+    /// Declares a read of [`FORWARD_FOG`] (`BufferRead::Uniform`) and [`FORWARD_FOG_VOLUME`]
+    /// (`TextureRead::Sampled`) when the pass's view has both; otherwise neither.
+    pub fn declare(pass: &mut PassBuilder<'_>) -> Self {
+        let (Some(fog), Some(volume)) =
+            (pass.buffer(FORWARD_FOG), pass.texture(FORWARD_FOG_VOLUME))
+        else {
+            return Self::default();
+        };
+        Self {
+            fog: Some(pass.read_buffer(fog, BufferRead::Uniform)),
+            volume: Some(pass.read_texture(volume, TextureRead::Sampled)),
+        }
+    }
+
+    /// The view has fog published for it.
+    pub fn published(&self) -> bool {
+        self.fog.is_some()
+    }
+
+    /// Entries for bindings 10..=12: the published fog, else the fallbacks (no fog).
+    pub fn entries(
+        &self,
+        ctx: &PassContext<'_>,
+        bindings: &ForwardBindings,
+    ) -> Vec<BindGroupEntry> {
+        let published = self
+            .fog
+            .and_then(|b| ctx.buffer(b))
+            .zip(self.volume.and_then(|t| ctx.texture(t)));
+        let (fog, volume) = published.unwrap_or((bindings.fog, bindings.fog_volume));
+        vec![
+            BindGroupEntry {
+                binding: 10,
+                resource: BindingResource::buffer(fog),
+            },
+            BindGroupEntry {
+                binding: 11,
+                resource: BindingResource::Texture(volume),
+            },
+            BindGroupEntry {
+                binding: 12,
+                resource: BindingResource::Sampler(bindings.fog_sampler),
+            },
+        ]
+    }
+}
+
 /// A forward pass's reads of its view's published lighting volume (LGT-16). Declared in setup,
 /// resolved in the executor.
 #[derive(Clone, Copy, Debug, Default)]
@@ -716,7 +869,7 @@ impl ForwardVolumeReads {
             },
             BindGroupEntry {
                 binding: 15,
-                resource: BindingResource::Sampler(bindings.volume_sampler),
+                resource: BindingResource::Sampler(bindings.fog_sampler),
             },
         ]
     }
@@ -804,6 +957,18 @@ pub mod twin {
             f0[0] * ab[0] + ab[1],
             f0[1] * ab[0] + ab[1],
             f0[2] * ab[0] + ab[1],
+        ]
+    }
+
+    /// `fwd_fog_apply`: a premultiplied colour `(c, a)` with the fog `(S, T)` (`fwd_fog_at`'s
+    /// in-scatter and transmittance) in front of it, `(T·c + a·S, a)`.
+    pub fn fog_apply(color: [f32; 4], fog: [f32; 4]) -> [f32; 4] {
+        let [c0, c1, c2, a] = color;
+        [
+            c0 * fog[3] + fog[0] * a,
+            c1 * fog[3] + fog[1] * a,
+            c2 * fog[3] + fog[2] * a,
+            a,
         ]
     }
 
@@ -1266,6 +1431,55 @@ mod tests {
         f32::from_bits(word(bytes, i))
     }
 
+    #[test]
+    fn forward_fog_packs_its_grid_and_nothing_without_one() {
+        let fog = ForwardFog {
+            dims: [160, 90, 64],
+            tile_px: 16,
+            far_m: 2_000.0,
+        };
+        let bytes = fog.to_bytes();
+        assert_eq!(bytes.len() as u64, ForwardFog::BYTES);
+        assert_eq!(
+            (0..4).map(|i| word(&bytes, i)).collect::<Vec<_>>(),
+            [160, 90, 64, 16]
+        );
+        assert_eq!(float(&bytes, 4), 2_000.0);
+        assert!(bytes[20..].iter().all(|&b| b == 0));
+        for empty in [
+            ForwardFog::default(),
+            ForwardFog {
+                dims: [160, 90, 0],
+                ..fog
+            },
+            ForwardFog { tile_px: 0, ..fog },
+            ForwardFog { far_m: 0.0, ..fog },
+        ] {
+            assert_eq!(empty.to_bytes(), [0; 32], "{empty:?}");
+        }
+    }
+
+    #[test]
+    fn fog_apply_puts_the_fog_in_front_of_any_blend() {
+        let fog = [0.2, 0.4, 0.6, 0.25];
+        // Alpha: T c + a S, the alpha kept.
+        assert_eq!(
+            twin::fog_apply([0.4, 0.8, 1.2, 0.5], fog),
+            [0.4 * 0.25 + 0.1, 0.8 * 0.25 + 0.2, 1.2 * 0.25 + 0.3, 0.5]
+        );
+        // Additive (a = 0): only dimmed, the fog's light is not added twice.
+        assert_eq!(
+            twin::fog_apply([1.0, 2.0, 4.0, 0.0], fog),
+            [0.25, 0.5, 1.0, 0.0]
+        );
+        // No fog: the identity.
+        let c = [0.3, 0.6, 0.9, 0.7];
+        assert_eq!(twin::fog_apply(c, [0.0, 0.0, 0.0, 1.0]), c);
+        // An opaque surface (a = 1) is what the opaque composite gives: S + T c.
+        let opaque = twin::fog_apply([1.0, 1.0, 1.0, 1.0], fog);
+        assert_eq!(opaque, [0.45, 0.65, 0.85, 1.0]);
+    }
+
     fn cascade(far_m: f32) -> ForwardCascade {
         ForwardCascade {
             view_proj: Mat4::from_cols_array(std::array::from_fn(|c| {
@@ -1415,7 +1629,7 @@ mod tests {
     }
 
     #[test]
-    fn forward_layout_is_bindings_2_to_9() {
+    fn forward_layout_is_bindings_2_to_9_and_the_fog_10_to_12() {
         let entries = forward_light_layout_entries(ShaderStages::FRAGMENT);
         let bindings: Vec<u32> = entries.iter().map(|e| e.binding).collect();
         assert_eq!(bindings, (2..=9).collect::<Vec<_>>());
@@ -1436,7 +1650,20 @@ mod tests {
         let desc = crate::translucent_layout_desc();
         let mut bindings: Vec<u32> = desc.entries.iter().map(|e| e.binding).collect();
         bindings.sort_unstable();
-        assert_eq!(bindings, [0, 2, 3, 4, 5, 6, 7, 8, 9]);
+        // The fog part (ENV-19) follows at 10..=12.
+        assert_eq!(bindings, [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        let fog: Vec<(u32, BindingType)> = forward_fog_layout_entries(ShaderStages::FRAGMENT)
+            .iter()
+            .map(|e| (e.binding, e.ty))
+            .collect();
+        assert_eq!(
+            fog,
+            [
+                (10, BindingType::UniformBuffer),
+                (11, FLOAT_3D),
+                (12, BindingType::Sampler(SamplerKind::Filtering)),
+            ]
+        );
         let fragment: Vec<BindingType> = desc
             .entries
             .iter()
@@ -1445,9 +1672,11 @@ mod tests {
             .collect();
         let count = |ty: BindingType| fragment.iter().filter(|t| **t == ty).count();
         assert_eq!(count(BindingType::STORAGE_READ), 4);
-        assert_eq!(count(BindingType::UniformBuffer), 2);
+        assert_eq!(count(BindingType::UniformBuffer), 3);
         assert_eq!(count(DEPTH_2D_ARRAY), 1);
         assert_eq!(count(BindingType::Sampler(SamplerKind::Comparison)), 1);
+        assert_eq!(count(FLOAT_3D), 1);
+        assert_eq!(count(BindingType::Sampler(SamplerKind::Filtering)), 1);
     }
 
     #[test]

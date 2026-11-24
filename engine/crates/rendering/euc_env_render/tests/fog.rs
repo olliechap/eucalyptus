@@ -19,11 +19,21 @@ use euc_materials::{
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
+use euc_renderer::shaders::{FORWARD_FOG_WGSL, VIEW_WGSL};
+use euc_renderer::{
+    forward_fog_layout_entries, ForwardFogReads, ResourceUse, TranslucentItem, TranslucentLayer,
+    UseKind, ViewKind, TRANSLUCENT_QUEUE,
+};
 use euc_renderer::{
     BuildContext, ForwardDirectional, ForwardLight, FrameInput, GeometryId, InsertionPoint,
-    InstanceDesc, MaterialId, MaterialParams, MeshData, PassKind, PrepareContext, RenderError,
-    RenderFeature, RenderGraph, Renderer, RendererDesc, TextureRead, TextureWrite, View, ViewId,
-    FLAG_CAST_SHADOW, SCENE_HDR,
+    InstanceDesc, InstanceId, MaterialId, MaterialParams, MeshData, PassKind, PrepareContext,
+    RenderError, RenderFeature, RenderGraph, Renderer, RendererDesc, TextureRead, TextureWrite,
+    View, ViewId, FLAG_CAST_SHADOW, FLAG_HIDDEN, SCENE_HDR,
+};
+use euc_rhi::{
+    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindingType, BlendMode, ColorTarget, DepthState, GraphicsPipelineDesc, PipelineDesc,
+    PipelineHandle, ShaderStages,
 };
 use euc_rhi::{Device, Format, Texture, TextureDesc, TextureRegion, TextureUsage};
 
@@ -253,7 +263,7 @@ impl Rig {
         panic!("material volumes still draw standard.volume after 60 frames");
     }
 
-    fn add_box(&mut self, center: Vec3, size: Vec3) {
+    fn add_box(&mut self, center: Vec3, size: Vec3) -> InstanceId {
         let scene = self.r.scene_mut();
         let material = scene.add_material(MaterialParams::default());
         let mut desc = InstanceDesc::new(
@@ -263,7 +273,16 @@ impl Rig {
         desc.scale = size;
         desc.material = material;
         desc.flags = FLAG_CAST_SHADOW;
-        scene.spawn(desc).expect("instance");
+        scene.spawn(desc).expect("instance")
+    }
+
+    fn show(&mut self, id: InstanceId, shown: bool) {
+        let flags = if shown {
+            FLAG_CAST_SHADOW
+        } else {
+            FLAG_CAST_SHADOW | FLAG_HIDDEN
+        };
+        self.r.scene_mut().set_flags(id, flags).expect("flags");
     }
 
     fn set(&mut self, key: &str, value: SettingValue) {
@@ -1204,4 +1223,298 @@ fn a_fog_volume_switched_on_is_rejected() {
         }
     }
     assert!(inside > 4, "only {inside} froxels in the volume");
+}
+
+/// A translucent pane filling the view at one view depth, drawn through the renderer's
+/// translucency queue with the fog in front of it (ENV-19): a premultiplied colour, then
+/// `fwd_fog_apply` at the point of the pane under each pixel.
+struct Pane {
+    state: Arc<Mutex<Option<PaneState>>>,
+    gpu: Option<PaneGpu>,
+}
+
+#[derive(Clone, Copy)]
+struct PaneGpu {
+    pipeline: PipelineHandle,
+    pane_layout: BindGroupLayout,
+    fog_layout: BindGroupLayout,
+    uniform: euc_rhi::Buffer,
+}
+
+#[derive(Clone, Copy)]
+struct PaneState {
+    /// Premultiplied.
+    color: [f32; 4],
+    /// The pane's NDC depth (reverse Z).
+    ndc_z: f32,
+}
+
+impl RenderFeature for Pane {
+    fn name(&self) -> &'static str {
+        "test.pane"
+    }
+
+    fn uses(&self) -> Vec<ResourceUse> {
+        vec![ResourceUse::new(
+            InsertionPoint::Translucency,
+            TRANSLUCENT_QUEUE,
+            UseKind::Modify,
+        )]
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let fog_layout = ctx
+            .device
+            .create_bind_group_layout(&BindGroupLayoutDesc::new(
+                "test.pane.fog",
+                forward_fog_layout_entries(ShaderStages::FRAGMENT),
+            ))?;
+        let source = format!(
+            "{VIEW_WGSL}{FORWARD_FOG_WGSL}
+            struct PaneUniform {{ color: vec4<f32>, depth: vec4<f32> }};
+            @group(1) @binding(0) var<uniform> pane: PaneUniform;
+            @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
+                let p = array(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+                return vec4<f32>(p[i], pane.depth.x, 1.0);
+            }}
+            @fragment fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {{
+                let uv = frag.xy * u_view.viewport.zw;
+                let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+                let h = u_view.inv_view_proj * vec4<f32>(ndc, frag.z, 1.0);
+                return fwd_fog_apply(pane.color, h.xyz / h.w, frag.xy);
+            }}"
+        );
+        let pane_layout = ctx
+            .device
+            .create_bind_group_layout(&BindGroupLayoutDesc::new(
+                "test.pane",
+                vec![BindGroupLayoutEntry::new(
+                    0,
+                    ShaderStages::VERTEX_FRAGMENT,
+                    BindingType::UniformBuffer,
+                )],
+            ))?;
+        let mut desc = GraphicsPipelineDesc::new("test.pane", ctx.shaders.stage(&source, "vs"));
+        desc.fragment = Some(ctx.shaders.stage(&source, "fs"));
+        desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, false));
+        desc.color_targets = vec![ColorTarget::blended(
+            Format::Rgba16Float,
+            BlendMode::Premultiplied,
+        )];
+        desc.layouts = vec![ctx.view_layout, pane_layout, fog_layout];
+        let pipeline = euc_renderer::deferred::ready_pipeline(
+            ctx.device,
+            ctx.shaders,
+            PipelineDesc::Graphics(desc),
+        )?;
+        let uniform = ctx.device.create_buffer(&euc_rhi::BufferDesc::new(
+            "test.pane",
+            32,
+            euc_rhi::BufferUsage::UNIFORM | euc_rhi::BufferUsage::COPY_DST,
+        ))?;
+        self.gpu = Some(PaneGpu {
+            pipeline,
+            pane_layout,
+            fog_layout,
+            uniform,
+        });
+        Ok(())
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        if let (Some(state), Some(gpu)) = (*self.state.lock().unwrap(), self.gpu) {
+            let mut bytes = Vec::new();
+            for v in state.color.iter().chain(&[state.ndc_z, 0.0, 0.0, 0.0]) {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            ctx.device.write_buffer(gpu.uniform, 0, &bytes)?;
+        }
+        Ok(())
+    }
+
+    fn build(&mut self, view: &View, _graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let (Some(_), Some(gpu)) = (*self.state.lock().unwrap(), self.gpu) else {
+            return;
+        };
+        if view.kind == ViewKind::Shadow {
+            return;
+        }
+        let view_layout = ctx.view_layout;
+        let bindings = ctx.scene.forward_bindings();
+        let item = TranslucentItem {
+            layer: TranslucentLayer::Sorted,
+            depth: 0.0,
+            tie: 0,
+            batch: None,
+            payload: 0,
+        };
+        ctx.translucent.submit(
+            "test.pane",
+            Box::new(move |pass| {
+                let fog = ForwardFogReads::declare(pass);
+                Box::new(move |ctx, _span| {
+                    let Some(view_uniforms) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    ctx.encoder.set_pipeline(gpu.pipeline);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "env.view",
+                            view_layout,
+                            vec![BindingResource::buffer(view_uniforms)],
+                        ),
+                    );
+                    ctx.encoder.bind_transient(
+                        1,
+                        &BindGroupDesc::sequential(
+                            "test.pane",
+                            gpu.pane_layout,
+                            vec![BindingResource::buffer(gpu.uniform)],
+                        ),
+                    );
+                    ctx.encoder.bind_transient(
+                        2,
+                        &BindGroupDesc {
+                            label: "test.pane.fog".into(),
+                            layout: gpu.fog_layout,
+                            entries: fog.entries(ctx, &bindings),
+                        },
+                    );
+                    ctx.encoder.draw(3, 1, 0, 0);
+                })
+            }),
+            vec![item],
+        );
+    }
+}
+
+/// The NDC depth (reverse Z) of a point `depth_m` along the view's axis.
+fn ndc_depth(view: &View, depth_m: f32) -> f32 {
+    let p = view.projection_matrix();
+    let z = p.at(2, 2) * -depth_m + p.at(2, 3);
+    let w = p.at(3, 2) * -depth_m + p.at(3, 3);
+    z / w
+}
+
+/// A rig with the test pane in its queue.
+fn pane_rig() -> Option<(Rig, Arc<Mutex<Option<PaneState>>>)> {
+    let mut rig = Rig::new(true, false)?;
+    let state = Arc::new(Mutex::new(None));
+    rig.r
+        .add_feature(Box::new(Pane {
+            state: state.clone(),
+            gpu: None,
+        }))
+        .expect("pane");
+    Some((rig, state))
+}
+
+fn close4(got: [f32; 4], want: [f32; 4]) -> bool {
+    (0..3).all(|c| (got[c] - want[c]).abs() <= 1e-3 + 3e-3 * want[c].abs())
+}
+
+/// ENV-19: a translucent surface takes the fog in front of it from the opaque composite's
+/// volume and lookup. A black opaque pane at 20 m over a wall at 40 m shows what a wall at
+/// 20 m shows; a coloured one lets the closed form's share of its colour through; a
+/// half-transparent one is the `over` of the coloured pane and the fogged wall behind.
+#[test]
+fn a_translucent_surface_takes_the_fog_an_opaque_one_does() {
+    let Some((mut rig, pane)) = pane_rig() else {
+        return;
+    };
+    small_grid(&mut rig);
+    let sigma = 0.03f32;
+    rig.env.show_sky(false);
+    rig.env.set_fog_media(Some(FogMedia {
+        density: sigma,
+        base_y_m: 1e4,
+        albedo: [0.9, 0.6, 0.3],
+        ..FogMedia::NONE
+    }));
+    *rig.light.lock().unwrap() = Some(ForwardLight {
+        directional: Vec::new(),
+        sky_up: [40.0; 3],
+        sky_down: [40.0; 3],
+    });
+    let near = rig.add_box(Vec3::new(0.0, 0.0, -20.5), Vec3::new(400.0, 400.0, 1.0));
+    let far = rig.add_box(Vec3::new(0.0, 0.0, -40.5), Vec3::new(400.0, 400.0, 1.0));
+    let view = camera(at(0.0, 0.0, 0.0), at(0.0, 0.0, -1.0));
+    let shot = |rig: &mut Rig, near_shown: bool, color: Option<[f32; 4]>| {
+        rig.show(near, near_shown);
+        rig.show(far, !near_shown);
+        *pane.lock().unwrap() = color.map(|color| PaneState {
+            color,
+            ndc_z: ndc_depth(&view, 20.0),
+        });
+        rig.frame(std::slice::from_ref(&view));
+        rig.frame(std::slice::from_ref(&view));
+        rig.image()
+    };
+    let opaque = shot(&mut rig, true, None);
+    let wall = shot(&mut rig, false, None);
+    let black = shot(&mut rig, false, Some([0.0, 0.0, 0.0, 1.0]));
+    let c = [2.0f32, 4.0, 8.0];
+    let coloured = shot(&mut rig, false, Some([c[0], c[1], c[2], 1.0]));
+    let half = shot(
+        &mut rig,
+        false,
+        Some([c[0] * 0.5, c[1] * 0.5, c[2] * 0.5, 0.5]),
+    );
+    let mut worst_t = 0.0f32;
+    for py in 0..SIZE {
+        for px in 0..SIZE {
+            let i = (py * SIZE + px) as usize;
+            // The pane in front of the far wall shows what the near wall shows.
+            assert!(
+                close4(black[i], opaque[i]),
+                "({px}, {py}): pane {:?}, wall {:?}",
+                black[i],
+                opaque[i]
+            );
+            assert!(opaque[i][0] > 1.0, "({px}, {py}) has fog: {:?}", opaque[i]);
+            // What of the pane's colour gets through is the closed form's transmittance, at
+            // the tiles' centres, whose rays the froxel columns march.
+            if px % 16 == 8 && py % 16 == 8 {
+                let dir = dir_at(&view, px as f32 + 0.5, py as f32 + 0.5);
+                let t = (-sigma * 20.0 / -dir.z).exp();
+                for k in 0..3 {
+                    let got = (coloured[i][k] - black[i][k]) / c[k];
+                    worst_t = worst_t.max((got - t).abs() / t);
+                }
+            }
+            // Half the pane: the over of the coloured pane on the fogged far wall.
+            let want: [f32; 4] = std::array::from_fn(|k| 0.5 * coloured[i][k] + 0.5 * wall[i][k]);
+            assert!(
+                close4(half[i], want),
+                "({px}, {py}): half {:?}, want {want:?}",
+                half[i]
+            );
+        }
+    }
+    eprintln!("worst transmittance error at tile centres {worst_t}");
+    assert!(worst_t < 0.02, "worst transmittance error {worst_t}");
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// Without volumetric fog the pane is its own colour, bit for bit: nothing is published and
+/// `fwd_fog_apply` returns its input.
+#[test]
+fn no_fog_leaves_translucent_surfaces_untouched() {
+    let Some((mut rig, pane)) = pane_rig() else {
+        return;
+    };
+    rig.env.show_sky(false);
+    let view = camera(at(0.0, 0.0, 0.0), at(0.0, 0.0, -1.0));
+    let color = [0.25f32, 0.5, 2.0, 1.0];
+    *pane.lock().unwrap() = Some(PaneState {
+        color,
+        ndc_z: ndc_depth(&view, 20.0),
+    });
+    rig.frame(std::slice::from_ref(&view));
+    rig.frame(std::slice::from_ref(&view));
+    assert!(rig.env.fog_outputs(ViewId(0)).is_none());
+    for (i, got) in rig.image().into_iter().enumerate() {
+        assert_eq!(got[..3], color[..3], "pixel {i}");
+    }
 }

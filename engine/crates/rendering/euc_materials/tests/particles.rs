@@ -21,14 +21,16 @@ use euc_materials::{
     ParticleOptions, ParticleStageId, ParticleVertexStage, SharedRuntime, STANDARD_OPAQUE,
 };
 use euc_math::{Vec3, WorldPos};
+use euc_renderer::forward_light::twin::fog_apply;
 use euc_renderer::{
-    BuildContext, ForwardLightReads, InsertionPoint, MaterialId, PassKind, PrepareContext,
-    RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewKind,
-    GBUFFER_DEPTH, SCENE_HDR,
+    BuildContext, ForwardFog, ForwardFogReads, ForwardLightReads, InsertionPoint, MaterialId,
+    PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
+    UseKind, View, ViewKind, FORWARD_FOG, FORWARD_FOG_VOLUME, GBUFFER_DEPTH, SCENE_HDR,
 };
 use euc_rhi::{
-    BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, Buffer, BufferDesc, BufferUsage,
-    LoadOp, StoreOp,
+    AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, Buffer, BufferDesc,
+    BufferUsage, Format, LoadOp, StoreOp, Texture, TextureDesc, TextureDimension, TextureRegion,
+    TextureState, TextureUsage,
 };
 
 /// One particle as the stage reads it.
@@ -77,6 +79,22 @@ struct Shared {
     particles: Vec<Particle>,
     /// The draws handed out last frame, one per particle.
     draws: Vec<Option<ParticleDraw>>,
+    /// A fog of this constant in-scatter (rgb) and transmittance (a) in front of everything
+    /// beyond a centimetre, published as the environment would (ENV-19).
+    fog: Option<[f32; 4]>,
+}
+
+/// The test fog's volume: 4³ texels, all one value.
+const FOG_TEXELS: u32 = 4;
+
+/// An `f32` as half-float bits (normal values; truncates).
+fn half_bits(v: f32) -> u16 {
+    if v == 0.0 {
+        return 0;
+    }
+    let b = v.to_bits();
+    let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    (((b >> 16) & 0x8000) | ((exp as u32) << 10) | ((b >> 13) & 0x3ff)) as u16
 }
 
 /// Draws its particles back to front in buffer order at `Translucency`, as VFX does.
@@ -95,6 +113,8 @@ struct Gpu {
     lit_inputs: BindGroupLayout,
     buffer: Buffer,
     group: BindGroup,
+    fog: Buffer,
+    fog_volume: Texture,
 }
 
 impl RenderFeature for TestParticles {
@@ -124,20 +144,60 @@ impl RenderFeature for TestParticles {
             stage_layout,
             vec![BindingResource::buffer(buffer)],
         ))?;
+        let fog = device.create_buffer(&BufferDesc::new(
+            "test.fog",
+            ForwardFog::BYTES,
+            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+        ))?;
+        let mut desc = TextureDesc::d2(
+            "test.fog_volume",
+            FOG_TEXELS,
+            FOG_TEXELS,
+            Format::Rgba16Float,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        );
+        desc.dimension = TextureDimension::D3;
+        desc.extent = [FOG_TEXELS; 3];
+        let fog_volume = device.create_texture(&desc)?;
         self.gpu = Some(Gpu {
             inputs,
             lit_inputs,
             buffer,
             group,
+            fog,
+            fog_volume,
         });
         Ok(())
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        let Some(Gpu { buffer, .. }) = self.gpu else {
+        let Some(Gpu {
+            buffer,
+            fog,
+            fog_volume,
+            ..
+        }) = self.gpu
+        else {
             return Ok(());
         };
         let shared = self.shared.lock().unwrap();
+        if let Some(value) = shared.fog {
+            // Every depth past the far distance: the whole of the constant, no fade.
+            let grid = ForwardFog {
+                dims: [FOG_TEXELS; 3],
+                tile_px: 16,
+                far_m: 0.01,
+            };
+            ctx.device.write_buffer(fog, 0, &grid.to_bytes())?;
+            let texel: Vec<u8> = value
+                .iter()
+                .flat_map(|v| half_bits(*v).to_le_bytes())
+                .collect();
+            let mut region = TextureRegion::full(FOG_TEXELS, FOG_TEXELS);
+            region.extent[2] = FOG_TEXELS;
+            ctx.device
+                .write_texture(fog_volume, &region, &texel.repeat(64), None)?;
+        }
         let bytes: Vec<u8> = shared.particles.iter().flat_map(Particle::bytes).collect();
         if !bytes.is_empty() {
             ctx.device.write_buffer(buffer, 0, &bytes)?;
@@ -167,6 +227,10 @@ impl RenderFeature for TestParticles {
         if !self.on.load(Ordering::Relaxed) {
             return;
         }
+        if shared.fog.is_some() {
+            graph.import_buffer(FORWARD_FOG, gpu.fog, AccessScope::UNIFORM);
+            graph.import_texture(FORWARD_FOG_VOLUME, gpu.fog_volume, TextureState::ShaderRead);
+        }
         let view_layout = ctx.view_layout;
         graph.add_pass(
             "test.particles",
@@ -182,6 +246,7 @@ impl RenderFeature for TestParticles {
                     pass.depth_test(t);
                     pass.read_texture(t, TextureRead::Sampled)
                 });
+                let fog = ForwardFogReads::declare(pass);
                 Box::new(move |ctx| {
                     let (Some(depth), Some(view)) =
                         (depth.and_then(|t| ctx.texture(t)), ctx.view_uniforms())
@@ -206,12 +271,16 @@ impl RenderFeature for TestParticles {
                             continue;
                         };
                         if bound != Some(draw.inputs) {
+                            let fog = fog.entries(ctx, &bindings);
                             let group2 = match draw.inputs {
-                                ParticleInputs::Depth => particle_inputs_group(gpu.inputs, depth),
+                                ParticleInputs::Depth => {
+                                    particle_inputs_group(gpu.inputs, depth, fog)
+                                }
                                 ParticleInputs::ForwardLit => particle_lit_inputs_group(
                                     gpu.lit_inputs,
                                     depth,
                                     ForwardLightReads::default().entries(ctx, &bindings),
+                                    fog,
                                 ),
                             };
                             ctx.encoder.bind_transient(2, &group2);
@@ -385,9 +454,21 @@ fn opacity(p: &Particle, uv: [f32; 2]) -> f32 {
 
 #[test]
 fn particle_golden_matches_the_cpu_twin() {
+    particles_against_the_twin(None);
+}
+
+/// ENV-19: every blend takes the fog in front of it, `(T·c + a·S, a)`, the twin's shade with
+/// the fog applied; the wall behind, which no environment fogs here, is unchanged.
+#[test]
+fn particles_take_the_fog_in_front_of_them() {
+    particles_against_the_twin(Some([0.25, 0.5, 0.125, 0.5]));
+}
+
+fn particles_against_the_twin(fog: Option<[f32; 4]>) {
     let Some(mut rig) = rig(settings()) else {
         return;
     };
+    rig.shared.lock().unwrap().fog = fog;
     rig.add_stage();
     let unlit_alpha = options(ParticleLighting::Unlit, ParticleBlend::Alpha);
     let lit_alpha = options(ParticleLighting::Lit, ParticleBlend::Alpha);
@@ -491,6 +572,7 @@ fn particle_golden_matches_the_cpu_twin() {
                     p.lighting,
                     fade,
                 );
+                let src = fog.map_or(src, |f| fog_apply(src, f));
                 dst = twin::over(dst, src);
             }
             covered += 1;

@@ -487,7 +487,7 @@ assigns no light itself: it walks lighting's froxel lists. Every term of the pas
 
 **Built (review).** As above: `euc_renderer::forward_light` gains the volume part of the
 contract (`FORWARD_VOLUME`, `FORWARD_LIGHTING_VOLUME`, `FORWARD_VOLUME_BLOCKS`, `ForwardVolume`,
-`forward_volume_layout_entries`, `ForwardVolumeReads`, three fallbacks in `ForwardBindings`, and
+`forward_volume_layout_entries`, `ForwardVolumeReads`, two fallbacks in `ForwardBindings`, and
 the twin's `volume_coord`, `volume_sample`, `volume_irradiance`, `volume_isotropic` and their
 `_unpublished` forms), `shaders::FORWARD_VOLUME_WGSL` the reader; `euc_lighting` gains
 `volume.rs` (`VolumeGrid`, `ShL1`, `incident`, `volume_cell`, `ambient_l1`, `VolumeData`),
@@ -496,10 +496,10 @@ captures of array textures, and `r.light.volume` and `r.light.volume_detail` (bo
 resolve's shadow lookups moved, unchanged, into `SHADOW_LOOKUP_WGSL`, which the resolve and the
 volume both include. Provisional on: nothing (LGT-14 is done). Choices made here, for a person
 to confirm:
-- **Bindings 13..=15, not 10.** ENV-19 (in flight on its own branch) takes 10..=12 for the fog
-  part of the contract, so the volume follows it: 13 a 32-byte uniform (the cell counts, the
-  slice mapping and the cell size, so the reader needs nothing else of lighting's), 14 the
-  texture, 15 a linear clamping sampler. It is opt-in like the fog part: no existing pipeline's
+- **Bindings 13..=15, not 10.** ENV-19 takes 10..=12 for the fog part of the contract, so the
+  volume follows it: 13 a 32-byte uniform (the cell counts, the slice mapping and the cell size,
+  so the reader needs nothing else of lighting's), 14 the texture, 15 the renderer's linear
+  clamping sampler, the same one the fog part binds at 12 (`ForwardBindings::fog_sampler`). It is opt-in like the fog part: no existing pipeline's
   layout or WGSL changed, so **no material module's hash changes and no cooked PSO is cooked
   again.** Readers bind 2..=9 too, for the directional lights and the fallback.
 - **What a cell holds.** L1 of the incident radiance per colour (12 numbers) plus the sun's
@@ -568,7 +568,6 @@ Still open:
   does for the fog) would smooth it.
 - The light grid's last slice is open-ended, so the volume's last slices of cells are far apart;
   distant weather reads them.
-- When ENV-19 merges, its fog sampler and this volume's (both linear, clamped) could be one.
 
 Person checks:
 - The binding numbers 13..=15 beside ENV-19's 10..=12, and the renderer hook in
