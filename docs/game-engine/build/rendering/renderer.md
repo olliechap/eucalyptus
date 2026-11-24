@@ -1639,17 +1639,88 @@ now carries the clip's name), `grid_by_hand`, `a_grid_sheet_gives_the_same_quads
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-18 | todo |
+| P4 | S | REND-18 | review |
 
-**Scope.** A named `InsertionPoint::Overlay` between `Post` and `Ui`, for 2D and screen-space
-layers composited over the scene and under the UI. The canvas adds its passes and declares its use
-there in both modes, and the UI stays at `Ui`. So the canvas draws under the UI whatever order the
-features are added in, and no feature names another. Touches the enum, `ALL`, `name()` and the
-spec's list of insertion points. A renderer test adds the UI before the canvas and checks the pass
-order. Code outside the renderer that matches `InsertionPoint` exhaustively needs one more arm.
-From the REND-18 review (`reviews/rend18-pr251-review.md`, "The ordering question").
+**Goal.** A named `InsertionPoint::Overlay` between `Post` and `Ui`, for 2D and screen-space
+layers composited over the scene and under the UI. The pixel canvas adds every pass and declares
+its use of the output there, as a full frame and over a world, and the UI stays at `Ui`. So the
+canvas draws under the UI whatever order the features are added in, and no feature names
+another. From the REND-18 review ("The ordering question"; the review file
+`reviews/rend18-pr251-review.md` is not in the repository, so this scope paragraph is the
+record).
+
+**Read first.** Renderer spec: Pixel canvas (the paragraph on drawing before the UI) and the
+render graph's insertion points (Public API sketch); `euc_renderer/src/graph.rs`
+(`InsertionPoint`, `ALL`, `name`, how passes are declared in point order), `feature.rs`
+(`ResourceUse`, `order_features`: features are ordered only by uses at the same point),
+`canvas/mod.rs` (`CANVAS_POINT`, `uses`) and `canvas/paint.rs`; `euc_ui/src/feature.rs` (its
+uses at `Post` and `Ui`); `euc_client/src/features.rs` (`Features::add`) and
+`tests/client.rs` (the two tests that pin the order).
+
+**Why a point and not a use.** The graph declares passes in insertion-point order and, within
+a point, in the order features build; a feature's uses only order features that touch the same
+resource at the same point. With both at `Ui`, the canvas's passes came before the UI's only
+because the client added the canvas first. At `Overlay` they come first by point, whichever
+feature was added first, and the canvas and the UI share no point, so neither needs a use to
+order against the other.
+
+**Change.**
+- `euc_renderer/src/graph.rs`: `Overlay` between `Post` and `Ui` in the enum, `ALL` (12
+  points) and `name` (`"overlay"`).
+- `euc_renderer/src/canvas/mod.rs`: `CANVAS_POINT` is `Overlay`; every canvas pass and the
+  feature's use follow it (`paint.rs` reads the same constant).
+- `euc_client/tests/client.rs`: the two tests check the executed pass order (post, then the
+  canvas, then the UI) instead of the order features were added.
+- No code outside the renderer matches `InsertionPoint` exhaustively, so no other arm is
+  needed. `SpriteFeature` (the older 2D batch, replaced by the canvas) stays at `Ui`.
+
+**API.**
+
+```rust
+pub enum InsertionPoint { /* ... */ Post, Overlay, Ui, Debug, Present }
+impl InsertionPoint { pub const ALL: [InsertionPoint; 12]; } // name(Overlay) == "overlay"
+```
+
+**Tests.**
+- `euc_renderer/tests/canvas.rs`: `the_canvas_draws_under_the_ui_whatever_order_they_are_added`:
+  a stand-in feature that modifies the output at `Ui`, added before a canvas and in a second
+  renderer after it, runs after every canvas pass in both, as a full frame and over a world.
+- `graph.rs`: `insertion_points_are_in_frame_order` (`ALL` sorted, names unique, `Overlay`
+  between `Post` and `Ui`).
+- The client tests above, on the executed passes.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer`; `cargo test -p euc_client --test client`, with
+an adapter; `cargo run -p xtask -- ci`.
+
+**Review.** The canvas declares and records at `Overlay` only; the UI is unchanged; captured
+pixels are unchanged (the client and canvas GPU tests pass as they were).
 
 **Spec.** The render graph's insertion points; the Pixel canvas subsection.
+
+**Built (review).** As the Change list says. Provisional on: nothing (REND-18 is `done`).
+
+Choices:
+- **One constant.** `CANVAS_POINT` already held every canvas pass and its use, so the move is
+  one line; the painter pass (`paint.rs`) and the ink, light, canvas and scale passes follow it.
+- **The canvas keeps its use kinds.** A full frame still declares a `Write` and an overlay a
+  `Modify`, now at `Overlay`, where nothing else touches the output, so no feature order
+  constrains them. The UI's world-layer pass at `Post` still runs before a full canvas, which
+  covers it, as before.
+- **The client tests check passes, not features.** The order features were added in is no longer
+  what places the canvas, so the tests read `FrameReport::passes`: the last post pass, every
+  canvas pass, then the UI's.
+- **`SpriteFeature` stays at `Ui`.** It is the older 2D batch that the canvas replaces on
+  `forward2d`; moving it is not in this scope.
+- The renderer test fails with the canvas back at `Ui` (over a world, UI added first: the UI ran
+  before the canvas). Captured pixels are unchanged: the canvas GPU tests and the client tests
+  pass as they were.
+
+Still open:
+- `Features::add` still adds the canvas before the UI; the order no longer matters and is left
+  alone.
+- The studio's or tools' views of the graph show a new point name, `overlay`.
 
 ### REND-25 Cursor to canvas pixel without a frame
 

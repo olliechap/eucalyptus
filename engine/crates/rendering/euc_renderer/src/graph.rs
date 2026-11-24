@@ -46,13 +46,16 @@ pub enum InsertionPoint {
     PostOpaque,
     /// Post writes `scene.output` from `scene.hdr`.
     Post,
+    /// 2D and screen-space layers composited over the scene and under the UI: the pixel
+    /// canvas (REND-23).
+    Overlay,
     Ui,
     Debug,
     Present,
 }
 
 impl InsertionPoint {
-    pub const ALL: [InsertionPoint; 11] = [
+    pub const ALL: [InsertionPoint; 12] = [
         InsertionPoint::PreDepth,
         InsertionPoint::VisibilityBuffer,
         InsertionPoint::MaterialClassify,
@@ -61,6 +64,7 @@ impl InsertionPoint {
         InsertionPoint::Translucency,
         InsertionPoint::PostOpaque,
         InsertionPoint::Post,
+        InsertionPoint::Overlay,
         InsertionPoint::Ui,
         InsertionPoint::Debug,
         InsertionPoint::Present,
@@ -76,6 +80,7 @@ impl InsertionPoint {
             InsertionPoint::Translucency => "translucency",
             InsertionPoint::PostOpaque => "post_opaque",
             InsertionPoint::Post => "post",
+            InsertionPoint::Overlay => "overlay",
             InsertionPoint::Ui => "ui",
             InsertionPoint::Debug => "debug",
             InsertionPoint::Present => "present",
@@ -2531,6 +2536,20 @@ impl PendingPassTimings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insertion_points_are_in_frame_order() {
+        let all = InsertionPoint::ALL;
+        assert!(all.windows(2).all(|w| w[0] < w[1]));
+        let mut names: Vec<&str> = all.iter().map(|p| p.name()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), all.len());
+        // The canvas's point (REND-23): after post, before the UI.
+        assert!(InsertionPoint::Post < InsertionPoint::Overlay);
+        assert!(InsertionPoint::Overlay < InsertionPoint::Ui);
+        assert_eq!(InsertionPoint::Overlay.name(), "overlay");
+    }
 
     fn noop() -> PassExecutor {
         Box::new(|_| {})
