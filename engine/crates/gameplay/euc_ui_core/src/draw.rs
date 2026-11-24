@@ -60,6 +60,21 @@ pub enum DrawCmd {
         color: Color,
         blur: f32,
     },
+    /// A glyph drawn from its distance field (UI-10): `uv` is in texels of RGBA8 atlas page
+    /// `page`, whose bytes hold an MTSDF covering `range` texels of distance. With `blur` 0
+    /// the median of the first three channels gives the outline with one pixel of
+    /// anti-aliasing at the drawn scale; above 0 it is a soft shadow, the true distance in
+    /// alpha under a Gaussian edge of standard deviation half of `blur` (as
+    /// [`DrawCmd::BoxShadow`]), reaching at most the field's padding past the outline. See
+    /// [`field_coverage`].
+    FieldGlyph {
+        rect: Rect,
+        page: u16,
+        uv: Rect,
+        color: Color,
+        range: f32,
+        blur: f32,
+    },
     /// A circle outline or disc, used by the dead-zone view.
     Circle {
         center: (f32, f32),
@@ -268,7 +283,7 @@ impl DrawCmd {
                 *radius *= s;
                 *border_width *= s;
             }
-            DrawCmd::GlyphShadow { rect, blur, .. } => {
+            DrawCmd::GlyphShadow { rect, blur, .. } | DrawCmd::FieldGlyph { rect, blur, .. } => {
                 *rect = p.rect(*rect);
                 *blur *= s;
             }
@@ -391,7 +406,9 @@ impl DrawList {
                 | DrawCmd::Arc { .. }
                 | DrawCmd::Line { .. }
                 | DrawCmd::Material { .. } => out.0 += 1,
-                DrawCmd::Glyph { .. } | DrawCmd::GlyphShadow { .. } => out.1 += 1,
+                DrawCmd::Glyph { .. }
+                | DrawCmd::GlyphShadow { .. }
+                | DrawCmd::FieldGlyph { .. } => out.1 += 1,
                 DrawCmd::Image { .. } | DrawCmd::TurnedImage { .. } => out.2 += 1,
                 DrawCmd::PushClip(_) => out.3 += 1,
                 DrawCmd::PopClip | DrawCmd::Occlude(_) => {}
@@ -474,6 +491,57 @@ pub fn box_shadow_coverage(rect: Rect, radius: f32, blur: f32, x: f32, y: f32) -
         v += shadow_row(px, py - t, sigma, corner, half) * g * step;
     }
     v.clamp(0.0, 1.0)
+}
+
+/// A [`DrawCmd::FieldGlyph`]'s coverage at pixel centre `(x, y)`. The field is read bilinearly
+/// in texels of the glyph's `uv` box (clamped to it), four texels by hand so the shader reads
+/// the same: `a + (b - a) * t` across, then down. The distance in texels is the byte over 255
+/// less a half, times `range`; times `rect.w / uv.w` it is in pixels. `ui.wgsl` computes the
+/// same in the same order.
+pub fn field_coverage(
+    rect: Rect,
+    uv: Rect,
+    range: f32,
+    blur: f32,
+    x: f32,
+    y: f32,
+    texel: impl Fn(u32, u32) -> [u8; 4],
+) -> f32 {
+    if rect.w <= 0.0 || rect.h <= 0.0 || uv.w < 1.0 || uv.h < 1.0 {
+        return 0.0;
+    }
+    let u = uv.x + (x - rect.x) / rect.w * uv.w - 0.5;
+    let v = uv.y + (y - rect.y) / rect.h * uv.h - 0.5;
+    let (fu, fv) = (u.floor(), v.floor());
+    let (tu, tv) = (u - fu, v - fv);
+    let (x0, y0) = (uv.x as i64, uv.y as i64);
+    let (x1, y1) = (x0 + uv.w as i64 - 1, y0 + uv.h as i64 - 1);
+    let at = |i: i64, j: i64| -> [f32; 4] {
+        let t = texel(i.clamp(x0, x1) as u32, j.clamp(y0, y1) as u32);
+        t.map(|c| f32::from(c) / 255.0)
+    };
+    let lerp = |a: [f32; 4], b: [f32; 4], t: f32| -> [f32; 4] {
+        [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+            a[3] + (b[3] - a[3]) * t,
+        ]
+    };
+    let (i, j) = (fu as i64, fv as i64);
+    let top = lerp(at(i, j), at(i + 1, j), tu);
+    let bottom = lerp(at(i, j + 1), at(i + 1, j + 1), tu);
+    let t = lerp(top, bottom, tv);
+    let scale = rect.w / uv.w;
+    if blur <= 0.0 {
+        let m = t[0].min(t[1]).max(t[0].max(t[1]).min(t[2]));
+        let d = (m - 0.5) * range * scale;
+        (d + 0.5).clamp(0.0, 1.0)
+    } else {
+        let d = (t[3] - 0.5) * range * scale;
+        let k = std::f32::consts::FRAC_1_SQRT_2 / box_shadow_sigma(blur);
+        (0.5 + 0.5 * erf(d * k)).clamp(0.0, 1.0)
+    }
 }
 
 /// Taps on each side of the centre of a glyph shadow's tent filter, at most.

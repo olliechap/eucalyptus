@@ -26,6 +26,7 @@ use crate::capture::{
     SKY_CAPTURE_GROUP, SKY_CAPTURE_GROUPS, SKY_CUBEMAP_MIPS, SKY_CUBEMAP_SIZE,
     SKY_PREFILTER_SAMPLES,
 };
+use crate::clouds_gpu::cloud_sky_map_wgsl;
 use crate::sky::SUN_DISC_MAX_NITS;
 
 // `CAPTURE_MAIN_WGSL` is written for workgroups of 64 (its shared array and first stride).
@@ -568,7 +569,7 @@ const COMPOSITE_WGSL: &str = r#"
 /// The sky's light without the discs, which the sky pass and the sky light capture share:
 /// the scattering from the sky-view table and, below the horizon, the lit ground. It needs
 /// `atmo`, `env_view`, `ms_lut`, `sky_lut` and `lut_samp`.
-const SKY_LIGHT_WGSL: &str = r#"
+pub(crate) const SKY_LIGHT_WGSL: &str = r#"
 fn atmo_multi_ground(mu: f32) -> vec3<f32> {
     let uv = vec2<f32>(
         atmo_unit_to_coord(clamp(mu * 0.5 + 0.5, 0.0, 1.0), MULTI_SIZE),
@@ -740,11 +741,16 @@ const CAPTURE_WGSL: &str = r#"
 @group(0) @binding(4) var sky_lut: texture_2d<f32>;
 @group(0) @binding(5) var lut_samp: sampler;
 @group(0) @binding(6) var<storage, read_write> sums: array<vec4<f32>>;
+// ENV-22: the cloudy sky table, read in place of the sky while x is not 0.
+@group(0) @binding(7) var cloud_sky: texture_2d<f32>;
+@group(0) @binding(8) var<uniform> cloud_sky_on: vec4<u32>;
 "#;
 
 /// One invocation a direction of the capture's set: the sky's light there times the nine SH
 /// basis functions, summed per workgroup in shared memory; each workgroup writes nine RGB
-/// partial sums. The CPU adds the workgroups and weighs by 4π / n.
+/// partial sums of the clear sky, then nine of the sky the capture hands lighting (the cloudy
+/// sky table while clouds draw, ENV-22; else the clear sky again). The CPU adds the workgroups
+/// and weighs by 4π / n.
 const CAPTURE_MAIN_WGSL: &str = r#"
 var<workgroup> part: array<vec4<f32>, 576>;
 
@@ -761,8 +767,13 @@ fn cs_sky_capture(
     @builtin(local_invocation_index) li: u32,
     @builtin(workgroup_id) group: vec3<u32>,
 ) {
+    let clouds_on = cloud_sky_on.x != 0u;
     let d = capture_dir(id.x);
     let l = atmo_sky_light(d);
+    var lit = l;
+    if (clouds_on) {
+        lit = cloud_sky_read(d).rgb;
+    }
     var y = array<f32, 9>(
         0.2820948,
         0.4886025 * d.y,
@@ -774,25 +785,32 @@ fn cs_sky_capture(
         1.0925484 * d.x * d.z,
         0.5462742 * (d.x * d.x - d.y * d.y),
     );
-    for (var k = 0u; k < 9u; k = k + 1u) {
-        part[li * 9u + k] = vec4<f32>(l * y[k], 0.0);
-    }
-    workgroupBarrier();
-    var stride = 32u;
-    loop {
-        if (stride == 0u) {
-            break;
+    for (var half = 0u; half < 2u; half = half + 1u) {
+        var c = l;
+        if (half == 1u) {
+            c = lit;
         }
-        if (li < stride) {
-            for (var k = 0u; k < 9u; k = k + 1u) {
-                part[li * 9u + k] = part[li * 9u + k] + part[(li + stride) * 9u + k];
-            }
+        for (var k = 0u; k < 9u; k = k + 1u) {
+            part[li * 9u + k] = vec4<f32>(c * y[k], 0.0);
         }
         workgroupBarrier();
-        stride = stride / 2u;
-    }
-    if (li < 9u) {
-        sums[group.x * 9u + li] = part[li];
+        var stride = 32u;
+        loop {
+            if (stride == 0u) {
+                break;
+            }
+            if (li < stride) {
+                for (var k = 0u; k < 9u; k = k + 1u) {
+                    part[li * 9u + k] = part[li * 9u + k] + part[(li + stride) * 9u + k];
+                }
+            }
+            workgroupBarrier();
+            stride = stride / 2u;
+        }
+        if (li < 9u) {
+            sums[(group.x * 2u + half) * 9u + li] = part[li];
+        }
+        workgroupBarrier();
     }
 }
 "#;
@@ -805,6 +823,8 @@ struct CubeTarget {
     size: u32,
     // GGX roughness the mip is prefiltered for.
     roughness: f32,
+    // ENV-22: the cloudy sky table is read in place of the sky while x is not 0.
+    clouds: vec4<u32>,
 };
 @group(0) @binding(0) var<uniform> atmo: Atmosphere;
 @group(0) @binding(1) var<uniform> env_view: EnvView;
@@ -814,6 +834,7 @@ struct CubeTarget {
 @group(0) @binding(5) var lut_samp: sampler;
 @group(0) @binding(6) var<uniform> cube: CubeTarget;
 @group(0) @binding(7) var cube_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(8) var cloud_sky: texture_2d<f32>;
 "#;
 
 /// One invocation a texel of one mip of one face of the sky cubemap: `capture::prefilter_sky`
@@ -851,8 +872,17 @@ fn cube_ggx_half(i: u32, n: vec3<f32>, roughness: f32) -> vec3<f32> {
     return normalize(tx * (sin_t * cos(phi)) + ty * (sin_t * sin(phi)) + n * cos_t);
 }
 
+// The sky the cube shows: the cloudy sky table while clouds draw (ENV-22), else the sky.
+fn cube_sky(d: vec3<f32>, clouds_on: bool) -> vec3<f32> {
+    if (clouds_on) {
+        return cloud_sky_read(d).rgb;
+    }
+    return atmo_sky_light(d);
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_sky_cubemap(@builtin(global_invocation_id) id: vec3<u32>) {
+    let clouds_on = cube.clouds.x != 0u;
     if (id.x >= cube.size || id.y >= cube.size) {
         return;
     }
@@ -860,7 +890,7 @@ fn cs_sky_cubemap(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = cube_face_dir(cube.face, (f32(id.x) + 0.5) / size, (f32(id.y) + 0.5) / size);
     var c = vec3<f32>(0.0);
     if (cube.roughness <= 0.0) {
-        c = atmo_sky_light(n);
+        c = cube_sky(n, clouds_on);
     } else {
         var weight = 0.0;
         for (var i = 0u; i < PREFILTER_SAMPLES; i = i + 1u) {
@@ -868,14 +898,14 @@ fn cs_sky_cubemap(@builtin(global_invocation_id) id: vec3<u32>) {
             let l = h * (2.0 * dot(n, h)) - n;
             let nl = dot(n, l);
             if (nl > 0.0) {
-                c = c + atmo_sky_light(normalize(l)) * nl;
+                c = c + cube_sky(normalize(l), clouds_on) * nl;
                 weight = weight + nl;
             }
         }
         if (weight > 0.0) {
             c = c / weight;
         } else {
-            c = atmo_sky_light(n);
+            c = cube_sky(n, clouds_on);
         }
     }
     textureStore(cube_out, vec2<i32>(id.xy), vec4<f32>(c, 1.0));
@@ -886,8 +916,12 @@ fn cs_sky_cubemap(@builtin(global_invocation_id) id: vec3<u32>) {
 /// uniform offset every adapter accepts.
 pub(crate) const CUBE_TARGET_STRIDE: u64 = 256;
 
-/// The per-mip targets of one face of the sky cubemap, as `CubeTarget` reads them.
-pub(crate) fn cube_target_bytes(face: u32) -> Vec<u8> {
+/// Bytes of one mip's `CubeTarget`.
+pub(crate) const CUBE_TARGET_BYTES: u64 = 32;
+
+/// The per-mip targets of one face of the sky cubemap, as `CubeTarget` reads them; `clouds`:
+/// read the cloudy sky table (ENV-22).
+pub(crate) fn cube_target_bytes(face: u32, clouds: bool) -> Vec<u8> {
     let mut out = vec![0u8; (CUBE_TARGET_STRIDE * u64::from(SKY_CUBEMAP_MIPS)) as usize];
     for mip in 0..SKY_CUBEMAP_MIPS {
         let at = (CUBE_TARGET_STRIDE * u64::from(mip)) as usize;
@@ -895,6 +929,7 @@ pub(crate) fn cube_target_bytes(face: u32) -> Vec<u8> {
         out[at + 4..at + 8].copy_from_slice(&mip.to_le_bytes());
         out[at + 8..at + 12].copy_from_slice(&cube_mip_size(mip).to_le_bytes());
         out[at + 12..at + 16].copy_from_slice(&cube_mip_roughness(mip).to_le_bytes());
+        out[at + 16..at + 20].copy_from_slice(&u32::from(clouds).to_le_bytes());
     }
     out
 }
@@ -1047,11 +1082,13 @@ pub(crate) fn view_textures(device: &Device, view: u32) -> Result<(Texture, Text
     ))
 }
 
-/// Bytes of the capture's partial sums: nine `vec4<f32>` for each workgroup.
-pub(crate) const CAPTURE_SUMS_BYTES: u64 = SKY_CAPTURE_GROUPS as u64 * 9 * 16;
+/// Bytes of the capture's partial sums: two sets of nine `vec4<f32>` for each workgroup (the
+/// clear sky, then the sky lighting takes).
+pub(crate) const CAPTURE_SUMS_BYTES: u64 = SKY_CAPTURE_GROUPS as u64 * 2 * 9 * 16;
 
-/// The capture's partial sums as read back, added up into SH.
-pub(crate) fn capture_from_sums(bytes: &[u8]) -> Option<SkySh> {
+/// The capture's partial sums as read back, added up into SH: the clear sky and the sky
+/// lighting takes (the cloudy sky table while clouds draw, ENV-22; else the clear sky).
+pub(crate) fn capture_from_sums(bytes: &[u8]) -> Option<(SkySh, SkySh)> {
     if bytes.len() as u64 != CAPTURE_SUMS_BYTES {
         return None;
     }
@@ -1061,21 +1098,29 @@ pub(crate) fn capture_from_sums(bytes: &[u8]) -> Option<SkySh> {
         .iter()
         .map(|b| f32::from_le_bytes(*b))
         .collect();
-    let mut sums = [[0.0f64; 3]; 9];
-    for group in floats.as_chunks::<36>().0 {
-        for (k, sum) in sums.iter_mut().enumerate() {
-            for c in 0..3 {
-                sum[c] += f64::from(group[k * 4 + c]);
+    let mut sums = [[[0.0f64; 3]; 9]; 2];
+    for group in floats.as_chunks::<72>().0 {
+        for (set, sums) in sums.iter_mut().enumerate() {
+            for (k, sum) in sums.iter_mut().enumerate() {
+                for c in 0..3 {
+                    sum[c] += f64::from(group[set * 36 + k * 4 + c]);
+                }
             }
         }
     }
     let weight = 4.0 * std::f64::consts::PI / f64::from(SKY_CAPTURE_DIRECTIONS);
-    let coefficients = sums.map(|sum| sum.map(|v| (v * weight) as f32));
-    coefficients
+    let [clear, lit] = sums.map(|set| set.map(|sum| sum.map(|v| (v * weight) as f32)));
+    [clear, lit]
         .iter()
         .flatten()
+        .flatten()
         .all(|v| v.is_finite())
-        .then_some(SkySh { coefficients })
+        .then_some((
+            SkySh {
+                coefficients: clear,
+            },
+            SkySh { coefficients: lit },
+        ))
 }
 
 /// What every atmosphere pass shares.
@@ -1108,6 +1153,10 @@ pub(crate) struct AtmosphereGpu {
     pub cube_views: Vec<TextureView>,
     /// One face's per-mip `CubeTarget`s, [`CUBE_TARGET_STRIDE`] apart.
     pub cube_targets: Buffer,
+    /// The capture's switch for the cloudy sky table (ENV-22): one `vec4<u32>`.
+    pub capture_clouds: Buffer,
+    /// A 1 × 1 stand-in for the cloudy sky table while no clouds draw.
+    pub no_cloud_sky: Texture,
     /// The star buffer and how many stars it holds.
     pub stars: Option<(Buffer, u32)>,
     /// The medium the two tables hold.
@@ -1258,6 +1307,8 @@ impl AtmosphereGpu {
                 BindingType::TEXTURE_2D,
                 LINEAR,
                 BindingType::STORAGE_RW,
+                BindingType::TEXTURE_2D_UNFILTERED,
+                UNIFORM,
             ],
         )?;
         let capture_consts = format!(
@@ -1268,7 +1319,8 @@ impl AtmosphereGpu {
             "env.sky_capture",
             &format!(
                 "{consts}{capture_consts}{ATMO_CORE_WGSL}{CAPTURE_WGSL}{ATMO_TRANSMITTANCE_WGSL}\
-                 {SKY_LIGHT_WGSL}{CAPTURE_MAIN_WGSL}"
+                 {SKY_LIGHT_WGSL}{}{CAPTURE_MAIN_WGSL}",
+                cloud_sky_map_wgsl(true)
             ),
             "cs_sky_capture",
             vec![capture_layout],
@@ -1287,6 +1339,7 @@ impl AtmosphereGpu {
                 LINEAR,
                 UNIFORM,
                 storage(ViewDimension::D2),
+                BindingType::TEXTURE_2D_UNFILTERED,
             ],
         )?;
         let cubemap_consts = format!("const PREFILTER_SAMPLES: u32 = {SKY_PREFILTER_SAMPLES}u;\n");
@@ -1294,7 +1347,8 @@ impl AtmosphereGpu {
             "env.sky_cubemap",
             &format!(
                 "{consts}{cubemap_consts}{ATMO_CORE_WGSL}{CUBEMAP_WGSL}{ATMO_TRANSMITTANCE_WGSL}\
-                 {SKY_LIGHT_WGSL}{CUBEMAP_MAIN_WGSL}"
+                 {SKY_LIGHT_WGSL}{}{CUBEMAP_MAIN_WGSL}",
+                cloud_sky_map_wgsl(true)
             ),
             "cs_sky_cubemap",
             vec![cubemap_layout],
@@ -1386,6 +1440,18 @@ impl AtmosphereGpu {
                 "env.sky_cubemap",
                 CUBE_TARGET_STRIDE * u64::from(SKY_CUBEMAP_MIPS),
                 BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            ))?,
+            capture_clouds: device.create_buffer(&BufferDesc::new(
+                "env.sky_capture_clouds",
+                16,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            ))?,
+            no_cloud_sky: device.create_texture(&TextureDesc::d2(
+                "env.no_cloud_sky",
+                1,
+                1,
+                crate::clouds_gpu::CLOUD_FORMAT,
+                TextureUsage::SAMPLED,
             ))?,
             stars: None,
             baked: None,

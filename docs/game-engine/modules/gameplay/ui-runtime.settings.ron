@@ -246,6 +246,7 @@
             unit: "px",
             scope: Game,
             phase: 2,
+            live: true,
             spec: "Text",
         ),
         (

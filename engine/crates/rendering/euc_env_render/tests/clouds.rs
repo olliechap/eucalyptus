@@ -7,9 +7,11 @@
 use std::sync::{Arc, Mutex};
 
 use euc_env_render::{
-    cloud_history_at, cloud_jitter, cloud_texel_coord, AtmosphereLuts, AtmosphereSky, CloudCover,
-    CloudCoverage, CloudKind, CloudLayer, CloudLighting, CloudTwin, Clouds, EnvironmentFeature,
-    EnvironmentHandle, FogMedia, FroxelGrid, SkyInputs, CLOUD_UPDATE_BLOCK, CLOUD_UPDATE_FRAMES,
+    cloud_history_at, cloud_jitter, cloud_sky_at, cloud_sky_direction, cloud_sky_radiance,
+    cloud_texel_coord, ground_distance_km, sky_capture_direction, AtmosphereLuts, AtmosphereSky,
+    CloudCover, CloudCoverage, CloudKind, CloudLayer, CloudLighting, CloudTwin, Clouds,
+    EnvironmentFeature, EnvironmentHandle, FogMedia, FroxelGrid, SkyInputs, SkySh, CLOUD_SKY_SIZE,
+    CLOUD_UPDATE_BLOCK, CLOUD_UPDATE_FRAMES, SKY_CAPTURE_DIRECTIONS,
 };
 use euc_lighting::{LightDesc, LightingFeature, LightingHandle, SkyLight};
 use euc_math::{DVec3, Vec3, WorldPos};
@@ -1181,4 +1183,290 @@ fn a_scale_sweep_keeps_the_lit_scene_and_its_histories() {
         "the cloud history survives every step"
     );
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+// ENV-22: the clouds in the sky light.
+
+/// Frames until the cloudy sky table has stopped marching (the clouds and the eye still, the
+/// clear sky's capture back and settled) and the capture and cube have followed it.
+fn settle_cloud_sky(rig: &mut Rig, view: &View) {
+    let mut still = 0;
+    for _ in 0..120 {
+        let before = rig.env.cloud_sky_marches();
+        rig.frame(view);
+        if rig.env.cloud_sky_marches() == before {
+            still += 1;
+            if still >= 12 {
+                return;
+            }
+        } else {
+            still = 0;
+        }
+    }
+    panic!("the cloudy sky table kept marching");
+}
+
+fn read_cloud_sky(rig: &Rig) -> Vec<[f32; 4]> {
+    let table = rig.env.cloud_sky().expect("cloudy sky table");
+    let texels = rig.read(table, 0);
+    let [w, h] = CLOUD_SKY_SIZE;
+    assert_eq!(texels.len() as u32, w * h);
+    texels
+}
+
+#[test]
+fn the_cloud_sky_table_matches_the_cpu_twin() {
+    let Some(mut rig) = Rig::new(false) else {
+        return;
+    };
+    let sky = sky();
+    let inputs = inputs(Vec3::new(0.5, 0.6, -0.3));
+    let clouds = Clouds {
+        layers: vec![
+            CloudLayer {
+                cover: CloudCover::Fixed(0.6),
+                ..CloudLayer::cumulus()
+            },
+            CloudLayer {
+                cover: CloudCover::Fixed(0.7),
+                extinction_per_m: 0.004,
+                ..CloudLayer::cirrus()
+            },
+        ],
+        wind_m_s: None,
+    };
+    rig.env.set_atmosphere(Some(sky));
+    rig.env.set_sky_inputs(inputs);
+    rig.env.set_clouds(Some(clouds.clone()));
+    rig.env.set_cloud_drift([1_234.5, -987.0]);
+    rig.env.set_sky_capture(true);
+    rig.set("r.env.cloud_steps", SettingValue::Int(32));
+    rig.set("r.env.cloud_light_steps", SettingValue::Int(4));
+    let eye = at(300.0, 50.0, -200.0);
+    let view = camera(eye, at(301.0, 50.7, -200.4));
+    settle_cloud_sky(&mut rig, &view);
+    let table = read_cloud_sky(&rig);
+    let (shadow_frame, shadow) = rig.shadow();
+    let occlusion = shadow_frame.occlusion(rig.env.cloud_shadow().expect("shadow").1);
+
+    let params = sky.params_for(&inputs);
+    let luts = AtmosphereLuts::build(&params);
+    let lights = sky.lights(&inputs);
+    let clear = rig.env.clear_sky_sh().expect("the clear sky's capture");
+    let light = CloudLighting::new(&sky, &inputs, Some(clear.hemispheres()));
+    let mut twin = CloudTwin::new(
+        &clouds,
+        CloudCoverage::uniform(inputs.cloud_cover, 0.0),
+        [1_234.5, -987.0],
+        params.planet_radius_km * 1000.0,
+    );
+    let altitude_km = sky.altitude_km(eye.0.y);
+    let [w, h] = CLOUD_SKY_SIZE;
+    let (mut cloudy, mut ground, mut checked) = (0, 0, 0);
+    let mut worst = (0.0f32, 0.0f32);
+    for y in (2..h).step_by(9) {
+        for x in (0..w).step_by(17) {
+            let dir = cloud_sky_direction(x, y);
+            // Where one ulp decides ground or sky.
+            if dir.y.abs() < 0.02 {
+                continue;
+            }
+            let sample = twin.march(
+                &luts,
+                &light,
+                eye,
+                eye.0.y as f32 - sky.sea_level_m as f32,
+                dir,
+                f32::INFINITY,
+                32,
+                4,
+                cloud_jitter(x, y),
+            );
+            let shade = ground_distance_km(&params, altitude_km, dir).map_or(1.0, |km| {
+                let m = f64::from(km) * 1000.0;
+                let (px, pz) = (
+                    eye.0.x + f64::from(dir.x) * m,
+                    eye.0.z + f64::from(dir.z) * m,
+                );
+                occlusion.at(&shadow, at(px, sky.sea_level_m, pz))
+            });
+            ground += usize::from(dir.y < 0.0 && shade < 0.5);
+            let want = cloud_sky_radiance(&luts, &lights, altitude_km, dir, 32, &sample, shade);
+            let got = table[(y * w + x) as usize];
+            let dt = (got[3] - sample.transmittance).abs();
+            worst.0 = worst.0.max(dt);
+            assert!(dt < 0.03, "T at {x},{y} ({dir:?}): {got:?} vs {sample:?}");
+            let scale = want.iter().fold(1e-3f32, |a, v| a.max(*v));
+            for c in 0..3 {
+                let e = (got[c] - want[c]).abs() / scale;
+                worst.1 = worst.1.max(e);
+                assert!(
+                    e < 0.08,
+                    "light {c} at {x},{y} ({dir:?}): {got:?} vs {want:?}"
+                );
+            }
+            cloudy += usize::from(sample.transmittance < 0.9);
+            checked += 1;
+        }
+    }
+    println!(
+        "cloud sky: {checked} texels, {cloudy} cloudy, {ground} shaded ground; worst T {:.4}, worst light {:.4}",
+        worst.0, worst.1
+    );
+    assert!(cloudy >= 20, "only {cloudy} cloudy texels");
+    assert!(ground >= 3, "only {ground} shaded ground texels");
+}
+
+#[test]
+fn the_sky_capture_and_cube_see_the_clouds() {
+    let Some(mut rig) = Rig::new(true) else {
+        return;
+    };
+    let lighting = rig.lighting.clone().expect("lighting");
+    rig.env.set_atmosphere(Some(sky()));
+    rig.env.set_sky_inputs(inputs(Vec3::new(0.5, 0.6, -0.3)));
+    rig.env.set_clouds(Some(cumulus(0.6)));
+    rig.env.set_sky_capture(true);
+    let view = camera(at(0.0, 20.0, 0.0), at(0.0, 20.5, -1.0));
+    settle_cloud_sky(&mut rig, &view);
+    let table = read_cloud_sky(&rig);
+    // The capture's SH is the projection of the table.
+    let want = SkySh::project((0..SKY_CAPTURE_DIRECTIONS).map(|i| {
+        let d = sky_capture_direction(i);
+        let v = cloud_sky_at(&table, d);
+        (d, [v[0], v[1], v[2]])
+    }));
+    let got = rig.env.sky_sh().expect("capture");
+    let scale = want.coefficients[0].iter().fold(0.0f32, |a, v| a.max(*v));
+    for (k, (g, w)) in got.coefficients.iter().zip(want.coefficients).enumerate() {
+        for c in 0..3 {
+            assert!(
+                (g[c] - w[c]).abs() < 0.01 * scale,
+                "coefficient {k}.{c}: {g:?} vs {w:?}"
+            );
+        }
+    }
+    assert_eq!(
+        lighting.sky_sh(),
+        Some(euc_lighting::ShL2 {
+            coeffs: got.coefficients
+        })
+    );
+    // The clear sky's capture is kept apart, for the clouds' own ambient.
+    let clear = rig.env.clear_sky_sh().expect("clear capture");
+    assert_ne!(clear, got);
+    // The cube's mirror mip is the table at each texel's direction.
+    let cube = rig.env.sky_cubemap().expect("cube");
+    assert_eq!(lighting.sky_cubemap(), Some(cube));
+    let mut checked = 0;
+    for face in 0..6u32 {
+        let texels = rig.read(cube.texture, face);
+        let n = euc_env_render::SKY_CUBEMAP_SIZE;
+        for y in (3..n).step_by(25) {
+            for x in (5..n).step_by(25) {
+                let d = euc_env_render::cube_texel_direction(face, 0, x, y);
+                let want = cloud_sky_at(&table, d);
+                let got = texels[(y * n + x) as usize];
+                let scale = want[..3].iter().fold(1e-3f32, |a, v| a.max(*v));
+                for c in 0..3 {
+                    assert!(
+                        (got[c] - want[c]).abs() < 0.01 * scale,
+                        "face {face} texel {x},{y}: {got:?} vs {want:?}"
+                    );
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 150, "{checked}");
+}
+
+#[test]
+fn an_overcast_sky_lights_grey() {
+    let Some(mut rig) = Rig::new(false) else {
+        return;
+    };
+    rig.env.set_atmosphere(Some(sky()));
+    rig.env.set_sky_inputs(inputs(Vec3::new(0.5, 0.6, -0.3)));
+    rig.env.set_clouds(Some(Clouds {
+        layers: vec![CloudLayer {
+            cover: CloudCover::Fixed(1.0),
+            ..CloudLayer::stratus()
+        }],
+        wind_m_s: None,
+    }));
+    rig.env.set_sky_capture(true);
+    let view = camera(at(0.0, 20.0, 0.0), at(0.0, 20.5, -1.0));
+    settle_cloud_sky(&mut rig, &view);
+    let (clear_up, clear_down) = rig.env.clear_sky_sh().expect("clear").hemispheres();
+    let (up, down) = rig.env.sky_sh().expect("cloudy").hemispheres();
+    let blue = |c: [f32; 3]| c[2] / c[0];
+    println!(
+        "clear up {clear_up:?} down {clear_down:?}; overcast up {up:?} down {down:?}; blue over red {} -> {}",
+        blue(clear_up),
+        blue(up)
+    );
+    assert!(blue(clear_up) > 1.3, "{clear_up:?}");
+    assert!(
+        (blue(up) - 1.0).abs() < 0.5 * (blue(clear_up) - 1.0),
+        "{up:?}"
+    );
+    // The ground below is in the clouds' shadow.
+    assert!(down[1] < 0.6 * clear_down[1], "{down:?} vs {clear_down:?}");
+    // Clouds gone: the clear sky comes back.
+    rig.env.set_clouds(None);
+    let before = rig.env.sky_captures();
+    for _ in 0..8 {
+        rig.frame(&view);
+    }
+    assert!(rig.env.sky_captures() > before);
+    assert_eq!(rig.env.cloud_sky(), None);
+    assert_eq!(rig.env.sky_sh(), rig.env.clear_sky_sh());
+}
+
+#[test]
+fn the_cloud_sky_is_marched_a_sixteenth_a_frame_and_not_while_still() {
+    let Some(mut rig) = Rig::new(false) else {
+        return;
+    };
+    rig.env.set_atmosphere(Some(sky()));
+    rig.env.set_sky_inputs(inputs(Vec3::new(0.5, 0.6, -0.3)));
+    rig.env.set_clouds(Some(cumulus(0.5)));
+    let view = camera(at(0.0, 20.0, 0.0), at(0.0, 20.5, -1.0));
+    // Without capture there is no table.
+    rig.frame(&view);
+    assert_eq!(
+        (rig.env.cloud_sky(), rig.env.cloud_sky_marches()),
+        (None, 0)
+    );
+    rig.env.set_sky_capture(true);
+    rig.frame(&view);
+    // The whole table the first frame.
+    assert_eq!(rig.env.cloud_sky_marches(), 16);
+    assert!(rig.env.cloud_sky().is_some());
+    settle_cloud_sky(&mut rig, &view);
+    let (marches, faces) = (rig.env.cloud_sky_marches(), rig.env.sky_cube_faces());
+    for _ in 0..20 {
+        rig.frame(&view);
+    }
+    assert_eq!(rig.env.cloud_sky_marches(), marches, "a still sky marched");
+    assert_eq!(
+        rig.env.sky_cube_faces(),
+        faces,
+        "a still sky drew cube faces"
+    );
+    // Clouds that move march a sixteenth a frame, and every 16 frames the capture and the
+    // cube follow.
+    let captures = rig.env.sky_captures();
+    for k in 1..=32u64 {
+        rig.env.set_cloud_drift([k as f64 * 3.0, 0.0]);
+        rig.frame(&view);
+        assert_eq!(rig.env.cloud_sky_marches(), marches + k);
+    }
+    assert!(rig.env.sky_captures() > captures);
+    assert!(rig.env.sky_cube_faces() >= faces + 6);
+    // Capture off: the table goes.
+    rig.env.set_sky_capture(false);
+    rig.frame(&view);
+    assert_eq!(rig.env.cloud_sky(), None);
 }

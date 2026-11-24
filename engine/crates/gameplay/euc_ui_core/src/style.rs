@@ -71,6 +71,19 @@ pub enum TextAlign {
     End,
 }
 
+/// How glyphs are drawn (`text-rendering`, inherited), UI-10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TextRendering {
+    /// `auto`: distance-field glyphs at or above `ui.msdf.min_px`, hinted bitmaps below.
+    #[default]
+    Auto,
+    /// `geometricPrecision`: always distance-field glyphs, for text that a `transform` scales
+    /// or that is drawn into the world.
+    Geometric,
+    /// `optimizeLegibility` or `optimizeSpeed`: always hinted bitmaps at the drawn size.
+    Hinted,
+}
+
 /// A shadow under text (`text-shadow: 0 1 3 #00000099`): an offset, a blur radius and a
 /// colour. Lengths are reference pixels, scaled with the UI.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,6 +161,8 @@ pub struct Style {
     /// widget choose.
     pub stroke_width: f32,
     pub text_align: TextAlign,
+    /// `text-rendering`: distance-field or hinted glyphs.
+    pub text_rendering: TextRendering,
     pub opacity: f32,
     /// `transform: translate(x, y) scale(s)`: moves and scales the element and everything in
     /// it about its centre when it is drawn. Layout and hit testing do not see it.
@@ -221,7 +236,7 @@ impl Style {
 
 impl Style {
     /// Takes the inherited properties from `parent`: colour, accent colour, font size, family
-    /// and weight, text shadow and text alignment.
+    /// and weight, text shadow, text alignment and text rendering.
     pub fn inherit_from(&mut self, parent: &Style) {
         self.color = parent.color;
         self.accent = parent.accent;
@@ -230,6 +245,7 @@ impl Style {
         self.font_weight = parent.font_weight;
         self.text_shadow = parent.text_shadow;
         self.text_align = parent.text_align;
+        self.text_rendering = parent.text_rendering;
     }
 
     /// True when an inherited property differs, so the element's children must restyle.
@@ -241,6 +257,7 @@ impl Style {
             || self.font_weight != other.font_weight
             || self.text_shadow != other.text_shadow
             || self.text_align != other.text_align
+            || self.text_rendering != other.text_rendering
     }
 }
 
@@ -287,6 +304,7 @@ impl Default for Style {
             box_shadow: None,
             stroke_width: 0.0,
             text_align: TextAlign::Start,
+            text_rendering: TextRendering::Auto,
             opacity: 1.0,
             translate: (0.0, 0.0),
             scale: 1.0,
@@ -1124,6 +1142,14 @@ fn apply(style: &mut Style, name: &str, value: &str, cx: &Cx) -> Result<(), Stri
                 _ => return Err(format!("text-align: {v}")),
             }
         }
+        "text-rendering" => {
+            style.text_rendering = match v {
+                "auto" => TextRendering::Auto,
+                "geometricPrecision" => TextRendering::Geometric,
+                "optimizeLegibility" | "optimizeSpeed" => TextRendering::Hinted,
+                _ => return Err(format!("text-rendering: {v}")),
+            }
+        }
         "opacity" => style.opacity = number(v)?.clamp(0.0, 1.0),
         "transform" => (style.translate, style.scale) = transform(v)?,
         "transition" => style.transitions = transitions(v)?,
@@ -1175,6 +1201,7 @@ fn inherit(style: &mut Style, name: &str, p: &Style) -> Result<(), String> {
         "box-shadow" => style.box_shadow = p.box_shadow,
         "stroke-width" => style.stroke_width = p.stroke_width,
         "text-align" => style.text_align = p.text_align,
+        "text-rendering" => style.text_rendering = p.text_rendering,
         "opacity" => style.opacity = p.opacity,
         "transform" => (style.translate, style.scale) = (p.translate, p.scale),
         "transition" => style.transitions.clone_from(&p.transitions),

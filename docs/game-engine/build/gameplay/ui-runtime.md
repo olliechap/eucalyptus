@@ -26,11 +26,13 @@
   client passes online data in through `euc_client`'s conversions.
 - UI materials (MAT-18, review): `DrawCmd::Material` quads drawn by Ui-domain materials behind
   the `materials` feature; their tint without it.
+- Distance-field glyphs (UI-10, review): MTSDF fields made in the engine from swash outlines
+  for text at `ui.msdf.min_px` and up or `text-rendering: geometricPrecision`.
 - **Missing:** style inheritance, box shadows, `em`
-  units, MSDF glyphs, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
+  units, field generation on a job, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
   beyond the sample menu and HUD, most of the agent surface (`ui_dump`, `ui_focus`, `ui_press`,
-  `ui_text` and `ui_open` are built over the sample screens and `UiDriver`). Settings: 26 keys, 14 live.
+  `ui_text` and `ui_open` are built over the sample screens and `UiDriver`). Settings: 26 keys, 16 live.
 
 ## Work packages
 
@@ -236,9 +238,159 @@ and the `.mui` template form.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | UI-05 | todo |
+| P4 | M | UI-05 | review |
 
-**Scope.** MSDF glyphs above `ui.msdf.min_px` for large and world-space text.
+**Goal.** Text at or above `ui.msdf.min_px` (and text a style asks to keep its shape) is drawn
+from distance-field glyphs, so it stays sharp when a `transform` scales it, at any display scale
+and, later, on world-space quads. Small text keeps the hinted coverage bitmaps it has now. The
+fields are made in the engine from the outlines swash already gives, with no new crate.
+
+**Read first.** Module spec: "Text", What to build item 8, the glyph atlas in "Data formats",
+the `bench_msdf` budget, "Risks" (MSDF on CJK). `euc_ui_core/src/text.rs` (`GlyphAtlas`,
+`TextSystem::glyph`), `widget.rs` (`PaintCx::text_px`), `draw.rs` (`DrawCmd`, `Placement`,
+`shadow_coverage`), `raster.rs` (`Canvas`), `style.rs` (inherited properties), `euc_ui/src/gpu.rs`
+and `ui.wgsl`. Chlumsky's MSDF thesis and msdfgen's edge colouring and error correction, read as
+algorithms (no code taken).
+
+**Change.** `euc_ui_core`: `src/field.rs` (new: shapes from outlines, edge colouring, the field
+generator), `text.rs` (field pages in the atlas, `TextSystem::field_glyph`, the threshold),
+`draw.rs` (`DrawCmd::FieldGlyph`, `field_coverage`), `raster.rs`, `widget.rs`, `style.rs`
+(`text-rendering`), `tree.rs` (`UiTree::set_field_min_px`). `euc_ui`: `gpu.rs` (RGBA8 pages, the
+new quad kind), `ui.wgsl`, `lib.rs` (`UiSettings::field_min_px`). `ui-runtime.settings.ron`:
+`ui.msdf.min_px` live.
+
+**Decision: MSDF with a true distance in alpha (MTSDF).** One RGBA8 texel holds three
+pseudo-distance channels whose median rebuilds sharp corners at any magnification, and the true
+signed distance in alpha, which soft shadows (and later outlines and glow) read. A single-channel
+SDF rounds every corner once the glyph is drawn much larger than its field; fixing that needs a
+larger field per glyph, which costs more atlas than the extra channels. The module spec already
+plans RGBA8 MSDF pages.
+
+**API.**
+
+```rust
+// euc_ui_core::field
+pub struct Shape { /* contours of line and quadratic edges, cubics split into quadratics */ }
+impl Shape {
+    pub fn new() -> Self;
+    pub fn move_to(&mut self, p: (f64, f64));
+    pub fn line_to(&mut self, p: (f64, f64));
+    pub fn quad_to(&mut self, c: (f64, f64), p: (f64, f64));
+    pub fn cubic_to(&mut self, c1: (f64, f64), c2: (f64, f64), p: (f64, f64));
+    pub fn close(&mut self);
+    pub fn bounds(&self) -> Option<[f64; 4]>;
+}
+pub struct Field { pub width: u32, pub height: u32, pub texels: Vec<[f32; 4]>, pub suspect: u32 }
+pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field;
+impl Field { pub fn median(&self, x: u32, y: u32) -> f32; pub fn to_rgba8(&self, range: f64) -> Vec<u8>; }
+
+// euc_ui_core::text
+pub const FIELD_EM_PX: f32 = 48.0;
+pub const FIELD_RANGE: f32 = 12.0;
+pub const FIELD_MIN_PX: f32 = 24.0;
+impl TextSystem {
+    pub fn field_glyph(&mut self, font: FontId, id: u16) -> Option<AtlasGlyph>;
+    pub fn uses_field(&self, font: FontId, size_px: f32, rendering: TextRendering) -> bool;
+    pub fn set_field_min_px(&mut self, px: f32);
+    pub fn prepare_fields(&mut self, font: Option<FontId>, text: &str) -> usize;
+}
+impl UiTree { pub fn set_field_min_px(&mut self, px: f32); }
+// euc_ui: UiSettings::field_min_px, FIELD_MIN_PX_KEY
+impl AtlasPage { pub fn channels(&self) -> u32; pub fn texel(&self, x: u32, y: u32) -> [u8; 4]; }
+
+// euc_ui_core::draw
+DrawCmd::FieldGlyph { rect: Rect, page: u16, uv: Rect, color: Color, range: f32, blur: f32 }
+pub fn field_coverage(rect: Rect, uv: Rect, range: f32, blur: f32, x: f32, y: f32,
+                      texel: impl Fn(u32, u32) -> [u8; 4]) -> f32;
+
+// euc_ui_core::style
+pub enum TextRendering { Auto, Geometric, Hinted }   // `text-rendering`, inherited
+```
+
+**Steps.**
+1. `field.rs`: a shape from move, line, quadratic and cubic commands (cubics become quadratics
+   within a twentieth of a texel); edge colouring by corners (an angle over about 8 degrees);
+   per texel the nearest edge of each colour by true distance, its pseudo-distance in that
+   channel, and the true distance in alpha; a sign pass against the non-zero fill of the outline,
+   so contour direction does not matter; the clash pass that sets texels whose channels would
+   interpolate into a false edge to their median. Only `+ - * /` and `sqrt` in `f64`, so the
+   same outline gives the same bytes on every platform.
+2. The atlas keeps RGBA8 field pages beside the R8 coverage pages; a page says how many channels
+   it has. A glyph's field is made once at `FIELD_EM_PX` and serves every size.
+3. `PaintCx::text_px` draws a vector font's glyph from its field when `uses_field` says so:
+   `text-rendering: geometricPrecision` always, `optimizeLegibility` and `optimizeSpeed` never,
+   `auto` at `ui.msdf.min_px` and above (font size times UI scale). Bitmap fonts never.
+   Field glyphs keep their fractional pen position. Text shadows of field glyphs read the alpha
+   channel: a Gaussian edge of the style's blur, as box shadows are blurred.
+4. `Canvas` and `ui.wgsl` sample the field bilinearly by hand (four loads, the same `f32` order)
+   and give one pixel of anti-aliasing at the drawn scale, so the GPU matches the canvas.
+5. `ui.msdf.min_px` read by `UiSettings`, applied with `UiTree::set_field_min_px`.
+
+**Tests.** `field.rs`: a square's median and alpha against its analytic distances; a circle of
+quadratics against `|p - c| - r`; the same field for either contour direction and a ring's hole;
+a corner kept sharp by the median where one channel rounds it; determinism. `text.rs`: the
+engine font's glyphs drawn from their fields at 24, 48, 96 and 200 px against swash's unhinted
+coverage at that size (mean and worst error, no stray texels); one field serves every size;
+the atlas bytes do not depend on the order glyphs were made in. Paint: field glyphs at and above
+the threshold, bitmaps below, `text-rendering` forcing either way, bitmap fonts never. GPU: field
+glyphs and their shadows, plain and under a `transform` scale, against the canvas on lavapipe.
+
+**Settings.** `ui.msdf.min_px` live (8 to 64 px, 24 by default). The field's em size and range are
+constants, not settings: they change atlas memory and shader cost together and are not a player
+or game choice yet.
+
+**Done when.** `cargo test -p euc_ui_core -p euc_ui` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No new crate. Goldens whose text is 24 px or more change and are listed for approval.
+A field glyph's GPU coverage stays within the canvas tolerance. The generator's cost per glyph is
+measured and stated against the `bench_msdf` budget.
+
+**Built (review).** As above, with these choices:
+- **MTSDF, made in the engine.** No crate: msdfgen is C++ behind FFI and `fdsm`, its Rust port, is young,
+  and swash already gives outlines. The generator follows msdfgen's published algorithms
+  (simple edge colouring with a fixed seed, pseudo-distances, the legacy clash pass) written
+  from the descriptions. The alpha channel's true distance is what soft shadows read, and is
+  ready for outlines and glow.
+- **The outline of the fill.** Ubuntu Light's `&` and `@` cross themselves, and variable and
+  CFF fonts overlap contours; edges inside the fill would draw false edges. Each edge is
+  sampled twice a texel and kept only where the fill differs on its two sides (refined by
+  bisection), turned so the fill is on its left, and the pieces chained into new contours.
+  A glyph whose field still looks wrong (`Field::suspect`) draws from coverage bitmaps.
+- **A 48 px em and 12 texels of range.** At a 32 px em the thinnest strokes of Ubuntu Light
+  (about 1.5 texels across the `&`) left holes when magnified; 48 px has none from 24 to 200 px.
+  The range gives shadows room (a sixth of the font size past the outline at 24 px and up) and
+  one pixel of anti-aliasing down to an eighth of the em. About 8 KB a Latin glyph; a 4 MB page
+  holds about 500.
+- **Distances are measured only to `limit` (7 texels).** Bytes clamp at 6 anyway; edges whose
+  boxes are farther are skipped, which with Newton's method in place of bisection took a glyph
+  from 2.3 ms to about 0.4 ms in a release build here.
+- **`text-rendering` picks.** It is CSS's own property and inherited, so a world-space or
+  zooming panel asks once; `auto` follows `ui.msdf.min_px` at the drawn size. The draw does not
+  look at ancestors' `transform`, so text a transform scales up should say
+  `geometricPrecision`.
+- **The session browser golden changed**: its 24 px title now draws from fields.
+
+Provisional on: MTSDF over single-channel SDF; the em size and range as constants, not
+settings; no new crate; the `text-rendering` mapping.
+
+Still open:
+- Generation costs about 0.4 ms a glyph in release here, against the module's 60 µs target
+  and 150 µs hard limit (`bench_msdf`, not built). It runs on the painting thread; making it
+  on a job, prewarming a font's Latin set at load, and the GPU fill of v3 are later work.
+  `prepare_fields` lets a game make them behind a loading screen now.
+- Atlas pages are cleared whole when either kind runs out (four of each); LRU eviction and
+  CJK subsetting are the module's open risk.
+- World-space quads (a 3D text renderer) can place `field_glyph` entries scaled by
+  `size / FIELD_EM_PX`; none is built. Rotation is not drawn yet (no rotating text command).
+- Edges near a stem junction move by up to about 0.6 px at 200 px (the median's known
+  rounding at concave corners); no hole or blot at any tested size.
+
+Person check:
+- Approve the changed `session_browser` golden (title in field glyphs).
+- Run `cargo test -p euc_ui --test fields --test goldens` on a real GPU: field glyphs must
+  match the canvas there as on lavapipe.
+- Look at large field text (`text-rendering: geometricPrecision` under `transform: scale(5)`)
+  and its soft shadow, and accept the look against hinted text at 24 px.
 
 **Spec.** Task slicing step 4.
 

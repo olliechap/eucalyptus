@@ -47,7 +47,11 @@
   target (`media.target`, `media.grid`) on its froxel grid, cleared at `PreDepth`; VFX's
   `FogMedium` emitters add their particles there at `MaterialResolve` and `env.fog_light` lights
   the sum with the fog.
-- **Missing:** clouds in the sky capture and on forward surfaces (ENV-22), the cooked cloud
+- Clouds in the sky light (ENV-22): with clouds and sky capture on, `env.cloud_sky` marches a
+  256 × 128 table of the cloudy sky from the main view's eye, a sixteenth a frame while anything
+  moves, and the capture and the cube read it; the clouds keep the clear sky's capture for their
+  ambient.
+- **Missing:** cloud shadows on glass and translucent materials (ENV-26), the cooked cloud
   noise (ENV-21), the flat cloud layer (ENV-23), fly-through (ENV-24), cloud goldens (ENV-25),
   light pollution, the height fog and aerial perspective on
   translucents, drawing water (ENV-07, ENV-08), the water query's hard limits on the
@@ -2379,20 +2383,203 @@ bake kept as the fallback and the twin reading the same texels. A game may ship 
 **Spec.** "Volumetric clouds"; "Data formats and schemas"; What to build 4; asset-pipeline's
 `Processor`.
 
-### ENV-22 Clouds in the sky light and on forward surfaces
+### ENV-22 Clouds in the sky light
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-16, ENV-19 | todo |
+| P4 | M | ENV-16, ENV-14 | review |
 
-**Scope.** Split from ENV-16. The clouds reach the light the scene takes: `env.sky_capture`
-and the sky cubemap see the clouds drawn, so an overcast sky lights and reflects grey instead
-of the clear sky's light (the analytic sky's placeholder goes); and translucent surfaces and
-particles take the cloud shadow map through the renderer's forward contract (a part like
-ENV-19's forward fog), so glass and smoke in cloud shadow darken with the ground. With the
-renderer and lighting owners.
+**Goal.** Split from ENV-16. With clouds drawing and sky capture on, the light the scene takes
+from the sky is the sky the player sees: `env.sky_capture` and `env.sky_cubemap` see the
+clouds, so an overcast day lights and reflects grey instead of the clear sky's blue, a broken
+deck shows in a mirror floor, and the ground below the horizon in the capture is shadowed by
+the clouds over it. Today both passes read the clear sky-view table alone (ENV-14's Still open:
+"an overcast sky still lights and reflects the clear sky").
 
-**Spec.** "Volumetric clouds"; Integration points (lighting-gi: `cloud_shadow`); What to build 4.
+The outline also had translucent surfaces and particles take the cloud shadow. Particles that
+read lighting's volume already do (LGT-16: the volume's sun visibility is the cascades times
+the sun occlusion map). Glass and Translucent-domain materials light the sun through the
+renderer's `fwd_direct`, which reads no occlusion map; that change is the renderer's contract
+and every translucent material module's hash, so it is split off as ENV-26.
+
+**Read first.** Module spec: "Volumetric clouds", What to build 3 and 4, Integration contracts
+(lighting-gi: "Sky SH/cubemap … for `SkyLight`"), invariants 4 to 6. Build specs: ENV-04 and
+ENV-14 (the capture and the cube, their schedule and hand-off), ENV-06 and ENV-16 (the march,
+the composite, the shadow map), POST-18 (render-size targets; this pass marches no view-sized
+target). Code: `euc_env_render` `src/atmosphere_gpu.rs` (`SKY_LIGHT_WGSL`, `CAPTURE_*_WGSL`,
+`CUBEMAP_*_WGSL`, `capture_from_sums`), `src/clouds_gpu.rs` (`cs_clouds`, `fs_clouds_apply`,
+`cloud_uniform`), `src/feature.rs` (`build_atmosphere`'s capture and cube schedule,
+`poll_capture`, `prepare_clouds`), `src/atmosphere.rs` (`atmosphere_sky_light`,
+`ground_radiance`), `src/clouds.rs` (`CloudTwin::march`, `CloudLighting`).
+
+**Change.** `euc_env_render` only: `src/clouds.rs` (the cloud sky table's mapping and its CPU
+twin), `src/clouds_gpu.rs` (the march and the air in front as functions the view pass, the
+composite and the new pass share; `env.cloud_sky`), `src/atmosphere.rs` (the ground's direct
+light under a shadow; the air between the eye and a point), `src/atmosphere_gpu.rs` (the
+capture and cube read the table; the capture sums the clear and the cloudy sky),
+`src/feature.rs` (the table, its schedule, the hand-off, `clear_sky_sh`), `src/lib.rs`,
+`tests/clouds.rs`. No setting, no new crate edge; lighting gains nothing (it takes an SH and a
+cube as before).
+
+**API.**
+
+```rust
+// clouds.rs
+/// The cloudy sky table (ENV-22): the sky with its clouds as the main view's eye sees it, in
+/// every direction, on a latitude-longitude grid in world axes.
+pub const CLOUD_SKY_SIZE: [u32; 2] = [256, 128];
+/// Texel (x, y)'s centre direction: x the azimuth from +X toward +Z, y from the zenith (0)
+/// through the horizon (between rows 63 and 64) to the nadir, on a square root of the
+/// elevation so the rows crowd the horizon.
+pub fn cloud_sky_direction(x: u32, y: u32) -> Vec3;
+/// Continuous texel coordinates of `dir` (centres at whole numbers).
+pub fn cloud_sky_coord(dir: Vec3) -> [f32; 2];
+/// The table at `dir`: bilinear, wrapping in azimuth, held at the poles.
+pub fn cloud_sky_at(table: &[[f32; 4]], dir: Vec3) -> [f32; 4];
+/// CPU twin of a texel: the clear sky without discs, its ground's direct light times
+/// `ground_shadow`, behind the clouds `sample` and the air in front of them.
+pub fn cloud_sky_radiance(luts: &AtmosphereLuts, lights: &[AtmosphereLight],
+    altitude_km: f32, dir: Vec3, steps: u32, sample: &CloudSample, ground_shadow: f32) -> [f32; 3];
+// atmosphere.rs
+pub fn atmosphere_sky_light_shadowed(luts: &AtmosphereLuts, lights: &[AtmosphereLight],
+    altitude_km: f32, dir: Vec3, steps: u32, ground_shadow: f32) -> [f32; 3];
+/// Where `dir` meets the ground from an eye `altitude_km` up: kilometres, None above it.
+pub fn ground_distance_km(params: &AtmosphereParams, altitude_km: f32, dir: Vec3) -> Option<f32>;
+// feature.rs
+pub const CLOUD_SKY_PASS: &str = "env.cloud_sky";
+impl EnvironmentHandle {
+    /// The cloudy sky table once marched whole (rgb radiance, a the clouds' transmittance).
+    pub fn cloud_sky(&self) -> Option<Texture>;
+    /// Sixteenths of the table marched so far.
+    pub fn cloud_sky_marches(&self) -> u64;
+    /// The clear sky's capture, which lights the clouds themselves.
+    pub fn clear_sky_sh(&self) -> Option<SkySh>;
+}
+```
+
+**Steps.**
+1. The table on the CPU: the mapping both ways, the bilinear read, the twin
+   (`atmosphere_sky_light_shadowed`, the air in front as `env.clouds_apply` takes it, the
+   clouds' scattered light and transmittance from `CloudTwin::march`).
+2. The shaders: the view march (`cs_clouds`'s loop) and the air in front (`fs_clouds_apply`'s)
+   become `cloud_march` and `cloud_air`, which `env.clouds`, `env.clouds_apply` and the new pass
+   call. `env.cloud_sky` (compute, the main view, after `env.atmosphere`) marches texels of the
+   table from the main view's eye to the ground or 250 km with `r.env.cloud_steps` and
+   `r.env.cloud_light_steps` and the fixed jitter: `L = T·sky + t_air·S + (1 − T)·s_air`, where
+   `sky` is `atmo_sky_light` with the ground's direct light times the cloud shadow map where
+   the light's ray from the ground point crosses the map's plane. Every uniform is loaded
+   before any branch; there is no early return (GEOM-27).
+3. The schedule: while clouds draw and capture is on, the first frame marches the whole table;
+   then one texel of each 4 × 4 block a frame (`cloud_update_texel`), so the table is refreshed
+   every 16 frames, after which the SH capture and all six cube faces are due. A cycle starts
+   only when something moved (the clouds' uniform, the main view's eye or a sky-view bake):
+   a still sky with still clouds marches nothing. The table goes when clouds or capture stop.
+4. The capture and the cube: with the table whole, `env.sky_capture` and `env.sky_cubemap` read
+   it in place of `atmo_sky_light` (bilinear by four loads, as the twin); otherwise they are
+   as before. The capture sums the clear sky and the cloudy sky (one shared-memory reduction
+   after the other); lighting gets the cloudy one, and the clouds' own ambient (ENV-06) the
+   clear one, which is the sky above them, so the clouds do not light themselves.
+5. Docs: this WP, the module spec's Implementation status, `progress.md`.
+
+**Tests.** Unit (`clouds.rs`): the mapping round-trips, its rows crowd the horizon and never
+straddle it, the read wraps in azimuth and holds at the poles; with no cloud the twin is the
+clear sky with its ground shadowed. GPU (lavapipe, `tests/clouds.rs`):
+`the_cloud_sky_table_matches_the_cpu_twin` (texels against `cloud_sky_radiance` with
+`CloudTwin::march` and the read-back shadow map: transmittance within 0.03, light within 6% of
+the texel's brightest channel); `the_sky_capture_and_cube_see_the_clouds` (the capture's SH is
+`SkySh::project` of `cloud_sky_at` over the read-back table, the cube's mirror mip the table at
+each texel's direction; lighting holds the cloudy SH and the cube, the clouds' ambient the clear
+SH); `an_overcast_sky_lights_grey` (full cover: the upper hemisphere's blue over red falls
+toward 1 and its brightness from the clear sky's, the ground below dims by the shadow);
+`the_cloud_sky_is_marched_a_sixteenth_a_frame_and_not_while_still`; and without clouds the
+capture's SH and every cube texel are the previous code's to the bit (checked by hash against
+`main` on lavapipe) and the same with clouds never set and `None`.
+
+**Settings.** None: the table follows `set_sky_capture` and `set_clouds`, and marches with
+`r.env.cloud_steps` and `r.env.cloud_light_steps`.
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Off (no clouds, or no capture) the capture and the cube are unchanged bit for bit.
+The capture still never stalls the CPU, and a still sky costs nothing. Lighting knows nothing
+of clouds: it takes an SH and a cube as before. No material module's hash changes.
+
+**Spec.** "Volumetric clouds"; Integration contracts (lighting-gi); What to build 3 and 4.
+
+**Built (review).** As above. `clouds.rs`: `CLOUD_SKY_SIZE`, `cloud_sky_direction`,
+`cloud_sky_coord`, `cloud_sky_at`, `cloud_sky_radiance`; `atmosphere.rs`:
+`atmosphere_sky_light_shadowed`, `ground_distance_km`, `atmosphere_scattering`, `air_in_front`;
+`clouds_gpu.rs`: `cloud_march` and `cloud_air` (the view march's loop and the composite's air,
+now functions), `env.cloud_sky` (`cs_cloud_sky`, its layout and pick uniform), the table's WGSL
+mapping and read; `atmosphere_gpu.rs`: the capture's second set of sums, the capture's and the
+cube's table bindings (`CubeTarget` grows to 32 bytes); `feature.rs`: `CLOUD_SKY_PASS`, the table
+and its schedule, `EnvironmentHandle::cloud_sky`, `cloud_sky_marches`, `clear_sky_sh`.
+
+Provisional on: ENV-14 and ENV-16 (review), and the module owner's review of the choices below.
+
+Choices:
+- **A table of the cloudy sky, not a march per capture direction.** The capture reads 1,024
+  directions and the cube's prefilter 64 per texel; marching clouds for each would cost far more
+  than the view's march. `env.cloud_sky` marches a 256 × 128 latitude-longitude table (in world
+  axes, rows on the square root of the elevation, so the rows crowd the horizon and none
+  straddles it) and both readers sample it bilinearly by four loads, as the twin does. The
+  sky-view table is 192 × 108, so the clear sky loses nothing in the capture.
+- **The table holds the whole sky, not a layer over it.** A texel is
+  `T·sky + t_air·S + (1 − T)·s_air`: the clear sky without discs behind the clouds, the clouds'
+  light through the air in front, and the air's light, exactly as `env.clouds_apply` lays
+  clouds over the sky pass. Below the horizon the ground's direct light is multiplied by the
+  cloud shadow map where the light's ray from the ground point crosses the map's plane (lighting's
+  `SunOcclusion` formula), so the lower hemisphere, the ground's bounce, darkens under an
+  overcast. The ground's multiply scattered light is not shadowed.
+- **A sixteenth a frame, and nothing while still.** The first frame marches the whole table
+  (32,768 texels); after that one texel of each 4 × 4 block a frame (ENV-16's Bayer order, 2,048
+  marches), and when a cycle of 16 ends the capture and all six cube faces are due. A cycle
+  starts only when the clouds' uniform (drift, light, cover, settings), the main view's eye or the
+  sky-view table changed; a still sky with still clouds marches nothing and draws no face. So
+  the sky light follows the clouds within 16 frames plus the capture's readback, and the cube
+  within 22.
+- **Two captures in one pass.** The capture sums the clear sky (`atmo_sky_light`) and the sky
+  lighting takes (the table, or the clear sky again without clouds), one shared-memory reduction
+  after the other, into twice the partial sums. Lighting gets the cloudy one; the clouds' own
+  ambient takes the clear one (`clear_sky_sh`), the sky above them, so the clouds never light
+  themselves through the capture and the loop cannot drift.
+- **Off is unchanged.** Without clouds or capture the capture's lighting set is the clear set
+  summed the same way, and the cube reads the sky as before: the capture's SH and every texel of
+  every mip of every face hashed to the same bits as the previous code's on lavapipe. The march
+  and the composite moved into functions with the same arithmetic; ENV-06's and ENV-16's tests
+  pass unchanged.
+- **Main view only, behind the capture.** The table follows `set_sky_capture` and `set_clouds`;
+  it goes, and the clear sky is captured again, when either stops. No setting.
+- **Particles already take cloud shadows** through lighting's volume (LGT-16); glass and
+  translucent materials, which light the sun through the renderer's `fwd_direct`, are ENV-26.
+
+Tests: in `clouds.rs`, `the_cloud_sky_mapping_round_trips_and_crowds_the_horizon`,
+`the_cloud_sky_read_wraps_in_azimuth_and_holds_at_the_poles`,
+`a_clear_cloud_sky_texel_is_the_clear_sky`. `tests/clouds.rs` (lavapipe):
+`the_cloud_sky_table_matches_the_cpu_twin` (208 texels, 111 cloudy and 96 on shaded ground:
+worst transmittance 0.0095, worst light 1.7% of the texel's brightest channel; bounds 0.03 and
+8%), `the_sky_capture_and_cube_see_the_clouds` (every SH coefficient within 1% of the projection
+of the read-back table, lighting holds it and the cube; 150 texels of the cube's mirror mip within
+1% of the table), `an_overcast_sky_lights_grey` (full stratus: the upper hemisphere's blue over red
+goes from 3.77 to 0.94, the lower hemisphere's green from 8,968 to 1,756 nits; clouds gone, the
+capture is the clear sky again), `the_cloud_sky_is_marched_a_sixteenth_a_frame_and_not_while_still`.
+The capture and cube tests of ENV-04 and ENV-14 pass unchanged.
+
+Still open:
+- The table is marched from the main view's eye; a second main view, or a split screen, captures
+  the first's sky.
+- The ground's multiply scattered light and the sky-view table itself (the air's in-scatter) do
+  not see the cloud shadow; under a full overcast the air below the deck is still lit as if clear.
+- The cube's sharpest mip is 128² a face, sharper than the table near the zenith (about 1.4° a
+  texel in azimuth at the horizon); a mirror shows the clouds softened.
+- ENV-26: cloud shadows on glass and translucent materials.
+
+Person checks:
+- The look of an overcast and a broken sky lighting a scene and in a mirror floor, on a real
+  GPU; the cost of `env.cloud_sky` (2,048 marches a frame while clouds move) on the reference
+  GPU. The tests ran on lavapipe only; no golden was added.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### ENV-23 The flat cloud layer
 
@@ -2431,6 +2618,24 @@ front, a night under a moon) for one GPU class, and the `cloud_density` view of
 `r.env.debug_view` (density slices through the layers).
 
 **Spec.** "Volumetric clouds"; the test table; "Definition of done (v1)".
+
+### ENV-26 Cloud shadows on translucent surfaces
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ENV-06, ENV-19 | todo |
+
+**Scope.** Split from ENV-22. Glass and Translucent-domain materials take the sun through the
+renderer's `fwd_direct`, which multiplies it by the cascades but not by lighting's sun
+occlusion map, so a pane in a cloud's shadow is lit as in full sun while the ground around it
+darkens. Particles that read lighting's volume already take it (LGT-16). The renderer's
+forward contract gains the occlusion map (a part like ENV-19's fog, or within the lighting
+part), published by lighting from its `SunOcclusion`, and `fwd_direct` applies it to light 0.
+Every Translucent-domain material module's hash changes: cooked translucent PSOs are cooked
+again. With the renderer, lighting and materials owners.
+
+**Spec.** "Volumetric clouds" (shadows on translucents); Integration points (lighting-gi:
+`cloud_shadow`).
 
 ### ENV-07 Ocean
 

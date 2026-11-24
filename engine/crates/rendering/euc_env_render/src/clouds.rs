@@ -19,7 +19,8 @@ use euc_renderer::{Mat4Ext, View};
 use euc_weather::{WeatherGrid, WeatherState};
 
 use crate::atmosphere::{
-    ground_light, transmittance_to_top, AtmosphereLuts, AtmosphereSky, SkyInputs,
+    air_in_front, atmosphere_sky_light_shadowed, ground_light, transmittance_to_top,
+    AtmosphereLight, AtmosphereLuts, AtmosphereSky, SkyInputs,
 };
 use crate::sky::{DEFAULT_NITS_PER_LUX, SUN_DISC_MAX_NITS};
 
@@ -1271,6 +1272,89 @@ impl CloudShadowFrame {
     }
 }
 
+/// The cloudy sky table (ENV-22): the sky with its clouds as the main view's eye sees it, in
+/// every direction, on a latitude-longitude grid in world axes. The sky capture and the sky
+/// cubemap read it while clouds draw.
+pub const CLOUD_SKY_SIZE: [u32; 2] = [256, 128];
+
+/// The direction through table coordinates `(u, v)` in `0..1`: `u` the azimuth from +X toward
+/// +Z, `v` from the zenith (0) through the horizon (0.5) to the nadir (1), on the square root of
+/// the elevation's share of a right angle, so the rows crowd the horizon.
+fn cloud_sky_uv_direction(u: f32, v: f32) -> Vec3 {
+    let phi = u * std::f32::consts::TAU;
+    let a = 0.5 - v;
+    let e = a.signum() * 4.0 * a * a * std::f32::consts::FRAC_PI_2;
+    let (se, ce) = e.sin_cos();
+    Vec3::new(ce * phi.cos(), se, ce * phi.sin())
+}
+
+/// Texel `(x, y)`'s centre direction in the cloudy sky table. Row 0 is next to the zenith; the
+/// horizon lies between rows 63 and 64, so no texel straddles it.
+pub fn cloud_sky_direction(x: u32, y: u32) -> Vec3 {
+    let [w, h] = CLOUD_SKY_SIZE;
+    cloud_sky_uv_direction((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32)
+}
+
+/// Continuous texel coordinates of `dir` in the cloudy sky table, texel centres at whole
+/// numbers: the inverse of [`cloud_sky_direction`].
+pub fn cloud_sky_coord(dir: Vec3) -> [f32; 2] {
+    let [w, h] = CLOUD_SKY_SIZE;
+    let d = dir.normalize_or_zero();
+    let mut u = d.z.atan2(d.x) / std::f32::consts::TAU;
+    if u < 0.0 {
+        u += 1.0;
+    }
+    let s = d.y.clamp(-1.0, 1.0).asin() / std::f32::consts::FRAC_PI_2;
+    let v = 0.5 - 0.5 * s.signum() * s.abs().sqrt();
+    [u * w as f32 - 0.5, v * h as f32 - 0.5]
+}
+
+/// The cloudy sky table `table` (row-major, [`CLOUD_SKY_SIZE`]) at `dir`: bilinear between
+/// texel centres, wrapping in azimuth and held at the top and bottom rows, as the capture and
+/// the cubemap read it.
+pub fn cloud_sky_at(table: &[[f32; 4]], dir: Vec3) -> [f32; 4] {
+    let [w, h] = CLOUD_SKY_SIZE;
+    let [gx, gy] = cloud_sky_coord(dir);
+    let gy = gy.clamp(0.0, (h - 1) as f32);
+    let (x0, y0) = (gx.floor(), gy.floor());
+    let (tx, ty) = (gx - x0, gy - y0);
+    let wrap = |x: i64| x.rem_euclid(i64::from(w)) as u32;
+    let (xa, xb) = (wrap(x0 as i64), wrap(x0 as i64 + 1));
+    let (ya, yb) = (y0 as u32, (y0 as u32 + 1).min(h - 1));
+    let at = |x: u32, y: u32| table[(y * w + x) as usize];
+    std::array::from_fn(|c| {
+        let top = at(xa, ya)[c] + (at(xb, ya)[c] - at(xa, ya)[c]) * tx;
+        let bottom = at(xa, yb)[c] + (at(xb, yb)[c] - at(xa, yb)[c]) * tx;
+        top + (bottom - top) * ty
+    })
+}
+
+/// CPU twin of a texel of the cloudy sky table: the clear sky without discs
+/// ([`atmosphere_sky_light_shadowed`], its ground's direct light times `ground_shadow`) behind
+/// the clouds `sample` (from [`CloudTwin::march`]) and the air in front of them
+/// ([`air_in_front`]): `T·sky + t_air·S + (1 − T)·s_air`, under the half-float limit.
+pub fn cloud_sky_radiance(
+    luts: &AtmosphereLuts,
+    lights: &[AtmosphereLight],
+    altitude_km: f32,
+    dir: Vec3,
+    steps: u32,
+    sample: &CloudSample,
+    ground_shadow: f32,
+) -> [f32; 3] {
+    let sky = atmosphere_sky_light_shadowed(luts, lights, altitude_km, dir, steps, ground_shadow);
+    let (t_air, s_air) = air_in_front(luts, lights, altitude_km, dir, sample.distance_m, steps);
+    let t = sample.transmittance;
+    let out: [f32; 3] =
+        [0, 1, 2].map(|c| sky[c] * t + t_air[c] * sample.scattered[c] + (1.0 - t) * s_air[c]);
+    let top = out[0].max(out[1]).max(out[2]);
+    if top > SUN_DISC_MAX_NITS {
+        out.map(|c| c * (SUN_DISC_MAX_NITS / top))
+    } else {
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1635,5 +1719,95 @@ mod tests {
         assert!(cloud_reach_matches(1_015.0, 1_000.0));
         assert!(!cloud_reach_matches(1_000.0, 1_030.0));
         assert!(!cloud_reach_matches(8_000.0, 250_000.0));
+    }
+
+    #[test]
+    fn the_cloud_sky_mapping_round_trips_and_crowds_the_horizon() {
+        let [w, h] = CLOUD_SKY_SIZE;
+        for y in 0..h {
+            for x in (0..w).step_by(7) {
+                let d = cloud_sky_direction(x, y);
+                assert!((d.length() - 1.0).abs() < 1e-5);
+                let [gx, gy] = cloud_sky_coord(d);
+                assert!((gx - x as f32).abs() < 2e-3, "{x},{y}: {gx}");
+                assert!((gy - y as f32).abs() < 2e-3, "{x},{y}: {gy}");
+            }
+            // The upper half looks up, the lower down: no row straddles the horizon.
+            let up = cloud_sky_direction(0, y).y;
+            assert_eq!(up > 0.0, y < h / 2, "row {y}: {up}");
+        }
+        let elevation = |y: u32| cloud_sky_direction(0, y).y.asin();
+        let near = elevation(h / 2 - 2) - elevation(h / 2 - 1);
+        let far = elevation(0) - elevation(1);
+        assert!(near < far / 50.0, "{near} {far}");
+        // The horizon row is within a milliradian of it.
+        assert!(elevation(h / 2 - 1) < 1e-3);
+    }
+
+    #[test]
+    fn the_cloud_sky_read_wraps_in_azimuth_and_holds_at_the_poles() {
+        let [w, h] = CLOUD_SKY_SIZE;
+        let table: Vec<[f32; 4]> = (0..w * h)
+            .map(|i| [(i % w) as f32, (i / w) as f32, 1.0, 0.5])
+            .collect();
+        // Halfway between the last column and the first.
+        let d = Vec3::new(1.0, 0.0, -0.000_001).normalize_or_zero();
+        let [gx, _] = cloud_sky_coord(d);
+        assert!((gx - (w as f32 - 0.5)).abs() < 1e-2, "{gx}");
+        let v = cloud_sky_at(&table, d);
+        assert!((v[0] - (w - 1) as f32 * 0.5).abs() < 1.0, "{v:?}");
+        // A texel centre reads that texel.
+        let v = cloud_sky_at(&table, cloud_sky_direction(40, 20));
+        assert!(
+            (v[0] - 40.0).abs() < 0.01 && (v[1] - 20.0).abs() < 0.01,
+            "{v:?}"
+        );
+        // Straight up and down hold the first and last rows.
+        assert!((cloud_sky_at(&table, Vec3::Y)[1]).abs() < 1e-6);
+        assert!((cloud_sky_at(&table, -Vec3::Y)[1] - (h - 1) as f32).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_clear_cloud_sky_texel_is_the_clear_sky() {
+        let sky = AtmosphereSky::default();
+        let inputs = SkyInputs {
+            to_sun: Vec3::new(0.3, 0.5, -0.8).normalize_or_zero(),
+            ..SkyInputs::default()
+        };
+        let luts = AtmosphereLuts::build(&sky.params_for(&inputs));
+        let lights = sky.lights(&inputs);
+        let clear = CloudSample {
+            scattered: [0.0; 3],
+            transmittance: 1.0,
+            distance_m: CLOUD_MAX_DISTANCE_M,
+        };
+        for dir in [Vec3::Y, Vec3::new(0.5, 0.2, 0.1), Vec3::new(0.2, -0.4, 0.6)] {
+            let dir = dir.normalize_or_zero();
+            let want = crate::atmosphere::atmosphere_sky_light(&luts, &lights, 0.05, dir, 16);
+            let got = cloud_sky_radiance(&luts, &lights, 0.05, dir, 16, &clear, 1.0);
+            assert_eq!(got, want, "{dir:?}");
+        }
+        // Below the horizon the ground's direct light goes with the shadow, the sky above not.
+        let down = Vec3::new(0.2, -0.4, 0.6).normalize_or_zero();
+        let lit = cloud_sky_radiance(&luts, &lights, 0.05, down, 16, &clear, 1.0);
+        let shaded = cloud_sky_radiance(&luts, &lights, 0.05, down, 16, &clear, 0.0);
+        assert!(shaded[1] < 0.5 * lit[1], "{shaded:?} {lit:?}");
+        assert_eq!(
+            cloud_sky_radiance(&luts, &lights, 0.05, Vec3::Y, 16, &clear, 0.0),
+            cloud_sky_radiance(&luts, &lights, 0.05, Vec3::Y, 16, &clear, 1.0)
+        );
+        // An opaque cloud hides the sky behind it: the clouds' light and the air in front.
+        let cloud = CloudSample {
+            scattered: [100.0, 200.0, 300.0],
+            transmittance: 0.0,
+            distance_m: 2_000.0,
+        };
+        let (t_air, s_air) = air_in_front(&luts, &lights, 0.05, Vec3::Y, 2_000.0, 16);
+        let got = cloud_sky_radiance(&luts, &lights, 0.05, Vec3::Y, 16, &cloud, 1.0);
+        for c in 0..3 {
+            let want = t_air[c] * cloud.scattered[c] + s_air[c];
+            assert!((got[c] - want).abs() <= 1e-4 * want, "{got:?}");
+            assert!(t_air[c] > 0.9 && t_air[c] < 1.0, "{t_air:?}");
+        }
     }
 }
