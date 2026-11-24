@@ -1088,7 +1088,7 @@ runs. Keep `entered`/`exited`, and add ordered `entries()` and `exits()` cleared
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-26 | todo |
+| P4m | S | KERN-26 | review |
 
 **Goal.** Filed by the review of PR #559 (`reviews/p3b-batch1-pr559-review.md` P5). Give `Plugin` a
 `shutdown` hook the app runs in reverse plugin order when it exits, within the spec's 2 s drain
@@ -1109,3 +1109,18 @@ headless server is finished by the hook, not the drop.
 4. Simulation never reads wall-clock time; it uses `TickClock`.
 5. Ticks are `u64` and monotonic; ticks and frames are never conflated.
 6. Deterministic mode output does not depend on worker count.
+**Built (review).** `EnginePlugin::shutdown(&self) -> Option<ShutdownHook>`, where `ShutdownHook`
+is `Box<dyn FnOnce(&mut App, Duration) + Send>`: `add_plugin` borrows its plugin, so the app
+takes the hook after `build` instead of keeping the plugin (the spec's sketch has
+`shutdown(&self, &mut App)`; a person may want the sketch updated). `App::shutdown()` runs the
+hooks once, in reverse plugin order, each given what is left of `SHUTDOWN_LIMIT` (2 s), and
+returns the names that ran; `Drop for App` shuts down an app that was not, except while a panic
+unwinds. `ReplicationPlugin`'s hook (a server core only) finishes a running recording through
+`ReplicationServer::finish_replay_at_shutdown`, within the time left and at most
+`REPLAY_SHUTDOWN_WAIT`; the server's `Drop` calls the same function as the backstop. Tests:
+`euc_kernel` `plugins_shut_down_once_in_reverse_order` (shutdown, a second shutdown, a drop, a
+panic's unwind); `euc_replication` `tests/handshake.rs`
+`a_recording_is_finished_by_the_shutdown_hook_not_the_drop` (the file is whole while the server
+is still alive) and `a_recording_left_by_a_panic_is_finished_by_the_drop`. Not built: draining
+jobs against the limit and logging jobs still running (the pool drains when the app drops).
+
