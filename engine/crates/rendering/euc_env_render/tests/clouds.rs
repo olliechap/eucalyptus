@@ -132,6 +132,8 @@ impl Rig {
             cube,
         };
         rig.set("r.env.cloud_shadow_res", SettingValue::Int(256));
+        // The fog these tests read is ENV-05's, sampled at the froxels' centres.
+        rig.set("r.env.fog_temporal", SettingValue::Bool(false));
         Some(rig)
     }
 

@@ -50,6 +50,11 @@
 //! ([`volume`]). A caller registers a compute [`VolumeStage`] that evaluates them where it
 //! needs and dispatches with [`MaterialRuntime::volume_dispatch`].
 //!
+//! Foliage materials (TERR-21) shade one point of a blade, card or leaf whose vertices a
+//! caller's [`FoliageStage`] makes ([`foliage`]): into the G-buffer, cut by an alpha mask, and
+//! into shadow depth with the same cut. Ground cover draws with
+//! [`MaterialRuntime::foliage_draw`].
+//!
 //! The GPU pipeline object lives in `euc_rhi`. This crate does not pick an OpenUSD licence.
 
 #![forbid(unsafe_code)]
@@ -59,6 +64,7 @@ mod agent_surface;
 pub mod compile;
 pub mod decal;
 pub mod feature;
+pub mod foliage;
 pub mod graph;
 pub mod library;
 pub mod material;
@@ -87,6 +93,10 @@ pub use decal::{
     DECAL_RECORD_BYTES, DEFAULT_ANGLE_FADE,
 };
 pub use feature::{MaterialFeature, MATERIAL_PASS};
+pub use foliage::{
+    foliage_module, FoliageDraw, FoliagePass, FoliageStage, FoliageStageId, FS_FOLIAGE,
+    FS_FOLIAGE_DEPTH,
+};
 pub use graph::{
     catalogue, MaterialDomain, MaterialEdge, MaterialGraph, MaterialNode, NodeDesc, NodeId, NodeOp,
     PinRef, ShadingModelId, StaticSwitchDecl, TerrainMap, ValueType, GRAPH_VERSION,
@@ -97,14 +107,14 @@ pub use library::{
     ResolvedInstance,
 };
 pub use material::{
-    standard_decal_material, standard_material, standard_particle_flipbook_material,
-    standard_particle_material, standard_post_material, standard_terrain_material,
-    standard_ui_material, standard_volume_material, DecalChannels, DecalOptions, DecalReceiver,
-    Material, MaterialInstance, ParticleBlend, ParticleLighting, ParticleOptions, PbrAlphaMode,
-    PbrMaterialData, TranslucentBlend, TranslucentLighting, TranslucentOptions, MAX_INSTANCE_DEPTH,
-    STANDARD_DECAL, STANDARD_MASKED, STANDARD_OPAQUE, STANDARD_PARTICLE,
-    STANDARD_PARTICLE_FLIPBOOK, STANDARD_POST, STANDARD_TERRAIN, STANDARD_TRANSLUCENT, STANDARD_UI,
-    STANDARD_VOLUME,
+    standard_decal_material, standard_foliage_material, standard_material,
+    standard_particle_flipbook_material, standard_particle_material, standard_post_material,
+    standard_terrain_material, standard_ui_material, standard_volume_material, DecalChannels,
+    DecalOptions, DecalReceiver, Material, MaterialInstance, ParticleBlend, ParticleLighting,
+    ParticleOptions, PbrAlphaMode, PbrMaterialData, TranslucentBlend, TranslucentLighting,
+    TranslucentOptions, MAX_INSTANCE_DEPTH, STANDARD_DECAL, STANDARD_FOLIAGE, STANDARD_MASKED,
+    STANDARD_OPAQUE, STANDARD_PARTICLE, STANDARD_PARTICLE_FLIPBOOK, STANDARD_POST,
+    STANDARD_TERRAIN, STANDARD_TRANSLUCENT, STANDARD_UI, STANDARD_VOLUME,
 };
 pub use params::{
     BuiltinTexture, ParamType, ParameterBlock, ParameterDecl, ParameterLayout, ParameterValue,
@@ -129,12 +139,12 @@ pub use runtime::{
 };
 pub use settings::{MaterialSettings, MATERIAL_SETTINGS};
 pub use shader::{
-    decal_pipeline, format_label, particle_pipeline, post_pipeline, resolve_pipeline,
-    terrain_pipeline, ui_pipeline, volume_pipeline, MaterialPass, SceneLayouts, VertexPath,
-    DECAL_MERGE_WGSL, DECAL_TARGET_FORMATS, DECAL_TEMPLATE_WGSL, FORWARD_WGSL,
-    MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL,
-    PARTICLE_DEPTH, PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL,
-    TERRAIN_TEMPLATE_WGSL, UI_TEMPLATE_WGSL, VOLUME_TEMPLATE_WGSL,
+    decal_pipeline, foliage_pipeline, format_label, particle_pipeline, post_pipeline,
+    resolve_pipeline, terrain_pipeline, ui_pipeline, volume_pipeline, MaterialPass, SceneLayouts,
+    VertexPath, DECAL_MERGE_WGSL, DECAL_TARGET_FORMATS, DECAL_TEMPLATE_WGSL, FOLIAGE_TEMPLATE_WGSL,
+    FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL,
+    MATERIAL_RESOLVE_WGSL, PARTICLE_DEPTH, PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL,
+    POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL, UI_TEMPLATE_WGSL, VOLUME_TEMPLATE_WGSL,
 };
 pub use shading::{ShadingModelError, ShadingModelRegistry};
 pub use terrain::{terrain_module, TerrainDraw, TerrainStage, TerrainStageId};
