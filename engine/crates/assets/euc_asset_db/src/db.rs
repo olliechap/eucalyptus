@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use euc_reflect::settings::{SettingValue, Values};
 
-use crate::cache::{Entry, IndexCache, OpenStats, Stamp};
+use crate::cache::{Entry, IndexCache, OpenStats, SourceEntry, SourceHashCache, Stamp};
 use crate::graph::{DependencyGraph, EdgeKind, EdgeMask};
 use crate::id::{AssetId, ContentHash, UserId};
 use crate::meta::{meta_path_for, DeclaredRef, MetaFile, META_EXTENSION, META_FORMAT};
@@ -46,6 +46,8 @@ pub struct DbSettings {
     pub sub_asset_id_policy: SubAssetIdPolicy,
     /// Run the `OnSave` rules when a write transaction commits.
     pub validate_on_save: bool,
+    /// What `content.duplicate` reports a duplicate source as (ADB-06).
+    pub duplicate_severity: Severity,
 }
 
 impl Default for DbSettings {
@@ -53,6 +55,7 @@ impl Default for DbSettings {
         Self {
             sub_asset_id_policy: SubAssetIdPolicy::NodeName,
             validate_on_save: true,
+            duplicate_severity: Severity::Warning,
         }
     }
 }
@@ -60,6 +63,7 @@ impl Default for DbSettings {
 impl DbSettings {
     pub const SUB_ASSET_ID_POLICY: &'static str = "assetdb.sub_asset_id_policy";
     pub const VALIDATE_ON_SAVE: &'static str = "assetdb.validate_on_save";
+    pub const DUPLICATE_SEVERITY: &'static str = "assetdb.duplicate_severity";
     /// The project's saved values for this module, relative to the project root.
     pub const CONFIG_PATH: &'static str = "config/asset-database.ron";
 
@@ -81,6 +85,16 @@ impl DbSettings {
         {
             out.validate_on_save = on;
         }
+        if let Some(severity) = values
+            .get(Self::DUPLICATE_SEVERITY)
+            .and_then(SettingValue::as_str)
+        {
+            out.duplicate_severity = match severity {
+                "info" => Severity::Info,
+                "error" => Severity::Error,
+                _ => Severity::Warning,
+            };
+        }
         out
     }
 
@@ -98,6 +112,25 @@ impl DbSettings {
             Err(err) => Err(AssetDbError::Io(format!("{}: {err}", path.display()))),
         }
     }
+}
+
+/// What [`AssetDb::refresh_source_hashes`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HashStats {
+    /// Sources whose hash came from the source-hash cache.
+    pub cached: usize,
+    /// Sources read and hashed: new, changed, or with no usable cache.
+    pub hashed: usize,
+    /// Sources whose file could not be read.
+    pub missing: usize,
+}
+
+/// Source records with the same bytes ([`AssetDb::duplicates`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuplicateGroup {
+    pub hash: ContentHash,
+    /// Two or more, in id order; the first is kept.
+    pub ids: Vec<AssetId>,
 }
 
 /// A change to the database, for the pipeline, the studio and engine tools.
@@ -141,6 +174,10 @@ pub struct AssetDb {
     text: TextIndex,
     pub(crate) settings: DbSettings,
     profiles: Vec<BudgetProfile>,
+    /// Source records by their current bytes (ADB-06): every source with a `source_hash`.
+    by_hash: BTreeMap<ContentHash, BTreeSet<AssetId>>,
+    /// Opened with [`AssetDb::open_read_only`]: no cache or `.meta` is written.
+    read_only: bool,
     rules: Vec<Box<dyn ValidationRule>>,
     changes: Vec<AssetRecordChanged>,
     problems: Vec<String>,
@@ -193,6 +230,7 @@ impl AssetDb {
         let mut db = Self {
             root: Some(content_root.to_path_buf()),
             settings,
+            read_only: !write,
             ..Self::default()
         };
         let mut metas = Vec::new();
@@ -488,8 +526,115 @@ impl AssetDb {
 
     pub fn set_source_hash(&mut self, id: AssetId, hash: ContentHash) {
         if let Some(record) = self.records.get_mut(&id) {
-            record.source_hash = Some(hash);
+            let old = record.source_hash.replace(hash);
+            let source = record.parent.is_none();
+            if let Some(old) = old {
+                self.unindex_hash(old, id);
+            }
+            if source {
+                self.by_hash.entry(hash).or_default().insert(id);
+            }
         }
+    }
+
+    fn unindex_hash(&mut self, hash: ContentHash, id: AssetId) {
+        if let Some(ids) = self.by_hash.get_mut(&hash) {
+            ids.remove(&id);
+            if ids.is_empty() {
+                self.by_hash.remove(&hash);
+            }
+        }
+    }
+
+    /// Sets every source record's `source_hash` from its file (ADB-06). A file whose size and
+    /// modification time match the source-hash cache ([`crate::SOURCE_HASH_CACHE_PATH`]) and
+    /// that last changed before the cache was written is not read again; the rest are read
+    /// and hashed, and the cache is written afresh (not by a read-only open). A source whose
+    /// file is gone keeps no hash. A database without a folder does nothing.
+    pub fn refresh_source_hashes(&mut self) -> HashStats {
+        let Some(root) = self.root.clone() else {
+            return HashStats::default();
+        };
+        let cache = SourceHashCache::load(&root);
+        let mut fresh = BTreeMap::new();
+        let mut stats = HashStats::default();
+        let sources: Vec<(AssetId, String)> = self
+            .by_path
+            .iter()
+            .filter(|(_, id)| self.records[*id].parent.is_none())
+            .map(|(path, id)| (*id, path.clone()))
+            .collect();
+        for (id, rel) in sources {
+            let file = root.join(&rel);
+            let stamp = Stamp::of(&file);
+            let cached = stamp.and_then(|s| cache.get(&rel, s));
+            let hash = match cached {
+                Some(hash) => {
+                    stats.cached += 1;
+                    Some(hash)
+                }
+                None => match std::fs::read(&file) {
+                    Ok(bytes) => {
+                        stats.hashed += 1;
+                        Some(ContentHash::of(&bytes))
+                    }
+                    Err(_) => None,
+                },
+            };
+            match hash {
+                Some(hash) => {
+                    self.set_source_hash(id, hash);
+                    if let Some(stamp) = stamp {
+                        fresh.insert(rel, SourceEntry { stamp, hash });
+                    }
+                }
+                None => {
+                    stats.missing += 1;
+                    if let Some(old) = self.records.get_mut(&id).and_then(|r| r.source_hash.take())
+                    {
+                        self.unindex_hash(old, id);
+                    }
+                }
+            }
+        }
+        if !self.read_only {
+            SourceHashCache::save(&root, &fresh);
+        }
+        stats
+    }
+
+    /// Source records whose current bytes are the same (ADB-06), by `source_hash`: each group
+    /// holds two or more ids in id order, so the first is the oldest for UUIDv7 ids and is
+    /// the one [`crate::DuplicateContent`] keeps. Groups are sorted by their first source path.
+    /// Empty files are not counted. Call [`AssetDb::refresh_source_hashes`] first for a
+    /// folder the pipeline has not scanned.
+    pub fn duplicates(&self) -> Vec<DuplicateGroup> {
+        let empty = ContentHash::of(&[]);
+        let mut groups: Vec<DuplicateGroup> = self
+            .by_hash
+            .iter()
+            .filter(|(hash, ids)| ids.len() > 1 && **hash != empty)
+            .map(|(hash, ids)| DuplicateGroup {
+                hash: *hash,
+                ids: ids.iter().copied().collect(),
+            })
+            .collect();
+        groups.sort_by_cached_key(|g| self.display_path(g.ids[0]));
+        groups
+    }
+
+    /// Other source records with the same current bytes as `id`, in id order.
+    pub fn same_bytes(&self, id: AssetId) -> Vec<AssetId> {
+        let Some(hash) = self.records.get(&id).and_then(|r| r.source_hash) else {
+            return Vec::new();
+        };
+        if hash == ContentHash::of(&[]) {
+            return Vec::new();
+        }
+        self.by_hash
+            .get(&hash)
+            .map(|ids| ids.iter().copied().filter(|other| *other != id).collect())
+            .unwrap_or_default()
     }
 
     /// Replaces the extracted metadata (triangle counts, sizes, durations).
@@ -557,6 +702,9 @@ impl AssetDb {
 
     fn remove_record(&mut self, id: AssetId) {
         if let Some(record) = self.records.remove(&id) {
+            if let Some(hash) = record.source_hash {
+                self.unindex_hash(hash, id);
+            }
             if let Some(path) = record.source_path {
                 self.by_path.remove(&path);
             }
@@ -933,7 +1081,7 @@ impl WriteTxn<'_> {
         let mut staged: BTreeMap<AssetId, Option<AssetRecord>> = BTreeMap::new();
         let mut staged_refs: BTreeMap<AssetId, Vec<DeclaredRef>> = BTreeMap::new();
         let mut moves: Vec<(AssetId, String, String)> = Vec::new();
-        let mut created: Vec<AssetId> = Vec::new();
+        let mut created: BTreeSet<AssetId> = BTreeSet::new();
         let mut taken: BTreeSet<String> = BTreeSet::new();
         for op in ops {
             let id = match &op {
@@ -973,7 +1121,7 @@ impl WriteTxn<'_> {
                     ..AssetRecord::default()
                 };
                 staged.insert(id, Some(record));
-                created.push(id);
+                created.insert(id);
                 continue;
             }
             let current = match staged.get(&id) {
@@ -1121,7 +1269,9 @@ impl WriteTxn<'_> {
                         .and_then(|path| db.by_path.get(path).copied())
                     {
                         // A path-id record from `assign_path` becomes this sidecar's asset.
-                        db.records.remove(&old_id);
+                        if let Some(hash) = db.records.remove(&old_id).and_then(|r| r.source_hash) {
+                            db.unindex_hash(hash, old_id);
+                        }
                         db.text.remove(old_id);
                     }
                     if let Some(path) = &record.source_path {

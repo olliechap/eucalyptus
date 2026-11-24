@@ -827,6 +827,40 @@
                 "description": "Content folder relative to the project root.",
                 "type": "string"
               },
+              "limit": {
+                "default": 100,
+                "maximum": 500,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "path_prefix": {
+                "description": "Only groups with a source under this content-relative prefix.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "asset_duplicates",
+          "permission": "asset.read",
+          "summary": "Sources in the content folder whose bytes are the same, by content hash (ADB-06): each group's kept asset (the oldest id) and its copies, sorted by the kept asset's path. Hashes come from the source-hash cache where files have not changed. Empty files are not counted.",
+          "title": "Find duplicate sources",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "default": "content",
+                "description": "Content folder relative to the project root.",
+                "type": "string"
+              },
               "id": {
                 "description": "An asset id in UUID form.",
                 "type": "string"
