@@ -1572,13 +1572,13 @@ impl RenderFeature for SmokeWriter {
             @group(1) @binding(1) var<storage, read_write> media_target: array<atomic<u32>>;
             @compute @workgroup_size(4, 4, 4)
             fn cs(@builtin(global_invocation_id) id: vec3<u32>) {{
-                let dims = media_grid.grid.xyz;
-                if (any(id >= dims)) {{ return; }}
-                let p = media_froxel_point(id) - u_view.camera_pos.xyz;
+                let f = media_frame();
+                if (any(id >= f.grid.grid.xyz)) {{ return; }}
+                let p = media_froxel_point(f, id) - f.eye;
                 let d = length(p - vec3<f32>({cx:?}, {cy:?}, {cz:?})) / {SMOKE_RADIUS:?};
                 if (d >= 1.0) {{ return; }}
                 let w = (1.0 - d * d) * (1.0 - d * d) * {SMOKE_DENSITY:?};
-                media_add(media_index(id), w, vec3<f32>({ar:?}, {ag:?}, {ab:?}) * w);
+                media_add(media_index(f, id), w, vec3<f32>({ar:?}, {ag:?}, {ab:?}) * w);
             }}"
         );
         let pipeline = ready_pipeline(

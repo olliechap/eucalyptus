@@ -466,6 +466,17 @@ fn node_of(m: &EmitterModule) -> Node {
                 ("spin_rps", Float(*spin_rps)),
             ],
         ),
+        EmitterModule::FogMedium {
+            density_per_m,
+            albedo,
+        } => node(
+            name,
+            Stage::Render,
+            vec![
+                ("density_per_m", Float(*density_per_m)),
+                ("albedo", v3(*albedo)),
+            ],
+        ),
         EmitterModule::Flipbook {
             columns,
             rows,
@@ -902,6 +913,10 @@ fn module_of(emitter: &str, r: &Resolved<'_>) -> MvfxResult<EmitterModule> {
                 spin_rps: f("spin_rps"),
             }
         }
+        "FogMedium" => EmitterModule::FogMedium {
+            density_per_m: f("density_per_m"),
+            albedo: r.vec3("albedo"),
+        },
         "Flipbook" => {
             let count = |n: &str| {
                 u32::try_from(r.int(n))

@@ -265,6 +265,15 @@ pub enum EmitterModule {
     },
     /// Sub-UV flipbook: the material's texture is a grid of `columns` × `rows` frames,
     /// row-major from the top-left. Applies to the emitter's sprites or beams.
+    /// Smoke in the fog (ENV-18): each particle adds a soft ball of medium, as wide as the
+    /// particle, to the environment's volumetric fog, which lights, shadows and blends it like
+    /// fog. At the centre its extinction is `density_per_m` times the particle's alpha
+    /// (`ColorOverLife`), falling to 0 at its edge as `(1 − (d/r)²)²`; `albedo` is the share
+    /// of the light it scatters. The particle still draws as its renderer says.
+    FogMedium {
+        density_per_m: f32,
+        albedo: [f32; 3],
+    },
     Flipbook {
         columns: u32,
         rows: u32,
@@ -347,6 +356,7 @@ impl EmitterModule {
             EmitterModule::Ribbon { .. } => "Ribbon",
             EmitterModule::Beam { .. } => "Beam",
             EmitterModule::Mesh { .. } => "Mesh",
+            EmitterModule::FogMedium { .. } => "FogMedium",
             EmitterModule::Flipbook { .. } => "Flipbook",
         }
     }
@@ -465,8 +475,21 @@ pub struct CompiledEmitter {
     /// renderer's built-in material in `blend`.
     pub material: Option<String>,
     pub flipbook: Option<Flipbook>,
+    /// The medium its particles add to the fog (`FogMedium`, ENV-18).
+    pub medium: Option<EmitterMedium>,
     pub params: [f32; EMITTER_PARAMS_BYTES / 4],
 }
+
+/// An emitter's `FogMedium`: the extinction per metre at a particle's centre at full alpha,
+/// and the albedo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EmitterMedium {
+    pub density_per_m: f32,
+    pub albedo: [f32; 3],
+}
+
+/// Most extinction per metre a `FogMedium` may ask for.
+pub const MAX_FOG_MEDIUM_DENSITY: f32 = 100.0;
 
 impl CompiledEmitter {
     /// Whether it collides with the runtime's scene field (`CollideScene`, VFX-20).
@@ -664,6 +687,7 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
     let mut blend = SpriteBlend::Alpha;
     let mut material = None;
     let mut flipbook = None;
+    let mut medium = None;
     let mut renderer = VfxRenderer::Sprite;
     let name_ok = |mat: &Option<String>, m: &EmitterModule| match mat {
         Some(name) if !material_name_ok(name) => Err(bad(
@@ -895,6 +919,23 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
                     blend: *frame_blend,
                 });
             }
+            EmitterModule::FogMedium {
+                density_per_m,
+                albedo,
+            } => {
+                if !density_per_m.is_finite()
+                    || !(0.0..=MAX_FOG_MEDIUM_DENSITY).contains(density_per_m)
+                {
+                    return Err(bad(e, m, "density_per_m must be 0 to 100"));
+                }
+                if !finite(albedo) || albedo.iter().any(|a| !(0.0..=1.0).contains(a)) {
+                    return Err(bad(e, m, "albedo must be 0 to 1"));
+                }
+                medium = Some(EmitterMedium {
+                    density_per_m: *density_per_m,
+                    albedo: *albedo,
+                });
+            }
         }
     }
     let Some(max_life) = lifetime else {
@@ -942,6 +983,7 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
         renderer,
         material,
         flipbook,
+        medium,
         params: p,
     })
 }

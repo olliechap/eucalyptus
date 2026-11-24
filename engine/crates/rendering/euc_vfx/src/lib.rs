@@ -24,6 +24,7 @@ mod debug;
 pub mod decal;
 pub mod draw;
 mod feature;
+pub mod fog_media;
 pub mod impact;
 mod occluder;
 mod params;
