@@ -1,0 +1,270 @@
+//! VOX-05: a voxel world placed in world partition's cells keeps its edits through the cells'
+//! deltas (WPART-13) and a save of them, with nothing voxel-specific in `euc_world`. Each chunk
+//! is owned by an authored entity whose component holds the chunk's `ChunkEdits`, cooked empty.
+
+use euc_asset_db::AssetId;
+use euc_ecs::{Component, EntityGuid, World, WorldDesc};
+use euc_reflect::Reflect;
+use euc_voxel::{ChunkCoord, ChunkEdits, EditOp, EditShape, HeightField, VoxelChunks, VoxelEdit};
+use euc_world::{
+    payload_kind_hash, Activation, CellDelta, CellDeltas, CellId, CellState, CellStreamer,
+    GridDesc, PartitionRole, PayloadRecord, ScriptedIo, StreamConfig, WorldManifest, ENTITIES_KIND,
+};
+use euc_world_cook::{EntityPayloadBuilder, ManifestBuilder};
+
+/// The game's component: which chunk an entity owns, and that chunk's edits.
+#[derive(Clone, Debug, Default, PartialEq, Reflect)]
+struct VoxelChunkState {
+    edits: ChunkEdits,
+}
+
+impl Component for VoxelChunkState {}
+
+const ENTITIES: u64 = payload_kind_hash(ENTITIES_KIND);
+const CHUNK: u32 = 16;
+
+fn cell() -> CellId {
+    CellId::new(0, 4, 4, 0).unwrap()
+}
+
+/// The authored ground: 48 by 32 pixels, six chunks.
+fn base() -> HeightField {
+    HeightField::from_fn(48, 32, |x, y| Some(((x / 5 + y / 3) % 4) as u16 + 1))
+}
+
+fn guid(chunk: ChunkCoord) -> u64 {
+    0x7000 + u64::from(chunk.y) * 16 + u64::from(chunk.x)
+}
+
+fn new_world() -> World {
+    let mut world = World::new(WorldDesc::default());
+    world.register_reflect::<VoxelChunkState>();
+    world
+}
+
+/// The cooked cell: one entity per chunk, each with empty edits for its chunk.
+fn rig_parts() -> (WorldManifest, ScriptedIo) {
+    let chunks = VoxelChunks::new(base(), CHUNK).unwrap();
+    let mut payload = EntityPayloadBuilder::new();
+    for c in chunks.chunks() {
+        let state = VoxelChunkState {
+            edits: ChunkEdits {
+                chunk: [c.x as i32, c.y as i32],
+                columns: Vec::new(),
+            },
+        };
+        payload.add_value(
+            guid(c),
+            VoxelChunkState::type_info().path,
+            &state.to_value(),
+        );
+    }
+    let bytes = payload.finish().unwrap();
+    let asset = AssetId(0x5157_0001);
+    let mut builder = ManifestBuilder::new(GridDesc::default());
+    builder.add_payload(
+        cell(),
+        PayloadRecord {
+            kind: ENTITIES,
+            layer: None,
+            asset,
+            level: 0,
+            stored_bytes: bytes.len() as u32,
+            raw_bytes: bytes.len() as u32,
+        },
+    );
+    let mut io = ScriptedIo::new(2);
+    io.insert(asset, 0, bytes);
+    (WorldManifest::open(builder.finish().unwrap()).unwrap(), io)
+}
+
+/// A game's world: the partition, the ECS and, while the cell is live, the voxel chunks.
+struct Game {
+    streamer: CellStreamer,
+    io: ScriptedIo,
+    activation: Activation,
+    world: World,
+    tick: u64,
+    voxels: Option<VoxelChunks>,
+}
+
+impl Game {
+    fn new(deltas: Option<CellDeltas>) -> Self {
+        let (manifest, io) = rig_parts();
+        let mut activation = Activation::new(PartitionRole::Client);
+        activation.enable_persistence().unwrap();
+        if let Some(deltas) = deltas {
+            activation.load_deltas(deltas).unwrap();
+        }
+        Self {
+            streamer: CellStreamer::new(manifest, StreamConfig::default()),
+            io,
+            activation,
+            world: new_world(),
+            tick: 0,
+            voxels: None,
+        }
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..200 {
+            self.tick += 1;
+            self.io.set_tick(self.tick);
+            let mut activator = self.activation.with_world(&mut self.world);
+            self.streamer
+                .update(self.tick, &mut self.io, &mut activator);
+            if matches!(
+                self.streamer.state(cell()),
+                CellState::Active | CellState::Unloaded
+            ) {
+                return;
+            }
+        }
+        panic!("the cell never settled");
+    }
+
+    /// Loads the cell, then builds the voxel chunks from the base and each chunk entity's edits.
+    fn load(&mut self) {
+        self.streamer.set_wanted(cell(), true, None);
+        self.settle();
+        assert_eq!(self.streamer.state(cell()), CellState::Active);
+        let mut voxels = VoxelChunks::new(base(), CHUNK).unwrap();
+        for c in voxels.chunks().collect::<Vec<_>>() {
+            let entity = self.world.guid_entity(EntityGuid(guid(c))).unwrap();
+            let state = self.world.get::<VoxelChunkState>(entity).unwrap();
+            assert_eq!(state.edits.chunk, [c.x as i32, c.y as i32]);
+            voxels.load_chunk_edits(&state.edits).unwrap();
+        }
+        self.voxels = Some(voxels);
+    }
+
+    /// Edits the live voxels and copies each edited chunk's edits into its entity.
+    fn edit(&mut self, edits: &[VoxelEdit]) {
+        let voxels = self.voxels.as_mut().unwrap();
+        voxels.apply_all(edits);
+        for c in voxels.chunks().collect::<Vec<_>>() {
+            let entity = self.world.guid_entity(EntityGuid(guid(c))).unwrap();
+            let now = voxels.chunk_edits(c);
+            let state = self.world.get_mut::<VoxelChunkState>(entity).unwrap();
+            if state.edits != now {
+                state.edits = now;
+            }
+        }
+    }
+
+    fn unload(&mut self) {
+        self.voxels = None;
+        self.streamer.set_wanted(cell(), false, None);
+        self.settle();
+        assert_eq!(self.streamer.state(cell()), CellState::Unloaded);
+        assert_eq!(self.world.alive_count(), 0);
+    }
+
+    fn field(&self) -> &HeightField {
+        self.voxels.as_ref().unwrap().field()
+    }
+}
+
+fn digging() -> Vec<VoxelEdit> {
+    vec![
+        VoxelEdit {
+            shape: EditShape::Disc {
+                centre: [16, 16],
+                radius: 4,
+            },
+            op: EditOp::Set(None),
+        },
+        VoxelEdit {
+            shape: EditShape::Rect {
+                rect: [30, 2, 10, 3],
+            },
+            op: EditOp::Raise(6),
+        },
+        VoxelEdit::set(47, 31, Some(20)),
+    ]
+}
+
+fn edited_field() -> HeightField {
+    let mut field = base();
+    for edit in digging() {
+        edit.apply(&mut field);
+    }
+    field
+}
+
+#[test]
+fn voxel_edits_survive_cell_unload_and_reload() {
+    let mut game = Game::new(None);
+    game.load();
+    game.edit(&digging());
+    assert_eq!(game.field(), &edited_field());
+    game.unload();
+
+    // The delta holds a patch for each edited chunk's entity, and nothing else.
+    let deltas = game.activation.capture_deltas(&game.world);
+    let delta = deltas.get(cell()).unwrap();
+    assert!(delta.removed.is_empty() && delta.added.is_empty());
+    let changed: Vec<u64> = delta.changed.keys().map(|g| g.0).collect();
+    // The disc reaches into four chunks, the raise into two, the corner into one.
+    let mut expect: Vec<u64> = [(0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (2, 1)]
+        .map(|(x, y)| guid(ChunkCoord::new(x, y)))
+        .to_vec();
+    expect.sort_unstable();
+    assert_eq!(changed, expect);
+
+    game.load();
+    assert_eq!(game.field(), &edited_field());
+    // Cycling again changes nothing.
+    game.unload();
+    assert_eq!(game.activation.capture_deltas(&game.world), deltas);
+    game.load();
+    assert_eq!(game.field(), &edited_field());
+
+    // Putting the ground back as it was empties the delta.
+    let restore: Vec<VoxelEdit> = (0..32)
+        .flat_map(|y| (0..48).map(move |x| (x, y)))
+        .map(|(x, y)| VoxelEdit::set(x, y, base().get(i64::from(x), i64::from(y))))
+        .collect();
+    game.edit(&restore);
+    game.unload();
+    assert!(game.activation.capture_deltas(&game.world).is_empty());
+}
+
+#[test]
+fn voxel_edits_survive_a_save_into_a_fresh_world() {
+    let mut game = Game::new(None);
+    game.load();
+    game.edit(&digging());
+    // A save taken while the cell is live: each cell's delta as bytes, as GAME-45 writes them.
+    let saved: Vec<(CellId, Vec<u8>)> = game
+        .activation
+        .capture_deltas(&game.world)
+        .iter()
+        .map(|(c, d)| (c, d.encode().unwrap()))
+        .collect();
+    assert_eq!(saved.len(), 1);
+
+    let mut deltas = CellDeltas::new();
+    for (c, bytes) in &saved {
+        deltas.set(*c, CellDelta::decode(bytes).unwrap());
+    }
+    let mut fresh = Game::new(Some(deltas));
+    fresh.load();
+    assert_eq!(fresh.field(), &edited_field());
+    let voxels = fresh.voxels.as_ref().unwrap();
+    let original = game.voxels.as_ref().unwrap();
+    for c in voxels.chunks() {
+        assert_eq!(voxels.chunk_edits(c), original.chunk_edits(c));
+        assert_eq!(voxels.chunk_bytes(c), original.chunk_bytes(c));
+    }
+}
+
+#[test]
+fn an_unedited_voxel_cell_leaves_no_delta() {
+    let mut game = Game::new(None);
+    game.load();
+    assert_eq!(game.field(), &base());
+    game.edit(&[]);
+    game.unload();
+    assert!(game.activation.capture_deltas(&game.world).is_empty());
+}

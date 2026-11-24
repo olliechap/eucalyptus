@@ -259,7 +259,11 @@ fn merged_chunks_are_watertight_and_hold_the_whole_volume() {
         assert!((volume(&all) - volume(&whole)).abs() < 1e-6);
         // Every face of the whole mesh is covered once, merged or not: the same area facing
         // each way, and up equals down (closed columns).
-        assert_eq!(area_by_normal(&all), area_by_normal(&whole), "chunks of {size}");
+        assert_eq!(
+            area_by_normal(&all),
+            area_by_normal(&whole),
+            "chunks of {size}"
+        );
         // Merging stops at chunk sides, so chunks cost a few more quads than the whole.
         assert!(euc_voxel::quad_count(&all) >= euc_voxel::quad_count(&whole));
     }
@@ -669,7 +673,11 @@ fn an_edit_put_back_leaves_no_chunk_edits() {
 #[test]
 fn chunk_settings_apply() {
     let mut p = ChunkParams::default();
-    assert_eq!((p.chunk_size, p.rebuild_columns), (32, 4096), "the settings' defaults");
+    assert_eq!(
+        (p.chunk_size, p.rebuild_columns),
+        (32, 4096),
+        "the settings' defaults"
+    );
     assert!(p.apply_setting(CHUNK_SIZE, &SettingValue::Int(64)));
     assert!(p.apply_setting(REBUILD_COLUMNS, &SettingValue::Int(10_000)));
     assert_eq!((p.chunk_size, p.rebuild_columns), (64, 10_000));

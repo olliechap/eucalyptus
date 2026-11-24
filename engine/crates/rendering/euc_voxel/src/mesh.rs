@@ -59,8 +59,7 @@ pub(crate) fn window_mesh(
         out.top(x, y, w, h, level);
     }
     if params.bottom {
-        for (x, y, w, h, _) in rectangles(window, merge, |x, y| field.get(x, y).map(|_| 0))
-        {
+        for (x, y, w, h, _) in rectangles(window, merge, |x, y| field.get(x, y).map(|_| 0)) {
             out.bottom(x, y, w, h);
         }
     }
@@ -73,7 +72,11 @@ pub(crate) fn window_mesh(
 fn weld(mesh: MeshData) -> MeshData {
     use std::collections::HashMap;
     let mut out = MeshData::default();
-    let mut seen: HashMap<[u32; 8], u32> = HashMap::new();
+    // The map is only looked up, never iterated, so its hasher cannot change the output; a
+    // multiply-rotate hash of the key's words costs a fraction of the default's (VOX-05's
+    // rebuild budget).
+    let mut seen: HashMap<[u32; 8], u32, std::hash::BuildHasherDefault<WordHasher>> =
+        HashMap::with_capacity_and_hasher(mesh.positions.len(), Default::default());
     let mut remap = Vec::with_capacity(mesh.positions.len());
     for i in 0..mesh.positions.len() {
         let (p, n, t) = (mesh.positions[i], mesh.normals[i], mesh.uvs[i]);
@@ -89,6 +92,34 @@ fn weld(mesh: MeshData) -> MeshData {
     }
     out.indices = mesh.indices.iter().map(|&i| remap[i as usize]).collect();
     out
+}
+
+/// A fast hash for small keys of whole words (weld's vertex keys); not for untrusted input.
+#[derive(Default)]
+struct WordHasher(u64);
+
+impl std::hash::Hasher for WordHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_u32(&mut self, word: u32) {
+        self.write_u64(u64::from(word));
+    }
+
+    fn write_u64(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn write_usize(&mut self, word: usize) {
+        self.write_u64(word as u64);
+    }
 }
 
 /// Pixel art drawn in the top-down oblique view (a roof above the wall that faces the viewer,
@@ -733,7 +764,11 @@ pub(crate) mod tests {
         let field = terrain();
         let uv = UvMap::whole(64, 48);
         let mut out = Builder::new(&field, &uv, &closed());
-        for (x, y, w, h, level) in rectangles([0, 0, field.width(), field.height()], true, |x, y| field.get(x, y)) {
+        for (x, y, w, h, level) in
+            rectangles([0, 0, field.width(), field.height()], true, |x, y| {
+                field.get(x, y)
+            })
+        {
             out.top(x, y, w, h, level);
         }
         out.walls(true, [0, 0, field.width(), field.height()]);
@@ -791,10 +826,16 @@ pub(crate) mod tests {
             origin: [32, 8],
         };
         let mut out = Builder::new(&field, &uv, &closed());
-        for (x, y, w, h, level) in rectangles([0, 0, field.width(), field.height()], true, |x, y| field.get(x, y)) {
+        for (x, y, w, h, level) in
+            rectangles([0, 0, field.width(), field.height()], true, |x, y| {
+                field.get(x, y)
+            })
+        {
             out.top(x, y, w, h, level);
         }
-        for (x, y, w, h, _) in rectangles([0, 0, field.width(), field.height()], true, |x, y| field.get(x, y).map(|_| 0)) {
+        for (x, y, w, h, _) in rectangles([0, 0, field.width(), field.height()], true, |x, y| {
+            field.get(x, y).map(|_| 0)
+        }) {
             out.bottom(x, y, w, h);
         }
         out.walls(true, [0, 0, field.width(), field.height()]);

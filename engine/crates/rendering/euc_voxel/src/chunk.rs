@@ -113,7 +113,9 @@ impl VoxelChunks {
     /// chunk dirty, and what it holds now the base its edits are kept against.
     pub fn new(field: HeightField, chunk_size: u32) -> Result<Self, VoxelError> {
         if chunk_size == 0 {
-            return Err(VoxelError::Params("a chunk is 1 or more pixels a side".into()));
+            return Err(VoxelError::Params(
+                "a chunk is 1 or more pixels a side".into(),
+            ));
         }
         let counts = [
             field.width().div_ceil(chunk_size),
