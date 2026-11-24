@@ -1085,3 +1085,129 @@ fn tile_bytes_round_trip() {
         assert!(decode_tiles(&bytes[..cut]).is_err(), "cut at {cut}");
     }
 }
+
+#[test]
+fn removed_tiles_free_their_links_and_ids_are_not_reused() {
+    let layer = NavLayer(0);
+    let f = QueryFilter::default();
+    // Tile (0, 0) bakes a jump across itself; (2, 0) is an island the runtime door reaches.
+    let jumpy = {
+        let mut parts = grid_tile(0, 0, 8.0, 8, &[], &|_, _| 0).to_parts();
+        parts.links.push(NavLink::new(
+            NavLinkKind::Jump,
+            wp(1.5, 0.0, 1.5),
+            wp(6.5, 0.0, 6.5),
+            false,
+        ));
+        Arc::new(NavTile::from_parts(parts).unwrap())
+    };
+    let mut mesh = NavMesh::new();
+    mesh.add_tile(jumpy.clone()).unwrap();
+    mesh.add_tile(plain(2, 0)).unwrap();
+    let door = mesh
+        .add_link(
+            layer,
+            NavLink::new(
+                NavLinkKind::Door,
+                wp(7.5, 0.0, 4.0),
+                wp(16.5, 0.0, 4.0),
+                true,
+            ),
+        )
+        .unwrap();
+    assert_eq!(mesh.link_count(), 2);
+    let key = jumpy.key();
+    let mut seen = vec![door];
+    let mut last = mesh
+        .links()
+        .find(|(id, _, _)| *id != door)
+        .map(|(id, _, _)| id)
+        .unwrap();
+    seen.push(last);
+    // A streamed tile comes and goes 200 times: the mesh keeps one entry per loaded link.
+    for _ in 0..200 {
+        mesh.swap_tiles(&[key], Vec::new()).unwrap();
+        assert_eq!(mesh.link_count(), 1);
+        assert!(mesh.link(last).is_none() && mesh.link_ends(last).is_none());
+        assert_eq!(mesh.remove_link(last), Err(NavError::UnknownLink(last)));
+        mesh.swap_tiles(&[], vec![jumpy.clone()]).unwrap();
+        assert_eq!(mesh.link_count(), 2);
+        let now = mesh
+            .links()
+            .find(|(id, _, _)| *id != door)
+            .map(|(id, _, _)| id)
+            .unwrap();
+        assert!(now > last, "a new id each time");
+        assert!(!seen.contains(&now));
+        seen.push(now);
+        last = now;
+    }
+    // Baked links cannot be removed on their own; the door still joins the islands.
+    assert_eq!(mesh.remove_link(last), Err(NavError::UnknownLink(last)));
+    assert!(mesh.link_ends(last).is_some());
+    assert!(mesh
+        .find_path(layer, wp(2.0, 0.0, 4.0), wp(20.0, 0.0, 4.0), EXT, &f)
+        .is_ok());
+    // A removed runtime link frees its entry; the next link gets a new id.
+    mesh.remove_link(door).unwrap();
+    assert_eq!(mesh.link_count(), 1);
+    assert!(mesh.link(door).is_none());
+    let again = mesh
+        .add_link(
+            layer,
+            NavLink::new(
+                NavLinkKind::Door,
+                wp(7.5, 0.0, 4.0),
+                wp(16.5, 0.0, 4.0),
+                true,
+            ),
+        )
+        .unwrap();
+    assert!(!seen.contains(&again));
+    assert_eq!(mesh.link_count(), 2);
+}
+
+/// A 2 x 2 tile whose four polygons each have the two detail triangles of `ranges[k]`
+/// (`(base, count)`): every triangle names the polygon's own four corners.
+fn detail_tile(ranges: [(u32, u16); 4]) -> Result<NavTile, NavError> {
+    let mut parts = grid_tile(0, 0, 8.0, 2, &[], &|_, _| 0).to_parts();
+    parts.detail_tris = (0..8)
+        .map(|t| {
+            if t % 2 == 0 {
+                [0, 1, 2, 0]
+            } else {
+                [0, 2, 3, 0]
+            }
+        })
+        .collect();
+    parts.detail_meshes = ranges
+        .iter()
+        .map(|(base, count)| DetailMesh {
+            vert_base: 0,
+            vert_count: 0,
+            tri_base: *base,
+            tri_count: *count,
+        })
+        .collect();
+    NavTile::from_parts(parts)
+}
+
+#[test]
+fn overlapping_detail_ranges_are_refused() {
+    // Adjacent ranges, and empty ones anywhere, are taken.
+    assert!(detail_tile([(0, 2), (2, 2), (4, 2), (6, 2)]).is_ok());
+    assert!(detail_tile([(6, 2), (0, 2), (4, 2), (2, 2)]).is_ok());
+    assert!(detail_tile([(0, 2), (0, 0), (2, 0), (2, 2)]).is_ok());
+    // Ranges that share a triangle are refused before any triangle is read, so a tile of P
+    // polygons cannot make the check read the same triangles P times.
+    for ranges in [
+        [(0, 2), (1, 2), (4, 2), (6, 2)],
+        [(0, 8), (2, 2), (4, 2), (6, 2)],
+        [(0, 2), (2, 2), (4, 2), (0, 2)],
+    ] {
+        match detail_tile(ranges) {
+            Err(NavError::Corrupt(why)) => assert!(why.contains("share"), "{why}"),
+            other => panic!("{ranges:?}: {other:?}"),
+        }
+    }
+}

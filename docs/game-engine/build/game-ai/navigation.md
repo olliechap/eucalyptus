@@ -725,20 +725,110 @@ not per expansion step beyond the heap and map growth.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-07 | todo |
+| P4 | S | NAV-07 | review |
 
-**Goal.** Off the P3b → P4 gate. Filed by the NAV-07 ruling (`reviews/done-sweep/batch13-ruling-b.md` B1). Removing a tile marks its
-baked links `live = false` (`mesh.rs`:149 to :153), but `links` never shrinks or reuses entries,
-and `insert_tile` pushes every baked link again, so in a streamed world memory and `refresh` work
-grow with the session's history, not the loaded mesh. Reclaim or reuse removed tiles' link
-entries. The detail-triangle check (`tile.rs`:264 to :276) walks each polygon's range, and the
-ranges may overlap, so one tile can cost polygons × 65,535 checks: refuse overlapping ranges, or
-check in time linear in the tile's bytes.
+**Goal.** A streamed world's `NavMesh` costs what its loaded tiles cost, whatever the session's
+history: removing a tile frees its baked links' entries, so `links` and `refresh`'s work are
+bounded by the loaded tiles' links and the runtime links; and checking a tile's detail meshes
+costs time linear in its bytes. Off the P3b → P4 gate. Filed by the NAV-07 ruling
+(`reviews/done-sweep/batch13-ruling-b.md` B1).
 
-**Tests.** A long stream of cells keeps `links` bounded by the loaded tiles (counted, not timed);
-a tile with overlapping detail ranges is refused, or checked in time linear in its bytes.
+**Evidence.** In `euc_nav/src/mesh.rs`, `swap_tiles` marks a removed tile's links
+`live = false` and `insert_tile` pushes every baked link again, so `links` never shrinks: a
+cell that streams in and out N times leaves N copies, and `refresh` walks all of them on every
+change. In `euc_nav/src/tile.rs`, `NavTile::from_parts` walks each polygon's detail triangle
+range, and nothing stops ranges from overlapping, so a hostile or corrupt tile of P polygons
+can name the same 65,535 triangles P times: P × 65,535 checks for a tile whose bytes hold
+65,535 triangles.
+
+**Read first.** Module spec: Streaming, the `.mnav` format, "Off-mesh links". NAV-07's Built
+paragraph (`euc_nav_world`, `NavMesh::swap_tiles`). `euc_nav/src/mesh.rs` (`LinkEntry`,
+`swap_tiles`, `insert_tile`, `add_link`, `remove_link`, `refresh`), `euc_nav/src/tile.rs`
+(`DetailMesh`, `from_parts`), `euc_nav/src/format.rs` (the reader goes through `from_parts`),
+`euc_nav_build/src/lib.rs` (the baker writes each polygon's triangles after the last's).
+`LinkId` is held by corridors and crowds (`path.rs`, `crowd.rs`).
+
+**Change.**
+- `euc_nav/src/mesh.rs`: links in a map keyed by `LinkId`, with ids handed out in order and
+  never reused; a removed tile's baked links and a removed runtime link leave the map;
+  `link_count`.
+- `euc_nav/src/tile.rs`: overlapping detail triangle ranges are refused before any triangle is
+  read.
+- Tests in `euc_nav` (unit and `tests/`), and in `euc_nav_world/tests/streaming.rs`.
+- No format, setting, crate or dependency changes.
+
+**API.**
+
+```rust
+impl NavMesh {
+    /// Links registered now: the baked links of loaded tiles and the runtime links. What the
+    /// mesh stores and what `refresh` walks.
+    pub fn link_count(&self) -> usize;
+}
+```
+`LinkId` keeps its meaning (ids are not reused) and its type; an id is no longer an index.
+
+**Steps.**
+1. `links: BTreeMap<LinkId, LinkEntry>` and the next id. `insert_tile` and `add_link` take the
+   next ids; `swap_tiles` drops the entries a removed tile owns and `remove_link` drops its
+   entry. `live` goes: an entry is live while it is in the map. `refresh`, `link`,
+   `link_ends`, `links` and `link_passable` read the map, in id order as before.
+2. Ids run out after 2^32 registrations in a session: `swap_tiles` and `add_link` refuse with
+   `TooLarge` before changing anything, as `swap_tiles` refuses past 2^24 tiles.
+3. `from_parts`: the non-empty triangle ranges, sorted by start, must not overlap
+   (`Corrupt`), checked in O(P log P) before the per-polygon triangle check, which then reads
+   each triangle at most once. Vertex ranges may still be shared: nothing walks them.
+
+**Tests.**
+- `streamed_cells_keep_links_bounded` (`euc_nav_world/tests/streaming.rs`): cells with baked
+  links stream in and out 200 times; after each change `link_count` is the loaded tiles' links
+  plus one runtime link, and a path across a link still works at the end.
+- `link_ids_are_not_reused` (`euc_nav`): a tile's links leave with it, a runtime link removed
+  frees its entry, and new links get new ids; a stale id answers `None` and `UnknownLink`.
+- `overlapping_detail_ranges_are_refused` (`euc_nav`): a tile whose polygons share a triangle
+  range is refused; adjacent and empty ranges are taken; a baked tile still loads.
+- Every existing `euc_nav`, `euc_nav_build`, `euc_nav_world` and `euc_population` test passes.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_nav -p euc_nav_build -p euc_nav_world -p euc_population`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No id is reused; storage and `refresh` follow the loaded tiles; the detail check
+reads each triangle at most once; no format change.
 
 **Spec.** [navigation.md](../../modules/game-ai/navigation.md) (streaming).
+
+**Built (review).** As the Steps above. `streamed_cells_keep_links_bounded`: two cells of 16
+tiles, each tile with one baked jump; the second cell streams in and out 40 times and
+`link_count` is 32 with it and 16 without it every time, and the 16 links of the cell that
+stayed still join their polygons. `removed_tiles_free_their_links_and_ids_are_not_reused`: a
+tile with a baked link swapped out and in 200 times keeps one entry, gets a new, larger id each
+time, and its old ids answer `None` and `UnknownLink`; a removed runtime link frees its entry.
+`overlapping_detail_ranges_are_refused`: adjacent, reordered and empty ranges load; ranges that
+share a triangle are refused (`Corrupt`, "share detail triangles").
+- Provisional on: nothing (NAV-07 is done).
+- **Reclaim, not reuse.** Corridors and crowds hold `LinkId`s across frames (`WaypointKind`,
+  traversal events); reusing a freed id would let a stale one name another link. So entries
+  leave a `BTreeMap` keyed by id and ids keep counting. Lookups become O(log n) on the links
+  loaded now instead of O(1) on every link the session ever saw; `refresh` already walked them
+  all, and now walks only the loaded ones. The id type stays `u32`: 2^32 registrations in one
+  mesh is refused with `TooLarge` before anything changes, as `swap_tiles` refuses past 2^24
+  tiles.
+- **Refuse overlapping ranges, not dedupe them.** Each detail triangle's indices are checked
+  against its own polygon's vertex counts, so a triangle shared by two polygons would have to
+  pass both; no baker writes that (`euc_nav_build` writes each polygon's triangles after the
+  last's), so it is refused as corrupt, in O(P log P), before any triangle is read. Detail
+  vertex ranges may still overlap: nothing walks them per polygon.
+- Iteration order of `links()` is unchanged (ascending id).
+
+Still open:
+- The ruling this WP cites (`reviews/done-sweep/batch13-ruling-b.md`) is not in this repository,
+  so the WP was expanded from its own text and the code.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- None beyond the review: no golden, threshold, setting or protected file changes.
 
 ### NAV-16 Lane chunks as a world partition payload
 
