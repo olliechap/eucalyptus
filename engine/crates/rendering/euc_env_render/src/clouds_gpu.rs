@@ -468,13 +468,14 @@ fn cloud_history_at(g: vec2<f32>, n: vec2<i32>) -> vec4<f32> {
     return upper + (lower - upper) * t.y;
 }
 
-// The world direction through a render pixel (fractional).
+// The world direction through a render pixel (fractional): from the eye to the pixel's point
+// 10,000 near distances out (reverse-Z depth 1e-4), not between two points by the near plane,
+// whose difference loses the direction to rounding a kilometre from the scene origin (ENV-16).
 fn cloud_ray(px: vec2<f32>) -> vec3<f32> {
     let uv = px * u_view.viewport.zw;
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let a = u_view.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
-    let b = u_view.inv_view_proj * vec4<f32>(ndc, 0.5, 1.0);
-    return normalize(b.xyz / b.w - a.xyz / a.w);
+    let b = u_view.inv_view_proj * vec4<f32>(ndc, 1e-4, 1.0);
+    return normalize(b.xyz / b.w - u_view.camera_pos.xyz);
 }
 
 // The distance from the eye to the surface at a render pixel; 0 for the sky.
@@ -1179,11 +1180,7 @@ impl CloudGpu {
             device.create_texture(&TextureDesc::d2(label, 1, 1, format, usage))
         };
         let no_history = [
-            stand_in(
-                "env.cloud_no_history",
-                CLOUD_FORMAT,
-                TextureUsage::SAMPLED,
-            )?,
+            stand_in("env.cloud_no_history", CLOUD_FORMAT, TextureUsage::SAMPLED)?,
             stand_in(
                 "env.cloud_no_history_aux",
                 CLOUD_HISTORY_AUX_FORMAT,
