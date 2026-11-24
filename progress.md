@@ -1294,6 +1294,7 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - `tasks_get` returns a task's review links, from its assets (read without writing) and verification's golden store (AGENT-14, done).
 - A task's `game` is one plain folder name, refused otherwise at creation and update, and approvals never reach a folder whose real path leaves `engine/games/` (AGENT-19, done).
 - approval gates cover `#[path]` and `include!` targets and the gate map, cap parsing, fail closed on a half-removed workspace, and check a diff digest at done (AGENT-18, review).
+- `xtask provenance verify` reports a `Task:`/`Harness:`/`Gates:` block above the message's last paragraph as misplaced, and the agent guidance puts trailers in the last paragraph (AGENT-17, review).
 
 **To do**
 - **P1 debt (v1 contents):** the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review (the studio's).
@@ -1379,6 +1380,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 - a changed `Cargo.toml` selects xtask under `--affected`, and the manifest cross-check runs offline (BUILD-23, review).
 - a peer edge across two layers is refused by the layer map and the layer check alike (BUILD-25, review).
 - `xtask check-deps`' content check refuses game content by its shapes, with no titles: a non-`euc_` crate under `engine/crates`, game folders and `game.ron`, content `engine/content/manifest.ron` does not list with its origin, and binary assets outside the content folders that `engine/asset-allowlist.ron` does not allow (BUILD-26, review).
+- `xtask ci` tests the debug-sensitive crates with the profiles' own debug info in a target directory it deletes afterwards, and its report names the main run's debug setting (BUILD-20, review).
 
 **To do**
 - **P1 debt:** the layer map checked against `cargo metadata`; the editor, console and cook-worker profiles; the build-time baseline; the schema, cvar and bindgen tools the codegen driver runs; advisories and `cargo-vet`; forge hook; agent surface.

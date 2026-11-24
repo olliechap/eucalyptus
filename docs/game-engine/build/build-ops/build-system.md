@@ -639,7 +639,7 @@ is unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | BUILD-08 | todo |
+| P4m | S | BUILD-08 | review |
 
 Filed from reviews/onln16-pr428-review.md (evidence rule, 4). `xtask ci` runs with whatever
 debug setting the environment gives it, and a container that cannot fit a debug-on build runs
@@ -657,6 +657,13 @@ approved adding exactly this one step when this WP brings it.
 success and on failure; the report names the debug setting.
 
 **Done when.** `cargo test -p xtask -p euc_build`; `cargo run -p xtask -- ci`.
+
+**Built (review).**
+- **The step.** `engine/ci/pre-merge.ron` gains `test with debug info`, `Xtask(["debug-test"])`, right after `test`. `xtask debug-test` (`xtask/src/debug_test.rs`) runs `cargo test -p` over `euc_build::DEBUG_SENSITIVE_CRATES` (`euc_package`, `euc_diagnostics`, `euc_platform`, `euc_telemetry`, `euc_anticheat_integrity`). It removes every `CARGO_PROFILE_*` variable from the child's environment and sets `CARGO_TARGET_DIR` to `<target>/ci-debug`. `run_and_clean` deletes that directory whether the tests passed or failed, and a directory it cannot delete fails the step.
+- **The report.** `CiReport` gains `debug` (`#[serde(default)]`, so older reports still read). `xtask ci` prints it first and writes it in the report: `euc_build::debug_setting` gives `debug: CARGO_PROFILE_DEV_DEBUG=<v> CARGO_PROFILE_TEST_DEBUG=<v>` (with `unset` for one not set), or `debug: profile defaults`.
+- **Tests.** `the_debug_sensitive_crates_are_the_build_specs`, `the_debug_line_names_the_main_runs_setting` and `the_report_carries_the_debug_line` (`euc_build`). `the_target_directory_goes_on_success`, `the_target_directory_goes_on_failure` and `the_command_tests_the_listed_crates_without_profile_overrides` (`xtask`). The pipeline test lists the new step.
+- **Measured.** In a container, the step took 185 s and peaked at 4.7 GB, then the directory was gone; every test passed with debug info on.
+- **Protected.** The `engine/ci` edit is the one step the delegated qa-lead approved for this WP.
 
 ### BUILD-21 The side check reads every dependency form
 

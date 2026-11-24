@@ -84,8 +84,58 @@ pub enum CommitProvenance {
     Malformed(Vec<String>),
 }
 
-/// Reads the trailers from the last paragraph of a commit message.
+/// What a misplaced trailer block is reported as (AGENT-17).
+pub const MISPLACED: &str = "Task, Harness and Gates are in a paragraph before the last, where \
+     git does not read them as trailers: put them in the last paragraph, with Co-Authored-By";
+
+/// Reads the trailers from the last paragraph of a commit message. A block of them in an
+/// earlier paragraph (AGENT-17) makes the commit's provenance malformed: git reads trailers only
+/// from the last paragraph, so a `Co-Authored-By` paragraph after them hides them.
 pub fn read_trailers(message: &str) -> CommitProvenance {
+    let provenance = read_last_paragraph(message);
+    if !has_misplaced_block(message) {
+        return provenance;
+    }
+    let mut problems = match provenance {
+        CommitProvenance::Malformed(problems) => problems,
+        CommitProvenance::None | CommitProvenance::Valid(_) => Vec::new(),
+    };
+    problems.insert(0, MISPLACED.to_string());
+    CommitProvenance::Malformed(problems)
+}
+
+/// Whether a paragraph other than the subject and the last is a trailer block: every line a
+/// `Key: value` trailer, and at least two of [`TRAILER_KEYS`] among them. One `Task:` line in
+/// prose is not a block.
+fn has_misplaced_block(message: &str) -> bool {
+    let paragraphs: Vec<&str> = message
+        .trim()
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let Some((_, body)) = paragraphs.split_last() else {
+        return false;
+    };
+    body.iter().skip(1).any(|paragraph| {
+        let mut keys = [false; 3];
+        let all_trailers = paragraph.lines().all(|line| {
+            let Some((key, value)) = line.split_once(':') else {
+                return false;
+            };
+            let key = key.trim();
+            if let Some(i) = TRAILER_KEYS.iter().position(|k| *k == key) {
+                keys[i] = true;
+            }
+            !key.is_empty()
+                && !value.trim().is_empty()
+                && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+        all_trailers && keys.iter().filter(|k| **k).count() >= 2
+    })
+}
+
+fn read_last_paragraph(message: &str) -> CommitProvenance {
     let last = message.trim_end().rsplit("\n\n").next().unwrap_or_default();
     let mut found: [Vec<&str>; 3] = Default::default();
     for line in last.lines() {
@@ -208,6 +258,33 @@ mod tests {
             panic!("partial");
         };
         assert_eq!(problems, ["no Harness trailer", "no Gates trailer"]);
+    }
+
+    /// AGENT-17: the October 2026 shape, trailers in a paragraph before `Co-Authored-By`.
+    #[test]
+    fn a_trailer_block_before_the_last_paragraph_is_misplaced() {
+        let misplaced = "Add a door\n\nThe body.\n\nTask: T-7\nHarness: claude-code\nGates: ci\n\nCo-Authored-By: someone <a@example.invalid>\n";
+        assert_eq!(
+            read_trailers(misplaced),
+            CommitProvenance::Malformed(vec![MISPLACED.to_string()])
+        );
+        // Also when the last paragraph has a set of its own.
+        let twice = "Fix\n\nTask: T-1\nHarness: codex\n\nTask: T-1\nHarness: codex\nGates: ci";
+        assert_eq!(
+            read_trailers(twice),
+            CommitProvenance::Malformed(vec![MISPLACED.to_string()])
+        );
+        // The fix: the same lines in the last paragraph.
+        let fixed = "Add a door\n\nThe body.\n\nTask: T-7\nHarness: claude-code\nGates: ci\nCo-Authored-By: someone <a@example.invalid>\n";
+        assert!(matches!(read_trailers(fixed), CommitProvenance::Valid(_)));
+        // Prose that mentions a key, and a subject line, are not blocks.
+        for fine in [
+            "Fix\n\nTask: T-3 was hard.\n\nSigned-off-by: a",
+            "Fix\n\nGates: ci, and Task: none, came up\nin review.\n\nSigned-off-by: a",
+            "Task: T-1\n\nBody.",
+        ] {
+            assert_eq!(read_trailers(fine), CommitProvenance::None, "{fine}");
+        }
     }
 
     #[test]

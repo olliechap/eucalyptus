@@ -3,6 +3,7 @@ mod agent_code;
 mod bench_guard;
 mod build;
 mod content;
+mod debug_test;
 mod determinism;
 mod filing;
 mod gpu;
@@ -29,6 +30,7 @@ fn main() {
         Some("check-test-hooks") => check_test_hooks(),
         Some("check-settings") => check_settings(args.next()),
         Some("ci") => ci(args.collect()),
+        Some("debug-test") => debug_test(),
         Some("determinism") => check_determinism(),
         Some("miri") => miri(args.collect()),
         Some("check-plan") => check_plan(),
@@ -47,6 +49,7 @@ fn main() {
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       cargo run -p xtask -- check-deps");
+            eprintln!("       cargo run -p xtask -- debug-test");
             eprintln!(
                 "       cargo run -p xtask -- soak net [--transport loopback|udp] [--minutes N] [--clients N] [--seed S] [--flood RATE[:PAYLOAD]] [--scratch]"
             );
@@ -182,6 +185,32 @@ fn check_deps() {
     }
     if failed {
         std::process::exit(1);
+    }
+}
+
+/// `cargo test` for the debug-sensitive crates with the profiles' own debug setting, in a target
+/// directory of its own that is deleted afterwards (BUILD-20, `debug_test`).
+fn debug_test() {
+    let root = workspace_root();
+    let target = debug_test::target_dir(&target_guard::target_dir(&root));
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    println!(
+        "debug-test: {} with the profiles' debug setting, in {} (deleted afterwards)",
+        euc_build::DEBUG_SENSITIVE_CRATES.join(", "),
+        target.display()
+    );
+    let result = debug_test::run_and_clean(&target, || {
+        debug_test::command(&cargo, &root, &target)
+            .status()
+            .map(|status| status.success())
+            .map_err(|err| format!("could not start cargo: {err}"))
+    });
+    match result {
+        Ok(()) => println!("debug-test ok, and {} is removed", target.display()),
+        Err(err) => {
+            eprintln!("debug-test: {err}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -484,7 +513,16 @@ fn ci(args: Vec<String>) {
     let caller_set = std::env::var(gpu::REQUIRE_GPU_VAR).ok();
     let (require_gpu, why) = gpu::require_gpu(caller_set.as_deref(), driver.as_deref());
     println!("ci: {why}");
-    let report = run_pipeline(&pipeline, &mut |step| {
+    // BUILD-20: the report says whether this run had debug info, since a debug-off run can pass
+    // where a debug-on build fails; the "test with debug info" step covers the crates where
+    // that matters.
+    let [dev_var, test_var] = euc_build::DEBUG_VARS;
+    let debug = euc_build::debug_setting(
+        std::env::var(dev_var).ok().as_deref(),
+        std::env::var(test_var).ok().as_deref(),
+    );
+    println!("ci: {debug}");
+    let mut report = run_pipeline(&pipeline, &mut |step| {
         println!("== {}", step.name);
         // A missing tool fails the run unless this run allows it (BUILD-19); an old cargo-deny
         // counts as missing.
@@ -577,6 +615,7 @@ fn ci(args: Vec<String>) {
             Err(err) => StepOutcome::failed(err, elapsed(started)),
         }
     });
+    report.debug = debug;
     let path = root.join(euc_build::REPORT_PATH);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);

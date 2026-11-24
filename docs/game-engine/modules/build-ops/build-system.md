@@ -54,6 +54,8 @@
 
 **Done (no game content, checked by structure, BUILD-26, review).** `xtask check-deps` runs a content check over the repository's tracked and untracked files. It refuses a crate under `engine/crates` whose package is not named `euc_*` (outside `fixtures/` folders); any path under `engine/games/`, `games/` or `docs/game/` and any `game.ron`; a file under `engine/content/` that `engine/content/manifest.ron` does not list with its origin, and an entry that matches nothing; and an image, audio, font, model or archive file outside `engine/content/` and `engine/licence_texts/` that no entry of `engine/asset-allowlist.ron` covers with a reason. It holds no titles: each game keeps its own denylist.
 
+**Done (debug-sensitive crates tested with debug info on, BUILD-20, review).** `xtask ci`'s `test with debug info` step (`xtask debug-test`) runs `cargo test` for `euc_package`, `euc_diagnostics`, `euc_platform`, `euc_telemetry` and `euc_anticheat_integrity` with no `CARGO_PROFILE_*` override, in `<target>/ci-debug`, which it deletes on success and on failure. The ci report's `debug` line states the main run's setting (`debug: CARGO_PROFILE_DEV_DEBUG=<v> CARGO_PROFILE_TEST_DEBUG=<v>`, or `debug: profile defaults`).
+
 **Still to do.** The RON layer map checked against `cargo metadata`, the editor, console and cook-worker profiles, a remote sccache, the codegen tools the driver execs, the hot-build benchmark, cook and verify steps, `cargo-vet`, warm snapshots, the forge hook and the agent surface. Remote execution is v2.
 
 ## Purpose and scope
