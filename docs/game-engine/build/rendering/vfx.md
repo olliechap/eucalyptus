@@ -1553,6 +1553,29 @@ Still open:
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md); renderer build spec REND-14.
 
+### VFX-27 Lit particles read the lighting volume
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-16, VFX-26 | todo |
+
+**Scope.** A lit Particle material chooses how it is lit: per vertex through `fwd_direct` (VFX-07,
+today's default: every directional light, the froxel's local lights, the sun's PCF at each
+corner) or from lighting's volume (LGT-16): `fwd_volume_irradiance` along the bent normal, four
+texture reads and the directional lights a corner, whatever the number of lights, with the local
+lights' shadows the volume carries; and for volumetric sprites (smoke, dust) the isotropic
+`fwd_volume_isotropic`. The volume mode binds group 2 bindings 13..=15 through
+`forward_volume_layout_entries` and `ForwardVolumeReads` beside the forward lighting (and
+ENV-19's fog). Which mode is the default for weather (rain, snow) is decided in this WP against a
+real GPU. Changes the lit particle stage's WGSL and layout, so lit particle material modules'
+hashes change and their cooked PSOs are cooked again: say so in the PR.
+
+**Tests.** The lit twin test (`lit_sprites_match_the_cpu_twin`) in volume mode against
+`twin::volume_irradiance` on the read-back volume; a particle in a lamp's shadow is darker in
+volume mode only; `bench_spawn_storm` lit, both modes, on a real GPU.
+
+**Spec.** [vfx.md](../../modules/rendering/vfx.md) (lit particles); lighting build spec LGT-16.
+
 ## Module rules for implementers
 
 1. Cosmetic randomness is seeded; the same seed gives the same particles at any frame rate.

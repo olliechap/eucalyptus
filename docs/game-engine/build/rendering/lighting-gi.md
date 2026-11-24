@@ -289,14 +289,198 @@ bound.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-14 | todo |
+| P4 | M | LGT-14 | todo |
 
-**Scope.** Per view, lighting writes a low-resolution froxel irradiance volume (ambient plus a
-dominant direction), published as `forward.lighting_volume` at group 2 binding 10. Lit particles
-and fog read it in O(1), for weather-scale counts of lit particles, where VFX-07's per-vertex
-`fwd_direct` stops scaling. Size M/L in the design; recorded as L until a person sizes it.
+**Goal.** Per view, lighting writes a coarse lighting volume on its own light grid: in every
+cell, the light arriving there as L1 spherical harmonics (the local lights in the cell's
+froxel, shadowed where they have a shadow map, and the ambient light from the probes or the
+sky) and how much of the sun gets through (the cascades and the sun occlusion map). It is
+published through the renderer's forward-lighting contract as `forward.lighting_volume`, with a
+reader, `fwd_volume_irradiance`, that gives the diffuse light for any normal at any point in
+O(1): four texture reads and the directional lights, whatever the number of lights. It is for
+what is drawn too often to walk a light list each time: lit particles at weather scale (rain,
+snow, dust, smoke), where VFX-07's per-vertex `fwd_direct` stops scaling, and later hair cards,
+foliage cards and the fog's ambient. The volume costs nothing in a view where nothing reads it:
+the pass that writes it is culled with its transient texture.
 
-**Spec.** `reviews/vfx07-lit-particles-flipbooks.md`, Follow-up WPs.
+**Split.** The outline (L) was the volume and its readers. This WP is the volume, the contract
+hook and its CPU twins (M). Lit particles reading it is **VFX-27** (outline, in the VFX build
+spec): it changes VFX's lit stage and its material modules, so it is the VFX owner's. The fog
+reading it is not filed: see "The fog's grid and this one" below.
+
+**The fog's grid and this one.** ENV-05 built its own froxel grid rather than wait for this
+WP. The two stay separate, each for its own job:
+- **The fog's grid** (environment, 16-pixel tiles, `r.env.fog_slices` slices on the square of
+  the depth to `r.env.fog_far_m`) holds a participating medium and integrates it front to
+  back. It must be fine, because god rays are the sun's shadow sampled at every froxel, and it
+  exists only while there is fog.
+- **This volume** (lighting, on lighting's light grid: 64-pixel tiles and 32 log slices,
+  optionally subdivided) holds light, not a medium. It is coarse because its readers are soft
+  (particles, cards), and it is lighting's because its contents are lighting's: the light lists,
+  the local shadow maps, the probes and the sky's SH. Each cell lies inside exactly one froxel
+  of the light grid, so it walks that froxel's list and culls nothing of its own (ENV-D3).
+- Sharing one grid would make either the fog coarse (no shafts) or the volume fine (the fog's
+  921,600 froxels at 1440p, each walking a light list and four PCF taps, for readers that
+  blur it anyway). Neither is good for a small game or a huge one.
+- They can share data, not a grid: the fog's light pass could read this volume for its local
+  lights and ambient (one read instead of a list walk and a probe blend) and keep its own sun
+  shadow per froxel. That trades the fog's per-froxel local light for the volume's coarser one,
+  so it is the environment owner's call, measured on a real GPU; no WP is filed for it here.
+
+**Read first.** Module spec: "Phase 2 path" (clustered assignment, the probes, the sky),
+"Integration points" (vfx, environment), the invariants. LGT-14's Built paragraph above and
+`euc_renderer/src/forward_light.rs` (the contract, `ForwardLightReads`, `ForwardBindings`, the
+twin) and `shaders.rs` (`FORWARD_LIGHT_WGSL`). `euc_lighting`: `feature.rs` (`build_view`, the
+cluster pass, the captures), `shaders.rs` (`COMMON_WGSL`, `AMBIENT_WGSL`, `CLUSTER_WGSL`,
+`sun_shadow`, `local_shadow`, `sun_occlusion`), `cluster.rs`, `probes.rs` (`ShL2`). ENV-05,
+ENV-14 (the sky's SH; its Still open on the forward contract's hemispheres), ENV-06
+(`SunOcclusion`) and ENV-19 (the fog part of the contract at bindings 10..=12) in the
+environment build spec; VFX-07 and VFX-26 in the VFX build spec; REND-14 in the renderer's.
+
+**Change.** `euc_renderer`: `src/forward_light.rs` (the volume part of the contract: names,
+`ForwardVolume`, `forward_volume_layout_entries`, `ForwardVolumeReads`, fallbacks in
+`ForwardBindings`, the twin's `volume_*`), `src/shaders.rs` (`FORWARD_VOLUME_WGSL`), `src/lib.rs`
+(exports). `euc_lighting`: `src/volume.rs` (new: the grid, the L1 maths and the CPU twin of the
+pass), `src/shaders.rs` (`VOLUME_WGSL`), `src/feature.rs` (the pass, the publish, captures of
+array textures, `LightingHandle::read_volume`), `src/settings.rs`, `src/lib.rs`;
+`tests/volume.rs` (new). `lighting-gi.settings.ron`: two new settings. No new crate or crate
+edge; no material, VFX or environment code changes; no existing pipeline layout changes, so no
+material module's hash changes and no cooked PSO is cooked again.
+
+**API.**
+
+```rust
+// euc_renderer::forward_light
+/// Uniform, ForwardVolume::BYTES: the volume's cell counts and its subdivision of the light
+/// grid. 2D array texture, Rgba16Float: the volume (below).
+pub const FORWARD_VOLUME: &str = "forward.volume";
+pub const FORWARD_LIGHTING_VOLUME: &str = "forward.lighting_volume";
+/// Texel blocks along x, one a coefficient: block 0 is (L0 rgb, the sun's visibility), blocks
+/// 1, 2 and 3 the L1 coefficients of y, z and x (rgb, 0), each `dims[0]` texels wide.
+pub const FORWARD_VOLUME_BLOCKS: u32 = 4;
+pub struct ForwardVolume { pub dims: [u32; 3], pub detail: u32 }
+impl ForwardVolume { pub const BYTES: u64 = 32; pub fn to_bytes(&self) -> [u8; 32]; }
+/// Group 2 bindings 13..=15: 13 ForwardVolume (uniform), 14 the volume (float, 2D array),
+/// 15 a linear clamping sampler (the renderer's).
+pub fn forward_volume_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLayoutEntry>;
+pub struct ForwardVolumeReads { .. }
+impl ForwardVolumeReads {
+    pub fn declare(pass: &mut PassBuilder<'_>) -> Self;
+    pub fn published(&self) -> bool;
+    pub fn entries(&self, ctx: &PassContext<'_>, bindings: &ForwardBindings) -> Vec<BindGroupEntry>;
+}
+pub mod twin {
+    /// `fwd_volume_irradiance` given the volume's four coefficients at the point.
+    pub fn volume_irradiance(light: &ForwardLight, cell: &[[f32; 4]; 4], n: Vec3) -> [f32; 3];
+    /// `fwd_volume_isotropic`: the mean radiance over the sphere, for isotropic scatterers.
+    pub fn volume_isotropic(light: &ForwardLight, cell: &[[f32; 4]; 4]) -> [f32; 3];
+}
+
+// euc_renderer::shaders::FORWARD_VOLUME_WGSL, after FORWARD_LIGHT_WGSL
+fn fwd_volume_at(p: vec3<f32>, px: vec2<f32>) -> array<vec4<f32>, 4>;
+fn fwd_volume_irradiance(p: vec3<f32>, n: vec3<f32>, px: vec2<f32>) -> vec3<f32>;
+fn fwd_volume_isotropic(p: vec3<f32>, px: vec2<f32>) -> vec3<f32>;
+
+// euc_lighting::volume
+pub struct VolumeGrid { pub dims: [u32; 3], pub detail: u32, pub tile_px: f32, .. }
+impl VolumeGrid {
+    pub fn for_grid(grid: &ClusterGrid, detail: u32) -> Self;
+    /// The light grid's froxel that holds cell (x, y, z).
+    pub fn froxel_of(&self, x: u32, y: u32, z: u32) -> [u32; 3];
+    /// The cell's centre in view space, and the radius local lights are clamped to there.
+    pub fn cell_centre(&self, view: &ClusterView, config: &ClusterConfig, x: u32, y: u32, z: u32) -> (Vec3, f32);
+}
+/// L0 and L1 of incident radiance, rgb, in the probes' basis and order.
+pub struct ShL1 { pub coeffs: [[f32; 3]; 4] }
+impl ShL1 {
+    pub fn from_l2(sh: &ShL2) -> Self;
+    pub fn from_hemispheres(up: [f32; 3], down: [f32; 3]) -> Self;
+    pub fn add_delta(&mut self, l: Vec3, irradiance: [f32; 3]);
+    pub fn irradiance(&self, n: Vec3) -> [f32; 3];
+}
+/// The CPU twin of `lighting.volume` at one point, without shadows: the local lights given,
+/// then the probes' or the sky's ambient.
+pub fn volume_cell(lights: &[GpuLight], p: Vec3, min_dist_m: f32, ambient: &ShL1) -> ShL1;
+
+// euc_lighting::LightingHandle
+/// Decoded `forward.lighting_volume` of `view`'s last frame, when it was captured
+/// (`request_capture(&[FORWARD_LIGHTING_VOLUME])`).
+pub fn read_volume(&self, device: &Device, view: ViewId) -> Result<VolumeData, LightingError>;
+pub const VOLUME_PASS: &str = "lighting.volume";
+```
+
+**Steps.**
+1. The grid: `r.light.volume_detail` cells per froxel along each axis (1 to 4). Cell (x, y, z)
+   covers pixels `[x, x + 1)·tile/d` and slice coordinates `[z, z + 1)/d`, so it lies in froxel
+   `(⌊x/d⌋, ⌊y/d⌋, ⌊z/d⌋)` and walks that froxel's list. Its centre is at the centre of both,
+   in view space, on the light grid's log (or linear) slices.
+2. `lighting.volume` (compute, `Lighting`, one invocation a cell, after the cluster and shadow
+   passes): at the cell's centre, the froxel's local lights by the resolve's attenuation (area
+   lights as cosine-lobed points at their centre, as `fwd_local` does), each times its shadow
+   map where it has one, projected as a delta from its direction into L1; distances clamped
+   below at half the cell's width there, so a light inside a cell does not blow it up; the
+   ambient light added as the L1 part of the probes' L2 where they cover the point, else of the
+   sky's SH (ENV-14), else of the two hemispheres projected exactly; and the sun's visibility,
+   the cascades' filtered lookup with no normal bias, times the sun occlusion map (clouds).
+   Writes four texels a cell into a transient `Rgba16Float` 2D array (layers are slices, at
+   least two), clamped to the half-float range. Directional lights stay out of the SH: readers
+   evaluate them exactly, so the sun keeps a sharp cosine lobe.
+3. The publish: per view, `forward.volume` (imported uniform) and `forward.lighting_volume`
+   (the transient). A view with `r.light.volume` off publishes neither, and its readers fall
+   back. A view whose readers read neither culls the pass and the texture.
+4. The reader (`FORWARD_VOLUME_WGSL`): the cell coordinates of a point from its pixel and view
+   distance as `fwd_froxel` finds its froxel, but continuous; each block read bilinearly within
+   its block (the coordinate clamped half a texel inside) and linearly between two layers.
+   `fwd_volume_irradiance`: each directional light by `max(n·l, 0)` (light 0 times the
+   visibility) plus the SH's irradiance, clamped at zero. Without a published volume it is the
+   directional lights unshadowed plus `fwd_ambient_irradiance`, so a reader works with no
+   lighting feature.
+5. Captures of array textures copy every layer; `read_volume` decodes them.
+6. Settings and docs.
+
+**Tests.**
+- Renderer unit: `forward_volume_packs_and_nothing_without_one`,
+  `forward_volume_layout_is_bindings_13_to_15`, `volume_twin_is_exact_for_the_sun_and_l1`
+  (one directional light and an SH: the twin against the closed forms),
+  `volume_wgsl_declares_the_twin_functions`.
+- Lighting unit (`volume.rs`): `cells_lie_in_their_froxel` (every cell's corners against its
+  froxel's box, every detail, perspective and orthographic); `l1_of_a_uniform_sky_is_exact`;
+  `l1_of_two_hemispheres_is_their_projection` (against quadrature);
+  `l1_irradiance_of_a_delta_is_the_clamped_linear_lobe`; `l2_to_l1_keeps_the_first_four`;
+  `a_cell_with_no_light_is_its_ambient`; settings read and clamped.
+- `tests/volume.rs` (lavapipe; numbers, no golden):
+  `the_volume_matches_the_cpu_twin` (point, spot and area lights, probes over half the view and
+  the sky elsewhere, no casters: every cell within 1% plus a small absolute floor of
+  `volume_cell`, and the sun's visibility 1 everywhere);
+  `the_sun_visibility_follows_the_cascades` (a roof over part of the view: cells under it see
+  none of the sun, cells in the open all of it);
+  `a_sealed_room_does_not_leak` (the gate: a closed box, the sun overhead with cascades, a zero
+  probe grid inside: the irradiance of every cell inside within 2 m of the centre is at most 1%
+  of the open air's for every normal);
+  `local_shadows_darken_the_volume` (a lamp with a shadow map behind a wall);
+  `the_reader_matches_its_twin` (a test-local compute pass reads `fwd_volume_irradiance` at
+  points and normals through the contract; against the twin on the read-back volume, filtered
+  on the CPU);
+  `a_reader_without_a_volume_falls_back`; `the_volume_is_culled_unless_read` (the pass is in
+  the compiled graph's culled list without a reader, and the rendered frame is identical bit
+  for bit with the volume on and off); `volume_settings_resize_and_switch_it_off`.
+
+**Settings.** `r.light.volume` (Toggle, default on, live): lighting publishes the volume.
+`r.light.volume_detail` (Int 1 to 4, default 2; Low and Medium 1, High and Ultra 2, live): cells
+per froxel along each axis.
+
+**Done when.** `cargo test -p euc_renderer`; `cargo test -p euc_lighting` (and `--features
+tools`); `cargo test -p euc_vfx -p euc_env_render -p euc_materials`; `cargo run -p xtask --
+check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** No feature names another: the renderer's contract has no `lighting` string, and the
+volume is read by graph name. Nothing that draws today changes: no existing pipeline layout or
+WGSL changes, and frames with the volume on and off are identical. The pass culls nothing and
+assigns no light itself: it walks lighting's froxel lists. Every term of the pass has a CPU twin
+(module rule 1). Physical units throughout (rule 2).
+
+**Spec.** `reviews/vfx07-lit-particles-flipbooks.md`, Follow-up WPs; this module's spec
+(Phase 2 path, Integration points).
 
 ### LGT-17 Reflection captures
 
