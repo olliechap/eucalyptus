@@ -11,12 +11,14 @@ use euc_renderer::translucency::twin::{self, Surface};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use euc_renderer::forward_light::twin::fog_apply;
 use euc_renderer::translucency::{SortItem, DEFAULT_OPTIONS};
 use euc_renderer::{
-    ForwardLight, InsertionPoint, InstanceDesc, InstanceId, Mat4, MaterialParams, MeshData,
-    RenderError, RenderFeature, Renderer, RendererDesc, ResourceUse, SortView, TranslucentItem,
-    TranslucentLayer, UseKind, View, ViewId, FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_DEPTH,
-    MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, SCENE_HDR, SHADOW_DEPTH, TRANSLUCENT_QUEUE,
+    ForwardFog, ForwardLight, InsertionPoint, InstanceDesc, InstanceId, Mat4, MaterialParams,
+    MeshData, RenderError, RenderFeature, Renderer, RendererDesc, ResourceUse, SortView,
+    TranslucentItem, TranslucentLayer, UseKind, View, ViewId, FLAG_CAST_SHADOW, FLAG_HIDDEN,
+    FORWARD_FOG, FORWARD_FOG_VOLUME, GBUFFER_DEPTH, MATERIAL_FLAG_TRANSLUCENT,
+    MATERIAL_FLAG_TWO_SIDED, SCENE_HDR, SHADOW_DEPTH, TRANSLUCENT_QUEUE,
 };
 use euc_rhi::Device;
 
@@ -205,6 +207,20 @@ fn twin_frame_with(
     light: &ForwardLight,
     quad: Option<(usize, [f32; 4])>,
 ) -> Vec<Expect> {
+    twin_frame_fog(view, pre, panes, light, quad, None)
+}
+
+/// [`twin_frame_with`] with every pane's colour under a constant fog (in-scatter rgb,
+/// transmittance a) in front of it (ENV-19).
+fn twin_frame_fog(
+    view: &View,
+    pre: &common::Frame,
+    panes: &[Placed],
+    light: &ForwardLight,
+    quad: Option<(usize, [f32; 4])>,
+    fog: Option<[f32; 4]>,
+) -> Vec<Expect> {
+    let fogged = |c: [f32; 4]| fog.map_or(c, |f| fog_apply(c, f));
     let hdr = pre.hdr();
     let depth = pre.depth();
     let ids = pre.ids();
@@ -269,11 +285,11 @@ fn twin_frame_with(
                         continue;
                     }
                     let back = surface(exit.normal * -1.0);
-                    dst = twin::over(dst, twin::shade(light, &back, DEFAULT_OPTIONS));
+                    dst = twin::over(dst, fogged(twin::shade(light, &back, DEFAULT_OPTIONS)));
                 }
                 dst = twin::over(
                     dst,
-                    twin::shade(light, &surface(entry.normal), DEFAULT_OPTIONS),
+                    fogged(twin::shade(light, &surface(entry.normal), DEFAULT_OPTIONS)),
                 );
                 mask |= 1 << k;
             }
@@ -1071,5 +1087,142 @@ fn another_source_between_glass_items_changes_no_glass_pixel() {
         .collect();
     assert_eq!(&got[got.len() - 3..], [0, 1, 2]);
     assert_eq!(rig.counter("translucent.queue_spans"), 5);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// Publishes a constant fog for every main view, as the environment publishes its integrated
+/// volume (ENV-19): 4³ texels of one value, and a far distance of a centimetre, so everything
+/// drawn takes the whole of it.
+struct ConstantFog {
+    fog: Arc<Mutex<Option<[f32; 4]>>>,
+    gpu: Option<(euc_rhi::Buffer, euc_rhi::Texture)>,
+}
+
+/// An `f32` as half-float bits (normal values and 0; truncates).
+fn half_bits(v: f32) -> u16 {
+    if v == 0.0 {
+        return 0;
+    }
+    let b = v.to_bits();
+    let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    (((b >> 16) & 0x8000) | ((exp as u32) << 10) | ((b >> 13) & 0x3ff)) as u16
+}
+
+impl RenderFeature for ConstantFog {
+    fn name(&self) -> &'static str {
+        "test.fog"
+    }
+
+    fn register(&mut self, ctx: &mut euc_renderer::PrepareContext<'_>) -> Result<(), RenderError> {
+        let device = ctx.device;
+        let buffer = device.create_buffer(&euc_rhi::BufferDesc::new(
+            "test.fog",
+            ForwardFog::BYTES,
+            euc_rhi::BufferUsage::UNIFORM | euc_rhi::BufferUsage::COPY_DST,
+        ))?;
+        let grid = ForwardFog {
+            dims: [4; 3],
+            tile_px: 16,
+            far_m: 0.01,
+        };
+        device.write_buffer(buffer, 0, &grid.to_bytes())?;
+        let mut desc = euc_rhi::TextureDesc::d2(
+            "test.fog_volume",
+            4,
+            4,
+            euc_rhi::Format::Rgba16Float,
+            euc_rhi::TextureUsage::SAMPLED | euc_rhi::TextureUsage::COPY_DST,
+        );
+        desc.dimension = euc_rhi::TextureDimension::D3;
+        desc.extent = [4; 3];
+        self.gpu = Some((buffer, device.create_texture(&desc)?));
+        Ok(())
+    }
+
+    fn prepare(&mut self, ctx: &mut euc_renderer::PrepareContext<'_>) -> Result<(), RenderError> {
+        if let (Some((_, volume)), Some(value)) = (self.gpu, *self.fog.lock().unwrap()) {
+            let texel: Vec<u8> = value
+                .iter()
+                .flat_map(|v| half_bits(*v).to_le_bytes())
+                .collect();
+            let mut region = euc_rhi::TextureRegion::full(4, 4);
+            region.extent[2] = 4;
+            ctx.device
+                .write_texture(volume, &region, &texel.repeat(64), None)?;
+        }
+        Ok(())
+    }
+
+    fn build(
+        &mut self,
+        view: &View,
+        graph: &mut euc_renderer::RenderGraph,
+        _ctx: &euc_renderer::BuildContext<'_>,
+    ) {
+        if view.kind == euc_renderer::ViewKind::Shadow || self.fog.lock().unwrap().is_none() {
+            return;
+        }
+        if let Some((buffer, volume)) = self.gpu {
+            graph.import_buffer(FORWARD_FOG, buffer, euc_rhi::AccessScope::UNIFORM);
+            graph.import_texture(
+                FORWARD_FOG_VOLUME,
+                volume,
+                euc_rhi::TextureState::ShaderRead,
+            );
+        }
+    }
+}
+
+/// ENV-19: each glass face takes the fog in front of it, `(T·c + a·S, a)` of the twin's shade,
+/// over an opaque scene the fog (here no environment's) leaves as it was.
+#[test]
+fn glass_takes_the_fog_in_front_of_it() {
+    let Some(mut rig) = Rig::new() else { return };
+    let value = [0.25, 0.5, 0.125, 0.5];
+    let fog = Arc::new(Mutex::new(Some(value)));
+    rig.r
+        .add_feature(Box::new(ConstantFog {
+            fog: fog.clone(),
+            gpu: None,
+        }))
+        .unwrap();
+    opaque_scene(&mut rig, true);
+    let a = pane_a(&mut rig, 1.6);
+    let b = pane_b(&mut rig);
+    let view = glass_view();
+    let (pre, post) = pre_post(&mut rig, &[a, b], std::slice::from_ref(&view));
+    let light = rig.r.scene().forward_light().clone();
+    let order = sort_order(&rig, &view, &[b, a]);
+    let expect = twin_frame_fog(&view, &pre[0], &order, &light, None, Some(value));
+    let masks = check(&expect, &pre[0], &post[0]);
+    assert!(covered(&masks, 1) >= 250, "{masks:?}");
+    assert!(covered(&masks, 3) >= 80, "{masks:?}");
+    // Without the fog the same panes are the unfogged twin: the fog did change them.
+    let plain = twin_frame(&view, &pre[0], &order, &light);
+    let gpu = post[0].hdr();
+    let differs = (0..gpu.len())
+        .filter(|&i| match plain[i] {
+            Expect::Covered(_, o) => (0..3).any(|c| (gpu[i][c] - o[c]).abs() > 0.02),
+            _ => false,
+        })
+        .count();
+    assert!(
+        differs >= 300,
+        "{differs} fogged pixels differ from the plain twin"
+    );
+    // A fog that lets everything through and adds nothing draws the image without fog, bit
+    // for bit: the fog part bound to nothing is the old shading.
+    *fog.lock().unwrap() = Some([0.0, 0.0, 0.0, 1.0]);
+    rig.frame(std::slice::from_ref(&view));
+    rig.frame(std::slice::from_ref(&view));
+    let clear = rig.read(view.id);
+    *fog.lock().unwrap() = None;
+    rig.frame(std::slice::from_ref(&view));
+    rig.frame(std::slice::from_ref(&view));
+    let none = rig.read(view.id);
+    assert!(
+        clear.hdr() == none.hdr(),
+        "a clear fog changed the glass image"
+    );
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }

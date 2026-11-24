@@ -40,15 +40,16 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BufferRead, BuildContext, GraphTextureDesc, InsertionPoint, PassKind, PrepareContext,
-    RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View,
-    ViewId, ViewKind, GBUFFER_DEPTH, SCENE_HDR,
+    BufferRead, BuildContext, ForwardFog, GraphTextureDesc, InsertionPoint, PassKind,
+    PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
+    TextureWrite, UseKind, View, ViewId, ViewKind, FORWARD_FOG, FORWARD_FOG_VOLUME, GBUFFER_DEPTH,
+    SCENE_HDR,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc, Device,
-    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, Readback, ShaderStages, StoreOp,
-    Texture, TextureState, TimestampPool,
+    AccessScope, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc,
+    BindGroupLayoutEntry, BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage,
+    ColorTarget, ComputePassDesc, Device, GraphicsPipelineDesc, LoadOp, PipelineDesc,
+    PipelineHandle, Readback, ShaderStages, StoreOp, Texture, TextureState, TimestampPool,
 };
 
 use crate::atmosphere::{eye_altitude_km, eye_radius_km, AtmosphereSky, SkyInputs, SkyViewFrame};
@@ -61,7 +62,7 @@ use crate::capture::{cube_mip_size, SkySh, SKY_CAPTURE_GROUPS, SKY_CUBEMAP_MIPS}
 use crate::clouds::{CloudCoverage, CloudLighting, CloudShadowFrame, Clouds};
 use crate::clouds_gpu::{target, CloudFrame, CloudGpu, CLOUD_FORMAT};
 use crate::fog::fog_jitter;
-use crate::fog::{FogMedia, FogVolume, FroxelGrid};
+use crate::fog::{FogMedia, FogVolume, FroxelGrid, FOG_TILE_PX};
 use crate::fog_gpu::{
     fog_inject_stage, fog_texture, fog_uniform, inject_target_bytes, FogGpu, FOG_FORMAT,
     FOG_HISTORY_FLAG_OFFSET, FOG_UNIFORM_BYTES, INJECT_TARGET_STRIDE, MEDIA_ACC_BYTES,
@@ -110,7 +111,9 @@ const CLOUD_DISTANCE: &str = "env.cloud_distance";
 /// A clock that steps back, or forward by more than this, was set: the clouds do not drift.
 const CLOUD_DRIFT_MAX_STEP_S: f64 = 3_600.0;
 const FOG_LIT: &str = "env.fog_lit";
-const FOG_INTEGRATED: &str = "env.fog_integrated";
+/// The integrated volume is published under the renderer's forward-fog name, with its grid
+/// in [`FORWARD_FOG`], so translucent surfaces and particles take the fog (ENV-19).
+const FOG_INTEGRATED: &str = FORWARD_FOG_VOLUME;
 /// The view's temporal fog history (ENV-17): last frame's lit volume, a layer a slice.
 const FOG_HISTORY: &str = "env.fog_history";
 /// The view's sky-view table and aerial-perspective volume in the graph.
@@ -767,6 +770,8 @@ struct FogView {
     lit: Texture,
     integrated: Texture,
     uniform: Buffer,
+    /// The grid as forward passes read it ([`ForwardFog`]), published as [`FORWARD_FOG`].
+    forward: Buffer,
     /// The material volumes' medium per froxel, made the first frame one draws.
     media_acc: Option<Buffer>,
     /// False until the view has built one frame with this grid, so a new far distance (which
@@ -1533,12 +1538,25 @@ impl EnvironmentFeature {
                     ctx.device.destroy_texture(old.lit);
                     ctx.device.destroy_texture(old.integrated);
                     ctx.device.destroy_buffer(old.uniform);
+                    ctx.device.destroy_buffer(old.forward);
                     if let Some(acc) = old.media_acc {
                         ctx.device.destroy_buffer(acc);
                     }
                 }
                 let made = (|| -> Result<FogView, RenderError> {
+                    let forward = ctx.device.create_buffer(&BufferDesc::new(
+                        format!("env.fog_forward{}", view.id.0),
+                        ForwardFog::BYTES,
+                        BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+                    ))?;
+                    let published = ForwardFog {
+                        dims: grid.size,
+                        tile_px: FOG_TILE_PX,
+                        far_m: grid.far_m,
+                    };
+                    ctx.device.write_buffer(forward, 0, &published.to_bytes())?;
                     Ok(FogView {
+                        forward,
                         grid,
                         lit: fog_texture(ctx.device, &format!("env.fog_lit{}", view.id.0), &grid)?,
                         integrated: fog_texture(
@@ -1559,7 +1577,12 @@ impl EnvironmentFeature {
                 self.fog_views.entry(view.id).or_insert(made)
             }
         };
-        let (lit, integrated, uniform) = (fog_view.lit, fog_view.integrated, fog_view.uniform);
+        let (lit, integrated, uniform, forward_fog) = (
+            fog_view.lit,
+            fog_view.integrated,
+            fog_view.uniform,
+            fog_view.forward,
+        );
         let fresh = !fog_view.built;
         let near_m = match view.projection {
             Projection::Perspective { near, .. } => near,
@@ -1656,6 +1679,7 @@ impl EnvironmentFeature {
             .map_or(gpu.no_occlusion, |c| c.occlusion.texture);
         graph.import_texture(FOG_LIT, lit, TextureState::Undefined);
         graph.import_texture(FOG_INTEGRATED, integrated, TextureState::Undefined);
+        graph.import_buffer(FORWARD_FOG, forward_fog, AccessScope::UNIFORM);
         let view_layout = ctx.view_layout;
         let bindings = ctx.scene.forward_bindings();
         let (light_pipeline, light_layout, forward_layout, volumes) = (
@@ -1861,8 +1885,9 @@ impl EnvironmentFeature {
             },
         );
 
-        let (apply_pipeline, apply_layout, sampler) =
-            (gpu.apply_pipeline, gpu.apply_layout, gpu.sampler);
+        let (apply_pipeline, apply_layout, apply_fog_layout) =
+            (gpu.apply_pipeline, gpu.apply_layout, gpu.apply_fog_layout);
+        let fog_sampler = ctx.scene.forward_bindings().fog_sampler;
         let shared = self.shared.clone();
         let name = format!("view{}/{FOG_APPLY_PASS}", view.id.0);
         graph.add_pass(
@@ -1909,10 +1934,29 @@ impl EnvironmentFeature {
                                 vec![
                                     BindingResource::Texture(depth),
                                     BindingResource::buffer(uniform),
-                                    BindingResource::Texture(fog),
-                                    BindingResource::Sampler(sampler),
                                 ],
                             ),
+                        );
+                        ctx.encoder.bind_transient(
+                            2,
+                            &BindGroupDesc {
+                                label: "env.fog_apply.forward".into(),
+                                layout: apply_fog_layout,
+                                entries: vec![
+                                    BindGroupEntry {
+                                        binding: 10,
+                                        resource: BindingResource::buffer(forward_fog),
+                                    },
+                                    BindGroupEntry {
+                                        binding: 11,
+                                        resource: BindingResource::Texture(fog),
+                                    },
+                                    BindGroupEntry {
+                                        binding: 12,
+                                        resource: BindingResource::Sampler(fog_sampler),
+                                    },
+                                ],
+                            },
                         );
                         ctx.encoder.draw(3, 1, 0, 0);
                         ctx.end_render_pass();
