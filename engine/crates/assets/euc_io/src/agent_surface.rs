@@ -8,9 +8,10 @@
 //!
 //! With `session`, a tool reads that headless session's IO service (IO-13): the [`SessionIo`]
 //! part a host attached with [`attach_session_io`], the service the session's streaming reads
-//! through, or else one started for the session over the project's `content/` on first use.
-//! The surface reaches sessions through the host's [`SessionAccess`]
-//! ([`IoSurface::with_sessions`]), as the other session surfaces do.
+//! through (`world_setup` with `disk: "io"`, `install_partition_with_io`, a game's content). A
+//! session with none attached is an error: a read never starts a service. The surface reaches
+//! sessions through the host's [`SessionAccess`] ([`IoSurface::with_sessions`]), as the other
+//! session surfaces do.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,7 +69,8 @@ impl IoSurface {
         }
     }
 
-    /// Reads `io` instead of starting one.
+    /// Reads `io` instead of starting one when a tool is given no `session`; it mounts nothing
+    /// of the project's.
     pub fn with_io(io: Arc<Io>) -> Self {
         Self {
             root: PathBuf::new(),
@@ -77,7 +79,9 @@ impl IoSurface {
         }
     }
 
-    /// Reads a session's service when a tool is given `session`.
+    /// Reads a session's attached service when a tool is given `session`. The server's own
+    /// service, over the project's `content/` (or the one [`with_io`](Self::with_io) gave),
+    /// still answers calls without `session`.
     pub fn with_sessions(mut self, sessions: Arc<dyn SessionAccess>) -> Self {
         self.sessions = Some(sessions);
         self
@@ -91,14 +95,16 @@ impl IoSurface {
                     "this server runs no sessions; leave out `session`",
                 )
             })?;
-            let root = &self.root;
             return sessions.with_session(id, |session| {
-                if session.get::<SessionIo>().is_none() {
-                    attach_session_io(session, project_io(root)?);
-                }
-                Ok(Arc::clone(
-                    &session.get::<SessionIo>().expect("attached above").0,
-                ))
+                session
+                    .get::<SessionIo>()
+                    .map(|attached| Arc::clone(&attached.0))
+                    .ok_or_else(|| {
+                        ToolError::not_found(
+                            format!("an IO service attached to session `{id}`"),
+                            "No IO service is attached to this session: it streams through none. world_setup with disk io streams through one, as does a host that attaches its own.",
+                        )
+                    })
             });
         }
         if self.io.is_none() {

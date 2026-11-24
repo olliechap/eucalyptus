@@ -10391,6 +10391,13 @@
                 "minimum": 2,
                 "type": "integer"
               },
+              "disk": {
+                "description": "scripted (the default): a disk that answers after read_latency_ticks, the same every run. io: a real IO service over memory, reading on its own threads, which the io_* tools then read with this session.",
+                "enum": [
+                  "scripted",
+                  "io"
+                ]
+              },
               "entities_per_cell": {
                 "description": "Default 4.",
                 "maximum": 64,
@@ -10428,7 +10435,7 @@
                 "type": "integer"
               },
               "read_latency_ticks": {
-                "description": "Ticks a read takes. Default 2.",
+                "description": "Ticks a read takes on the scripted disk. Default 2.",
                 "maximum": 600,
                 "minimum": 0,
                 "type": "integer"
@@ -10457,7 +10464,7 @@
           },
           "name": "world_setup",
           "permission": "world.write",
-          "summary": "Generates a world in a session and streams it: a square of 128 m leaf cells centred on the origin, each with a few entities, read from a scripted disk that answers after a set number of ticks. A system then runs world partition on every tick the session steps. Nothing loads until a source is placed (world_drive_source) or a region is pinned (world_load_region). Call it once per session before the other world_* tools. Returns the world's bounds and the settings in use.",
+          "summary": "Generates a world in a session and streams it: a square of 128 m leaf cells centred on the origin, each with a few entities, read from a scripted disk that answers after a set number of ticks, or with disk io from a real IO service that the io_* tools then read. A system then runs world partition on every tick the session steps. Nothing loads until a source is placed (world_drive_source) or a region is pinned (world_load_region). Call it once per session before the other world_* tools. Returns the world's bounds and the settings in use.",
           "title": "Give a session a streamed world",
           "version": 1
         },
