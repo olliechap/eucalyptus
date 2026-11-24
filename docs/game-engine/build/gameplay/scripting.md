@@ -22,8 +22,8 @@
 - SCRIPT-02 (done): `src/migrate.rs` migrates reflected components on a swap (renames, added
   defaults, declared removals, `script.migration_policy`) and reports lossy ones.
 - **Missing:** WASM, `#[script_api]` and bindgen, the Rust back end, the `HotReload` watcher and
-  builder, migration across a real game crate's library build, the 2 s edit-to-running target on a
-  game. Settings: 13 keys, 5 live.
+  builder, the 2 s edit-to-running target on a game. Migration across a library build of the
+  fixture game crate is SCRIPT-16 (review). Settings: 13 keys, 5 live.
 - SCRIPT-03 (review): `DiagnosticSite` on every diagnostic, `script.graph.interpret_in_pie` read
   (`GraphBackend`), and engine-mcp's `script_compile`, `script_errors` and `script_reload`.
 - SCRIPT-04 (done): `src/debug.rs`, breakpoints on nodes, pause and step on the tick boundary,
@@ -301,7 +301,7 @@ unloaded.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-02 | todo |
+| P4m | S | SCRIPT-02 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the SCRIPT-02 done ruling (`reviews/done-sweep/batch17-ruling-b.md` B1). It owns the build
 spec's Missing item "migration across a real game crate's library build". The fixture game crate
@@ -311,6 +311,8 @@ gains a reflected component whose field is renamed, added and removed between bu
 **Tests.** As the Goal.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (hot reload).
+
+**Built (review).** The fixture game crate (`fixtures/plugin`, a `cdylib` that `tests/plugin_reload.rs` builds beside the example host with `EUC_FIXTURE_VERSION`) gains a reflected `Lap` pinned to the path `script_fixture_plugin::Lap`. Builds other than `2` register `{ count: i64, label: String }` and seed `count` 1, 2 and 3 with `label` "lap"; build `2` registers `{ laps: i64 (renamed_from "count"), best: i32 (default) }` with `label` declared removed. The example host prints each entity's `Lap` through `World::get_value` before and after the swap, and each `PluginReport::migrations` entry. `full_swap_keeps_state_and_refuses_a_bad_library` asserts the swap restores two columns (`Score` and `Lap`), the single migration `script_fixture_plugin::Lap renamed=count>laps added=best removed=label lossy=true`, and the migrated values `laps=1 best=0`, `laps=2 best=0`, `laps=3 best=0`. `names_taken_from_a_library_plugins_world_outlive_the_library` (SCRIPT-15) also reads `reflected_names` after the unload now that the fixture has a reflected type.
 
 ## Module rules for implementers
 

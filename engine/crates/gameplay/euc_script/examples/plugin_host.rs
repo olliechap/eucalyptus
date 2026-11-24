@@ -1,6 +1,7 @@
 //! A host for the plugin hot reload test: loads the first library, plays, swaps to the second,
 //! plays, then tries the third, which must be refused with the second still running. Prints
-//! one line per step for the test to read.
+//! one line per step for the test to read, the swap's migration of the fixture's reflected `Lap`
+//! (SCRIPT-16) included.
 //!
 //! `cargo run -p euc_script --example plugin_host -- V1 V2 BAD`
 //!
@@ -28,6 +29,26 @@ use euc_script::ScriptHost;
 /// platform cannot say.
 fn mapped(path: &Path) -> String {
     DynLib::is_loaded(path).map_or_else(|| "unknown".into(), |loaded| loaded.to_string())
+}
+
+/// Each entity's reflected `Lap`, as `field=value` pairs, in entity order.
+fn laps(world: &World) -> String {
+    let mut out = Vec::new();
+    for e in world.entities() {
+        if let Ok(Some(euc_reflect::Value::Struct { fields, .. })) = world.get_value(e, "Lap") {
+            let pairs: Vec<String> = fields
+                .iter()
+                .map(|(name, value)| match value {
+                    euc_reflect::Value::I64(v) => format!("{name}={v}"),
+                    euc_reflect::Value::I32(v) => format!("{name}={v}"),
+                    euc_reflect::Value::Str(v) => format!("{name}={v}"),
+                    other => format!("{name}={other:?}"),
+                })
+                .collect();
+            out.push(pairs.join(" "));
+        }
+    }
+    out.join(",")
 }
 
 fn scores(world: &World) -> String {
@@ -129,12 +150,14 @@ fn names(v1: &Path) {
     let components: Vec<&'static str> = (0..u16::MAX)
         .map_while(|id| world.component_name(ComponentId(id)))
         .collect();
+    let reflected: Vec<&'static str> = world.reflected_names().collect();
     host.unload_plugin(&mut world).expect("unload");
     drop(world);
     println!("v1 mapped {}", mapped(v1));
     // Were these still pointers into V1, they would read unmapped memory here.
     println!("system {system} timed {timed}");
     println!("components [{}]", components.join(","));
+    println!("reflected [{}]", reflected.join(","));
 }
 
 fn main() {
@@ -170,6 +193,7 @@ fn main() {
         world.run_schedule();
     }
     println!("scores {}", scores(&world));
+    println!("laps {}", laps(&world));
     let r = host.swap_plugin(v2, &mut world).expect("swap to v2");
     println!(
         "swap v{} restored={} dropped={} entities={} load_us={} swap_us={}",
@@ -180,6 +204,19 @@ fn main() {
         r.load_us,
         r.swap_us
     );
+    for m in &r.migrations {
+        let renamed: Vec<String> = m.renamed.iter().map(|(a, b)| format!("{a}>{b}")).collect();
+        println!(
+            "migrated {} renamed={} added={} reset={} removed={} lossy={}",
+            m.type_name,
+            renamed.join("+"),
+            m.added.join("+"),
+            m.reset.join("+"),
+            m.removed.join("+"),
+            m.lossy()
+        );
+    }
+    println!("laps {}", laps(&world));
     world.run_schedule();
     println!("scores {}", scores(&world));
     match host.swap_plugin(bad, &mut world) {

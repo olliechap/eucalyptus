@@ -1089,13 +1089,14 @@ Roadmap: P1 S Rust hot reload · P2 **v1** visual scripting · P3 ↑ · P4 ↑ 
 - Plugin libraries unload only explicitly, after the world holding their code is replaced; any other drop leaks the library. A host on `EucAllocator` refuses libraries, and `unload(id)` refuses the running plugin (SCRIPT-14, review).
 - Names a plugin library registers are copied into the world, so they outlive the library; `GamePlugin::name` is borrowed (SCRIPT-15, review).
 - Reflected components migrate on a swap: renamed, defaulted and declared-removed fields, `script.migration_policy` for the rest, lossy migrations reported (SCRIPT-02, done).
+- The fixture game crate's library builds migrate a reflected component across a full swap, checked in the report and the values (SCRIPT-16, review).
 - Diagnostics by site (graph, variable, node, pin); `script.graph.interpret_in_pie` read; `script_compile`, `script_errors`, `script_reload` agent tools (SCRIPT-03, done).
 - The `script_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (SCRIPT-12, done).
 - Graph debugger: breakpoints on nodes, pause and step on the tick boundary, pin values and variables, over the serde `DebugRequest`/`DebugResponse` protocol; a debugged run ends in the same state (SCRIPT-04, done).
 
 **To do**
 - **P1 debt:** the under-2 s reload on the P1 game (no game yet).
-- **P2–P4 (v1):** `#[script_api]` macro and bindgen; the `emit_rust` back end; the `HotReload` watcher and builder; an agent tool and the studio's graph view over the debugger protocol; type migration across a real game crate's library build.
+- **P2–P4 (v1):** `#[script_api]` macro and bindgen; the `emit_rust` back end; the `HotReload` watcher and builder; an agent tool and the studio's graph view over the debugger protocol.
 - **P5 (v2):** WASM sandbox, WASM back end for graphs, mission scripting, mod loader, trial pipeline for agent code.
 - **P7 (v3):** console AOT for mods, signed UGC.
 

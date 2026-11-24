@@ -1,7 +1,8 @@
 //! The full-swap hot reload on a real plugin library: the fixture game crate is built three
 //! times (`EUC_FIXTURE_VERSION` 1, 2 and `panic`) next to the example host, in one cargo
 //! command each so host and plugin share one build of every dependency, then the host loads
-//! version 1, swaps to 2 and is refused 3. A fourth build (`late-panic`) registers and then
+//! version 1, swaps to 2, migrating the reflected `Lap` whose fields 2 renames, adds and
+//! removes (SCRIPT-16), and is refused 3. A fourth build (`late-panic`) registers and then
 //! panics; the host loads it first and must be left with none of its code, and with the library
 //! unloaded. When a panic unwinds out of that load instead, or a host is dropped before its
 //! world, the library must stay mapped and the world keep running (SCRIPT-14).
@@ -202,22 +203,37 @@ fn full_swap_keeps_state_and_refuses_a_bad_library() {
         lines[1], "scores 3,3,3",
         "v1 seeds three scores and adds 1 a tick"
     );
-    assert!(
-        lines[2].starts_with("swap v2 restored=1 dropped=Spin entities=3 "),
-        "{}",
-        lines[2]
-    );
-    assert_eq!(lines[3], "scores 13,13,13", "state kept, v2 adds 10");
-    assert!(lines[4].starts_with("bad refused: "), "{}", lines[4]);
-    assert!(lines[4].contains("register panicked"), "{}", lines[4]);
-    assert_eq!(lines[5], "running fixture v2");
     assert_eq!(
-        lines[6], "scores 23,23,23",
+        lines[2], "laps count=1 label=lap,count=2 label=lap,count=3 label=lap",
+        "v1 seeds a reflected Lap on each entity"
+    );
+    assert!(
+        lines[3].starts_with("swap v2 restored=2 dropped=Spin entities=3 "),
+        "{}",
+        lines[3]
+    );
+    // SCRIPT-16: the library build changed `Lap`'s fields, and the swap migrated it.
+    assert_eq!(
+        lines[4],
+        "migrated script_fixture_plugin::Lap renamed=count>laps added=best reset= removed=label \
+         lossy=true",
+        "the report names the rename, the defaulted field and the declared removal"
+    );
+    assert_eq!(
+        lines[5], "laps laps=1 best=0,laps=2 best=0,laps=3 best=0",
+        "each count moved to laps, best took its default and label is gone"
+    );
+    assert_eq!(lines[6], "scores 13,13,13", "state kept, v2 adds 10");
+    assert!(lines[7].starts_with("bad refused: "), "{}", lines[7]);
+    assert!(lines[7].contains("register panicked"), "{}", lines[7]);
+    assert_eq!(lines[8], "running fixture v2");
+    assert_eq!(
+        lines[9], "scores 23,23,23",
         "v2 still runs after the refused swap"
     );
-    assert_eq!(lines[7], "unloaded true");
+    assert_eq!(lines[10], "unloaded true");
     // The timing row: recorded, not a gate on a shared machine.
-    let swap_us: u64 = lines[2]
+    let swap_us: u64 = lines[3]
         .rsplit("swap_us=")
         .next()
         .and_then(|n| n.parse().ok())
@@ -256,5 +272,6 @@ fn names_taken_from_a_library_plugins_world_outlive_the_library() {
         "{}",
         lines[2]
     );
+    assert_eq!(lines[3], "reflected [script_fixture_plugin::Lap]");
     let _ = std::fs::remove_dir_all(&dir);
 }
