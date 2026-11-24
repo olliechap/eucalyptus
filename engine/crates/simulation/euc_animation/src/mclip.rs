@@ -27,8 +27,8 @@ use euc_asset_pipeline::ir::AnimationIr;
 use euc_asset_pipeline::{compress_clip, AnimSettings, CompressedClip};
 
 use crate::clip::{AnimNotify, AnimTag, ClipNotify, MAX_CLIP_SECONDS};
-use crate::graph::{resolve_notifies, NotifyDecl};
-use crate::{AnimClip, AnimError, Skeleton};
+use crate::graph::{resolve_notifies, NotifyDecl, NotifyKind};
+use crate::{AnimClip, AnimError, Retarget, Skeleton};
 
 pub const MCLIP_MAGIC: [u8; 4] = *b"MCLP";
 /// The version this build writes and reads; character rendering's cook checks it.
@@ -189,11 +189,98 @@ impl Mclip {
     }
 }
 
+/// A clip authored on another skeleton, baked for the cook's skeleton at cook time
+/// ([`ClipCookOptions::retarget`], ANIM-17).
+#[derive(Clone, Copy, Debug)]
+pub struct RetargetBake<'a> {
+    /// The skeleton the imported clip was authored on, with its humanoid map
+    /// ([`Skeleton::apply_rig`], from its `.mskel`).
+    pub source: &'a Skeleton,
+    /// Frames per second the bake samples the source at (0 to 1000).
+    pub rate_hz: f32,
+}
+
+/// How [`cook_clip_with`] cooks a clip. The default cooks the clip for the skeleton it was
+/// authored on, as [`cook_clip`] does.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClipCookOptions<'a> {
+    /// Bake the clip from `source` onto the cook's skeleton through [`Retarget::new`] and
+    /// [`AnimClip::retarget`], so the runtime only samples clips made for its own skeleton.
+    pub retarget: Option<RetargetBake<'a>>,
+}
+
 /// Cooks an imported clip for `skeleton` into `.mclip` bytes: the clip processor. `notifies`
 /// are the clip source's markers, resolved against the skeleton (a footstep names its foot
 /// joint) and clamped into the clip. Clips over [`MAX_CLIP_SECONDS`] are refused. The same
 /// inputs always give the same bytes.
 pub fn cook_clip(
+    ir: &AnimationIr,
+    skeleton: &Skeleton,
+    settings: &AnimSettings,
+    notifies: &[NotifyDecl],
+) -> Result<Vec<u8>, AnimError> {
+    cook_clip_with(ir, skeleton, settings, notifies, ClipCookOptions::default())
+}
+
+/// [`cook_clip`] with options. With [`ClipCookOptions::retarget`], `ir` is a clip on the
+/// bake's `source` skeleton: it is retargeted onto `skeleton` and cooked as a clip of
+/// `skeleton`, whose header then names `skeleton`. A footstep names its foot joint on the
+/// source; it lands on the joint of `skeleton` that fills the same humanoid slot (or one of the
+/// same name). The bake is deterministic, so the same inputs always give the same bytes.
+pub fn cook_clip_with(
+    ir: &AnimationIr,
+    skeleton: &Skeleton,
+    settings: &AnimSettings,
+    notifies: &[NotifyDecl],
+    options: ClipCookOptions<'_>,
+) -> Result<Vec<u8>, AnimError> {
+    let Some(bake) = options.retarget else {
+        return cook_ir(ir, skeleton, settings, notifies);
+    };
+    let source = AnimClip::from_ir(ir, bake.source)?;
+    let retarget = Retarget::new(bake.source, skeleton)?;
+    let baked = source
+        .retarget(&retarget, bake.source, skeleton, bake.rate_hz)?
+        .to_ir(skeleton)?;
+    let notifies = notifies
+        .iter()
+        .map(|n| retarget_notify(n, bake.source, skeleton, &retarget, &ir.name))
+        .collect::<Result<Vec<_>, _>>()?;
+    cook_ir(&baked, skeleton, settings, &notifies)
+}
+
+/// A footstep's joint on the source, named as the target joint its retarget fills.
+fn retarget_notify(
+    n: &NotifyDecl,
+    from: &Skeleton,
+    to: &Skeleton,
+    retarget: &Retarget,
+    clip: &str,
+) -> Result<NotifyDecl, AnimError> {
+    let NotifyKind::Footstep(bone) = &n.kind else {
+        return Ok(n.clone());
+    };
+    let mapped = from.find(bone).and_then(|src| {
+        retarget
+            .sources
+            .iter()
+            .position(|s| *s == Some(src))
+            .and_then(|j| to.names.get(j))
+    });
+    match mapped {
+        Some(name) => Ok(NotifyDecl {
+            time: n.time,
+            kind: NotifyKind::Footstep(name.clone()),
+        }),
+        None if to.find(bone).is_some() => Ok(n.clone()),
+        None => Err(AnimError::Clip(format!(
+            "{clip}: the footstep on {bone} has no joint on {} (map it to a humanoid slot)",
+            to.name
+        ))),
+    }
+}
+
+fn cook_ir(
     ir: &AnimationIr,
     skeleton: &Skeleton,
     settings: &AnimSettings,
