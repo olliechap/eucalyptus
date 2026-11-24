@@ -510,6 +510,11 @@ pub(crate) fn add_pass(
                     }),
                     timestamps: stamps,
                 });
+                // The rectangle drawn this frame under dynamic resolution (POST-18).
+                if let Some([w, h]) = ctx.viewport() {
+                    ctx.encoder.set_viewport(0.0, 0.0, w as f32, h as f32);
+                    ctx.encoder.set_scissor(0, 0, w, h);
+                }
                 ctx.encoder.set_pipeline(gpu.pipeline);
                 ctx.encoder.bind_transient(
                     0,

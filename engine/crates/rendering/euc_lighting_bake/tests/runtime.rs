@@ -359,13 +359,14 @@ fn compare(b: &Baked, rig: &Rig, n: [f32; 3]) -> ((f32, f32), (f32, f32), usize)
         .fold(1e-3f32, f32::max);
     let (mut e_sum, mut e_worst, mut m_sum, mut m_worst, mut count) = (0.0, 0.0f32, 0.0, 0.0f32, 0);
     for (t, expected, m) in &pairs {
-        for c in 0..3 {
-            let err = (t.irradiance[c] - expected[c]).abs() / brightest;
+        for (got, want) in t.irradiance.iter().zip(expected) {
+            let err = (got - want).abs() / brightest;
             e_sum += err;
             e_worst = e_worst.max(err);
         }
-        for c in 0..2 {
-            let err = (t.mask[c] - m[c]).abs();
+        // The sun's and the lamp's channels.
+        for (got, want) in t.mask.iter().zip(m).take(2) {
+            let err = (got - want).abs();
             m_sum += err;
             m_worst = m_worst.max(err);
         }
@@ -490,9 +491,8 @@ fn the_resolve_reads_the_lightmap_and_baked_casters_leave_the_cascades() {
             let Some(0) = t.lightmap else {
                 continue;
             };
-            for c in 0..3 {
-                let got = indirect[i][c] * PI;
-                let want = t.irradiance[c];
+            for (shown, want) in indirect[i].iter().zip(t.irradiance) {
+                let got = shown * PI;
                 assert!(
                     (got - want).abs() <= 1e-3 * want.max(1.0),
                     "indirect at {p:?}: {got} against the lightmap's {want}"
