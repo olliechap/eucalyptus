@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-19 |
 | Author | Claude Opus 5.5 |
-| Last updated | 2026-10-19 |
+| Last updated | 2026-11-24 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -28,7 +28,9 @@
 
 **Done (distance LODs, VOX-03).** `VoxelLod::build` makes a height field coarser in 2x2 or 4x4 (or larger) blocks: each block is one column at its most common height, holes counted and ties going to the higher column, coloured with the average of the pixels under its columns. The field's sides must divide by the block. `VoxelLod::mesh` meshes it at the block times the voxel size, so it covers the same ground; its small image packs into the fine mesh's atlas, so every LOD draws with one material. `upload_lods` uploads the fine mesh and its LODs as one renderer geometry, each LOD at an error of half a coarse pixel. On per-pixel ground each level keeps about a quarter of the vertices.
 
-**Still to do.** A mesher without T-junctions whose rectangles share corners, for a bigger cut in vertices than sharing gives greedy rectangles (sharing a per-pixel mesh would leave about a quarter of the vertices), run-time edits and chunked rebuilds, facades other than the oblique box (signs, fences and trees are columns with relief), an asset processor that bakes voxel meshes, and an agent surface.
+**Review (run-time edits and chunked rebuilds, VOX-05).** `VoxelChunks` cuts a `HeightField` into square chunks (`voxel.chunk_size`, 32 by default; the last row and column may be narrower) and meshes each on its own with positions relative to its corner, so a chunk draws at `corner * voxel_size` and a big field keeps `f32` precision. A chunk owns the walls on the edges at its west and north sides and inside it, and the field's east and south border edges where it reaches them, so every edge has one owner and the chunks close together exactly as the whole mesh does (per-pixel faces match quad for quad; merged, the same area faces each way and the same volume is held, with merging stopping at chunk sides). `heightfield_mesh` is now the window that is the whole field, and its bytes are unchanged. A `VoxelEdit` is a shape (a pixel, a rectangle, or a disc by `dx² + dy² <= r²`) and an operation (set a height or a hole, or raise by a signed step count, saturating and leaving holes), integers only, clipped to the field. A changed pixel dirties its chunk and the chunks owning its east and south edges. `next_rebuilds` takes dirty chunks nearest a focus pixel (then row, then column) until their area passes `voxel.rebuild_columns` (4,096, four default chunks), always at least one, so the queue drains; the budget is in columns meshed, not time, so the same chunks rebuild on every machine. Edits encode as an `MVED` list (`encode_edits`, `decode_edits`) with one encoding per list that the reader checks without panicking, so a save, a replay or the network can carry them. Each chunk keeps what an edited pixel held before its first edit; `chunk_edits` gives the difference as a reflected `ChunkEdits` (`[index, height or -1]`, ascending, the same whatever order the edits came in), and `load_chunk_edits` puts a chunk back to its base and lays the list on top. A voxel world placed in world partition's cells gives each chunk's owning entity a component holding its `ChunkEdits`, cooked empty; the cell delta then holds the change and a save holds the delta, with nothing voxel-specific in `euc_world` or the save system (a test runs real activation, unload, reload and a save into a fresh world). `ChunkGeometries::replace` uploads a rebuilt chunk as a new geometry and hands back the old one to free after the instance moves to the new one; an empty chunk loses its geometry. The same 500 seeded edits give golden hashes of every chunk's bytes and mesh. Meshing one frame's default budget of rough ground (four 32 by 32 chunks of about 1,000 quads each) takes about 0.9 ms; weld's lookup map now uses a small word hasher, which halved it. Not built yet: LODs for edited chunks and texel edits (VOX-07), and replicating edits with the voxel data in a crate a dedicated server links (VOX-08, P4m).
+
+**Still to do.** A mesher without T-junctions whose rectangles share corners, for a bigger cut in vertices than sharing gives greedy rectangles (sharing a per-pixel mesh would leave about a quarter of the vertices), chunk LODs and texel edits, replicated edits, facades other than the oblique box (signs, fences and trees are columns with relief), an asset processor that bakes voxel meshes, and an agent surface.
 
 ## Purpose and scope
 
@@ -57,7 +59,7 @@ Pixel art is drawn flat. A game that wants the same art in 3D (a voxel take on a
 3. Oblique boxes. Built.
 4. Extruded sprite figures and sheet frames. Built.
 5. Index-shared vertices and merging across heights; LODs for far areas.
-6. Run-time edits with chunked rebuilds (v2).
+6. Run-time edits with chunked rebuilds (v2). Built (VOX-05, review); chunk LODs and texel edits are VOX-07, replication VOX-08.
 7. An asset processor that bakes meshes, and the agent surface.
 
 ## Public API sketch
@@ -85,11 +87,35 @@ impl SpriteFrames {
 pub fn pixel_material() -> Material;
 pub fn pixel_instance(name: impl Into<String>, texture: impl Into<String>, roughness: f32, emissive: f32) -> MaterialInstance;
 pub fn upload(renderer: &mut Renderer, mesh: &MeshData) -> Result<VoxelGeometry, VoxelError>;
+
+// Run-time edits (VOX-05).
+pub struct VoxelEdit { pub shape: EditShape, pub op: EditOp }   // Pixel/Rect/Disc; Set/Raise
+pub fn encode_edits(edits: &[VoxelEdit]) -> Vec<u8>;
+pub fn decode_edits(bytes: &[u8]) -> Result<Vec<VoxelEdit>, VoxelError>;
+pub struct VoxelChunks { /* field, chunks, dirty set, edits against the base */ }
+impl VoxelChunks {
+    pub fn new(field: HeightField, chunk_size: u32) -> Result<Self, VoxelError>;
+    pub fn apply(&mut self, edit: &VoxelEdit) -> EditReceipt;
+    pub fn rebuild(&mut self, columns: u32, focus: Option<[u32; 2]>, uv: &UvMap, params: &VoxelParams)
+        -> Result<Vec<(ChunkCoord, MeshData)>, VoxelError>;
+    pub fn chunk_edits(&self, chunk: ChunkCoord) -> ChunkEdits;
+    pub fn load_chunk_edits(&mut self, edits: &ChunkEdits) -> Result<EditReceipt, VoxelError>;
+}
+pub struct ChunkGeometries { /* chunk -> geometry */ }
 ```
 
 ## Integration points
 
 Peer edges at L3 to the [renderer](renderer.md), whose `MeshData`, mesh pool and GPU scene the meshes go to, and to [materials-shaders](materials-shaders.md), whose material graph the pixel material is. Both are listed in `engine/layers.ron`.
+
+## Performance budgets
+
+Measured on the reference machine (README §2.1), optimised. Benches in `euc_voxel/tests`.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| Meshing one frame's default rebuild budget again (four 32 × 32 chunks of rough ground, about 1,000 quads each, closed) | ≤ 1 ms | 2 ms | `bench_voxel_rebuild_frame` |
+| Meshing one such 32 × 32 chunk again | ≤ 0.3 ms | 0.6 ms | `bench_voxel_chunk_rebuild_32` |
 
 ## Evolution path
 
