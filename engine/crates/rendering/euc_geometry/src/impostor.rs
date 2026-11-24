@@ -53,6 +53,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::culling::{HZB, OCCLUSION_WGSL};
 use crate::instancing::InstanceCulling;
+use crate::map_casters::{
+    pad_to, sphere_in_planes, CasterMaps, MapCasterDraws, MapCasterPass, MapCasters,
+};
 
 use euc_geometry_format::impostor::{frames_around, FrameWeight, Impostor, PlaneFormat};
 use euc_math::{Quat, Vec3, WorldPos};
@@ -209,8 +212,9 @@ pub struct ImpostorRange {
     pub min_distance: f32,
     /// Not drawn from this distance on, in metres; 0 is no limit.
     pub max_distance: f32,
-    /// Whether shadow views draw the group. They test no distance, as the instance cull's do
-    /// not; a group standing in for meshes that cast at every distance leaves it off.
+    /// Whether shadow views and the shadow maps culled on the CPU ([`Impostors::group_casters`])
+    /// draw the group, ranged or not. They test no distance, as the instance cull's do not; a
+    /// group standing in for meshes that cast at every distance leaves it off.
     pub shadows: bool,
 }
 
@@ -260,10 +264,11 @@ impl Group {
     /// Flags of the segment table ([`SEG_SHADOWS`], [`SEG_ORTHO`], [`SEG_RANGED`]): the rules
     /// the CPU cull applies to the group, for the GPU cull.
     fn segment_flags(&self) -> u32 {
+        let shadows = if self.range.shadows { SEG_SHADOWS } else { 0 };
         if self.range.limited() {
-            SEG_RANGED | if self.range.shadows { SEG_SHADOWS } else { 0 }
+            SEG_RANGED | shadows
         } else {
-            SEG_SHADOWS | SEG_ORTHO
+            shadows | SEG_ORTHO
         }
     }
 }
@@ -397,6 +402,9 @@ const IMPOSTOR_CASTERS: &str = "geometry.impostors.casters";
 #[derive(Clone)]
 pub struct ImpostorCasterKit {
     pipeline: PipelineHandle,
+    /// The same depth-only stages over the CPU path's placement records
+    /// ([`IMPOSTOR_FETCH_CPU_WGSL`]), for placement groups (WPART-31).
+    placement_pipeline: PipelineHandle,
     layout: BindGroupLayout,
     sampler: Sampler,
     impostors: Arc<BTreeMap<ImpostorId, ([Texture; 3], Buffer)>>,
@@ -407,6 +415,13 @@ impl ImpostorCasterKit {
     /// Depth only into `Depth32Float`, reverse-Z, with its bias in the view's texels.
     pub fn pipeline(&self) -> PipelineHandle {
         self.pipeline
+    }
+
+    /// [`Self::pipeline`] over placement records rather than GPU scene slots: what
+    /// [`Impostors::group_casters`] draws with. Group 2 is [`Self::bind_group`] with a buffer of
+    /// the CPU path's 48-byte placement records.
+    pub fn placement_pipeline(&self) -> PipelineHandle {
+        self.placement_pipeline
     }
 
     /// Group 2 of a draw of `impostor`'s casters: its parameters, atlases and sampler, then
@@ -614,6 +629,17 @@ impl Impostors {
             .filter(|kit| kit.frame == frame)
     }
 
+    /// Every placement group's casters in shadow maps culled on the CPU (WPART-31), for
+    /// lighting's maps ([`crate::MapCasters`]): each group drawn at all (opacity above 0) whose
+    /// range casts ([`ImpostorRange::shadows`]), at its opacity, as the renderer's shadow views
+    /// draw it, with the impostor feature's kit. Nothing is cast in a frame with no kit
+    /// (`geo.imposters` or `geo.imposter_shadows` off, or no impostor feature).
+    pub fn group_casters(&self) -> Arc<dyn MapCasters> {
+        Arc::new(GroupCasters {
+            impostors: self.clone(),
+        })
+    }
+
     /// Forgets `impostor`, every placement of it and every geometry drawn as it.
     pub fn remove(&self, impostor: ImpostorId) {
         let mut table = self.lock();
@@ -732,6 +758,131 @@ impl Impostors {
             .values()
             .map(|g| g.placements.len())
             .sum()
+    }
+}
+
+/// Bytes of one of the CPU path's placement records.
+const PLACEMENT_BYTES: usize = INSTANCE_STRIDE as usize;
+
+/// One map's group caster draws: `(impostor, first placement record, placements)`.
+type GroupRuns = Vec<(ImpostorId, u32, u32)>;
+
+/// [`Impostors::group_casters`].
+struct GroupCasters {
+    impostors: Impostors,
+}
+
+/// Culls every casting group's placements against each of `planes`, about `origin`, and
+/// appends their placement records to `data`, one run per map and impostor. Placements of an
+/// impostor not in `uploaded` are left out.
+fn group_caster_runs(
+    table: &Table,
+    origin: WorldPos,
+    planes: &[[[f32; 4]; 6]],
+    uploaded: impl Fn(ImpostorId) -> bool,
+    data: &mut Vec<u8>,
+) -> Vec<GroupRuns> {
+    let mut per_map: Vec<BTreeMap<ImpostorId, Vec<[f32; 12]>>> =
+        vec![BTreeMap::new(); planes.len()];
+    for group in table.groups.values() {
+        if group.opacity <= 0.0 || !group.range.shadows {
+            continue;
+        }
+        let offset = group.origin.relative_to(origin);
+        for p in &group.placements {
+            let Some(impostor) = table.impostors.get(&p.impostor) else {
+                continue;
+            };
+            if !uploaded(p.impostor) {
+                continue;
+            }
+            let (local, radius) = p.sphere(impostor, group.origin);
+            let centre = local + offset;
+            let r = p.rotation;
+            let record = [
+                centre.x,
+                centre.y,
+                centre.z,
+                radius,
+                r.x,
+                r.y,
+                r.z,
+                r.w,
+                p.scale.x,
+                p.scale.y,
+                p.scale.z,
+                group.opacity,
+            ];
+            for (map, q) in planes.iter().enumerate() {
+                if sphere_in_planes(q, centre, radius) {
+                    per_map[map].entry(p.impostor).or_default().push(record);
+                }
+            }
+        }
+    }
+    let mut first = pad_to(data, PLACEMENT_BYTES);
+    per_map
+        .into_iter()
+        .map(|by_impostor| {
+            let mut runs = GroupRuns::new();
+            for (id, records) in by_impostor {
+                for v in records.iter().flatten() {
+                    data.extend(v.to_le_bytes());
+                }
+                let count = records.len() as u32;
+                runs.push((id, first, count));
+                first += count;
+            }
+            runs
+        })
+        .collect()
+}
+
+impl MapCasters for GroupCasters {
+    fn cast(&self, maps: &CasterMaps<'_>, data: &mut Vec<u8>) -> Option<Arc<dyn MapCasterDraws>> {
+        let kit = self.impostors.caster_kit(maps.frame)?;
+        let table = self.impostors.lock();
+        if table.groups.is_empty() {
+            return None;
+        }
+        let runs = group_caster_runs(
+            &table,
+            maps.origin,
+            maps.planes,
+            |id| kit.impostors.contains_key(&id),
+            data,
+        );
+        drop(table);
+        let casters: u32 = runs.iter().flatten().map(|r| r.2).sum();
+        (casters > 0)
+            .then(|| Arc::new(GroupDraws { kit, runs, casters }) as Arc<dyn MapCasterDraws>)
+    }
+}
+
+struct GroupDraws {
+    kit: ImpostorCasterKit,
+    runs: Vec<GroupRuns>,
+    casters: u32,
+}
+
+impl MapCasterDraws for GroupDraws {
+    fn casters(&self) -> u32 {
+        self.casters
+    }
+
+    fn record(&self, pass: &mut MapCasterPass<'_>) {
+        let Some(runs) = self.runs.get(pass.map).filter(|r| !r.is_empty()) else {
+            return;
+        };
+        pass.encoder.set_pipeline(self.kit.placement_pipeline);
+        pass.encoder.bind_transient(0, pass.view);
+        pass.encoder.set_bind_group(1, pass.scene);
+        for (impostor, first, count) in runs {
+            if let Some(group) = self.kit.bind_group(*impostor, pass.data) {
+                pass.encoder.bind_transient(2, &group);
+                pass.encoder.draw(6 * count, 1, 6 * first, 0);
+            }
+        }
     }
 }
 
@@ -1917,13 +2068,9 @@ impl ImpostorFeature {
                 continue;
             }
             let ranged = group.range.limited();
-            if ranged
-                && (if shadow {
-                    !group.range.shadows
-                } else {
-                    !perspective
-                })
-            {
+            // Shadow views draw only a group that casts; an orthographic main view no ranged
+            // group.
+            if (shadow && !group.range.shadows) || (ranged && !shadow && !perspective) {
                 continue;
             }
             let test_distance = ranged && !shadow;
@@ -2488,6 +2635,7 @@ impl RenderFeature for ImpostorFeature {
         // shadows are drawn at all.
         let kit = (self.enabled && self.shadows).then(|| ImpostorCasterKit {
             pipeline: gpu.scene_shadow_pipeline,
+            placement_pipeline: gpu.shadow_pipeline,
             layout: gpu.layout,
             sampler: gpu.sampler,
             impostors: Arc::new(
@@ -2807,6 +2955,11 @@ mod tests {
             group(ImpostorRange::ALL).segment_flags(),
             SEG_SHADOWS | SEG_ORTHO
         );
+        let shadowless = ImpostorRange {
+            shadows: false,
+            ..ImpostorRange::ALL
+        };
+        assert_eq!(group(shadowless).segment_flags(), SEG_ORTHO);
         let mut range = ImpostorRange {
             min_distance: 5.0,
             max_distance: 0.0,
@@ -2815,6 +2968,80 @@ mod tests {
         assert_eq!(group(range).segment_flags(), SEG_RANGED);
         range.shadows = true;
         assert_eq!(group(range).segment_flags(), SEG_RANGED | SEG_SHADOWS);
+    }
+
+    #[test]
+    fn group_casters_cull_per_map_and_skip_faded_and_shadowless_groups() {
+        let all = Impostors::new();
+        let mut impostor = Impostor::default();
+        impostor.bounds.radius = 1.0;
+        {
+            let mut table = all.lock();
+            table
+                .impostors
+                .insert(ImpostorId(0), Arc::new(impostor.clone()));
+            table.impostors.insert(ImpostorId(1), Arc::new(impostor));
+        }
+        let place = |id, x| {
+            ImpostorPlacement::new(
+                ImpostorId(id),
+                WorldPos::ORIGIN.offset(Vec3::new(x, 0.0, 0.0)),
+            )
+        };
+        // Group 1: two of impostor 1 and one of impostor 0; group 2 faded out; group 3 casts
+        // no shadow; group 4 is impostor 0 far to the right.
+        all.set_group(1, vec![place(1, 0.0), place(0, 1.0), place(1, 2.0)])
+            .unwrap();
+        all.set_group(2, vec![place(0, 0.0)]).unwrap();
+        all.set_opacity(2, 0.0);
+        all.set_group(3, vec![place(0, 0.0)]).unwrap();
+        all.set_range(
+            3,
+            ImpostorRange {
+                shadows: false,
+                ..ImpostorRange::ALL
+            },
+        )
+        .unwrap();
+        all.set_group(4, vec![place(0, 100.0)]).unwrap();
+        all.set_opacity(4, 0.5);
+        // Map 0 holds x in [-10, 10]; map 1 x in [90, 110].
+        let slab = |lo: f32, hi: f32| {
+            [
+                [1.0, 0.0, 0.0, -lo],
+                [-1.0, 0.0, 0.0, hi],
+                [0.0, 1.0, 0.0, 10.0],
+                [0.0, -1.0, 0.0, 10.0],
+                [0.0, 0.0, 1.0, 10.0],
+                [0.0, 0.0, -1.0, 10.0],
+            ]
+        };
+        let planes = [slab(-10.0, 10.0), slab(90.0, 110.0)];
+        let mut data = vec![7u8; 5];
+        let table = all.lock();
+        let runs = group_caster_runs(&table, WorldPos::ORIGIN, &planes, |_| true, &mut data);
+        drop(table);
+        // Padded to one record, then map 0's impostor 0 (one), impostor 1 (two), map 1's one.
+        assert_eq!(
+            runs,
+            vec![
+                vec![(ImpostorId(0), 1, 1), (ImpostorId(1), 2, 2)],
+                vec![(ImpostorId(0), 4, 1)]
+            ]
+        );
+        assert_eq!(data.len(), 5 * PLACEMENT_BYTES);
+        let word = |record: usize, k: usize| {
+            let at = record * PLACEMENT_BYTES + k * 4;
+            f32::from_le_bytes(data[at..at + 4].try_into().unwrap())
+        };
+        // Centres and opacities as the CPU path writes them.
+        assert_eq!((word(1, 0), word(1, 11)), (1.0, 1.0));
+        assert_eq!((word(3, 0), word(4, 0), word(4, 11)), (2.0, 100.0, 0.5));
+        // An impostor that is not uploaded is left out.
+        let mut none = Vec::new();
+        let table = all.lock();
+        let runs = group_caster_runs(&table, WorldPos::ORIGIN, &planes, |id| id.0 == 1, &mut none);
+        assert_eq!(runs, vec![vec![(ImpostorId(1), 0, 2)], vec![]]);
     }
 
     #[test]

@@ -3335,7 +3335,7 @@ both draw; at opacity 0.5 a proxy and its impostors cover 324 of 655 pixels.
 - New setting `world.hlod_draw` (live), in the HLOD section beside the HLOD keys.
 
 Still open:
-- Shadows from proxy meshes. A proxy's impostors cast shadows through geometry since GEOM-22.
+- Shadows from proxy meshes. A proxy's impostors cast shadows through geometry since GEOM-22. (WPART-31, review: both cast in lighting's maps.)
 - Textured proxies: the cook's baked material atlas (v2), and the night emissive mask.
 - Proxies as GPU scene instances, culled on the GPU, once the scene has a per-instance dither fade.
 - The 20-camera goldens on the P4 game's own dense city, which belong to the game.
@@ -3420,6 +3420,196 @@ quarter-turn cap has the spread of the formula over `det::soft::sin`, to the bit
 
 Still open:
 - none.
+
+### WPART-31 Far HLOD cells cast shadows in lighting's maps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | WPART-27, LGT-19 | review |
+
+**Goal.** A far HLOD cell casts a shadow in play. Its proxy mesh and its proxy impostors draw
+into lighting's own shadow maps (the sun's cascades, and the spot and point maps, all culled on
+the CPU), at the proxy's drawn opacity, so the shadow fades in and out with the proxy and a
+released cell's shadow does not pop.
+
+**Evidence.**
+- LGT-19's Still open: "Impostor placement groups (HLOD proxies' impostors,
+  `Impostors::set_group`) still cast only in the renderer's shadow views, not in lighting's maps,
+  so a far HLOD cell drawn as impostors casts no shadow in play."
+- WPART-27's Still open: "Shadows from proxy meshes." GEOM-22's: "Proxy meshes of world
+  partition's HLOD feature (`euc_world_render`) cast no shadow yet."
+- In the code: `HlodFeature::build` returns at once for `ViewKind::Shadow`, and lighting's
+  `ShadowJob::record` draws GPU scene casters and the impostors of switched GPU scene instances
+  only. Nothing samples the renderer's shadow views in a lit frame (LGT-19's evidence), so today
+  a region drawn as its proxy has no shadow at all, and when a cell is released into its proxy
+  its buildings' shadows vanish in one tick.
+
+**The choice: a caster hook on lighting's CPU path, defined in geometry.** Lighting cannot know
+about cells (it is a peer of world partition's render crate, not above it), and world partition's
+render crate should not reach into lighting's passes. Geometry is already where "what a shadow
+map culled on the CPU draws" lives (`CasterSwitch`, `ImpostorCasterKit`, LGT-19), and both
+lighting and `euc_world_render` depend on it, so the hook adds no layer edge:
+- `euc_geometry::MapCasters`: a feature's casters in the shadow maps of one view. Lighting calls
+  each registered one once a view and frame with the maps' frustum planes, appends what it writes
+  to one storage buffer of its own, and has it record its draws inside each map's depth pass after
+  lighting's own casters, with the map's view uniforms at group 0 and the GPU scene at group 1.
+- Geometry implements it for impostor placement groups (`Impostors::group_casters`), drawn with
+  the impostor feature's CPU-fetch depth pipeline from the kit lighting already uses, at each
+  group's opacity. `LightingFeature::with_impostors` registers it, so every group that casts in
+  the renderer's shadow views casts in lighting's maps too.
+- `euc_world_render` implements it for proxy meshes (`HlodFeature::casters`), with a depth-only
+  variant of its own pass: the renderer's shadow raster bias, and the same screen door as its
+  G-buffer pass and the impostors below opacity 1.
+- One more geometry hook: `ImpostorRange::shadows` is honoured for a group with no distance
+  limit too (it was read only for ranged groups), so the HLOD feature can switch its impostors'
+  shadows off with `world.hlod_shadows`. Nothing in the engine sets an unlimited range without
+  shadows, so no group changes.
+
+**Read first.** WPART-27 and its Built paragraph (`euc_world_render/src/feature.rs`,
+`proxies.rs`); LGT-19 (`euc_lighting/src/feature.rs`: `ShadowJob`, the shadow part of
+`build_view`; `shadow.rs`); GEOM-16, GEOM-22, GEOM-23 (the CPU path's `cpu_draws` and
+`IMPOSTOR_FETCH_CPU_WGSL`), GEOM-25 and GEOM-26 in the geometry build spec; WPART-09's fade and
+hold.
+
+**Change.**
+- `euc_geometry`: `src/map_casters.rs` (new: `MapCasters`, `MapCasterDraws`, `CasterMaps`,
+  `MapCasterPass`); `src/impostor.rs` (`Impostors::group_casters`, the kit's CPU-fetch pipeline,
+  `ImpostorRange::shadows` for unlimited ranges).
+- `euc_lighting/src/feature.rs`: `LightingFeature::with_casters`, the hook in `build_view` and
+  `ShadowJob`, `LightingStats::shadow_feature_casters`; `with_impostors` registers the groups.
+- `euc_world_render`: `src/feature.rs` (`HlodFeature::casters`, the depth-only pipelines,
+  `world.hlod_shadows`), `src/proxies.rs` (the impostors' shadow switch),
+  `tests/hlod_shadows.rs` (new), `tests/common/mod.rs` (the generated city and stream, moved
+  out of `tests/hlod.rs` to share); `euc_lighting` as a dev-dependency.
+- `world-partition.settings.ron`: `world.hlod_shadows` (new, live).
+- Module specs (world partition, lighting, geometry), `progress.md`.
+
+**API.**
+
+```rust
+// euc_geometry
+pub struct CasterMaps<'a> { pub frame: u64, pub origin: WorldPos, pub eye: Vec3,
+    pub perspective: bool, pub planes: &'a [[[f32; 4]; 6]] }
+pub struct MapCasterPass<'a> { pub encoder: &'a mut CommandEncoder, pub map: usize,
+    pub view: &'a BindGroupDesc, pub scene: BindGroup, pub data: Buffer }
+pub trait MapCasterDraws: Send + Sync {
+    fn casters(&self) -> u32;
+    fn record(&self, pass: &mut MapCasterPass<'_>);
+}
+pub trait MapCasters: Send + Sync {
+    fn cast(&self, maps: &CasterMaps<'_>, data: &mut Vec<u8>) -> Option<Arc<dyn MapCasterDraws>>;
+}
+impl Impostors { pub fn group_casters(&self) -> Arc<dyn MapCasters>; }
+
+// euc_lighting
+impl LightingFeature { pub fn with_casters(self, casters: Arc<dyn MapCasters>) -> Self; }
+pub struct LightingStats { /* + */ pub shadow_feature_casters: u32 }
+
+// euc_world_render
+impl HlodFeature { pub fn casters(&self) -> Arc<dyn MapCasters>; }
+pub const HLOD_SHADOWS: &str = "world.hlod_shadows";
+```
+
+**Steps.**
+1. The hook in geometry. Lighting, per view with shadow maps, calls each hook's `cast` with the
+   maps' frustum planes (from the scene origin), the camera and the frame; each appends its data
+   (padded to its own stride) to one byte vector, which lighting uploads into one storage buffer
+   per view. Each returned `MapCasterDraws` records its draws for map `k` inside map `k`'s depth
+   pass, after the GPU scene's casters and the switched impostors.
+2. Impostor groups. For each group drawn at all (opacity above 0) that casts (`range.shadows`),
+   each placement's bounding sphere is culled against each map, and the kept ones are written as
+   the CPU path's placement records (centre from the scene origin, radius, rotation, scale,
+   opacity), in one run per map and impostor, drawn with the kit's CPU-fetch depth pipeline. No
+   kit (`geo.imposters` or `geo.imposter_shadows` off, or no impostor feature) casts nothing,
+   as in the renderer's shadow views.
+3. Proxy meshes. For each proxy with an uploaded mesh and a drawn opacity above 0, its bounds
+   (as the G-buffer pass culls them) are culled against each map; each submesh of a kept proxy is
+   one indexed draw with the record of its place and opacity. A proxy at opacity 1 draws with a
+   depth-only pipeline with no fragment stage and the renderer's shadow raster bias; below 1 with
+   a fragment stage that drops the texels the impostors' screen door drops.
+4. `world.hlod_shadows` (default on) off casts no proxy mesh and sets every proxy impostor
+   group's range to no shadows; `world.hlod_draw` off casts nothing either, as nothing is drawn.
+5. Found while building: a proxy whose tick opacity has reached 1 is drawn whole at once. The
+   runtime releases the cells it stands in for at that tick, so interpolating its last step of
+   fade left a one-tick gap of an eighth of its pixels and texels with no content under it.
+
+**Tests** (`euc_world_render/tests/hlod_shadows.rs`, lavapipe; numbers, no goldens; GPU tests
+return early without an adapter; the generated city and cooked proxies of `tests/hlod.rs`).
+- `a_proxy_casts_the_shadow_of_the_content_it_stands_for`: a level 1 proxy of four houses in one
+  sun cascade against the same houses as GPU scene instances: coverage IoU of the shadow texels.
+- `proxy_impostors_cast_in_the_cascades`: a level 2 proxy's tree impostors alone (the meshes'
+  setting off): texels covered with the impostors, none without the impostor feature's kit.
+- `the_shadow_fades_with_the_proxy_and_a_release_does_not_pop`: a source moving away so a cell
+  is released into its proxy; at every tick and at alpha 0 and ½, the cascade texels covered by
+  the content and the proxy together never drop below the content's alone by more than a few
+  texels, and at drawn opacity ½ the proxy's shadow covers about half its texels.
+- `with_hlod_shadows_off_the_maps_are_unchanged`: the cascades and a spot map bit for bit equal
+  without the HLOD feature's hook and with `world.hlod_shadows` off; the counts of
+  `shadow_feature_casters` per map as a CPU twin of the frustum test.
+- Unit (`euc_geometry`): group casters' runs per map, skipping faded-out and shadowless groups.
+- `tests/hlod.rs`: the drawn opacity rule changes (step 5).
+
+**Settings.** `world.hlod_shadows` (new, live). `geo.imposter_shadows` governs the impostors as
+before.
+
+**Done when.** `cargo test -p euc_world_render -p euc_geometry -p euc_lighting`;
+`cargo run -p xtask -- check-deps`, `check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** No new layer edge; lighting names no world type and geometry no cell. The maps are
+bit for bit unchanged with no hook and no group. A proxy's mesh and impostors fade one opacity in
+the maps as on screen.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD);
+[lighting-gi.md](../../modules/rendering/lighting-gi.md) (Integration points).
+
+**Built (review).** As the Steps above. Measured on lavapipe, one 1,024-texel sun cascade over a
+generated 2 × 2 leaf city (16 houses) seen from 300 m:
+- A level 1 proxy's shadow against its 16 houses cast as GPU scene instances: IoU 1.000 over
+  5,338 texels (the cook keeps every triangle of boxes this small).
+- A level 2 proxy's four tree impostors cast 587 texels beyond the mesh's 5,338; the counts
+  are 5 casters (the mesh and four placements), 1 with `geo.imposter_shadows` off, 0 with
+  `world.hlod_shadows` off.
+- A proxy fading in alone covers 2,676 of 5,338 texels at drawn opacity ½.
+- Four content cells live around a source, which then leaves: the cells are released into the
+  proxy, held while it fades in, then go. Sampled at alpha 0 and ½ of each of 42 ticks, the
+  cascade never covers fewer texels than the content alone (5,338). Before step 5 the tick the
+  proxy reached 1 drew it at 0.875 with no content: 4,679.
+- With `world.hlod_shadows` off, the cascade and a spot map are the same bit for bit as with no
+  hook and no `with_impostors`; on, the proxy casts in both.
+
+Provisional on: WPART-27 (review), LGT-19 (review), and through them GEOM-16 to GEOM-26.
+Choices made here, for a person to confirm:
+- **A hook in geometry, not a layer edge.** Lighting must not know cells and world partition's
+  render crate should not reach into lighting's passes; geometry already holds what a CPU-culled
+  map draws (LGT-19's switch and kit), and both depend on it. `layers.ron` is unchanged. The hook
+  is general: terrain's surface, which also casts only in the renderer's shadow views today, can
+  cast into lighting's maps the same way.
+- **Lighting owns the buffer.** Each hook appends to one byte vector per view (padding to its own
+  stride), so hooks need no buffers or retire lists of their own, and lighting uploads once.
+- **Every placement group casts, not only HLOD's.** `with_impostors` registers geometry's group
+  casters, so whatever casts in the renderer's shadow views casts in lighting's maps. Only HLOD
+  sets groups in the engine today. Groups are culled on the CPU per map whether or not the
+  impostor feature pools them on the GPU (GEOM-23); at foliage volume that is LGT-19's open
+  CPU-walk cost.
+- **Two depth pipelines for proxy meshes**: whole proxies with no fragment stage (early depth
+  kept), fading ones with the screen door, as the renderer's `shadow` and `shadow_fade`.
+- **`ImpostorRange::shadows` for unlimited ranges.** It was read only for ranged groups, so a
+  group could not be kept out of shadows without a distance limit (which also hides it from
+  orthographic main views). No engine code set an unlimited range without shadows.
+- **The drawn opacity rule** (step 5) changes WPART-27's interpolation for the last step of a
+  fade in, on screen as well as in the maps; its test checks the new rule.
+
+Still open:
+- Proxy meshes still draw nothing in the renderer's own shadow views (`ViewKind::Shadow`), which
+  no lit pixel samples (LGT-19); their impostors do.
+- Lighting walks every placement of every group per view on the CPU; per-map GPU culling of
+  pooled groups comes with virtual shadow maps (LGT-06).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- Watch a far city cell being released into its proxy in a viewport with sun shadows on real
+  GPU hardware, with TAA and shadow filtering (the screen door is in shadow texels).
+- A run of `tests/hlod_shadows.rs` on real GPU hardware; no golden is added.
 
 ## Module rules for implementers
 

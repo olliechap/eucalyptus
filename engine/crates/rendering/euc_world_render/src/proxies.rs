@@ -6,14 +6,14 @@
 //! impostors placed as one group of geometry's [`Impostors`], keyed by the cell's bits. The
 //! runtime's fade counts ticks; [`HlodProxies::set_alpha`] runs once a frame and draws each
 //! proxy at the opacity between its last two ticks ([`interpolate_opacity`]), the mesh and its
-//! impostors alike. A proxy that leaves `shown()` keeps one more tick at opacity 0, so its fade
+//! impostors alike; a proxy fully in at the last tick is drawn whole ([`drawn_opacity`]). A proxy that leaves `shown()` keeps one more tick at opacity 0, so its fade
 //! ends between ticks rather than at one, and is then dropped with its impostor group.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use euc_asset_db::AssetId;
-use euc_geometry::{ImpostorId, ImpostorPlacement, Impostors};
+use euc_geometry::{ImpostorId, ImpostorPlacement, ImpostorRange, Impostors};
 use euc_math::WorldPos;
 use euc_renderer::MaterialParams;
 use euc_world::{hlod_origin, CellId, GridDesc, HlodDesc, HlodRuntime};
@@ -55,6 +55,19 @@ pub fn interpolate_opacity(previous: f32, current: f32, alpha: f32) -> f32 {
     };
     let (a, b, t) = (unit(previous), unit(current), unit(alpha));
     (a + (b - a) * t).clamp(0.0, 1.0)
+}
+
+/// The opacity a proxy is drawn at between ticks: [`interpolate_opacity`], except that a
+/// proxy fully in at the last tick is drawn whole at once (WPART-31). The runtime releases the
+/// cells a proxy stands in for at the tick its opacity reaches 1, so drawing the last step of
+/// the fade between ticks would leave a one-tick gap, on screen and in the shadow maps, where
+/// neither the content nor the whole proxy is drawn.
+pub fn drawn_opacity(previous: f32, current: f32, alpha: f32) -> f32 {
+    if current >= 1.0 {
+        1.0
+    } else {
+        interpolate_opacity(previous, current, alpha)
+    }
 }
 
 /// A range of a proxy mesh's indices and the material it is drawn with.
@@ -174,6 +187,8 @@ pub(crate) struct Table {
     pub entries: BTreeMap<CellId, Entry>,
     alpha: f32,
     pub enabled: bool,
+    /// `world.hlod_shadows`: whether the proxies' impostor groups cast.
+    shadows: bool,
     next_mesh: u64,
     counters: HlodDrawCounters,
 }
@@ -195,6 +210,7 @@ impl HlodProxies {
                 entries: BTreeMap::new(),
                 alpha: 0.0,
                 enabled: true,
+                shadows: true,
                 next_mesh: 1,
                 counters: HlodDrawCounters::default(),
             })),
@@ -303,6 +319,11 @@ impl HlodProxies {
                             .set_group(draw.cell.to_bits(), placements)
                             .is_ok()
                     {
+                        if !entry.group && !table.shadows {
+                            let _ = self
+                                .impostors
+                                .set_range(draw.cell.to_bits(), Self::range(false));
+                        }
                         entry.group = true;
                         table.counters.impostors_placed += count;
                         entry.waiting = waiting;
@@ -332,9 +353,30 @@ impl HlodProxies {
     fn apply(table: &mut Table, impostors: &Impostors, alpha: f32) {
         let enabled = table.enabled;
         for (cell, entry) in table.entries.iter_mut() {
-            entry.drawn = interpolate_opacity(entry.previous, entry.current, alpha);
+            entry.drawn = drawn_opacity(entry.previous, entry.current, alpha);
             if entry.group {
                 impostors.set_opacity(cell.to_bits(), if enabled { entry.drawn } else { 0.0 });
+            }
+        }
+    }
+
+    /// The range a proxy's impostor group has: every distance, casting or not.
+    fn range(shadows: bool) -> ImpostorRange {
+        ImpostorRange {
+            shadows,
+            ..ImpostorRange::ALL
+        }
+    }
+
+    /// `world.hlod_shadows`: whether the proxies' impostor groups cast (WPART-31).
+    pub(crate) fn set_shadows(&self, shadows: bool) {
+        let mut table = self.lock();
+        table.shadows = shadows;
+        for (cell, entry) in &table.entries {
+            if entry.group {
+                let _ = self
+                    .impostors
+                    .set_range(cell.to_bits(), Self::range(shadows));
             }
         }
     }
