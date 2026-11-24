@@ -19,7 +19,8 @@ use euc_renderer::{Mat4Ext, View};
 use euc_weather::{WeatherGrid, WeatherState};
 
 use crate::atmosphere::{
-    ground_light, transmittance_to_top, AtmosphereLuts, AtmosphereSky, SkyInputs,
+    air_in_front, atmosphere_sky_light_shadowed, ground_light, transmittance_to_top,
+    AtmosphereLight, AtmosphereLuts, AtmosphereSky, SkyInputs,
 };
 use crate::sky::{DEFAULT_NITS_PER_LUX, SUN_DISC_MAX_NITS};
 
@@ -1268,6 +1269,91 @@ impl CloudShadowFrame {
             self.centre.0.x - half + (f64::from(i) + 0.5) * texel,
             self.centre.0.z - half + (f64::from(j) + 0.5) * texel,
         )
+    }
+}
+
+/// The cloudy sky table (ENV-22): the sky with its clouds as the main view's eye sees it, in
+/// every direction, on a latitude-longitude grid in world axes. The sky capture and the sky
+/// cubemap read it while clouds draw.
+pub const CLOUD_SKY_SIZE: [u32; 2] = [256, 128];
+
+/// The direction through table coordinates `(u, v)` in `0..1`: `u` the azimuth from +X toward
+/// +Z, `v` from the zenith (0) through the horizon (0.5) to the nadir (1), on the square root of
+/// the elevation's share of a right angle, so the rows crowd the horizon.
+fn cloud_sky_uv_direction(u: f32, v: f32) -> Vec3 {
+    let phi = u * std::f32::consts::TAU;
+    let a = 0.5 - v;
+    let e = a.signum() * 4.0 * a * a * std::f32::consts::FRAC_PI_2;
+    let (se, ce) = e.sin_cos();
+    Vec3::new(ce * phi.cos(), se, ce * phi.sin())
+}
+
+/// Texel `(x, y)`'s centre direction in the cloudy sky table. Row 0 is next to the zenith; the
+/// horizon lies between rows 63 and 64, so no texel straddles it.
+pub fn cloud_sky_direction(x: u32, y: u32) -> Vec3 {
+    let [w, h] = CLOUD_SKY_SIZE;
+    cloud_sky_uv_direction((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32)
+}
+
+/// Continuous texel coordinates of `dir` in the cloudy sky table, texel centres at whole
+/// numbers: the inverse of [`cloud_sky_direction`].
+pub fn cloud_sky_coord(dir: Vec3) -> [f32; 2] {
+    let [w, h] = CLOUD_SKY_SIZE;
+    let d = dir.normalize_or_zero();
+    let mut u = d.z.atan2(d.x) / std::f32::consts::TAU;
+    if u < 0.0 {
+        u += 1.0;
+    }
+    let s = d.y.clamp(-1.0, 1.0).asin() / std::f32::consts::FRAC_PI_2;
+    let v = 0.5 - 0.5 * s.signum() * s.abs().sqrt();
+    [u * w as f32 - 0.5, v * h as f32 - 0.5]
+}
+
+/// The cloudy sky table `table` (row-major, [`CLOUD_SKY_SIZE`]) at `dir`: bilinear between
+/// texel centres, wrapping in azimuth and held at the top and bottom rows, as the capture and
+/// the cubemap read it.
+pub fn cloud_sky_at(table: &[[f32; 4]], dir: Vec3) -> [f32; 4] {
+    let [w, h] = CLOUD_SKY_SIZE;
+    let [gx, gy] = cloud_sky_coord(dir);
+    let gy = gy.clamp(0.0, (h - 1) as f32);
+    let (x0, y0) = (gx.floor(), gy.floor());
+    let (tx, ty) = (gx - x0, gy - y0);
+    let wrap = |x: i64| x.rem_euclid(i64::from(w)) as u32;
+    let (xa, xb) = (wrap(x0 as i64), wrap(x0 as i64 + 1));
+    let (ya, yb) = (y0 as u32, (y0 as u32 + 1).min(h - 1));
+    let at = |x: u32, y: u32| table[(y * w + x) as usize];
+    let mut out = [0.0; 4];
+    for c in 0..4 {
+        let top = at(xa, ya)[c] + (at(xb, ya)[c] - at(xa, ya)[c]) * tx;
+        let bottom = at(xa, yb)[c] + (at(xb, yb)[c] - at(xa, yb)[c]) * tx;
+        out[c] = top + (bottom - top) * ty;
+    }
+    out
+}
+
+/// CPU twin of a texel of the cloudy sky table: the clear sky without discs
+/// ([`atmosphere_sky_light_shadowed`], its ground's direct light times `ground_shadow`) behind
+/// the clouds `sample` (from [`CloudTwin::march`]) and the air in front of them
+/// ([`air_in_front`]): `T·sky + t_air·S + (1 − T)·s_air`, under the half-float limit.
+pub fn cloud_sky_radiance(
+    luts: &AtmosphereLuts,
+    lights: &[AtmosphereLight],
+    altitude_km: f32,
+    dir: Vec3,
+    steps: u32,
+    sample: &CloudSample,
+    ground_shadow: f32,
+) -> [f32; 3] {
+    let sky = atmosphere_sky_light_shadowed(luts, lights, altitude_km, dir, steps, ground_shadow);
+    let (t_air, s_air) = air_in_front(luts, lights, altitude_km, dir, sample.distance_m, steps);
+    let t = sample.transmittance;
+    let out: [f32; 3] =
+        [0, 1, 2].map(|c| sky[c] * t + t_air[c] * sample.scattered[c] + (1.0 - t) * s_air[c]);
+    let top = out[0].max(out[1]).max(out[2]);
+    if top > SUN_DISC_MAX_NITS {
+        out.map(|c| c * (SUN_DISC_MAX_NITS / top))
+    } else {
+        out
     }
 }
 

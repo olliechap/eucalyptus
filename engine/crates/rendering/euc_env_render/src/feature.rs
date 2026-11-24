@@ -55,11 +55,14 @@ use euc_rhi::{
 use crate::atmosphere::{eye_altitude_km, eye_radius_km, AtmosphereSky, SkyInputs, SkyViewFrame};
 use crate::atmosphere::{AERIAL_VOLUME_SIZE, SKY_VIEW_LUT_SIZE};
 use crate::atmosphere_gpu::{
-    capture_from_sums, cube_target_bytes, view_textures, AtmosphereGpu, FrameValues,
+    capture_from_sums, cube_target_bytes, CUBE_TARGET_BYTES, view_textures, AtmosphereGpu, FrameValues,
     CAPTURE_SUMS_BYTES, CUBE_TARGET_STRIDE, ENV_FOG_WGSL, ENV_PARAMS_WGSL, VIEW_UNIFORM_BYTES,
 };
 use crate::capture::{cube_mip_size, SkySh, SKY_CAPTURE_GROUPS, SKY_CUBEMAP_MIPS};
-use crate::clouds::{cloud_update_texel, CloudCoverage, CloudLighting, CloudShadowFrame, Clouds};
+use crate::clouds::{
+    cloud_update_texel, CloudCoverage, CloudLighting, CloudShadowFrame, Clouds, CLOUD_UPDATE_BLOCK,
+    CLOUD_UPDATE_FRAMES,
+};
 use crate::clouds_gpu::{
     cloud_temporal_bytes, target, CloudFrame, CloudGpu, CLOUD_FORMAT, CLOUD_HISTORY_AUX_FORMAT,
     CLOUD_TEMPORAL_BYTES,
@@ -93,6 +96,10 @@ pub const STARS_PASS: &str = "env.stars";
 pub const SKY_CAPTURE_PASS: &str = "env.sky_capture";
 /// Draws one face of the sky cubemap, every mip (ENV-14).
 pub const SKY_CUBEMAP_PASS: &str = "env.sky_cubemap";
+/// Marches texels of the cloudy sky table the capture and the cube read while clouds draw
+/// (ENV-22).
+pub const CLOUD_SKY_PASS: &str = "env.cloud_sky";
+const CLOUD_SKY_TABLE: &str = "env.cloud_sky_table";
 /// All six faces of the sky cubemap, one bit each.
 const ALL_FACES: u8 = 0b11_1111;
 /// The pass that lights the fog's medium at every froxel (ENV-05).
@@ -342,6 +349,8 @@ struct Shared {
     /// A capture pass ran and its sums wait to be read back.
     capture_written: bool,
     sky_sh: Option<SkySh>,
+    /// The clear sky's capture, which lights the clouds (ENV-22).
+    clear_sky_sh: Option<SkySh>,
     sky_captures: u64,
     /// Faces of the sky cubemap due to be drawn, one bit each.
     cube_due: u8,
@@ -371,6 +380,9 @@ struct Shared {
     cloud_outputs: HashMap<ViewId, CloudOutputs>,
     cloud_shadow: Option<(CloudShadowFrame, Texture)>,
     cloud_frames: u64,
+    /// The cloudy sky table once marched whole (ENV-22), and its marches in sixteenths.
+    cloud_sky: Option<Texture>,
+    cloud_sky_marches: u64,
 }
 
 impl Shared {
@@ -524,6 +536,27 @@ impl EnvironmentHandle {
     /// Sky captures read back so far.
     pub fn sky_captures(&self) -> u64 {
         self.lock().sky_captures
+    }
+
+    /// The clear sky's last capture (ENV-22): the sky without clouds, which lights the clouds
+    /// themselves. While no clouds draw it is [`Self::sky_sh`].
+    pub fn clear_sky_sh(&self) -> Option<SkySh> {
+        self.lock().clear_sky_sh
+    }
+
+    /// The cloudy sky table (ENV-22) once marched whole: with clouds drawing and sky capture
+    /// on, `env.cloud_sky` marches the sky with its clouds from the main view's eye in every
+    /// direction into [`crate::CLOUD_SKY_SIZE`] texels (`Rgba16Float`: radiance without the
+    /// discs, and the clouds' transmittance in alpha), the whole table the first frame and a
+    /// sixteenth of it a frame after while anything moves; the sky capture and the cubemap
+    /// read it in place of the clear sky.
+    pub fn cloud_sky(&self) -> Option<Texture> {
+        self.lock().cloud_sky
+    }
+
+    /// Sixteenths of the cloudy sky table marched so far (a whole march counts 16).
+    pub fn cloud_sky_marches(&self) -> u64 {
+        self.lock().cloud_sky_marches
     }
 
     /// The sky cubemap (ENV-14), once all six faces have been drawn: with sky capture on,
@@ -856,6 +889,16 @@ pub struct EnvironmentFeature {
     cubed_this_frame: bool,
     /// The sky cubemap this feature gave lighting.
     cube_given: Option<SkyCubemap>,
+    /// The cloudy sky table (ENV-22) and whether it has been marched whole.
+    cloud_sky_table: Option<Texture>,
+    cloud_sky_whole: bool,
+    /// The step of the table's 16-frame cycle due next (0: a cycle may start).
+    cloud_sky_step: u64,
+    /// What the clouds and the eye were when the last cycle started, and this frame's.
+    cloud_sky_key: Vec<u8>,
+    cloud_sky_key_now: Vec<u8>,
+    /// The sky-view table was baked since the last cycle started.
+    cloud_sky_dirty: bool,
     fog_gpu: Option<FogGpu>,
     fog_views: HashMap<ViewId, FogView>,
     frame_fog: Option<FrameFog>,
@@ -921,6 +964,12 @@ impl EnvironmentFeature {
             captured_this_frame: false,
             cubed_this_frame: false,
             cube_given: None,
+            cloud_sky_table: None,
+            cloud_sky_whole: false,
+            cloud_sky_step: 0,
+            cloud_sky_key: Vec::new(),
+            cloud_sky_key_now: Vec::new(),
+            cloud_sky_dirty: false,
             fog_gpu: None,
             fog_views: HashMap::new(),
             frame_fog: None,
@@ -992,6 +1041,10 @@ impl EnvironmentFeature {
             let sh = result.ok().and_then(|bytes| capture_from_sums(&bytes));
             let feed = {
                 let mut s = self.shared.lock();
+                let sh = sh.map(|(clear, lit)| {
+                    s.clear_sky_sh = Some(clear);
+                    lit
+                });
                 match sh {
                     Some(sh) => {
                         s.sky_sh = Some(sh);
@@ -1108,6 +1161,80 @@ impl EnvironmentFeature {
         if rebake {
             luts.baked = Some(now);
         }
+        // ENV-22: while clouds draw and capture is on, the cloudy sky table is marched before
+        // the capture and the cube read it: whole the first frame, then one texel of each 4 × 4
+        // block a frame while anything moved, and a full refresh makes both due again.
+        let mut cloud_sky_march: Option<(u32, [u32; 2], bool)> = None;
+        if view.kind == ViewKind::Main && !frame.debug && !self.captured_this_frame {
+            self.cloud_sky_dirty |= rebake;
+            let capture_on = self.shared.lock().sky_capture;
+            let drawing = self.frame_clouds.is_some() && self.cloud_gpu.is_some();
+            if capture_on && drawing {
+                let fresh = self.cloud_sky_table.is_none();
+                if fresh {
+                    match crate::clouds_gpu::target(
+                        ctx.device,
+                        CLOUD_SKY_TABLE,
+                        crate::clouds::CLOUD_SKY_SIZE,
+                        CLOUD_FORMAT,
+                    ) {
+                        Ok(table) => self.cloud_sky_table = Some(table),
+                        Err(_) => return,
+                    }
+                    self.cloud_sky_whole = false;
+                }
+                let mut key = self.cloud_sky_key_now.clone();
+                for v in [view.position.0.x, view.position.0.y, view.position.0.z] {
+                    key.extend_from_slice(&v.to_le_bytes());
+                }
+                let mut cycle_done = false;
+                if !self.cloud_sky_whole {
+                    cloud_sky_march = Some((1, [0, 0], fresh));
+                    self.cloud_sky_whole = true;
+                    self.cloud_sky_step = 0;
+                    self.cloud_sky_key = key;
+                    self.cloud_sky_dirty = false;
+                    cycle_done = true;
+                } else if self.cloud_sky_step > 0 || key != self.cloud_sky_key || self.cloud_sky_dirty
+                {
+                    if self.cloud_sky_step == 0 {
+                        self.cloud_sky_key = key;
+                        self.cloud_sky_dirty = false;
+                    }
+                    cloud_sky_march = Some((
+                        CLOUD_UPDATE_BLOCK,
+                        cloud_update_texel(self.cloud_sky_step),
+                        false,
+                    ));
+                    self.cloud_sky_step = (self.cloud_sky_step + 1) % CLOUD_UPDATE_FRAMES;
+                    cycle_done = self.cloud_sky_step == 0;
+                }
+                let mut s = self.shared.lock();
+                s.cloud_sky = self.cloud_sky_table;
+                if let Some((stride, _, _)) = cloud_sky_march {
+                    s.cloud_sky_marches += if stride == 1 { CLOUD_UPDATE_FRAMES } else { 1 };
+                }
+                if cycle_done {
+                    s.capture_need = true;
+                    s.cube_due = ALL_FACES;
+                }
+            } else if let Some(table) = self.cloud_sky_table.take() {
+                ctx.device.destroy_texture(table);
+                self.cloud_sky_whole = false;
+                self.cloud_sky_step = 0;
+                self.cloud_sky_key.clear();
+                let mut s = self.shared.lock();
+                s.cloud_sky = None;
+                if s.sky_capture {
+                    s.capture_need = true;
+                    s.cube_due = ALL_FACES;
+                }
+            }
+        }
+        // The capture and the cube read the table once it is whole.
+        let cloud_sky = self
+            .cloud_sky_table
+            .filter(|_| self.cloud_sky_whole && view.kind == ViewKind::Main && !frame.debug);
         let capture = view.kind == ViewKind::Main && !frame.debug && !self.captured_this_frame && {
             let mut s = self.shared.lock();
             s.capture_need |= rebake;
@@ -1279,6 +1406,98 @@ impl EnvironmentFeature {
             );
         }
 
+        if let Some(table) = cloud_sky {
+            let fresh = cloud_sky_march.is_some_and(|(_, _, fresh)| fresh);
+            graph.import_texture(
+                CLOUD_SKY_TABLE,
+                table,
+                if fresh {
+                    TextureState::Undefined
+                } else {
+                    TextureState::ShaderRead
+                },
+            );
+        }
+        if let (Some((stride, first, _)), Some(clouds), Some(frame_clouds)) =
+            (cloud_sky_march, &self.cloud_gpu, self.frame_clouds)
+            && let Some((cover_map, _)) = &clouds.cover_map
+        {
+            let (pipeline, layout, pick) = (clouds.sky_pipeline, clouds.sky_layout, clouds.sky_pick);
+            let cloud_resources = [
+                BindingResource::buffer(clouds.uniform),
+                BindingResource::buffer(uniform),
+                BindingResource::buffer(view_buffer),
+                BindingResource::Texture(*cover_map),
+                BindingResource::Texture(clouds.cover_noise),
+                BindingResource::Texture(clouds.shape),
+                BindingResource::Texture(clouds.detail),
+                BindingResource::Sampler(clouds.noise_sampler),
+                BindingResource::Texture(transmittance),
+                BindingResource::Texture(multi),
+            ];
+            let shadow_map = frame_clouds.occlusion.texture;
+            let pick_bytes: Vec<u8> = [stride, first[0], first[1], 0]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            let bytes = view_bytes.clone();
+            graph.add_pass(
+                CLOUD_SKY_PASS,
+                InsertionPoint::Lighting,
+                PassKind::Compute { async_ok: false },
+                move |pass| {
+                    // The capture and the cube read the table on later frames too.
+                    pass.side_effect();
+                    let sky_lut = pass
+                        .texture(SKY_VIEW_LUT)
+                        .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                    let out = pass
+                        .texture(CLOUD_SKY_TABLE)
+                        .map(|t| pass.write_texture(t, TextureWrite::Storage));
+                    Box::new(move |ctx| {
+                        let (Some(sky_lut), Some(out), Some(view_uniforms)) = (
+                            sky_lut.and_then(|t| ctx.texture(t)),
+                            out.and_then(|t| ctx.texture(t)),
+                            ctx.view_uniforms(),
+                        ) else {
+                            return;
+                        };
+                        ctx.encoder.update_buffer(view_buffer, 0, &bytes);
+                        ctx.encoder.update_buffer(pick, 0, &pick_bytes);
+                        ctx.encoder
+                            .begin_compute_pass(&ComputePassDesc::new(CLOUD_SKY_PASS));
+                        ctx.encoder.set_pipeline(pipeline);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "env.view",
+                                view_layout,
+                                vec![BindingResource::buffer(view_uniforms)],
+                            ),
+                        );
+                        let mut resources = cloud_resources.to_vec();
+                        resources.extend([
+                            BindingResource::Texture(sky_lut),
+                            BindingResource::Sampler(sampler),
+                            BindingResource::Texture(shadow_map),
+                            BindingResource::buffer(pick),
+                            BindingResource::Texture(out),
+                        ]);
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(CLOUD_SKY_PASS, layout, resources),
+                        );
+                        let [w, h] = crate::clouds::CLOUD_SKY_SIZE;
+                        ctx.encoder
+                            .dispatch((w / stride).div_ceil(8), (h / stride).div_ceil(8), 1);
+                        ctx.encoder.end_compute_pass();
+                    })
+                },
+            );
+        }
+        let (no_cloud_sky, capture_clouds) = (gpu.no_cloud_sky, gpu.capture_clouds);
+        let clouds_in_sky = cloud_sky.is_some();
+
         if capture {
             let (pipeline, layout, sums) =
                 (gpu.capture_pipeline, gpu.capture_layout, gpu.capture_sums);
@@ -1294,12 +1513,20 @@ impl EnvironmentFeature {
                     let sky_lut = pass
                         .texture(SKY_VIEW_LUT)
                         .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                    let table = pass
+                        .texture(CLOUD_SKY_TABLE)
+                        .filter(|_| clouds_in_sky)
+                        .map(|t| pass.read_texture(t, TextureRead::Sampled));
                     Box::new(move |ctx| {
                         let Some(sky_lut) = sky_lut.and_then(|t| ctx.texture(t)) else {
                             shared.lock().capture_need = true;
                             return;
                         };
+                        let table = table.and_then(|t| ctx.texture(t));
                         ctx.encoder.update_buffer(view_buffer, 0, &bytes);
+                        let on = u32::from(table.is_some());
+                        let flag: Vec<u8> = [on, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+                        ctx.encoder.update_buffer(capture_clouds, 0, &flag);
                         ctx.encoder
                             .begin_compute_pass(&ComputePassDesc::new(SKY_CAPTURE_PASS));
                         ctx.encoder.set_pipeline(pipeline);
@@ -1316,6 +1543,8 @@ impl EnvironmentFeature {
                                     BindingResource::Texture(sky_lut),
                                     BindingResource::Sampler(sampler),
                                     BindingResource::buffer(sums),
+                                    BindingResource::Texture(table.unwrap_or(no_cloud_sky)),
+                                    BindingResource::buffer(capture_clouds),
                                 ],
                             ),
                         );
@@ -1336,7 +1565,7 @@ impl EnvironmentFeature {
             );
             let mips = SKY_CUBEMAP_MIPS as usize;
             let views = gpu.cube_views[face as usize * mips..(face as usize + 1) * mips].to_vec();
-            let target_bytes = cube_target_bytes(face);
+            let target_bytes = cube_target_bytes(face, clouds_in_sky);
             let shared = self.shared.clone();
             let bytes = view_bytes.clone();
             graph.add_pass(
@@ -1349,11 +1578,19 @@ impl EnvironmentFeature {
                     let sky_lut = pass
                         .texture(SKY_VIEW_LUT)
                         .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                    let table = pass
+                        .texture(CLOUD_SKY_TABLE)
+                        .filter(|_| clouds_in_sky)
+                        .map(|t| pass.read_texture(t, TextureRead::Sampled));
                     Box::new(move |ctx| {
-                        let Some(sky_lut) = sky_lut.and_then(|t| ctx.texture(t)) else {
+                        let (Some(sky_lut), true) = (
+                            sky_lut.and_then(|t| ctx.texture(t)),
+                            table.is_some() == clouds_in_sky,
+                        ) else {
                             shared.lock().cube_due |= 1 << face;
                             return;
                         };
+                        let table = table.and_then(|t| ctx.texture(t)).unwrap_or(no_cloud_sky);
                         ctx.encoder.update_buffer(view_buffer, 0, &bytes);
                         ctx.encoder.update_buffer(targets, 0, &target_bytes);
                         ctx.encoder
@@ -1375,9 +1612,10 @@ impl EnvironmentFeature {
                                         BindingResource::Buffer {
                                             buffer: targets,
                                             offset: CUBE_TARGET_STRIDE * mip as u64,
-                                            size: Some(16),
+                                            size: Some(CUBE_TARGET_BYTES),
                                         },
                                         BindingResource::View(*view),
+                                        BindingResource::Texture(table),
                                     ],
                                 ),
                             );
@@ -2265,7 +2503,7 @@ impl EnvironmentFeature {
                 s.clouds.clone(),
                 s.cloud_coverage.clone(),
                 s.cloud_drift,
-                s.sky_sh,
+                s.clear_sky_sh,
             )
         };
         let frame = self.frame_atmosphere;
@@ -2295,6 +2533,7 @@ impl EnvironmentFeature {
                 ctx.device.destroy_buffer(old.temporal);
             }
             self.prepared_drift = None;
+            self.drop_cloud_sky(ctx.device);
             let mut s = self.shared.lock();
             s.cloud_outputs.clear();
             s.cloud_shadow = None;
@@ -2337,11 +2576,10 @@ impl EnvironmentFeature {
             return Ok(());
         };
         gpu.set_coverage(ctx.device, &coverage)?;
-        ctx.device.write_buffer(
-            gpu.uniform,
-            0,
-            &crate::clouds_gpu::cloud_uniform(&cloud_frame, &coverage),
-        )?;
+        let uniform = crate::clouds_gpu::cloud_uniform(&cloud_frame, &coverage);
+        ctx.device.write_buffer(gpu.uniform, 0, &uniform)?;
+        // What the cloudy sky table depends on, less the eye (ENV-22).
+        self.cloud_sky_key_now = uniform;
         let map = gpu.run_shadow(ctx.device, shadow.size)?;
         let occlusion = shadow.occlusion(map);
         if let Some(lighting) = &self.lighting {
@@ -2362,6 +2600,24 @@ impl EnvironmentFeature {
         s.cloud_shadow = Some((shadow, map));
         s.cloud_frames += 1;
         Ok(())
+    }
+
+    /// Lets the cloudy sky table go (ENV-22): the clouds or the capture stopped. With capture
+    /// on, the clear sky is captured again.
+    fn drop_cloud_sky(&mut self, device: &Device) {
+        let Some(table) = self.cloud_sky_table.take() else {
+            return;
+        };
+        device.destroy_texture(table);
+        self.cloud_sky_whole = false;
+        self.cloud_sky_step = 0;
+        self.cloud_sky_key.clear();
+        let mut s = self.shared.lock();
+        s.cloud_sky = None;
+        if s.sky_capture {
+            s.capture_need = true;
+            s.cube_due = ALL_FACES;
+        }
     }
 
     /// A view's cloud passes: the march at a fraction of its size and the composite.

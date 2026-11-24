@@ -19,7 +19,7 @@ use euc_rhi::{
     Texture, TextureDesc, TextureDimension, TextureRegion, TextureUsage, ViewDimension,
 };
 
-use crate::atmosphere_gpu::{constants, ATMO_CORE_WGSL, ATMO_TRANSMITTANCE_WGSL};
+use crate::atmosphere_gpu::{constants, ATMO_CORE_WGSL, ATMO_TRANSMITTANCE_WGSL, SKY_LIGHT_WGSL};
 use crate::clouds::{
     cover_noise, CloudCover, CloudCoverage, CloudLayer, CloudLighting, CloudShadowFrame,
     CLOUD_ALBEDO, CLOUD_LIGHT_MARCH_M, CLOUD_MIN_TRANSMITTANCE, CLOUD_SHADOW_STEPS,
@@ -490,6 +490,96 @@ fn cloud_surface_m(p: vec2<i32>) -> f32 {
     return length(w.xyz / w.w - u_view.camera_pos.xyz);
 }
 
+@compute @workgroup_size(8, 8, 1)
+fn cs_clouds(@builtin(global_invocation_id) id: vec3<u32>) {
+    // The temporal state and last frame's camera are read before any invocation leaves or
+    // branches (a uniform load in a branch no lane takes faults on lavapipe; GEOM-27).
+    let tflags = temporal.flags;
+    let moved = temporal.moved.xy;
+    let prev_view_proj = u_view.prev_view_proj;
+    let viewport = u_view.viewport.xy;
+    let prev_viewport = u_view.prev_viewport.xy;
+    let div = clouds.counts.w;
+    // The targets cover the view's allocation; this frame draws the texels over its render
+    // rectangle, and last frame's history holds those over its own (POST-18).
+    let dims = textureDimensions(cloud_out);
+    let size = min(dims, (vec2<u32>(viewport) + vec2<u32>(div - 1u)) / div);
+    let prev_size = min(dims, (vec2<u32>(prev_viewport) + vec2<u32>(div - 1u)) / div);
+    if (id.x >= size.x || id.y >= size.y) {
+        return;
+    }
+    let vp = vec2<i32>(u_view.viewport.xy);
+    // The farthest surface under the texel's block; the sky reaches the march's end.
+    let reach = clouds.ambient_down.w;
+    var far_m = 0.0;
+    for (var by = 0u; by < div; by = by + 1u) {
+        for (var bx = 0u; bx < div; bx = bx + 1u) {
+            let p = min(vec2<i32>(id.xy * div + vec2<u32>(bx, by)), vp - vec2<i32>(1));
+            let s = cloud_surface_m(p);
+            if (s <= 0.0) {
+                far_m = reach;
+            } else {
+                far_m = max(far_m, s);
+            }
+        }
+    }
+    let max_m = min(far_m, reach);
+    let dir = cloud_ray((vec2<f32>(id.xy) + vec2<f32>(0.5)) * f32(div));
+    let eye = u_view.camera_pos.xyz;
+    let h0 = eye.y - clouds.sea.x;
+    let jitter = cloud_jitter(id.xy);
+    // ENV-16: off the frame's texel of its block, keep last frame's clouds reprojected through
+    // last frame's camera and the wind, where they were marched to the same reach.
+    var march = true;
+    var kept = vec4<f32>(0.0);
+    var kept_aux = vec2<f32>(0.0);
+    if (tflags.y != 0u && any((id.xy % vec2<u32>(CLOUD_UPDATE_BLOCK)) != tflags.zw)) {
+        let n = vec2<i32>(prev_size);
+        let d0 = textureLoad(history_aux, vec2<i32>(id.xy), 0).x;
+        let p = eye + dir * d0 - vec3<f32>(moved.x, 0.0, moved.y);
+        let clip = prev_view_proj * vec4<f32>(p, 1.0);
+        if (clip.w > 0.0) {
+            let ndc = clip.xy / clip.w;
+            let g = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * prev_viewport / f32(div) - vec2<f32>(0.5);
+            if (all(g >= vec2<f32>(-0.5)) && all(g <= vec2<f32>(n) - vec2<f32>(0.5))) {
+                let near = floor(g + vec2<f32>(0.5));
+                var gs = g;
+                if (all(abs(g - near) < vec2<f32>(CLOUD_SNAP_TEXELS))) {
+                    gs = near;
+                }
+                let ni = clamp(vec2<i32>(floor(gs + vec2<f32>(0.5))), vec2<i32>(0), n - vec2<i32>(1));
+                let aux = textureLoad(history_aux, ni, 0).xy;
+                if (max(max_m, aux.y) <= CLOUD_REACH_RATIO * min(max_m, aux.y)) {
+                    kept = cloud_history_at(gs, n);
+                    kept_aux = aux;
+                    march = false;
+                }
+            }
+        }
+    }
+    let m = cloud_march(eye.xz, h0, dir, max_m, jitter, march);
+    var dist = m.dist;
+    var color = m.color;
+    var reach_m = max_m;
+    if (!march) {
+        color = kept;
+        dist = kept_aux.x;
+        reach_m = kept_aux.y;
+    }
+    textureStore(cloud_out, vec2<i32>(id.xy), color);
+    textureStore(dist_out, vec2<i32>(id.xy), vec4<f32>(dist, 0.0, 0.0, 0.0));
+    if (tflags.x != 0u) {
+        textureStore(history_color_out, vec2<i32>(id.xy), color);
+        textureStore(history_aux_out, vec2<i32>(id.xy), vec4<f32>(dist, reach_m, 0.0, 0.0));
+    }
+}
+"#;
+
+
+/// The march's functions, shared by the view pass and the cloudy sky table (ENV-22). The
+/// including source declares `clouds`, the noise and `t_lut` and `lut_samp` for the
+/// atmosphere's transmittance.
+const CLOUD_MARCH_WGSL: &str = r#"
 // layer_span: the first stretch of t >= 0 within base..top of h0 + t mu + t^2 k.
 fn cloud_under(h0: f32, mu: f32, k: f32, h: f32) -> vec3<f32> {
     // (start, end, found)
@@ -567,75 +657,20 @@ fn cloud_jitter(p: vec2<u32>) -> f32 {
     return w - floor(w);
 }
 
-@compute @workgroup_size(8, 8, 1)
-fn cs_clouds(@builtin(global_invocation_id) id: vec3<u32>) {
-    // The temporal state and last frame's camera are read before any invocation leaves or
-    // branches (a uniform load in a branch no lane takes faults on lavapipe; GEOM-27).
-    let tflags = temporal.flags;
-    let moved = temporal.moved.xy;
-    let prev_view_proj = u_view.prev_view_proj;
-    let viewport = u_view.viewport.xy;
-    let prev_viewport = u_view.prev_viewport.xy;
-    let div = clouds.counts.w;
-    // The targets cover the view's allocation; this frame draws the texels over its render
-    // rectangle, and last frame's history holds those over its own (POST-18).
-    let dims = textureDimensions(cloud_out);
-    let size = min(dims, (vec2<u32>(viewport) + vec2<u32>(div - 1u)) / div);
-    let prev_size = min(dims, (vec2<u32>(prev_viewport) + vec2<u32>(div - 1u)) / div);
-    if (id.x >= size.x || id.y >= size.y) {
-        return;
-    }
-    let vp = vec2<i32>(u_view.viewport.xy);
-    // The farthest surface under the texel's block; the sky reaches the march's end.
-    let reach = clouds.ambient_down.w;
-    var far_m = 0.0;
-    for (var by = 0u; by < div; by = by + 1u) {
-        for (var bx = 0u; bx < div; bx = bx + 1u) {
-            let p = min(vec2<i32>(id.xy * div + vec2<u32>(bx, by)), vp - vec2<i32>(1));
-            let s = cloud_surface_m(p);
-            if (s <= 0.0) {
-                far_m = reach;
-            } else {
-                far_m = max(far_m, s);
-            }
-        }
-    }
-    let max_m = min(far_m, reach);
-    let dir = cloud_ray((vec2<f32>(id.xy) + vec2<f32>(0.5)) * f32(div));
-    let eye = u_view.camera_pos.xyz;
-    let h0 = eye.y - clouds.sea.x;
+
+// One march's result: scattered light (rgb) and transmittance (a), and the light-weighted
+// distance (the march's end when nothing was hit).
+struct CloudMarch {
+    color: vec4<f32>,
+    dist: f32,
+};
+
+// CloudTwin::march from a point at h0 above sea level (x, z relative to the scene origin)
+// along dir to max_m, each step at jitter within it. With march false the layers get no
+// spans, so nothing is marched and nothing branches (GEOM-27).
+fn cloud_march(eye_xz: vec2<f32>, h0: f32, dir: vec3<f32>, max_m: f32, jitter: f32, march: bool) -> CloudMarch {
     let mu = dir.y;
     let k = max(1.0 - mu * mu, 0.0) / (2.0 * clouds.ambient_up.w);
-    let jitter = cloud_jitter(id.xy);
-    // ENV-16: off the frame's texel of its block, keep last frame's clouds reprojected through
-    // last frame's camera and the wind, where they were marched to the same reach.
-    var march = true;
-    var kept = vec4<f32>(0.0);
-    var kept_aux = vec2<f32>(0.0);
-    if (tflags.y != 0u && any((id.xy % vec2<u32>(CLOUD_UPDATE_BLOCK)) != tflags.zw)) {
-        let n = vec2<i32>(prev_size);
-        let d0 = textureLoad(history_aux, vec2<i32>(id.xy), 0).x;
-        let p = eye + dir * d0 - vec3<f32>(moved.x, 0.0, moved.y);
-        let clip = prev_view_proj * vec4<f32>(p, 1.0);
-        if (clip.w > 0.0) {
-            let ndc = clip.xy / clip.w;
-            let g = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * prev_viewport / f32(div) - vec2<f32>(0.5);
-            if (all(g >= vec2<f32>(-0.5)) && all(g <= vec2<f32>(n) - vec2<f32>(0.5))) {
-                let near = floor(g + vec2<f32>(0.5));
-                var gs = g;
-                if (all(abs(g - near) < vec2<f32>(CLOUD_SNAP_TEXELS))) {
-                    gs = near;
-                }
-                let ni = clamp(vec2<i32>(floor(gs + vec2<f32>(0.5))), vec2<i32>(0), n - vec2<i32>(1));
-                let aux = textureLoad(history_aux, ni, 0).xy;
-                if (max(max_m, aux.y) <= CLOUD_REACH_RATIO * min(max_m, aux.y)) {
-                    kept = cloud_history_at(gs, n);
-                    kept_aux = aux;
-                    march = false;
-                }
-            }
-        }
-    }
     let l = clouds.light_dir.xyz;
     let cos_theta = dot(dir, l);
     let r_bottom_km = clouds.ambient_up.w * 0.001;
@@ -670,7 +705,7 @@ fn cs_clouds(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var i = 0u; i < n; i = i + 1u) {
             let t = span.x + (f32(i) + jitter) * ds;
             let alt = h0 + t * mu + t * t * k;
-            let xz = eye.xz + dir.xz * t;
+            let xz = eye_xz + dir.xz * t;
             let d = cloud_density(li, xz, alt);
             if (d <= 0.0) {
                 continue;
@@ -702,19 +737,7 @@ fn cs_clouds(@builtin(global_invocation_id) id: vec3<u32>) {
     if (dist_weight > 0.0) {
         dist = dist_sum / dist_weight;
     }
-    var color = vec4<f32>(scattered, transmittance);
-    var reach_m = max_m;
-    if (!march) {
-        color = kept;
-        dist = kept_aux.x;
-        reach_m = kept_aux.y;
-    }
-    textureStore(cloud_out, vec2<i32>(id.xy), color);
-    textureStore(dist_out, vec2<i32>(id.xy), vec4<f32>(dist, 0.0, 0.0, 0.0));
-    if (tflags.x != 0u) {
-        textureStore(history_color_out, vec2<i32>(id.xy), color);
-        textureStore(history_aux_out, vec2<i32>(id.xy), vec4<f32>(dist, reach_m, 0.0, 0.0));
-    }
+    return CloudMarch(vec4<f32>(scattered, transmittance), dist);
 }
 "#;
 
@@ -782,8 +805,163 @@ fn fs_clouds_apply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> 
         discard;
     }
     let dist_m = dist / max(weight * (1.0 - c.a), 1e-6);
-    // The air between the eye and the clouds: transmittance from the table, its light the
-    // sky's along the ray in the share that distance holds of the whole path.
+    let air = cloud_air(dir, dist_m);
+    // Premultiplied: what is behind keeps the clouds' transmittance.
+    return vec4<f32>(air[0] * c.rgb + (1.0 - c.a) * air[1], 1.0 - c.a);
+}
+"#;
+
+/// The cloudy sky table's mapping and read (ENV-22), as [`crate::clouds::cloud_sky_direction`],
+/// [`crate::clouds::cloud_sky_coord`] and [`crate::clouds::cloud_sky_at`] do it. The read needs
+/// a `cloud_sky` texture declared by the including source; `read` false leaves it out.
+pub(crate) fn cloud_sky_map_wgsl(read: bool) -> String {
+    let [w, h] = crate::clouds::CLOUD_SKY_SIZE;
+    let read = if read { CLOUD_SKY_READ_WGSL } else { "" };
+    format!(
+        "const CLOUD_SKY_W: u32 = {w}u;\nconst CLOUD_SKY_H: u32 = {h}u;\n{CLOUD_SKY_MAP_WGSL}{read}"
+    )
+}
+
+const CLOUD_SKY_MAP_WGSL: &str = r#"
+const CLOUD_SKY_TAU: f32 = 6.28318530718;
+const CLOUD_SKY_HALF_PI: f32 = 1.57079632679;
+
+fn cloud_sky_dir(texel: vec2<u32>) -> vec3<f32> {
+    let u = (f32(texel.x) + 0.5) / f32(CLOUD_SKY_W);
+    let v = (f32(texel.y) + 0.5) / f32(CLOUD_SKY_H);
+    let phi = u * CLOUD_SKY_TAU;
+    let a = 0.5 - v;
+    let e = sign(a) * 4.0 * a * a * CLOUD_SKY_HALF_PI;
+    return vec3<f32>(cos(e) * cos(phi), sin(e), cos(e) * sin(phi));
+}
+
+fn cloud_sky_coord(dir: vec3<f32>) -> vec2<f32> {
+    let d = normalize(dir);
+    var u = atan2(d.z, d.x) / CLOUD_SKY_TAU;
+    if (u < 0.0) {
+        u = u + 1.0;
+    }
+    let s = asin(clamp(d.y, -1.0, 1.0)) / CLOUD_SKY_HALF_PI;
+    let v = 0.5 - 0.5 * sign(s) * sqrt(abs(s));
+    return vec2<f32>(u * f32(CLOUD_SKY_W) - 0.5, v * f32(CLOUD_SKY_H) - 0.5);
+}
+"#;
+
+const CLOUD_SKY_READ_WGSL: &str = r#"
+// The table at dir: bilinear by four loads, wrapping in azimuth, held at the poles.
+fn cloud_sky_read(dir: vec3<f32>) -> vec4<f32> {
+    let g = cloud_sky_coord(dir);
+    let gy = clamp(g.y, 0.0, f32(CLOUD_SKY_H - 1u));
+    let g0 = floor(vec2<f32>(g.x, gy));
+    let t = vec2<f32>(g.x, gy) - g0;
+    let w = i32(CLOUD_SKY_W);
+    let xa = ((i32(g0.x) % w) + w) % w;
+    let xb = (xa + 1) % w;
+    let ya = i32(g0.y);
+    let yb = min(ya + 1, i32(CLOUD_SKY_H) - 1);
+    let a = textureLoad(cloud_sky, vec2<i32>(xa, ya), 0);
+    let b = textureLoad(cloud_sky, vec2<i32>(xb, ya), 0);
+    let c = textureLoad(cloud_sky, vec2<i32>(xa, yb), 0);
+    let d = textureLoad(cloud_sky, vec2<i32>(xb, yb), 0);
+    let upper = a + (b - a) * t.x;
+    let lower = c + (d - c) * t.x;
+    return upper + (lower - upper) * t.y;
+}
+"#;
+
+/// `env.cloud_sky` (ENV-22): texels of the cloudy sky table marched from the main view's eye.
+const CLOUD_SKY_WGSL: &str = r#"
+@group(1) @binding(0) var<uniform> clouds: CloudUniform;
+@group(1) @binding(1) var<uniform> atmo: Atmosphere;
+@group(1) @binding(2) var<uniform> env_view: EnvView;
+@group(1) @binding(3) var cover_map: texture_2d<f32>;
+@group(1) @binding(4) var cover_noise: texture_2d<f32>;
+@group(1) @binding(5) var shape_tex: texture_3d<f32>;
+@group(1) @binding(6) var detail_tex: texture_3d<f32>;
+@group(1) @binding(7) var noise_samp: sampler;
+@group(1) @binding(8) var t_lut: texture_2d<f32>;
+@group(1) @binding(9) var ms_lut: texture_2d<f32>;
+@group(1) @binding(10) var sky_lut: texture_2d<f32>;
+@group(1) @binding(11) var lut_samp: sampler;
+@group(1) @binding(12) var shadow_map: texture_2d<f32>;
+// The texel stride, then the first texel (x, y) of the frame's set.
+@group(1) @binding(13) var<uniform> sky_pick: vec4<u32>;
+@group(1) @binding(14) var cloud_sky_out: texture_storage_2d<rgba16float, write>;
+
+// SunOcclusion::at for a point on the ground (sea level): the shadow map where the light's
+// ray from it crosses the map's plane, bilinear, held at the edge.
+fn cloud_ground_shadow(p: vec2<f32>, shadow: vec4<f32>, shadow_dir: vec4<f32>) -> f32 {
+    let n = i32(shadow.w);
+    let l = shadow_dir.xyz;
+    let t = shadow_dir.w / max(l.y, 1e-3);
+    let q = p - shadow.xy + l.xz * t;
+    let scale = f32(n) / max(shadow.z, 1e-3);
+    let top = f32(n - 1);
+    let f = clamp(q * scale + vec2<f32>(0.5 * f32(n) - 0.5), vec2<f32>(0.0), vec2<f32>(top));
+    let f0 = floor(f);
+    let tt = f - f0;
+    let i0 = vec2<i32>(f0);
+    let i1 = min(i0 + vec2<i32>(1), vec2<i32>(n - 1));
+    let a = textureLoad(shadow_map, i0, 0).x;
+    let b = textureLoad(shadow_map, vec2<i32>(i1.x, i0.y), 0).x;
+    let c = textureLoad(shadow_map, vec2<i32>(i0.x, i1.y), 0).x;
+    let d = textureLoad(shadow_map, i1, 0).x;
+    let upper = a + (b - a) * tt.x;
+    let lower = c + (d - c) * tt.x;
+    return upper + (lower - upper) * tt.y;
+}
+
+// atmo_ground_light with the direct light times the clouds' shadow, without a branch.
+fn cloud_ground_light(up: vec3<f32>, to_light: vec3<f32>, lux: vec3<f32>, shade: f32, bottom: f32, albedo: vec3<f32>) -> vec3<f32> {
+    let mu = dot(up, to_light);
+    let m = max(mu, 0.0);
+    let direct = atmo_transmittance(bottom, m) * (m / ATMO_PI * shade);
+    return lux * albedo * (select(vec3<f32>(0.0), direct, mu > 0.0) + atmo_multi_ground(mu));
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_cloud_sky(@builtin(global_invocation_id) id: vec3<u32>) {
+    // Every uniform the texel needs is read here, before anything branches (GEOM-27).
+    let pick = sky_pick;
+    let eye = u_view.camera_pos.xyz;
+    let sea = clouds.sea.x;
+    let reach = clouds.ambient_down.w;
+    let shadow = clouds.shadow;
+    let shadow_dir = clouds.shadow_dir;
+    let r = env_view.eye.y;
+    let h = env_view.eye.z;
+    let bottom = atmo.planet.x;
+    let albedo = atmo.albedo.rgb;
+    let sun_dir = atmo.sun_dir.xyz;
+    let sun_lux = atmo.sun_lux.rgb;
+    let moon_dir = atmo.moon_dir.xyz;
+    let moon_lux = atmo.moon_lux.rgb;
+    let texel = id.xy * pick.x + pick.yz;
+    let d = cloud_sky_dir(texel);
+    let m = cloud_march(eye.xz, eye.y - sea, d, reach, cloud_jitter(texel), true);
+    let air = cloud_air(d, m.dist);
+    // The clear sky without discs, its ground's direct light under the clouds' shadow.
+    let sky = atmo_sky(d);
+    let hits = atmo_eye_hits_ground(r, h, d.y);
+    let along = atmo_eye_dist_ground(r, h, d.y);
+    let up = normalize(vec3<f32>(0.0, r, 0.0) + d * along);
+    let ground = eye.xz + d.xz * (along * 1000.0);
+    let shade = cloud_ground_shadow(ground, shadow, shadow_dir);
+    let lit = cloud_ground_light(up, sun_dir, sun_lux, shade, bottom, albedo)
+        + cloud_ground_light(up, moon_dir, moon_lux, shade, bottom, albedo);
+    let clear = select(sky.rgb, atmo_limit(sky.rgb + lit * sky.a), hits);
+    let t = m.color.a;
+    let out = atmo_limit(clear * t + air[0] * m.color.rgb + (1.0 - t) * air[1]);
+    textureStore(cloud_sky_out, vec2<i32>(texel), vec4<f32>(out, t));
+}
+"#;
+
+/// The air between the eye and a point `dist_m` along `dir` (ENV-06's composite; ENV-22's
+/// table): its transmittance from the table, its light the sky's along the ray in the share
+/// that distance holds of the whole path. `air_in_front` is the twin. The including source
+/// declares `atmo`, `env_view`, `t_lut`, `sky_lut` and `lut_samp`.
+const CLOUD_AIR_WGSL: &str = r#"
+fn cloud_air(dir: vec3<f32>, dist_m: f32) -> array<vec3<f32>, 2> {
     let r0 = env_view.eye.y;
     let mu0 = clamp(dir.y, -1.0, 1.0);
     let dkm = dist_m * 0.001;
@@ -800,8 +978,7 @@ fn fs_clouds_apply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> 
     let sky = textureSampleLevel(sky_lut, lut_samp, sky_uv, 0.0).rgb;
     let t_top = atmo_transmittance(r0, mu0);
     let s_air = min(sky * (vec3<f32>(1.0) - t_air) / max(vec3<f32>(1.0) - t_top, vec3<f32>(1e-4)), sky);
-    // Premultiplied: what is behind keeps the clouds' transmittance.
-    return vec4<f32>(t_air * c.rgb + (1.0 - c.a) * s_air, 1.0 - c.a);
+    return array<vec3<f32>, 2>(t_air, s_air);
 }
 "#;
 
@@ -951,6 +1128,11 @@ pub(crate) struct CloudGpu {
     pub view_layout: BindGroupLayout,
     pub apply_pipeline: PipelineHandle,
     pub apply_layout: BindGroupLayout,
+    /// `env.cloud_sky` (ENV-22).
+    pub sky_pipeline: PipelineHandle,
+    pub sky_layout: BindGroupLayout,
+    /// The texels `env.cloud_sky` marches: the stride and the first texel.
+    pub sky_pick: Buffer,
     /// Stand-ins for a view's history pair while `r.env.cloud_temporal` is off: colour and
     /// distance to read, colour and distance to write (never written: the flag is off).
     pub no_history: [Texture; 4],
@@ -1145,7 +1327,7 @@ impl CloudGpu {
             "env.clouds",
             &format!(
                 "{VIEW_WGSL}{consts}{ATMO_CORE_WGSL}{CLOUD_COMMON_WGSL}{CLOUD_VIEW_WGSL}\
-                 {ATMO_TRANSMITTANCE_WGSL}"
+                 {CLOUD_MARCH_WGSL}{ATMO_TRANSMITTANCE_WGSL}"
             ),
             "cs_clouds",
             vec![ctx.view_layout, view_layout],
@@ -1170,7 +1352,7 @@ impl CloudGpu {
         )?;
         let source = format!(
             "{VIEW_WGSL}{FULLSCREEN_WGSL}{consts}{ATMO_CORE_WGSL}{CLOUD_COMMON_DECL_WGSL}\
-             {CLOUD_APPLY_WGSL}{ATMO_TRANSMITTANCE_WGSL}"
+             {CLOUD_APPLY_WGSL}{CLOUD_AIR_WGSL}{ATMO_TRANSMITTANCE_WGSL}"
         );
         let mut desc = GraphicsPipelineDesc::new(
             "env.clouds_apply",
@@ -1183,6 +1365,39 @@ impl CloudGpu {
         )];
         desc.layouts = vec![ctx.view_layout, apply_layout];
         let apply_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+
+        let sky_layout = layout(
+            device,
+            crate::feature::CLOUD_SKY_PASS,
+            comp,
+            &[
+                BindingType::UniformBuffer,
+                BindingType::UniformBuffer,
+                BindingType::UniformBuffer,
+                BindingType::TEXTURE_2D_UNFILTERED,
+                BindingType::TEXTURE_2D_UNFILTERED,
+                TEXTURE_3D,
+                TEXTURE_3D,
+                BindingType::Sampler(euc_rhi::SamplerKind::Filtering),
+                BindingType::TEXTURE_2D,
+                BindingType::TEXTURE_2D,
+                BindingType::TEXTURE_2D,
+                BindingType::Sampler(euc_rhi::SamplerKind::Filtering),
+                BindingType::TEXTURE_2D_UNFILTERED,
+                BindingType::UniformBuffer,
+                storage(CLOUD_FORMAT, ViewDimension::D2),
+            ],
+        )?;
+        let sky_pipeline = compute(
+            crate::feature::CLOUD_SKY_PASS,
+            &format!(
+                "{VIEW_WGSL}{consts}{ATMO_CORE_WGSL}{CLOUD_COMMON_WGSL}{CLOUD_SKY_WGSL}\
+                 {CLOUD_MARCH_WGSL}{CLOUD_AIR_WGSL}{ATMO_TRANSMITTANCE_WGSL}{SKY_LIGHT_WGSL}{}",
+                cloud_sky_map_wgsl(false)
+            ),
+            "cs_cloud_sky",
+            vec![ctx.view_layout, sky_layout],
+        )?;
 
         let stand_in = |label: &str, format: Format, usage: TextureUsage| {
             device.create_texture(&TextureDesc::d2(label, 1, 1, format, usage))
@@ -1232,6 +1447,13 @@ impl CloudGpu {
             view_layout,
             apply_pipeline,
             apply_layout,
+            sky_pipeline,
+            sky_layout,
+            sky_pick: device.create_buffer(&BufferDesc::new(
+                "env.cloud_sky_pick",
+                16,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            ))?,
         })
     }
 
