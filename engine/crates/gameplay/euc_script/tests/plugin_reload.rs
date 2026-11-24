@@ -2,7 +2,9 @@
 //! times (`EUC_FIXTURE_VERSION` 1, 2 and `panic`) next to the example host, in one cargo
 //! command each so host and plugin share one build of every dependency, then the host loads
 //! version 1, swaps to 2 and is refused 3. A fourth build (`late-panic`) registers and then
-//! panics; the host loads it first and must be left with none of its code.
+//! panics; the host loads it first and must be left with none of its code, and with the library
+//! unloaded. When a panic unwinds out of that load instead, or a host is dropped before its
+//! world, the library must stay mapped and the world keep running (SCRIPT-14).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -53,6 +55,25 @@ fn host_exe() -> PathBuf {
         .join(format!("plugin_host{}", std::env::consts::EXE_SUFFIX))
 }
 
+/// Checks a `<library> mapped <answer>` line printed after an explicit unload. On Linux the
+/// library must be gone (`dlopen` with `RTLD_NOLOAD`); without that check a loader that kept it
+/// mapped would let the test pass however the host behaved. Where the loader may keep it
+/// mapped (macOS keeps any image with thread-local variables) or the platform cannot say, the
+/// check is skipped and the reason printed.
+fn assert_unloaded(line: &str, what: &str) {
+    match line.rsplit(' ').next() {
+        Some("false") => {}
+        Some("true") if cfg!(target_os = "linux") => {
+            panic!("{what} is still mapped after it was unloaded: {line}")
+        }
+        Some("true") => eprintln!(
+            "skipped: the loader keeps {what} mapped on this platform (it pins images with \
+             thread-local variables), so its unload is not checked"
+        ),
+        _ => eprintln!("skipped: this platform cannot say whether {what} is mapped"),
+    }
+}
+
 #[test]
 fn a_first_load_that_registers_then_panics_leaves_no_code_behind() {
     let _turn = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
@@ -83,23 +104,74 @@ fn a_first_load_that_registers_then_panics_leaves_no_code_behind() {
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].starts_with("late refused: "), "{}", lines[0]);
     assert!(lines[0].contains("register panicked"), "{}", lines[0]);
-    assert_eq!(lines[1], "running false");
+    assert!(lines[1].starts_with("late mapped "), "{}", lines[1]);
+    assert_unloaded(lines[1], "the refused late library");
+    assert_eq!(lines[2], "running false");
     assert_eq!(
-        lines[2], "systems []",
+        lines[3], "systems []",
         "the refused library's system is gone"
     );
-    assert_eq!(lines[3], "components []", "and so is its component codec");
+    assert_eq!(lines[4], "components []", "and so is its component codec");
     assert_eq!(
-        lines[4], "entities 1 kept=true",
+        lines[5], "entities 1 kept=true",
         "the world's own entity is restored and the fixture's system seeded none"
     );
-    assert_eq!(lines[5], "scores []");
+    assert_eq!(lines[6], "scores []");
     assert_eq!(
-        lines[6], "load fixture v1",
+        lines[7], "load fixture v1",
         "the world takes a good library"
     );
-    assert_eq!(lines[7], "scores 3,3,3");
-    assert_eq!(lines[8], "dropped");
+    assert_eq!(lines[8], "scores 3,3,3");
+    assert_eq!(lines[9], "dropped");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unwinding_load_and_a_dropped_host_leak_the_library_and_the_world_runs() {
+    let _turn = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("euc_plugin_unwind_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let suffix = std::env::consts::DLL_SUFFIX;
+    let libs: Vec<PathBuf> = ["late-panic", "1"]
+        .iter()
+        .map(|v| {
+            let out = dir.join(format!("fixture_{v}{suffix}"));
+            build(v, &out);
+            out
+        })
+        .collect();
+    let output = Command::new(host_exe())
+        .arg("--setup-panics")
+        .args(&libs)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    // If the unwind or the host's drop unloaded a library, the host calls into it and dies.
+    assert!(
+        output.status.success(),
+        "{:?}\n{text}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "load unwound true");
+    assert_eq!(lines[1], "running false");
+    if !lines[2].ends_with("unknown") {
+        assert_eq!(
+            lines[2], "late mapped true",
+            "the unwind leaked the library"
+        );
+    }
+    assert_eq!(
+        lines[3], "systems [fixture.play]",
+        "the library's system is still in the caller's world"
+    );
+    assert_eq!(lines[4], "scores 3,3,3", "and it runs");
+    if !lines[5].ends_with("unknown") {
+        assert_eq!(lines[5], "v1 mapped true", "the dropped host leaked v1");
+    }
+    assert_eq!(lines[6], "scores 3,3,3", "the world outlives its host");
+    assert_eq!(lines[7], "dropped");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

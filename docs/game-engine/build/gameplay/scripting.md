@@ -241,7 +241,7 @@ by the SCRIPT-01 done ruling (`reviews/done-sweep/batch3-ruling-a.md` A1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-01 | todo |
+| P4m | S | SCRIPT-01 | review |
 
 **Goal.** Make a plugin library's unload explicit, so no implicit drop can unmap code a world still
 holds. Off the P3b → P4 gate: all of it is development hot reload, shipping links plugins
@@ -274,6 +274,8 @@ PR may do both WPs.
 7. The `GamePlugin` doc says a plugin starts no thread that outlives `unregister`.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins and hot reload).
+
+**Built (review).** (1) `euc_platform::PluginInstance` holds its box and library in `ManuallyDrop`: its `Drop` drops the box and leaks the library, and `unload(self)` drops the box and then unmaps the library. `LoadedPlugin::unload` calls it, and only the five paths that have just replaced the world call that: the refused first load, the swap (old library), the refused swap (new library), the failed rollback and `unload_plugin`. An unwind out of a load, swap or unload, or a host dropped before its world, now leaks the library. `PluginInstance::unload` is a safe `pub fn` whose doc says to call it only once nothing the value made is alive; `euc_script` forbids `unsafe`, so it cannot be an `unsafe fn` called from there. (2) The `load_plugin` doc no longer puts a duty on the caller; the module doc and the spec name the leak. (3) `unload_plugin` snapshots before it takes the plugin. (4) `DynLib::is_loaded(path)` (`dlopen` with `RTLD_NOLOAD`, Linux, Android and macOS, `None` elsewhere); the example host prints it after the refusal and `a_first_load_that_registers_then_panics_leaves_no_code_behind` asserts the late library is unmapped on Linux, and skips with a printed reason where the loader keeps it mapped or cannot say. (5) `load_plugin` and `swap_plugin` refuse every library when the process's global allocator is `euc_memory::EucAllocator` (one allocation on the calling thread moves its counters, which nothing else moves). Any other non-system global allocator cannot be detected; the module doc says such a host must not load libraries. (6) `ScriptHost::unload(id)` on the running plugin's module returns the new `ScriptError::PluginNeedsWorld` and leaves the plugin running; a module left by `load_game` is still removed. (7) The `GamePlugin` doc says a plugin starts no thread that outlives `unregister`. Tests: `a_world_setup_that_panics_during_a_refused_load_leaves_a_world_that_runs` (static), `an_unwinding_load_and_a_dropped_host_leak_the_library_and_the_world_runs` (the real `late-panic` and v1 libraries: both stay mapped and their worlds run), `unload_by_module_id_refuses_the_running_plugin`, `a_host_on_the_engine_allocator_refuses_plugin_libraries` (`tests/plugin_allocator.rs`, a test binary on `EucAllocator`) and `euc_platform`'s `is_loaded_sees_a_mapped_library_without_loading_one`. Bite runs: with `PluginInstance`'s `Drop` unmapping the library the unwinding test fails; with the refused first load dropping instead of unloading the library, the first-load test fails on its `RTLD_NOLOAD` line.
 
 ### SCRIPT-15 Names that outlive a plugin library
 

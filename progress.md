@@ -1085,6 +1085,7 @@ Roadmap: P1 S Rust hot reload · P2 **v1** visual scripting · P3 ↑ · P4 ↑ 
 - cdylib gameplay reload with an ECS RON snapshot.
 - `GamePlugin` ABI with `export_plugin!`, a build fingerprint check, and the full-swap reload that keeps the old plugin on failure (SCRIPT-01, done).
 - Plugin ABI 2: the entry point's type is checked by name, the plugin owns its library and drops first, names are borrowed, and the fingerprint hashes the building workspace's lock (SCRIPT-13, done).
+- Plugin libraries unload only explicitly, after the world holding their code is replaced; any other drop leaks the library. A host on `EucAllocator` refuses libraries, and `unload(id)` refuses the running plugin (SCRIPT-14, review).
 - Reflected components migrate on a swap: renamed, defaulted and declared-removed fields, `script.migration_policy` for the rest, lossy migrations reported (SCRIPT-02, done).
 - Diagnostics by site (graph, variable, node, pin); `script.graph.interpret_in_pie` read; `script_compile`, `script_errors`, `script_reload` agent tools (SCRIPT-03, done).
 - The `script_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (SCRIPT-12, done).

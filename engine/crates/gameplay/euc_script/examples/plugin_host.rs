@@ -9,11 +9,23 @@
 //! in the world: the world then runs, snapshots, takes V1 and drops after LATE has unloaded.
 //!
 //! `cargo run -p euc_script --example plugin_host -- --first-load LATE V1`
+//!
+//! With `--setup-panics LATE V1` (SCRIPT-14) the world setup panics while LATE's refusal
+//! replaces the world, so the load unwinds with LATE's code still in the caller's world: the
+//! library must be leaked, not unloaded, and the world must keep running. Then a host that
+//! loaded V1 is dropped before its world, which must keep running too.
 
 use std::path::{Path, PathBuf};
 
 use euc_ecs::{World, WorldDesc};
+use euc_platform::DynLib;
 use euc_script::ScriptHost;
+
+/// Whether the library at `path` is mapped now: `true`, `false` or `unknown` where the
+/// platform cannot say.
+fn mapped(path: &Path) -> String {
+    DynLib::is_loaded(path).map_or_else(|| "unknown".into(), |loaded| loaded.to_string())
+}
 
 fn scores(world: &World) -> String {
     let snap = world.snapshot_ron().unwrap_or_default();
@@ -39,6 +51,7 @@ fn first_load(late: &Path, v1: &Path) {
         Ok(r) => println!("late accepted v{}", r.version),
         Err(err) => println!("late refused: {err}"),
     }
+    println!("late mapped {}", mapped(late));
     println!("running {}", host.plugin().is_some());
     let systems: Vec<&str> = world.system_names().collect();
     println!("systems [{}]", systems.join(","));
@@ -66,6 +79,41 @@ fn first_load(late: &Path, v1: &Path) {
     println!("dropped");
 }
 
+/// A load that unwinds out of the host after its library registered code, and a host dropped
+/// before its world (SCRIPT-14).
+fn setup_panics(late: &Path, v1: &Path) {
+    let mut host = ScriptHost::new();
+    host.set_world_setup(|| -> World { panic!("the world setup fails") });
+    let mut world = World::new(WorldDesc::default());
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.load_plugin(late, &mut world)
+    }));
+    println!("load unwound {}", caught.is_err());
+    println!("running {}", host.plugin().is_some());
+    println!("late mapped {}", mapped(late));
+    let systems: Vec<&str> = world.system_names().collect();
+    println!("systems [{}]", systems.join(","));
+    // The library's system is still in the world. Had the unwind unloaded it, this would call
+    // into unmapped memory.
+    for _ in 0..4 {
+        world.run_schedule();
+    }
+    println!("scores {}", scores(&world));
+    drop(host);
+    let mut host = ScriptHost::new();
+    let mut other = World::new(WorldDesc::default());
+    host.load_plugin(v1, &mut other).expect("load v1");
+    drop(host);
+    println!("v1 mapped {}", mapped(v1));
+    for _ in 0..4 {
+        other.run_schedule();
+    }
+    println!("scores {}", scores(&other));
+    drop(other);
+    drop(world);
+    println!("dropped");
+}
+
 fn main() {
     let paths: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     if let [flag, late, v1] = paths.as_slice()
@@ -73,8 +121,16 @@ fn main() {
     {
         return first_load(late, v1);
     }
+    if let [flag, late, v1] = paths.as_slice()
+        && flag.as_os_str() == "--setup-panics"
+    {
+        return setup_panics(late, v1);
+    }
     let [v1, v2, bad] = paths.as_slice() else {
-        eprintln!("usage: plugin_host V1 V2 BAD | plugin_host --first-load LATE V1");
+        eprintln!(
+            "usage: plugin_host V1 V2 BAD | plugin_host --first-load LATE V1 \
+             | plugin_host --setup-panics LATE V1"
+        );
         std::process::exit(2);
     };
     let mut host = ScriptHost::new();

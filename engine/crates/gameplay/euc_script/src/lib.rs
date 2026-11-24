@@ -108,6 +108,11 @@ pub enum ScriptError {
     HotReloadOff,
     #[error("game library: {0}")]
     Load(String),
+    #[error(
+        "module {0:?} is the running game plugin: unload it with ScriptHost::unload_plugin, \
+         which rebuilds the world"
+    )]
+    PluginNeedsWorld(ScriptModuleId),
     #[error("world snapshot: {0}")]
     Snapshot(String),
     #[error("node {0:?} has no exec input to break on")]

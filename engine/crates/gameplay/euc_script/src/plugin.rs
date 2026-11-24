@@ -22,12 +22,19 @@
 //! the snapshot goes back, so the game keeps running the old code.
 //!
 //! A `register` that panics may already have put components and systems in the world. Their
-//! code lives in the library, so no refusal, rollback or unload drops a library before the
-//! world that holds its code is replaced with a fresh one. Two cases are not covered yet
-//! (SCRIPT-14): a host dropped before its world, which stays the caller's duty
-//! ([`ScriptHost::load_plugin`]), and a panic that unwinds out of a load, swap or unload (from
-//! the world setup, a migration or a component's `Deserialize`), which drops the library while
-//! the caller's world still holds its code.
+//! code lives in the library, so a library is unloaded only explicitly, and only by the paths
+//! that have just replaced the world that held its code with a fresh one: a refused first load,
+//! a swap (the old library), a refused swap (the new one), a failed rollback and
+//! [`ScriptHost::unload_plugin`]. Any other drop of a loaded plugin leaks its library instead
+//! (SCRIPT-14): a panic that unwinds out of a load, swap or unload (from the world setup, a
+//! migration or a component's `Deserialize`), or a host dropped before its world. The library
+//! then stays mapped until the process exits, so a world that still holds its code keeps
+//! running it.
+//!
+//! What a plugin allocates the host frees, which is sound only while both use one allocator.
+//! A plugin library allocates with the system allocator, so a host whose global allocator is
+//! `euc_memory::EucAllocator` refuses to load one (SCRIPT-14). A host that installs any other
+//! global allocator must not load plugin libraries; that cannot be detected.
 //!
 //! Reflected components whose fields changed are migrated on the way back ([`crate::migrate`]):
 //! renamed, added and removed fields follow the new type's declarations and
@@ -72,9 +79,14 @@ pub const HOST_PLUGIN_HEADER: PluginHeader = PluginHeader {
 /// `register_reflect`, so snapshots carry them across a reload), resources and systems.
 /// `unregister` runs before the swap; the world is replaced after it, so it only needs to
 /// release what lives outside the world. Do not keep statics, thread-locals or `'static`
-/// references into the library: they dangle once it unloads.
+/// references into the library: they dangle once it unloads. Start no thread that outlives
+/// `unregister`: a library is unloaded after it, and a thread still running its code would
+/// call into unmapped memory.
 pub trait GamePlugin: Send + Sync + 'static {
-    fn name(&self) -> &'static str;
+    /// The game's name. For a library plugin the text lives in the library, so it is borrowed
+    /// from the plugin and the host copies it (SCRIPT-15); an implementation may still return
+    /// a `&'static str`.
+    fn name(&self) -> &str;
     fn version(&self) -> u32;
     fn register(&self, world: &mut World);
     fn unregister(&self, _world: &mut World) {}
@@ -134,10 +146,22 @@ pub struct PluginReport {
 }
 
 /// A running plugin: statically linked, or made by a library it holds, which drops the plugin
-/// before the library ([`PluginInstance`]).
+/// before the library ([`PluginInstance`]). Dropping it leaks the library; only
+/// [`LoadedPlugin::unload`] unmaps it (SCRIPT-14).
 pub(crate) enum LoadedPlugin {
     Static(Box<dyn GamePlugin>),
     Library(PluginInstance<dyn GamePlugin>),
+}
+
+impl LoadedPlugin {
+    /// Drops the plugin and unmaps its library. Only a path that has just replaced the world
+    /// the plugin registered into calls this, so none of the library's code is left anywhere.
+    fn unload(self) {
+        match self {
+            Self::Static(plugin) => drop(plugin),
+            Self::Library(instance) => instance.unload(),
+        }
+    }
 }
 
 impl std::ops::Deref for LoadedPlugin {
@@ -159,7 +183,26 @@ fn panic_text(err: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "panic".into())
 }
 
+/// Whether the process's global allocator is `euc_memory::EucAllocator`: an allocation on this
+/// thread moves its counters. Without it installed nothing ever adds to them.
+fn host_allocator_is_euc() -> bool {
+    let tag = euc_memory::current_tag();
+    euc_memory::flush_thread_counters();
+    let before = euc_memory::tag_stats(tag).allocations;
+    drop(std::hint::black_box(Box::new(0u64)));
+    euc_memory::flush_thread_counters();
+    euc_memory::tag_stats(tag).allocations != before
+}
+
 fn open(path: &Path) -> Result<LoadedPlugin, ScriptError> {
+    if host_allocator_is_euc() {
+        return Err(ScriptError::Load(
+            "this host's global allocator is euc_memory's EucAllocator, and a plugin library \
+             allocates with the system allocator: the host would free the plugin's memory with \
+             the wrong allocator. Load plugin libraries from a host on the system allocator"
+                .into(),
+        ));
+    }
     let lib = DynLib::open(path).map_err(|err| ScriptError::Load(err.to_string()))?;
     let symbols = PluginSymbols {
         header: PLUGIN_HEADER_SYMBOL,
@@ -243,8 +286,9 @@ impl ScriptHost {
     /// library unloads. As after a swap, what the snapshot does not carry (resources, and
     /// systems and components the world setup does not add) is gone.
     ///
-    /// The world then holds code from the library: call [`Self::unload_plugin`], or drop the
-    /// world, before dropping the host.
+    /// A host dropped while a library plugin runs leaks the library rather than unloading it,
+    /// so the world can outlive the host; [`Self::unload_plugin`] unloads it. A host whose
+    /// global allocator is `euc_memory::EucAllocator` refuses every library.
     pub fn load_plugin(
         &mut self,
         path: &Path,
@@ -271,7 +315,7 @@ impl ScriptHost {
         if let Err(err) = register(&*loaded, world) {
             // What `register` added before it panicked drops here, while its library is loaded.
             *world = self.fresh_world();
-            drop(loaded);
+            loaded.unload();
             world.restore_ron_known(&snap).map_err(snapshot_err)?;
             return Err(err);
         }
@@ -339,19 +383,22 @@ impl ScriptHost {
                     load_us,
                     swap_us: started.elapsed().as_micros() as u64,
                 };
-                drop(old);
+                // The world holding the old code was replaced before `register`.
+                if let Some(old) = old {
+                    old.unload();
+                }
                 self.set_plugin(new, ModuleKind::Native);
                 Ok(report)
             }
             Err(err) => {
                 *world = self.fresh_world();
-                drop(new);
+                new.unload();
                 if let Some(old) = old {
                     if let Err(rollback) = register(&*old, world) {
                         // The old plugin cannot come back. What its second `register` added
                         // drops here, before its library unloads, and no plugin runs.
                         *world = self.fresh_world();
-                        drop(old);
+                        old.unload();
                         self.native = None;
                         self.loaded_version = None;
                         world.restore_ron_known(&snap).map_err(snapshot_err)?;
@@ -371,13 +418,17 @@ impl ScriptHost {
     /// Unregisters and unloads the running plugin. The world is rebuilt from the host's
     /// world setup with the snapshot of the components that are still registered.
     pub fn unload_plugin(&mut self, world: &mut World) -> Result<(), ScriptError> {
+        if self.plugin.is_none() {
+            return Ok(());
+        }
+        // Snapshot before the plugin is taken: an error here leaves it running and loaded.
+        let snap = world.snapshot_ron().map_err(snapshot_err)?;
         let Some(old) = self.plugin.take() else {
             return Ok(());
         };
-        let snap = world.snapshot_ron().map_err(snapshot_err)?;
         let _ = old.try_unregister(world);
         *world = self.fresh_world();
-        drop(old);
+        old.unload();
         self.native = None;
         self.loaded_version = None;
         world.restore_ron_known(&snap).map_err(snapshot_err)?;
