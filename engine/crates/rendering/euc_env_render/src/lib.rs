@@ -23,7 +23,8 @@ mod wind;
 mod wind_gpu;
 
 pub use atmosphere::{
-    aerial_perspective, aerial_slice_km, atmosphere_radiance, atmosphere_sky_light, ground_light,
+    aerial_perspective, aerial_slice_km, air_in_front, atmosphere_radiance, atmosphere_scattering,
+    atmosphere_sky_light, atmosphere_sky_light_shadowed, ground_distance_km, ground_light,
     moon_illuminance_lux, refracted_elevation_deg, sky_luminance, sky_view_dir, sky_view_texel,
     sky_view_uv, transmittance_r_mu, transmittance_to_top, transmittance_uv, AtmosphereLight,
     AtmosphereLuts, AtmosphereParams, AtmosphereSky, GroundLight, SkyBody, SkyInputs, SkyViewFrame,
@@ -37,17 +38,17 @@ pub use capture::{
 };
 pub use clouds::{
     cloud_history_at, cloud_jitter, cloud_light_energy, cloud_nearest, cloud_reach_matches,
-    cloud_snap, cloud_texel_coord, cloud_update_texel, layer_span, CloudCover, CloudCoverage,
-    CloudKind, CloudLayer, CloudLighting, CloudSample, CloudShadowFrame, CloudTwin, Clouds,
-    CLOUD_REACH_RATIO, CLOUD_SNAP_TEXELS, CLOUD_UPDATE_BLOCK, CLOUD_UPDATE_FRAMES,
-    MAX_CLOUD_LAYERS,
+    cloud_sky_at, cloud_sky_coord, cloud_sky_direction, cloud_sky_radiance, cloud_snap,
+    cloud_texel_coord, cloud_update_texel, layer_span, CloudCover, CloudCoverage, CloudKind,
+    CloudLayer, CloudLighting, CloudSample, CloudShadowFrame, CloudTwin, Clouds, CLOUD_REACH_RATIO,
+    CLOUD_SKY_SIZE, CLOUD_SNAP_TEXELS, CLOUD_UPDATE_BLOCK, CLOUD_UPDATE_FRAMES, MAX_CLOUD_LAYERS,
 };
 pub use clouds_gpu::CLOUD_FORMAT;
 pub use feature::{
     AtmosphereOutputs, CloudOutputs, EnvironmentFeature, EnvironmentHandle, FogOutputs,
-    ATMOSPHERE_PASS, CLOUDS_APPLY_PASS, CLOUDS_PASS, CLOUD_SHADOW_PASS, FOG_APPLY_PASS,
-    FOG_INJECT_PASS, FOG_INTEGRATE_PASS, FOG_LIGHT_PASS, SKY_CAPTURE_PASS, SKY_CUBEMAP_PASS,
-    SKY_FOG_PASS, STARS_PASS,
+    ATMOSPHERE_PASS, CLOUDS_APPLY_PASS, CLOUDS_PASS, CLOUD_SHADOW_PASS, CLOUD_SKY_PASS,
+    FOG_APPLY_PASS, FOG_INJECT_PASS, FOG_INTEGRATE_PASS, FOG_LIGHT_PASS, SKY_CAPTURE_PASS,
+    SKY_CUBEMAP_PASS, SKY_FOG_PASS, STARS_PASS,
 };
 pub use fog::{
     add_smoke, fog_jitter, henyey_greenstein, integrate_column, lit_point, medium_at,

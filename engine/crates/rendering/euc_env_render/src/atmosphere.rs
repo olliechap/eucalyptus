@@ -1186,6 +1186,21 @@ pub fn atmosphere_sky_light(
     dir: Vec3,
     steps: u32,
 ) -> [f32; 3] {
+    atmosphere_sky_light_shadowed(luts, lights, altitude_km, dir, steps, 1.0)
+}
+
+/// [`atmosphere_sky_light`] with the ground's direct light (each body's, through the air) times
+/// `ground_shadow`, the share of it the clouds let through where the ray meets the ground: the
+/// clear part of the cloudy sky table's texel (ENV-22). The ground's multiply scattered light
+/// is left whole.
+pub fn atmosphere_sky_light_shadowed(
+    luts: &AtmosphereLuts,
+    lights: &[AtmosphereLight],
+    altitude_km: f32,
+    dir: Vec3,
+    steps: u32,
+    ground_shadow: f32,
+) -> [f32; 3] {
     let p = &luts.params;
     let bottom = f64::from(p.bottom_km());
     let d = unit(v3(dir));
@@ -1196,12 +1211,70 @@ pub fn atmosphere_sky_light(
         let t = end.throughput;
         let mean_t = (t[0] + t[1] + t[2]) / 3.0;
         let hit = axpy([0.0, r, 0.0], distance_to_ground(bottom, r, d[1]), d);
-        let lit = ground_radiance(luts, lights, unit(hit));
+        let lit = ground_radiance(luts, lights, unit(hit), f64::from(ground_shadow));
         for c in 0..3 {
             out[c] += lit[c] * mean_t;
         }
     }
     to_f32(limit_nits(out))
+}
+
+/// Where `dir` meets the ground from an eye `altitude_km` above it, in kilometres along the
+/// ray; None when it does not (the eye kept inside the atmosphere as the model keeps it).
+pub fn ground_distance_km(params: &AtmosphereParams, altitude_km: f32, dir: Vec3) -> Option<f32> {
+    let bottom = f64::from(params.bottom_km());
+    let r = eye_radius(params, altitude_km);
+    let d = unit(v3(dir));
+    hits_ground(bottom, r, d[1]).then(|| distance_to_ground(bottom, r, d[1]) as f32)
+}
+
+/// What the sky-view table holds along `dir`: the atmosphere's scattering alone, with `steps`
+/// samples to the ground or the top, under the half-float limit.
+pub fn atmosphere_scattering(
+    luts: &AtmosphereLuts,
+    lights: &[AtmosphereLight],
+    altitude_km: f32,
+    dir: Vec3,
+    steps: u32,
+) -> [f32; 3] {
+    let (end, _) = sky_march(luts, lights, altitude_km, dir, steps);
+    to_f32(end.luminance.map(|v| v.min(f64::from(SUN_DISC_MAX_NITS))))
+}
+
+/// The air between an eye `altitude_km` up and a point `distance_m` along `dir`, as the clouds'
+/// composite takes it (ENV-06): its transmittance from the table, and its light, the share of
+/// the sky's scattering along the whole ray that the transmittance lost so far gives. Returns
+/// (transmittance, light in nits).
+pub fn air_in_front(
+    luts: &AtmosphereLuts,
+    lights: &[AtmosphereLight],
+    altitude_km: f32,
+    dir: Vec3,
+    distance_m: f32,
+    steps: u32,
+) -> ([f32; 3], [f32; 3]) {
+    let p = &luts.params;
+    let r0 = eye_radius(p, altitude_km) as f32;
+    let mu0 = dir.y.clamp(-1.0, 1.0);
+    let dkm = distance_m * 0.001;
+    let r1 = (r0 * r0 + dkm * dkm + 2.0 * r0 * dkm * mu0)
+        .max(1e-6)
+        .sqrt();
+    let mu1 = ((r0 * mu0 + dkm) / r1).clamp(-1.0, 1.0);
+    let bottom = p.bottom_km();
+    let ground = mu0 < 0.0 && r0 * r0 * (mu0 * mu0 - 1.0) + bottom * bottom >= 0.0;
+    let ratio =
+        |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|c| (a[c] / b[c].max(1e-6)).clamp(0.0, 1.0));
+    let t_air = if ground {
+        ratio(luts.transmittance(r1, -mu1), luts.transmittance(r0, -mu0))
+    } else {
+        ratio(luts.transmittance(r0, mu0), luts.transmittance(r1, mu1))
+    };
+    let sky = atmosphere_scattering(luts, lights, altitude_km, dir, steps);
+    let t_top = luts.transmittance(r0, mu0);
+    let s_air =
+        [0, 1, 2].map(|c| (sky[c] * (1.0 - t_air[c]) / (1.0 - t_top[c]).max(1e-4)).min(sky[c]));
+    (t_air, s_air)
 }
 
 /// What the sky pass writes for a sky pixel along `dir`, before height fog and stars: the
@@ -1226,7 +1299,7 @@ pub fn atmosphere_radiance(
     let mean_t = (t[0] + t[1] + t[2]) / 3.0;
     if ground {
         let hit = axpy([0.0, r, 0.0], distance_to_ground(bottom, r, d[1]), d);
-        let lit = ground_radiance(luts, &lights, unit(hit));
+        let lit = ground_radiance(luts, &lights, unit(hit), 1.0);
         for c in 0..3 {
             out[c] += lit[c] * mean_t;
         }
@@ -1266,7 +1339,7 @@ pub fn atmosphere_radiance(
 
 /// Luminance of the ground where its normal is `up`: the direct light of each body through
 /// the air, and the multiply scattered sky as ambient.
-fn ground_radiance(luts: &AtmosphereLuts, lights: &[AtmosphereLight], up: V3) -> V3 {
+fn ground_radiance(luts: &AtmosphereLuts, lights: &[AtmosphereLight], up: V3, shadow: f64) -> V3 {
     let p = &luts.params;
     let bottom = f64::from(p.bottom_km());
     let mut out = [0.0f64; 3];
@@ -1274,7 +1347,7 @@ fn ground_radiance(luts: &AtmosphereLuts, lights: &[AtmosphereLight], up: V3) ->
         let mu = dot(up, unit(v3(light.to_light)));
         let direct = if mu > 0.0 {
             luts.transmittance64(bottom, mu)
-                .map(|t| t * mu / std::f64::consts::PI)
+                .map(|t| t * mu / std::f64::consts::PI * shadow)
         } else {
             [0.0; 3]
         };
