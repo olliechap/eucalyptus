@@ -299,12 +299,13 @@ fn bench_seal_send() {
 fn bench_recv_open() {
     // Alone in this process for the whole bench (VER-26).
     let _alone = euc_verify_harness::bench::exclusive();
-    // Each batch arrives in 25.6 ms of simulated time, far over the default per-connection
-    // receive budget (TRAN-17), which would drop half of it unopened. The budget is still
-    // checked for every datagram; it is only set high enough to admit them all.
+    // Each batch arrives in 25.6 ms of simulated time (40,000 a second), over the default
+    // per-connection receive budget (TRAN-17), which would drop half of it unopened. The budget
+    // is set to `net.recv_datagrams_per_s`' maximum, with the burst the setting derives from
+    // it, and is still checked for every datagram; the bench asserts nothing was dropped.
     let mut w = MemWorld::with_config(1, |c| {
-        c.recv_datagrams_per_s = 1_000_000;
-        c.recv_burst = 4 * BATCH as u32;
+        c.recv_datagrams_per_s = 100_000;
+        c.recv_burst = 25_000;
     });
     let size = w.message_for_datagram();
     let body = vec![6u8; size];
@@ -335,6 +336,12 @@ fn bench_recv_open() {
         let took = started.elapsed().as_secs_f64();
         let received = (w.server.counters().datagrams_received - before) as usize;
         assert_eq!(received, lengths.len());
+        let counters = w.server.counters();
+        assert_eq!(
+            (counters.rate_limited_drops, counters.flood_drops),
+            (0, 0),
+            "batch {batch}: nothing is dropped over the receive budget"
+        );
         let messages =
             w.ev.messages
                 .iter()

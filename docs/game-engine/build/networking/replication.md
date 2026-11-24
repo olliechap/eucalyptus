@@ -3044,6 +3044,30 @@ figure in the Built note; `cargo run -p xtask -- ci`.
 3. Decoding hostile bytes never panics.
 4. Networking code gets a person's review (phase 3 risk table).
 
+
+### REPL-40 The replay writer's Wait mode parks instead of polling
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | REPL-09 | todo |
+
+**Goal.** Filed by the #665 recheck (`reviews/p4m-b4b-pr665-review.md`, "New fix 2"). In
+`WhenBehind::Wait`, the tick thread waits for a free buffer by polling `try_recv` with a 100 µs
+sleep, since a blocking `recv` on std mpsc allocated on the tick thread (REPL-09's
+`replay_alloc`). Park instead: store the tick thread's `Thread` handle in `Shared` at `start`
+(which runs on the tick thread), have the writer `unpark()` it after returning each buffer, and
+have the tick loop `try_recv` then `thread::park_timeout(1 ms)`. This wakes with no 100 µs
+quantum and allocates nothing. `WhenBehind::Stop`, a live server's mode, never waits and is not
+affected.
+
+**Tests.** `tests/replay_alloc.rs` still finds no allocation on the tick thread, run beside busy
+cores so the writer falls behind; a Wait-mode recording behind a slow writer still writes every
+tick.
+
+**Review.** Networking code, a person's review (module rule 4).
+
+**Spec.** [replication.md](../../modules/networking/replication.md) (replays).
+
 ### REPL-27 Replay playback role
 
 | Milestone | Size | Depends on | Status |
