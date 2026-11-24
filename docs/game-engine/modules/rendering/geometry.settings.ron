@@ -9,14 +9,18 @@
     prefixes: ["geo."],
     settings: [
         (
+            // A player row from SET-06 (view distance). The tiers are chosen there: High keeps the
+            // default; Low accepts twice the error.
             key: "geo.error_threshold_px",
             name: "LOD error threshold",
             help: "Largest on-screen error, in pixels at native resolution, a level of detail may show in the main view. Higher draws coarser meshes and is cheaper.",
             section: "Level of detail",
             kind: Float(min: 0.25, max: 8),
             default: 1.0,
+            tiers: (low: 2.0, medium: 1.5, high: 1.0, ultra: 0.75),
             unit: "px",
             scope: Game,
+            player: Machine,
             cost: [Gpu],
             phase: 2,
             live: true,
