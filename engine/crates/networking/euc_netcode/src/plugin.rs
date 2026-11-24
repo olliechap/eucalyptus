@@ -462,6 +462,16 @@ impl NetcodeClientPlugin {
                 config.prediction.max_rewind_ms
             )));
         }
+        // ... and within its buffer, at the worst case of a state every tick: (states − 1) ticks
+        // (NETC-46, review R2).
+        if let Some(ceiling) = prediction.buffer_ceiling_ms(config.prediction.tick_hz)
+            && config.interpolation.delay_max_ms > ceiling
+        {
+            return Err(NetcodeError::Plugin(format!(
+                "an interpolation delay multiplier draws remote entities further behind than their buffer holds at a state a tick: netcode.interp_delay_max_ms {} ms is above {ceiling} ms",
+                config.interpolation.delay_max_ms
+            )));
+        }
         let host = replication.host().clone();
         let input = {
             let mut world = host.world().lock().map_err(|_| poisoned_error("world"))?;
@@ -474,7 +484,9 @@ impl NetcodeClientPlugin {
                 registered: host.registry().net_id::<crate::SpawnKey>().is_some(),
                 unregistered_spawns: 0,
             });
-            world.insert_resource(InterpolationClock::new(config.interpolation));
+            let mut clock = InterpolationClock::new(config.interpolation);
+            clock.set_buffer_states(prediction.buffer_states());
+            world.insert_resource(clock);
             world.insert_resource(crate::HitConfirmInbox::default());
             world.insert_resource(prediction.afterimages());
             world.insert_resource(ClaimOutbox::default());
@@ -971,13 +983,19 @@ impl NetcodeClient {
         };
         config.apply_settings(values);
         // A multiplied type is drawn delay × multiplier behind: a live ceiling stays within the
-        // history, as the plugin's construction requires of the configured one (NETC-46).
+        // history, as the plugin's construction requires of the configured one (NETC-46), and
+        // within every multiplied type's buffer (review R2): held down, counted.
         let i = &mut config.interpolation;
-        i.delay_max_ms = i.delay_max_ms.min(st.predict.delay_ceiling_ms());
+        let ceiling = st.predict.delay_ceiling_ms();
+        let clamped = i.delay_max_ms > ceiling;
+        i.delay_max_ms = i.delay_max_ms.min(ceiling);
         i.delay_min_ms = i.delay_min_ms.min(i.delay_max_ms);
         if let Some(mut world) = lock(&self.world, "world")
             && let Some(clock) = world.resource_mut::<InterpolationClock>()
         {
+            if clamped {
+                clock.note_delay_clamped();
+            }
             clock.set_config(config.interpolation);
         }
         st.capture.set_seconds(config.capture_seconds)

@@ -307,10 +307,10 @@ pub use input::{
     MAX_VIEW_LAG, VIEW_LAG_STEPS_PER_TICK,
 };
 pub use interp::{
-    drawn_or, hermite, lerp_angle, lerp_phase, Blend, Drawn, ExtrapolationCaps, InterpClass,
-    InterpOptions, Interpolated, InterpolatedPose, InterpolationBuffer, InterpolationClock,
-    InterpolationConfig, InterpolationStats, Sampled, EXTRAPOLATION_BLEND_S, INTERPOLATION_STATES,
-    MAX_DELAY_MULTIPLIER, MAX_EXTRAPOLATION_SWEEPS,
+    buffer_states, drawn_or, hermite, lerp_angle, lerp_phase, Blend, Drawn, ExtrapolationCaps,
+    InterpClass, InterpOptions, Interpolated, InterpolatedPose, InterpolationBuffer,
+    InterpolationClock, InterpolationConfig, InterpolationStats, Sampled, EXTRAPOLATION_BLEND_S,
+    INTERPOLATION_STATES, MAX_DELAY_MULTIPLIER, MAX_EXTRAPOLATION_SWEEPS, MAX_INTERPOLATION_STATES,
 };
 pub use lagcomp::{
     ConnectionViewStats, CoverViews, HitRejectReason, HitResolved, HitTrace, HitVerdict,

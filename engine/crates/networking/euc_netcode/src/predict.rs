@@ -529,12 +529,17 @@ fn push_state<T: Interpolated>(world: &mut World, entity: Entity, tick: u64, val
     let Some(clock) = world.resource::<InterpolationClock>() else {
         return;
     };
-    let (at, hz) = (clock.now_s(), clock.config().tick_hz);
+    let (at, hz, states) = (
+        clock.now_s(),
+        clock.config().tick_hz,
+        clock.buffer_states_of(T::NAME),
+    );
     if let Some(buffer) = world.get_mut::<InterpolationBuffer<T>>(entity) {
         buffer.push(tick, at, value.clone());
         return;
     }
-    let mut buffer = InterpolationBuffer::new(hz);
+    // Allocated once, at the entity's first state: a multiplied type's is larger (NETC-46).
+    let mut buffer = InterpolationBuffer::with_states(hz, states);
     buffer.push(tick, at, value.clone());
     let _ = world.insert(entity, buffer);
 }
@@ -937,6 +942,36 @@ impl Prediction {
             self.linger_carried.iter().map(|c| c.1).collect(),
             self.max_delay_multiplier(),
         )
+    }
+
+    /// Each multiplied type's buffer size, [`crate::buffer_states`] of its multiplier.
+    pub(crate) fn buffer_states(&self) -> Vec<(&'static str, usize)> {
+        self.samplers
+            .iter()
+            .map(|s| {
+                (
+                    s.0,
+                    crate::interp::buffer_states(s.1.options().delay_multiplier),
+                )
+            })
+            .filter(|s| s.1 > crate::INTERPOLATION_STATES)
+            .collect()
+    }
+
+    /// The highest interpolation delay, in ms, every multiplied type's buffer fits at the worst
+    /// case of a state every tick (NETC-46): `(states − 1)` ticks over its multiplier. `None`
+    /// with no multiplied type.
+    pub(crate) fn buffer_ceiling_ms(&self, tick_hz: u32) -> Option<f32> {
+        let hz = f64::from(tick_hz.max(1));
+        self.samplers
+            .iter()
+            .map(|s| s.1.options().delay_multiplier)
+            .filter(|&m| m > 1.0)
+            .map(|m| {
+                let ticks = (crate::interp::buffer_states(m) - 1) as f64;
+                (ticks * 1000.0 / (hz * f64::from(m))) as f32
+            })
+            .reduce(f32::min)
     }
 
     /// The largest delay multiplier any interpolated type has.

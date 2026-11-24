@@ -41,6 +41,22 @@ use crate::Predicted;
 /// States each [`InterpolationBuffer`] keeps.
 pub const INTERPOLATION_STATES: usize = 8;
 
+/// The most states a multiplied type's buffer holds (NETC-46): [`INTERPOLATION_STATES`] ×
+/// [`MAX_DELAY_MULTIPLIER`].
+pub const MAX_INTERPOLATION_STATES: usize = 32;
+
+/// How many states a type drawn `delay × multiplier` behind keeps (NETC-46):
+/// [`INTERPOLATION_STATES`] × ⌈multiplier⌉, at most [`MAX_INTERPOLATION_STATES`], so the
+/// multiplied delay spans as many states as the plain delay does in a plain buffer.
+pub fn buffer_states(multiplier: f32) -> usize {
+    let m = if multiplier.is_finite() {
+        multiplier.ceil().clamp(1.0, MAX_DELAY_MULTIPLIER) as usize
+    } else {
+        1
+    };
+    (INTERPOLATION_STATES * m).min(MAX_INTERPOLATION_STATES)
+}
+
 /// A replicated component remote entities are drawn with, between received states.
 ///
 /// `#[derive(Interpolated)]` writes it field by field (NETC-17); by hand, use [`hermite`] for a
@@ -226,6 +242,8 @@ impl<T> Sampled<T> {
 pub struct InterpolationBuffer<T> {
     /// `(server tick, arrival on the render clock in seconds, state)`, ticks ascending.
     states: VecDeque<(u64, f64, T)>,
+    /// The most states it keeps: [`INTERPOLATION_STATES`], or more for a multiplied type.
+    capacity: usize,
     tick_s: f64,
     /// Two states have bracketed render time: from now on, running past the newest is
     /// starvation.
@@ -240,6 +258,9 @@ pub struct InterpolationBuffer<T> {
     /// The entity's collider shape, built once for its extrapolation sweeps (NETC-46); `None`
     /// until its first run-on.
     sweep: Option<(euc_physics::ShapeRef, euc_physics::SweepShape)>,
+    /// Its type's delay multiplier was refused for it, its collider hit-relevant: counted once,
+    /// and gone with the buffer (NETC-46).
+    multiplier_refused: bool,
 }
 
 /// At most this many extrapolation sweeps a frame, over every interpolated type (NETC-46): an
@@ -270,16 +291,25 @@ struct ExtrapolationBlend {
 impl<T: Send + Sync + 'static> Component for InterpolationBuffer<T> {}
 
 impl<T: Interpolated> InterpolationBuffer<T> {
-    /// An empty buffer for a server ticking at `tick_hz`.
+    /// An empty buffer of [`INTERPOLATION_STATES`] for a server ticking at `tick_hz`.
     pub fn new(tick_hz: u32) -> Self {
+        Self::with_states(tick_hz, INTERPOLATION_STATES)
+    }
+
+    /// An empty buffer of `states` (1 to [`MAX_INTERPOLATION_STATES`]), allocated once here:
+    /// pushing never allocates.
+    pub fn with_states(tick_hz: u32, states: usize) -> Self {
+        let capacity = states.clamp(1, MAX_INTERPOLATION_STATES);
         Self {
-            states: VecDeque::with_capacity(INTERPOLATION_STATES),
+            states: VecDeque::with_capacity(capacity),
+            capacity,
             tick_s: 1.0 / f64::from(tick_hz.max(1)),
             primed: false,
             drawn: None,
             last: None,
             blend: None,
             sweep: None,
+            multiplier_refused: false,
         }
     }
 
@@ -294,7 +324,7 @@ impl<T: Interpolated> InterpolationBuffer<T> {
             *s = (tick, arrival_s, value);
             return;
         }
-        if self.states.len() == INTERPOLATION_STATES {
+        if self.states.len() == self.capacity {
             if at == 0 {
                 return;
             }
@@ -307,6 +337,11 @@ impl<T: Interpolated> InterpolationBuffer<T> {
 
     pub fn len(&self) -> usize {
         self.states.len()
+    }
+
+    /// The most states it keeps.
+    pub fn capacity(&self) -> usize {
+        self.capacity
     }
 
     pub fn is_empty(&self) -> bool {
@@ -539,6 +574,12 @@ pub struct InterpolationStats {
     /// Entities of a type with a delay multiplier drawn at 1 because their collider is
     /// hit-relevant, each once (NETC-46).
     pub multiplier_refused: u64,
+    /// Draws of a multiplied type whose full buffer's oldest state is newer than its multiplied
+    /// render time: held at the oldest state (NETC-46). Never silent.
+    pub multiplier_clamped: u64,
+    /// Live `netcode.interp_delay_max_ms` changes held down to the ceiling every multiplied
+    /// type's buffer and the client's history fit (NETC-46).
+    pub delay_max_clamped: u64,
     /// Server states buffers started from when their entity left prediction (NETC-46).
     pub seeded_states: u64,
     /// Extrapolation sweeps cast against static geometry (NETC-46).
@@ -571,6 +612,7 @@ pub(crate) struct SampleFrame {
     pub capped: u64,
     pub blend_outs: u64,
     pub multiplier_refused: u64,
+    pub multiplier_clamped: u64,
     pub sweeps: u32,
     pub blocked: u64,
     pub sweeps_over_budget: u64,
@@ -608,6 +650,9 @@ pub struct InterpolationClock {
     /// The last frame starved.
     starving: bool,
     stats: InterpolationStats,
+    /// Each multiplied type's buffer size (NETC-46); every other type keeps
+    /// [`INTERPOLATION_STATES`].
+    buffer_states: Vec<(&'static str, usize)>,
 }
 
 impl Resource for InterpolationClock {}
@@ -627,7 +672,26 @@ impl InterpolationClock {
             render_tick: None,
             starving: false,
             stats: InterpolationStats::default(),
+            buffer_states: Vec::new(),
         }
+    }
+
+    /// The buffer size of each type with more than [`INTERPOLATION_STATES`] (NETC-46).
+    pub(crate) fn set_buffer_states(&mut self, sizes: Vec<(&'static str, usize)>) {
+        self.buffer_states = sizes;
+    }
+
+    /// How many states a buffer of type `name` keeps.
+    pub fn buffer_states_of(&self, name: &str) -> usize {
+        self.buffer_states
+            .iter()
+            .find(|s| s.0 == name)
+            .map_or(INTERPOLATION_STATES, |s| s.1)
+    }
+
+    /// Counts a live delay ceiling held down to what the buffers and history fit (NETC-46).
+    pub(crate) fn note_delay_clamped(&mut self) {
+        self.stats.delay_max_clamped += 1;
     }
 
     pub fn config(&self) -> &InterpolationConfig {
@@ -787,6 +851,7 @@ impl InterpolationClock {
         self.stats.capped += frame.capped;
         self.stats.blend_outs += frame.blend_outs;
         self.stats.multiplier_refused += frame.multiplier_refused;
+        self.stats.multiplier_clamped += frame.multiplier_clamped;
         self.stats.sweeps += u64::from(frame.sweeps);
         self.stats.blocked += frame.blocked;
         self.stats.sweeps_over_budget += frame.sweeps_over_budget;
@@ -894,9 +959,6 @@ pub(crate) struct TypedSampler<T: Component> {
     values: Vec<(Entity, T)>,
     /// Its class and delay multiplier (NETC-46).
     options: InterpOptions,
-    /// Entities of a multiplied type drawn at 1 because their collider is hit-relevant, each
-    /// counted once (NETC-46).
-    refused: std::collections::BTreeSet<u64>,
     /// Whether that has been logged for this type.
     warned: bool,
     _t: PhantomData<fn() -> T>,
@@ -914,7 +976,6 @@ impl<T: Component> TypedSampler<T> {
             handed: Vec::new(),
             values: Vec::new(),
             options: InterpOptions::default(),
-            refused: std::collections::BTreeSet::new(),
             warned: false,
             _t: PhantomData,
         }
@@ -963,7 +1024,8 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
             // (NETC-46; decided per entity on every draw, the collider flag the authority).
             let render_tick = if multiplier > 1.0 {
                 if collider.is_some_and(|c| c.hit_relevant) {
-                    if self.refused.insert(e.to_bits()) {
+                    if !buffer.multiplier_refused {
+                        buffer.multiplier_refused = true;
                         refused_now += 1;
                     }
                     render_tick
@@ -973,6 +1035,13 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
             } else {
                 render_tick
             };
+            // A multiplied draw past a full buffer's oldest state is held there, counted.
+            if multiplier > 1.0
+                && buffer.len() == buffer.capacity()
+                && buffer.oldest_tick().is_some_and(|o| render_tick < o as f64)
+            {
+                frame.multiplier_clamped += 1;
+            }
             if !buffer.primed && buffer.brackets(render_tick) {
                 buffer.primed = true;
             }

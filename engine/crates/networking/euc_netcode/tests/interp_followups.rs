@@ -9,8 +9,8 @@ use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{
     clear_afterimages, Afterimages, InterpClass, InterpOptions, Interpolated, InterpolatedPose,
     InterpolationBuffer, InterpolationClock, InterpolationConfig, Lingering, PredictedComponent,
-    PredictedPose, Prediction, PredictionClient, PredictionConfig, VisualError, MAX_AFTERIMAGES,
-    MAX_EXTRAPOLATION_SWEEPS,
+    PredictedPose, Prediction, PredictionClient, PredictionConfig, VisualError,
+    INTERPOLATION_STATES, MAX_AFTERIMAGES, MAX_EXTRAPOLATION_SWEEPS, MAX_INTERPOLATION_STATES,
 };
 use euc_physics::{
     BodyDesc, BodyKind, Collider, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, ShapeRef,
@@ -301,6 +301,64 @@ fn a_multiplied_type_is_drawn_further_behind_except_a_hit_relevant_entity() {
     let one = behind(&plain, plain.entities[1]);
     assert!((guarded - one).abs() < 1e-3, "{guarded} vs {one}");
     assert_eq!(f.stats().multiplier_refused, 1);
+}
+
+/// A multiplied type keeps 8 × ⌈m⌉ states (review R2), so a 4× draw at a 100 ms delay, 24
+/// ticks back at a state a tick, fits its 32; drawn in a plain 8-state buffer it would pass the
+/// oldest state, and each such draw is held there and counted, never silent.
+#[test]
+fn a_multiplied_draw_fits_its_larger_buffer_and_a_clamped_one_is_counted() {
+    assert_eq!(euc_netcode::buffer_states(1.0), INTERPOLATION_STATES);
+    assert_eq!(euc_netcode::buffer_states(1.5), 16);
+    assert_eq!(euc_netcode::buffer_states(4.0), MAX_INTERPOLATION_STATES);
+    let run = |options: InterpOptions, states: usize| {
+        let mut f = Fixture::with(options, 1);
+        let e = f.entities[0];
+        f.world
+            .insert(e, InterpolationBuffer::<Mover>::with_states(60, states))
+            .unwrap();
+        let clock = f.world.resource_mut::<InterpolationClock>().unwrap();
+        clock.set_config(InterpolationConfig {
+            delay_min_ms: 100.0,
+            delay_max_ms: 100.0,
+            ..*clock.config()
+        });
+        f.frames(120);
+        let delay = f
+            .world
+            .resource::<InterpolationClock>()
+            .unwrap()
+            .delay_ticks();
+        assert_eq!(
+            f.world
+                .get::<InterpolationBuffer<Mover>>(e)
+                .unwrap()
+                .capacity(),
+            states
+        );
+        (f.newest_x(e) - f.drawn_x(e), delay, f.stats())
+    };
+    let four = InterpOptions {
+        delay_multiplier: 4.0,
+        ..InterpOptions::default()
+    };
+    let (plain, delay, _) = run(InterpOptions::default(), INTERPOLATION_STATES);
+    assert!((delay - 6.0).abs() < 0.01, "{delay}");
+    let (far, _, stats) = run(four, euc_netcode::buffer_states(4.0));
+    let expected = 3.0 * delay * f64::from(SPEED) / 60.0;
+    assert!(
+        (far - plain - expected).abs() < 0.02,
+        "4×: {far}, 1×: {plain}, three delays: {expected}"
+    );
+    assert_eq!(stats.multiplier_clamped, 0);
+    // The same draw in a plain buffer: held at its oldest state, seven ticks back, and counted
+    // on every frame once the buffer is full.
+    let (held, _, stats) = run(four, INTERPOLATION_STATES);
+    assert!(
+        (held - 7.0 * f64::from(SPEED) / 60.0).abs() < 0.02,
+        "held {held}"
+    );
+    assert!(stats.multiplier_clamped >= 110, "{stats:?}");
 }
 
 /// The multiplier is 1 to 4, for an interpolated type, and never for a type declared

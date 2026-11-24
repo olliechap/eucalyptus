@@ -1963,6 +1963,12 @@ seeding a buffer from the reconciler's states when an entity leaves prediction; 
 - **Multiplier.** 1 to 4, code only. Refused for a type declared `Prediction::hit_relevant` in
   either order; any entity with a hit-relevant `Collider` is drawn at 1, decided every draw,
   counted once per entity (`multiplier_refused`) with one warning per type.
+- **Buffer fit (PR review R2).** A multiplied type's buffer keeps 8 × ⌈m⌉ states (at most 32,
+  allocated at the entity's first state; `(16 + size_of::<T>()) × states` bytes an entity). The
+  client plugin refuses `delay_max × m` past `(states − 1)` ticks, the worst case of a state a
+  tick, beside the `max_rewind_ms` check; a live ceiling past either is held and counted
+  (`delay_max_clamped`), and a draw past a full buffer's oldest state is held there and counted
+  (`multiplier_clamped`). The refused flag lives on the buffer and goes with it (R4).
 - **Blend-out.** 150 ms linear, a constant (`EXTRAPOLATION_BLEND_S`), counted in `blend_outs`.
 - **Sweep.** `SceneQuery::sweep_statics` with a `SweepShape` built once per entity from its
   collider, statics only, stopping 2 cm short (`blocked`); only run-ons are cast, at most

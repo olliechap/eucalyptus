@@ -575,9 +575,13 @@ impl PredictionClient {
     }
 
     /// The highest interpolation delay ceiling that keeps every type's `delay × multiplier`
-    /// within the history (NETC-46): a live `netcode.interp_delay_max_ms` is held to it.
+    /// within the history and its buffer at a state a tick (NETC-46): a live
+    /// `netcode.interp_delay_max_ms` is held to it.
     pub(crate) fn delay_ceiling_ms(&self) -> f32 {
-        self.config.max_rewind_ms as f32 / self.prediction.max_delay_multiplier()
+        let history = self.config.max_rewind_ms as f32 / self.prediction.max_delay_multiplier();
+        self.prediction
+            .buffer_ceiling_ms(self.config.tick_hz)
+            .map_or(history, |b| b.min(history))
     }
 
     /// Entities posed at a press view now (0 outside a tick's prediction).
