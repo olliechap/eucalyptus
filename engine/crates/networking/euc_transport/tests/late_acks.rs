@@ -92,6 +92,10 @@ fn a_long_route_from_the_start_is_acked() {
     // (TRAN-31, J13); 7 and 3 when J13 was ruled.
     ticks(&mut w, 400);
     let first = server_stats(&mut w);
+    // The server held loss verdicts while `Connected`'s round trip was open, and the client's
+    // first packet closed it inside the 1 s cap: no hold ended on the cap (TRAN-32).
+    assert!(first.handshake_loss_holds > 0, "{first:?}");
+    assert_eq!(first.handshake_holds_expired, 0, "{first:?}");
     println!(
         "first round trip: {} resends, {} spurious losses",
         resends(&first),
@@ -136,6 +140,7 @@ fn a_long_route_from_the_start_is_acked() {
         "resent before their ack, of {sent} after warm-up"
     );
     assert!(w.all_connected());
+    assert_eq!(s.handshake_holds_expired, 0, "{s:?}");
 }
 
 /// TRAN-24: a handshake answered once seeds both ends' round trip and min window exactly,

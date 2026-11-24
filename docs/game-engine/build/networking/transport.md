@@ -2026,7 +2026,7 @@ person (module rule 3).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TRAN-24 | todo |
+| P4m | S | TRAN-24 | review |
 
 **Goal.** Filed by the PR #626 review (K3, `reviews/p4m-b3a-pr626-review.md`). Ruling J7 asked for
 a count of the server's handshake loss holds that end on the 1 s cap (`HANDSHAKE_HOLD_US`), not by
@@ -2040,6 +2040,15 @@ the round trip closing. `handshake_loss_holds` counts the scans that were held. 
 covers it only if nothing on J2's list changes; otherwise a person (module rule 3).
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (handshake).
+
+**Built (review).** `TransportStats::handshake_holds_expired`: a loss scan held by the handshake
+marks the connection holding; the first scan after that is not held raises the count if the
+round trip is still open (no sample, no client packet after `Connected`), so it ends on the cap,
+once a connection. Nothing on J2's list changes: the hold's condition is the same predicate split
+in two (`handshake_unclosed`, and the time since `Connected` under `HANDSHAKE_HOLD_US`), and no
+wire byte, verdict or resend changes. Tests: `the_handshake_hold_ends_after_a_second` counts 1;
+`tests/late_acks.rs` `a_long_route_from_the_start_is_acked` holds (`handshake_loss_holds > 0`)
+and closes in time with 0, at the first round trip and at the end.
 
 ## Module rules for implementers
 

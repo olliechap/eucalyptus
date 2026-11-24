@@ -81,6 +81,9 @@ pub struct TransportStats {
     /// Loss scans the server skipped while `Connected`'s round trip was open, for at most
     /// [`crate::connection::HANDSHAKE_HOLD_US`] (TRAN-24).
     pub handshake_loss_holds: u64,
+    /// Connections whose handshake loss hold ended on [`crate::connection::HANDSHAKE_HOLD_US`]
+    /// rather than by `Connected`'s round trip closing: at most 1 (TRAN-32, ruling J7).
+    pub handshake_holds_expired: u64,
     /// Round-trip steps congestion control ruled a route change, not queuing (TRAN-25).
     pub route_changes: u64,
     /// Cuts congestion control held back because one was made less than a round trip ago
