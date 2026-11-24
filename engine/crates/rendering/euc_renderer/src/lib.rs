@@ -9,6 +9,7 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+pub mod bind_cache;
 pub mod canvas;
 pub mod deferred;
 pub mod feature;
@@ -38,6 +39,7 @@ pub mod visbuffer;
 pub use agent_surface::{
     RenderDebugView, RenderSurface, MAX_CAPTURE_SIZE, MAX_TIMING_FRAMES, UNBUILT_DEBUG_VIEWS,
 };
+pub use bind_cache::{BindCacheStats, BindGroupCache, BIND_GROUP_KEEP_FRAMES, MAX_CACHED_ENTRIES};
 pub use canvas::{
     canvas_to_window, canvas_viewport, cycle_palette, light_at, soft_disc_rgba, window_to_canvas,
     BitmapFont, Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFrame, CanvasGrade, CanvasLayout,
@@ -68,11 +70,12 @@ pub use forward_light::{
     ForwardFroxels, ForwardLight, ForwardLightReads, ForwardLocalLight, ForwardProbeGrid,
     ForwardShadowFilter, ForwardSunOcclusion, ForwardViewLight, ForwardVolume, ForwardVolumeReads,
     FORWARD_AREA_TWO_SIDED, FORWARD_CASCADES, FORWARD_FLAG_LOCAL_LIGHTS, FORWARD_FLAG_PROBES,
-    FORWARD_FLAG_SUN_OCCLUSION, FORWARD_FLAG_SUN_SHADOW, FORWARD_FOG, FORWARD_FOG_VOLUME,
-    FORWARD_FROXEL_GRID, FORWARD_FROXEL_LIGHTS, FORWARD_KIND_DISC, FORWARD_KIND_POINT,
-    FORWARD_KIND_QUAD, FORWARD_KIND_SPOT, FORWARD_KIND_TRIANGLE, FORWARD_LIGHTING_VOLUME,
-    FORWARD_LIGHTS, FORWARD_PROBES, FORWARD_SUN_OCCLUSION, FORWARD_VIEW_LIGHT, FORWARD_VOLUME,
-    FORWARD_VOLUME_BLOCKS, MAX_FORWARD_CASCADES, MAX_FORWARD_DIRECTIONAL,
+    FORWARD_FLAG_PROBE_SUN_SHADOW, FORWARD_FLAG_SUN_OCCLUSION, FORWARD_FLAG_SUN_SHADOW,
+    FORWARD_FOG, FORWARD_FOG_VOLUME, FORWARD_FROXEL_GRID, FORWARD_FROXEL_LIGHTS, FORWARD_KIND_DISC,
+    FORWARD_KIND_POINT, FORWARD_KIND_QUAD, FORWARD_KIND_SPOT, FORWARD_KIND_TRIANGLE,
+    FORWARD_LIGHTING_VOLUME, FORWARD_LIGHTS, FORWARD_PROBES, FORWARD_SUN_OCCLUSION,
+    FORWARD_VIEW_LIGHT, FORWARD_VOLUME, FORWARD_VOLUME_BLOCKS, MAX_FORWARD_CASCADES,
+    MAX_FORWARD_DIRECTIONAL,
 };
 pub use graph::{
     AliasReport, BufferRead, BufferWrite, CompileOptions, CompiledGraph, ExecutedGraph,
@@ -108,9 +111,9 @@ pub use static_instance::{
 };
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
 pub use translucency::{
-    queue_order, queue_spans, translucent_layout_desc, SortView, TranslucencyFeature,
-    TranslucentItem, TranslucentLayer, TranslucentOrdered, TranslucentQueue, TranslucentRecorder,
-    TranslucentSetup, TranslucentSource, TRANSLUCENT_QUEUE,
+    queue_order, queue_order_into, queue_spans, queue_spans_into, translucent_layout_desc,
+    SortView, TranslucencyFeature, TranslucentItem, TranslucentLayer, TranslucentOrdered,
+    TranslucentQueue, TranslucentRecorder, TranslucentSetup, TranslucentSource, TRANSLUCENT_QUEUE,
 };
 pub use view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
 pub use vis::{
@@ -118,6 +121,9 @@ pub use vis::{
 };
 pub use visbuffer::{visbuffer_active, VisBufferFeature, VISBUFFER_FEATURE};
 
+use std::sync::Arc;
+
+use euc_kernel::{JobSystem, Zone};
 use euc_rhi::{Buffer, RhiError};
 
 /// Renderer errors. None of them panic; a bad frame is reported and skipped.
@@ -146,7 +152,7 @@ pub enum RenderError {
 }
 
 /// What every pass executor can see about the frame being recorded.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct FrameContext {
     /// The views drawn this frame, in order.
     pub views: Vec<View>,
@@ -155,6 +161,19 @@ pub struct FrameContext {
     /// Seconds since the renderer started, from [`FrameInput::time`].
     pub time: f32,
     view_buffers: Vec<(ViewId, Buffer)>,
+    /// Where `euc.render.*` profiler zones open ([`Renderer::set_jobs`]).
+    jobs: Option<Arc<JobSystem>>,
+}
+
+impl std::fmt::Debug for FrameContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrameContext")
+            .field("views", &self.views)
+            .field("frame_index", &self.frame_index)
+            .field("time", &self.time)
+            .field("view_buffers", &self.view_buffers)
+            .finish_non_exhaustive()
+    }
 }
 
 impl FrameContext {
@@ -165,7 +184,20 @@ impl FrameContext {
             frame_index,
             time: 0.0,
             view_buffers,
+            jobs: None,
         }
+    }
+
+    /// Opens profiler zones on `jobs`' profiler from now on.
+    pub fn with_jobs(mut self, jobs: Option<Arc<JobSystem>>) -> Self {
+        self.jobs = jobs;
+        self
+    }
+
+    /// A profiler zone named `name` on this thread, open until the guard drops; nothing without
+    /// a job system or a profiler on it.
+    pub fn zone(&self, name: &'static str) -> Option<Zone> {
+        self.jobs.as_ref().map(|jobs| jobs.zone(name))
     }
 
     /// The uniform buffer holding [`ViewUniforms`] for `view`.

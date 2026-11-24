@@ -2074,7 +2074,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MEM-03 | todo |
+| P4 | M | MEM-03 | review |
 
 **Goal.** Recording closures and per-view build lists stop heap-allocating in steady state, as the
 renderer's invariant 8 asks; no renderer crate uses a frame arena today. Off the P3b → P4 gate.
@@ -2093,6 +2093,114 @@ Filed by the REND-07 done ruling (`reviews/done-sweep/conformance-ruling-3.md` C
 frames of the deferred pipeline with translucent instances, and a hard limit of 0.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) ("Invariants" item 8, "Known traps").
+
+**Built (review).** Every bullet above, and one step past the first: an executor's bind groups
+are now kept across frames, so a steady frame builds no `BindGroupDesc` and creates no backend
+bind group at all.
+- `src/bind_cache.rs` (new): `BindGroupCache` keys a group by its layout and its entries'
+  handles (an inline array of up to `MAX_CACHED_ENTRIES` = 24, compared over the used part),
+  creates it on the first bind and hands the kept handle out after that. A group unused for
+  `BIND_GROUP_KEEP_FRAMES` (3) frames is destroyed at `ResourcePool::end_frame`; a binding array,
+  a larger group or a failed create binds as a transient group, as before. `PassContext::bind`
+  and `bind_sequential` take entries as an iterator, so a call site passes arrays.
+  `ResourcePool::bind_groups` exposes it and its `BindCacheStats`.
+- `graph.rs`: `PassContext::begin_render_pass` sorts the pass's own colour list in place and
+  takes the attachment list and label from a `RecordScratch` kept on the pool, one per command
+  list recorded at once, and gives them back after the call. Each executor runs inside an
+  `euc.render.record` profiler zone.
+- `deferred.rs`: `SceneDraw::record_bins` and `fullscreen_draw` bind kept groups;
+  `sampled`/`resolve` are fixed-size arrays, not `Vec`s. `DirectDrawFeature::prepare` refills
+  its item list and byte lists kept on the feature (a bin's items are one run of the sorted
+  list, so no per-bin list), and writes the counts from a stack array.
+- `forward_light.rs`: `ForwardLightReads`, `ForwardFogReads` and `ForwardVolumeReads` gain
+  `bind_entries` (arrays); `entries` keeps its `Vec` for the crates that call it.
+- `translucency.rs`: the glass build fills a `BuildScratch` on the feature (sort items, a
+  slot-sorted draw table in place of the per-frame `BTreeMap`, keys, batches, list bytes, the
+  queue, its order and runs, the sources). Lists that move into the pass (the draws, the span
+  table, one flat payload list in place of a `Vec` per span, the setups and recorders) come back
+  through `Spares` when the pass drops them. `TranslucentQueue::drain_into` keeps the queue's
+  capacity; `queue_order_into` and `queue_spans_into` fill given lists. The executor resolves
+  its forward entries once and binds kept groups.
+- `renderer.rs`: the views, view buffers, feature names, created resources and the frame
+  context are kept in a `FrameScratch`; exported names are written into a kept `String`.
+  `Renderer::render` opens `euc.render.prepare`, `.build`, `.compile`, `.execute` and
+  `.submit` zones on the job system's profiler (`FrameContext::zone` for executors).
+- `euc_materials` `runtime.rs`: `update_decals` refills `decal_targets` (a state per instance,
+  replacing the per-frame `by_id` map) and `frame_decals` in place; `update_instances` keeps the
+  instances' names until the set changes and lends each entry's material name and switches to
+  `ensure_slot` instead of cloning them.
+
+Measured with `bench_frame_steady_state` (`tests/bench_frame_steady_state.rs`, new, no
+harness): the deferred pipeline with 96 boxes (24 opaque, 48 one-sided glass in two materials,
+24 two-sided glass), 160 × 96, 100 frames after 20, counting allocator, lavapipe on a 4-vCPU
+cloud VM. The renderer had no frame benchmark before this; the "before" column is the same file
+against `main` at ef71793.
+
+| | Before | After |
+|---|---|---|
+| Allocations a frame, release | 6,066 | 999 |
+| Allocations a frame, debug | 6,850 | 1,150 |
+| `Renderer::render` CPU, release, median of 100 | 1.64 ms | 0.47 ms |
+
+What went away, by where it was: the transient bind groups (two per scene-draw bin, two per
+translucent draw and back-face draw, two per full-screen pass, each a label `String`, an entries
+`Vec`, a layout-description clone, a backend view per texture and the backend's group: most of
+the 5,067 that went); the translucent pass's per-view lists (the sort list, the `BTreeMap` of
+draws, keys, draws, batches, queued items, back faces, list bytes, the queue, its order, a `Vec`
+per span, setups, recorders: 30 a view); the translucent executor's entries `Vec` and clone per
+draw; `begin_render_pass`'s colour list, its sorted copy and its label; the direct-draw
+feature's per-bin lists (25 a frame); the renderer's views, buffers, names, created list and two
+`format!`s per view; the decals' map and runs. In release a frame's remaining 999 are, by zone:
+prepare 13, build 75, compile 581, execute 260 (of which record 131), submit 70. Traced call by
+call (a debugger on the counting allocator inside each zone): every allocation in `record` is
+inside `euc_rhi` or `wgpu` (a texture view per attachment in `begin_render_pass`, `BufferDesc`
+and `TextureDesc` clones in its checks, its breadcrumbs, the backend's command lists); every one
+in `build` is the render graph's own per-frame structure (`add_resource` and `scoped_name`
+strings, `add_pass` boxes) but the glass setup's box; `compile` is the graph's compile and
+`to_json`. `MaterialRuntime::begin_frame` allocates nothing over 100 steady frames with decals
+(`euc_materials/tests/decal_steady_state.rs`, new).
+
+Provisional on: nothing (MEM-03 is `done`).
+
+Choices:
+- **Kept bind groups, not arena descriptors.** `BindGroupDesc` owns a `String` and a `Vec`
+  (`euc_rhi`, a protected path), so an arena could only move those allocations; keeping the
+  group removes them and the backend's per-bind work with them. Generational handles make the
+  key safe: a destroyed resource's handle never matches again, and its group ages out.
+- **Reused scratch, not `FrameArena`.** `FrameArena::alloc` places one value and the renderer
+  forbids `unsafe`, so per-view lists are `Vec`s kept on the feature or the renderer; their
+  capacity is the high-water mark. Lists that a pass owns go back through a shared spare list
+  when the pass drops them, which also covers a culled pass.
+- **Unstable sorts.** `order` and `queue_order` sort by keys made total by their last
+  tie-break (instance id; position), so `sort_unstable_by` gives the stable sort's order without
+  its buffer; the existing ordering tests cover them.
+- **The limit is on what the renderer owns.** The literal "0 allocations in the frame" needs
+  the RHI to record without allocating and the graph to keep its structure across frames. The
+  bench therefore asserts: `build` and `record` allocate the same number of times every frame;
+  no bind group is created once frames repeat and none falls back to a transient one; `record`
+  stays within 192 a frame (171 measured in debug, all the RHI's). The other zones are printed.
+- **Zones through the kernel's profiler.** The bench counts per phase through `ProfilerHooks`
+  on a job system without workers, so the renderer gains Tracy-style `euc.render.*` zones a
+  profiler can use, and no test-only hook.
+
+Still open:
+- RHI-32 (filed): recording without allocating in `euc_rhi` (attachment views kept per texture,
+  no descriptor clones in checks, reused pass lists); then `record`'s limit goes to 0.
+- The graph's per-frame structure (pass boxes, resource names, compile, `to_json` every frame,
+  `FrameReport`'s pass names): REND-11's topology cache.
+- Other crates' executors still call `bind_transient` (lighting 16, geometry 28, environment 42,
+  VFX 17, post 8, terrain 12, materials 11 and others); each moves to `PassContext::bind` in its
+  own change. `visbuffer.rs` and the canvas in this crate do too: neither is in the deferred
+  frame this bench measures.
+- A source with `ordered` (VFX-26) still gets a `Vec` per span; the translucent setup and
+  recorder boxes are the graph's closure shape.
+- `MaterialRuntime::update_instances` still clones `frame_shadow` and `frame_translucent` into
+  the scene each frame when they are not empty.
+
+Person check:
+- The allocation limit in `bench_frame_steady_state` is not the spec's literal 0 (see Choices).
+- No shader, pipeline or material changed: PSO and material hashes are unchanged.
+- No new crate edge: `euc_materials` gains `euc_memory` (layer 0) as a dev-dependency only.
 
 ### REND-31 Static meshes from world partition into the compact scene
 

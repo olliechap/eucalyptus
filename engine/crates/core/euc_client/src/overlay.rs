@@ -3,15 +3,18 @@
 //!
 //! The client publishes the frame, latency and memory gauges into its own [`Metrics`]; a game
 //! publishes its job pool's and its session's into the same ones ([`crate::Client::metrics`]).
+//! While the streaming page shows, the client publishes its content's IO service as the
+//! `euc.io.*` gauges ([`IO_METRICS`], IO-13).
 
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
 use euc_diagnostics::{
-    publish_frame, publish_gpu_frame, publish_latency, publish_memory_system, MetricRegistry,
-    Metrics, OverlayPageId, OverlayPages, OverlayRow, OverlaySettings, PageView, FRAME_METRICS,
-    JOB_METRICS, LATENCY_METRICS, MEM_METRICS, SPARK_LEN,
+    publish_frame, publish_gpu_frame, publish_latency, publish_memory_system, MetricDesc,
+    MetricRegistry, Metrics, OverlayPageId, OverlayPages, OverlayRow, OverlaySettings, PageView,
+    FRAME_METRICS, JOB_METRICS, LATENCY_METRICS, MEM_METRICS, SPARK_LEN,
 };
+use euc_io::{Io, StreamCategory};
 use euc_kernel::LatencyMarkers;
 use euc_platform::{KeyCode, RawInputEvent, RawInputKind};
 use euc_ui::{
@@ -39,6 +42,62 @@ const PANEL_STYLE: [(&str, &str); 8] = [
     ("color", "#ffffff"),
     ("font-size", "14"),
 ];
+/// The streaming page's gauges: what each category holds, how many categories are over budget,
+/// the queue, the prefetch share and the deadline misses, from the IO service's stats and
+/// residency, as `IoOverlay` reads them.
+pub const IO_METRICS: [MetricDesc; 12] = [
+    MetricDesc::gauge("euc.io.textures_bytes", "bytes", "Textures resident"),
+    MetricDesc::gauge("euc.io.geometry_bytes", "bytes", "Geometry resident"),
+    MetricDesc::gauge("euc.io.audio_bytes", "bytes", "Audio resident"),
+    MetricDesc::gauge("euc.io.animation_bytes", "bytes", "Animation resident"),
+    MetricDesc::gauge("euc.io.collision_bytes", "bytes", "Collision resident"),
+    MetricDesc::gauge("euc.io.world_bytes", "bytes", "World cells resident"),
+    MetricDesc::gauge("euc.io.misc_bytes", "bytes", "Other assets resident"),
+    MetricDesc::gauge(
+        "euc.io.over_budget",
+        "categories",
+        "Categories over their budget",
+    ),
+    MetricDesc::gauge("euc.io.queued", "requests", "Requests queued"),
+    MetricDesc::gauge("euc.io.in_flight", "requests", "Reads in flight"),
+    MetricDesc::gauge(
+        "euc.io.prefetch_share",
+        "%",
+        "Prefetch share of the bytes read",
+    ),
+    MetricDesc::gauge(
+        "euc.io.deadline_misses",
+        "requests",
+        "Deadline misses, every priority",
+    ),
+];
+
+/// Sets the [`IO_METRICS`] gauges from `io`.
+pub(crate) fn publish_io(metrics: &Metrics, io: &Io) {
+    let usage = io.residency().usage();
+    let mut over = 0;
+    for (category, desc) in StreamCategory::ALL.iter().zip(&IO_METRICS) {
+        let used = usage
+            .iter()
+            .find(|u| u.category == *category)
+            .map_or(0, |u| {
+                if u.used > u.budget {
+                    over += 1;
+                }
+                u.used
+            });
+        metrics.set_gauge(desc.name, i64::try_from(used).unwrap_or(i64::MAX));
+    }
+    let stats = io.stats();
+    let misses: u64 = stats.deadline_misses.iter().sum();
+    let count = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    metrics.set_gauge(IO_METRICS[7].name, over);
+    metrics.set_gauge(IO_METRICS[8].name, count(stats.queued as u64));
+    metrics.set_gauge(IO_METRICS[9].name, count(stats.in_flight as u64));
+    metrics.set_gauge(IO_METRICS[10].name, i64::from(stats.prefetch_share_pct));
+    metrics.set_gauge(IO_METRICS[11].name, count(misses));
+}
+
 const SPARK_COLOR: Color = Color::rgba(0.35, 0.85, 0.45, 0.85);
 const TITLE_COLOR: Color = Color::rgba(1.0, 0.82, 0.29, 1.0);
 
@@ -70,6 +129,7 @@ impl Overlay {
             &LATENCY_METRICS,
             &MEM_METRICS,
             &JOB_METRICS,
+            &IO_METRICS,
         ] {
             registry
                 .register_all(set)
@@ -125,7 +185,15 @@ impl Overlay {
 
     /// Publishes this frame's gauges and samples every page, so a page has its history when
     /// it is shown. `gpu_ms` is the GPU time of the newest timed frame, while passes are timed.
-    pub(crate) fn frame(&mut self, dt: f32, latency: &LatencyMarkers, gpu_ms: Option<f64>) {
+    /// `io` is the content's IO service, read while the streaming page shows, since its
+    /// residency report allocates.
+    pub(crate) fn frame(
+        &mut self,
+        dt: f32,
+        latency: &LatencyMarkers,
+        gpu_ms: Option<f64>,
+        io: Option<&Io>,
+    ) {
         publish_frame(&self.metrics, f64::from(dt));
         publish_gpu_frame(&self.metrics, gpu_ms);
         publish_latency(&self.metrics, latency);
@@ -133,6 +201,9 @@ impl Overlay {
         if self.page == Some(OverlayPageId::Memory) && self.since_memory >= MEMORY_PERIOD_S {
             self.since_memory = 0.0;
             publish_memory_system(&self.metrics);
+        }
+        if let (Some(OverlayPageId::Streaming), Some(io)) = (self.page, io) {
+            publish_io(&self.metrics, io);
         }
         self.pages.sample(&self.registry, &self.metrics);
     }
@@ -316,12 +387,80 @@ mod tests {
     }
 
     #[test]
+    fn io_gauges_follow_the_categories() {
+        for (category, desc) in StreamCategory::ALL.iter().zip(&IO_METRICS) {
+            assert_eq!(desc.name, format!("euc.io.{}_bytes", category.name()));
+        }
+    }
+
+    /// An IO service that has read one 4 KiB texture.
+    fn io_with_a_texture() -> Io {
+        use euc_asset_db::AssetId;
+        use euc_io::{
+            IoConfig, IoPriority, IoRequest, LoadingScope, MemoryMount, ResidencyManager, Vfs,
+        };
+        let vfs = Arc::new(Vfs::new());
+        let mount = MemoryMount::new("game");
+        mount.insert_asset(AssetId(7), 0, vec![0u8; 4096]);
+        vfs.mount(Box::new(mount), 10);
+        let io = Io::new(
+            vfs,
+            Arc::new(ResidencyManager::new([1 << 20; 7])),
+            IoConfig::default(),
+        );
+        io.request(
+            IoRequest::asset(AssetId(7), 0, IoPriority::Visible)
+                .with_category(StreamCategory::Textures),
+        )
+        .wait(&LoadingScope::begin("test"))
+        .unwrap();
+        io
+    }
+
+    #[test]
+    fn overlay_draws_the_streaming_page_categories() {
+        let io = io_with_a_texture();
+        let mut overlay = Overlay::new(&OverlaySettings::default());
+        overlay.set_page(Some(OverlayPageId::Streaming));
+        let mut ui = tree();
+        let mut cx = ReactiveCx::new();
+        for _ in 0..3 {
+            overlay.frame(1.0 / 60.0, &LatencyMarkers::default(), None, Some(&io));
+        }
+        overlay.apply(&mut ui);
+        ui.update(&mut cx, &UiFrameInput::default());
+        let shown = lock(&overlay.shown);
+        assert_eq!(shown.view.title, "Streaming");
+        let labels: Vec<&str> = shown.view.rows.iter().map(|r| r.label).collect();
+        let mut want: Vec<&str> = IO_METRICS.iter().map(|d| d.name).collect();
+        want.sort_unstable();
+        assert_eq!(
+            labels, want,
+            "every category, the queue and misses, by name"
+        );
+        let row = |name: &str| {
+            shown
+                .view
+                .rows
+                .iter()
+                .find(|r| r.label == name)
+                .map(|r| (r.measured, r.value))
+                .unwrap()
+        };
+        assert_eq!(row("euc.io.textures_bytes"), (true, 4096.0));
+        assert_eq!(row("euc.io.geometry_bytes"), (true, 0.0));
+        assert_eq!(row("euc.io.over_budget"), (true, 0.0));
+        drop(shown);
+        assert_eq!(ui.find(&format!("#{OVERLAY_NODE_ID}")).len(), 1);
+    }
+
+    #[test]
     fn overlay_draws_frame_page_rows() {
         let mut overlay = Overlay::new(&OverlaySettings::default());
         let mut ui = tree();
         let mut cx = ReactiveCx::new();
         for _ in 0..3 {
-            overlay.frame(1.0 / 60.0, &LatencyMarkers::default(), None);
+            overlay.frame(1.0 / 60.0, &LatencyMarkers::default(), None, None);
         }
         overlay.apply(&mut ui);
         ui.update(&mut cx, &UiFrameInput::default());
@@ -350,7 +489,7 @@ mod tests {
         assert!(overlay.key_event(&key(KeyCode::F3, true)));
         assert!(overlay.key_event(&key(KeyCode::F3, false)));
         assert_eq!(overlay.page(), Some(OverlayPageId::Memory));
-        overlay.frame(1.0 / 60.0, &LatencyMarkers::default(), None);
+        overlay.frame(1.0 / 60.0, &LatencyMarkers::default(), None, None);
         overlay.apply(&mut ui);
         assert_eq!(ui.find(&format!("#{OVERLAY_NODE_ID}")), vec![node]);
         overlay.set_page(None);

@@ -28,6 +28,8 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # The goldens compare bakes with the path-traced reference (LGT-03), which only tests turn on.
 euc_lighting = { workspace = true, features = ["reference"] }
+# LGT-23's goldens draw a receiver at the LOD geometry's cull picks.
+euc_geometry = { workspace = true }
 # The run-time goldens draw a baked lightmap through the renderer (LGT-21).
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }

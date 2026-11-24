@@ -578,7 +578,8 @@ impl Client {
             .then(|| self.renderer.pass_timings())
             .flatten()
             .map(|(_, passes)| passes.iter().map(|(_, ms)| ms).sum());
-        self.overlay.frame(dt, self.latency.last(), gpu_ms);
+        self.overlay
+            .frame(dt, self.latency.last(), gpu_ms, Some(self.content.io()));
         if let Some(display) = self.settings.tick(dt) {
             self.apply_display(&display);
         }

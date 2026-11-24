@@ -22,11 +22,13 @@ use std::fmt::Write as _;
 use euc_kernel::{JobDesc, JobSystem, TaskPriority};
 use euc_memory::MemTag;
 use euc_rhi::{
-    AccessScope, Barrier, Buffer, BufferDesc, BufferUsage, ColorAttachment, CommandEncoder,
-    CommandList, DepthAttachment, Device, Format, GpuTimestamp, LoadOp, QueueKind, RenderPassDesc,
-    SplitPhase, StoreOp, SubresourceRange, Texture, TextureDesc, TextureState, TextureUsage,
+    AccessScope, Barrier, BindGroupEntry, BindGroupLayout, BindingResource, Buffer, BufferDesc,
+    BufferUsage, ColorAttachment, CommandEncoder, CommandList, DepthAttachment, Device, Format,
+    GpuTimestamp, LoadOp, QueueKind, RenderPassDesc, SplitPhase, StoreOp, SubresourceRange,
+    Texture, TextureDesc, TextureState, TextureUsage,
 };
 
+use crate::bind_cache::BindGroupCache;
 use crate::view::{View, ViewId};
 use crate::{FrameContext, RenderError};
 
@@ -1669,7 +1671,17 @@ impl CompiledGraph {
         let resolved = self.resolve(device, pool, frame)?;
         let items = self.record_items(&resolved, frame);
         let finals = self.final_rhi_barriers(&resolved);
-        let names = record_into(encoder, items, &resolved, frame, device, timestamps);
+        let (bind_groups, scratch) = pool.recording(1);
+        let names = record_into(
+            encoder,
+            items,
+            &resolved,
+            frame,
+            device,
+            bind_groups,
+            &mut scratch[0],
+            timestamps,
+        );
         encoder.barriers(&finals);
         let barrier_count = encoder.stats().barriers;
         Ok(self.finish_execution(pool, &resolved, barrier_count, vec![names]))
@@ -1703,8 +1715,11 @@ impl CompiledGraph {
         let mut recorded: Vec<Option<(CommandList, Vec<String>, u32)>> =
             (0..count).map(|_| None).collect();
         let frame_index = frame.frame_index;
+        let (bind_groups, scratches) = pool.recording(count);
         jobs.scope(|scope| {
-            for (index, (slot, run)) in recorded.iter_mut().zip(runs).enumerate() {
+            for (index, ((slot, run), scratch)) in
+                recorded.iter_mut().zip(runs).zip(scratches).enumerate()
+            {
                 let (resolved, finals) = (&resolved, &finals);
                 scope.spawn(
                     JobDesc {
@@ -1717,7 +1732,16 @@ impl CompiledGraph {
                             QueueKind::Graphics,
                             &format!("renderer.frame{frame_index}.list{index}"),
                         );
-                        let names = record_into(&mut encoder, run, resolved, frame, device, None);
+                        let names = record_into(
+                            &mut encoder,
+                            run,
+                            resolved,
+                            frame,
+                            device,
+                            bind_groups,
+                            scratch,
+                            None,
+                        );
                         if index + 1 == count {
                             encoder.barriers(finals);
                         }
@@ -1956,12 +1980,15 @@ struct RecordItem<'f> {
 }
 
 /// Records `items` in order into `encoder`; returns their names.
+#[allow(clippy::too_many_arguments)]
 fn record_into(
     encoder: &mut CommandEncoder,
     items: Vec<RecordItem<'_>>,
     resolved: &ResolvedResources,
     frame: &FrameContext,
     device: &Device,
+    bind_groups: &BindGroupCache,
+    scratch: &mut RecordScratch,
     mut timer: Option<&mut PassTimer>,
 ) -> Vec<String> {
     let mut names = Vec::with_capacity(items.len());
@@ -1983,7 +2010,10 @@ fn record_into(
                 depth: item.depth,
                 viewport: item.viewport,
                 name: &item.name,
+                bind_groups,
+                scratch: &mut *scratch,
             };
+            let _zone = frame.zone("euc.render.record");
             executor(&mut context);
         }
         encoder.end_marker();
@@ -2081,6 +2111,16 @@ pub struct PassContext<'a> {
     /// The rectangle the attachments draw, from their descs ([`GraphTextureDesc::viewport`]).
     viewport: Option<[u32; 2]>,
     name: &'a str,
+    bind_groups: &'a BindGroupCache,
+    scratch: &'a mut RecordScratch,
+}
+
+/// What recording reuses from frame to frame, one per recording thread (REND-30): the render
+/// pass description's attachment list and label.
+#[derive(Default)]
+pub(crate) struct RecordScratch {
+    color: Vec<ColorAttachment>,
+    label: String,
 }
 
 impl PassContext<'_> {
@@ -2109,11 +2149,13 @@ impl PassContext<'_> {
     /// Begins a render pass on the colour and depth targets the pass declared. Returns false
     /// (and begins nothing) when a target did not resolve.
     pub fn begin_render_pass(&mut self) -> bool {
-        let mut color = Vec::with_capacity(self.color.len());
-        let mut decls = self.color.clone();
-        decls.sort_by_key(|c| c.slot);
-        for decl in &decls {
+        // The attachment list and label come from the thread's scratch and go back to it.
+        let mut color = std::mem::take(&mut self.scratch.color);
+        color.clear();
+        self.color.sort_by_key(|c| c.slot);
+        for decl in &self.color {
             let Some(texture) = self.resources.texture(decl.texture) else {
+                self.scratch.color = color;
                 return false;
             };
             color.push(ColorAttachment {
@@ -2126,6 +2168,7 @@ impl PassContext<'_> {
         let depth = match self.depth {
             Some(decl) => {
                 let Some(texture) = self.resources.texture(decl.texture) else {
+                    self.scratch.color = color;
                     return false;
                 };
                 Some(DepthAttachment {
@@ -2138,12 +2181,17 @@ impl PassContext<'_> {
             }
             None => None,
         };
-        self.encoder.begin_render_pass(&RenderPassDesc {
-            label: self.name.to_string(),
+        let mut label = std::mem::take(&mut self.scratch.label);
+        label.clear();
+        label.push_str(self.name);
+        let desc = RenderPassDesc {
+            label,
             color,
             depth,
             timestamps: None,
-        });
+        };
+        self.encoder.begin_render_pass(&desc);
+        (self.scratch.color, self.scratch.label) = (desc.color, desc.label);
         if let Some([w, h]) = self.viewport {
             self.encoder.set_viewport(0.0, 0.0, w as f32, h as f32);
             self.encoder.set_scissor(0, 0, w, h);
@@ -2159,6 +2207,36 @@ impl PassContext<'_> {
     pub fn end_render_pass(&mut self) {
         self.encoder.end_render_pass();
     }
+
+    /// Binds `entries` with `layout` at group `index`: a bind group kept across frames, made
+    /// the first time these resources are bound together ([`BindGroupCache`]). Use it instead
+    /// of [`CommandEncoder::bind_transient`], which builds and creates a group on every call.
+    pub fn bind(
+        &mut self,
+        index: u32,
+        label: &str,
+        layout: BindGroupLayout,
+        entries: impl IntoIterator<Item = BindGroupEntry>,
+    ) {
+        self.bind_groups
+            .bind(self.device, self.encoder, index, label, layout, entries);
+    }
+
+    /// [`Self::bind`] with `resources` at bindings 0, 1, 2... in order.
+    pub fn bind_sequential(
+        &mut self,
+        index: u32,
+        label: &str,
+        layout: BindGroupLayout,
+        resources: impl IntoIterator<Item = BindingResource>,
+    ) {
+        self.bind(
+            index,
+            label,
+            layout,
+            crate::bind_cache::sequential(resources),
+        );
+    }
 }
 
 /// Physical textures and buffers reused across frames, and per-view history pairs.
@@ -2170,6 +2248,10 @@ pub struct ResourcePool {
     frame: u64,
     created: u64,
     buffers_created: u64,
+    /// Bind groups kept across frames for pass executors (REND-30).
+    bind_groups: BindGroupCache,
+    /// One recording scratch per command list recorded at once.
+    scratch: Vec<RecordScratch>,
 }
 
 struct Pooled<T> {
@@ -2223,6 +2305,19 @@ impl ResourcePool {
     /// Transient buffers created since the pool was made; stays flat once frames repeat.
     pub fn buffers_created(&self) -> u64 {
         self.buffers_created
+    }
+
+    /// The bind groups pass executors keep across frames ([`PassContext::bind`]).
+    pub fn bind_groups(&self) -> &BindGroupCache {
+        &self.bind_groups
+    }
+
+    /// The pool's kept bind groups and `lists` recording scratches, one per command list.
+    fn recording(&mut self, lists: usize) -> (&BindGroupCache, &mut [RecordScratch]) {
+        if self.scratch.len() < lists {
+            self.scratch.resize_with(lists, RecordScratch::default);
+        }
+        (&self.bind_groups, &mut self.scratch[..lists])
     }
 
     fn acquire_texture(
@@ -2372,6 +2467,7 @@ impl ResourcePool {
 
     /// Releases this frame's resources for reuse and destroys long-unused ones.
     pub fn end_frame(&mut self, device: &Device) {
+        self.bind_groups.end_frame(device);
         let frame = self.frame;
         for entry in &mut self.textures {
             entry.in_use = false;

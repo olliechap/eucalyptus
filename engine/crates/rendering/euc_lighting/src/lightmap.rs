@@ -207,6 +207,12 @@ pub struct LightmapReceiver {
     pub instance: InstanceId,
     pub lightmap: LightmapId,
     pub rect: Option<u32>,
+    /// How many of the geometry's LODs, finest first, hold the atlas layout in their second UV
+    /// set (LGT-23): a LOD simplified from the lightmapped mesh keeps it, since simplification
+    /// keeps every stream of the vertices it keeps. The lightmap pass draws these LODs; pixels
+    /// the G-buffer holds at a coarser one take the probes. [`Self::new`] and [`Self::caster`]
+    /// give `u32::MAX`, every LOD.
+    pub lods: u32,
 }
 
 impl Component for LightmapReceiver {}
@@ -217,6 +223,7 @@ impl LightmapReceiver {
             instance,
             lightmap,
             rect: Some(rect),
+            lods: u32::MAX,
         }
     }
 
@@ -226,6 +233,15 @@ impl LightmapReceiver {
             instance,
             lightmap,
             rect: None,
+            lods: u32::MAX,
+        }
+    }
+
+    /// Only the first `lods` LODs hold the layout (at least one).
+    pub fn with_lods(self, lods: u32) -> Self {
+        Self {
+            lods: lods.max(1),
+            ..self
         }
     }
 }
