@@ -575,7 +575,6 @@ fn cs_clouds(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
-
 /// The march's functions, shared by the view pass and the cloudy sky table (ENV-22). The
 /// including source declares `clouds`, the noise and `t_lut` and `lut_samp` for the
 /// atmosphere's transmittance.

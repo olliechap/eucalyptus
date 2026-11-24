@@ -55,8 +55,9 @@ use euc_rhi::{
 use crate::atmosphere::{eye_altitude_km, eye_radius_km, AtmosphereSky, SkyInputs, SkyViewFrame};
 use crate::atmosphere::{AERIAL_VOLUME_SIZE, SKY_VIEW_LUT_SIZE};
 use crate::atmosphere_gpu::{
-    capture_from_sums, cube_target_bytes, CUBE_TARGET_BYTES, view_textures, AtmosphereGpu, FrameValues,
-    CAPTURE_SUMS_BYTES, CUBE_TARGET_STRIDE, ENV_FOG_WGSL, ENV_PARAMS_WGSL, VIEW_UNIFORM_BYTES,
+    capture_from_sums, cube_target_bytes, view_textures, AtmosphereGpu, FrameValues,
+    CAPTURE_SUMS_BYTES, CUBE_TARGET_BYTES, CUBE_TARGET_STRIDE, ENV_FOG_WGSL, ENV_PARAMS_WGSL,
+    VIEW_UNIFORM_BYTES,
 };
 use crate::capture::{cube_mip_size, SkySh, SKY_CAPTURE_GROUPS, SKY_CUBEMAP_MIPS};
 use crate::clouds::{
@@ -1195,7 +1196,9 @@ impl EnvironmentFeature {
                     self.cloud_sky_key = key;
                     self.cloud_sky_dirty = false;
                     cycle_done = true;
-                } else if self.cloud_sky_step > 0 || key != self.cloud_sky_key || self.cloud_sky_dirty
+                } else if self.cloud_sky_step > 0
+                    || key != self.cloud_sky_key
+                    || self.cloud_sky_dirty
                 {
                     if self.cloud_sky_step == 0 {
                         self.cloud_sky_key = key;
@@ -1422,7 +1425,8 @@ impl EnvironmentFeature {
             (cloud_sky_march, &self.cloud_gpu, self.frame_clouds)
             && let Some((cover_map, _)) = &clouds.cover_map
         {
-            let (pipeline, layout, pick) = (clouds.sky_pipeline, clouds.sky_layout, clouds.sky_pick);
+            let (pipeline, layout, pick) =
+                (clouds.sky_pipeline, clouds.sky_layout, clouds.sky_pick);
             let cloud_resources = [
                 BindingResource::buffer(clouds.uniform),
                 BindingResource::buffer(uniform),
@@ -1525,7 +1529,8 @@ impl EnvironmentFeature {
                         let table = table.and_then(|t| ctx.texture(t));
                         ctx.encoder.update_buffer(view_buffer, 0, &bytes);
                         let on = u32::from(table.is_some());
-                        let flag: Vec<u8> = [on, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+                        let flag: Vec<u8> =
+                            [on, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
                         ctx.encoder.update_buffer(capture_clouds, 0, &flag);
                         ctx.encoder
                             .begin_compute_pass(&ComputePassDesc::new(SKY_CAPTURE_PASS));

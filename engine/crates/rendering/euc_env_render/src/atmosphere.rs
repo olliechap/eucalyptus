@@ -1257,11 +1257,14 @@ pub fn air_in_front(
     let r0 = eye_radius(p, altitude_km) as f32;
     let mu0 = dir.y.clamp(-1.0, 1.0);
     let dkm = distance_m * 0.001;
-    let r1 = (r0 * r0 + dkm * dkm + 2.0 * r0 * dkm * mu0).max(1e-6).sqrt();
+    let r1 = (r0 * r0 + dkm * dkm + 2.0 * r0 * dkm * mu0)
+        .max(1e-6)
+        .sqrt();
     let mu1 = ((r0 * mu0 + dkm) / r1).clamp(-1.0, 1.0);
     let bottom = p.bottom_km();
     let ground = mu0 < 0.0 && r0 * r0 * (mu0 * mu0 - 1.0) + bottom * bottom >= 0.0;
-    let ratio = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|c| (a[c] / b[c].max(1e-6)).clamp(0.0, 1.0));
+    let ratio =
+        |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|c| (a[c] / b[c].max(1e-6)).clamp(0.0, 1.0));
     let t_air = if ground {
         ratio(luts.transmittance(r1, -mu1), luts.transmittance(r0, -mu0))
     } else {
@@ -1269,8 +1272,8 @@ pub fn air_in_front(
     };
     let sky = atmosphere_scattering(luts, lights, altitude_km, dir, steps);
     let t_top = luts.transmittance(r0, mu0);
-    let s_air = [0, 1, 2]
-        .map(|c| (sky[c] * (1.0 - t_air[c]) / (1.0 - t_top[c]).max(1e-4)).min(sky[c]));
+    let s_air =
+        [0, 1, 2].map(|c| (sky[c] * (1.0 - t_air[c]) / (1.0 - t_top[c]).max(1e-4)).min(sky[c]));
     (t_air, s_air)
 }
 
