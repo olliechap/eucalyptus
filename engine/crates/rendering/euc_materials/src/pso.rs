@@ -444,7 +444,8 @@ pub struct PrewarmGate {
     pub drawn: u64,
     /// Frames with at least one fallback draw.
     pub fallback_frames: u32,
-    /// Draws by the default material or the particle or terrain fallback, and decals, post
+    /// Draws by the default material or the particle, terrain, volume or foliage fallback, and
+    /// decals, post
     /// materials and UI material quads left out while their pipeline compiled, over every
     /// frame.
     pub fallback_draws: u64,
@@ -470,6 +471,7 @@ impl PrewarmGate {
             + u64::from(counters.particle_fallback)
             + u64::from(counters.terrain_fallback)
             + u64::from(counters.volume_fallback)
+            + u64::from(counters.foliage_fallback)
             + u64::from(counters.decals_pending)
             + u64::from(counters.post_pending)
             + u64::from(counters.ui_pending);
@@ -1200,5 +1202,21 @@ mod tests {
         });
         assert!(!gate.passed());
         assert_eq!((gate.fallback_frames, gate.fallback_draws), (1, 1));
+    }
+
+    #[test]
+    fn the_prewarm_gate_counts_a_foliage_fallback() {
+        let mut gate = PrewarmGate::start(&MaterialCounters::default());
+        gate.frame(&MaterialCounters {
+            foliage_stages: 1,
+            ..MaterialCounters::default()
+        });
+        assert!(gate.passed());
+        gate.frame(&MaterialCounters {
+            foliage_fallback: 2,
+            ..MaterialCounters::default()
+        });
+        assert!(!gate.passed());
+        assert_eq!((gate.fallback_frames, gate.fallback_draws), (1, 2));
     }
 }

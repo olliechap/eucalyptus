@@ -34,11 +34,12 @@ pub use foliage::{
     DEFAULT_IMPOSTOR_DISTANCE_M, IMPOSTOR_DISTANCE,
 };
 pub use ground_cover::{
-    ground_cover_fade, ground_cover_sway, scatter_wgsl, GroundCoverCounters, GroundCoverFeature,
-    GroundCoverHandle, GroundCoverTypeDraw, GroundCoverWind, GroundWindVolume,
-    DEFAULT_GROUND_COVER_DISTANCE_M, GROUND_COVER_DENSITY, GROUND_COVER_DISTANCE,
-    GROUND_COVER_PASS, MAX_SCATTERS_PER_FRAME, RING_KEEP_M, RING_MARGIN_M, SCATTER_PASS,
-    SCATTER_WGSL, TUFT_VERTICES,
+    ground_cover_fade, ground_cover_shadow_reach, ground_cover_stage, ground_cover_sway,
+    scatter_wgsl, GroundCoverCounters, GroundCoverFeature, GroundCoverHandle, GroundCoverTypeDraw,
+    GroundCoverWind, GroundWindVolume, DEFAULT_GROUND_COVER_DISTANCE_M,
+    DEFAULT_GROUND_COVER_SHADOW_DISTANCE_M, GROUND_COVER_DENSITY, GROUND_COVER_DISTANCE,
+    GROUND_COVER_PASS, GROUND_COVER_SHADOW_DISTANCE, GROUND_COVER_SHADOW_PASS, GROUND_COVER_STAGE,
+    MAX_SCATTERS_PER_FRAME, RING_KEEP_M, RING_MARGIN_M, SCATTER_PASS, SCATTER_WGSL, TUFT_VERTICES,
 };
 pub use layers::{blend_layers, CONTRAST_POWER, UNPAINTED_COLOUR, UNPAINTED_ROUGHNESS};
 pub use maps::{TerrainLayerMaps, TerrainMapError};

@@ -486,6 +486,75 @@ pub fn integrate_column(points: &[FogPoint], steps_m: &[f32]) -> Vec<([f32; 3], 
         .collect()
 }
 
+/// Frames in the temporal fog's jitter sequence (ENV-17) before it repeats.
+pub const FOG_JITTER_FRAMES: u64 = 16;
+/// Of each froxel's light, the share last frame's reprojected history keeps (the spec's 90%).
+pub const FOG_HISTORY_WEIGHT: f32 = 0.9;
+/// History is rejected where a froxel's extinction, or its scattered light summed over the
+/// channels, changed by more than this factor either way since last frame.
+pub const FOG_REJECT_RATIO: f32 = 8.0;
+/// Below this scattered light (summed over the channels, per metre) two froxels count as
+/// equally dark, so noise in the dark does not reject history.
+pub const FOG_REJECT_FLOOR: f32 = 1e-4;
+
+/// The radical inverse of `i` in `base`: the Halton sequence's `i`-th value, in [0, 1).
+fn halton(mut i: u64, base: u64) -> f32 {
+    let (mut f, mut r) = (1.0f64, 0.0f64);
+    while i > 0 {
+        f /= base as f64;
+        r += f * (i % base) as f64;
+        i /= base;
+    }
+    r as f32
+}
+
+/// Frame `frame`'s offset of the light pass's sample inside every froxel, in froxels, each
+/// axis in [-0.5, 0.5): Halton bases 2 and 3 across the tile and 5 along the slice, over
+/// [`FOG_JITTER_FRAMES`] frames. Index 0 is skipped (it would sit on a corner each axis).
+pub fn fog_jitter(frame: u64) -> [f32; 3] {
+    let i = frame % FOG_JITTER_FRAMES + 1;
+    [halton(i, 2) - 0.5, halton(i, 3) - 0.5, halton(i, 5) - 0.5]
+}
+
+/// Clip coordinates through a perspective camera to continuous froxel coordinates of `grid`
+/// for a `width` × `height` render: `cs_fog_light`'s reprojection.
+fn reproject(grid: &FroxelGrid, clip: [f32; 4], width: u32, height: u32) -> Option<[f32; 3]> {
+    let w = clip[3];
+    if w <= 1e-6 || !w.is_finite() {
+        return None;
+    }
+    let tile = FOG_TILE_PX as f32;
+    let px = (clip[0] / w * 0.5 + 0.5) * width as f32;
+    let py = (0.5 - clip[1] / w * 0.5) * height as f32;
+    let f = [px / tile - 0.5, py / tile - 0.5, grid.slice_of(w) - 0.5];
+    let inside = (0..3).all(|a| f[a] >= -0.5 && f[a] <= grid.size[a] as f32 - 0.5);
+    inside.then_some(f)
+}
+
+/// Whether two non-negative values are within [`FOG_REJECT_RATIO`] of each other, values
+/// under `floor` counting as `floor`.
+fn similar(a: f32, b: f32, floor: f32) -> bool {
+    let (lo, hi) = (a.min(b).max(floor), a.max(b).max(floor));
+    hi <= FOG_REJECT_RATIO * lo
+}
+
+/// The light pass's temporal blend (ENV-17) of a froxel's light this frame (`current`:
+/// scattering and extinction) with its reprojected history: `current` alone without history,
+/// or where the extinction or the scattered light changed by more than [`FOG_REJECT_RATIO`];
+/// else [`FOG_HISTORY_WEIGHT`] of the history.
+pub fn temporal_blend(current: [f32; 4], history: Option<[f32; 4]>) -> [f32; 4] {
+    let Some(h) = history else {
+        return current;
+    };
+    let light = |v: [f32; 4]| v[0].max(0.0) + v[1].max(0.0) + v[2].max(0.0);
+    if !similar(current[3].max(0.0), h[3].max(0.0), MIN_DENSITY)
+        || !similar(light(current), light(h), FOG_REJECT_FLOOR)
+    {
+        return current;
+    }
+    [0, 1, 2, 3].map(|i| current[i] + (h[i] - current[i]) * FOG_HISTORY_WEIGHT)
+}
+
 /// The froxel grid of one view: [`FOG_TILE_PX`] tiles across the render, `slices` slices of
 /// view depth out to `far_m`, spaced on the square of the depth (as the aerial-perspective
 /// volume's are), so slice `s` starts at `far · (s / slices)²`.
@@ -592,16 +661,39 @@ impl FroxelGrid {
     /// Where the light pass samples froxel `[x, y, z]` of `view` (a perspective view of
     /// `width` × `height` pixels), relative to the eye: on the ray through its tile's centre, at
     /// the middle of its slice or on the near plane `near_m` when that is nearer.
-    pub fn froxel_centre(&self, view: &View, near_m: f32, [x, y, z]: [u32; 3]) -> Vec3 {
-        let [px, py] = self.tile_centre(x, y, view.width, view.height);
+    pub fn froxel_centre(&self, view: &View, near_m: f32, froxel: [u32; 3]) -> Vec3 {
+        self.froxel_point(view, near_m, froxel, [0.0; 3])
+    }
+
+    /// Where the light pass samples froxel `[x, y, z]` of `view` in a frame whose jitter is
+    /// `jitter` ([`fog_jitter`]), relative to the eye: [`Self::froxel_centre`] moved `jitter`
+    /// froxels across the tile and along the slice. At `[0.0; 3]` it is the centre, to the bit.
+    pub fn froxel_point(
+        &self,
+        view: &View,
+        near_m: f32,
+        [x, y, z]: [u32; 3],
+        jitter: [f32; 3],
+    ) -> Vec3 {
+        let tile = FOG_TILE_PX as f32;
+        let c = |i: u32, j: f32, n: u32| ((i as f32 + 0.5 + j) * tile).min(n.max(1) as f32 - 0.5);
+        let (px, py) = (c(x, jitter[0], view.width), c(y, jitter[1], view.height));
         let p = view.projection_matrix();
         let ndc_x = px / view.width.max(1) as f32 * 2.0 - 1.0;
         let ndc_y = 1.0 - py / view.height.max(1) as f32 * 2.0;
         let local = Vec3::new(ndc_x / p.at(0, 0), ndc_y / p.at(1, 1), -1.0).normalize_or_zero();
         let dir = view.rotation.rotate(local);
         let cos = (-local.z).max(1e-4);
-        let depth = self.slice_depth(z as f32 + 0.5).max(near_m);
+        let depth = self.slice_depth(z as f32 + 0.5 + jitter[2]).max(near_m);
         dir * (depth / cos)
+    }
+
+    /// Where `p` (relative to the eye of `view`) falls in this grid, as continuous froxel
+    /// coordinates with the froxels' centres on whole numbers: the reprojection the light pass
+    /// makes through last frame's camera. `None` behind the eye or outside the grid.
+    pub fn froxel_coord(&self, view: &View, p: Vec3) -> Option<[f32; 3]> {
+        let clip = view.view_proj(view.position).clip_point(p);
+        reproject(self, clip, view.width, view.height)
     }
 
     /// Froxels in the grid.
@@ -952,5 +1044,89 @@ mod tests {
             [1.0; 3],
         );
         assert_eq!(grid.volume_range(&view, &far, near), None);
+    }
+
+    #[test]
+    fn the_jitter_covers_the_froxel_and_repeats() {
+        let mut sum = [0.0f32; 3];
+        for f in 0..FOG_JITTER_FRAMES {
+            let j = fog_jitter(f);
+            assert_eq!(j, fog_jitter(f + FOG_JITTER_FRAMES));
+            for a in 0..3 {
+                assert!((-0.5..0.5).contains(&j[a]), "{f}: {j:?}");
+                sum[a] += j[a];
+            }
+            for g in 0..f {
+                assert_ne!(fog_jitter(g), j, "{g} and {f}");
+            }
+        }
+        // Halton points average within one step of the sequence (1/16 of a froxel) of the
+        // centre: base 5 over 16 frames is the furthest, at -0.06.
+        for s in sum {
+            let mean = s / FOG_JITTER_FRAMES as f32;
+            assert!(mean.abs() <= 1.0 / FOG_JITTER_FRAMES as f32, "{sum:?}");
+        }
+    }
+
+    #[test]
+    fn froxel_points_jitter_and_reproject_to_their_froxels() {
+        use euc_renderer::ViewId;
+        let eye = at(10.0, 2.0, -4.0);
+        let view = View::perspective(ViewId(0), eye, 1.0, 64, 48).looking_at(at(10.3, 1.8, -5.0));
+        let grid = FroxelGrid::for_view(64, 48, 16, 200.0);
+        let near = 0.1;
+        let j = fog_jitter(3);
+        for z in 0..16 {
+            for y in 0..3 {
+                for x in 0..4 {
+                    let f = [x, y, z];
+                    let centre = grid.froxel_centre(&view, near, f);
+                    assert_eq!(grid.froxel_point(&view, near, f, [0.0; 3]), centre);
+                    let c = grid.froxel_coord(&view, centre).expect("inside");
+                    for a in 0..3 {
+                        assert!((c[a] - f[a] as f32).abs() < 1e-3, "{f:?}: {c:?}");
+                    }
+                    // A jittered point lands its jitter away from the centre, inside the
+                    // froxel (the last row of tiles is clamped into the render).
+                    let p = grid.froxel_point(&view, near, f, j);
+                    let c = grid.froxel_coord(&view, p).expect("inside");
+                    assert!((c[0] - (x as f32 + j[0])).abs() < 1e-3, "{f:?}: {c:?}");
+                    assert!((c[2] - (z as f32 + j[2])).abs() < 1e-3, "{f:?}: {c:?}");
+                    assert!((c[1] - y as f32).abs() <= 0.5 + 1e-3, "{f:?}: {c:?}");
+                }
+            }
+        }
+        let behind = view.rotation.rotate(Vec3::new(0.0, 0.0, 5.0));
+        assert_eq!(grid.froxel_coord(&view, behind), None);
+        let beyond = view.rotation.rotate(Vec3::new(0.0, 0.0, -250.0));
+        assert_eq!(grid.froxel_coord(&view, beyond), None);
+        let aside = view.rotation.rotate(Vec3::new(100.0, 0.0, -10.0));
+        assert_eq!(grid.froxel_coord(&view, aside), None);
+    }
+
+    #[test]
+    fn the_temporal_blend_keeps_history_unless_rejected() {
+        let c = [1.0, 2.0, 3.0, 0.01];
+        assert_eq!(temporal_blend(c, None), c);
+        let h = [2.0, 2.0, 2.0, 0.02];
+        let b = temporal_blend(c, Some(h));
+        for i in 0..4 {
+            let want = c[i] + (h[i] - c[i]) * FOG_HISTORY_WEIGHT;
+            assert_eq!(b[i], want);
+        }
+        assert!((b[3] - 0.019).abs() < 1e-6);
+        // Past the ratio either way, in extinction or in light: this frame alone.
+        assert_eq!(temporal_blend(c, Some([1.0, 2.0, 3.0, 0.09])), c);
+        assert_eq!(temporal_blend(c, Some([1.0, 2.0, 3.0, 0.001])), c);
+        assert_eq!(temporal_blend(c, Some([0.1, 0.2, 0.3, 0.01])), c);
+        assert_eq!(temporal_blend(c, Some([10.0, 20.0, 30.0, 0.01])), c);
+        // A medium switched on where there was none.
+        let empty = [0.0, 0.0, 0.0, 0.0];
+        assert_eq!(temporal_blend(c, Some(empty)), c);
+        // Nothing to nothing, and dark to dark, blends.
+        assert_eq!(temporal_blend(empty, Some(empty)), empty);
+        let dark = [1e-6, 0.0, 0.0, 0.0];
+        let b = temporal_blend(dark, Some([2e-5, 0.0, 0.0, 0.0]));
+        assert!(b[0] > 1e-5);
     }
 }

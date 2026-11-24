@@ -48,11 +48,15 @@ use crate::compile::{
     switch_permutations, CompileOptions, CompiledGraph, ShaderDiagnostic, ShaderVariant,
 };
 use crate::decal::{DecalTable, Decals, DECAL_RECORD_BYTES};
+use crate::foliage::{
+    self, foliage_module, FoliageDraw, FoliagePass, FoliageStage, FoliageStageId,
+};
 use crate::graph::{MaterialDomain, MaterialGraph, NodeOp, ShadingModelId};
 use crate::library::{permutation_count, resolve_chain, ResolvedInstance};
 use crate::material::{
-    standard_particle_material, standard_terrain_material, standard_volume_material, DecalReceiver,
-    Material, MaterialInstance, ParticleLighting, MAX_INSTANCE_DEPTH,
+    standard_foliage_material, standard_particle_material, standard_terrain_material,
+    standard_volume_material, DecalReceiver, Material, MaterialInstance, ParticleLighting,
+    MAX_INSTANCE_DEPTH,
 };
 use crate::params::{
     BuiltinTexture, ParameterBlock, ParameterValue, SamplerAddress, SamplerFilter, SamplerValue,
@@ -66,9 +70,9 @@ use crate::post::PostDraw;
 use crate::pso::{write_payload, PsoManifest, PsoRecord};
 use crate::settings::MaterialSettings;
 use crate::shader::{
-    decal_pipeline, material_layout_desc, material_pipeline, particle_pipeline, post_pipeline,
-    resolve_pipeline, terrain_pipeline, ui_pipeline, volume_material_layout_desc, volume_pipeline,
-    MaterialPass, SceneLayouts, VertexPath,
+    decal_pipeline, foliage_pipeline, material_layout_desc, material_pipeline, particle_pipeline,
+    post_pipeline, resolve_pipeline, terrain_pipeline, ui_pipeline, volume_material_layout_desc,
+    volume_pipeline, MaterialPass, SceneLayouts, VertexPath,
 };
 use crate::shading::ShadingModelRegistry;
 use crate::terrain::{self, terrain_module, TerrainDraw, TerrainStage, TerrainStageId};
@@ -144,6 +148,9 @@ pub struct MaterialCounters {
     pub volume_stages: u32,
     /// [`VolumeDispatch`]es handed out with `fallback: true` since the last `begin_frame`.
     pub volume_fallback: u32,
+    pub foliage_stages: u32,
+    /// [`FoliageDraw`]s handed out with `fallback: true` since the last `begin_frame`.
+    pub foliage_fallback: u32,
     /// [`UiMaterialDraw`]s handed out since the last `begin_frame`.
     pub ui_drawn: u32,
     /// UI material draws refused since the last `begin_frame` because the pipeline for the
@@ -298,6 +305,8 @@ struct Module {
     ui: Vec<(Format, PipelineHandle)>,
     /// Volume domain: one compute pipeline per registered stage.
     volume: BTreeMap<VolumeStageId, StagePipe>,
+    /// Foliage domain: a G-buffer and a shadow pipeline per registered stage.
+    foliage: BTreeMap<(FoliageStageId, FoliagePass), StagePipe>,
 }
 
 impl Module {
@@ -314,6 +323,7 @@ impl Module {
             .chain(self.particle.values().map(|p| p.pipeline))
             .chain(self.terrain.values().map(|p| p.pipeline))
             .chain(self.volume.values().map(|p| p.pipeline))
+            .chain(self.foliage.values().map(|p| p.pipeline))
     }
 
     /// Locates a pipeline error in the module it came from: a particle stage's completed
@@ -325,6 +335,7 @@ impl Module {
             .values()
             .chain(self.terrain.values())
             .chain(self.volume.values())
+            .chain(self.foliage.values())
             .find(|p| cache.status(p.pipeline) == PipelineStatus::Failed)
             .map_or(&self.compiled.source_map, |p| &p.compiled.source_map);
         let mut diagnostic = source.locate(message);
@@ -410,6 +421,32 @@ struct ParticleFallback {
 struct TerrainStageEntry {
     stage: TerrainStage,
     standard: StagePipe,
+}
+
+/// A registered foliage stage and the `standard.foliage` pipelines compiled for it, G-buffer
+/// then shadow.
+struct FoliageStageEntry {
+    stage: FoliageStage,
+    standard: [StagePipe; 2],
+}
+
+/// The `standard.foliage` module every stage's standard pipelines share, and its group 3 with
+/// default parameters, made when first asked for.
+struct FoliageStandard {
+    compiled: Arc<CompiledGraph>,
+    layout: BindGroupLayout,
+    values: ParameterBlock,
+    group: Option<(Block, BindGroup)>,
+}
+
+/// The `standard.foliage` records for `stage`: `materials.fallback.foliage.<stage>` and
+/// `materials.fallback.foliage_shadow.<stage>`.
+pub(crate) fn foliage_standard_records(
+    standard: &CompiledGraph,
+    stage: &FoliageStage,
+    layouts: &SceneLayouts,
+) -> [PsoRecord; 2] {
+    FoliagePass::BOTH.map(|pass| foliage_pipeline("fallback", standard, stage, pass, layouts))
 }
 
 /// A registered volume stage and the `standard.volume` pipeline compiled for it.
@@ -656,6 +693,9 @@ pub struct MaterialRuntime {
     volume_stages: Vec<VolumeStageEntry>,
     volume_standard: Option<VolumeStandard>,
     volume_fallbacks: u32,
+    foliage_stages: Vec<FoliageStageEntry>,
+    foliage_standard: Option<FoliageStandard>,
+    foliage_fallbacks: u32,
     /// Particle and terrain bind groups to free at the next frame boundary: a caller may hold
     /// this frame's [`ParticleDraw`] or [`TerrainDraw`].
     released: Vec<(Block, BindGroup)>,
@@ -715,6 +755,9 @@ impl MaterialRuntime {
             volume_stages: Vec::new(),
             volume_standard: None,
             volume_fallbacks: 0,
+            foliage_stages: Vec::new(),
+            foliage_standard: None,
+            foliage_fallbacks: 0,
             released: Vec::new(),
             shading_models: ShadingModelRegistry::new(),
         };
@@ -1016,6 +1059,7 @@ impl MaterialRuntime {
             post: None,
             ui: Vec::new(),
             volume: BTreeMap::new(),
+            foliage: BTreeMap::new(),
         };
         let blocking = !self.settings.uber_fallback;
         match module.compiled.domain {
@@ -1050,6 +1094,12 @@ impl MaterialRuntime {
             MaterialDomain::Terrain => {
                 for index in 0..self.terrain_stages.len() {
                     self.add_terrain_pipe(material, &mut module, TerrainStageId(index as u32))?;
+                }
+                return Ok(module);
+            }
+            MaterialDomain::Foliage => {
+                for index in 0..self.foliage_stages.len() {
+                    self.add_foliage_pipes(material, &mut module, FoliageStageId(index as u32))?;
                 }
                 return Ok(module);
             }
@@ -1171,6 +1221,37 @@ impl MaterialRuntime {
         let blocking = !self.settings.uber_fallback;
         let pipeline = self.pso.get(&self.device, &self.store, &record, blocking)?;
         module.terrain.insert(id, StagePipe { compiled, pipeline });
+        Ok(())
+    }
+
+    /// Completes a foliage module for one stage and requests its two pipelines.
+    fn add_foliage_pipes(
+        &mut self,
+        material: &str,
+        module: &mut Module,
+        id: FoliageStageId,
+    ) -> Result<(), MaterialError> {
+        let Some(entry) = self.foliage_stages.get(id.0 as usize) else {
+            return Ok(());
+        };
+        let stage = entry.stage.clone();
+        let compiled = Arc::new(foliage::stage_compiled(&module.compiled, &stage));
+        self.store.add(&compiled);
+        let blocking = !self.settings.uber_fallback;
+        for pass in FoliagePass::BOTH {
+            if module.foliage.contains_key(&(id, pass)) {
+                continue;
+            }
+            let record = foliage_pipeline(material, &module.compiled, &stage, pass, &self.layouts);
+            let pipeline = self.pso.get(&self.device, &self.store, &record, blocking)?;
+            module.foliage.insert(
+                (id, pass),
+                StagePipe {
+                    compiled: compiled.clone(),
+                    pipeline,
+                },
+            );
+        }
         Ok(())
     }
 
@@ -1618,6 +1699,7 @@ impl MaterialRuntime {
             || (domain == MaterialDomain::Terrain && self.terrain_stages.is_empty())
             || (domain == MaterialDomain::Ui && self.ui_targets.is_empty())
             || (domain == MaterialDomain::Volume && self.volume_stages.is_empty())
+            || (domain == MaterialDomain::Foliage && self.foliage_stages.is_empty())
         {
             return Some(InstanceStatus::NoPass);
         }
@@ -1630,6 +1712,7 @@ impl MaterialRuntime {
                     .values()
                     .chain(module.terrain.values())
                     .chain(module.volume.values())
+                    .chain(module.foliage.values())
                     .map(|p| p.pipeline)
                     .chain(module.ui.iter().map(|(_, p)| *p))
                     .collect();
@@ -1841,6 +1924,7 @@ impl MaterialRuntime {
         self.particle_fallbacks = 0;
         self.terrain_fallbacks = 0;
         self.volume_fallbacks = 0;
+        self.foliage_fallbacks = 0;
         self.post_counts = [0; 2];
         self.ui_counts = [0; 2];
         if self.settings.hot_reload {
@@ -2702,6 +2786,211 @@ impl MaterialRuntime {
         Ok(group)
     }
 
+    // ---------- Foliage ----------
+
+    /// Registers a stage and compiles the `standard.foliage` pipelines (G-buffer and shadow)
+    /// for it, blocking. Starts compiling every Foliage-domain module's pipelines for the
+    /// stage. A standard pipeline that does not compile is an error with its diagnostics, and
+    /// the stage is not registered.
+    pub fn add_foliage_stage(
+        &mut self,
+        stage: FoliageStage,
+    ) -> Result<FoliageStageId, MaterialError> {
+        stage.check()?;
+        if self.foliage_stage(&stage.name).is_some() {
+            return Err(MaterialError::Format(format!(
+                "foliage stage {} is registered already",
+                stage.name
+            )));
+        }
+        if self.foliage_standard.is_none() {
+            let material = standard_foliage_material();
+            let compiled = material
+                .graph
+                .compile(&self.compile_options(&BTreeMap::new()))?;
+            self.store.add(&compiled);
+            let layout = self
+                .device
+                .create_bind_group_layout(&material_layout_desc(&compiled.layout))?;
+            self.foliage_standard = Some(FoliageStandard {
+                compiled: Arc::new(compiled),
+                layout,
+                values: ParameterBlock::defaults(&material.graph.parameters),
+                group: None,
+            });
+        }
+        let Some(base) = self.foliage_standard.as_ref().map(|f| f.compiled.clone()) else {
+            return Err(MaterialError::Unknown(crate::STANDARD_FOLIAGE.into()));
+        };
+        let compiled = Arc::new(foliage::stage_compiled(&base, &stage));
+        self.store.add(&compiled);
+        let records = foliage_standard_records(&base, &stage, &self.layouts);
+        let mut pipes = Vec::with_capacity(2);
+        for record in &records {
+            let pipeline = self.pso.get(&self.device, &self.store, record, true)?;
+            let cache = self.device.pipeline_cache();
+            if cache.status(pipeline) == PipelineStatus::Failed {
+                let message = cache
+                    .error(pipeline)
+                    .unwrap_or_else(|| "pipeline failed".into());
+                let mut diagnostic = compiled.source_map.locate(&message);
+                if diagnostic.line.is_none() {
+                    diagnostic.message = message;
+                }
+                return Err(MaterialError::from_diagnostics(vec![diagnostic]));
+            }
+            pipes.push(StagePipe {
+                compiled: compiled.clone(),
+                pipeline,
+            });
+        }
+        let Ok(standard) = <[StagePipe; 2]>::try_from(pipes) else {
+            return Err(MaterialError::Unknown(crate::STANDARD_FOLIAGE.into()));
+        };
+        let id = FoliageStageId(self.foliage_stages.len() as u32);
+        self.foliage_stages
+            .push(FoliageStageEntry { stage, standard });
+        // Every foliage module gets the stage's pipelines.
+        let slots: Vec<(String, BTreeMap<String, bool>)> = self
+            .materials
+            .iter()
+            .filter(|(_, m)| m.material.graph.domain == MaterialDomain::Foliage)
+            .flat_map(|(name, m)| m.slots.keys().map(move |k| (name.clone(), k.clone())))
+            .collect();
+        for (material, switches) in slots {
+            for pending in [false, true] {
+                let Some(mut module) = self
+                    .materials
+                    .get_mut(&material)
+                    .and_then(|m| m.slots.get_mut(&switches))
+                    .and_then(|s| {
+                        if pending {
+                            s.pending.take()
+                        } else {
+                            s.active.take()
+                        }
+                    })
+                else {
+                    continue;
+                };
+                let result = self.add_foliage_pipes(&material, &mut module, id);
+                if let Some(slot) = self
+                    .materials
+                    .get_mut(&material)
+                    .and_then(|m| m.slots.get_mut(&switches))
+                {
+                    if pending {
+                        slot.pending = Some(module);
+                    } else {
+                        slot.active = Some(module);
+                    }
+                }
+                result?;
+            }
+        }
+        Ok(id)
+    }
+
+    pub fn foliage_stage(&self, name: &str) -> Option<FoliageStageId> {
+        self.foliage_stages
+            .iter()
+            .position(|s| s.stage.name == name)
+            .map(|i| FoliageStageId(i as u32))
+    }
+
+    /// The pipeline and group 3 to draw foliage with `stage` in `pass` this frame, valid until
+    /// the next `begin_frame`. Call it every frame. `material` is a Foliage-domain instance's
+    /// `MaterialId`, or `None` for `standard.foliage` with its default parameters. While the
+    /// instance's own pipeline compiles, or when it failed, the draw is `standard.foliage` with
+    /// `fallback: true` (`mat.uber_fallback`), or `None`. `None` too for an id that names no
+    /// Foliage-domain instance.
+    pub fn foliage_draw(
+        &mut self,
+        material: Option<MaterialId>,
+        stage: FoliageStageId,
+        pass: FoliagePass,
+    ) -> Option<FoliageDraw> {
+        let index = usize::from(pass == FoliagePass::Shadow);
+        let standard = self.foliage_stages.get(stage.0 as usize)?.standard[index].pipeline;
+        let Some(material) = material else {
+            return Some(FoliageDraw {
+                pipeline: standard,
+                bind_group: self.foliage_standard_group().ok()?,
+                fallback: false,
+            });
+        };
+        let entry = self.instances.values().find(|i| i.id == Some(material))?;
+        let m = self.materials.get(&entry.material)?;
+        if m.material.graph.domain != MaterialDomain::Foliage {
+            return None;
+        }
+        if let Some(bound) = &entry.bound
+            && let Some(module) = self.instance_module(entry)
+            && module.serial == bound.serial
+            && let Some(pipe) = module.foliage.get(&(stage, pass))
+            && self.device.pipeline_cache().status(pipe.pipeline) == PipelineStatus::Ready
+        {
+            return Some(FoliageDraw {
+                pipeline: pipe.pipeline,
+                bind_group: bound.bind_group,
+                fallback: false,
+            });
+        }
+        if !self.settings.uber_fallback {
+            return None;
+        }
+        let bind_group = self.foliage_standard_group().ok()?;
+        self.foliage_fallbacks += 1;
+        Some(FoliageDraw {
+            pipeline: standard,
+            bind_group,
+            fallback: true,
+        })
+    }
+
+    /// `standard.foliage`'s group 3 with default parameters, made the first time it is asked
+    /// for.
+    fn foliage_standard_group(&mut self) -> Result<BindGroup, MaterialError> {
+        let Some(standard) = &self.foliage_standard else {
+            return Err(MaterialError::Unknown(crate::STANDARD_FOLIAGE.into()));
+        };
+        if let Some((_, group)) = standard.group {
+            return Ok(group);
+        }
+        let (compiled, layout, values) = (
+            standard.compiled.clone(),
+            standard.layout,
+            standard.values.clone(),
+        );
+        let debug = if self.settings.debug_bins {
+            DEBUG_BINS_FLAG
+        } else {
+            0
+        };
+        let bytes = self.block_bytes(MaterialId(0), 0, debug, &compiled, &values);
+        let size = bytes.len() as u64;
+        let block = self
+            .blocks
+            .alloc(size)
+            .ok_or(MaterialError::ParameterBufferFull(
+                self.settings.param_buffer_bytes(),
+            ))?;
+        self.device
+            .write_buffer(self.param_buffer, block.offset, &bytes)?;
+        let group = self.make_group(
+            "materials.fallback.foliage",
+            layout,
+            block,
+            size,
+            &compiled,
+            &values,
+        )?;
+        if let Some(standard) = &mut self.foliage_standard {
+            standard.group = Some((block, group));
+        }
+        Ok(group)
+    }
+
     /// Waits until no pipeline of the materials is compiling, then settles them as the frame
     /// boundary would. For tools and tests; the frame never waits.
     pub fn wait_idle(&mut self, timeout: Duration) {
@@ -2729,6 +3018,11 @@ impl MaterialRuntime {
         }
         for stage in &self.volume_stages {
             cache.wait(stage.standard.pipeline, timeout);
+        }
+        for stage in &self.foliage_stages {
+            for pipe in &stage.standard {
+                cache.wait(pipe.pipeline, timeout);
+            }
         }
         self.settle_pending();
         self.settle_resolve();
@@ -2990,7 +3284,8 @@ impl MaterialRuntime {
                     MaterialDomain::Particle
                     | MaterialDomain::Terrain
                     | MaterialDomain::Ui
-                    | MaterialDomain::Volume => Some(None),
+                    | MaterialDomain::Volume
+                    | MaterialDomain::Foliage => Some(None),
                     _ => m.pipes.get(&entry.two_sided).map(|p| Some(*p)),
                 }?;
                 let back = m.back.filter(|_| entry.two_sided);
@@ -3390,6 +3685,11 @@ impl MaterialRuntime {
             .collect();
         let volume_stages: Vec<VolumeStage> =
             self.volume_stages.iter().map(|s| s.stage.clone()).collect();
+        let foliage_stages: Vec<FoliageStage> = self
+            .foliage_stages
+            .iter()
+            .map(|s| s.stage.clone())
+            .collect();
         manifest_for(
             &self.settings,
             &self.includes,
@@ -3399,6 +3699,7 @@ impl MaterialRuntime {
             &stages,
             &terrain_stages,
             &volume_stages,
+            &foliage_stages,
             &self.ui_targets,
             materials,
             &mut self.store,
@@ -3443,6 +3744,8 @@ impl MaterialRuntime {
             terrain_fallback: self.terrain_fallbacks,
             volume_stages: self.volume_stages.len() as u32,
             volume_fallback: self.volume_fallbacks,
+            foliage_stages: self.foliage_stages.len() as u32,
+            foliage_fallback: self.foliage_fallbacks,
             post_drawn: self.post_counts[0],
             post_pending: self.post_counts[1],
             ui_targets: self.ui_targets.len() as u32,
@@ -3478,6 +3781,7 @@ pub struct PsoCook {
     stages: Vec<ParticleVertexStage>,
     terrain_stages: Vec<TerrainStage>,
     volume_stages: Vec<VolumeStage>,
+    foliage_stages: Vec<FoliageStage>,
     ui_targets: Vec<Format>,
     /// The shading models the runtime registers, which graphs may name.
     shading_models: BTreeSet<ShadingModelId>,
@@ -3565,6 +3869,20 @@ impl PsoCook {
         Ok(())
     }
 
+    /// A foliage stage the runtime registers: its foliage records (G-buffer and shadow) and its
+    /// `standard.foliage` pipelines are cooked.
+    pub fn add_foliage_stage(&mut self, stage: FoliageStage) -> Result<(), MaterialError> {
+        stage.check()?;
+        if self.foliage_stages.iter().any(|s| s.name == stage.name) {
+            return Err(MaterialError::Format(format!(
+                "foliage stage {} is registered already",
+                stage.name
+            )));
+        }
+        self.foliage_stages.push(stage);
+        Ok(())
+    }
+
     /// A UI target format the runtime registers ([`MaterialRuntime::add_ui_target`]): every Ui
     /// material is cooked for it. Registering a format again does nothing.
     pub fn add_ui_target(&mut self, format: Format) -> Result<(), MaterialError> {
@@ -3623,6 +3941,7 @@ impl PsoCook {
             &self.stages,
             &self.terrain_stages,
             &self.volume_stages,
+            &self.foliage_stages,
             &self.ui_targets,
             materials,
             &mut store,
@@ -3756,6 +4075,7 @@ fn manifest_for<'a>(
     stages: &[ParticleVertexStage],
     terrain_stages: &[TerrainStage],
     volume_stages: &[VolumeStage],
+    foliage_stages: &[FoliageStage],
     ui_targets: &[Format],
     materials: impl IntoIterator<Item = (&'a Material, BTreeSet<bool>)>,
     store: &mut ShaderStore,
@@ -3784,6 +4104,9 @@ fn manifest_for<'a>(
             MaterialDomain::PostProcess => post += count,
             MaterialDomain::Ui => ui += count * ui_targets.len() as u32,
             MaterialDomain::Volume => volume += count * volume_stages.len() as u32,
+            // A G-buffer surface: against the Surface budget, as translucent modules are. Each
+            // stage has two pipelines of the one module.
+            MaterialDomain::Foliage => surface += count * foliage_stages.len() as u32,
             _ => surface += count,
         }
         for switches in permutations {
@@ -3841,6 +4164,22 @@ fn manifest_for<'a>(
                         let (text, hash) = terrain_module(&compiled, stage);
                         store.add_text(hash, &text);
                         manifest.add(terrain_pipeline(&material.name, &compiled, stage, layouts));
+                    }
+                    continue;
+                }
+                MaterialDomain::Foliage => {
+                    for stage in foliage_stages {
+                        let (text, hash) = foliage_module(&compiled, stage);
+                        store.add_text(hash, &text);
+                        for pass in FoliagePass::BOTH {
+                            manifest.add(foliage_pipeline(
+                                &material.name,
+                                &compiled,
+                                stage,
+                                pass,
+                                layouts,
+                            ));
+                        }
                     }
                     continue;
                 }
@@ -3917,6 +4256,22 @@ fn manifest_for<'a>(
             let (text, hash) = volume_module(&standard, stage);
             store.add_text(hash, &text);
             manifest.add(volume_standard_record(&standard, stage, layouts));
+        }
+    }
+    if !foliage_stages.is_empty() {
+        let standard = standard_foliage_material().graph.compile(&compile_options(
+            settings,
+            includes,
+            shading_models,
+            &BTreeMap::new(),
+        ))?;
+        store.add(&standard);
+        for stage in foliage_stages {
+            let (text, hash) = foliage_module(&standard, stage);
+            store.add_text(hash, &text);
+            for record in foliage_standard_records(&standard, stage, layouts) {
+                manifest.add(record);
+            }
         }
     }
     for (module, count, budget) in [
@@ -4284,6 +4639,96 @@ mod tests {
                 assert_eq!(layouts[2].label, "unit.inputs");
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    fn foliage_stage(name: &str) -> FoliageStage {
+        FoliageStage {
+            name: name.into(),
+            wgsl: "@vertex fn vs_unit() -> FoliageVarying { var o: FoliageVarying; return o; }\n\
+                   @vertex fn vs_unit_shadow() -> FoliageVarying { var o: FoliageVarying; return o; }"
+                .into(),
+            vertex_entry: "vs_unit".into(),
+            shadow_vertex_entry: Some("vs_unit_shadow".into()),
+            layout: euc_rhi::BindGroupLayoutDesc::new("unit.data", Vec::new()),
+            inputs_layout: euc_rhi::BindGroupLayoutDesc::new("unit.inputs", Vec::new()),
+            topology: euc_rhi::PrimitiveTopology::TriangleList,
+            vertex_buffers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn foliage_permutations_count_twice_a_stage_against_the_surface_budget() {
+        let cook = |stages: &[&str], materials: usize| {
+            let mut cook = PsoCook::new(MaterialSettings {
+                surface_permutation_budget: 8,
+                ..MaterialSettings::default()
+            });
+            for i in 0..materials {
+                cook.add_material(switched(&format!("f{i}"), MaterialDomain::Foliage, 2))
+                    .unwrap();
+            }
+            for stage in stages {
+                cook.add_foliage_stage(foliage_stage(stage)).unwrap();
+            }
+            cook
+        };
+        let fits = cook(&["a"], 2).manifest().unwrap();
+        let labels: Vec<&str> = fits.records.iter().map(|r| r.label.as_str()).collect();
+        // Two materials of three modules, each with a G-buffer and a shadow pipeline, then the
+        // standard material's two.
+        assert_eq!(labels.len(), 2 * 3 * 2 + 2, "{labels:?}");
+        for label in ["materials.f0.foliage.a", "materials.f0.foliage_shadow.a"] {
+            assert_eq!(labels.iter().filter(|l| **l == label).count(), 3, "{label}");
+        }
+        assert_eq!(
+            labels[labels.len() - 2..],
+            [
+                "materials.fallback.foliage.a",
+                "materials.fallback.foliage_shadow.a"
+            ]
+        );
+        assert_eq!(
+            budget_error(&cook(&["a", "b"], 2)),
+            ("the Surface domain".into(), 16, 8)
+        );
+        assert!(cook(&[], 3).manifest().unwrap().records.is_empty());
+        let mut twice = cook(&["a"], 0);
+        assert!(twice.add_foliage_stage(foliage_stage("a")).is_err());
+        // The pipelines: the stage's entries over the G-buffer or depth alone, no culling,
+        // groups 0 to 3.
+        for (record, entry, fragment, targets) in [
+            (&fits.records[0], "vs_unit", crate::FS_FOLIAGE, 5),
+            (
+                &fits.records[1],
+                "vs_unit_shadow",
+                crate::FS_FOLIAGE_DEPTH,
+                0,
+            ),
+        ] {
+            match &record.spec {
+                crate::PipelineSpec::Graphics {
+                    vertex,
+                    fragment: Some(fs),
+                    raster,
+                    color_targets,
+                    layouts,
+                    depth: Some(depth),
+                    ..
+                } => {
+                    assert_eq!(
+                        (vertex.entry.as_str(), fs.entry.as_str()),
+                        (entry, fragment)
+                    );
+                    assert_eq!(color_targets.len(), targets);
+                    assert_eq!(raster.cull, euc_rhi::CullMode::None);
+                    assert!(depth.write);
+                    assert_eq!(layouts.len(), 4);
+                    assert_eq!(layouts[1].label, "unit.data");
+                    assert_eq!(layouts[2].label, "unit.inputs");
+                }
+                other => panic!("{other:?}"),
+            }
         }
     }
 
