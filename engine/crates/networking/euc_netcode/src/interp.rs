@@ -232,6 +232,29 @@ pub struct InterpolationBuffer<T> {
     pub(crate) primed: bool,
     /// The pose the sampler last drew the entity at.
     pub(crate) drawn: Option<(WorldPos, Quat)>,
+    /// The last frame's sampled pose, blend included, whether it ran on past the newest state,
+    /// and the newest tick it had (NETC-46).
+    last: Option<LastSample>,
+    /// The extrapolation error being blended out since data resumed (NETC-46).
+    blend: Option<ExtrapolationBlend>,
+}
+
+/// Data resumes after extrapolation: the error between where the entity ran on to and where the
+/// new data puts it is blended out over this long (NETC-46).
+pub const EXTRAPOLATION_BLEND_S: f64 = 0.15;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LastSample {
+    pose: (WorldPos, Quat),
+    ran_on: bool,
+    newest: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ExtrapolationBlend {
+    translation: Vec3,
+    rotation: Quat,
+    from_tick: f64,
 }
 
 impl<T: Send + Sync + 'static> Component for InterpolationBuffer<T> {}
@@ -244,6 +267,8 @@ impl<T: Interpolated> InterpolationBuffer<T> {
             tick_s: 1.0 / f64::from(tick_hz.max(1)),
             primed: false,
             drawn: None,
+            last: None,
+            blend: None,
         }
     }
 
@@ -325,6 +350,63 @@ impl<T: Interpolated> InterpolationBuffer<T> {
         )))
     }
 
+    /// `pose` sampled at `render_tick`, with what is left of an extrapolation error blended
+    /// out on top (NETC-46). Read-only: for a press view.
+    pub(crate) fn blended_at(&self, render_tick: f64, pose: (WorldPos, Quat)) -> (WorldPos, Quat) {
+        let Some(b) = self.blend else {
+            return pose;
+        };
+        let span = EXTRAPOLATION_BLEND_S / self.tick_s;
+        let left = (1.0 - (render_tick - b.from_tick) / span).clamp(0.0, 1.0) as f32;
+        if left <= 0.0 {
+            return pose;
+        }
+        let t = b.translation * left;
+        (
+            WorldPos(DVec3::new(
+                pose.0 .0.x + f64::from(t.x),
+                pose.0 .0.y + f64::from(t.y),
+                pose.0 .0.z + f64::from(t.z),
+            )),
+            compose(slerp(Quat::IDENTITY, b.rotation, left), pose.1),
+        )
+    }
+
+    /// Draws `pose`, sampled at `render_tick` (`ran_on` past the newest state), blending out
+    /// the error when new data arrives after the entity ran on (NETC-46): the gap between the
+    /// last frame's pose and this one becomes an offset that falls to nothing over
+    /// [`EXTRAPOLATION_BLEND_S`]. Returns the pose to draw and whether a blend began.
+    pub(crate) fn blend_pose(
+        &mut self,
+        render_tick: f64,
+        pose: (WorldPos, Quat),
+        ran_on: bool,
+    ) -> ((WorldPos, Quat), bool) {
+        let newest = self.newest_tick().unwrap_or(0);
+        let mut began = false;
+        if let Some(last) = self.last
+            && last.ran_on
+            && newest > last.newest
+        {
+            self.blend = Some(ExtrapolationBlend {
+                translation: delta(last.pose.0, pose.0),
+                rotation: compose(last.pose.1, pose.1.inverse()),
+                from_tick: render_tick,
+            });
+            began = true;
+        }
+        let shown = self.blended_at(render_tick, pose);
+        if shown == pose {
+            self.blend = None;
+        }
+        self.last = Some(LastSample {
+            pose: shown,
+            ran_on,
+            newest,
+        });
+        (shown, began)
+    }
+
     /// Whether render time `server_tick` has run past the newest state.
     pub fn starved(&self, server_tick: f64) -> bool {
         self.states
@@ -352,8 +434,38 @@ pub struct InterpolationConfig {
     pub delay_min_ms: f32,
     /// `netcode.interp_delay_max_ms`.
     pub delay_max_ms: f32,
-    /// `netcode.extrapolate_cap_ms.pawn`: how far past the newest state an entity runs on.
+    /// `netcode.extrapolate_cap_ms.pawn`: how far past the newest state an entity of
+    /// [`InterpClass::Pawn`] runs on.
     pub extrapolate_cap_ms: f32,
+    /// `netcode.extrapolate_cap_ms.vehicle`: the same for [`InterpClass::Vehicle`] (NETC-46).
+    pub extrapolate_cap_vehicle_ms: f32,
+}
+
+/// Which extrapolation cap an interpolated type runs on past its newest state (NETC-46): a
+/// character's (`netcode.extrapolate_cap_ms.pawn`, the default) or a vehicle's or aircraft's
+/// (`netcode.extrapolate_cap_ms.vehicle`). Set by [`crate::Prediction::interpolation_class`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InterpClass {
+    #[default]
+    Pawn,
+    Vehicle,
+}
+
+/// Each class's extrapolation cap, in seconds, for one frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ExtrapolationCaps {
+    pub pawn_s: f32,
+    pub vehicle_s: f32,
+}
+
+impl ExtrapolationCaps {
+    pub fn for_class(&self, class: InterpClass) -> f32 {
+        match class {
+            InterpClass::Pawn => self.pawn_s,
+            InterpClass::Vehicle => self.vehicle_s,
+        }
+    }
 }
 
 impl Default for InterpolationConfig {
@@ -363,6 +475,7 @@ impl Default for InterpolationConfig {
             delay_min_ms: 16.0,
             delay_max_ms: 100.0,
             extrapolate_cap_ms: 100.0,
+            extrapolate_cap_vehicle_ms: 250.0,
         }
     }
 }
@@ -383,6 +496,8 @@ pub struct InterpolationStats {
     pub held: u64,
     /// Of those, samples past the newest state by more than the cap: held at the cap.
     pub capped: u64,
+    /// Times data resumed after an entity ran on and the error began to blend out (NETC-46).
+    pub blend_outs: u64,
 }
 
 impl InterpolationStats {
@@ -405,6 +520,7 @@ pub(crate) struct SampleFrame {
     pub extrapolated: u64,
     pub held: u64,
     pub capped: u64,
+    pub blend_outs: u64,
 }
 
 /// Arrival smoothing: the server-time offset follows each sample by this much.
@@ -568,8 +684,28 @@ impl InterpolationClock {
         (self.interval_s * 1000.0) as f32
     }
 
+    /// A pawn's extrapolation cap, in seconds.
     pub fn extrapolate_cap_s(&self) -> f32 {
         self.config.extrapolate_cap_ms.max(0.0) / 1000.0
+    }
+
+    /// Every class's extrapolation cap (NETC-46).
+    pub fn extrapolate_caps(&self) -> ExtrapolationCaps {
+        ExtrapolationCaps {
+            pawn_s: self.extrapolate_cap_s(),
+            vehicle_s: self.config.extrapolate_cap_vehicle_ms.max(0.0) / 1000.0,
+        }
+    }
+
+    /// Takes new delay bounds and caps from the settings (NETC-46, read live). The tick rate
+    /// stays; the delay moves into the new bounds now and render time never goes back.
+    pub fn set_config(&mut self, config: InterpolationConfig) {
+        self.config = InterpolationConfig {
+            tick_hz: self.config.tick_hz,
+            ..config
+        };
+        let (lo, hi) = self.bounds_s();
+        self.delay_s = self.delay_s.clamp(lo, hi);
     }
 
     pub fn stats(&self) -> InterpolationStats {
@@ -586,6 +722,7 @@ impl InterpolationClock {
         self.stats.extrapolated += frame.extrapolated;
         self.stats.held += frame.held;
         self.stats.capped += frame.capped;
+        self.stats.blend_outs += frame.blend_outs;
     }
 }
 
@@ -595,7 +732,7 @@ pub(crate) trait Sampler: Send + Sync {
         &mut self,
         world: &mut World,
         render_tick: f64,
-        cap_s: f32,
+        caps: ExtrapolationCaps,
         smoothing: &SmoothingConfig,
         frame: &mut SampleFrame,
     );
@@ -607,9 +744,12 @@ pub(crate) trait Sampler: Send + Sync {
         &mut self,
         world: &World,
         render_tick: f64,
-        cap_s: f32,
+        caps: ExtrapolationCaps,
         out: &mut Vec<(Entity, VisualOffset)>,
     );
+
+    /// Sets the type's extrapolation class (NETC-46).
+    fn set_class(&mut self, class: InterpClass);
 }
 
 type PressQuery<T> = QueryState<
@@ -674,6 +814,8 @@ pub(crate) struct TypedSampler<T: Component> {
     handed: Vec<Entity>,
     /// Sampled values of a type without a pose, for [`Drawn`], reused.
     values: Vec<(Entity, T)>,
+    /// Its extrapolation class (NETC-46).
+    class: InterpClass,
     _t: PhantomData<fn() -> T>,
 }
 
@@ -688,6 +830,7 @@ impl<T: Component> TypedSampler<T> {
             nets: Vec::new(),
             handed: Vec::new(),
             values: Vec::new(),
+            class: InterpClass::Pawn,
             _t: PhantomData,
         }
     }
@@ -698,10 +841,11 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         &mut self,
         world: &mut World,
         render_tick: f64,
-        cap_s: f32,
+        caps: ExtrapolationCaps,
         smoothing: &SmoothingConfig,
         frame: &mut SampleFrame,
     ) {
+        let cap_s = caps.for_class(self.class);
         // Entities the client predicts now: their buffer goes, and their drawn pose eases from
         // the interpolated one through the smoothing offset.
         self.left.clear();
@@ -732,9 +876,11 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
             };
             frame.samples += 1;
             let pose = sampled.value().pose();
+            let mut ran_on = false;
             if let Sampled::Extrapolated { age_s, .. } = &sampled {
                 // Run on from the newest state, or held there (a still entity).
                 let moved = pose != buffer.newest().and_then(Interpolated::pose);
+                ran_on = moved;
                 frame.extrapolated += u64::from(moved);
                 frame.held += u64::from(!moved);
                 frame.capped += u64::from(*age_s > cap_s);
@@ -747,6 +893,8 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
             let Some(wt) = wt else {
                 continue;
             };
+            let (pose, began) = buffer.blend_pose(render_tick, pose, ran_on);
+            frame.blend_outs += u64::from(began);
             // The first draw of an entity the client stopped predicting keeps it where it was
             // last drawn, and the difference eases out like a correction.
             let mut net = net;
@@ -809,9 +957,10 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         &mut self,
         world: &World,
         render_tick: f64,
-        cap_s: f32,
+        caps: ExtrapolationCaps,
         out: &mut Vec<(Entity, VisualOffset)>,
     ) {
+        let cap_s = caps.for_class(self.class);
         let press = self.press.get_or_insert_with(|| QueryState::new(world));
         for (e, buffer, wt, net) in press.iter(world) {
             let Some(pose) = buffer
@@ -820,8 +969,13 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
             else {
                 continue;
             };
+            let pose = buffer.blended_at(render_tick, pose);
             out.push((e, remote_offset(wt, pose, net)));
         }
+    }
+
+    fn set_class(&mut self, class: InterpClass) {
+        self.class = class;
     }
 }
 

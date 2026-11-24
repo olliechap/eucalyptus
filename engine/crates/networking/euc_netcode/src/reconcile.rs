@@ -497,7 +497,7 @@ impl PredictionClient {
             return;
         };
         clock.advance(frame_dt_s);
-        let (Some(render_tick), cap_s) = (clock.render_tick(), clock.extrapolate_cap_s()) else {
+        let (Some(render_tick), caps) = (clock.render_tick(), clock.extrapolate_caps()) else {
             return;
         };
         // What a press handled before the next `Extract` sees (NETC-18).
@@ -509,7 +509,7 @@ impl PredictionClient {
             sampler.run(
                 world,
                 render_tick,
-                cap_s,
+                caps,
                 &self.config.smoothing,
                 &mut frame,
             );
@@ -529,15 +529,15 @@ impl PredictionClient {
     /// Allocates nothing once warm.
     pub fn begin_press_view(&mut self, world: &mut World, render_tick: f64) {
         self.end_press_view(world);
-        let Some(cap_s) = world
+        let Some(caps) = world
             .resource::<InterpolationClock>()
-            .map(InterpolationClock::extrapolate_cap_s)
+            .map(InterpolationClock::extrapolate_caps)
         else {
             return;
         };
         self.press_scratch.clear();
         for (_, sampler) in &mut self.prediction.samplers {
-            sampler.offsets_at(world, render_tick, cap_s, &mut self.press_scratch);
+            sampler.offsets_at(world, render_tick, caps, &mut self.press_scratch);
         }
         for &(e, offset) in &self.press_scratch {
             if let Some(v) = world.get_mut::<VisualOffset>(e) {

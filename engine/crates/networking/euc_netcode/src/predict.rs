@@ -19,7 +19,7 @@ use euc_transport::ConnectionId;
 use crate::capture::{name_hash, ListWriter, NO_NET_ID};
 use crate::claim::{FrameClaims, ShotClaim};
 use crate::interp::{
-    Drawn, Interpolated, InterpolationBuffer, InterpolationClock, Sampler, TypedSampler,
+    Drawn, InterpClass, Interpolated, InterpolationBuffer, InterpolationClock, Sampler, TypedSampler,
 };
 use crate::lagcomp::ShotView;
 
@@ -781,6 +781,16 @@ impl Prediction {
             self.samplers
                 .push((T::NAME, Box::new(TypedSampler::<T>::new())));
         }
+    }
+
+    /// Sets an interpolated type's extrapolation class (NETC-46): which
+    /// `netcode.extrapolate_cap_ms` cap it runs on past its newest state. [`InterpClass::Pawn`]
+    /// until set. Does nothing for a type not interpolated.
+    pub fn interpolation_class<T: Interpolated>(&mut self, class: InterpClass) -> &mut Self {
+        if let Some((_, sampler)) = self.samplers.iter_mut().find(|s| s.0 == T::NAME) {
+            sampler.set_class(class);
+        }
+        self
     }
 
     /// Whether `T` is interpolated, predicted or not.

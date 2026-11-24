@@ -149,7 +149,13 @@ where
 }
 
 /// Settings keys netcode reads, from `prediction-lag-compensation.settings.ron`.
-pub const SETTING_KEYS: [&str; 1] = ["netcode.capture_seconds"];
+pub const SETTING_KEYS: [&str; 5] = [
+    "netcode.capture_seconds",
+    "netcode.interp_delay_min_ms",
+    "netcode.interp_delay_max_ms",
+    "netcode.extrapolate_cap_ms.pawn",
+    "netcode.extrapolate_cap_ms.vehicle",
+];
 
 /// The resolved netcode settings both plugins take. [`Self::apply_settings`] reads the live ones
 /// ([`SETTING_KEYS`]); the rest are set by the caller.
@@ -203,6 +209,30 @@ impl NetcodeConfig {
             .filter(|v| v.is_finite())
         {
             self.capture_seconds = v.clamp(0.0, f64::from(MAX_CAPTURE_SECONDS)) as u16;
+        }
+        // Interpolation (NETC-46), within each setting's declared range.
+        let ms = |key: &str, lo: f64, hi: f64| {
+            values
+                .get(key)
+                .and_then(SettingValue::as_f64)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(lo, hi) as f32)
+        };
+        let i = &mut self.interpolation;
+        if let Some(v) = ms("netcode.interp_delay_min_ms", 0.0, 100.0) {
+            i.delay_min_ms = v;
+        }
+        if let Some(v) = ms("netcode.interp_delay_max_ms", 16.0, 250.0) {
+            i.delay_max_ms = v;
+        }
+        // The catalogue's rule keeps the floor at most the ceiling; a ceiling below it is
+        // raised to it here too.
+        i.delay_max_ms = i.delay_max_ms.max(i.delay_min_ms);
+        if let Some(v) = ms("netcode.extrapolate_cap_ms.pawn", 0.0, 500.0) {
+            i.extrapolate_cap_ms = v;
+        }
+        if let Some(v) = ms("netcode.extrapolate_cap_ms.vehicle", 0.0, 1000.0) {
+            i.extrapolate_cap_vehicle_ms = v;
         }
     }
 
@@ -910,16 +940,27 @@ impl NetcodeClient {
     }
 
     /// Applies the live settings ([`SETTING_KEYS`]): a new `netcode.capture_seconds`
-    /// reallocates the capture ring once, now, and drops what it held. Returns whether it did.
+    /// reallocates the capture ring once, now, and drops what it held, and returns whether it
+    /// did; the interpolation delay bounds and extrapolation caps go to the world's
+    /// [`InterpolationClock`] (NETC-46).
     pub fn apply_settings(&self, values: &Resolved) -> bool {
         let Some(mut st) = lock(&self.state, "netcode") else {
             return false;
         };
+        let interpolation = lock(&self.world, "world")
+            .and_then(|w| w.resource::<InterpolationClock>().map(|c| *c.config()))
+            .unwrap_or_default();
         let mut config = NetcodeConfig {
             capture_seconds: st.capture.seconds(),
+            interpolation,
             ..NetcodeConfig::default()
         };
         config.apply_settings(values);
+        if let Some(mut world) = lock(&self.world, "world")
+            && let Some(clock) = world.resource_mut::<InterpolationClock>()
+        {
+            clock.set_config(config.interpolation);
+        }
         st.capture.set_seconds(config.capture_seconds)
     }
 

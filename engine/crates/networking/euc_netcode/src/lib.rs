@@ -300,7 +300,7 @@ pub use input::{
     MAX_VIEW_LAG, VIEW_LAG_STEPS_PER_TICK,
 };
 pub use interp::{
-    drawn_or, hermite, lerp_angle, lerp_phase, Blend, Drawn, Interpolated, InterpolatedPose,
+    drawn_or, hermite, ExtrapolationCaps, InterpClass, lerp_angle, lerp_phase, Blend, Drawn, Interpolated, InterpolatedPose,
     InterpolationBuffer, InterpolationClock, InterpolationConfig, InterpolationStats, Sampled,
     INTERPOLATION_STATES,
 };
