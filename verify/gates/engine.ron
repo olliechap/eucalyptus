@@ -82,7 +82,9 @@
     ),
     // Benchmarks are ignored tests named bench_* that record samples through
     // euc_verify_harness::bench; the runner judges them against verify/baselines/ (hard limit,
-    // then Mann-Whitney against main's samples). Optimised builds, so nightly only.
+    // then Mann-Whitney against main's samples). Optimised builds, so nightly only. One test at
+    // a time (VER-26, approved by qa-lead 2026-11-24): no bench shares its wall time with
+    // another, including one that times itself without the harness.
     (
         id: "gate.perf",
         kind: Perf,
@@ -91,7 +93,22 @@
         owner: "qa-lead",
         timeout_s: 3600,
         flake_policy: (retries: Some(0)),
-        run: Cargo(["test", "--release", "{crates}", "--", "--ignored", "bench_"]),
+        run: Cargo(["test", "--release", "{crates}", "--", "--ignored", "--test-threads=1", "bench_"]),
+    ),
+    // Added in BEH-21, approved by qa-lead (2026-11-24). The ten-minute combat bot soak: 36,000
+    // ticks of the arena with its bots, judged by check_soak: no bot still for 600 ticks while
+    // asked to move, at most two shooters at once on Normal, and every bot fires and walks 20 m.
+    // The test is #[ignore]d, so cargo test skips it. Measured on 2026-11-24: a release build
+    // takes about 2 minutes and the test body 6.4 s, well inside timeout_s.
+    (
+        id: "gate.bot_soak",
+        kind: Soak,
+        scope: (crates: ["euc_gameplay_weapons", "euc_behavior", "euc_gameplay", "euc_physics", "euc_animation"]),
+        triggers: [Nightly, Release],
+        owner: "qa-lead",
+        timeout_s: 1800,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["test", "--release", "-p", "euc_gameplay_weapons", "--test", "arena", "--", "--ignored", "bot_soak_ten_minutes", "--exact"]),
     ),
     // Added in APIPE-03, approved in the protected-file review (2026-10-23). The importer mutation
     // runs at full length: every importer over 50,000 mutated inputs (FBX over 2,000) with fixed

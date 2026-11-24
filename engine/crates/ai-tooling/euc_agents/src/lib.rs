@@ -72,7 +72,9 @@ pub use plan_review::{
     accept_plan, edit_plan, plan_view, AcceptError, PlanEdgeView, PlanEdit, PlanNode, PlanRules,
     PlanView,
 };
-pub use provenance::{read_trailers, CommitProvenance, TaskRef, TaskTrailers, TRAILER_KEYS};
+pub use provenance::{
+    read_trailers, CommitProvenance, TaskRef, TaskTrailers, MISPLACED, TRAILER_KEYS,
+};
 pub use tasks::{
     Check, CheckOutcome, FileDecision, Priority, Risk, Task, TaskChange, TaskKind, TaskMeta,
     TaskNote, TaskRun, TaskState, TaskStore,

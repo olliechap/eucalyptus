@@ -966,6 +966,7 @@ Roadmap: P1 — · P2 S · P3 **v1** combat bots · P4 ↑ · P5 v2 perception, 
 - Position queries' path cost runs navigation's bounded query and spends its expansions from the evaluation budget (BEH-18, done).
 - The `ai_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (BEH-19, done).
 - A brain's transition log keeps its 16 latest changes (BEH-22, review).
+- The ten-minute bot soak runs in the nightly and release gate `gate.bot_soak` (BEH-21, review; gate approved by qa-lead 2026-11-24).
 
 **To do**
 - **P3 (v1):** a faster perceive, the studio's debugger panel, brains that request paths.
@@ -1295,6 +1296,7 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - `tasks_get` returns a task's review links, from its assets (read without writing) and verification's golden store (AGENT-14, done).
 - A task's `game` is one plain folder name, refused otherwise at creation and update, and approvals never reach a folder whose real path leaves `engine/games/` (AGENT-19, done).
 - approval gates cover `#[path]` and `include!` targets and the gate map, cap parsing, fail closed on a half-removed workspace, and check a diff digest at done (AGENT-18, review).
+- `xtask provenance verify` reports a `Task:`/`Harness:`/`Gates:` block above the message's last paragraph as misplaced, and the agent guidance puts trailers in the last paragraph (AGENT-17, review).
 
 **To do**
 - **P1 debt (v1 contents):** the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review (the studio's).
@@ -1379,6 +1381,8 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 - `xtask hot-build -p <plugin>` builds a plugin crate's library in the dev profile, copies it under a name of its own in `target/hot/` and reports the build fingerprint read back out of it; `xtask check-hot-reload` lints plugin crates for statics, thread-locals and `'static` borrows; `xtask codegen` and `xtask schema` run the codegen steps in order and name the crate and spec of any tool not built yet (BUILD-09, done).
 - a changed `Cargo.toml` selects xtask under `--affected`, and the manifest cross-check runs offline (BUILD-23, review).
 - a peer edge across two layers is refused by the layer map and the layer check alike (BUILD-25, review).
+- `xtask check-deps`' content check refuses game content by its shapes, with no titles: a non-`euc_` crate under `engine/crates`, game folders and `game.ron`, content `engine/content/manifest.ron` does not list with its origin, and binary assets outside the content folders that `engine/asset-allowlist.ron` does not allow (BUILD-26, review).
+- `xtask ci` tests the debug-sensitive crates with the profiles' own debug info in a target directory it deletes afterwards, and its report names the main run's debug setting (BUILD-20, review).
 
 **To do**
 - **P1 debt:** the layer map checked against `cargo metadata`; the editor, console and cook-worker profiles; the build-time baseline; the schema, cvar and bindgen tools the codegen driver runs; advisories and `cargo-vet`; forge hook; agent surface.

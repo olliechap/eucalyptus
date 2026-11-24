@@ -6646,6 +6646,8 @@ dependencies = [
  "prost-build",
  "prost-types",
  "protox",
+ "ron",
+ "serde",
  "serde_json",
  "tonic-prost-build",
 ]
