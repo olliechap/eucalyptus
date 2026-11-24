@@ -14,7 +14,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use web_time::Instant;
 
 use crate::command::{ComputePassDesc, PassTimestamps};
 use crate::device::{Device, Readback};

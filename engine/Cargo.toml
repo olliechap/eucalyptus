@@ -260,6 +260,12 @@ gilrs = "0.11"
 # sensor subsystems only, never a system SDL. Only euc_platform depends on it; Cargo.lock pins the
 # SDL source.
 sdl3-sys = { version = "0.7.2", default-features = false, features = ["build-from-source-static", "no-default-subsystems", "sdl-joystick", "sdl-hidapi", "sdl-sensor", "sdl-unix-console-build"] }
+# The browser build (wasm32-unknown-unknown, PLAT-24): a clock that works there (`web-time`, std's
+# own on native) and the page's storage, canvas and console (`wasm-bindgen`, `web-sys`). All MIT OR
+# Apache-2.0, and all already in the lock through winit and wgpu.
+web-time = "1.1"
+wasm-bindgen = "0.2.100"
+web-sys = "0.3"
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 swash = "0.2"
 # The pixel canvas's built-in debug font (MIT; glyph data public domain; REND-22). Only euc_renderer

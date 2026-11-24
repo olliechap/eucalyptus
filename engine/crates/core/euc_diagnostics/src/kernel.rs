@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use web_time::Instant;
 
 use euc_kernel::{JobStats, LatencyMarkers, ProfilerHooks, TaskPriority, LATENCY_SPANS};
 

@@ -25,7 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use euc_asset_db::AssetId;
 use euc_kernel::{JobDesc, JobMode, JobSystem, TaskPriority};
@@ -533,7 +534,14 @@ impl Io {
             stats: Counters::default(),
             jobs: RwLock::new(None),
         });
-        let threads = (0..config.threads.max(1))
+        // A browser build (wasm32) has no threads to read on, and no files: its reads stay queued,
+        // so a browser game ships its content in the binary.
+        let count = if cfg!(target_arch = "wasm32") {
+            0
+        } else {
+            config.threads.max(1)
+        };
+        let threads = (0..count)
             .map(|index| {
                 let shared = Arc::clone(&shared);
                 std::thread::Builder::new()

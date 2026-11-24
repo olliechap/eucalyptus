@@ -48,8 +48,8 @@ pub type IngestClock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// The wall clock in Unix seconds. Ingest is a service: its retention runs on real time.
 #[allow(clippy::disallowed_methods)]
 fn wall_unix_s() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
 

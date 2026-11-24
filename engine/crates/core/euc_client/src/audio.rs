@@ -27,7 +27,7 @@ impl Audio {
                 Ok(Self { engine, device })
             }
             Err(e) => {
-                eprintln!("{program}: no sound output ({e}); playing silently");
+                report!("{program}: no sound output ({e}); playing silently");
                 Self::headless(config)
             }
         }

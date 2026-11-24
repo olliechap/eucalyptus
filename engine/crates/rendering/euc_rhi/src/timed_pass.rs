@@ -7,7 +7,8 @@
 //! frame so a smaller target (for a quick test) still reads on one scale. Player settings
 //! turns it into a recommended preset; this module only measures.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use crate::command::{ColorAttachment, PassTimestamps, RenderPassDesc};
 use crate::pipeline::{

@@ -32,7 +32,8 @@ use crate::modules::ModuleRegistry;
 ///
 /// Provided: `struct Job` (`c.w` is the emitter index), `struct VfxInit { pos: vec3<f32>, vel:
 /// vec3<f32>, life: f32, size: f32 }`, `rand(key, serial, channel) -> f32`, `unit(key, serial,
-/// channel) -> vec3<f32>`, `collide(x, v, bounce, friction, dt)`, the `sim_step` uniform
+/// channel) -> vec3<f32>`, `collide(x, v, bounce, friction, dt)`, `collide_scene(x, v, bounce,
+/// friction, kill, dt)` (the scene field, VFX-20; it does nothing without one), the `sim_step` uniform
 /// (`counts.w` is non-zero when the view has depth to collide with), `vfx_wind(x) -> vec3<f32>`
 /// (the wind in m/s at a position, VFX-12), and the instance's user
 /// block (VFX-18): `vfx_user_base(job) -> u32` and `vfx_user(base, slot) -> vec4<f32>`, the
@@ -263,6 +264,14 @@ impl GpuEmitContext<'_> {
             ParamValue::Float(v) if v.is_finite() => Ok(*v),
             ParamValue::Float(_) => Err(self.bad_input(name, "is not a finite number")),
             _ => Err(self.bad_input(name, "is not a float")),
+        }
+    }
+
+    /// A bool input.
+    pub fn bool(&self, name: &str) -> Result<bool, VfxCompileError> {
+        match self.input(name)? {
+            ParamValue::Bool(v) => Ok(*v),
+            _ => Err(self.bad_input(name, "is not a bool")),
         }
     }
 
@@ -617,6 +626,16 @@ pub(crate) fn emit_builtin(
             let (bounce, friction) = (ctx.float("bounce")?, ctx.float("friction")?);
             ctx.constraint(format!(
                 "if (sim_step.counts.w != 0u) {{\n    collide(x, v, {}, {}, dt);\n}}",
+                lit(bounce),
+                lit(friction)
+            ));
+            Ok(())
+        }
+        "CollideScene" => {
+            let (bounce, friction) = (ctx.float("bounce")?, ctx.float("friction")?);
+            let kill = ctx.bool("kill")?;
+            ctx.constraint(format!(
+                "collide_scene(x, v, {}, {}, {kill}, dt);",
                 lit(bounce),
                 lit(friction)
             ));

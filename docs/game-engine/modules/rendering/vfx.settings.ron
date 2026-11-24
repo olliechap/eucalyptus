@@ -89,7 +89,7 @@
         (
             key: "vfx.cpu_collision_queries",
             name: "CPU collision queries",
-            help: "Most physics ray queries per frame for particles flagged to collide off-screen. Other particles collide with the depth buffer.",
+            help: "Most physics ray queries per frame for the scene field that particles with CollideScene collide with, on screen and off it. Other particles collide with the depth buffer only.",
             section: "Limits",
             kind: Int(min: 0, max: 1024),
             default: 256,
@@ -97,6 +97,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

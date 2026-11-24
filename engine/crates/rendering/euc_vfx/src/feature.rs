@@ -60,6 +60,7 @@ use euc_rhi::{
 };
 
 use crate::attach::{AttachReport, SpawnVfx};
+use crate::collision::{SceneField, VfxCollisionQuery, SCENE_FIELD_CELLS, SCENE_FIELD_CELL_M};
 use crate::debug::{
     bounds_lines, budget_panel, budget_rows, VfxDebugView, DEBUG_VIEW, DEBUG_WGSL, OVERDRAW_WGSL,
     VERTEX_FLOATS,
@@ -102,6 +103,7 @@ const FEATURE_SETTINGS: &[&str] = &[
     "vfx.budget.cinematic.particles",
     "vfx.competitive_smoke_floor",
     "vfx.occluding_particles",
+    "vfx.cpu_collision_queries",
     DEBUG_VIEW,
 ];
 
@@ -191,6 +193,11 @@ struct Step {
     // The wind volume's minimum corner in simulation space, and texels per metre.
     wind_min: vec4<f32>,
     wind_scale: vec4<f32>,
+    // The scene field (VFX-20): its first cell's corner in simulation space (x, z), the cell
+    // size, and the cells along a side (0 with no field).
+    field: vec4<f32>,
+    // The first cell's texel.
+    field_base: vec4<u32>,
 };
 @group(1) @binding(0) var<storage, read> jobs: array<Job>;
 @group(1) @binding(1) var<storage, read> params: array<Emitter>;
@@ -206,6 +213,16 @@ struct Step {
 // The environment's wind volume: `[x, y, z, gust]` in m/s a texel, x fastest. Read with
 // `textureLoad`, since 32-bit float textures do not filter everywhere.
 @group(1) @binding(9) var wind_tex: texture_3d<f32>;
+// The scene field (VFX-20): per cell the height of the highest surface below it, in simulation
+// space, toroidally addressed; -1e30 for none.
+@group(1) @binding(10) var scene_field: texture_2d<f32>;
+
+// The field's uniforms, read once at the top of `update` before any thread returns, so no
+// uniform load sits in a branch no thread may take (GEOM-27's lavapipe fault).
+var<private> vfx_field: vec4<f32>;
+var<private> vfx_field_base: vec2<u32>;
+// Set by `collide_scene` to kill the particle this step.
+var<private> vfx_killed: bool;
 
 // The wind in m/s at `x` (VFX-12): the frame's one velocity, or the wind volume blended
 // between its eight nearest texels and held at its edges.
@@ -332,8 +349,33 @@ fn collide(x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, bounce: f32
     }
 }
 
+// Collides with the scene field (VFX-20): a particle that crossed its cell's surface this step
+// lands on it, or dies with `kill`. One that was under the surface before the step (indoors) is
+// left alone, so nothing is lifted through a roof.
+fn collide_scene(x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, bounce: f32, friction: f32, kill: bool, dt: f32) {
+    let n = vfx_field.w;
+    if (n < 0.5) { return; }
+    let c = floor(((*x).xz - vfx_field.xy) / vfx_field.z);
+    if (c.x < 0.0 || c.y < 0.0 || c.x >= n || c.y >= n) { return; }
+    let t = (vec2<u32>(c) + vfx_field_base) % vec2<u32>(u32(n));
+    let h = textureLoad(scene_field, vec2<i32>(t), 0).x;
+    let before = (*x).y - (*v).y * dt;
+    if ((*x).y > h || before < h - 0.001) { return; }
+    if (kill) {
+        vfx_killed = true;
+        return;
+    }
+    (*x).y = h;
+    if ((*v).y < 0.0) {
+        *v = vec3<f32>((*v).x * (1.0 - friction), -(*v).y * bounce, (*v).z * (1.0 - friction));
+    }
+}
+
 @compute @workgroup_size(64)
 fn update(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    vfx_field = sim_step.field;
+    vfx_field_base = sim_step.field_base.xy;
+    vfx_killed = false;
     let g = linear_id(id, groups);
     if (g >= sim_step.counts.y) { return; }
     let job = jobs[find_job(g, false)];
@@ -358,6 +400,12 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
     var x = p.p0.xyz + sim_step.shift.xyz;
     var v = p.p1.xyz;
     vfx_update(job, &x, &v, dt);
+    if (vfx_killed) {
+        particles[i] = Particle(vec4<f32>(x, age), vec4<f32>(v, -1.0), p.p2);
+        let top = atomicAdd(&counters[r + 1u], 1);
+        dead[job.a.y + u32(top)] = local;
+        return;
+    }
     particles[i] = Particle(vec4<f32>(x, age), vec4<f32>(v, p.p1.w), p.p2);
     atomicAdd(&counters[r], 1);
 }
@@ -443,8 +491,13 @@ fn vfx_update(job: Job, x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>
     }
     *v = *v * max(0.0, 1.0 - e.forces.w * dt);
     *x = *x + *v * dt;
-    if (sim_step.counts.w != 0u && e.collide.x > 0.5) {
+    // Collide flags: 1 the depth buffer, 2 the scene field (VFX-20).
+    let flags = u32(e.collide.x);
+    if (sim_step.counts.w != 0u && (flags & 1u) != 0u) {
         collide(x, v, e.collide.y, e.collide.z, dt);
+    }
+    if ((flags & 2u) != 0u) {
+        collide_scene(x, v, e.collide.y, e.collide.z, e.collide.w > 0.5, dt);
     }
     if (e.wrap.w > 0.5) {
         let h = e.wrap.xyz;
@@ -886,6 +939,87 @@ struct Shared {
     smoke_buffers: HashMap<ViewId, (Buffer, u64, u64)>,
     /// Occluding effects already warned that their lit paint falls back to unlit.
     smoke_lit_logged: std::collections::BTreeSet<u32>,
+    /// What fills the scene field, and the field `CollideScene` collides with (VFX-20).
+    collision: Option<Arc<dyn VfxCollisionQuery>>,
+    field: SceneField,
+    /// The field's texture and the origin height its texels were last written against.
+    field_tex: Option<(Texture, f64)>,
+    /// Whether this frame's step reads the field.
+    field_live: bool,
+    /// Rays the field cast this frame.
+    field_rays: u32,
+}
+
+/// Casts and uploads the scene field (VFX-20) while a query is set and a running effect
+/// collides with it: re-centred on the last camera, at most `vfx.cpu_collision_queries` rays.
+fn prepare_field(state: &mut Shared, device: &Device) {
+    state.field_rays = 0;
+    state.field_live = state.collision.is_some()
+        && state
+            .world
+            .live_emitters()
+            .iter()
+            .any(|(_, e)| e.collides_with_scene());
+    if !state.field_live {
+        return;
+    }
+    let camera = state.world.camera();
+    state.field.recentre(camera);
+    let budget = state.world.settings().cpu_collision_queries;
+    if let Some(query) = state.collision.clone() {
+        state.field_rays = state.field.refresh(&*query, budget);
+    }
+    let n = state.field.cells();
+    if state.field_tex.is_none() {
+        let desc = TextureDesc::d2(
+            "vfx.scene_field",
+            n,
+            n,
+            Format::R32Float,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        );
+        match device.create_texture(&desc) {
+            Ok(texture) => state.field_tex = Some((texture, f64::NAN)),
+            Err(_) => {
+                state.field_live = false;
+                return;
+            }
+        }
+    }
+    let origin_y = state.origin.0.y;
+    let changed = state.field.take_changed();
+    if let Some((texture, written)) = &mut state.field_tex
+        && (changed || *written != origin_y)
+    {
+        let texels = float_bytes(&state.field.texels(origin_y));
+        let region = euc_rhi::TextureRegion::full(n, n);
+        if device
+            .write_texture(*texture, &region, &texels, Some(n * 4))
+            .is_ok()
+        {
+            *written = origin_y;
+        }
+    }
+}
+
+/// The scene field's texture and its two step-uniform `vec4`s (VFX-20): the first cell's corner
+/// relative to `origin` on x and z, the cell size and the cells along a side; and the first
+/// cell's texel. No texture and zeros when no field is live.
+fn field_uniform(state: &Shared, origin: WorldPos) -> (Option<Texture>, [f32; 4], [u32; 4]) {
+    let (Some((texture, _)), true, Some(min)) =
+        (state.field_tex, state.field_live, state.field.min_cell())
+    else {
+        return (None, [0.0; 4], [0; 4]);
+    };
+    let cell = state.field.cell_m() as f64;
+    let corner_x = (min[0] as f64 * cell - origin.0.x) as f32;
+    let corner_z = (min[1] as f64 * cell - origin.0.z) as f32;
+    let [tx, tz] = state.field.texel_offset();
+    (
+        Some(texture),
+        [corner_x, corner_z, cell as f32, state.field.cells() as f32],
+        [tx, tz, 0, 0],
+    )
 }
 
 /// The step uniform's three wind `vec4`s: the velocity and whether the volume holds it, the
@@ -1006,6 +1140,23 @@ impl Vfx {
 
     pub fn stop(&self, id: VfxInstanceId, mode: StopMode) {
         self.lock().world.stop(id, mode);
+    }
+
+    /// What effects with `CollideScene` collide through (VFX-20): the scene field around the
+    /// camera is cast through it, at most `vfx.cpu_collision_queries` rays a frame, while one of
+    /// them runs. Usually a [`crate::PhysicsCollision`] over the frame's physics snapshot, set
+    /// again when physics steps. `None` (the default) casts nothing and the field is empty.
+    pub fn set_collision_query(&self, query: Option<Arc<dyn VfxCollisionQuery>>) {
+        let mut state = self.lock();
+        if query.is_none() {
+            state.field = SceneField::new(SCENE_FIELD_CELLS, SCENE_FIELD_CELL_M);
+        }
+        state.collision = query;
+    }
+
+    /// The scene field's surface height under `at`, when its cell has been cast and found one.
+    pub fn scene_field_height(&self, at: WorldPos) -> Option<f64> {
+        self.lock().field.height(at)
     }
 
     /// The wind that effects with a `Wind` module follow, from the next fixed step (VFX-12).
@@ -1189,6 +1340,7 @@ struct Gpu {
     dummy_depth: Texture,
     dummy_normal: Texture,
     dummy_wind: Texture,
+    dummy_field: Texture,
     /// Each effect's fused kernel pipelines, by effect id, once built.
     fused: BTreeMap<u32, FusedPipelines>,
     /// Effects whose fused kernel did not build: they run the shared kernel.
@@ -1245,6 +1397,11 @@ impl VfxFeature {
                 counters: DrawCounters::default(),
                 fused_kernels: true,
                 kernel_stats: VfxKernelStats::default(),
+                collision: None,
+                field: SceneField::new(SCENE_FIELD_CELLS, SCENE_FIELD_CELL_M),
+                field_tex: None,
+                field_live: false,
+                field_rays: 0,
                 dirty_rows: Vec::new(),
                 dirty_user: Vec::new(),
                 smoke_draws: HashMap::new(),
@@ -1755,6 +1912,7 @@ impl RenderFeature for VfxFeature {
                         multisampled: false,
                     },
                 ),
+                entry(10, compute, BindingType::TEXTURE_2D_UNFILTERED),
             ],
         ))?;
         let gather_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
@@ -1918,6 +2076,14 @@ impl RenderFeature for VfxFeature {
         );
         desc.dimension = euc_rhi::TextureDimension::D3;
         let dummy_wind = device.create_texture(&desc)?;
+        // Bound when there is no scene field; the step's cell count of 0 keeps it unread.
+        let dummy_field = device.create_texture(&TextureDesc::d2(
+            "vfx.no_scene_field",
+            1,
+            1,
+            Format::R32Float,
+            TextureUsage::SAMPLED,
+        ))?;
         self.timings.create(device, &[SIM_PASS, DRAW_PASS]);
         let caps = device.caps();
         let limit = heap_page_limit(caps.max_storage_buffer_binding_size, caps.max_buffer_size);
@@ -1952,6 +2118,7 @@ impl RenderFeature for VfxFeature {
             dummy_depth,
             dummy_normal,
             dummy_wind,
+            dummy_field,
             fused: BTreeMap::new(),
             fused_failed: Default::default(),
         });
@@ -1973,6 +2140,7 @@ impl RenderFeature for VfxFeature {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let state = &mut *guard;
         state.origin = ctx.scene.origin();
+        prepare_field(state, device);
         // A view not drawn for two frames is gone: free its smoke buffer (VFX-22), as the
         // lighting feature frees its per-view state.
         let keep_after = ctx.frame.saturating_sub(2);
@@ -2189,7 +2357,7 @@ impl RenderFeature for VfxFeature {
                 BTreeMap::new()
             };
             let (dummy_depth, dummy_normal) = (gpu.dummy_depth, gpu.dummy_normal);
-            let dummy_wind = gpu.dummy_wind;
+            let (dummy_wind, dummy_field) = (gpu.dummy_wind, gpu.dummy_field);
             let timings = timings.clone();
             graph.add_pass(
                 SIM_PASS,
@@ -2238,6 +2406,9 @@ impl RenderFeature for VfxFeature {
                         let wind = state.wind;
                         let wind_tex = wind.volume.map_or(dummy_wind, |v| v.texture);
                         let wind_words = wind_uniform(&wind, origin, device);
+                        // The scene field (VFX-20), when the prepare filled one this frame.
+                        let (field_tex, field_words, field_base) = field_uniform(state, origin);
+                        let field_tex = field_tex.unwrap_or(dummy_field);
                         let mut plans = Vec::new();
                         for s in 0..steps {
                             let jobs = state.world.plan_step();
@@ -2258,6 +2429,8 @@ impl RenderFeature for VfxFeature {
                                     bytes_of(&[count, update_total, spawn_total, collide as u32]);
                                 uniform.extend(float_bytes(&[shift.x, shift.y, shift.z, dt]));
                                 uniform.extend(float_bytes(&wind_words));
+                                uniform.extend(float_bytes(&field_words));
+                                uniform.extend(bytes_of(&field_base));
                                 let _ = device.write_buffer(steps_buffer, uniform_at, &uniform);
                                 groups.push(GroupPlan {
                                     jobs_offset: at,
@@ -2356,6 +2529,7 @@ impl RenderFeature for VfxFeature {
                                         ),
                                         BindingResource::buffer(user_block),
                                         BindingResource::Texture(wind_tex),
+                                        BindingResource::Texture(field_tex),
                                     ],
                                 ),
                             );
@@ -2817,6 +2991,8 @@ impl RenderFeature for VfxFeature {
             ("lit_runs", state.counters.lit_runs),
             ("draw_runs_dropped", state.counters.dropped),
             ("draw_runs_collapsed", state.counters.collapsed),
+            ("scene_field_rays", state.field_rays as u64),
+            ("scene_field_cells", state.field.surfaces() as u64),
         ]
     }
 }

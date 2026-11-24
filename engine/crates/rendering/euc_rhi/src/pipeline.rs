@@ -13,7 +13,8 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use crate::binding::BindGroupLayout;
 use crate::pso_disk::{self, Fingerprint, PsoCacheDrop, PsoDiskReport};

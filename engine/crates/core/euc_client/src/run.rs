@@ -1,7 +1,6 @@
 //! The window's event loop: a game's frames, input and focus, until the player quits.
 
-use std::time::Instant;
-
+use euc_platform::time::Instant;
 use euc_platform::{now_ns, raw_from_device_event, raw_from_window_event};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
@@ -63,6 +62,12 @@ pub trait Game {
 ///
 /// euc_client::run(ClientDesc::new("Orbit", "orbit"), |_client| Ok(Orbit)).unwrap();
 /// ```
+///
+/// In a browser (wasm32) the page owns the event loop: `run` starts the game on the page's
+/// canvas (the `<canvas id="euc-canvas">` when the page has one, else a new one appended to the
+/// body) and returns at once, and the game runs from the browser's animation frames. An error,
+/// or a panic, goes to the browser's console, and the game stops.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run<G, F>(desc: ClientDesc, make: F) -> Result<(), String>
 where
     G: Game,
@@ -91,7 +96,31 @@ where
     }
 }
 
+/// Opens the game on the page's canvas and hands the page's event loop the game, as [`run`]
+/// says for a browser build. The game's frames start once the page's animation frames do.
+#[cfg(target_arch = "wasm32")]
+pub fn run<G, F>(desc: ClientDesc, make: F) -> Result<(), String>
+where
+    G: Game + 'static,
+    F: FnOnce(&mut Client) -> Result<G, String> + 'static,
+{
+    use winit::platform::web::EventLoopExtWebSys;
+    crate::web::install_panic_hook();
+    if desc.offscreen {
+        return Err("a browser build has no offscreen runs".into());
+    }
+    let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    event_loop.spawn_app(Runner {
+        start: Some((desc, make)),
+        running: None,
+        error: None,
+    });
+    Ok(())
+}
+
 /// Runs a game offscreen, as [`run`] does for `desc.offscreen`: no winit type is made here.
+#[cfg(not(target_arch = "wasm32"))]
 fn run_offscreen<G, F>(desc: ClientDesc, make: F) -> Result<(), String>
 where
     G: Game,
@@ -170,6 +199,8 @@ where
         match Client::open(event_loop, desc).and_then(|client| start_game(client, make)) {
             Ok(running) => self.running = Some(running),
             Err(e) => {
+                #[cfg(target_arch = "wasm32")]
+                crate::web::error(&e);
                 self.error = Some(e);
                 event_loop.exit();
             }
@@ -203,6 +234,8 @@ where
                 Ok(true) => {}
                 Ok(false) => event_loop.exit(),
                 Err(e) => {
+                    #[cfg(target_arch = "wasm32")]
+                    crate::web::error(&e);
                     self.error = Some(e);
                     event_loop.exit();
                 }
@@ -230,7 +263,13 @@ where
             // A frame cap waits for the next frame's start; otherwise the display paces them.
             let wait = client.until_next_frame();
             if wait.is_zero() {
-                event_loop.set_control_flow(ControlFlow::Poll);
+                // A browser draws on its animation frames, which a redraw request waits for, so
+                // the page's loop waits rather than spins.
+                event_loop.set_control_flow(if cfg!(target_arch = "wasm32") {
+                    ControlFlow::Wait
+                } else {
+                    ControlFlow::Poll
+                });
                 client.request_redraw();
             } else {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + wait));

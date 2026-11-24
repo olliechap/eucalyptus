@@ -14,7 +14,9 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
+use std::time::SystemTime;
+use web_time::Instant;
 
 use crate::consent::Consent;
 use crate::crash::{CrashUpload, SymbolicatedCrash};
@@ -587,7 +589,8 @@ impl Spool {
 
     /// Removes crash uploads older than `max_age` (their retry window).
     pub fn expire(&self, max_age: Duration) {
-        // Spool files age by the file system's wall clock, outside the fixed tick.
+        // Spool files age by the file system's wall clock, outside the fixed tick; there are
+        // no files in a browser build, so this is std's clock.
         #[allow(clippy::disallowed_methods)]
         let now = SystemTime::now();
         for (p, kind) in self.pending() {

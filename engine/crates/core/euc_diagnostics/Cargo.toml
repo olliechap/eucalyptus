@@ -16,6 +16,8 @@ ships = true
 tools = ["dep:euc_agent_surface", "euc_memory/leak-sampling"]
 
 [dependencies]
+# `Instant` and `SystemTime` that work in a browser too (wasm32); std's own on native.
+web-time = { workspace = true }
 euc_agent_surface = { workspace = true, optional = true }
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
@@ -27,7 +29,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+# Tracy is a C++ client; a browser build (wasm32) links tracy-client without `enable`, whose calls
+# do nothing.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tracy-client = { workspace = true }
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tracy-client = { version = "0.19", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"
