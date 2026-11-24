@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use common::*;
-use euc_ecs::{Entity, World};
+use euc_ecs::{Entity, World, WorldDesc};
 use euc_memory::CountingAllocator;
 use euc_replication::{
     ComponentNetId, RegisteredComponent, ReplicationSink, SinkRemoval, SinkValue,
@@ -626,6 +626,7 @@ fn client_receives(fixture: Fixture) -> (u64, u64) {
         })
         .collect();
     let mut rng = Rng(29);
+    let bare_run = schedule_run_cost();
     let mut tick = |s: &mut Session| {
         for k in 0..20 {
             let e = entities[rng.below(entities.len() as u64) as usize];
@@ -652,11 +653,13 @@ fn client_receives(fixture: Fixture) -> (u64, u64) {
             entities.push(e);
         }
         let mut used = step_counting(s).1;
-        // The frame's schedule run flips the event queues the receive filled: counted too.
+        // The frame's schedule run flips the event queues the receive filled: counted too, less
+        // the run's own cost on an empty world (euc_ecs's sync list, one a run, not the
+        // receive's).
         for c in &mut s.clients {
             let before = allocations();
             c.world.run_schedule();
-            used += allocations() - before;
+            used += (allocations() - before).saturating_sub(bare_run);
         }
         used
     };
@@ -668,6 +671,18 @@ fn client_receives(fixture: Fixture) -> (u64, u64) {
     let counted: u64 = (0..200).map(|_| tick(&mut s)).sum();
     s.check_complete().unwrap();
     (counted, handed.load(Ordering::Relaxed))
+}
+
+/// What one schedule run on an empty world allocates: the schedule's own cost, which the client
+/// gate takes off each counted run.
+fn schedule_run_cost() -> u64 {
+    let mut world = World::new(WorldDesc::default());
+    for _ in 0..10 {
+        world.run_schedule();
+    }
+    let before = allocations();
+    world.run_schedule();
+    allocations() - before
 }
 
 fn steady_send_allocates_nothing() {
