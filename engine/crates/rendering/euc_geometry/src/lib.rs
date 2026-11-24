@@ -26,10 +26,11 @@ pub use culling::{
 };
 pub use debug::{GeometryDebugFeature, GeometryDebugView, DEBUG_VIEW};
 pub use impostor::{
-    placement_frames, ImpostorCounters, ImpostorCullStats, ImpostorFeature, ImpostorId,
-    ImpostorPlacement, ImpostorRange, ImpostorStatsReader, Impostors, GPU_CULL_MIN_PLACEMENTS,
-    IMPOSTERS, IMPOSTER_SHADOWS, IMPOSTOR_CULL_PASS, IMPOSTOR_FRAMES_WGSL, IMPOSTOR_PASS,
-    IMPOSTOR_SHADOW_CONSTANT_TEXELS, IMPOSTOR_SHADOW_PASS,
+    band_share, placement_frames, CasterForm, CasterSwitch, ImpostorCasterKit, ImpostorCounters,
+    ImpostorCullStats, ImpostorFeature, ImpostorId, ImpostorPlacement, ImpostorRange,
+    ImpostorStatsReader, Impostors, GPU_CULL_MIN_PLACEMENTS, IMPOSTERS, IMPOSTER_SHADOWS,
+    IMPOSTOR_CULL_PASS, IMPOSTOR_FRAMES_WGSL, IMPOSTOR_PASS, IMPOSTOR_SHADOW_CONSTANT_TEXELS,
+    IMPOSTOR_SHADOW_PASS,
 };
 pub use instancing::{
     batch_draws, BatchError, BatchTransform, InstanceBatch, InstanceCullData, InstanceCulling,

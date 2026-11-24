@@ -40,13 +40,19 @@
 //! one vertex body, which reads a placement once and hands it to the fragment stages, so they
 //! draw the same image.
 //!
-//! Not here yet: switching a GPU scene instance to its impostor past an impostor distance on
-//! the GPU, with a cross-fade (GEOM-24).
+//! Instances (GEOM-24 to GEOM-26): a GPU scene instance past its impostor distance is handed
+//! to this feature by the instance cull, with a cross-fade band.
+//!
+//! Lighting's shadow maps (LGT-19): the cascades and the spot and point maps are culled on the
+//! CPU by lighting, which applies the same switch through [`CasterSwitch`] (the slots that switch,
+//! as the culling feature last laid them out) and draws the impostors with
+//! [`ImpostorCasterKit`] (this feature's depth-only pipeline over GPU scene slots).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::culling::{HZB, OCCLUSION_WGSL};
+use crate::instancing::InstanceCulling;
 
 use euc_geometry_format::impostor::{frames_around, FrameWeight, Impostor, PlaneFormat};
 use euc_math::{Quat, Vec3, WorldPos};
@@ -54,10 +60,10 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BufferRead, BufferWrite, BuildContext, GeometryId, GraphBufferDesc, InsertionPoint, Mat4Ext,
-    PassKind, PrepareContext, Projection, RenderError, RenderFeature, RenderGraph, ResourceUse,
-    TextureRead, UseKind, View, ViewId, ViewKind, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH,
-    SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
+    BufferRead, BufferWrite, BuildContext, GeometryId, GpuScene, GraphBufferDesc, InsertionPoint,
+    Mat4Ext, PassKind, PrepareContext, Projection, RenderError, RenderFeature, RenderGraph,
+    ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind, GBUFFER_ALBEDO, GBUFFER_COLORS,
+    GBUFFER_DEPTH, SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -273,6 +279,156 @@ pub(crate) struct Handover {
     pub words: u32,
 }
 
+/// What a shadow map culled on the CPU (lighting's, LGT-19) draws a GPU scene caster as: the
+/// rule the instance cull applies in shadow views (GEOM-24 to GEOM-26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CasterForm {
+    /// Its mesh.
+    Mesh,
+    /// Its geometry's impostor alone: it is past its impostor distance and its band.
+    Impostor(ImpostorId),
+    /// Both, inside its cross-fade band: the impostor's share in sixteenths (1..=15), which the
+    /// mesh's draw entry carries too ([`euc_renderer::shaders::draw_entry`]), so each keeps the texels
+    /// the other drops.
+    Fading(ImpostorId, u32),
+}
+
+/// The impostor's share, in sixteenths, of an instance `past` metres beyond its impostor
+/// distance with a cross-fade band of `band_m` (GEOM-25): 1..=15 inside the band, 0 past it,
+/// without one, or for a slot a fading draw entry cannot hold. The CPU twin of the culls'
+/// `band_share`.
+pub fn band_share(past: f32, band_m: f32, slot: u32) -> u32 {
+    if band_m.is_nan()
+        || band_m <= 0.0
+        || past >= band_m
+        || slot > euc_renderer::shaders::DRAW_FADE_MAX_SLOT
+    {
+        return 0;
+    }
+    (1 + (past / band_m * 15.0) as u32).min(15)
+}
+
+/// Which GPU scene slots switch to an impostor and from how far, as the culling feature's
+/// instance culling and geometry map last stood ([`Impostors::caster_switch`]), for shadow maps
+/// culled on the CPU (LGT-19). Cheap to clone.
+#[derive(Clone, Debug, Default)]
+pub struct CasterSwitch {
+    /// Per slot: its impostor distance and one more than its impostor's index in `impostors`,
+    /// or `(0, 0)`.
+    slots: Arc<Vec<(f32, u32)>>,
+    impostors: Arc<Vec<ImpostorId>>,
+    band_m: f32,
+}
+
+impl CasterSwitch {
+    /// A switch of `capacity` slots in which each of `list`'s `(slot, impostor distance,
+    /// impostor)` switches, with a band of `band_m`. [`Impostors::caster_switch`] builds the
+    /// culling feature's; this is for tools and tests.
+    pub fn new(capacity: u32, list: &[(u32, f32, ImpostorId)], band_m: f32) -> Self {
+        let mut slots = vec![(0.0, 0); capacity as usize];
+        let mut impostors: Vec<ImpostorId> = Vec::new();
+        let mut index: BTreeMap<ImpostorId, u32> = BTreeMap::new();
+        for (slot, distance, impostor) in list {
+            let Some(entry) = slots.get_mut(*slot as usize) else {
+                continue;
+            };
+            let k = *index.entry(*impostor).or_insert_with(|| {
+                impostors.push(*impostor);
+                impostors.len() as u32
+            });
+            *entry = (*distance, k);
+        }
+        Self {
+            slots: Arc::new(slots),
+            impostors: Arc::new(impostors),
+            band_m,
+        }
+    }
+
+    /// No slot switches: every caster is its mesh.
+    pub fn is_empty(&self) -> bool {
+        self.impostors.is_empty()
+    }
+
+    /// The impostors some slot switches to.
+    pub fn impostors(&self) -> &[ImpostorId] {
+        &self.impostors
+    }
+
+    /// The cross-fade band past the impostor distance, in metres, as the culling feature last
+    /// applied `geo.imposter_fade_m`.
+    pub fn band_m(&self) -> f32 {
+        self.band_m
+    }
+
+    /// What `slot`, whose bounds' centre is `distance` metres from the camera the switch is
+    /// measured from, casts with a band of `band_m` (0 for the hard switch): at or past its
+    /// impostor distance its impostor, inside the band with the mesh as well, else its mesh. As
+    /// in the instance cull's shadow views there is no draw distance test.
+    pub fn form(&self, slot: u32, distance: f32, band_m: f32) -> CasterForm {
+        let Some(&(at, kind)) = self.slots.get(slot as usize) else {
+            return CasterForm::Mesh;
+        };
+        // A distance that is not a number keeps the mesh.
+        if kind == 0 || distance.is_nan() || distance < at {
+            return CasterForm::Mesh;
+        }
+        let impostor = self.impostors[kind as usize - 1];
+        match band_share(distance - at, band_m, slot) {
+            0 => CasterForm::Impostor(impostor),
+            fade => CasterForm::Fading(impostor, fade),
+        }
+    }
+}
+
+/// The revisions a [`CasterSwitch`] was built for: the scene's draw revision and capacity, the
+/// instance culling table's, the scene's geometries' and the geometry map's.
+type SwitchKey = (u64, u32, u64, u64, u64);
+
+/// Label of an [`ImpostorCasterKit`]'s group 2.
+const IMPOSTOR_CASTERS: &str = "geometry.impostors.casters";
+
+/// What a shadow map culled on the CPU draws impostor casters with (LGT-19): the impostor
+/// feature's depth-only pipeline over GPU scene slots (the stages its shadow views draw with,
+/// GEOM-22 and GEOM-24) and each uploaded impostor's parameters and atlases. Group 0 is a view's
+/// uniforms (the renderer's view layout), group 1 the GPU scene, group 2
+/// [`Self::bind_group`]. A draw is non-instanced: six vertices a caster, from six times its
+/// first entry. Published each frame by the impostor feature while it draws impostor shadows.
+#[derive(Clone)]
+pub struct ImpostorCasterKit {
+    pipeline: PipelineHandle,
+    layout: BindGroupLayout,
+    sampler: Sampler,
+    impostors: Arc<BTreeMap<ImpostorId, ([Texture; 3], Buffer)>>,
+    frame: u64,
+}
+
+impl ImpostorCasterKit {
+    /// Depth only into `Depth32Float`, reverse-Z, with its bias in the view's texels.
+    pub fn pipeline(&self) -> PipelineHandle {
+        self.pipeline
+    }
+
+    /// Group 2 of a draw of `impostor`'s casters: its parameters, atlases and sampler, then
+    /// `entries`, a storage buffer of draw entries (`euc_renderer::shaders::draw_entry(slot, 0, fade)`).
+    /// `None` when the impostor is not uploaded.
+    pub fn bind_group(&self, impostor: ImpostorId, entries: Buffer) -> Option<BindGroupDesc> {
+        let (textures, params) = self.impostors.get(&impostor)?;
+        Some(BindGroupDesc::sequential(
+            IMPOSTOR_CASTERS,
+            self.layout,
+            vec![
+                BindingResource::buffer(*params),
+                BindingResource::Texture(textures[0]),
+                BindingResource::Texture(textures[1]),
+                BindingResource::Texture(textures[2]),
+                BindingResource::Sampler(self.sampler),
+                BindingResource::buffer(entries),
+            ],
+        ))
+    }
+}
+
 #[derive(Default)]
 struct Table {
     next: u32,
@@ -292,6 +448,13 @@ struct Table {
     groups: BTreeMap<(u32, u64), Group>,
     /// Impostors added or removed since the feature last uploaded.
     dirty: bool,
+    /// The culling feature's instance culling, its band (`geo.imposter_fade_m`) and the frame
+    /// it told them for, for [`Impostors::caster_switch`].
+    caster_source: Option<(InstanceCulling, f32, u64)>,
+    /// The switch last built, and what it was built for.
+    caster_switch: Option<(SwitchKey, CasterSwitch)>,
+    /// The impostor feature's kit, published each frame it draws impostor shadows.
+    caster_kit: Option<ImpostorCasterKit>,
 }
 
 /// The impostors and their placements. Cloning shares the table; give it to
@@ -387,6 +550,68 @@ impl Impostors {
     /// Whether impostors are drawn at all (`geo.imposters`).
     pub(crate) fn drawing(&self) -> bool {
         !self.lock().off
+    }
+
+    /// The culling feature's instance culling, band and frame, for [`Self::caster_switch`].
+    pub(crate) fn set_caster_source(&self, culling: Option<(InstanceCulling, f32, u64)>) {
+        self.lock().caster_source = culling;
+    }
+
+    /// Which of `scene`'s slots switch to an impostor in a shadow map culled on the CPU, and
+    /// from how far (LGT-19): the instances the culling feature (with this table and an
+    /// [`InstanceCulling`] table) hands over in `frame`, with its band. Built again only when
+    /// the scene's slots or geometries, the culling table or the geometry map changed. Empty
+    /// while `geo.imposters` is off, when no such culling feature prepared `frame`, or when no
+    /// instance switches.
+    pub fn caster_switch(&self, scene: &GpuScene, frame: u64) -> CasterSwitch {
+        let (culling, band_m, map_revision, cached) = {
+            let table = self.lock();
+            let Some((culling, band_m, told)) = table.caster_source.clone() else {
+                return CasterSwitch::default();
+            };
+            if told != frame || table.off || table.geometry_impostors.is_empty() {
+                return CasterSwitch::default();
+            }
+            (
+                culling,
+                band_m,
+                table.geometry_revision,
+                table.caster_switch.clone(),
+            )
+        };
+        let key = (
+            scene.draw_revision(),
+            scene.capacity(),
+            culling.revision(),
+            scene.meshes().geometry_revision(),
+            map_revision,
+        );
+        if let Some((built, switch)) = cached
+            && built == key
+        {
+            return CasterSwitch { band_m, ..switch };
+        }
+        let map = self.geometry_map().1;
+        let list = culling.switching_slots(scene, &map);
+        let switch = CasterSwitch::new(scene.capacity(), &list, band_m);
+        self.lock().caster_switch = Some((key, switch.clone()));
+        switch
+    }
+
+    /// What [`Self::caster_switch`] last built its table for, for tests.
+    #[doc(hidden)]
+    pub fn caster_switch_key(&self) -> Option<(u64, u32, u64, u64, u64)> {
+        self.lock().caster_switch.as_ref().map(|(k, _)| *k)
+    }
+
+    /// The impostor feature's kit for drawing impostor casters (LGT-19), if it published one
+    /// for `frame`: it does each frame while it draws impostor shadows (`geo.imposters` and
+    /// `geo.imposter_shadows` on).
+    pub fn caster_kit(&self, frame: u64) -> Option<ImpostorCasterKit> {
+        self.lock()
+            .caster_kit
+            .clone()
+            .filter(|kit| kit.frame == frame)
     }
 
     /// Forgets `impostor`, every placement of it and every geometry drawn as it.
@@ -992,11 +1217,15 @@ fn fs_impostor_shadow(in: ImpOut) -> @builtin(frag_depth) f32 {
     if (!s.covered) {
         discard;
     }
+    let camera = u_view.camera_pos;
     var travel = -vec3<f32>(u_view.view_m[0].z, u_view.view_m[1].z, u_view.view_m[2].z);
-    if (u_view.camera_pos.w > 0.0) {
-        travel = normalize(s.world - u_view.camera_pos.xyz);
+    var texel = 1.0 / max(u_view.jitter.z, 1e-6);
+    if (camera.w > 0.0) {
+        travel = normalize(s.world - camera.xyz);
+        // A perspective view's pixels per metre are at one metre (a spot map or a cube face
+        // of lighting's, LGT-19): a texel at the surface is that far times its distance.
+        texel = texel * length(s.world - camera.xyz);
     }
-    let texel = 1.0 / max(u_view.jitter.z, 1e-6);
     let facing = clamp(abs(dot(s.normal, travel)), 0.05, 1.0);
     let slope = min(sqrt(max(1.0 - facing * facing, 0.0)) / facing, 10.0);
     let bias = texel * (IMP_SHADOW_CONSTANT_TEXELS + IMP_SHADOW_SLOPE_TEXELS * slope);
@@ -2255,6 +2484,21 @@ impl RenderFeature for ImpostorFeature {
         }
         self.cursor = 0;
         self.wanted = 0;
+        // The kit lighting's shadow maps draw impostor casters with (LGT-19), while impostor
+        // shadows are drawn at all.
+        let kit = (self.enabled && self.shadows).then(|| ImpostorCasterKit {
+            pipeline: gpu.scene_shadow_pipeline,
+            layout: gpu.layout,
+            sampler: gpu.sampler,
+            impostors: Arc::new(
+                gpu.impostors
+                    .iter()
+                    .map(|(id, g)| (*id, (g.textures, g.params)))
+                    .collect(),
+            ),
+            frame: ctx.frame,
+        });
+        self.impostors.lock().caster_kit = kit;
         Ok(())
     }
 
@@ -2451,6 +2695,49 @@ impl RenderFeature for ImpostorFeature {
 mod tests {
     use super::*;
     use crate::InstanceCullData;
+
+    #[test]
+    fn the_caster_switch_is_the_culls_shadow_view_rule() {
+        let (a, b) = (ImpostorId(3), ImpostorId(7));
+        let switch = CasterSwitch::new(8, &[(1, 30.0, a), (4, 12.5, b), (6, 30.0, a)], 8.0);
+        assert_eq!(switch.impostors(), &[a, b]);
+        assert_eq!(switch.band_m(), 8.0);
+        assert!(!switch.is_empty() && CasterSwitch::default().is_empty());
+        // Against the instance cull's CPU twins, which a shadow view's hand-over follows.
+        for (slot, at, impostor) in [(1, 30.0, a), (4, 12.5, b)] {
+            let data = InstanceCullData::NONE.with_impostor(at);
+            for band in [0.0, 0.5, 8.0, 40.0] {
+                for i in 0..4000 {
+                    let d = i as f32 * 0.0237;
+                    let want = if !data.draws_impostor(d) {
+                        CasterForm::Mesh
+                    } else {
+                        match data.fade(d, band) {
+                            0 => CasterForm::Impostor(impostor),
+                            f => CasterForm::Fading(impostor, f),
+                        }
+                    };
+                    assert_eq!(
+                        switch.form(slot, d, band),
+                        want,
+                        "slot {slot} at {d} m, band {band}"
+                    );
+                }
+            }
+        }
+        // Slots that do not switch, past the table, and a distance that is not a number.
+        for slot in [0, 2, 3, 5, 7, 8, 1000] {
+            assert_eq!(switch.form(slot, 1e6, 8.0), CasterForm::Mesh);
+        }
+        assert_eq!(switch.form(1, f32::NAN, 8.0), CasterForm::Mesh);
+        // A slot a fading entry cannot hold keeps the hard switch.
+        let max = euc_renderer::shaders::DRAW_FADE_MAX_SLOT;
+        assert_eq!(band_share(1.0, 8.0, max), 2);
+        assert_eq!(band_share(1.0, 8.0, max + 1), 0);
+        assert_eq!(band_share(8.0, 8.0, 0), 0);
+        assert_eq!(band_share(0.0, 8.0, 0), 1);
+        assert_eq!(band_share(1.0, f32::NAN, 0), 0);
+    }
 
     #[test]
     fn ranges_test_distance_like_the_instance_cull() {

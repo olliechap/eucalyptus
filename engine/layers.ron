@@ -250,6 +250,11 @@
         ("euc_ecs", "euc_reflect"),
         ("euc_geometry", "euc_renderer"),
         ("euc_lighting", "euc_renderer"),
+        // Lighting's shadow maps switch casters to their impostors by geometry's rule and draw
+        // them with geometry's impostor pipeline (lighting spec, Depends on; geometry spec, Used
+        // by; LGT-19); later VSM pages are culled by geometry's cull. Geometry never depends on
+        // lighting.
+        ("euc_lighting", "euc_geometry"),
         ("euc_post", "euc_renderer"),
         // Post draws the post-process materials a view's stack names: their pipelines and
         // instances come from the material runtime (MAT-17).

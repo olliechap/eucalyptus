@@ -3,8 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use euc_geometry::{CasterForm, CasterSwitch, ImpostorId};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_renderer::math::look_rotation;
+use euc_renderer::shaders::draw_entry;
 use euc_renderer::{
     GpuScene, Mat4, MaterialId, Projection, View, ViewId, ViewKind, FLAG_CAST_SHADOW, FLAG_HIDDEN,
     MATERIAL_FLAG_TRANSLUCENT,
@@ -247,6 +249,122 @@ pub struct Caster {
     pub slot: u32,
     pub center: Vec3,
     pub radius: f32,
+    /// The impostor's share in sixteenths while the caster cross-fades to its impostor
+    /// (LGT-19), carried in its draw entry; 0 otherwise.
+    pub fade: u32,
+}
+
+impl Caster {
+    /// Its entry in a map's visible list: the slot at LOD 0, with its share while it fades
+    /// (`euc_renderer::shaders::draw_entry`).
+    pub fn entry(&self) -> u32 {
+        draw_entry(self.slot, 0, self.fade).unwrap_or(self.slot)
+    }
+}
+
+/// A caster drawn as its geometry's impostor (LGT-19): the impostor, its draw entry (the slot,
+/// with the impostor's share while it fades) and the caster's bounding sphere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImpostorCaster {
+    pub impostor: ImpostorId,
+    pub entry: u32,
+    pub center: Vec3,
+    pub radius: f32,
+}
+
+/// `casters` as a view whose camera is at `eye` casts them through `switch` (LGT-19): the
+/// meshes, the meshes that cross-fade with their impostor (each with its share), and the
+/// impostors, sorted by impostor. `band_m` is the cross-fade band, 0 for the hard switch.
+/// Each caster's distance is measured once, from `eye` to its bounds' centre, as the instance
+/// cull measures it. An empty switch returns `casters` as they are.
+pub fn switch_casters(
+    casters: &[Caster],
+    switch: &CasterSwitch,
+    eye: Vec3,
+    band_m: f32,
+) -> (Vec<Caster>, Vec<Caster>, Vec<ImpostorCaster>) {
+    if switch.is_empty() {
+        return (casters.to_vec(), Vec::new(), Vec::new());
+    }
+    let mut meshes = Vec::with_capacity(casters.len());
+    let mut fading = Vec::new();
+    let mut impostors = Vec::new();
+    for c in casters {
+        let impostor = |impostor, fade| ImpostorCaster {
+            impostor,
+            entry: draw_entry(c.slot, 0, fade).unwrap_or(c.slot),
+            center: c.center,
+            radius: c.radius,
+        };
+        match switch.form(c.slot, (c.center - eye).length(), band_m) {
+            CasterForm::Mesh => meshes.push(*c),
+            CasterForm::Impostor(id) => impostors.push(impostor(id, 0)),
+            CasterForm::Fading(id, fade) => {
+                fading.push(Caster { fade, ..*c });
+                impostors.push(impostor(id, fade));
+            }
+        }
+    }
+    impostors.sort_by_key(|c| c.impostor);
+    (meshes, fading, impostors)
+}
+
+/// One caster group after the impostor switch: its meshes and its cross-fading meshes.
+pub type SwitchedGroup = (Vec<Caster>, Vec<Caster>);
+
+/// [`group_casters`]' groups through `switch` from a camera at `eye` (LGT-19): per group, its
+/// meshes and its cross-fading meshes; and every group's impostor casters, sorted by impostor.
+/// Group 0 (solid casters) takes the switch's band. Masked groups take the hard switch: the
+/// materials' alpha-tested shadow stage does not leave an impostor's texels, so a masked
+/// caster is its mesh before its impostor distance and its impostor from it.
+pub fn switch_groups(
+    groups: Vec<Vec<Caster>>,
+    switch: &CasterSwitch,
+    eye: Vec3,
+) -> (Vec<SwitchedGroup>, Vec<ImpostorCaster>) {
+    let mut out = Vec::with_capacity(groups.len());
+    let mut impostors = Vec::new();
+    for (group, list) in groups.into_iter().enumerate() {
+        if switch.is_empty() {
+            out.push((list, Vec::new()));
+            continue;
+        }
+        let band = if group == 0 { switch.band_m() } else { 0.0 };
+        let (meshes, fading, casters) = switch_casters(&list, switch, eye, band);
+        impostors.extend(casters);
+        out.push((meshes, fading));
+    }
+    impostors.sort_by_key(|c| c.impostor);
+    (out, impostors)
+}
+
+/// One map's impostor draws: `(impostor, first entry, casters)`, a run of draw entries each.
+pub type ImpostorRuns = Vec<(ImpostorId, u32, u32)>;
+
+/// Culls `casters` (sorted by impostor) against every map and appends each kept one's draw entry
+/// to `entries`, in one run per impostor and map. Returns each map's runs.
+pub fn build_impostor_draws(
+    casters: &[ImpostorCaster],
+    maps: &[[[f32; 4]; 6]],
+    entries: &mut Vec<u8>,
+) -> Vec<ImpostorRuns> {
+    maps.iter()
+        .map(|planes| {
+            let mut runs: ImpostorRuns = Vec::new();
+            for c in casters {
+                if !sphere_in_frustum(planes, c.center, c.radius) {
+                    continue;
+                }
+                let at = (entries.len() / 4) as u32;
+                entries.extend(c.entry.to_le_bytes());
+                match runs.last_mut() {
+                    Some((id, _, n)) if *id == c.impostor => *n += 1,
+                    _ => runs.push((c.impostor, at, 1)),
+                }
+            }
+            runs
+        })
+        .collect()
 }
 
 /// Every visible instance that casts shadows, sorted by mesh so draws group.
@@ -272,6 +390,7 @@ pub fn collect_casters(scene: &GpuScene) -> Vec<Caster> {
                 slot,
                 center,
                 radius,
+                fade: 0,
             })
         })
         .collect();
@@ -317,7 +436,8 @@ pub type LayerDraws = [(u64, u32); 2];
 const ARGS_STRIDE: usize = 20;
 
 /// Culls `casters` against every map and appends indexed indirect args (one instanced draw per
-/// mesh) and visible entries (`slot`, LOD 0) for each. Returns each map's draws.
+/// mesh) and visible entries ([`Caster::entry`]: the slot at LOD 0) for each. Returns each
+/// map's draws.
 pub fn build_caster_draws(
     casters: &[Caster],
     maps: &[[[f32; 4]; 6]],
@@ -344,7 +464,7 @@ pub fn build_caster_draws(
                     continue;
                 }
                 let entry = (visible.len() / 4) as u32;
-                visible.extend(c.slot.to_le_bytes());
+                visible.extend(c.entry().to_le_bytes());
                 run = match run {
                     Some((k, first, n))
                         if (k.first_index, k.base_vertex, k.index_count)
@@ -436,6 +556,7 @@ mod tests {
             slot,
             center: Vec3::ZERO,
             radius: 1.0,
+            fade: 0,
         };
         // 2,000 casters over 300 materials, 120 of them masked, one listed twice.
         let casters: Vec<Caster> = (0..2000).map(|i| caster(i * 7 % 300, i)).collect();
@@ -555,6 +676,7 @@ mod tests {
             slot,
             center: Vec3::new(x, 0.0, 0.0),
             radius: 0.5,
+            fade: 0,
         };
         let casters = [
             caster(0, 0, 0.0),
@@ -589,5 +711,103 @@ mod tests {
             1,
         );
         assert_eq!(picked, vec!["near"]);
+    }
+
+    #[test]
+    fn casters_switch_to_impostors_and_draw_in_runs() {
+        let caster = |slot: u32, z: f32| Caster {
+            material: MaterialId::DEFAULT,
+            skinned: false,
+            first_index: 0,
+            base_vertex: 0,
+            index_count: 36,
+            slot,
+            center: Vec3::new(0.0, 0.0, -z),
+            radius: 0.5,
+            fade: 0,
+        };
+        // Slots 0 to 5 at 10 m to 60 m; 1, 2, 4 and 5 switch at 25 m (impostor 9, 4 and 4
+        // with a band of 8 m), slot 3 has no impostor.
+        let casters: Vec<Caster> = (0..6).map(|i| caster(i, 10.0 + 10.0 * i as f32)).collect();
+        let (a, b) = (ImpostorId(9), ImpostorId(4));
+        let switch = CasterSwitch::new(
+            6,
+            &[(1, 25.0, a), (2, 25.0, b), (4, 25.0, b), (5, 25.0, a)],
+            8.0,
+        );
+        let (meshes, fading, impostors) = switch_casters(&casters, &switch, Vec3::ZERO, 8.0);
+        // 20 m: before; 30 m: 5 m into the band (share 1 + 15 * 5 / 8 = 10); 40 m on: past it.
+        assert_eq!(
+            meshes.iter().map(|c| c.slot).collect::<Vec<_>>(),
+            vec![0, 1, 3]
+        );
+        assert_eq!(fading.len(), 1);
+        assert_eq!((fading[0].slot, fading[0].fade), (2, 10));
+        assert_eq!(fading[0].entry(), draw_entry(2, 0, 10).unwrap());
+        assert_eq!(
+            impostors
+                .iter()
+                .map(|c| (c.impostor, c.entry))
+                .collect::<Vec<_>>(),
+            vec![(b, draw_entry(2, 0, 10).unwrap()), (b, 4), (a, 5)]
+        );
+        // The hard switch: no fading, slot 2 its impostor alone.
+        let (meshes, fading, impostors) = switch_casters(&casters, &switch, Vec3::ZERO, 0.0);
+        assert_eq!(meshes.len(), 3);
+        assert!(fading.is_empty());
+        assert_eq!(
+            impostors.iter().map(|c| c.entry).collect::<Vec<_>>(),
+            vec![2, 4, 5]
+        );
+        // No switch: the casters as they were.
+        let (meshes, fading, impostors) =
+            switch_casters(&casters, &CasterSwitch::default(), Vec3::ZERO, 8.0);
+        assert_eq!(meshes, casters);
+        assert!(fading.is_empty() && impostors.is_empty());
+
+        // Runs per map and impostor; a map that misses slot 5 drops it.
+        let (_, _, impostors) = switch_casters(&casters, &switch, Vec3::ZERO, 8.0);
+        let mut view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 64, 64);
+        let all = view.view_proj(WorldPos::ORIGIN).frustum_planes();
+        if let Projection::Perspective { far, .. } = &mut view.projection {
+            *far = Some(55.0);
+        }
+        let near = view.view_proj(WorldPos::ORIGIN).frustum_planes();
+        let mut entries = Vec::new();
+        let runs = build_impostor_draws(&impostors, &[all, near], &mut entries);
+        assert_eq!(runs[0], vec![(b, 0, 2), (a, 2, 1)]);
+        assert_eq!(runs[1], vec![(b, 3, 2)]);
+        assert_eq!(entries.len(), 5 * 4);
+
+        // Groups: the solid group fades, a masked group switches hard at the distance.
+        let masked: Vec<Caster> = casters
+            .iter()
+            .map(|c| Caster {
+                material: MaterialId(5),
+                ..*c
+            })
+            .collect();
+        let (groups, impostors) = switch_groups(vec![casters.clone(), masked], &switch, Vec3::ZERO);
+        assert_eq!(groups[0].1.len(), 1);
+        assert!(groups[1].1.is_empty());
+        assert_eq!(
+            groups[1].0.iter().map(|c| c.slot).collect::<Vec<_>>(),
+            vec![0, 1, 3]
+        );
+        // Solid: 2 (fading), 4 and 5; masked: 2, 4 and 5 at full, sorted by impostor.
+        assert_eq!(
+            impostors
+                .iter()
+                .map(|c| (c.impostor, c.entry))
+                .collect::<Vec<_>>(),
+            vec![
+                (b, draw_entry(2, 0, 10).unwrap()),
+                (b, 4),
+                (b, 2),
+                (b, 4),
+                (a, 5),
+                (a, 5)
+            ]
+        );
     }
 }
