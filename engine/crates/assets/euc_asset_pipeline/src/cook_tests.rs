@@ -904,6 +904,29 @@ fn content_loads_the_same_from_its_folder_and_its_package() {
         .to_string();
     assert!(err.contains("lists packages"), "{err}");
 
+    // A registry that layers two packages: an id in the other one is not read from this one
+    // (ADB-09, `read_id`'s "in another package" path), and this package's ids still read.
+    let layered = project.0.join("layered");
+    std::fs::create_dir_all(&layered).unwrap();
+    std::fs::copy(
+        out.join("editor/content.mpak"),
+        layered.join("content.mpak"),
+    )
+    .unwrap();
+    let mut both = euc_asset_db::RegistryWriter::new();
+    let dlc = both.package(header.build_id ^ 1).unwrap();
+    let base = both.package(header.build_id).unwrap();
+    let elsewhere = AssetId(0x0190_0000_0000_7000_8000_0000_0000_0d1c);
+    for (id, hint) in [(tuning, base), (elsewhere, dlc)] {
+        both.add(id, "euc.data", euc_asset_db::EntryFlags::default(), hint)
+            .unwrap();
+    }
+    both.write_to(&layered.join(crate::REGISTRY_FILE)).unwrap();
+    let layered = Content::open(ContentSource::at(&layered)).unwrap();
+    assert_eq!(layered.read_id(tuning).unwrap(), b"(speed: 3)");
+    let err = layered.read_id(elsewhere).unwrap_err().to_string();
+    assert!(err.contains("in another package"), "{err}");
+
     // No source: every load says so.
     let none = Content::empty();
     assert!(none
@@ -3198,4 +3221,34 @@ fn only_a_sound_that_may_cook_to_opus_is_keyed_per_host() {
     assert!(per_host(audio_output_key(None, &on)));
     // Every key names the codec's fingerprint.
     assert!(audio_output_key(Some(&meta("pcm16")), &on).contains(euc_audio_codec::FINGERPRINT));
+}
+
+/// ADB-09: two cooks of the same sources write the same `.mreg`, byte for byte. The second takes
+/// every artifact from the cache, so the registry is built again from cached outputs.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn the_registry_is_the_same_on_a_second_cook() {
+    let project = Project::new("mreg-twice");
+    project.write("data/tuning.ron", b"(speed: 3)");
+    project.write("data/other.ron", b"(jump: 2)");
+    project.write("sounds/click.wav", &tone_wav(2_000, 48_000, 1, false));
+    let mut db = project.db();
+    let mut registry = |name: &str| {
+        let out = project.0.join(name);
+        let report = project
+            .cooker()
+            .cook(
+                &mut db,
+                &CookTarget::editor(),
+                CookMode::Playtest,
+                Some(&out),
+            )
+            .unwrap();
+        assert!(report.errors().is_empty(), "{:?}", report.errors());
+        std::fs::read(report.registry.expect("a registry")).unwrap()
+    };
+    let first = registry("out-a");
+    let second = registry("out-b");
+    assert!(!first.is_empty());
+    assert_eq!(first, second);
 }

@@ -485,6 +485,7 @@ Roadmap: P1 S · P2 **v1** generated-asset provenance · P3 ↑ · P4 ↑ genera
 - An on-disk index cache, so an open rereads only changed `.meta` files (ADB-01, done); a read-only open for queries writes nothing (AGENT-14, done), and the `asset.read` tools use it (APIPE-27, done).
 - Agent tools for records, queries, search, dependencies, dependents and provenance, and `asset_record_write`, which records an agent provenance entry for bytes an agent wrote and never approves (ADB-02, done).
 - The runtime registry `.mreg`: cooks write `content.mreg` beside the package (id, type, flags, package, id redirects; checked on open), and a packaged game's `Content` resolves and reads assets by id through it (ADB-05, done).
+- `.mreg` follow-ups: a `mreg_from_bytes` fuzz target, a two-package `read_id` test, a cook-twice registry test and an Open design for layering registries at mount (ADB-09, review).
 - Generated content at volume: a source-hash cache so unchanged files are not hashed again, duplicate sources by content hash (`content.duplicate`, `assetdb.duplicate_severity`, `asset_duplicates`), the engine's prop and foliage budget classes, and a 5,000-source batch through hashing, checks and one approval (ADB-06, review).
 
 **To do**
