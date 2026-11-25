@@ -172,7 +172,7 @@ fn city() -> PhysicsWorld {
         ..PhysicsWorldDesc::default()
     })
     .unwrap();
-    let mut fixed = |world: &mut PhysicsWorld, at: WorldPos, half: Vec3| {
+    let fixed = |world: &mut PhysicsWorld, at: WorldPos, half: Vec3| {
         let body = world.create_body(&BodyDesc::fixed(at)).unwrap();
         world
             .attach_collider(body, &ColliderDesc::new(ShapeRef::cuboid(half)))

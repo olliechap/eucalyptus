@@ -441,7 +441,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | BEH-05 | todo |
+| P4m | M | BEH-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BEH-05 done ruling (`reviews/done-sweep/batch9-ruling-a.md` A9, A12): `bench_perceive`
 measures about 0.93 ms, over the 0.5 ms hard limit, and `perceive` allocates every tick against the
@@ -457,8 +457,29 @@ property test unchanged.
 
 **Done when.** `cargo test -p euc_behavior`; `cargo run -p xtask -- ci`.
 
+**Built (review).** Batch 6b-2 (`plans/p4m-b6b-plan.md`).
+- `Perceiver` keeps cached queries of `Perception` and `Perceivable` entities only, and every
+  per-tick buffer (targets, observers with their filters, the observers × targets `sensed`
+  matrix, candidates, checks, rays, hits, wakes). The runtime keeps one across ticks;
+  `perceive` runs a fresh one.
+- Memory is written in place (each observer's records cleared and refilled, so each keeps its
+  capacity); `PerceptionMemory::last_known` is a binary search of the sorted records.
+- Rays: one batch across all observers, each with its own filter that ignores its body, cast
+  serially through `SceneQuery::raycast` (physics' `batch_raycast` on jobs allocates a view and
+  its chunks, so it is not used). Heard events are read in place (`World::events`, new in
+  `euc_ecs`).
+- `BrainScheduler`'s pending wakes are a sorted `Vec` with `reserve_wakes`, so a wake from
+  perception allocates nothing once warm.
+- Test: `tests/perceive_alloc.rs` (a counting allocator, `harness = false`): 64 observers and 64
+  moving targets behind a wall, 55 warm ticks after 5 to warm up, allocate nothing (245,700 rays
+  and 163,860 deferred checks over them). The information-hiding property test is unchanged.
+- `bench_perceive` now times the warm `Perceiver` the runtime keeps: median 0.566 ms in release
+  on a 4-vCPU cloud host, against 0.805 ms for main's perceive on the same host and run
+  (`ci-logs/p4m/b6b2-benches-7b8823d.log`). Still over the 0.35 ms target and the 0.5 ms hard limit there; the
+  budget is unchanged and the gap is filed as BEH-23.
+
 Still open:
-- Person check: `bench_perceive` under 0.5 ms on the reference runner.
+- Person check: `bench_perceive` on the reference runner.
 
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (perception).
 
@@ -495,6 +516,26 @@ think, with the trace taking what it needs first.
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (runtime).
 
 **Built (review).** `BrainRuntime::transitions` keeps the latest `MAX_KEPT_TRANSITIONS` (16), dropping the oldest before a push; a think makes at most one, so `record_trace` still finds this tick's. Test: `the_transition_log_stays_bounded_over_10000_state_changes` (`tests/brain.rs`; length and capacity stop growing).
+
+### BEH-23 Perception rays within the hard limit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | BEH-20 | todo |
+
+**Goal.** Filed by BEH-20. A warm `perceive` allocates nothing, but `bench_perceive` (64
+observers, 64 targets, 1,365 rays a tick under the default budget) still measures 0.566 ms in
+release on a 4-vCPU cloud host (`ci-logs/p4m/b6b2-benches-7b8823d.log`), over the 0.35 ms target
+and the 0.5 ms hard limit. The time is the serial raycasts. Bring it within the hard limit
+without loosening it and without allocating once warm: cast the batch on kernel jobs with
+per-worker buffers kept across ticks (physics' `batch_raycast` allocates today), a cheaper
+first test before the ray (a coarse occupancy or sight-cell check), or fewer rays per target
+where the first is clear; or bring a measured case for a different limit to a person.
+
+**Tests.** `bench_perceive` against the budget row; `perceive_alloc` and the information-hiding
+property test unchanged.
+
+**Spec.** [behavior.md](../../modules/game-ai/behavior.md) (perception, budgets).
 
 ## Module rules for implementers
 

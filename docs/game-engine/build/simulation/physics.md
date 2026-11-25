@@ -1646,7 +1646,7 @@ mover's proof.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | — | todo |
+| P4m | M | — | review |
 
 **Scope.** `bench_projectile_sweeps` measures about 24 ms on the 4-vCPU CI machine against the
 module spec's row (2,000 sweeps in 0.5 ms, hard limit 1.0 ms), and the nightly `gate.perf`
@@ -1658,6 +1658,28 @@ record a person's budget change. Off the P3b → P4 gate. Filed by the PHYS-03 d
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries, the projectile
 budget row), PHYS-03.
+
+**Built (review).** Batch 6b-2 (`plans/p4m-b6b-plan.md`), under the plan ruling's PHYS-36 line
+(ship the improvement with measured numbers, keep the budget, file any gap).
+- Culling: `sweep_local` culls by the shape's bounding sphere, takes each candidate's entry
+  distance from its loosened box, and casts candidates nearest entry first, stopping once an
+  entry is past the best hit (up to 64 on the stack, then every candidate in tree order with
+  the same pruning). The result equals casting every candidate, and nothing is allocated.
+- Jobs: `SceneQuery::sweep_projectiles_on(jobs, …)` runs the Morton-ordered batch on kernel jobs
+  in chunks of the world's batch bucket, as `batch_raycast` does, and equals the serial batch
+  at any worker count (`city_batches_match_on_jobs`, 0, 1 and 3 workers). It allocates its
+  chunks; the serial `sweep_projectiles` still allocates nothing once warm.
+- Scene: `bench_projectile_sweeps` now builds the row's scene: city statics (a 240 m ground
+  slab, a 12 × 12 grid of blocks 6 to 60 m tall with parapets and rooftop boxes) and 300 dynamic
+  crates and cars, 2,000 rounds at 900 m/s from street level, half points and half 2 cm balls
+  (1,578 hit).
+- Measured in release on a 4-vCPU cloud host (`ci-logs/p4m/b6b2-benches-7b8823d.log`): 0.747 ms median on jobs
+  with 4 workers, inside the 1.0 ms hard limit and over the 0.5 ms target; the serial batch
+  1.6 to 2.2 ms. (The old 50-wall scene measured about 24 ms before this change.) The budget is
+  unchanged. The baseline file keeps its existing row; samples come from the reference runner.
+
+Still open:
+- Person check: `bench_projectile_sweeps` on the reference runner, against the 0.5 ms target.
 
 ### PHYS-37 The character-pair collision policy
 
@@ -1707,7 +1729,7 @@ must match across OSes. Use `euc_math::det::atan2`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-34 | todo |
+| P4m | S | PHYS-34 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PHYS-34 done ruling (`reviews/done-sweep/batch22-ruling-b.md` B4), from its two
 follow-ups.
@@ -1718,6 +1740,45 @@ follow-ups.
 
 **Tests.** The ball's time per query is within main's before PHYS-34, logged; the production-path
 digest is pinned.
+
+**Built (review).** Batch 6b-2 (`plans/p4m-b6b-plan.md`).
+- N11: `phys41_production_golden_quick` (500 queries per class, in the suite) and
+  `phys41_production_golden` (10⁵, ignored, release) pin every bit of every result on the
+  production paths, beside PHYS-34's digests on the paths as cut. Both pass in debug and
+  release; the as-cut digests are unchanged.
+- N8: the ball is not back to main's cost. Interleaved release runs of `phys34_time` at 2 × 10⁵
+  queries (`ci-logs/p4m/phys41-ball-time-7b8823d.log`): head 173 to 205 ns a ball query, main
+  before PHYS-34 (634bdde7) 144 to 147 ns; every other class but the 255-point hull is as fast
+  or faster at head (a 40 m cuboid floor 520 to 586 ns against 1,291 to 1,325). Found so far:
+  the lib tests' path hooks (`path_mutant`, `as_cut`, read under `cfg(test)`) cost the ball
+  about 15 ns that a production build does not pay (compiled out, the ball measured 159 to 160
+  ns against main's 144 to 146); callgrind counts head's ball query at 1,715 instructions
+  against main's 2,575, with half the mispredicted branches, so the remaining wall time is not
+  more work. Two changes went in that hold the goldens: a part's fixed points shrink from eight
+  to three, a cuboid's corners made from its half extents as they are read (the round cuboid
+  measures 475 to 513 ns, from about 500), and the hooks are read once per query into the
+  frame. The gap is filed as PHYS-42.
+- `phys34_time` times one class alone under `EUC_PHYS41_ONLY`.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (queries).
+
+### PHYS-42 The precise ball query's wall time
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-41 | todo |
+
+**Goal.** Filed by PHYS-41. A ball part's precise query measures 173 to 205 ns at PHYS-41's head
+against 144 to 147 ns on main before PHYS-34, interleaved on one 4-vCPU cloud host
+(`ci-logs/p4m/phys41-ball-time-7b8823d.log`), although callgrind counts a third fewer
+instructions and half the mispredicts at head. About 15 ns is the lib tests' path hooks, which a
+production build does not have. Measure the production build directly (a bench outside
+`cfg(test)`, or the hooks behind a feature the timing run leaves off), find the rest (likely
+stores and copies of the frame's inline points, or code layout), and bring the ball within
+main's cost without moving either golden.
+
+**Tests.** The ball's time per query against main's before PHYS-34, logged from a production
+build; both goldens unchanged.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (queries).
 
