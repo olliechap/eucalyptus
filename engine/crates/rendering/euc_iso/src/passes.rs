@@ -100,6 +100,29 @@ pub fn sun_projection(
     Some((proj, w, h))
 }
 
+/// The sun's view framed on the corners of the casters' bounds (ISO-15), shared by the CPU's
+/// [`SunView`] and the GPU's `shadows_with` (ISO-13). `None` without casters, or for a sun at
+/// or below the horizon.
+pub(crate) fn caster_projection(
+    sun: &Sun,
+    pixels_per_metre: f32,
+    casters: &[Draw<'_>],
+) -> Option<(IsoProjection, u32, u32)> {
+    let mut corners = Vec::with_capacity(casters.len() * 8);
+    for d in casters {
+        if let Some((c, r)) = world_bounds(&d.prim, pixels_per_metre) {
+            for k in 0..8u32 {
+                let s = |bit: u32| if k & bit == 0 { -r } else { r };
+                corners.push(c + Vec3::new(s(1), s(2), s(4)));
+            }
+        }
+    }
+    if corners.is_empty() {
+        return None;
+    }
+    sun_projection(sun, pixels_per_metre, corners.into_iter())
+}
+
 /// Casters drawn from the sun, framed on their own bounds (ISO-15).
 pub(crate) struct SunView {
     basis: IsoBasis,
@@ -109,19 +132,7 @@ pub(crate) struct SunView {
 impl SunView {
     /// `None` without casters, or for a sun at or below the horizon.
     pub(crate) fn of(sun: &Sun, pixels_per_metre: f32, casters: &[Draw<'_>]) -> Option<Self> {
-        let mut corners = Vec::with_capacity(casters.len() * 8);
-        for d in casters {
-            if let Some((c, r)) = world_bounds(&d.prim, pixels_per_metre) {
-                for k in 0..8u32 {
-                    let s = |bit: u32| if k & bit == 0 { -r } else { r };
-                    corners.push(c + Vec3::new(s(1), s(2), s(4)));
-                }
-            }
-        }
-        if corners.is_empty() {
-            return None;
-        }
-        let (proj, w, h) = sun_projection(sun, pixels_per_metre, corners.into_iter())?;
+        let (proj, w, h) = caster_projection(sun, pixels_per_metre, casters)?;
         let mut view = IsoFrame::new(w, h);
         view.draw(&proj, casters);
         Some(Self {

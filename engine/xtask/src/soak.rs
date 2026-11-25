@@ -14,7 +14,7 @@
 //!   for a normal build on every target (`--target all`), and fails if `test-hooks` or
 //!   `test-faults` is on anywhere in it, `euc_platform`'s `test-crash-gate` is, or `test-net` is
 //!   on `euc_platform`, `euc_transport` or `euc_netcode` (#440 F3, L7, #465 F7, PLAT-02, NETC-44
-//!   H10),
+//!   H10), or `euc_ecs`'s determinism fixtures (`determinism-fixture`, `cross-build-fixture`) are,
 //!   or if `net-soak`'s tree turns `tools` on in the engine crates below it.
 
 use std::path::{Path, PathBuf};
@@ -95,6 +95,9 @@ fn problems(host: &str, tree: &[(String, Vec<String>)]) -> Vec<String> {
         for (hook, packages) in [
             ("test-net", TEST_NET_PACKAGES),
             ("test-crash-gate", &["euc_platform"][..]),
+            // The determinism step's fixtures (VER-01, VER-14).
+            ("determinism-fixture", &["euc_ecs"][..]),
+            ("cross-build-fixture", &["euc_ecs"][..]),
         ] {
             if packages.contains(&package.as_str()) && features.iter().any(|f| f == hook) {
                 found.push(format!("{host}: {package} has {hook} in a normal build"));
@@ -285,6 +288,18 @@ mod tests {
         assert_eq!(
             problems("euc_verify", &gate),
             ["euc_verify: euc_platform has test-crash-gate in a normal build"]
+        );
+        // VER-01, VER-14: the determinism step's fixtures never reach a session host; another
+        // crate's feature of the same name is not theirs.
+        let fixtures = parse_tree(
+            "euc_ecs v0.1.0 (/e)|cross-build-fixture,determinism-fixture,tools\neuc_other v0.1.0 (/o)|cross-build-fixture\n",
+        );
+        assert_eq!(
+            problems("euc_engine_mcp", &fixtures),
+            [
+                "euc_engine_mcp: euc_ecs has cross-build-fixture in a normal build",
+                "euc_engine_mcp: euc_ecs has determinism-fixture in a normal build",
+            ]
         );
         let clean = parse_tree("euc_verify_scenes v0.1.0 (/y)|\neuc_anticheat v0.1.0 (/w)|tools\n");
         assert!(problems("euc_verify_bots", &clean).is_empty());

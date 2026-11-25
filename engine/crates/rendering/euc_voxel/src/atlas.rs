@@ -120,6 +120,64 @@ impl Atlas {
         Ok([x - pad, y - pad, w + 2 * pad, h + 2 * pad])
     }
 
+    /// Writes `rgba` (row by row, `rect`'s size) over `rect` (x, y, width, height) of image
+    /// `index`, in the image's own pixels, and repeats the image's edge into the padding where
+    /// `rect` reaches it. Returns the atlas rectangle written, padding included, to upload.
+    pub fn write_region(
+        &mut self,
+        index: usize,
+        rect: [u32; 4],
+        rgba: &[u8],
+    ) -> Result<[u32; 4], VoxelError> {
+        let Some(&[ix, iy, iw, ih]) = self.rects.get(index) else {
+            return Err(VoxelError::Image(format!(
+                "the atlas has {} images, not {}",
+                self.rects.len(),
+                index + 1
+            )));
+        };
+        let [x, y, w, h] = rect;
+        let fits = u64::from(x) + u64::from(w) <= u64::from(iw)
+            && u64::from(y) + u64::from(h) <= u64::from(ih);
+        if w == 0 || h == 0 || !fits || rgba.len() != w as usize * h as usize * 4 {
+            return Err(VoxelError::Image(format!(
+                "region {rect:?} with {} bytes does not fit image {index} ({iw}x{ih})",
+                rgba.len()
+            )));
+        }
+        let stride = self.width as usize * 4;
+        for row in 0..h as usize {
+            let at = (iy as usize + y as usize + row) * stride + (ix + x) as usize * 4;
+            let from = row * w as usize * 4;
+            self.rgba[at..at + w as usize * 4].copy_from_slice(&rgba[from..from + w as usize * 4]);
+        }
+        // The padding beside each side the region reaches repeats the image's edge, which now
+        // holds the region's texels.
+        let pad = ATLAS_PADDING;
+        let grow = |start: u32, len: u32, side: u32| {
+            let lo = if start == 0 { pad } else { 0 };
+            let hi = if start + len == side { pad } else { 0 };
+            (start + pad - lo, len + lo + hi)
+        };
+        let (px, pw) = grow(x, w, iw);
+        let (py, ph) = grow(y, h, ih);
+        // In padded image space: (px, py) from the padded image's corner.
+        let (ox, oy) = (ix - pad, iy - pad);
+        for ay in py..py + ph {
+            for ax in px..px + pw {
+                let sx = ax.saturating_sub(pad).min(iw - 1);
+                let sy = ay.saturating_sub(pad).min(ih - 1);
+                if (sx, sy) == (ax.wrapping_sub(pad), ay.wrapping_sub(pad)) {
+                    continue;
+                }
+                let src = ((iy + sy) as usize * self.width as usize + (ix + sx) as usize) * 4;
+                let dst = ((oy + ay) as usize * self.width as usize + (ox + ax) as usize) * 4;
+                self.rgba.copy_within(src..src + 4, dst);
+            }
+        }
+        Ok([ox + px, oy + py, pw, ph])
+    }
+
     /// The texels of `rect` (x, y, width, height), row by row.
     pub fn texels(&self, rect: [u32; 4]) -> Vec<u8> {
         let [x, y, w, h] = rect;

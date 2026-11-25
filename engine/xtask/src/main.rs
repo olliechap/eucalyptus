@@ -3,6 +3,7 @@ mod agent_code;
 mod bench_guard;
 mod build;
 mod content;
+mod cross_build;
 mod debug_test;
 mod determinism;
 mod filing;
@@ -32,6 +33,7 @@ fn main() {
         Some("ci") => ci(args.collect()),
         Some("debug-test") => debug_test(),
         Some("determinism") => check_determinism(),
+        Some("determinism-net") => check_determinism_net(),
         Some("miri") => miri(args.collect()),
         Some("check-plan") => check_plan(),
         Some("check-hot-reload") => check_hot_reload(args.collect()),
@@ -61,6 +63,7 @@ fn main() {
                 "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>] [--allow-missing <tool>] [--shared-target]"
             );
             eprintln!("       cargo run -p xtask -- determinism");
+            eprintln!("       cargo run -p xtask -- determinism-net");
             eprintln!("       cargo run -p xtask -- miri [--base <ref>]");
             eprintln!("       cargo run -p xtask -- check-plan");
             eprintln!("       cargo run -p xtask -- check-hot-reload [-p <crate>]...");
@@ -275,11 +278,36 @@ fn proto(args: Vec<String>) {
 /// divergent tick; then checks the deliberately non-deterministic fixture is caught (VER-01).
 fn check_determinism() {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    match determinism::run(&cargo, &workspace_root()) {
+    let root = workspace_root();
+    let target = target_guard::target_dir(&root);
+    match determinism::run(&cargo, &root, &target) {
         Ok(verdict) => println!("{verdict}"),
         Err(err) => {
             eprintln!("{err}");
             eprintln!("ci: determinism failed");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The networked scene's comparison across two builds (VER-14): the nightly half of the
+/// determinism step.
+fn check_determinism_net() {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let root = workspace_root();
+    let target = target_guard::target_dir(&root);
+    let result = cross_build::ticks(&root.join("..")).and_then(|ticks| {
+        let mut runner = cross_build::Cargo {
+            cargo: &cargo,
+            root: &root,
+        };
+        cross_build::check(&mut runner, &target, &[cross_build::NET], false, ticks)
+    });
+    match result {
+        Ok(verdict) => println!("{verdict}"),
+        Err(err) => {
+            eprintln!("{err}");
+            eprintln!("ci: determinism-net failed");
             std::process::exit(1);
         }
     }

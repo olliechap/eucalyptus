@@ -60,6 +60,7 @@ mod ragdoll;
 mod rig;
 mod settings;
 mod skeleton;
+mod tick_pose;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::AnimSurface;
@@ -73,9 +74,9 @@ pub use debug::{
     IK_GOAL_SIZE,
 };
 pub use ecs::{
-    cast_foot_probes, placement_of, AnimGraphReload, AnimHotReloaded, AnimNotifies,
-    AnimNotifyEvent, AnimStats, AnimationPlugin, ModelFacing, PaletteCamera, ANIM_ACCESS, EVALUATE,
-    PALETTE, SPAN_EVALUATE, SPAN_FOOT_PROBES, SPAN_IK,
+    cast_foot_probes, drawn_placement_of, placement_of, AnimGraphReload, AnimHotReloaded,
+    AnimNotifies, AnimNotifyEvent, AnimStats, AnimationPlugin, ModelFacing, PaletteCamera,
+    ANIM_ACCESS, EVALUATE, PALETTE, SPAN_EVALUATE, SPAN_FOOT_PROBES, SPAN_IK,
 };
 pub use error::AnimError;
 pub use graph::{
@@ -106,6 +107,7 @@ pub use ragdoll::{
 pub use rig::{HumanoidMap, Retarget, SkeletonRig, Socket, SocketDecl, HUMANOID_SLOTS};
 pub use settings::{AnimConfig, SETTING_KEYS};
 pub use skeleton::{Skeleton, MAX_JOINTS};
+pub use tick_pose::{drawn_pose, record_poses, register_previous_pose, PreviousPose};
 
 /// A scalar keyframe curve with linear sampling (phase 1).
 #[derive(Clone, Debug)]

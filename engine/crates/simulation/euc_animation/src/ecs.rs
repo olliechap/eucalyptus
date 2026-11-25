@@ -24,8 +24,8 @@ use euc_ecs::{Component, Entity, Event, Resource, ScheduleLabel, SystemDesc, Wor
 use euc_kernel::JobSystem;
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{
-    PhysicsWorld, QueryFilter, Ray, RayHit, SceneQuery, SimJobs, WorldTransform, PHYSICS_ACCESS,
-    TRANSFORM_ACCESS,
+    drawn_snaps, drawn_transform, PhysicsWorld, QueryFilter, Ray, RayHit, SceneQuery, SimJobs,
+    WorldTransform, PHYSICS_ACCESS, TRANSFORM_ACCESS,
 };
 
 use crate::clip::{AnimNotify, RootMotionDelta};
@@ -34,6 +34,7 @@ use crate::graph::BoundGraph;
 use crate::ik::{FootIk, FootProbe, GroundHit};
 use crate::instance::HotReloadReport;
 use crate::pose::{Placement, SkinningPalette};
+use crate::tick_pose::{drawn_parts, record_poses, register_previous_pose};
 use crate::{
     AnimConfig, AnimError, AnimGraphInstance, AnimLod, AnimLodClock, AnimLodPin, AnimLodState,
     AnimLodViewer, PhaseOnly, Pose,
@@ -118,6 +119,7 @@ pub struct AnimationPlugin {
 impl AnimationPlugin {
     pub fn install(&self, world: &mut World) {
         world.insert_resource(self.config);
+        register_previous_pose(world);
         world.add_system_with(
             SystemDesc {
                 name: EVALUATE,
@@ -175,9 +177,23 @@ pub fn placement_of(world: &World, entity: Entity) -> Placement {
         })
 }
 
+/// Where an entity's pose is drawn this frame: [`placement_of`] at its drawn transform
+/// (`euc_physics::drawn_transform`: between ticks at the frame's alpha, plus any visual offset).
+/// The palette uses it, so the skin's root follows the instance the character feature draws.
+pub fn drawn_placement_of(world: &World, entity: Entity) -> Placement {
+    let facing = world.get::<ModelFacing>(entity).map_or(0.0, |f| f.0);
+    let turn = Quat::from_axis_angle(Vec3::UP, facing);
+    drawn_transform(world, entity).map_or_else(Placement::default, |t| {
+        Placement::new(t.position, crate::math::qmul(t.rotation, turn))
+    })
+}
+
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
 fn evaluate_system(world: &mut World) {
+    // Before anything writes this tick's pose: the last tick's becomes the previous one, for
+    // drawn characters only (ANIM-16).
+    record_poses(world);
     let config = world.resource::<AnimConfig>().copied().unwrap_or_default();
     let dt = world
         .resource::<PhysicsWorld>()
@@ -445,6 +461,9 @@ fn palette_system(world: &mut World) {
         .copied()
         .unwrap_or_default()
         .0;
+    let mut scratch = world
+        .remove_resource::<DrawnPoseScratch>()
+        .unwrap_or_default();
     let mut entities = world.entities_with::<Pose>();
     entities.sort_by_key(|e| e.to_bits());
     for entity in entities {
@@ -454,14 +473,36 @@ fn palette_system(world: &mut World) {
         else {
             continue;
         };
-        let placement = placement_of(world, entity);
+        // Drawn between ticks (ANIM-16): the root at the drawn transform, the joints at the
+        // drawn pose, both at the frame's alpha.
+        let placement = drawn_placement_of(world, entity);
+        let snaps = drawn_snaps(world, entity);
         let mut palette = world
-            .get::<SkinningPalette>(entity)
-            .cloned()
+            .get_mut::<SkinningPalette>(entity)
+            .map(std::mem::take)
             .unwrap_or_default();
-        if let Some(pose) = world.get::<Pose>(entity) {
-            pose.write_palette(&skeleton, placement, camera, &mut palette);
+        if let Some(drawn) = drawn_parts(world, entity) {
+            drawn
+                .pose(&mut scratch.0)
+                .write_palette(&skeleton, placement, camera, &mut palette);
         }
-        let _ = world.insert(entity, palette);
+        // A snap is no motion for the joints on the frame that draws it (REND-28).
+        if palette.snaps != snaps {
+            palette.previous.clone_from(&palette.current);
+            palette.snaps = snaps;
+        }
+        match world.get_mut::<SkinningPalette>(entity) {
+            Some(slot) => *slot = palette,
+            None => {
+                let _ = world.insert(entity, palette);
+            }
+        }
     }
+    world.insert_resource(scratch);
 }
+
+/// The blended pose `anim.palette` writes from, kept across frames.
+#[derive(Debug, Default)]
+struct DrawnPoseScratch(Pose);
+
+impl Resource for DrawnPoseScratch {}

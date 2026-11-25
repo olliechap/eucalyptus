@@ -92,11 +92,19 @@ On the CPU path, from the fourth round (ISO-21, done; ISO-20 and ISO-22, done), 
   sun and flags their texels `Texel::SHADED`, which `shade` then leaves; a shadow or occlusion
   pass that changes a texel clears the flag.
 
+On the GPU path, the third round's features a frame of one layer shows (ISO-13, review), each
+matching the CPU per pixel on lavapipe: side paint in the instance data; a ground pass whose
+colours the game's function gives on the CPU (`GroundPaints`, `IsoGpu::draw_over_ground`), with
+animated ground written again under an equal depth test (`IsoGpu::repaint_animated`); texel flags
+in the surface target; `IsoGpuPasses::shadows_with` with shadow receivers and keeping passes, the
+sun's view framed on the casters; ramp grain in the shade pass; and `IsoGpuPasses::light_pass`
+for darkness and pools of light.
+
 **Still to do.** Recording the iso draw itself inside the canvas pass (today it is submitted just
-before the frame and only the copy is in the pass). ISO-08 to ISO-11 and ISO-14 to ISO-19 on the
-GPU (ISO-13, P4): the GPU path ignores anchors, sways and side paints and has no under or ground
-layer, decals, ground pass, cut-away, x-ray, shadow receivers, baked shadows, grain or lights
-yet.
+before the frame and only the copy is in the pass). On the GPU: the under and ground layers with
+anchors, `reveal_anchors`, the anchor-aware mask, cut-away and x-ray (ISO-23, P4); swaying texels,
+decals, baked ground and baked shadows in `GpuChunkCache` (ISO-24, P4); `shade_with`'s per-call
+offset and `light_rgba` stay CPU only.
 
 ## Purpose and scope
 

@@ -361,6 +361,9 @@ pub struct Connection {
     /// first packet the client authenticates after it gives the handshake's round-trip sample:
     /// exact if it went out once, bounded otherwise (J7, J9).
     pub(crate) connected_sent: Option<(NetInstant, NetInstant, u8)>,
+    /// The last loss scan was held by the handshake (TRAN-32): the next one that is not says
+    /// whether the hold ended on its cap.
+    handshake_holding: bool,
     pub(crate) stats: TransportStats,
     pub(crate) last_recv: NetInstant,
     last_send: Option<NetInstant>,
@@ -504,6 +507,7 @@ impl Connection {
             loss: Window::new(250_000),
             rtt_over_since: None,
             connected_sent: None,
+            handshake_holding: false,
             peer_ack_delay: MaxWindow::default(),
             stats,
             last_recv: init.now,
@@ -682,11 +686,23 @@ impl Connection {
     /// can arrive before the client's first packet, so until then nothing is declared lost and
     /// no unit is resent. Acks, keep-alives, the timeout and handshake resends go on as ever.
     fn handshake_open(&self, now: NetInstant) -> bool {
+        self.handshake_unclosed() && self.connected_since(now) < HANDSHAKE_HOLD_US
+    }
+
+    /// `Connected` is out and nothing has closed its round trip: no sample, no packet from the
+    /// client after it.
+    fn handshake_unclosed(&self) -> bool {
         !handshake_seed_off()
             && !self.rtt.has_sample()
-            && self.connected_sent.is_some_and(|(sent, _, sends)| {
-                sends != u8::MAX && now.since(sent) < HANDSHAKE_HOLD_US
-            })
+            && self
+                .connected_sent
+                .is_some_and(|(_, _, sends)| sends != u8::MAX)
+    }
+
+    /// Microseconds since `Connected` first went out (0 before it does).
+    fn connected_since(&self, now: NetInstant) -> u64 {
+        self.connected_sent
+            .map_or(0, |(sent, _, _)| now.since(sent))
     }
 
     /// Forgets every round-trip sample, then seeds from a handshake as [`Self::seed_rtt`]
@@ -1660,7 +1676,12 @@ impl Connection {
     fn scan_losses(&mut self, now: NetInstant) {
         if self.handshake_open(now) {
             self.stats.handshake_loss_holds += 1;
+            self.handshake_holding = true;
             return;
+        }
+        // The hold ended: on its cap if the round trip is still open (TRAN-32), once.
+        if std::mem::take(&mut self.handshake_holding) && self.handshake_unclosed() {
+            self.stats.handshake_holds_expired += 1;
         }
         let limit = self.loss_limit_us(now);
         self.scan_from = self
@@ -2017,6 +2038,11 @@ impl Connection {
         self.stats.pmtu_fallbacks = self.pmtu.fallbacks;
         self.stats.srtt_ms = (self.rtt.srtt_us() / 1000.0) as f32;
         self.stats.rttvar_ms = (self.rtt.rttvar_us() / 1000.0) as f32;
+        self.stats.rto_ms = if self.rtt.has_sample() {
+            self.unit_rto_us(now) as f32 / 1000.0
+        } else {
+            0.0
+        };
         self.stats.rtt_handshake_only = self.rtt.has_sample() && !self.data_sampled;
         self.stats.min_rtt_ms = self.cc.min_rtt_us(now).map_or(0.0, |v| v as f32 / 1000.0);
         self.stats.jitter_ms = (self.jitter_us / 1000.0) as f32;

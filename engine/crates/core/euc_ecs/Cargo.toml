@@ -28,6 +28,10 @@ tools = ["dep:euc_agent_surface", "dep:serde_json"]
 # Test-only: adds a deliberately non-deterministic system to the headless world in
 # tests/headless.rs, so xtask can show its determinism step fails. Never enable it in a build.
 determinism-fixture = []
+# Test-only: folds TypeIds into the headless world's state in tests/headless.rs's
+# determinism_trace, so two differently built binaries diverge and xtask can show its
+# cross-build comparison catches it (VER-14). Never enable it in a build.
+cross-build-fixture = []
 
 [dev-dependencies]
 euc_agent_surface = { workspace = true, features = ["host"] }

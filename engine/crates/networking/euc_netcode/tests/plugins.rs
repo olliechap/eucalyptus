@@ -165,6 +165,9 @@ impl Resource for GrenadeClass {}
 /// Ticks between throws, and a grenade's life in ticks.
 const THROW_EVERY: u64 = 60;
 const GRENADE_LIFE: u64 = 30;
+/// NETC-48's long route: one way, and the loss each way.
+const LONG_ROUTE_MS: f32 = 100.0;
+const LONG_ROUTE_LOSS: f32 = 0.1;
 /// Where a grenade starts: above and beside its thrower, clear of every pawn.
 const GRENADE_UP: f32 = 20.0;
 
@@ -700,9 +703,14 @@ fn token_for(client: u64) -> ConnectToken {
 }
 
 fn link(seed: u64, loss: f32) -> NetConditioner {
+    link_of(seed, 30.0, loss)
+}
+
+/// [`link`] with a one-way latency of `latency_ms`.
+fn link_of(seed: u64, latency_ms: f32, loss: f32) -> NetConditioner {
     NetConditioner::symmetric(
         LinkModel {
-            latency_ms: 30.0,
+            latency_ms,
             jitter: JitterModel::Normal { sigma_ms: 4.0 },
             loss: LossModel::Random { p: loss },
             ..LinkModel::default()
@@ -1586,8 +1594,18 @@ fn a_body_the_server_step_spawns_with_no_key_is_first_stepped_the_tick_after() {
 /// [`BodyLog`], and the server spawns each grenade `lift` metres above where its client
 /// predicts it. A scene that throws downwards has a bouncy platform under the grenades.
 fn grenade_scene(loss: f32, lift: f32, throw: Throw) -> Scene {
+    grenade_scene_on(30.0, loss, lift, throw)
+}
+
+/// [`grenade_scene`] on links of `latency_ms` one way.
+fn grenade_scene_on(latency_ms: f32, loss: f32, lift: f32, throw: Throw) -> Scene {
     BOUNCY_WORLD.set(throw.down != 0.0);
-    let s = Scene::with_prediction(&|i| link(i as u64 + 7, loss), [None, None], true, &grenades);
+    let s = Scene::with_prediction(
+        &|i| link_of(i as u64 + 7, latency_ms, loss),
+        [None, None],
+        true,
+        &grenades,
+    );
     BOUNCY_WORLD.set(false);
     let worlds = std::iter::once(&s.server_world).chain(s.clients.iter().map(|c| &c.world));
     for world in worlds {
@@ -1773,9 +1791,13 @@ fn a_predicted_grenade_keeps_one_body_on_a_lossy_link() {
     assert!(r.history.0 >= 400, "{r:?}");
     // No grenade ever has two bodies at once, and no body is without its entity.
     assert_eq!((r.history.1, r.extra_bodies), (0, 0), "{r:?}");
-    // A copy expires exactly when its server entity was not on the client a key window past
-    // its key: at 20% loss one reliable resend can take that long. NETC-48 sizes the window to
-    // cover a resend, and then none expire here.
+    // A copy expires exactly when its server entity was not on the client the spawn wait past
+    // its key. The wait covers one resend past the round trip (NETC-48); on this 60 ms round
+    // trip one resend lands within the ring's 16 ticks anyway (9 to 14 ticks late here), so
+    // the copies that expire are the ones whose spawn needed more resends or waited behind a
+    // lost older message on the ordered channel (31 and 49 ticks late on this seed, the
+    // second after its grenade's life). `a_predicted_spawn_outwaits_one_resend_on_a_long_route`
+    // shows the wait covering one resend where the ring does not.
     assert_eq!(r.expired, r.late_spawns, "{r:?}");
     assert!(r.confirmed.iter().all(|n| *n >= 9), "{r:?}");
     // Only grenade corrections count here: at 20% loss the pawn's lost inputs correct it too.
@@ -1785,6 +1807,22 @@ fn a_predicted_grenade_keeps_one_body_on_a_lossy_link() {
             "{r:?}"
         );
     }
+}
+
+/// NETC-48: on a route whose resend timeout is past the history ring, a grenade whose spawn
+/// needed one reliable resend reaches its client after the ring's window, which expired its
+/// copy under NETC-07. The wait, one resend past the round trip from the connection's RTO,
+/// keeps every copy until its server entity arrives.
+#[test]
+fn a_predicted_spawn_outwaits_one_resend_on_a_long_route() {
+    let r = grenade_run_on(LONG_ROUTE_MS, LONG_ROUTE_LOSS, 0.0, Throw::default());
+    println!("{r:?}");
+    // The ring's window would have expired at least one copy here.
+    assert!(r.ring_late.iter().sum::<u64>() > 0, "{r:?}");
+    assert_eq!(r.expired, [0, 0], "{r:?}");
+    assert_eq!(r.late_spawns, [0, 0], "{r:?}");
+    assert_eq!(r.extra_bodies, 0, "{r:?}");
+    assert!(r.confirmed.iter().all(|n| *n >= 9), "{r:?}");
 }
 
 /// NETC-22: re-simulating from before a grenade's spawn replays it exactly, while it is the
@@ -2320,9 +2358,11 @@ struct GrenadeRun {
     expired: Vec<u64>,
     /// Rollbacks that corrected a grenade; the rest corrected only other entities.
     grenade_rollbacks: Vec<u64>,
-    /// Server grenades not on their client in a frame a window past their key: each one's
-    /// predicted copy expires by NETC-07's rule.
+    /// Server grenades not on their client in a frame the client's spawn wait past their key
+    /// (NETC-48): each one's predicted copy expires.
     late_spawns: Vec<u64>,
+    /// The same against the history ring's window: the copies NETC-07's fixed window expired.
+    ring_late: Vec<u64>,
     /// Bodies, summed over frames, with no pawn or grenade behind them, or second for a key.
     extra_bodies: u32,
     /// Grenades the server saw moving upwards.
@@ -2338,8 +2378,13 @@ struct GrenadeRun {
 /// The grenade scene (NETC-20) on a link with `loss`, measured. The server spawns each grenade
 /// `lift` metres above where its client predicts it.
 fn grenade_run(loss: f32, lift: f32, throw: Throw) -> GrenadeRun {
+    grenade_run_on(30.0, loss, lift, throw)
+}
+
+/// [`grenade_run`] on links of `latency_ms` one way.
+fn grenade_run_on(latency_ms: f32, loss: f32, lift: f32, throw: Throw) -> GrenadeRun {
     use std::collections::BTreeMap;
-    let mut s = grenade_scene(loss, lift, throw);
+    let mut s = grenade_scene_on(latency_ms, loss, lift, throw);
     s.connect();
     s.own();
     s.frames(240);
@@ -2362,8 +2407,9 @@ fn grenade_run(loss: f32, lift: f32, throw: Throw) -> GrenadeRun {
     let mut outcomes: BTreeMap<(usize, u32, u64), ServerStateOutcome> = BTreeMap::new();
     let mut extra_bodies = 0u32;
     let conns: Vec<_> = (0..2).map(|i| s.conn(i).unwrap()).collect();
-    // The key window: a predicted spawn expires in the first frame whose heard server tick is a
-    // window past its key while its server entity has not reached the client (NETC-07).
+    // The history ring's window: NETC-07 expired a predicted spawn in the first frame whose heard
+    // server tick was a window past its key while its server entity had not reached the client.
+    // NETC-48 waits the client's `spawn_wait_ticks` instead, read each frame.
     let window = s.clients[0]
         .netcode
         .inspect(|p, _, _| p.config().ring_ticks() as u64)
@@ -2373,6 +2419,7 @@ fn grenade_run(loss: f32, lift: f32, throw: Throw) -> GrenadeRun {
     let mut nets = BTreeMap::new();
     let mut arrived: std::collections::BTreeSet<(usize, u32)> = Default::default();
     let mut late_keys: std::collections::BTreeSet<(usize, u32)> = Default::default();
+    let mut ring_late: std::collections::BTreeSet<(usize, u32)> = Default::default();
     let mut rollbacks_seen: Vec<u64> = (0..2)
         .map(|i| {
             s.clients[i]
@@ -2421,6 +2468,7 @@ fn grenade_run(loss: f32, lift: f32, throw: Throw) -> GrenadeRun {
                     grenade_rollbacks[i] += new;
                 }
             }
+            let wait = c.netcode.inspect(|p, _, _| p.spawn_wait_ticks()).unwrap();
             let core = c.core.lock().unwrap();
             let heard = core.server_tick().unwrap_or(0);
             for (&(ci, key), &net) in &nets {
@@ -2429,7 +2477,12 @@ fn grenade_run(loss: f32, lift: f32, throw: Throw) -> GrenadeRun {
                 }
                 if core.map().entity(net).is_some() {
                     arrived.insert((ci, key));
-                } else if u64::from(key) + window <= heard {
+                    continue;
+                }
+                if u64::from(key) + window <= heard {
+                    ring_late.insert((ci, key));
+                }
+                if u64::from(key) + wait <= heard {
                     late_keys.insert((ci, key));
                 }
             }
@@ -2540,6 +2593,9 @@ fn grenade_run(loss: f32, lift: f32, throw: Throw) -> GrenadeRun {
         grenade_rollbacks,
         late_spawns: (0..2)
             .map(|i| late_keys.iter().filter(|(c, _)| *c == i).count() as u64)
+            .collect(),
+        ring_late: (0..2)
+            .map(|i| ring_late.iter().filter(|(c, _)| *c == i).count() as u64)
             .collect(),
         extra_bodies,
         bounced: up.len(),

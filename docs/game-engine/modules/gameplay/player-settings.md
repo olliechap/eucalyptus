@@ -52,6 +52,8 @@ The reference GPU lands in High with half again of headroom (High ends at 8 ms),
 
 **Done (a game's locks stay, SET-12, review).** Over a running game's store, `settings_locks` is refused, so the game's session locks hold.
 
+**Done (a game's saved values on the client, SET-11, review).** A game hands `PlayerSettings` its `config/<module>.ron` values through `PlayerSettingsDesc::with_game_values`, usually built into its program with `game_values!` (`GameValues::read_dir` reads a folder at run time). They resolve under the player's values and over the catalogue: a row with no player scope takes the game's value whether or not the game lists it, and nothing the player does changes it; an untiered player row starts at it (the player's value wins, a reset returns to it); a tiered row keeps following the preset. Values a game may not save are dropped and reported in `LoadReport::game_values`. `online.max_rtt_ms` is live through `Client::region_choice()`. Tests: `tests/game_values.rs`.
+
 **Still to do.** The renderer reading `settings.brightness` in post's SDR output transform (with `apply_brightness`'s curve), and a game drawing the first-launch card. Measuring a desktop card faster than the reference against the Ultra band, tools that rebind and that apply a whole profile in a headless session, and the online-services hand-off of the roaming bytes. The variable-refresh default (a frame cap 3 Hz under the monitor's maximum when it reports VRR) needs VRR detection; there is no refresh-minus-3 choice yet. Adapter memory: the RHI reports none through `wgpu`, so the probe cannot give a known 12 GB card Ultra.
 
 ## Purpose and scope
