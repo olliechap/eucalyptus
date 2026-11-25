@@ -10,8 +10,8 @@
 #[cfg(feature = "tools")]
 mod agent_surface;
 pub mod bind_cache;
-pub mod captures;
 pub mod canvas;
+pub mod captures;
 pub mod deferred;
 pub mod feature;
 pub mod forward_light;
@@ -40,9 +40,6 @@ pub mod visbuffer;
 pub use agent_surface::{
     RenderDebugView, RenderSurface, MAX_CAPTURE_SIZE, MAX_TIMING_FRAMES, UNBUILT_DEBUG_VIEWS,
 };
-pub use captures::{
-    CaptureBlock, GpuCapture, FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES, MAX_VIEW_CAPTURES,
-};
 pub use bind_cache::{BindCacheStats, BindGroupCache, BIND_GROUP_KEEP_FRAMES, MAX_CACHED_ENTRIES};
 pub use canvas::{
     canvas_to_window, canvas_viewport, cycle_palette, light_at, soft_disc_rgba, window_to_canvas,
@@ -52,6 +49,9 @@ pub use canvas::{
     TextBackground, TextEffect, TextStyle, TickAlphaHold, TickPose2d, TickRecorder2d,
     MAX_BOUNDS_COVERAGE, MAX_GRID_FRAMES, MAX_INK_LAYERS, MAX_SHEET_ANCHOR, PAINTED_FORMAT,
     PALETTE_ENTRIES, SOFT_DISC_SIZE,
+};
+pub use captures::{
+    CaptureBlock, GpuCapture, FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES, MAX_VIEW_CAPTURES,
 };
 pub use deferred::{
     any_winding, bin_cull, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_is_two_sided,

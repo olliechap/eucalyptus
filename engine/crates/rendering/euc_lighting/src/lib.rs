@@ -39,9 +39,7 @@ pub mod volume;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::LightSurface;
-pub use captures::{
-    CaptureBox, CaptureDesc, CaptureId, ReflectionCapture,
-};
+pub use captures::{CaptureBox, CaptureDesc, CaptureId, ReflectionCapture};
 pub use cluster::{assign_lights, ClusterConfig, ClusterGrid, ClusterView};
 pub use components::{
     AreaLight, AreaShape, CelestialBody, DirectionalLight, EmissiveMeshLight, LightCommon,

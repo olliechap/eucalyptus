@@ -39,13 +39,13 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
 use euc_renderer::shaders::{CAPTURE_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    CaptureBlock, FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES,
-    BufferRead, BufferWrite, BuildContext, ForwardCascade, ForwardDirectional, ForwardFroxels,
-    ForwardLight, ForwardProbeGrid, ForwardShadowFilter, ForwardSunOcclusion, ForwardViewLight,
-    ForwardVolume, GraphTexture, GraphTextureDesc, InsertionPoint, MaskedShadowDraw, Mat4, Mat4Ext,
-    PassKind, PrepareContext, Projection, QualityTier, RenderError, RenderFeature, RenderGraph,
-    RenderWorld, ResourceUse, ShadingModelTable, TextureRead, TextureWrite, UseKind, View, ViewId,
-    ViewKind, ViewUniforms, FORWARD_LIGHTING_VOLUME, FORWARD_PROBES, FORWARD_SUN_OCCLUSION,
+    BufferRead, BufferWrite, BuildContext, CaptureBlock, ForwardCascade, ForwardDirectional,
+    ForwardFroxels, ForwardLight, ForwardProbeGrid, ForwardShadowFilter, ForwardSunOcclusion,
+    ForwardViewLight, ForwardVolume, GraphTexture, GraphTextureDesc, InsertionPoint,
+    MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext, Projection, QualityTier,
+    RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse, ShadingModelTable,
+    TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, ViewUniforms, FORWARD_CAPTURES,
+    FORWARD_CAPTURE_CUBES, FORWARD_LIGHTING_VOLUME, FORWARD_PROBES, FORWARD_SUN_OCCLUSION,
     FORWARD_VIEW_LIGHT, FORWARD_VOLUME, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
     GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
 };
@@ -2237,14 +2237,8 @@ impl LightingFeature {
         };
         let sky_cube = sky_cubemap.map_or(gpu.cube_fallback, |c| c.texture);
         // Reflection captures (LGT-17).
-        let view_captures = self.view_captures(
-            device,
-            view.id,
-            view.position,
-            origin,
-            &settings,
-            ctx.frame,
-        )?;
+        let view_captures =
+            self.view_captures(device, view.id, view.position, origin, &settings, ctx.frame)?;
         let gi_screen = settings.gi_method == GiMethod::Screen;
         let ao_on = settings.ao == AoMethod::Gtao;
         let ssr_on = settings.reflections == ReflectionMethod::Ssr;

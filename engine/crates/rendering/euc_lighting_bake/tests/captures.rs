@@ -16,8 +16,7 @@ use euc_lighting_bake::{
 use euc_math::{DVec3, Vec3, WorldPos};
 
 fn scratch(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("euc-capture-bake-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("euc-capture-bake-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
@@ -67,7 +66,10 @@ fn room(face: u32) -> (BakeScene, CaptureBakeSettings) {
     let at = origin.offset(Vec3::new(0.0, 1.5, 1.5));
     let desc = CaptureDesc::new(
         at,
-        CaptureBox::axis_aligned(origin.offset(Vec3::new(0.0, 2.0, 1.0)), Vec3::new(4.0, 2.0, 2.5)),
+        CaptureBox::axis_aligned(
+            origin.offset(Vec3::new(0.0, 2.0, 1.0)),
+            Vec3::new(4.0, 2.0, 2.5),
+        ),
     )
     .with_face_size(face)
     .with_blend(0.5);
@@ -104,7 +106,10 @@ fn capture_bake_is_deterministic() {
     // The run time reads the cooked bytes back.
     assert_eq!(ReflectionCapture::from_bytes(&single.bytes).unwrap(), a);
     // Another seed is another bake.
-    let reseeded = CaptureBakeSettings { seed: 1, ..settings };
+    let reseeded = CaptureBakeSettings {
+        seed: 1,
+        ..settings
+    };
     assert_ne!(
         CaptureBaker { runner: &one }.key(&scene, &reseeded),
         first.key

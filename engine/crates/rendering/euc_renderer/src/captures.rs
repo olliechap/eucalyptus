@@ -41,7 +41,11 @@ impl GpuCapture {
     /// The point in the box's frame.
     fn local(&self, p: Vec3) -> Vec3 {
         let q = p - self.centre;
-        Vec3::new(q.dot(self.axes[0]), q.dot(self.axes[1]), q.dot(self.axes[2]))
+        Vec3::new(
+            q.dot(self.axes[0]),
+            q.dot(self.axes[1]),
+            q.dot(self.axes[2]),
+        )
     }
 
     /// The capture's share at `p`: 0 outside its box, rising by smoothstep to 1 at `blend_m`
@@ -65,7 +69,11 @@ impl GpuCapture {
     /// the position. `refl_capture_dir` in `CAPTURE_WGSL`, term for term.
     pub fn lookup_dir(&self, p: Vec3, d: Vec3) -> Vec3 {
         let l = self.local(p);
-        let dl = Vec3::new(d.dot(self.axes[0]), d.dot(self.axes[1]), d.dot(self.axes[2]));
+        let dl = Vec3::new(
+            d.dot(self.axes[0]),
+            d.dot(self.axes[1]),
+            d.dot(self.axes[2]),
+        );
         let h = self.half_extents;
         let exit = |q: f32, v: f32, half: f32| {
             if v.abs() < PARALLEL {
@@ -110,10 +118,9 @@ impl CaptureBlock {
             words[at..at + 4].copy_from_slice(&[f(p.x), f(p.y), f(p.z), f(c.max_lod)]);
             words[at + 4..at + 8].copy_from_slice(&[f(o.x), f(o.y), f(o.z), f(c.blend_m)]);
             let half = [c.half_extents.x, c.half_extents.y, c.half_extents.z];
-            for k in 0..3 {
-                let a = c.axes[k];
+            for (k, (a, h)) in c.axes.iter().zip(half).enumerate() {
                 let w = at + 8 + 4 * k;
-                words[w..w + 4].copy_from_slice(&[f(a.x), f(a.y), f(a.z), f(half[k])]);
+                words[w..w + 4].copy_from_slice(&[f(a.x), f(a.y), f(a.z), f(h)]);
             }
             words[at + 20] = c.slot;
         }

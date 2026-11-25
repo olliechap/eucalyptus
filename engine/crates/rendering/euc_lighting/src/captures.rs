@@ -73,7 +73,11 @@ impl CaptureBox {
         let [ax, ay, az] = self.axes();
         let h = self.half_extents;
         let out = |v: f32, half: f32| (v.abs() - half).max(0.0);
-        let d = Vec3::new(out(q.dot(ax), h.x), out(q.dot(ay), h.y), out(q.dot(az), h.z));
+        let d = Vec3::new(
+            out(q.dot(ax), h.x),
+            out(q.dot(ay), h.y),
+            out(q.dot(az), h.z),
+        );
         d.length()
     }
 }
@@ -295,7 +299,10 @@ impl Prefilter {
         let size = self.size(mip);
         let per_face = (size * size) as usize;
         let face = index / per_face;
-        let (i, j) = ((index % per_face) as u32 % size, (index % per_face) as u32 / size);
+        let (i, j) = (
+            (index % per_face) as u32 % size,
+            (index % per_face) as u32 / size,
+        );
         let n = normalize(cube_texel_dir(face, i, j, size));
         let roughness = mip as f32 / (self.mips - 1).max(1) as f32;
         let a = roughness * roughness;
@@ -395,7 +402,11 @@ impl ReflectionCapture {
         }
         let levels = levels
             .into_iter()
-            .map(|l| l.into_iter().map(|t| t.map(|c| as_half(c.max(0.0)))).collect())
+            .map(|l| {
+                l.into_iter()
+                    .map(|t| t.map(|c| as_half(c.max(0.0))))
+                    .collect()
+            })
             .collect();
         Ok(Self { desc, levels })
     }
@@ -496,7 +507,9 @@ impl ReflectionCapture {
                 .0
                 .iter()
                 .map(|t| {
-                    std::array::from_fn(|c| f16_to_f32(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))
+                    std::array::from_fn(|c| {
+                        f16_to_f32(u16::from_le_bytes([t[2 * c], t[2 * c + 1]]))
+                    })
                 })
                 .collect();
             levels.push(level);
@@ -526,7 +539,11 @@ impl ReflectionCapture {
         let lerp = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
             std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
         };
-        lerp(lerp(at(0, 0), at(1, 0), fx), lerp(at(0, 1), at(1, 1), fx), fy)
+        lerp(
+            lerp(at(0, 0), at(1, 0), fx),
+            lerp(at(0, 1), at(1, 1), fx),
+            fy,
+        )
     }
 
     /// The capture read in direction `d` at fractional mip `lod`, trilinear: the GPU's read.
@@ -553,7 +570,9 @@ impl ReflectionCapture {
     /// `euc_renderer::GpuCapture::lookup_dir`).
     pub fn lookup_dir(&self, p: WorldPos, d: Vec3) -> Vec3 {
         let origin = self.desc.bounds.centre;
-        self.desc.gpu(origin, 0).lookup_dir(p.relative_to(origin), d)
+        self.desc
+            .gpu(origin, 0)
+            .lookup_dir(p.relative_to(origin), d)
     }
 }
 
@@ -821,7 +840,10 @@ mod tests {
         let d = c.lookup_dir(p, Vec3::Y);
         assert!((d - Vec3::new(1.0, 1.5, 0.0)).length() < 1e-5, "{d:?}");
         // Outside the box the weight is 0, deep inside 1.
-        assert_eq!(c.weight(WorldPos::ORIGIN.offset(Vec3::new(3.0, 0.0, 0.0))), 0.0);
+        assert_eq!(
+            c.weight(WorldPos::ORIGIN.offset(Vec3::new(3.0, 0.0, 0.0))),
+            0.0
+        );
         assert_eq!(c.weight(WorldPos::ORIGIN), 1.0);
     }
 
@@ -837,7 +859,10 @@ mod tests {
         }
         // Outside: the fallback exactly.
         let outside = WorldPos::ORIGIN.offset(Vec3::new(5.0, 0.0, 0.0));
-        assert_eq!(capture_specular(&[&lit], outside, Vec3::Y, 0.3, fallback), fallback);
+        assert_eq!(
+            capture_specular(&[&lit], outside, Vec3::Y, 0.3, fallback),
+            fallback
+        );
     }
 
     #[test]

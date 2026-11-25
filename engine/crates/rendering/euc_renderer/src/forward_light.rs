@@ -1988,11 +1988,13 @@ mod tests {
             .collect();
         let count = |ty: BindingType| fragment.iter().filter(|t| **t == ty).count();
         assert_eq!(count(BindingType::STORAGE_READ), 4);
-        assert_eq!(count(BindingType::UniformBuffer), 3);
+        // The captures (LGT-17) add a uniform, a cube array and a filtering sampler.
+        assert_eq!(count(BindingType::UniformBuffer), 4);
         assert_eq!(count(DEPTH_2D_ARRAY), 1);
         assert_eq!(count(BindingType::Sampler(SamplerKind::Comparison)), 1);
         assert_eq!(count(FLOAT_3D), 1);
-        assert_eq!(count(BindingType::Sampler(SamplerKind::Filtering)), 1);
+        assert_eq!(count(FLOAT_CUBE_ARRAY), 1);
+        assert_eq!(count(BindingType::Sampler(SamplerKind::Filtering)), 2);
     }
 
     #[test]

@@ -18,8 +18,7 @@ use euc_lighting::settings::{
 };
 use euc_lighting::units::luminance;
 use euc_lighting::{
-    CaptureBox, CaptureDesc, CaptureId, LightingDebug, LightingSettings, ReflectionCapture,
-    LIT_HDR,
+    CaptureBox, CaptureDesc, CaptureId, LightingDebug, LightingSettings, ReflectionCapture, LIT_HDR,
 };
 use euc_math::Vec3;
 use euc_reflect::settings::SettingValue;
@@ -318,7 +317,10 @@ fn ssr_falls_back_to_the_capture_offscreen() {
         .iter()
         .filter(|&&(x, y)| trace[with_capture.at(x, y)][3] == 0.0)
         .count();
-    assert!(missed as f32 >= 0.99 * r_off.len() as f32, "{missed} missed");
+    assert!(
+        missed as f32 >= 0.99 * r_off.len() as f32,
+        "{missed} missed"
+    );
 
     // 1. Where SSR misses, the floor shows the capture: its prefiltered radiance along the
     // mirror ray through the parallax correction, times the floor's split-sum reflectance,
@@ -331,7 +333,13 @@ fn ssr_falls_back_to_the_capture_offscreen() {
         let p = world_at(&view, x, y, d);
         let v = (p - setup.eye).normalize_or_zero();
         let r = Vec3::new(v.x, -v.y, v.z);
-        want += luminance(capture_specular(&[capture.as_ref()], at(p), r, 0.0, [0.0; 3]));
+        want += luminance(capture_specular(
+            &[capture.as_ref()],
+            at(p),
+            r,
+            0.0,
+            [0.0; 3],
+        ));
         got += luminance(with_capture.hdr[with_capture.at(x, y)]);
     }
     let reflectance = got / want.max(1e-6);
@@ -347,7 +355,10 @@ fn ssr_falls_back_to_the_capture_offscreen() {
         .iter()
         .map(|&(x, y)| luminance(without.hdr[without.at(x, y)]))
         .sum::<f32>();
-    assert!(got > 50.0 * dark.max(1e-6), "{got} with the capture, {dark} without");
+    assert!(
+        got > 50.0 * dark.max(1e-6),
+        "{got} with the capture, {dark} without"
+    );
 
     // 2. The golden: FLIP against the reference, over the image and over R_off at golden size.
     let golden_depth: Vec<f32> = (0..GOLDEN * GOLDEN)
@@ -380,7 +391,10 @@ fn ssr_falls_back_to_the_capture_offscreen() {
     let bound = 0.093;
     assert!(floor < bound / 2.0, "noise floor {floor}");
     assert!(full <= bound, "{full}");
-    assert!(roi <= 0.5 * plain_roi, "ROI {roi} without the capture {plain_roi}");
+    assert!(
+        roi <= 0.5 * plain_roi,
+        "ROI {roi} without the capture {plain_roi}"
+    );
 }
 
 #[test]
@@ -407,7 +421,10 @@ fn translucent_surfaces_read_captures() {
         });
         if captured {
             lighting
-                .set_reflection_capture(CaptureId(1), Some(Arc::new(capture_of(room_desc(32), painted))))
+                .set_reflection_capture(
+                    CaptureId(1),
+                    Some(Arc::new(capture_of(room_desc(32), painted))),
+                )
                 .unwrap();
         }
         let scene = r.scene_mut();
@@ -493,7 +510,11 @@ fn translucent_surfaces_read_captures() {
         .iter()
         .filter(|&&i| (lum(translucent[i]) - lum(uncaptured[i])).abs() > 0.05 * lum(translucent[i]))
         .count();
-    assert!(changed * 10 >= pane.len() * 9, "{changed} of {} changed", pane.len());
+    assert!(
+        changed * 10 >= pane.len() * 9,
+        "{changed} of {} changed",
+        pane.len()
+    );
     let mut within = 0;
     for &i in &pane {
         let (o, t) = (opaque[i], translucent[i]);
@@ -501,8 +522,15 @@ fn translucent_surfaces_read_captures() {
             within += 1;
         }
     }
-    eprintln!("{within} of {} pane pixels match the opaque resolve", pane.len());
-    assert!(within * 100 >= pane.len() * 98, "{within} of {}", pane.len());
+    eprintln!(
+        "{within} of {} pane pixels match the opaque resolve",
+        pane.len()
+    );
+    assert!(
+        within * 100 >= pane.len() * 98,
+        "{within} of {}",
+        pane.len()
+    );
 }
 
 #[test]
@@ -521,15 +549,21 @@ fn residency_is_bounded_by_the_slots() {
     };
     for k in 0..6u64 {
         let c = Vec3::new(k as f32 * 3.0 - 7.5, 1.0, -1.0);
-        let desc = CaptureDesc::new(at(c), CaptureBox::axis_aligned(at(c), Vec3::new(1.4, 2.0, 1.4)))
-            .with_face_size(8);
+        let desc = CaptureDesc::new(
+            at(c),
+            CaptureBox::axis_aligned(at(c), Vec3::new(1.4, 2.0, 1.4)),
+        )
+        .with_face_size(8);
         rig.lighting
             .set_reflection_capture(CaptureId(k), Some(Arc::new(capture_of(desc, painted))))
             .unwrap();
     }
     // Another face size is refused.
-    let odd = CaptureDesc::new(at(Vec3::ZERO), CaptureBox::axis_aligned(at(Vec3::ZERO), Vec3::ONE))
-        .with_face_size(16);
+    let odd = CaptureDesc::new(
+        at(Vec3::ZERO),
+        CaptureBox::axis_aligned(at(Vec3::ZERO), Vec3::ONE),
+    )
+    .with_face_size(16);
     assert!(rig
         .lighting
         .set_reflection_capture(CaptureId(99), Some(Arc::new(capture_of(odd, painted))))
