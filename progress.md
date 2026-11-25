@@ -818,6 +818,7 @@ Roadmap: P1 S 2D particles · P2 **v1** · P3 ↑ impacts, tracers · P4 ↑ dus
 - Weather particles: the `Wind` module (particles pulled toward the frame's wind, one velocity or the environment's wind volume) and the `WrapVolume` module (a box that travels with the effect), a spawn scale on running effects, and `WeatherVfx`, which runs rain, snow and dust effects around the camera from a `WeatherDrive`; three neutral example effects (VFX-12, done).
 - Impact tables over 65,534 entries are refused; a zero-scale hit leaves no mark (VFX-24, review).
 - Occluders are validated with GAME-47's rule, occluding paint is capped, the composite loop is bounded at 64, and dropped views free their smoke buffers (VFX-22, review).
+- One smoke cap of 64 owned by gameplay: the server refuses a spawn past it, sight and drawing count the same smokes, and an ended volume frees its occluding slot that frame (VFX-25, review).
 - Particles in the renderer's translucency queue: one item per visible emitter, sorted with glass; each of VFX's spans is one run, the smoke composite and debug overlay are `After` items (VFX-26, review).
 - Lit particle materials may read lighting's volume (`Volume`, `VolumeIsotropic`): four reads a vertex whatever the lights, local shadows, probes and the sky's SH; the volume pass runs only while a volume run is live (VFX-27, review).
 - The world walks only live instance slots, so an idle frame costs the same with 8,000 reserved as with 64, and a reservation holds the live list too (VFX-21, review).
@@ -1086,6 +1087,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - `gameplay_*` reads only gameplay assets of at most 1 MiB and skips linked folders (GAME-50, review).
 - a mission retry checks the checkpoint save before loading it (GAME-49, review).
 - smoke spawns share `SightVolume::is_valid`; blocking depth through `det::ln` (GAME-47, review).
+- `spawn_sight_blocker` refuses smoke past 64 live; sight and drawing count the same 64 (VFX-25, review).
 - A streamed world's cell deltas in save files: a `CellStore` on `Saves`, `save_world::PartitionCells` over world partition behind the `world` feature; cell content's tombstones and pawns saved in its cell; schema 4 (GAME-45, review).
 
 **To do**

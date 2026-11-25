@@ -1382,7 +1382,7 @@ behaviour.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VFX-22, GAME-47 | todo |
+| P4m | M | VFX-22, GAME-47 | review |
 
 **Scope.** VFX-22 refuses the 65th occluding effect on the VFX side, which breaks VFX-11's rule
 that a client draws smoke exactly where the server's sight stops: gameplay's `SightBlocker` for
@@ -1405,6 +1405,27 @@ draw.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (Smoke grenades and competitive fairness),
 [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (sight blockers).
+
+**Built (review).** Items 1 and 2, on the "server refuses past 64" option of the design question
+(no merging; a person confirms the choice). `euc_math::MAX_LIVE_SIGHT_BLOCKERS` is 64 and
+`euc_vfx::MAX_OCCLUDERS` is defined as it; a VFX test checks the composite shader's constant
+matches. `euc_gameplay::spawn_sight_blocker` is the server's way to add smoke: it refuses an
+invalid spawn (`GameplayError::InvalidSmoke`) and a spawn while 64 are live at the sight tick
+(`TooManySightBlockers`); a blocker is live from its spawn until `end_tick`, so a finished one
+frees its slot without being despawned (`live_sight_blockers` counts them). A `SightBlocker`
+inserted directly (or followed by a client) is still capped: `sight_blockers_at` and
+`smoke_volumes_at` both count only the first 64 live blockers, ordered by start tick and then
+centre bits, so sight and drawing agree on which smokes exist and both sides order them the
+same. On the client, `draw_smoke` removes the `Occluding` `Emitter` once its blocker's volume has
+ended, so VFX's `sync_ecs` ends the effect and frees the occluding slot in that frame's extract.
+Tests: `euc_gameplay/tests/sight.rs`
+`smoke_past_the_cap_is_refused_and_an_ended_volume_frees_its_slot` and
+`sight_and_drawing_count_the_same_smokes_past_the_cap`; `euc_client/tests/smoke.rs`
+`a_smoke_emitter_follows_its_volume` now expects the emitter removed once the volume ends; and
+`euc_vfx` `the_smoke_composite_matches_its_cpu_side`. Item 3 (tiles) is not built: the cap stays
+64. Limit: the order is over the blockers a world holds, so a client that does not hold every
+live blocker (relevancy) could pick a different 64 only when more than 64 are live, which the
+server's refusal prevents for smoke spawned through `spawn_sight_blocker`.
 
 ### VFX-26 Particles in the translucency queue
 

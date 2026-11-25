@@ -150,8 +150,9 @@ pub use scenario::{
 };
 pub use shake::{CameraClock, ShakeAt, ShakeSettingsFeed, ShakeTriggers};
 pub use sight::{
-    sight_blocked, sight_blockers_at, sight_tick, smoke_volume, smoke_volumes_at, SightBlocker,
-    SightBlocking, SmokeShape, SmokeSpawn, SIGHT_BLOCKERS,
+    live_sight_blockers, sight_blocked, sight_blockers_at, sight_tick, smoke_volume,
+    smoke_volumes_at, spawn_sight_blocker, SightBlocker, SightBlocking, SmokeShape, SmokeSpawn,
+    SIGHT_BLOCKERS,
 };
 pub use tags::{TagBits, TagId, TagRegistry, TagSet, TagTable, INLINE_TAGS, MAX_TAGS};
 

@@ -84,13 +84,22 @@ fn client_smoke_occluder_matches_the_server_volume_at_the_drawn_tick() {
         )
         .unwrap();
     }
-    let mut drawn = 0;
+    let (mut drawn, mut ended) = (0, 0);
     for _ in 0..14 {
         scene.frames(10);
         let mut w = scene.clients[0].world.lock().unwrap();
         let tick = sight_tick(&w);
         euc_client::draw_smoke(&mut w, tick);
-        let o = w.get::<Emitter>(the_smoke(&w)).unwrap().occluder.unwrap();
+        let Some(emitter) = w.get::<Emitter>(the_smoke(&w)) else {
+            // Once the volume ends the emitter is removed, freeing its occluding slot (VFX-25).
+            assert!(
+                tick >= server_spawn.end_tick(),
+                "tick {tick}: removed early"
+            );
+            ended += 1;
+            continue;
+        };
+        let o = emitter.occluder.unwrap();
         assert_eq!(o.colour, colour, "the colour is kept");
         match smoke_volume(&server_spawn, tick) {
             Some(v) => {
@@ -99,9 +108,10 @@ fn client_smoke_occluder_matches_the_server_volume_at_the_drawn_tick() {
             }
             None => assert_eq!(
                 o.volume.core_depth, 0.0,
-                "tick {tick}: gone, it draws nothing"
+                "tick {tick}: not started, it draws nothing"
             ),
         }
     }
     assert!(drawn > 5, "drawn at {drawn} ticks while the smoke lived");
+    assert!(ended > 0, "the run reaches the volume's end");
 }

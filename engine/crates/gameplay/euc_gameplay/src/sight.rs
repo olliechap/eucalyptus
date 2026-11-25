@@ -13,7 +13,9 @@
 
 use euc_behavior::SightBlockers;
 use euc_ecs::{Component, Entity, World};
-use euc_math::{Quat, SightShape, SightVolume, Vec3, WorldPos};
+use euc_math::{Quat, SightShape, SightVolume, Vec3, WorldPos, MAX_LIVE_SIGHT_BLOCKERS};
+
+use crate::GameplayError;
 use euc_physics::PhysicsWorld;
 
 /// The world system that writes the tick's sight-blocking volumes for perception.
@@ -171,21 +173,101 @@ pub fn sight_tick(world: &World) -> u64 {
         .map_or(0, PhysicsWorld::tick)
 }
 
-/// Every [`SightBlocker`]'s volume at `tick`, by entity, with the world's blocking depth.
+/// Spawns smoke on the authority (VFX-25): gives `entity` a [`SightBlocker`] for `spawn`, unless
+/// the spawn is not valid ([`GameplayError::InvalidSmoke`]) or
+/// [`MAX_LIVE_SIGHT_BLOCKERS`] blockers are already live at the world's sight tick
+/// ([`GameplayError::TooManySightBlockers`]); a refused spawn adds nothing. A blocker is live from
+/// its spawn until its volume ends ([`SmokeSpawn::end_tick`]), not until the game despawns its
+/// entity, so a slot frees on the tick its volume ends. One cap for sight and drawing: VFX's
+/// smoke composite holds the same number, so every client draws exactly the smoke that blocks
+/// sight. Spawning past it with a bare `insert` is not refused here, but readers count only the
+/// first [`MAX_LIVE_SIGHT_BLOCKERS`] ([`sight_blockers_at`], [`smoke_volumes_at`]).
+pub fn spawn_sight_blocker(
+    world: &mut World,
+    entity: Entity,
+    spawn: SmokeSpawn,
+) -> Result<(), GameplayError> {
+    if !spawn.is_valid() {
+        return Err(GameplayError::InvalidSmoke);
+    }
+    let tick = sight_tick(world);
+    if live_sight_blockers(world, tick) >= MAX_LIVE_SIGHT_BLOCKERS {
+        return Err(GameplayError::TooManySightBlockers {
+            max: MAX_LIVE_SIGHT_BLOCKERS,
+        });
+    }
+    world
+        .insert(entity, SightBlocker { spawn })
+        .map_err(|_| GameplayError::NoEntity(entity))
+}
+
+/// How many [`SightBlocker`]s are live at `tick`: spawned and whose volume has not ended,
+/// including one that starts later.
+pub fn live_sight_blockers(world: &World, tick: u64) -> usize {
+    blockers(world)
+        .iter()
+        .filter(|(_, b)| live(b, tick))
+        .count()
+}
+
+fn live(b: &SightBlocker, tick: u64) -> bool {
+    b.spawn.is_valid() && tick < b.spawn.end_tick()
+}
+
+/// Every [`SightBlocker`], by entity.
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later, and a typed
 // query needs `&mut World`.
 #[allow(deprecated)]
-pub fn sight_blockers_at(world: &World, tick: u64) -> SightBlockers {
+fn blockers(world: &World) -> Vec<(Entity, SightBlocker)> {
     let mut blockers: Vec<(Entity, SightBlocker)> = world
         .entities_with::<SightBlocker>()
         .into_iter()
         .filter_map(|e| Some((e, *world.get::<SightBlocker>(e)?)))
         .collect();
     blockers.sort_unstable_by_key(|(e, _)| e.to_bits());
+    blockers
+}
+
+/// The blockers that count at `tick`, by entity, each with whether it is within the cap: of
+/// those live, the first [`MAX_LIVE_SIGHT_BLOCKERS`] by start tick and then centre, an order
+/// from the spawn data alone, so a server and its clients pick the same ones whatever their
+/// entity ids. Only a world filled past the cap with bare inserts leaves any out.
+fn counted(world: &World, tick: u64) -> Vec<(Entity, SightBlocker, bool)> {
+    let all = blockers(world);
+    let mut alive: Vec<(u64, [u64; 3], usize)> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, b))| live(b, tick))
+        .map(|(i, (_, b))| {
+            let c = b.spawn.centre.0;
+            (
+                b.spawn.start_tick,
+                [c.x.to_bits(), c.y.to_bits(), c.z.to_bits()],
+                i,
+            )
+        })
+        .collect();
+    let mut within = vec![false; all.len()];
+    if alive.len() > MAX_LIVE_SIGHT_BLOCKERS {
+        alive.sort_unstable();
+    }
+    for &(_, _, i) in alive.iter().take(MAX_LIVE_SIGHT_BLOCKERS) {
+        within[i] = true;
+    }
+    all.into_iter()
+        .zip(within)
+        .map(|((e, b), w)| (e, b, w))
+        .collect()
+}
+
+/// Every [`SightBlocker`]'s volume at `tick`, by entity, with the world's blocking depth. Only
+/// the blockers within the cap count ([`spawn_sight_blocker`]).
+pub fn sight_blockers_at(world: &World, tick: u64) -> SightBlockers {
     SightBlockers {
-        volumes: blockers
+        volumes: counted(world, tick)
             .iter()
-            .filter_map(|(_, b)| smoke_volume(&b.spawn, tick))
+            .filter(|(_, _, within)| *within)
+            .filter_map(|(_, b, _)| smoke_volume(&b.spawn, tick))
             .collect(),
         blocking_depth: world
             .resource::<SightBlocking>()
@@ -209,26 +291,22 @@ pub(crate) fn sight_blockers(world: &mut World) {
 
 /// Every [`SightBlocker`]'s entity and volume at `tick`, by entity, for a client to draw: a
 /// client sets each one as the occluder of the `Occluding` `euc_vfx::Emitter` on that entity
-/// every frame (VFX-11). A finished volume is given empty (depth 0), so its effect draws nothing
-/// until the game despawns it. Gameplay is shared by servers and clients and cannot name VFX,
-/// which is client only, so the client makes that call.
-// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
-#[allow(deprecated)]
+/// every frame (VFX-11). A volume not started, finished, or past the cap is given empty (depth
+/// 0), so it draws nothing; the client ends a finished one's effect, which frees its occluding
+/// slot (VFX-25). Gameplay is shared by servers and clients and cannot name VFX, which is client
+/// only, so the client makes that call.
 pub fn smoke_volumes_at(world: &World, tick: u64) -> Vec<(Entity, SightVolume)> {
-    let mut smokes: Vec<(Entity, SightBlocker)> = world
-        .entities_with::<SightBlocker>()
+    counted(world, tick)
         .into_iter()
-        .filter_map(|e| Some((e, *world.get::<SightBlocker>(e)?)))
-        .collect();
-    smokes.sort_unstable_by_key(|(e, _)| e.to_bits());
-    smokes
-        .into_iter()
-        .map(|(e, b)| {
-            let volume = smoke_volume(&b.spawn, tick).unwrap_or(SightVolume {
-                centre: b.spawn.centre,
-                shape: SightShape::Sphere { radius: 0.0 },
-                core_depth: 0.0,
-            });
+        .map(|(e, b, within)| {
+            let volume = within
+                .then(|| smoke_volume(&b.spawn, tick))
+                .flatten()
+                .unwrap_or(SightVolume {
+                    centre: b.spawn.centre,
+                    shape: SightShape::Sphere { radius: 0.0 },
+                    core_depth: 0.0,
+                });
             (e, volume)
         })
         .collect()
