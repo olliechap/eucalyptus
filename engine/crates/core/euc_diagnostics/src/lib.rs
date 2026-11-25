@@ -33,8 +33,9 @@ pub use crash::{
     CrashReport,
 };
 pub use kernel::{
-    publish_jobs, publish_latency, publish_server_tick, GpuSpan, ProfilerClock, TracyProfiler,
-    GPU_TRACE_TID, JOB_METRICS, LATENCY_METRICS, SERVER_METRICS,
+    publish_jobs, publish_latency, publish_server_tick, GpuSpan, MetricsAggregatePlugin,
+    ProfilerClock, TracyProfiler, AGGREGATE, DIAGNOSTICS_PLUGIN, GPU_TRACE_TID, JOB_METRICS,
+    LATENCY_METRICS, SERVER_METRICS,
 };
 pub use metrics::{Histogram, MetricKey, Metrics, Recorded, HISTOGRAM_BOUNDS};
 pub use overlay::{

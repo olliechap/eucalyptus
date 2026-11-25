@@ -37,6 +37,10 @@ tracy-client = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 tracy-client = { version = "0.19", default-features = false }
 
+[dev-dependencies]
+# The metric benches record their samples for the perf gate (DIAG-09).
+euc_verify_harness = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

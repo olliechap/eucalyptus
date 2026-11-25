@@ -196,7 +196,7 @@ keeps capture folders from local gate runs (there is no hosted CI) and the studi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | DIAG-04 | todo |
+| P4m | S | DIAG-04 | review |
 
 **Goal.** The `euc.diagnostics.aggregate` job, or the kernel's frame end, calls `Metrics::merge`;
 today nothing on main outside the crate's tests calls `Metrics::record` or `Metrics::merge`. Add
@@ -207,6 +207,20 @@ the existing baseline rows in `verify/baselines/reference/euc_diagnostics.json` 
 (`reviews/done-sweep/batch3-ruling-b.md` B6).
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (metrics; Still to do).
+
+**Built (review).** `MetricsAggregatePlugin::new(Arc<Metrics>)` (plugin `euc.diagnostics`) adds
+the `euc.diagnostics.aggregate` phase callback, last in `Present`, which calls `Metrics::merge`;
+`euc_client`'s `begin_frame` merges its overlay metrics, the end of the frame before. It is a
+callback, the WP's "kernel's frame end", not a pool job, since a phase callback cannot reach the
+app's `JobSystem`. Benches in `euc_diagnostics/tests/bench.rs` (`cargo test --release -p
+euc_diagnostics --test bench -- --ignored bench_`): `bench_counter_inc` and `bench_histogram` record
+nanoseconds per `record` over 200,000-call batches, `bench_aggregate` times `merge` over 14
+threads x 1,024 keys; `bench_fixtures_record_what_they_say` runs the fixture in `cargo test`. Test:
+`the_aggregate_plugin_merges_at_frame_end`. The samples for
+`verify/baselines/reference/euc_diagnostics.json` come from a person's reference-machine run; this
+container measured about 31 ns for both record benches (over the 20 ns hard limit, under other
+builds' load) and 0.054 ms for the aggregate. `bench_aggregate#2` (crash-tail refresh) has no
+tail to time yet.
 
 ## Module rules for implementers
 

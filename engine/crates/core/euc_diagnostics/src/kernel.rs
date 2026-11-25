@@ -3,11 +3,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use web_time::Instant;
 
 use euc_kernel::{
-    JobStats, LatencyMarkers, ProfilerHooks, TaskPriority, TickReport, LATENCY_SPANS,
+    App, EnginePlugin, FramePhase, JobStats, LatencyMarkers, ProfilerHooks, TaskPriority,
+    TickReport, LATENCY_SPANS,
 };
 
 use crate::{MetricDesc, Metrics};
@@ -331,6 +332,42 @@ pub fn publish_latency(metrics: &Metrics, markers: &LatencyMarkers) {
     }
 }
 
+/// The name of the frame-end step that merges every thread's metric shards (DIAG-09).
+pub const AGGREGATE: &str = "euc.diagnostics.aggregate";
+/// The [`MetricsAggregatePlugin`]'s name in the kernel.
+pub const DIAGNOSTICS_PLUGIN: &str = "euc.diagnostics";
+
+/// Merges `metrics`' per-thread shards at the end of every frame (DIAG-09): a
+/// [`AGGREGATE`] callback, last in the kernel's last phase (`Present`), calls
+/// [`Metrics::merge`], so [`Metrics::recorded`] reads what every thread recorded up to that
+/// frame. An app that runs the kernel's frame loop adds it; the game client merges at the
+/// start of each of its frames itself.
+pub struct MetricsAggregatePlugin {
+    metrics: Arc<Metrics>,
+}
+
+impl MetricsAggregatePlugin {
+    pub fn new(metrics: Arc<Metrics>) -> Self {
+        Self { metrics }
+    }
+}
+
+impl EnginePlugin for MetricsAggregatePlugin {
+    fn name(&self) -> &'static str {
+        DIAGNOSTICS_PLUGIN
+    }
+
+    fn build(&self, app: &mut App) {
+        let metrics = Arc::clone(&self.metrics);
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::Present,
+            i32::MAX,
+            AGGREGATE,
+            move |_| metrics.merge(),
+        );
+    }
+}
+
 /// The `euc.kernel.server.*` metrics of the server tick loop (KERN-24), set from each
 /// [`TickReport`] by [`publish_server_tick`]: the counters add up over the run, the gauges hold
 /// the last tick.
@@ -545,5 +582,36 @@ mod tests {
             value("euc.kernel.server.dropped_ticks"),
             summary.dropped as f64
         );
+    }
+
+    /// DIAG-09: an app with the aggregate plugin merges what every thread recorded at the end
+    /// of each frame, without the caller merging.
+    #[test]
+    fn the_aggregate_plugin_merges_at_frame_end() {
+        use euc_kernel::AppDesc;
+        let registry = MetricRegistry::new();
+        registry
+            .register(MetricDesc::histogram("euc.test.samples", "us", "Samples"))
+            .unwrap();
+        let key = registry.key("euc.test.samples").unwrap();
+        let metrics = Arc::new(Metrics::new());
+        let mut app = App::new(AppDesc::default()).unwrap();
+        app.add_plugin(&MetricsAggregatePlugin::new(Arc::clone(&metrics)))
+            .unwrap();
+        let recorder = Arc::clone(&metrics);
+        app.frame_loop_mut()
+            .add_phase_callback(FramePhase::Tick, 0, "test.record", move |_| {
+                recorder.record(key, 2.0);
+                let other = Arc::clone(&recorder);
+                std::thread::spawn(move || other.record(key, 3.0))
+                    .join()
+                    .unwrap();
+            });
+        app.step_ticks(1);
+        app.step_frames(1, 1.0 / 120.0);
+        let recorded = metrics.recorded(key);
+        assert_eq!(recorded.count, 4, "two ticks, two threads each");
+        assert_eq!(recorded.sum, 10.0);
+        assert!(app.last_step_log().contains(&AGGREGATE));
     }
 }

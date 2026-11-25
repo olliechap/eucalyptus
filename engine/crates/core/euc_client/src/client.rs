@@ -581,6 +581,8 @@ impl Client {
             dt = FIXED_STEP_NS as f32 * 1e-9;
         }
         self.frames += 1;
+        // The last frame ended here: merge what every thread recorded in it (DIAG-09).
+        self.overlay.metrics().merge();
         if let Some(play) = &mut self.play {
             play.poll();
         }
