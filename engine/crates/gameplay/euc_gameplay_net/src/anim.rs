@@ -32,9 +32,9 @@
 use std::sync::Arc;
 
 use euc_animation::{
-    AnimConfig, AnimExternalStep, AnimGraphInstance, AnimLod, AnimLodPin, AnimNetMotion,
-    AnimNetState, AnimNotifies, AnimNotifyEvent, BoundGraph, NetMachine, NetMachineMotion,
-    NetMontage, NetMontageMotion, NetRootDelta, RootMotionDelta, NET_MACHINES, NET_PARAMS,
+    AnimConfig, AnimExternalStep, AnimGraphInstance, AnimNetMotion, AnimNetState, AnimNotifies,
+    AnimNotifyEvent, BoundGraph, NetMachine, NetMachineMotion, NetMontage, NetMontageMotion,
+    NetRootDelta, RootMotionDelta, NET_MACHINES, NET_PARAMS,
 };
 use euc_ecs::{Component, Entity, Resource, SystemDesc, With, World};
 use euc_gameplay::MovementParams;
@@ -831,8 +831,8 @@ fn release(world: &mut World, server: bool) {
 }
 
 /// Client: gives each networked entity an instance of its server graph and drives the remote
-/// ones from the state drawn for them. The client's own pawn is stepped by [`ANIM_PREDICT`]:
-/// it is pinned at Full here and never driven.
+/// ones from the state drawn for them. The client's own pawn is stepped by [`ANIM_PREDICT`]
+/// and never driven here.
 fn follow(world: &mut World) {
     let mut stats = world
         .resource::<NetAnimStats>()
@@ -851,10 +851,9 @@ fn follow(world: &mut World) {
         if !bind(world, e, graph.net_hash(), &mut stats) {
             continue;
         }
+        // The client's own pawn: `ANIM_PREDICT` steps it and `anim.evaluate` poses it at Full
+        // (`AnimExternalStep`), whatever pin a game gave it.
         if world.get::<Predicted>(e).is_some() {
-            if world.get::<AnimLodPin>(e).map(|p| p.0) != Some(AnimLod::Full) {
-                let _ = world.insert(e, AnimLodPin(AnimLod::Full));
-            }
             continue;
         }
         let drawn = world
@@ -1040,7 +1039,7 @@ pub fn net_pawn_root_graph() -> Arc<euc_animation::BoundGraph> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use euc_animation::Pose;
+    use euc_animation::{AnimLodPin, Pose};
     use euc_transport::{BitReader, BitWriter};
 
     fn graph() -> Arc<BoundGraph> {
@@ -1211,11 +1210,9 @@ mod tests {
         follow(&mut world);
         let before = state_of(&world, e);
         assert_ne!(before, far, "a drawn state moved the owner");
-        assert_eq!(
-            world.get::<AnimLodPin>(e).map(|p| p.0),
-            Some(AnimLod::Full),
-            "the owner evaluates at Full"
-        );
+        // Nor is it pinned here: `anim.evaluate` poses a pawn prediction steps at Full, and a
+        // game's own pin stands.
+        assert!(world.get::<AnimLodPin>(e).is_none());
     }
 
     /// Stored states that exercise every `NetAnimMotion` field: a predicted instance of the
