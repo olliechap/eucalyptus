@@ -409,7 +409,7 @@ pending.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ANIM-16, CHAR-16 | doing |
+| P4 | S | ANIM-16, CHAR-16 | review |
 
 **Goal.** An ECS character that animation drives is drawn with the pose animation draws this
 frame, with no copy written by the game: between its last two tick poses at the frame's
@@ -497,7 +497,7 @@ pub fn install_character_poses(world: &mut World);
 pub struct CharacterPoseScratch { /* a Pose and a SkinningPalette, kept across frames */ }
 ```
 
-**Steps.** `model_placement_of` with a unit test; the client module, its install and exports;
+**Steps.** `model_placement_of` (tested through `the_rows_draw_where_the_palette_says`); the client module, its install and exports;
 the tests; the docs in `euc_char_render`; the module specs (character rendering, animation,
 runtime kernel), `progress.md`, this WP's `Built`.
 
@@ -531,6 +531,63 @@ euc_animation`; `cargo test -p euc_char_render --test ecs`; `cargo run -p xtask 
 **Review.** No dependency of `euc_char_render` on `euc_animation`; no new animation output;
 no shader, material or PSO change; the rows are written only for characters with a
 `SkinningPalette`, and a world without the bridge draws as before.
+
+**Built (review).** As the Change list says. `euc_animation::model_placement_of` (the origin
+turned by `ModelFacing`). `euc_client` (feature `world`, on by default): `src/character_poses.rs`
+with `CHARACTER_POSES` (`client.character_poses`), `write_character_poses`,
+`install_character_poses` and `CharacterPoseScratch`, installed as an exclusive `Extract` system
+anchored after `anim.palette`; `world` now also turns on `dep:euc_animation` and `dep:euc_ecs`.
+Docs only in `euc_char_render` (`components.rs`, `lib.rs`). No shader, material or PSO change;
+no setting; no `layers.ron` change (the new edge is `euc_client` L5 → `euc_animation` L3).
+
+Provisional on: ANIM-16 (`review`) and CHAR-16 (`review`). Nothing here depends on CHAR-16's
+code; it is a dependency for order only, and its golden check carries forward below.
+
+Choices:
+- **The bridge is in `euc_client`.** CHAR-D5 keeps `euc_char_render` off `euc_animation`, and
+  animation is a shared crate that may not link a client one, so the client crate that already
+  links character rendering joins them, as GAME-44 joined gameplay and VFX. A downward edge,
+  so no protected file changes. It sits in `world`, which is the feature that brings skinned
+  characters, rather than a feature of its own, since a 3D client without animation has no
+  skinned characters to pose.
+- **Composed from the drawn pose, not converted from the palette.** Animation's rule 3 rules
+  out a second animation output, and converting `SkinningPalette::current` back to model space
+  loses precision with the distance from `PaletteCamera` (which no engine code sets yet, so
+  palettes are world coordinates in `f32` today) and is never bit-exact. Writing the drawn pose
+  at `model_placement_of` with animation's own `write_palette` gives the tick's pose bit for bit
+  at alpha 1 and full precision anywhere. The cost is a second blend and palette per animated
+  character per frame; a hero skeleton is a few microseconds.
+- **Model space keeps `ModelFacing` and drops the entity's scale.** The instance's rotation is
+  the entity's, so the facing turn belongs in the rows; the `SkinnedCharacter`'s scale stays the
+  instance's, scaling the character about its origin as for any other character.
+- **"Animated" means it has a `SkinningPalette`.** That is ANIM-16's mark of a drawn character,
+  the one that keeps a `PreviousPose`; without it there is no blend to draw. Every other
+  character, and a `CharacterPose` the game writes for it, is left alone.
+- **Snaps reuse REND-28.** The drawn pose is the current one on a snap, and the feature
+  teleports the instance after posing it, so nothing in the bridge looks at snap counts.
+- **An install function, not part of `AnimationPlugin` or the renderer.** Neither crate can
+  name the other's types; the game calls `install_character_poses` beside `AnimationPlugin`,
+  as it calls `install_smoke_occluders`.
+
+Tests: the six listed above, in `euc_client/tests/character_poses.rs`; the GPU halves ran on
+lavapipe here. `cargo test -p euc_animation` and `cargo test -p euc_char_render --test ecs`
+are unchanged.
+
+Still open:
+- Nothing sets `PaletteCamera` from the client's camera yet, so `SkinningPalette` is relative
+  to the world origin; the character draw no longer depends on it.
+- Remote pawns (`NoTickInterpolation`) get their tick pose, as their palette does; drawing them
+  between net states is P4m.
+- `client.character_poses` is exclusive and lists its entities with a fresh `QueryState` each
+  frame, as `anim.palette` lists its own; a kept query is ECS-02's sweep.
+- Person check: the new `euc_client` → `euc_animation` dependency (a downward edge that
+  `check-deps` allows; `layers.ron` is unchanged).
+- Person check: carried from CHAR-16, approval into `goldens` of
+  `character_normal_mapped.png`.
+- Person check: watch a walking character at a high refresh rate on a 60 Hz tick, and a
+  respawn, in a windowed client; the tests check rows, vertices and pixels, not the look.
+- The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
+  are not installed here.
 
 ## Module rules for implementers
 
