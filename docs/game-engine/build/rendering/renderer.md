@@ -485,12 +485,153 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-06 | todo |
+| P4 | M | REND-06 | review |
 
-**Scope.** Compile the graph once per topology and reuse it while only parameters change. Gate:
-compile budgets.
+**Goal.** A frame whose graph has the same shape as the last one reuses the last compile: the
+order, culling, lifetimes, aliasing, barriers and the graph dump are worked out once per
+topology, and a steady frame only runs the passes' setups, checks the shape and hands this
+frame's executors and imported handles to the kept schedule. A changed shape (a pass, a
+resource, a size, a view, an option) compiles cold, exactly as today. Gate: the compile rows
+of the Performance budgets (300 passes: a hit ≤ 50 µs, cold ≤ 0.8 ms).
+
+**Read first.** Module spec: How it works ("Topology cache", "Barrier placement",
+"Aliasing"), Performance budgets (the two compile rows), RENDER-D1, task slicing step 13.
+`src/graph.rs`: `RenderGraph::compile`, `CompiledGraph` and every reader of its fields
+(`to_json`, `resolve`, `record_items`, `close_splits_across`, `finish_execution`),
+`ResourcePool`. `src/renderer.rs` (`render`: build, compile, `to_json`, `FrameReport`).
+`tests/bench_rebase.rs` for the bench shape (VER-26's `bench::exclusive`),
+`verify/baselines/reference/euc_renderer.json` (the two rows already have entries, with no
+samples).
+
+**Change.** `euc_renderer`: `src/graph.rs` (the schedule split out of `CompiledGraph`, the key,
+`GraphCache`, `compile_cached`), `src/renderer.rs` (a `GraphCache` per renderer), `src/lib.rs`
+(exports), `tests/graph_cache.rs` (new), `tests/bench_graph_compile.rs` (new). No feature,
+shader or RHI change; `compile` keeps its signature and result.
+
+**API.**
+
+```rust
+/// Compiled schedules kept across frames, keyed by the graph's topology.
+#[derive(Default)]
+pub struct GraphCache { /* the last key and its schedule */ }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GraphCacheStats { pub hits: u64, pub misses: u64 }
+impl GraphCache {
+    pub fn new() -> Self;
+    pub fn stats(&self) -> GraphCacheStats;
+    pub fn clear(&mut self);
+}
+impl RenderGraph {
+    /// As `compile`, reusing `cache`'s schedule when the topology is the one it holds.
+    pub fn compile_cached(self, options: &CompileOptions, cache: &mut GraphCache)
+        -> Result<CompiledGraph, RenderError>;
+}
+impl CompiledGraph {
+    /// Whether this graph's schedule came from the cache.
+    pub fn cache_hit(&self) -> bool;
+}
+```
+
+**Steps.**
+1. Split `compile` in two: running the setups (per frame: they make the executors and declare
+   the accesses) and working out the schedule from the declarations (order, culling,
+   lifetimes, usage, slots, barriers, hazards, the passes' and resources' compiled records,
+   the alias report). `CompiledGraph` holds the schedule behind an `Arc`, beside what is this
+   frame's alone: the executors, the attachments and each resource's origin (the imported
+   handles). `close_splits_across` copies the schedule on write.
+2. The key is the exact byte stream of everything the schedule reads, not a hash of it, so two
+   topologies never share a schedule: the options; the views; per resource its name, view,
+   kind and description, origin kind and imported state or access (not the handle), final
+   version and export; per pass its name, insertion point, kind, view, order, side effect,
+   cost hint and accesses (resource, version, usage), and its targets' textures and
+   read-only flag. A graph with declaration errors is never cached.
+3. `compile_cached`: run the setups, write the key into the cache's kept buffer, and on a match
+   assemble the result from the kept schedule; otherwise work the schedule out, keep it with
+   its key and count a miss. One schedule is kept (the last); a renderer alternating between
+   two shapes misses each time, which the stats show.
+4. `to_json` builds the dump's body once per schedule and adds the frame number.
+5. `Renderer::render` compiles through its cache.
+
+**Tests.** `tests/graph_cache.rs`: a deferred-like graph of several views compiled through a
+cache twice gives the same execution order, culled set, barriers, slots, final barriers and
+dump (apart from the frame) as compiling it cold, and the second is a hit; a hit's executors
+are this frame's (each records a marker) and its imported handles are this frame's (a new
+imported texture of the same description resolves to the new one); each of a resized
+texture, an added pass, a changed access, an imported texture's new state, another view and
+other options misses; an invalid graph is not cached; validation hazards still fail on a hit.
+The renderer's frame tests keep passing with the cache on. `tests/bench_graph_compile.rs`:
+`bench_graph_compile_cached` and `bench_graph_compile_cold`, 300 passes over 4 views (75
+each: chains of transient textures, imported buffers, history pairs and an exported output),
+timing `compile` alone, ignored, run by hand in release.
+
+**Settings.** None: the cache costs one key's bytes and one schedule, and a cold compile is
+the same code as today.
+
+**Done when.** `cargo test -p euc_renderer`; the two benches run in release under their hard
+limits on the container; `cargo run -p xtask -- ci`.
+
+**Review.** A hit and a cold compile of the same graph agree in every field a reader uses;
+nothing per frame (executors, handles, attachments' load ops and clear values) leaks from the
+frame that filled the cache.
 
 **Spec.** Task slicing step 13.
+
+**Built (review).** As the Steps say, in `src/graph.rs`: `Schedule` (private) holds what a
+compile works out from the declarations, `CompiledGraph` holds it in an `Arc` beside this
+frame's executors, attachments and resource origins, and `compile` and `compile_cached` share
+one path (`compile_with`). `Renderer` keeps one `GraphCache` and reports it through
+`Renderer::graph_cache_stats`. Two more changes the hit needed: the graph's name table is a map
+per scope (the graph's own, then one per view), so `PassBuilder::texture` and `buffer` look a
+name up by `&str` without building a scoped `String`; and the setup loop lends each pass its
+name instead of cloning it and sorts the declaration order with an unstable sort made total by
+the index.
+
+Measured on the 4-vCPU cloud VM, release, `bench_graph_compile` (300 passes over 4 views, 75
+each: chains of transient textures of two sizes that alias, an imported buffer, a history pair
+and an exported output), 15 samples, compile alone:
+
+| | Median | Target | Hard limit |
+|---|---|---|---|
+| `bench_graph_compile_cached` (a hit) | 0.12 ms | 0.05 ms | 0.15 ms |
+| `bench_graph_compile_cold` | 1.04 ms | 0.8 ms | 2 ms |
+
+Both are within their hard limits and over their targets, on a machine that is not the
+reference class, so no baseline is written. Of a hit's 0.12 ms, about 0.05 ms is dropping the
+frame's `RenderGraph` (its names and closures), measured alone; the setups make up most of the
+rest. In the renderer's steady frame (`bench_frame_steady_state`, release) every measured frame
+hits, the compile zone allocates 48 times where it allocated 581, the frame 453 where REND-30
+left 999, and `Renderer::render` takes 0.37 ms (median) where it took 0.47 ms.
+
+Provisional on: nothing (REND-06 is `done`).
+
+Choices:
+- **An exact key, not a hash.** The key is the bytes `Hash` writes for everything the schedule
+  reads (a `Hasher` that appends them), compared whole. It costs a few kilobytes per graph and
+  no collision can hand a frame another topology's barriers.
+- **One schedule kept.** The renderer builds one graph a frame, and its shape changes when
+  views or features change, not back and forth. A game that alternates shapes every frame sees
+  only misses in `graph_cache_stats`; a small set keyed the same way is the change if one does.
+- **Setups still run every frame.** They make the frame's executors and capture its values,
+  and their declarations are the key, so the cache cannot skip them. A feature that wants its
+  setup off the per-frame path keeps its state on the feature, as REND-30's did.
+- **Handles are each frame's.** The key holds an imported resource's kind and state, not its
+  handle; `resolve` reads this frame's origins, so a buffer recreated at the same size reuses
+  the schedule and binds the new buffer.
+- **The dump.** `to_json` makes its body once per schedule and adds the frame number, so the
+  renderer's per-frame dump costs one string, not a walk of the graph.
+
+Still open:
+- The hit's target (50 µs): reusing the graph's storage from frame to frame (names, passes,
+  infos) instead of building and dropping a `RenderGraph`, which also takes the build zone's
+  allocations. A follow-up if the reference machine misses the target.
+- `FrameReport::passes` and `culled` still copy every pass name each frame.
+- The parallel path's `close_splits_across` copies a shared schedule once a frame when a split
+  crosses lists; caching per list count would avoid it.
+
+Person check:
+- No baseline is written for the two rows (the VM is not the reference class); the medians
+  above are on the record.
+- No shader, pipeline or settings change.
 
 ### REND-12 v3: GPU-generated passes
 
