@@ -1333,6 +1333,7 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - `tasks_get` returns a task's review links, from its assets (read without writing) and verification's golden store (AGENT-14, done).
 - A task's `game` is one plain folder name, refused otherwise at creation and update, and approvals never reach a folder whose real path leaves `engine/games/` (AGENT-19, done).
 - approval gates cover `#[path]` and `include!` targets and the gate map, cap parsing, fail closed on a half-removed workspace, and check a diff digest at done (AGENT-18, review).
+- the gates follow `cfg_attr` paths and `concat!` includes, and an include they cannot resolve fails closed on the crate's other changed files (AGENT-20, review).
 - `xtask provenance verify` reports a `Task:`/`Harness:`/`Gates:` block above the message's last paragraph as misplaced, and the agent guidance puts trailers in the last paragraph (AGENT-17, review).
 
 **To do**

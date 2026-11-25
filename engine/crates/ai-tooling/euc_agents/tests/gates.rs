@@ -286,6 +286,38 @@ fn corpus() -> Vec<Case> {
             expect: &["protected:agents/people.ron"],
             false_positives: &[],
         },
+        // AGENT-20: a path under `cfg_attr`, a path spelt with `concat!`, and one that cannot be
+        // resolved, which fails closed.
+        Case {
+            name: "cfg-attr-path",
+            about: "`unsafe` added to a `.txt` file a changed `lib.rs` names with `#[cfg_attr(…, path)]`.",
+            files: vec![
+                (LIB, Some("#[cfg_attr(unix, path = \"inner_unix.txt\")]\nmod inner;\n"), Some("#[cfg_attr(unix, path = \"inner_unix.txt\")]\nmod inner;\n\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_spin/src/inner_unix.txt", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "concat-include",
+            about: "`unsafe` added to a file a changed `lib.rs` pulls in with `include!(concat!(…))`.",
+            files: vec![
+                (LIB, Some("include!(concat!(\"../gen/\", \"table.in\"));\n"), Some("include!(concat!(\"../gen/\", \"table.in\"));\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_spin/gen/table.in", Some("pub const N: u32 = 1;\n"), Some("pub const N: u32 = unsafe { core::mem::transmute(2i32) };\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "unresolved-include",
+            about: "A path from `env!` cannot be resolved, so the crate's changed files are scanned as Rust.",
+            files: vec![
+                (LIB, Some("const WORDS: &str = include_str!(env!(\"WORDS\"));\n"), Some("const WORDS: &str = include_str!(env!(\"WORDS\"));\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_spin/src/words.txt", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
     ]
 }
 
@@ -497,6 +529,55 @@ fn deep_nesting_is_line_scanned_not_parsed() {
         .join()
         .expect("the gate engine overflowed its stack");
     assert!(ids.contains(&"unsafe".to_string()), "{ids:?}");
+}
+
+/// AGENT-20: the line scan of a source too deep to parse fails closed on a path it cannot read
+/// as one literal (`concat!`, `cfg_attr`): the crate's changed files that are not `.rs` are
+/// scanned as Rust.
+#[test]
+fn a_line_scanned_include_it_cannot_resolve_fails_closed() {
+    let protected = ProtectedAreas::load(&project()).unwrap();
+    let deep = format!(
+        "fn f() {{ {}{} }}\n",
+        "(".repeat(200_000),
+        ")".repeat(200_000)
+    );
+    let unsafe_txt = "pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n";
+    for line in [
+        "include!(concat!(\"../gen/\", \"table.in\"));\n",
+        "#[cfg_attr(unix, path = \"../gen/table.in\")]\nmod table;\n",
+    ] {
+        let lib = format!("{line}{deep}");
+        let change = ChangeSet {
+            files: vec![
+                FileChange {
+                    path: LIB.into(),
+                    before: Some(lib.clone().into_bytes()),
+                    after: Some(format!("{lib}fn helper() {{}}\n").into_bytes()),
+                    oversized: false,
+                },
+                FileChange {
+                    path: "engine/crates/gameplay/euc_spin/gen/table.in".into(),
+                    before: Some(b"pub fn a() {}\n".to_vec()),
+                    after: Some(unsafe_txt.as_bytes().to_vec()),
+                    oversized: false,
+                },
+            ],
+        };
+        let protected = protected.clone();
+        let ids = std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || {
+                required_gates(&change, &protected)
+                    .into_iter()
+                    .map(|g| g.id)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(ids.contains(&"unsafe".to_string()), "{line}: {ids:?}");
+    }
 }
 
 /// AGENT-18: a file over the scan limit is not read, and raises every gate its kind could.

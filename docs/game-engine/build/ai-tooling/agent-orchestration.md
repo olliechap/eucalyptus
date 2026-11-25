@@ -516,7 +516,7 @@ use that join. Refuse a `game` that is not a single plain segment, at `TaskMeta`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AGENT-18 | todo |
+| P4m | S | AGENT-18 | review |
 
 **Goal.** Filed by the #608 review (`reviews/p4m-b4a-pr608-review.md`, N2). `inclusions` misses
 `#[cfg_attr(cond, path = "x.txt")]`, and a non-`.rs` file named only through `concat!` is not
@@ -527,6 +527,17 @@ when a target cannot be resolved.
 names.
 
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md).
+
+**Built (review).** Batch 8. Both, and failing closed for the rest. `inclusions` reads the
+`path = …` attributes inside `cfg_attr(condition, …)`, nested too, and a path given as
+`concat!` of string literals, for `#[path]` and the three `include` macros alike. A name that
+still cannot be resolved (`env!`, another macro, a path out of the project, or a line-scanned
+file whose path is not one plain literal) no longer drops out: every changed file that is not
+`.rs` in the naming file's crate counts as included, so it is scanned as Rust and raises the
+crate's API gate. Tests: corpus cases `cfg-attr-path`, `concat-include` and
+`unresolved-include` (each `unsafe` in the named file raises `unsafe` and `public_api:euc_spin`;
+all six gates are missed on main), and `a_line_scanned_include_it_cannot_resolve_fails_closed`
+for the line scan.
 
 ## Module rules for implementers
 
