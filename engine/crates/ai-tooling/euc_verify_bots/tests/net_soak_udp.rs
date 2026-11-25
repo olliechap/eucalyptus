@@ -102,7 +102,7 @@ fn a_short_udp_soak_assembles_a_full_report() {
     assert!(report.convergence.settle_ticks <= 300, "{shown}");
     assert!(!report.windows.is_empty(), "{shown}");
     assert!(!report.anticheat.validator_names.is_empty(), "{shown}");
-    assert!(!report.verdict_ticks.judged);
+    assert!(!report.confirm_ticks.judged);
     assert!(report.unfired_shots.strict_judged);
     assert!(report.host.samples > 100, "{shown}");
     assert!(report.host.session_cpu_share.is_some(), "{shown}");

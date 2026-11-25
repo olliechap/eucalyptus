@@ -3344,7 +3344,7 @@ the confirm's wire form, the relevancy rule and the ring are NETC-32's, unchange
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-32, NETC-51 | todo |
+| P4m | S | NETC-32, NETC-51 | review |
 
 **Goal.** Once NETC-32's confirm rows have run green over a batch of soaks, the heard-tick
 proxy (`verdicts_heard`, `verdicts_unheard` and the shot-to-verdict ticks) goes from both soaks,
@@ -3354,6 +3354,40 @@ leaving the confirm rows. Filed by NETC-32 (L5: the proxy is reported only).
 ci`.
 
 **Review.** Verification code: a person's review.
+
+**Built (review).** Provisional on: NETC-32 (`review`) and NETC-51 (`review`). Merged after
+NETC-51 by ruling (`reviews/netc50-merge-order-ruling.md`, R1, R4): NETC-51's per-shot judging to
+confirm leg, split by downstream loss, takes over the proxy's diagnostic role (its judged-to-heard
+split, `VerdictBreakdown::hear_*`, which goes here), and its batch (loopback seeds 1 to 3, 600 s)
+is green.
+- **The soaks on main** (087e3463, NETC-32 and NETC-49 merged; `--minutes 10 --clients 16
+  --seed 1`). Over UDP the run passes: 26862 shots, every judged shot confirmed, fire to confirm
+  p50 10 p99 12 max 14 ticks (`ci-logs/p4m/netc50-soak-udp-087e3463.log`). The in-process run
+  fails `hit_confirms` alone: 26874 shots, none missing or overflowed, 99.24% within the limit
+  (need 99%), but 2 confirms over the hard bound (clients 4 and 8, 12 ticks against a limit of
+  10; `ci-logs/p4m/netc50-soak-loopback-087e3463.log` and `.json`). The proxy's own figures in
+  that run were the same (p50 10 p99 12 max 13), so the removal changes no verdict. NETC-51
+  explained the two shots by downstream drops.
+- **In-process (`net_soak`).** `VerdictTicks` and `SoakReport::verdict_ticks`, the rows'
+  `verdicts_in_time`, `verdicts_late` and `verdict_max_ticks`, the second rows' `verdicts_late`,
+  the verdict breakdown's judged-to-heard ticks and the per-track `judged` list are gone. A row
+  counts `verdicts`, the shots the server judged, from its own `HitResolved` events (not their
+  arrival at the client, which the confirm rows measure), so the test's identity reads shots =
+  verdicts + unfired. A shot still waiting for its verdict at the end is not a shot of
+  the run, as before.
+- **Over UDP (`net_soak_udp`).** A client child no longer records the tick it heard each server
+  tick on. `records::ShotRow` has `judged` (the server sent a verdict) in place of `took` and
+  `unheard`, and `pair_shots` pairs each shot with the verdict and its confirm: a judged shot
+  confirmed by the end counts its ticks; one with no confirm counts as unconfirmed once fired
+  `VERDICT_GIVE_UP` ticks before the end and is left out before that. The row has `judged` in
+  place of `verdicts_heard`, `verdicts_unheard` and `verdict_max_ticks`; `UdpVerdictTicks`
+  becomes `UdpConfirmTicks` (`SoakReport::confirm_ticks`), the confirm ticks alone. The shot
+  paths take a confirmed shot as heard in time and a judged unconfirmed one as a late verdict.
+  `hit_verdicts` checks judged + unfired = shots and fails a judged shot with no confirm, counted
+  per client in `tally_shots` (`unconfirmed`), so the gate's count is the tested one.
+- Tests: `records::tests` (a confirmed shot, a judged shot with no confirm, a shot in the last
+  moments, the unfired shots); `net_soak_udp::tests::a_judged_shot_with_no_confirm_fails_hit_verdicts`;
+  `tests/net_soak.rs` and `tests/net_soak_udp.rs` pass.
 
 ### NETC-51 Hit confirms over the hard bound at 1% loss
 

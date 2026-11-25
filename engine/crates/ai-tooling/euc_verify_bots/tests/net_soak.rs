@@ -151,12 +151,12 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
     assert!(message.contains("never confirmed"), "{message}");
     let message = fails_on(&first, "hit_confirms", |r| r.confirm_ticks.overflowed = 1);
     assert!(message.contains("overflowed"), "{message}");
-    // The old proxy is reported only (NETC-32 L5).
-    assert!(!first.verdict_ticks.judged);
-    // Every shot the server fired has a verdict its client heard.
+    // Every shot a client fired was judged by the server or counted unfired (NETC-50: counted
+    // from the server's own verdict events, not the old heard-tick proxy; arrival at the client
+    // is the confirm rows' job).
     let unfired = &first.unfired_shots;
     assert_eq!(
-        first.verdict_ticks.samples as u64 + unfired.unfired,
+        first.clients.iter().map(|c| c.verdicts).sum::<u64>() + unfired.unfired,
         first.clients.iter().map(|c| c.shots).sum::<u64>()
     );
     // A press in an input frame that arrives late was a shot with no verdict (NETC-25); with
