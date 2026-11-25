@@ -63,6 +63,8 @@ fn bench(name: &str, reserved: u32, effects: u32) {
 #[test]
 #[ignore = "bench: cargo test -p euc_vfx --release --test bench -- --ignored"]
 fn bench_reserved_idle() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     bench("euc_vfx::bench_reserved_idle", 8_000, 0);
     bench("euc_vfx::bench_reserved_idle_small", 64, 0);
 }
@@ -70,6 +72,8 @@ fn bench_reserved_idle() {
 #[test]
 #[ignore = "bench: cargo test -p euc_vfx --release --test bench -- --ignored"]
 fn bench_reserved_40_effects() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     bench("euc_vfx::bench_reserved_40_effects", 8_000, 40);
     bench("euc_vfx::bench_reserved_40_effects_small", 64, 40);
 }
