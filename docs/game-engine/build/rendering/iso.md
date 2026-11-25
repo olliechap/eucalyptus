@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third, ISO-20 to ISO-22 from the fourth); GPU path in review (ISO-07a to ISO-07e, ISO-13 for the third round on one layer, ISO-23 for the layers) |
+| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third, ISO-20 to ISO-22 from the fourth); GPU path in review (ISO-07a to ISO-07e, ISO-13 for the third round on one layer, ISO-23 for the layers, ISO-24 for the chunk cache's layers, ground and flutter) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `f19fc89` |
 
@@ -36,8 +36,10 @@
   and darkness with pools of light (ISO-13).
 - **Built (review):** on the GPU, layered frames with anchors, the under and ground layers, the
   fall-through, the anchor-aware mask, cut-away and x-ray (ISO-23).
-- **Missing:** nothing in P3c. On the GPU, the chunk cache's flutter, decals, baked ground,
-  baked shadows and layers (ISO-24, P4).
+- **Built (review):** on the GPU, the chunk cache's layers, baked ground with its water
+  repainted, and swaying scenery (ISO-24).
+- **Missing:** nothing in P3c. On the GPU, the chunk cache's decals and baked shadows, with
+  shadow marks on the under and ground layers (ISO-25, P4).
 
 ## Work packages
 
@@ -1687,7 +1689,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ISO-23, ISO-09, ISO-10, ISO-19 | in_progress |
+| P4 | L | ISO-23, ISO-09, ISO-10, ISO-19 | review |
 
 **Goal.** A game on the GPU path bakes the same chunks the CPU's `ChunkCache` bakes: anchored
 scenery with its under and ground layers, so `IsoGpuLayerPasses` reveals, cuts and fogs a
@@ -1801,6 +1803,84 @@ earlier GPU parity test unchanged; `cargo clippy -p euc_iso --all-targets -- -D 
 that a plain cache's compose is unchanged; the 28-byte budget of the layered compose. PSOs: new
 `iso.gpu.compose.layered`, `iso.gpu.compose.under` and `iso.gpu.compose.ground`, built the
 first time a layered frame is composed; `iso.gpu.compose` and `iso.gpu.mask` unchanged.
+
+**Built (review).** As above, in `euc_iso` only: `gpu/chunks.rs` (`GpuChunkCache::with_layers`,
+`layers`, `with_ground_height`, `update_with_ground`, `repaint_animated`, `apply_setting`, the
+flutter step, the layered compose, `gpu_baked_texel_bytes`, `Drop`), `gpu/chunks.wgsl` (`part_vs`,
+`compose_layered_fs`, `compose_under_fs`, `compose_ground_fs`), `gpu/layered.rs` (`Objects`, the
+numbering `objects` now uses; the copies made on first use), `gpu/layers.rs` (`choose` makes
+them), `gpu/mod.rs` (`destroy_frame_on`), `gpu/ground.rs` (`GroundPaints::kept_bytes`). Tests as
+listed, in `gpu/chunk_layers_tests.rs`; `gpu/layers_tests.rs`'s helpers are shared with them. No
+other crate, no setting, no dependency; `layers.ron` untouched.
+
+Measured on lavapipe (llvmpipe, Mesa 25.2), 160 × 96, chunks of 4 m with anchored houses, a
+fence whose halves two chunks share, loose posts, trees of four sways (amplitudes 1 and 2) and
+dynamic draws one of which shares a baked house's anchor: in every comparison no pixel of any
+layer differs from the CPU cache's composed frame (coverage, colour, paint, flags and anchor),
+for plain, `ANCHORS`, `UNDER` and `ALL` caches at three views, at eight flutter steps, over the
+ground pass with water repainted at two times, and after `reveal_anchors`, the mask and a cut on
+the composed frame. Depth within 4.4e-5 m. Every earlier GPU test is unchanged (139 tests in the
+crate pass here with the GPU tests run).
+
+Choices, and why:
+- **Rasters keep their own ids; compose numbers the frame.** A raster's object ids are
+  ISO-23's, local to it. Compose puts every composed raster's anchors and the dynamic draws'
+  into one table, deduplicated as `same_object` compares them, maps each raster's anchored ids
+  through it (one storage buffer) and moves its unanchored ids past the rasters before. The
+  frame's anchor table then holds only what it shows, so `reveal_anchors` asks the mask for those
+  alone, however large the world; a cache-wide table would grow with every chunk ever baked.
+- **The under layer by peeling, again.** The composed under layer is the nearest texel of every
+  raster's top and under layers, the swaying rasters and the dynamic draws that is not the top's
+  object, which is what `insert` leaves after the CPU's `compose` and `draw`: the same second pass
+  ISO-23 draws, with no per-pixel lists.
+- **The ground layer without a depth test.** A chunk's ground covers its own square only, so the
+  ground layers of two chunks meet but do not overlap; drawing them in reverse key order lets
+  the earlier chunk win an edge pixel both claim, as the CPU's strict `>` does. The ground
+  layer's 16 bytes would pass the 32-byte budget beside the top's 28, so it is a pass of its
+  own.
+- **One raster a sway, cropped to its draws.** The CPU draws each sway's draws alone into a
+  chunk-sized frame and keeps their texels; a raster per sway, cropped to its draws' bounds, is
+  that on the GPU without a chunk-sized frame each, and compose moves it by the flutter step's
+  offset with the rectangle it is drawn at.
+- **Repaint into the rasters, before the compose.** The GPU cannot tell which composed pixels
+  hold animated ground without a readback, but the chunk's rasters can be repainted where their
+  own depth still equals the ground's (`IsoGpu::repaint_animated`), and only the ground pass
+  makes animated texels, so repainting before the compose gives the CPU's frame. Only chunks on
+  the view are asked.
+- **Copies on first use.** A layered frame no longer makes the copies the layer passes read
+  until a pass needs them, so a baked layered raster holds 72 bytes a pixel (`ALL`) rather than
+  108, and a frame never revealed or cut saves them too.
+- **`Drop` frees the rasters.** The cache keeps its device, so dropping it no longer leaks the
+  rasters; `clear` still frees them at once.
+
+Differences from the outline:
+- Decals and baked shadows, with shadow marks on the under and ground layers, are ISO-25: both
+  rewrite baked surfaces after the bake and share that machinery.
+- The rasters keep the last repaint: a frame composed with no repaint since shows the water of
+  the last one, where the CPU's composed frame shows the bake's until its own repaint. A game
+  repaints every frame, so the two agree.
+- No pass returns a count needing a readback; `repaint_animated` returns the pixels the game
+  repainted, which the CPU knows.
+
+Provisional on: ISO-07e and ISO-23 (review), whose cache, layered frames and peeling rule these
+extend; ISO-13 (review) for the ground pass on the GPU.
+
+Still open:
+- Decals and baked shadows in `GpuChunkCache` (ISO-25).
+- `repaint_animated` uploads a repainted chunk's whole paints texture; a game with much water on
+  the view could upload only the animated pixels' rows, a follow-up when one measures it.
+- The CPU's `shade_baked` (ISO-22) has no GPU twin: the GPU shades a composed frame in one pass,
+  which ISO-07d measured cheap.
+
+Person check:
+- **PSOs added.** `iso.gpu.compose.layered`, `iso.gpu.compose.under` and
+  `iso.gpu.compose.ground`, built the first time a layered frame is composed. `chunks.wgsl`
+  gained those entry points, so `iso.gpu.compose` and `iso.gpu.mask` are rebuilt from new text
+  with the same results (ISO-07e's tests unchanged). No material, renderer shader or material
+  hash changed; the iso, ground, layered and layer-pass pipelines are as ISO-23 left them.
+- The layered compose uses ISO-23's 28 bytes of colour targets a sample, and its ground pass 16.
+- A layered frame's copies are now made on its first reveal or cut, so that call allocates
+  where it did not before.
 
 ### ISO-25 Decals and baked shadows in `GpuChunkCache`
 

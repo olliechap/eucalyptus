@@ -107,10 +107,17 @@ under layer drawn by a peeling pass and the ground layer kept from the `GroundPa
 the anchor-aware `draw_explore_mask` and `xray` as full-screen passes. Plain frames are
 unchanged.
 
+On the GPU path, the chunk cache's options (ISO-24, review), matching the CPU cache per pixel
+on lavapipe: `GpuChunkCache::with_layers` bakes layered rasters whose under and ground layers
+compose into a layered frame, the objects numbered again across chunks so `IsoGpuLayerPasses`
+works on a composed frame; `update_with_ground` bakes the ground pass with each chunk and
+`repaint_animated` recolours its water; swaying draws are baked one raster a sway and composed
+moved by the flutter step (`iso.flutter_fps` through `apply_setting`).
+
 **Still to do.** Recording the iso draw itself inside the canvas pass (today it is submitted just
-before the frame and only the copy is in the pass). On the GPU: swaying texels, decals, baked
-ground, baked shadows and the layers in `GpuChunkCache`, and shadow marks on the under and ground
-layers (ISO-24, P4); `shade_with`'s per-call offset and `light_rgba` stay CPU only.
+before the frame and only the copy is in the pass). On the GPU: decals and baked shadows in
+`GpuChunkCache`, and shadow marks on the under and ground layers (ISO-25, P4); `shade_with`'s
+per-call offset and `light_rgba` stay CPU only.
 
 ## Purpose and scope
 
