@@ -8,10 +8,18 @@
 //! clock alone, so 60 Hz and 240 Hz presents show the same shake at the same moment.
 //!
 //! Shake is cosmetic: it writes only [`CameraRig`] and, through it, `CameraView`. The player's
-//! scale and reduced motion come from [`ShakeSettings`], which a game puts in the world from its
-//! resolved settings (`ShakeSettings::from_resolved`); without it shakes are drawn at scale 1.
+//! scale and reduced motion come from [`ShakeSettings`]; without it shakes are drawn at scale 1.
+//! Under [`FramePresentationPlugin`](crate::FramePresentationPlugin) the plugin's
+//! [`ShakeSettingsFeed`] writes it: whoever applies the player's settings publishes into the feed
+//! (a windowed client hands it to `Client::on_settings_applied`), and the next presented frame
+//! draws at the new scale. A world without the plugin gets it from the game
+//! (`ShakeSettings::from_resolved`).
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use euc_ecs::{Entity, Event, Resource, World};
+use euc_reflect::settings::{Resolved, SettingValue};
 
 use crate::camera::{CameraRig, Shake, ShakeSettings};
 use crate::PlayerController;
@@ -66,9 +74,91 @@ pub(crate) fn clock(world: &World) -> f64 {
 }
 
 /// Advances the presentation clock by `dt` seconds.
+/// Inserts the clock once and writes it in place after, so a frame allocates nothing.
 pub(crate) fn advance_clock(world: &mut World, dt: f32) {
-    let now = clock(world) + f64::from(dt.max(0.0));
-    world.insert_resource(CameraClock { now_s: now });
+    let step = f64::from(dt.max(0.0));
+    match world.resource_mut::<CameraClock>() {
+        Some(clock) => clock.now_s += step,
+        None => world.insert_resource(CameraClock { now_s: step }),
+    }
+}
+
+/// The player's shake settings as published last, for the frame driver to write into
+/// [`ShakeSettings`] (GAME-52). A cheap handle: clones share one value. Publishing and reading
+/// take no lock and allocate nothing, so a settings thread may publish while frames present.
+///
+/// Until something is published the driver leaves `ShakeSettings` alone, so a game that writes
+/// the resource itself keeps working.
+#[derive(Clone, Debug, Default)]
+pub struct ShakeSettingsFeed {
+    /// 0 when nothing was published; otherwise [`PUBLISHED`], the reduced-motion bit and the
+    /// scale's `f32` bits.
+    packed: Arc<AtomicU64>,
+}
+
+const PUBLISHED: u64 = 1 << 63;
+const REDUCED_MOTION: u64 = 1 << 32;
+
+impl ShakeSettingsFeed {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Publishes `settings`; the next presented frame draws shakes with them.
+    pub fn publish(&self, settings: ShakeSettings) {
+        let packed = PUBLISHED
+            | if settings.reduced_motion {
+                REDUCED_MOTION
+            } else {
+                0
+            }
+            | u64::from(settings.scale.to_bits());
+        self.packed.store(packed, Ordering::Release);
+    }
+
+    /// Publishes the two settings read by key (`ShakeSettings::from_settings`). Its signature
+    /// is a settings listener's: `move |get| feed.publish_from(get)`.
+    pub fn publish_from(&self, get: &dyn Fn(&str) -> Option<SettingValue>) {
+        self.publish(ShakeSettings::from_settings(get));
+    }
+
+    /// Publishes the two settings from resolved values.
+    pub fn publish_resolved(&self, values: &Resolved) {
+        self.publish(ShakeSettings::from_resolved(values));
+    }
+
+    /// The settings published last, or `None` before the first.
+    pub fn latest(&self) -> Option<ShakeSettings> {
+        unpack(self.packed.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn packed(&self) -> u64 {
+        self.packed.load(Ordering::Acquire)
+    }
+}
+
+fn unpack(packed: u64) -> Option<ShakeSettings> {
+    (packed & PUBLISHED != 0).then(|| ShakeSettings {
+        scale: f32::from_bits(packed as u32),
+        reduced_motion: packed & REDUCED_MOTION != 0,
+    })
+}
+
+/// Writes a feed's value into the world when it changed since `seen`, the value last written.
+/// Inserts the resource the first time and writes it in place after: no allocation per change.
+pub(crate) fn apply_feed(world: &mut World, feed: &ShakeSettingsFeed, seen: &mut u64) {
+    let packed = feed.packed();
+    if packed == *seen {
+        return;
+    }
+    *seen = packed;
+    let Some(settings) = unpack(packed) else {
+        return;
+    };
+    match world.resource_mut::<ShakeSettings>() {
+        Some(current) => *current = settings,
+        None => world.insert_resource(settings),
+    }
 }
 
 /// The scale shakes are drawn at.

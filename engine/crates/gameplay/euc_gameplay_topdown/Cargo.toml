@@ -11,6 +11,7 @@ side = "shared"
 ships = true
 
 [dependencies]
+euc_gameplay_stamina = { workspace = true }
 euc_math = { workspace = true }
 euc_nav = { workspace = true }
 euc_tilemap = { workspace = true }

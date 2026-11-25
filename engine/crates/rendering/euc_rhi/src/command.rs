@@ -339,7 +339,8 @@ pub struct EncoderStats {
     pub validation_errors: u32,
 }
 
-/// The pipelines a [`PassMark`] keeps; later binds in the pass are not recorded.
+/// The pipelines a [`PassMark`] keeps: the most recently bound ones, the oldest dropped and
+/// counted in [`PassMark::dropped`].
 pub const MAX_MARK_PIPELINES: usize = 16;
 
 /// A breadcrumb: one pass a command list recorded, with the pipelines it bound, kept by the
@@ -349,8 +350,27 @@ pub const MAX_MARK_PIPELINES: usize = 16;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PassMark {
     pub name: String,
-    /// The pipelines bound in the pass, in first-bound order, at most [`MAX_MARK_PIPELINES`].
+    /// The last [`MAX_MARK_PIPELINES`] distinct pipelines bound in the pass, oldest first: a
+    /// pipeline bound again moves to the end, and the oldest is dropped when a new one would
+    /// pass the cap, since the newest are the likeliest to have been running at a loss.
     pub pipelines: Vec<PipelineHandle>,
+    /// How many pipelines the cap dropped from [`Self::pipelines`]; 0 when it lists every
+    /// distinct pipeline the pass bound (RHI-30).
+    pub dropped: u32,
+}
+
+impl PassMark {
+    /// Records a bind of `pipeline`: it becomes the newest, and the oldest goes past the cap.
+    /// Allocates only the first [`MAX_MARK_PIPELINES`] times per pass.
+    pub(crate) fn note(&mut self, pipeline: PipelineHandle) {
+        if let Some(at) = self.pipelines.iter().position(|&p| p == pipeline) {
+            self.pipelines.remove(at);
+        } else if self.pipelines.len() >= MAX_MARK_PIPELINES {
+            self.pipelines.remove(0);
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.pipelines.push(pipeline);
+    }
 }
 
 /// A pass's query set with its begin and end slots.
@@ -925,6 +945,7 @@ impl CommandEncoder {
         self.passes.push(PassMark {
             name: name.to_string(),
             pipelines: Vec::new(),
+            dropped: 0,
         });
     }
 
@@ -932,11 +953,9 @@ impl CommandEncoder {
     /// one also logs an error.
     pub fn set_pipeline(&mut self, pipeline: PipelineHandle) {
         if let Some(mark) = self.passes.last_mut()
-            && mark.pipelines.len() < MAX_MARK_PIPELINES
             && mark.pipelines.last() != Some(&pipeline)
-            && !mark.pipelines.contains(&pipeline)
         {
-            mark.pipelines.push(pipeline);
+            mark.note(pipeline);
         }
         let result = self.device.pipeline_cache().compiled(pipeline);
         match (&mut self.pass, result) {

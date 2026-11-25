@@ -1,0 +1,23 @@
+[package]
+name = "euc_gameplay_stamina"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "The stamina meter shared by the 3D and top-down gameplay crates, with no physics."
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[dependencies]
+serde = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

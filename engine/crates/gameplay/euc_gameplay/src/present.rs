@@ -259,14 +259,22 @@ impl Resource for CameraPresentation {}
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
 pub fn present_cameras(world: &mut World, frame_dt: f32, latched: Option<(Entity, &LatchedView)>) {
-    if world
-        .resource::<CameraPresentation>()
-        .copied()
-        .unwrap_or_default()
-        != CameraPresentation::Frame
-    {
+    if !presents_frames(world) {
         return;
     }
+    let mut rigs = world.entities_with::<CameraRig>();
+    rigs.sort_by_key(|e| e.to_bits());
+    present_rigs(world, &rigs, frame_dt, latched);
+}
+
+/// [`present_cameras`] over `rigs`, every camera rig in entity order, after the mode check:
+/// [`FramePresenter`](crate::FramePresenter) passes the rigs its cached query found.
+pub(crate) fn present_rigs(
+    world: &mut World,
+    rigs: &[Entity],
+    frame_dt: f32,
+    latched: Option<(Entity, &LatchedView)>,
+) {
     let dt = if frame_dt.is_finite() {
         frame_dt.max(0.0)
     } else {
@@ -274,12 +282,19 @@ pub fn present_cameras(world: &mut World, frame_dt: f32, latched: Option<(Entity
     };
     crate::frame_plugin::note_present(world);
     crate::shake::advance_clock(world, dt);
-    let mut rigs = world.entities_with::<CameraRig>();
-    rigs.sort_by_key(|e| e.to_bits());
-    for e in rigs {
+    for &e in rigs {
         let look = latched
             .filter(|(rig, _)| *rig == e)
             .map(|(_, l)| (l.view.yaw, l.view.pitch));
         frame_rig(world, e, look, dt);
     }
+}
+
+/// Whether `world` presents per frame.
+pub(crate) fn presents_frames(world: &World) -> bool {
+    world
+        .resource::<CameraPresentation>()
+        .copied()
+        .unwrap_or_default()
+        == CameraPresentation::Frame
 }

@@ -22,8 +22,8 @@
 - SCRIPT-02 (done): `src/migrate.rs` migrates reflected components on a swap (renames, added
   defaults, declared removals, `script.migration_policy`) and reports lossy ones.
 - **Missing:** WASM, `#[script_api]` and bindgen, the Rust back end, the `HotReload` watcher and
-  builder, migration across a real game crate's library build, the 2 s edit-to-running target on a
-  game. Settings: 13 keys, 5 live.
+  builder, the 2 s edit-to-running target on a game. Migration across a library build of the
+  fixture game crate is SCRIPT-16 (review). Settings: 13 keys, 5 live.
 - SCRIPT-03 (review): `DiagnosticSite` on every diagnostic, `script.graph.interpret_in_pie` read
   (`GraphBackend`), and engine-mcp's `script_compile`, `script_errors` and `script_reload`.
 - SCRIPT-04 (done): `src/debug.rs`, breakpoints on nodes, pause and step on the tick boundary,
@@ -241,7 +241,7 @@ by the SCRIPT-01 done ruling (`reviews/done-sweep/batch3-ruling-a.md` A1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-01 | todo |
+| P4m | S | SCRIPT-01 | review |
 
 **Goal.** Make a plugin library's unload explicit, so no implicit drop can unmap code a world still
 holds. Off the P3b → P4 gate: all of it is development hot reload, shipping links plugins
@@ -275,11 +275,13 @@ PR may do both WPs.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins and hot reload).
 
+**Built (review).** (1) `euc_platform::PluginInstance` holds its box and library in `ManuallyDrop`: its `Drop` drops the box and leaks the library, and `unload(self)` drops the box and then unmaps the library. `LoadedPlugin::unload` calls it, and only the five paths that have just replaced the world call that: the refused first load, the swap (old library), the refused swap (new library), the failed rollback and `unload_plugin`. An unwind out of a load, swap or unload, or a host dropped before its world, now leaks the library. `PluginInstance::unload` is a safe `pub fn` whose doc says to call it only once nothing the value made is alive; `euc_script` forbids `unsafe`, so it cannot be an `unsafe fn` called from there. (2) The `load_plugin` doc no longer puts a duty on the caller; the module doc and the spec name the leak. (3) `unload_plugin` snapshots before it takes the plugin. (4) `DynLib::is_loaded(path)` (`dlopen` with `RTLD_NOLOAD`, Linux, Android and macOS, `None` elsewhere); the example host prints it after the refusal and `a_first_load_that_registers_then_panics_leaves_no_code_behind` asserts the late library is unmapped on Linux, and skips with a printed reason where the loader keeps it mapped or cannot say. (5) `load_plugin` and `swap_plugin` refuse every library when the process's global allocator is `euc_memory::EucAllocator` (one allocation on the calling thread moves its counters, which nothing else moves). Any other non-system global allocator cannot be detected; the module doc says such a host must not load libraries. (6) `ScriptHost::unload(id)` on the running plugin's module returns the new `ScriptError::PluginNeedsWorld` and leaves the plugin running; a module left by `load_game` is still removed. (7) The `GamePlugin` doc says a plugin starts no thread that outlives `unregister`. Tests: `a_world_setup_that_panics_during_a_refused_load_leaves_a_world_that_runs` (static), `an_unwinding_load_and_a_dropped_host_leak_the_library_and_the_world_runs` (the real `late-panic` and v1 libraries: both stay mapped and their worlds run), `unload_by_module_id_refuses_the_running_plugin`, `a_host_on_the_engine_allocator_refuses_plugin_libraries` (`tests/plugin_allocator.rs`, a test binary on `EucAllocator`) and `euc_platform`'s `is_loaded_sees_a_mapped_library_without_loading_one`. Bite runs: with `PluginInstance`'s `Drop` unmapping the library the unwinding test fails; with the refused first load dropping instead of unloading the library, the first-load test fails on its `RTLD_NOLOAD` line.
+
 ### SCRIPT-15 Names that outlive a plugin library
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-13 | todo |
+| P4m | S | SCRIPT-13 | review |
 
 **Goal.** Filed by the review of PR #559 (`reviews/p3b-batch1-pr559-review.md` P4). SCRIPT-13 made
 `LoadedPlugin::plugin()` and `snapshot_names` borrow, but `GamePlugin::name` and the `World`
@@ -293,11 +295,13 @@ unloaded.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
 
+**Built (review).** The world copies each name into the heap when it is registered, and the five accessors keep their `&'static str`: `euc_ecs`'s private `intern` keeps one leaked copy per distinct text, in a `Mutex<BTreeSet>`, and the registry, reflected-component, reflected-resource, snapshot-codec and system entries store that copy (`register_component`, `register_reflected`, `register_reflect`, `register_reflect_resource`, `push_system` and `add_system_between`). A library calls its own copy of `euc_ecs`, so its copies come from its own set, but they live on the heap, which an unload does not unmap; each library load adds at most one copy per name. Copying was chosen over borrowed or owned returns because those accessors, `reflected_path`, `reflected_resource_path` and `last_plan` hand names to about 25 callers across nine crates, some of which keep them, and a borrowed name would have changed every signature while the copies are bounded and paid once per name. `GamePlugin::name` now returns `&str`, borrowed from the plugin (an implementation may still return `&'static str`); this change went in with SCRIPT-14's commit. Tests: `names_taken_from_a_library_plugins_world_outlive_the_library` (`tests/plugin_reload.rs`: the example host takes the system name, its timing name and every component name from v1's world, unloads v1, checks it is unmapped on Linux, then prints them; it fails with the copy disabled) and `euc_ecs`'s `registered_names_are_the_worlds_own_copies`. Not covered, being outside the five accessors: `reflected_info` and `reflected_resource_info` return the library's `&'static TypeInfo`, `SystemDesc::reads`/`writes` and the system anchors stay library slices, and query access names come from `type_name` in the library.
+
 ### SCRIPT-16 Migrations across a dylib fixture crate
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-02 | todo |
+| P4m | S | SCRIPT-02 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the SCRIPT-02 done ruling (`reviews/done-sweep/batch17-ruling-b.md` B1). It owns the build
 spec's Missing item "migration across a real game crate's library build". The fixture game crate
@@ -307,6 +311,8 @@ gains a reflected component whose field is renamed, added and removed between bu
 **Tests.** As the Goal.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (hot reload).
+
+**Built (review).** The fixture game crate (`fixtures/plugin`, a `cdylib` that `tests/plugin_reload.rs` builds beside the example host with `EUC_FIXTURE_VERSION`) gains a reflected `Lap` pinned to the path `script_fixture_plugin::Lap`. Builds other than `2` register `{ count: i64, label: String }` and seed `count` 1, 2 and 3 with `label` "lap"; build `2` registers `{ laps: i64 (renamed_from "count"), best: i32 (default) }` with `label` declared removed. The example host prints each entity's `Lap` through `World::get_value` before and after the swap, and each `PluginReport::migrations` entry. `full_swap_keeps_state_and_refuses_a_bad_library` asserts the swap restores two columns (`Score` and `Lap`), the single migration `script_fixture_plugin::Lap renamed=count>laps added=best removed=label lossy=true`, and the migrated values `laps=1 best=0`, `laps=2 best=0`, `laps=3 best=0`. `names_taken_from_a_library_plugins_world_outlive_the_library` (SCRIPT-15) also reads `reflected_names` after the unload now that the fixture has a reflected type.
 
 ## Module rules for implementers
 

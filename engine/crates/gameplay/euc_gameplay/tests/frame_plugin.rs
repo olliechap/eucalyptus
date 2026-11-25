@@ -219,3 +219,95 @@ fn a_presenting_client_never_warns() {
     assert!(!watch.warned);
     assert!(watch.ticks_without_present < 30);
 }
+
+/// GAME-52: a shake settings change published to the plugin's feed is drawn on the next frame,
+/// with no game code writing `ShakeSettings`.
+#[test]
+fn a_published_shake_setting_reaches_the_next_frame() {
+    use euc_gameplay::camera::{Shake, ShakeSettings};
+    // Two twin worlds, one with a running shake.
+    let worlds: Vec<(Arc<Mutex<World>>, Entity)> = (0..2)
+        .map(|_| {
+            let h = harness();
+            (Arc::new(Mutex::new(h.world)), h.controller)
+        })
+        .collect();
+    let mut apps = Vec::new();
+    let mut feeds = Vec::new();
+    for (i, (world, rig)) in worlds.iter().enumerate() {
+        if i == 0 {
+            let mut w = world.lock().unwrap();
+            let r = w.get_mut::<CameraRig>(*rig).unwrap();
+            r.start_shake(
+                Shake {
+                    rotation_deg: 3.0,
+                    translation_m: 0.05,
+                    duration_s: 10.0,
+                    seed: 11,
+                    ..Shake::default()
+                },
+                0.0,
+            );
+        }
+        let plugin = FramePresentationPlugin::new(Arc::clone(world), None);
+        feeds.push(plugin.shake_settings());
+        let mut app = app();
+        app.add_plugin(&plugin).unwrap();
+        apps.push(app);
+    }
+    let frame = |apps: &mut Vec<App>| {
+        for app in apps.iter_mut() {
+            app.step_frames(1, FRAME);
+        }
+    };
+    // Nothing published: the resource is left to the game, and shakes draw at scale 1.
+    frame(&mut apps);
+    assert!(worlds[0]
+        .0
+        .lock()
+        .unwrap()
+        .resource::<ShakeSettings>()
+        .is_none());
+    let (a, b) = (
+        view(&worlds[0].0, worlds[0].1),
+        view(&worlds[1].0, worlds[1].1),
+    );
+    assert_ne!(a.rotation, b.rotation, "the shake should turn the view");
+    // The player turns shake off: the next frame draws none.
+    feeds[0].publish(ShakeSettings {
+        scale: 0.0,
+        reduced_motion: false,
+    });
+    frame(&mut apps);
+    assert_eq!(
+        worlds[0].0.lock().unwrap().resource::<ShakeSettings>(),
+        Some(&ShakeSettings {
+            scale: 0.0,
+            reduced_motion: false,
+        })
+    );
+    let (a, b) = (
+        view(&worlds[0].0, worlds[0].1),
+        view(&worlds[1].0, worlds[1].1),
+    );
+    assert_eq!(
+        a, b,
+        "a published scale of 0 draws no shake on the next frame"
+    );
+    // Reduced motion from a settings lookup, as a client's settings listener publishes it.
+    feeds[0].publish(ShakeSettings::default());
+    frame(&mut apps);
+    assert_ne!(
+        view(&worlds[0].0, worlds[0].1),
+        view(&worlds[1].0, worlds[1].1)
+    );
+    feeds[0].publish_from(&|key| {
+        (key == euc_gameplay::camera::REDUCED_MOTION_KEY)
+            .then_some(euc_reflect::settings::SettingValue::Bool(true))
+    });
+    frame(&mut apps);
+    assert_eq!(
+        view(&worlds[0].0, worlds[0].1),
+        view(&worlds[1].0, worlds[1].1)
+    );
+}

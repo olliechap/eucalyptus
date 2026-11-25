@@ -279,7 +279,12 @@ pub struct Client {
     crash_base: Option<PathBuf>,
     device_lost: Option<DeviceLost>,
     overlay: Overlay,
+    /// Called at the end of each [`Client::apply_settings`] (GAME-52).
+    settings_listeners: Vec<SettingsListener>,
 }
+
+/// A listener [`Client::on_settings_applied`] keeps: it reads the player's settings by key.
+pub type SettingsListener = Box<dyn FnMut(&dyn Fn(&str) -> Option<SettingValue>) + Send>;
 
 /// The client's job pool from the game's kernel settings: `kernel.workers` workers (`None`,
 /// from 0, is the core count minus 2) in the job mode `kernel.deterministic` picks. A shuffle
@@ -511,6 +516,7 @@ impl Client {
             device_lost: None,
             frame_dt: None,
             overlay: Overlay::new(&desc.overlay),
+            settings_listeners: Vec::new(),
             frames: 0,
             frame_shots: desc.offscreen && !desc.shots.is_empty(),
             shots: desc.shots,
@@ -836,6 +842,23 @@ impl Client {
         if let Err(e) = self.settings.apply_input(&mut self.input.runtime) {
             report!("{}: settings: {e}", self.program);
         }
+        let settings = &self.settings;
+        for listener in &mut self.settings_listeners {
+            listener(&|k| settings.value(k));
+        }
+    }
+
+    /// Calls `listener` with the player's settings now and at the end of every
+    /// [`Client::apply_settings`]: at start and after each change. It is how the player's
+    /// settings reach a part of the engine the client does not own, such as a world's camera
+    /// shake (`ShakeSettingsFeed::publish_from` in `euc_gameplay`, GAME-52).
+    pub fn on_settings_applied(
+        &mut self,
+        mut listener: impl FnMut(&dyn Fn(&str) -> Option<SettingValue>) + Send + 'static,
+    ) {
+        let settings = &self.settings;
+        listener(&|k| settings.value(k));
+        self.settings_listeners.push(Box::new(listener));
     }
 
     /// Puts the window in `display`'s mode.

@@ -61,7 +61,7 @@ use time::Instant;
 
 #[cfg(unix)]
 pub use crash::CONCURRENT_CRASH_WAIT_MS;
-pub use crash::{gnu_build_id, CrashHook};
+pub use crash::{catch_expected, gnu_build_id, CrashHook, ExpectedPanic};
 #[cfg(all(unix, feature = "test-crash-gate"))]
 pub use crash::{set_crash_test_gate, CrashTestGate};
 #[cfg(feature = "window")]
@@ -300,12 +300,46 @@ pub struct PluginSymbols<'a> {
 }
 
 /// A value made by a plugin library's entry point, holding that library. The value's code lives
-/// in the library: fields drop in declaration order, so the value always drops first, and no
-/// caller can keep it past the library.
+/// in the library, and so does the code of everything the value makes: closures, vtables and
+/// `'static` text it hands to the host.
+///
+/// Unloading is explicit (SCRIPT-14). [`Self::unload`] drops the value and then unmaps the
+/// library; a plain drop drops the value and leaks the library, which stays mapped until the
+/// process exits. So an implicit drop (an unwind, an early return, an owner dropped before
+/// what the value's code made) can leak a library but never unmap code that is still held.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct PluginInstance<T: ?Sized> {
-    value: Box<T>,
-    _lib: DynLib,
+    value: std::mem::ManuallyDrop<Box<T>>,
+    lib: std::mem::ManuallyDrop<DynLib>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: ?Sized> PluginInstance<T> {
+    /// Drops the value, then unmaps the library. Call it only once nothing the value's code
+    /// made is still alive: no closure, trait object or `'static` reference from the library
+    /// is held anywhere (a world it registered into has been dropped or replaced), and no
+    /// thread it started is running. Otherwise drop the instance instead, which leaks the
+    /// library. If the value's drop panics, the library is leaked.
+    pub fn unload(self) {
+        let mut this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never used again and its own `Drop` does not run, so each field is
+        // dropped exactly once here: the value first, while its library is mapped, then the
+        // library. If the value's drop unwinds, the library field is never dropped (leaked).
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut this.value);
+            std::mem::ManuallyDrop::drop(&mut this.lib);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: ?Sized> Drop for PluginInstance<T> {
+    fn drop(&mut self) {
+        // SAFETY: `drop` runs once and the value is not touched after this line. The library
+        // field is left undropped on purpose: the library stays mapped for good, so code it
+        // put anywhere else stays valid (SCRIPT-14).
+        unsafe { std::mem::ManuallyDrop::drop(&mut self.value) }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -369,7 +403,8 @@ impl DynLib {
     /// [`PluginHeader`] named `symbols.header` matches `expected` exactly and the library's
     /// `symbols.type_name`, `fn() -> &'static str`, names the same `T` as the host's
     /// [`std::any::type_name`]. The library moves into the returned [`PluginInstance`], which
-    /// drops the boxed value, whose code lives in the library, before the library (SCRIPT-13).
+    /// drops the boxed value, whose code lives in the library, before the library (SCRIPT-13),
+    /// and unmaps the library only when told to ([`PluginInstance::unload`], SCRIPT-14).
     ///
     /// A header proves the library was built by the same toolchain, flags and dependency lock
     /// as the host, so Rust types have the same layout and the same type names on both sides;
@@ -417,7 +452,7 @@ impl DynLib {
         // SAFETY: the header matched: same toolchain, target, flags and dependency lock, and
         // the ABI version that defines `create` as `fn() -> Box<T>`; the library's own
         // `type_name` names this `T`. The box moves into a `PluginInstance` beside the library,
-        // and its field order drops the box first.
+        // which drops the box first and unmaps the library only in `unload`.
         let value = unsafe {
             let symbol: libloading::Symbol<fn() -> Box<T>> = self
                 .lib
@@ -425,7 +460,45 @@ impl DynLib {
                 .map_err(|err| PlatformError::Load(err.to_string()))?;
             symbol()
         };
-        Ok(PluginInstance { value, _lib: self })
+        Ok(PluginInstance {
+            value: std::mem::ManuallyDrop::new(value),
+            lib: std::mem::ManuallyDrop::new(self),
+        })
+    }
+
+    /// Whether the library at `path` is mapped in this process now, without loading it: `dlopen`
+    /// with `RTLD_NOLOAD`. `None` where this is not supported (only Linux, Android and macOS
+    /// are), so a test can say it skipped the check. `path` must name the library the way it
+    /// was opened.
+    pub fn is_loaded(path: impl AsRef<Path>) -> Option<bool> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const RTLD_NOLOAD: std::ffi::c_int = 0x4;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        const RTLD_NOLOAD: std::ffi::c_int = 0x10;
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios"
+        ))]
+        {
+            use libloading::os::unix::{Library, RTLD_LAZY};
+            // SAFETY: with `RTLD_NOLOAD` the loader maps nothing and runs no initialiser: it
+            // only returns a handle, adding a reference, when the library is already loaded.
+            // Dropping that handle at once gives the reference back.
+            let found = unsafe { Library::open(Some(path.as_ref()), RTLD_LAZY | RTLD_NOLOAD) };
+            Some(found.is_ok())
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios"
+        )))]
+        {
+            let _ = path;
+            None
+        }
     }
 
     /// Calls a nullary `extern "C"` symbol that returns `u32`.
@@ -541,6 +614,14 @@ mod tests {
             Err(err) => assert!(err.to_string().contains("dynamic library")),
             Ok(_) => panic!("missing library should not open"),
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn is_loaded_sees_a_mapped_library_without_loading_one() {
+        // The test binary links libc, so it is mapped; a missing file never is.
+        assert_eq!(DynLib::is_loaded("libc.so.6"), Some(true));
+        assert_eq!(DynLib::is_loaded("/no/such/meridian/lib.so"), Some(false));
     }
 
     #[test]

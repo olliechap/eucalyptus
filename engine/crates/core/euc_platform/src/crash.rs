@@ -420,17 +420,116 @@ fn write_body(
 
 // ---------- panics ----------
 
+thread_local! {
+    /// How many [`catch_expected`] calls this thread is inside.
+    static EXPECTING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The report of a panic inside [`catch_expected`], held until the caller says whether it
+    /// recovered.
+    static HELD: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+}
+
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if let Some(state) = STATE.get() {
-            write_panic_report(state, info);
+            let report = panic_report(state, info);
+            if EXPECTING.with(|n| n.get()) > 0 {
+                // A panic caught inside the call, before this one, was not the expected one.
+                if let Some(earlier) = HELD.with(|held| held.borrow_mut().replace(report)) {
+                    write_new(state, &earlier);
+                }
+            } else {
+                write_new(state, &report);
+            }
         }
         previous(info);
     }));
 }
 
-fn write_panic_report(state: &State, info: &std::panic::PanicHookInfo<'_>) {
+/// A panic [`catch_expected`] caught. Its crash report is held, not written: call
+/// [`Self::recovered`] when the caller handled it, so no `Panic` report is written, or
+/// [`Self::resume`] to write the report and go on unwinding. Dropped without either, it
+/// writes the report.
+pub struct ExpectedPanic {
+    payload: Option<Box<dyn std::any::Any + Send>>,
+    report: Option<Vec<u8>>,
+}
+
+impl ExpectedPanic {
+    /// What the panic carried.
+    pub fn payload(&self) -> Option<&(dyn std::any::Any + Send)> {
+        self.payload.as_deref()
+    }
+
+    /// The caller recovered: the held report is dropped, unwritten.
+    pub fn recovered(mut self) {
+        self.report = None;
+    }
+
+    /// Not recovered after all: writes the held report, then unwinds with the panic's payload.
+    pub fn resume(mut self) -> ! {
+        self.write();
+        let payload = self
+            .payload
+            .take()
+            .unwrap_or_else(|| Box::new("expected panic"));
+        std::panic::resume_unwind(payload)
+    }
+
+    fn write(&mut self) {
+        if let (Some(report), Some(state)) = (self.report.take(), STATE.get()) {
+            write_new(state, &report);
+        }
+    }
+}
+
+impl Drop for ExpectedPanic {
+    fn drop(&mut self) {
+        self.write();
+    }
+}
+
+impl std::fmt::Debug for ExpectedPanic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExpectedPanic")
+            .field("report_held", &self.report.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// `catch_unwind` for a panic the caller may recover from, such as a GPU driver's when the
+/// device is lost (RHI-30). The installed [`CrashHook`] holds the panic's report instead of
+/// writing it, and the [`ExpectedPanic`] decides: [`ExpectedPanic::recovered`] drops it,
+/// anything else writes it. The previous panic hook (the message on stderr) still runs.
+pub fn catch_expected<T>(call: impl FnOnce() -> T) -> Result<T, ExpectedPanic> {
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            EXPECTING.with(|n| n.set(n.get().saturating_sub(1)));
+        }
+    }
+    EXPECTING.with(|n| n.set(n.get() + 1));
+    let caught = {
+        let _leave = Leave;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+    };
+    let held = HELD.with(|held| held.borrow_mut().take());
+    match caught {
+        Ok(value) => {
+            // A panic the call caught itself is reported as any caught panic is.
+            if let (Some(report), Some(state)) = (held, STATE.get()) {
+                write_new(state, &report);
+            }
+            Ok(value)
+        }
+        Err(payload) => Err(ExpectedPanic {
+            payload: Some(payload),
+            report: held,
+        }),
+    }
+}
+
+fn panic_report(state: &State, info: &std::panic::PanicHookInfo<'_>) -> Vec<u8> {
     let payload = info.payload();
     let text = payload
         .downcast_ref::<&str>()
@@ -464,7 +563,8 @@ fn write_panic_report(state: &State, info: &std::panic::PanicHookInfo<'_>) {
         time,
     );
     let len = out.len;
-    write_new(state, &buf[..len]);
+    buf.truncate(len);
+    buf
 }
 
 /// Writes a hang report (`"kind":"Hang"`) into the installed hook's folder, with one frame
