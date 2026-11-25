@@ -3097,9 +3097,10 @@ figure in the Built note; `cargo run -p xtask -- ci`.
 **Built.**
 - **Measured.** Under `test-faults` the delta gather times its parts and the bench prints them
   beside the server mean (`faults::take_gather_ns`; without the feature the clock is empty). At
-  the base, on one cloud host, three runs: gather 83.1, 86.3 and 89.2 µs a tick, of which reading
-  the ECS's changes 20.5 to 23.9, assigning NetEntities 0.4, encoding into the history 62.0 to
-  64.5, and the rest 0.4. Encoding was not the encoders: an instrumented run put about 68 µs a
+  the base (`history.rs` at 365fd98, the NETC-49 commit before this one, the timing kept), on one
+  cloud host, three runs alternating with the cut's: gather 90.6, 92.5 and 93.1 µs a tick, of
+  which reading the ECS's changes 23.8 to 24.3, assigning NetEntities 0.5, encoding into the
+  history 65.9 to 68.0, and the rest 0.4 to 0.6. Encoding was not the encoders: an instrumented run put about 68 µs a
   tick in `StateHistory::set`, about 300 ns over each of its 190 calls a tick, walking to the
   newest record of the component to compare it (a cache miss a step), against 16 µs in the
   encoders and 16 µs in the liveness check and scratch clearing.
@@ -3107,14 +3108,18 @@ figure in the Built note; `cargo run -p xtask -- ci`.
   0 for absent, odd for any value), set on every write; `set` compares the hash first and walks
   to the record only when it matches, so a changed value, the common case, costs no walk. Equal
   encodings hash equal, so the result is unchanged; a collision only costs the full compare. The
-  same three runs after: gather 49.6, 49.0 and 46.8 µs a tick (encode 23.8 to 25.3); candidates,
-  writes and bytes a client are identical, so the wire is unchanged. Dropping the liveness check
+  three runs after: gather 53.8, 57.8 and 54.9 µs a tick (encode 28.0 to 30.3), about 92 to 55,
+  a 40% cut; candidates, writes and bytes a client are identical (3501, 1884, 64.0 KB/s), and the
+  history's model test asserts `set` reports a change exactly when the value differs, so the wire
+  is unchanged. Dropping the liveness check
   and the clearing measured within noise and is not in.
 - **Not cut.** Reading the changes (about 22 µs) is `euc_ecs::changed_since` scanning each of the
   17 registered components' change stamps; it is the ECS's, unchanged here.
 - **Tests.** `steady_send_allocates_nothing` stays at 0, and every `euc_replication` test passes.
   Bench: `cargo test -p euc_replication --release --test bench -- --ignored --exact
-  bench_repl_16x60 --nocapture`, log `ci-logs/p4m/repl39-bench.log`.
+  bench_repl_16x60 --nocapture --features test-faults`, log `ci-logs/p4m/repl39-bench-2.log`
+  (base and head named). An earlier log, `repl39-bench.log`, named a worktree base that is not
+  in the repository; its figures (about 87 to 51) agree, and the PR review replaced it.
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (server data model).
 
