@@ -428,12 +428,20 @@ thread_local! {
     static HELD: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Whether the panic hook holds a panic's report for [`catch_expected`] instead of writing it:
+/// only inside a `catch_expected` call, and never in a build with `panic = "abort"`, where the
+/// process aborts as soon as the hook returns and a held report would be lost (review A-S3). A
+/// game's release profile may set abort even though the engine's do not.
+fn holds_report(expecting: u32, aborts: bool) -> bool {
+    expecting > 0 && !aborts
+}
+
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if let Some(state) = STATE.get() {
             let report = panic_report(state, info);
-            if EXPECTING.with(|n| n.get()) > 0 {
+            if holds_report(EXPECTING.with(|n| n.get()), cfg!(panic = "abort")) {
                 // A panic caught inside the call, before this one, was not the expected one.
                 if let Some(earlier) = HELD.with(|held| held.borrow_mut().replace(report)) {
                     write_new(state, &earlier);
@@ -500,7 +508,8 @@ impl std::fmt::Debug for ExpectedPanic {
 /// `catch_unwind` for a panic the caller may recover from, such as a GPU driver's when the
 /// device is lost (RHI-30). The installed [`CrashHook`] holds the panic's report instead of
 /// writing it, and the [`ExpectedPanic`] decides: [`ExpectedPanic::recovered`] drops it,
-/// anything else writes it. The previous panic hook (the message on stderr) still runs.
+/// anything else writes it. The previous panic hook (the message on stderr) still runs. In a
+/// build with `panic = "abort"` nothing can be recovered, so the hook writes the report at once.
 pub fn catch_expected<T>(call: impl FnOnce() -> T) -> Result<T, ExpectedPanic> {
     struct Leave;
     impl Drop for Leave {
@@ -1017,6 +1026,17 @@ pub use unix::gate::{set_crash_test_gate, CrashTestGate};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_abort_build_writes_an_expected_panics_report_at_once() {
+        // Outside catch_expected the report is always written.
+        assert!(!holds_report(0, false));
+        assert!(!holds_report(0, true));
+        // Inside, it is held for the caller to decide, unless the process aborts next.
+        assert!(holds_report(1, false));
+        assert!(holds_report(2, false));
+        assert!(!holds_report(1, true));
+    }
 
     #[test]
     fn the_build_id_note_is_found_and_bad_notes_are_not_read_past() {
