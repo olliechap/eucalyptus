@@ -33,4 +33,12 @@ pub enum GameplayError {
     InvalidAsset(String),
     #[error("entity {0:?} has no attribute set")]
     NoAttributes(Entity),
+    #[error("smoke spawn refused: its volume is not valid")]
+    InvalidSmoke,
+    #[error("smoke spawn refused: {max} sight blockers are live")]
+    TooManySightBlockers { max: usize },
+    #[error("smoke spawn refused: it starts at tick {start}, before the sight tick {now}")]
+    SmokeStartsInThePast { start: u64, now: u64 },
+    #[error("entity {0:?} is not alive")]
+    NoEntity(Entity),
 }

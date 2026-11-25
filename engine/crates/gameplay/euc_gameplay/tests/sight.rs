@@ -57,7 +57,7 @@ fn arena() -> (World, Entity, Entity) {
     )
     .unwrap();
     let cloud = w.spawn();
-    w.insert(cloud, SightBlocker { spawn: smoke() }).unwrap();
+    spawn_sight_blocker(&mut w, cloud, smoke()).unwrap();
     (w, bot, target)
 }
 
@@ -292,7 +292,12 @@ fn an_invalid_spawn_blocks_nothing_and_draws_nothing() {
             .map(|(e, _)| e)
             .collect();
         for c in &clouds {
-            w.insert(*c, SightBlocker { spawn: bad }).unwrap();
+            // The authority refuses it; a client following a bad spawn still blocks nothing.
+            assert_eq!(
+                spawn_sight_blocker(&mut w, *c, bad),
+                Err(GameplayError::InvalidSmoke)
+            );
+            follow_sight_blocker(&mut w, *c, bad).unwrap();
         }
         w.run_fixed_ticks(5);
         assert!(sees(&w, bot, target), "perception: {bad:?}");
@@ -317,4 +322,175 @@ fn an_invalid_spawn_blocks_nothing_and_draws_nothing() {
         ..smoke()
     };
     assert!(near.is_valid());
+}
+
+/// A physics world with no smoke yet, for the cap tests.
+fn bare() -> World {
+    let mut w = World::new(WorldDesc::default());
+    PhysicsPlugin::new(PhysicsWorldDesc {
+        deterministic: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .install(&mut w)
+    .unwrap();
+    w
+}
+
+/// Smoke `k` of a row 3 m apart, alive from tick 0 for `ticks` ticks.
+fn row(k: u32, ticks: u32) -> SmokeSpawn {
+    SmokeSpawn {
+        centre: wp(3.0 * f64::from(k), 1.0, 20.0),
+        grow_ticks: 1,
+        hold_ticks: ticks - 2,
+        fade_ticks: 1,
+        ..smoke()
+    }
+}
+
+/// VFX-25: one cap. The authority refuses a smoke spawn past `MAX_LIVE_SIGHT_BLOCKERS` and adds
+/// nothing; a volume that ends frees its slot on that tick, before the game despawns it.
+#[test]
+fn smoke_past_the_cap_is_refused_and_an_ended_volume_frees_its_slot() {
+    let max = euc_math::MAX_LIVE_SIGHT_BLOCKERS;
+    let mut w = bare();
+    // One short smoke that ends at tick 4, and the rest held for 100 ticks.
+    for k in 0..max as u32 {
+        let e = w.spawn();
+        let ticks = if k == 0 { 4 } else { 100 };
+        spawn_sight_blocker(&mut w, e, row(k, ticks)).unwrap();
+    }
+    assert_eq!(live_sight_blockers(&w, tick(&w)), max);
+    let extra = w.spawn();
+    assert_eq!(
+        spawn_sight_blocker(&mut w, extra, row(99, 100)),
+        Err(GameplayError::TooManySightBlockers { max })
+    );
+    assert!(
+        w.get::<SightBlocker>(extra).is_none(),
+        "a refused spawn adds nothing"
+    );
+    let mut bad = row(98, 100);
+    bad.core_depth = f32::NAN;
+    assert_eq!(
+        spawn_sight_blocker(&mut w, extra, bad),
+        Err(GameplayError::InvalidSmoke)
+    );
+    let stats = *w.resource::<SightBlockerStats>().unwrap();
+    assert_eq!((stats.refused_full, stats.refused_invalid), (1, 1));
+    // The short smoke's volume ends at tick 4; its entity is still there, and its slot is free.
+    while tick(&w) < 4 {
+        w.run_fixed_ticks(1);
+    }
+    assert_eq!(tick(&w), 4);
+    assert_eq!(live_sight_blockers(&w, 4), max - 1);
+    // A spawn backdated before the sight tick is refused: the cap is checked at the sight tick.
+    let mut backdated = row(99, 100);
+    backdated.start_tick = 3;
+    assert_eq!(
+        spawn_sight_blocker(&mut w, extra, backdated),
+        Err(GameplayError::SmokeStartsInThePast { start: 3, now: 4 })
+    );
+    assert_eq!(w.resource::<SightBlockerStats>().unwrap().refused_past, 1);
+    let mut late = row(99, 100);
+    late.start_tick = 4;
+    spawn_sight_blocker(&mut w, extra, late).unwrap();
+    let drawn: Vec<_> = smoke_volumes_at(&w, 4)
+        .into_iter()
+        .filter(|(_, v)| v.core_depth > 0.0)
+        .map(|(e, _)| e)
+        .collect();
+    assert_eq!(
+        drawn.len(),
+        max,
+        "the ended smoke draws nothing; the new one draws"
+    );
+    assert!(drawn.contains(&extra));
+}
+
+/// VFX-25: a client following an authority that skipped the cap still has one answer: sight and
+/// the drawn smoke count the same first `MAX_LIVE_SIGHT_BLOCKERS`, chosen from the spawn data, so
+/// a server and a client with other entity ids agree. Following past the cap is counted.
+#[test]
+fn sight_and_drawing_count_the_same_smokes_past_the_cap() {
+    let max = euc_math::MAX_LIVE_SIGHT_BLOCKERS as u32;
+    let chosen = |reverse: bool| {
+        let mut w = bare();
+        let mut order: Vec<u32> = (0..max + 6).collect();
+        if reverse {
+            order.reverse();
+        }
+        for k in order {
+            let e = w.spawn();
+            // Later start ticks for the higher half, so the cap keeps the earliest.
+            let mut s = row(k, 100);
+            s.start_tick = u64::from(k / 8);
+            follow_sight_blocker(&mut w, e, s).unwrap();
+        }
+        assert_eq!(
+            w.resource::<SightBlockerStats>().unwrap().followed_past_cap,
+            6
+        );
+        let t = 20;
+        let sight = sight_blockers_at(&w, t);
+        let drawn: Vec<_> = smoke_volumes_at(&w, t)
+            .into_iter()
+            .filter(|(_, v)| v.core_depth > 0.0)
+            .map(|(_, v)| v.centre.0.x.to_bits())
+            .collect();
+        assert_eq!(sight.volumes.len(), max as usize);
+        assert_eq!(drawn.len(), max as usize);
+        let mut seen: Vec<_> = sight
+            .volumes
+            .iter()
+            .map(|v| v.centre.0.x.to_bits())
+            .collect();
+        let mut drawn = drawn;
+        seen.sort_unstable();
+        drawn.sort_unstable();
+        assert_eq!(seen, drawn, "sight and drawing count the same smokes");
+        seen
+    };
+    let forward = chosen(false);
+    assert_eq!(
+        forward,
+        chosen(true),
+        "the same smokes whatever the entity order"
+    );
+    // The six left out are the latest to start.
+    let latest = wp(3.0 * f64::from(max + 5), 0.0, 0.0).0.x.to_bits();
+    assert!(!forward.contains(&latest));
+}
+
+/// VFX-25 review N1: smokes equal in start tick and centre are still ordered by their other spawn
+/// data, never by entity, so which of them the cap keeps does not depend on arrival order.
+#[test]
+fn the_cap_breaks_ties_on_the_spawn_data() {
+    let max = euc_math::MAX_LIVE_SIGHT_BLOCKERS as u32;
+    let kept = |reverse: bool| {
+        let mut w = bare();
+        let mut order: Vec<u32> = (0..max + 3).collect();
+        if reverse {
+            order.reverse();
+        }
+        for k in order {
+            let e = w.spawn();
+            let mut s = row(0, 100);
+            s.core_depth = 1.0 + k as f32 / 16.0;
+            follow_sight_blocker(&mut w, e, s).unwrap();
+        }
+        let mut depths: Vec<u32> = sight_blockers_at(&w, 20)
+            .volumes
+            .iter()
+            .map(|v| v.core_depth.to_bits())
+            .collect();
+        depths.sort_unstable();
+        depths
+    };
+    let forward = kept(false);
+    assert_eq!(forward.len(), max as usize);
+    assert_eq!(
+        forward,
+        kept(true),
+        "the same smokes whatever the entity order"
+    );
 }

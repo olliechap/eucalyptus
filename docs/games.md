@@ -170,6 +170,18 @@ failed online calls itself, through `ProfileRoaming::step_reported`. The game wi
 
 `euc_gameplay_net` cannot call these, because it sits below telemetry in the engine's layers.
 
+## Smoke
+
+Spawn smoke that blocks sight on the server with `euc_gameplay::spawn_sight_blocker`, or
+`euc_gameplay_net::make_networked_smoke` for networked smoke; a `SightBlocker` cannot be built any
+other way. At most 64 are live at once (from spawn until the volume ends, including smoke that has
+not started yet), which is the most VFX can draw. A spawn past that returns
+`GameplayError::TooManySightBlockers`, adds nothing, and is counted in `SightBlockerStats`: decide
+what the throw does, for example fizzle with feedback to the thrower, or refund the grenade. A spawn
+must not start before the current tick (`SmokeStartsInThePast`). Give networked smoke a `NetClass`
+relevant at least as far as anyone can see it; smoke a client never receives is not drawn there,
+while the server's sight still stops at it.
+
 ## Camera shake settings
 
 A windowed client that installs `FramePresentationPlugin` hands the player's shake settings to it

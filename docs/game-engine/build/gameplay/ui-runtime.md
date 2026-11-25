@@ -482,7 +482,7 @@ are held.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | UI-15 | todo |
+| P4m | S | UI-15 | review |
 
 **Scope.** No modifier is reset when the window loses focus. After Alt-Tab the Alt release is
 often never delivered, so `alt` sticks and Ctrl+A, C, X and V stop working in text fields until
@@ -494,6 +494,20 @@ review of #589 (`reviews/p4m-b2-pr589-review.md` S6).
 field.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (text input), UI-15.
+
+**Built (review).** Batch 7. The fix is in the platform, so it covers the action map as well
+as text fields. After the review of #714 it releases every held input, not only the modifiers: a
+movement key held across Alt-Tab (or Cmd-Tab on macOS, where winit sends no synthetic releases)
+would otherwise stick. `RawInput` keeps the keys pushed as down, in order, and a bit for each
+mouse button; `set_window_focused(false)` (the client calls it on winit's `Focused(false)`) pushes
+a release for each still down, once. Buttons the raw input thread left down are released first by
+its own hand-off, so none is released twice. Every winit platform sends that focus event, so the
+frame-based fallback the scope allows is not needed. Tests: `euc_platform`
+`losing_focus_releases_every_key_and_button_left_down` (Ctrl, a held W, Alt and the right button
+are released once each, in the order they went down; a released key, a released button and a
+repeat are not); `euc_ui` `tests/text_field.rs::modifiers_clear_when_focus_is_lost` (Alt down,
+focus lost and back, then Ctrl+A selects all; without the focus loss the stuck Alt makes it no
+shortcut).
 
 ## Module rules for implementers
 

@@ -298,6 +298,7 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ determinism, quantisation · P4 v2 `f6
 - `Spline`: centripetal Catmull-Rom and cubic Bézier, a Gauss-Legendre arc-length table, `t_at_distance` and rotation-minimising frames, anchored at a `WorldPos` (MATH-04).
 - `math.strict` applied at boot by the client; a debug check that the sim thread's FP environment (FTZ, DAZ, rounding) was not changed.
 - `SightVolume`: a sight-blocking sphere or oriented box with a core optical depth, and `optical_depth` along a segment using only + − × ÷ and sqrt, shared by gameplay line of sight, bots and VFX's occluding smoke (VFX-11, done).
+- `MAX_LIVE_SIGHT_BLOCKERS` (64): the one cap on live sight-blocking volumes, shared by gameplay's refusal and VFX's occluder bound (VFX-25, review).
 - `DAabb` world bounds (with WPART-01); `QuantizedWorldPos`: a world position as 54 or 78 bits inside a `CellFrame` (a cell's corner and size), half a step of error at most, never leaving its cell, with bit-stream helpers and rows in `error_bounds()`; the precision soak flies a 100 km world and holds 0.1 mm per axis in the local `f32` frame (measured 0.061 mm) (MATH-06, done).
 - `Plane`, `Sphere`, `Containment` and `Frustum` (from a reverse-Z view-projection matrix, with plane masks for hierarchical culling), `Aabb::transformed`, the 8-wide SoA types `Vec3x8` and `Aabbx8`, and batch kernels for frustum culling, sphere overlap, union and transform of bounds and packing world `DAabb`s into a local frame; safe Rust the compiler vectorises, each kernel bit-identical to its scalar reference; `bench_frustum_batch` (MATH-12, done).
 
@@ -356,6 +357,7 @@ Roadmap: P1 **v1** desktop · P2 ↑ gamepads · P3 ↑ raw high-poll input · P
 - SDL3 gamepads (PLAT-10, review): SDL's joystick, HIDAPI and sensor subsystems on their own thread, `euc-pad-input`, through a lock-free ring; gyro and accelerometer samples as `PadMotion` with device times mapped onto `now_ns`, pad motion dropped before any press on overflow, trigger rumble, Steam Deck handheld detection, one SDL owner per process, gilrs as the fallback. Linux built and tested headless; Windows reviewed by reading; macOS is PLAT-13.
 - gilrs off Linux and Windows (PLAT-11, review): a macOS-only dependency until PLAT-13, no fallback elsewhere, the five gyro rows live. The manual pad check did not run; Ollie decided on 2026-11-13 to assume it is fine.
 - `load_or_quarantine` sets aside a save over 16 MiB unread (PLAT-23, review).
+- losing window focus releases every key and mouse button still down (UI-17, review).
 
 **To do**
 - **P1 debt:** Windows crash handler, crash hooks for the log tail, clipboard, file dialogs, power events.
@@ -817,6 +819,7 @@ Roadmap: P1 S 2D particles · P2 **v1** · P3 ↑ impacts, tracers · P4 ↑ dus
 - Weather particles: the `Wind` module (particles pulled toward the frame's wind, one velocity or the environment's wind volume) and the `WrapVolume` module (a box that travels with the effect), a spawn scale on running effects, and `WeatherVfx`, which runs rain, snow and dust effects around the camera from a `WeatherDrive`; three neutral example effects (VFX-12, done).
 - Impact tables over 65,534 entries are refused; a zero-scale hit leaves no mark (VFX-24, review).
 - Occluders are validated with GAME-47's rule, occluding paint is capped, the composite loop is bounded at 64, and dropped views free their smoke buffers (VFX-22, review).
+- One smoke cap of 64 owned by gameplay: the server refuses a spawn past it, sight and drawing count the same smokes, and an ended volume frees its occluding slot that frame (VFX-25, review).
 - Particles in the renderer's translucency queue: one item per visible emitter, sorted with glass; each of VFX's spans is one run, the smoke composite and debug overlay are `After` items (VFX-26, review).
 - Lit particle materials may read lighting's volume (`Volume`, `VolumeIsotropic`): four reads a vertex whatever the lights, local shadows, probes and the sky's SH; the volume pass runs only while a volume run is live (VFX-27, review).
 - The world walks only live instance slots, so an idle frame costs the same with 8,000 reserved as with 64, and a reservation holds the live list too (VFX-21, review).
@@ -1085,6 +1088,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - `gameplay_*` reads only gameplay assets of at most 1 MiB and skips linked folders (GAME-50, review).
 - a mission retry checks the checkpoint save before loading it (GAME-49, review).
 - smoke spawns share `SightVolume::is_valid`; blocking depth through `det::ln` (GAME-47, review).
+- every sight blocker goes through `spawn_sight_blocker`, which refuses smoke past 64 live, logged and counted; sight and drawing count the same 64 (VFX-25, review).
 - A streamed world's cell deltas in save files: a `CellStore` on `Saves`, `save_world::PartitionCells` over world partition behind the `world` feature; cell content's tombstones and pawns saved in its cell; schema 4 (GAME-45, review).
 
 **To do**
@@ -1140,6 +1144,7 @@ Roadmap: P1 S text, buttons · P2 **v1** menus, HUD · P3 ↑ mission HUD · P4 
 - `.mui` templates (`UiTemplate`, RON, a `.mui` asset format) with widget types, ids, classes, properties and bindings, typed at load against reflected components and resources and built through a `WidgetFactory`; a binding table whose extract reads a component field only when its change tick moved and writes it into a signal (UI-07, done).
 - A session browser and lobby: a model (rows, filter, sort, selection, party, ready check) and a menu screen with a golden; `euc_ui` makes no online call and `euc_client` converts online services' sessions and parties for it (UI-09, done).
 - AltGr characters type into text fields (UI-15, review).
+- keys and buttons clear when the window loses focus, so Alt-Tab does not leave Alt stuck in text fields (UI-17, review).
 - the session browser's party row has a text cue and the leader keeps its label (UI-16, review).
 - Distance-field glyphs: an MTSDF per glyph made once at a 48 px em from its swash outline (edge colouring, pseudo-distances, the outline of the fill where contours overlap, clash correction; no new crate), RGBA8 atlas pages beside the coverage pages, `DrawCmd::FieldGlyph` read bilinearly with the same `f32` order on the canvas and the GPU; text at `ui.msdf.min_px` (live) and up, or with `text-rendering: geometricPrecision`, stays sharp under `transform` scale and any UI scale; field text shadows read the true distance under a Gaussian edge (UI-10, review).
 
@@ -1465,6 +1470,7 @@ Roadmap: P1 S reads local crash reports · P2 ↑ · P3 **v1** uploads · P4 ↑
 - Crash reports before the player chooses (TELE-14, done): `Consent::Unasked`, written only by a true first launch and never offered, so a lost, reset or roamed value reads as `none`; a minimal crash (no message, no session) goes only while the signed config lists the account's region, and ingest stores it only under the region's signed `crashes_without_consent`; choosing Nothing removes what is spooled.
 - Network and session events (TELE-04, done): `net.stats`, `net.connect`, `net.disconnect`, `net.prediction`, `net.server`, `online.session` and `online.error`, every code-like prop a closed list checked at build and at ingest; a client reports its own link at `telemetry.perf_hz` under consent and a server reports all links together at 1 Hz with bots apart; the reporters take plain numbers, so telemetry links no networking crate without its `net` feature.
 - refused telemetry batches are dropped and counted, not spooled (TELE-21, review).
+- at most one refused batch a flush: after a refusal the rest waits, so a wrong 400 cannot drain the spool (TELE-22, review).
 
 **To do**
 - **P1 debt:** a crash-free figure across closed playtests that return their reports (needed for the P1 and P2 exit criteria).

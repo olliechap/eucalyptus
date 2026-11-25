@@ -3,6 +3,11 @@
 
 use crate::{Quat, Vec3, WorldPos};
 
+/// The most sight-blocking volumes that may exist at once (VFX-25): one cap for gameplay's
+/// sight and for VFX's smoke composite, which reads at most this many occluders a pixel.
+/// Gameplay refuses a spawn past it, so every client draws exactly the smoke that blocks sight.
+pub const MAX_LIVE_SIGHT_BLOCKERS: usize = 64;
+
 /// A sight-blocking volume in world space: a uniform medium inside a sphere or an oriented box.
 /// Gameplay owns it; VFX draws it.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -57,6 +57,8 @@
 
 **Done (thread CPU clock, KERN-24, review).** `time::thread_cpu_ns()` is the calling thread's CPU time in nanoseconds: `clock_gettime(CLOCK_THREAD_CPUTIME_ID)` on Linux, Android, macOS and iOS, `GetThreadTimes` (kernel plus user) on Windows, `None` elsewhere (a browser). The kernel's server loop measures a tick's busy time with it.
 
+**Built (held input released on focus loss, UI-17, review).** `RawInput` tracks every key and mouse button pushed as down; `set_window_focused(false)` pushes a release for each still down, once (buttons the raw input thread left down are released first, so none twice), so a key or button whose release went to another app does not stick for the UI or the action map.
+
 ## Purpose and scope
 
 `euc_platform` is the only place in Eucalyptus that talks to the operating system (graphics APIs
