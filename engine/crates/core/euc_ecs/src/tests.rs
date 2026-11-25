@@ -1425,3 +1425,36 @@ fn a_damaged_last_row_fails_the_restore_and_leaves_the_world_unchanged() {
 fn good_column(world: &World) -> String {
     world.snapshot_column::<Hit>("Hit").unwrap()
 }
+
+#[test]
+fn registered_names_are_the_worlds_own_copies() {
+    // SCRIPT-15: a plugin library passes names that point into its own memory. The world keeps
+    // a copy instead, so a name it hands out outlives the library. Text built at run time
+    // stands in for the library's: the copy is equal text at another address.
+    let system: &'static str = Box::leak(format!("copy.{}", "system").into_boxed_str());
+    let component: &'static str = Box::leak(format!("Copy{}", "Hit").into_boxed_str());
+    let mut world = World::new(WorldDesc::default());
+    world.register_reflected::<Hit>(component);
+    world.add_system(system, |_: &mut World| {});
+    let id = world.component_id_of::<Hit>().expect("registered");
+    let named = world.component_name(id).expect("named");
+    assert_eq!(named, component);
+    assert_ne!(named.as_ptr(), component.as_ptr(), "the world keeps a copy");
+    let listed = world.system_names().next().expect("one system");
+    assert_eq!(listed, system);
+    assert_ne!(listed.as_ptr(), system.as_ptr());
+    assert_eq!(world.system_timings()[0].0.as_ptr(), listed.as_ptr());
+    // One copy per distinct text: another world registering the same names shares it.
+    let mut other = World::new(WorldDesc::default());
+    other.register_reflected::<Hit>(component);
+    other.add_system(system, |_: &mut World| {});
+    let other_id = other.component_id_of::<Hit>().expect("registered");
+    assert_eq!(
+        other.component_name(other_id).map(str::as_ptr),
+        Some(named.as_ptr())
+    );
+    assert_eq!(
+        other.system_names().next().map(str::as_ptr),
+        Some(listed.as_ptr())
+    );
+}

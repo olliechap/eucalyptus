@@ -226,6 +226,48 @@ fn panic_writes_report() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn child_expects_panics() {
+    as_child("child_expects_panics", || {
+        // Recovered: no report.
+        let caught = euc_platform::catch_expected(|| -> u32 { panic!("a recovered loss") });
+        caught.expect_err("it panicked").recovered();
+        // Not recovered after all: the held report is written and the panic goes on.
+        let resumed = std::panic::catch_unwind(|| {
+            let caught = euc_platform::catch_expected(|| -> u32 { panic!("not a loss") });
+            caught.expect_err("it panicked").resume()
+        });
+        assert!(resumed.is_err());
+        // A panic the call catches itself is reported as any caught panic is.
+        let value = euc_platform::catch_expected(|| {
+            let _ = std::panic::catch_unwind(|| panic!("caught inside"));
+            5
+        });
+        assert_eq!(value.ok(), Some(5));
+    });
+}
+
+#[test]
+fn an_expected_panic_that_is_recovered_writes_no_report() {
+    // RHI-30: a recovered device loss is not a crash.
+    let dir = temp("expected");
+    let status = run_child("child_expects_panics", &dir);
+    assert!(status.success(), "{status}");
+    let mut messages: Vec<String> = euc_diagnostics::find_crash_reports(&dir)
+        .unwrap()
+        .into_iter()
+        .map(|(_, report)| {
+            assert_eq!(report.kind, CrashKind::Panic);
+            report.message
+        })
+        .collect();
+    messages.sort();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages[0].starts_with("caught inside at "), "{messages:?}");
+    assert!(messages[1].starts_with("not a loss at "), "{messages:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------- two threads crashing together (batch5-ruling-b B3a) ----------
 
 /// Runs `child` in a copy of this test binary and gives up on it if it does not end within 30 s:

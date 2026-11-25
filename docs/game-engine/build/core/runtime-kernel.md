@@ -984,7 +984,7 @@ Tests (`scope.rs`): `parallel_rows_splits_several_buffers_in_step`,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-05 | todo |
+| P4m | S | KERN-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-05 done ruling (`reviews/done-sweep/batch11-ruling-a.md` A2). `AppDesc::from_settings`
 has no caller outside its own tests: every `App::new` on main passes `AppDesc::default()` or a
@@ -1004,11 +1004,42 @@ Play at 60 Hz. A session opened with `kernel.deterministic: true` runs its jobs 
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (settings).
 
+**Built (review).** `euc_kernel/src/settings.rs`: `KERNEL_SETTINGS` (the settings file, built in),
+`kernel_catalogue`, `kernel_settings(config, session)` (the game's `config/runtime-kernel.ron`,
+missing meaning defaults, resolved, then the session's values checked as `SessionValues` and
+layered last) and `AppDesc::from_game_config`. Play passes `Session` settings as repeated
+`--pie-setting key=value` (`PieArgs::settings`). Since Play passes every `Session` setting of the
+game, `resolve` checks only the keys in the kernel's `kernel.` prefix and leaves another module's
+(`net.lag_ms`) to it, so such a key cannot stop a scaffolded game from booting; an undeclared key
+inside the prefix is still refused (review A-S1). The new-game flow's `src/main.rs` reads
+`config/` beside its manifest and builds its Simulate app, its `PieGame` tick rate and its
+window's new `ClientDesc::kernel` from it; `euc_client`'s job pool takes workers and job mode
+from `ClientDesc::kernel` instead of the player store (a shuffle seed runs the window
+deterministically). `euc_engine_mcp`'s `session_open` builds the session kernel with
+`SessionKernel::from_desc` over the catalogue's values with the session's last; the world's
+pool stays deterministic and a shuffle seed shuffles it (`kernel_status` reports
+`shuffle_seed`); the sandbox keeps its 60 Hz. `kernel.deterministic` and `kernel.shuffle_seed`
+are live, and `kernel.shuffle_seed` gained `restart: true` (the pool's mode is fixed at boot).
+The test apps in other crates' tests and `euc_gameplay_net`'s netsim harness keep literals:
+they are fixtures with their own rates, not a game's boot. A packaged game ships no `config/`
+yet, so it boots on the defaults. Tests: `settings.rs` (`a_game_config_sets_the_tick_rate`,
+`session_values_pick_the_job_mode`, `a_session_cannot_set_a_game_row_or_a_bad_value`,
+`a_session_key_of_another_module_is_left_to_it`,
+`a_missing_config_keeps_the_defaults`, `a_config_that_does_not_read_is_an_error`,
+`the_built_in_settings_file_reads`), `pie.rs` (`flags_round_trip_and_leave_the_rest_in_order`
+with settings), `euc_knowledge` `a_game_saving_a_tick_rate_plays_at_it` (with a `net.lag_ms`
+flag beside the kernel's), `euc_engine_mcp`
+`a_session_runs_its_jobs_in_the_mode_its_settings_pick` (a session's world pool is
+deterministic whatever `kernel.deterministic` says, so there `true` and `false` both give spawn
+order and the test checks both, saying so; review N6), `euc_client`
+`client_job_pool_follows_kernel_workers`. No test compiles a scaffolded game: the flow's test
+checks the program's calls and runs the same calls over the folder the flow wrote.
+
 ### KERN-24 Server loop soak, thread CPU time and metrics
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | KERN-10 | todo |
+| P4m | M | KERN-10 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-10 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A2) for KERN-10's Still
 open: a `server_tick_soak` at 128 Hz against the spec's jitter row (≤ 0.2 ms p99), run on the
@@ -1021,6 +1052,26 @@ setting here.
 `ManualLoopClock`; the soak is an ignored release bench.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop).
+
+**Built (review).** `euc_platform::time::thread_cpu_ns()` (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`
+on Linux, Android, macOS and iOS; `GetThreadTimes`, kernel plus user, on Windows; `None` in a
+browser), two `unsafe` calls with `// SAFETY:` comments in the crate that may hold them, checked
+for Windows, macOS and wasm32 with `cargo check --target`. `LoopClock::thread_cpu_ns` (default
+`None`); `SystemLoopClock::with_thread_clock` and `ManualLoopClock::with_thread_clock` /
+`thread_handle`. `TickReport` gains `wall_ns` and `cpu_time`: `busy_ns` is thread CPU time when the
+clock has a thread clock, else wall time, `over_budget` reads it, and `overran` reads `wall_ns`.
+`euc_diagnostics::SERVER_METRICS` and `publish_server_tick` publish `euc.kernel.server.*`. The soak
+is `tests/server_soak.rs` `server_tick_soak`, `#[ignore]`, run with `cargo test -p euc_kernel
+--release --test server_soak -- --ignored --nocapture` (`EUC_SOAK_S`, default 60 s); it prints the
+spacing jitter p99 and max and fails past the 0.5 ms hard limit. **Person check (VER-20):** run it
+on the reference machine against the 0.2 ms p99 row. A 10 s run in the shared build container,
+under other builds' load, measured 1.78 ms p99: that says nothing about the reference machine, so
+no spin margin or setting was added; if the reference run misses the row, a spin margin and its
+setting arrive then. No server binary calls `run_server` yet, so nothing passes the platform's
+thread clock to it in shipped code. Tests: `euc_platform` `the_thread_clock_counts_this_threads_work`;
+`euc_kernel` `busy_time_is_thread_cpu_time_when_the_clock_has_one`,
+`system_clock_reads_the_thread_clock_it_is_given`; `euc_diagnostics`
+`server_ticks_publish_as_registered_metrics` (a headless app, N ticks on `ManualLoopClock`).
 
 ### KERN-25 A profiler zone ends on the thread that began it
 
@@ -1064,7 +1115,7 @@ runs. Keep `entered`/`exited`, and add ordered `entries()` and `exits()` cleared
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-26 | todo |
+| P4m | S | KERN-26 | review |
 
 **Goal.** Filed by the review of PR #559 (`reviews/p3b-batch1-pr559-review.md` P5). Give `Plugin` a
 `shutdown` hook the app runs in reverse plugin order when it exits, within the spec's 2 s drain
@@ -1075,6 +1126,25 @@ such hook exists; move that finish into the hook and keep the drop as a backstop
 headless server is finished by the hook, not the drop.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (item 15).
+
+**Built (review).** `EnginePlugin::shutdown(&self) -> Option<ShutdownHook>`, where `ShutdownHook`
+is `Box<dyn FnOnce(&mut App, Duration) + Send>`: `add_plugin` borrows its plugin, so the app
+takes the hook after `build` instead of keeping the plugin (the spec's sketch has
+`shutdown(&self, &mut App)`; a person may want the sketch updated). `App::shutdown()` runs the
+hooks once, in reverse plugin order, each given what is left of `SHUTDOWN_LIMIT` (2 s), and
+returns the names that ran; `Drop for App` shuts down an app that was not, except while a panic
+unwinds. `ReplicationPlugin`'s hook (a server core only) finishes a running recording through
+`ReplicationServer::finish_replay_at_shutdown`, within the time left and at most
+`REPLAY_SHUTDOWN_WAIT`, but at least `REPLAY_SHUTDOWN_FLOOR` (100 ms): handed zero after earlier
+hooks used up the 2 s, the finish would time out at once and, having taken the recorder, leave the
+drop nothing to retry (review N4). So an app whose earlier hooks overran the limit may run past it
+by at most the floor. The server's `Drop` calls the same function as the backstop. Tests:
+`euc_kernel` `plugins_shut_down_once_in_reverse_order` (shutdown, a second shutdown, a drop, a
+panic's unwind); `euc_replication` `tests/handshake.rs`
+`a_recording_is_finished_by_the_shutdown_hook_not_the_drop` (the file is whole while the server
+is still alive) and `a_recording_left_by_a_panic_is_finished_by_the_drop`, and
+`the_shutdown_hook_waits_at_least_the_floor_and_at_most_the_limit`. Not built: draining
+jobs against the limit and logging jobs still running (the pool drains when the app drops).
 
 ## Module rules for implementers
 

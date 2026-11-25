@@ -10,7 +10,9 @@ use euc_audio::{AudioConfig, MixSettings};
 use euc_diagnostics::{MetricRegistry, Metrics, OverlayPageId, OverlaySettings};
 use euc_io::IoSettings;
 use euc_kernel::pie::PieLink;
-use euc_kernel::{FramePacer, JobSystem, LatencyLog, LatencyMarkers, LatencyPoint, Pacing};
+use euc_kernel::{
+    AppDesc, FramePacer, JobMode, JobSystem, LatencyLog, LatencyMarkers, LatencyPoint, Pacing,
+};
 use euc_math::{Quat, WorldPos};
 use euc_platform::{
     known_dir, monitors, now_ns, window_attributes, DisplaySettings, KnownDir, MonitorInfo,
@@ -120,6 +122,10 @@ pub struct ClientDesc {
     pub replay: Option<PathBuf>,
     /// Where to save this run's input as a recording when it stops.
     pub record: Option<PathBuf>,
+    /// The game's kernel settings (KERN-23): `AppDesc::from_game_config` of its `config/`
+    /// folder and Play's session values. The job pool takes its workers (`kernel.workers`)
+    /// and job mode from it. The default is `kernel.workers` 0, the core count minus 2.
+    pub kernel: AppDesc,
 }
 
 impl ClientDesc {
@@ -150,6 +156,10 @@ impl ClientDesc {
             shots: Vec::new(),
             replay: None,
             record: None,
+            kernel: AppDesc {
+                workers: None,
+                ..AppDesc::default()
+            },
         }
     }
 
@@ -271,21 +281,30 @@ pub struct Client {
     crash_base: Option<PathBuf>,
     device_lost: Option<DeviceLost>,
     overlay: Overlay,
+    /// Called at the end of each [`Client::apply_settings`] (GAME-52).
+    settings_listeners: Vec<SettingsListener>,
 }
 
-/// The client's job pool: `kernel.workers` workers, 0 or unset meaning the core count minus 2,
-/// as `AppDesc::from_settings` and `App::new` read it.
-pub(crate) fn job_pool(lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Arc<JobSystem> {
-    let workers = lookup("kernel.workers")
-        .and_then(|value| value.as_f64())
-        .filter(|workers| (1.0..=256.0).contains(workers))
-        .map(|workers| workers as usize)
-        .unwrap_or_else(|| {
-            std::thread::available_parallelism()
-                .map_or(1, usize::from)
-                .saturating_sub(2)
-        });
-    Arc::new(JobSystem::new(workers))
+/// A listener [`Client::on_settings_applied`] keeps: it reads the player's settings by key.
+pub type SettingsListener = Box<dyn FnMut(&dyn Fn(&str) -> Option<SettingValue>) + Send>;
+
+/// The client's job pool from the game's kernel settings: `kernel.workers` workers (`None`,
+/// from 0, is the core count minus 2) in the job mode `kernel.deterministic` picks. A shuffle
+/// seed runs the window deterministically instead: the shuffle mode runs a job only when
+/// something waits for it, and nothing waits for the window's streaming jobs.
+pub(crate) fn job_pool(kernel: &AppDesc) -> Arc<JobSystem> {
+    let workers = kernel.workers.unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .saturating_sub(2)
+    });
+    let mode = match kernel.job_mode {
+        JobMode::Shuffle { .. } => JobMode::Deterministic {
+            single_thread: false,
+        },
+        mode => mode,
+    };
+    Arc::new(JobSystem::with_mode(workers, mode))
 }
 
 /// A GPU device loss the client recovered from (RHI-08). The renderer and its features are new,
@@ -449,7 +468,7 @@ impl Client {
                 input.raw.mouse_backend().name()
             );
         }
-        let jobs = job_pool(&|k| settings.value(k));
+        let jobs = job_pool(&desc.kernel);
         let content = match desc.content {
             Some(source) => {
                 Content::open_with_jobs(source.clone(), &IoSettings::default(), Arc::clone(&jobs))
@@ -499,6 +518,7 @@ impl Client {
             device_lost: None,
             frame_dt: None,
             overlay: Overlay::new(&desc.overlay),
+            settings_listeners: Vec::new(),
             frames: 0,
             frame_shots: desc.offscreen && !desc.shots.is_empty(),
             shots: desc.shots,
@@ -569,6 +589,8 @@ impl Client {
             dt = FIXED_STEP_NS as f32 * 1e-9;
         }
         self.frames += 1;
+        // The last frame ended here: merge what every thread recorded in it (DIAG-09).
+        self.overlay.metrics().merge();
         if let Some(play) = &mut self.play {
             play.poll();
         }
@@ -822,6 +844,23 @@ impl Client {
         if let Err(e) = self.settings.apply_input(&mut self.input.runtime) {
             report!("{}: settings: {e}", self.program);
         }
+        let settings = &self.settings;
+        for listener in &mut self.settings_listeners {
+            listener(&|k| settings.value(k));
+        }
+    }
+
+    /// Calls `listener` with the player's settings now and at the end of every
+    /// [`Client::apply_settings`]: at start and after each change. It is how the player's
+    /// settings reach a part of the engine the client does not own, such as a world's camera
+    /// shake (`ShakeSettingsFeed::publish_from` in `euc_gameplay`, GAME-52).
+    pub fn on_settings_applied(
+        &mut self,
+        mut listener: impl FnMut(&dyn Fn(&str) -> Option<SettingValue>) + Send + 'static,
+    ) {
+        let settings = &self.settings;
+        listener(&|k| settings.value(k));
+        self.settings_listeners.push(Box::new(listener));
     }
 
     /// Puts the window in `display`'s mode.
@@ -1272,14 +1311,32 @@ mod tests {
 
     #[test]
     fn client_job_pool_follows_kernel_workers() {
-        let three = |key: &str| (key == "kernel.workers").then_some(SettingValue::Int(3));
-        assert_eq!(job_pool(&three).worker_count(), 3);
+        let kernel = |workers| AppDesc {
+            workers,
+            ..AppDesc::default()
+        };
+        assert_eq!(job_pool(&kernel(Some(3))).worker_count(), 3);
         let cores = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .saturating_sub(2);
-        let zero = |key: &str| (key == "kernel.workers").then_some(SettingValue::Int(0));
-        assert_eq!(job_pool(&zero).worker_count(), cores);
-        assert_eq!(job_pool(&|_| None).worker_count(), cores);
+        assert_eq!(job_pool(&kernel(None)).worker_count(), cores);
+        let deterministic = AppDesc {
+            job_mode: JobMode::Deterministic {
+                single_thread: true,
+            },
+            ..kernel(Some(3))
+        };
+        assert_eq!(job_pool(&deterministic).mode(), deterministic.job_mode);
+        let shuffled = AppDesc {
+            job_mode: JobMode::Shuffle { seed: 4 },
+            ..kernel(Some(3))
+        };
+        assert_eq!(
+            job_pool(&shuffled).mode(),
+            JobMode::Deterministic {
+                single_thread: false
+            }
+        );
     }
 
     #[test]

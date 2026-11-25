@@ -31,7 +31,7 @@ use euc_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use euc_kernel::SessionKernel;
+use euc_kernel::{AppDesc, SessionKernel};
 
 /// Session ticks per second. One `session_step` tick is 1/60 s of simulated time.
 pub const TICK_HZ: u32 = 60;
@@ -930,8 +930,21 @@ impl AgentSurface for SessionSurface {
                     },
                 };
                 let mut world = sessions.new_world();
-                let kernel = SessionKernel::headless_with_workers(TICK_HZ, sessions.workers)
+                // The session's kernel boots from its resolved settings (KERN-23): the
+                // catalogue's defaults with the session's values last. The sandbox has no game
+                // of its own, so its tick rate stays the sandbox's.
+                let mut resolved = sessions.catalogue().resolve(&Values::new(), None);
+                settings.apply(&mut resolved);
+                let desc = AppDesc::from_settings(&resolved)
                     .map_err(|err| ToolError::failed(err.to_string()))?;
+                let kernel = SessionKernel::from_desc(
+                    AppDesc {
+                        tick_rate: TICK_HZ,
+                        ..desc
+                    },
+                    sessions.workers,
+                )
+                .map_err(|err| ToolError::failed(err.to_string()))?;
                 world.set_job_system(Arc::clone(&kernel.jobs));
                 let plugin = match &sessions.plugin {
                     Some(path) => {
@@ -1737,6 +1750,52 @@ mod tests {
         // A session opened without settings has none.
         let plain = call(&mut registry, "session_open", json!({})).unwrap();
         assert_eq!(plain["settings"], json!({}));
+    }
+
+    /// KERN-23: a session's kernel boots from its settings.
+    #[test]
+    fn a_session_runs_its_jobs_in_the_mode_its_settings_pick() {
+        let sessions = Sessions::sandbox();
+        sessions.set_catalogue(Catalogue::new(vec![
+            euc_reflect::settings::ModuleSettings::from_ron(euc_kernel::KERNEL_SETTINGS).unwrap(),
+        ]));
+        let mut registry = Registry::new(Grants::all());
+        registry.register(SessionSurface(sessions.clone())).unwrap();
+        call(
+            &mut registry,
+            "session_open",
+            json!({ "settings": { "kernel.deterministic": true } }),
+        )
+        .unwrap();
+        call(
+            &mut registry,
+            "session_open",
+            json!({ "settings": { "kernel.shuffle_seed": 9 } }),
+        )
+        .unwrap();
+        call(
+            &mut registry,
+            "session_open",
+            json!({ "settings": { "kernel.deterministic": false } }),
+        )
+        .unwrap();
+        let mut store = lock(&sessions);
+        // A session's world pool is deterministic whatever `kernel.deterministic` says, since a
+        // session's state must not depend on threads (`SessionKernel::from_desc`). So `true` and
+        // `false` cannot be told apart here, by design (review N6): this checks that the key is
+        // taken as a session value and that both give spawn order. `kernel.deterministic`'s
+        // effect on a game's own pool is `euc_kernel`'s `session_values_pick_the_job_mode`.
+        let spawn_order = euc_kernel::JobMode::Deterministic {
+            single_thread: true,
+        };
+        assert_eq!(store.session("s1").unwrap().kernel.jobs.mode(), spawn_order);
+        assert_eq!(store.session("s3").unwrap().kernel.jobs.mode(), spawn_order);
+        let shuffled = store.session("s2").unwrap();
+        assert_eq!(
+            shuffled.kernel.jobs.mode(),
+            euc_kernel::JobMode::Shuffle { seed: 9 }
+        );
+        assert_eq!(shuffled.kernel.app.clock().tick_rate(), TICK_HZ);
     }
 
     #[test]

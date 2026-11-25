@@ -2405,7 +2405,7 @@ project file whole, with no size cap or extension check, and reads `full` after 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-36 | todo |
+| P4m | S | GAME-36 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-36 done ruling (`reviews/done-sweep/batch21-ruling-b.md` B5): GAME-36's Scope said
 "with the 3D movement reading it unchanged", which was not done (`euc_gameplay`'s stamina is climb
@@ -2418,11 +2418,13 @@ match `euc_gameplay_topdown`'s.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
 
+**Built (review).** `Stamina` and `StaminaParams` moved, unchanged, from `euc_gameplay_topdown` into a new crate, `euc_gameplay_stamina` (serde only, layer 3, below both gameplay crates, so neither needs a peer edge and the 2D client links no physics through it); `euc_gameplay_topdown` and `euc_gameplay` re-export it. The meter's tests (`stamina_drains_waits_then_refills`, `stamina_exhaustion_holds_until_the_recovery_fraction`, `stamina_spend_and_bad_input`) moved with it into `euc_gameplay_stamina/src/tests.rs`, so the crate tests alone (review N7). No existing crate fitted: `euc_math`, the only lower crate both already use, has no dependencies by design (its spec), and the type derives serde. The new crate needed a row in the protected `engine/layers.ron`, which is in its own commit for the architect. `euc_gameplay` gains the optional `SprintStamina` component (`params`, `meter`): `gameplay.movement` steps it through `SprintStamina::gate` before `step_movement`, using it while the intent would sprint on the ground (sprint held, moving, standing, walking or sprinting) and clearing `sprint` when the meter refuses. A pawn without it moves exactly as before, and climb stamina is untouched. Tests (`tests/sprint_stamina.rs`): `sprint_drains_the_shared_meter_then_walks_until_it_recovers` (the pawn's meter equals a bare `Stamina` stepped with the same input on every tick; sprint for 60 ticks, walk 30 while it refills to half, sprint again; released, it refills) and `a_meter_that_never_empties_leaves_movement_unchanged` (a scripted run's trace is bit-identical with and without the component); every existing `euc_gameplay` test, the replay and movement hashes included, passes unchanged. Not built: `SprintStamina` is not registered for snapshots (a registered column would change every world's snapshot bytes), and networked prediction (`euc_gameplay_net`) does not step it. Predicted pawns carry `ExternalStep` on both sides and the pawn step never reads the meter, so the server and the owner agree and nothing mispredicts, but sprint is unlimited online: the owner's pawn sprints freely and its meter is frozen, an unowned server bot (stepped by `gameplay.movement`) is limited by its meter, and a pawn handed from a bot to a player keeps a meter that no longer moves. Review B-S3 made the gap visible: `gameplay_net.stamina_unpredicted`, on both sides, logs one warning and marks the pawn with `SprintStaminaUnpredicted` the first time a pawn carrying `SprintStamina` is predicted (on the server, owned and stepped by prediction; on a client, `Predicted`), once in the pawn's life; test `a_predicted_pawn_with_sprint_stamina_warns_once_on_each_side` (`euc_gameplay_net`). Predicting the meter is GAME-53.
+
 ### GAME-52 Frame presentation follow-ups
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-29, GAME-30 | todo |
+| P4m | S | GAME-29, GAME-30 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-29 and GAME-30 done ruling (`reviews/done-sweep/batch22-ruling-b.md` B6), from
 their Still open items.
@@ -2433,6 +2435,37 @@ their Still open items.
 
 **Tests.** Zero allocations over 600 presented frames; a settings change reaches the shake in the
 next frame.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (camera).
+
+**Built (review).** Allocations: `PresentWatch` is inserted once and counted in place (`PresentWatch::count_tick`, what `gameplay.camera` does each tick under `Frame`), and `CameraClock` is advanced in place. A new `FramePresenter` keeps cached queries for the rigs and the controllers plus scratch lists, and does what `present_frame` does (`FramePresenter::present`, `FramePresenter::look_rig`); the plugin's `LateLatch` callback owns one. `present_frame`, `present_cameras` and `look_rig` keep their signatures for a client with its own frame loop. One more allocation was in the camera collision sweep and the aim probe: `SceneQuery::sweep` built a shared (reference-counted) sphere on every call. It now builds a sphere on the stack, the same ball, so results are unchanged; this is an `euc_physics` change. Settings: `ShakeSettingsFeed` is a lock-free handle (one atomic) that holds the shake settings published last. `FramePresentationPlugin::shake_settings` hands it out. Before each present the driver writes a changed value into `ShakeSettings`, in place after the first insert. Until something is published the driver leaves the resource alone, so a game that writes it keeps working. The feed takes the player's settings from `euc_client`'s new `Client::on_settings_applied(listener)`, which calls the listener with the player's values when it is added and after every `apply_settings` (at start and after each Settings-screen change): `client.on_settings_applied(move |get| feed.publish_from(get))`. Tests:
+- `present_record_alloc` (harness off, counting allocator): 600 presented frames over the traversal course allocate nothing. Each frame runs the tick's watch every fourth frame, the feed apply with six mid-run publishes, the look rig and the present. The frames did present.
+- `tests/frame_plugin.rs` `a_published_shake_setting_reaches_the_next_frame`: twin worlds under the plugin, one with a running shake. A published scale 0, and later reduced motion through `publish_from`, makes the next frame's view equal the unshaken twin's.
+- `euc_client` `tests/client.rs` `a_settings_listener_hears_every_apply`.
+
+Still open for a person: the client does not connect the feed by itself, because `euc_client` does not own the gameplay world. A game that installs the plugin adds the one-line listener once at start. `CameraRig` is cloned per frame in `frame_rig`, so a rig with running shakes copies its shake list each frame; the zero-allocation run has no running shake.
+
+### GAME-53 Predict sprint stamina
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | GAME-51 | todo |
+
+**Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md` S3). GAME-51's `SprintStamina` gates only pawns the movement step steps; predicted pawns carry `ExternalStep` on both sides and `euc_gameplay_net`'s pawn step never reads it. So a player's pawn sprints without limit online with a frozen meter, an unowned server bot is limited, and a pawn handed from a bot to a player keeps a meter that no longer moves. Predict the meter: carry it in the pawn's predicted mirrors on a grid both sides share, step it in the pawn step, and drop GAME-51's one-time warning.
+
+**Tests.** A sprinting owned pawn drains and recovers the same on server and client with no rollbacks on a clean link; a correction restores the meter; bot to player hand-over keeps the meter moving.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
+
+### GAME-54 A camera frame with a running shake allocates nothing
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | GAME-52 | todo |
+
+**Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md` N6). GAME-52 made presentation allocation-free, but `frame_rig` still clones `CameraRig` every frame, so a frame with a running shake allocates, and shakes are when frames matter. Evaluate the rig in place or into scratch storage.
+
+**Tests.** `present_record_alloc` with shakes running throughout 600 presented frames counts zero allocations.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (camera).
 

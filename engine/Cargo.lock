@@ -1201,6 +1201,7 @@ dependencies = [
  "euc_math",
  "euc_memory",
  "euc_reflect",
+ "euc_verify_harness",
  "serde",
  "serde_json",
  "tracing",
@@ -1348,6 +1349,7 @@ dependencies = [
  "euc_behavior",
  "euc_ecs",
  "euc_gameplay_camera",
+ "euc_gameplay_stamina",
  "euc_input",
  "euc_kernel",
  "euc_math",
@@ -1412,9 +1414,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_gameplay_stamina"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "euc_gameplay_topdown"
 version = "0.1.0"
 dependencies = [
+ "euc_gameplay_stamina",
  "euc_math",
  "euc_nav",
  "euc_tilemap",
@@ -1523,6 +1533,7 @@ dependencies = [
  "euc_agent_surface",
  "euc_math",
  "euc_memory",
+ "euc_platform",
  "euc_reflect",
  "serde_json",
  "thiserror 2.0.21",
@@ -1533,6 +1544,7 @@ dependencies = [
 name = "euc_knowledge"
 version = "0.1.0"
 dependencies = [
+ "euc_kernel",
  "euc_reflect",
  "serde",
  "thiserror 2.0.21",
@@ -2009,6 +2021,7 @@ dependencies = [
  "euc_ecs",
  "euc_kernel",
  "euc_math",
+ "euc_memory",
  "euc_platform",
  "euc_reflect",
  "euc_weather",
@@ -2320,6 +2333,7 @@ name = "euc_vfx"
 version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
+ "euc_animation",
  "euc_asset_pipeline",
  "euc_audio_types",
  "euc_ecs",
@@ -4932,6 +4946,7 @@ name = "script_fixture_plugin"
 version = "0.1.0"
 dependencies = [
  "euc_ecs",
+ "euc_reflect",
  "euc_script",
  "serde",
 ]

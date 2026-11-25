@@ -1144,7 +1144,7 @@ message that names the bound.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | RHI-08 | todo |
+| P4m | S | RHI-08 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the RHI-08 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A1, F1), from the three
 follow-ups in `reviews/rhi08-device-lost-review.md`. (a) An expected-panic scope, so
@@ -1157,6 +1157,8 @@ and keep the last 16 pipelines rather than the first 16. (c) A `cfg(test)` fault
 last 16; the fault hook's panicking poll becomes a loss in `Timeline::wait` and the staging ring.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (device loss).
+
+**Built (review).** (a) `euc_platform::catch_expected` is `catch_unwind` with the crash handler's report held instead of written: the returned `ExpectedPanic` drops it on `recovered()`, and writes it on `resume()` (which then unwinds) or when dropped without either; a panic the call catches itself is reported as before. `LossState::guard`, which every `wgpu` poll goes through, uses it, so a panic that comes with a loss writes no `Panic` report (the loss's own `DeviceLost` report is the client's, as before) and any other panic is reported and goes on unwinding. The previous hook (the message on stderr) still runs. In a build with `panic = "abort"` (a game's release profile may set it) the hook writes the report at once instead of holding it, since the process aborts as soon as the hook returns and nothing can recover (review A-S3); the choice is `holds_report`, unit-tested as `an_abort_build_writes_an_expected_panics_report_at_once`, since the engine's test profiles unwind and cannot run the abort path itself. (b) `PassMark::dropped` counts the pipelines the 16 cap dropped, and the mark keeps the 16 most recently bound distinct pipelines, oldest first (a rebound pipeline moves to the end). `LostPass::dropped_pipelines` and the attachment's `pipelines_dropped` carry the count. (c) A `cfg(test)` fault hook on `LossState`, `fail_next_poll`, makes the next poll mark the loss and panic, as `wgpu` 30 does on a hal loss. Tests: `euc_platform`'s `an_expected_panic_that_is_recovered_writes_no_report` (a child with the crash handler: a recovered panic writes nothing, a resumed one and one caught inside the call write theirs); `lost::tests::a_recovered_loss_writes_no_panic_report` (a child of the rhi test binary with the crash handler loses its llvmpipe device through the fault hook and then panics once without a loss: one report, the bug's; it fails with the guard dropping the `ExpectedPanic` instead of recovering it); `a_pass_over_the_pipeline_cap_keeps_the_last_ones_and_counts_the_rest`; `the_fault_hook_turns_a_timeline_wait_into_a_loss` (`Timeline::wait`, retried until a wait polls since a finished serial returns before polling, and `wait_idle`) and `the_fault_hook_turns_a_staging_poll_into_a_loss` (a full chunk closed and finished but not retired, so the next full-chunk slice polls). They ran on llvmpipe here; without an adapter the device tests return early.
 
 ### RHI-31 The crash marker survives a lost device
 

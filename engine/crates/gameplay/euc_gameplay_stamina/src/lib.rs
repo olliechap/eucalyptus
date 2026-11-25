@@ -1,10 +1,27 @@
 //! A stamina meter for sprinting, dodging or any action that tires (GAME-36): it drains while
 //! used, waits before it refills, and once empty stays exhausted until it has refilled to a
 //! recovery fraction. It steps on the fixed tick with plain arithmetic, so it is deterministic.
+//!
+//! One type for every pawn (GAME-51): `euc_gameplay`'s 3D sprint and `euc_gameplay_topdown`'s
+//! walker both use it. This crate depends on nothing but serde, so the lean 2D client links no
+//! physics through it.
+
+#![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 
-use crate::{rate, valid_dt};
+fn valid_dt(dt: f32) -> bool {
+    dt > 0.0 && dt.is_finite()
+}
+
+/// A rate or amount: negative or not finite counts as 0.
+fn rate(v: f32) -> f32 {
+    if v.is_finite() && v > 0.0 {
+        v
+    } else {
+        0.0
+    }
+}
 
 /// How a [`Stamina`] meter drains and refills. Rates are units a second; negative or
 /// non-finite values count as 0, and `recover_fraction` is clamped to 0 to 1.
@@ -133,3 +150,6 @@ fn recover_at(params: &StaminaParams) -> f32 {
     };
     rate(params.max) * fraction
 }
+
+#[cfg(test)]
+mod tests;

@@ -113,7 +113,41 @@ impl SkeletonRig {
     }
 }
 
+/// The extension of the authored half of a skeleton, beside its imported skin.
+pub const MSKEL_EXTENSION: &str = "mskel";
+
+/// Where the `.mskel` for an imported skin at `source` sits: beside it, with the same stem.
+pub fn mskel_path(source: &std::path::Path) -> std::path::PathBuf {
+    source.with_extension(MSKEL_EXTENSION)
+}
+
+impl SkeletonRig {
+    /// Reads a `.mskel` file's bytes: UTF-8 RON of a [`SkeletonRig`].
+    pub fn read_mskel(bytes: &[u8]) -> Result<Self, AnimError> {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|e| AnimError::Skeleton(format!(".mskel is not UTF-8: {e}")))?;
+        Self::from_ron(text)
+    }
+}
+
 impl Skeleton {
+    /// Builds skin `skin` of an imported scene ([`Skeleton::from_scene`]) and applies the
+    /// `.mskel` beside it when there is one: the cook's skeleton reader (ANIM-17). A `.mskel`
+    /// that does not parse or names a joint the skin lacks is refused. The rig adds sockets and
+    /// the humanoid map only, so the skeleton's hash, and the clips cooked for it, are the
+    /// same with or without one.
+    pub fn from_scene_with_mskel(
+        scene: &euc_asset_pipeline::ir::SceneIr,
+        skin: usize,
+        mskel: Option<&[u8]>,
+    ) -> Result<Self, AnimError> {
+        let mut skeleton = Self::from_scene(scene, skin)?;
+        if let Some(bytes) = mskel {
+            skeleton.apply_rig(&SkeletonRig::read_mskel(bytes)?)?;
+        }
+        Ok(skeleton)
+    }
+
     /// Replaces the sockets and the humanoid map with the rig's. Refuses a joint the skeleton
     /// does not have, a slot that is not in [`HUMANOID_SLOTS`], one joint in two slots, two
     /// sockets with one name, and a non-finite offset. Nothing changes on an error.

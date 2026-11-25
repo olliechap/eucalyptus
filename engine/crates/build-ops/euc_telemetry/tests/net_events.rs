@@ -918,7 +918,8 @@ fn a_server_reports_its_links_together() {
         (float(&p, "rtt_p50_ms"), float(&p, "rtt_p95_ms")),
         (30.0, 50.0)
     );
-    // Under five connections a percentile would be one player's own figure: reported as 0.
+    // Under five connections every per-link figure would be one player's own: reported as 0
+    // (TELE-17: the loss and the byte sums too, not only the percentiles).
     for n in 0..MIN_PERCENTILE_CONNECTIONS {
         let p = server_report(&vec![33.0; n], 0);
         assert_eq!(int(&p, "connections"), n as i64);
@@ -927,20 +928,22 @@ fn a_server_reports_its_links_together() {
             (0.0, 0.0),
             "{n}"
         );
+        assert_eq!(float(&p, "loss_pct"), 0.0, "{n}");
+        assert_eq!((int(&p, "up_bytes"), int(&p, "down_bytes")), (0, 0), "{n}");
     }
     let empty = server_report(&[], 0);
     assert_eq!(float(&empty, "loss_pct"), 0.0, "no links is 0, not NaN");
 }
 
-/// Four clients and twelve bots: the bots are counted and are in no player figure.
+/// Five clients and twelve bots: the bots are counted and are in no player figure.
 #[test]
 fn bots_are_counted_apart_from_players() {
-    let p = server_report(&[20.0, 30.0, 40.0, 50.0], 12);
-    assert_eq!((int(&p, "connections"), int(&p, "bots")), (4, 12));
+    let p = server_report(&[20.0, 30.0, 40.0, 50.0, 60.0], 12);
+    assert_eq!((int(&p, "connections"), int(&p, "bots")), (5, 12));
     assert_eq!(
         int(&p, "up_bytes"),
-        16_000,
-        "four links' bytes, not sixteen"
+        20_000,
+        "five links' bytes, not seventeen"
     );
     assert_eq!(float(&p, "loss_pct"), 1.5);
 }
@@ -1044,6 +1047,36 @@ fn what_reaches_ingest_has_no_address_or_id() {
                     schema.name
                 );
             }
+        }
+    }
+}
+
+/// TELE-04's R4, left for the wiring (TELE-17): a dedicated server's telemetry session id is
+/// random per process run, the same all run, and never the online session id, which reaches a
+/// server as anti-cheat's match id; `net.server` carries no id of its own.
+#[test]
+fn a_servers_session_is_its_runs_and_never_the_online_session() {
+    let run = SessionId::for_this_run();
+    assert_eq!(SessionId::for_this_run(), run, "one id for the whole run");
+    // An online session id as the services hand one to a server.
+    let online_session: u64 = 0x5e55_1011_0000_0042;
+    assert_ne!(run.0, online_session);
+    let server = TelemetryClient::new(
+        EventRegistry::engine().unwrap(),
+        settings(Consent::Full, 1),
+        BuildId(0xb1),
+        run,
+    );
+    let mut reporter = ServerNetReporter::new();
+    let rtts = [10.0, 20.0, 30.0, 40.0, 50.0];
+    assert!(reporter.report(&server, 0.0, rtts.iter().map(|r| link(*r, 0, 0, 0)), 0));
+    let events = server.sink().drain(usize::MAX);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].session, run);
+    for prop in &events[0].props {
+        if let Prop::Int(v) = prop {
+            assert_ne!(*v as u64, online_session);
+            assert_ne!(*v as u64, run.0, "no event repeats the session in a prop");
         }
     }
 }

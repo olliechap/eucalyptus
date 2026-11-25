@@ -123,6 +123,10 @@
         "euc_population": 3,
         "euc_weather": 3,
         "euc_tilemap": 3,
+        // The stamina meter shared by euc_gameplay's 3D sprint and euc_gameplay_topdown: serde
+        // only, so the lean 2D client links no physics through it (gameplay framework spec,
+        // Crate(s); GAME-51).
+        "euc_gameplay_stamina": 3,
         // Procedural generation: the graph asset, node registry, compiler and tiled evaluator
         // (procedural-generation spec, Crate(s); PROC-01).
         "euc_procgen": 3,

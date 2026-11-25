@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use euc_kernel::{App, EnginePlugin, FramePhase};
+use euc_kernel::{App, EnginePlugin, FramePhase, ShutdownHook};
 
 use crate::{
     NetViews, ReplayReader, ReplaySource, ReplicationClient, ReplicationConfig, ReplicationError,
@@ -292,6 +292,22 @@ impl EnginePlugin for ReplicationPlugin {
             Core::Playback(_) => &[],
             Core::Server(_) | Core::Client(_) => &[euc_transport::TRANSPORT_PLUGIN],
         }
+    }
+
+    /// A server finishes a running replay recording when the app exits (KERN-27), within
+    /// what is left of the kernel's shutdown limit and at most [`crate::REPLAY_SHUTDOWN_WAIT`],
+    /// but never less than [`crate::REPLAY_SHUTDOWN_FLOOR`] (see there).
+    fn shutdown(&self) -> Option<ShutdownHook> {
+        let Core::Server(core) = &self.core else {
+            return None;
+        };
+        let core = Arc::clone(core);
+        Some(Box::new(move |_: &mut App, left| match core.lock() {
+            Ok(mut server) => {
+                server.finish_replay_at_shutdown(crate::server::replay_shutdown_wait(left))
+            }
+            Err(_) => poisoned("server"),
+        }))
     }
 
     fn build(&self, app: &mut App) {

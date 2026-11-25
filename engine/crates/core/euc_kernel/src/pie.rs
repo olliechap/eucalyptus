@@ -11,7 +11,11 @@
 //!   `--pie-mode simulate` runs it with no window. `--pie-start player_start` (the default) or
 //!   `--pie-start camera` with `--pie-camera x,y,z,yaw_deg,pitch_deg` says where the player
 //!   starts. `--pie-level <path>` names the level open in the studio, relative to the project
-//!   root. `--pie-paused` starts with the simulation paused.
+//!   root. `--pie-paused` starts with the simulation paused. `--pie-setting key=value`, once
+//!   for each, gives the run a `Session` setting (KERN-23), such as `kernel.deterministic=true`:
+//!   `true` and `false` are toggles, a number is a number and anything else is text. The game
+//!   checks the kernel's with the rest of its settings ([`crate::AppDesc::from_game_config`]);
+//!   another module's keys are left to that module.
 //! - **Game to studio**: lines on stdout that start with [`PREFIX`], each a JSON object with a
 //!   `pie` field: `hello` once, first; `status` with the tick, whether it is paused and a
 //!   game-specific `detail` object; `bye` before it exits. Every other line on stdout or stderr is
@@ -34,6 +38,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use euc_reflect::settings::{SettingValue, Values};
 
 /// The protocol version a game says hello with.
 pub const PROTOCOL: u32 = 1;
@@ -104,6 +110,9 @@ pub struct PieArgs {
     pub level: Option<String>,
     /// Start with the simulation paused, waiting for `step` or `resume`.
     pub paused: bool,
+    /// The run's `Session` settings (`--pie-setting key=value`), layered last over the game's
+    /// own and never saved.
+    pub settings: Values,
 }
 
 impl Default for PieArgs {
@@ -113,6 +122,7 @@ impl Default for PieArgs {
             start: PieStart::PlayerStart,
             level: None,
             paused: false,
+            settings: Values::new(),
         }
     }
 }
@@ -141,6 +151,10 @@ impl PieArgs {
         }
         if self.paused {
             out.push("--pie-paused".into());
+        }
+        for (key, value) in self.settings.iter() {
+            out.push("--pie-setting".into());
+            out.push(format!("{key}={}", setting_text(value)));
         }
         out
     }
@@ -174,6 +188,14 @@ impl PieArgs {
                 "--pie-camera" => camera = Some(parse_camera(&value("--pie-camera")?)?),
                 "--pie-level" => out.level = Some(value("--pie-level")?),
                 "--pie-paused" => out.paused = true,
+                "--pie-setting" => {
+                    let text = value("--pie-setting")?;
+                    let (key, value) = text
+                        .split_once('=')
+                        .filter(|(key, _)| !key.is_empty())
+                        .ok_or(format!("--pie-setting is key=value, not {text}"))?;
+                    out.settings.set(key, parse_setting(value));
+                }
                 other => return Err(format!("unknown Play flag {other}")),
             }
             if arg != "--pie" {
@@ -197,6 +219,31 @@ impl PieArgs {
             }
         };
         Ok((Some(out), rest))
+    }
+}
+
+/// A `--pie-setting` value: `true` and `false` are toggles, a whole number an integer, another
+/// number a float, and anything else text.
+fn parse_setting(text: &str) -> SettingValue {
+    match text {
+        "true" => SettingValue::Bool(true),
+        "false" => SettingValue::Bool(false),
+        _ => text
+            .parse::<i64>()
+            .map(SettingValue::Int)
+            .or_else(|_| text.parse::<f64>().map(SettingValue::Float))
+            .unwrap_or_else(|_| SettingValue::Text(text.to_string())),
+    }
+}
+
+/// The text [`parse_setting`] reads back as `value`.
+fn setting_text(value: &SettingValue) -> String {
+    match value {
+        SettingValue::Bool(on) => on.to_string(),
+        SettingValue::Int(v) => v.to_string(),
+        SettingValue::Float(v) if v.fract() == 0.0 && v.is_finite() => format!("{v:.1}"),
+        SettingValue::Float(v) => v.to_string(),
+        SettingValue::Text(text) => text.clone(),
     }
 }
 
@@ -610,7 +657,7 @@ mod tests {
 
     #[test]
     fn flags_round_trip_and_leave_the_rest_in_order() {
-        let args = PieArgs {
+        let mut args = PieArgs {
             mode: PieMode::Simulate,
             start: PieStart::Camera(CameraStart {
                 position: [1.5, -2.0, 30.25],
@@ -619,7 +666,15 @@ mod tests {
             }),
             level: Some("engine/content/world/sample/cells/main".into()),
             paused: true,
+            settings: Values::new(),
         };
+        args.settings
+            .set("kernel.deterministic", SettingValue::Bool(true));
+        args.settings
+            .set("kernel.shuffle_seed", SettingValue::Int(7));
+        args.settings.set("net.lag_ms", SettingValue::Float(80.0));
+        args.settings
+            .set("net.name", SettingValue::Text("a b".into()));
         let mut line = strings(&["--round", "2"]);
         line.extend(args.to_args());
         line.push("--silent".into());
@@ -646,6 +701,11 @@ mod tests {
             (vec!["--pie", "--pie-camera", "1,2"], "x,y,z"),
             (vec!["--pie", "--pie-level"], "needs a value"),
             (vec!["--pie", "--pie-turbo"], "unknown Play flag"),
+            (
+                vec!["--pie", "--pie-setting", "kernel.deterministic"],
+                "key=value",
+            ),
+            (vec!["--pie", "--pie-setting", "=1"], "key=value"),
         ] {
             let error = PieArgs::take(strings(&args)).unwrap_err();
             assert!(error.contains(wanted), "{args:?}: {error}");

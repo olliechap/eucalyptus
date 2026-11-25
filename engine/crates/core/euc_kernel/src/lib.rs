@@ -41,6 +41,7 @@ mod latency;
 pub mod pie;
 mod scope;
 mod server;
+mod settings;
 mod states;
 
 #[cfg(feature = "tools")]
@@ -52,6 +53,7 @@ pub use scope::{RowBuffers, Scope};
 pub use server::{
     LoopClock, ManualLoopClock, ManualTime, ServerRunSummary, SystemLoopClock, TickReport,
 };
+pub use settings::{kernel_catalogue, kernel_settings, KERNEL_CONFIG_FILE, KERNEL_SETTINGS};
 pub use states::{AppStateKind, AppStates};
 
 use std::any::Any;
@@ -1178,7 +1180,22 @@ pub trait EnginePlugin: Send + Sync {
         false
     }
     fn build(&self, app: &mut App);
+    /// The plugin's shutdown hook (item 15, KERN-27): what [`App::shutdown`] runs when the app
+    /// exits, in reverse plugin order, once. `add_plugin` only borrows a plugin, so it takes the
+    /// hook when the plugin is added, after `build`; the hook owns what it needs (the plugin's
+    /// shared state). It is given the time left of [`SHUTDOWN_LIMIT`] and should not run past
+    /// it. `None`, the default, has nothing to do.
+    fn shutdown(&self) -> Option<ShutdownHook> {
+        None
+    }
 }
+
+/// A plugin's shutdown hook ([`EnginePlugin::shutdown`]): the app, and how long is left of
+/// [`SHUTDOWN_LIMIT`].
+pub type ShutdownHook = Box<dyn FnOnce(&mut App, std::time::Duration) + Send>;
+
+/// The spec's hard limit on an app's shutdown (item 15): every plugin's hook shares it.
+pub const SHUTDOWN_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What an [`App`] runs as, and so whether it may present (window, GPU, audio device).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1339,6 +1356,16 @@ pub struct App {
     plugins: Vec<&'static str>,
     latency_clock: Option<LatencyClock>,
     server_tick_budget_ns: u64,
+    /// Plugins' shutdown hooks, in plugin order; [`App::shutdown`] empties it.
+    shutdown_hooks: Vec<(&'static str, ShutdownHook)>,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.shutdown();
+        }
+    }
 }
 
 /// Where [`App::step_frames`] gets the time for its sim latency markers.
@@ -1363,6 +1390,7 @@ impl App {
             plugins: Vec::new(),
             latency_clock: None,
             server_tick_budget_ns: (desc.server_tick_budget_ms.max(0.0) * 1e6) as u64,
+            shutdown_hooks: Vec::new(),
         })
     }
 
@@ -1390,7 +1418,27 @@ impl App {
         }
         plugin.build(self);
         self.plugins.push(plugin.name());
+        if let Some(hook) = plugin.shutdown() {
+            self.shutdown_hooks.push((plugin.name(), hook));
+        }
         Ok(())
+    }
+
+    /// Shuts the app down (item 15, KERN-27): runs every plugin's shutdown hook once, in
+    /// reverse plugin order, each given what is left of [`SHUTDOWN_LIMIT`] (zero once it has
+    /// passed: a hook then finishes what it can without waiting). Returns the plugins whose
+    /// hooks ran, in the order they ran; a second call runs none. Dropping an app that was not
+    /// shut down shuts it down, except while a panic unwinds, when only the plugins' own drops
+    /// run. The job pool drains when the app drops.
+    pub fn shutdown(&mut self) -> Vec<&'static str> {
+        let watch = Stopwatch::start();
+        let mut ran = Vec::new();
+        while let Some((name, hook)) = self.shutdown_hooks.pop() {
+            let left = SHUTDOWN_LIMIT.saturating_sub(watch.elapsed());
+            hook(self, left);
+            ran.push(name);
+        }
+        ran
     }
 
     pub fn jobs(&self) -> &JobSystem {
@@ -1580,16 +1628,23 @@ impl App {
                 self.clock.dropped = self.clock.dropped.saturating_add(dropped);
             }
             self.frames.ran.clear();
+            let cpu_start = clock.thread_cpu_ns();
             let tick = self.net_tick();
-            let busy_ns = latch(clock.now_ns()).saturating_sub(now);
+            let wall_ns = latch(clock.now_ns()).saturating_sub(now);
+            let cpu_ns = cpu_start
+                .zip(clock.thread_cpu_ns())
+                .map(|(start, end)| end.saturating_sub(start));
+            let busy_ns = cpu_ns.unwrap_or(wall_ns);
             next_slot = next_slot.saturating_add(1);
             let report = TickReport {
                 tick,
                 start_ns: now,
                 late_ns: now.saturating_sub(due_at),
                 busy_ns,
+                wall_ns,
+                cpu_time: cpu_ns.is_some(),
                 dropped,
-                overran: server::longer_than_period(busy_ns, hz),
+                overran: server::longer_than_period(wall_ns, hz),
                 over_budget: busy_ns > budget_ns,
             };
             summary.record(&report);
@@ -2286,6 +2341,69 @@ mod tests {
             assert_eq!(app.plugins(), &["window", "sim"]);
         }
         assert!(!AppMode::Server.presents());
+    }
+
+    /// A plugin whose shutdown hook logs its name and the time it was given.
+    struct ClosingPlugin(&'static str, Arc<Mutex<Vec<(&'static str, Duration)>>>);
+    impl EnginePlugin for ClosingPlugin {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+        fn build(&self, _app: &mut App) {}
+        fn shutdown(&self) -> Option<ShutdownHook> {
+            let (name, log) = (self.0, Arc::clone(&self.1));
+            Some(Box::new(move |app: &mut App, left| {
+                assert!(app.plugins().contains(&name));
+                log.lock().unwrap().push((name, left));
+            }))
+        }
+    }
+
+    /// KERN-27: plugins see `shutdown` once, in reverse plugin order, on a normal exit, whether
+    /// the app is shut down or dropped; a panic's unwind runs none.
+    #[test]
+    fn plugins_shut_down_once_in_reverse_order() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut app = App::new(AppDesc::default()).unwrap();
+        app.add_plugin(&ClosingPlugin("first", Arc::clone(&log)))
+            .unwrap();
+        app.add_plugin(&NamedPlugin("quiet", &[])).unwrap();
+        app.add_plugin(&ClosingPlugin("second", Arc::clone(&log)))
+            .unwrap();
+        app.step_frames(1, 1.0 / 120.0);
+        assert!(log.lock().unwrap().is_empty());
+        assert_eq!(app.shutdown(), vec!["second", "first"]);
+        assert!(app.shutdown().is_empty(), "a second shutdown runs nothing");
+        drop(app);
+        let names: Vec<_> = log.lock().unwrap().iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["second", "first"]);
+        assert!(log
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, left)| *left <= SHUTDOWN_LIMIT));
+
+        // Dropped without a shutdown: the drop runs the hooks.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut app = App::new(AppDesc::default()).unwrap();
+        app.add_plugin(&ClosingPlugin("a", Arc::clone(&log)))
+            .unwrap();
+        app.add_plugin(&ClosingPlugin("b", Arc::clone(&log)))
+            .unwrap();
+        drop(app);
+        let names: Vec<_> = log.lock().unwrap().iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["b", "a"]);
+
+        // A panic that drops the app runs no hook.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let hooks = Arc::clone(&log);
+        let unwound = std::panic::catch_unwind(AssertUnwindSafe(move || {
+            let mut app = App::new(AppDesc::default()).unwrap();
+            app.add_plugin(&ClosingPlugin("a", hooks)).unwrap();
+            panic!("the session failed");
+        }));
+        assert!(unwound.is_err());
+        assert!(log.lock().unwrap().is_empty());
     }
 
     #[test]
