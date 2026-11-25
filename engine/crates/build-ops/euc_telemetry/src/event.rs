@@ -222,7 +222,7 @@ impl SessionId {
             #[cfg(not(target_arch = "wasm32"))]
             let salt = u64::from(std::process::id());
             #[cfg(target_arch = "wasm32")]
-            let salt = 0;
+            let salt: u64 = 0;
             // splitmix64's finaliser, so runs close in time get unrelated ids.
             let mut z = nanos ^ salt.rotate_left(32);
             z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
