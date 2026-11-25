@@ -166,14 +166,31 @@ pub fn upload_lods(
     if lods.windows(2).any(|w| w[0].0.block >= w[1].0.block) {
         return Err(VoxelError::Params("LODs go from fine to coarse".into()));
     }
+    let levels: Vec<(&MeshData, f32)> = std::iter::once((fine, 0.0))
+        .chain(
+            lods.iter()
+                .map(|(lod, mesh)| (*mesh, lod.error(voxel_size))),
+        )
+        .collect();
+    upload_levels(renderer, &levels)
+}
+
+/// Uploads `levels` (each mesh with its geometric error, finest first) as one geometry. On an
+/// error nothing stays in the pool.
+pub(crate) fn upload_levels(
+    renderer: &mut Renderer,
+    levels: &[(&MeshData, f32)],
+) -> Result<VoxelLodGeometry, VoxelError> {
+    if levels.is_empty() || levels.len() > MAX_LODS {
+        return Err(VoxelError::Params(format!(
+            "a geometry holds 1 to {MAX_LODS} LODs; got {}",
+            levels.len()
+        )));
+    }
     let device = renderer.device().clone();
     let meshes = renderer.scene_mut().meshes_mut();
-    let mut uploaded: Vec<(MeshHandle, f32)> = Vec::with_capacity(lods.len() + 1);
-    let all = std::iter::once((fine, 0.0)).chain(
-        lods.iter()
-            .map(|(lod, mesh)| (*mesh, lod.error(voxel_size))),
-    );
-    for (mesh, error) in all {
+    let mut uploaded: Vec<(MeshHandle, f32)> = Vec::with_capacity(levels.len());
+    for &(mesh, error) in levels {
         match meshes.upload(&device, mesh) {
             Ok(handle) => uploaded.push((handle, error)),
             Err(err) => {
