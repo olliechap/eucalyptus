@@ -227,6 +227,10 @@ flowchart LR
   point, ahead of anything those systems buffer on their next run, with the entities reserved
   during the run. A later panic in the same system does not drop them. At a sync point, a system's changes that
   panic part-way stop there, and the systems after it stay pending for the next sync point.
+  A panic is an error path: after a caught panic, Parallel and Deterministic mode can differ
+  (Deterministic stops at the panicking system, while Parallel finishes its wave-mates, whose
+  commands are kept), so a schedule run that panicked counts as a failed run, and the two modes
+  are only promised to match on runs that did not panic.
 - **Fixed-step schedules**: `Tick` runs 0..N times per frame driven by `TickClock` from the
   kernel (accumulator pattern, max catch-up of 4 ticks before slowing time).
 - **Deterministic mode** forces ambiguities to be errors, iterates archetypes in creation order and
