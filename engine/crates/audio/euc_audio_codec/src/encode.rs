@@ -50,6 +50,8 @@ pub fn encode_opus(
     if frames == 0 {
         return Err(bad("no samples to encode"));
     }
+    // libopus would take NaN and infinity; a source holding them is corrupt (APIPE-34, item 7).
+    crate::refuse_non_finite(samples, channels)?;
     if loop_start.is_some_and(|l| l >= frames) {
         return Err(bad("the loop starts past the end"));
     }
@@ -240,7 +242,32 @@ pub(crate) fn cos_pi(num: i64, den: i64) -> f64 {
 /// `2 fc sinc(2 fc t) w(t)` with `fc` 0.475 cycles and `t` in samples of the lower rate, under a
 /// 4-term Blackman-Harris window 256 lower-rate samples wide; each phase is scaled to unit gain
 /// at DC by its own sum, taken in tap order.
-pub(crate) fn kernel_table(source_rate: u32) -> (Vec<f64>, usize) {
+/// The resampling kernel for `source_rate`, built once per rate per process and shared after
+/// (APIPE-34, item 4); a cook resamples every sound at one of a handful of rates.
+pub(crate) fn kernel_table(source_rate: u32) -> std::sync::Arc<(Vec<f64>, usize)> {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static TABLES: OnceLock<Mutex<BTreeMap<u32, Arc<(Vec<f64>, usize)>>>> = OnceLock::new();
+    let tables = TABLES.get_or_init(Default::default);
+    if let Some(table) = tables
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&source_rate)
+    {
+        return Arc::clone(table);
+    }
+    // Built outside the lock; two threads that race build the same table, and one is kept.
+    let built = Arc::new(build_kernel_table(source_rate));
+    Arc::clone(
+        tables
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(source_rate)
+            .or_insert(built),
+    )
+}
+
+fn build_kernel_table(source_rate: u32) -> (Vec<f64>, usize) {
     let (scale_num, scale_den) = lower_rate_scale(source_rate);
     let taps = taps_for(source_rate);
     let centre = taps as i64 / 2 - 1;
@@ -332,7 +359,8 @@ pub fn resample_to_48k(
     let src = u64::from(rate);
     let dst = u64::from(OPUS_RATE);
     let map = |n: u64| (n * dst + src / 2) / src;
-    let (table, taps) = kernel_table(rate);
+    let kernel = kernel_table(rate);
+    let (table, taps) = (&kernel.0, kernel.1);
     let centre = taps as i64 / 2 - 1;
     let len = frames as i64;
     let body = loop_start.map(|l| (l as i64, len - l as i64));

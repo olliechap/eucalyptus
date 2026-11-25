@@ -3073,7 +3073,8 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
         [
             "a5cf589ff671daaed73e5fb1da630033255af5bfbba56087ccb2baba73facd6a",
             "67e64bea06e4ae390477b972513efc680d10a29607d2470160f8f4cb0d93b7ed",
-            "0d9ffbdfa77c8c29e7f0364be6b20f3594ab52a2e59f4d25ff526cd767ce2e66",
+            // The sound's key moved once with the codec fingerprint's PCM16 scale (APIPE-34).
+            "de661395841c3d97d64c419cce35f9f29482646c48198b810fe24a215cfa76f9",
         ]
     );
     let exact = cooker_with(&project, crate::ColorImages::Exact);
@@ -3087,4 +3088,114 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
         exact.source_key_hex(&db, &target, "textures/wall_n.png"),
         filtered.source_key_hex(&db, &target, "textures/wall_n.png"),
     );
+}
+
+/// A WAV of the given sample format and raw data.
+fn wav_bytes(format: u16, bits: u16, channels: u16, rate: u32, data: &[u8]) -> Vec<u8> {
+    let block = channels * bits / 8;
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend((36 + data.len() as u32).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(format.to_le_bytes());
+    b.extend(channels.to_le_bytes());
+    b.extend(rate.to_le_bytes());
+    b.extend((rate * u32::from(block)).to_le_bytes());
+    b.extend(block.to_le_bytes());
+    b.extend(bits.to_le_bytes());
+    b.extend(b"data");
+    b.extend((data.len() as u32).to_le_bytes());
+    b.extend(data);
+    b
+}
+
+fn cook_dev(project: &Project) -> crate::CookReport {
+    project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap()
+}
+
+/// APIPE-34, item 7 and its ruling: a NaN or infinity in the source is refused, naming the asset,
+/// the channel and the first bad sample, never written as silence.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_non_finite_sample_is_refused_by_asset_channel_and_index() {
+    for (name, bad) in [
+        ("nan", f32::NAN),
+        ("inf", f32::INFINITY),
+        ("-inf", f32::NEG_INFINITY),
+    ] {
+        let project = Project::new(&format!("audio-non-finite-{name}"));
+        let mut samples = vec![0.25f32; 2 * 4_800];
+        samples[2 * 3 + 1] = bad;
+        samples[2 * 9] = bad;
+        let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        project.write("sounds/bad.wav", &wav_bytes(3, 32, 2, 48_000, &data));
+        let errors = cook_dev(&project).errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let expected = format!("sample 3 of channel 1 is {bad}");
+        assert!(
+            errors[0].starts_with("sounds/bad.wav: ") && errors[0].contains(&expected),
+            "{name}: {errors:?}"
+        );
+    }
+}
+
+/// APIPE-34, item 11: PCM16 full scale is a WAV's 32768, so a 16-bit WAV cooks to PCM16 and
+/// decodes back to its own samples exactly, the extremes included.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_sixteen_bit_wav_goes_through_the_cook_exactly() {
+    let project = Project::new("audio-exact-16");
+    let values: Vec<i16> = (0..4_800)
+        .map(|i| match i {
+            0 => i16::MIN,
+            1 => i16::MAX,
+            _ => ((i * 7919) % 65_536 - 32_768) as i16,
+        })
+        .collect();
+    let data: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    project.write("sounds/exact.wav", &wav_bytes(1, 16, 1, 48_000, &data));
+    let report = cook_dev(&project);
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let media = &artifact(&report, "sounds/exact.wav").bytes;
+    let (back, format) = euc_audio_codec::decode_media(media).unwrap();
+    assert_eq!(format.codec, euc_audio_codec::MediaCodec::Pcm16);
+    let expected: Vec<f32> = values.iter().map(|v| f32::from(*v) / 32768.0).collect();
+    assert_eq!(back, expected);
+}
+
+/// APIPE-34, item 3: only a sound that may cook to Opus is keyed by this host's maths.
+#[test]
+fn only_a_sound_that_may_cook_to_opus_is_keyed_per_host() {
+    use crate::audio_cook::{audio_output_key, host_math_hex, OpusCookSettings};
+    let meta = |codec: &str| {
+        let mut importer = euc_asset_db::ImporterMeta::default();
+        importer.settings.insert(
+            "codec".into(),
+            euc_reflect::settings::SettingValue::Text(codec.into()),
+        );
+        importer
+    };
+    let on = OpusCookSettings::default();
+    let off = OpusCookSettings {
+        cook_opus: false,
+        ..Default::default()
+    };
+    let per_host = |key: String| key.contains(host_math_hex());
+    assert!(!per_host(audio_output_key(Some(&meta("pcm16")), &on)));
+    assert!(!per_host(audio_output_key(Some(&meta("ima_adpcm")), &on)));
+    assert!(!per_host(audio_output_key(Some(&meta("auto")), &off)));
+    assert!(per_host(audio_output_key(Some(&meta("opus")), &on)));
+    assert!(per_host(audio_output_key(Some(&meta("auto")), &on)));
+    assert!(per_host(audio_output_key(None, &on)));
+    // Every key names the codec's fingerprint.
+    assert!(audio_output_key(Some(&meta("pcm16")), &on).contains(euc_audio_codec::FINGERPRINT));
 }

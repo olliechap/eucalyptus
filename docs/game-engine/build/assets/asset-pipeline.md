@@ -1619,7 +1619,7 @@ Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`): B1.4 sig
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-08 done ruling (`reviews/done-sweep/batch18-ruling-a.md` A2, F2), for
 `reviews/apipe08-pr183-review.md`:16 to :26's follow-ups, unmet and untracked on main: 3, `audio_key`
@@ -1632,6 +1632,14 @@ shorter than one frame; 11, the WAV scale is 32767 against 32768; 8, an `eam_dec
 **Tests.** One per item; the fuzz target runs in the nightly fuzz job.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (audio cooking).
+
+**Built (review).** Under the batch 6b ruling (`plans/p4m-b6b-plan.md`, non-finite samples refused).
+- 3: `audio_cook::audio_output_key` keys a sound `PerHost` only when `may_choose_opus` (an explicit `opus`, or `auto` with `snd.cook_opus` on); PCM16 and IMA ADPCM keys hold the codec fingerprint alone. Test `cook_tests::only_a_sound_that_may_cook_to_opus_is_keyed_per_host`.
+- 4: `encode::kernel_table` returns a shared table per rate, built once. Test `a_rates_kernel_is_built_once`.
+- 7: `euc_audio_codec::refuse_non_finite` in `encode_media`, `encode_opus` and `cook_sound`: "sample F of channel C is NaN/inf/-inf; the source is corrupt", and the cook report prefixes the asset path. Tests `non_finite_samples_are_refused` (every codec) and `cook_tests::a_non_finite_sample_is_refused_by_asset_channel_and_index` (NaN, +inf and -inf in a float WAV).
+- 9: `decode_adpcm_block` returns `Result` and refuses a short `out`; `OpusStream::decode` refuses a buffer under one frame. Test `short_buffers_are_refused`.
+- 11: `PCM16_SCALE` = 32768 in the encoder, `decode_media`, the ADPCM decoder and `euc_audio`'s PCM stream; `FINGERPRINT` gains "pcm16 scale 32768", so the PCM16 and ADPCM goldens and the pinned sound key moved once. Tests `pcm16_is_exact_at_a_wavs_scale` and `cook_tests::a_sixteen_bit_wav_goes_through_the_cook_exactly`.
+- 8: `engine/fuzz/fuzz_targets/eam_decode.rs` with seeds (PCM16, ADPCM, Opus with a loop); 120 s locally, clean (`ci-logs/p4m/b6b-fuzz-*.log`). No nightly job runs `cargo fuzz` targets yet, so none was added to a gate.
 
 ### APIPE-35 Texture usage strictness and a pinned cache key
 
