@@ -1271,6 +1271,12 @@ impl World {
         self.events.copied()
     }
 
+    /// Last run's events of type `T`, in the order they were sent, without copying them out:
+    /// a system that must not allocate reads them here (BEH-20).
+    pub fn events<T: Event>(&self) -> impl Iterator<Item = &T> + '_ {
+        self.events.iter()
+    }
+
     /// A typed query over this world. See [`QueryState`].
     pub fn query<D: QueryData>(&mut self) -> QueryState<D, ()> {
         QueryState::new(self)

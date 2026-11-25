@@ -147,8 +147,9 @@ pub struct BrainScheduler {
     pub default_think_cost_us: f32,
     pub reduced_interval: u32,
     pub minimal_interval: u32,
-    /// Pending wakes by entity bits.
-    wakes: BTreeMap<u64, WakeReason>,
+    /// Pending wakes, sorted by entity bits: a `Vec` that keeps its capacity, so waking a brain
+    /// from perception allocates nothing once warm (BEH-20).
+    wakes: Vec<(u64, WakeReason)>,
     pub stats: SchedulerStats,
 }
 
@@ -162,7 +163,7 @@ impl Default for BrainScheduler {
             default_think_cost_us: 2.0,
             reduced_interval: 4,
             minimal_interval: 15,
-            wakes: BTreeMap::new(),
+            wakes: Vec::new(),
             stats: SchedulerStats::default(),
         }
     }
@@ -231,15 +232,24 @@ impl BrainScheduler {
 
     /// Wakes `entity` next tick, whatever its interval. The most urgent reason is kept.
     pub fn wake(&mut self, entity: Entity, reason: WakeReason) {
-        self.wakes
-            .entry(entity.to_bits())
-            .and_modify(|r| *r = (*r).min(reason))
-            .or_insert(reason);
+        let key = entity.to_bits();
+        match self.wakes.binary_search_by_key(&key, |w| w.0) {
+            Ok(i) => self.wakes[i].1 = self.wakes[i].1.min(reason),
+            Err(i) => self.wakes.insert(i, (key, reason)),
+        }
+    }
+
+    /// Makes room for `n` pending wakes in all, so as many [`Self::wake`] calls allocate
+    /// nothing.
+    pub fn reserve_wakes(&mut self, n: usize) {
+        self.wakes.reserve(n.saturating_sub(self.wakes.len()));
     }
 
     /// Whether `entity` has a wake waiting.
     pub fn is_woken(&self, entity: Entity) -> bool {
-        self.wakes.contains_key(&entity.to_bits())
+        self.wakes
+            .binary_search_by_key(&entity.to_bits(), |w| w.0)
+            .is_ok()
     }
 
     fn cost(&self, brain: &Brain) -> f32 {
@@ -259,7 +269,11 @@ impl BrainScheduler {
         let mut candidates: Vec<(ThinkReason, u64, usize)> = Vec::new();
         for (i, slot) in brains.iter_mut().enumerate() {
             let b = &mut slot.brain;
-            let woken = self.wakes.remove(&slot.entity.to_bits());
+            let woken = self
+                .wakes
+                .binary_search_by_key(&slot.entity.to_bits(), |w| w.0)
+                .ok()
+                .map(|i| self.wakes.remove(i).1);
             if b.flags.contains(BrainFlags::PAUSED) || b.lod == AiLod::Virtual {
                 continue;
             }
@@ -317,6 +331,6 @@ impl BrainScheduler {
     pub fn pending_wakes(&self) -> impl Iterator<Item = (Entity, WakeReason)> + '_ {
         self.wakes
             .iter()
-            .filter_map(|(e, r)| Entity::from_bits(*e).map(|e| (e, *r)))
+            .filter_map(|&(e, r)| Entity::from_bits(e).map(|e| (e, r)))
     }
 }

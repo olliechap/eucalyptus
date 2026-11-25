@@ -46,7 +46,7 @@ pub struct TargetMemory {
     pub aim_point: WorldPos,
 }
 
-/// An observer's memory, ordered by target.
+/// An observer's memory, ordered by target (`Entity::to_bits`); [`Self::last_known`] relies on it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PerceptionMemory {
     pub records: Vec<TargetMemory>,
@@ -59,8 +59,13 @@ impl PerceptionMemory {
         self.records.iter()
     }
 
+    /// The record of `target`, found by binary search: perception keeps the records in
+    /// target order (`Entity::to_bits`).
     pub fn last_known(&self, target: Entity) -> Option<&TargetMemory> {
-        self.records.iter().find(|r| r.target == target)
+        self.records
+            .binary_search_by_key(&target.to_bits(), |r| r.target.to_bits())
+            .ok()
+            .map(|i| &self.records[i])
     }
 
     pub fn awareness(&self, target: Entity) -> Awareness {
@@ -85,7 +90,7 @@ impl PerceptionMemory {
 // ------------------------------------------------------------------------------------ the senses
 
 use euc_audio_types::{GameplayLoudness, LoudnessKind};
-use euc_ecs::{Event, Resource, World};
+use euc_ecs::{Event, QueryState, Resource, World};
 use euc_reflect::settings::{Resolved, SettingValue};
 use euc_reflect::CVarRegistry;
 
@@ -261,11 +266,13 @@ struct Target {
     visibility: f32,
 }
 
+#[derive(Clone, Copy)]
 struct Observer {
     entity: Entity,
     eye: WorldPos,
     p: Perception,
-    memory: PerceptionMemory,
+    /// The observer's own body, which its rays pass through.
+    filter: euc_physics::QueryFilter,
 }
 
 /// What one observer learned of one target this tick.
@@ -278,160 +285,230 @@ struct Sensed {
     heard: Option<(f32, WorldPos, SenseKind)>,
 }
 
+type TargetQuery = QueryState<(
+    Entity,
+    &'static Perceivable,
+    &'static euc_physics::WorldTransform,
+)>;
+type ObserverQuery = QueryState<(
+    Entity,
+    &'static Perception,
+    &'static euc_physics::WorldTransform,
+)>;
+
+/// The perceive system with its buffers kept from tick to tick, so a warm tick allocates
+/// nothing (BEH-20, invariant 3). The plugin registers one; [`perceive`] runs a fresh one.
+/// Only observers (`Perception`) and targets (`Perceivable`) are scanned, each memory is
+/// updated in place, and every observer's sight rays go to physics as one batch.
+#[derive(Default)]
+pub struct Perceiver {
+    queries: Option<(TargetQuery, ObserverQuery)>,
+    targets: Vec<Target>,
+    observers: Vec<Observer>,
+    /// Observers × targets, row-major.
+    sensed: Vec<Sensed>,
+    /// (priority, observer, target, distance) of each sight candidate.
+    cands: Vec<(f32, u32, u32, f32)>,
+    /// The candidates the ray budget takes: (observer, target, distance).
+    checks: Vec<(u32, u32, f32)>,
+    rays: Vec<euc_physics::Ray>,
+    hits: Vec<Option<euc_physics::RayHit>>,
+    /// Each observer's wake this tick, the least of its reasons (as the scheduler keeps).
+    wakes: Vec<Option<WakeReason>>,
+    next: Vec<TargetMemory>,
+}
+
 /// One tick of every observer's senses, in entity order. This is the only code in the crate
-/// that reads another entity's true position; brains see only the memory it writes.
+/// that reads another entity's true position; brains see only the memory it writes. It runs a
+/// new [`Perceiver`], so it allocates its buffers each call; the plugin's system keeps one.
 pub fn perceive(world: &mut World) {
-    use euc_physics::{PhysicsWorld, QueryFilter, Ray, SimJobs, WorldTransform};
-    let config = world
-        .resource::<PerceptionConfig>()
-        .copied()
-        .unwrap_or_default();
-    let tick = world.resource::<BrainClock>().map_or(0, |c| c.tick);
-    let dt = config.tick_dt;
-    let mut entities: Vec<Entity> = world.query::<Entity>().iter(world).collect();
-    entities.sort_by_key(|e| e.to_bits());
-    let mut targets = Vec::new();
-    let mut observers = Vec::new();
-    for &e in &entities {
-        let Some(pos) = world.get::<WorldTransform>(e).map(|t| t.position) else {
-            continue;
-        };
-        if let Some(t) = world.get::<Perceivable>(e) {
-            targets.push(Target {
-                entity: e,
-                pos,
+    Perceiver::default().run(world);
+}
+
+impl Perceiver {
+    /// One tick of every observer's senses, in entity order.
+    pub fn run(&mut self, world: &mut World) {
+        let config = world
+            .resource::<PerceptionConfig>()
+            .copied()
+            .unwrap_or_default();
+        let tick = world.resource::<BrainClock>().map_or(0, |c| c.tick);
+        self.gather(world);
+        let mut stats = PerceptionStats::default();
+        self.choose(world, tick, config.rays_per_tick, &mut stats);
+        self.cast(world, &mut stats);
+        self.hear(world, &mut stats);
+        self.remember(world, tick, config.tick_dt);
+        match world.resource_mut::<PerceptionStats>() {
+            Some(s) => *s = stats,
+            None => world.insert_resource(stats),
+        }
+    }
+
+    /// Targets and observers with a transform, each in entity order.
+    fn gather(&mut self, world: &mut World) {
+        let (tq, oq) = self
+            .queries
+            .get_or_insert_with(|| (world.query(), world.query()));
+        let physics = world.resource::<euc_physics::PhysicsWorld>();
+        self.targets.clear();
+        for (entity, t, at) in tq.iter(world) {
+            self.targets.push(Target {
+                entity,
+                pos: at.position,
                 faction: t.faction,
                 points: t.points,
                 visibility: t.visibility.clamp(0.0, 1.0),
             });
         }
-        if let Some(p) = world.get::<Perception>(e).copied() {
-            observers.push(Observer {
-                entity: e,
-                eye: pos.offset(Vec3::new(0.0, p.eye_height_m, 0.0)),
-                p,
-                memory: world
-                    .get::<PerceptionMemory>(e)
-                    .cloned()
-                    .unwrap_or_default(),
-            });
-        }
-    }
-
-    // Sight candidates in range and in the cone, by priority: threat over distance, longer
-    // unchecked first; the ray budget takes them in that order.
-    let mut stats = PerceptionStats::default();
-    let mut sensed: Vec<Vec<Sensed>> =
-        vec![vec![Sensed::default(); targets.len()]; observers.len()];
-    let mut cands: Vec<(f32, usize, usize, f32)> = Vec::new();
-    for (oi, o) in observers.iter().enumerate() {
-        let look = o.p.look_dir.normalize_or_zero();
-        let cos_half = euc_math::det::cos((o.p.fov_deg * 0.5).to_radians());
-        for (ti, t) in targets.iter().enumerate() {
-            if t.entity == o.entity || t.faction == o.p.faction {
-                continue;
-            }
-            let chest = t.pos.offset(Vec3::new(0.0, t.points[1], 0.0));
-            let to = chest.relative_to(o.eye);
-            let dist = to.length();
-            if dist > o.p.sight_m || dist < 1e-3 || to.normalize_or_zero().dot(look) < cos_half {
-                continue;
-            }
-            let rec = o.memory.last_known(t.entity);
-            let since = rec.map_or(60, |r| tick.saturating_sub(r.last_checked_tick).min(60)) as f32;
-            let threat = rec.map_or(0.1, |r| r.meter + 0.1);
-            cands.push((threat / dist.max(1.0) * (1.0 + since), oi, ti, dist));
-        }
-    }
-    stats.candidates = cands.len() as u32;
-    cands.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
-            .then(
-                observers[a.1]
-                    .entity
-                    .to_bits()
-                    .cmp(&observers[b.1].entity.to_bits()),
-            )
-            .then(
-                targets[a.2]
-                    .entity
-                    .to_bits()
-                    .cmp(&targets[b.2].entity.to_bits()),
-            )
-    });
-    let mut budget = config.rays_per_tick;
-    let mut per_observer: Vec<Vec<(usize, f32)>> = vec![Vec::new(); observers.len()];
-    for (_, oi, ti, dist) in cands {
-        if budget < 3 {
-            stats.deferred += 1;
-            sensed[oi][ti].deferred = true;
-            continue;
-        }
-        budget -= 3;
-        per_observer[oi].push((ti, dist));
-    }
-
-    // Smoke (GAME-32): a sight point behind enough sight-blocking volume is not seen.
-    let smoke = world
-        .resource::<crate::SightBlockers>()
-        .filter(|b| !b.volumes.is_empty());
-    // One batch of rays per observer, so each excludes its own body.
-    if let Some(physics) = world.resource::<PhysicsWorld>() {
-        let jobs = world
-            .resource::<SimJobs>()
-            .map(|j| std::sync::Arc::clone(&j.0))
-            .unwrap_or_else(|| std::sync::Arc::new(euc_kernel::JobSystem::new(0)));
-        let query = physics.query();
-        let mut rays = Vec::new();
-        let mut hits = Vec::new();
-        for (oi, o) in observers.iter().enumerate() {
-            if per_observer[oi].is_empty() {
-                continue;
-            }
-            let mut filter = QueryFilter::default();
-            if let Some(body) = physics.body_of(o.entity) {
+        self.observers.clear();
+        for (entity, p, at) in oq.iter(world) {
+            let mut filter = euc_physics::QueryFilter::default();
+            if let Some(body) = physics.and_then(|ph| ph.body_of(entity)) {
                 filter = filter.exclude_body(body);
             }
-            rays.clear();
-            for &(ti, _) in &per_observer[oi] {
-                for h in targets[ti].points {
-                    let point = targets[ti].pos.offset(Vec3::new(0.0, h, 0.0));
-                    let to = point.relative_to(o.eye);
-                    rays.push(Ray::new(o.eye, to.normalize_or_zero(), to.length()));
+            self.observers.push(Observer {
+                entity,
+                eye: at.position.offset(Vec3::new(0.0, p.eye_height_m, 0.0)),
+                p: *p,
+                filter,
+            });
+        }
+        // Entities are unique, so an unstable sort (which allocates nothing) gives entity order.
+        self.targets.sort_unstable_by_key(|t| t.entity.to_bits());
+        self.observers.sort_unstable_by_key(|o| o.entity.to_bits());
+        self.sensed.clear();
+        self.sensed
+            .resize(self.observers.len() * self.targets.len(), Sensed::default());
+    }
+
+    /// Sight candidates in range and in the cone, by priority: threat over distance, longer
+    /// unchecked first; the ray budget takes them in that order.
+    fn choose(
+        &mut self,
+        world: &World,
+        tick: u64,
+        rays_per_tick: u32,
+        stats: &mut PerceptionStats,
+    ) {
+        let (observers, targets) = (&self.observers, &self.targets);
+        self.cands.clear();
+        for (oi, o) in observers.iter().enumerate() {
+            let look = o.p.look_dir.normalize_or_zero();
+            let cos_half = euc_math::det::cos((o.p.fov_deg * 0.5).to_radians());
+            let memory = world.get::<PerceptionMemory>(o.entity);
+            for (ti, t) in targets.iter().enumerate() {
+                if t.entity == o.entity || t.faction == o.p.faction {
+                    continue;
                 }
+                let chest = t.pos.offset(Vec3::new(0.0, t.points[1], 0.0));
+                let to = chest.relative_to(o.eye);
+                let dist = to.length();
+                if dist > o.p.sight_m || dist < 1e-3 || to.normalize_or_zero().dot(look) < cos_half
+                {
+                    continue;
+                }
+                let rec = memory.and_then(|m| m.last_known(t.entity));
+                let since =
+                    rec.map_or(60, |r| tick.saturating_sub(r.last_checked_tick).min(60)) as f32;
+                let threat = rec.map_or(0.1, |r| r.meter + 0.1);
+                self.cands.push((
+                    threat / dist.max(1.0) * (1.0 + since),
+                    oi as u32,
+                    ti as u32,
+                    dist,
+                ));
             }
-            hits.clear();
-            hits.resize(rays.len(), None);
-            query.batch_raycast(&jobs, &rays, &filter, &mut hits);
-            stats.rays += rays.len() as u32;
-            for (k, &(ti, dist)) in per_observer[oi].iter().enumerate() {
-                let s = &mut sensed[oi][ti];
-                s.checked = true;
-                stats.checked += 1;
-                for p in 0..3 {
-                    let ray = &rays[k * 3 + p];
-                    let clear = match hits[k * 3 + p] {
-                        None => true,
-                        Some(h) => {
-                            h.entity == Some(targets[ti].entity) || h.distance >= ray.max_dist - 0.3
-                        }
-                    };
-                    let point = targets[ti]
-                        .pos
-                        .offset(Vec3::new(0.0, targets[ti].points[p], 0.0));
-                    if clear && !smoke.is_some_and(|b| b.blocks(o.eye, point)) {
-                        s.seen = Some((dist, point));
-                        break;
-                    }
+        }
+        stats.candidates = self.cands.len() as u32;
+        // Each (observer, target) pair is one candidate, so the order is total and an unstable
+        // sort, which allocates nothing, gives what a stable one would.
+        self.cands.sort_unstable_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then(
+                    observers[a.1 as usize]
+                        .entity
+                        .to_bits()
+                        .cmp(&observers[b.1 as usize].entity.to_bits()),
+                )
+                .then(
+                    targets[a.2 as usize]
+                        .entity
+                        .to_bits()
+                        .cmp(&targets[b.2 as usize].entity.to_bits()),
+                )
+        });
+        let n = targets.len();
+        let mut budget = rays_per_tick;
+        self.checks.clear();
+        for &(_, oi, ti, dist) in &self.cands {
+            if budget < 3 {
+                stats.deferred += 1;
+                self.sensed[oi as usize * n + ti as usize].deferred = true;
+                continue;
+            }
+            budget -= 3;
+            self.checks.push((oi, ti, dist));
+        }
+    }
+
+    /// Every check's three sight rays (head, chest, pelvis), all observers in one batch, each
+    /// passing through its own observer's body. Smoke (GAME-32): a sight point behind enough
+    /// sight-blocking volume is not seen.
+    fn cast(&mut self, world: &World, stats: &mut PerceptionStats) {
+        let Some(physics) = world.resource::<euc_physics::PhysicsWorld>() else {
+            return;
+        };
+        let smoke = world
+            .resource::<crate::SightBlockers>()
+            .filter(|b| !b.volumes.is_empty());
+        let (observers, targets) = (&self.observers, &self.targets);
+        self.rays.clear();
+        for &(oi, ti, _) in &self.checks {
+            let (o, t) = (&observers[oi as usize], &targets[ti as usize]);
+            for h in t.points {
+                let point = t.pos.offset(Vec3::new(0.0, h, 0.0));
+                let to = point.relative_to(o.eye);
+                self.rays.push(euc_physics::Ray::new(
+                    o.eye,
+                    to.normalize_or_zero(),
+                    to.length(),
+                ));
+            }
+        }
+        let query = physics.query();
+        self.hits.clear();
+        let checks = &self.checks;
+        self.hits
+            .extend(self.rays.iter().enumerate().map(|(k, ray)| {
+                let o = &observers[checks[k / 3].0 as usize];
+                query.raycast(ray, &o.filter)
+            }));
+        stats.rays += self.rays.len() as u32;
+        let n = targets.len();
+        for (k, &(oi, ti, dist)) in self.checks.iter().enumerate() {
+            let (o, t) = (&observers[oi as usize], &targets[ti as usize]);
+            let s = &mut self.sensed[oi as usize * n + ti as usize];
+            s.checked = true;
+            stats.checked += 1;
+            for p in 0..3 {
+                let ray = &self.rays[k * 3 + p];
+                let clear = match self.hits[k * 3 + p] {
+                    None => true,
+                    Some(h) => h.entity == Some(t.entity) || h.distance >= ray.max_dist - 0.3,
+                };
+                let point = t.pos.offset(Vec3::new(0.0, t.points[p], 0.0));
+                if clear && !smoke.is_some_and(|b| b.blocks(o.eye, point)) {
+                    s.seen = Some((dist, point));
+                    break;
                 }
             }
         }
     }
 
-    // Hearing: gameplay's loudness events and direct stimuli.
-    let mut stimuli: Vec<Stimulus> = world.read_events::<Stimulus>();
-    for l in world.read_events::<GameplayLoudness>() {
-        stimuli.push(Stimulus {
+    /// Hearing: gameplay's loudness events and direct stimuli, read in place.
+    fn hear(&mut self, world: &World, stats: &mut PerceptionStats) {
+        let loud = world.events::<GameplayLoudness>().map(|l| Stimulus {
             kind: match l.kind {
                 LoudnessKind::Gunshot | LoudnessKind::SuppressedShot => StimulusKind::Gunshot,
                 LoudnessKind::Explosion => StimulusKind::Explosion,
@@ -444,142 +521,159 @@ pub fn perceive(world: &mut World) {
             instigator: l.source,
             target: None,
         });
-    }
-    let mut damaged = Vec::new();
-    for s in &stimuli {
-        let Some(src) = s.instigator else {
-            continue;
-        };
-        let Some(ti) = targets.iter().position(|t| t.entity == src) else {
-            continue;
-        };
-        for (oi, o) in observers.iter().enumerate() {
-            if src == o.entity || targets[ti].faction == o.p.faction {
+        let (observers, targets) = (&self.observers, &self.targets);
+        let n = targets.len();
+        self.wakes.clear();
+        self.wakes.resize(observers.len(), None);
+        for s in world.events::<Stimulus>().copied().chain(loud) {
+            let Some(src) = s.instigator else {
                 continue;
-            }
-            let (gain, kind) = match s.kind {
-                StimulusKind::Damage if s.target == Some(o.entity) => (1.0, SenseKind::Damage),
-                StimulusKind::Damage => continue,
-                StimulusKind::Gunshot | StimulusKind::Explosion => (0.6, SenseKind::Hearing),
-                _ => (0.3, SenseKind::Hearing),
             };
-            if kind == SenseKind::Hearing
-                && s.pos.distance(o.eye) > f64::from(s.radius_m * o.p.hearing_scale)
-            {
+            let Ok(ti) = targets.binary_search_by_key(&src.to_bits(), |t| t.entity.to_bits())
+            else {
                 continue;
+            };
+            for (oi, o) in observers.iter().enumerate() {
+                if src == o.entity || targets[ti].faction == o.p.faction {
+                    continue;
+                }
+                let (gain, kind) = match s.kind {
+                    StimulusKind::Damage if s.target == Some(o.entity) => (1.0, SenseKind::Damage),
+                    StimulusKind::Damage => continue,
+                    StimulusKind::Gunshot | StimulusKind::Explosion => (0.6, SenseKind::Hearing),
+                    _ => (0.3, SenseKind::Hearing),
+                };
+                if kind == SenseKind::Hearing
+                    && s.pos.distance(o.eye) > f64::from(s.radius_m * o.p.hearing_scale)
+                {
+                    continue;
+                }
+                if kind == SenseKind::Damage {
+                    wake(&mut self.wakes[oi], WakeReason::Damaged);
+                }
+                let h = &mut self.sensed[oi * n + ti].heard;
+                if h.is_none_or(|(g, _, _)| gain > g) {
+                    *h = Some((gain, s.pos, kind));
+                }
+                stats.heard += 1;
             }
-            if kind == SenseKind::Damage {
-                damaged.push(o.entity);
-            }
-            let h = &mut sensed[oi][ti].heard;
-            if h.is_none_or(|(g, _, _)| gain > g) {
-                *h = Some((gain, s.pos, kind));
-            }
-            stats.heard += 1;
         }
     }
 
-    // Memory and awareness.
-    let mut wakes: Vec<(Entity, WakeReason)> = damaged
-        .into_iter()
-        .map(|e| (e, WakeReason::Damaged))
-        .collect();
-    for (oi, o) in observers.iter_mut().enumerate() {
-        let mut next = Vec::new();
-        for (ti, t) in targets.iter().enumerate() {
-            let old = o.memory.last_known(t.entity).copied();
-            let s = sensed[oi][ti];
-            if old.is_none() && s.seen.is_none() && s.heard.is_none() {
+    /// Memory and awareness, each observer's records rewritten in place.
+    fn remember(&mut self, world: &mut World, tick: u64, dt: f32) {
+        let n = self.targets.len();
+        for oi in 0..self.observers.len() {
+            let o = self.observers[oi];
+            if world.get::<PerceptionMemory>(o.entity).is_none() {
+                let _ = world.insert(o.entity, PerceptionMemory::default());
+            }
+            let Some(memory) = world.get_mut::<PerceptionMemory>(o.entity) else {
                 continue;
-            }
-            let mut r = old.unwrap_or(TargetMemory {
-                target: t.entity,
-                last_pos: t.pos,
-                last_vel: Vec3::ZERO,
-                last_seen_tick: tick,
-                last_checked_tick: tick,
-                confidence: 0.0,
-                meter: 0.0,
-                awareness: Awareness::Unaware,
-                sense: SenseKind::Sight,
-                visible: false,
-                aim_point: t.pos,
-            });
-            if s.checked {
-                r.last_checked_tick = tick;
-            }
-            match s.seen {
-                // A target with no visibility (fully hidden by stance, light or cover) is not seen.
-                Some((dist, point)) if t.visibility > 0.0 => {
-                    let strength = t.visibility * (1.0 - 0.5 * dist / o.p.sight_m.max(1e-3));
-                    r.meter =
-                        (r.meter + o.p.rise_per_s * strength * o.p.awareness_scale * dt).min(1.0);
-                    let gap = tick.saturating_sub(r.last_seen_tick);
-                    r.last_vel = if old.is_some_and(|o| o.visible) && (1..=10).contains(&gap) {
-                        t.pos.relative_to(r.last_pos) * (1.0 / (gap as f32 * dt))
-                    } else {
-                        Vec3::ZERO
-                    };
-                    r.last_pos = t.pos;
-                    r.aim_point = point;
-                    r.last_seen_tick = tick;
-                    r.confidence = 1.0;
-                    r.sense = SenseKind::Sight;
-                    r.visible = true;
-                }
-                // A candidate the budget skipped keeps what it had.
-                None if s.deferred => {}
-                // Checked and hidden, or out of range or the cone: no sight this tick.
-                _ => {
-                    r.visible = false;
-                    r.meter = (r.meter - o.p.decay_per_s * dt).max(0.0);
-                    r.confidence = (r.confidence - dt / o.p.memory_s.max(1e-3)).max(0.0);
-                }
-            }
-            if let Some((gain, pos, kind)) = s.heard {
-                r.meter = (r.meter + gain).min(1.0);
-                if !r.visible {
-                    // A noise tells where it was, not where the source is now.
-                    r.last_pos = pos;
-                    r.aim_point = pos;
-                    r.last_vel = Vec3::ZERO;
-                    r.last_seen_tick = tick;
-                    r.confidence = r.confidence.max(0.6);
-                    r.sense = kind;
-                }
-            }
-            let before = old.map_or(Awareness::Unaware, |o| o.awareness);
-            // Combat holds until the meter falls back below Alerted, so a target ducking out of
-            // sight for a moment does not end the fight.
-            r.awareness = if r.awareness == Awareness::Combat && r.meter >= ALERTED {
-                Awareness::Combat
-            } else {
-                level(r.meter)
             };
-            if r.awareness >= Awareness::Alerted && before < Awareness::Alerted {
-                wakes.push((o.entity, WakeReason::NewHostile));
+            self.next.clear();
+            for (ti, t) in self.targets.iter().enumerate() {
+                let old = memory.last_known(t.entity).copied();
+                let s = self.sensed[oi * n + ti];
+                if old.is_none() && s.seen.is_none() && s.heard.is_none() {
+                    continue;
+                }
+                let mut r = old.unwrap_or(TargetMemory {
+                    target: t.entity,
+                    last_pos: t.pos,
+                    last_vel: Vec3::ZERO,
+                    last_seen_tick: tick,
+                    last_checked_tick: tick,
+                    confidence: 0.0,
+                    meter: 0.0,
+                    awareness: Awareness::Unaware,
+                    sense: SenseKind::Sight,
+                    visible: false,
+                    aim_point: t.pos,
+                });
+                if s.checked {
+                    r.last_checked_tick = tick;
+                }
+                match s.seen {
+                    // A target with no visibility (fully hidden by stance, light or cover) is
+                    // not seen.
+                    Some((dist, point)) if t.visibility > 0.0 => {
+                        let strength = t.visibility * (1.0 - 0.5 * dist / o.p.sight_m.max(1e-3));
+                        r.meter = (r.meter + o.p.rise_per_s * strength * o.p.awareness_scale * dt)
+                            .min(1.0);
+                        let gap = tick.saturating_sub(r.last_seen_tick);
+                        r.last_vel = if old.is_some_and(|o| o.visible) && (1..=10).contains(&gap) {
+                            t.pos.relative_to(r.last_pos) * (1.0 / (gap as f32 * dt))
+                        } else {
+                            Vec3::ZERO
+                        };
+                        r.last_pos = t.pos;
+                        r.aim_point = point;
+                        r.last_seen_tick = tick;
+                        r.confidence = 1.0;
+                        r.sense = SenseKind::Sight;
+                        r.visible = true;
+                    }
+                    // A candidate the budget skipped keeps what it had.
+                    None if s.deferred => {}
+                    // Checked and hidden, or out of range or the cone: no sight this tick.
+                    _ => {
+                        r.visible = false;
+                        r.meter = (r.meter - o.p.decay_per_s * dt).max(0.0);
+                        r.confidence = (r.confidence - dt / o.p.memory_s.max(1e-3)).max(0.0);
+                    }
+                }
+                if let Some((gain, pos, kind)) = s.heard {
+                    r.meter = (r.meter + gain).min(1.0);
+                    if !r.visible {
+                        // A noise tells where it was, not where the source is now.
+                        r.last_pos = pos;
+                        r.aim_point = pos;
+                        r.last_vel = Vec3::ZERO;
+                        r.last_seen_tick = tick;
+                        r.confidence = r.confidence.max(0.6);
+                        r.sense = kind;
+                    }
+                }
+                let before = old.map_or(Awareness::Unaware, |o| o.awareness);
+                // Combat holds until the meter falls back below Alerted, so a target ducking out
+                // of sight for a moment does not end the fight.
+                r.awareness = if r.awareness == Awareness::Combat && r.meter >= ALERTED {
+                    Awareness::Combat
+                } else {
+                    level(r.meter)
+                };
+                if r.awareness >= Awareness::Alerted && before < Awareness::Alerted {
+                    wake(&mut self.wakes[oi], WakeReason::NewHostile);
+                }
+                if r.meter > 0.0 || r.confidence > 0.0 {
+                    self.next.push(r);
+                }
             }
-            if r.meter > 0.0 || r.confidence > 0.0 {
-                next.push(r);
+            // Copied back into the observer's own buffer, so each keeps its capacity.
+            memory.records.clear();
+            memory.records.extend_from_slice(&self.next);
+            let combat = memory
+                .records
+                .iter()
+                .any(|r| r.awareness == Awareness::Combat);
+            if let Some(b) = world.get_mut::<Brain>(o.entity) {
+                b.flags.set(BrainFlags::COMBAT, combat);
             }
         }
-        o.memory.records = next;
-    }
-    for o in &observers {
-        let combat = o
-            .memory
-            .records
-            .iter()
-            .any(|r| r.awareness == Awareness::Combat);
-        if let Some(b) = world.get_mut::<Brain>(o.entity) {
-            b.flags.set(BrainFlags::COMBAT, combat);
-        }
-        let _ = world.insert(o.entity, o.memory.clone());
-    }
-    if let Some(s) = world.resource_mut::<BrainScheduler>() {
-        for (e, r) in wakes {
-            s.wake(e, r);
+        if let Some(s) = world.resource_mut::<BrainScheduler>() {
+            // Room for every observer's wake, so waking allocates only while the observer
+            // count grows.
+            s.reserve_wakes(self.observers.len());
+            for (o, r) in self.observers.iter().zip(&self.wakes) {
+                if let Some(r) = *r {
+                    s.wake(o.entity, r);
+                }
+            }
         }
     }
-    world.insert_resource(stats);
+}
+
+fn wake(slot: &mut Option<WakeReason>, reason: WakeReason) {
+    *slot = Some(slot.map_or(reason, |r| r.min(reason)));
 }
