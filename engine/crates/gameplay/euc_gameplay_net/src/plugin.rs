@@ -307,26 +307,23 @@ impl GameplayNetPlugin {
                 world.insert_resource(euc_gameplay::CameraLodViewer::new());
                 let mut pins = crate::anim_lod::LodPins::default();
                 world.add_system_before(
-                    euc_gameplay::CAMERA,
+                    euc_animation::EVALUATE,
                     SystemDesc {
                         name: crate::anim_lod::ANIM_LOD_PIN,
                         reads: &[],
-                        writes: &[GAMEPLAY_ACCESS, euc_animation::ANIM_ACCESS],
+                        writes: &[euc_animation::ANIM_ACCESS],
                     },
                     move |world: &mut World| pins.run(world),
                 );
-                // The pin is also ordered before `anim.evaluate`, which nothing else orders
-                // after `gameplay.camera`: an empty system between the two carries the order,
-                // so a pin set on the tick a pawn starts being predicted applies that tick.
-                world.add_system_between(
-                    crate::anim_lod::ANIM_LOD_PIN,
-                    euc_animation::EVALUATE,
+                let mut focus = crate::anim_lod::LodFocus::default();
+                world.add_system_before(
+                    euc_gameplay::CAMERA,
                     SystemDesc {
-                        name: crate::anim_lod::ANIM_LOD_PINNED,
+                        name: crate::anim_lod::ANIM_LOD_FOCUS,
                         reads: &[],
-                        writes: &[],
+                        writes: &[GAMEPLAY_ACCESS],
                     },
-                    |_: &mut World| {},
+                    move |world: &mut World| focus.run(world),
                 );
             }
         }
