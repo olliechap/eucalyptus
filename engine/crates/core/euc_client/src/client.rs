@@ -1288,7 +1288,6 @@ fn window_device(
     Ok((device, surface))
 }
 
-/// The window's swapchain at its inner size, in the player's present mode.
 /// This launch's PSO warm-up on `device`: the first launch's walk shows its progress on the
 /// swapchain between pipelines (a bar; the window is otherwise blank until the first frame),
 /// and a later launch keeps the bar to draw over frames while its boot walk runs (PKG-19).
@@ -1358,6 +1357,7 @@ fn draw_boot_warmup(
     }
 }
 
+/// The window's swapchain at its inner size, in the player's present mode.
 fn window_swapchain(
     device: &Device,
     surface: euc_rhi::Surface,

@@ -414,7 +414,7 @@ impl WarmupBar {
     /// Whether the first launch should present `progress` now: the first report, the last,
     /// and otherwise at most one every 33 ms.
     pub fn due(&self, progress: &WarmupProgress) -> bool {
-        progress.done >= progress.total || self.shown.is_none_or(|at| at.elapsed() >= BAR_INTERVAL)
+        bar_due(self.shown, Instant::now(), progress)
     }
 
     /// Shows the bar at `progress` on the next swapchain image, when it is [`Self::due`].
@@ -437,6 +437,12 @@ impl WarmupBar {
     }
 }
 
+/// [`WarmupBar::due`] at `now`, with the bar last shown at `shown`.
+fn bar_due(shown: Option<Instant>, now: Instant, progress: &WarmupProgress) -> bool {
+    progress.done >= progress.total
+        || shown.is_none_or(|at| now.saturating_duration_since(at) >= BAR_INTERVAL)
+}
+
 /// The adapter and driver the warm-up record is kept for.
 pub fn driver_id(device: &Device) -> DriverId {
     let info = device.info();
@@ -445,5 +451,30 @@ pub fn driver_id(device: &Device) -> DriverId {
         vendor: info.vendor_id,
         device: info.device_id,
         driver_version: info.driver_version.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PKG-19 (PR 710 review S4): the first launch presents the first report, then at most one
+    /// bar every 33 ms, and always the last.
+    #[test]
+    fn the_bar_is_presented_first_at_most_every_33_ms_and_last() {
+        let at = |done| WarmupProgress {
+            done,
+            total: 10,
+            failed: 0,
+        };
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        assert!(bar_due(None, t0, &at(1)), "the first report");
+        assert!(!bar_due(Some(t0), ms(10), &at(2)));
+        assert!(!bar_due(Some(t0), ms(32), &at(3)));
+        assert!(bar_due(Some(t0), ms(33), &at(4)));
+        assert!(bar_due(Some(t0), ms(1), &at(10)), "the last, however soon");
+        // A clock that went backwards never presents early.
+        assert!(!bar_due(Some(ms(50)), ms(40), &at(5)));
     }
 }
