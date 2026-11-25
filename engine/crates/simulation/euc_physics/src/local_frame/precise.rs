@@ -241,11 +241,14 @@ impl<T: Copy, const N: usize> Deref for Few<T, N> {
     }
 }
 
-/// A part's points in its own axes: up to eight held here (a triangle, a cuboid, a capsule's
-/// segment, a ball's centre), or a hull's own `f32` points, read where they are.
+/// A part's points in its own axes: up to three held here (a triangle, a capsule's segment, a
+/// ball's centre), a cuboid's eight corners made from its half extents as they are read, or a
+/// hull's own `f32` points, read where they are. Kept small, so building and moving a part
+/// costs little (PHYS-41: the ball's query had paid for copying eight points it did not use).
 #[derive(Clone, Copy)]
 enum Src<'a> {
-    Fixed([D3; 8], usize),
+    Fixed([D3; 3], usize),
+    Cuboid(D3),
     Hull(&'a [Vector]),
 }
 
@@ -261,6 +264,7 @@ impl Poly<'_> {
     fn len(&self) -> usize {
         match self.pts {
             Src::Fixed(_, n) => n,
+            Src::Cuboid(_) => 8,
             Src::Hull(h) => h.len(),
         }
     }
@@ -269,6 +273,8 @@ impl Poly<'_> {
     fn at(&self, i: usize) -> D3 {
         match self.pts {
             Src::Fixed(ref a, _) => a[i],
+            // Corner `i`: bit j of i picks +h or −h on axis j.
+            Src::Cuboid(h) => [0, 1, 2].map(|j| if i >> j & 1 == 1 { h[j] } else { -h[j] }),
             Src::Hull(h) => d(h[i]),
         }
     }
@@ -279,7 +285,7 @@ impl Poly<'_> {
 }
 
 fn fixed(pts: &[D3]) -> Src<'static> {
-    let mut a = [[0.0; 3]; 8];
+    let mut a = [[0.0; 3]; 3];
     a[..pts.len()].copy_from_slice(pts);
     Src::Fixed(a, pts.len())
 }
@@ -483,12 +489,7 @@ fn poly_of(shape: &dyn Shape, part: Option<u32>) -> Option<Poly<'_>> {
         return plain(tri(*t), 0.0);
     }
     if let Some(b) = shape.as_cuboid() {
-        let h = d(b.half_extents);
-        let mut a = [[0.0; 3]; 8];
-        for (k, p) in a.iter_mut().enumerate() {
-            *p = [0, 1, 2].map(|i| if k >> i & 1 == 1 { h[i] } else { -h[i] });
-        }
-        return plain(Src::Fixed(a, 8), 0.0);
+        return plain(Src::Cuboid(d(b.half_extents)), 0.0);
     }
     if let Some(h) = shape.as_convex_polyhedron() {
         return plain(Src::Hull(h.points()), 0.0);
@@ -555,6 +556,9 @@ struct Frame {
     size: f64,
     shift: f64,
     pad: f64,
+    /// The test hooks, read once per query: [`path_mutant`] and [`as_cut`] (PHYS-41).
+    mutant: u8,
+    cut: bool,
 }
 
 impl Frame {
@@ -585,9 +589,10 @@ impl Frame {
         let h = norm(d(capsule.segment.a)).max(norm(d(capsule.segment.b)));
         let shift = (ROT_K + 2.0) * EPS * norm(rel) * (1.0 + 1e-12);
         let mut pad = 27.0 * EPS * size + 130.0 * EPS * h + (ROT_K + 2.0) * EPS * m;
-        if path_mutant() == 3 {
+        let mutant = path_mutant();
+        if mutant == 3 {
             pad /= 2.0;
-        } else if path_mutant() == 8 {
+        } else if mutant == 8 {
             pad /= 32.0;
         }
         Frame {
@@ -597,6 +602,8 @@ impl Frame {
             size,
             shift,
             pad,
+            mutant,
+            cut: as_cut(),
         }
     }
 
@@ -1050,7 +1057,7 @@ fn upper_dd(frame: &Frame, kept: &[Vert], weights: &[f64]) -> f64 {
                 [0, 1, 2].map(|i| acc[i].add(ci[i].mul(k)))
             })
     };
-    if as_cut() {
+    if frame.cut {
         // The form the golden was cut against: a double-double root of each candidate.
         let mut best = f64::INFINITY;
         if gt(total, 0.0) {
@@ -1109,17 +1116,17 @@ fn certify(
     // cap on the result, tuned for tightness, not a model of the error. Either way this only
     // tightens: the proof needs nothing but "any u gives L" and "real points give U" (PHYS-34,
     // G2).
-    let cut = as_cut();
+    let (cut, mutant) = (frame.cut, frame.mutant);
     let fine = if cut {
         gt(len - l, 4.0 * frame.pad) || gt(frame.size, 16.0 * len)
     } else {
-        let k = match path_mutant() {
+        let k = match mutant {
             5 => 4.0,
             9 => 2.0,
             _ => TIGHT_PADS,
         };
         gt(len - l, k * frame.pad)
-    } && path_mutant() != 4;
+    } && mutant != 4;
     let mut polish_open = false;
     if fine {
         (u, l, polish_open) = polish(frame, kept, u, l);
@@ -1128,12 +1135,12 @@ fn certify(
     let lo = l - frame.pad;
     // U: in `f64` charged to the simplex where that keeps U − L within TIGHT_PADS pads, else in
     // double-double (above). Either is a real point's length.
-    let quick = (!cut && path_mutant() != 6).then(|| upper_fast(kept, weights));
+    let quick = (!cut && mutant != 6).then(|| upper_fast(kept, weights));
     let dd_upper = match quick {
         None => cut && fine,
         Some(q) => {
-            let k = if path_mutant() == 9 { 2.0 } else { TIGHT_PADS };
-            fine || path_mutant() == 7 || gt(q - l, k * frame.pad)
+            let k = if mutant == 9 { 2.0 } else { TIGHT_PADS };
+            fine || mutant == 7 || gt(q - l, k * frame.pad)
         }
     };
     let up = match quick {
@@ -1444,6 +1451,8 @@ mod tests {
             size: 3.0,
             shift: 0.0,
             pad: 0.0,
+            mutant: path_mutant(),
+            cut: as_cut(),
         };
         let kept: Vec<Vert> = (0..3).map(|i| frame.vert(0, i)).collect();
         let up = upper(&frame, &kept, &w);
@@ -1488,6 +1497,8 @@ mod tests {
                 size: 1.0,
                 shift,
                 pad: 1e-12,
+                mutant: path_mutant(),
+                cut: as_cut(),
             };
             let kept = vec![frame.vert(0, 0)];
             let u = a;

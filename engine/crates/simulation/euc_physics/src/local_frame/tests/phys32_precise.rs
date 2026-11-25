@@ -2007,16 +2007,22 @@ fn golden(n: u64) -> Vec<(&'static str, String, u64)> {
 }
 
 fn golden_check(n: u64, want: &[&str]) {
-    let was = precise::AS_CUT.with(|c| c.replace(true));
+    golden_on(true, n, want);
+}
+
+/// The golden at `n` queries per class, on the paths as cut (`cut`) or on the production paths.
+fn golden_on(cut: bool, n: u64, want: &[&str]) {
+    let was = precise::AS_CUT.with(|c| c.replace(cut));
     let got = golden(n);
     precise::AS_CUT.with(|c| c.set(was));
+    let paths = if cut { "as cut" } else { "production" };
     for (name, hex, none) in &got {
-        println!("golden {n} {name}: {hex} ({none} None)");
+        println!("golden {paths} {n} {name}: {hex} ({none} None)");
     }
     let hexes: Vec<&str> = got.iter().map(|g| g.1.as_str()).collect();
     assert_eq!(
         hexes, want,
-        "PHYS-34's golden moved at {n} queries per class"
+        "the golden on the {paths} paths moved at {n} queries per class"
     );
 }
 
@@ -2075,6 +2081,68 @@ fn phys34_golden_quick() {
 #[ignore = "a measurement: 10⁵ queries per class, run in release"]
 fn phys34_golden() {
     golden_check(100_000, GOLDEN_100K);
+}
+
+// PHYS-41 (N11 of the PHYS-34 done ruling): the same digests on the production paths (the
+// warm start, G1, and G2's `f64` U with the double-double polish and U where they are needed),
+// so a later change sees any bit change in what the engine runs, not only on the paths as cut.
+// Cut at PHYS-41's head; a change that moves them on purpose re-cuts them and says why.
+
+/// The production-path digests at 500 queries per class.
+const PRODUCTION_500: &[&str] = &[
+    "247b222edae67992300fb870981e3907",
+    "637c8989743a7dbbd65db7bb50769a1a",
+    "177f1f69195da05e996ec626e92b3790",
+    "50929c94eb69f3f2dde1a848715a2398",
+    "5ee7b9e8f35e2c40a4e92cf7a117c011",
+    "c55712794b0a6c8b2c301cea1d10cf53",
+    "7011f1d800d7ba18b6b6a710de1efbea",
+    "63e33c2a923dcdbf265bd93d609dc013",
+    "e41531b6aabb53ba0301949ae0f06c37",
+    "029671954add0a118e9addc832b60a68",
+    "4fd1da9b68aab34a05ac456434a101fc",
+    "aefc7baadca30f5a8780f85fc570d402",
+    "655aff708a3676d275684d092c52b775",
+    "8660fbd5153f1856700b92c2244d39e2",
+    "d1b3d40eb3c256b07f4a8184ac3ca355",
+    "c6098d25882eb5129a51dccdc5045d49",
+    "06484c65fc060d59cd311ec93c79a115",
+    "ea3e29633cb9b2bd57db5a0dca948f75",
+    "3c0c75bb2ce8e762143fe258cffbb127",
+];
+
+/// The same at 10⁵ per class.
+const PRODUCTION_100K: &[&str] = &[
+    "debc0b6ed16674d7cd0189f82a1af5db",
+    "ff98ce1e52e17b13446db0eb941aa93b",
+    "df2f45715162fbe7bfd2d1d05e534e2a",
+    "5d253e91516d1a50c6bb894f8a8fa119",
+    "e8a067bbb6a39d5d28ec009bab76d139",
+    "0cb5983c44db88ae87dde2ac2c0f7cb6",
+    "79bae8340573cb25bf00d9bb81fb9ced",
+    "7631be3ebdb9010ba1991caf273ed417",
+    "ca728efd4d50a7a7e8433342de3e7e78",
+    "477538e4e6096e1739a6fd56854fd1e1",
+    "6ca5a225caf78eb295c708ca266d9645",
+    "55bdf42a9c3080fec197aa38a6673fa4",
+    "900b14d332b1fc444f11d92b76376e36",
+    "3953a03f852e5c63dcde45d8c00200e3",
+    "76d77cd987738503cd262de3f7b708e8",
+    "e2000ef0b5a139b0f681780e4aa2d9bf",
+    "95a2932b3a9f9fa8183f7835a059ff21",
+    "933f4a9cff0b68b667be7cb7c3376a57",
+    "1d1875f92d984d3bc78e3c9473604a8a",
+];
+
+#[test]
+fn phys41_production_golden_quick() {
+    golden_on(false, 500, PRODUCTION_500);
+}
+
+#[test]
+#[ignore = "a measurement: 10⁵ queries per class, run in release"]
+fn phys41_production_golden() {
+    golden_on(false, 100_000, PRODUCTION_100K);
 }
 
 /// G8's fifth mutant: the hull buffer not cleared on take keeps the last query's points, which
