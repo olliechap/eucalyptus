@@ -4,9 +4,9 @@
 |---|---|
 | Module spec | [rendering/voxel.md](../../modules/rendering/voxel.md) |
 | Crates | `euc_voxel` (L3) |
-| Level now | v1, with run-time edits and chunked rebuilds (VOX-05) and chunk LODs (VOX-07) in review |
-| Next level | v2: texel edits (VOX-09), replicated edits (VOX-08, P4m), the bake processor and agent surface (VOX-06) |
-| Checked against | `main` at `7054c5a` |
+| Level now | v1, with run-time edits and chunked rebuilds (VOX-05), chunk LODs (VOX-07) and texel edits (VOX-09) in review |
+| Next level | v2: replicated edits (VOX-08, P4m), the bake processor and agent surface (VOX-06) |
+| Checked against | `main` at `24aa012` |
 
 ## Where the code stands
 
@@ -30,8 +30,12 @@
   at any two levels show no crack; `rebuild_lods` rebuilds every level of a chunk in one frame,
   charged every level's columns, and writes the levels' texels into the atlas;
   `ChunkGeometries::replace_lods` uploads them as one geometry (VOX-07, review).
-- **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, texel
-  edits, replicated edits, a bake processor, the agent surface.
+  `EditOp::Paint` and `EditOp::Blend` change the texels the chunks hold (`with_texels`) with
+  their base beside the heights', persisting in `ChunkEdits`; a painted chunk rewrites its fine
+  texels and every level's averages without meshing, and `MVED` version 2 holds texel ops while
+  height-only lists keep version 1 (VOX-09, review).
+- **Missing:** a T-junction-free mesher whose rectangles share corners, other facades,
+  replicated edits, a bake processor, the agent surface.
 
 v2 has no phase. VOX-05 to VOX-07 and VOX-09 sit under P4 and VOX-08 under P4m.
 
@@ -576,16 +580,216 @@ No shader, material, PSO or material hash changes. No dependency or `layers.ron`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VOX-07 | todo |
+| P4 | M | VOX-07 | review |
 
-**Scope.** Edits that change texels as well as heights (paint a column, a scorch mark): a paint
-operation in the edit encoding (a new `MVED` version, the reader still refusing anything else),
-the field's fine texels kept with their base beside the heights so a chunk's paint persists
-through its `ChunkEdits` and cell deltas as VOX-05's heights do, written into the atlas with
-`Atlas::write_region` and uploaded by rectangle, deterministic as VOX-05's, and the chunk's
-levels (VOX-07) re-averaged from the painted texels in the same rebuild.
+**Goal.** A game changes the colours of a height field while it runs (paints a column, leaves a
+scorch mark, stains the ground under a spill) with the same plain, integer-only edit commands
+it digs with. A painted chunk's fine texels and every LOD level's averaged texels are rewritten
+in the frame that takes it, within `voxel.rebuild_columns`, and only those texels are uploaded;
+paint never meshes a chunk again, because a chunk's meshes do not depend on its colours. The
+same edits give the same texels, atlas bytes and meshes on every platform. Paint persists with
+the chunk's heights in its `ChunkEdits`, so world partition's cell deltas (WPART-13) and saves
+keep it with no voxel-specific code in either, and an edit list that paints has one byte
+encoding, as VOX-05's does.
 
-**Spec.** Evolution path v2; VOX-04, VOX-05 and VOX-07 in this build spec.
+**Read first.** Module spec: Implementation status (VOX-03 to VOX-07), Performance budgets. This
+build spec: VOX-04, VOX-05 and VOX-07 (their Built paragraphs). `src/edit.rs` (`MVED`, the
+reader's checks), `src/chunk.rs` (bases, dirty set, `next_rebuilds`, `load_chunk_edits`),
+`src/chunk_lod.rs` (`chunk_lods`, `rebuild_lods`, `ChunkLodAtlas`), `src/atlas.rs`
+(`write_region`, padding), `src/lod.rs` (`VoxelLod::build`'s colour average). `euc_reflect`'s
+`#[reflect(default)]` (a value without the field loads with its default), WPART-13's patches.
+
+**Change.** `euc_voxel` only:
+- `src/edit.rs`: `EditOp::Paint` and `EditOp::Blend`; `MVED` version 2, written only for a
+  list that holds a texel op.
+- `src/chunk.rs`: `VoxelChunks` may hold the field's texels (`with_texels`, `texels`, `texel`)
+  with each painted texel's base beside the heights'; a paint marks its chunk for a texel
+  rebuild, not a mesh rebuild; `ChunkEdits` gains `texels`; `load_chunk_edits`,
+  `edited_chunks` and the queue take texels into account.
+- `src/chunk_lod.rs`: `ChunkLodAtlas` finds the field's atlas image; `ChunkLods` gains `fine`
+  (the chunk's fine texels when the chunks hold them); level colours come from the held texels;
+  `rebuild_lods` rewrites a painted chunk's texels without meshing it; `LodRebuild` gains
+  `painted`.
+- `tests/texels.rs` (new), a paint case in `tests/persist.rs`, `tests/bench_rebuild.rs` (a
+  painted frame). The module spec's Implementation status and a budget row, and
+  `verify/baselines` for it.
+
+`euc_world`, `euc_gameplay`, the renderer and every other crate are unchanged.
+
+**Texels are held by the chunks, not read back from the atlas.** VOX-07 averages level colours
+from the field's texels in the atlas, which the game wrote. Paint needs a base to persist
+against and a source of truth that does not depend on what was last uploaded, so a field that
+is painted gives its texels to `VoxelChunks` (`with_texels`), which keeps them beside the
+heights, with the same per-chunk base map: a texel put back to its base leaves the list. Every
+rebuild of such a chunk writes its fine rectangle into the field's atlas image with
+`Atlas::write_region` and averages its levels from the held texels, so the atlas always equals
+the held texels after the queue drains. A field without held texels behaves exactly as VOX-07
+(goldens unchanged); paint on it changes nothing.
+
+**API.**
+
+```rust
+pub enum EditOp {
+    Set(Option<u16>),
+    Raise(i16),
+    /// Writes this RGBA into each texel.
+    Paint([u8; 4]),
+    /// Mixes each texel's RGB toward this colour by its alpha, in integers:
+    /// (old * (255 - a) + c * a + 127) / 255; the texel's alpha is kept.
+    Blend([u8; 4]),
+}
+pub const EDITS_VERSION: u16 = 2;          // the newest this build reads
+pub const EDITS_VERSION_HEIGHTS: u16 = 1;  // written for a list with no texel op
+
+impl VoxelEdit {
+    pub fn paint(x: u32, y: u32, rgba: [u8; 4]) -> Self;
+    pub fn touches_texels(&self) -> bool;
+}
+
+impl VoxelChunks {
+    /// Holds `image` (the field's size) as the field's texels, their base what it holds now.
+    pub fn with_texels(self, image: &PixelImage<'_>) -> Result<Self, VoxelError>;
+    pub fn texels(&self) -> Option<PixelImage<'_>>;
+    pub fn texel(&self, x: u32, y: u32) -> Option<[u8; 4]>;
+    /// Columns charged to rewrite a painted chunk's texels: its pixels.
+    pub fn paint_cost(&self, chunk: ChunkCoord) -> u64;
+    pub fn needs_mesh(&self, chunk: ChunkCoord) -> bool;
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(path = "euc_voxel::ChunkEdits")]
+pub struct ChunkEdits {
+    pub chunk: [i32; 2],
+    pub columns: Vec<[i32; 2]>,
+    /// [local index, r, g, b, a], ascending by index.
+    #[reflect(default)]
+    pub texels: Vec<[i32; 5]>,
+}
+
+pub struct ChunkLods { /* as VOX-07, plus */ pub fine: Option<(usize, [u32; 4], Vec<u8>)> }
+pub struct LodRebuild { pub chunks: Vec<ChunkLods>, pub painted: Vec<ChunkCoord>,
+                        pub rects: Vec<[u32; 4]> }
+impl ChunkLodAtlas { pub fn field_image(&self) -> Option<usize>; }
+```
+
+**Steps.**
+1. Ops. `Paint` and `Blend` touch texels only, `Set` and `Raise` heights only; a game that digs
+   and scorches sends two edits. Texel ops touch holes too (a texel is kept whatever stands on
+   it). On chunks without held texels, and in `VoxelEdit::apply` on a bare field, texel ops
+   change nothing and are not an error. `EditReceipt::changed` counts pixels whose height or
+   texel changed.
+2. Encoding. `MVED` version 2 adds op tags 3 (`Paint`) and 4 (`Blend`), each four bytes. The
+   writer writes version 1 when no edit is a texel op, so every list VOX-05 wrote encodes to the
+   same bytes and a build that reads only version 1 still reads it; it writes version 2
+   otherwise. The reader refuses a texel op in a version-1 list and a version-2 list with no
+   texel op (version 1 is that list's one encoding), and everything VOX-05's reader refuses.
+3. Held texels and their base. `with_texels` takes an image of the field's size. A texel
+   change keeps the texel's value before its first change in the chunk's texel base; a texel
+   put back to it leaves the base. `chunk_edits` lists `[index, r, g, b, a]` ascending;
+   `load_chunk_edits` puts back the chunk's heights and texels, then lays both lists on top,
+   refusing texels when none are held, a channel outside 0 to 255, or indices out of order.
+   `edited_chunks` lists a chunk with either kind of edit.
+4. The queue. A height change marks its chunk (and, without levels, its edge owners) for a mesh
+   rebuild as before; a texel change marks only its own chunk for a texel rebuild, unless it
+   already waits for a mesh. `next_rebuilds` orders both kinds together, by distance as before,
+   and charges a mesh rebuild `chunk_cost` and a texel rebuild `paint_cost` (its pixels, which
+   the bench shows is generous). `is_dirty` and `dirty_count` count both.
+5. Rebuilds. With held texels, `chunk_lods` averages levels from them (the same rule as VOX-03:
+   integer average of the texels under columns) and sets `fine` to the chunk's rectangle of the
+   field image, found by `ChunkLodAtlas` as the atlas image that is exactly the field; a field
+   that is not one atlas image cannot hold texels. `write_texels` writes `fine` first, then the
+   levels. `rebuild_lods` rebuilds a mesh-dirty chunk as before (its texels too), and for a
+   chunk waiting only for texels writes `fine` and every level's texels without meshing, listing
+   it in `painted`. `rebuild` (meshes only, no atlas) refuses chunks that hold texels, so paint
+   cannot be dropped silently.
+
+**Tests.** `tests/texels.rs`: `paint_and_blend_are_integer_and_keep_alpha`,
+`paint_does_not_mesh_a_chunk_again`, `a_painted_chunk_rewrites_every_level_in_one_frame`,
+`painted_lods_match_building_from_scratch` (seeded height and texel edits rebuilt within a
+budget against a fresh `VoxelChunks` with the edited field and texels: meshes and atlas bytes
+equal), `paint_costs_its_pixels_in_the_budget`, `the_same_paint_gives_the_same_bytes` (a golden
+hash of texels, meshes and atlas after 500 seeded edits), `height_only_lists_still_encode_as_v1`
+(VOX-05's goldens unchanged), `texel_lists_round_trip_as_v2`,
+`a_v1_list_with_a_texel_op_and_a_v2_list_without_are_refused`,
+`damaged_v2_bytes_never_panic_the_reader`, `texel_chunk_edits_do_not_depend_on_order`,
+`paint_put_back_leaves_no_chunk_edits`, `loading_texel_edits_twice_is_loading_them_once`,
+`texel_edits_need_held_texels`, `paint_without_held_texels_changes_nothing`,
+`rebuild_refuses_held_texels`, `a_field_that_is_not_one_atlas_image_cannot_hold_texels`.
+`tests/persist.rs`: `painted_texels_survive_cell_unload_and_reload`,
+`chunk_edits_cooked_before_texels_still_load`. `tests/bench_rebuild.rs`:
+`bench_voxel_paint_frame`.
+
+**Settings.** None: texel rebuilds share `voxel.rebuild_columns`.
+
+**Done when.** `cargo test -p euc_voxel`, the benches run in release, and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** Nothing in the paint path reads a clock, an unseeded RNG or a hash map's order;
+blends and averages are integers. VOX-05's and VOX-07's goldens are unchanged, and every
+height-only list encodes to the bytes it did. `ChunkEdits`'s new field loads as empty from
+values written before it. No shader, material or PSO changes. `euc_voxel` gains no dependency.
+
+**Built (review).** As above, in `euc_voxel` only (`src/edit.rs`, `src/chunk.rs`,
+`src/chunk_lod.rs`, `tests/texels.rs`, two cases in `tests/persist.rs`, a frame in
+`tests/bench_rebuild.rs`). Every test named above passes; the GPU tests pass on lavapipe; the
+three golden hashes of `the_same_paint_gives_the_same_bytes` were taken on x86-64 Linux, and
+VOX-05's and VOX-07's goldens are unchanged. The bench, on a loaded four-core cloud container:
+a frame of four painted 32 × 32 chunks with two levels (fine texels and both levels written,
+no meshing) 0.11 ms median, against 1.3 ms for VOX-07's frame of three meshed chunks in the
+same run.
+
+Provisional on: VOX-05 and VOX-07 (review), and the reference machine's bench samples (the new
+row's 0.25 ms target and 0.5 ms hard limit are about twice the container's median).
+
+Choices, each made here:
+- **The chunks hold the texels.** VOX-07 averaged levels from whatever the game had put in the
+  atlas. Paint needs a base to persist against and a source that does not depend on what was
+  last uploaded, so a painted field hands its texels to `VoxelChunks`, which keeps them with
+  the same per-chunk base map the heights use. The atlas is then an output: every rebuild of
+  such a chunk writes its fine rectangle, so after the queue drains the atlas equals the held
+  texels. Fields without held texels are exactly VOX-07's.
+- **Paint never meshes.** Meshes read heights and place UVs by position, never colours, so a
+  painted chunk waits in its own set for a texel rebuild (fine texels plus every level's
+  averages) and keeps its geometry; a height edit promotes it to a mesh rebuild, which writes
+  its texels too. Measured, a texel rebuild costs about a twelfth of meshing.
+- **A painted chunk is charged its pixels.** Simple, the same unit as the rest of
+  `voxel.rebuild_columns`, and generous (four painted 32-pixel chunks a frame take 0.11 ms), so
+  a frame mixing digging and painting stays inside the meshing budget. A cheaper charge would
+  drain big paint strokes faster; it is a person check rather than a new setting.
+- **Two texel ops, integer only.** `Paint` writes RGBA; `Blend` mixes RGB toward a colour by its
+  alpha with a fixed rounding and keeps the texel's alpha, which covers scorch marks, stains and
+  tints without a blend-mode enum. Texel ops never change heights and height ops never change
+  texels, so an edit's effect is one of the two and its encoding is unchanged in shape.
+- **`MVED` version 2 only when needed.** The writer writes version 1 for a list with no texel op,
+  so every list VOX-05 wrote keeps its bytes and older readers still read height-only lists;
+  the reader refuses a version-2 list without a texel op, so each list has exactly one
+  encoding.
+- **`ChunkEdits.texels` is `[index, r, g, b, a]` with `#[reflect(default)]`.** Readable in a delta
+  or an editor, bounded per channel, and values cooked or saved before VOX-09 load with no
+  paint (a test cooks a cell without the field and runs it through unload, reload and edits).
+- **`rebuild` refuses chunks that hold texels.** It has no atlas, so taking painted chunks there
+  would drop their paint silently; `rebuild_lods` works at zero levels too.
+- **The field must be exactly one atlas image to hold texels**, so its padding is repeated
+  correctly where a chunk reaches the field's edge; `ChunkLodAtlas::field_image` finds it.
+
+Still open:
+- A field that both holds texels and animates tiles (VOX-04) in the same atlas image: the
+  animator writes the atlas, not the held texels, so the next rebuild of a chunk overwrites it.
+  A game keeps animated tiles out of a painted field's image for now.
+- Rebuilds run on the calling thread, as in VOX-05 and VOX-07.
+- Replicating paint with the other edits (VOX-08, P4m): the encoding is ready for it.
+
+Person check:
+- The budget row (0.25 ms target, 0.5 ms hard limit) wants samples from the reference machine.
+- The paint charge (a chunk's pixels) and whether it should be cheaper.
+- `ChunkEdits` gained a persisted field (`texels`, defaulted) under its pinned path
+  `euc_voxel::ChunkEdits`.
+- The three new golden hashes (`GOLDEN_TEXELS`, `GOLDEN_MESHES`, `GOLDEN_ATLAS` in
+  `tests/texels.rs`) were taken on x86-64 Linux; another platform must match them.
+- The board was not updated: the `eucalyptus` MCP server does not connect in these containers.
+
+No shader, material, PSO or material hash changes. No dependency, setting or `layers.ron`
+change.
 
 ### VOX-08 Replicated voxel edits
 
