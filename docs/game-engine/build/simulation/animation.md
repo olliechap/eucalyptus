@@ -503,7 +503,7 @@ dev-dependency, within 0.1 mm of `Skeleton::socket_world`.
 **Spec.** [animation.md](../../modules/simulation/animation.md) (sockets),
 [vfx.md](../../modules/rendering/vfx.md) (attachment).
 
-**Built (review).** `SocketFollower { attach: SocketAttach::SocketName | SocketAttach::Joint, offset }`, and `anim.sockets` after `anim.evaluate` (writes `TRANSFORM_ACCESS`), on every side; errors count in `AnimStats::socket_errors`. `SocketFollower` is not registered for replication or reflection. Tests: `follower_tracks_socket`, `follower_with_missing_socket_keeps_last_transform_and_counts_an_error`, `followers_hash_the_same_across_worker_counts`, and `effect_follows_animated_socket` in `euc_vfx` with `euc_animation` as a dev-dependency (dev-dependencies are not layer-checked; `layers.ron` is unchanged).
+**Built (review).** `SocketFollower { attach: SocketAttach::SocketName | SocketAttach::Joint, offset }`, and `anim.sockets` after `anim.evaluate` (writes `TRANSFORM_ACCESS`), on every side; errors count in `AnimStats::socket_errors`. The system keeps its queries and its follower and model-transform lists across ticks, reads each follower by reference and looks its socket up by name in place, so a steady tick allocates nothing (review B-S4). `SocketFollower` is not registered for replication or reflection. Tests: `follower_tracks_socket`, `follower_with_missing_socket_keeps_last_transform_and_counts_an_error`, `followers_hash_the_same_across_worker_counts`, and `effect_follows_animated_socket` in `euc_vfx` with `euc_animation` as a dev-dependency (dev-dependencies are not layer-checked; `layers.ron` is unchanged).
 
 ### ANIM-20 Predicted root motion
 

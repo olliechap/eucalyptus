@@ -18,7 +18,7 @@
 //! characters. On tick T a follower holds tick T's pose; something that reads it before
 //! `anim.evaluate` (a collider posed at `physics.pose_colliders`) reads tick T−1's on every side.
 
-use euc_ecs::{ChildOf, Component, Entity, With, World};
+use euc_ecs::{ChildOf, Component, Entity, QueryState, With, Without, World};
 use euc_math::Transform;
 use euc_physics::WorldTransform;
 
@@ -65,74 +65,92 @@ impl SocketFollower {
 
 impl Component for SocketFollower {}
 
-/// `anim.sockets`: writes every follower's `WorldTransform` from its character's pose.
-pub(crate) fn sockets_system(world: &mut World) {
-    let mut followers: Vec<(Entity, Entity)> = world
-        .query_filtered::<Entity, (With<SocketFollower>, With<ChildOf>)>()
-        .iter(world)
-        .filter_map(|e| world.get::<ChildOf>(e).map(|c| (c.0, e)))
-        .collect();
-    let unparented = world
-        .query_filtered::<Entity, With<SocketFollower>>()
-        .iter(world)
-        .filter(|e| world.get::<ChildOf>(*e).is_none())
-        .min_by_key(|e| e.to_bits());
-    if followers.is_empty() && unparented.is_none() {
-        return;
-    }
-    // By character, then follower, so each character's model transforms are built once.
-    followers.sort_by_key(|(c, f)| (c.to_bits(), f.to_bits()));
-    let mut errors = 0u32;
-    let mut last_error = None;
-    if let Some(f) = unparented {
-        errors += 1;
-        last_error = Some(format!(
-            "socket follower {f:?} is not a ChildOf a character"
-        ));
-    }
-    let mut model: Vec<Transform> = Vec::new();
-    let mut built: Option<Entity> = None;
-    for (character, follower) in followers {
-        let Some(spec) = world.get::<SocketFollower>(follower).cloned() else {
-            continue;
-        };
-        let found = (|| {
-            let instance = world.get::<AnimGraphInstance>(character)?;
-            let pose = world.get::<Pose>(character)?;
-            let skeleton = &instance.graph().skeleton;
-            if built != Some(character) {
-                model.clear();
-                model.resize(skeleton.len(), Transform::IDENTITY);
-                pose.model_transforms(skeleton, &mut model);
-                built = Some(character);
-            }
-            let local = match &spec.attach {
-                SocketAttach::SocketName(name) => skeleton.socket_model(name, &model)?,
-                SocketAttach::Joint(j) => *model.get(usize::from(*j))?,
-            };
-            Some(compose(&local, &spec.offset))
-        })();
-        let Some(local) = found else {
+/// `anim.sockets`: writes every follower's `WorldTransform` from its character's pose. It keeps
+/// its queries and scratch lists across ticks and reads each follower by reference, so a steady
+/// tick allocates nothing.
+#[derive(Default)]
+pub(crate) struct Sockets {
+    parented: Option<QueryState<(Entity, &'static ChildOf), With<SocketFollower>>>,
+    unparented: Option<QueryState<Entity, (With<SocketFollower>, Without<ChildOf>)>>,
+    /// (character, follower), sorted.
+    followers: Vec<(Entity, Entity)>,
+    /// The model transforms of the character last built.
+    model: Vec<Transform>,
+}
+
+impl Sockets {
+    pub(crate) fn run(&mut self, world: &mut World) {
+        let parented = self.parented.get_or_insert_with(|| QueryState::new(world));
+        self.followers.clear();
+        self.followers
+            .extend(parented.iter(world).map(|(e, parent)| (parent.0, e)));
+        let unparented = self
+            .unparented
+            .get_or_insert_with(|| QueryState::new(world))
+            .iter(world)
+            .min_by_key(|e| e.to_bits());
+        if self.followers.is_empty() && unparented.is_none() {
+            return;
+        }
+        // By character, then follower, so each character's model transforms are built once.
+        self.followers
+            .sort_unstable_by_key(|(c, f)| (c.to_bits(), f.to_bits()));
+        let mut errors = 0u32;
+        let mut last_error = None;
+        if let Some(f) = unparented {
             errors += 1;
             last_error = Some(format!(
-                "socket follower {follower:?} of {character:?}: no pose, graph or {:?}",
-                spec.attach
+                "socket follower {f:?} is not a ChildOf a character"
             ));
-            continue;
-        };
-        let placement = placement_of(world, character);
-        let _ = world.insert(
-            follower,
-            WorldTransform {
-                position: placement.to_world(local.translation),
-                rotation: qnorm(qmul(placement.rotation, local.rotation)),
-            },
-        );
-    }
-    if errors > 0 {
-        let mut stats = world.resource::<AnimStats>().cloned().unwrap_or_default();
-        stats.socket_errors += errors;
-        stats.last_error = last_error;
-        world.insert_resource(stats);
+        }
+        let model = &mut self.model;
+        let mut built: Option<Entity> = None;
+        for &(character, follower) in &self.followers {
+            let Some(spec) = world.get::<SocketFollower>(follower) else {
+                continue;
+            };
+            let found = (|| {
+                let instance = world.get::<AnimGraphInstance>(character)?;
+                let pose = world.get::<Pose>(character)?;
+                let skeleton = &instance.graph().skeleton;
+                if built != Some(character) {
+                    model.clear();
+                    model.resize(skeleton.len(), Transform::IDENTITY);
+                    pose.model_transforms(skeleton, model);
+                    built = Some(character);
+                }
+                // The socket is looked up by name in place: nothing is cloned.
+                let local = match &spec.attach {
+                    SocketAttach::SocketName(name) => skeleton.socket_model(name, model)?,
+                    SocketAttach::Joint(j) => *model.get(usize::from(*j))?,
+                };
+                Some(compose(&local, &spec.offset))
+            })();
+            let Some(local) = found else {
+                errors += 1;
+                last_error = Some(format!(
+                    "socket follower {follower:?} of {character:?}: no pose, graph or {:?}",
+                    spec.attach
+                ));
+                continue;
+            };
+            let placement = placement_of(world, character);
+            let _ = world.insert(
+                follower,
+                WorldTransform {
+                    position: placement.to_world(local.translation),
+                    rotation: qnorm(qmul(placement.rotation, local.rotation)),
+                },
+            );
+        }
+        if errors > 0 {
+            if world.resource::<AnimStats>().is_none() {
+                world.insert_resource(AnimStats::default());
+            }
+            if let Some(stats) = world.resource_mut::<AnimStats>() {
+                stats.socket_errors += errors;
+                stats.last_error = last_error;
+            }
+        }
     }
 }
