@@ -3049,7 +3049,7 @@ figure in the Built note; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-09 | todo |
+| P4m | S | REPL-09 | review |
 
 **Goal.** Filed by the #665 recheck (`reviews/p4m-b4b-pr665-review.md`, "New fix 2"). In
 `WhenBehind::Wait`, the tick thread waits for a free buffer by polling `try_recv` with a 100 µs
@@ -3067,6 +3067,15 @@ tick.
 **Review.** Networking code, a person's review (module rule 4).
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (replays).
+
+**Built (review).** As the goal says: `Shared::waiter` holds the thread that called `start`, the
+writer unparks it after returning each buffer and as it ends (a drop guard, so an early end
+wakes it too), and `wait_for_buffer` does `try_recv` then `park_timeout(1 ms)`. New:
+`ReplayStatus::waits`, the hand-overs that waited, so a test can show the wait path ran.
+`tests/replay_alloc.rs` `a_send_waiting_on_a_slow_writer_allocates_nothing`: a writer that
+sleeps 10 ms on each write, a thread spinning on every other core, 10 waits in the 300
+measured sends, 0 allocations and 0 bytes on the tick thread, and all 1200 ticks in 40 chunks
+written.
 
 ### REPL-27 Replay playback role
 

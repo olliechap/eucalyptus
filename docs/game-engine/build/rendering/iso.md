@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third, ISO-20 to ISO-22 from the fourth); GPU path in review (ISO-07a to ISO-07e) |
+| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third, ISO-20 to ISO-22 from the fourth); GPU path in review (ISO-07a to ISO-07e, and ISO-13 for the third round on one layer) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `f19fc89` |
 
@@ -31,7 +31,12 @@
   walks only a band's own swaying texels and reads only the layers a pixel holds, and moving
   water repainted over the job pool (ISO-20), shade over the job pool (ISO-21), and shading
   baked with the chunks (ISO-22).
-- **Missing:** nothing in P3c. ISO-08 to ISO-11 and ISO-14 to ISO-19 on the GPU (ISO-13, P4).
+- **Built (review):** on the GPU, the third round's features a frame of one layer shows: side
+  paint, the ground pass with animated ground, shadow receivers and keeping passes, ramp grain,
+  and darkness with pools of light (ISO-13).
+- **Missing:** nothing in P3c. On the GPU, the layers, the fall-through, cut-away and x-ray
+  (ISO-23, P4), and the chunk cache's flutter, decals, baked ground and baked shadows (ISO-24,
+  P4).
 
 ## Work packages
 
@@ -789,26 +794,187 @@ sampling with `sample_over`, unchanged in result. Tests as listed.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5 and the commands outside ci in `ci-logs/done-sweep/extra-b21.log` (exit 0, clean); record `reviews/done-sweep/ISO-12.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
-### ISO-13 ISO-08 to ISO-11 and ISO-14 to ISO-19 on the GPU
+### ISO-13 Side paint, ground, shadow receivers, grain and lights on the GPU
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ISO-08, ISO-09, ISO-10, ISO-11, ISO-14, ISO-15, ISO-16, ISO-18, ISO-19 | todo |
+| P4 | L | ISO-10, ISO-14, ISO-15, ISO-18 | review |
 
-**Scope.** The GPU path matches the CPU per pixel today, but the features of ISO-08 to ISO-11
-and ISO-14 to ISO-19 are CPU only: `gpu_instances` ignores anchors, sways and side paints, and
-`GpuChunkCache` bakes a swaying draw still and has no under or ground layer, decals, ground or
-baked shadows. Bring them to the GPU, each checked against the CPU as ISO-07a to ISO-07e are:
-anchors in the surface target and a second depth layer (or depth peel) with the fall-through
-rule, `reveal_anchors` and the anchor-aware mask, and a ground layer under both; flutter texels
-and decals in `GpuChunkCache`; the ground pass with its animated flag; cut-away and x-ray passes;
-the side paint in the instance data; shadow receivers and baked shadows in `IsoGpuPasses` and
-`GpuChunkCache`; ramp grain in the ramp pass; the ambient and point lights in the composite.
-Tests: per-pixel comparison with the CPU for each on the scenes of ISO-08 to ISO-11 and ISO-14
-to ISO-19, within ISO-07d's tolerances, skipping without an adapter.
+**Goal.** A game on the GPU path gets the per-pixel features of the third round that need no
+second layer: gabled roofs with wall-coloured ends, a ground pass with moving water, rough
+casters that shadow only the ground and add to marks already made, grained ramps, and night with
+pools of light. Each matches the CPU reference per pixel within ISO-07d's tolerances, and a
+frame that uses none of them draws exactly what it drew before.
 
-**Spec.** The iso module spec's design ("One reference, two paths") and Implementation status;
-ISO-07a to ISO-07e, ISO-08 to ISO-11 and ISO-14 to ISO-19 above.
+The outline asked for all of ISO-08 to ISO-11 and ISO-14 to ISO-19. That is more than one
+package, so this one takes the paths a GPU frame of one layer can show, in order of what a game
+on the GPU path gets from each, and files the rest: anchors, the under and ground layers, the
+fall-through, the anchor-aware mask, cut-away and x-ray as ISO-23, and flutter, decals, baked
+ground and baked shadows in `GpuChunkCache` as ISO-24.
+
+**Read first.** The module spec's design ("One reference, two paths"); ISO-07a to ISO-07e,
+ISO-10, ISO-14, ISO-15 and ISO-18 above; `gpu/mod.rs`, `gpu/instances.rs`, `gpu/iso.wgsl`,
+`gpu/passes.rs`, `gpu/passes.wgsl`; on the CPU `frame.rs` (`hit`'s side paint), `ground.rs`,
+`passes.rs` (`SunView`, `mark_shadows`), `shade.rs` (`Grain`, `ShadeAt::shade`), `light.rs`;
+`euc_math::Noise::value2` and `mix64`. For context only: REND-23 (the canvas's passes move to
+`InsertionPoint::Overlay`) and REND-29 (2D tick interpolation in `canvas::interp`) change nothing
+here: the iso frame still reaches the canvas through ISO-07c's painted texture, and a game
+interpolates what it draws before it builds its `Draw`s.
+
+**Change.** `euc_iso` only: `gpu/instances.rs` and `gpu/iso.wgsl` (the side paint, the flags
+word), `gpu/mod.rs` (`IsoGpuFrame` keeps its depth range; the ground pass), new `gpu/ground.rs`
+and `gpu/ground.wgsl`, `gpu/passes.rs` and `gpu/passes.wgsl` (receivers, grain, lights),
+`passes.rs` (the casters' corners shared with the GPU), new tests `gpu/round3_tests.rs`. No other
+crate, no setting, no new dependency.
+
+**API.**
+
+```rust
+pub const INSTANCE_BYTES: usize = 160;               // was 144: the side paint's code and colour
+impl IsoInstance { pub side: [u32; 4] }             // code, RGBA8, 1 when the draw has one, 0
+// The surface target's fourth word is now 1 | Texel::flags << 8 (was 1); empty stays 0.
+
+pub struct GroundPaints { /* width × height: depth bits, RGBA8, code | flags << 16, drawn */ }
+impl GroundPaints {
+    pub fn new(proj: &IsoProjection, width: u32, height: u32, ground_height: f32,
+        color: impl FnMut(GroundSample) -> Option<GroundPaint>) -> Self;
+    pub fn width(&self) -> u32;
+    pub fn height(&self) -> u32;
+    pub fn animated(&self) -> u32;
+    pub fn repaint(&mut self, color: impl FnMut(GroundSample) -> Option<Paint>) -> u32;
+}
+impl IsoGpu {
+    pub fn draw_over_ground(&self, frame: &mut IsoGpuFrame, proj: &IsoProjection,
+        ground: &GroundPaints, draws: &[Draw<'_>]) -> Result<IsoGpuReport, RhiError>;
+    pub fn repaint_animated(&self, frame: &mut IsoGpuFrame, ground: &GroundPaints)
+        -> Result<(), RhiError>;
+}
+impl IsoGpuPasses {
+    pub fn shadows_with(&self, gpu: &IsoGpu, frame: &IsoGpuFrame, light: &mut IsoGpuLight,
+        proj: &IsoProjection, sun: &Sun, casters: &[Draw<'_>], pass: &ShadowPass)
+        -> Result<Option<IsoGpuSunView>, RhiError>;
+    pub fn light(&self, frame: &mut IsoGpuFrame, proj: &IsoProjection, lights: &IsoLights)
+        -> Result<(), RhiError>;  // named light_pass: `light` already makes the light target
+}
+// IsoGpuPasses::shade reads each ramp's Grain from the palette, as IsoFrame::shade does.
+```
+
+**Steps.**
+1. Side paint (ISO-15 step 1). The instance carries the side paint's code and colour; the
+   fragment takes them where the unit normal's `z` is under 1e-3, as `hit` does. Sprites,
+   spheres and capsules never have one. The instance grows by one `Uint32x4` attribute.
+2. Flags. The surface target's fourth word keeps 1 in bit 0, so every pass's "drawn" test is
+   unchanged, and the texel's flags above it; `read_texels` returns them.
+3. Ground (ISO-10). `GroundPaints::new` asks the game's function once a pixel, as
+   `IsoFrame::draw_ground` does, and keeps the plane's depth, colour, paint code and flags
+   (`GROUND`, and `ANIMATED` when asked) and the sample it asked with. `draw_over_ground` clears
+   the frame, draws the ground as a full-screen pass that writes those values with that depth,
+   then the draws over it with one depth range over both, so it equals `draw_ground` then `draw`
+   on the CPU (on a depth tie the ground, drawn first, wins). The frame keeps the depth range it
+   was drawn with. `GroundPaints::repaint` asks the function again at the animated pixels;
+   `repaint_animated` redraws those pixels' colour and paint where the frame's depth still
+   equals the ground's (an equal depth test, no write), so water under a primitive stays hidden.
+4. Shadow receivers (ISO-15 step 3). `shadows_with` frames the sun's view on the casters'
+   bounds as the CPU's `SunView` does (the corner list is shared), draws them from the sun, and
+   marks the light target: a receiver gets the sun test, or with `keep` only adds a mark; a
+   texel that does not receive is cleared, or with `keep` left. Receivers are all, the ground
+   flag, or a list of paint codes in a storage buffer. The GPU frame has one layer, so only it
+   is marked.
+5. Grain (ISO-18). Each ramp's record in the palette buffer gains its grain: cell, strength
+   and the noise key. `fs_shade` rebuilds the world point and builds `along` and `up` as
+   `Grain::offset` does, hashes the lattice with `mix64` on pairs of `u32`s (WGSL has no `u64`),
+   blends with the quintic fade, and adds `strength × noise / (steps − 1)` to the light. The hash
+   is exact; the blend is float, so a value on a step's edge may round the other way.
+6. Lights (ISO-14). `light_pass` returns at once in daylight. Otherwise it copies the colour
+   target aside and a full-screen pass multiplies each drawn pixel's colour by the brightest of
+   the ambient and every light at its strength, per channel, with the bands on the world-fixed
+   Bayer threshold, rounding as the CPU does. The lights are a storage buffer.
+7. Storage buffers per stage stay at one: the shade pass reads the palette, the shadow pass the
+   receiver codes, the light pass the lights. D3D12's limit is 16.
+
+**Tests.** `gpu/round3_tests.rs`, each skipping with a message when there is no adapter:
+`side_paint_matches_the_cpu_on_roofs_boxes_and_cylinders` (at most 0.2% of pixels differ,
+depth within 1 mm, flags equal); `a_frame_without_the_new_features_is_unchanged` (no side paint:
+the instances' first 144 bytes as before, the texels as ISO-07a's);
+`ground_under_primitives_matches_draw_ground_then_draw` (colours, depth, paint and flags);
+`animated_ground_repaints_like_the_cpu_and_stays_hidden_under_primitives`;
+`shadow_receivers_match_the_cpu_for_all_ground_and_paints` (the marks within ISO-07d's 0.5%);
+`a_keeping_shadow_pass_adds_to_the_marks_already_there`;
+`grained_ramps_shade_like_the_cpu` (0.5% of pixels; the hash checked exactly against `mix64`
+through `Noise::value2` at lattice points); `lights_match_the_cpu_with_and_without_bands`
+(daylight changes nothing; channels within 1 where both agree on the band).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso` passes here on lavapipe with the GPU tests run, every
+earlier GPU parity test unchanged; `cargo clippy -p euc_iso --all-targets -- -D warnings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The instance layout changed (144 to 160 bytes) and the iso pipeline's PSO with it;
+`passes.wgsl` gained entry points and the shade pass's ramp record grew, so the shade PSO
+changed too. No material or renderer shader changed. The ground pass costs what the CPU's
+callback costs, once a pixel: it is for a game that colours its ground in code; ground from an
+image sampled on the GPU is a follow-up.
+
+**Built (review).** As above, in `euc_iso` only: `gpu/instances.rs`, `gpu/iso.wgsl` and
+`gpu/mod.rs` (the side paint as a tenth vertex attribute, the flags word, `read_texels` returning
+the flags, `IsoGpuFrame::depth_range`), new `gpu/ground.rs` and `gpu/ground.wgsl`
+(`GroundPaints`, `IsoGpu::draw_over_ground`, `IsoGpu::repaint_animated`, `GROUND_SHADER`),
+`gpu/passes.rs` and `gpu/passes.wgsl` (`IsoGpuPasses::shadows_with`, `IsoGpuPasses::light_pass`,
+the grain in `fs_shade`), `passes.rs` (`caster_projection`, the casters' framing shared by the
+CPU's `SunView` and the GPU), `shade.rs` (`Grain::noise_key`, crate-private). Tests as listed, in
+`gpu/round3_tests.rs`, plus `gpu_grain_key_is_the_noise_key` (no adapter needed). No other crate,
+no setting, no dependency; `layers.ron` untouched.
+
+Measured on lavapipe (llvmpipe, Mesa 25.2): side paint, 1 pixel of 15,360 differs (a horizontal
+normal on a sphere's outline, as both sides' rule allows), depth within 2.4e-6 m; ground at two
+heights and three repaint steps, no pixel differs; shadow receivers (all, ground, a paint) and
+the keeping and replacing passes, no mark differs; grain at three yaws, no colour differs; lights
+in daylight, at night and in three bands, no channel differs. Every earlier GPU test is unchanged
+(30 GPU tests pass here).
+
+Choices, and why:
+- **The game's ground colour stays on the CPU.** `draw_ground` takes a Rust closure, which a
+  shader cannot run; `GroundPaints` asks it once a pixel and keeps the plane's depth beside the
+  answer, so the GPU writes the CPU's bits and the ground matches exactly. A GPU-sampled
+  `GroundImage` would save the callback's cost; it is left for when a game asks (Still open).
+- **Repaint by an equal depth test.** The GPU frame cannot tell the CPU which pixels show
+  ground without a readback, so `repaint_animated` redraws every animated pixel of the
+  `GroundPaints` with an Equal depth test and no write: only where the ground is still on top
+  does it land, which is the CPU's rule for the top layer. The frame keeps the depth range it was
+  drawn with for this.
+- **Keeping marks without reading them.** The shadow pass writes the mark through the light
+  target's red mask and discards where a keeping pass leaves a texel alone, so it never reads
+  the target it writes.
+- **The lights pass reads a copy of the colour.** A blend cannot multiply by more than 1, and
+  lights may be brighter than white, so the pass copies the colour aside and writes the product,
+  rounded as the CPU rounds.
+- **64-bit hashing on 32-bit words.** The grain's lattice hash is `mix64` on pairs of `u32`s, so
+  every GPU hashes the same lattice the CPU does; `gpu_grain_key_is_the_noise_key` pins the key
+  against `Noise::value2` at lattice points.
+- **Storage buffers.** One per pipeline (the palette, the receiver codes, the lights), far under
+  D3D12's 16 per stage.
+
+Provisional on: ISO-07a to ISO-07e (review), whose GPU frame, passes and tolerances these extend.
+
+Still open:
+- `IsoFrame::shade_with`'s per-call offset is a Rust closure and stays CPU only; a GPU frame
+  takes only the ramps' own grain.
+- `light_rgba` (a picture without depth) has no GPU pass.
+- Ground from a `GroundImage` sampled on the GPU, so the callback's cost (once a pixel, about
+  130k calls at 480 × 270) is not paid each `GroundPaints::new`.
+- The layers, the fall-through, cut-away and x-ray (ISO-23) and the chunk cache's options
+  (ISO-24).
+
+Person check:
+- **PSOs changed.** The iso pipeline's vertex layout (144 to 160 bytes an instance, a tenth
+  attribute) and the shade pass's ramp record (17 to 23 words) changed, so `iso.gpu.prims` and
+  `iso.gpu.shade` are new PSOs; `iso.gpu.shadow_with`, `iso.gpu.lights`, `iso.gpu.ground` and
+  `iso.gpu.ground.repaint` are added. No material, no renderer shader and no material hash
+  changed.
+- The surface target's fourth word now carries the texel's flags above bit 0. A reader outside
+  this crate that tested it for exactly 1 would see drawn ground as something else; none does in
+  this repository.
 
 ## From the third round of feedback (ISO-14 to ISO-19)
 
@@ -1296,6 +1462,53 @@ compose, repaint, the game's own reveal, shade and copy out) fell from 12.5 to 2
 **Built (review).** As above. Tests as listed.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5 and B6 and the commands outside ci in `ci-logs/done-sweep/extra-b21.log` (exit 0, clean); record `reviews/done-sweep/ISO-22.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
+
+## The rest of ISO-13's outline (ISO-23 and ISO-24)
+
+ISO-13's outline asked for every feature of ISO-08 to ISO-11 and ISO-14 to ISO-19 on the GPU.
+ISO-13 took those a frame of one layer can show; these two take the rest.
+
+### ISO-23 Layers, the fall-through, cut-away and x-ray on the GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | ISO-13, ISO-08, ISO-11, ISO-19 | todo |
+
+**Scope.** An `IsoGpuFrame` that keeps, beside its top surface, the under layer of ISO-08 and
+the ground layer of ISO-19. The anchor goes into a target of its own (two `f32`s of bits, so
+`same_object` compares exactly), and the under layer is drawn by a second, peeling pass of the
+same instances that discards the top's own fragment and every fragment of the top's anchored
+object, so the nearest of the rest wins as the CPU's order-independent `insert` rule gives; the
+ground pass of ISO-13 writes the ground layer too. Then `reveal_anchors` (the Bayer dither on
+the mask's sight of each anchor, one layer falling through, then the ground), the anchor-aware
+`draw_explore_mask`, `cut_away` (inside the ellipse, nearer than the depth and higher than
+`above`, on the dither at `iso.cut_away_density`) and `xray` (the given primitives drawn into a
+scratch frame, coloured on the dither where the frame is nearer by more than the slack) as
+full-screen passes that choose between the layers. ISO-13's shadow receivers then mark every
+layer. Tests: per pixel against the CPU on ISO-08's, ISO-11's and ISO-19's scenes, within
+ISO-07a's and ISO-07d's tolerances, skipping without an adapter; a frame without layers draws
+as before. Watch the storage buffers per stage (the mask's cells are one).
+
+**Spec.** The iso module spec's design and Implementation status; ISO-08, ISO-11, ISO-13 and
+ISO-19 above.
+
+### ISO-24 Flutter, decals, baked ground and baked shadows in `GpuChunkCache`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | ISO-23, ISO-09, ISO-16 | todo |
+
+**Scope.** `GpuChunkCache` follows `ChunkCache` on the rest of its options: swaying draws baked
+apart and composed moved by `sway_offset` at the flutter step (`iso.flutter_fps`), decals
+painted into the baked rasters in both layers and kept for chunks baked later, the ground pass
+baked with each chunk with its animated texels repainted, the under and ground layers baked and
+composed (ISO-23), and shadows baked with each chunk from its own and its neighbours' casters
+within `shadow_reach`, with `invalidate` dropping the chunks a shadow reaches. Tests: a composed
+GPU frame against the CPU cache's and against a full GPU redraw at several views and flutter
+steps, as ISO-07e's tests do, skipping without an adapter; eviction stays under the budget with
+the larger baked texel.
+
+**Spec.** ISO-06, ISO-07e, ISO-09, ISO-10, ISO-16 and ISO-23 above.
 
 ## Module rules for implementers
 

@@ -18,6 +18,8 @@
 
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::hash::Hash;
+use std::sync::{Arc, OnceLock};
 
 use euc_kernel::{JobDesc, JobSystem, TaskPriority};
 use euc_memory::MemTag;
@@ -90,7 +92,7 @@ impl InsertionPoint {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PassKind {
     Raster,
     /// `async_ok` lets a later scheduler move the pass to the async compute queue. On `wgpu`
@@ -321,7 +323,7 @@ impl Usage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ResourceKind {
     Texture(GraphTextureDesc),
     /// An imported texture: the description lives with the RHI texture.
@@ -373,7 +375,7 @@ impl Resource {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Access {
     resource: u32,
     version: u32,
@@ -425,7 +427,9 @@ struct PassInfo {
 /// Builds one frame's graph.
 pub struct RenderGraph {
     resources: Vec<Resource>,
-    names: HashMap<(Option<usize>, String), u32>,
+    /// Resource ids by name: the graph's own scope first, then one per view, so a lookup by
+    /// `&str` allocates nothing.
+    names: Vec<HashMap<String, u32>>,
     passes: Vec<PassDecl>,
     views: Vec<ViewId>,
     current_view: Option<usize>,
@@ -442,7 +446,7 @@ impl RenderGraph {
     pub fn new() -> Self {
         Self {
             resources: Vec::new(),
-            names: HashMap::new(),
+            names: Vec::new(),
             passes: Vec::new(),
             views: Vec::new(),
             current_view: None,
@@ -477,7 +481,7 @@ impl RenderGraph {
 
     fn add_resource(&mut self, name: &str, kind: ResourceKind, origin: Origin) -> u32 {
         let view = self.current_view;
-        if let Some(existing) = self.names.get(&(view, name.to_string())) {
+        if let Some(existing) = self.scope(view).and_then(|names| names.get(name)) {
             let existing = *existing;
             let same = self.resources[existing as usize].kind == kind
                 && matches!(
@@ -501,8 +505,17 @@ impl RenderGraph {
             version: 0,
             export: None,
         });
-        self.names.insert((view, name.to_string()), id);
+        let scope = view.map_or(0, |v| v + 1);
+        if self.names.len() <= scope {
+            self.names.resize_with(scope + 1, HashMap::new);
+        }
+        self.names[scope].insert(name.to_string(), id);
         id
+    }
+
+    /// The names declared in `view`'s scope, or the graph's own for `None`.
+    fn scope(&self, view: Option<usize>) -> Option<&HashMap<String, u32>> {
+        self.names.get(view.map_or(0, |v| v + 1))
     }
 
     /// A transient texture, live only while passes use it. Creating the same name twice with the
@@ -634,9 +647,9 @@ impl RenderGraph {
     }
 
     fn lookup(&self, name: &str) -> Option<u32> {
-        self.names
-            .get(&(self.current_view, name.to_string()))
-            .or_else(|| self.names.get(&(None, name.to_string())))
+        self.scope(self.current_view)
+            .and_then(|names| names.get(name))
+            .or_else(|| self.scope(None).and_then(|names| names.get(name)))
             .copied()
     }
 
@@ -680,11 +693,31 @@ impl RenderGraph {
     }
 
     /// Runs every setup, orders, culls, aliases and places barriers. Pure CPU work.
-    pub fn compile(mut self, options: &CompileOptions) -> Result<CompiledGraph, RenderError> {
+    pub fn compile(self, options: &CompileOptions) -> Result<CompiledGraph, RenderError> {
+        self.compile_with(options, None)
+    }
+
+    /// As [`Self::compile`], reusing `cache`'s schedule when this graph's topology is the one
+    /// it holds (REND-11). The setups run either way: they make this frame's executors.
+    pub fn compile_cached(
+        self,
+        options: &CompileOptions,
+        cache: &mut GraphCache,
+    ) -> Result<CompiledGraph, RenderError> {
+        self.compile_with(options, Some(cache))
+    }
+
+    fn compile_with(
+        mut self,
+        options: &CompileOptions,
+        cache: Option<&mut GraphCache>,
+    ) -> Result<CompiledGraph, RenderError> {
         let mut decl_order: Vec<usize> = (0..self.passes.len()).collect();
-        decl_order.sort_by_key(|&i| {
+        // The index breaks ties, so the order is total and an unstable sort gives the stable
+        // one's result without its buffer.
+        decl_order.sort_unstable_by_key(|&i| {
             let pass = &self.passes[i];
-            (pass.point, pass.view.map_or(0, |v| v + 1), pass.order)
+            (pass.point, pass.view.map_or(0, |v| v + 1), pass.order, i)
         });
         let mut infos: Vec<PassInfo> = (0..self.passes.len())
             .map(|_| PassInfo::default())
@@ -696,7 +729,8 @@ impl RenderGraph {
             let view = self.passes[index].view;
             let previous_view = self.current_view;
             self.current_view = view;
-            let pass_name = self.passes[index].name.clone();
+            // The name is lent to the builder for the setup and put back after.
+            let pass_name = std::mem::take(&mut self.passes[index].name);
             let mut info = PassInfo::default();
             let executor = {
                 let mut builder = PassBuilder {
@@ -706,6 +740,7 @@ impl RenderGraph {
                 };
                 setup(&mut builder)
             };
+            self.passes[index].name = pass_name;
             info.executor = Some(executor);
             infos[index] = info;
             self.current_view = previous_view;
@@ -715,12 +750,80 @@ impl RenderGraph {
         if options.validate && !errors.is_empty() {
             return Err(RenderError::GraphInvalid(errors.join("; ")));
         }
+        // A graph with declaration errors is never cached.
+        let cache = cache.filter(|_| errors.is_empty());
+        let origins: Vec<Origin> = self.resources.iter().map(|r| r.origin).collect();
+        let Some(cache) = cache else {
+            let schedule = Arc::new(self.schedule(&decl_order, &infos, options)?);
+            return Ok(CompiledGraph::assemble(schedule, origins, infos, false));
+        };
+        cache.key.clear();
+        self.write_key(&infos, options, &mut cache.key);
+        if let Some((key, schedule)) = &cache.kept
+            && *key == cache.key
+        {
+            cache.stats.hits += 1;
+            let schedule = Arc::clone(schedule);
+            return Ok(CompiledGraph::assemble(schedule, origins, infos, true));
+        }
+        let schedule = Arc::new(self.schedule(&decl_order, &infos, options)?);
+        cache.stats.misses += 1;
+        let mut key = std::mem::take(&mut cache.key);
+        if let Some((old, _)) = cache.kept.take() {
+            cache.key = old;
+        }
+        key.shrink_to_fit();
+        cache.kept = Some((key, Arc::clone(&schedule)));
+        Ok(CompiledGraph::assemble(schedule, origins, infos, false))
+    }
 
+    /// Everything [`Self::schedule`] reads, as exact bytes: two graphs with the same key compile
+    /// to the same schedule. Imported handles are left out; they are each frame's.
+    fn write_key(&self, infos: &[PassInfo], options: &CompileOptions, key: &mut Vec<u8>) {
+        let mut w = KeyWriter(key);
+        (
+            options.alias_transients,
+            options.validate,
+            options.transient_budget_bytes,
+        )
+            .hash(&mut w);
+        self.views.hash(&mut w);
+        self.resources.len().hash(&mut w);
+        for r in &self.resources {
+            (&r.name, r.view, r.kind, r.version, r.export).hash(&mut w);
+            match r.origin {
+                Origin::Transient => 0u8.hash(&mut w),
+                Origin::ImportedTexture { texture, state } => {
+                    (1u8, texture.is_some(), state).hash(&mut w)
+                }
+                Origin::ImportedBuffer { access, .. } => (2u8, access).hash(&mut w),
+                Origin::History { view, previous } => (3u8, view, previous).hash(&mut w),
+            }
+        }
+        self.passes.len().hash(&mut w);
+        for (decl, info) in self.passes.iter().zip(infos) {
+            (&decl.name, decl.point, decl.kind, decl.view, decl.order).hash(&mut w);
+            (info.side_effect, info.cost_us.to_bits(), &info.accesses).hash(&mut w);
+            info.color.len().hash(&mut w);
+            for c in &info.color {
+                (c.slot, c.texture).hash(&mut w);
+            }
+            info.depth.map(|d| (d.texture, d.read_only)).hash(&mut w);
+        }
+    }
+
+    /// Order, culling, lifetimes, aliasing and barriers from the declarations.
+    fn schedule(
+        &self,
+        decl_order: &[usize],
+        infos: &[PassInfo],
+        options: &CompileOptions,
+    ) -> Result<Schedule, RenderError> {
         // Dependency edges: read-after-write, write-after-read, write-after-write.
         let mut producer: HashMap<(u32, u32), usize> = HashMap::new();
         let mut readers: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
         let mut edges: HashSet<(usize, usize)> = HashSet::new();
-        for &pass in &decl_order {
+        for &pass in decl_order {
             for access in &infos[pass].accesses {
                 let key = (access.resource, access.version);
                 if access.usage.is_write() {
@@ -760,7 +863,7 @@ impl RenderGraph {
             outgoing[a].push(b);
         }
         let mut ready: BinaryHeap<std::cmp::Reverse<(usize, usize)>> = BinaryHeap::new();
-        for &pass in &decl_order {
+        for &pass in decl_order {
             if indegree[pass] == 0 {
                 ready.push(std::cmp::Reverse((rank[&pass], pass)));
             }
@@ -1086,31 +1189,23 @@ impl RenderGraph {
             .collect();
         let mut sorted_edges: Vec<(usize, usize)> = edges.into_iter().collect();
         sorted_edges.sort_unstable();
-        let mut executors = Vec::with_capacity(executed.len());
-        let mut attachments = Vec::with_capacity(executed.len());
-        for &pass in &executed {
-            let info = &mut infos[pass];
-            executors.push(info.executor.take());
-            attachments.push((info.color.clone(), info.depth));
-        }
-        Ok(CompiledGraph {
+        Ok(Schedule {
             passes,
             executed,
             names: self.passes.iter().map(|p| p.name.clone()).collect(),
             pass_views: self.passes.iter().map(|p| p.view).collect(),
-            views: self.views,
+            views: self.views.clone(),
             resources,
             slots,
             barriers,
             final_barriers,
             edges: sorted_edges,
-            executors,
-            attachments,
             report: AliasReport {
                 transient_bytes,
                 allocated_bytes,
                 slots: Vec::new(),
             },
+            json: OnceLock::new(),
         }
         .with_report())
     }
@@ -1441,8 +1536,10 @@ impl Default for CompileOptions {
     }
 }
 
-/// A compiled graph, ready to run.
-pub struct CompiledGraph {
+/// What compiling works out from a graph's declarations alone: the same for every frame with
+/// the same topology, so a [`GraphCache`] keeps it (REND-11).
+#[derive(Clone)]
+struct Schedule {
     passes: Vec<CompiledPass>,
     executed: Vec<usize>,
     names: Vec<String>,
@@ -1453,12 +1550,12 @@ pub struct CompiledGraph {
     barriers: Vec<Vec<GraphBarrier>>,
     final_barriers: Vec<GraphBarrier>,
     edges: Vec<(usize, usize)>,
-    executors: Vec<Option<PassExecutor>>,
-    attachments: Vec<(Vec<ColorTargetDecl>, Option<DepthTargetDecl>)>,
     report: AliasReport,
+    /// [`CompiledGraph::to_json`]'s body, after the frame number, made once.
+    json: OnceLock<String>,
 }
 
-impl CompiledGraph {
+impl Schedule {
     fn with_report(mut self) -> Self {
         self.report.slots = self
             .slots
@@ -1472,24 +1569,113 @@ impl CompiledGraph {
             .collect();
         self
     }
+}
+
+/// Compiled schedules kept across frames, keyed by the graph's topology (REND-11). It holds
+/// the last topology compiled: a graph with the same declarations reuses its schedule, and
+/// any other compiles cold and takes its place.
+#[derive(Default)]
+pub struct GraphCache {
+    kept: Option<(Vec<u8>, Arc<Schedule>)>,
+    /// This compile's key, written in place.
+    key: Vec<u8>,
+    stats: GraphCacheStats,
+}
+
+/// What a [`GraphCache`] has done since it was made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GraphCacheStats {
+    /// Compiles that reused the kept schedule.
+    pub hits: u64,
+    /// Compiles that worked a schedule out and kept it.
+    pub misses: u64,
+}
+
+impl GraphCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn stats(&self) -> GraphCacheStats {
+        self.stats
+    }
+
+    /// Drops the kept schedule; the next compile is cold.
+    pub fn clear(&mut self) {
+        self.kept = None;
+    }
+}
+
+/// Writes what is hashed as bytes, so a key compares exactly rather than by a hash.
+struct KeyWriter<'a>(&'a mut Vec<u8>);
+
+impl std::hash::Hasher for KeyWriter<'_> {
+    fn finish(&self) -> u64 {
+        0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+}
+
+/// A compiled graph, ready to run: a schedule, shared with the cache on a hit, and this
+/// frame's executors, attachments and resource origins (the imported handles).
+pub struct CompiledGraph {
+    schedule: Arc<Schedule>,
+    origins: Vec<Origin>,
+    executors: Vec<Option<PassExecutor>>,
+    attachments: Vec<(Vec<ColorTargetDecl>, Option<DepthTargetDecl>)>,
+    cache_hit: bool,
+}
+
+impl CompiledGraph {
+    fn assemble(
+        schedule: Arc<Schedule>,
+        origins: Vec<Origin>,
+        mut infos: Vec<PassInfo>,
+        cache_hit: bool,
+    ) -> Self {
+        let mut executors = Vec::with_capacity(schedule.executed.len());
+        let mut attachments = Vec::with_capacity(schedule.executed.len());
+        for &pass in &schedule.executed {
+            let info = &mut infos[pass];
+            executors.push(info.executor.take());
+            attachments.push((std::mem::take(&mut info.color), info.depth));
+        }
+        Self {
+            schedule,
+            origins,
+            executors,
+            attachments,
+            cache_hit,
+        }
+    }
+
+    /// Whether this graph's schedule came from a [`GraphCache`].
+    pub fn cache_hit(&self) -> bool {
+        self.cache_hit
+    }
 
     /// Every declared pass in declaration order (insertion point, view, registration), culled
     /// ones included.
     pub fn passes(&self) -> &[CompiledPass] {
-        &self.passes
+        &self.schedule.passes
     }
 
     /// Names of the passes that run, in execution order.
     pub fn execution_order(&self) -> Vec<&str> {
-        self.executed
+        self.schedule
+            .executed
             .iter()
-            .map(|&i| self.names[i].as_str())
+            .map(|&i| self.schedule.names[i].as_str())
             .collect()
     }
 
     /// Names of culled passes.
     pub fn culled(&self) -> Vec<&str> {
-        self.passes
+        self.schedule
+            .passes
             .iter()
             .filter(|p| p.culled)
             .map(|p| p.name.as_str())
@@ -1497,63 +1683,82 @@ impl CompiledGraph {
     }
 
     pub fn resources(&self) -> &[CompiledResource] {
-        &self.resources
+        &self.schedule.resources
     }
 
     pub fn resource_name(&self, id: u32) -> &str {
-        self.resources
+        self.schedule
+            .resources
             .get(id as usize)
             .map_or("?", |r| r.name.as_str())
     }
 
     pub fn alias_report(&self) -> &AliasReport {
-        &self.report
+        &self.schedule.report
     }
 
     pub fn physical_slots(&self) -> &[PhysicalSlot] {
-        &self.slots
+        &self.schedule.slots
     }
 
     /// The barriers issued before the pass at `position` in execution order.
     pub fn barriers(&self, position: usize) -> &[GraphBarrier] {
-        self.barriers.get(position).map_or(&[], Vec::as_slice)
+        self.schedule
+            .barriers
+            .get(position)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The barriers before the named pass (first match).
     pub fn barriers_for(&self, pass: &str) -> &[GraphBarrier] {
-        self.executed
+        self.schedule
+            .executed
             .iter()
-            .position(|&i| self.names[i] == pass)
+            .position(|&i| self.schedule.names[i] == pass)
             .map_or(&[], |p| self.barriers(p))
     }
 
     /// Transitions to exported states after the last pass.
     pub fn final_barriers(&self) -> &[GraphBarrier] {
-        &self.final_barriers
+        &self.schedule.final_barriers
     }
 
     /// Dependency edges as pass-name pairs.
     pub fn edges(&self) -> Vec<(&str, &str)> {
-        self.edges
+        self.schedule
+            .edges
             .iter()
-            .map(|&(a, b)| (self.names[a].as_str(), self.names[b].as_str()))
+            .map(|&(a, b)| {
+                (
+                    self.schedule.names[a].as_str(),
+                    self.schedule.names[b].as_str(),
+                )
+            })
             .collect()
     }
 
     /// Barrier count over the frame.
     pub fn barrier_count(&self) -> usize {
-        self.barriers.iter().map(Vec::len).sum::<usize>() + self.final_barriers.len()
+        self.schedule.barriers.iter().map(Vec::len).sum::<usize>()
+            + self.schedule.final_barriers.len()
     }
 
     /// The render graph dump: passes, resources and barriers as JSON.
     pub fn to_json(&self, frame: u64) -> String {
+        // The body depends on the schedule alone, so a cached schedule makes it once.
+        let body = self.schedule.json.get_or_init(|| self.json_body());
+        format!("{{\"frame\":{frame},{body}")
+    }
+
+    /// The dump after its frame number.
+    fn json_body(&self) -> String {
         let q = euc_rhi::json_quote;
-        let mut out = format!("{{\"frame\":{frame},\"passes\":[");
-        for (i, pass) in self.passes.iter().enumerate() {
+        let mut out = String::from("\"passes\":[");
+        for (i, pass) in self.schedule.passes.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
-            let position = self.executed.iter().position(|&e| e == pass.index);
+            let position = self.schedule.executed.iter().position(|&e| e == pass.index);
             let names = |list: &[(u32, u32)]| {
                 list.iter()
                     .map(|(r, v)| q(&format!("{}@v{v}", self.resource_name(*r))))
@@ -1583,14 +1788,14 @@ impl CompiledGraph {
             );
         }
         out.push_str("],\"resources\":[");
-        for (i, resource) in self.resources.iter().enumerate() {
+        for (i, resource) in self.schedule.resources.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
             let aliased: Vec<String> = resource
                 .slot
                 .map(|s| {
-                    self.slots[s]
+                    self.schedule.slots[s]
                         .members
                         .iter()
                         .filter(|m| **m as usize != i)
@@ -1624,7 +1829,7 @@ impl CompiledGraph {
         let _ = write!(
             out,
             "],\"transient_bytes\":{},\"allocated_bytes\":{}}}",
-            self.report.transient_bytes, self.report.allocated_bytes
+            self.schedule.report.transient_bytes, self.schedule.report.allocated_bytes
         );
         out
     }
@@ -1767,7 +1972,7 @@ impl CompiledGraph {
 
     /// Where each command list starts: about `max_lists` even runs of consecutive passes.
     pub fn list_starts(&self, max_lists: usize) -> Vec<usize> {
-        let n = self.executed.len();
+        let n = self.schedule.executed.len();
         let lists = max_lists.clamp(1, n.max(1));
         let mut starts: Vec<usize> = (0..lists).map(|k| k * n / lists).collect();
         starts.dedup();
@@ -1777,14 +1982,17 @@ impl CompiledGraph {
     /// A split barrier whose halves land in different command lists becomes one full barrier
     /// where its end half was: an encoder cannot end a split another began.
     fn close_splits_across(&mut self, starts: &[usize]) {
+        // A shared schedule is copied before it changes; the copy's dump is made again.
+        let schedule = Arc::make_mut(&mut self.schedule);
+        schedule.json = OnceLock::new();
         let list_of = |position: usize| starts.partition_point(|&s| s <= position);
         let mut begun: HashMap<u32, usize> = HashMap::new();
-        let n = self.barriers.len();
+        let n = schedule.barriers.len();
         for position in 0..=n {
             let barriers = if position < n {
-                &mut self.barriers[position]
+                &mut schedule.barriers[position]
             } else {
-                &mut self.final_barriers
+                &mut schedule.final_barriers
             };
             let list = if position < n {
                 list_of(position)
@@ -1815,7 +2023,7 @@ impl CompiledGraph {
                 }
             }
             for (resource, at) in crossed {
-                self.barriers[at].retain(|b| {
+                schedule.barriers[at].retain(|b| {
                     !matches!(*b, GraphBarrier::Texture { resource: r, split: SplitPhase::Begin, .. } if r == resource)
                 });
             }
@@ -1829,15 +2037,16 @@ impl CompiledGraph {
         frame: &FrameContext,
     ) -> Result<ResolvedResources, RenderError> {
         let mut resolved = ResolvedResources::default();
-        let mut slot_textures = Vec::with_capacity(self.slots.len());
-        for slot in &self.slots {
+        let mut slot_textures = Vec::with_capacity(self.schedule.slots.len());
+        for slot in &self.schedule.slots {
             slot_textures.push(pool.acquire_texture(device, &slot.desc, slot.usage)?);
         }
-        for (id, resource) in self.resources.iter().enumerate() {
+        for (id, resource) in self.schedule.resources.iter().enumerate() {
             if resource.lifetime.is_none() && resource.export.is_none() {
                 continue;
             }
-            match resource.origin {
+            // This frame's origin: the cached schedule's records the frame that filled it.
+            match self.origins[id] {
                 Origin::Transient => {
                     if resource.is_texture {
                         let texture = match resource.slot {
@@ -1905,25 +2114,30 @@ impl CompiledGraph {
         resolved: &ResolvedResources,
         frame: &'f FrameContext,
     ) -> Vec<RecordItem<'f>> {
-        let executed = std::mem::take(&mut self.executed);
-        let items = executed
+        let schedule = Arc::clone(&self.schedule);
+        schedule
+            .executed
             .iter()
             .enumerate()
             .map(|(position, &pass)| {
-                let view_id = self.pass_views[pass].map(|v| self.views[v]);
+                let view_id = schedule.pass_views[pass].map(|v| schedule.views[v]);
                 let (color, depth) = self.attachments[position].clone();
                 let viewport = color
                     .iter()
                     .map(|c| c.texture.id)
                     .chain(depth.map(|d| d.texture.id))
-                    .find_map(|id| self.resources[id as usize].desc.and_then(|d| d.viewport));
+                    .find_map(|id| {
+                        schedule.resources[id as usize]
+                            .desc
+                            .and_then(|d| d.viewport)
+                    });
                 RecordItem {
                     viewport,
-                    barriers: self.barriers[position]
+                    barriers: schedule.barriers[position]
                         .iter()
                         .filter_map(|b| to_rhi(b, resolved))
                         .collect(),
-                    name: self.names[pass].clone(),
+                    name: schedule.names[pass].clone(),
                     view: view_id.and_then(|id| frame.views.iter().find(|v| v.id == id)),
                     view_buffer: view_id.and_then(|id| frame.view_buffer(id)),
                     color,
@@ -1931,13 +2145,12 @@ impl CompiledGraph {
                     executor: self.executors[position].take(),
                 }
             })
-            .collect();
-        self.executed = executed;
-        items
+            .collect()
     }
 
     fn final_rhi_barriers(&self, resolved: &ResolvedResources) -> Vec<Barrier> {
-        self.final_barriers
+        self.schedule
+            .final_barriers
             .iter()
             .filter_map(|b| to_rhi(b, resolved))
             .collect()
@@ -1951,7 +2164,7 @@ impl CompiledGraph {
         recorded: Vec<Vec<String>>,
     ) -> ExecutedGraph {
         let mut exported = HashMap::new();
-        for (id, resource) in self.resources.iter().enumerate() {
+        for (id, resource) in self.schedule.resources.iter().enumerate() {
             if resource.export.is_some()
                 && let Some(texture) = resolved.textures.get(&(id as u32))
             {
@@ -2858,7 +3071,7 @@ mod tests {
         let compiled = graph.compile(&options()).unwrap();
         assert_eq!(compiled.execution_order(), ["clear", "load", "read"]);
         let slot = compiled
-            .slots
+            .physical_slots()
             .iter()
             .find(|s| s.desc.format == Format::Rgba8UnormSrgb)
             .unwrap();

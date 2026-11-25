@@ -30,15 +30,32 @@ struct Params {
     misc: vec4<f32>,
     // the outline and rim colours as RGBA8 (red in the low byte), 0, 0
     edge: vec4<u32>,
+    // the shadow receivers (0 all, 1 ground, 2 paints), 1 to keep marks, the paint count, 0
+    receive: vec4<u32>,
+    // the lights' ambient colour, 0
+    ambient: vec4<f32>,
+    // the point light count, the bands, 0, 0
+    lights: vec4<u32>,
 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var surface: texture_2d<u32>;
 @group(0) @binding(2) var sun_surface: texture_2d<u32>;
 @group(0) @binding(3) var light_tex: texture_2d<f32>;
-// Per ramp 17 words: the step count, then up to 16 steps as RGBA8.
+// Per ramp 23 words: the step count, up to 16 steps as RGBA8, then the grain: 1 when the ramp
+// has one, the cell's sides and the strength as f32 bits, and the noise key's low and high words.
 @group(0) @binding(4) var<storage, read> ramps: array<u32>;
+// The paint codes a shadow pass marks (ShadowReceivers::Paints).
+@group(0) @binding(5) var<storage, read> receivers: array<u32>;
+// Per point light 8 f32s: the position, the radius, the inner share and the colour.
+@group(0) @binding(6) var<storage, read> point_lights: array<f32>;
+// The colour the light pass multiplies, copied aside.
+@group(0) @binding(7) var color_src: texture_2d<f32>;
 
-const RAMP_WORDS: u32 = 17u;
+const RAMP_WORDS: u32 = 23u;
+const GRAIN: u32 = 17u;
+const DRAWN: u32 = 1u;
+// Texel::GROUND, in the surface's fourth word above bit 8.
+const GROUND: u32 = 0x200u;
 const FLAG_DITHER: u32 = 1u;
 const RAMP_PAINT: u32 = 2u;
 
@@ -93,6 +110,14 @@ fn fs_shadow(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (s.w == 0u || p.sun_size.x == 0u) {
         return vec4<f32>(0.0);
     }
+    return vec4<f32>(select(0.0, 1.0, blocked(q, s)), 0.0, 0.0, 0.0);
+}
+
+// Whether the sun view has a caster nearer the sun than the drawn pixel q (SunView::blocks).
+fn blocked(q: vec2<i32>, s: vec4<u32>) -> bool {
+    if (p.sun_size.x == 0u) {
+        return false;
+    }
     let w = world_at(q, s);
     let cy = p.sun_basis.x;
     let sn = p.sun_basis.y;
@@ -101,12 +126,55 @@ fn fs_shadow(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let sx = floor(p.sun_view.y + u * p.sun_view.x);
     let sy = floor(p.sun_view.z + (v * p.sun_basis.w - w.z * p.sun_basis.z) * p.sun_view.x);
     if (sx < 0.0 || sy < 0.0 || sx >= f32(p.sun_size.x) || sy >= f32(p.sun_size.y)) {
-        return vec4<f32>(0.0);
+        return false;
     }
     let b = textureLoad(sun_surface, vec2<i32>(i32(sx), i32(sy)), 0);
     let sun_depth = v * p.sun_basis.z + w.z * p.sun_basis.w;
-    let shadowed = b.w != 0u && depth_bits(b) > sun_depth + p.sun_view.w;
-    return vec4<f32>(select(0.0, 1.0, shadowed), 0.0, 0.0, 0.0);
+    return b.w != 0u && depth_bits(b) > sun_depth + p.sun_view.w;
+}
+
+// --- Shadows on chosen receivers (IsoFrame::shadows_with, ISO-13 from ISO-15) ---
+
+// ShadowReceivers::receives for a drawn texel.
+fn receives(s: vec4<u32>) -> bool {
+    switch p.receive.x {
+        case 0u: {
+            return true;
+        }
+        case 1u: {
+            return (s.w & GROUND) != 0u;
+        }
+        default: {
+            for (var i = 0u; i < p.receive.z; i++) {
+                if (receivers[i] == s.z) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+}
+
+@fragment
+fn fs_shadow_with(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let q = pixel(pos);
+    let s = textureLoad(surface, q, 0);
+    let keep = p.receive.y != 0u;
+    if ((s.w & DRAWN) == 0u) {
+        discard;
+    }
+    if (receives(s)) {
+        let b = blocked(q, s);
+        // Keeping, a mark already there stays and the pass only adds.
+        if (keep && !b) {
+            discard;
+        }
+        return vec4<f32>(select(0.0, 1.0, b), 0.0, 0.0, 0.0);
+    }
+    if (keep) {
+        discard;
+    }
+    return vec4<f32>(0.0);
 }
 
 // --- Ambient occlusion (IsoFrame::ambient_occlusion) ---
@@ -180,6 +248,14 @@ fn fs_shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     level = level * (1.0 - occlusion / 255.0);
     let base = id * RAMP_WORDS;
     let n = ramps[base];
+    if (ramps[base + GRAIN] != 0u) {
+        let steps = grain_offset(base + GRAIN, world_at(q, s), normal_of(s));
+        let span = f32(max(n, 2u) - 1u);
+        // A non-finite offset moves nothing, as on the CPU.
+        if (steps - steps == 0.0) {
+            level = level + steps / span;
+        }
+    }
     let f = clamp(level, 0.0, 1.0) * f32(n - 1u);
     let lo = floor(f);
     var step = 0u;
@@ -190,6 +266,152 @@ fn fs_shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         step = u32(floor(f + 0.5));
     }
     return unpack4x8unorm(ramps[base + 1u + min(step, n - 1u)]);
+}
+
+// --- Grain (Grain::offset, ISO-13 from ISO-18) ---
+//
+// euc_math::Noise::value2 over 64-bit hashes, here as pairs of u32s (low, high): WGSL has no
+// u64. The hash is exact; the blend is float, as on the CPU.
+
+// a * b as 64 bits.
+fn mul32(a: u32, b: u32) -> vec2<u32> {
+    let a0 = a & 0xffffu;
+    let a1 = a >> 16u;
+    let b0 = b & 0xffffu;
+    let b1 = b >> 16u;
+    let p00 = a0 * b0;
+    let p01 = a0 * b1;
+    let p10 = a1 * b0;
+    let p11 = a1 * b1;
+    let mid = (p00 >> 16u) + (p01 & 0xffffu) + (p10 & 0xffffu);
+    return vec2<u32>((p00 & 0xffffu) | (mid << 16u), p11 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u));
+}
+
+// a * b wrapping at 64 bits.
+fn mul64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+    let lo = mul32(a.x, b.x);
+    return vec2<u32>(lo.x, lo.y + a.x * b.y + a.y * b.x);
+}
+
+// a >> n for 0 < n < 32.
+fn shr64(a: vec2<u32>, n: u32) -> vec2<u32> {
+    return vec2<u32>((a.x >> n) | (a.y << (32u - n)), a.y >> n);
+}
+
+// euc_math::mix64 (SplitMix64's finaliser).
+fn mix64(z0: vec2<u32>) -> vec2<u32> {
+    var z = mul64(z0 ^ shr64(z0, 30u), vec2<u32>(0x1ce4e5b9u, 0xbf58476du));
+    z = mul64(z ^ shr64(z, 27u), vec2<u32>(0x133111ebu, 0x94d049bbu));
+    return z ^ shr64(z, 31u);
+}
+
+// Noise::hash2's value at a lattice point, in -1..1.
+fn lattice(key: vec2<u32>, x: i32, y: i32) -> f32 {
+    let hx = mul64(vec2<u32>(u32(x), 0u), vec2<u32>(0x7f4a7c15u, 0x9e3779b9u));
+    let hy = mul64(vec2<u32>(u32(y), 0u), vec2<u32>(0x27d4eb4fu, 0xc2b2ae3du));
+    let h = mix64(key ^ hx ^ hy);
+    // h >> 40, 24 bits.
+    return f32(h.y >> 8u) / 8388608.0 - 1.0;
+}
+
+fn fade(t: f32) -> f32 {
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    return a + (b - a) * t;
+}
+
+// Noise::value2.
+fn value2(key: vec2<u32>, q: vec2<f32>) -> f32 {
+    let f = floor(q);
+    let c = vec2<i32>(f);
+    let t = q - f;
+    let u = fade(t.x);
+    let v = fade(t.y);
+    let bottom = lerp(lattice(key, c.x, c.y), lattice(key, c.x + 1, c.y), u);
+    let top = lerp(lattice(key, c.x, c.y + 1), lattice(key, c.x + 1, c.y + 1), u);
+    return clamp(lerp(bottom, top, v), -1.0, 1.0);
+}
+
+// Vec3::normalize_or_zero.
+fn unit_or_zero(v: vec3<f32>) -> vec3<f32> {
+    let len = length(v);
+    if (len > 1.1920929e-7) {
+        return v / len;
+    }
+    return vec3<f32>(0.0);
+}
+
+// Grain::offset of the grain record at word g, at world point pt with normal n, in steps.
+fn grain_offset(g: u32, pt: vec3<f32>, n: vec3<f32>) -> f32 {
+    let cell = vec2<f32>(bitcast<f32>(ramps[g + 1u]), bitcast<f32>(ramps[g + 2u]));
+    let strength = bitcast<f32>(ramps[g + 3u]);
+    let key = vec2<u32>(ramps[g + 4u], ramps[g + 5u]);
+    // Along the face: z × n; up it: n × along.
+    var along = unit_or_zero(vec3<f32>(-n.y, n.x, 0.0));
+    if (all(along == vec3<f32>(0.0))) {
+        along = vec3<f32>(1.0, 0.0, 0.0);
+    }
+    var up = unit_or_zero(cross(n, along));
+    if (all(up == vec3<f32>(0.0))) {
+        up = vec3<f32>(0.0, 1.0, 0.0);
+    }
+    let q = vec2<f32>(dot(pt, along) / cell.x, dot(pt, up) / cell.y);
+    return value2(key, q) * strength;
+}
+
+// --- Darkness and pools of light (IsoFrame::light, ISO-13 from ISO-14) ---
+
+// PointLight::strength of light i at world point pt.
+fn strength(i: u32, pt: vec3<f32>) -> f32 {
+    let b = i * 8u;
+    let pos = vec3<f32>(point_lights[b], point_lights[b + 1u], point_lights[b + 2u]);
+    let radius = point_lights[b + 3u];
+    if (!(radius > 0.0)) {
+        return 0.0;
+    }
+    let d = length(pt - pos);
+    let inner = clamp(point_lights[b + 4u], 0.0, 1.0) * radius;
+    if (d <= inner) {
+        return 1.0;
+    }
+    let t = clamp((radius - d) / max(radius - inner, 1e-6), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// A colour byte times k, rounded half away from zero and clamped (light.rs `scale`).
+fn scaled(v: f32, k: f32) -> f32 {
+    let byte = floor(v * 255.0 + 0.5);
+    return clamp(floor(byte * k + 0.5), 0.0, 255.0) / 255.0;
+}
+
+@fragment
+fn fs_lights(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let q = pixel(pos);
+    let s = textureLoad(surface, q, 0);
+    if ((s.w & DRAWN) == 0u) {
+        discard;
+    }
+    let pt = world_at(q, s);
+    var m = p.ambient.xyz;
+    let bands = f32(p.lights.y);
+    for (var i = 0u; i < p.lights.x; i++) {
+        var k = strength(i, pt);
+        if (k <= 0.0) {
+            continue;
+        }
+        if (p.lights.y > 0u) {
+            let f = k * bands;
+            let lo = floor(f);
+            k = min((lo + select(0.0, 1.0, f - lo > bayer(q))) / bands, 1.0);
+        }
+        let b = i * 8u;
+        let c = vec3<f32>(point_lights[b + 5u], point_lights[b + 6u], point_lights[b + 7u]);
+        m = max(m, c * k);
+    }
+    let c = textureLoad(color_src, q, 0);
+    return vec4<f32>(scaled(c.x, m.x), scaled(c.y, m.y), scaled(c.z, m.z), c.w);
 }
 
 // --- Edges (IsoFrame::edges) ---

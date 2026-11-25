@@ -28,6 +28,8 @@ struct Instance {
     @location(6) p3: vec4<f32>,
     @location(7) p4: vec4<f32>,
     @location(8) p5: vec4<f32>,
+    // The side paint (ISO-15): code, RGBA8, 1 when there is one, 0.
+    @location(9) side: vec4<u32>,
 }
 
 struct VsOut {
@@ -40,6 +42,7 @@ struct VsOut {
     @location(5) @interpolate(flat) p3: vec4<f32>,
     @location(6) @interpolate(flat) p4: vec4<f32>,
     @location(7) @interpolate(flat) p5: vec4<f32>,
+    @location(8) @interpolate(flat) side: vec4<u32>,
 }
 
 @vertex
@@ -61,6 +64,7 @@ fn vs(@builtin(vertex_index) vi: u32, inst: Instance) -> VsOut {
     out.p3 = inst.p3;
     out.p4 = inst.p4;
     out.p5 = inst.p5;
+    out.side = inst.side;
     return out;
 }
 
@@ -297,9 +301,16 @@ fn fs(in: VsOut) -> FsOut {
     }
     let q = vec3<i32>(round_away(clamp(n, vec3<f32>(-1.0), vec3<f32>(1.0)) * 127.0));
     let packed = (u32(q.x) & 0xffu) | ((u32(q.y) & 0xffu) << 8u) | ((u32(q.z) & 0xffu) << 16u);
+    // Upright faces take the side paint when the draw has one (ISO-15).
+    var code = in.info.z;
+    var color = in.info.w;
+    if (in.side.z != 0u && abs(n.z) < 1e-3) {
+        code = in.side.x;
+        color = in.side.y;
+    }
     var out: FsOut;
-    out.color = unpack4x8unorm(in.info.w);
-    out.surface = vec4<u32>(bitcast<u32>(d), packed, in.info.z, 1u);
+    out.color = unpack4x8unorm(color);
+    out.surface = vec4<u32>(bitcast<u32>(d), packed, code, 1u);
     out.depth = clamp((d - g.canvas.z) * g.canvas.w, 0.0, 1.0);
     return out;
 }
