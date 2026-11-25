@@ -196,6 +196,8 @@ pub struct UdpClientRow {
     /// Of those, shots the server fired and sent a verdict for: confirmed, or with no confirm
     /// `VERDICT_GIVE_UP` ticks or more before the end (#465 F3, NETC-32).
     pub judged: u64,
+    /// Of those, shots with no hit confirm by the end (NETC-32; fails `hit_verdicts`).
+    pub unconfirmed: u64,
     pub shots_unfired: u64,
     pub shots_unfired_unexplained: u64,
     /// Each shot's path, graded from the server's own records (NETC-25, reported; the listed
@@ -1359,14 +1361,8 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
             row.skipped_ticks = status["skipped_ticks"].as_u64().unwrap_or(0);
         }
         tally_shots(&mut row, &c.shots);
-        for shot in &c.shots {
-            match shot.confirmed {
-                Some(t) => confirmed.push(t),
-                // A shot the server judged with no confirm by the end.
-                None if shot.judged => unconfirmed += 1,
-                None => {}
-            }
-        }
+        unconfirmed += row.unconfirmed;
+        confirmed.extend(c.shots.iter().filter_map(|shot| shot.confirmed));
         let shots: Vec<crate::shot_path::ClientShot> = c
             .shots
             .iter()
@@ -1425,13 +1421,15 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
     report.convergence.max_distance_m = collected.distances.iter().copied().fold(0.0, f64::max);
 }
 
-/// Counts one client's paired shots into its row: a shot the server judged, and one it never
-/// fired, apart.
+/// Counts one client's paired shots into its row: a shot the server judged (and of those, one
+/// with no confirm), and one it never fired, apart.
 pub fn tally_shots(row: &mut UdpClientRow, shots: &[records::ShotRow]) {
     for shot in shots {
         row.shots += 1;
         if shot.judged {
             row.judged += 1;
+            // A shot the server judged with no confirm by the end.
+            row.unconfirmed += u64::from(shot.confirmed.is_none());
         } else {
             row.shots_unfired += 1;
             if !shot.explained {
@@ -1835,6 +1833,8 @@ mod tests {
         let end = 1000;
         let (row, shots) = tallied(&[(1, 100), (2, 200)], end, &[(1, 105)]);
         assert_eq!((row.shots, row.judged, row.shots_unfired), (2, 2, 0));
+        // The gate's count: the judged shot with no confirm.
+        assert_eq!(row.unconfirmed, 1);
         assert_eq!(
             shots.iter().map(|s| s.confirmed).collect::<Vec<_>>(),
             [Some(5), None]

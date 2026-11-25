@@ -386,7 +386,8 @@ pub struct ClientRow {
     pub max_drawn_snap_m: f32,
     /// Shots its prediction fired.
     pub shots: u64,
-    /// Of those, shots whose verdict reached the client (NETC-25's message, before its give-up).
+    /// Of those, shots the server judged, by its own `HitResolved` events for this client's
+    /// shots (seen before the give-up); not the verdicts' arrival at the client.
     pub verdicts: u64,
     /// Shots its prediction fired that the server never fired: no verdict within two seconds.
     pub shots_unfired: u64,
@@ -831,7 +832,7 @@ impl SoakReport {
             sum(&|r| r.resimulated_ticks),
         );
         out += &format!(
-            "  shots {}, verdicts at the client {}, no verdict {} ({} with no late input beside them)\n",
+            "  shots {}, judged by the server {}, no verdict {} ({} with no late input beside them)\n",
             sum(&|r| r.shots),
             sum(&|r| r.verdicts),
             sum(&|r| r.shots_unfired),

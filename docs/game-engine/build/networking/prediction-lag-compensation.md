@@ -3371,8 +3371,9 @@ is green.
 - **In-process (`net_soak`).** `VerdictTicks` and `SoakReport::verdict_ticks`, the rows'
   `verdicts_in_time`, `verdicts_late` and `verdict_max_ticks`, the second rows' `verdicts_late`,
   the verdict breakdown's judged-to-heard ticks and the per-track `judged` list are gone. A row
-  counts `verdicts`, the server's verdicts that reached the client, so the test's identity reads
-  shots = verdicts + unfired. A shot still waiting for its verdict at the end is not a shot of
+  counts `verdicts`, the shots the server judged, from its own `HitResolved` events (not their
+  arrival at the client, which the confirm rows measure), so the test's identity reads shots =
+  verdicts + unfired. A shot still waiting for its verdict at the end is not a shot of
   the run, as before.
 - **Over UDP (`net_soak_udp`).** A client child no longer records the tick it heard each server
   tick on. `records::ShotRow` has `judged` (the server sent a verdict) in place of `took` and
@@ -3382,7 +3383,8 @@ is green.
   place of `verdicts_heard`, `verdicts_unheard` and `verdict_max_ticks`; `UdpVerdictTicks`
   becomes `UdpConfirmTicks` (`SoakReport::confirm_ticks`), the confirm ticks alone. The shot
   paths take a confirmed shot as heard in time and a judged unconfirmed one as a late verdict.
-  `hit_verdicts` checks judged + unfired = shots and fails a judged shot with no confirm.
+  `hit_verdicts` checks judged + unfired = shots and fails a judged shot with no confirm, counted
+  per client in `tally_shots` (`unconfirmed`), so the gate's count is the tested one.
 - Tests: `records::tests` (a confirmed shot, a judged shot with no confirm, a shot in the last
   moments, the unfired shots); `net_soak_udp::tests::a_judged_shot_with_no_confirm_fails_hit_verdicts`;
   `tests/net_soak.rs` and `tests/net_soak_udp.rs` pass.
