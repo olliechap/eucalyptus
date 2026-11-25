@@ -11,6 +11,7 @@
 
 mod canvas;
 mod chunks;
+mod ground;
 mod instances;
 mod passes;
 
@@ -25,6 +26,7 @@ use euc_rhi::{
 
 pub use canvas::IsoGpuCanvas;
 pub use chunks::{GpuChunkCache, CHUNKS_SHADER, GPU_BAKED_TEXEL_BYTES};
+pub use ground::{GroundPaints, GROUND_SHADER};
 pub use instances::{
     gpu_instances, IsoInstance, IsoInstances, SpriteAtlas, INSTANCE_BYTES, MAX_ATLAS_SIDE,
 };
@@ -45,6 +47,11 @@ pub const DEPTH_FORMAT: Format = Format::Depth32Float;
 
 const GLOBALS_BYTES: usize = 64;
 
+/// The surface target's fourth word: bit 0 is set where something was drawn, and the texel's
+/// [`Texel::flags`] sit above [`FLAGS_SHIFT`] (ISO-13).
+pub(crate) const DRAWN: u32 = 1;
+pub(crate) const FLAGS_SHIFT: u32 = 8;
+
 /// The pipeline that draws analytic primitives, on one device.
 pub struct IsoGpu {
     device: Device,
@@ -52,6 +59,8 @@ pub struct IsoGpu {
     layout: BindGroupLayout,
     /// The uploaded sprite atlas and its hash, kept while the images stay the same.
     atlas: std::sync::Mutex<Option<(u64, Texture)>>,
+    /// The ground pass and its repaint (ISO-13).
+    ground: ground::GroundPipes,
 }
 
 /// Offscreen targets of canvas size that [`IsoGpu::draw`] fills.
@@ -61,6 +70,9 @@ pub struct IsoGpuFrame {
     color: Texture,
     surface: Texture,
     depth: Texture,
+    /// The depth range the frame was last drawn with, which a pass that tests against its
+    /// depth target must map by too.
+    range: Option<DepthRange>,
 }
 
 impl IsoGpuFrame {
@@ -86,6 +98,11 @@ impl IsoGpuFrame {
     /// The depth-test target ([`DEPTH_FORMAT`]).
     pub fn depth(&self) -> Texture {
         self.depth
+    }
+
+    /// The depths the depth target maps into 0..1, once something was drawn.
+    pub fn depth_range(&self) -> Option<DepthRange> {
+        self.range
     }
 }
 
@@ -123,6 +140,7 @@ impl IsoGpu {
         for i in 0..6u32 {
             attributes.push(attribute(3 + i, VertexFormat::Float32x4, 48 + 16 * i));
         }
+        attributes.push(attribute(9, VertexFormat::Uint32x4, 144));
         desc.vertex_buffers = vec![VertexBufferLayout {
             stride: INSTANCE_BYTES as u64,
             step: VertexStepMode::Instance,
@@ -154,6 +172,7 @@ impl IsoGpu {
             pipeline,
             layout,
             atlas: std::sync::Mutex::new(None),
+            ground: ground::GroundPipes::new(device)?,
         })
     }
 
@@ -219,6 +238,7 @@ impl IsoGpu {
             color,
             surface,
             depth,
+            range: None,
         })
     }
 
@@ -281,6 +301,7 @@ impl IsoGpu {
             )?)
         };
         let count = built.instances.len() as u32;
+        frame.range = Some(range);
         self.device.submit_with("iso.gpu.draw", |enc| {
             enc.begin_render_pass(&RenderPassDesc {
                 label: "iso.gpu.prims".into(),
@@ -354,7 +375,7 @@ impl IsoGpu {
             .iter()
             .zip(surface.as_chunks::<4>().0)
             .map(|(c, s)| {
-                if s[3] == 0 {
+                if s[3] & DRAWN == 0 {
                     return Texel::EMPTY;
                 }
                 let [nx, ny, nz, _] = s[1].to_le_bytes();
@@ -365,6 +386,7 @@ impl IsoGpu {
                     paint: u16::try_from(s[2]).unwrap_or(u16::MAX),
                     shadowed: false,
                     occlusion: 0,
+                    flags: (s[3] >> FLAGS_SHIFT) as u8,
                     ..Texel::EMPTY
                 }
             })
@@ -415,6 +437,13 @@ impl DepthRange {
 
     /// The range every instance's depths fall in.
     pub fn of(instances: &[IsoInstance]) -> Self {
+        let (lo, hi) = Self::span(instances);
+        Self::new(lo, hi)
+    }
+
+    /// The lowest and highest depths `instances` can reach, before any margin; infinities the
+    /// wrong way round for none.
+    pub(crate) fn span(instances: &[IsoInstance]) -> (f32, f32) {
         let lo = instances
             .iter()
             .map(IsoInstance::floor_depth)
@@ -423,7 +452,7 @@ impl DepthRange {
             .iter()
             .map(|i| i.extra[0])
             .fold(f32::NEG_INFINITY, f32::max);
-        Self::new(lo, hi)
+        (lo, hi)
     }
 }
 
