@@ -119,7 +119,7 @@ weapon may fire, filled by the game's net layer and read by its own verdicts and
 validators, and only those (the scope fence in Crate(s)).
 
 Target outcome (README §2.3–2.4): input-to-photon ≤ 25 ms in competitive mode with no added
-input delay for movement and firing, server hit verdicts for 99% of shots within one RTT + 1
+input delay for movement and firing, server hit verdicts for 99% of shots within one RTT + the input-buffer target + 1
 tick (judged from each hit confirm's arrival at the shooter, NETC-32), ≥ 99% of corrections imperceptible (< 5 cm visual snap), rewind window ≤ 250 ms.
 
 **In scope**
@@ -380,7 +380,7 @@ sequenceDiagram
   reproduce are `Rejected(NoHit)`. Disagreement rates per client feed anti-cheat.
 - Spread and recoil are deterministic from a per-shot seed derived from `(match seed, shooter,
   input tick, shot index)` so client and server compute the same pellet directions.
-- Hit markers are shown on server confirmation (≈ RTT + 1 tick) by default, from `HitConfirmed`
+- Hit markers are shown on server confirmation (≈ RTT + input-buffer target + 1 tick) by default, from `HitConfirmed`
   (NETC-32), whose fire-to-confirm ticks the soaks judge against the Target outcome; a "predicted hit
   marker" option exists for casual modes. Blood/impact VFX are predicted cosmetics.
 
@@ -845,6 +845,15 @@ tick ≤ 3 ms); P6 150 participants at 60 Hz (≤ 12 ms) and 128 Hz for sessions
 | Clock sync convergence after connect or 100 ms RTT step | ≤ 2 s | 4 s | Integration test |
 | Upstream per client (inputs + claims), 60 Hz / 128 Hz | ≤ 6 / 10 KB/s | 8 / 11 KB/s (with replication's 5, the 16 KB/s cap in README §2.4) | Bot soak (roadmap upstream ≤ 8 KB/s P3, ≤ 16 KB/s P6) |
 | Rollback mode: 8-frame rollback of a P1-scale world | ≤ 2 ms | 4 ms | `bench_rollback_8` |
+
+Note on the hit verdict latency row. Resolution amendment (delegated review, 2026-11-25): the hard limit under loss
+(`reviews/netc51-pr711-review.md`, Q2). Hit verdict latency at most RTT + input-buffer target + 1
+tick for 99% of shots, unchanged. Hard limit: that plus 1 tick, plus one tick for each tick the
+loss of the shot's input frame made the server fire it after its predicted tick, and one for
+each snapshot to the shooter lost in an unbroken run from the judging tick, each measured per
+shot. With no such loss, the hard limit is that plus 1 tick, as before. The soak also judges the
+return leg on its own: from the judging to the confirm's arrival, less the lost run, at most the
+link's one-way latency and jitter + 1 tick on loopback. Built by NETC-51 (review).
 
 ## Open-source starting points
 

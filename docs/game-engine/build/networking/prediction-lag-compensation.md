@@ -2892,6 +2892,14 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
     repeat. A claim for a shot already claimed or already accounted for is `unmatched`, as on
     time.
   - Claims dropped by any clear are classified first.
+- **Resolution amendment (delegated review, 2026-11-25): the hard limit under loss**
+  (`reviews/netc51-pr711-review.md`, Q2). Hit verdict latency at most RTT + input-buffer target + 1
+  tick for 99% of shots, unchanged. Hard limit: that plus 1 tick, plus one tick for each tick the
+  loss of the shot's input frame made the server fire it after its predicted tick, and one for
+  each snapshot to the shooter lost in an unbroken run from the judging tick, each measured per
+  shot. With no such loss, the hard limit is that plus 1 tick, as before. The soak also judges the
+  return leg on its own: from the judging to the confirm's arrival, less the lost run, at most the
+  link's one-way latency and jitter + 1 tick on loopback.
 - **Unchanged** (L13, L16): the flood cap, the catch-up order, the window, the wire and its
   message versions, the handshake, crypto, `layers.ron`, `pre-merge.ron`, the capture format,
   and the `=` pins.
@@ -3336,7 +3344,7 @@ the confirm's wire form, the relevancy rule and the ring are NETC-32's, unchange
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-32 | todo |
+| P4m | S | NETC-32, NETC-51 | todo |
 
 **Goal.** Once NETC-32's confirm rows have run green over a batch of soaks, the heard-tick
 proxy (`verdicts_heard`, `verdicts_unheard` and the shot-to-verdict ticks) goes from both soaks,
@@ -3346,6 +3354,69 @@ leaving the confirm rows. Filed by NETC-32 (L5: the proxy is reported only).
 ci`.
 
 **Review.** Verification code: a person's review.
+
+### NETC-51 Hit confirms over the hard bound at 1% loss
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | NETC-32 | review |
+
+**Goal.** The first 10 minute in-process soak with the confirm rows judged (main 087e3463,
+`--minutes 10 --clients 16 --seed 1`) failed `hit_confirms` alone: 2 of 26874 confirms took 12
+ticks against a limit of 10 (clients 4 and 8), past the hard bound of the limit plus a tick.
+Explain them from the conditioner's drop log, keep the limit, and split the return leg per shot
+so the heard-tick proxy is no longer needed (NETC-50). Filed by NETC-50; ruled in
+`reviews/netc50-merge-order-ruling.md` (R2, R3, R5).
+
+**Done when.** The late confirms are attributed per shot, the soaks at seeds 1 to 3 (600 s) pass
+`hit_confirms` with no unexplained late confirm, a UDP run leaves no judged shot unconfirmed,
+and `cargo run -p xtask -- ci`.
+
+**Review.** Verification code: a person's review. The loss-aware hard bound needs the
+reviewer's ruling.
+
+**Built (review).** Provisional on: NETC-32 (`review`). Review: `reviews/netc51-pr711-review.md`.
+- **The cause.** A replay of seed 1 printed each confirm over the limit beside the conditioner's
+  drops for that client (`ci-logs/p4m/netc51-diag-seed1.err`). For all 205, the leg from the
+  judging to the arrival was 4 frames plus the snapshots to the shooter lost in an unbroken run
+  from the judging frame. 204 were delayed by such a run; one (client 11, shot 245) by an
+  upstream loss: its input frame was dropped, so the server fired it a tick after its predicted
+  tick. The two over the hard bound each lost two snapshots in a row from the judging frame
+  (client 8 frames 20914 and 20915, client 4 frames 26836 and 26837).
+- **The bound (`confirm_lateness`),** as NETC-25's Resolution amendment of 2026-11-25 reads it.
+  The limit stays round trip + buffer target + 1 tick. A confirm within the limit plus a tick is
+  in the bound; past it, it is explained when the ticks it ran over the limit are at most its
+  lost run plus its late fire, and unexplained otherwise; the free tick is not added on top of
+  loss. The run counts frames, each once, from the judging frame up to the arrival, on which a
+  datagram to that client was dropped, and stops at the first that got through (a later drop
+  delayed nothing). The late fire is the server's judging tick (`FireOutcome::tick`, the fire
+  tick for hitscan) less the shot's predicted tick, counted only when the server ran that client
+  on a synthesised frame from the predicted tick up to the judging (its input frame was lost);
+  a late fire for any other cause counts nothing (review S1). Only hitscan is judged this way;
+  an arsenal with projectiles must keep flight time out of the late fire. Unexplained confirms are judged at 0;
+  explained ones are reported (`over_hard_explained`). The 99% share is unchanged.
+- **The return leg, judged.** Every confirm with a judging frame must take at most
+  `confirm_leg_bound` (the link's one-way latency and jitter in ticks, rounded up, + 1: 5 at the
+  gate's link) from the judging to its arrival, less its lost run: `residual_over`, judged at 0
+  on loopback, with `residual_max` and the bound reported. This catches a fault in the confirm
+  path on any confirm, lossy or not; the 99% row catches a one-tick fault on every shot. Over UDP
+  the confirm ticks stay reported only (NETC-32 review M5), and this row is not computed there.
+  Reported beside it: the leg's p50, p99 and max, the confirms a lost run delayed
+  (`after_drops`), shots fired late (`fired_late`), the most frames a confirm with no lost run
+  took (`leg_lossless_max`), and confirms whose judging the soak never saw (`unjudged`, expected
+  0). Each client lists its first 16 late confirms (`late_confirms`) and its attributed confirms
+  (`confirm_log`: the first 32, then those a loss delayed, up to 64). This is the per-shot split
+  that replaces the heard-tick proxy's judged-to-heard leg (NETC-50).
+- **Scripted downstream drops** (`SoakConfig::down_drops`, `DownDrop`): every datagram the server
+  sends one client on one measured frame is lost as it reaches the client; none in the gate.
+- Tests: `net_soak::tests::a_late_confirm_is_explained_only_by_enough_loss` (the truth table with
+  late fire) and `only_the_run_from_the_judging_frame_counts`; `tests/net_soak.rs`
+  `lost_snapshots_delay_a_confirm_only_from_the_judging_frame` (0% loss, no jitter: losing the
+  judging frame's snapshot and the next delays a confirm 2 frames with a run of 2; losing only the
+  next delays nothing and counts nothing) and `a_late_fire_counts_as_loss` (NETC-25's scripted
+  upstream drops: the shot at 3540 is fired a tick late, `late_fire` 1, and losing its judging
+  snapshot too makes it a tick later, run 1); the short soak judges the residual row and
+  `fails_on` covers it.
 
 ### NETC-33 A press counter for one-tick taps
 
@@ -3741,6 +3812,11 @@ recurred without it.
 **Scope.** First the cause: downstream delay or a lead jump that put many clients' compared states
 outside their history at once. Then the fix, with NETC-28's A′ rule and its pins unchanged unless
 a reviewer agrees.
+
+**Recurrence (NETC-51's UDP run, 2026-11-25).** `ci-logs/p4m/netc51-soak-udp-7d6537e0.log` (UDP,
+10 minutes, seed 1, 1%; steal 1.3%, probe max 39.1 ms): clients 1 and 8 each snapped to 2 states
+older than their history after the warm-up, first at predicted ticks 8154 and 8153. Ruled a real
+recurrence, not host noise (`reviews/netc51-pr711-review.md`, re-review).
 
 **Done when.** The cause is shown from a run's own records; the `prediction` row is green in a
 session's first three valid 10-minute UDP runs at 1%; `cargo run -p xtask -- ci`.
