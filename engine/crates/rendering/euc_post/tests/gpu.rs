@@ -2976,12 +2976,15 @@ fn unknown_upscalers_fall_back_to_taau() {
 fn scripted(mut stack: PostStack) -> PostStack {
     for (key, value) in [
         ("r.post.drs", SettingValue::Bool(true)),
-        ("r.post.drs_target_ms", SettingValue::Float(0.1)),
         ("r.post.drs_min_scale", SettingValue::Float(1.0)),
         ("r.post.drs_max_scale", SettingValue::Float(1.0)),
     ] {
         assert!(stack.apply_setting(key, &value), "{key}");
     }
+    // The setting holds the target at 1 ms or more, and a 64x64 frame on lavapipe takes
+    // about that on a loaded machine, so the scale would hover instead of dropping. The
+    // controller's own floor, 0.1 ms, is a target no frame meets.
+    stack.drs.target_gpu_ms = 0.1;
     stack.upscale.scale = 0.5;
     stack
 }
