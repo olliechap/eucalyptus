@@ -131,7 +131,11 @@ pub struct PhysicsScene {
     listener: Option<Entity>,
 }
 
-/// Hits this close to either end of a ray are contacts, not walls between.
+/// Hits this close to either end of a ray are contacts, not walls between. A known limit
+/// (AUD-16): physics reports one hit per collider, its nearest, so when a triangle mesh's
+/// nearest hit falls inside the skin, its farther walls are not seen and the mesh does not
+/// occlude. A listener or emitter standing within 2 cm of a mesh wall can hear through the
+/// whole mesh; boxes and convex walls are unaffected, since their one hit is the one crossed.
 pub const CONTACT_SKIN_M: f32 = 0.02;
 
 thread_local! {
@@ -263,7 +267,9 @@ impl<S: SurfaceHits> AcousticQuery for PhysicsAcoustics<S> {
 /// The adapter a game keeps beside its [`AudioEngine`].
 pub struct AudioWorld {
     pub table: Arc<TransmissionTable>,
-    /// Which colliders block sound. Every layer's solids by default.
+    /// Which colliders block sound. Every layer's solids by default; a game should limit it to
+    /// its world-geometry layers, so characters, props and projectiles do not muffle what is
+    /// behind them (AUD-16).
     pub filter: QueryFilter,
     jobs: Option<Arc<JobSystem>>,
     /// Each synced emitter's last position, for its velocity when it has no [`Velocity`].

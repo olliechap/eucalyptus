@@ -112,7 +112,7 @@ impl StreamDecoder for Pcm16Decoder {
         let start = HEADER_BYTES + self.at as usize * channels * 2;
         let data = &self.bytes[start..start + n * channels * 2];
         for (o, s) in out.iter_mut().zip(data.as_chunks::<2>().0) {
-            *o = f32::from(i16::from_le_bytes([s[0], s[1]])) / 32767.0;
+            *o = f32::from(i16::from_le_bytes([s[0], s[1]])) / euc_audio_codec::PCM16_SCALE;
         }
         self.at += n as u64;
         Ok(n)
@@ -150,7 +150,8 @@ impl StreamDecoder for AdpcmDecoder {
                     self.format.frames,
                     block,
                     &mut self.block,
-                );
+                )
+                .map_err(decode_error)?;
                 self.decoded = Some(block);
             }
             let within = (self.at % ADPCM_BLOCK_FRAMES as u64) as usize;

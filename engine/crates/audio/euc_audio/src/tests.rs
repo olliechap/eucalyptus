@@ -723,3 +723,128 @@ fn code_made_media_plays_as_a_placed_event_under_an_overhead_listener() {
     let right = pose.to_local(euc_math::Vec3::new(5.0, 0.0, 0.0));
     assert!(right.x > 4.9, "{right:?}");
 }
+
+/// AUD-16: a round over the 0.40 ms hard limit halves the next round's rays, never below one
+/// emitter's five; a round within the 0.20 ms target doubles them back to 64.
+#[test]
+fn the_ray_budget_halves_and_recovers() {
+    use crate::engine::{RayBudget, OCCLUSION_RAY_BUDGET};
+    let mut budget = RayBudget::default();
+    assert_eq!(
+        (budget.rays(), budget.emitters()),
+        (OCCLUSION_RAY_BUDGET, 12)
+    );
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        budget.after_job(0.5e-3);
+        seen.push(budget.rays());
+    }
+    assert_eq!(seen, [32, 16, 8, 5, 5]);
+    assert_eq!(budget.emitters(), 1);
+    // Between the target and the hard limit nothing changes.
+    budget.after_job(0.3e-3);
+    assert_eq!(budget.rays(), 5);
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        budget.after_job(0.1e-3);
+        seen.push(budget.rays());
+    }
+    assert_eq!(seen, [10, 20, 40, 64, 64]);
+}
+
+/// Thirty playing 3D emitters, each cast to by an acoustics callback that records who it saw,
+/// with occlusion rounds timed by `timer`. The first round is cast on the first mix.
+fn thirty_emitters(
+    timer: OcclusionTimer,
+) -> (
+    AudioEngine,
+    std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
+) {
+    let mut audio = headless();
+    audio
+        .load_media("tone", &[0.5; 480_000], 1, 48_000)
+        .unwrap();
+    audio
+        .load_bank(&bank(vec![spatial("src", "tone")]))
+        .unwrap();
+    let emitters: Vec<Entity> = (0..30).map(|i| ent(100 + i)).collect();
+    for (i, e) in emitters.iter().enumerate() {
+        audio.set_emitter(*e, at(i as f64, 0.0, -2.0));
+        audio.post(SoundEventId::from_name("src"), Some(*e), &[]);
+    }
+    let cast = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+    let seen = cast.clone();
+    audio.set_acoustics(Some(Box::new(move |ray: &AcousticRay| {
+        if let Some(e) = ray.emitter {
+            seen.lock().unwrap().insert(e.to_bits());
+        }
+        OcclusionResult::CLEAR
+    })));
+    audio.set_occlusion_timer(Some(timer));
+    let playing = {
+        audio.mix(16);
+        audio.stats().real_voices + audio.stats().virtual_voices
+    };
+    assert_eq!(playing, 30, "{playing} voices");
+    (audio, cast)
+}
+
+/// The rays the next occlusion round casts. A 30 Hz round is due every 1,600 frames at 48 kHz.
+fn next_round(audio: &mut AudioEngine) -> u64 {
+    let before = audio.stats().occlusion_rays;
+    for _ in 0..3 {
+        audio.mix(1_600);
+        let cast = audio.stats().occlusion_rays - before;
+        if cast > 0 {
+            return cast;
+        }
+    }
+    panic!("no occlusion round in 4,800 frames");
+}
+
+/// The rays the first round cast and each of the next `n` after it.
+fn rounds_cast(audio: &mut AudioEngine, first: u64, n: usize) -> Vec<u64> {
+    std::iter::once(first)
+        .chain((0..n).map(|_| next_round(audio)))
+        .collect()
+}
+
+/// AUD-16: with more emitters than the budget holds, each round casts twelve emitters' 60
+/// rays, inside the 64-ray budget, and the round robin reaches all thirty in exactly three
+/// rounds. A timer that never moves keeps the full budget, so this does not depend on the
+/// machine.
+#[test]
+fn occlusion_rounds_stay_in_the_budget_and_take_turns() {
+    let (mut audio, cast) = thirty_emitters(Box::new(|| 0.0));
+    let mut seen = vec![(audio.stats().occlusion_rays, cast.lock().unwrap().len())];
+    for _ in 0..2 {
+        let rays = next_round(&mut audio);
+        seen.push((rays, cast.lock().unwrap().len()));
+    }
+    assert_eq!(seen, [(60, 12), (60, 24), (60, 30)]);
+    assert_eq!(audio.stats().occlusion_ray_budget, 64);
+}
+
+/// AUD-16 at the engine: rounds that take longer than the hard limit halve the next round's
+/// rays down to one emitter's, and rounds within the target double them back to the budget.
+#[test]
+fn a_slow_round_halves_the_ray_budget_and_a_fast_one_restores_it() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // Each call to the timer moves it on by `step` microseconds: a millisecond a round, over
+    // the 0.4 ms hard limit.
+    let step = std::sync::Arc::new(AtomicU64::new(1_000));
+    let (now, by) = (std::sync::Arc::new(AtomicU64::new(0)), step.clone());
+    let (mut audio, _) = thirty_emitters(Box::new(move || {
+        let t = now.fetch_add(by.load(Ordering::Relaxed), Ordering::Relaxed);
+        t as f64 * 1e-6
+    }));
+    const { assert!(1e-3 > OCCLUSION_HARD_LIMIT_S) };
+    let first = audio.stats().occlusion_rays;
+    assert_eq!(rounds_cast(&mut audio, first, 4), [60, 30, 15, 5, 5]);
+    assert_eq!(audio.stats().occlusion_ray_budget, 5);
+    // Free rounds, within the 0.2 ms target.
+    step.store(0, Ordering::Relaxed);
+    let first = next_round(&mut audio);
+    assert_eq!(rounds_cast(&mut audio, first, 5), [5, 10, 20, 40, 60, 60]);
+    assert_eq!(audio.stats().occlusion_ray_budget, 64);
+}

@@ -286,6 +286,11 @@ impl OpusStream {
     /// `Ok(0)` is the end of the media.
     pub fn decode(&mut self, out: &mut [f32]) -> Result<usize, CodecError> {
         let channels = self.info.channels;
+        // `Ok(0)` means the end of the media; a buffer that cannot hold one frame is refused,
+        // so it never reads as the end (APIPE-34, item 9).
+        if out.len() < channels && self.at < self.info.frames {
+            return Err(bad("the buffer holds less than one frame"));
+        }
         let want = ((out.len() / channels) as u64).min(self.info.frames - self.at) as usize;
         let mut done = 0;
         while done < want {

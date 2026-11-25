@@ -201,6 +201,31 @@ impl OpusCookSettings {
     }
 }
 
+/// Whether [`choose_codec`] can pick Opus for this sound before its length is known: an explicit
+/// PCM16 or IMA ADPCM never does, nor does `Auto` in a project with `snd.cook_opus` off.
+pub fn may_choose_opus(settings: &AudioCookSettings, opus: &OpusCookSettings) -> bool {
+    match settings.codec {
+        AudioCodecChoice::Pcm16 | AudioCodecChoice::ImaAdpcm => false,
+        AudioCodecChoice::Opus => true,
+        AudioCodecChoice::Auto => opus.cook_opus,
+    }
+}
+
+/// What an audio step's output depends on beyond its source and importer settings: the
+/// project's Opus settings and the codec's fingerprint, and, only when the sound may cook to Opus
+/// (libopus's float maths), the target triple and this host's maths (`PerHost`). PCM16 and IMA
+/// ADPCM are integer outputs every host writes alike, so their key is portable (APIPE-34, item 3).
+/// Settings that do not read are keyed `PerHost`; the cook then refuses them.
+pub fn audio_output_key(importer: Option<&ImporterMeta>, opus: &OpusCookSettings) -> String {
+    let portable = AudioCookSettings::from_importer(importer)
+        .is_ok_and(|settings| !may_choose_opus(&settings, opus));
+    if portable {
+        format!("{opus:?}; {}", euc_audio_codec::FINGERPRINT)
+    } else {
+        format!("{opus:?}; {}", audio_host_key())
+    }
+}
+
 /// The codec a sound cooks to.
 pub fn choose_codec(
     wav: &PcmWav,
@@ -242,6 +267,9 @@ pub fn cook_sound(
             "audio: {channels} channels; media holds mono or stereo only"
         )));
     }
+    // A NaN or infinity in the source is a corrupt asset, refused by name whatever the codec
+    // (APIPE-34, item 7); the report names the asset.
+    euc_audio_codec::refuse_non_finite(&wav.samples, channels).map_err(fail)?;
     let frames = wav.samples.len() / channels;
     if settings.loop_start.is_some_and(|l| l >= frames as u64) {
         return Err(AssetError::Format(

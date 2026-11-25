@@ -73,6 +73,21 @@
             spec: "Data formats and schemas",
         ),
         (
+            key: "r.post.taa_lock_native",
+            name: "TAA thin-feature lock at native resolution",
+            help: "Keeps thin features such as wires and railings steady under anti-aliasing when the game renders at full resolution. Off saves about 133 MB of graphics memory at 4K; with upscaling the lock is always kept.",
+            section: "Upscaling",
+            kind: Toggle,
+            default: true,
+            tiers: (low: false, medium: true, high: true, ultra: true),
+            scope: Game,
+            player: Machine,
+            cost: [Vram],
+            phase: 4,
+            live: true,
+            spec: "Performance budgets",
+        ),
+        (
             // The spec names the cvar as a toggle with no default; on is the chosen default.
             key: "r.post.drs",
             name: "Dynamic resolution",

@@ -439,7 +439,7 @@ P3b → P4 gate. Filed by the AUD-01 done ruling (`reviews/done-sweep/conformanc
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AUD-05 | todo |
+| P4m | S | AUD-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the AUD-05 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A6) for
 `reviews/aud05-pr185-review.md`'s follow-ups.
@@ -453,6 +453,14 @@ P3b → P4 gate. Filed by the AUD-01 done ruling (`reviews/done-sweep/conformanc
   world-geometry layers (`euc_audio_world/src/lib.rs`:266).
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (occlusion).
+
+**Built (review).**
+- Budget: `engine::RayBudget` (64 rays, halved after a round over `OCCLUSION_HARD_LIMIT_S`, never below 5, doubled back after one within `OCCLUSION_TARGET_S`); `update_occlusion` casts the budget's emitters from a round-robin cursor and times `occlusion_batch` by the wall clock, the spec's safety valve, or by a timer `AudioEngine::set_occlusion_timer` gives (added for the PR 710 review's B1, so tests and replays do not depend on the machine; the plan's kernel stopwatch is a wall clock too and could not be injected). Tests `the_ray_budget_halves_and_recovers` (`RayBudget` alone), `occlusion_rounds_stay_in_the_budget_and_take_turns` (30 emitters under a timer that never moves: exactly 60 rays a round, every emitter cast in three rounds; before this change a round cast 150) and `a_slow_round_halves_the_ray_budget_and_a_fast_one_restores_it` (the engine under a 1 ms-a-round timer casts 60, 30, 15, 5, 5 rays, then under a free one 5, 10, 20, 40, 60). The door fixture on jobs (`euc_audio_world/tests/door.rs`) runs under a timer that never moves, so every round casts all nine emitters' 45 rays and the jobs path is always taken.
+- Bench: `euc_audio_world/tests/bench.rs` `bench_occlusion`, recorded as `euc_audio::bench_occlusion` in ms: 64 rays over a 12 × 12 city block, most of them crossing a building. A stamped release run here gives a median of 0.017 ms on a 4-vCPU cloud host (`ci-logs/p4m/aud16-bench-occlusion.log`). The baseline row already exists with no samples; samples come from the reference runner, a person's check.
+- The 2 cm skin: documented as a limit on `CONTACT_SKIN_M` rather than re-cast, since physics reports one hit per collider; the two notes are on `AcousticRay::emitter` and `AudioWorld::filter`.
+
+Still open:
+- Person check: record `bench_occlusion` samples on the reference runner.
 
 ### AUD-17 Bounded whole decodes of encoded media
 

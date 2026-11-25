@@ -64,9 +64,12 @@ pub use euc_asset_format::wire;
 use euc_asset_format::wire as codec;
 pub use euc_asset_format::{f16_to_f32, f32_to_f16, FormatError};
 #[cfg(feature = "mesh")]
-pub use fbx_import::{import_fbx, run_fbx_worker, FbxWorker, MAX_FBX_BYTES, WORKER_PROGRAM};
+pub use fbx_import::{
+    import_fbx, import_fbx_within, run_fbx_worker, FbxWorker, MAX_FBX_BYTES, MAX_FBX_WORKER_OUTPUT,
+    WORKER_PROGRAM,
+};
 #[cfg(feature = "mesh")]
-pub use gltf_import::{encode_base64, import_gltf_scene, make_glb};
+pub use gltf_import::{encode_base64, import_gltf_scene, import_gltf_scene_within, make_glb};
 pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
 pub use image_import::{
     decode_data_texture, decode_jpeg_texture, decode_ktx2, decode_pixel_texture, decode_texture,
@@ -94,7 +97,7 @@ pub use placeholder::{
 };
 pub use raster::{
     decode_exr, decode_png_texture, encode_exr, is_exr, linear_to_srgb8, srgb_decode, srgb_encode,
-    MAX_IMAGE_PIXELS,
+    MAX_IMAGE_PIXELS, MAX_SCENE_IMAGE_BYTES,
 };
 pub use scene_import::{FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION};
 pub use settings::{ColorImages, CookExecution, PipelineSettings, FARM_BATCH_MISSES};

@@ -65,11 +65,11 @@ pub const MAGIC: [u8; 4] = *b"EAM1";
 /// The libopus this crate is pinned to, as `opus_get_version_string` gives it.
 pub const LIBOPUS_VERSION: &str = "libopus 1.6.1";
 
-/// What decides encoded Opus bytes besides the input and the settings: the library, its build,
-/// the container and encoder parameter versions, and the resampler. Build ids and cache keys
-/// hash it.
+/// What decides encoded media bytes besides the input and the settings: the library, its build,
+/// the container and encoder parameter versions, the resampler, and PCM16's full scale (32768
+/// since APIPE-34). Build ids and cache keys hash it.
 pub const FINGERPRINT: &str =
-    "libopus 1.6.1; float scalar; eam-opus 1; params 1; resample eam-sinc 1 (N256 P1024 BH4 fc0.95)";
+    "libopus 1.6.1; float scalar; eam-opus 1; params 1; resample eam-sinc 1 (N256 P1024 BH4 fc0.95); pcm16 scale 32768";
 
 /// The libopus this build linked.
 #[cfg(feature = "opus")]
@@ -187,6 +187,26 @@ pub(crate) fn header(codec: MediaCodec, channels: usize, sample_rate: u32, frame
     out
 }
 
+/// The first sample that is NaN or infinite, as `(frame, channel, value)`. A source holding one is
+/// corrupt, so every encode refuses it rather than writing silence (APIPE-34, item 7).
+pub fn first_non_finite(samples: &[f32], channels: usize) -> Option<(usize, usize, f32)> {
+    let channels = channels.max(1);
+    samples
+        .iter()
+        .position(|s| !s.is_finite())
+        .map(|at| (at / channels, at % channels, samples[at]))
+}
+
+/// [`first_non_finite`] as the error every encode gives.
+pub fn refuse_non_finite(samples: &[f32], channels: usize) -> Result<(), CodecError> {
+    match first_non_finite(samples, channels) {
+        Some((frame, channel, value)) => Err(bad(format!(
+            "sample {frame} of channel {channel} is {value}; the source is corrupt"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Encodes interleaved samples (1 or 2 channels) as PCM16 or IMA ADPCM. Opus takes its settings
 /// through `encode_opus` (the `encode` feature).
 pub fn encode_media(
@@ -205,6 +225,7 @@ pub fn encode_media(
     }
     let frames = samples.len() / channels;
     let samples = &samples[..frames * channels];
+    refuse_non_finite(samples, channels)?;
     let mut out = header(codec, channels, sample_rate, frames as u64);
     out.reserve(samples.len() * 2);
     match codec {
@@ -219,9 +240,13 @@ pub fn encode_media(
     Ok(out)
 }
 
+/// PCM16 full scale: 1.0 is 32768, as in a 16-bit WAV, so a WAV's samples go through the cook
+/// exactly (APIPE-34, item 11). +1.0 itself clamps to 32767.
+pub const PCM16_SCALE: f32 = 32768.0;
+
 pub(crate) fn to_i16(s: f32) -> i16 {
     let s = if s.is_finite() { s } else { 0.0 };
-    (s.clamp(-1.0, 1.0) * 32767.0).round() as i16
+    (s * PCM16_SCALE).round().clamp(-32768.0, 32767.0) as i16
 }
 
 /// Decodes all of encoded media to interleaved f32, at the media's own rate. Media of more than
@@ -240,7 +265,7 @@ pub fn decode_media(bytes: &[u8]) -> Result<(Vec<f32>, StreamFormat), CodecError
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|s| f32::from(i16::from_le_bytes(*s)) / 32767.0)
+            .map(|s| f32::from(i16::from_le_bytes(*s)) / PCM16_SCALE)
             .collect(),
         MediaCodec::ImaAdpcm => {
             let mut out = vec![0.0; total];
@@ -249,7 +274,8 @@ pub fn decode_media(bytes: &[u8]) -> Result<(Vec<f32>, StreamFormat), CodecError
                 .chunks_mut(ADPCM_BLOCK_FRAMES * format.channels)
                 .enumerate()
             {
-                let n = decode_adpcm_block(data, format.channels, format.frames, index, &mut block);
+                let n =
+                    decode_adpcm_block(data, format.channels, format.frames, index, &mut block)?;
                 chunk.copy_from_slice(&block[..n * format.channels]);
             }
             out

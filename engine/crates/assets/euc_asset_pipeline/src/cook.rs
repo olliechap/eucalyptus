@@ -27,9 +27,7 @@ use serde::Serialize;
 #[cfg(feature = "mesh")]
 use crate::anim::compress_clip;
 use crate::anim::{AnimSettings, ANIM_PROCESSOR_VERSION};
-use crate::audio_cook::{
-    audio_host_key, cook_sound, host_math_hex, AudioCookSettings, OpusCookSettings,
-};
+use crate::audio_cook::{cook_sound, host_math_hex, AudioCookSettings, OpusCookSettings};
 use crate::codec::{Reader, Writer};
 #[cfg(feature = "mesh")]
 use crate::collider_cook::{
@@ -1350,14 +1348,14 @@ fn host_math_collider() -> String {
     String::new()
 }
 
-/// What an audio step's output depends on beyond its source and importer settings: the
-/// project's Opus settings, the codec's fingerprint, the target triple and the host's maths
-/// (`PerHost`). Empty for every other type, whose keys these never touch.
+/// What an audio step's output depends on beyond its source and importer settings
+/// ([`crate::audio_cook::audio_output_key`]): `PerHost` only for a sound that may cook to Opus.
+/// Empty for every other type, whose keys these never touch.
 fn audio_key(ctx: &Ctx, job: &Job) -> String {
     if job.type_id != types::AUDIO {
         return String::new();
     }
-    format!("{:?}; {}", ctx.opus, audio_host_key())
+    crate::audio_cook::audio_output_key(Some(&job.importer), &ctx.opus)
 }
 
 /// Whether `cook.verify_sample_pct` picks this source, by a hash of its id so the same

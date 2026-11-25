@@ -92,23 +92,32 @@ pub(crate) fn encode_adpcm(samples: &[f32], channels: usize, out: &mut Vec<u8>) 
 }
 
 /// Decodes ADPCM block `block` into `out`, interleaved: `channels` samples for each of up to
-/// [`ADPCM_BLOCK_FRAMES`] frames. Returns the frames written. No allocation, so the mixer calls
-/// it on the device thread; `data` is the media's bytes after the header.
+/// [`ADPCM_BLOCK_FRAMES`] frames. Returns the frames written, 0 past the end or when the block's
+/// bytes are missing. An `out` shorter than the block's frames is refused rather than a panic
+/// (APIPE-34, item 9). No allocation, so the mixer calls it on the device thread; `data` is the
+/// media's bytes after the header.
 pub fn decode_adpcm_block(
     data: &[u8],
     channels: usize,
     frames: u64,
     block: usize,
     out: &mut [f32],
-) -> usize {
+) -> Result<usize, crate::CodecError> {
     let first = block as u64 * ADPCM_BLOCK_FRAMES as u64;
     if first >= frames {
-        return 0;
+        return Ok(0);
     }
     let count = (frames - first).min(ADPCM_BLOCK_FRAMES as u64) as usize;
+    if out.len() < count * channels {
+        return Err(crate::CodecError(format!(
+            "an ADPCM block needs {} samples; the buffer holds {}",
+            count * channels,
+            out.len()
+        )));
+    }
     let block_bytes = ADPCM_CHANNEL_BYTES * channels;
     let Some(bytes) = data.get(block * block_bytes..(block + 1) * block_bytes) else {
-        return 0;
+        return Ok(0);
     };
     for c in 0..channels {
         let b = &bytes[c * ADPCM_CHANNEL_BYTES..(c + 1) * ADPCM_CHANNEL_BYTES];
@@ -116,7 +125,7 @@ pub fn decode_adpcm_block(
             predictor: i32::from(i16::from_le_bytes([b[0], b[1]])),
             index: i32::from(b[2]).min(88),
         };
-        let scale = 1.0 / 32767.0;
+        let scale = 1.0 / crate::PCM16_SCALE;
         out[c] = st.predictor as f32 * scale;
         for f in 1..count {
             let byte = b[4 + (f - 1) / 2];
@@ -124,5 +133,5 @@ pub fn decode_adpcm_block(
             out[f * channels + c] = f32::from(st.decode(code)) * scale;
         }
     }
-    count
+    Ok(count)
 }

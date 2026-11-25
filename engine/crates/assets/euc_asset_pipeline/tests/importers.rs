@@ -349,3 +349,67 @@ fn random_text_never_panics_the_obj_importer() {
     }
     println!("obj robustness seed {seed:#x}");
 }
+
+/// A glTF whose material uses three embedded images, each the data URI `uri`.
+fn three_image_gltf(uri: &str) -> String {
+    format!(
+        r#"{{
+  "asset": {{"version": "2.0"}},
+  "materials": [{{
+    "name": "panel",
+    "pbrMetallicRoughness": {{"baseColorTexture": {{"index": 0}}}},
+    "normalTexture": {{"index": 1}},
+    "emissiveTexture": {{"index": 2}}}}],
+  "textures": [{{"source": 0}}, {{"source": 1}}, {{"source": 2}}],
+  "images": [{{"uri": "{uri}"}}, {{"uri": "{uri}"}}, {{"uri": "{uri}"}}]
+}}"#
+    )
+}
+
+/// APIPE-24: a glTF's embedded images are held to a decoded-byte budget for the whole scene; a
+/// scene over it fails as an error, not as skipped textures. An HDR image costs four times an
+/// 8-bit one of the same size.
+#[test]
+fn a_gltf_over_its_embedded_image_budget_is_refused() {
+    let mut read = |p: &str| -> Result<Vec<u8>, euc_asset_pipeline::AssetError> {
+        panic!("nothing external: {p}")
+    };
+    let mut import = |json: &str, budget: u64| {
+        euc_asset_pipeline::import_gltf_scene_within("p.gltf", json.as_bytes(), &mut read, budget)
+    };
+    let png = euc_asset_pipeline::encode_png(4, 4, &[200u8; 64]).unwrap();
+    let ldr = three_image_gltf(&format!(
+        "data:image/png;base64,{}",
+        euc_asset_pipeline::encode_base64(&png)
+    ));
+    // Three 4×4 images at 8-bit RGBA are 192 bytes.
+    let err = import(&ldr, 160).unwrap_err();
+    assert!(err.to_string().contains("more than 160 bytes"), "{err}");
+    assert_eq!(import(&ldr, 192).unwrap().textures.len(), 3);
+    // At float RGBA the same three are 768 bytes: over the budget the 8-bit ones fit in.
+    let exr = euc_asset_pipeline::encode_exr(4, 4, &[0.5f32; 64], false).unwrap();
+    let hdr = three_image_gltf(&format!(
+        "data:image/x-exr;base64,{}",
+        euc_asset_pipeline::encode_base64(&exr)
+    ));
+    let err = import(&hdr, 192).unwrap_err();
+    assert!(err.to_string().contains("more than 192 bytes"), "{err}");
+    let scene = import(&hdr, 768).unwrap();
+    assert_eq!(scene.textures.len(), 3);
+}
+
+/// APIPE-24 (S1 of the PR 710 review): the scene limits are constants, not settings, and these
+/// are their values: 2 GiB of decoded images a scene, room for one largest 8-bit image, and a
+/// worker read of the images plus one largest FBX again.
+#[test]
+fn the_scene_limits_are_pinned() {
+    use euc_asset_pipeline::{
+        MAX_FBX_BYTES, MAX_FBX_WORKER_OUTPUT, MAX_IMAGE_PIXELS, MAX_SCENE_IMAGE_BYTES,
+    };
+    const {
+        assert!(MAX_SCENE_IMAGE_BYTES == 2 << 30);
+        assert!(MAX_SCENE_IMAGE_BYTES >= MAX_IMAGE_PIXELS * 4);
+        assert!(MAX_FBX_WORKER_OUTPUT == MAX_SCENE_IMAGE_BYTES + MAX_FBX_BYTES);
+        assert!(MAX_FBX_WORKER_OUTPUT == 4 << 30);
+    }
+}

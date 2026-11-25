@@ -280,6 +280,12 @@ pub struct Client {
     /// Where a lost device's crash report goes: `euc_diagnostics::crash_dir` of it.
     crash_base: Option<PathBuf>,
     device_lost: Option<DeviceLost>,
+    /// This launch's PSO warm-up, and the bar drawn over each frame while a later launch's boot
+    /// walk runs (PKG-19).
+    #[cfg(feature = "world")]
+    warmup: Option<euc_package::prewarm::LaunchWarmup>,
+    #[cfg(feature = "world")]
+    warmup_bar: Option<euc_package::prewarm::WarmupBar>,
     overlay: Overlay,
     /// Called at the end of each [`Client::apply_settings`] (GAME-52).
     settings_listeners: Vec<SettingsListener>,
@@ -324,8 +330,9 @@ impl Client {
 
     /// Opens the window and everything that draws to it, in this order: the player's settings,
     /// the window (as their display settings say, or `width` by `height`), the GPU device for
-    /// it, the package's first-launch PSO warm-up, the first launch's quality pick, the
-    /// swapchain, the renderer and its features, input, the game's content and sound.
+    /// it, the first launch's quality pick, the swapchain, the package's PSO warm-up (drawing
+    /// its progress on the swapchain on a first launch, PKG-19), the renderer and its features,
+    /// input, the game's content and sound.
     pub fn open(event_loop: &ActiveEventLoop, desc: ClientDesc) -> Result<Self, String> {
         check_pipeline(desc.pipeline)?;
         let program = desc.program.clone();
@@ -375,20 +382,26 @@ impl Client {
             report!("{program}: display: {e}");
         }
         let (device, surface) = window_device(&program, &window, &|k| settings.value(k))?;
-        // The first launch of a package warms its materials' PSO payload
-        // (`euc_package::prewarm`); a 2D client has no materials.
-        #[cfg(feature = "world")]
-        euc_package::prewarm::warm_pipelines(&program, &device);
         if report.first_launch
             && let Err(e) = settings.first_launch(device_facts(&device).as_ref())
         {
             report!("{program}: settings: {e}");
         }
-        let swapchain = window_swapchain(&device, surface, &window, &|k| settings.value(k))?;
+        #[cfg_attr(not(feature = "world"), expect(unused_mut))]
+        let mut swapchain = window_swapchain(&device, surface, &window, &|k| settings.value(k))?;
+        // A package warms its materials' PSO payload (`euc_package::prewarm`), its progress on
+        // the swapchain on a first launch; a 2D client has no materials.
+        #[cfg(feature = "world")]
+        let (warmup, warmup_bar) = launch_warmup(&program, &device, &mut swapchain);
         let output_format = swapchain.format();
         let focused = window.has_focus();
         let parts = WindowParts { window, swapchain };
         let mut client = Self::finish(desc, settings, &device, output_format, Some(parts))?;
+        #[cfg(feature = "world")]
+        {
+            client.warmup = warmup;
+            client.warmup_bar = warmup_bar;
+        }
         // Until the first focus event, the window's own answer says whether the game has it.
         client.input.raw.set_window_focused(focused);
         Ok(client)
@@ -516,6 +529,10 @@ impl Client {
             canvas: desc.canvas,
             crash_base,
             device_lost: None,
+            #[cfg(feature = "world")]
+            warmup: None,
+            #[cfg(feature = "world")]
+            warmup_bar: None,
             frame_dt: None,
             overlay: Overlay::new(&desc.overlay),
             settings_listeners: Vec::new(),
@@ -524,6 +541,14 @@ impl Client {
             shots: desc.shots,
             record: desc.record,
         })
+    }
+
+    /// The package's PSO warm-up progress this launch: the boot walk's while it runs on a later
+    /// launch, for a menu; `None` when the game runs with no package (from cargo) or its
+    /// payload is missing (PKG-19).
+    #[cfg(feature = "world")]
+    pub fn warmup_progress(&self) -> Option<euc_package::warmup::WarmupProgress> {
+        self.warmup.as_ref().map(|w| w.progress())
     }
 
     /// The program's name, as [`ClientDesc::program`].
@@ -1016,6 +1041,14 @@ impl Client {
                         }) {
                             report!("{}: frame: {e}", self.program);
                         }
+                        #[cfg(feature = "world")]
+                        draw_boot_warmup(
+                            &self.program,
+                            self.renderer.device(),
+                            &self.warmup,
+                            &mut self.warmup_bar,
+                            image.texture(),
+                        );
                         parts.swapchain.present(image);
                         self.latency.mark(LatencyPoint::Present, now_ns());
                         // The driver survived its cache blob (RHI-19): the marker clears once this
@@ -1113,6 +1146,12 @@ impl Client {
         // textures upload again from their CPU copies.
         let canvas = self.features.canvas.clone();
         self.features = Features::add_with(&mut renderer, self.pipeline, self.canvas, canvas)?;
+        // The warm-up's pipelines and its bar belong to the lost device (PKG-19).
+        #[cfg(feature = "world")]
+        {
+            self.warmup = None;
+            self.warmup_bar = None;
+        }
         if let Some(canvas) = &self.features.canvas {
             canvas.reupload_all();
         }
@@ -1247,6 +1286,75 @@ fn window_device(
         .create_device(adapter, &device_desc(program, Some(lookup)))
         .map_err(|e| e.to_string())?;
     Ok((device, surface))
+}
+
+/// This launch's PSO warm-up on `device`: the first launch's walk shows its progress on the
+/// swapchain between pipelines (a bar; the window is otherwise blank until the first frame),
+/// and a later launch keeps the bar to draw over frames while its boot walk runs (PKG-19).
+#[cfg(feature = "world")]
+fn launch_warmup(
+    program: &str,
+    device: &Device,
+    swapchain: &mut Swapchain,
+) -> (
+    Option<euc_package::prewarm::LaunchWarmup>,
+    Option<euc_package::prewarm::WarmupBar>,
+) {
+    use euc_package::prewarm::WarmupBar;
+    let format = swapchain.format();
+    let make_bar = || {
+        WarmupBar::new(device, format)
+            .map_err(|e| report!("{program}: warm-up bar: {e}"))
+            .ok()
+    };
+    let mut bar: Option<Option<WarmupBar>> = None;
+    let mut failed = false;
+    let warmup = euc_package::prewarm::warm_pipelines_with(program, device, &mut |progress| {
+        if let Some(bar) = bar.get_or_insert_with(make_bar).as_mut()
+            && !failed
+            && let Err(e) = bar.present(device, swapchain, progress)
+        {
+            report!("{program}: warm-up bar: {e}");
+            failed = true;
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    let booting = warmup
+        .as_ref()
+        .and_then(|w| w.boot.as_ref())
+        .is_some_and(|boot| !boot.is_finished());
+    let bar = if booting {
+        bar.unwrap_or_else(make_bar)
+    } else {
+        None
+    };
+    (warmup, bar)
+}
+
+/// Draws the boot walk's progress over a frame's `target` until the walk finishes, then lets
+/// the bar go (PKG-19).
+#[cfg(feature = "world")]
+fn draw_boot_warmup(
+    program: &str,
+    device: &Device,
+    warmup: &Option<euc_package::prewarm::LaunchWarmup>,
+    bar: &mut Option<euc_package::prewarm::WarmupBar>,
+    target: euc_rhi::Texture,
+) {
+    let Some(shown) = bar.as_ref() else {
+        return;
+    };
+    let Some(boot) = warmup.as_ref().and_then(|w| w.boot.as_ref()) else {
+        *bar = None;
+        return;
+    };
+    let progress = boot.progress();
+    if progress.done >= progress.total {
+        *bar = None;
+    } else if let Err(e) = shown.overlay(device, target, &progress) {
+        report!("{program}: warm-up bar: {e}");
+        *bar = None;
+    }
 }
 
 /// The window's swapchain at its inner size, in the player's present mode.

@@ -578,6 +578,22 @@ fn fs_taa(@builtin(position) pos: vec4<f32>) -> TaaOut {
     out.lock = r.lock;
     return out;
 }
+
+struct TaaOutNoLock {
+    @location(0) color: vec4<f32>,
+    @location(1) depth: f32,
+};
+
+// Native TAA without the thin-feature lock (`r.post.taa_lock_native` off, POST-17): the lock
+// history is the zero dummy, so no lock is ever live, and none is written.
+@fragment
+fn fs_taa_nolock(@builtin(position) pos: vec4<f32>) -> TaaOutNoLock {
+    let r = resolve(pos, false);
+    var out: TaaOutNoLock;
+    out.color = r.color;
+    out.depth = r.depth;
+    return out;
+}
 "#;
 
 /// Bloom: 13-tap downsample (the first applies the threshold) and a 3x3 tent upsample.

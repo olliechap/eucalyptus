@@ -1390,7 +1390,7 @@ out-of-range index. Off the P3b → P4 gate. Filed by the APIPE-07 done ruling
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-05 | todo |
+| P4m | S | APIPE-05 | review |
 
 **Goal.** A total decoded-pixel budget per scene for the FBX and glTF importers, and a cap on the
 bytes the parent reads from the FBX worker, so a scene over either fails as an error. Since APIPE-05
@@ -1404,6 +1404,11 @@ done ruling (`reviews/done-sweep/batch3-ruling-b.md` B2).
 **Tests.** One test per importer with a scene over the budget, refused as an error.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers, the FBX worker).
+
+**Built (review).** `raster::ImageBudget` charges each embedded image's decoded bytes (4 a pixel at 8-bit RGBA, 16 at float RGBA) against `MAX_SCENE_IMAGE_BYTES` (2 GiB); once over, nothing more decodes and the glTF and FBX importers fail the scene with an error naming the limit (a texture that fails otherwise is still a warning). `FbxWorker::import` reads the worker's stdout through `MAX_FBX_WORKER_OUTPUT` (the budget + `MAX_FBX_BYTES`, 4 GiB) into a buffer that grows to the cap and no further, and stderr through 64 KiB, killing the worker past the cap or on a failed read before waiting on it; `wait_with_output` is gone. The limits are constants beside `MAX_IMAGE_PIXELS` and `MAX_FBX_BYTES`, not settings: each doc says why (settings.md, "What stays a constant"). The cleared plan said settings; the PR 710 review accepted constants (S1), for a person to confirm. The PR 710 review's S6 moved the budget from pixels (2 × `MAX_IMAGE_PIXELS`, up to 8 GiB of float images) to bytes and the worker cap from 6 GiB to 4 GiB. Tests: `importers::a_gltf_over_its_embedded_image_budget_is_refused` (three 4×4 data-URI images: 8-bit PNGs refused at 160 bytes and imported at 192; float EXRs refused at 192 and imported at 768), `importers::the_scene_limits_are_pinned`, `fbx_worker::an_fbx_over_its_embedded_image_budget_is_refused` (the 2×2 embedded normal map, refused at 15 bytes, imported at 16) and `fbx_worker::a_worker_output_over_the_cap_is_refused` (a 16-byte cap, then an ordinary import still works).
+
+Still open:
+- Not covered (PR 710 review N5): mips of a KTX2 image are not charged, there is still no worker timeout, and no test runs a worker that keeps writing after the parent stops reading.
 
 ### APIPE-25 Checked sizes in cooked texture decode
 
@@ -1617,7 +1622,7 @@ Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`): B1.4 sig
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-08 done ruling (`reviews/done-sweep/batch18-ruling-a.md` A2, F2), for
 `reviews/apipe08-pr183-review.md`:16 to :26's follow-ups, unmet and untracked on main: 3, `audio_key`
@@ -1630,6 +1635,18 @@ shorter than one frame; 11, the WAV scale is 32767 against 32768; 8, an `eam_dec
 **Tests.** One per item; the fuzz target runs in the nightly fuzz job.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (audio cooking).
+
+**Built (review).** Under the batch 6b ruling (`plans/p4m-b6b-plan.md`, non-finite samples refused).
+- 3: `audio_cook::audio_output_key` keys a sound `PerHost` only when `may_choose_opus` (an explicit `opus`, or `auto` with `snd.cook_opus` on); PCM16 and IMA ADPCM keys hold the codec fingerprint alone. Test `cook_tests::only_a_sound_that_may_cook_to_opus_is_keyed_per_host`.
+- 4: `encode::kernel_table` returns a shared table per rate, built once. Test `a_rates_kernel_is_built_once`.
+- 7: `euc_audio_codec::refuse_non_finite` in `encode_media`, `encode_opus` and `cook_sound`: "sample F of channel C is NaN/inf/-inf; the source is corrupt", and the cook report prefixes the asset path. Tests `non_finite_samples_are_refused` (every codec) and `cook_tests::a_non_finite_sample_is_refused_by_asset_channel_and_index` (NaN, +inf and -inf in a float WAV).
+- 9: `decode_adpcm_block` returns `Result` and refuses a short `out`; `OpusStream::decode` refuses a buffer under one frame. Test `short_buffers_are_refused`.
+- 11: `PCM16_SCALE` = 32768 in the encoder, `decode_media`, the ADPCM decoder and `euc_audio`'s PCM stream; `FINGERPRINT` gains "pcm16 scale 32768", so the PCM16 and ADPCM goldens and the pinned sound key moved once. Tests `pcm16_is_exact_at_a_wavs_scale` and `cook_tests::a_sixteen_bit_wav_goes_through_the_cook_exactly`.
+- 8: `engine/fuzz/fuzz_targets/eam_decode.rs` with seeds (PCM16, ADPCM, Opus with a loop); 120 s locally, clean (`ci-logs/p4m/b6b-fuzz-*.log`), a smoke run only. No nightly job runs `cargo fuzz` targets yet, so none was added to a gate.
+
+Still open:
+- The Tests line's "the fuzz target runs in the nightly fuzz job" is not met: no gate runs `cargo fuzz`. VER-07 (fuzz and mutation workers) owns nightly scheduling, with the module spec's 1 CPU-hour a night and REPL-28's `-malloc_limit_mb=64 -rss_limit_mb=2048`.
+- Person check: approve the moved `GOLDEN_PCM16` and `GOLDEN_ADPCM` goldens and the pinned sound key in `png_scene_and_sound_keys_are_pinned`, all moved once by item 11's scale change (32767 to 32768); the PR 710 body classifies the diff. Approved by the PR 710 re-review (`reviews/p4m-b6b1-pr710-review.md`, Re-review, S7) under Ollie's standing instruction to follow the reviewer's recommendation (project message cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): one intended cause, the 32768 scale.
 
 ### APIPE-35 Texture usage strictness and a pinned cache key
 

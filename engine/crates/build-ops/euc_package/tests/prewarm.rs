@@ -14,7 +14,8 @@ use euc_package::codesign::CodeSignConfig;
 use euc_package::notices::{CrateNotice, Notices};
 use euc_package::pack::{PackRequest, Packager};
 use euc_package::prewarm::{
-    driver_id, launch_install, warm_install, warm_install_with, warm_pipelines, PSO_WARMUP_RECORD,
+    driver_id, launch_install, warm_install, warm_install_with, warm_pipelines, WarmupBar,
+    PSO_WARMUP_RECORD,
 };
 use euc_package::settings::PackageSettings;
 use euc_package::sign::SigningKey;
@@ -22,7 +23,7 @@ use euc_package::warmup::{
     DriverId, PrewarmFn, PsoEntry, PsoWarmup, WarmupOutcome, WarmupProgress,
 };
 use euc_package::{Arch, KeyKind, PcOs, PcStore, PlatformTarget};
-use euc_rhi::{Device, DeviceDesc};
+use euc_rhi::{Device, DeviceDesc, Format, TextureDesc, TextureUsage};
 
 fn temp(name: &str) -> std::path::PathBuf {
     let dir =
@@ -307,4 +308,89 @@ fn progress_reports_monotonic() {
     polled.push(boot.progress());
     check(&polled);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// PKG-19: the loading screen's bar, drawn between the first launch's pipelines on lavapipe,
+/// grows with each report and is full when progress reaches `total`; on the next launch the
+/// boot walk's progress, drawn over a frame, also reaches it.
+#[test]
+fn the_loading_screen_bar_reaches_total() {
+    let dir = temp("bar");
+    let cache = dir.join("cache").join("pipelines.mpso");
+    let Some(device) = launch(&cache) else {
+        return;
+    };
+    let root = packed(&dir);
+    let record = dir.join("cache").join(PSO_WARMUP_RECORD);
+    const SIZE: u32 = 200;
+    let target = device
+        .create_texture(&TextureDesc::d2(
+            "bar",
+            SIZE,
+            SIZE,
+            Format::Rgba8Unorm,
+            TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+        ))
+        .unwrap();
+    // The bar's row (clip y -0.6) and its pixels lit brighter than the track.
+    let filled = |device: &Device| -> u32 {
+        let rgba = device.read_texture_rgba8(target).unwrap();
+        let row = (SIZE as f32 * 0.8) as usize;
+        (0..SIZE as usize)
+            .filter(|x| rgba[(row * SIZE as usize + x) * 4 + 1] > 128)
+            .count() as u32
+    };
+    let bar = WarmupBar::new(&device, Format::Rgba8Unorm).unwrap();
+    let mut drawn = Vec::new();
+    let report = warm_install_with(&root, &device, &record, &mut |p| {
+        bar.draw(&device, target, p).unwrap();
+        drawn.push((*p, filled(&device)));
+        ControlFlow::Continue(())
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(report.outcome, WarmupOutcome::Finished);
+    let (last, full) = *drawn.last().unwrap();
+    assert_eq!((last.done, last.total), (8, 8), "{drawn:?}");
+    // The track spans 60% of the width each side of the centre: 120 of 200 pixels.
+    assert!((119..=121).contains(&full), "{drawn:?}");
+    assert_eq!(drawn.first().map(|d| d.1), Some(0), "{drawn:?}");
+    for pair in drawn.windows(2) {
+        assert!(pair[1].1 >= pair[0].1, "{drawn:?}");
+    }
+    assert!(bar.due(&last), "the last report is always shown");
+    drop(bar);
+    device.destroy_texture(target);
+    drop(device);
+
+    // The next launch: the boot walk's progress, drawn over a frame until it is done.
+    let device = launch(&cache).unwrap();
+    let go = &mut |_: &WarmupProgress| ControlFlow::Continue(());
+    let launch = launch_install(&root, &device, &record, go)
+        .unwrap()
+        .unwrap();
+    let boot = launch.boot.as_ref().unwrap();
+    boot.wait(WAIT);
+    let progress = launch.progress();
+    assert_eq!((progress.done, progress.total), (8, 8));
+    let target = device
+        .create_texture(&TextureDesc::d2(
+            "bar",
+            SIZE,
+            SIZE,
+            Format::Rgba8Unorm,
+            TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+        ))
+        .unwrap();
+    let bar = WarmupBar::new(&device, Format::Rgba8Unorm).unwrap();
+    let empty = WarmupProgress {
+        done: 0,
+        total: 8,
+        failed: 0,
+    };
+    bar.draw(&device, target, &empty).unwrap();
+    bar.overlay(&device, target, &progress).unwrap();
+    let full = filled(&device);
+    assert!((119..=121).contains(&full), "{full}");
+    device.destroy_texture(target);
 }

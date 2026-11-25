@@ -24,6 +24,10 @@ euc_transport = { path = "../crates/networking/euc_transport" }
 euc_ecs = { path = "../crates/core/euc_ecs" }
 euc_reflect = { path = "../crates/core/euc_reflect" }
 euc_asset_db = { path = "../crates/assets/euc_asset_db" }
+# APIPE-34 (eam_decode, with the Opus decoder) and ADB-09 (mreg_from_bytes, which reseals the
+# trailer hash with blake3).
+euc_audio_codec = { path = "../crates/audio/euc_audio_codec" }
+blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
 
 [lib]
 path = "src/lib.rs"
@@ -78,6 +82,20 @@ bench = false
 [[bin]]
 name = "client_batch"
 path = "fuzz_targets/client_batch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "eam_decode"
+path = "fuzz_targets/eam_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mreg_from_bytes"
+path = "fuzz_targets/mreg_from_bytes.rs"
 test = false
 doc = false
 bench = false

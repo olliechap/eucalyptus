@@ -377,7 +377,8 @@ fn sin_pi_is_exact_in_reduction_and_close_to_libm() {
 }
 
 fn table_bytes(rate: u32) -> Vec<u8> {
-    let (table, _) = crate::encode::kernel_table(rate);
+    let kernel = crate::encode::kernel_table(rate);
+    let table = &kernel.0;
     table
         .iter()
         .flat_map(|w| w.to_bits().to_le_bytes())
@@ -401,7 +402,8 @@ const GOLDEN_TABLE_DOWN: &str = "7d2d25ba007c1499c6d62832b6e481bd5c12fc42d9f54c4
 /// The filter's response at `f` cycles per lower-rate sample, from the whole phase table read
 /// as one filter at `SINC_PHASES` times the input rate.
 fn table_response(rate: u32, freqs: &[f64]) -> Vec<f64> {
-    let (table, taps) = crate::encode::kernel_table(rate);
+    let kernel = crate::encode::kernel_table(rate);
+    let (table, taps) = (&kernel.0, kernel.1);
     let phases = 1024usize;
     let centre = taps as i64 / 2 - 1;
     let scale = if rate <= OPUS_RATE {
@@ -714,7 +716,8 @@ fn aud01_signal(frames: usize, channels: usize) -> Vec<f32> {
 
 #[test]
 fn eam_pcm16_and_adpcm_bytes_unchanged() {
-    // blake3 of euc_audio::encode_media's bytes before the move (AUD-01's encoders).
+    // blake3 of encode_media's bytes: AUD-01's encoders, with PCM16's full scale at 32768 since
+    // APIPE-34 (item 11), which changed both goldens once.
     let pcm = aud01_signal(3000 + 123, 2);
     for (codec, golden) in [
         (MediaCodec::Pcm16, GOLDEN_PCM16),
@@ -727,8 +730,8 @@ fn eam_pcm16_and_adpcm_bytes_unchanged() {
     }
 }
 
-const GOLDEN_PCM16: &str = "4080450a8905c8f880155d9752aaa4c68e4f7de1a048c33e9b25a7ca16bf60ba";
-const GOLDEN_ADPCM: &str = "b6d5692409a9f91fb0d2d9f44479b45cef971bd04d8276bc9759b97a93a4a6e9";
+const GOLDEN_PCM16: &str = "eb5f2df56d128b1a74d7050f24b7a419858114993e5f164253f5af260774402a";
+const GOLDEN_ADPCM: &str = "51b891d73815aef45584434c1a6fab8bc15db7e911d08b0af9907aa50164e227";
 
 #[test]
 fn eam_pcm16_and_adpcm_round_trip() {
@@ -804,4 +807,66 @@ fn a_streamed_header_with_an_absurd_rate_is_refused() {
         media[8..12].copy_from_slice(&rate.to_le_bytes());
         assert!(media_format(&media).is_ok(), "{rate}");
     }
+}
+
+/// APIPE-34, item 4: a rate's resampling kernel is built once and shared.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_rates_kernel_is_built_once() {
+    let a = crate::encode::kernel_table(44_100);
+    let b = crate::encode::kernel_table(44_100);
+    assert!(Arc::ptr_eq(&a, &b));
+    assert!(!Arc::ptr_eq(&a, &crate::encode::kernel_table(32_000)));
+}
+
+/// APIPE-34, item 7: every encode refuses NaN and infinity, naming the frame and channel.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn non_finite_samples_are_refused() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut pcm = aud01_signal(4_800, 2);
+        pcm[2 * 7 + 1] = bad;
+        let expected = format!("sample 7 of channel 1 is {bad}");
+        for codec in [MediaCodec::Pcm16, MediaCodec::ImaAdpcm] {
+            let err = encode_media(codec, &pcm, 2, 48_000).unwrap_err();
+            assert!(err.0.contains(&expected), "{codec:?}: {err}");
+        }
+        let err = encode_opus(&pcm, 2, None, music(96)).unwrap_err();
+        assert!(err.0.contains(&expected), "Opus: {err}");
+    }
+    assert_eq!(first_non_finite(&[0.0, 1.0, -1.0], 1), None);
+}
+
+/// APIPE-34, item 9: a short buffer is an error, not a panic and not the end of the media.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn short_buffers_are_refused() {
+    let pcm = aud01_signal(3_000, 2);
+    let adpcm = encode_media(MediaCodec::ImaAdpcm, &pcm, 2, 48_000).unwrap();
+    let mut short = [0.0f32; 10];
+    assert!(decode_adpcm_block(media_data(&adpcm), 2, 3_000, 0, &mut short).is_err());
+    let mut whole = vec![0.0f32; ADPCM_BLOCK_FRAMES * 2];
+    assert_eq!(
+        decode_adpcm_block(media_data(&adpcm), 2, 3_000, 0, &mut whole).unwrap(),
+        ADPCM_BLOCK_FRAMES.min(3_000)
+    );
+    let media = encode_opus(&pcm, 2, None, music(96)).unwrap();
+    let mut stream = OpusStream::open(Arc::from(media.as_slice())).unwrap();
+    assert!(stream.decode(&mut [0.0; 1]).is_err());
+    assert!(stream.decode(&mut [0.0; 2]).unwrap() > 0);
+}
+
+/// APIPE-34, item 11: PCM16 round-trips every 16-bit value exactly, at a WAV's scale.
+#[test]
+fn pcm16_is_exact_at_a_wavs_scale() {
+    let values: Vec<f32> = (i16::MIN..=i16::MAX)
+        .step_by(7)
+        .chain([i16::MAX])
+        .map(|v| f32::from(v) / 32768.0)
+        .collect();
+    let media = encode_media(MediaCodec::Pcm16, &values, 1, 48_000).unwrap();
+    assert_eq!(decode_media(&media).unwrap().0, values);
+    // +1.0 is past the largest 16-bit value and clamps to it.
+    let media = encode_media(MediaCodec::Pcm16, &[1.0], 1, 48_000).unwrap();
+    assert_eq!(decode_media(&media).unwrap().0, [32767.0 / 32768.0]);
 }

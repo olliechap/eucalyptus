@@ -348,7 +348,8 @@ impl RtVoice {
     fn adpcm_frame(&mut self, bytes: &[u8], media: &Media, frame: usize) -> [f32; 2] {
         let block = frame / ADPCM_BLOCK_FRAMES;
         if self.adpcm_block != Some(block) {
-            decode_adpcm_block(
+            // `adpcm` holds a whole stereo block, so the decode never refuses it.
+            let _ = decode_adpcm_block(
                 media_data(bytes),
                 media.channels,
                 media.frames as u64,
