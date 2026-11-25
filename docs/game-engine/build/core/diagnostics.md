@@ -215,7 +215,7 @@ callback, the WP's "kernel's frame end", not a pool job, since a phase callback 
 app's `JobSystem`. Benches in `euc_diagnostics/tests/bench.rs` (`cargo test --release -p
 euc_diagnostics --test bench -- --ignored bench_`): `bench_counter_inc` and `bench_histogram` record
 nanoseconds per `record` over 200,000-call batches, `bench_aggregate` times `merge` over 14
-threads x 1,024 keys; `bench_fixtures_record_what_they_say` runs the fixture in `cargo test`. Test:
+threads x 1,024 keys; `the_bench_fixtures_record_what_they_say` runs the fixture in `cargo test`. Test:
 `the_aggregate_plugin_merges_at_frame_end`. The samples for
 `verify/baselines/reference/euc_diagnostics.json` come from a person's reference-machine run; this
 container measured about 31 ns for both record benches (over the 20 ns hard limit, under other

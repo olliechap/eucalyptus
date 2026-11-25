@@ -116,7 +116,7 @@ fn bench_aggregate() {
 
 /// The benches' fixtures, run once each in `cargo test`, so they cannot rot unseen.
 #[test]
-fn bench_fixtures_record_what_they_say() {
+fn the_bench_fixtures_record_what_they_say() {
     let (_registry, keys) = keys(1_024);
     let metrics = Metrics::new();
     for (i, key) in keys.iter().enumerate() {
