@@ -18,10 +18,21 @@ use crate::ir::{
     AnimChannelIr, AnimPath, AnimationIr, Interpolation, MaterialIr, MeshIr, MorphTargetIr, NodeIr,
     SceneIr, SceneTexture, Submesh, TextureRef, TextureSource, TextureUsage, Transform,
 };
+use crate::raster::{ImageBudget, MAX_SCENE_IMAGE_PIXELS};
 use crate::AssetError;
 
 /// Largest FBX the worker reads, in bytes.
 pub const MAX_FBX_BYTES: u64 = 2 << 30;
+
+/// The most bytes the parent reads back from the worker (APIPE-24): the scene's embedded images
+/// at 8-bit RGBA ([`MAX_SCENE_IMAGE_PIXELS`] × 4) plus twice the largest input for meshes and
+/// animation. A worker that writes more is killed and the import fails, so the parent's memory is
+/// bounded whatever the worker decodes. A scene of HDR embedded images can reach it first; it
+/// fails as an error naming the cap.
+pub const MAX_FBX_WORKER_OUTPUT: u64 = MAX_SCENE_IMAGE_PIXELS * 4 + 2 * MAX_FBX_BYTES;
+
+/// The most of the worker's error text the parent keeps.
+const MAX_WORKER_STDERR: u64 = 64 << 10;
 
 /// The worker program's file name.
 pub const WORKER_PROGRAM: &str = if cfg!(windows) {
@@ -68,6 +79,11 @@ impl FbxWorker {
 
     /// Imports FBX bytes in a new worker process.
     pub fn import(&self, bytes: &[u8]) -> Result<SceneIr, AssetError> {
+        self.import_capped(bytes, MAX_FBX_WORKER_OUTPUT)
+    }
+
+    /// [`FbxWorker::import`], reading at most `cap` bytes of the worker's output (APIPE-24).
+    pub fn import_capped(&self, bytes: &[u8], cap: u64) -> Result<SceneIr, AssetError> {
         let mut child = Command::new(&self.program)
             .arg("fbx-worker")
             .stdin(Stdio::piped())
@@ -80,20 +96,42 @@ impl FbxWorker {
         let writer = std::thread::spawn(move || {
             let _ = stdin.write_all(&input);
         });
-        let output = child
-            .wait_with_output()
-            .map_err(|e| AssetError::Fbx(e.to_string()))?;
+        let mut stderr = child.stderr.take().expect("piped");
+        let errors = std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            let _ = (&mut stderr).take(MAX_WORKER_STDERR).read_to_end(&mut kept);
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+            kept
+        });
+        // Never more than `cap` bytes of the scene, however much the worker writes.
+        let mut stdout = child.stdout.take().expect("piped");
+        let mut scene = Vec::new();
+        let read = (&mut stdout).take(cap + 1).read_to_end(&mut scene);
+        if scene.len() as u64 > cap {
+            let _ = child.kill();
+            drop(stdout);
+            let _ = child.wait();
+            let _ = writer.join();
+            let _ = errors.join();
+            return Err(AssetError::Fbx(format!(
+                "the worker's scene is larger than {cap} bytes (APIPE-24)"
+            )));
+        }
+        let status = child.wait().map_err(|e| AssetError::Fbx(e.to_string()));
         let _ = writer.join();
-        if !output.status.success() {
-            let message = String::from_utf8_lossy(&output.stderr);
+        let stderr = errors.join().unwrap_or_default();
+        read.map_err(|e| AssetError::Fbx(e.to_string()))?;
+        let status = status?;
+        if !status.success() {
+            let message = String::from_utf8_lossy(&stderr);
             let message: String = message.trim().chars().take(500).collect();
             return Err(AssetError::Fbx(if message.is_empty() {
-                format!("the worker failed ({})", output.status)
+                format!("the worker failed ({status})")
             } else {
                 message
             }));
         }
-        SceneIr::decode(&output.stdout)
+        SceneIr::decode(&scene)
     }
 }
 
@@ -145,6 +183,13 @@ fn matrix(m: &ufbx::Matrix) -> [[f32; 4]; 4] {
 
 /// Imports FBX bytes in this process. Call it only from the worker.
 pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
+    import_fbx_within(bytes, MAX_SCENE_IMAGE_PIXELS)
+}
+
+/// [`import_fbx`] with the scene's embedded images held to `max_image_pixels` decoded pixels in
+/// all; a scene over it is refused (APIPE-24).
+pub fn import_fbx_within(bytes: &[u8], max_image_pixels: u64) -> Result<SceneIr, AssetError> {
+    let images = ImageBudget::new(max_image_pixels);
     let limit = ufbx::AllocatorOpts {
         memory_limit: 4 << 30,
         ..Default::default()
@@ -204,7 +249,10 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
         .collect();
 
     // Materials, and the textures they use.
-    let mut textures = Textures::default();
+    let mut textures = Textures {
+        images,
+        ..Textures::default()
+    };
     for material in fbx.materials.iter() {
         let pbr = &material.pbr;
         let base = pbr.base_color.value_vec4;
@@ -511,6 +559,8 @@ pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
         }
         scene.animations.push(clip);
     }
+    // A scene whose embedded images went over their budget fails, not just the texture.
+    textures.images.check()?;
     Ok(scene)
 }
 
@@ -531,6 +581,8 @@ fn shape_offset(shape: &ufbx::BlendShape, vertex: usize) -> ([f32; 3], [f32; 3])
 #[derive(Default)]
 struct Textures {
     by_fbx: BTreeMap<(u32, u8), Option<u32>>,
+    /// The scene's decoded-pixel budget for embedded images (APIPE-24).
+    images: ImageBudget,
 }
 
 impl Textures {
@@ -545,7 +597,7 @@ impl Textures {
             return *slot;
         }
         let name: &str = &texture.element.name;
-        let source = texture_source(texture);
+        let source = texture_source(&mut self.images, texture);
         let name = if name.is_empty() {
             format!("texture{}", texture.element.typed_id)
         } else {
@@ -571,7 +623,10 @@ impl Textures {
 }
 
 /// An embedded image by its signature, otherwise the file it names, relative to the FBX file.
-fn texture_source(texture: &ufbx::Texture) -> Result<TextureSource, AssetError> {
+fn texture_source(
+    images: &mut ImageBudget,
+    texture: &ufbx::Texture,
+) -> Result<TextureSource, AssetError> {
     let content: &[u8] = &texture.content;
     let name: &str = &texture.element.name;
     if !content.is_empty() {
@@ -588,7 +643,8 @@ fn texture_source(texture: &ufbx::Texture) -> Result<TextureSource, AssetError> 
                 "the embedded image is not PNG, JPEG, KTX2 or EXR".into(),
             ));
         };
-        let mut decoded = crate::gltf_import::decode_embedded_image(mime, content)?;
+        let mut decoded =
+            images.decode(|| crate::gltf_import::decode_embedded_image(mime, content))?;
         decoded.name = name.to_string();
         return Ok(TextureSource::Embedded(decoded));
     }

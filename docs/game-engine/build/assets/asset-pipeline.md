@@ -1390,7 +1390,7 @@ out-of-range index. Off the P3b → P4 gate. Filed by the APIPE-07 done ruling
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-05 | todo |
+| P4m | S | APIPE-05 | review |
 
 **Goal.** A total decoded-pixel budget per scene for the FBX and glTF importers, and a cap on the
 bytes the parent reads from the FBX worker, so a scene over either fails as an error. Since APIPE-05
@@ -1404,6 +1404,8 @@ done ruling (`reviews/done-sweep/batch3-ruling-b.md` B2).
 **Tests.** One test per importer with a scene over the budget, refused as an error.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers, the FBX worker).
+
+**Built (review).** `raster::ImageBudget` charges each embedded image's decoded pixels against `MAX_SCENE_IMAGE_PIXELS` (2 × `MAX_IMAGE_PIXELS`); once over, nothing more decodes and the glTF and FBX importers fail the scene with an error naming the limit (a texture that fails otherwise is still a warning). `FbxWorker::import` reads the worker's stdout through `MAX_FBX_WORKER_OUTPUT` (the budget × 4 + 2 × `MAX_FBX_BYTES`) and stderr through 64 KiB, killing the worker past the cap; `wait_with_output` is gone. The limits are hard limits beside `MAX_IMAGE_PIXELS` and `MAX_FBX_BYTES`, not settings. Tests: `importers::a_gltf_over_its_embedded_image_budget_is_refused` (three 4×4 data-URI images, refused at 40 pixels, imported at 48), `fbx_worker::an_fbx_over_its_embedded_image_budget_is_refused` (the 2×2 embedded normal map, refused at 3, imported at 4) and `fbx_worker::a_worker_output_over_the_cap_is_refused` (a 16-byte cap, then an ordinary import still works).
 
 ### APIPE-25 Checked sizes in cooked texture decode
 

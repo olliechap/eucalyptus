@@ -349,3 +349,38 @@ fn random_text_never_panics_the_obj_importer() {
     }
     println!("obj robustness seed {seed:#x}");
 }
+
+/// APIPE-24: a glTF's embedded images are held to a decoded-pixel budget for the whole scene; a
+/// scene over it fails as an error, not as skipped textures.
+#[test]
+fn a_gltf_over_its_embedded_image_budget_is_refused() {
+    let png = euc_asset_pipeline::encode_png(4, 4, &[200u8; 64]).unwrap();
+    let uri = format!(
+        "data:image/png;base64,{}",
+        euc_asset_pipeline::encode_base64(&png)
+    );
+    let json = format!(
+        r#"{{
+  "asset": {{"version": "2.0"}},
+  "materials": [{{
+    "name": "panel",
+    "pbrMetallicRoughness": {{"baseColorTexture": {{"index": 0}}}},
+    "normalTexture": {{"index": 1}},
+    "emissiveTexture": {{"index": 2}}}}],
+  "textures": [{{"source": 0}}, {{"source": 1}}, {{"source": 2}}],
+  "images": [{{"uri": "{uri}"}}, {{"uri": "{uri}"}}, {{"uri": "{uri}"}}]
+}}"#
+    );
+    let mut read = |p: &str| -> Result<Vec<u8>, euc_asset_pipeline::AssetError> {
+        panic!("nothing external: {p}")
+    };
+    // Three 4×4 images are 48 pixels.
+    let err =
+        euc_asset_pipeline::import_gltf_scene_within("p.gltf", json.as_bytes(), &mut read, 40)
+            .unwrap_err();
+    assert!(err.to_string().contains("more than 40 pixels"), "{err}");
+    let scene =
+        euc_asset_pipeline::import_gltf_scene_within("p.gltf", json.as_bytes(), &mut read, 48)
+            .unwrap();
+    assert_eq!(scene.textures.len(), 3);
+}

@@ -196,6 +196,71 @@ pub fn srgb_decode(v: u8) -> f32 {
     }
 }
 
+/// The most decoded pixels all the images embedded in one scene may add up to (APIPE-24): twice
+/// one largest image, so 32 embedded 4K textures fit. A glTF or FBX scene over it is refused, so
+/// a small file embedding many highly compressible large images cannot exhaust memory.
+pub const MAX_SCENE_IMAGE_PIXELS: u64 = 2 * MAX_IMAGE_PIXELS;
+
+/// What a scene's embedded images have decoded so far, against [`MAX_SCENE_IMAGE_PIXELS`]. Once
+/// over, nothing more is decoded, so a scene holds at most the budget plus one image; the
+/// importer then refuses the scene with [`ImageBudget::check`].
+pub(crate) struct ImageBudget {
+    limit: u64,
+    used: u64,
+    over: bool,
+}
+
+impl Default for ImageBudget {
+    fn default() -> Self {
+        Self::new(MAX_SCENE_IMAGE_PIXELS)
+    }
+}
+
+impl ImageBudget {
+    pub(crate) fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            used: 0,
+            over: false,
+        }
+    }
+
+    /// Decodes one embedded image through `decode` and charges its pixels; refuses without
+    /// decoding once the scene is over.
+    pub(crate) fn decode(
+        &mut self,
+        decode: impl FnOnce() -> Result<crate::ir::TextureIr, AssetError>,
+    ) -> Result<crate::ir::TextureIr, AssetError> {
+        if self.over {
+            return Err(self.error());
+        }
+        let texture = decode()?;
+        self.used = self
+            .used
+            .saturating_add(texture.width as u64 * texture.height as u64);
+        if self.used > self.limit {
+            self.over = true;
+            return Err(self.error());
+        }
+        Ok(texture)
+    }
+
+    /// The scene's verdict: an error when its embedded images went over the budget.
+    pub(crate) fn check(&self) -> Result<(), AssetError> {
+        if self.over {
+            return Err(self.error());
+        }
+        Ok(())
+    }
+
+    fn error(&self) -> AssetError {
+        AssetError::Texture(format!(
+            "the scene's embedded images decode to more than {} pixels in all (APIPE-24)",
+            self.limit
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

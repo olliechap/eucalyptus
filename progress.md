@@ -418,6 +418,7 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - JPEG, KTX2 (RGBA8, RGBA16F, BC5, BC7 levels kept as they are) and OBJ with `.mtl` materials (APIPE-02, done).
 - Mutation robustness runs for every importer with a 64 MiB single-allocation cap; fixed a glTF accessor panic and an oversized EXR allocation (APIPE-03, done).
 - The robustness bound counts requests the system refuses, and the nightly run keeps overflow checks on (APIPE-33, review).
+- A glTF or FBX scene's embedded images are held to a decoded-pixel budget, and the parent reads a bounded amount of the FBX worker's output (APIPE-24, review).
 - meshoptimizer, `MSH2` mesh cook, mips, BC7 (mode 6) and BC5, RGBA16F for HDR, quantised animation clips.
 - Local DDC with hash checks and LRU eviction; parallel `Cooker` for `editor`, `pc-client`, `pc-server`; budget rules; release cook refuses unapproved content; hot reload; `eucalyptus-cook`.
 - `Content` loads cooked `content.mpak` or loose `content/` with the same calls.

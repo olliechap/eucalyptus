@@ -365,3 +365,23 @@ fn fbx_textures_become_assets() {
     assert_eq!(mesh.morph_targets.len(), 2);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// APIPE-24: the scene's embedded images are held to a decoded-pixel budget; the character's one
+/// embedded normal map is 2×2.
+#[test]
+fn an_fbx_over_its_embedded_image_budget_is_refused() {
+    let fbx = character_fbx();
+    let err = euc_asset_pipeline::import_fbx_within(fbx.as_bytes(), 3).unwrap_err();
+    assert!(err.to_string().contains("more than 3 pixels"), "{err}");
+    let scene = euc_asset_pipeline::import_fbx_within(fbx.as_bytes(), 4).unwrap();
+    assert!(!scene.textures.is_empty());
+}
+
+/// APIPE-24: the parent reads at most its cap of the worker's output, then kills the worker.
+#[test]
+fn a_worker_output_over_the_cap_is_refused() {
+    let err = worker().import_capped(QUAD_FBX.as_bytes(), 16).unwrap_err();
+    assert!(err.to_string().contains("larger than 16 bytes"), "{err}");
+    // The cap is not reached by an ordinary scene, and the next import works.
+    assert_eq!(quad_scene().meshes.len(), 1);
+}

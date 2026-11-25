@@ -15,6 +15,7 @@ use crate::ir::{
     NodeIr, SceneIr, SceneTexture, SkeletonIr, Submesh, TextureIr, TextureRef, TextureSource,
     TextureUsage, Transform,
 };
+use crate::raster::ImageBudget;
 use crate::{mesh, AssetError};
 
 /// Largest accessor without a buffer view (all zeros, or sparse only), in bytes.
@@ -34,6 +35,18 @@ pub fn import_gltf_scene(
     bytes: &[u8],
     read: &mut dyn FnMut(&str) -> Result<Vec<u8>, AssetError>,
 ) -> Result<SceneIr, AssetError> {
+    import_gltf_scene_within(path, bytes, read, crate::MAX_SCENE_IMAGE_PIXELS)
+}
+
+/// [`import_gltf_scene`] with the scene's embedded images held to `max_image_pixels` decoded
+/// pixels in all; a scene over it is refused (APIPE-24).
+pub fn import_gltf_scene_within(
+    path: &str,
+    bytes: &[u8],
+    read: &mut dyn FnMut(&str) -> Result<Vec<u8>, AssetError>,
+    max_image_pixels: u64,
+) -> Result<SceneIr, AssetError> {
+    let images = ImageBudget::new(max_image_pixels);
     let gltf = parse(bytes)?;
     let doc = &gltf.document;
     let mut scene = SceneIr {
@@ -119,7 +132,10 @@ pub fn import_gltf_scene(
     scene.roots = roots;
 
     // Textures are added when a material slot first uses them.
-    let mut textures = TextureTable::default();
+    let mut textures = TextureTable {
+        images,
+        ..TextureTable::default()
+    };
 
     // Materials.
     for material in doc.materials() {
@@ -186,6 +202,8 @@ pub fn import_gltf_scene(
             double_sided: material.double_sided(),
         });
     }
+    // A scene whose embedded images went over their budget fails, not just the texture.
+    textures.images.check()?;
     scene.textures = textures.textures;
     scene.references.extend(textures.external_paths);
 
@@ -668,6 +686,8 @@ struct TextureTable {
     by_gltf: BTreeMap<usize, Option<u32>>,
     textures: Vec<SceneTexture>,
     external_paths: Vec<String>,
+    /// The scene's decoded-pixel budget for embedded images (APIPE-24).
+    images: ImageBudget,
 }
 
 impl TextureTable {
@@ -705,7 +725,7 @@ impl TextureTable {
                 let bytes = view_bytes(buffers, &view);
                 bytes
                     .ok_or_else(|| err("image buffer view is out of range"))
-                    .and_then(|bytes| decode_embedded(&name, mime_type, bytes))
+                    .and_then(|bytes| decode_embedded(&mut self.images, &name, mime_type, bytes))
             }
             gltf::image::Source::Uri { uri, mime_type } if uri.starts_with("data:") => {
                 decode_data_uri(uri).and_then(|bytes| {
@@ -715,7 +735,7 @@ impl TextureTable {
                             .next()
                             .unwrap_or("")
                     });
-                    decode_embedded(&name, mime, &bytes)
+                    decode_embedded(&mut self.images, &name, mime, &bytes)
                 })
             }
             gltf::image::Source::Uri { uri, .. } => percent_decode(uri)
@@ -744,8 +764,13 @@ impl TextureTable {
     }
 }
 
-fn decode_embedded(name: &str, mime: &str, bytes: &[u8]) -> Result<TextureSource, AssetError> {
-    let mut texture = decode_embedded_image(mime, bytes)?;
+fn decode_embedded(
+    images: &mut ImageBudget,
+    name: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> Result<TextureSource, AssetError> {
+    let mut texture = images.decode(|| decode_embedded_image(mime, bytes))?;
     texture.name = name.to_string();
     Ok(TextureSource::Embedded(texture))
 }
