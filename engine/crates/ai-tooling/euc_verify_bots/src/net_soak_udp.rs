@@ -193,16 +193,14 @@ pub struct UdpClientRow {
     pub max_correction_m: f32,
     pub max_drawn_snap_m: f32,
     pub shots: u64,
-    pub verdicts_heard: u64,
-    /// Shots the server fired and sent a verdict for that the client never heard, fired at
-    /// least `VERDICT_GIVE_UP` ticks before the end (#465 F3; judged at 0).
-    pub verdicts_unheard: u64,
+    /// Of those, shots the server fired and sent a verdict for: confirmed, or with no confirm
+    /// `VERDICT_GIVE_UP` ticks or more before the end (#465 F3, NETC-32).
+    pub judged: u64,
     pub shots_unfired: u64,
     pub shots_unfired_unexplained: u64,
     /// Each shot's path, graded from the server's own records (NETC-25, reported; the listed
     /// paths are in the report's total).
     pub shot_paths: crate::shot_path::ShotPaths,
-    pub verdict_max_ticks: u64,
     pub interp_frames: u64,
     pub interp_starved_frames: u64,
     pub server_inputs_synthesized: u64,
@@ -248,20 +246,17 @@ pub struct Convergence {
     pub tolerance_m: f64,
 }
 
-/// Shot to verdict at the client, in its own ticks: reported on UDP (C10).
+/// NETC-32: fire to hit confirm at the client, in its own ticks, reported on UDP (C10; the
+/// in-process soak judges them), and shots the server judged with no confirm by the end, which
+/// fail `hit_verdicts`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct UdpVerdictTicks {
+pub struct UdpConfirmTicks {
     pub p50: u64,
     pub p99: u64,
     pub max: u64,
     pub samples: usize,
-    /// NETC-32: fire to hit confirm at the client, in its own ticks, and shots with no
-    /// confirm by the end (reported on UDP, C10; the in-process soak judges them).
-    pub confirm_p50: u64,
-    pub confirm_p99: u64,
-    pub confirm_max: u64,
-    pub confirm_samples: usize,
     pub unconfirmed: u64,
+    /// The ticks are reported, not judged.
     pub judged: bool,
     pub note: &'static str,
 }
@@ -413,7 +408,7 @@ pub struct UdpSoakReport {
     pub detectors: Vec<String>,
     pub obs_dropped_ticks: u64,
     pub convergence: Convergence,
-    pub verdict_ticks: UdpVerdictTicks,
+    pub confirm_ticks: UdpConfirmTicks,
     pub unfired_shots: UdpUnfired,
     /// Every client's shot paths together (NETC-25, reported).
     pub shot_paths: crate::shot_path::ShotPaths,
@@ -482,7 +477,7 @@ impl UdpSoakReport {
             max(&|r| f64::from(r.max_correction_m)),
             self.correction_p99_m,
         );
-        let v = &self.verdict_ticks;
+        let v = &self.confirm_ticks;
         let snapped: Vec<String> = c
             .iter()
             .filter(|r| r.prediction.start_snaps > 0)
@@ -499,19 +494,15 @@ impl UdpSoakReport {
             snapped,
         );
         out += &format!(
-            "  shots {}, verdicts heard {}, never heard {}, no verdict by the give-up {} ({} unexplained); old proxy shot to verdict p50 {} p99 {} max {} ticks; hit confirms (NETC-32) {}, fire to confirm p50 {} p99 {} max {} ticks, judged and unconfirmed {} (reported on UDP)\n",
+            "  shots {}, judged by the server {}, no verdict by the give-up {} ({} unexplained); hit confirms (NETC-32) {}, fire to confirm p50 {} p99 {} max {} ticks (reported on UDP), judged and unconfirmed {}\n",
             self.unfired_shots.shots,
-            sum(&|r| r.verdicts_heard),
-            sum(&|r| r.verdicts_unheard),
+            sum(&|r| r.judged),
             self.unfired_shots.unfired,
             self.unfired_shots.unexplained,
+            v.samples,
             v.p50,
             v.p99,
             v.max,
-            v.confirm_samples,
-            v.confirm_p50,
-            v.confirm_p99,
-            v.confirm_max,
             v.unconfirmed,
         );
         out += &self.shot_paths.summary();
@@ -1306,7 +1297,6 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
             0.0
         }
     };
-    let mut took = Vec::new();
     let mut confirmed: Vec<u64> = Vec::new();
     let mut unconfirmed = 0u64;
     let mut corrected = Vec::new();
@@ -1368,12 +1358,12 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
             row.late_ticks = status["late_ticks"].as_u64().unwrap_or(0);
             row.skipped_ticks = status["skipped_ticks"].as_u64().unwrap_or(0);
         }
-        tally_shots(&mut row, &c.shots, &mut took);
+        tally_shots(&mut row, &c.shots);
         for shot in &c.shots {
             match shot.confirmed {
                 Some(t) => confirmed.push(t),
                 // A shot the server judged with no confirm by the end.
-                None if shot.took.is_some() || shot.unheard => unconfirmed += 1,
+                None if shot.judged => unconfirmed += 1,
                 None => {}
             }
         }
@@ -1383,10 +1373,11 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
             .map(|shot| crate::shot_path::ClientShot {
                 seq: shot.seq,
                 tick: shot.tick,
-                outcome: match (shot.took, shot.unheard) {
-                    (Some(_), _) => crate::shot_path::ShotOutcome::Heard,
-                    (None, true) => crate::shot_path::ShotOutcome::VerdictLate,
-                    (None, false) => crate::shot_path::ShotOutcome::NoVerdict,
+                // The confirm stands for the verdict reaching the client (NETC-50).
+                outcome: match (shot.judged, shot.confirmed) {
+                    (true, Some(_)) => crate::shot_path::ShotOutcome::Heard,
+                    (true, None) => crate::shot_path::ShotOutcome::VerdictLate,
+                    (false, _) => crate::shot_path::ShotOutcome::NoVerdict,
                 },
             })
             .collect();
@@ -1412,20 +1403,15 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
     }
     unfired.explained = unfired.unfired - unfired.unexplained;
     report.unfired_shots = unfired;
-    took.sort_unstable();
     confirmed.sort_unstable();
-    report.verdict_ticks = UdpVerdictTicks {
-        p50: percentile(&took, 50),
-        p99: percentile(&took, 99),
-        max: took.last().copied().unwrap_or(0),
-        samples: took.len(),
-        confirm_p50: percentile(&confirmed, 50),
-        confirm_p99: percentile(&confirmed, 99),
-        confirm_max: confirmed.last().copied().unwrap_or(0),
-        confirm_samples: confirmed.len(),
+    report.confirm_ticks = UdpConfirmTicks {
+        p50: percentile(&confirmed, 50),
+        p99: percentile(&confirmed, 99),
+        max: confirmed.last().copied().unwrap_or(0),
+        samples: confirmed.len(),
         unconfirmed,
         judged: false,
-        note: "reported on UDP (C10): the old proxy (verdict heard) and NETC-32's hit confirms",
+        note: "NETC-32's hit confirms: the ticks reported on UDP (C10), a judged shot with no confirm fails",
     };
     corrected.sort_unstable();
     report.correction_p99_m = percentile(&corrected, 99) as f32 / 1000.0;
@@ -1439,23 +1425,17 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
     report.convergence.max_distance_m = collected.distances.iter().copied().fold(0.0, f64::max);
 }
 
-/// Counts one client's paired shots into its row: a heard verdict's ticks go into `took`; a
-/// verdict never heard (#465 F3) and a shot the server never fired are counted apart.
-pub fn tally_shots(row: &mut UdpClientRow, shots: &[records::ShotRow], took: &mut Vec<u64>) {
+/// Counts one client's paired shots into its row: a shot the server judged, and one it never
+/// fired, apart.
+pub fn tally_shots(row: &mut UdpClientRow, shots: &[records::ShotRow]) {
     for shot in shots {
         row.shots += 1;
-        match shot.took {
-            Some(t) => {
-                row.verdicts_heard += 1;
-                row.verdict_max_ticks = row.verdict_max_ticks.max(t);
-                took.push(t);
-            }
-            None if shot.unheard => row.verdicts_unheard += 1,
-            None => {
-                row.shots_unfired += 1;
-                if !shot.explained {
-                    row.shots_unfired_unexplained += 1;
-                }
+        if shot.judged {
+            row.judged += 1;
+        } else {
+            row.shots_unfired += 1;
+            if !shot.explained {
+                row.shots_unfired_unexplained += 1;
             }
         }
     }
@@ -1618,28 +1598,26 @@ pub fn judge(report: &mut UdpSoakReport) {
     }
     if started && !report.clients.is_empty() {
         let u = &report.unfired_shots;
-        let heard = total(&|r| r.verdicts_heard);
-        let unheard = total(&|r| r.verdicts_unheard);
+        let judged = total(&|r| r.judged);
         if u.shots == 0 {
             fail("hit_verdicts", "nobody fired".into(), None);
-        } else if heard + unheard + u.unfired != u.shots {
+        } else if judged + u.unfired != u.shots {
             fail(
                 "hit_verdicts",
                 format!(
-                    "the shot counts do not add up: {heard} heard, {unheard} unheard and {} unfired of {} shots",
+                    "the shot counts do not add up: {judged} judged and {} unfired of {} shots",
                     u.unfired, u.shots
                 ),
                 None,
             );
         }
-        // NETC-32: a shot the server judged whose hit confirm never reached its client. The
-        // old proxy's unheard count is reported only (L5).
-        let unconfirmed = report.verdict_ticks.unconfirmed;
+        // NETC-32: a shot the server judged whose hit confirm never reached its client.
+        let unconfirmed = report.confirm_ticks.unconfirmed;
         if unconfirmed > 0 {
             fail(
                 "hit_verdicts",
                 format!(
-                    "{unconfirmed} shots the server judged had no hit confirm reach their client ({unheard} by the old proxy)"
+                    "{unconfirmed} shots the server judged had no hit confirm reach their client"
                 ),
                 None,
             );
@@ -1784,7 +1762,7 @@ mod tests {
                     corrections: 100,
                     ticks: 3600,
                     shots: 50,
-                    verdicts_heard: 50,
+                    judged: 50,
                     travel_m: 5.0,
                     turn_rad: 1.0,
                     pushed: true,
@@ -1823,46 +1801,50 @@ mod tests {
     }
 
     /// One client's shots as `measure` counts them: through `pair_shots`, then `tally_shots`.
-    fn tallied(fired: &[(u32, u64)], end: u64, heard: &[(u64, u64)]) -> UdpClientRow {
+    /// The server judges every shot; `confirmed` gives the own tick some confirms arrived on.
+    fn tallied(
+        fired: &[(u32, u64)],
+        end: u64,
+        confirmed: &[(u32, u64)],
+    ) -> (UdpClientRow, Vec<records::ShotRow>) {
         let fired = fired
             .iter()
             .map(|&(seq, at)| (seq, (at, at)))
             .collect::<std::collections::BTreeMap<_, _>>();
-        // The server rules on each shot the tick after it fires; the client hears some.
         let shots = records::pair_shots(
             &fired,
             end,
-            |seq| fired.get(&seq).map(|&(at, _)| at + 1),
-            |tick| heard.iter().find(|&&(t, _)| t == tick).map(|&(_, h)| h),
+            |_| true,
+            |seq| {
+                confirmed
+                    .iter()
+                    .find(|&&(s, _)| s == seq)
+                    .map(|&(_, at)| at)
+            },
             &[],
         );
         let mut row = UdpClientRow::default();
-        let mut took = Vec::new();
-        tally_shots(&mut row, &shots, &mut took);
-        row
+        tally_shots(&mut row, &shots);
+        (row, shots)
     }
 
-    /// #465 F3: a shot the server fired whose verdict the client never heard, given up on,
-    /// counts as unheard (reported only since NETC-32); one with no hit confirm fails.
+    /// #465 F3, NETC-32: a shot the server judged with no hit confirm by the end, given up on,
+    /// counts as judged and fails `hit_verdicts`.
     #[test]
     fn a_judged_shot_with_no_confirm_fails_hit_verdicts() {
         let end = 1000;
-        let row = tallied(&[(1, 100), (2, 200)], end, &[(101, 105)]);
+        let (row, shots) = tallied(&[(1, 100), (2, 200)], end, &[(1, 105)]);
+        assert_eq!((row.shots, row.judged, row.shots_unfired), (2, 2, 0));
         assert_eq!(
-            (row.shots, row.verdicts_heard, row.verdicts_unheard),
-            (2, 1, 1)
+            shots.iter().map(|s| s.confirmed).collect::<Vec<_>>(),
+            [Some(5), None]
         );
-        // Fired within VERDICT_GIVE_UP of the end: not yet given up on.
-        let late = tallied(&[(1, end - 10)], end, &[]);
-        assert_eq!((late.shots, late.verdicts_unheard), (0, 0));
+        // Fired within VERDICT_GIVE_UP of the end with no confirm yet: not a shot of the run.
+        let (late, _) = tallied(&[(1, end - 10)], end, &[]);
+        assert_eq!((late.shots, late.judged), (0, 0));
         let mut report = green();
-        report.clients[0].verdicts_heard = row.verdicts_heard + 48;
-        report.clients[0].verdicts_unheard = row.verdicts_unheard;
-        // NETC-32 (L5): the old proxy's unheard count is reported, not gated; a shot the
-        // server judged with no hit confirm at its client fails.
         assert!(failed(&mut report).is_empty(), "{:?}", report.failures);
-        assert!(report.summary().contains("never heard 1"));
-        report.verdict_ticks.unconfirmed = 1;
+        report.confirm_ticks.unconfirmed = 1;
         let failures = failed(&mut report);
         assert_eq!(failures, ["hit_verdicts"], "{:?}", report.failures);
         assert!(report.summary().contains("judged and unconfirmed 1"));
@@ -1955,8 +1937,8 @@ mod tests {
             ("bandwidth", |r| r.clients[0].down_peak_window_bytes = 20000),
             ("corrections", |r| r.clients[0].max_correction_m = 3.0),
             ("corrections", |r| r.clients[0].visible_snaps = 50),
-            ("hit_verdicts", |r| r.clients[0].verdicts_heard = 40),
-            ("hit_verdicts", |r| r.verdict_ticks.unconfirmed = 1),
+            ("hit_verdicts", |r| r.clients[0].judged = 40),
+            ("hit_verdicts", |r| r.confirm_ticks.unconfirmed = 1),
             ("playing", |r| r.clients[1].travel_m = 0.2),
             ("convergence", |r| r.convergence.mismatched = vec![(1, 0.2)]),
             ("kernel_drops", |r| r.kernel_drops.total = Some(3)),
@@ -1996,7 +1978,7 @@ mod tests {
         let mut report = green();
         report.unfired_shots.unfired = 2;
         report.unfired_shots.explained = 2;
-        report.clients[0].verdicts_heard = 48;
+        report.clients[0].judged = 48;
         judge(&mut report);
         assert!(!report.passed);
         assert_eq!(report.failures[0].criterion, "unfired_shots");
@@ -2004,7 +1986,7 @@ mod tests {
         let mut report = green();
         report.unfired_shots.unfired = 2;
         report.unfired_shots.unexplained = 2;
-        report.clients[0].verdicts_heard = 48;
+        report.clients[0].judged = 48;
         judge(&mut report);
         assert!(!report.passed);
         let unexplained = report

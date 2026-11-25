@@ -9,11 +9,10 @@
 //!   [`ClientTrack::begin`] and stops at `end`; every count is a difference over that window.
 //!   Each side counts its own ticks: a client's ticks and seconds are its own, the server's
 //!   byte windows are 60 server ticks (MCP-23, C11).
-//! - **Shots and verdicts.** A client records each shot its prediction fired and, for every
-//!   server tick, the first of its own ticks on which it had heard that tick. The server
-//!   records each verdict's tick by shooter. The host gives each client the server's verdicts
-//!   for it, and the client works out how many of its own ticks each shot waited
-//!   ([`ClientTrack::record`]).
+//! - **Shots and confirms.** A client records each shot its prediction fired and the own tick
+//!   its fire event's hit confirm arrived on (NETC-32). The server records each verdict's tick
+//!   by shooter, which says it fired the shot. The host gives each client the server's verdicts
+//!   for it, and the client pairs them with its shots and confirms ([`ClientTrack::record`]).
 //! - **Bounded.** Every list has a cap: a free-running child must not grow without end.
 
 use std::collections::BTreeMap;
@@ -874,16 +873,12 @@ wire_struct! {
         pub fired: u64,
         /// The tick its prediction fired it on (the server's tick numbering).
         pub tick: u64,
-        /// Its own ticks from firing until it had heard the verdict's server tick; `None` when the
-        /// server never fired it.
-        pub took: Option<u64>,
+        /// The server fired it and sent a verdict for it; `false` when the server never fired it.
+        pub judged: bool,
         /// With no verdict: whether a synthesised input on the server was beside it.
         pub explained: bool,
-        /// The server fired it and sent a verdict, but the client had not heard that verdict's
-        /// tick by the end, [`VERDICT_GIVE_UP`] ticks or more after firing (#465 F3).
-        pub unheard: bool,
         /// Its own ticks from firing until its fire event's hit confirm arrived (NETC-32);
-        /// `None` when none did by the end.
+        /// `None` when none did by the end, [`VERDICT_GIVE_UP`] ticks or more after firing.
         pub confirmed: Option<u64>,
     }
 }
@@ -907,8 +902,8 @@ wire_struct! {
         pub corrected_m: Vec<f32>,
         pub interp_frames: u64,
         pub interp_starved_frames: u64,
-        /// Shots fired in the window that count: one fired in the last moments that has no verdict
-        /// heard by the window's end is not a shot of the run.
+        /// Shots fired in the window that count: one fired in the last moments that has no
+        /// verdict, or no hit confirm, by the window's end is not a shot of the run.
         pub shots: Vec<ShotRow>,
         pub seconds: Vec<ClientSecond>,
         /// Its socket's kernel drops over the window, where the platform counts them.
@@ -996,10 +991,6 @@ pub struct ClientTrack {
     fired: BTreeMap<u32, (u64, u64)>,
     /// Shots whose fire event's hit confirm arrived: sequence to its own tick then (NETC-32).
     confirmed: BTreeMap<u32, u64>,
-    /// The first server tick the window heard, and for each server tick from it the first of
-    /// its own ticks on which it had heard it.
-    heard_from: Option<u64>,
-    heard_first: Vec<u64>,
     os_dropped0: Option<u64>,
     end_frame: Option<u64>,
     prediction: PredictionWatch,
@@ -1025,8 +1016,6 @@ impl ClientTrack {
             shot_seq: None,
             fired: BTreeMap::new(),
             confirmed: BTreeMap::new(),
-            heard_from: None,
-            heard_first: Vec::new(),
             os_dropped0: None,
             end_frame: None,
             prediction: PredictionWatch::default(),
@@ -1070,11 +1059,6 @@ impl ClientTrack {
             }
         }
         if !self.measuring {
-            // Heard ticks keep counting through the stand-still, for verdicts still on the way.
-            if self.end_frame.is_some() {
-                self.frame += 1;
-                self.hear(client);
-            }
             return;
         }
         let frame = self.frame;
@@ -1137,7 +1121,6 @@ impl ClientTrack {
                 self.shot_seq = Some(seq);
             }
         }
-        self.hear(client);
         self.confirm(client, frame);
         self.frame += 1;
         self.record.ticks = self.frame;
@@ -1181,24 +1164,7 @@ impl ClientTrack {
         }
     }
 
-    /// Notes the newest server tick this client has heard, on its current tick.
-    fn hear(&mut self, client: &Client) {
-        let heard = lock(&client.world)
-            .resource::<InterpolationClock>()
-            .and_then(InterpolationClock::newest_tick);
-        let Some(heard) = heard else { return };
-        let from = *self.heard_from.get_or_insert(heard);
-        let have = from + self.heard_first.len() as u64;
-        if heard >= have {
-            let more = (heard + 1 - have) as usize;
-            if self.heard_first.len() + more <= MAX_ROWS {
-                self.heard_first
-                    .extend(std::iter::repeat_n(self.frame, more));
-            }
-        }
-    }
-
-    /// Ends the window: totals now, before anyone stands still. Heard ticks keep counting.
+    /// Ends the window: totals now, before anyone stands still.
     pub fn end(&mut self, client: &Client) {
         if !self.measuring {
             return;
@@ -1228,16 +1194,6 @@ impl ClientTrack {
         r.sends = self.sends.log(lost);
     }
 
-    /// The first of its own ticks on which it had heard server tick `tick`.
-    fn heard_at(&self, tick: u64) -> Option<u64> {
-        let from = self.heard_from?;
-        if tick < from {
-            // Heard before the window began.
-            return Some(0);
-        }
-        self.heard_first.get((tick - from) as usize).copied()
-    }
-
     /// The record, with every shot paired with the server's `verdicts` for this client
     /// ((sequence, server tick)) and explained by the server's `synthesized_at` ticks.
     pub fn record(&self, verdicts: &[(u32, u64)], synthesized_at: &[u64]) -> ClientRecord {
@@ -1248,35 +1204,31 @@ impl ClientTrack {
         record.shots = pair_shots(
             &self.fired,
             end,
-            |seq| verdicts.get(&seq).copied(),
-            |tick| self.heard_at(tick),
+            |seq| verdicts.contains_key(&seq),
+            |seq| self.confirmed.get(&seq).copied(),
             synthesized_at,
         );
-        for shot in &mut record.shots {
-            shot.confirmed = self
-                .confirmed
-                .get(&shot.seq)
-                .filter(|at| **at <= end)
-                .map(|at| at.saturating_sub(shot.fired));
-        }
         record
     }
 }
 
-/// Pairs each shot fired before `end` with its verdict, as VER-05's soak does, on one side's
-/// ticks:
-/// - a verdict heard by `end`: the ticks it took;
-/// - a verdict not heard by `end`: unheard (`unheard`, `took: None`) when the shot was fired
+/// Pairs each shot fired before `end` with the server's verdict and its hit confirm, as
+/// VER-05's soak does, on one side's ticks:
+/// - a verdict and a confirm by `end`: judged, with the ticks the confirm took;
+/// - a verdict and no confirm by `end`: judged and unconfirmed when the shot was fired
 ///   [`VERDICT_GIVE_UP`] ticks or more before `end`, else not a shot of the run, left out
 ///   (#465 F3);
 /// - no verdict for a shot fired within [`VERDICT_GIVE_UP`] ticks of `end`: left out;
 /// - no verdict otherwise: never fired by the server, explained when a synthesised input on
 ///   the server was within [`UNFIRED_EXPLAINED_TICKS`] of the tick it was fired for.
+///
+/// `confirmed_at` is the own tick a shot's confirm arrived on. NETC-50 took out the heard-tick
+/// proxy this pairing used before the confirms.
 pub fn pair_shots(
     fired: &BTreeMap<u32, (u64, u64)>,
     end: u64,
-    verdict: impl Fn(u32) -> Option<u64>,
-    heard_at: impl Fn(u64) -> Option<u64>,
+    has_verdict: impl Fn(u32) -> bool,
+    confirmed_at: impl Fn(u32) -> Option<u64>,
     synthesized_at: &[u64],
 ) -> Vec<ShotRow> {
     let mut out = Vec::new();
@@ -1284,40 +1236,25 @@ pub fn pair_shots(
         if at > end {
             continue;
         }
-        match verdict(seq) {
-            Some(tick) => match heard_at(tick) {
-                Some(heard) if heard <= end => out.push(ShotRow {
-                    seq,
-                    fired: at,
-                    tick: shot_tick,
-                    took: Some(heard.saturating_sub(at)),
-                    explained: false,
-                    unheard: false,
-                    confirmed: None,
-                }),
-                _ if end - at >= VERDICT_GIVE_UP => out.push(ShotRow {
-                    seq,
-                    fired: at,
-                    tick: shot_tick,
-                    took: None,
-                    explained: false,
-                    unheard: true,
-                    confirmed: None,
-                }),
+        let row = |judged, explained, confirmed| ShotRow {
+            seq,
+            fired: at,
+            tick: shot_tick,
+            judged,
+            explained,
+            confirmed,
+        };
+        if has_verdict(seq) {
+            match confirmed_at(seq) {
+                Some(c) if c <= end => out.push(row(true, false, Some(c.saturating_sub(at)))),
+                _ if end - at >= VERDICT_GIVE_UP => out.push(row(true, false, None)),
                 _ => {}
-            },
-            None if end - at < VERDICT_GIVE_UP => {}
-            None => out.push(ShotRow {
-                seq,
-                fired: at,
-                tick: shot_tick,
-                took: None,
-                explained: synthesized_at
-                    .iter()
-                    .any(|s| s.abs_diff(shot_tick) <= UNFIRED_EXPLAINED_TICKS),
-                unheard: false,
-                confirmed: None,
-            }),
+            }
+        } else if end - at >= VERDICT_GIVE_UP {
+            let explained = synthesized_at
+                .iter()
+                .any(|s| s.abs_diff(shot_tick) <= UNFIRED_EXPLAINED_TICKS);
+            out.push(row(false, explained, None));
         }
     }
     out
@@ -1560,69 +1497,50 @@ mod tests {
     }
 
     #[test]
-    fn a_heard_verdict_counts_the_ticks_it_took() {
-        let shots = pair_shots(
-            &fired(&[(0, 10, 100)]),
-            1000,
-            |_| Some(105),
-            |tick| Some(tick - 85),
-            &[],
-        );
+    fn a_confirmed_shot_counts_the_ticks_its_confirm_took() {
+        let shots = pair_shots(&fired(&[(0, 10, 100)]), 1000, |_| true, |_| Some(20), &[]);
         assert_eq!(
             shots,
             vec![ShotRow {
                 seq: 0,
                 fired: 10,
                 tick: 100,
-                took: Some(10),
+                judged: true,
                 explained: false,
-                unheard: false,
-                confirmed: None,
+                confirmed: Some(10),
             }]
         );
     }
 
-    /// #465 F3: a verdict the server sent that the client had not heard by the end counts as
-    /// unheard when the shot was fired long enough before the end; it is never dropped.
+    /// #465 F3, NETC-32: a shot the server judged whose confirm had not arrived by the end
+    /// counts as judged and unconfirmed when it was fired long enough before the end; it is
+    /// never dropped.
     #[test]
-    fn a_verdict_never_heard_is_an_unheard_shot() {
-        let shots = pair_shots(&fired(&[(0, 800, 0)]), 1000, |_| Some(5), |_| None, &[]);
+    fn a_judged_shot_with_no_confirm_is_unconfirmed() {
+        let shots = pair_shots(&fired(&[(0, 800, 0)]), 1000, |_| true, |_| None, &[]);
         assert_eq!(
             shots,
             vec![ShotRow {
                 seq: 0,
                 fired: 800,
                 tick: 0,
-                took: None,
+                judged: true,
                 explained: false,
-                unheard: true,
                 confirmed: None,
             }]
         );
-        // Heard only after the end, still long after firing: unheard too.
-        let shots = pair_shots(
-            &fired(&[(0, 800, 0)]),
-            1000,
-            |_| Some(5),
-            |_| Some(1001),
-            &[],
-        );
-        assert!(shots[0].unheard);
+        // Confirmed only after the end, still long after firing: unconfirmed too.
+        let shots = pair_shots(&fired(&[(0, 800, 0)]), 1000, |_| true, |_| Some(1001), &[]);
+        assert_eq!((shots[0].judged, shots[0].confirmed), (true, None));
     }
 
     #[test]
     fn a_shot_in_the_last_moments_is_not_a_shot_of_the_run() {
         // No verdict yet, fired within the give-up of the end.
-        let shots = pair_shots(&fired(&[(0, 950, 0)]), 1000, |_| None, |_| None, &[]);
+        let shots = pair_shots(&fired(&[(0, 950, 0)]), 1000, |_| false, |_| None, &[]);
         assert!(shots.is_empty());
-        // A verdict the client heard only after the end.
-        let shots = pair_shots(
-            &fired(&[(0, 990, 0)]),
-            1000,
-            |_| Some(5),
-            |_| Some(1001),
-            &[],
-        );
+        // A judged shot whose confirm came only after the end.
+        let shots = pair_shots(&fired(&[(0, 990, 0)]), 1000, |_| true, |_| Some(1001), &[]);
         assert!(shots.is_empty());
     }
 
@@ -1631,14 +1549,14 @@ mod tests {
         let shots = pair_shots(
             &fired(&[(0, 10, 100), (1, 20, 200)]),
             1000,
-            |_| None,
+            |_| false,
             |_| None,
             &[104, 300],
         );
         assert_eq!(shots.len(), 2);
         assert!(shots[0].explained);
         assert!(!shots[1].explained);
-        assert!(shots.iter().all(|s| s.took.is_none()));
+        assert!(shots.iter().all(|s| !s.judged && s.confirmed.is_none()));
     }
 
     #[test]
@@ -1651,10 +1569,9 @@ mod tests {
                     seq,
                     fired: u64::from(seq) * 20,
                     tick: u64::from(seq) * 20 + 5,
-                    took: Some(10),
+                    judged: true,
                     explained: false,
-                    unheard: false,
-                    confirmed: None,
+                    confirmed: Some(10),
                 })
                 .collect(),
             corrected_m: vec![0.25; 777],

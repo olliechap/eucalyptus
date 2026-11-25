@@ -14,9 +14,9 @@
 //!   ([`SoakReport::deterministic`] leaves the wall-time fields out).
 //! - **The verdict.** [`judge`] turns what was measured into failures by criterion:
 //!   `stability`, `link`, `desync`, `anticheat`, `bandwidth`, `corrections`, `hit_verdicts`
-//!   and `detectors`. The spec's "verdict within RTT + 1 tick" row is reported and not judged
-//!   until NETC-25 amends it; an interim fence on the measured ticks is judged instead. The server's tick time is reported and never judged (`judged: false`):
-//!   it is wall time on whatever host ran the soak.
+//!   and `detectors`. The spec's "verdict within RTT + 1 tick" row is judged on NETC-32's hit
+//!   confirms (fire to confirm at the client). The server's tick time is reported and never
+//!   judged (`judged: false`): it is wall time on whatever host ran the soak.
 //! - **The limits** come from the specs' budget rows by name ([`SoakBudgets::from_specs`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -386,9 +386,8 @@ pub struct ClientRow {
     pub max_drawn_snap_m: f32,
     /// Shots its prediction fired.
     pub shots: u64,
-    /// Of those, shots the server judged and the client heard of in time.
-    pub verdicts_in_time: u64,
-    pub verdicts_late: u64,
+    /// Of those, shots whose verdict reached the client (NETC-25's message, before its give-up).
+    pub verdicts: u64,
     /// Shots its prediction fired that the server never fired: no verdict within two seconds.
     pub shots_unfired: u64,
     /// Of those, the ones with no synthesised server input frame within
@@ -398,9 +397,6 @@ pub struct ClientRow {
     /// fired, predicted tick), and the count (reported; not in `shots_unfired_unexplained`).
     pub shots_unfired_excused: u64,
     pub shots_unfired_excused_at: Vec<[u64; 2]>,
-    /// Ticks from a shot to the old proxy's "heard" (the client's newest server tick reaching
-    /// the verdict's), at most. Reported only (NETC-32 L5).
-    pub verdict_max_ticks: u64,
     /// NETC-32's direct rows: shots whose hit confirm reached the client, those within the
     /// limit (round trip + the server's buffer target + the row's extra, at the shot), those
     /// over the hard limit (one tick more), the most ticks one took, and shots the server
@@ -475,7 +471,6 @@ pub struct SecondRow {
     pub corrections: u64,
     pub visible_snaps: u64,
     pub shots: u64,
-    pub verdicts_late: u64,
     pub starved_frames: u64,
 }
 
@@ -616,9 +611,6 @@ pub struct VerdictBreakdown {
     /// Server ticks from the shot's tick to the verdict.
     pub judge_p50_ticks: u32,
     pub judge_p99_ticks: u32,
-    /// Measured ticks from the verdict to the client hearing its server tick.
-    pub hear_p50_ticks: u32,
-    pub hear_p99_ticks: u32,
 }
 
 /// Ticks from a client's shot to the server's verdict reaching that client, over every shot.
@@ -639,22 +631,6 @@ pub struct UnfiredShots {
     pub strict_judged: bool,
     /// Whether "every unfired shot is explained" was judged: always.
     pub explained_judged: bool,
-    pub note: &'static str,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct VerdictTicks {
-    /// The configured round trip in ticks, rounded up, and the limit with the budget's extra.
-    pub rtt_ticks: u64,
-    pub limit_ticks: u64,
-    pub p50: u32,
-    pub p99: u32,
-    pub max: u32,
-    pub samples: usize,
-    /// Shots heard of within `limit_ticks`: the spec row "≤ RTT + 1 tick for 99%".
-    pub in_spec_limit: u64,
-    /// The spec row is reported, not judged, until NETC-25.
-    pub judged: bool,
     pub note: &'static str,
 }
 
@@ -764,7 +740,6 @@ pub struct SoakReport {
     pub detectors: Vec<String>,
     pub end_state: EndState,
     pub encounters: Encounters,
-    pub verdict_ticks: VerdictTicks,
     /// NETC-32: fire to hit confirm at the client, judged.
     pub confirm_ticks: ConfirmTicks,
     pub unfired_shots: UnfiredShots,
@@ -856,15 +831,11 @@ impl SoakReport {
             sum(&|r| r.resimulated_ticks),
         );
         out += &format!(
-            "  shots {}, no verdict {} ({} with no late input beside them); old proxy (reported only): shot to verdict heard p50 {} p99 {} max {} ticks, within {} ticks {}\n",
+            "  shots {}, verdicts at the client {}, no verdict {} ({} with no late input beside them)\n",
             sum(&|r| r.shots),
+            sum(&|r| r.verdicts),
             sum(&|r| r.shots_unfired),
             sum(&|r| r.shots_unfired_unexplained),
-            self.verdict_ticks.p50,
-            self.verdict_ticks.p99,
-            self.verdict_ticks.max,
-            self.verdict_ticks.limit_ticks,
-            self.verdict_ticks.in_spec_limit,
         );
         let k = &self.confirm_ticks;
         out += &format!(
@@ -897,7 +868,7 @@ impl SoakReport {
         );
         let b = &self.verdict_breakdown;
         out += &format!(
-            "  verdict breakdown (NETC-25, reported, ticks): {} judged; lead at fire p50 {:.2} p99 {:.2}; arrival margin p5 {:.2} p50 {:.2}; on a synthesised frame {}; shot to judged p50 {} p99 {}; judged to heard p50 {} p99 {}; buffer target max {:.2}, late bump max {:.2}, margin p5 min {:.2}, recovered {}\n",
+            "  verdict breakdown (NETC-25, reported, ticks): {} judged; lead at fire p50 {:.2} p99 {:.2}; arrival margin p5 {:.2} p50 {:.2}; on a synthesised frame {}; shot to judged p50 {} p99 {}; buffer target max {:.2}, late bump max {:.2}, margin p5 min {:.2}, recovered {}\n",
             b.samples,
             b.lead_p50_ticks,
             b.lead_p99_ticks,
@@ -906,8 +877,6 @@ impl SoakReport {
             b.synthesized,
             b.judge_p50_ticks,
             b.judge_p99_ticks,
-            b.hear_p50_ticks,
-            b.hear_p99_ticks,
             max(&|r| f64::from(r.buffer_target_ticks)),
             max(&|r| f64::from(r.buffer_late_bump_ticks)),
             c.iter().map(|r| r.buffer_margin_p5_ticks).fold(f32::INFINITY, f32::min),
@@ -1261,8 +1230,6 @@ struct Track {
     synthesized_seen: u64,
     /// Unfired shots with no synthesised frame beside them: (frame fired, predicted tick).
     unexplained: Vec<[u64; 2]>,
-    /// Verdicts waiting for the client to hear the server's tick: (server tick, fired frame).
-    judged: Vec<(u64, u64, u64)>,
     /// NETC-25: the server's input timing for this client, newest last (256 ticks).
     timing: VecDeque<euc_netcode::TakenTiming>,
     margins: Vec<f32>,
@@ -1842,7 +1809,6 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         detectors: Vec::new(),
         end_state: EndState::default(),
         encounters: Encounters::default(),
-        verdict_ticks: VerdictTicks::default(),
         confirm_ticks: ConfirmTicks::default(),
         unfired_shots: UnfiredShots::default(),
         verdict_breakdown: VerdictBreakdown::default(),
@@ -1935,12 +1901,8 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         t.sends.begin(&scene.clients[i].netcode, link_up(&scene, i));
         t.up_lost0 = up_lost(&scene, i);
     }
-    let (mut bd_lead, mut bd_margin, mut bd_judge, mut bd_hear): (
-        Vec<f32>,
-        Vec<f32>,
-        Vec<u32>,
-        Vec<u32>,
-    ) = Default::default();
+    let (mut bd_lead, mut bd_margin, mut bd_judge): (Vec<f32>, Vec<f32>, Vec<u32>) =
+        Default::default();
     let mut bd_synthesized = 0usize;
     let mut rows: Vec<ClientRow> = (0..n)
         .map(|client| ClientRow {
@@ -1953,14 +1915,11 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     let mut tick_next = 0usize;
     let mut second = SecondRow::default();
     let mut confirmed_hits = 0u64;
-    let mut verdict_took: Vec<u32> = Vec::new();
     let mut confirm_took: Vec<u32> = Vec::new();
     let mut confirm_legs: Vec<u32> = Vec::new();
     let leg_bound = confirm_leg_bound(config.latency_ms, config.jitter_ms);
     let mut confirm_limits: Vec<u64> = Vec::new();
     let mut corrected_m: Vec<f32> = Vec::new();
-    let rtt_ticks = (f64::from(config.rtt_ms()) * f64::from(HZ) / 1000.0).ceil() as u64;
-    let in_time = rtt_ticks + budgets.verdict_extra_ticks;
     let ticks = config.seconds * u64::from(HZ);
     for frame in 0..ticks {
         if let Some(s) = config.spike {
@@ -2092,13 +2051,13 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             if let Some(&at) = t.given_up.get(&v.shot_seq) {
                 t.shot_log[at].outcome = ShotOutcome::VerdictLate;
             }
-            if let Some((fired, shot_tick, lead_ms)) = t.fired.remove(&v.shot_seq) {
+            if let Some((_, shot_tick, lead_ms)) = t.fired.remove(&v.shot_seq) {
                 t.shot_log.push(ClientShot {
                     seq: v.shot_seq,
                     tick: shot_tick,
                     outcome: ShotOutcome::Heard,
                 });
-                t.judged.push((server_tick, fired, frame));
+                rows[i].verdicts += 1;
                 bd_lead.push(lead_ms * HZ as f32 / 1000.0);
                 bd_judge
                     .push(u32::try_from(server_tick.saturating_sub(shot_tick)).unwrap_or(u32::MAX));
@@ -2358,31 +2317,6 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     }
                     false
                 });
-                // The old proxy (reported only, NETC-32 L5): verdicts the client has "heard"
-                // of once the server's tick reached it.
-                let heard = lock(&scene.clients[i].world)
-                    .resource::<InterpolationClock>()
-                    .and_then(InterpolationClock::newest_tick);
-                if let Some(heard) = heard {
-                    t.judged.retain(|&(tick, fired, judged_at)| {
-                        if heard < tick {
-                            return true;
-                        }
-                        bd_hear.push(
-                            u32::try_from(frame.saturating_sub(judged_at)).unwrap_or(u32::MAX),
-                        );
-                        let took = frame.saturating_sub(fired);
-                        row.verdict_max_ticks = row.verdict_max_ticks.max(took);
-                        verdict_took.push(u32::try_from(took).unwrap_or(u32::MAX));
-                        if took <= in_time {
-                            row.verdicts_in_time += 1;
-                        } else {
-                            row.verdicts_late += 1;
-                            second.verdicts_late += 1;
-                        }
-                        false
-                    });
-                }
                 let synthesized_at = &t.synthesized_at;
                 let unexplained = &mut t.unexplained;
                 let (shot_log, given_up) = (&mut t.shot_log, &mut t.given_up);
@@ -2671,9 +2605,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             }
         }
         // A shot fired in the last moments has no verdict yet: it is not a shot of this run.
-        row.shots = row
-            .shots
-            .saturating_sub((t.fired.len() + t.judged.len()) as u64);
+        row.shots = row.shots.saturating_sub(t.fired.len() as u64);
     }
 
     // Everyone stands still; then every client's players are where the server's are.
@@ -2825,7 +2757,6 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     }
     report.detectors = detectors.found;
     report.clients = rows;
-    verdict_took.sort_unstable();
     {
         let sum = |f: &dyn Fn(&ClientRow) -> u64| report.clients.iter().map(f).sum::<u64>();
         let unfired = sum(&|r| r.shots_unfired);
@@ -2846,7 +2777,6 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         row.buffer_margin_p5_ticks = percentile_f32(t, 5);
     }
     bd_judge.sort_unstable();
-    bd_hear.sort_unstable();
     report.verdict_breakdown = VerdictBreakdown {
         samples: bd_judge.len(),
         lead_p50_ticks: percentile_f32(&mut bd_lead, 50),
@@ -2856,8 +2786,6 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         synthesized: bd_synthesized,
         judge_p50_ticks: percentile(&bd_judge, 50),
         judge_p99_ticks: percentile(&bd_judge, 99),
-        hear_p50_ticks: percentile(&bd_hear, 50),
-        hear_p99_ticks: percentile(&bd_hear, 99),
     };
     confirm_took.sort_unstable();
     confirm_legs.sort_unstable();
@@ -2895,21 +2823,6 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         missing: total_rows(&|r| r.confirms_missing),
         overflowed: total_rows(&|r| r.confirms_overflowed),
         excused: total_rows(&|r| r.confirms_excused),
-    };
-    report.verdict_ticks = VerdictTicks {
-        rtt_ticks,
-        limit_ticks: in_time,
-        p50: percentile(&verdict_took, 50),
-        p99: percentile(&verdict_took, 99),
-        max: verdict_took.last().copied().unwrap_or(0),
-        samples: verdict_took.len(),
-        in_spec_limit: verdict_took
-            .iter()
-            .filter(|t| u64::from(**t) <= in_time)
-            .count() as u64,
-        judged: false,
-        note: "the old proxy (the client's server tick reaching the verdict's), reported only; \
-               NETC-32's confirm rows are judged",
     };
     corrected_m.sort_unstable_by(f32::total_cmp);
     let at = |p: usize| {
@@ -3082,7 +2995,6 @@ pub fn judge(report: &mut SoakReport) {
         // NETC-32's direct rows (NETC-25's Resolution): 99% of shots' confirms within the
         // round trip, the buffer target and the row's extra tick; all within one tick more;
         // none the server judged left unconfirmed; none dropped by the server's ring.
-        // The old proxy's counts (`verdicts_in_time`, `verdicts_late`) are reported only.
         let k = &report.confirm_ticks;
         let u = &report.unfired_shots;
         if shots == 0 {
