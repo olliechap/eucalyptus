@@ -28,6 +28,11 @@ pub fn kernel_catalogue() -> Catalogue {
 /// folder; a missing folder or file keeps every default), resolved over the kernel's rows,
 /// then `session`'s values, each checked as a session's are (a live `Session` row of the right
 /// kind). A file that does not read, or a session value the kernel refuses, is an error.
+///
+/// Play passes every `Session` setting of the game, not only the kernel's, so a session key
+/// outside the kernel's `kernel.` prefix (`net.lag_ms`) is left to the module that owns it and
+/// ignored here (review A-S1). A key inside the prefix that the kernel does not declare is still
+/// refused, so a misspelt kernel setting is not lost silently.
 pub fn kernel_settings(config: &Path, session: &Values) -> Result<Resolved, String> {
     let path = config.join(KERNEL_CONFIG_FILE);
     let saved = match std::fs::read_to_string(&path) {
@@ -41,7 +46,13 @@ pub fn kernel_settings(config: &Path, session: &Values) -> Result<Resolved, Stri
 /// [`kernel_settings`] over values already read.
 pub fn resolve(saved: &Values, session: &Values) -> Result<Resolved, String> {
     let catalogue = kernel_catalogue();
-    let session = SessionValues::from_values(&catalogue, session).map_err(|problems| {
+    let mut kernel_session = Values::new();
+    for (key, value) in session.iter() {
+        if catalogue.owner(key).is_some() || catalogue.prefix_owner(key).is_some() {
+            kernel_session.set(key.clone(), value.clone());
+        }
+    }
+    let session = SessionValues::from_values(&catalogue, &kernel_session).map_err(|problems| {
         problems
             .iter()
             .map(|problem| {
@@ -145,6 +156,33 @@ mod tests {
         let mut session = Values::new();
         session.set("kernel.deterministic", SettingValue::Int(3));
         assert!(resolve(&Values::new(), &session).is_err());
+    }
+
+    #[test]
+    fn a_session_key_of_another_module_is_left_to_it() {
+        let dir = temp_config("other", Some("{\n    \"kernel.tick_rate\": 60,\n}\n"));
+        let mut session = Values::new();
+        session.set("net.lag_ms", SettingValue::Int(80));
+        session.set("net.name", SettingValue::Text("host".into()));
+        let desc = AppDesc::from_game_config(&dir, &session).unwrap();
+        let plain = AppDesc::from_game_config(&dir, &Values::new()).unwrap();
+        assert_eq!(desc.tick_rate, 60);
+        assert_eq!(desc, plain);
+        // Beside a kernel value, which still applies.
+        session.set("kernel.deterministic", SettingValue::Bool(true));
+        let desc = AppDesc::from_game_config(&dir, &session).unwrap();
+        assert_eq!(
+            desc.job_mode,
+            JobMode::Deterministic {
+                single_thread: false
+            }
+        );
+        // A key in the kernel's prefix that it does not declare is still refused.
+        let mut session = Values::new();
+        session.set("kernel.determinstic", SettingValue::Bool(true));
+        let err = resolve(&Values::new(), &session).unwrap_err();
+        assert!(err.contains("kernel.determinstic"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

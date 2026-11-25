@@ -1008,7 +1008,10 @@ Play at 60 Hz. A session opened with `kernel.deterministic: true` runs its jobs 
 `kernel_catalogue`, `kernel_settings(config, session)` (the game's `config/runtime-kernel.ron`,
 missing meaning defaults, resolved, then the session's values checked as `SessionValues` and
 layered last) and `AppDesc::from_game_config`. Play passes `Session` settings as repeated
-`--pie-setting key=value` (`PieArgs::settings`). The new-game flow's `src/main.rs` reads
+`--pie-setting key=value` (`PieArgs::settings`). Since Play passes every `Session` setting of the
+game, `resolve` checks only the keys in the kernel's `kernel.` prefix and leaves another module's
+(`net.lag_ms`) to it, so such a key cannot stop a scaffolded game from booting; an undeclared key
+inside the prefix is still refused (review A-S1). The new-game flow's `src/main.rs` reads
 `config/` beside its manifest and builds its Simulate app, its `PieGame` tick rate and its
 window's new `ClientDesc::kernel` from it; `euc_client`'s job pool takes workers and job mode
 from `ClientDesc::kernel` instead of the player store (a shuffle seed runs the window
@@ -1021,9 +1024,11 @@ The test apps in other crates' tests and `euc_gameplay_net`'s netsim harness kee
 they are fixtures with their own rates, not a game's boot. A packaged game ships no `config/`
 yet, so it boots on the defaults. Tests: `settings.rs` (`a_game_config_sets_the_tick_rate`,
 `session_values_pick_the_job_mode`, `a_session_cannot_set_a_game_row_or_a_bad_value`,
+`a_session_key_of_another_module_is_left_to_it`,
 `a_missing_config_keeps_the_defaults`, `a_config_that_does_not_read_is_an_error`,
 `the_built_in_settings_file_reads`), `pie.rs` (`flags_round_trip_and_leave_the_rest_in_order`
-with settings), `euc_knowledge` `a_game_saving_a_tick_rate_plays_at_it`, `euc_engine_mcp`
+with settings), `euc_knowledge` `a_game_saving_a_tick_rate_plays_at_it` (with a `net.lag_ms`
+flag beside the kernel's), `euc_engine_mcp`
 `a_session_runs_its_jobs_in_the_mode_its_settings_pick`, `euc_client`
 `client_job_pool_follows_kernel_workers`. No test compiles a scaffolded game: the flow's test
 checks the program's calls and runs the same calls over the folder the flow wrote.
