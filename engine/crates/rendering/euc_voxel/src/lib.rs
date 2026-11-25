@@ -19,7 +19,9 @@
 //! (integer-only, with one byte encoding), and meshes again only the chunks an edit touched,
 //! a budgeted number a frame; [`ChunkEdits`] is a chunk's edits as a reflected value a
 //! world-partition cell delta or a save holds, and [`ChunkGeometries`] swaps rebuilt chunks'
-//! meshes in the renderer.
+//! meshes in the renderer. With LOD levels ([`VoxelChunks::with_lods`]) each chunk is one
+//! geometry with coarse levels that close on their own, so neighbours at any two levels show no
+//! crack, and an edit rebuilds every level of its chunk in one frame ([`ChunkLods`]).
 //!
 //! Space: one pixel is [`VoxelParams::voxel_size`] metres across, +X is to the right of the
 //! image, +Z is down the image, +Y is up. A height field's pixel (0, 0) starts at the origin.
@@ -29,6 +31,7 @@
 mod animate;
 mod atlas;
 mod chunk;
+mod chunk_lod;
 mod edit;
 mod figure;
 mod lod;
@@ -38,9 +41,10 @@ mod mesh;
 pub use animate::{TileAnimation, TileAnimator};
 pub use atlas::{Atlas, ATLAS_PADDING, DEFAULT_MAX_ATLAS_SIDE};
 pub use chunk::{
-    ChunkCoord, ChunkEdits, ChunkGeometries, ChunkParams, ChunkSwap, VoxelChunks, CHUNK_SIZE,
-    REBUILD_COLUMNS,
+    ChunkCoord, ChunkEdits, ChunkGeometries, ChunkParams, ChunkSwap, VoxelChunks, CHUNK_LODS,
+    CHUNK_SIZE, MAX_CHUNK_LODS, REBUILD_COLUMNS,
 };
+pub use chunk_lod::{ChunkLodAtlas, ChunkLods, LodRebuild};
 pub use edit::{
     decode_edits, encode_edits, EditOp, EditReceipt, EditShape, VoxelEdit, EDITS_MAGIC,
     EDITS_VERSION,
