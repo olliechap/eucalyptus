@@ -802,7 +802,7 @@ spool), TELE-09.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TELE-21 | todo |
+| P4m | S | TELE-21 | review |
 
 **Scope.** Since TELE-21 every batch an ingest refuses with 400 is deleted, the spool included.
 A proxy or an ingest in the middle of a deploy that wrongly answers 400 would then drain the whole
@@ -815,6 +815,15 @@ many batches in one flush; the rest are sent once it accepts again.
 
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (upload, the
 spool), TELE-21.
+
+**Built (review).** Batch 7. One refusal a flush: when ingest refuses a batch (400 or 413), that
+batch is dropped and counted as before (TELE-21), and nothing more is sent in that flush. Held
+events, the rest of the spool and what the sink holds wait for the next flush (spooled, as after
+a failure; kept in memory without a spool). The bound is one dropped batch a flush, whether the
+refused batch was held, spooled or new. Test: `tests/telemetry.rs::a_wrong_400_does_not_drain_the_spool`:
+a transport that answers 400 to everything, ten spooled batches and a new one; three flushes
+each drop one, and once it accepts again the remaining eight go in one flush. TELE-21's test now
+expects the good batch after a refusal to wait for the next flush.
 
 ### TELE-23 The engine's networked host calls the network reporters
 

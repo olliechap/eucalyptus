@@ -658,7 +658,8 @@ pub struct UploadReport {
     /// their byte cap ([`HELD_BYTES`]), since the last flush.
     pub held_dropped: usize,
     /// Batches ingest refused with 400 or 413: they can never succeed, so they were dropped,
-    /// not spooled or resent (TELE-21).
+    /// not spooled or resent (TELE-21). At most one a flush: after a refusal nothing more is
+    /// sent until the next flush (TELE-22).
     pub rejected: usize,
 }
 
@@ -716,6 +717,10 @@ enum Sent {
     All,
     /// A request failed: the rest waits.
     Failed,
+    /// Ingest refused a batch (400 or 413): that batch is dropped, and nothing more is sent in
+    /// this flush, so an ingest or proxy that wrongly refuses everything costs at most one batch
+    /// a flush (TELE-22). The rest waits, as after a failure.
+    Refused,
     /// Consent changed: nothing more is sent or spooled in this flush.
     Stopped,
 }
@@ -927,10 +932,10 @@ impl Uploader {
         }
         match sent {
             Sent::Stopped => return report,
-            Sent::Failed => {
-                // Still offline: spool what is held and what the sink holds rather than send
-                // it. Without a spool, held events stay in memory for the next flush, as the
-                // ring does.
+            Sent::Failed | Sent::Refused => {
+                // Still offline, or a batch was refused: spool what is held and what the sink
+                // holds rather than send it. Without a spool, held events stay in memory for the
+                // next flush, as the ring does.
                 if self.spool.is_some() {
                     self.spool_held(sink, &mut report);
                 }
@@ -954,7 +959,10 @@ impl Uploader {
                 report.batches_sent += 1;
                 report.events_sent += events;
             } else if posted == Posted::Rejected {
+                // One refusal a flush (TELE-22): the rest waits for the next one.
                 report.rejected += 1;
+                self.spool_sink(sink, &mut report);
+                break;
             } else {
                 if self.spool_body(region.as_deref(), &body, sink) {
                     report.spooled += 1;
@@ -1136,8 +1144,12 @@ impl Uploader {
                         continue;
                     }
                     Posted::Rejected => {
+                        // One refusal a flush (TELE-22): the rest of the group waits.
                         report.rejected += 1;
-                        continue;
+                        if !h.events.is_empty() {
+                            self.held.push_front(h);
+                        }
+                        return Sent::Refused;
                     }
                     Posted::Failed => {}
                 }
@@ -1154,9 +1166,9 @@ impl Uploader {
     }
 
     /// Sends spooled files oldest first, each under the region it was spooled in and the consent
-    /// in force now (which `forget` has already applied). Stops when one fails (the rest wait),
-    /// or once the sink's consent is no longer `consent`. A crash ingest refuses for consent is
-    /// removed and the next file goes.
+    /// in force now (which `forget` has already applied). Stops when one fails or is refused (the
+    /// rest wait), or once the sink's consent is no longer `consent`. A crash ingest refuses for
+    /// consent is removed and the next file goes.
     fn send_spool(
         &mut self,
         sink: &BatchingSink,
@@ -1193,14 +1205,15 @@ impl Uploader {
             };
             let sent = match kind {
                 // The spool keeps JSON; a batch is compressed as it is sent. One ingest refuses
-                // with 400 or 413 is removed, so it cannot block the spool (TELE-21).
+                // with 400 or 413 is removed, so it cannot block the spool (TELE-21), and the
+                // rest wait for the next flush, so a wrong refusal cannot drain it (TELE-22).
                 SpoolKind::Events => {
                     match self.post_batch(sink, &body, consent, region.as_deref(), report) {
                         Posted::Taken => true,
                         Posted::Rejected => {
                             report.rejected += 1;
                             let _ = std::fs::remove_file(&path);
-                            continue;
+                            return Sent::Refused;
                         }
                         Posted::Failed => false,
                     }

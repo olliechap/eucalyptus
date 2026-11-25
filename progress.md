@@ -1465,6 +1465,7 @@ Roadmap: P1 S reads local crash reports · P2 ↑ · P3 **v1** uploads · P4 ↑
 - Crash reports before the player chooses (TELE-14, done): `Consent::Unasked`, written only by a true first launch and never offered, so a lost, reset or roamed value reads as `none`; a minimal crash (no message, no session) goes only while the signed config lists the account's region, and ingest stores it only under the region's signed `crashes_without_consent`; choosing Nothing removes what is spooled.
 - Network and session events (TELE-04, done): `net.stats`, `net.connect`, `net.disconnect`, `net.prediction`, `net.server`, `online.session` and `online.error`, every code-like prop a closed list checked at build and at ingest; a client reports its own link at `telemetry.perf_hz` under consent and a server reports all links together at 1 Hz with bots apart; the reporters take plain numbers, so telemetry links no networking crate without its `net` feature.
 - refused telemetry batches are dropped and counted, not spooled (TELE-21, review).
+- at most one refused batch a flush: after a refusal the rest waits, so a wrong 400 cannot drain the spool (TELE-22, review).
 
 **To do**
 - **P1 debt:** a crash-free figure across closed playtests that return their reports (needed for the P1 and P2 exit criteria).
