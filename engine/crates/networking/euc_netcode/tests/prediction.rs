@@ -3019,3 +3019,52 @@ fn a_despawn_overrule_from_before_the_history_waits_for_the_history() {
     assert!(overruled, "{:?}", s.clients[0].predict.stats());
     assert!(s.clients[0].predict.stats().before_history > 0);
 }
+
+/// VER-14: the trace the determinism step compares across two builds. One networked scene, the
+/// long-round-trip shot scene above (a server and two predicting clients over the loopback link
+/// with a seeded conditioner and a virtual clock), run for `EUC_DETERMINISM_TRACE_TICKS` ticks
+/// (default 600). Each tick it writes one line to the file `EUC_DETERMINISM_TRACE` names: the
+/// tick, a hash of the server world's state, of each client world's predicted state, and of the
+/// bytes each endpoint has sent so far. Without that variable it does nothing.
+#[test]
+#[ignore = "xtask determinism runs it in two builds and compares the traces (VER-14)"]
+fn prediction_trace() {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::io::Write;
+
+    let Ok(path) = std::env::var("EUC_DETERMINISM_TRACE") else {
+        return;
+    };
+    let ticks: u64 = std::env::var("EUC_DETERMINISM_TRACE_TICKS")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(600);
+    // A fixed hasher: SipHash with zero keys, the same in every build.
+    let hash = |bytes: &[u8]| {
+        let mut h = DefaultHasher::new();
+        bytes.hash(&mut h);
+        h.finish()
+    };
+    let ring = PredictionConfig::default().ring_ticks() as u64;
+    let one_way_ms = ((ring + 3 - LEAD) * TICK_US) as f32 / 1_000.0;
+    let mut s = Scene::new(
+        move |seed| link(seed as u64, 0.02, one_way_ms),
+        PredictionConfig::default(),
+    );
+    s.shots(true, true);
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    for _ in 0..ticks {
+        s.run(1);
+        let server = hash(&s.server_world.snapshot_binary().unwrap());
+        let mut line = format!("{} state {server:016x}", s.tick);
+        for (i, c) in s.clients.iter().enumerate() {
+            let predicted = hash(&c.world.snapshot_binary().unwrap());
+            let sent = c.endpoint.counters().bytes_sent;
+            line.push_str(&format!(" client{i} {predicted:016x} sent{i} {sent}"));
+        }
+        let sent = s.server_endpoint.counters().bytes_sent;
+        line.push_str(&format!(" server_sent {sent}"));
+        writeln!(out, "{line}").unwrap();
+    }
+    out.flush().unwrap();
+}

@@ -4,7 +4,9 @@
 //! test with the test-only `determinism-fixture` feature, which must diverge, so the step is
 //! known to still catch a divergence. The real run compares the serial run twice: with a run on
 //! N threads, and with a run whose pool starts each wave's jobs in a seeded shuffled order
-//! (VER-24); both must hold.
+//! (VER-24); both must hold. Then the headless world's trace is compared across two builds of
+//! its test, and the `cross-build-fixture` must differ across them (VER-14,
+//! [`crate::cross_build`]).
 
 use std::process::{Command, Stdio};
 
@@ -88,9 +90,27 @@ fn judge(real: &RunOutput, fixture: &RunOutput) -> Result<String, String> {
     }
 }
 
-/// Runs both and prints the verdict. The first run builds `euc_ecs`'s test dependencies in
-/// release mode, which takes a few minutes once.
-pub fn run(cargo: &std::ffi::OsStr, root: &std::path::Path) -> Result<String, String> {
+/// Runs both, then the comparison across builds (VER-14, [`crate::cross_build`]), and prints
+/// the verdict. The first run builds `euc_ecs`'s test dependencies in release mode, which takes
+/// a few minutes once.
+pub fn run(
+    cargo: &std::ffi::OsStr,
+    root: &std::path::Path,
+    workspace_target: &std::path::Path,
+) -> Result<String, String> {
+    let within = run_double(cargo, root)?;
+    let across = crate::cross_build::check(
+        cargo,
+        root,
+        workspace_target,
+        &[crate::cross_build::ECS],
+        true,
+    )?;
+    Ok(format!("{within}\n{across}"))
+}
+
+/// The double run and its fixture (VER-01, VER-24).
+fn run_double(cargo: &std::ffi::OsStr, root: &std::path::Path) -> Result<String, String> {
     let real = Command::new(cargo)
         .args(test_args(false))
         .current_dir(root)

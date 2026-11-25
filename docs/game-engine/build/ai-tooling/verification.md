@@ -696,7 +696,7 @@ one; the new fault is test-only and changes nothing in a run without it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-01 | todo |
+| P4m | S | VER-01 | review |
 
 **Goal.** The determinism step catches a result that depends on how the binary was built, not
 only on the run. Today its two runs share one binary, so anything ordered by `TypeId`, by a
@@ -726,6 +726,13 @@ passes on `main`; `cargo run -p xtask -- ci`.
 
 **Review.** Filed with NETC-27 on the reviewer's ruling of 2026-11-14. It touches `engine/ci`,
 a protected area: the plan goes to review first.
+
+**Built (review).** The plan and its review: `/mnt/project-files/plans/ver14-plan.md`, `reviews/ver14-plan-review.md` (V1 to V6).
+- **Traces.** `determinism_trace` (`euc_ecs/tests/headless.rs`) runs the serial headless world from seed 7 and writes the tick and blake3 of the world's snapshot each tick. `prediction_trace` (`euc_netcode/tests/prediction.rs`) runs the long-round-trip shot scene (a server and two predicting clients over the loopback link, a seeded conditioner with 2 % loss, the scene's virtual clock) and writes, each tick, hashes of the server's and each client's world state and the bytes each endpoint has sent. Both are ignored and write only when `EUC_DETERMINISM_TRACE` names a file. Neither needs `test-net`.
+- **Two builds** (`xtask/src/cross_build.rs`). A is `cargo test --release` in the workspace's target directory; B adds the crates' `tools` features (`euc_ecs/tools`; `euc_netcode/tools` and `euc_replication/tools`), sets `codegen-units=1` and builds in `target/determinism-b`, which the step deletes with the traces whatever happened. The `tools` features add the agent surfaces and their JSON and change no system, schedule or state. `compare` names the first tick that differs and which fields; a trace shorter than the ticks asked for fails.
+- **Controls.** Each scene's A trace runs twice and must match itself before A is compared with B (V1, V4).
+- **The fixture.** The test-only `cross-build-fixture` feature (`euc_ecs`) adds a system that folds the `TypeId` hashes of eight types into a component on the first tick (V2). The types live in the test crate, whose metadata hash changes with the package's features (V3). The step builds it in A twice (they must match) and in B (they must differ): it diverges at tick 1. `check-test-hooks` fails a session host that turns `cross-build-fixture` or `determinism-fixture` on (V1).
+- **Where it runs.** `xtask determinism` (pre-merge) runs the ECS scene and the fixture; `xtask determinism-net` runs the networked scene and is a step of `engine/ci/nightly.ron`, added in its own commit under Ollie's standing instruction with the plan review (V6). Timings are in the PR's log.
 
 ### VER-15 The bench host header: CPU family, model, stepping and steal
 

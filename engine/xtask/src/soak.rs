@@ -14,7 +14,7 @@
 //!   for a normal build on every target (`--target all`), and fails if `test-hooks` or
 //!   `test-faults` is on anywhere in it, `euc_platform`'s `test-crash-gate` is, or `test-net` is
 //!   on `euc_platform`, `euc_transport` or `euc_netcode` (#440 F3, L7, #465 F7, PLAT-02, NETC-44
-//!   H10),
+//!   H10), or `euc_ecs`'s determinism fixtures (`determinism-fixture`, `cross-build-fixture`) are,
 //!   or if `net-soak`'s tree turns `tools` on in the engine crates below it.
 
 use std::path::{Path, PathBuf};
@@ -95,6 +95,9 @@ fn problems(host: &str, tree: &[(String, Vec<String>)]) -> Vec<String> {
         for (hook, packages) in [
             ("test-net", TEST_NET_PACKAGES),
             ("test-crash-gate", &["euc_platform"][..]),
+            // The determinism step's fixtures (VER-01, VER-14).
+            ("determinism-fixture", &["euc_ecs"][..]),
+            ("cross-build-fixture", &["euc_ecs"][..]),
         ] {
             if packages.contains(&package.as_str()) && features.iter().any(|f| f == hook) {
                 found.push(format!("{host}: {package} has {hook} in a normal build"));
