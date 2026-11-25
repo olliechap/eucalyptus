@@ -94,38 +94,94 @@ pub(crate) struct Layered {
     pub(crate) under: Option<UnderTargets>,
     /// The ground layer, as [`GroundPaints`] holds it: depth bits, RGBA8, code and flags, drawn.
     pub(crate) ground: Option<Texture>,
-    /// Where the layer passes copy the top's surface and object, and the under's surface, aside.
-    pub(crate) copy_surface: Texture,
-    pub(crate) copy_object: Texture,
-    pub(crate) copy_under: Option<Texture>,
+    /// Where the layer passes copy the top's surface and object, and the under's surface, aside:
+    /// made the first time a pass needs them (ISO-24), so a baked raster holds only its targets.
+    pub(crate) copies: Option<Copies>,
     /// The anchors the object ids number, by id less 1.
     pub(crate) anchors: Vec<Vec2>,
 }
 
+/// The copies the layer passes read while they write the layers.
+#[derive(Clone, Copy)]
+pub(crate) struct Copies {
+    pub(crate) surface: Texture,
+    pub(crate) object: Texture,
+    pub(crate) under: Option<Texture>,
+}
+
 impl Layered {
     fn textures(&self) -> Vec<Texture> {
-        let mut out = vec![self.object, self.copy_surface, self.copy_object];
+        let mut out = vec![self.object];
         if let Some(u) = &self.under {
             out.extend([u.color, u.surface, u.object, u.depth]);
         }
         out.extend(self.ground);
-        out.extend(self.copy_under);
+        if let Some(c) = &self.copies {
+            out.extend([c.surface, c.object]);
+            out.extend(c.under);
+        }
         out
+    }
+
+    /// The copies, made on `device` for a `width` by `height` frame when there are none yet.
+    pub(crate) fn copies(
+        &mut self,
+        device: &Device,
+        width: u32,
+        height: u32,
+    ) -> Result<Copies, RhiError> {
+        if let Some(c) = self.copies {
+            return Ok(c);
+        }
+        let mut made: Vec<Texture> = Vec::new();
+        let under = self.under.is_some();
+        let result = (|| {
+            let mut target = |label: &str, format| {
+                let t = device.create_texture(&TextureDesc::d2(
+                    label,
+                    width,
+                    height,
+                    format,
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+                ))?;
+                made.push(t);
+                Ok::<_, RhiError>(t)
+            };
+            Ok(Copies {
+                surface: target("iso.gpu.layers.surface", SURFACE_FORMAT)?,
+                object: target("iso.gpu.layers.object", OBJECT_FORMAT)?,
+                under: if under {
+                    Some(target("iso.gpu.layers.under", SURFACE_FORMAT)?)
+                } else {
+                    None
+                },
+            })
+        })();
+        match result {
+            Ok(c) => {
+                self.copies = Some(c);
+                Ok(c)
+            }
+            Err(e) => {
+                made.into_iter().for_each(|t| device.destroy_texture(t));
+                Err(e)
+            }
+        }
     }
 }
 
 /// The layered draw's pipelines, built the first time a layered frame is made.
 #[derive(Clone, Copy)]
 pub(crate) struct LayeredPipes {
-    top: PipelineHandle,
-    under: PipelineHandle,
-    under_layout: BindGroupLayout,
+    pub(crate) top: PipelineHandle,
+    pub(crate) under: PipelineHandle,
+    pub(crate) under_layout: BindGroupLayout,
     ground_top: PipelineHandle,
     ground_under: PipelineHandle,
     ground_under_layout: BindGroupLayout,
 }
 
-fn built(
+pub(crate) fn built(
     device: &Device,
     desc: GraphicsPipelineDesc,
     library: &ShaderLibrary,
@@ -143,7 +199,7 @@ fn built(
     Ok(handle)
 }
 
-fn layered_targets() -> Vec<ColorTarget> {
+pub(crate) fn layered_targets() -> Vec<ColorTarget> {
     vec![
         ColorTarget::new(COLOR_FORMAT),
         ColorTarget::new(SURFACE_FORMAT),
@@ -151,7 +207,7 @@ fn layered_targets() -> Vec<ColorTarget> {
     ]
 }
 
-fn greater() -> DepthState {
+pub(crate) fn greater() -> DepthState {
     DepthState {
         format: DEPTH_FORMAT,
         write: true,
@@ -234,34 +290,65 @@ impl LayeredPipes {
 /// `==` share one, as [`Texel::same_object`] compares them), and [`UNANCHORED`] plus the draw's
 /// index for an unanchored one. Returns the ids by draw and the anchors by id less 1.
 pub(crate) fn objects(draws: &[Draw<'_>]) -> Result<(Vec<u32>, Vec<Vec2>), RhiError> {
-    // An unanchored id stays under the ground's.
-    if draws.len() >= (GROUND_OBJECT & !UNANCHORED) as usize {
-        return Err(invalid("too many draws for a layered iso frame"));
-    }
-    // -0 equals 0 under `==`; NaN equals nothing, so each NaN anchor is its own object.
-    let key = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
-    let mut seen: BTreeMap<(u32, u32), u32> = BTreeMap::new();
-    let mut anchors = Vec::new();
-    let mut ids = Vec::with_capacity(draws.len());
-    for (i, d) in draws.iter().enumerate() {
-        let Some(a) = d.anchor else {
-            ids.push(UNANCHORED | i as u32);
-            continue;
-        };
-        let new = |anchors: &mut Vec<Vec2>| {
+    let mut objects = Objects::default();
+    let ids = objects.number(draws)?;
+    Ok((ids, objects.anchors))
+}
+
+/// A frame's object numbering, built up from several sources: the draws of one frame
+/// ([`objects`]), or the rasters a chunk cache composes and the dynamic draws over them
+/// (ISO-24). Anchors equal under `==` share an id; unanchored ids run on from source to source.
+#[derive(Default)]
+pub(crate) struct Objects {
+    seen: BTreeMap<(u32, u32), u32>,
+    /// The anchors, by id less 1.
+    pub(crate) anchors: Vec<Vec2>,
+    /// Unanchored ids handed out so far.
+    unanchored: u32,
+}
+
+impl Objects {
+    /// The id of anchor `a`.
+    pub(crate) fn anchor(&mut self, a: Vec2) -> u32 {
+        // -0 equals 0 under `==`; NaN equals nothing, so each NaN anchor is its own object.
+        let key = |v: f32| if v == 0.0 { 0 } else { v.to_bits() };
+        let anchors = &mut self.anchors;
+        let mut new = || {
             anchors.push(a);
             anchors.len() as u32
         };
-        let id = if a.x.is_nan() || a.y.is_nan() {
-            new(&mut anchors)
+        if a.x.is_nan() || a.y.is_nan() {
+            new()
         } else {
-            *seen
-                .entry((key(a.x), key(a.y)))
-                .or_insert_with(|| new(&mut anchors))
-        };
-        ids.push(id);
+            *self.seen.entry((key(a.x), key(a.y))).or_insert_with(new)
+        }
     }
-    Ok((ids, anchors))
+
+    /// Hands out `n` unanchored ids and returns the first's index: ids `UNANCHORED | (base + i)`
+    /// for `i` below `n`.
+    pub(crate) fn reserve(&mut self, n: usize) -> Result<u32, RhiError> {
+        // An unanchored id stays under the ground's.
+        let limit = (GROUND_OBJECT & !UNANCHORED) as usize;
+        let base = self.unanchored;
+        if base as usize + n >= limit {
+            return Err(invalid("too many draws for a layered iso frame"));
+        }
+        self.unanchored = base + n as u32;
+        Ok(base)
+    }
+
+    /// Numbers `draws`: by anchor, or a fresh unanchored id each.
+    pub(crate) fn number(&mut self, draws: &[Draw<'_>]) -> Result<Vec<u32>, RhiError> {
+        let base = self.reserve(draws.len())?;
+        Ok(draws
+            .iter()
+            .enumerate()
+            .map(|(i, d)| match d.anchor {
+                Some(a) => self.anchor(a),
+                None => UNANCHORED | (base + i as u32),
+            })
+            .collect())
+    }
 }
 
 /// A texel from a surface word set, its colour and its anchor.
@@ -282,7 +369,7 @@ pub(crate) fn texel(color: [u8; 4], s: [u32; 4], anchor: Option<Vec2>) -> Texel 
 }
 
 impl IsoGpu {
-    fn layered_pipes(&self) -> Result<LayeredPipes, RhiError> {
+    pub(crate) fn layered_pipes(&self) -> Result<LayeredPipes, RhiError> {
         let mut kept = self
             .layered
             .lock()
@@ -316,7 +403,6 @@ impl IsoGpu {
                 Ok::<_, RhiError>(t)
             };
             let drawn = TextureUsage::COLOR_TARGET | TextureUsage::SAMPLED | TextureUsage::COPY_SRC;
-            let copy = TextureUsage::SAMPLED | TextureUsage::COPY_DST;
             let object = target("iso.gpu.object", OBJECT_FORMAT, drawn)?;
             let under = if layers.under {
                 Some(UnderTargets {
@@ -346,13 +432,7 @@ impl IsoGpu {
                 object,
                 under,
                 ground,
-                copy_surface: target("iso.gpu.layers.surface", SURFACE_FORMAT, copy)?,
-                copy_object: target("iso.gpu.layers.object", OBJECT_FORMAT, copy)?,
-                copy_under: if layers.under {
-                    Some(target("iso.gpu.layers.under", SURFACE_FORMAT, copy)?)
-                } else {
-                    None
-                },
+                copies: None,
                 anchors: Vec::new(),
             })
         })();
@@ -368,13 +448,6 @@ impl IsoGpu {
                 self.destroy_frame(frame);
                 Err(e)
             }
-        }
-    }
-
-    /// Frees a layered frame's own targets.
-    pub(crate) fn destroy_layered(&self, layered: &Layered) {
-        for t in layered.textures() {
-            self.device.destroy_texture(t);
         }
     }
 
@@ -657,5 +730,12 @@ impl IsoGpu {
             None => None,
         };
         Ok(IsoGpuTexels { top, under, ground })
+    }
+}
+
+/// Frees a layered frame's own targets on `device`.
+pub(crate) fn destroy_layered_on(device: &Device, layered: &Layered) {
+    for t in layered.textures() {
+        device.destroy_texture(t);
     }
 }

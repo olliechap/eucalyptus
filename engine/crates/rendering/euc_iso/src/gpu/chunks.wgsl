@@ -119,3 +119,101 @@ fn mask_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     return unpack4x8unorm(m.info.y);
 }
+
+// ---- layered compose (ISO-24) ----
+//
+// A raster of a layered chunk carries its own object ids (ISO-23's numbering). Compose numbers
+// the frame's objects again: an unanchored id moves past the rasters before it, an anchored one
+// maps through the frame's table, and the ground's stays. The top pass keeps the nearest texel;
+// the under pass discards the texels of the top's own object at their pixel, so the nearest of
+// the rest wins: ISO-23's peeling, which is the CPU's `insert` rule.
+
+// The raster's corner in the frame's pixels, its width and height; then the first of its
+// anchors in the table, the first unanchored id it moves to, and its anchors' count.
+struct Part {
+    r: vec4<f32>,
+    map: vec4<u32>,
+}
+@group(0) @binding(1) var<uniform> part: Part;
+@group(0) @binding(4) var src_object: texture_2d<u32>;
+// The frame's id of every anchored id of every raster, the rasters one after another.
+@group(0) @binding(5) var<storage, read> table: array<u32>;
+// The frame's top objects, read by the under pass.
+@group(0) @binding(6) var top_ids: texture_2d<u32>;
+// A chunk's ground layer, as GroundPaints holds it.
+@group(0) @binding(2) var src_ground: texture_2d<u32>;
+
+const GROUND_OBJECT: u32 = 0xffffffffu;
+const UNANCHORED: u32 = 0x80000000u;
+
+@vertex
+fn part_vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+    );
+    return to_clip(part.r.xy + corners[vi % 6u] * part.r.zw);
+}
+
+struct LayeredOut {
+    @location(0) color: vec4<f32>,
+    @location(1) surface: vec4<u32>,
+    @location(2) object: u32,
+    @builtin(frag_depth) depth: f32,
+}
+
+// The frame's id for a raster's id.
+fn frame_id(o: u32) -> u32 {
+    if (o == GROUND_OBJECT) {
+        return o;
+    }
+    if ((o & UNANCHORED) != 0u) {
+        return UNANCHORED | ((o & ~UNANCHORED) + part.map.y);
+    }
+    if (o == 0u || o > part.map.z) {
+        return 0u;
+    }
+    return table[part.map.x + o - 1u];
+}
+
+fn part_texel(pos: vec4<f32>) -> LayeredOut {
+    let p = vec2<i32>(floor(pos.xy)) - vec2<i32>(part.r.xy);
+    let s = textureLoad(src_surface, p, 0);
+    if (s.w == 0u) {
+        discard;
+    }
+    let d = bitcast<f32>(s.x);
+    var out: LayeredOut;
+    out.color = textureLoad(src_color, p, 0);
+    out.surface = s;
+    out.object = frame_id(textureLoad(src_object, p, 0).x);
+    out.depth = clamp((d - g.canvas.z) * g.canvas.w, 0.0, 1.0);
+    return out;
+}
+
+// A raster's layer into the frame's top.
+@fragment
+fn compose_layered_fs(@builtin(position) pos: vec4<f32>) -> LayeredOut {
+    return part_texel(pos);
+}
+
+// A raster's layer into the frame's under layer: all but the top's own object.
+@fragment
+fn compose_under_fs(@builtin(position) pos: vec4<f32>) -> LayeredOut {
+    let out = part_texel(pos);
+    if (textureLoad(top_ids, vec2<i32>(floor(pos.xy)), 0).x == out.object) {
+        discard;
+    }
+    return out;
+}
+
+// A chunk's ground layer into the frame's.
+@fragment
+fn compose_ground_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
+    let p = vec2<i32>(floor(pos.xy)) - vec2<i32>(part.r.xy);
+    let t = textureLoad(src_ground, p, 0);
+    if (t.w == 0u) {
+        discard;
+    }
+    return t;
+}
