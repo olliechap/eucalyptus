@@ -34,6 +34,8 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 euc_memory = { workspace = true }
+# tests/anim_predict.rs's bench takes the benches' guard (VER-26).
+euc_verify_harness = { workspace = true }
 # tests/anticheat.rs runs anti-cheat's ACHT-02 validators on a networked server (the soak). Test
 # only: euc_anticheat never depends on this crate, so no cycle forms, and it turns on no feature
 # of a normal dependency (reviews/acht02-plan-review.md, Q4).

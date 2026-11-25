@@ -20,6 +20,9 @@ use crate::net::{
     dequant_param, dequant_unit, quant_param, quant_unit, snap_param, snap_unit, AnimNetState,
     NetMachine, NetMontage, NET_MACHINES, NET_PARAMS,
 };
+use crate::predict::{
+    seconds, snap_ticks, ticks, AnimNetMotion, NetMachineMotion, NetMontageMotion, NetRootDelta,
+};
 use crate::{AnimError, Pose};
 
 /// A parameter's current value.
@@ -76,6 +79,9 @@ struct MachineRt {
     fade: f32,
     fade_len: f32,
     time_in_state: f32,
+    /// The transition the running fade began with, when a fired transition began it (a
+    /// predicted instance carries it, so the fade's length is the graph's exact value).
+    via: Option<u16>,
 }
 
 impl MachineRt {
@@ -189,6 +195,12 @@ pub struct AnimGraphInstance {
     /// Set on a fade copy whose own restore fade was running when another restore began: its
     /// blend holds where it was, so only one fade moves the drawn pose at a time.
     fade_held: bool,
+    /// In predicted mode ([`Self::load_predicted`]): the tick's length, which the fade, time in
+    /// state and montage blends are counted in.
+    predicted_dt: Option<f32>,
+    /// The last [`Self::advance_logic`] in predicted mode clamped its root motion to the grid's
+    /// range.
+    root_clamped: bool,
 }
 
 impl Component for AnimGraphInstance {}
@@ -220,6 +232,7 @@ impl AnimGraphInstance {
                 fade: 0.0,
                 fade_len: 0.0,
                 time_in_state: 0.0,
+                via: None,
             })
             .collect();
         Self {
@@ -242,6 +255,8 @@ impl AnimGraphInstance {
             followed: None,
             driven: false,
             fade_held: false,
+            predicted_dt: None,
+            root_clamped: false,
             graph,
         }
     }
@@ -675,6 +690,7 @@ impl AnimGraphInstance {
                 fade: 0.0,
                 fade_len: fade,
                 time_in_state: 0.0,
+                via: None,
             };
             if fade > 0.0 {
                 if fading {
@@ -786,15 +802,43 @@ impl AnimGraphInstance {
         }
     }
 
+    /// One tick: [`Self::advance_logic`], then [`Self::pose`]. (Nothing the pose reads is an
+    /// event, so clearing events before it changes no bit.)
     fn step(
         &mut self,
         dt: f32,
         out: &mut Pose,
         notifies: &mut Vec<AnimNotify>,
     ) -> Result<(), AnimError> {
+        self.logic(dt, notifies);
+        self.pose(out)
+    }
+
+    /// The logic half of a tick (ANIM-20a, R12): eases the parameters, fires transitions,
+    /// advances phases, crossfades and montages, puts what the net state carries on its grid
+    /// and gathers notifies and root motion, which it returns (also [`Self::root_motion`]).
+    /// Root motion comes from the same walk of the blend weights, which samples only the root
+    /// tracks of root-motion clips. Builds no pose: [`Self::pose`] does, from the state this
+    /// leaves. [`Self::evaluate`] is the two in sequence.
+    ///
+    /// In predicted mode ([`Self::load_predicted`]) it also puts everything
+    /// [`Self::predicted_state`] carries on its grid (whole ticks of `dt_s`, the unit phase
+    /// grid, the root delta's grid), so the stored state reloads exactly.
+    pub fn advance_logic(&mut self, dt_s: f32, notifies: &mut Vec<AnimNotify>) -> RootMotionDelta {
+        let dt = Self::tick_length(dt_s);
+        self.logic(dt, notifies);
+        if self.predicted_dt.is_some() {
+            self.predicted_dt = Some(dt);
+            self.snap_predicted(dt);
+        }
+        self.root_motion
+    }
+
+    fn logic(&mut self, dt: f32, notifies: &mut Vec<AnimNotify>) {
         let graph = Arc::clone(&self.graph);
         self.tick = self.tick.wrapping_add(1);
         self.root_motion = RootMotionDelta::default();
+        self.root_clamped = false;
         self.ease_params(&graph, dt);
         self.advance(&graph, graph.root, dt, 1.0, true, notifies);
         self.advance_montages(&graph, dt, notifies);
@@ -802,18 +846,352 @@ impl AnimGraphInstance {
             self.pin(&graph, &state);
         }
         self.snap_to_net_grid(&graph);
+        for v in &mut self.params.values {
+            if let ParamValue::Event(fired) = v {
+                *fired = false;
+            }
+        }
+    }
+
+    /// The pose half of a tick (ANIM-20a, R12): writes the pose of the current logic state
+    /// into `out`, changing no logic state. It keeps the poses later crossfades start from.
+    pub fn pose(&mut self, out: &mut Pose) -> Result<(), AnimError> {
+        let graph = Arc::clone(&self.graph);
         out.set_rest(&graph.skeleton);
         let mut scratch = std::mem::take(&mut self.scratch);
         let mut last = std::mem::take(&mut self.last);
         let result = self.eval(&graph, graph.root, out, &mut scratch, &mut last);
         self.scratch = scratch;
         self.last = last;
-        for v in &mut self.params.values {
-            if let ParamValue::Event(fired) = v {
-                *fired = false;
+        result
+    }
+
+    /// [`Self::pose`] for a drawn tick of an instance whose logic steps elsewhere
+    /// ([`crate::AnimExternalStep`]): the pose, then a running correction fade
+    /// ([`Self::fade_from`]) blended over it, which advances by `dt_s`.
+    pub fn pose_drawn(&mut self, dt_s: f32, out: &mut Pose) -> Result<(), AnimError> {
+        let result = self.pose(out);
+        self.blend_ghost(Self::tick_length(dt_s), out);
+        result
+    }
+
+    // ----- Prediction (ANIM-20a) -----
+
+    /// True once [`Self::load_predicted`] or [`Self::begin_predicting`] put the instance in
+    /// predicted mode.
+    pub fn is_predicted(&self) -> bool {
+        self.predicted_dt.is_some()
+    }
+
+    /// Puts the instance in predicted mode from its own state, with ticks of `dt_s`, when no
+    /// stored state is at hand (a pawn that starts being predicted: a bot handed to a player,
+    /// ANIM-20b). Its carried fields go on their grids at once, as after a predicted tick, so
+    /// [`Self::predicted_state`] reloads exactly; a fade no transition began ends. Does nothing
+    /// to an instance already in predicted mode, or to a graph not bound for the network.
+    pub fn begin_predicting(&mut self, dt_s: f32) {
+        if self.predicted_dt.is_some() || !self.graph.is_networked() {
+            return;
+        }
+        let dt = Self::tick_length(dt_s);
+        self.followed = None;
+        self.driven = false;
+        self.predicted_dt = Some(dt);
+        // The net state is on its grid already: every tick of a net-bound graph ends there.
+        self.snap_predicted(dt);
+        self.root_clamped = false;
+    }
+
+    /// Leaves predicted mode: [`Self::advance_logic`] no longer counts in ticks. The logic
+    /// state stays as it is.
+    pub fn stop_predicting(&mut self) {
+        self.predicted_dt = None;
+    }
+
+    /// Whether the last [`Self::advance_logic`] in predicted mode clamped its root motion to
+    /// the grid's range (`anim.root_motion_clamped`).
+    pub fn root_motion_clamped(&self) -> bool {
+        self.root_clamped
+    }
+
+    /// The phase of `node` on the unit grid, for a phase-keeping node.
+    fn phase_q(&self, node: Option<u16>) -> u16 {
+        node.map_or(0, |n| quant_unit(self.nodes[n as usize].phase))
+    }
+
+    /// Puts everything [`Self::predicted_state`] carries on its grid, after a predicted tick.
+    fn snap_predicted(&mut self, dt: f32) {
+        let graph = Arc::clone(&self.graph);
+        for m in 0..graph.machines.len().min(NET_MACHINES) {
+            let rt = &mut self.machines[m];
+            rt.time_in_state = snap_ticks(rt.time_in_state, dt);
+            let fading = rt.previous.is_some() || rt.from_frozen;
+            match (fading, rt.via) {
+                (true, Some(t)) => {
+                    rt.fade = snap_ticks(rt.fade, dt);
+                    rt.fade_len = graph.machines[m].transitions[t as usize].duration;
+                }
+                // A fade no transition began (a restore's or a hot reload's) cannot be carried:
+                // it ends here.
+                (true, None) => {
+                    rt.previous = None;
+                    rt.from_frozen = false;
+                    rt.fade = 0.0;
+                    rt.fade_len = 0.0;
+                }
+                (false, _) => {
+                    rt.via = None;
+                    rt.fade = 0.0;
+                    rt.fade_len = 0.0;
+                }
+            }
+            if let Some(p) = self.machines[m].previous
+                && let Some(n) = Self::phased_node(&graph, m, p)
+            {
+                let rt = &mut self.nodes[n as usize];
+                rt.phase = snap_unit(rt.phase);
             }
         }
-        result
+        if let Some(st) = self.montages.first_mut().and_then(Option::as_mut) {
+            st.elapsed_s = snap_ticks(st.elapsed_s, dt);
+            if st.out_len_s > 0.0 {
+                st.out_len_s = seconds(ticks(st.out_len_s, dt).max(1), dt);
+                st.out_elapsed_s = snap_ticks(st.out_elapsed_s, dt);
+            } else {
+                st.out_len_s = 0.0;
+                st.out_elapsed_s = 0.0;
+            }
+        }
+        let (root, clamped) = NetRootDelta::quantise(&self.root_motion);
+        self.root_motion = root.delta();
+        self.root_clamped = clamped;
+    }
+
+    /// What a predicted instance stores after its tick (ANIM-20a, R13): its net state and the
+    /// rest of its logic state, with the tick's root delta. `None` for a graph not bound for
+    /// the network or an instance not in predicted mode. Loading it with
+    /// [`Self::load_predicted`] changes nothing.
+    pub fn predicted_state(&self) -> Option<(AnimNetState, AnimNetMotion)> {
+        let dt = self.predicted_dt?;
+        let state = self.net_state()?;
+        let graph = &self.graph;
+        let mut motion = AnimNetMotion::default();
+        for (m, slot) in motion
+            .machines
+            .iter_mut()
+            .enumerate()
+            .take(graph.machines.len())
+        {
+            let rt = &self.machines[m];
+            let fading = rt.previous.is_some() || rt.from_frozen;
+            if fading && rt.via.is_some() {
+                slot.previous = rt.previous;
+                slot.previous_phase =
+                    self.phase_q(rt.previous.and_then(|p| Self::phased_node(graph, m, p)));
+                slot.transition = rt.via;
+                slot.from_frozen = rt.from_frozen;
+                slot.fade_ticks = ticks(rt.fade, dt);
+            }
+            slot.state_ticks = ticks(rt.time_in_state, dt);
+        }
+        if let Some(st) = self.montages.first().copied().flatten() {
+            motion.montage = NetMontageMotion {
+                blend_in_ticks: ticks(st.elapsed_s, dt),
+                out_len_ticks: if st.out_len_s > 0.0 {
+                    ticks(st.out_len_s, dt).max(1)
+                } else {
+                    0
+                },
+                out_ticks: if st.out_len_s > 0.0 {
+                    ticks(st.out_elapsed_s, dt)
+                } else {
+                    0
+                },
+                stopped: st.stopped,
+                from_frozen: st.from_frozen,
+            };
+        }
+        motion.root = NetRootDelta::quantise(&self.root_motion).0;
+        Some((state, motion))
+    }
+
+    /// Checks a predicted state against the graph: what [`Self::restore`] refuses, plus
+    /// anything [`Self::predicted_state`] never stores.
+    fn check_motion(
+        graph: &BoundGraph,
+        state: &AnimNetState,
+        motion: &AnimNetMotion,
+    ) -> Result<(), AnimError> {
+        let bad = |what: String| Err(AnimError::NetState(what));
+        for (m, mm) in motion.machines.iter().enumerate() {
+            let Some(machine) = graph.machines.get(m) else {
+                if *mm != NetMachineMotion::default() {
+                    return bad(format!("the graph has no machine {m}"));
+                }
+                continue;
+            };
+            let current = state.machines[m].map_or(0, |s| s.state);
+            match mm.transition {
+                None => {
+                    if mm.previous.is_some()
+                        || mm.from_frozen
+                        || mm.fade_ticks != 0
+                        || mm.previous_phase != 0
+                    {
+                        return bad(format!("machine {m} fades with no transition"));
+                    }
+                }
+                Some(t) => {
+                    let ok = machine
+                        .transitions
+                        .get(t as usize)
+                        .is_some_and(|t| t.to == current && t.duration > 0.0);
+                    if !ok {
+                        return bad(format!("machine {m} fades through transition {t}"));
+                    }
+                    if mm.previous.is_some() == mm.from_frozen {
+                        return bad(format!(
+                            "machine {m} must fade from either a state or a frozen pose"
+                        ));
+                    }
+                    if mm
+                        .previous
+                        .is_some_and(|p| p as usize >= machine.states.len())
+                    {
+                        return bad(format!("machine {m} fades from a state it does not have"));
+                    }
+                    if mm.from_frozen && mm.previous_phase != 0 {
+                        return bad(format!("machine {m} has a phase for a frozen pose"));
+                    }
+                }
+            }
+        }
+        if state.montage.is_none() && motion.montage != NetMontageMotion::default() {
+            return bad("montage blends with no montage".into());
+        }
+        let mm = motion.montage;
+        if (mm.out_len_ticks == 0) && mm.out_ticks != 0 {
+            return bad("a montage blend out with no length".into());
+        }
+        Ok(())
+    }
+
+    /// Loads a predicted state stored by [`Self::predicted_state`] (on this instance or the
+    /// same graph's on another peer) and puts the instance in predicted mode with ticks of
+    /// `dt_s` (ANIM-20a, R13). A state equal to the instance's own changes nothing, so a
+    /// first-time predicted tick costs no more than the comparison. Otherwise it sets exactly
+    /// the carried fields, by [`Self::restore`]'s rules for each (a machine put in another
+    /// state starts that state's nodes again), and starts no fade: the pose is the caller's
+    /// ([`Self::fade_from`]). It ends any driving by [`Self::follow`]. Refuses, changing
+    /// nothing, what `restore` refuses for the instance's own graph and anything
+    /// `predicted_state` never stores.
+    pub fn load_predicted(
+        &mut self,
+        state: &AnimNetState,
+        motion: &AnimNetMotion,
+        dt_s: f32,
+    ) -> Result<(), AnimError> {
+        let graph = Arc::clone(&self.graph);
+        let hash = graph
+            .net_hash()
+            .ok_or_else(|| AnimError::Graph("the graph was not bound for the network".into()))?;
+        let net = Self::check_net(&graph, state, hash)?;
+        Self::check_motion(&graph, state, motion)?;
+        let dt = Self::tick_length(dt_s);
+        self.followed = None;
+        self.driven = false;
+        let was = self.predicted_dt.replace(dt);
+        if was == Some(dt) && self.predicted_state().as_ref() == Some(&(*state, *motion)) {
+            return Ok(());
+        }
+        for (m, slot) in state.machines.iter().enumerate().take(NET_MACHINES) {
+            let Some(s) = slot else { continue };
+            let mm = motion.machines[m];
+            if self.machines[m].current != s.state {
+                for n in &graph.machines[m].states[s.state as usize].subtree {
+                    self.nodes[*n as usize] = NodeRt::default();
+                }
+            }
+            let transition = mm
+                .transition
+                .map(|t| &graph.machines[m].transitions[t as usize]);
+            self.machines[m] = MachineRt {
+                current: s.state,
+                previous: mm.previous,
+                from_frozen: mm.from_frozen,
+                fade: seconds(mm.fade_ticks, dt),
+                fade_len: transition.map_or(0.0, |t| t.duration),
+                time_in_state: seconds(mm.state_ticks, dt),
+                via: mm.transition,
+            };
+            // The state fading out first, so a node both play takes the current state's phase.
+            if let Some(n) = mm.previous.and_then(|p| Self::phased_node(&graph, m, p)) {
+                self.nodes[n as usize] = NodeRt {
+                    phase: dequant_unit(mm.previous_phase),
+                    started: true,
+                    stamp: self.tick,
+                };
+            }
+            if let Some(n) = Self::phased_node(&graph, m, s.state) {
+                self.nodes[n as usize] = NodeRt {
+                    phase: dequant_unit(s.phase),
+                    started: true,
+                    stamp: self.tick,
+                };
+            }
+        }
+        for (k, &(p, lo, hi)) in net.params.iter().enumerate().take(NET_PARAMS) {
+            let Some(q) = state.params[k] else { continue };
+            let v = dequant_param(q, lo, hi);
+            if graph.ease[p as usize] > 0.0 {
+                self.eased[p as usize] = v;
+            } else {
+                self.params.values[p as usize] = ParamValue::Float(v);
+            }
+        }
+        if !graph.slots.is_empty() {
+            let mm = motion.montage;
+            self.montages[0] = state.montage.map(|mt| {
+                let m = &graph.montages[mt.montage as usize];
+                MontageState {
+                    montage: mt.montage,
+                    section: mt.section,
+                    time_s: dequant_unit(mt.time) * graph.clips[m.clip as usize].duration_s,
+                    elapsed_s: seconds(mm.blend_in_ticks, dt),
+                    out_len_s: seconds(mm.out_len_ticks, dt),
+                    out_elapsed_s: seconds(mm.out_ticks, dt),
+                    from_frozen: mm.from_frozen,
+                    started: true,
+                    stopped: mm.stopped,
+                }
+            });
+        }
+        self.root_motion = motion.root.delta();
+        Ok(())
+    }
+
+    /// Starts a correction fade on the drawn pose from `before`, an earlier copy of this
+    /// instance that keeps animating with this one's parameters, over `fade_s` seconds
+    /// (`anim.net_restore_fade_s`), as [`Self::restore`] does. A fade already running fades
+    /// on inside the copy, as in `restore`. A length that is not positive ends any fade.
+    pub fn fade_from(&mut self, mut before: AnimGraphInstance, fade_s: f32) {
+        if !(fade_s.is_finite() && fade_s > 0.0) {
+            self.ghost = None;
+            return;
+        }
+        if let Some(g) = before.ghost.as_deref_mut() {
+            g.0.ghost = None;
+        }
+        before.fade_held = before.ghost.is_some();
+        before.predicted_dt = None;
+        let pose = Pose::rest(&self.graph.skeleton);
+        self.ghost = Some(Box::new((before, pose)));
+        self.restore_t = 0.0;
+        self.restore_len = fade_s;
+    }
+
+    /// True while a correction fade runs on the drawn pose.
+    pub fn is_fading_correction(&self) -> bool {
+        self.ghost.is_some()
     }
 
     // ----- Network -----
@@ -993,6 +1371,7 @@ impl AnimGraphInstance {
                     fade: 0.0,
                     fade_len: if fading { rt.fade_len } else { 0.0 },
                     time_in_state: 0.0,
+                    via: None,
                 };
                 for n in &graph.machines[m].states[s.state as usize].subtree {
                     self.nodes[*n as usize] = NodeRt::default();
@@ -1535,14 +1914,19 @@ impl AnimGraphInstance {
         // At most one transition a tick, the first in declaration order that holds.
         let current = self.machines[m as usize].current;
         let driven = self.driven;
-        let fired = machine.transitions.iter().filter(|_| !driven).find(|t| {
-            let from_ok = match t.from {
-                Some(f) => f == current,
-                None => t.to != current,
-            };
-            from_ok && t.when.iter().all(|c| self.holds(graph, m, c))
-        });
-        if let Some(t) = fired {
+        let fired = machine
+            .transitions
+            .iter()
+            .enumerate()
+            .filter(|_| !driven)
+            .find(|(_, t)| {
+                let from_ok = match t.from {
+                    Some(f) => f == current,
+                    None => t.to != current,
+                };
+                from_ok && t.when.iter().all(|c| self.holds(graph, m, c))
+            });
+        if let Some((index, t)) = fired {
             let rt = self.machines[m as usize];
             let fading = rt.previous.is_some() || rt.from_frozen;
             let mut next = MachineRt {
@@ -1552,6 +1936,7 @@ impl AnimGraphInstance {
                 fade: 0.0,
                 fade_len: t.duration,
                 time_in_state: 0.0,
+                via: Some(index as u16),
             };
             if t.duration > 0.0 {
                 if fading {
@@ -1599,6 +1984,7 @@ impl AnimGraphInstance {
         if alpha >= 1.0 {
             rt.previous = None;
             rt.from_frozen = false;
+            rt.via = None;
         }
     }
 
@@ -1614,6 +2000,7 @@ impl AnimGraphInstance {
             fade: 0.0,
             fade_len: 0.0,
             time_in_state: 0.0,
+            via: None,
         };
         for state in &machine.states {
             for n in &state.subtree {

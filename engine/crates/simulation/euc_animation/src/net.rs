@@ -99,6 +99,48 @@ impl NetLayout {
                 params.len()
             ));
         }
+        // A predicted instance carries a state and a transition index in 8 bits (ANIM-20a).
+        for m in &g.machines {
+            if m.states.len() > crate::predict::MAX_NET_STATES
+                || m.transitions.len() > crate::predict::MAX_NET_TRANSITIONS
+            {
+                return refuse(format!(
+                    "machine {} has {} states and {} transitions; the predicted state carries \
+                     {} of each",
+                    m.name,
+                    m.states.len(),
+                    m.transitions.len(),
+                    crate::predict::MAX_NET_STATES
+                ));
+            }
+        }
+        // On a graph with root-motion content, an eased float that is not networked would be
+        // local state a predicted rollback cannot restore, and root motion would drift
+        // (ANIM-20a, R13).
+        let root_motion = g.nodes.iter().any(|n| {
+            matches!(
+                n,
+                BNode::Clip {
+                    root_motion: true,
+                    ..
+                }
+            )
+        }) || g.montages.iter().any(|m| m.root_motion);
+        if root_motion {
+            for (i, decl) in g.source.parameters.iter().enumerate() {
+                if matches!(decl.kind, ParamKind::Float(_))
+                    && g.ease.get(i).is_some_and(|e| *e > 0.0)
+                    && decl.net.is_none()
+                {
+                    return refuse(format!(
+                        "parameter {} is eased but not networked, on a graph with root motion: \
+                         its eased value would be local state a predicted correction cannot \
+                         restore; network it or drop its easing",
+                        decl.name
+                    ));
+                }
+            }
+        }
         // Every clip a state plays is locked to the state's phase: a state's node is a clip
         // or a blend space (whose members play at the space's phase), or a nested machine.
         let mut locked = vec![false; g.nodes.len()];

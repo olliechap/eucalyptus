@@ -1,39 +1,47 @@
-//! Networked animation (ANIM-08 part 2): the [`NetAnim`] mirror of an instance's
-//! [`AnimNetState`], its graph's identity in [`NetAnimGraph`], and the systems that publish them
-//! on the server, drive remote characters from them and correct the owner's prediction.
+//! Networked animation (ANIM-08 part 2, ANIM-20b): the [`NetAnim`] mirror of an instance's
+//! [`AnimNetState`], its graph's identity in [`NetAnimGraph`], the owner-only
+//! [`NetAnimMotion`] that completes a predicted pawn's animation state, and the systems that
+//! publish them on the server, drive remote characters from them and predict the owner's.
 //!
 //! Install [`NetAnimPlugin`] on a world after `AnimationPlugin` and gameplay, register its
-//! components with [`NetAnimPlugin::register_replication`] and its tick probe with
+//! components with [`NetAnimPlugin::register_replication`] and its prediction system with
 //! [`NetAnimPlugin::register`]. It works on any networked entity with an `AnimGraphInstance`
 //! whose graph was bound with `AnimGraph::bind_net`, NPCs as well as pawns.
 //!
 //! - **Server** ([`PUBLISH_ANIM`], after `anim.evaluate`): each such entity gets a
 //!   [`NetAnimGraph`] (its graph's `net_hash` and a generation that moves when the graph does)
-//!   and its [`NetAnim`] from `net_state()`.
+//!   and, unless prediction steps it, its [`NetAnim`] from `net_state()`.
+//! - **Predicted pawns, both sides** ([`ANIM_PREDICT`], in the prediction list after the
+//!   physics step; `reviews/p4m-b5-pr695-review-b.md` R12 to R14): a pawn prediction steps (an
+//!   owned pawn on the server, the client's own pawn) has its graph's logic stepped there, on
+//!   first-time and re-simulated ticks alike. Each tick loads [`NetAnim`] and [`NetAnimMotion`]
+//!   into the instance (`load_predicted`), writes its parameters from the pawn's mirrors of
+//!   that tick, advances the logic and stores the two mirrors back, with the root delta the
+//!   tick made. Netcode's history rolls the mirrors back; the instance is never snapshotted.
+//!   The pawn carries `AnimExternalStep` while it is predicted, so `anim.evaluate` only poses
+//!   it. Notifies go out on first-time ticks only. The pawn step of the next tick applies the
+//!   stored root delta ([`root_motion_of`]). A correction fades the drawn pose only when the
+//!   animation at the present differs after re-simulation.
 //! - **Client, remote entities** ([`FOLLOW_ANIM`], before `anim.evaluate`): the state drawn
 //!   for the entity (`Drawn<NetAnim>`, interpolated forward between snapshots) drives its
 //!   instance through `follow`, so a state change crossfades locally. A state for another
 //!   graph or generation is not applied, and is counted.
-//! - **Client, the owner's pawn** (the same system): it keeps a ring of its own net state and
-//!   parameters per tick. The [`NetAnim`] it holds is the server's at the entity's
-//!   `ServerStateTick`: replication sends an entity whole, so its components share a state
-//!   tick (R7; `tests/anim.rs` checks it under loss and a tight budget). When the server's state
-//!   for that tick differs from what it predicted for it, it restores the server's and replays
-//!   the ticks since with the parameters it used, firing no notifies, and the pose fades over
-//!   `anim.net_restore_fade_s`. It is never driven from `Drawn<NetAnim>` and evaluates at Full.
-//! - **Root motion** is off on networked pawns, whether or not they use this plugin:
-//!   `GameplayNetPlugin` turns it off (R2, R8).
+//! - **Root motion** is off on every other networked pawn: `GameplayNetPlugin` drops it
+//!   (R2, R8).
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use euc_animation::{
-    AnimConfig, AnimGraphInstance, AnimLod, AnimLodPin, AnimNetState, BoundGraph, NetMachine,
-    NetMontage, ParamBlock, Pose, NET_MACHINES, NET_PARAMS,
+    AnimConfig, AnimExternalStep, AnimGraphInstance, AnimNetMotion, AnimNetState, AnimNotifies,
+    AnimNotifyEvent, BoundGraph, NetMachine, NetMachineMotion, NetMontage, NetMontageMotion,
+    NetRootDelta, RootMotionDelta, NET_MACHINES, NET_PARAMS,
 };
 use euc_ecs::{Component, Entity, Resource, SystemDesc, With, World};
 use euc_gameplay::MovementParams;
-use euc_netcode::{Drawn, Interpolated, Predicted, Prediction, PredictionContext, ServerStateTick};
+use euc_math::{Quat, Vec3};
+use euc_netcode::{
+    Drawn, Interpolated, Predicted, PredictedComponent, Prediction, PredictionContext,
+};
 use euc_physics::PhysicsWorld;
 use euc_reflect::Reflect;
 use euc_replication::{NetReplicate, RegistryError, Replicated, ReplicationRegistryBuilder};
@@ -44,17 +52,17 @@ use crate::mirror::{load_movement, NetPawn, NetPawnMotion};
 /// Writes networked pawns' graph parameters from their mirrors, after gameplay's and before
 /// `anim.evaluate`, on both sides.
 pub const ANIM_FROM_MIRRORS: &str = "gameplay_net.anim_from_mirrors";
-/// Drives remote instances and checks the owner's, before `anim.evaluate`.
+/// Drives remote instances and binds every networked one to its graph, before
+/// `anim.evaluate`.
 pub const FOLLOW_ANIM: &str = "gameplay_net.follow_anim";
-/// Records the owner's net state for each tick, after `anim.evaluate`.
-pub const RECORD_ANIM: &str = "gameplay_net.record_anim";
 /// Publishes [`NetAnim`] and [`NetAnimGraph`] on the server, after `anim.evaluate`.
 pub const PUBLISH_ANIM: &str = "gameplay_net.publish_anim";
-/// The prediction system that tells the world schedule which tick it is on.
-pub const ANIM_TICK: &str = "gameplay_net.anim_tick";
+/// The prediction system that steps predicted pawns' graph logic (ANIM-20b).
+pub const ANIM_PREDICT: &str = "gameplay_net.anim_predict";
+/// Both sides, before `anim.evaluate`: a pawn no longer predicted loses `AnimExternalStep`, so
+/// `anim.evaluate` steps its graph again from where prediction left it.
+pub const ANIM_RELEASE: &str = "gameplay_net.anim_release";
 
-/// Ticks of its own net state the owner keeps: past any rewind window.
-pub const ANIM_RING_TICKS: usize = 64;
 /// [`NetAnim`]'s priority, below `NetPawn`'s 1: a tight budget drops animation before poses.
 pub const NET_ANIM_PRIORITY: f32 = 0.5;
 
@@ -233,6 +241,176 @@ impl NetAnimLibrary {
     }
 }
 
+/// Both sides hold a predicted pawn's `NetAnim` on the same grid (R13, R14), so a prediction
+/// matches the server's only when it is the same state.
+impl PredictedComponent for NetAnim {
+    fn matches(predicted: &Self, server: &Self) -> bool {
+        predicted == server
+    }
+}
+
+/// The rest of a predicted pawn's animation state (ANIM-20b, R13): [`AnimNetMotion`] as sent,
+/// lossless both ways ([`NetAnimMotion::capture`], [`NetAnimMotion::motion`]). Only the owner
+/// gets it. Netcode predicts it with the pawn and rolls it back; it matches only when equal.
+/// A machine's fade is `fade` 0 (none), 1 (out of the previous state) or 2 (out of a frozen
+/// pose); state and transition indices take 8 bits, which `bind_net` guarantees.
+#[derive(Reflect, NetCodec, Replicated, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[replicated(stream = snapshot, condition = OwnerOnly, priority = 0.5)]
+pub struct NetAnimMotion {
+    #[net(bits = 2)]
+    pub fade0: u8,
+    #[net(bits = 8)]
+    pub previous0: u16,
+    pub previous_phase0: u16,
+    #[net(bits = 8)]
+    pub transition0: u16,
+    pub fade_ticks0: u16,
+    pub state_ticks0: u16,
+    #[net(bits = 2)]
+    pub fade1: u8,
+    #[net(bits = 8)]
+    pub previous1: u16,
+    pub previous_phase1: u16,
+    #[net(bits = 8)]
+    pub transition1: u16,
+    pub fade_ticks1: u16,
+    pub state_ticks1: u16,
+    pub blend_in_ticks: u16,
+    pub out_len_ticks: u16,
+    pub out_ticks: u16,
+    pub stopped: bool,
+    pub montage_frozen: bool,
+    /// The root delta the tick made, on its grid (`NetRootDelta`).
+    #[net(range = -32768..=32767)]
+    pub root_x: i32,
+    #[net(range = -32768..=32767)]
+    pub root_y: i32,
+    #[net(range = -32768..=32767)]
+    pub root_z: i32,
+    #[net(range = -32768..=32767)]
+    pub root_yaw: i32,
+}
+
+impl Component for NetAnimMotion {}
+
+impl PredictedComponent for NetAnimMotion {
+    fn matches(predicted: &Self, server: &Self) -> bool {
+        predicted == server
+    }
+}
+
+// R13: the encoded owner-only state is at most 32 bytes, checked when the crate builds.
+const _: () = assert!(NetAnimMotion::MAX_BITS <= 32 * 8);
+
+type MachineWire = (u8, u16, u16, u16, u16, u16);
+
+impl NetAnimMotion {
+    /// `motion` as sent: `None` when it does not fit (an index past 255, which `bind_net`
+    /// refuses, or a fade from both a state and a frozen pose, which no instance stores).
+    pub fn capture(motion: &AnimNetMotion) -> Option<Self> {
+        fn machine(m: &NetMachineMotion) -> Option<MachineWire> {
+            let fade = match (m.transition, m.previous, m.from_frozen) {
+                (None, None, false) => 0,
+                (Some(_), Some(_), false) => 1,
+                (Some(_), None, true) => 2,
+                _ => return None,
+            };
+            let previous = m.previous.unwrap_or(0);
+            let transition = m.transition.unwrap_or(0);
+            if previous > 255 || transition > 255 {
+                return None;
+            }
+            Some((
+                fade,
+                previous,
+                m.previous_phase,
+                transition,
+                m.fade_ticks,
+                m.state_ticks,
+            ))
+        }
+        let a = machine(&motion.machines[0])?;
+        let b = machine(&motion.machines[1])?;
+        let mt = motion.montage;
+        let r = motion.root;
+        Some(Self {
+            fade0: a.0,
+            previous0: a.1,
+            previous_phase0: a.2,
+            transition0: a.3,
+            fade_ticks0: a.4,
+            state_ticks0: a.5,
+            fade1: b.0,
+            previous1: b.1,
+            previous_phase1: b.2,
+            transition1: b.3,
+            fade_ticks1: b.4,
+            state_ticks1: b.5,
+            blend_in_ticks: mt.blend_in_ticks,
+            out_len_ticks: mt.out_len_ticks,
+            out_ticks: mt.out_ticks,
+            stopped: mt.stopped,
+            montage_frozen: mt.from_frozen,
+            root_x: i32::from(r.translation[0]),
+            root_y: i32::from(r.translation[1]),
+            root_z: i32::from(r.translation[2]),
+            root_yaw: i32::from(r.yaw),
+        })
+    }
+
+    /// The motion it carries.
+    pub fn motion(&self) -> AnimNetMotion {
+        fn machine(w: MachineWire) -> NetMachineMotion {
+            let (fade, previous, previous_phase, transition, fade_ticks, state_ticks) = w;
+            NetMachineMotion {
+                previous: (fade == 1).then_some(previous),
+                previous_phase,
+                transition: (fade != 0).then_some(transition),
+                from_frozen: fade == 2,
+                fade_ticks,
+                state_ticks,
+            }
+        }
+        let q = |v: i32| v.clamp(-32768, 32767) as i16;
+        AnimNetMotion {
+            machines: [
+                machine((
+                    self.fade0,
+                    self.previous0,
+                    self.previous_phase0,
+                    self.transition0,
+                    self.fade_ticks0,
+                    self.state_ticks0,
+                )),
+                machine((
+                    self.fade1,
+                    self.previous1,
+                    self.previous_phase1,
+                    self.transition1,
+                    self.fade_ticks1,
+                    self.state_ticks1,
+                )),
+            ],
+            montage: NetMontageMotion {
+                blend_in_ticks: self.blend_in_ticks,
+                out_len_ticks: self.out_len_ticks,
+                out_ticks: self.out_ticks,
+                stopped: self.stopped,
+                from_frozen: self.montage_frozen,
+            },
+            root: NetRootDelta {
+                translation: [q(self.root_x), q(self.root_y), q(self.root_z)],
+                yaw: q(self.root_yaw),
+            },
+        }
+    }
+
+    /// The root delta the tick made.
+    pub fn root(&self) -> RootMotionDelta {
+        self.motion().root.delta()
+    }
+}
+
 /// What the networked animation systems did, counted since the world started.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NetAnimStats {
@@ -242,21 +420,23 @@ pub struct NetAnimStats {
     pub graph_mismatch: u64,
     /// States not applied because they belong to another generation of the graph.
     pub generation_skipped: u64,
-    /// States `follow` or `restore` refused.
+    /// States `follow` or `load_predicted` refused.
     pub refused: u64,
-    /// Server states the owner compared with its own for the same tick.
-    pub owner_checked: u64,
-    /// Of those, the ones that differed, which it restored.
-    pub owner_restores: u64,
+    /// First-time predicted ticks [`ANIM_PREDICT`] stepped, over every predicted pawn.
+    pub predicted_ticks: u64,
+    /// Re-simulated ticks it stepped.
+    pub resimulated_ticks: u64,
+    /// Re-simulations it saw begin: each keeps a copy of the instance at the old present.
+    pub corrections: u64,
+    /// Of those, the ones whose animation at the present differed afterwards, which faded the
+    /// drawn pose over `anim.net_restore_fade_s`. A correction of movement only fades nothing.
+    pub correction_fades: u64,
+    /// `anim.root_motion_clamped`: first-time predicted ticks whose root motion was past the
+    /// root delta's grid (±2 m, ±0.5 rad a tick) and was clamped.
+    pub root_motion_clamped: u64,
 }
 
 impl Resource for NetAnimStats {}
-
-/// The tick the world schedule is on, from the prediction step ([`ANIM_TICK`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NetAnimTick(pub u64);
-
-impl Resource for NetAnimTick {}
 
 /// An entity whose graph mismatch was counted, by hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,29 +444,23 @@ struct NetAnimMismatch(u64);
 
 impl Component for NetAnimMismatch {}
 
-/// The owner's record: per tick, the net state it predicted and the parameters it evaluated
-/// that tick with.
+/// A predicted pawn's local record for [`ANIM_PREDICT`]: the last tick it stepped, and while a
+/// re-simulation runs, the instance as it was at the old present. Never replicated or
+/// predicted.
 #[derive(Clone, Debug, Default)]
-pub struct NetAnimRing {
-    entries: VecDeque<(u64, AnimNetState, ParamBlock)>,
-    /// The pawn's mirrors per predicted tick, rewritten when netcode re-simulates one, so a
-    /// replay after a movement rollback reads the corrected movement.
-    mirrors: VecDeque<(u64, NetPawn, Option<NetPawnMotion>)>,
-    /// The parameters gameplay wrote this tick, before evaluation.
-    pending: ParamBlock,
-    /// The server state tick already checked.
-    seen: Option<u64>,
+pub struct NetAnimPredict {
+    last: Option<u64>,
+    /// The mirrors as it stored them last.
+    stored: Option<(NetAnim, NetAnimMotion)>,
+    before: Option<Box<AnimGraphInstance>>,
 }
 
-impl Component for NetAnimRing {}
+impl Component for NetAnimPredict {}
 
-impl NetAnimRing {
-    /// The net state recorded for `tick`.
-    pub fn at(&self, tick: u64) -> Option<&AnimNetState> {
-        self.entries
-            .iter()
-            .find(|(t, _, _)| *t == tick)
-            .map(|(_, s, _)| s)
+impl NetAnimPredict {
+    /// The last tick [`ANIM_PREDICT`] stepped the pawn on.
+    pub fn last_tick(&self) -> Option<u64> {
+        self.last
     }
 }
 
@@ -304,24 +478,28 @@ pub struct NetAnimPlugin {
 }
 
 impl NetAnimPlugin {
-    /// Registers [`NetAnim`] and [`NetAnimGraph`] with replication.
+    /// Registers [`NetAnim`], [`NetAnimMotion`] and [`NetAnimGraph`] with replication.
     pub fn register_replication(
         builder: &mut ReplicationRegistryBuilder,
     ) -> Result<(), RegistryError> {
         builder.register::<NetAnim>()?;
+        builder.register::<NetAnimMotion>()?;
         builder.register::<NetAnimGraph>()?;
         Ok(())
     }
 
-    /// Registers [`NetAnim`] as interpolated (remote entities get a `Drawn<NetAnim>`; nothing
-    /// predicts it) and [`ANIM_TICK`], which tells the world schedule the tick.
-    pub fn register(prediction: &mut Prediction) {
-        prediction.interpolate_only::<NetAnim>();
-        prediction.add_after_physics(ANIM_TICK, |world, cx: &PredictionContext<'_>| {
-            if cx.first_time_predicted {
-                world.insert_resource(NetAnimTick(cx.tick));
-            }
-            record_mirrors(world, cx.tick);
+    /// Registers [`NetAnim`] as predicted and interpolated (predicted for a pawn prediction
+    /// steps, drawn as `Drawn<NetAnim>` for every other entity), [`NetAnimMotion`] as
+    /// predicted, `AnimExternalStep` as carried, and [`ANIM_PREDICT`] after the physics step
+    /// (R12, R13, R15). Register it after `GameplayNetPlugin::register`, so it runs after the
+    /// pawn step.
+    pub fn register(&self, prediction: &mut Prediction) {
+        prediction.interpolate::<NetAnim>();
+        prediction.register::<NetAnimMotion>();
+        prediction.carry::<AnimExternalStep>();
+        let server = self.side == NetAnimSide::Server;
+        prediction.add_after_physics(ANIM_PREDICT, move |world, cx: &PredictionContext<'_>| {
+            anim_predict(world, cx, server);
         });
     }
 
@@ -345,16 +523,27 @@ impl NetAnimPlugin {
         );
         match self.side {
             NetAnimSide::Server => {
+                world.add_system_between(
+                    ANIM_FROM_MIRRORS,
+                    euc_animation::EVALUATE,
+                    desc(ANIM_RELEASE),
+                    |w: &mut World| release(w, true),
+                );
                 world.add_system_after(euc_animation::EVALUATE, desc(PUBLISH_ANIM), publish);
             }
             NetAnimSide::Client => {
                 world.add_system_between(
                     ANIM_FROM_MIRRORS,
                     euc_animation::EVALUATE,
+                    desc(ANIM_RELEASE),
+                    |w: &mut World| release(w, false),
+                );
+                world.add_system_between(
+                    ANIM_RELEASE,
+                    euc_animation::EVALUATE,
                     desc(FOLLOW_ANIM),
                     follow,
                 );
-                world.add_system_after(euc_animation::EVALUATE, desc(RECORD_ANIM), record);
             }
         }
     }
@@ -371,7 +560,24 @@ fn tick_dt(world: &World) -> f32 {
         .map_or(1.0 / 60.0, |p| p.desc().tick_dt())
 }
 
-/// Server: each networked entity's graph identity and net state, after evaluation.
+/// Server: `e`'s graph identity for the graph `hash`, written when it is new or the graph
+/// changed (its generation moves).
+fn identity(world: &mut World, e: Entity, hash: u64) -> NetAnimGraph {
+    match world.get::<NetAnimGraph>(e).copied() {
+        Some(g) if g.net_hash() == hash => g,
+        old => {
+            let g = NetAnimGraph {
+                hash: hash as i64,
+                generation: old.map_or(0, |o| o.generation.wrapping_add(1) & 15),
+            };
+            let _ = world.insert(e, g);
+            g
+        }
+    }
+}
+
+/// Server: each networked entity's graph identity, and the net state of each one prediction
+/// does not step (a predicted pawn's `NetAnim` is the one [`ANIM_PREDICT`] stored).
 fn publish(world: &mut World) {
     let entities = sorted(
         world
@@ -386,23 +592,28 @@ fn publish(world: &mut World) {
         let (Some(hash), Some(state)) = (instance.graph().net_hash(), instance.net_state()) else {
             continue;
         };
-        let graph = match world.get::<NetAnimGraph>(e).copied() {
-            Some(g) if g.net_hash() == hash => g,
-            old => {
-                let g = NetAnimGraph {
-                    hash: hash as i64,
-                    generation: old.map_or(0, |o| o.generation.wrapping_add(1) & 15),
-                };
-                let _ = world.insert(e, g);
-                g
-            }
-        };
+        let graph = identity(world, e, hash);
+        if world.get::<AnimExternalStep>(e).is_some() {
+            continue;
+        }
         if let Some(net) = NetAnim::capture(&state, graph.generation)
             && world.get::<NetAnim>(e) != Some(&net)
         {
             let _ = world.insert(e, net);
         }
     }
+}
+
+/// The movement a networked pawn's graph reads: its mirrors, on the grid both sides share.
+fn mirrored_movement(
+    world: &World,
+    e: Entity,
+    fallback: Option<&MovementParams>,
+) -> Option<euc_gameplay::CharacterMovement> {
+    let pawn = world.get::<NetPawn>(e)?;
+    let motion = world.get::<NetPawnMotion>(e);
+    let params = world.get::<MovementParams>(e).or(fallback)?;
+    Some(load_movement(pawn, motion, params))
 }
 
 /// Both sides: a networked pawn's graph reads its movement as its mirrors hold it, on the
@@ -420,31 +631,209 @@ fn from_mirrors(world: &mut World) {
         .resource::<crate::NetPawnParams>()
         .map(|p| p.0.clone());
     for e in pawns {
-        let Some(pawn) = world.get::<NetPawn>(e).copied() else {
+        let Some(m) = mirrored_movement(world, e, fallback.as_ref()) else {
             continue;
         };
-        let motion = world.get::<NetPawnMotion>(e).copied();
-        let Some(params) = world
-            .get::<MovementParams>(e)
-            .cloned()
-            .or_else(|| fallback.clone())
-        else {
-            continue;
-        };
-        let m = load_movement(&pawn, motion.as_ref(), &params);
         if let Some(instance) = world.get_mut::<AnimGraphInstance>(e) {
             euc_gameplay::anim::write_anim_params(&m, instance);
         }
     }
 }
 
-/// Client: gives each networked entity an instance of its server graph, drives the remote
-/// ones from the state drawn for them, and checks the owner's prediction.
-fn follow(world: &mut World) {
-    let fade = world
-        .resource::<AnimConfig>()
-        .map_or(0.25, |c| c.net_restore_fade_s);
+/// The logic state an instance's animation is in, for telling whether a correction changed
+/// it: its predicted state without the tick's root delta.
+fn logic_state(instance: &AnimGraphInstance) -> Option<(AnimNetState, AnimNetMotion)> {
+    instance.predicted_state().map(|(s, mut m)| {
+        m.root = NetRootDelta::default();
+        (s, m)
+    })
+}
+
+/// [`ANIM_PREDICT`]: each predicted pawn with a net-bound graph loads its mirrors into its
+/// instance, writes the parameters from the pawn's mirrors of this tick, advances the logic and
+/// stores the mirrors back (R12, R13). Runs on the server for owned pawns and on a client for
+/// its own, on first-time and re-simulated ticks alike.
+fn anim_predict(world: &mut World, cx: &PredictionContext<'_>, server: bool) {
     let dt = tick_dt(world);
+    let config = world.resource::<AnimConfig>().copied().unwrap_or_default();
+    let fallback = world
+        .resource::<crate::NetPawnParams>()
+        .map(|p| p.0.clone());
+    let mut stats = world
+        .resource::<NetAnimStats>()
+        .copied()
+        .unwrap_or_default();
+    let entities = sorted(
+        world
+            .query_filtered::<Entity, (With<Predicted>, With<AnimGraphInstance>)>()
+            .iter(world)
+            .collect(),
+    );
+    for e in entities {
+        let Some(hash) = world
+            .get::<AnimGraphInstance>(e)
+            .and_then(|i| i.graph().net_hash())
+        else {
+            continue;
+        };
+        let graph = if server {
+            identity(world, e, hash)
+        } else {
+            // A client steps the pawn once its instance plays the server's graph.
+            match world.get::<NetAnimGraph>(e).copied() {
+                Some(g) if g.net_hash() == hash => g,
+                _ => continue,
+            }
+        };
+        if world.get::<AnimExternalStep>(e).is_none() {
+            let _ = world.insert(e, AnimExternalStep);
+        }
+        let mut track = world
+            .get_mut::<NetAnimPredict>(e)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let mirrors = world
+            .get::<NetAnim>(e)
+            .copied()
+            .zip(world.get::<NetAnimMotion>(e).copied());
+        // On a first-time tick the mirrors are what this system stored on the tick before,
+        // unless netcode put others there: then there is nothing to load, and a montage a world
+        // system started since (one side only: a misprediction the next correction fixes, R13)
+        // stays. A re-simulated tick always loads.
+        let fresh = cx.first_time_predicted && mirrors.is_some() && mirrors == track.stored;
+        let stored = match mirrors.as_ref() {
+            Some((a, m)) if a.generation == graph.generation => Some((a.state(), m.motion())),
+            Some(_) => {
+                stats.generation_skipped += 1;
+                None
+            }
+            None => None,
+        };
+        let movement = mirrored_movement(world, e, fallback.as_ref());
+        let Some(instance) = world.get_mut::<AnimGraphInstance>(e) else {
+            continue;
+        };
+        if cx.first_time_predicted {
+            // Back at the present after a re-simulation: fade only if the animation changed.
+            if let Some(before) = track.before.take()
+                && logic_state(&before) != logic_state(instance)
+            {
+                instance.fade_from(*before, config.net_restore_fade_s);
+                stats.correction_fades += 1;
+            }
+        } else if track.last.is_some_and(|l| cx.tick <= l) && track.before.is_none() {
+            // The first re-simulated tick of a correction: the instance is still at the old
+            // present.
+            track.before = Some(Box::new(instance.clone()));
+            stats.corrections += 1;
+        }
+        // (An instance a graph swap put back out of predicted mode loads them anyway.)
+        let loaded = match stored.filter(|_| !fresh || !instance.is_predicted()) {
+            Some((state, motion)) => {
+                let ok = instance.load_predicted(&state, &motion, dt).is_ok();
+                stats.refused += u64::from(!ok);
+                ok
+            }
+            None => false,
+        };
+        if !loaded && !instance.is_predicted() {
+            instance.begin_predicting(dt);
+        }
+        if let Some(m) = &movement {
+            euc_gameplay::anim::write_anim_params(m, instance);
+        }
+        instance.root_motion_enabled = config.root_motion;
+        let mut notifies = Vec::new();
+        instance.advance_logic(dt, &mut notifies);
+        let clamped = instance.root_motion_clamped();
+        let out = instance.predicted_state();
+        track.last = Some(cx.tick);
+        if let Some((state, motion)) = out
+            && let (Some(anim), Some(motion)) = (
+                NetAnim::capture(&state, graph.generation),
+                NetAnimMotion::capture(&motion),
+            )
+        {
+            if world.get::<NetAnim>(e) != Some(&anim) {
+                let _ = world.insert(e, anim);
+            }
+            if world.get::<NetAnimMotion>(e) != Some(&motion) {
+                let _ = world.insert(e, motion);
+            }
+            track.stored = Some((anim, motion));
+        }
+        let _ = world.insert(e, track);
+        if cx.first_time_predicted {
+            stats.predicted_ticks += 1;
+            stats.root_motion_clamped += u64::from(clamped);
+            for notify in &notifies {
+                world.send_event(AnimNotifyEvent {
+                    entity: e,
+                    notify: *notify,
+                });
+            }
+            let _ = world.insert(e, AnimNotifies(notifies));
+        } else {
+            stats.resimulated_ticks += 1;
+        }
+    }
+    world.insert_resource(stats);
+}
+
+/// The root motion the pawn step applies to predicted pawn `e` on this tick (R12): the root
+/// delta [`ANIM_PREDICT`] stored on the tick before, as a world displacement from the pawn's
+/// facing (and its `ModelFacing`) in `pawn`, and a yaw. Zero for a pawn without
+/// `AnimExternalStep` or a stored delta: every other networked pawn has no root motion (R2).
+pub fn root_motion_of(world: &World, e: Entity, pawn: &NetPawn) -> (Vec3, f32) {
+    if world.get::<AnimExternalStep>(e).is_none() {
+        return (Vec3::ZERO, 0.0);
+    }
+    let Some(delta) = world.get::<NetAnimMotion>(e).map(NetAnimMotion::root) else {
+        return (Vec3::ZERO, 0.0);
+    };
+    if delta == RootMotionDelta::default() {
+        return (Vec3::ZERO, 0.0);
+    }
+    let facing = world
+        .get::<euc_animation::ModelFacing>(e)
+        .map_or(0.0, |f| f.0);
+    let turn = Quat::from_axis_angle(Vec3::UP, facing);
+    (
+        pawn.rotation().rotate(turn.rotate(delta.translation())),
+        delta.yaw_rad,
+    )
+}
+
+/// Both sides: a pawn prediction no longer steps loses `AnimExternalStep` and leaves predicted
+/// mode, so `anim.evaluate` steps its graph from where prediction left it (a player who left,
+/// handing the pawn to a bot). The server also drops its `NetAnimMotion`, so a later owner
+/// starts from the instance, not from a stale state.
+fn release(world: &mut World, server: bool) {
+    let entities = sorted(
+        world
+            .query_filtered::<Entity, With<AnimExternalStep>>()
+            .iter(world)
+            .collect(),
+    );
+    for e in entities {
+        if world.get::<Predicted>(e).is_some() {
+            continue;
+        }
+        let _ = world.remove::<AnimExternalStep>(e);
+        let _ = world.remove::<NetAnimPredict>(e);
+        if server {
+            let _ = world.remove::<NetAnimMotion>(e);
+        }
+        if let Some(instance) = world.get_mut::<AnimGraphInstance>(e) {
+            instance.stop_predicting();
+        }
+    }
+}
+
+/// Client: gives each networked entity an instance of its server graph and drives the remote
+/// ones from the state drawn for them. The client's own pawn is stepped by [`ANIM_PREDICT`]
+/// and never driven here.
+fn follow(world: &mut World) {
     let mut stats = world
         .resource::<NetAnimStats>()
         .copied()
@@ -462,8 +851,9 @@ fn follow(world: &mut World) {
         if !bind(world, e, graph.net_hash(), &mut stats) {
             continue;
         }
+        // The client's own pawn: `ANIM_PREDICT` steps it and `anim.evaluate` poses it at Full
+        // (`AnimExternalStep`), whatever pin a game gave it.
         if world.get::<Predicted>(e).is_some() {
-            owner(world, e, graph, dt, fade, &mut stats);
             continue;
         }
         let drawn = world
@@ -521,146 +911,6 @@ fn bind(world: &mut World, e: Entity, hash: u64, stats: &mut NetAnimStats) -> bo
         }
     }
     true
-}
-
-/// The owner: keeps its pawn at Full, and when the server's state for a tick differs from
-/// the one it predicted for that tick, restores it and replays the ticks since.
-fn owner(
-    world: &mut World,
-    e: Entity,
-    graph: NetAnimGraph,
-    dt: f32,
-    fade: f32,
-    stats: &mut NetAnimStats,
-) {
-    if world.get::<AnimLodPin>(e).map(|p| p.0) != Some(AnimLod::Full) {
-        let _ = world.insert(e, AnimLodPin(AnimLod::Full));
-    }
-    // The server's state and the tick it is for: the entity's state tick (R7).
-    let server = world
-        .get::<NetAnim>(e)
-        .copied()
-        .zip(world.get::<ServerStateTick>(e).map(|s| s.tick));
-    // The history is taken out of the entity and put back, never cloned (R11 S1).
-    let mut ring = world
-        .get_mut::<NetAnimRing>(e)
-        .map(std::mem::take)
-        .unwrap_or_default();
-    let mut restore = None;
-    if let Some((server, at)) = server.filter(|(_, at)| ring.seen != Some(*at)) {
-        ring.seen = Some(at);
-        let state = server.state();
-        match ring.at(at) {
-            Some(predicted) if server.generation == graph.generation => {
-                stats.owner_checked += 1;
-                if *predicted != state {
-                    restore = Some((at, state));
-                }
-            }
-            Some(_) => stats.generation_skipped += 1,
-            None => {}
-        }
-    }
-    let movement = restore.and_then(|_| {
-        world.get::<MovementParams>(e).cloned().or_else(|| {
-            world
-                .resource::<crate::NetPawnParams>()
-                .map(|p| p.0.clone())
-        })
-    });
-    if let Some(instance) = world.get_mut::<AnimGraphInstance>(e) {
-        ring.pending.values.clone_from(&instance.params.values);
-        if let Some((at, state)) = restore {
-            if instance.restore(&state, graph.net_hash(), fade).is_ok() {
-                stats.owner_restores += 1;
-                let mut pose = Pose::default();
-                let mirrors = &ring.mirrors;
-                for (t, s, params) in ring.entries.iter_mut().filter(|(t, ..)| *t > at) {
-                    instance.params.values.clone_from(&params.values);
-                    // The movement as netcode now has it for that tick, which a rollback may
-                    // have corrected since it was first evaluated.
-                    if let (Some((_, pawn, motion)), Some(mp)) =
-                        (mirrors.iter().find(|m| m.0 == *t), movement.as_ref())
-                    {
-                        let m = load_movement(pawn, motion.as_ref(), mp);
-                        euc_gameplay::anim::write_anim_params(&m, instance);
-                    }
-                    let _ = instance.evaluate_replay(dt, &mut pose);
-                    if let Some(n) = instance.net_state() {
-                        *s = n;
-                    }
-                }
-                instance.params.values.clone_from(&ring.pending.values);
-                if let Some(r) = ring.entries.iter_mut().find(|(t, ..)| *t == at) {
-                    r.1 = state;
-                }
-            } else {
-                stats.refused += 1;
-            }
-        }
-    }
-    match world.get_mut::<NetAnimRing>(e) {
-        Some(slot) => *slot = ring,
-        None => {
-            let _ = world.insert(e, ring);
-        }
-    }
-}
-
-/// The owner's mirrors for `tick`, on each prediction of it, first or re-simulated.
-fn record_mirrors(world: &mut World, tick: u64) {
-    let owned = sorted(
-        world
-            .query_filtered::<Entity, (With<NetAnimRing>, With<Predicted>)>()
-            .iter(world)
-            .collect(),
-    );
-    for e in owned {
-        let Some(pawn) = world.get::<NetPawn>(e).copied() else {
-            continue;
-        };
-        let motion = world.get::<NetPawnMotion>(e).copied();
-        if let Some(ring) = world.get_mut::<NetAnimRing>(e) {
-            ring.mirrors.retain(|(t, ..)| *t != tick);
-            ring.mirrors.push_back((tick, pawn, motion));
-            while ring.mirrors.len() > ANIM_RING_TICKS {
-                ring.mirrors.pop_front();
-            }
-        }
-    }
-}
-
-/// Client: the owner's net state after this tick's evaluation, with the parameters it used.
-fn record(world: &mut World) {
-    let now = world.resource::<NetAnimTick>().map_or(0, |t| t.0);
-    let entities = sorted(
-        world
-            .query_filtered::<Entity, (With<NetAnimRing>, With<Predicted>)>()
-            .iter(world)
-            .collect(),
-    );
-    for e in entities {
-        let Some(state) = world
-            .get::<AnimGraphInstance>(e)
-            .and_then(AnimGraphInstance::net_state)
-        else {
-            continue;
-        };
-        if let Some(ring) = world.get_mut::<NetAnimRing>(e) {
-            ring.entries.retain(|(t, ..)| *t != now);
-            // A full ring reuses its oldest entry's parameter storage.
-            let mut params = if ring.entries.len() >= ANIM_RING_TICKS {
-                ring.entries
-                    .pop_front()
-                    .map(|(.., p)| p)
-                    .unwrap_or_default()
-            } else {
-                ParamBlock::default()
-            };
-            params.values.clone_from(&ring.pending.values);
-            ring.entries.push_back((now, state, params));
-        }
-    }
 }
 
 /// A pawn graph for networked animation's tests (ANIM-08) on the fixture biped: a `main`
@@ -727,9 +977,69 @@ pub fn net_pawn_graph() -> Arc<euc_animation::BoundGraph> {
         .expect("the net pawn graph binds for the network")
 }
 
+/// [`NET_PAWN_GRAPH`] with root-motion locomotion (ANIM-20b): `walk` and `run` move the root
+/// (1.4 m and 3.5 m a cycle, so speed sync keeps them near the capsule's speed), and the
+/// `lunge` blends in over 0.1 s and turns the root by [`LUNGE_TURN_RAD`] as it goes.
+/// How far the root-motion graph's `lunge` turns the root about up, in radians.
+#[cfg(any(test, feature = "tools"))]
+pub const LUNGE_TURN_RAD: f32 = 0.5;
+
+/// The `lunge` of [`net_pawn_root_graph`]: the biped's lunge cycle with the root turning
+/// steadily by [`LUNGE_TURN_RAD`] over the clip.
+#[cfg(any(test, feature = "tools"))]
+fn lunge_with_a_turn(skeleton: &euc_animation::Skeleton) -> Arc<euc_animation::AnimClip> {
+    let mut ir = euc_animation::fixture::biped_cycle("lunge", 1.0, 0.3, 2.0);
+    // A rotation channel of the cycle, moved to the root (joint 0) and keyed as a turn.
+    let mut turn = ir.channels[0].clone();
+    turn.node = 0;
+    turn.values = turn
+        .times
+        .iter()
+        .flat_map(|t| {
+            let h = 0.5 * LUNGE_TURN_RAD * t / ir.duration;
+            [0.0, h.sin(), 0.0, h.cos()]
+        })
+        .collect();
+    ir.channels.push(turn);
+    Arc::new(euc_animation::AnimClip::from_ir(&ir, skeleton).expect("the lunge fits the biped"))
+}
+
+#[cfg(any(test, feature = "tools"))]
+pub fn net_pawn_root_graph() -> Arc<euc_animation::BoundGraph> {
+    use euc_animation::fixture::{biped, biped_cycle, biped_pose};
+    use euc_animation::{AnimClip, AnimGraph, Skeleton};
+    let skeleton = Arc::new(Skeleton::from_ir(&biped()).expect("the biped is valid"));
+    let clips: Vec<Arc<AnimClip>> = [
+        biped_pose("idle", 2.0, 0.0, 0.0),
+        biped_cycle("walk", 1.0, 0.5, 1.4),
+        biped_cycle("run", 0.7, 0.8, 3.5),
+        biped_pose("crouch", 1.0, 0.7, 1.2),
+        biped_pose("air", 0.5, 0.3, 0.5),
+        biped_pose("wave", 1.0, -0.5, 0.3),
+    ]
+    .iter()
+    .map(|c| Arc::new(AnimClip::from_ir(c, &skeleton).expect("the clips fit the biped")))
+    .chain([lunge_with_a_turn(&skeleton)])
+    .collect();
+    let text = NET_PAWN_GRAPH
+        .replace(
+            r#"(clip: "walk", notifies"#,
+            r#"(clip: "walk", root_motion: true, notifies"#,
+        )
+        .replace(r#"(clip: "run")"#, r#"(clip: "run", root_motion: true)"#)
+        .replace(
+            r#"blend_in: 0.0, blend_out: 0.1, root_motion: true"#,
+            r#"blend_in: 0.1, blend_out: 0.1, root_motion: true"#,
+        );
+    AnimGraph::from_ron(&text)
+        .and_then(|g| g.bind_net(skeleton, |n| clips.iter().find(|c| c.name == n).cloned()))
+        .expect("the root-motion pawn graph binds for the network")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use euc_animation::{AnimLodPin, Pose};
     use euc_transport::{BitReader, BitWriter};
 
     fn graph() -> Arc<BoundGraph> {
@@ -881,7 +1191,6 @@ mod tests {
         let g = graph();
         let hash = g.net_hash().unwrap();
         let mut world = client_world(vec![Arc::clone(&g)]);
-        world.insert_resource(NetAnimTick(10));
         let e = world.spawn();
         let _ = world.insert(e, Predicted);
         let _ = world.insert(
@@ -901,10 +1210,110 @@ mod tests {
         follow(&mut world);
         let before = state_of(&world, e);
         assert_ne!(before, far, "a drawn state moved the owner");
-        assert_eq!(
-            world.get::<AnimLodPin>(e).map(|p| p.0),
-            Some(AnimLod::Full),
-            "the owner evaluates at Full"
+        // Nor is it pinned here: `anim.evaluate` poses a pawn prediction steps at Full, and a
+        // game's own pin stands.
+        assert!(world.get::<AnimLodPin>(e).is_none());
+    }
+
+    /// Stored states that exercise every `NetAnimMotion` field: a predicted instance of the
+    /// root-motion graph through crossfades (interrupted ones too), both montages with a stop,
+    /// and root motion.
+    fn motion_states() -> Vec<AnimNetMotion> {
+        let g = net_pawn_root_graph();
+        let mut inst = AnimGraphInstance::new(Arc::clone(&g));
+        inst.begin_predicting(1.0 / 60.0);
+        let mut out = Vec::new();
+        for t in 0..400u32 {
+            let speed = if t < 200 {
+                2.0 + (t as f32 * 0.07).sin()
+            } else {
+                5.5
+            };
+            inst.set_float("speed", speed).unwrap();
+            inst.set_bool("crouched", (40..44).contains(&t) || (120..150).contains(&t))
+                .unwrap();
+            inst.set_bool("grounded", !((140..160).contains(&t) || t == 300))
+                .unwrap();
+            match t {
+                60 => inst.play_montage("wave").unwrap(),
+                63 => inst.play_montage("lunge").unwrap(),
+                250 => inst.play_montage("wave").unwrap(),
+                262 => inst.stop_montage("body", 0.3).unwrap(),
+                _ => {}
+            }
+            inst.advance_logic(1.0 / 60.0, &mut Vec::new());
+            out.push(inst.predicted_state().unwrap().1);
+        }
+        out
+    }
+
+    /// R13, R17: the mirror is lossless both ways for every state an instance stores, every
+    /// field takes a value other than its default somewhere in the run (so a mirror that drops
+    /// one fails here), and it encodes within 32 bytes.
+    #[test]
+    fn the_motion_mirror_is_lossless_and_fits_32_bytes() {
+        let states = motion_states();
+        let mut changed = [false; 13];
+        for m in &states {
+            let net = NetAnimMotion::capture(m).unwrap();
+            assert_eq!(net.motion(), *m);
+            let fields = [
+                net.fade0 == 1,
+                net.fade0 == 2,
+                net.previous0 != 0,
+                net.previous_phase0 != 0,
+                net.transition0 != 0,
+                net.fade_ticks0 != 0,
+                net.state_ticks0 != 0,
+                net.blend_in_ticks != 0,
+                net.out_len_ticks != 0,
+                net.out_ticks != 0,
+                net.stopped,
+                net.montage_frozen,
+                net.root_z != 0,
+            ];
+            for (c, f) in changed.iter_mut().zip(fields) {
+                *c |= f;
+            }
+            let mut buf = [0u8; 64];
+            let mut w = BitWriter::new(&mut buf);
+            net.encode(&mut w).unwrap();
+            let bits = w.bits_written();
+            assert!(bits <= u64::from(NetAnimMotion::MAX_BITS), "{bits} bits");
+            let used = w.finish();
+            let mut r = BitReader::new(&buf[..used]);
+            assert_eq!(NetAnimMotion::decode(&mut r).unwrap(), net);
+        }
+        assert!(
+            changed.iter().all(|c| *c),
+            "fields never exercised: {changed:?}"
         );
+        // The second machine's fields and the rest of the root delta, by hand (the pawn graph
+        // has one machine and moves its root straight ahead).
+        let mut m = AnimNetMotion::default();
+        m.machines[1] = NetMachineMotion {
+            previous: Some(3),
+            previous_phase: 9,
+            transition: Some(4),
+            from_frozen: false,
+            fade_ticks: 5,
+            state_ticks: 6,
+        };
+        m.root.translation[0] = -7;
+        m.root.translation[1] = 8;
+        m.root.yaw = -9;
+        assert_eq!(NetAnimMotion::capture(&m).unwrap().motion(), m);
+        m.machines[1].previous = None;
+        m.machines[1].previous_phase = 0;
+        m.machines[1].from_frozen = true;
+        assert_eq!(NetAnimMotion::capture(&m).unwrap().motion(), m);
+        const { assert!(NetAnimMotion::MAX_BITS <= 32 * 8) };
+        const { assert!(NetAnim::MAX_BITS <= 23 * 8) };
+        // What no instance stores is refused rather than sent wrong.
+        m.machines[1].previous = Some(1);
+        assert!(NetAnimMotion::capture(&m).is_none());
+        m.machines[1].previous = Some(300);
+        m.machines[1].from_frozen = false;
+        assert!(NetAnimMotion::capture(&m).is_none());
     }
 }
