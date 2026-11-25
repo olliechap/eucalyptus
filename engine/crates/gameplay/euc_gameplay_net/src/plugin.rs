@@ -197,8 +197,9 @@ impl GameplayNetPlugin {
     /// pawns' mirrors, filling netcode's validation limits from the weapon library and each pawn's
     /// params (GAME-14), and feeding replication's interest management (`NetOrigin`, and each
     /// owner's view and team in `NetViews`, GAME-41); on a client, giving replicated pawns their
-    /// gameplay components, following the ones it does not predict, and setting the animation LOD
-    /// viewer from the active camera with predicted characters at Full (ANIM-18). Install it after
+    /// gameplay components, following the ones it does not predict, opting in to `euc_gameplay`'s
+    /// animation LOD viewer and pinning predicted characters at Full (ANIM-18); on both, warning
+    /// once per predicted pawn that carries `SprintStamina` (GAME-51). Install it after
     /// `euc_physics::PhysicsPlugin` and `euc_gameplay::GameplayPlugin`.
     pub fn install(&self, world: &mut World) {
         world.insert_resource(self.intent.clone());
@@ -227,6 +228,14 @@ impl GameplayNetPlugin {
         match self.side {
             NetSide::Server => {
                 world.add_system_before(MOVEMENT, desc(HAND_OVER), hand_over);
+                // After the hand-over gives an owned pawn its `ExternalStep` (GAME-51, B-S3).
+                let mut stamina = crate::stamina::StaminaWarning::new(true);
+                world.add_system_between(
+                    HAND_OVER,
+                    MOVEMENT,
+                    desc(crate::stamina::STAMINA_UNPREDICTED),
+                    move |world: &mut World| stamina.run(world),
+                );
                 // Before movement, and so before netcode's prediction systems and anti-cheat's
                 // validators (GAME-14).
                 world.add_system_before(
@@ -278,6 +287,13 @@ impl GameplayNetPlugin {
                 // It moves the pawns a client does not predict, so it runs before colliders are
                 // posed from them (NETC-20); the sight blockers keep the same side of the marker.
                 world.add_system_before(POSE_COLLIDERS, desc(FOLLOW_PAWNS), follow_pawns);
+                // A predicted pawn carrying `SprintStamina` warns once (GAME-51, B-S3).
+                let mut stamina = crate::stamina::StaminaWarning::new(false);
+                world.add_system_after(
+                    FOLLOW_PAWNS,
+                    desc(crate::stamina::STAMINA_UNPREDICTED),
+                    move |world: &mut World| stamina.run(world),
+                );
                 world.add_system_before(
                     POSE_COLLIDERS,
                     desc(crate::sight::FOLLOW_SIGHT_BLOCKERS),

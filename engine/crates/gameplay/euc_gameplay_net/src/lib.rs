@@ -78,6 +78,7 @@ mod projectile;
 mod record;
 mod seats;
 mod sight;
+mod stamina;
 mod validation;
 mod weapon;
 
@@ -108,6 +109,7 @@ pub use seats::{
     BOT_FRAMES,
 };
 pub use sight::{make_networked_smoke, NetSightBlocker, FOLLOW_SIGHT_BLOCKERS};
+pub use stamina::{SprintStaminaUnpredicted, STAMINA_UNPREDICTED};
 pub use validation::{
     envelope, envelopes, fire_limits, mode_code, validation_coverage, MODES, PUBLISH_LIMITS,
 };
