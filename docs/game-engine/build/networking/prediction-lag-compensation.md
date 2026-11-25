@@ -3288,7 +3288,7 @@ gets a person's review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-32 | todo |
+| P4m | S | NETC-32 | review |
 
 **Goal.** NETC-32 confirms hitscan fire only. A projectile's impact and a melee swing reach the
 shooter the same way: a `FireOutcome` from the system that judges them, under the same
@@ -3298,6 +3298,39 @@ visibility rule and ring. Filed by NETC-32 (delegated review, 2026-11-24).
 ci`.
 
 **Review.** Networking code gets a person's review.
+
+**Built (review).** Provisional on: NETC-32 (`review`). `euc_gameplay_net` sends the same
+`FireOutcome` for a client's projectile and melee fire events, once each is judged; netcode,
+the confirm's wire form, the relevancy rule and the ring are NETC-32's, unchanged.
+- **Projectiles.** At launch the server opens the fire event (`PendingOutcomes`, in the new
+  `outcome.rs`) with its shot numbers and the projectiles launched (`launch_projectiles` now
+  returns the count). Each projectile's fate closes one: an impact the cover rule let damage
+  counts its target and zone when the target is replicated, as a hitscan trace does; a refused
+  impact, a hit on anything not replicated and an expiry count none. The last one sends the
+  outcome, so a multi-pellet shot is one confirm with every pellet that hit.
+- **Melee.** A client's swing opens its event when it starts. Its damaging sweeps are read from
+  the swing's `ShotImpact`s, which the world's events show the tick after they are sent, each
+  target once, up to the confirm's 32 (`MAX_CONFIRM_HITS`); the outcome goes the tick after the
+  swing ends. Reading them copies the tick's events (`World::read_events`, the ECS's only
+  reader) once a tick for each melee weapon with an open swing.
+- **Ticks.** `FireOutcome::tick` is now the tick the event was judged (the fire tick for
+  hitscan), so the confirm's 127-tick age bound runs from the judging, not from a launch a
+  projectile's flight earlier.
+- **Bounds (PR #709 review S1).** At most `MAX_PENDING_PER_CLIENT` (64) events open for one
+  client; past it that client's oldest is dropped, so one client's fire never evicts another's
+  confirms. The fire bucket bounds how fast a client opens them; 64 covers a 600 rpm weapon whose
+  projectiles live 6 s. An event never judged (its pawn lost its client mid-swing, its weapon or
+  a projectile despawned another way) is aged out once its own length (the projectile's
+  lifetime, the swing's length) plus the confirm's 127-tick age bound has run. Both drop it with
+  no confirm, counted apart (`PendingOutcomes::evicted`, `aged_out`, and `dropped` for both).
+- **Deviation.** A miss is confirmed with no hit, as a hitscan miss is; the soaks' arsenal stays
+  hitscan only, so their rows do not move.
+- Tests: `tests/hit_confirms.rs`: a rocket hit, a rocket miss, a three-pellet shot (one confirm,
+  3 hits), a sword hit (one target once a swing) and a sword swung at air, each judged on the
+  server and delivered once to the shooter's `HitConfirmInbox`. `outcome::tests`: a 4 s
+  projectile confirmed with its landing tick, past the 127-tick bound (S2); one client's fire
+  never evicting another's; an orphaned swing and projectile aged out, counted, never confirmed;
+  a swing counting up to 32 targets.
 
 ### NETC-50 Remove the heard-tick verdict proxy
 

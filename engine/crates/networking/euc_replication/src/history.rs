@@ -77,6 +77,9 @@ struct CompHist {
     floor_bits: u32,
     /// The newest record; stale once its bucket is reused.
     head: Link,
+    /// [`value_hash`] of the newest encoding (REPL-39): `set` compares it first and reads the
+    /// encoding itself only when it matches, so a changed value costs no walk to its record.
+    hash: u64,
 }
 
 #[derive(Debug)]
@@ -283,8 +286,21 @@ impl StateHistory {
             debug_assert!((bits as usize).div_ceil(8) <= usize::from(max_bytes));
             debug_assert!(bytes.len() >= (bits as usize).div_ceil(8));
         }
-        if self.latest(net, id) == value.map(|(b, bytes)| (b, &bytes[..(b as usize).div_ceil(8)])) {
+        let value = value.map(|(b, bytes)| (b, &bytes[..(b as usize).div_ceil(8)]));
+        let hash = value_hash(value);
+        let Some(entity) = self.entity(net) else {
             return false;
+        };
+        match entity.comps.binary_search_by_key(&id.index(), |c| c.id) {
+            Ok(c) => {
+                let comp = &entity.comps[c];
+                if comp.hash == hash && self.value_at(entity, comp, u64::MAX) == value {
+                    return false;
+                }
+            }
+            // Absent before, absent now.
+            Err(_) if value.is_none() => return false,
+            Err(_) => {}
         }
         let ring = self.ring;
         let slot = (tick % ring) as usize;
@@ -315,12 +331,14 @@ impl StateHistory {
                         slot,
                         floor_bits: ABSENT,
                         head: Link::NONE,
+                        hash: value_hash(None),
                     },
                 );
                 c
             }
         };
         let comp = &mut entity.comps[c];
+        comp.hash = hash;
         if !snapshot {
             // The latest value only.
             write_floor(&mut entity.floor, comp, max_bytes, value);
@@ -560,6 +578,26 @@ impl StateHistory {
         }
         self.buckets[slot] = bucket;
     }
+}
+
+/// A 64-bit hash of an encoding (`None`: absent), for [`StateHistory::set`]'s first compare.
+/// Equal encodings hash equal; a collision only costs the full compare.
+fn value_hash(value: Option<(u32, &[u8])>) -> u64 {
+    const K: u64 = 0x9e37_79b9_7f4a_7c15;
+    let Some((bits, bytes)) = value else {
+        return 0;
+    };
+    let mut h = u64::from(bits).wrapping_add(1).wrapping_mul(K);
+    let (words, rest) = bytes.as_chunks::<8>();
+    for &word in words {
+        h = (h ^ u64::from_le_bytes(word))
+            .wrapping_mul(K)
+            .rotate_left(29);
+    }
+    let mut tail = [0u8; 8];
+    tail[..rest.len()].copy_from_slice(rest);
+    h = (h ^ u64::from_le_bytes(tail)).wrapping_mul(K);
+    (h ^ (h >> 32)) | 1
 }
 
 fn write_floor(floor: &mut [u8], comp: &mut CompHist, max_bytes: u16, value: Option<(u32, &[u8])>) {
