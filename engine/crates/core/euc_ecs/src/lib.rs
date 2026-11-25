@@ -2217,28 +2217,9 @@ impl World {
         let mut indegree: BTreeMap<usize, usize> = nodes.iter().map(|index| (*index, 0)).collect();
         let mut outgoing: BTreeMap<usize, Vec<usize>> =
             nodes.iter().map(|index| (*index, Vec::new())).collect();
-        let named = |name: &str| {
-            nodes
-                .iter()
-                .copied()
-                .find(|candidate| self.systems[*candidate].desc.name == name)
-        };
-        for &index in &nodes {
-            let system = &self.systems[index];
-            // Edges from the system that must run first to the one that follows it: one per
-            // anchor, two for a system added between two others.
-            let edges = [
-                system
-                    .before
-                    .and_then(|name| named(name).map(|later| (index, later))),
-                system
-                    .after
-                    .and_then(|name| named(name).map(|earlier| (earlier, index))),
-            ];
-            for (first, then) in edges.into_iter().flatten() {
-                outgoing.entry(first).or_default().push(then);
-                *indegree.entry(then).or_default() += 1;
-            }
+        for (first, then) in self.order_edges(&nodes) {
+            outgoing.entry(first).or_default().push(then);
+            *indegree.entry(then).or_default() += 1;
         }
         let mut ready: Vec<usize> = nodes
             .iter()
@@ -2268,23 +2249,69 @@ impl World {
         out
     }
 
+    /// The ordering edges among `nodes`, as (the system that runs first, the one after it): one
+    /// per anchor, two for a system added between two others.
+    fn order_edges(&self, nodes: &[usize]) -> Vec<(usize, usize)> {
+        let named = |name: &str| {
+            nodes
+                .iter()
+                .copied()
+                .find(|candidate| self.systems[*candidate].desc.name == name)
+        };
+        let mut edges = Vec::new();
+        for &index in nodes {
+            let system = &self.systems[index];
+            edges.extend(
+                [
+                    system
+                        .before
+                        .and_then(|name| named(name).map(|later| (index, later))),
+                    system
+                        .after
+                        .and_then(|name| named(name).map(|earlier| (earlier, index))),
+                ]
+                .into_iter()
+                .flatten(),
+            );
+        }
+        edges
+    }
+
+    /// Waves for `order` (a topological order). Deterministic mode runs one system a wave.
+    /// Parallel mode puts each system, in order, in the wave one past the latest wave that holds
+    /// one of its ordering predecessors or a system before it in `order` whose access conflicts
+    /// with it (ECS-32): never earlier, so a system never runs before what it must follow, and
+    /// conflicting systems keep their order across waves, which makes the modes agree.
     fn pack(&self, order: &[usize], mode: ExecutorMode) -> Vec<Vec<usize>> {
         if mode == ExecutorMode::Deterministic {
             return order.iter().copied().map(|index| vec![index]).collect();
         }
+        let mut predecessors: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (first, then) in self.order_edges(order) {
+            predecessors.entry(then).or_default().push(first);
+        }
+        let mut wave_of: BTreeMap<usize, usize> = BTreeMap::new();
         let mut waves: Vec<Vec<usize>> = Vec::new();
-        for index in order {
-            let mut placed = false;
-            for wave in &mut waves {
-                if wave.iter().all(|other| !self.pair_conflict(*index, *other)) {
-                    wave.push(*index);
-                    placed = true;
-                    break;
-                }
+        for (at, &index) in order.iter().enumerate() {
+            let after_predecessor = predecessors
+                .get(&index)
+                .into_iter()
+                .flatten()
+                .filter_map(|first| wave_of.get(first));
+            let after_conflict = order[..at]
+                .iter()
+                .filter(|other| self.pair_conflict(index, **other))
+                .filter_map(|other| wave_of.get(other));
+            let wave = after_predecessor
+                .chain(after_conflict)
+                .map(|w| w + 1)
+                .max()
+                .unwrap_or(0);
+            if wave == waves.len() {
+                waves.push(Vec::new());
             }
-            if !placed {
-                waves.push(vec![*index]);
-            }
+            waves[wave].push(index);
+            wave_of.insert(index, wave);
         }
         waves
     }
