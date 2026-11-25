@@ -31,6 +31,12 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 euc_verify_harness = { workspace = true }
+# tests/socket_alloc.rs counts allocations.
+euc_memory = { workspace = true }
+
+[[test]]
+name = "socket_alloc"
+harness = false
 
 [lints.rust]
 unsafe_code = "forbid"
