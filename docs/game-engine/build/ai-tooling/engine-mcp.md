@@ -1291,7 +1291,7 @@ through `Read::take`) and use `connect_timeout`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MCP-28, MCP-31 | todo |
+| P4m | S | MCP-28, MCP-31 | review |
 
 **Goal.** Filed by the #608 review (`reviews/p4m-b4a-pr608-review.md`, N1 and N3).
 - **N1 (MCP-28).** Once a drain has claimed a call, `wait` blocks with no bound, so a world hung
@@ -1304,6 +1304,24 @@ through `Read::take`) and use `connect_timeout`.
 the second timeout; the catalogue's `offset` minimum is `0`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md).
+
+**Built (review).** Batch 8.
+- **N1.** The long second timeout, the recommended option of the design question put to the
+  person (pending; switching to "wait forever" is one line). `SyncTicket::wait` waits for a call
+  a drain has claimed up to the lane's claimed timeout, the new setting
+  `mcp.sync_claimed_timeout_ms` (1 s to 1 h, default 5 minutes, read by
+  `LinkSettings` and `SyncLane::for_project`; `SyncLane::with_claimed_timeout` sets it). Past
+  it the caller gets "claimed, outcome unknown ... Do not retry it: it may still apply. Read the
+  world's state to see whether it did." The call still runs once; its late result is dropped.
+  Test: `sync_lane::a_hung_call_reports_claimed_outcome_unknown_after_the_second_timeout`
+  (a call hung past a 40 ms claimed timeout: the error after at least 40 ms, and the drain ran
+  it once). MCP-28's test still gets the real outcome within the default.
+- **N3.** `euc_agent_surface`'s `input_schema` writes an integer field's range bounds as whole
+  numbers. `catalogue.json` is regenerated with `REFRESH`: its one change is `resource_read`'s
+  `offset` minimum, `0.0` to `0`. That is the same bound, so no tool version moves. Tests:
+  `reflect::tests::integer_bounds_are_integers` and `euc_engine_mcp_client`'s
+  `integer_arguments_have_integer_bounds`, which checks every integer bound in the served
+  catalogue.
 
 ## Module rules for implementers
 

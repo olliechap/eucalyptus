@@ -10,7 +10,10 @@
 //! cannot starve the queue; the rest wait for the next frame. A call whose caller stopped
 //! waiting (timed out or dropped its [`SyncTicket`]) before the drain claimed it is skipped,
 //! never run late; a call the drain claimed first runs, and its caller waits for that outcome
-//! (MCP-28). One state word per call decides which side won, by compare-exchange.
+//! (MCP-28) up to a second, longer timeout, `mcp.sync_claimed_timeout_ms`: past it the caller
+//! gets "claimed, outcome unknown", which says not to retry, so a world hung inside a call does
+//! not hang its caller and a call still never applies twice (MCP-33). One state word per call
+//! decides which side won, by compare-exchange.
 //!
 //! In-process headless sessions do not use the lane: they are paused between steps, and a
 //! paused session may be touched from the server's thread (invariant 1).
@@ -70,8 +73,12 @@ pub struct DrainReport {
 pub struct SyncLane<W> {
     queue: Queue<W>,
     budget_us: u64,
+    claimed_timeout: Duration,
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
+
+/// `mcp.sync_claimed_timeout_ms`'s default: how long a caller waits for a call a frame started.
+pub const SYNC_CLAIMED_TIMEOUT: Duration = Duration::from_secs(300);
 
 impl<W: Send + 'static> SyncLane<W> {
     /// A lane that gives queued calls `budget_us` microseconds a frame, timed by the system's
@@ -81,13 +88,23 @@ impl<W: Send + 'static> SyncLane<W> {
         Self {
             queue: Arc::default(),
             budget_us,
+            claimed_timeout: SYNC_CLAIMED_TIMEOUT,
             clock: Arc::new(move || start.elapsed().as_micros() as u64),
         }
     }
 
-    /// A lane with the project's `mcp.sync_budget_us`.
+    /// A lane with the project's `mcp.sync_budget_us` and `mcp.sync_claimed_timeout_ms`.
     pub fn for_project(root: &Path) -> Self {
-        Self::new(LinkSettings::load(root).sync_budget_us)
+        let settings = LinkSettings::load(root);
+        Self::new(settings.sync_budget_us)
+            .with_claimed_timeout(Duration::from_millis(settings.sync_claimed_timeout_ms))
+    }
+
+    /// How long a caller waits for a call a frame has started before it is told "claimed,
+    /// outcome unknown" (MCP-33). For handles made after this.
+    pub fn with_claimed_timeout(mut self, timeout: Duration) -> Self {
+        self.claimed_timeout = timeout;
+        self
     }
 
     /// Times drains with `clock`, in microseconds, instead: for tests.
@@ -104,6 +121,7 @@ impl<W: Send + 'static> SyncLane<W> {
     pub fn handle(&self) -> SyncHandle<W> {
         SyncHandle {
             queue: Arc::clone(&self.queue),
+            claimed_timeout: self.claimed_timeout,
         }
     }
 
@@ -160,12 +178,14 @@ impl<W: Send + 'static> SyncLane<W> {
 /// Queues calls on a [`SyncLane`]. Cheap to clone; safe to use from any thread.
 pub struct SyncHandle<W> {
     queue: Queue<W>,
+    claimed_timeout: Duration,
 }
 
 impl<W> Clone for SyncHandle<W> {
     fn clone(&self) -> Self {
         Self {
             queue: Arc::clone(&self.queue),
+            claimed_timeout: self.claimed_timeout,
         }
     }
 }
@@ -184,7 +204,11 @@ impl<W> SyncHandle<W> {
             reply,
             state: Arc::clone(&state),
         });
-        SyncTicket { result, state }
+        SyncTicket {
+            result,
+            state,
+            claimed_timeout: self.claimed_timeout,
+        }
     }
 
     /// Queues `call` and waits up to `timeout` for a frame to run it.
@@ -201,6 +225,7 @@ impl<W> SyncHandle<W> {
 pub struct SyncTicket {
     result: Receiver<CallResult>,
     state: Arc<AtomicU8>,
+    claimed_timeout: Duration,
 }
 
 impl SyncTicket {
@@ -223,8 +248,10 @@ impl SyncTicket {
 
     /// Waits up to `timeout` for a frame to start the call. On a timeout a call no drain has
     /// claimed is withdrawn and never runs. A call a drain claimed before the timeout runs, and
-    /// this waits for its real outcome however long it takes, so a caller that retries after a
-    /// timeout never applies a call twice (MCP-28).
+    /// this waits for its real outcome (MCP-28) up to the lane's claimed timeout
+    /// (`mcp.sync_claimed_timeout_ms`). Past that the error says the call was claimed and its
+    /// outcome is unknown, and not to retry it, so a world hung in a call does not hang its
+    /// caller and a call never applies twice (MCP-33).
     pub fn wait(self, timeout: Duration) -> CallResult {
         match self.result.recv_timeout(timeout) {
             Ok(result) => result,
@@ -233,11 +260,20 @@ impl SyncTicket {
                 timeout.as_millis()
             ))),
             // Claimed: the call is running now. A drain that panics in it drops the reply.
-            Err(RecvTimeoutError::Timeout) => self.result.recv().unwrap_or_else(|_| {
-                Err(ToolError::failed(
-                    "the world stopped while running the call",
-                ))
-            }),
+            Err(RecvTimeoutError::Timeout) => {
+                match self.result.recv_timeout(self.claimed_timeout) {
+                    Ok(result) => result,
+                    Err(RecvTimeoutError::Timeout) => Err(ToolError::failed(format!(
+                        "claimed, outcome unknown: the world started the call but it has not \
+                     finished within {} ms (mcp.sync_claimed_timeout_ms). Do not retry it: it may \
+                     still apply. Read the world's state to see whether it did.",
+                        self.claimed_timeout.as_millis()
+                    ))),
+                    Err(RecvTimeoutError::Disconnected) => Err(ToolError::failed(
+                        "the world stopped while running the call",
+                    )),
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => Err(ToolError::failed(
                 "the world stopped before running the call",
             )),
@@ -405,6 +441,46 @@ mod tests {
         let (report, world) = drainer.join().unwrap();
         assert_eq!((report.ran, report.abandoned, world), (1, 0, 1));
         assert!(lane.is_empty());
+    }
+
+    /// MCP-33: a world hung inside a call does not hang its caller. Past the claimed timeout the
+    /// caller is told the call was claimed and its outcome is unknown; the call still runs once.
+    #[test]
+    fn a_hung_call_reports_claimed_outcome_unknown_after_the_second_timeout() {
+        let lane =
+            Arc::new(SyncLane::<u32>::new(1_000).with_claimed_timeout(Duration::from_millis(40)));
+        let handle = lane.handle();
+        let (started_tx, started) = channel();
+        let (release, release_rx) = channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let ticket = handle.submit(move |world: &mut u32| {
+            started_tx.send(()).unwrap();
+            // Hung until the caller has given up.
+            lock(&release_rx).recv().unwrap();
+            *world += 1;
+            Ok(json!(*world).into())
+        });
+        let drainer = {
+            let lane = Arc::clone(&lane);
+            std::thread::spawn(move || {
+                let mut world = 0;
+                let report = lane.drain(&mut world);
+                (report, world)
+            })
+        };
+        started.recv().unwrap();
+        let begun = Instant::now();
+        let err = ticket.wait(Duration::from_millis(10)).unwrap_err();
+        assert!(begun.elapsed() >= Duration::from_millis(40));
+        assert!(
+            err.to_string().contains("claimed, outcome unknown"),
+            "{err}"
+        );
+        assert!(err.to_string().contains("Do not retry"), "{err}");
+        // The call finishes later and its result has nowhere to go; it ran once.
+        release.send(()).unwrap();
+        let (report, world) = drainer.join().unwrap();
+        assert_eq!((report.ran, report.abandoned, world), (1, 0, 1));
     }
 
     #[test]
