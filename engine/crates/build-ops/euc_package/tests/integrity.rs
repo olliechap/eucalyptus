@@ -126,6 +126,7 @@ fn server_binary() -> Vec<u8> {
 fn server_image(
     accepted: &[BuildManifest],
     unsigned: bool,
+    dev: bool,
 ) -> Result<euc_package::server_image::ServerImageLayout, PackageError> {
     build_server_image(&ServerImageInput {
         binary_name: "arena_server",
@@ -142,6 +143,7 @@ fn server_image(
         base: None,
         accepted,
         accepted_unsigned: unsigned,
+        accepted_dev: dev,
     })
 }
 
@@ -221,12 +223,14 @@ fn a_packed_client_attests_ok_against_its_server_image_and_a_one_byte_change_doe
     let zip = dir.join("game.zip");
     write_archive(&packed.dir, &packed.manifest, &zip).unwrap();
     // The image takes the client from its signed archive, as the CLI's --accepted does.
-    let accepted = accepted_from_package(&zip, &trusted, VerifyPolicy::DEV).unwrap();
+    let client = accepted_from_package(&zip, &trusted, VerifyPolicy::DEV).unwrap();
+    assert!(client.dev_key, "the test package is dev-signed");
     assert_eq!(
         accepted_from_package(&packed.dir, &trusted, VerifyPolicy::DEV).unwrap(),
-        accepted
+        client
     );
-    let layout = server_image(std::slice::from_ref(&accepted), false).unwrap();
+    let accepted = client.manifest;
+    let layout = server_image(std::slice::from_ref(&accepted), false, false).unwrap();
 
     // The image names the folder in its environment and carries the ids in its labels and in
     // server.json.
@@ -239,6 +243,7 @@ fn a_packed_client_attests_ok_against_its_server_image_and_a_one_byte_change_doe
     let labels = &config["config"]["Labels"];
     assert_eq!(labels["org.eucalyptus.accepted-manifests"], id.as_str());
     assert_eq!(labels["org.eucalyptus.accepted-unsigned"], "false");
+    assert_eq!(labels["org.eucalyptus.accepted-dev"], "false");
     let descriptor: ServerImage = serde_json::from_slice(&layout.files[DESCRIPTOR_FILE]).unwrap();
     assert_eq!(descriptor.accepted_manifests, std::slice::from_ref(&id));
     assert!(!descriptor.accepted_unsigned);
@@ -323,17 +328,27 @@ fn a_tampered_sidecar_an_untrusted_package_or_a_loose_file_is_refused() {
     std::fs::write(&loose, &packed.integrity).unwrap();
     assert!(accepted_from_package(&loose, &trusted, VerifyPolicy::DEV).is_err());
     let manifest = accepted_unsigned(&loose).unwrap();
-    let layout = server_image(&[manifest], true).unwrap();
+    let layout = server_image(&[manifest], true, false).unwrap();
     let config = layout.config().unwrap();
     assert_eq!(
         config["config"]["Labels"]["org.eucalyptus.accepted-unsigned"],
         "true"
     );
+    // A dev-signed package admitted with --dev is recorded the same way (review S3).
+    let manifest = read_package_manifest(&packed.dir).unwrap();
+    let layout = server_image(&[manifest], false, true).unwrap();
+    let config = layout.config().unwrap();
+    assert_eq!(
+        config["config"]["Labels"]["org.eucalyptus.accepted-dev"],
+        "true"
+    );
+    let descriptor: ServerImage = serde_json::from_slice(&layout.files[DESCRIPTOR_FILE]).unwrap();
+    assert!(descriptor.accepted_dev);
 
     // The same build twice is refused; no accepted build leaves the folder and variable out.
     let manifest = read_package_manifest(&packed.dir).unwrap();
-    assert!(server_image(&[manifest.clone(), manifest], false).is_err());
-    let layout = server_image(&[], false).unwrap();
+    assert!(server_image(&[manifest.clone(), manifest], false, false).is_err());
+    let layout = server_image(&[], false, false).unwrap();
     let config = layout.config().unwrap();
     assert_eq!(config["config"]["Env"], serde_json::json!([]));
     assert_eq!(
@@ -343,4 +358,17 @@ fn a_tampered_sidecar_an_untrusted_package_or_a_loose_file_is_refused() {
     assert!(untar(layout.layer().unwrap())
         .iter()
         .all(|(path, _)| !path.contains("integrity")));
+}
+
+/// PR #706 review, S1: a game file at the package root named `integrity.ron` is refused at pack
+/// time, not overwritten by the sidecar.
+#[test]
+fn a_game_file_named_like_the_sidecar_is_refused() {
+    let dir = temp_dir("reserved");
+    let signer = key(KeyKind::Dev, "integrity");
+    write(&dir.join("inputs/runtime/integrity.ron"), b"a game file");
+    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pack(&dir, &signer)))
+        .expect_err("the pack must fail");
+    let text = err.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(text.contains("reserved"), "{text}");
 }

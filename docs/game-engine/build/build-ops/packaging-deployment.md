@@ -322,6 +322,12 @@ Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`, PKG-13 an
 
 **Built (review).** `euc_package::integrity` (`build_manifest`, `is_native_object`, `accepted_from_package`, `accepted_unsigned`); `pack` writes `integrity.ron` after sealing, unlisted; `verify_install`, `write_archive`, `extract_archive` and the store layouts carry it. `ServerImageInput::accepted` places `/server/integrity/<id>.ron`, sets `EUC_ACCEPTED_MANIFESTS` in the config's `Env`, and records the sorted ids in the `org.eucalyptus.accepted-manifests` label and `ServerImage::accepted_manifests`, with `accepted-unsigned`; a build accepted twice is refused. The CLI takes `--accepted`, `--trust`, `--dev` and `--accepted-unsigned`. `euc_anticheat_server::accepted_for_launch` and `read_accepted_dir` fail closed; `AcceptedManifests::from_ron_files` is pure. The soak server launches through it. Tests: `euc_package/tests/integrity.rs` (modules by content, `libfoo.so.1` listed and a Java class not; the sidecar ships unlisted; a client from its signed zip attests `Ok` against the set read from the unpacked image layer, and a one-byte change to the executable or to a module does not; a tampered or missing sidecar, an untrusted key, a dev key under the strict policy and a loose file are refused; the labels and `server.json` carry the ids), `euc_anticheat_server/tests/launch.rs` (unset or empty variable, relative path, missing or empty folder, malformed, duplicate, stray file or folder, integrity off reads nothing, valid manifests load), `euc_anticheat/tests/integrity.rs` (`accepted_files`). The follow-up the addendum asks for is BUILD-28.
 
+Review fixes on #706 (`reviews/p4m-b6a-pr706-review-pkg.md`):
+- A game file named `integrity.ron` at the package root is refused when the manifest is checked, so the sidecar's name is reserved.
+- An accepted client signed by a dev key is recorded: `ServerImage::accepted_dev` and the `org.eucalyptus.accepted-dev` label.
+- The soak server's launch fails loudly when the accepted set cannot be read.
+- Deviation from the addendum: under `accept_dev` (a `tools` dev server), an unset `EUC_ACCEPTED_MANIFESTS` gives an empty accepted set instead of a refusal, so a local session runs without an image. Without `accept_dev` it fails the launch.
+
 **Spec.** Anti-cheat's module spec, Integrity; this module's spec, the manifest.
 
 ### PKG-14 One release id at run time
@@ -367,7 +373,7 @@ the build machine's home and workspace paths.
 
 - **The remap.** A shipping profile's plan (`BuildProfile::plan`) remaps the build machine's folders from `BuildHost::paths` (`euc_build::BuildPaths`). Least specific first, since the last match wins: home → `/home`, `RUSTUP_HOME` → `/rustup`, `CARGO_HOME` → `/cargo`, the workspace → `/build`, and a `CARGO_TARGET_DIR` that is set → `/target`.
   - rustc gets them as `--remap-path-prefix`, in `CARGO_ENCODED_RUSTFLAGS` after the profile's own flags. Cargo's `trim-paths` is not stable on 1.99.
-  - C and C++ build scripts get them as `-ffile-prefix-map` in `CFLAGS` and `CXXFLAGS`, shell-quoted with `CC_SHELL_ESCAPED_FLAGS=1`, which `cc` and the `cmake` crate read (libopus, SDL3, zstd, ring). MSVC has no prefix map, so an `-msvc` target gets none, and the pack check catches what remains.
+  - C and C++ build scripts get them as `-ffile-prefix-map` in `CFLAGS` and `CXXFLAGS`, shell-quoted with `CC_SHELL_ESCAPED_FLAGS=1`, which `cc` and the `cmake` crate read (libopus, SDL3, zstd, ring). MSVC has no prefix map, so an `-msvc` target gets none, and the pack check catches what remains: a Windows shipping pack whose C code names a build folder is refused until PKG-23 lands.
   - `xtask build` fills the paths from `HOME` (or `USERPROFILE`), `RUSTUP_HOME`, `CARGO_HOME`, the resolved workspace and `CARGO_TARGET_DIR`. A dev profile is unchanged, and the golden arguments are unchanged.
 - **The pack check.** `euc_package::machine_paths::check_no_machine_paths` runs in `prepare_executable` on every shipping executable, before symbols and stripping, for both the desktop pack and the server image. It refuses a binary holding this machine's home, rustup or Cargo folder, or the workspace the binary was built in (the folder above its `target` folder), each followed by a separator. It also refuses a Cargo `registry/src` or `git/checkouts` folder under any `.cargo`. The error names the first one in the file, with its byte offset and the string.
 
@@ -542,6 +548,18 @@ maker's two notes on #574; they are outside PKG-21's threat model, so not securi
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (agent surface).
 
 **Built (review).** `files_under` refuses a link to a folder inside the root by name ("is a link to a folder; replace it with the folder itself") instead of listing it as a file. `crates_from_metadata` reads a dependency's licence file only when its canonical path is inside the crate's own folder (a registry or git crate, one with a `source`) or, for a path crate only, the workspace root from `cargo metadata`, and reads at most 1 MiB of it; path crates are first-party and their texts are not read today, so every text read comes from the crate's own folder; otherwise the pack fails naming the crate and the `licence_texts/` override. Tests: `agent_surface::tests::a_link_to_a_folder_inside_a_packed_folder_is_refused_by_name`, `notices::tests::a_licence_file_outside_the_crate_and_workspace_is_refused` (a climbing `license-file`, refused for a registry crate even inside the workspace, a path crate's workspace file accepted by `contained_licence`, and a `LICENSE` link out of the crate).
+
+### PKG-23 MSVC C code carries no build-machine paths
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PKG-15 | todo |
+
+**Goal.** Filed by the #706 review (`reviews/p4m-b6a-pr706-review-pkg.md`, S2). PKG-15 remaps C and C++ build scripts with `-ffile-prefix-map`, which MSVC (`cl.exe`) does not take, so an `-msvc` target's C code (libopus, SDL3, zstd, ring) keeps its `__FILE__` and debug paths. The pack check refuses such a binary, so until this lands a Windows shipping pack may be refused. Give MSVC builds a supported remap (`/pathmap` through `CFLAGS`, or building the C code under clang-cl with `-ffile-prefix-map`), choosing the documented route; `/d1trimfile` is undocumented and is not used.
+
+**Tests.** On a Windows runner, a C fixture built with the plan's flags names no build folder, and the pack check passes on a shipping build of the game client.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md); build system's shipping profiles.
 
 ## Module rules for implementers
 

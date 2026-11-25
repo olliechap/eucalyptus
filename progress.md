@@ -319,7 +319,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 - Typed queries (ECS-02): `QueryState<D, F>` over `Entity`, `&T`, `&mut T`, `Option` and tuples, with `With`, `Without`, `Added` and `Changed`, cached archetype matches, sparse components, `get` and `for_each_chunk`, all without `unsafe`. Columns keep added and changed ticks; `entities_with` is deprecated.
 - Function systems (ECS-03): `add_fn_system` takes functions whose `Query`, `Res`, `ResMut`, `Commands`, `EventReader`, `EventWriter` and `Local` parameters declare their access; the planner reads it, conflicting parameters are refused, and commands apply in system order at the sync point.
 - Parallel waves (ECS-04): `ExecutorMode::Parallel` with `set_job_system` runs a wave's function systems at once on kernel jobs, without `unsafe`; both modes give the same snapshot.
-- Entity reservation (ECS-06): `reserve_entity(&self)` and `Commands::spawn` reserve ids without a lock; they come alive at the sync point, and deterministic runs always get the same ids.
+- Entity reservation (ECS-06): `reserve_entity(&self)` and `SpawnCommands::spawn` (`Commands::spawn` until ECS-26) reserve ids without a lock; they come alive at the sync point, and deterministic runs always get the same ids.
 - Typed queries allocate nothing after warm-up, sparse writes included; `get_mut` on a sparse `&mut T` is O(1) (ECS-25, review).
 - Spawn order and waves (ECS-26, ECS-32, review): spawns go through `SpawnCommands`, which serializes spawning systems so every mode gives the same ids; waves never run a system before its predecessors or an earlier conflicting system; a caught panic leaves no no-op systems.
 - Reflected components (ECS-07): `register_reflect`, `get_value` and `set_value` by name; snapshots and the MCP `ecs_set`/`ecs_query` carry them.
@@ -1403,7 +1403,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 - a peer edge across two layers is refused by the layer map and the layer check alike (BUILD-25, review).
 - `xtask check-deps`' content check refuses game content by its shapes, with no titles: a non-`euc_` crate under `engine/crates`, game folders and `game.ron`, content `engine/content/manifest.ron` does not list with its origin, and binary assets outside the content folders that `engine/asset-allowlist.ron` does not allow (BUILD-26, review).
 - `xtask ci` tests the debug-sensitive crates with the profiles' own debug info in a target directory it deletes afterwards, and its report names the main run's debug setting (BUILD-20, review).
-- shipping profiles remap the build machine's home, rustup, Cargo, workspace and target folders for rustc (`--remap-path-prefix`) and C build scripts (`-ffile-prefix-map`) (PKG-15, review).
+- Shipping profiles remap the build machine's home, rustup, Cargo, workspace and target folders for rustc (`--remap-path-prefix`) and C build scripts (`-ffile-prefix-map`) (PKG-15, review).
 
 **To do**
 - **P1 debt:** the layer map checked against `cargo metadata`; the editor, console and cook-worker profiles; the build-time baseline; the schema, cvar and bindgen tools the codegen driver runs; advisories and `cargo-vet`; forge hook; agent surface.

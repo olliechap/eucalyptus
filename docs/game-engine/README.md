@@ -335,7 +335,7 @@ engine/
 │   ├── networking/(euc_transport + euc_transport_quic, euc_net_sim,
 │   │              euc_replication + euc_replication_macros, euc_replication_mesh,
 │   │              euc_netcode + euc_netcode_macros, euc_anticheat + euc_anticheat_integrity,
-│   │              euc_online + euc_online_svc)
+│   │              euc_anticheat_server, euc_online + euc_online_svc)
 │   ├── editor/   (in the studio's repository: euc_editor + euc_editor_macros, euc_editor_world + euc_editor_world_tools,
 │   │              euc_editor_graph + euc_editor_graph_domains, euc_collab + euc_collab_server,
 │   │              euc_collab_vcs)

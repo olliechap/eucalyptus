@@ -194,9 +194,10 @@ pub fn server_plugins(app: &mut App, replication: &ReplicationPlugin, transport:
     // `EUC_ACCEPTED_MANIFESTS` an empty set (PKG-13).
     let mut policy = IntegrityPolicy::from_settings(&settings);
     policy.accept_dev = true;
-    let Ok(accepted) = euc_anticheat_server::accepted_for_launch(&policy) else {
-        return;
-    };
+    // Fail closed, loudly, as a dedicated server's launch does: a bad folder named by
+    // `EUC_ACCEPTED_MANIFESTS` stops the soak rather than running it without anti-cheat.
+    let accepted = euc_anticheat_server::accepted_for_launch(&policy)
+        .unwrap_or_else(|err| panic!("the soak server cannot launch: {err}"));
     let mut config = AntiCheatServerConfig::from_settings(MatchId(5), HZ, settings, accepted);
     config.accept_dev = true;
     let Ok(plugin) = AntiCheatServerPlugin::new(replication, transport.poll_time(), config) else {

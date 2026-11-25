@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use euc_anticheat::integrity::{BuildDigest, BuildManifest};
 
 use crate::archive::extract_archive;
-use crate::sign::PublicKey;
+use crate::sign::{KeyKind, PublicKey};
 use crate::{
     verify_install, FileRole, PackageError, PackageManifest, VerifyPolicy, INTEGRITY_FILE,
 };
@@ -102,6 +102,15 @@ fn read_head(path: &Path) -> Result<Vec<u8>, PackageError> {
     Ok(head)
 }
 
+/// A client build a server image accepts, and whether a dev key signed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptedClient {
+    pub manifest: BuildManifest,
+    /// Signed with a dev key (accepted only under `VerifyPolicy::DEV`, the CLI's `--dev`); the
+    /// image records it (`org.eucalyptus.accepted-dev`).
+    pub dev_key: bool,
+}
+
 /// A client package a server image accepts: verified against `trusted` under `policy`, its
 /// build manifest derived with [`build_manifest`], and that manifest's text equal byte for byte
 /// to the package's `integrity.ron`. `package` is an image folder or a `.zip` archive of one.
@@ -109,7 +118,7 @@ pub fn accepted_from_package(
     package: &Path,
     trusted: &[PublicKey],
     policy: VerifyPolicy,
-) -> Result<BuildManifest, PackageError> {
+) -> Result<AcceptedClient, PackageError> {
     if package.is_dir() {
         return accepted_from_folder(package, trusted, policy);
     }
@@ -130,7 +139,7 @@ fn accepted_from_folder(
     root: &Path,
     trusted: &[PublicKey],
     policy: VerifyPolicy,
-) -> Result<BuildManifest, PackageError> {
+) -> Result<AcceptedClient, PackageError> {
     let verified = verify_install(root, trusted, policy)?;
     let derived = build_manifest_in(root, &verified.manifest)?;
     let path = root.join(INTEGRITY_FILE);
@@ -143,7 +152,10 @@ fn accepted_from_folder(
             "{INTEGRITY_FILE} (it is not the manifest the signed package gives)"
         )));
     }
-    Ok(derived)
+    Ok(AcceptedClient {
+        manifest: derived,
+        dev_key: verified.key.kind == KeyKind::Dev,
+    })
 }
 
 /// A loose build manifest, for development only: nothing vouches for it, so a server image

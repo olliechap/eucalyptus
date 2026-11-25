@@ -79,6 +79,7 @@ fn image(
         base,
         accepted: &[],
         accepted_unsigned: false,
+        accepted_dev: false,
     })
 }
 
@@ -291,6 +292,7 @@ fn the_entrypoint_names_the_packed_binary() {
         base: None,
         accepted: &[],
         accepted_unsigned: false,
+        accepted_dev: false,
     });
     assert!(bad.is_err());
 }
@@ -410,6 +412,7 @@ fn a_binary_for_the_wrong_arch_is_refused() {
             base,
             accepted: &[],
             accepted_unsigned: false,
+            accepted_dev: false,
         })
         .unwrap_err()
         .to_string();
@@ -433,6 +436,7 @@ fn a_binary_for_the_wrong_arch_is_refused() {
         base: None,
         accepted: &[],
         accepted_unsigned: false,
+        accepted_dev: false,
     })
     .unwrap();
     assert_eq!(ok.config().unwrap()["architecture"], "arm64");

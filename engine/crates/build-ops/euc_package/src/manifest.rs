@@ -360,6 +360,12 @@ impl PackageManifest {
             if file.path == MANIFEST_FILE || file.path == SIGNATURE_FILE {
                 return invalid(format!("{} is reserved for the manifest", file.path));
             }
+            if file.path == INTEGRITY_FILE {
+                return invalid(format!(
+                    "{} is reserved for the client's anti-cheat build manifest (PKG-13)",
+                    file.path
+                ));
+            }
             let chunked: u64 = file.chunks.iter().map(|chunk| u64::from(chunk.size)).sum();
             if chunked != file.size {
                 return invalid(format!("{}: chunks do not add up to the size", file.path));

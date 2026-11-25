@@ -547,9 +547,10 @@ fn package(args: &Args) -> Result<(), String> {
 /// The client builds a server image accepts (PKG-13): each `--accepted` client package (an
 /// image folder or its `.zip`) verified against the `--trust` keys and checked against its own
 /// `integrity.ron`, and, for development only, each `--accepted-unsigned` loose manifest.
-fn accepted_clients(
-    args: &Args,
-) -> Result<(Vec<euc_anticheat::integrity::BuildManifest>, bool), String> {
+/// The manifests, whether any was unsigned, and whether any package was dev-signed.
+type Accepted = (Vec<euc_anticheat::integrity::BuildManifest>, bool, bool);
+
+fn accepted_clients(args: &Args) -> Result<Accepted, String> {
     use euc_package::integrity::{accepted_from_package, accepted_unsigned};
     let packages = args.all("accepted");
     let loose = args.all("accepted-unsigned");
@@ -567,11 +568,21 @@ fn accepted_clients(
         VerifyPolicy::STRICT
     };
     let mut out = Vec::new();
+    let mut dev = false;
     for package in packages {
-        let manifest = accepted_from_package(Path::new(package), &trusted, policy)
+        let client = accepted_from_package(Path::new(package), &trusted, policy)
             .map_err(|err| format!("--accepted {package}: {err}"))?;
-        println!("accepted: {package}, build {}", manifest.manifest_digest());
-        out.push(manifest);
+        println!(
+            "accepted: {package}, build {}{}",
+            client.manifest.manifest_digest(),
+            if client.dev_key {
+                " (DEV-signed; the image's labels say so)"
+            } else {
+                ""
+            }
+        );
+        dev |= client.dev_key;
+        out.push(client.manifest);
     }
     for file in &loose {
         let manifest = accepted_unsigned(Path::new(file))
@@ -582,7 +593,7 @@ fn accepted_clients(
         );
         out.push(manifest);
     }
-    Ok((out, !loose.is_empty()))
+    Ok((out, !loose.is_empty(), dev))
 }
 
 /// `package --target linux-server`: the dedicated server's OCI image layout from a
@@ -613,7 +624,7 @@ fn server_image(args: &Args, target: &str) -> Result<(), String> {
         "dev",
     ])?;
     let symbols = symbols_policy(args)?;
-    let (accepted, accepted_unsigned) = accepted_clients(args)?;
+    let (accepted, accepted_unsigned, accepted_dev) = accepted_clients(args)?;
     let target = PlatformTarget::parse_server(target).ok_or_else(|| {
         format!(
             "unknown target {target:?}: linux-server, linux-server-x86_64 or linux-server-arm64"
@@ -687,6 +698,7 @@ fn server_image(args: &Args, target: &str) -> Result<(), String> {
         base,
         accepted: &accepted,
         accepted_unsigned,
+        accepted_dev,
     })
     .map_err(|err| err.to_string())?;
     let dir = out.join(format!("{product}-{}.oci", target.tag()));

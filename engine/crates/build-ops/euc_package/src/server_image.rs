@@ -156,6 +156,10 @@ pub struct ServerImage {
     /// only).
     #[serde(default)]
     pub accepted_unsigned: bool,
+    /// True when a client package signed with a dev key was accepted (`--dev`): a playtest
+    /// build, which a production image should not trust.
+    #[serde(default)]
+    pub accepted_dev: bool,
 }
 
 /// Everything a server image is made from.
@@ -181,6 +185,8 @@ pub struct ServerImageInput<'a> {
     pub accepted: &'a [BuildManifest],
     /// True when any of `accepted` came from a loose, unsigned file.
     pub accepted_unsigned: bool,
+    /// True when any of `accepted` came from a package signed with a dev key.
+    pub accepted_dev: bool,
 }
 
 /// A built image: each file of the layout by its path under the output folder, and the
@@ -374,6 +380,7 @@ pub fn build_server_image(input: &ServerImageInput<'_>) -> Result<ServerImageLay
     let port = input.health_port;
     let labels = json!({
         "org.eucalyptus.accepted-manifests": ids.join(","),
+        "org.eucalyptus.accepted-dev": input.accepted_dev.to_string(),
         "org.eucalyptus.accepted-unsigned": input.accepted_unsigned.to_string(),
         "org.eucalyptus.build-id": input.build_id.to_hex(),
         "org.eucalyptus.editor": "false",
@@ -450,6 +457,7 @@ pub fn build_server_image(input: &ServerImageInput<'_>) -> Result<ServerImageLay
         base: input.base.clone(),
         accepted_manifests: ids,
         accepted_unsigned: input.accepted_unsigned,
+        accepted_dev: input.accepted_dev,
     };
     let descriptor =
         serde_json::to_value(&image).map_err(|err| PackageError::format(DESCRIPTOR_FILE, err))?;

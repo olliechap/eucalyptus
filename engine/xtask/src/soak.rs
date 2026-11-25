@@ -84,9 +84,13 @@ fn parse_tree(text: &str) -> Vec<(String, Vec<String>)> {
 /// determinism fixtures (VER-01, VER-14). The same rule as `euc_package::server_image::
 /// is_test_only_feature`, which refuses them in a server image (PKG-18).
 fn is_test_only_feature(feature: &str) -> bool {
-    feature.starts_with("test-")
-        || ["determinism-fixture", "cross-build-fixture"].contains(&feature)
+    feature.starts_with(TEST_FEATURE_PREFIX) || TEST_ONLY_FIXTURES.contains(&feature)
 }
+
+/// The same two definitions as `euc_package::server_image`, word for word; a test pins them
+/// (PR #706 review, N1).
+const TEST_FEATURE_PREFIX: &str = "test-";
+const TEST_ONLY_FIXTURES: [&str; 2] = ["determinism-fixture", "cross-build-fixture"];
 
 /// Test-only features a crate's own `tools` feature turns on, so a tools host has them on
 /// purpose: the renderer's shared test scene backs its `render_*` agent surface (REND-08). A
@@ -232,6 +236,25 @@ pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The rule is the server image's, character for character (PR #706 review, N1).
+    #[test]
+    fn the_rule_matches_the_server_images() {
+        let source = include_str!("../../crates/build-ops/euc_package/src/server_image.rs");
+        for line in [
+            format!("pub const TEST_FEATURE_PREFIX: &str = {TEST_FEATURE_PREFIX:?};"),
+            format!(
+                "pub const TEST_ONLY_FIXTURES: [&str; 2] = [{:?}, {:?}];",
+                TEST_ONLY_FIXTURES[0], TEST_ONLY_FIXTURES[1]
+            ),
+        ] {
+            assert!(
+                source.contains(&line),
+                "server_image.rs no longer has: {line}"
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
