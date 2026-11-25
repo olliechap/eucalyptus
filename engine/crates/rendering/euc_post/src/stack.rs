@@ -21,6 +21,10 @@ use crate::profile::{PostProfileRules, ProfileViolation};
 
 /// `r.post.taa_gamma`: width of the TAA history clip box in standard deviations.
 pub const TAA_GAMMA: &str = "r.post.taa_gamma";
+/// `r.post.taa_lock_native`: whether TAA keeps its thin-feature lock when the view renders at
+/// its output size. Off on the Low preset: a native view then allocates no `post.taa_lock`
+/// pair, 133 MB at a 4K output (POST-17). Under render scale the lock is always kept.
+pub const TAA_LOCK_NATIVE: &str = "r.post.taa_lock_native";
 /// `r.post.bloom`: bloom on or off.
 pub const BLOOM: &str = "r.post.bloom";
 /// `r.post.exposure_compensation`: stops added after metering.
@@ -49,6 +53,7 @@ pub const PAPER_WHITE: &str = "r.post.paper_white";
 /// Every setting key the post feature reads.
 pub const SETTINGS: &[&str] = &[
     TAA_GAMMA,
+    TAA_LOCK_NATIVE,
     BLOOM,
     EXPOSURE_COMPENSATION,
     TONEMAPPER,
@@ -105,6 +110,8 @@ pub struct TaaSettings {
     pub depth_tolerance: f32,
     /// A camera move longer than this in one frame resets history (a teleport).
     pub teleport_distance_m: f32,
+    /// Keep the thin-feature lock at native resolution (`r.post.taa_lock_native`).
+    pub lock_native: bool,
 }
 
 impl Default for TaaSettings {
@@ -116,6 +123,7 @@ impl Default for TaaSettings {
             phases: 8,
             depth_tolerance: 0.05,
             teleport_distance_m: 10.0,
+            lock_native: true,
         }
     }
 }
@@ -412,6 +420,10 @@ impl PostStack {
                     self.taa.gamma = v;
                     true
                 }),
+            TAA_LOCK_NATIVE => value.as_bool().is_some_and(|on| {
+                self.taa.lock_native = on;
+                true
+            }),
             UPSCALER => value.as_str().is_some_and(|name| {
                 let name = name.trim().to_ascii_lowercase();
                 let ok = !name.is_empty();
@@ -503,6 +515,7 @@ impl PostStack {
         } else {
             DofQuality::Gather
         };
+        self.taa.lock_native = tier > QualityTier::Low;
     }
 }
 
@@ -658,6 +671,42 @@ mod tests {
         assert_eq!(stack.lut_size, 65);
         stack.set_quality(QualityTier::High);
         assert_eq!(stack.lut_size, 33);
+    }
+
+    /// POST-17: the lock setting applies by key and is off on the Low preset only; the budget
+    /// rows' sizes at 1080p and 4K.
+    #[test]
+    fn the_taa_lock_setting_and_its_memory() {
+        let mut stack = PostStack::default();
+        assert!(stack.taa.lock_native);
+        assert!(SETTINGS.contains(&TAA_LOCK_NATIVE));
+        assert!(stack.apply_setting(TAA_LOCK_NATIVE, &SettingValue::Bool(false)));
+        assert!(!stack.taa.lock_native);
+        assert!(!stack.apply_setting(TAA_LOCK_NATIVE, &SettingValue::Float(1.0)));
+        for (tier, on) in [
+            (QualityTier::Low, false),
+            (QualityTier::Medium, true),
+            (QualityTier::High, true),
+            (QualityTier::Ultra, true),
+        ] {
+            stack.set_quality(tier);
+            assert_eq!(stack.taa.lock_native, on, "{tier:?}");
+        }
+        let mb = |size, lock| {
+            crate::taa_history_bytes(size, lock).map(|(_, b)| b.map(|b| b as f64 / 1e6))
+        };
+        // Rgba16Float pairs are 8 bytes a texel twice, R32Float 4 twice.
+        let at_4k = mb([3840, 2160], true);
+        assert_eq!(
+            at_4k.map(|b| b.map(|b| (b * 10.0).round() / 10.0)),
+            [Some(132.7), Some(66.4), Some(132.7)]
+        );
+        let at_1080 = mb([1920, 1080], true);
+        assert_eq!(
+            at_1080.map(|b| b.map(|b| (b * 10.0).round() / 10.0)),
+            [Some(33.2), Some(16.6), Some(33.2)]
+        );
+        assert_eq!(mb([3840, 2160], false)[2], None);
     }
 
     #[test]

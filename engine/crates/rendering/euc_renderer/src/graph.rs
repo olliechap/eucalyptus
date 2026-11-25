@@ -2510,6 +2510,16 @@ impl ResourcePool {
         self.len() == 0
     }
 
+    /// Bytes each history texture name holds, both halves of every view's pair, as the RHI
+    /// sizes them (POST-17).
+    pub fn history_bytes(&self) -> BTreeMap<String, u64> {
+        let mut bytes = BTreeMap::new();
+        for ((_, name), pair) in &self.history {
+            *bytes.entry(name.clone()).or_insert(0) += 2 * pair.desc.bytes();
+        }
+        bytes
+    }
+
     /// Textures created since the pool was made; stays flat once frames repeat.
     pub fn created(&self) -> u64 {
         self.created

@@ -9,10 +9,10 @@ use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_post::color::{bake_lut, grade_color, lut_encode, srgb_decode, srgb_encode};
 use euc_post::exposure::{ev100_from_luminance, exposure_from_ev100};
 use euc_post::{
-    cas_sharpen, cas_sharpen_hdr, AccessSettings, ColorGrade, ColorVision, CubeLut, DofQuality,
-    ExposureMode, HdrOutput, LutSpace, OutputMode, PhysicalCamera, PostDebug, PostFeature,
-    PostHandle, PostOverrides, PostProfile, PostStack, PostVolume, Stage, Tonemapper, VolumeShape,
-    WorkingSpace,
+    cas_sharpen, cas_sharpen_hdr, taa_history_bytes, AccessSettings, ColorGrade, ColorVision,
+    CubeLut, DofQuality, ExposureMode, HdrOutput, LutSpace, OutputMode, PhysicalCamera, PostDebug,
+    PostFeature, PostHandle, PostOverrides, PostProfile, PostStack, PostVolume, Stage, Tonemapper,
+    VolumeShape, WorkingSpace, TAA_LOCK, TAA_LOCK_NATIVE,
 };
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
@@ -1104,6 +1104,52 @@ fn upscale_scores(scene: Scene, scale: f32, frames: u32) -> Option<(Scores, Scor
     let (taau, bilinear) = (scores(true)?, scores(false)?);
     eprintln!("{scene:?} at {scale}: TAAU {taau:?}, bilinear {bilinear:?}");
     Some((taau, bilinear))
+}
+
+/// POST-17: the pool's TAA history pairs are what `taa_history_bytes` says, and with
+/// `r.post.taa_lock_native` off a native view makes no lock pair while a scaled one keeps it.
+#[test]
+fn taa_history_memory_matches_its_budget_and_the_lock_can_be_left_out() {
+    let history = |stack: PostStack| -> Option<std::collections::BTreeMap<String, u64>> {
+        let (mut rig, _) = taa_rig(stack)?;
+        rig.render(4, 1.0 / 60.0);
+        Some(rig.r.pool().history_bytes())
+    };
+    let expected = |lock: bool| {
+        taa_history_bytes([SIZE, SIZE], lock)
+            .into_iter()
+            .filter_map(|(name, bytes)| Some((name.to_string(), bytes?)))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let mut stack = manual(10.0);
+    stack.taa.enabled = true;
+    let Some(native) = history(stack.clone()) else {
+        return;
+    };
+    let taa = |m: &std::collections::BTreeMap<String, u64>| {
+        m.iter()
+            .filter(|(name, _)| name.starts_with("post.taa"))
+            .map(|(n, b)| (n.clone(), *b))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(taa(&native), expected(true), "the lock is kept by default");
+    // A 64x64 Rgba16Float pair is 64 KiB.
+    assert_eq!(native[TAA_LOCK], 2 * 64 * 64 * 8);
+
+    let mut off = stack.clone();
+    assert!(off.apply_setting(TAA_LOCK_NATIVE, &SettingValue::Bool(false)));
+    let without = history(off.clone()).expect("rig");
+    assert_eq!(
+        taa(&without),
+        expected(false),
+        "no lock pair at native size"
+    );
+    assert!(!without.contains_key(TAA_LOCK));
+
+    // Under render scale the lock is kept whatever the setting says.
+    assert!(off.apply_setting("r.post.scale", &SettingValue::Float(0.5)));
+    let scaled = history(off).expect("rig");
+    assert_eq!(scaled.get(TAA_LOCK), expected(true).get(TAA_LOCK));
 }
 
 #[test]

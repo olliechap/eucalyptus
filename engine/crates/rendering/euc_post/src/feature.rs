@@ -370,6 +370,8 @@ struct Gpu {
     exposure_layout: BindGroupLayout,
     /// TAA and TAAU (`fs_taa`), which also writes the thin-feature lock.
     taa: PipelineHandle,
+    /// Native TAA without the lock (`fs_taa_nolock`, `r.post.taa_lock_native` off).
+    taa_nolock: PipelineHandle,
     taa_layout: BindGroupLayout,
     down_first: PipelineHandle,
     down: PipelineHandle,
@@ -968,6 +970,26 @@ fn read(pass: &mut PassBuilder<'_>, name: &str) -> Option<GraphTexture> {
         .map(|t| pass.read_texture(t, TextureRead::Sampled))
 }
 
+/// Whether a TAA view keeps the thin-feature lock this frame: always under render scale, and at
+/// native resolution unless `r.post.taa_lock_native` is off (POST-17).
+fn taa_keeps_lock(stack: &PostStack, render: [u32; 2], output: [u32; 2]) -> bool {
+    stack.taa.lock_native || render != output
+}
+
+/// GPU memory one TAA view's history pairs take at an output size, both halves of each pair,
+/// as the RHI sizes them: [`TAA_HISTORY`] (Rgba16Float), [`TAA_DEPTH`] (R32Float) and
+/// [`TAA_LOCK`] (Rgba16Float), the lock `None` when the view does not keep it. The budget
+/// rows in post's Performance budgets come from this, and `tests/gpu.rs` checks it against
+/// what the pool allocates (POST-17).
+pub fn taa_history_bytes(output: [u32; 2], lock: bool) -> [(&'static str, Option<u64>); 3] {
+    let pair = |format| 2 * GraphTextureDesc::new(output[0], output[1], format).bytes();
+    [
+        (TAA_HISTORY, Some(pair(Format::Rgba16Float))),
+        (TAA_DEPTH, Some(pair(Format::R32Float))),
+        (TAA_LOCK, lock.then(|| pair(Format::Rgba16Float))),
+    ]
+}
+
 fn texture(ctx: &PassContext<'_>, t: Option<GraphTexture>) -> Option<BindingResource> {
     t.and_then(|t| ctx.texture(t)).map(BindingResource::Texture)
 }
@@ -1158,6 +1180,15 @@ impl RenderFeature for PostFeature {
                     ColorTarget::new(Format::R32Float),
                     ColorTarget::new(Format::Rgba16Float),
                 ],
+            )?,
+            taa_nolock: fullscreen(
+                ctx,
+                "post.taa.nolock",
+                TAA_WGSL,
+                "fs_taa_nolock",
+                taa_layout,
+                hdr,
+                &[ColorTarget::new(Format::R32Float)],
             )?,
             taa_layout,
             down_first: fullscreen(
@@ -1677,10 +1708,16 @@ impl RenderFeature for PostFeature {
                 graph.history_texture(view.id, TAA_HISTORY, hist_desc(Format::Rgba16Float));
             let depth_history =
                 graph.history_texture(view.id, TAA_DEPTH, hist_desc(Format::R32Float));
-            // The thin-feature lock, at native resolution and under render scale (POST-14).
-            let lock_history =
-                graph.history_texture(view.id, TAA_LOCK, hist_desc(Format::Rgba16Float));
-            let taa_pipe = gpu.taa;
+            // The thin-feature lock, at native resolution and under render scale (POST-14),
+            // unless `r.post.taa_lock_native` is off and this view renders at its output size:
+            // then no lock pair is made (POST-17).
+            let lock_history = taa_keeps_lock(stack, [w, h], [ow, oh])
+                .then(|| graph.history_texture(view.id, TAA_LOCK, hist_desc(Format::Rgba16Float)));
+            let taa_pipe = if lock_history.is_some() {
+                gpu.taa
+            } else {
+                gpu.taa_nolock
+            };
             let (taa_layout, dummy) = (gpu.taa_layout, gpu.dummy);
             let t = timer.clone();
             graph.add_pass(
@@ -1707,14 +1744,10 @@ impl RenderFeature for PostFeature {
                         LoadOp::Clear([0.0; 4]),
                         StoreOp::Store,
                     );
-                    pass.color_target(
-                        2,
-                        lock_history.current,
-                        LoadOp::Clear([0.0; 4]),
-                        StoreOp::Store,
-                    );
-                    let previous_lock =
-                        pass.read_texture(lock_history.previous, TextureRead::Sampled);
+                    let previous_lock = lock_history.map(|lock| {
+                        pass.color_target(2, lock.current, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                        pass.read_texture(lock.previous, TextureRead::Sampled)
+                    });
                     Box::new(move |ctx| {
                         let mut resources: Vec<BindingResource> = Vec::with_capacity(11);
                         for input in inputs {
@@ -1727,13 +1760,21 @@ impl RenderFeature for PostFeature {
                         ) else {
                             return;
                         };
-                        let Some(prev_lock) = texture(ctx, Some(previous_lock)) else {
-                            return;
-                        };
                         let valid = !reset
                             && ctx.resources.history_valid(previous)
-                            && ctx.resources.history_valid(previous_depth)
-                            && ctx.resources.history_valid(previous_lock);
+                            && ctx.resources.history_valid(previous_depth);
+                        // A lock pair made this frame (the setting turned on, or render scale
+                        // left native) starts empty: the zero dummy, never last frame's
+                        // garbage, and the colour history carries on (POST-17).
+                        let prev_lock = match previous_lock {
+                            Some(lock) if valid && ctx.resources.history_valid(lock) => {
+                                let Some(r) = texture(ctx, Some(lock)) else {
+                                    return;
+                                };
+                                r
+                            }
+                            _ => BindingResource::Texture(dummy),
+                        };
                         let reactive = texture(ctx, reactive);
                         let words: Vec<u8> = [
                             u32::from(valid),

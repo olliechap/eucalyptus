@@ -1333,7 +1333,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | POST-14 | todo |
+| P4m | S | POST-14 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the POST-14 done ruling (`reviews/done-sweep/post03-ruling.md`, POST-14). When post's
 memory budget is set, add GPU memory rows to the module spec's Performance budgets for the TAA
@@ -1343,6 +1343,24 @@ skips the lock at native resolution, declared in `post-upscaling.settings.ron`.
 
 **Tests.** The budget rows are enforced or measured as the budgets check requires; with the
 optional setting on, a native TAA view creates no `post.taa_lock`.
+
+**Built (review).** Planned in the batch 6b plan ruling (`plans/p4m-batch6-plan.md`, 6b-1).
+- `euc_renderer`: `ResourcePool::history_bytes`, each history name's bytes over both halves and
+  every view, from `GraphTextureDesc::bytes` (the RHI's size).
+- `euc_post`: `taa_history_bytes(output, lock)`; the setting `r.post.taa_lock_native`
+  (`TAA_LOCK_NATIVE`, `TaaSettings::lock_native`), declared in `post-upscaling.settings.ron`
+  with Low off and the other presets on, and set by `PostStack::set_quality`. Off, a view whose
+  render size equals its output makes no lock pair and draws with `fs_taa_nolock` (two
+  targets, the zero dummy as the previous lock). A lock pair whose previous half is not yet
+  valid binds the dummy and no longer drops the colour history with it.
+- Spec Performance budgets: rows for each pair at a 4K output and the three at 1080p. They are
+  measured by a test, not a `bench_*`, so `budgets-sync` lists them and needs no baseline file.
+- Tests: `tests/gpu.rs` `taa_history_memory_matches_its_budget_and_the_lock_can_be_left_out`
+  (the pool equals `taa_history_bytes`, no lock pair at native with the setting off, the lock
+  kept at a scale of 0.5); `stack::tests::the_taa_lock_setting_and_its_memory` (the key, the
+  presets, and the sizes: 132.7, 66.4 and 132.7 MB at 4K, 33.2, 16.6 and 33.2 MB at 1080p).
+- Found: the three pairs come to 332 MB at a 4K output, over the 240 MB hard limit for all of
+  post's GPU memory. Filed as POST-22; the limit is unchanged.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (Performance budgets).
 
@@ -1634,6 +1652,27 @@ required.
 **Built (review).** `euc_post::bounds` builds the file in (`POST_SETTINGS`) and reads every `Float` and `Int` range once (`number_ranges`); `bounds::clamp` is the only clamp for `r.post.scale`, `taa_gamma`, the four DRS numbers, `exposure_compensation`, `paper_white`, `hdr_peak_nits`, `sharpen` and `colorblind_strength`, and a key the file gives no range is not applied. `try_setting`'s profile check is unchanged. Test: `stack::tests::every_number_setting_is_clamped_to_the_files_range` (it fails on the old clamps at `drs_target_ms`).
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (settings), and its settings file.
+
+### POST-22 Post GPU memory at 4K within its limit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | POST-17 | todo |
+
+**Goal.** Filed by POST-17. Post's Performance budgets set its GPU memory at a 4K output to 180 MB
+(hard limit 240 MB), but one TAA view's history pairs alone are 332 MB there (`post.taa` and
+`post.taa_lock` 132.7 MB each, `post.taa_depth` 66.4 MB), 199 MB with the lock left out at
+native resolution. Bring post's GPU memory at 4K within the limit without loosening it, or
+bring a measured case for a different limit to a person. Options to weigh: the lock in a
+smaller format (its value and two motion components, for example Rg16Float plus an R8 value),
+the depth history at half precision where the disocclusion test allows it, and sharing the
+lock with the colour history's alpha.
+
+**Tests.** A measured total of post's GPU memory at a 4K output, including the TAA pairs, bloom
+and the transients, read from the pool and the RHI, against the budget row; the TAA goldens and
+thin-feature tests unchanged or re-approved by a person.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (Performance budgets).
 
 ## Module rules for implementers
 
