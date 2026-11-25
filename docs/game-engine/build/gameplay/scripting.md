@@ -314,6 +314,18 @@ gains a reflected component whose field is renamed, added and removed between bu
 
 **Built (review).** The fixture game crate (`fixtures/plugin`, a `cdylib` that `tests/plugin_reload.rs` builds beside the example host with `EUC_FIXTURE_VERSION`) gains a reflected `Lap` pinned to the path `script_fixture_plugin::Lap`. Builds other than `2` register `{ count: i64, label: String }` and seed `count` 1, 2 and 3 with `label` "lap"; build `2` registers `{ laps: i64 (renamed_from "count"), best: i32 (default) }` with `label` declared removed. The example host prints each entity's `Lap` through `World::get_value` before and after the swap, and each `PluginReport::migrations` entry. `full_swap_keeps_state_and_refuses_a_bad_library` asserts the swap restores two columns (`Score` and `Lap`), the single migration `script_fixture_plugin::Lap renamed=count>laps added=best removed=label lossy=true`, and the migrated values `laps=1 best=0`, `laps=2 best=0`, `laps=3 best=0`. `names_taken_from_a_library_plugins_world_outlive_the_library` (SCRIPT-15) also reads `reflected_names` after the unload now that the fixture has a reflected type.
 
+### SCRIPT-17 Type info and system access that outlive a plugin library
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | SCRIPT-15 | todo |
+
+**Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` N2). SCRIPT-15 copies registered names into the world, but `reflected_info` and `reflected_resource_info` still return the library's `&'static TypeInfo`, `SystemDesc::reads`/`writes` and the anchors still point into the library, and query `type_name`s come from it too. UI bindings and tools could keep a `TypeInfo` across a swap and read unmapped memory. Copy or intern them at registration, or return owned or borrowed views, as SCRIPT-15 did for names.
+
+**Tests.** A `TypeInfo` and a system's access names taken from a library plugin's world are still readable after the library is unloaded.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
 ## Module rules for implementers
 
 1. A failed reload or compile keeps the last good program running.

@@ -1855,6 +1855,18 @@ when all of them decode.
 
 **Built (review).** Codecs decode a column's rows against the snapshot's entity count without the world, returning a staged insert. `restore_ron`, `restore_ron_known` and `restore_column` decode every row of every column before the entity state changes, then apply. Rows for entities the snapshot marks dead are decoded too, so a damaged row there now fails the restore, which the old code skipped: stricter, on purpose. Test: `tests::a_damaged_last_row_fails_the_restore_and_leaves_the_world_unchanged` (fails on the old code).
 
+### ECS-32 Waves never run a system before its predecessors
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | — | todo |
+
+**Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` S5, `reviews/p4m-b5-pr695-review-b.md` N2). `World::pack` (`euc_ecs/src/lib.rs`) puts each system, in topological order, into the first wave whose members it does not conflict with, and never checks the waves after it. A system can land in a wave before its ordering predecessors, and before a system it conflicts with. With A writing `x`, B reading `x` and writing `y`, and C reading `y`, `ExecutorMode::Parallel` runs A, C, B while `Deterministic` runs A, B, C, against the spec's "the two modes leave the same world". Every anchor in the engine has the same exposure (ANIM-21's `anim.evaluate` after `physics.sync_out` among them). Latent: no engine world runs `Parallel` outside tests and benches. Place each system no earlier than one past the latest wave holding one of its predecessors or a system it conflicts with. A person may promote this if P4 games are meant to run `Parallel`.
+
+**Tests.** The A/B/C case; an `add_system_after` pair with disjoint access; `Parallel` equal to `Deterministic` over the headless fixture, and ANIM-21's `animation_runs_after_physics_sync_out` under both executors.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
+
 ## Module rules for implementers
 
 From the module spec's invariants; put them in every ECS prompt.

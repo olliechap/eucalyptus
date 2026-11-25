@@ -816,6 +816,18 @@ many batches in one flush; the rest are sent once it accepts again.
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (upload, the
 spool), TELE-21.
 
+### TELE-23 The engine's networked host calls the network reporters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | TELE-17 | todo |
+
+**Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` S4). TELE-17 wired the online-error reporter and gave the network reporters consent checks and a per-run session id, but no engine code calls `NetReporter` or `ServerNetReporter`: `euc_gameplay_net` (L4) cannot depend on `euc_telemetry` (L5), and no engine crate runs a networked client loop or a dedicated server with telemetry. When the engine's networked client loop or dedicated server host is built, it calls both reporters; until then a game's host does (`docs/games.md`, "Network telemetry").
+
+**Tests.** A headless networked client and server run for N ticks with telemetry on and send `net.client` and `net.server` events with the expected fields; with consent off they send none.
+
+**Spec.** Module spec, "Network and session events".
+
 ## Module rules for implementers
 
 1. Nothing is sent without consent, and `telemetry.upload` off sends nothing at all.

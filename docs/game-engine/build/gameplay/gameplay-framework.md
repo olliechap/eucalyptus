@@ -2445,6 +2445,30 @@ next frame.
 
 Still open for a person: the client does not connect the feed by itself, because `euc_client` does not own the gameplay world. A game that installs the plugin adds the one-line listener once at start. `CameraRig` is cloned per frame in `frame_rig`, so a rig with running shakes copies its shake list each frame; the zero-allocation run has no running shake.
 
+### GAME-53 Predict sprint stamina
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | GAME-51 | todo |
+
+**Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md` S3). GAME-51's `SprintStamina` gates only pawns the movement step steps; predicted pawns carry `ExternalStep` on both sides and `euc_gameplay_net`'s pawn step never reads it. So a player's pawn sprints without limit online with a frozen meter, an unowned server bot is limited, and a pawn handed from a bot to a player keeps a meter that no longer moves. Predict the meter: carry it in the pawn's predicted mirrors on a grid both sides share, step it in the pawn step, and drop GAME-51's one-time warning.
+
+**Tests.** A sprinting owned pawn drains and recovers the same on server and client with no rollbacks on a clean link; a correction restores the meter; bot to player hand-over keeps the meter moving.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
+
+### GAME-54 A camera frame with a running shake allocates nothing
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | GAME-52 | todo |
+
+**Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md` N6). GAME-52 made presentation allocation-free, but `frame_rig` still clones `CameraRig` every frame, so a frame with a running shake allocates, and shakes are when frames matter. Evaluate the rig in place or into scratch storage.
+
+**Tests.** `present_record_alloc` with shakes running throughout 600 presented frames counts zero allocations.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (camera).
+
 ## Module rules for implementers
 
 1. Players, bots and NPCs share one path for movement, weapons and damage.

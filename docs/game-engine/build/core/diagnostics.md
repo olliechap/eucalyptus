@@ -222,6 +222,18 @@ container measured about 31 ns for both record benches (over the 20 ns hard limi
 builds' load) and 0.054 ms for the aggregate. `bench_aggregate#2` (crash-tail refresh) has no
 tail to time yet.
 
+### DIAG-10 `Metrics::record` within its budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | DIAG-09 | todo |
+
+**Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` N7). DIAG-09's `bench_counter_inc` and `bench_histogram` measured about 31 ns in a container, against a counter increment target of 8 ns and a 20 ns hard limit. `Metrics::record` clones an `Arc` and searches its keys linearly on every call. Give callers a registered handle (or an index) so a record is a lookup-free atomic or local write, keeping the keyed `record` for tools.
+
+**Tests.** The two benches within budget on the reference machine (a VER-20 person check); recorded values unchanged.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (metrics).
+
 ## Module rules for implementers
 
 1. Diagnostics never allocates in a crash path.
