@@ -60,8 +60,13 @@ impl PerceptionMemory {
     }
 
     /// The record of `target`, found by binary search: perception keeps the records in
-    /// target order (`Entity::to_bits`).
+    /// target order (`Entity::to_bits`), and code that writes `records` must keep that order
+    /// (checked in debug builds).
     pub fn last_known(&self, target: Entity) -> Option<&TargetMemory> {
+        debug_assert!(
+            self.records.is_sorted_by_key(|r| r.target.to_bits()),
+            "PerceptionMemory::records must stay in target order"
+        );
         self.records
             .binary_search_by_key(&target.to_bits(), |r| r.target.to_bits())
             .ok()
@@ -572,6 +577,9 @@ impl Perceiver {
                 continue;
             };
             self.next.clear();
+            // An observer can know at most every target, so with room for them all neither
+            // buffer grows as targets become known: only while the target count grows.
+            self.next.reserve(n);
             for (ti, t) in self.targets.iter().enumerate() {
                 let old = memory.last_known(t.entity).copied();
                 let s = self.sensed[oi * n + ti];
@@ -652,6 +660,7 @@ impl Perceiver {
             }
             // Copied back into the observer's own buffer, so each keeps its capacity.
             memory.records.clear();
+            memory.records.reserve(n);
             memory.records.extend_from_slice(&self.next);
             let combat = memory
                 .records

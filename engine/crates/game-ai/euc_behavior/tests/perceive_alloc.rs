@@ -1,12 +1,16 @@
 //! A warm `perceive` allocates nothing (BEH-20, invariant 3): 64 observers and 64 hostile
-//! targets in view, some behind a wall, with targets moving every tick and the ray budget deferring some candidates. The plugin's system keeps a [`Perceiver`]; this
-//! runs one the same way.
+//! targets in view, some behind a wall (synced into physics, so rays hit it), with targets
+//! moving every tick, the ray budget deferring some candidates and memories filling as targets
+//! become known. The plugin's system keeps a [`Perceiver`]; this runs one the same way.
 
 use euc_behavior::*;
 use euc_ecs::{Entity, World, WorldDesc};
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
-use euc_physics::{Collider, PhysicsPlugin, PhysicsWorldDesc, RigidBody, ShapeRef, WorldTransform};
+use euc_physics::{
+    Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, Ray, RigidBody, ShapeRef,
+    WorldTransform,
+};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -69,6 +73,8 @@ fn main() {
         .unwrap();
         targets.push(t);
     }
+    // One tick of the schedule syncs physics, so the wall is a collider the rays hit.
+    w.run_schedule();
     let mut perceiver = Perceiver::default();
     let (mut allocs, mut frees, mut rays, mut deferred) = (0, 0, 0, 0);
     for round in 0..60u32 {
@@ -95,6 +101,11 @@ fn main() {
         deferred += stats.deferred;
     }
     assert!(rays > 0 && deferred > 0, "rays {rays}, deferred {deferred}");
+    let through_the_wall = w.resource::<PhysicsWorld>().unwrap().query().raycast(
+        &Ray::new(wp(-30.0, 1.0, 8.0), Vec3::new(1.0, 0.0, 0.0), 60.0),
+        &QueryFilter::default(),
+    );
+    assert!(through_the_wall.is_some(), "the wall is in physics");
     let known = w
         .get::<PerceptionMemory>(first.unwrap())
         .map_or(0, |m| m.records.len());
