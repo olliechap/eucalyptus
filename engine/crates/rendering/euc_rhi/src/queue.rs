@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::command::{CommandList, PassMark};
+use crate::command::{CommandList, EncoderScratch, PassMark};
 use crate::lost::LossState;
 use crate::readback::{ReadbackRing, RingSlice};
 
@@ -53,12 +53,33 @@ pub(crate) struct Timeline {
     /// Readback buffers mapped in place by a read not yet taken or dropped (RHI-27).
     pub(crate) in_place: Arc<Mutex<std::collections::HashSet<wgpu::Buffer>>>,
     /// The passes of the last [`BREADCRUMB_SUBMITS`] submits, by serial (RHI-08).
-    breadcrumbs: Mutex<VecDeque<(u64, Vec<PassMark>)>>,
+    breadcrumbs: Mutex<VecDeque<SubmitMarks>>,
+    /// Encoder lists handed back by submitted command lists, for the next encoders (RHI-32).
+    scratch: Mutex<Vec<EncoderScratch>>,
     lost_at: Mutex<Option<LostSnapshot>>,
 }
 
 /// Submits whose passes the timeline keeps for a device-lost report.
 pub const BREADCRUMB_SUBMITS: usize = 64;
+
+/// Encoder scratch lists the timeline keeps for reuse; more are dropped.
+const SPARE_SCRATCH: usize = 64;
+
+/// One submit's breadcrumbs. Its first `len` marks are the submit's; the rest are kept from an
+/// older submit for their memory, so the ring copies a submit's marks in without allocating
+/// once it has grown to fit (RHI-32).
+#[derive(Default)]
+struct SubmitMarks {
+    serial: u64,
+    len: usize,
+    marks: Vec<PassMark>,
+}
+
+impl SubmitMarks {
+    fn marks(&self) -> &[PassMark] {
+        &self.marks[..self.len]
+    }
+}
 
 /// The timeline when the device was lost.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -91,7 +112,8 @@ impl Timeline {
             indices: Mutex::new(VecDeque::new()),
             loss,
             in_place: Arc::default(),
-            breadcrumbs: Mutex::new(VecDeque::new()),
+            breadcrumbs: Mutex::new(VecDeque::with_capacity(BREADCRUMB_SUBMITS)),
+            scratch: Mutex::new(Vec::new()),
             lost_at: Mutex::new(None),
         }
     }
@@ -120,7 +142,7 @@ impl Timeline {
             let breadcrumbs: Vec<(u64, Vec<PassMark>)> = self
                 .breadcrumbs
                 .try_lock()
-                .map(|b| b.iter().cloned().collect())
+                .map(|b| b.iter().map(|s| (s.serial, s.marks().to_vec())).collect())
                 .unwrap_or_default();
             let submitted = self
                 .submitted
@@ -165,15 +187,34 @@ impl Timeline {
     /// pending uploads, keeping `passes` as its breadcrumbs. Returns 0, and submits nothing,
     /// inside a staging fill closure or once the device is lost.
     pub(crate) fn submit_raw(&self, buffers: Vec<wgpu::CommandBuffer>) -> u64 {
-        self.submit_marked(buffers, Vec::new())
+        self.submit_marked(buffers, &[])
     }
 
-    pub(crate) fn submit_marked(
+    pub(crate) fn submit_marked<'a>(
         &self,
-        buffers: Vec<wgpu::CommandBuffer>,
-        passes: Vec<PassMark>,
+        buffers: impl IntoIterator<Item = wgpu::CommandBuffer>,
+        passes: impl IntoIterator<Item = &'a PassMark>,
     ) -> u64 {
         self.submit_marked_reading(buffers, passes, None).0
+    }
+
+    /// An encoder's lists: a submitted list's, emptied, or new ones (RHI-32).
+    pub(crate) fn take_scratch(&self) -> EncoderScratch {
+        self.scratch
+            .lock()
+            .ok()
+            .and_then(|mut spare| spare.pop())
+            .unwrap_or_default()
+    }
+
+    /// Keeps a submitted list's scratch for the next encoder.
+    pub(crate) fn return_scratch(&self, mut scratch: EncoderScratch) {
+        scratch.reset();
+        if let Ok(mut spare) = self.scratch.lock()
+            && spare.len() < SPARE_SCRATCH
+        {
+            spare.push(scratch);
+        }
     }
 
     /// As [`Self::submit_marked`], and when `read` is given, places an in-stream readback slice
@@ -181,10 +222,10 @@ impl Timeline {
     /// buffer, so no other submit or frame end can map the slice's chunk before the copy is
     /// submitted. Returns the slice too, or `None` when nothing was submitted or the slice
     /// could not be placed.
-    pub(crate) fn submit_marked_reading(
+    pub(crate) fn submit_marked_reading<'a>(
         &self,
-        buffers: Vec<wgpu::CommandBuffer>,
-        passes: Vec<PassMark>,
+        buffers: impl IntoIterator<Item = wgpu::CommandBuffer>,
+        passes: impl IntoIterator<Item = &'a PassMark>,
         read: Option<InStreamRead<'_>>,
     ) -> (u64, Option<RingSlice>) {
         if self.is_lost() {
@@ -231,10 +272,22 @@ impl Timeline {
             }
         });
         if let Ok(mut breadcrumbs) = self.breadcrumbs.lock() {
-            breadcrumbs.push_back((serial, passes));
-            while breadcrumbs.len() > BREADCRUMB_SUBMITS {
-                breadcrumbs.pop_front();
+            // The oldest submit's slot takes this one's marks, over its own kept memory.
+            let mut slot = if breadcrumbs.len() >= BREADCRUMB_SUBMITS {
+                breadcrumbs.pop_front().unwrap_or_default()
+            } else {
+                SubmitMarks::default()
+            };
+            slot.serial = serial;
+            slot.len = 0;
+            for pass in passes {
+                match slot.marks.get_mut(slot.len) {
+                    Some(kept) => kept.copy_from(pass),
+                    None => slot.marks.push(pass.clone()),
+                }
+                slot.len += 1;
             }
+            breadcrumbs.push_back(slot);
         }
         if let Ok(mut indices) = self.indices.lock() {
             indices.push_back((serial, index));
@@ -499,8 +552,8 @@ impl Queue {
                 );
             }
         }
-        let mut passes = Vec::new();
         let mut buffers = Vec::with_capacity(lists.len());
+        let mut scratches = Vec::with_capacity(lists.len());
         // Held until wgpu has the submit, so no in-place read can start on another thread
         // between the check and the submit (RHI-27 review). Starting a read takes this lock,
         // and nothing wgpu runs inside a submit does.
@@ -512,7 +565,12 @@ impl Queue {
         for list in lists {
             // A list that writes a buffer read in place since it was recorded would fail the
             // whole submit in wgpu: it alone is refused, and the rest runs (RHI-27).
-            if list.mapped_writes.iter().any(|b| reading.contains(b)) {
+            if list
+                .scratch
+                .mapped_writes
+                .iter()
+                .any(|b| reading.contains(b))
+            {
                 self.errors.report(
                     ValidationKind::EncoderState,
                     "command list writes a buffer with an in-place read outstanding; it was not \
@@ -520,11 +578,16 @@ impl Queue {
                 );
                 continue;
             }
-            passes.extend(list.passes);
             buffers.push(list.raw);
+            scratches.push(list.scratch);
         }
-        let serial = self.timeline.submit_marked(buffers, passes);
+        let serial = self
+            .timeline
+            .submit_marked(buffers, scratches.iter().flat_map(EncoderScratch::marks));
         drop(reading);
+        for scratch in scratches {
+            self.timeline.return_scratch(scratch);
+        }
         for (fence, value) in signals {
             if let Err(error) = fence.signal(*value, serial) {
                 self.errors.push(error.clone());
@@ -532,5 +595,64 @@ impl Queue {
             }
         }
         Ok(serial)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::PipelineHandle;
+    use crate::Device;
+
+    fn mark(name: &str, pipelines: &[u32]) -> PassMark {
+        PassMark {
+            name: name.into(),
+            pipelines: pipelines.iter().map(|&p| PipelineHandle(p)).collect(),
+            dropped: pipelines.len() as u32 / 2,
+        }
+    }
+
+    /// RHI-32: once the ring is full, a submit's breadcrumbs are copied over the oldest slot's
+    /// kept marks, and the snapshot shows exactly that submit's passes, not the slot's old ones.
+    #[test]
+    fn the_breadcrumb_ring_reuses_its_slots_and_keeps_only_each_submits_passes() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        let timeline = &device.shared.timeline;
+        let wide = [
+            mark("a wide submit's first pass", &[1, 2, 3]),
+            mark("second", &[4]),
+            mark("third", &[]),
+        ];
+        let first = timeline.submit_marked([], &wide);
+        for _ in 1..BREADCRUMB_SUBMITS {
+            timeline.submit_marked([], &wide[..1]);
+        }
+        // The ring is full: this one lands in the first submit's slot.
+        let narrow = [mark("n", &[9])];
+        let last = timeline.submit_marked([], &narrow);
+        assert_eq!(last, first + BREADCRUMB_SUBMITS as u64);
+        {
+            let ring = timeline.breadcrumbs.lock().unwrap();
+            assert_eq!(ring.len(), BREADCRUMB_SUBMITS);
+            let newest = ring.back().unwrap();
+            assert_eq!(newest.serial, last);
+            assert_eq!(newest.marks(), narrow);
+            assert_eq!(
+                newest.marks.len(),
+                3,
+                "the old slot's marks are kept as spares"
+            );
+            assert!(newest.marks[0].name.capacity() >= wide[0].name.len());
+        }
+        assert!(timeline.mark_lost("test"));
+        let snapshot = timeline.lost_snapshot().unwrap();
+        assert_eq!(snapshot.breadcrumbs.len(), BREADCRUMB_SUBMITS);
+        assert_eq!(snapshot.breadcrumbs.first().unwrap().0, first + 1);
+        assert_eq!(
+            snapshot.breadcrumbs.last().unwrap(),
+            &(last, narrow.to_vec())
+        );
     }
 }

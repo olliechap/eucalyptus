@@ -36,6 +36,14 @@ tracing = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { workspace = true, features = ["webgl", "fragile-send-sync-non-atomic-wasm"] }
 
+[dev-dependencies]
+# `tests/record_alloc.rs` counts allocations while recording (RHI-32).
+euc_memory = { workspace = true }
+
+[[test]]
+name = "record_alloc"
+harness = false
+
 [features]
 # The fuzz targets' entry points (`euc_rhi::fuzzing`); only `engine/fuzz` turns it on.
 fuzzing = []
