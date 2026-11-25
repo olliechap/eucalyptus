@@ -2483,6 +2483,9 @@ struct HistoryPair {
     /// Whether `previous` holds last frame's contents this frame.
     previous_valid: bool,
     a_is_current: bool,
+    /// The pool frame ([`ResourcePool::end_frame`]'s count) the pair was last asked for: a
+    /// pair no pass has asked for in [`POOL_KEEP_FRAMES`] is destroyed (POST-17, PR 710 S8).
+    last_used: u64,
 }
 
 /// One history pair as a frame sees it.
@@ -2654,12 +2657,14 @@ impl ResourcePool {
                     last_frame: None,
                     previous_valid: false,
                     a_is_current: true,
+                    last_used: self.frame,
                 },
             );
         }
         let Some(pair) = self.history.get_mut(&key) else {
             return Err(RenderError::GraphInvalid(format!("history {name} missing")));
         };
+        pair.last_used = self.frame;
         if pair.last_frame != Some(frame) {
             if pair.last_frame.is_some() {
                 pair.a_is_current = !pair.a_is_current;
@@ -2709,6 +2714,16 @@ impl ResourcePool {
             let keep = entry.last_used + POOL_KEEP_FRAMES >= frame;
             if !keep {
                 device.destroy_buffer(entry.handle);
+            }
+            keep
+        });
+        // A history pair no pass asks for any more (an effect or setting turned off, a view
+        // gone) is freed after the same grace as a transient, not only on a cut or resize.
+        self.history.retain(|_, pair| {
+            let keep = pair.last_used + POOL_KEEP_FRAMES >= frame;
+            if !keep {
+                device.destroy_texture(pair.a);
+                device.destroy_texture(pair.b);
             }
             keep
         });

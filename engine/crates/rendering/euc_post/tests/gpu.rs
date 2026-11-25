@@ -1152,6 +1152,45 @@ fn taa_history_memory_matches_its_budget_and_the_lock_can_be_left_out() {
     assert_eq!(scaled.get(TAA_LOCK), expected(true).get(TAA_LOCK));
 }
 
+/// POST-17 (PR 710 review S8): turning `r.post.taa_lock_native` off on a running view frees its
+/// lock pair within the pool's grace (8 frames), with no cut or resize; turning TAA off frees
+/// every TAA pair; turning the lock back on makes it again.
+#[test]
+fn a_live_taa_toggle_frees_its_history() {
+    let mut stack = manual(10.0);
+    stack.taa.enabled = true;
+    let Some((mut rig, _)) = taa_rig(stack) else {
+        return;
+    };
+    rig.render(4, 1.0 / 60.0);
+    let held = |rig: &Rig| {
+        rig.r
+            .pool()
+            .history_bytes()
+            .into_keys()
+            .filter(|n| n.starts_with("post.taa"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(held(&rig).len(), 3, "{:?}", held(&rig));
+    assert!(held(&rig).contains(&TAA_LOCK.to_string()));
+    rig.post
+        .update(|s| assert!(s.apply_setting(TAA_LOCK_NATIVE, &SettingValue::Bool(false))));
+    rig.render(10, 1.0 / 60.0);
+    assert!(
+        !held(&rig).contains(&TAA_LOCK.to_string()),
+        "{:?}",
+        held(&rig)
+    );
+    assert_eq!(held(&rig).len(), 2);
+    rig.post
+        .update(|s| assert!(s.apply_setting(TAA_LOCK_NATIVE, &SettingValue::Bool(true))));
+    rig.render(1, 1.0 / 60.0);
+    assert!(held(&rig).contains(&TAA_LOCK.to_string()));
+    rig.post.update(|s| s.taa.enabled = false);
+    rig.render(10, 1.0 / 60.0);
+    assert!(held(&rig).is_empty(), "{:?}", held(&rig));
+}
+
 #[test]
 fn scale_one_matches_native_taa() {
     let mut stack = manual(10.0);
