@@ -22,6 +22,9 @@
 //! meshes in the renderer. With LOD levels ([`VoxelChunks::with_lods`]) each chunk is one
 //! geometry with coarse levels that close on their own, so neighbours at any two levels show no
 //! crack, and an edit rebuilds every level of its chunk in one frame ([`ChunkLods`]).
+//! Chunks may hold the field's texels ([`VoxelChunks::with_texels`]), which [`EditOp::Paint`]
+//! and [`EditOp::Blend`] change; a painted chunk rewrites its texels and its levels' averages
+//! without meshing again, and its paint persists in its [`ChunkEdits`] as its heights do.
 //!
 //! Space: one pixel is [`VoxelParams::voxel_size`] metres across, +X is to the right of the
 //! image, +Z is down the image, +Y is up. A height field's pixel (0, 0) starts at the origin.
@@ -47,7 +50,7 @@ pub use chunk::{
 pub use chunk_lod::{ChunkLodAtlas, ChunkLods, LodRebuild};
 pub use edit::{
     decode_edits, encode_edits, EditOp, EditReceipt, EditShape, VoxelEdit, EDITS_MAGIC,
-    EDITS_VERSION,
+    EDITS_VERSION, EDITS_VERSION_HEIGHTS,
 };
 pub use figure::{sprite_mesh, FigureParams, SpriteFrames, FIGURE_DEPTH};
 pub use lod::{upload_lods, VoxelLod, VoxelLodGeometry};

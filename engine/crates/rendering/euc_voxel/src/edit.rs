@@ -1,13 +1,18 @@
-//! Run-time edits to a height field: plain, integer-only commands with one byte encoding, so the
-//! same list gives the same heights on every machine and a save, a replay or the network can
-//! carry it.
+//! Run-time edits to a height field and its texels: plain, integer-only commands with one byte
+//! encoding, so the same list gives the same heights and colours on every machine and a save, a
+//! replay or the network can carry it.
 
 use crate::{HeightField, VoxelError};
 
 /// The magic at the start of an encoded edit list.
 pub const EDITS_MAGIC: [u8; 4] = *b"MVED";
-/// The version of the edit-list encoding this build writes and reads.
-pub const EDITS_VERSION: u16 = 1;
+/// The newest version of the edit-list encoding this build reads: version 2 adds the texel ops
+/// ([`EditOp::Paint`], [`EditOp::Blend`]). [`encode_edits`] writes it only for a list that holds
+/// a texel op.
+pub const EDITS_VERSION: u16 = 2;
+/// The version [`encode_edits`] writes for a list with no texel op (VOX-05's encoding), so every
+/// height-only list keeps its bytes and a build that reads only version 1 still reads it.
+pub const EDITS_VERSION_HEIGHTS: u16 = 1;
 
 /// Which pixels an edit touches. Shapes are clipped to the field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,6 +33,20 @@ pub enum EditOp {
     Set(Option<u16>),
     /// Adds this many steps to each column, saturating at 0 and 65,535; holes stay holes.
     Raise(i16),
+    /// Writes this RGBA into each texel (holes' texels too). Needs texels held by the chunks
+    /// ([`crate::VoxelChunks::with_texels`]); elsewhere it changes nothing.
+    Paint([u8; 4]),
+    /// Mixes each texel's RGB toward this colour by the colour's alpha, in integers:
+    /// `(old * (255 - a) + c * a + 127) / 255` per channel. The texel's own alpha is kept, so
+    /// a scorch mark is `Blend([20, 16, 12, 160])`. Needs held texels, as [`EditOp::Paint`].
+    Blend([u8; 4]),
+}
+
+impl EditOp {
+    /// Whether the op changes texels (and not heights).
+    pub fn is_texel(&self) -> bool {
+        matches!(self, EditOp::Paint(_) | EditOp::Blend(_))
+    }
 }
 
 /// One edit: an operation over a shape.
@@ -40,7 +59,7 @@ pub struct VoxelEdit {
 /// What applying an edit did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EditReceipt {
-    /// Pixels whose height changed.
+    /// Pixels whose height or texel changed.
     pub changed: u32,
     /// Chunks that became dirty and were not before.
     pub dirtied: u32,
@@ -51,6 +70,8 @@ const TAG_RECT: u8 = 2;
 const TAG_DISC: u8 = 3;
 const OP_SET: u8 = 1;
 const OP_RAISE: u8 = 2;
+const OP_PAINT: u8 = 3;
+const OP_BLEND: u8 = 4;
 /// The fewest bytes one edit takes: a pixel raised.
 const MIN_EDIT_BYTES: usize = 1 + 8 + 1 + 2;
 
@@ -61,6 +82,19 @@ impl VoxelEdit {
             shape: EditShape::Pixel { x, y },
             op: EditOp::Set(height),
         }
+    }
+
+    /// Paints one pixel's texel.
+    pub fn paint(x: u32, y: u32, rgba: [u8; 4]) -> Self {
+        Self {
+            shape: EditShape::Pixel { x, y },
+            op: EditOp::Paint(rgba),
+        }
+    }
+
+    /// Whether the edit changes texels rather than heights.
+    pub fn touches_texels(&self) -> bool {
+        self.op.is_texel()
     }
 
     /// Appends this edit's bytes: a shape tag and its fields, then an op tag and its fields,
@@ -95,6 +129,14 @@ impl VoxelEdit {
             EditOp::Raise(by) => {
                 out.push(OP_RAISE);
                 out.extend(by.to_le_bytes());
+            }
+            EditOp::Paint(rgba) => {
+                out.push(OP_PAINT);
+                out.extend(rgba);
+            }
+            EditOp::Blend(rgba) => {
+                out.push(OP_BLEND);
+                out.extend(rgba);
             }
         }
     }
@@ -141,7 +183,7 @@ impl VoxelEdit {
         }
     }
 
-    /// The height a pixel holding `old` holds after this edit.
+    /// The height a pixel holding `old` holds after this edit. A texel op keeps it.
     pub(crate) fn result(&self, old: Option<u16>) -> Option<u16> {
         match self.op {
             EditOp::Set(height) => height,
@@ -149,11 +191,27 @@ impl VoxelEdit {
                 let raised = i32::from(h) + i32::from(by);
                 raised.clamp(0, i32::from(u16::MAX)) as u16
             }),
+            EditOp::Paint(_) | EditOp::Blend(_) => old,
         }
     }
 
-    /// Applies the edit to a plain `field` (no chunks), returning how many pixels changed.
-    /// [`crate::VoxelChunks::apply`] does the same and also tracks dirty chunks.
+    /// The texel a pixel holding `old` holds after this edit. A height op keeps it.
+    pub(crate) fn texel_result(&self, old: [u8; 4]) -> [u8; 4] {
+        match self.op {
+            EditOp::Paint(rgba) => rgba,
+            EditOp::Blend([r, g, b, a]) => {
+                let a = u32::from(a);
+                let mix =
+                    |o: u8, c: u8| ((u32::from(o) * (255 - a) + u32::from(c) * a + 127) / 255) as u8;
+                [mix(old[0], r), mix(old[1], g), mix(old[2], b), old[3]]
+            }
+            EditOp::Set(_) | EditOp::Raise(_) => old,
+        }
+    }
+
+    /// Applies the edit to a plain `field` (no chunks), returning how many pixels changed. A
+    /// field holds no texels, so a texel op changes nothing here.
+    /// [`crate::VoxelChunks::apply`] does the same and also tracks dirty chunks and texels.
     pub fn apply(&self, field: &mut HeightField) -> u32 {
         let Some([x0, y0, x1, y1]) = self.bounds(field.width(), field.height()) else {
             return 0;
@@ -177,10 +235,17 @@ impl VoxelEdit {
 }
 
 /// An edit list as bytes: `MVED`, the version, the count and each edit ([`VoxelEdit::encode`]).
+/// The version is [`EDITS_VERSION_HEIGHTS`] when no edit is a texel op and [`EDITS_VERSION`]
+/// otherwise, so a list has one encoding.
 pub fn encode_edits(edits: &[VoxelEdit]) -> Vec<u8> {
     let mut out = Vec::with_capacity(10 + edits.len() * 20);
     out.extend(EDITS_MAGIC);
-    out.extend(EDITS_VERSION.to_le_bytes());
+    let version = if edits.iter().any(VoxelEdit::touches_texels) {
+        EDITS_VERSION
+    } else {
+        EDITS_VERSION_HEIGHTS
+    };
+    out.extend(version.to_le_bytes());
     out.extend((edits.len() as u32).to_le_bytes());
     for edit in edits {
         edit.encode(&mut out);
@@ -188,20 +253,23 @@ pub fn encode_edits(edits: &[VoxelEdit]) -> Vec<u8> {
     out
 }
 
-/// Reads an edit list [`encode_edits`] wrote. Refuses another magic or version, an unknown tag,
-/// a hole flag other than 0 or 1, a hole with a height other than 0, a count the bytes cannot
-/// hold and trailing bytes, so each list has one encoding. Never panics.
+/// Reads an edit list [`encode_edits`] wrote, at either version. Refuses another magic or
+/// version, an unknown tag, a texel op in a version-1 list, a version-2 list with no texel op
+/// (version 1 is its encoding), a hole flag other than 0 or 1, a hole with a height other than
+/// 0, a count the bytes cannot hold and trailing bytes, so each list has one encoding. Never
+/// panics.
 pub fn decode_edits(bytes: &[u8]) -> Result<Vec<VoxelEdit>, VoxelError> {
     let mut r = Reader { bytes, at: 0 };
     if r.take(4)? != EDITS_MAGIC {
         return Err(bad("not an edit list (no MVED magic)"));
     }
     let version = r.u16()?;
-    if version != EDITS_VERSION {
+    if version != EDITS_VERSION_HEIGHTS && version != EDITS_VERSION {
         return Err(bad(&format!(
-            "edit list version {version}; this build reads {EDITS_VERSION}"
+            "edit list version {version}; this build reads {EDITS_VERSION_HEIGHTS} and {EDITS_VERSION}"
         )));
     }
+    let texels_allowed = version >= 2;
     let count = r.u32()? as usize;
     if count > (bytes.len() - r.at) / MIN_EDIT_BYTES {
         return Err(bad(&format!(
@@ -237,9 +305,20 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<VoxelEdit>, VoxelError> {
                 }
             }
             OP_RAISE => EditOp::Raise(r.u16()? as i16),
-            tag => return Err(bad(&format!("unknown edit op {tag}"))),
+            OP_PAINT if texels_allowed => EditOp::Paint(r.rgba()?),
+            OP_BLEND if texels_allowed => EditOp::Blend(r.rgba()?),
+            tag => {
+                return Err(bad(&format!(
+                    "unknown edit op {tag} in a version {version} list"
+                )))
+            }
         };
         edits.push(VoxelEdit { shape, op });
+    }
+    if texels_allowed && !edits.iter().any(VoxelEdit::touches_texels) {
+        return Err(bad(
+            "a version 2 list with no texel op (its encoding is version 1)",
+        ));
     }
     if r.at != bytes.len() {
         return Err(bad(&format!(
@@ -278,6 +357,11 @@ impl<'a> Reader<'a> {
     fn u16(&mut self) -> Result<u16, VoxelError> {
         let b = self.take(2)?;
         Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn rgba(&mut self) -> Result<[u8; 4], VoxelError> {
+        let b = self.take(4)?;
+        Ok([b[0], b[1], b[2], b[3]])
     }
 
     fn u32(&mut self) -> Result<u32, VoxelError> {

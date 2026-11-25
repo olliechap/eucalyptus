@@ -51,6 +51,7 @@ fn rig_parts() -> (WorldManifest, ScriptedIo) {
             edits: ChunkEdits {
                 chunk: [c.x as i32, c.y as i32],
                 columns: Vec::new(),
+                ..Default::default()
             },
         };
         payload.add_value(
