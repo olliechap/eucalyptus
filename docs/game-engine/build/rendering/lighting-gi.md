@@ -47,8 +47,12 @@
   mask's lights' visibility (`MPRB` v2), read by the resolve where no lightmap is, by forward
   surfaces (`fwd_probe_sun`) and by the lighting volume for the lights whose maps leave baked
   casters out; receivers drawn at every LOD that holds their layout (LGT-23, review).
+- Reflection captures: baked by the CPU tracer and GGX-prefiltered as the cook step
+  `euc.lighting.capture_bake` (`MRCP`), placed through `LightingHandle`, kept resident in a
+  cube-array slot pool, blended per view and parallax-corrected in the resolve, SSR's fallback
+  and the forward contract (LGT-17, review).
 - **Missing:** VSM and RT shadows, SDF and HWRT GI, ReSTIR,
-  the path-traced reference, reflection captures (LGT-17) and traced reflections, IES and tube lights, night-city
+  the path-traced reference, run-time and clustered reflection captures (LGT-24, LGT-25) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
@@ -775,7 +779,7 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-07 | doing |
+| P4 | M | LGT-07 | review |
 
 **Scope (outline, kept).** Parallax-corrected cube-map captures, prefiltered into a GGX mip chain
 by roughness, placed as box volumes with blend margins. The resolve's specular ambient and SSR's
@@ -935,6 +939,115 @@ capture becomes resident. Nothing changes, bit for bit, in a scene without captu
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("What to build" 12,
 "Reflections", "Baked fallback").
+
+**Built (review).** As above, with these results and choices:
+- **Baked offline, through `euc_lighting_bake`** (the decision above). `CaptureBakeStep`
+  (`euc.lighting.capture_bake`, version 1) traces each texel at the face size with
+  `Tracer::radiance` and prefilters with `euc_lighting::captures::Prefilter`; both spread over
+  `CookCtx::par_map` and the bytes are the in-thread bake's on one or four workers and under
+  the double-cook (`capture_bake_is_deterministic`). The capture holds what a probe holds: the
+  direct sun and point lights are not seen; Lambertian surfaces only, as the bake scene has.
+- **The prefilter** sums the source texels by `D(h) (n·l) dω`, with `dω` the first-order texel
+  solid angle (arithmetic and a square root, so no `atan` whose rounding differs between
+  machines), from the box pyramid one level finer than the output (mip 1 from its own size).
+  Against an f64 Monte Carlo of the same integral on an analytic environment it is within 6%
+  at every rough mip (`capture_prefilter_matches_the_ggx_integral`). Mip 0 is the radiance, so
+  a mirror and SSR's misses read it unfiltered.
+- **Format `MRCP` v1**: the description, then every mip as RGB halves; the run time uploads
+  `Rgba16Float`. A 128² capture is 6 mips and 0.8 MB in memory (1.05 MB with alpha on the GPU).
+  No compression yet (LGT-25).
+- **Run time.** `LightingHandle::set_reflection_capture` keyed by `CaptureId`, so a streamed
+  cell adds and removes its own; every capture in a handle has one face size. Per view the
+  nearest `r.gi.captures_per_view` boxes are picked (distance 0 inside) and blended smallest
+  box first; `r.gi.capture_slots` cubes hold them in one cube array, filled on first use and
+  evicted least recently used, never one another view asked for this frame. Only a capture
+  becoming resident costs an upload. Probe bakes (`bake_probes`) see no captures.
+- **Blend.** Weight 0 outside a box, smoothstep to 1 at `blend_m` inside; each capture adds its
+  share of what the ones before it left; the remainder goes to the probes or the sky as before.
+  Read at mip `roughness × (mips − 1)` in the direction from the capture's position to where the
+  reflected ray leaves the box (oriented boxes). No roughness correction for the distance to the
+  box wall.
+- **Where it is read.** `ambient_specular` (the resolve's indirect specular, SSR's miss and
+  over-rough fallback, so `r.gi.reflections = probes` and `ssr` both get it) behind a new flag
+  (65536), and the forward contract's `fwd_specular_radiance`, which `translucent_shade` now
+  calls with the surface's roughness. With no capture placed, captures off, or no capture over a
+  point, the image is the same bit for bit (`captures_off_change_nothing`).
+- **PSO and material hash changes (listed loudly).** Every forward pipeline's group 2 layout
+  gains bindings 17 (uniform `CaptureBlock`, 1,552 bytes), 18 (filterable float cube array) and
+  19 (filtering sampler): translucency's default pipelines, materials' translucent and particle
+  modules, VFX's lit particles, the environment's fog light pass (compute) and anything else
+  built on `forward_light_layout_entries`. `FORWARD_LIGHT_WGSL` and `TRANSLUCENT_WGSL` change
+  text, so every material whose module includes them (translucent and lit particle domains)
+  gets a new shader hash. Lighting's own layouts: the resolve's group 2 gains bindings 8 and 9,
+  SSGI's and SSR's shared group 2 bindings 5 and 6. `ForwardLightReads::bind_entries` returns
+  12 entries (was 9).
+- **Tests.** Unit: the twin's weight, lookup and packing (`euc_renderer::captures`), round trip
+  through bytes, face coordinates, the prefilter against the integral, parallax, the blend's
+  remainder, view selection and residency (`euc_lighting::captures`). GPU on lavapipe
+  (`euc_lighting/tests/captures.rs`): `captures_match_the_cpu_twin` (14,080 floor pixels at
+  roughness 0.35, 1,920 in the blend margin; mean error 0.12%, worst 3.8% at cube-face edges,
+  where the GPU filters across faces and the twin clamps), `ssr_falls_back_to_the_capture_offscreen`
+  (LGT-04 test 3's scene: SSR misses on 3,556 pixels whose mirror ray reaches the off-screen
+  panel, which now show 0.86 of the capture's radiance, the floor's split-sum reflectance; the
+  golden against the path-traced reference: full FLIP 0.0715, bound 0.093 by POST-03's rule,
+  0.0887 without the capture; ROI 0.1052 against 0.9775 without; noise floor 0.0070),
+  `translucent_surfaces_read_captures` (a glossy pane translucent at full opacity matches the
+  opaque resolve on 2,542 of 2,542 pixels), `captures_off_change_nothing`,
+  `residency_is_bounded_by_the_slots`. Bake (`euc_lighting_bake/tests/captures.rs`):
+  determinism and the cache, the bake against the scene's radiance (open sky and the panel
+  exactly, as stored), bad settings refused.
+
+Provisional on: LGT-07 (review). Also builds on LGT-04 (done), LGT-14 (done), ENV-14 (review,
+the sky cubemap convention) and ENV-26 and LGT-23 (review, the forward contract's bindings 16
+and the probe sun flag, which this leaves as they are).
+
+Still open:
+- Captures hold the light of their bake: a time of day or a changed scene needs captures
+  rendered at run time (LGT-24), or relit.
+- A pixel reads at most `r.gi.captures_per_view` captures, the nearest to the camera: a far
+  room's capture past that limit falls back to the probes. Per-froxel capture lists (LGT-25)
+  remove the limit.
+- The bake sees Lambertian surfaces: a glossy floor in a capture shows its diffuse light only.
+- Rough lobes read at a box wall far from the capture are not widened for the distance.
+- Person check: the PSO and material hash changes above, and binding numbers 17..=19 in the
+  forward contract (and 8, 9 and 5, 6 in lighting's own groups), with the renderer owner.
+- Person check: the golden's bound (0.093) and the twin's tolerances, measured on lavapipe only;
+  a run on real GPU hardware. Cube arrays are needed (every desktop backend; not WebGL2).
+- Person check: the slot and per-view defaults per tier (8/16/32/64 slots, 4/8/16/16 a view)
+  and the memory they cost (about 1 MB a 128² slot).
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+### LGT-24 Reflection captures rendered at run time
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-17 | todo |
+
+**Scope (outline).** Captures that follow the time of day and changed scenes: render a placed
+capture's six faces through the renderer with the lighting feature (as `bake_probes` renders its
+cubes), prefilter on the GPU into the GGX mip chain, and write the result into the capture's
+slot in place of its baked mips, a few faces a frame under a budget setting, highest priority
+nearest the camera. Also: relighting a baked capture by the ratio of the probes' irradiance now
+to their irradiance at the bake, as the cheap path for low tiers. The run-time capture writes
+the same slots and blend as LGT-17, so nothing else changes. Filed by LGT-17.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
+fallback").
+
+### LGT-25 Reflection captures at scale
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-17 | todo |
+
+**Scope (outline).** Lift LGT-17's limits for large worlds: per-froxel capture lists built in
+the light-assignment pass, so a pixel reads the captures over it rather than the view's nearest
+16; BC6H capture mips through the texture cook's encoder (a quarter of the memory); a
+distance-based roughness correction for rough lobes read at a far box wall; capture placement
+and baking from cooked world-partition cells (with LGT-22's bake scenes) so a cell streams its
+captures in with its content. Filed by LGT-17.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections").
 
 ### LGT-18 Disc lights near their own plane
 
