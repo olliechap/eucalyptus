@@ -434,7 +434,19 @@ pub struct RawInput {
     window_focused: bool,
     /// Buttons the raw input thread has delivered as down, bit `button as u8`.
     raw_held: u8,
+    /// Modifier keys pushed as down and not yet up, bit by [`MODIFIER_KEYS`] index (UI-17).
+    modifiers_held: u8,
 }
+
+/// The modifier keys whose release can go missing when the window loses focus (UI-17).
+const MODIFIER_KEYS: [KeyCode; 6] = [
+    KeyCode::ShiftLeft,
+    KeyCode::ShiftRight,
+    KeyCode::ControlLeft,
+    KeyCode::ControlRight,
+    KeyCode::AltLeft,
+    KeyCode::AltRight,
+];
 
 impl RawInput {
     /// Opens the backend `desc` names, and only that one. If it cannot start (not built, no
@@ -540,6 +552,7 @@ impl RawInput {
             mouse_captured: false,
             window_focused: true,
             raw_held: 0,
+            modifiers_held: 0,
         }
     }
 
@@ -602,9 +615,36 @@ impl RawInput {
     /// Whether the window has focus (on from the start). The raw input thread reads devices
     /// whatever has focus, so while the window has none its events are dropped: clicks in
     /// another app never reach the game, even with the cursor still captured.
+    ///
+    /// Losing focus releases every modifier key still down (UI-17): after Alt-Tab the Alt
+    /// release usually goes to the other app, so without this Alt would stay down here, and Ctrl
+    /// and Shift the same.
     pub fn set_window_focused(&mut self, focused: bool) {
+        let lost = self.window_focused && !focused;
         self.window_focused = focused;
         self.update_raw_mouse();
+        if lost {
+            self.release_modifiers();
+        }
+    }
+
+    /// Pushes a release for each modifier key still down.
+    fn release_modifiers(&mut self) {
+        let t_ns = now_ns();
+        for (i, key) in MODIFIER_KEYS.into_iter().enumerate() {
+            if self.modifiers_held & (1 << i) != 0 {
+                self.push(RawInputEvent {
+                    device: DeviceId::KEYBOARD,
+                    t_ns,
+                    kind: RawInputKind::Key {
+                        key,
+                        pressed: false,
+                        repeat: false,
+                    },
+                });
+            }
+        }
+        self.modifiers_held = 0;
     }
 
     fn owns_mouse(&self) -> bool {
@@ -723,6 +763,15 @@ impl RawInput {
 
     /// Adds one event (keyboard and mouse from the app's window, or a backend's).
     pub fn push(&mut self, event: RawInputEvent) {
+        if let RawInputKind::Key { key, pressed, .. } = event.kind
+            && let Some(i) = MODIFIER_KEYS.iter().position(|&k| k == key)
+        {
+            if pressed {
+                self.modifiers_held |= 1 << i;
+            } else {
+                self.modifiers_held &= !(1 << i);
+            }
+        }
         if self.ring.len() >= self.capacity {
             self.make_room(&event);
         }
@@ -1738,6 +1787,54 @@ pub(crate) mod tests {
         assert_eq!(out, [mv(5)]);
         input.set_mouse_captured(false);
         assert!(!input.raw_mouse_owns_mouse());
+    }
+
+    /// UI-17: losing focus releases the modifiers still down, once, and nothing else.
+    #[test]
+    fn losing_focus_releases_the_modifiers_left_down() {
+        let mut input = RawInput::headless();
+        let key = |t, key, pressed| {
+            ev(
+                DeviceId::KEYBOARD,
+                t,
+                RawInputKind::Key {
+                    key,
+                    pressed,
+                    repeat: false,
+                },
+            )
+        };
+        input.inject(&[
+            key(1, KeyCode::ShiftRight, true),
+            key(2, KeyCode::ControlLeft, true),
+            key(3, KeyCode::W, true),
+            key(4, KeyCode::AltRight, true),
+            key(5, KeyCode::ShiftRight, false),
+        ]);
+        let mut out = Vec::new();
+        input.drain_until(u64::MAX, &mut out);
+        assert_eq!(out.len(), 5);
+        input.set_window_focused(false);
+        out.clear();
+        input.drain_until(u64::MAX, &mut out);
+        let released: Vec<_> = out
+            .iter()
+            .map(|e| match e.kind {
+                RawInputKind::Key {
+                    key,
+                    pressed: false,
+                    ..
+                } => key,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(released, [KeyCode::ControlLeft, KeyCode::AltRight]);
+        // Losing focus again, or getting it back, releases nothing more.
+        input.set_window_focused(false);
+        input.set_window_focused(true);
+        out.clear();
+        input.drain_until(u64::MAX, &mut out);
+        assert!(out.is_empty(), "{out:?}");
     }
 
     #[test]

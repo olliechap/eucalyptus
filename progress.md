@@ -356,6 +356,7 @@ Roadmap: P1 **v1** desktop · P2 ↑ gamepads · P3 ↑ raw high-poll input · P
 - SDL3 gamepads (PLAT-10, review): SDL's joystick, HIDAPI and sensor subsystems on their own thread, `euc-pad-input`, through a lock-free ring; gyro and accelerometer samples as `PadMotion` with device times mapped onto `now_ns`, pad motion dropped before any press on overflow, trigger rumble, Steam Deck handheld detection, one SDL owner per process, gilrs as the fallback. Linux built and tested headless; Windows reviewed by reading; macOS is PLAT-13.
 - gilrs off Linux and Windows (PLAT-11, review): a macOS-only dependency until PLAT-13, no fallback elsewhere, the five gyro rows live. The manual pad check did not run; Ollie decided on 2026-11-13 to assume it is fine.
 - `load_or_quarantine` sets aside a save over 16 MiB unread (PLAT-23, review).
+- losing window focus releases the modifier keys still down (UI-17, review).
 
 **To do**
 - **P1 debt:** Windows crash handler, crash hooks for the log tail, clipboard, file dialogs, power events.
@@ -1140,6 +1141,7 @@ Roadmap: P1 S text, buttons · P2 **v1** menus, HUD · P3 ↑ mission HUD · P4 
 - `.mui` templates (`UiTemplate`, RON, a `.mui` asset format) with widget types, ids, classes, properties and bindings, typed at load against reflected components and resources and built through a `WidgetFactory`; a binding table whose extract reads a component field only when its change tick moved and writes it into a signal (UI-07, done).
 - A session browser and lobby: a model (rows, filter, sort, selection, party, ready check) and a menu screen with a golden; `euc_ui` makes no online call and `euc_client` converts online services' sessions and parties for it (UI-09, done).
 - AltGr characters type into text fields (UI-15, review).
+- Shift, Ctrl and Alt clear when the window loses focus, so Alt-Tab does not leave Alt stuck in text fields (UI-17, review).
 - the session browser's party row has a text cue and the leader keeps its label (UI-16, review).
 - Distance-field glyphs: an MTSDF per glyph made once at a 48 px em from its swash outline (edge colouring, pseudo-distances, the outline of the fill where contours overlap, clash correction; no new crate), RGBA8 atlas pages beside the coverage pages, `DrawCmd::FieldGlyph` read bilinearly with the same `f32` order on the canvas and the GPU; text at `ui.msdf.min_px` (live) and up, or with `text-rendering: geometricPrecision`, stays sharp under `transform` scale and any UI scale; field text shadows read the true distance under a Gaussian edge (UI-10, review).
 
