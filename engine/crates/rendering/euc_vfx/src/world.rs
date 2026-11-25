@@ -1392,7 +1392,13 @@ impl VfxWorld {
                 out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             };
             if self.category_use[c] > cap {
-                of(&self.slots, &self.live, &self.systems, &|i| i.lod == 0, &mut ranked);
+                of(
+                    &self.slots,
+                    &self.live,
+                    &self.systems,
+                    &|i| i.lod == 0,
+                    &mut ranked,
+                );
                 for &(_, index) in ranked.iter() {
                     if self.category_use[c] <= cap {
                         break;

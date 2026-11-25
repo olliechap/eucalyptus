@@ -21,9 +21,7 @@ const EFFECT: &str = "(version: 1, name: \"fire\", category: Impacts, bounds_m: 
 /// An effect world with `reserved` slots and `effects` running, warmed for a second.
 fn world(reserved: u32, effects: u32) -> VfxWorld {
     let mut world = VfxWorld::new(VfxSettings::default());
-    let system = world
-        .load(&VfxSystem::from_ron(EFFECT).unwrap())
-        .unwrap();
+    let system = world.load(&VfxSystem::from_ron(EFFECT).unwrap()).unwrap();
     world.reserve_instances(reserved);
     world.set_camera(at(0.0, 0.0));
     for i in 0..effects {

@@ -75,7 +75,7 @@ fn main() {
         // Targets step sideways each tick (no allocation: the transform is written in place).
         for (k, &t) in targets.iter().enumerate() {
             if let Some(at) = w.get_mut::<WorldTransform>(t) {
-                let dz = if (round + k as u32) % 2 == 0 {
+                let dz = if (round + k as u32).is_multiple_of(2) {
                     0.05
                 } else {
                     -0.05

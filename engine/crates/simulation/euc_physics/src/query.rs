@@ -1208,10 +1208,8 @@ impl SceneQuery {
             .map(|(i, p)| (projectile_cell(p.from.relative_to(self.origin)), i as u32))
             .collect();
         order.sort_unstable();
-        let items: Vec<(u32, Projectile)> = order
-            .iter()
-            .map(|&(_, i)| (i, batch[i as usize]))
-            .collect();
+        let items: Vec<(u32, Projectile)> =
+            order.iter().map(|&(_, i)| (i, batch[i as usize])).collect();
         let view = Arc::new(self.clone());
         let filter = *filter;
         let results = jobs.for_each_chunk(items, self.batch_bucket.max(1), false, move |chunk| {

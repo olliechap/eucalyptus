@@ -185,7 +185,11 @@ fn city() -> PhysicsWorld {
             let x = (f64::from(gx) - 5.5) * 20.0;
             let z = (f64::from(gz) - 5.5) * 20.0;
             let h = 6.0 + 54.0 * rng.next();
-            fixed(&mut world, wp(x, f64::from(h) / 2.0, z), Vec3::new(6.0, h / 2.0, 6.0));
+            fixed(
+                &mut world,
+                wp(x, f64::from(h) / 2.0, z),
+                Vec3::new(6.0, h / 2.0, 6.0),
+            );
             fixed(
                 &mut world,
                 wp(x, f64::from(h) + 0.5, z - 5.75),
@@ -221,7 +225,7 @@ fn city() -> PhysicsWorld {
 /// 2,000 rounds fired in the city's streets at 900 m/s, half points and half 2 cm balls, from
 /// 1.5 m up in any direction within 30° of level.
 fn city_volley(count: u32) -> Vec<Projectile> {
-    let mut rng = Lcg(0xb011_e75);
+    let mut rng = Lcg(0x0b01_1e75);
     (0..count)
         .map(|i| {
             let street = (f64::from(i % 12) - 5.0) * 20.0;
@@ -233,7 +237,11 @@ fn city_volley(count: u32) -> Vec<Projectile> {
             };
             let yaw = rng.next() * std::f32::consts::TAU;
             let pitch = (rng.next() - 0.5) * std::f32::consts::FRAC_PI_3;
-            let dir = Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
+            let dir = Vec3::new(
+                yaw.cos() * pitch.cos(),
+                pitch.sin(),
+                yaw.sin() * pitch.cos(),
+            );
             Projectile {
                 from,
                 velocity: dir * 900.0,
@@ -279,6 +287,8 @@ fn bench_projectile_sweeps() {
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
     let jobs = euc_kernel::JobSystem::new(workers);
     let mut out = Vec::with_capacity(batch.len());
+    // Wall time for the serial reference only; it never steers the simulation.
+    #[allow(clippy::disallowed_methods)]
     let mut serial: Vec<f64> = (0..15)
         .map(|_| {
             let t = std::time::Instant::now();
