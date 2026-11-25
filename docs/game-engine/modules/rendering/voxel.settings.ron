@@ -53,6 +53,18 @@
             spec: "What to build",
             live: true,
         ),
+        (
+            key: "voxel.chunk_lods",
+            name: "Voxel chunk LOD levels",
+            help: "Coarse levels each chunk of an edited height field keeps for distance, at 2x2, 4x4 and 8x8 pixel blocks. Each level closes on its own so neighbours at different levels show no crack; 0 keeps one level whose chunks share their side walls.",
+            section: "Voxels",
+            kind: Int(min: 0, max: 3),
+            default: 2,
+            scope: Game,
+            phase: 4,
+            spec: "What to build",
+            live: true,
+        ),
     ],
     rules: [],
 )
