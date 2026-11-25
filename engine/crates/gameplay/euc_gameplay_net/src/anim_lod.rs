@@ -1,7 +1,8 @@
 //! A client's animation LOD (ANIM-18). `euc_gameplay`, which owns the camera, writes the
 //! `AnimLodViewer` from the active camera in a world with a `CameraLodViewer`; this crate puts
 //! one in a client's world and does the one thing only netcode knows: `gameplay_net.anim_lod_pin`
-//! runs before `gameplay.camera` on a client and pins every predicted character with a graph at
+//! runs before `gameplay.camera` and `anim.evaluate` on a client (the second through
+//! [`ANIM_LOD_PINNED`]) and pins every predicted character with a graph at
 //! Full, whatever its distance. A predicted pawn evaluated every 2nd or 4th tick would make its
 //! root motion on other ticks than the server, which evaluates every character at Full (it has
 //! no viewer), and mispredict. It also names the predicted pawns as the viewer's focus, so the
@@ -18,6 +19,9 @@ use euc_netcode::Predicted;
 
 /// The client's world system that pins predicted characters at Full.
 pub const ANIM_LOD_PIN: &str = "gameplay_net.anim_lod_pin";
+/// An empty client system between [`ANIM_LOD_PIN`] and `anim.evaluate`: it orders the pin
+/// before evaluation as well as before `gameplay.camera`.
+pub const ANIM_LOD_PINNED: &str = "gameplay_net.anim_lod_pinned";
 
 /// Marks an `AnimLodPin` this crate set on a predicted character, so the pin goes when the
 /// character is no longer predicted. A pin a game set is left alone and never marked.

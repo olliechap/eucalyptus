@@ -87,7 +87,7 @@ pub use anim::{
     NetAnimPredict, NetAnimSide, NetAnimStats, ANIM_FROM_MIRRORS, ANIM_PREDICT, ANIM_RELEASE,
     FOLLOW_ANIM, NET_ANIM_PRIORITY, PUBLISH_ANIM,
 };
-pub use anim_lod::ANIM_LOD_PIN;
+pub use anim_lod::{ANIM_LOD_PIN, ANIM_LOD_PINNED};
 pub use interest::{NetViewKind, PUBLISH_INTEREST};
 pub use mirror::{
     load_movement, on_grid, NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion,

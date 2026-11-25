@@ -315,6 +315,19 @@ impl GameplayNetPlugin {
                     },
                     move |world: &mut World| pins.run(world),
                 );
+                // The pin is also ordered before `anim.evaluate`, which nothing else orders
+                // after `gameplay.camera`: an empty system between the two carries the order,
+                // so a pin set on the tick a pawn starts being predicted applies that tick.
+                world.add_system_between(
+                    crate::anim_lod::ANIM_LOD_PIN,
+                    euc_animation::EVALUATE,
+                    SystemDesc {
+                        name: crate::anim_lod::ANIM_LOD_PINNED,
+                        reads: &[],
+                        writes: &[],
+                    },
+                    |_: &mut World| {},
+                );
             }
         }
     }
