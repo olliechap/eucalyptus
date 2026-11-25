@@ -3,7 +3,8 @@
 //! by `euc.lighting.lightmap_uvs` and atlases baked by `euc.lighting.lightmap_bake` with the
 //! same tracer and the same determinism (see `uv.rs` and `lightmap.rs`). LGT-21 reads them at
 //! run time (`euc_lighting::lightmap`), and `euc.lighting.lightmap_mesh` writes generated UVs
-//! into a cooked mesh's second UV set (`mesh.rs`).
+//! into a cooked mesh's second UV set (`mesh.rs`). Reflection captures (LGT-17) are baked by
+//! `euc.lighting.capture_bake` with the same tracer and the same determinism (`capture.rs`).
 //!
 //! A [`BakeScene`] is the static scene: triangles with Lambertian materials, a two-hemisphere
 //! sky, a sun and point lights, in physical units. [`bake_probe_volume`] fills a
@@ -31,6 +32,7 @@
 
 #![forbid(unsafe_code)]
 
+mod capture;
 mod lightmap;
 mod mesh;
 mod scene;
@@ -46,6 +48,10 @@ pub use scene::{
     BakeMaterial, BakePoint, BakeScene, BakeSun, MAX_MATERIALS, MAX_POINT_LIGHTS, MAX_TRIANGLES,
 };
 
+pub use capture::{
+    bake_reflection_capture, CaptureBakeCook, CaptureBakeSettings, CaptureBakeStep, CaptureBaker,
+    CAPTURE_BAKE_STEP, CAPTURE_BAKE_STEP_VERSION, MAX_SAMPLES_PER_CAPTURE_TEXEL,
+};
 pub use lightmap::{
     bake_lightmap, BakedLightmap, Lightmap, LightmapBakeStep, LightmapBaker, LightmapCook,
     LightmapInstance, LightmapReceivers, LightmapSettings, LightmapUvCook, LightmapUvStep,

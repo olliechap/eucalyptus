@@ -1,0 +1,156 @@
+//! LGT-17: reflection captures baked by the CPU tracer as a cook step. The bytes are the
+//! in-thread bake's on any worker count and double-cook the same; what the bake sees is the
+//! scene's radiance (the sky's hemispheres and an emitter, exactly where a texel sees only
+//! one); the cooked bytes load at run time; bad settings are refused without a panic.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use euc_ddc::{DerivedDataCache, StepRunner};
+use euc_lighting::captures::{cube_face_uv, CaptureBox, CaptureDesc};
+use euc_lighting::ReflectionCapture;
+use euc_lighting_bake::{
+    bake_reflection_capture, BakeError, BakeMaterial, BakeScene, BakeSun, CaptureBakeSettings,
+    CaptureBaker,
+};
+use euc_math::{DVec3, Vec3, WorldPos};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("euc-capture-bake-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn runner_at(dir: &Path, workers: usize, verify_pct: u32) -> StepRunner {
+    StepRunner::new(Arc::new(DerivedDataCache::open(dir, 1 << 32).unwrap()))
+        .with_workers(workers)
+        .with_verify_pct(verify_pct)
+}
+
+const UPPER: [f32; 3] = [0.2, 0.3, 0.5];
+const LOWER: [f32; 3] = [0.05, 0.04, 0.03];
+const PANEL: [f32; 3] = [4.0, 3.0, 1.0];
+
+/// A room far from the world origin: a lit floor, a wall with a glowing panel on it, the sky,
+/// the sun. The capture sits 1.5 m above the floor, 3 m in front of the wall.
+fn room(face: u32) -> (BakeScene, CaptureBakeSettings) {
+    let origin = WorldPos(DVec3::new(120_000.5, 3.0, -48_000.25));
+    let mut scene = BakeScene::new(origin).with_sky(UPPER);
+    scene.sky_lower = LOWER;
+    let ground = scene.material(BakeMaterial::diffuse([0.4; 3]));
+    let wall = scene.material(BakeMaterial::diffuse([0.7, 0.6, 0.5]).solid());
+    let panel = scene.material(BakeMaterial::emissive(PANEL));
+    scene.quad(
+        [
+            [-8.0, 0.0, -8.0],
+            [-8.0, 0.0, 8.0],
+            [8.0, 0.0, 8.0],
+            [8.0, 0.0, -8.0],
+        ],
+        ground,
+    );
+    scene.cuboid([-4.0, 0.0, -2.0], [4.0, 3.0, -1.5], wall);
+    scene.quad(
+        [
+            [-1.0, 0.5, -1.49],
+            [1.0, 0.5, -1.49],
+            [1.0, 2.5, -1.49],
+            [-1.0, 2.5, -1.49],
+        ],
+        panel,
+    );
+    scene.sun = Some(BakeSun {
+        direction: [0.0, 0.8, 0.6],
+        illuminance: [5.0; 3],
+    });
+    let at = origin.offset(Vec3::new(0.0, 1.5, 1.5));
+    let desc = CaptureDesc::new(
+        at,
+        CaptureBox::axis_aligned(origin.offset(Vec3::new(0.0, 2.0, 1.0)), Vec3::new(4.0, 2.0, 2.5)),
+    )
+    .with_face_size(face)
+    .with_blend(0.5);
+    (scene, CaptureBakeSettings::new(desc).with_samples(8))
+}
+
+#[test]
+fn capture_bake_is_deterministic() {
+    let (scene, settings) = room(16);
+    let a = bake_reflection_capture(&scene, &settings).unwrap();
+    let b = bake_reflection_capture(&scene, &settings).unwrap();
+    assert_eq!(a.to_bytes(), b.to_bytes());
+
+    // The cook step on four workers, double-cooked, and on one: the in-thread bytes.
+    let (dir_a, dir_b) = (scratch("a"), scratch("b"));
+    let four = runner_at(&dir_a, 4, 100);
+    let first = CaptureBaker { runner: &four }
+        .bake(&scene, &settings)
+        .unwrap();
+    assert!(!first.cache_hit);
+    assert_eq!(first.verified, Some(true));
+    assert_eq!(first.bytes, a.to_bytes());
+    let again = CaptureBaker { runner: &four }
+        .bake(&scene, &settings)
+        .unwrap();
+    assert!(again.cache_hit);
+    assert_eq!(again.bytes, first.bytes);
+    let one = runner_at(&dir_b, 1, 0);
+    let single = CaptureBaker { runner: &one }
+        .bake(&scene, &settings)
+        .unwrap();
+    assert_eq!(single.bytes, first.bytes);
+    assert_eq!(single.key, first.key);
+    // The run time reads the cooked bytes back.
+    assert_eq!(ReflectionCapture::from_bytes(&single.bytes).unwrap(), a);
+    // Another seed is another bake.
+    let reseeded = CaptureBakeSettings { seed: 1, ..settings };
+    assert_ne!(
+        CaptureBaker { runner: &one }.key(&scene, &reseeded),
+        first.key
+    );
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn capture_bake_matches_the_tracer() {
+    let (scene, settings) = room(32);
+    let c = bake_reflection_capture(&scene, &settings).unwrap();
+    assert_eq!(c.mips(), 4);
+    let half = |v: [f32; 3]| v.map(|x| euc_rhi::f16_to_f32(euc_rhi::f32_to_f16(x)));
+    let texel = |d: Vec3| {
+        let (face, u, v) = cube_face_uv(d);
+        let s = 32;
+        let (i, j) = ((u * s as f32) as u32, (v * s as f32) as u32);
+        c.levels[0][(face as u32 * s * s + j * s + i) as usize]
+    };
+    // Straight up the capture sees the open sky; toward the panel, the panel alone: exactly
+    // their radiance, as stored.
+    assert_eq!(texel(Vec3::new(0.0, 1.0, 0.0)), half(UPPER));
+    assert_eq!(texel(Vec3::new(0.0, 0.0, -1.0)), half(PANEL));
+    // Down, the floor: lit by the sun and the sky, and so brighter than the lower sky.
+    let floor = texel(Vec3::new(0.0, -1.0, 0.0));
+    assert!(floor[0] > LOWER[0] && floor[0] < 5.0, "{floor:?}");
+    // The rough mips blend the panel with the wall around it: dimmer than the panel, brighter
+    // than the wall alone would be.
+    let rough = c.sample(Vec3::new(0.0, 0.0, -1.0), 3.0);
+    assert!(rough[0] < PANEL[0] && rough[0] > 0.2, "{rough:?}");
+}
+
+#[test]
+fn bad_capture_settings_are_refused() {
+    let (scene, settings) = room(16);
+    let bytes = settings.encode();
+    assert_eq!(CaptureBakeSettings::decode(&bytes).unwrap(), settings);
+    assert!(matches!(
+        CaptureBakeSettings::decode(&bytes[..bytes.len() - 1]),
+        Err(BakeError::BadSettings(_))
+    ));
+    let mut odd = settings;
+    odd.desc.face_size = 12;
+    assert!(bake_reflection_capture(&scene, &odd).is_err());
+    let mut none = settings;
+    none.samples_per_texel = 0;
+    assert!(CaptureBakeSettings::decode(&none.encode()).is_err());
+}

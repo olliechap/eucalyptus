@@ -163,6 +163,12 @@ pub fn cube_texel_dir(face: usize, i: u32, j: u32, size: u32) -> Vec3 {
     let s = size.max(1) as f32;
     let u = (i as f32 + 0.5) / s * 2.0 - 1.0;
     let v = (j as f32 + 0.5) / s * 2.0 - 1.0;
+    cube_face_dir(face, u, v)
+}
+
+/// The direction through face coordinates `(u, v)` (−1 to 1, `v` down) of `face`, not
+/// normalised, in the GPU's cube convention.
+pub fn cube_face_dir(face: usize, u: f32, v: f32) -> Vec3 {
     match face {
         0 => Vec3::new(1.0, -v, -u),
         1 => Vec3::new(-1.0, -v, u),
