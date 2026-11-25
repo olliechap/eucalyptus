@@ -22,6 +22,8 @@ world = [
     "dep:euc_package",
     "euc_package/prewarm",
     "dep:euc_char_render",
+    "dep:euc_animation",
+    "dep:euc_ecs",
     "dep:euc_env_render",
     "dep:euc_lighting",
     "dep:euc_materials",
@@ -44,6 +46,9 @@ online = ["dep:euc_online"]
 gameplay-vfx = ["dep:euc_vfx", "dep:euc_gameplay", "dep:euc_ecs"]
 
 [dependencies]
+# Animated poses in the character draw (`install_character_poses`, CHAR-18): animation is
+# shared and character rendering client only, so this client crate joins them.
+euc_animation = { workspace = true, optional = true }
 euc_asset_pipeline = { workspace = true }
 euc_audio = { workspace = true, features = ["device"] }
 euc_char_render = { workspace = true, optional = true }
@@ -99,6 +104,10 @@ euc_replication = { workspace = true }
 [[test]]
 name = "smoke"
 required-features = ["gameplay-vfx"]
+
+[[test]]
+name = "character_poses"
+required-features = ["world"]
 
 [lints.rust]
 unsafe_code = "forbid"

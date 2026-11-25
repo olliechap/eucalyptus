@@ -59,6 +59,8 @@ macro_rules! report {
 
 mod args;
 mod audio;
+#[cfg(feature = "world")]
+mod character_poses;
 mod client;
 mod content;
 mod features;
@@ -83,6 +85,10 @@ mod web;
 
 pub use args::{parse_size, ClientArgs, CLIENT_USAGE};
 pub use audio::{bank_media, Audio};
+#[cfg(feature = "world")]
+pub use character_poses::{
+    install_character_poses, write_character_poses, CharacterPoseScratch, CHARACTER_POSES,
+};
 pub use client::{
     Camera, Client, ClientDesc, DeviceLost, FrameShot, SettingsStep, MAX_FRAME_S, OFFSCREEN_VIEW,
     WINDOW_VIEW,
