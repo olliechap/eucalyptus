@@ -72,6 +72,7 @@ mod agent_surface;
 mod controls;
 mod document;
 mod first_launch;
+mod game_values;
 mod gpu;
 mod locks;
 mod look;
@@ -96,6 +97,7 @@ pub use euc_rhi::{TimedPass, TimedPassDesc};
 pub use first_launch::{
     apply_brightness, BrightnessPattern, FirstLaunchCard, PATTERN_HIDDEN, PATTERN_VISIBLE,
 };
+pub use game_values::GameValues;
 pub use gpu::{adapter_facts, adapter_facts_with, facts_from_info};
 pub use locks::{LockRule, SessionLock, SessionLocks};
 pub use look::{

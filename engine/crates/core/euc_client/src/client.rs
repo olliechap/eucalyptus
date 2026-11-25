@@ -80,7 +80,9 @@ pub struct ClientDesc {
     /// Play no sound.
     pub silent: bool,
     /// The rows of the engine's Settings screen the game honours. Rows left out read as unset,
-    /// so their modules keep the defaults in their settings files.
+    /// so their modules keep the defaults in their settings files. It also carries the game's
+    /// saved values (`with_game_values`, usually from `euc_settings::game_values!`): rows with
+    /// no player scope take them, and untiered player rows start at them (SET-11).
     pub settings: PlayerSettingsDesc,
     /// The game's input actions and contexts.
     pub input: InputDesc,

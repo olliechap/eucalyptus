@@ -324,34 +324,154 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ONLN-15 | todo |
+| P4 | M | ONLN-15 | review |
 
 **Goal.** A game's saved value of a `Game` row with no player scope reaches the running client
 and the modules it feeds. Today `PlayerSettings` holds only the player's rows: such a row
 cannot be stored (`SettingsError::NotPlayer`) and resolves to its catalogue default, whatever
 the game saved under `engine/games/<game>/config/`. The services read their game's values from
-a file they are given (`--settings`, ONLN-15); the client has no equivalent.
+a file they are given (`--settings`, ONLN-15); the client has no equivalent. After this WP the
+game hands `PlayerSettings` its saved values, built into its program, and every `Game` row
+resolves to them.
 
-**Scope.**
-- The game's saved values for its `Game` rows travel with its packaged build and resolve
-  under the player's rows: catalogue default, then the game's value, then the player's
-  saved value where the row has a player scope (settings §3, "the game's saved value is
-  what a new player starts with").
-- `PlayerSettings::value` returns the game's value for a row with no player scope; nothing
-  the player does can change it.
-- First use: `online.max_rtt_ms`, read by `euc_client`'s `Client::region_choice()` through
-  `RegionChoice::from_settings`, turns live. Other `Game` rows a client module already reads
-  by key are listed in the Built note and turn live only if their reader is fed.
+**Read first.** Settings doc §1 (where a game's values live), §3 (scopes: "the game's saved
+value is what a new player starts with") and §4 (presets); the player-settings spec, "Two
+stores" and Implementation status; ONLN-15's `Built` in the online-services build spec;
+`euc_settings` `player.rs` (`PlayerSettingsDesc`, `PlayerSettings::open`, `value`,
+`honours`), `store.rs` (`SettingsStore::resolved`, `set`), `document.rs` (`LoadReport`);
+`euc_reflect::settings` (`Values`, `Catalogue::resolve`, `value_problems`);
+`euc_client` `client.rs` (`ClientDesc::settings`, `Client::open`) and `region.rs`;
+`euc_online_svc` `settings.rs` (the services' reader of the same files).
 
-**Tests.** A game's saved `online.max_rtt_ms` of 90 reaches `Client::region_choice()`; a
-player cannot set it; a game that saves nothing gets the default; a packaged build carries the
-values.
+**How the values travel.** A game's values are part of the game, not of the player's data: the
+game's program carries them. `game_values!` takes the game's `config/<module>.ron` files by
+path, relative to the file that names them, through `include_str!`, so cargo rebuilds the game
+when the studio or `settings_set` changes one, and a packaged build has them inside its
+executable with no file to lay out, find or keep the player from editing. `GameValues::read_dir`
+reads the same files from a folder at run time for tools, tests and a game that prefers files.
+Packaging is unchanged. Per-platform folders (`config/<platform>/`, settings doc §1) are left
+for when packaging needs them.
+
+**How they resolve.** Under the player and over the catalogue, as settings doc §3 says:
+- A `Game` row with no player scope takes the game's value; nothing the player does changes it
+  (`set` still refuses it with `NotPlayer`). It is read whether or not the game lists it among
+  its Settings screen's rows, since it is not a row of that screen.
+- A `Game` row with a player scope and no tiers starts at the game's value: the player's saved
+  value wins, and removing it returns to the game's value.
+- A tiered player row keeps following the preset: the tiers are the game's per-preset values
+  (§4), and a single saved value would pin the row under every preset. The game's value for it
+  is reported, not applied.
+- Values a game may not save are dropped and reported in `LoadReport::game_values`, as the
+  studio reports them (`Catalogue::value_problems` with `Scope::Game`): an unknown key, another
+  scope, a value the row refuses, a row the engine does not read yet.
+
+**Change.**
+- `euc_settings`: new `src/game_values.rs` (`GameValues`, `game_values!`);
+  `PlayerSettingsDesc::game_values` and `with_game_values`; `PlayerSettings::open` checks them
+  and hands them to the store; `SettingsStore::set_game_values` and `resolved` layer them;
+  `PlayerSettings::value` reads a row with no player scope whether or not it is listed;
+  `LoadReport::game_values`.
+- `euc_client`: `region.rs` docs and its test; `ClientDesc::settings` docs.
+- `online-services.settings.ron`: `online.max_rtt_ms` gets `live: true`.
+
+**API.**
+
+```rust
+// euc_settings
+pub struct GameValues { /* Values */ }
+impl GameValues {
+    /// Module files as (path, text), as `game_values!` gives them.
+    pub fn from_files(files: &[(&str, &str)]) -> Result<Self, String>;
+    /// Every `*.ron` directly in `dir`, in name order. A missing folder is empty.
+    pub fn read_dir(dir: &Path) -> Result<Self, String>;
+    pub fn values(&self) -> &Values;
+}
+#[macro_export] macro_rules! game_values { ($($path:literal),* $(,)?) => { ... } }
+pub struct PlayerSettingsDesc { pub rows, pub modules, pub game_values: GameValues }
+impl PlayerSettingsDesc { pub fn with_game_values(self, values: GameValues) -> Self; }
+pub struct LoadReport { /* ... */ pub game_values: Vec<Problem> }
+impl SettingsStore {
+    /// Applies them under the player's values; returns what was not applied.
+    pub fn set_game_values(&mut self, values: &Values) -> Vec<Problem>;
+    pub fn game_values(&self) -> &Values;
+}
+```
+
+**Steps.** `GameValues` and the macro with unit tests; the store's layering and the open-time
+check; `value` for fixed rows; the client's region test; the settings file; the player-settings
+spec (Implementation status, "Two stores"), the online-services spec's ONLN-15 note,
+`progress.md` and this WP's `Built`.
+
+**Tests.**
+- `euc_settings/tests/game_values.rs`: `a_fixed_row_takes_the_games_value` (90 for
+  `online.max_rtt_ms`, read with and without listing it as a row, and `set` refuses it);
+  `a_game_that_saves_nothing_gets_the_default`; `a_player_row_starts_at_the_games_value`
+  (the player's value wins, and reset returns to the game's); `a_tiered_row_follows_the_preset`;
+  `values_a_game_may_not_save_are_dropped_and_reported`; `the_macro_reads_files_at_build_time`
+  (a fixture `config/` folder in the test, through `game_values!`, equal to `read_dir`);
+  `bad_files_name_themselves` (a parse error and a key saved in two files name the files).
+- `euc_client` `region.rs`: `a_games_saved_ping_limit_reaches_the_choice`: a game's saved
+  `online.max_rtt_ms` of 90 reaches `region_choice`; a player cannot set it.
+
+**Settings.** `online.max_rtt_ms` becomes `live` (the client reads it, and the services
+already did). No new key.
 
 **Done when.** `cargo test -p euc_settings -p euc_client --features euc_client/online`;
 `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
-**Review.** Filed by the ONLN-15 review recheck (delegated review, 2026-11-13;
+**Review.** A player can change no fixed row; tiered rows still follow presets; values are
+checked once at open; the executable carries the values with no packaging change; no game's
+values are in the engine.
+
+Filed by the ONLN-15 review recheck (delegated review, 2026-11-13;
 `reviews/onln15-pr421-review.md`), when `online.max_rtt_ms` stayed not live for want of it.
+
+**Built (review).** Provisional on: nothing; ONLN-15's `RegionChoice::from_settings` and the
+services' `--settings` reader are used as merged.
+
+- `euc_settings::GameValues` (`src/game_values.rs`) holds a game's values from its
+  `config/<module>.ron` files. `from_files` takes `(path, text)` pairs, `read_dir` reads a
+  folder in name order (a missing folder is empty), and the `game_values!` macro builds the
+  files in with `include_str!`. A key saved in two files is an error naming both.
+- `PlayerSettingsDesc::game_values` / `with_game_values`. `PlayerSettings::open` hands them to
+  `SettingsStore::set_game_values`, which checks them once with `Catalogue::value_problems`
+  (`Scope::Game`), drops tiered player rows, keeps the rest and returns the problems in
+  `LoadReport::game_values`.
+- `SettingsStore::resolved` starts from the game's values, then the player's documents, then
+  safe video, the staged display mode and locks as before. `store_row` (and so "a value equal
+  to the base is not saved") compares with the game's value when there is one, so a player
+  can still choose the catalogue default over the game's value, and `reset` returns to the
+  game's value.
+- `PlayerSettings::value` reads a row with no player scope whether or not the game lists it.
+- `online.max_rtt_ms` is live: `Client::region_choice()` reads the game's value.
+- Tests: `euc_settings/tests/game_values.rs` (seven, fixtures in `tests/fixtures/game_config/`)
+  and `euc_client` `region.rs` `a_games_saved_ping_limit_reaches_the_choice`.
+
+Choices and why:
+- **In the program, not a packaged file.** A game's values are part of the game, so the
+  executable carries them, cargo rebuilds when the studio changes one, and packaging, the
+  content layout and the player's folder are unchanged. A game that prefers a file calls
+  `read_dir` itself. No new crate or layer edge.
+- **Checked once, at open, and reported, not refused.** A bad value must not stop a shipped
+  client from starting; the game's own test (or the studio) sees `LoadReport::game_values`.
+- **Tiered rows ignore a single saved value.** A saved value beats tiers in
+  `Catalogue::resolve`, so applying one would pin the row under every preset; the game saves
+  that row's tiers instead (settings doc §4).
+- **Fixed rows are read whether listed or not.** They are not rows of the Settings screen, so
+  the row list, which picks what the screen shows, does not hide them.
+
+Still open:
+- Per-platform values (`config/<platform>/`, settings doc §1) are not read; they wait for
+  packaging.
+- Session locks still enforce against the catalogue default (`SessionLocks::enforce`), not the
+  game's value; no lock rule needs otherwise today.
+- The agent surface's `settings_*` tools over a headless store do not load the game's values;
+  the studio reads the game's files itself.
+- Other `Game` rows with no player scope that a client module reads by key can now be fed the
+  same way; each turns live with the WP that shows its reader is fed.
+
+Person check: that building a game's values into its program (rather than a packaged
+`config/` file) is the shape wanted for shipped games.
 
 ### SET-12 Settings tools keep a running game's session locks
 
