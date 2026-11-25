@@ -3063,9 +3063,15 @@ component (T10); `registry/tests.rs` `a_hidden_entity_reference_is_refused_and_t
   (`u32::MAX`), counted in `ReplayStatus::unmapped_refs`. A snapshot delta's base for a flagged
   component is its mapped value as recorded then, kept per entity, since mapping the server's
   state at that tick again could differ.
-- **T4.** A game learns an entity's `NetEntity` only after the send that creates it, so a value
-  cannot name an entity created later in the same send; reserving at creation makes the order
-  inside a send irrelevant, which T1's second pawn at 95 exercises. Not written as its own test.
+- **T4 (waived by the PR #703 review, `reviews/repl38-pr703-review.md`).** A game learns an
+  entity's `NetEntity` only after the send that creates it (`assign` runs after the simulation),
+  so a value cannot name an entity created later in the same send. In delta mode every created
+  entity is born in history and written in the send that creates it, so reserving ids at creation
+  and reserving them when the `Spawn` is written give the same ids on every path but one: a
+  `Spawn` over the message limit, which is dropped and counted in `dropped_messages`. The order
+  of reservation is what the tests pin: ids in server-`NetEntity` order, as at 1f575f7a, fail T3
+  (`the_file_does_not_depend_on_the_servers_net_ids`, the second pawn at 95), and ids in `Entity`
+  bits order, B2's, fail T7. Not written as its own test.
 
 ### REPL-39 Server gather cost
 

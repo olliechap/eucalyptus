@@ -716,8 +716,10 @@ pub struct ReplayStatus {
     /// Tick-record hand-overs that waited for the writer to return a buffer: Wait mode only,
     /// on a run faster than the writer (REPL-40).
     pub waits: u64,
-    /// Entity references in recorded values that named an entity the recording does not hold,
-    /// written as `NetEntity::UNMAPPED` (REPL-38).
+    /// Mappings of an entity reference that missed, written as `NetEntity::UNMAPPED`
+    /// (REPL-38): counted each time a value holding one is recorded, keyframes included, so one
+    /// dangling reference re-recorded on many sends counts many times. Not a count of distinct
+    /// references.
     pub unmapped_refs: u64,
 }
 

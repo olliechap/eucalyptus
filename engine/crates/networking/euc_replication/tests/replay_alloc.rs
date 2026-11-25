@@ -111,7 +111,8 @@ enum Recording {
 }
 
 /// 200 entities, a tenth moving each tick, five changing a `Link` to another entity (REPL-38) and
-/// an event-stream value changing every few, with a keyframe every 30 ticks. With no client connected the send is the gather and the recorder.
+/// an event-stream value changing every few, with a keyframe every 30 ticks. With no client
+/// connected the send is the gather and the recorder.
 /// After a warm-up in which every buffer has been through the writer thread and back, 300
 /// sends, ten keyframes among them, allocate nothing and grow nothing on the tick thread; and
 /// they allocate exactly what the same sends do without the recorder.

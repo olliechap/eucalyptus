@@ -650,11 +650,12 @@ impl std::io::Write for ReplayFile {
 }
 
 /// REPL-38 (T12): a recorded and replayed duel in which the first pawn's slot-1 weapon is
-/// dropped and a new one bound in its slot and fired, while client 0's `Despawn`s are refused,
-/// so the new weapon's recorder id is not the server's. On playback, at every tick, every weapon's
-/// `NetWeaponBinding::pawn` reaches a pawn, each of the two pawns holds slots 0, 1 and 2, and every
-/// projectile's `NetProjectileSpec::shooter` reaches the weapon of its def: the references in
-/// the payloads are the file's own ids, as the entities are.
+/// dropped and a new one, of a def no other weapon has, bound in its slot and fired, while client
+/// 0's `Despawn`s are refused, so the new weapon's recorder id is not the server's. On playback,
+/// at every tick, every weapon's `NetWeaponBinding::pawn` reaches a pawn, each of the two pawns
+/// holds slots 0, 1 and 2, every projectile's `NetProjectileSpec::shooter` reaches a weapon of
+/// its def, and every projectile of the new def reaches the new weapon: the references in the
+/// payloads are the file's own ids, as the entities are.
 #[test]
 fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
     use euc_replication::{
@@ -698,7 +699,8 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
             );
         }
         if frame == 120 {
-            // Drop the first pawn's slot-1 weapon and bind a new one in its slot.
+            // Drop the first pawn's slot-1 weapon and bind a new one in its slot, of a def no
+            // other weapon in the duel has, so its projectiles name it alone.
             let mut w = scene.server_world.lock().unwrap();
             let pawn = scene.pawns[0];
             let old = w
@@ -707,7 +709,9 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
                 .find(|(_, of)| of.pawn == pawn && of.slot == 1)
                 .map(|(e, _)| e)
                 .unwrap();
-            let weapon = *w.get::<Weapon>(old).unwrap();
+            let library = w.resource::<WeaponLibrary>().unwrap().clone();
+            let slug = library.id("test_slug").unwrap();
+            let weapon = Weapon::new(slug, pawn, &library).with_seed(0xB0A7_00FF);
             w.despawn(old).unwrap();
             let class = scene
                 .replication
@@ -719,10 +723,10 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
             let new = w.spawn();
             w.insert(new, weapon).unwrap();
             make_networked_weapon(&mut w, new, pawn, 1, class).unwrap();
-            rebound = Some(new);
+            rebound = Some((new, slug));
         }
     }
-    let new = rebound.unwrap();
+    let (new, slug) = rebound.unwrap();
     let server_id = scene.replication.lock().unwrap().net_entity(new).unwrap();
     euc_replication::faults::clear();
     scene
@@ -755,6 +759,7 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
             .collect::<Vec<_>>()
     };
     let first_slot_1 = slot_1(&client, &world);
+    let mut new_id = None;
     loop {
         let map = client.map();
         let mut slots: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
@@ -781,7 +786,19 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
                 let b = world.get::<NetWeaponBinding>(shooter).unwrap();
                 assert_eq!(b.def, spec.def, "a projectile reached another weapon");
                 shots += 1;
-                if b.slot == 1 && !first_slot_1.contains(&spec.shooter) {
+                // The new weapon's def is its own: every projectile of that def names it, the
+                // slot-1 weapon that was not held at the first tick.
+                if spec.def == slug.0 {
+                    assert!(
+                        b.slot == 1 && !first_slot_1.contains(&spec.shooter),
+                        "tick {:?}: a projectile of the new weapon reached another weapon",
+                        reader.tick()
+                    );
+                    assert_eq!(
+                        *new_id.get_or_insert(spec.shooter),
+                        spec.shooter,
+                        "the new weapon's projectiles name two entities"
+                    );
                     new_shots += 1;
                 }
             }
@@ -806,5 +823,9 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
     );
     assert!(recorded.is_some_and(|r| r != server_id));
     assert!(new_shots > 0, "the new weapon did not fire");
+    assert_eq!(
+        new_id, recorded,
+        "the new weapon's projectiles named another weapon"
+    );
     assert!(bindings > 1_000 && shots > 0);
 }
