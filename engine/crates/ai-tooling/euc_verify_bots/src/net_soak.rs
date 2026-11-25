@@ -51,6 +51,37 @@ pub const SETTLE_TICKS: u64 = 240;
 pub const SECOND_ROWS: usize = 900;
 /// Ticks after which a shot with no verdict counts as one the server never fired.
 const VERDICT_GIVE_UP: u64 = 120;
+
+/// NETC-51: how many frames of downstream drops a client's track keeps, for the confirms still
+/// on their way (at most [`VERDICT_GIVE_UP`] frames from their shot).
+const DOWN_DROP_FRAMES: u64 = 2 * VERDICT_GIVE_UP;
+
+/// NETC-51: how a confirm over the hard bound (the limit plus a tick) stands. The confirm is
+/// repeated in every timing report until acked, so each downstream snapshot the conditioner
+/// dropped after the judging costs it a tick: one over the limit is the one lost snapshot the
+/// bound allows; past that it is explained when the drops between the judging and its arrival
+/// are at least the ticks it ran over the limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmLateness {
+    /// Within the limit plus a tick.
+    InBound,
+    /// Over it, with a dropped downstream snapshot for every tick over the limit: reported.
+    Explained,
+    /// Over it without the drops to account for it: judged at 0.
+    Unexplained,
+}
+
+/// Where a confirm that took `took` ticks against `limit` stands, given the downstream
+/// datagrams dropped between its judging and its arrival.
+pub fn confirm_lateness(took: u64, limit: u64, drops: u64) -> ConfirmLateness {
+    if took <= limit + 1 {
+        ConfirmLateness::InBound
+    } else if drops >= took - limit {
+        ConfirmLateness::Explained
+    } else {
+        ConfirmLateness::Unexplained
+    }
+}
 /// An unfired shot is explained when the server ran a synthesised input frame for its client
 /// within this many ticks of the shot's tick: the press was in a frame that arrived late
 /// (NETC-25).
@@ -341,7 +372,17 @@ pub struct ClientRow {
     /// judged whose confirm never came within the give-up.
     pub confirms: u64,
     pub confirms_in_limit: u64,
+    /// Over the hard limit with no downstream drops to account for it (NETC-51): judged at 0.
     pub confirms_over_hard: u64,
+    /// Over the hard limit with a dropped downstream snapshot for every tick over the limit
+    /// (NETC-51): reported.
+    pub confirms_over_hard_explained: u64,
+    /// NETC-51 (reported): confirms whose wait from the judging saw a downstream drop, and the
+    /// most frames from the judging to the arrival of one that saw none.
+    pub confirms_after_drops: u64,
+    pub confirm_leg_lossless_max: u64,
+    /// The first unexplained late confirms (NETC-51).
+    pub late_confirms: Vec<LateConfirm>,
     pub confirm_max_ticks: u64,
     pub confirms_missing: u64,
     /// Confirms whose wait overlapped a spike's excused window on this client: reported, not
@@ -582,7 +623,18 @@ pub struct ConfirmTicks {
     pub max: u32,
     pub samples: usize,
     pub in_limit: u64,
+    /// Over the hard limit, unexplained (judged at 0) and explained by downstream drops
+    /// (reported; NETC-51).
     pub over_hard: u64,
+    pub over_hard_explained: u64,
+    /// NETC-51 (reported): frames from the server's judging to the confirm's arrival, every
+    /// confirm; confirms whose wait saw a downstream drop; the most frames one that saw none
+    /// took. The return leg, split by loss.
+    pub leg_p50: u32,
+    pub leg_p99: u32,
+    pub leg_max: u32,
+    pub after_drops: u64,
+    pub leg_lossless_max: u64,
     /// The limits the shots were judged against, least and most.
     pub limit_min: u64,
     pub limit_max: u64,
@@ -590,6 +642,18 @@ pub struct ConfirmTicks {
     pub overflowed: u64,
     /// Confirms whose wait overlapped a spike's excused window: reported, not judged.
     pub excused: u64,
+}
+
+/// A confirm over the hard limit that downstream drops do not explain (NETC-51): its shot, the
+/// frames it was fired, judged and confirmed on, its limit and the drops between.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct LateConfirm {
+    pub sequence: u32,
+    pub fired: u64,
+    pub judged: Option<u64>,
+    pub arrived: u64,
+    pub limit: u64,
+    pub down_drops: u64,
 }
 
 /// How far corrections moved a pawn, in metres, over every correction of every client.
@@ -749,7 +813,7 @@ impl SoakReport {
         );
         let k = &self.confirm_ticks;
         out += &format!(
-            "  hit confirms (NETC-32, judged): {} shots, fire to confirm p50 {} p99 {} max {} ticks; within the limit (round trip + buffer target + {}, {} to {} ticks) {} ({:.2}%, need {:.0}%); over it by more than a tick {}; judged and never confirmed {}; overflowed {}; in a spike's excused window {} (reported)\n",
+            "  hit confirms (NETC-32, judged): {} shots, fire to confirm p50 {} p99 {} max {} ticks; within the limit (round trip + buffer target + {}, {} to {} ticks) {} ({:.2}%, need {:.0}%); over it by more than a tick {} unexplained, {} explained by downstream drops (reported); judged and never confirmed {}; overflowed {}; in a spike's excused window {} (reported); judging to confirm (NETC-51, reported) p50 {} p99 {} max {} frames, {} after a downstream drop, at most {} with none\n",
             k.samples,
             k.p50,
             k.p99,
@@ -761,9 +825,15 @@ impl SoakReport {
             if k.samples == 0 { 0.0 } else { k.in_limit as f64 * 100.0 / k.samples as f64 },
             self.budgets.verdict_share * 100.0,
             k.over_hard,
+            k.over_hard_explained,
             k.missing,
             k.overflowed,
             k.excused,
+            k.leg_p50,
+            k.leg_p99,
+            k.leg_max,
+            k.after_drops,
+            k.leg_lossless_max,
         );
         let b = &self.verdict_breakdown;
         out += &format!(
@@ -1148,8 +1218,13 @@ struct Track {
     /// NETC-32: shots waiting for their fire event's hit confirm: sequence to (frame fired,
     /// predicted tick, the limit in ticks at the shot).
     awaiting: BTreeMap<u32, (u64, u64, u64)>,
-    /// The fire events the server judged (its `FireOutcome`s), by first shot number.
-    judged_fire: BTreeSet<u32>,
+    /// The fire events the server judged (its `FireOutcome`s), by first shot number, with the
+    /// frame the soak saw the judging on.
+    judged_fire: BTreeMap<u32, u64>,
+    /// NETC-51: the conditioner's downstream drops to this client: the frame of each dropped
+    /// datagram, the newest [`DOWN_DROP_FRAMES`] frames' worth, and its count at the last frame.
+    down_drops: VecDeque<u64>,
+    down_lost: Option<u64>,
     /// The server's synthesised and late input counts for this client at T0.
     synth0: (u64, u64),
     start: Option<[f64; 3]>,
@@ -1820,6 +1895,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     let mut confirmed_hits = 0u64;
     let mut verdict_took: Vec<u32> = Vec::new();
     let mut confirm_took: Vec<u32> = Vec::new();
+    let mut confirm_legs: Vec<u32> = Vec::new();
     let mut confirm_limits: Vec<u64> = Vec::new();
     let mut corrected_m: Vec<f32> = Vec::new();
     let rtt_ticks = (f64::from(config.rtt_ms()) * f64::from(HZ) / 1000.0).ceil() as u64;
@@ -1928,7 +2004,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         };
         for o in outcomes {
             if let Some(i) = conns.iter().position(|c| *c == Some(o.shooter)) {
-                tracks[i].judged_fire.insert(o.first_seq);
+                tracks[i].judged_fire.insert(o.first_seq, frame);
             }
         }
         for v in verdicts {
@@ -2086,20 +2162,44 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 // event's first shot (low 8 bits): it settles every shot of that event.
                 // Drained from the client's inbox, as a hit marker would (review M8): an
                 // event would be gone by the end of a frame that ran two ticks.
+                // NETC-51: the downstream datagrams the conditioner dropped this frame.
+                if let Some(lost) = down_lost(&scene, i) {
+                    let new = lost.saturating_sub(t.down_lost.unwrap_or(lost));
+                    t.down_lost = Some(lost);
+                    t.down_drops.extend(std::iter::repeat_n(
+                        frame,
+                        usize::try_from(new).unwrap_or(0),
+                    ));
+                    while t
+                        .down_drops
+                        .front()
+                        .is_some_and(|f| frame.saturating_sub(*f) > DOWN_DROP_FRAMES)
+                    {
+                        t.down_drops.pop_front();
+                    }
+                }
                 let confirmed: Vec<HitConfirmed> = lock(&scene.clients[i].world)
                     .resource_mut::<euc_netcode::HitConfirmInbox>()
                     .map(|inbox| inbox.drain().collect())
                     .unwrap_or_default();
                 for c in confirmed {
-                    let Some(shot_tick) = t
+                    let Some((event, shot_tick)) = t
                         .awaiting
                         .iter()
                         .find(|(s, _)| **s as u8 == c.shot)
-                        .map(|(_, &(_, tick, _))| tick)
+                        .map(|(s, &(_, tick, _))| (*s, tick))
                     else {
                         continue;
                     };
-                    t.awaiting.retain(|_, &mut (fired, tick, limit)| {
+                    // NETC-51: the judging to the arrival, and the downstream drops between.
+                    let judged_at = t.judged_fire.get(&event).copied();
+                    let drops = judged_at.map_or(0, |j| {
+                        t.down_drops
+                            .iter()
+                            .filter(|f| **f >= j && **f < frame)
+                            .count() as u64
+                    });
+                    t.awaiting.retain(|seq, &mut (fired, tick, limit)| {
                         if tick != shot_tick {
                             return true;
                         }
@@ -2113,7 +2213,33 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                         }
                         row.confirm_max_ticks = row.confirm_max_ticks.max(took);
                         row.confirms_in_limit += u64::from(took <= limit);
-                        row.confirms_over_hard += u64::from(took > limit + 1);
+                        if let Some(j) = judged_at {
+                            let leg = u32::try_from(frame.saturating_sub(j)).unwrap_or(u32::MAX);
+                            confirm_legs.push(leg);
+                            if drops == 0 {
+                                row.confirm_leg_lossless_max =
+                                    row.confirm_leg_lossless_max.max(u64::from(leg));
+                            } else {
+                                row.confirms_after_drops += 1;
+                            }
+                        }
+                        match confirm_lateness(took, limit, drops) {
+                            ConfirmLateness::InBound => {}
+                            ConfirmLateness::Explained => row.confirms_over_hard_explained += 1,
+                            ConfirmLateness::Unexplained => {
+                                row.confirms_over_hard += 1;
+                                if row.late_confirms.len() < 16 {
+                                    row.late_confirms.push(LateConfirm {
+                                        sequence: *seq,
+                                        fired,
+                                        judged: judged_at,
+                                        arrived: frame,
+                                        limit,
+                                        down_drops: drops,
+                                    });
+                                }
+                            }
+                        }
                         confirm_took.push(u32::try_from(took).unwrap_or(u32::MAX));
                         confirm_limits.push(limit);
                         false
@@ -2131,7 +2257,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     // events are confirmed too since NETC-49, judged when they land or end: an
                     // arsenal with them needs VERDICT_GIVE_UP to allow for flight time (NETC-32
                     // review M5).
-                    if judged_fire.contains(seq) {
+                    if judged_fire.contains_key(seq) {
                         row.confirms_missing += 1;
                     }
                     false
@@ -2638,6 +2764,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         hear_p99_ticks: percentile(&bd_hear, 99),
     };
     confirm_took.sort_unstable();
+    confirm_legs.sort_unstable();
     let total_rows = |f: &dyn Fn(&ClientRow) -> u64| report.clients.iter().map(f).sum::<u64>();
     report.confirm_ticks = ConfirmTicks {
         p50: percentile(&confirm_took, 50),
@@ -2646,6 +2773,17 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         samples: confirm_took.len(),
         in_limit: total_rows(&|r| r.confirms_in_limit),
         over_hard: total_rows(&|r| r.confirms_over_hard),
+        over_hard_explained: total_rows(&|r| r.confirms_over_hard_explained),
+        leg_p50: percentile(&confirm_legs, 50),
+        leg_p99: percentile(&confirm_legs, 99),
+        leg_max: confirm_legs.last().copied().unwrap_or(0),
+        after_drops: total_rows(&|r| r.confirms_after_drops),
+        leg_lossless_max: report
+            .clients
+            .iter()
+            .map(|r| r.confirm_leg_lossless_max)
+            .max()
+            .unwrap_or(0),
         limit_min: confirm_limits.iter().copied().min().unwrap_or(0),
         limit_max: confirm_limits.iter().copied().max().unwrap_or(0),
         missing: total_rows(&|r| r.confirms_missing),
@@ -2706,6 +2844,13 @@ fn link_up(scene: &Scene, i: usize) -> Option<euc_transport::LinkStats> {
     lock(&scene.clients[i]._endpoint)
         .link_stats()
         .map(|(up, _)| up)
+}
+
+/// Client `i`'s downstream datagrams its conditioner dropped so far (NETC-51).
+fn down_lost(scene: &Scene, i: usize) -> Option<u64> {
+    lock(&scene.clients[i]._endpoint)
+        .link_stats()
+        .map(|(_, down)| down.lost)
 }
 
 /// Client `i`'s upstream datagrams its conditioner dropped so far.
@@ -2858,8 +3003,8 @@ pub fn judge(report: &mut SoakReport) {
             fail(
                 "hit_confirms",
                 format!(
-                    "{} confirms took over the limit by more than a tick (max {} ticks)",
-                    k.over_hard, k.max
+                    "{} confirms took over the limit by more than a tick with no downstream drop for each tick over it (max {} ticks; {} more explained by drops)",
+                    k.over_hard, k.max, k.over_hard_explained
                 ),
             );
         }
@@ -2975,6 +3120,20 @@ pub fn project_root() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// NETC-51: a confirm one tick over the limit is in the bound; past that, each tick over the
+    /// limit needs a dropped downstream snapshot between the judging and the arrival.
+    #[test]
+    fn a_late_confirm_is_explained_only_by_enough_downstream_drops() {
+        use super::{confirm_lateness, ConfirmLateness as L};
+        assert_eq!(confirm_lateness(10, 10, 0), L::InBound);
+        assert_eq!(confirm_lateness(11, 10, 0), L::InBound);
+        // Seed 1's two shots: 12 ticks against 10, two snapshots dropped in a row.
+        assert_eq!(confirm_lateness(12, 10, 2), L::Explained);
+        assert_eq!(confirm_lateness(12, 10, 1), L::Unexplained);
+        assert_eq!(confirm_lateness(13, 10, 2), L::Unexplained);
+        assert_eq!(confirm_lateness(13, 10, 3), L::Explained);
+    }
     use soak::records::{PredictionSample, PredictionWatch};
 
     /// NETC-28 P3 and P7: the spike's excused window comes from the tick rate and the ring, and

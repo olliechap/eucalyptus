@@ -3347,6 +3347,51 @@ ci`.
 
 **Review.** Verification code: a person's review.
 
+### NETC-51 Hit confirms over the hard bound at 1% loss
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | NETC-32 | review |
+
+**Goal.** The first 10 minute in-process soak with the confirm rows judged (main 087e3463,
+`--minutes 10 --clients 16 --seed 1`) failed `hit_confirms` alone: 2 of 26874 confirms took 12
+ticks against a limit of 10 (clients 4 and 8), past the hard bound of the limit plus a tick.
+Explain them from the conditioner's drop log, keep the limit, and split the return leg per shot
+so the heard-tick proxy is no longer needed (NETC-50). Filed by NETC-50; ruled in
+`reviews/netc50-merge-order-ruling.md` (R2, R3, R5).
+
+**Done when.** The late confirms are attributed per shot, the soaks at seeds 1 to 3 (600 s) pass
+`hit_confirms` with no unexplained late confirm, a UDP run leaves no judged shot unconfirmed,
+and `cargo run -p xtask -- ci`.
+
+**Review.** Verification code: a person's review. The loss-aware hard bound needs the
+reviewer's ruling.
+
+**Built (review).**
+- **The cause.** A replay of seed 1 with each confirm over the limit printed beside the
+  conditioner's downstream drops for that client (`ci-logs/p4m/netc51-diag-seed1.err`): all 205
+  confirms over the limit had at least one downstream datagram dropped between the judging and
+  the arrival, and the two over the hard bound each had two in a row, starting on the judging
+  frame (client 8 frames 20914 and 20915, client 4 frames 26836 and 26837). The confirm is
+  repeated in every timing report until acked, so each lost snapshot costs a tick; no confirm
+  came later than its drops account for.
+- **The bound (`confirm_lateness`).** The limit stays round trip + buffer target + 1 tick. A
+  confirm within the limit plus a tick is in the bound; past it, it is explained when the
+  downstream datagrams the conditioner dropped to that client from the judging frame up to its
+  arrival are at least the ticks it ran over the limit, and unexplained otherwise. The
+  unexplained are judged at 0 (`over_hard`, the first 16 of each client listed as
+  `late_confirms`); the explained are reported (`over_hard_explained`). The 99% share is
+  unchanged. This proposes a loss-aware reading of "hard limit that plus 1 tick" in NETC-25's
+  Resolution; that wording is a person's decision and is not changed here.
+- **The return leg.** Each track keeps the frame the server judged each fire event on (its
+  `FireOutcome`) and its downstream drops for 240 frames. The report gains, reported: frames
+  from judging to confirm (`leg_p50`, `leg_p99`, `leg_max`), confirms whose wait saw a drop
+  (`after_drops`) and the most frames one with no drop took (`leg_lossless_max`), which shows a
+  confirm-path fault apart from loss. This is the per-shot split that replaces the heard-tick
+  proxy's judged-to-heard leg.
+- Tests: `net_soak::tests::a_late_confirm_is_explained_only_by_enough_downstream_drops`;
+  `tests/net_soak.rs` passes.
+
 ### NETC-33 A press counter for one-tick taps
 
 | Milestone | Size | Depends on | Status |
