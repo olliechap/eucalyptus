@@ -2266,6 +2266,9 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     let judged = t.judged_fire.get(&event).copied();
                     let judged_at = judged.map(|(f, _)| f);
                     let run = judged_at.map_or(0, |j| lost_run(&t.down_drops, j, frame));
+                    // The server ticks this client ran on a synthesised frame: a late fire counts
+                    // as loss only when its input frame was lost (review S1).
+                    let synthesized: Vec<u64> = t.synthesized_at.iter().copied().collect();
                     t.awaiting.retain(|seq, &mut (fired, tick, limit)| {
                         if tick != shot_tick {
                             return true;
@@ -2280,7 +2283,13 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                         }
                         row.confirm_max_ticks = row.confirm_max_ticks.max(took);
                         row.confirms_in_limit += u64::from(took <= limit);
-                        let late_fire = judged.map_or(0, |(_, at)| at.saturating_sub(tick));
+                        let late_fire = judged.map_or(0, |(_, at)| {
+                            if synthesized.iter().any(|s| (tick..at).contains(s)) {
+                                at - tick
+                            } else {
+                                0
+                            }
+                        });
                         row.confirms_fired_late += u64::from(late_fire > 0);
                         let mut late = false;
                         if let Some(j) = judged_at {

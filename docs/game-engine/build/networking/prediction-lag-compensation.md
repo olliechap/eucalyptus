@@ -3390,7 +3390,10 @@ reviewer's ruling.
   loss. The run counts frames, each once, from the judging frame up to the arrival, on which a
   datagram to that client was dropped, and stops at the first that got through (a later drop
   delayed nothing). The late fire is the server's judging tick (`FireOutcome::tick`, the fire
-  tick for hitscan) less the shot's predicted tick. Unexplained confirms are judged at 0;
+  tick for hitscan) less the shot's predicted tick, counted only when the server ran that client
+  on a synthesised frame from the predicted tick up to the judging (its input frame was lost);
+  a late fire for any other cause counts nothing (review S1). Only hitscan is judged this way;
+  an arsenal with projectiles must keep flight time out of the late fire. Unexplained confirms are judged at 0;
   explained ones are reported (`over_hard_explained`). The 99% share is unchanged.
 - **The return leg, judged.** Every confirm with a judging frame must take at most
   `confirm_leg_bound` (the link's one-way latency and jitter in ticks, rounded up, + 1: 5 at the
@@ -3809,6 +3812,11 @@ recurred without it.
 **Scope.** First the cause: downstream delay or a lead jump that put many clients' compared states
 outside their history at once. Then the fix, with NETC-28's A′ rule and its pins unchanged unless
 a reviewer agrees.
+
+**Recurrence (NETC-51's UDP run, 2026-11-25).** `ci-logs/p4m/netc51-soak-udp-7d6537e0.log` (UDP,
+10 minutes, seed 1, 1%; steal 1.3%, probe max 39.1 ms): clients 1 and 8 each snapped to 2 states
+older than their history after the warm-up, first at predicted ticks 8154 and 8153. Ruled a real
+recurrence, not host noise (`reviews/netc51-pr711-review.md`, re-review).
 
 **Done when.** The cause is shown from a run's own records; the `prediction` row is green in a
 session's first three valid 10-minute UDP runs at 1%; `cargo run -p xtask -- ci`.
