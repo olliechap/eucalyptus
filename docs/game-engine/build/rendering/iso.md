@@ -1472,25 +1472,129 @@ ISO-13 took those a frame of one layer can show; these two take the rest.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ISO-13, ISO-08, ISO-11, ISO-19 | todo |
+| P4 | L | ISO-13, ISO-08, ISO-11, ISO-19 | in_progress |
 
-**Scope.** An `IsoGpuFrame` that keeps, beside its top surface, the under layer of ISO-08 and
-the ground layer of ISO-19. The anchor goes into a target of its own (two `f32`s of bits, so
-`same_object` compares exactly), and the under layer is drawn by a second, peeling pass of the
-same instances that discards the top's own fragment and every fragment of the top's anchored
-object, so the nearest of the rest wins as the CPU's order-independent `insert` rule gives; the
-ground pass of ISO-13 writes the ground layer too. Then `reveal_anchors` (the Bayer dither on
-the mask's sight of each anchor, one layer falling through, then the ground), the anchor-aware
-`draw_explore_mask`, `cut_away` (inside the ellipse, nearer than the depth and higher than
-`above`, on the dither at `iso.cut_away_density`) and `xray` (the given primitives drawn into a
-scratch frame, coloured on the dither where the frame is nearer by more than the slack) as
-full-screen passes that choose between the layers. ISO-13's shadow receivers then mark every
-layer. Tests: per pixel against the CPU on ISO-08's, ISO-11's and ISO-19's scenes, within
-ISO-07a's and ISO-07d's tolerances, skipping without an adapter; a frame without layers draws
-as before. Watch the storage buffers per stage (the mask's cells are one).
+**Goal.** A game on the GPU path gets what the second and third rounds built on the CPU's layers:
+a house whose ground is unseen hides whole and the ground behind it shows, an unseen tree before
+an unseen shed falls through to ground, fog that takes anchored objects whole, roofs that thin
+round the player, and the player's silhouette through walls. Each matches the CPU reference per
+pixel within ISO-07a's and ISO-07d's tolerances, the CPU stays the reference and the fallback,
+and a frame without layers draws exactly what it drew before.
 
-**Spec.** The iso module spec's design and Implementation status; ISO-08, ISO-11, ISO-13 and
-ISO-19 above.
+**Read first.** The module spec's design ("One reference, two paths"); ISO-07a, ISO-07d,
+ISO-08, ISO-10, ISO-11, ISO-13 and ISO-19 above; on the CPU `frame.rs` (`insert`, `raster_band`,
+`Texel::same_object`), `ground.rs` (`draw_ground` with layers, `repaint_rows`), `layers.rs`
+(`reveal_anchors`, `cut_away`, `xray`, `unseen`), `bake.rs` (`draw_explore_mask`); on the GPU
+`gpu/mod.rs`, `gpu/iso.wgsl`, `gpu/ground.rs`, `gpu/chunks.rs` (its world-point mask pass);
+`euc_tilemap::ExploreMask` (`value_at` is the cell holding the point, no blend).
+
+**Change.** `euc_iso` only: `gpu/mod.rs` (layered frames, `read_layers`), `gpu/iso.wgsl` (the
+fragment body moves into a function the layered entries share; `fs` itself is unchanged in
+result), new `gpu/layered.wgsl` (the layered and peeling entries, appended to `iso.wgsl`),
+`gpu/instances.rs` (an object id in the instance's spare word, for layered frames only),
+`gpu/ground.rs` and `gpu/ground.wgsl` (the ground in a layered frame, its layer and repaint),
+new `gpu/layers.rs` and `gpu/layers.wgsl` (`IsoGpuLayerPasses`), new tests `gpu/layers_tests.rs`.
+No other crate, no setting, no new dependency, no edge in `layers.ron`.
+
+**API.**
+
+```rust
+pub const OBJECT_FORMAT: Format = Format::R32Uint;     // the object target of a layered frame
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IsoGpuLayers { pub under: bool, pub ground: bool }
+impl IsoGpuLayers { pub const ANCHORS: Self; pub const UNDER: Self; pub const ALL: Self; }
+impl IsoGpu {
+    pub fn layered_frame(&self, width: u32, height: u32, layers: IsoGpuLayers)
+        -> Result<IsoGpuFrame, RhiError>;
+    pub fn read_layers(&self, frame: &IsoGpuFrame) -> Result<IsoGpuTexels, RhiError>;
+}
+pub struct IsoGpuTexels { pub top: Vec<Texel>, pub under: Option<Vec<Texel>>, pub ground: Option<Vec<Texel>> }
+impl IsoGpuFrame { pub fn layers(&self) -> Option<IsoGpuLayers>; pub fn object(&self) -> Option<Texture>; }
+// IsoGpu::draw, draw_over_ground and repaint_animated fill and repaint every layer a frame keeps.
+
+pub struct IsoGpuLayerPasses { /* pipelines */ }
+impl IsoGpuLayerPasses {
+    pub fn new(device: &Device) -> Result<Self, RhiError>;
+    pub fn reveal_anchors(&self, frame: &mut IsoGpuFrame, proj: &IsoProjection,
+        mask: &ExploreMask) -> Result<(), RhiError>;
+    pub fn cut_away(&self, frame: &mut IsoGpuFrame, proj: &IsoProjection, cut: &CutAway)
+        -> Result<(), RhiError>;
+    pub fn draw_explore_mask(&self, frame: &mut IsoGpuFrame, proj: &IsoProjection,
+        mask: &ExploreMask, fog: Rgba8) -> Result<(), RhiError>;
+    pub fn xray(&self, gpu: &IsoGpu, frame: &mut IsoGpuFrame, proj: &IsoProjection,
+        draws: &[Draw<'_>], xray: &XRay) -> Result<(), RhiError>;
+}
+```
+
+**Steps.**
+1. Objects. A layered frame keeps an object target (`R32Uint`): 0 where nothing is drawn, the
+   ground pass's id, an anchor's index plus 1 for an anchored draw, and a bit-31 id per draw for
+   an unanchored one. Equal ids are `Texel::same_object` or the same draw, so one compare does
+   both. The frame keeps the anchor table it numbered by (anchors equal under `==`, as
+   `same_object` compares them), and `read_layers` maps ids back to `Texel::anchor`. The id rides
+   in the instance's spare fourth `side` word, set only for a layered frame, so a plain frame's
+   instance bytes are unchanged. A layered frame with neither layer (`ANCHORS`) is the GPU twin of
+   a plain CPU frame whose texels carry anchors.
+2. The under layer by peeling. After the top pass (the ISO-07a pipeline with the object as a
+   third target), a second draw of the same instances, and before them the ground, into the
+   under targets (colour, surface, object, depth) discards every fragment whose id equals the
+   top's at its pixel, so the nearest of the rest wins the depth test. That is the CPU's
+   `insert` rule, which is independent of order but for ties: the nearest surface that is not
+   the top's object. Colour, surface and object come to 28 bytes a sample, under WebGPU's
+   portable 32.
+3. The ground layer. `draw_over_ground` into a frame with the ground layer keeps the
+   `GroundPaints` it drew as a texture of the frame; that is the CPU's ground layer, which only
+   the ground pass writes. `repaint_animated` writes the top and under layers' animated pixels
+   under their own equal depth tests and uploads the repainted paints into the ground layer.
+4. Choosing between layers. `reveal_anchors` and `cut_away` copy the top's surface and object
+   and the under's surface aside, then run two full-screen passes that make the same choice per
+   pixel from the copies: one writes the top (colour, surface, object, and the depth under an
+   Always test, so later equal-depth repaints still land), the other empties the under texels
+   that fell (surface and depth). The rules are the CPU's, rule for rule: the anchor's seen value
+   against the world-fixed Bayer threshold (compared as integers, `32 v < 255 (2k + 1)`, which
+   never ties), one layer falling through then the ground; the ellipse, the density, the depth
+   and the height for the cut. The anchors' mask values are worked out on the CPU (`value_at`,
+   exact) into one storage buffer. A frame without an under layer reveals nothing, as on the CPU;
+   a plain frame's cut empties its pixels.
+5. The mask. `draw_explore_mask` fogs each drawn pixel whose anchor (in a layered frame) or
+   rebuilt world point the mask has not seen, from the mask's cells under the canvas between the
+   frame's depth range, uploaded as a texture as `GpuChunkCache::draw_explore_mask` does.
+6. X-ray. The given draws go into a scratch frame the layer passes keep for that size, and a
+   full-screen pass colours, on the dither, each pixel where the frame's surface is nearer than
+   theirs by more than the slack. Any frame, layered or not.
+7. Pipelines. The layered draw's four pipelines are built the first time a layered frame is
+   made, so a game that never asks for one compiles nothing new. Storage buffers per stage: the
+   reveal and mask passes read one (the anchors' values), every other pass none. D3D12's limit
+   is 16.
+8. Shadows. The layers are revealed and cut before shading, as the CPU's passes say, so only
+   the top's light target is shaded; ISO-13's shadow pass marks only the top. Marks on the under
+   and ground layers matter only for layers baked with their shadows, which is ISO-24's.
+
+**Tests.** `gpu/layers_tests.rs`, each skipping with a message when there is no adapter, every
+comparison against the CPU frame drawn with the same layers (texels: coverage, colour, paint,
+flags and anchor; depth within 1 mm; at most ISO-07a's 0.2% of pixels per layer, ISO-07d's 0.5%
+per pass): `anchored_layers_match_the_cpu_in_every_draw_order` (top and under of anchored and
+unanchored houses over a box ground, two draw orders, and the anchors-only frame);
+`layers_over_the_ground_pass_match_the_cpu` (top, under and ground layers, with animated ground
+repainted); `reveal_anchors_matches_the_cpu` (ISO-08's scenes: an unseen house falls through
+whole, a seen one stays, an unseen under texel fogs; and with the ground layer, ISO-19's tree
+before a shed falls to ground); `cut_away_matches_the_cpu_with_and_without_layers` (the
+defaults, density 1, a plain frame emptying, and falling to ground);
+`the_explore_mask_fogs_anchored_objects_whole_like_the_cpu` (layered and plain frames);
+`xray_matches_the_cpu` (a figure behind a wall, the scratch reused);
+`a_frame_without_layers_is_unchanged` (instance bytes as before and the texels as ISO-07a's).
+
+**Settings.** None new: `iso.cut_away_density` reaches the GPU through `CutAway`, as on the CPU.
+
+**Done when.** `cargo test -p euc_iso` passes here on lavapipe with the GPU tests run, every
+earlier GPU parity test unchanged; `cargo clippy -p euc_iso --all-targets -- -D warnings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The peeling rule's equality with `insert` (the draw-order test); the 32-byte
+colour budget of the layered passes; that a plain frame's pipelines, instances and results are
+unchanged. PSOs: `iso.wgsl`'s text changes (the body becomes a function), so `iso.gpu.prims`
+is rebuilt with the same result; new are `iso.gpu.prims.layered`, `iso.gpu.prims.under`,
+`iso.gpu.ground.layered`, `iso.gpu.ground.under` and the layer passes.
 
 ### ISO-24 Flutter, decals, baked ground and baked shadows in `GpuChunkCache`
 
