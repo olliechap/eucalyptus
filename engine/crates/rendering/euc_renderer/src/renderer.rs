@@ -19,8 +19,8 @@ use crate::feature::{
     ResourceUse, UseKind,
 };
 use crate::graph::{
-    AliasReport, CompileOptions, GraphTextureDesc, PassTimer, PendingPassTimings, RenderGraph,
-    ResourcePool,
+    AliasReport, CompileOptions, GraphCache, GraphCacheStats, GraphTextureDesc, PassTimer,
+    PendingPassTimings, RenderGraph, ResourcePool,
 };
 use crate::math::Mat4;
 use crate::render_world::RenderWorld;
@@ -180,6 +180,8 @@ pub struct Renderer {
     gpu_frame: Option<GpuFrameTime>,
     /// Per-frame lists kept from frame to frame (REND-30).
     scratch: FrameScratch,
+    /// The last frame's compiled schedule, reused while the graph keeps its shape (REND-11).
+    graph_cache: GraphCache,
 }
 
 /// What [`Renderer::render`] fills every frame and keeps for the next, so a steady frame reuses
@@ -249,6 +251,7 @@ impl Renderer {
             last_report: FrameReport::default(),
             jobs: None,
             scratch: FrameScratch::default(),
+            graph_cache: GraphCache::new(),
         };
         renderer
             .scene
@@ -856,7 +859,7 @@ impl Renderer {
             validate: self.settings.validate_graph,
             transient_budget_bytes: self.settings.transient_heap_mb as u64 * 1024 * 1024,
         };
-        let compiled = graph.compile(&options)?;
+        let compiled = graph.compile_cached(&options, &mut self.graph_cache)?;
         self.last_graph = Some(compiled.to_json(self.frame));
         let mut report = FrameReport {
             frame: self.frame,
@@ -1019,6 +1022,11 @@ impl Renderer {
     ) -> Result<TextureData, RenderError> {
         self.render(&FrameInput { views, time })?;
         self.capture(capture)
+    }
+
+    /// What the renderer's topology cache has done (REND-11).
+    pub fn graph_cache_stats(&self) -> GraphCacheStats {
+        self.graph_cache.stats()
     }
 
     /// The last compiled graph as JSON: passes, resources, lifetimes, aliasing and barriers.

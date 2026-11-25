@@ -20,9 +20,10 @@
 //!   backend's command lists), measured at 171 a frame on lavapipe and traced call by call when
 //!   REND-30 was built. The RHI's follow-up (RHI-32) takes the limit to 0.
 //!
-//! The other zones are printed, not limited: the render graph's per-frame structure (passes,
-//! names, compile, the JSON dump) is REND-11's topology cache, and the backend's encoder, upload
-//! and submit are the RHI's. Run it optimised by hand with
+//! The other zones are printed, not limited: build and compile hold the render graph's
+//! per-frame structure (pass boxes, resource names, the dump's frame number; the schedule
+//! itself is reused from REND-11's topology cache, which every measured frame must hit), and the
+//! backend's encoder, upload and submit are the RHI's. Run it optimised by hand with
 //! `cargo test --release -p euc_renderer --test bench_frame_steady_state`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -225,4 +226,14 @@ fn main() {
         "no bind group is made once frames repeat"
     );
     assert_eq!(stats.transient, 0, "no group fell back to a transient one");
+    // REND-11: every measured frame reuses the warm-up's compiled schedule.
+    let graphs = r.graph_cache_stats();
+    println!(
+        "  graph cache: {} hits, {} misses",
+        graphs.hits, graphs.misses
+    );
+    assert!(
+        graphs.hits >= FRAMES as u64,
+        "every steady frame reuses its schedule"
+    );
 }
