@@ -34,6 +34,10 @@
   in its resolve submit.
 - The conformance suite (RHI-09, done): 425 tests in `tests/cts/` against the public API only,
   on the software driver.
+- Recording without allocating (RHI-32, review): attachment views kept per texture, checks on
+  borrowed descriptions, attachment lists on the stack, the encoder's lists and breadcrumbs
+  reused; what a steady frame's passes still allocate is `wgpu`'s own (33 in the renderer's
+  bench, from 171).
 - **Missing:** native backends, issued split barriers and aliasing, bindless heap, separate compute
   and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).
   Settings: 11 keys, 4 live.
@@ -1182,19 +1186,145 @@ the device is lost, and the marker is cleared on frame 1's fence.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | todo |
+| P4 | M | — | review |
 
-**Scope.** Filed by REND-30. A steady frame's pass executors still allocate about 130 times in
-release (171 in debug) inside `euc_rhi` and `wgpu`, all traced: `begin_render_pass` makes a
-texture view per attachment every pass (`make_view`) and collects its attachments into fresh
-`Vec`s; `set_vertex_buffer`, `set_index_buffer` and the draw checks clone `BufferDesc` and
-`TextureDesc` (each with a label `String`) to validate; breadcrumbs copy the pass label; the
-encoder's bound-pipeline list grows from empty each frame. Keep default views per texture, check
-against borrowed descriptions, and reuse the encoder's lists, so `euc_renderer`'s
-`bench_frame_steady_state` can hold its `euc.render.record` zone to 0. Gate: that bench with its
-`RECORD_LIMIT` at 0.
+**Goal.** Filed by REND-30. Recording a command list allocates nothing of the RHI's own once
+frames repeat: a pass on a target it drew into before makes no texture view, a check reads a
+resource's description where it is kept instead of copying it, a pass's attachment lists live
+on the stack, and the encoder's lists (breadcrumbs, tracked barrier states, readback writes)
+are reused from the last submitted list. What `wgpu` 30 allocates inside its own calls stays,
+and is listed with the reason it cannot go without changing `wgpu`. Gate: `euc_renderer`'s
+`bench_frame_steady_state` with `RECORD_LIMIT` at the new measured figure (171 before), and a
+test in `euc_rhi` that fails if the RHI allocates per command.
 
-**Spec.** [rhi.md](../../modules/rendering/rhi.md); renderer invariant 8.
+**Read first.** Module spec: "Command recording and threading", "Memory layout and hot path
+rules", invariant 6 ("Recording allocates nothing on the heap"), "Device loss" in the
+Implementation status (breadcrumbs). REND-30's and REND-11's **Built** paragraphs in the
+renderer build spec, and `euc_renderer/tests/bench_frame_steady_state.rs` (the zones it counts,
+`RECORD_LIMIT`). `src/command.rs` (`begin_render_pass`, `attachment_view`, `breadcrumb`,
+`set_pipeline`, `indirect_buffer`, `texture_barrier`, `check_buffer_range`, `finish`),
+`src/device.rs` (`make_view`, `buffer_desc`, `texture_desc`, `TextureEntry`, `submit_with`),
+`src/queue.rs` (`Timeline::submit_marked_reading`, the breadcrumb deque, `Queue::submit`),
+`src/lost.rs` (what a loss reads from the breadcrumbs). Module rule 3 on `unsafe`: none is
+needed or added.
+
+**Change.** `euc_rhi`: `src/command.rs` (the unboxed pass, stack attachment lists,
+`MAX_COLOR_ATTACHMENTS`, `EncoderScratch`, reused breadcrumbs, borrowed checks), `src/device.rs`
+(attachment views kept per texture, `with_buffer_desc`, `with_texture_desc`,
+`take_encoder_scratch`), `src/handle.rs` (`Pool::get_mut`), `src/queue.rs` (the breadcrumb ring
+over kept slots, the scratch pool), `src/pass_timer.rs` (its submit hands its scratch back),
+`tests/record_alloc.rs` (new, without libtest's harness), `euc_memory` as a dev-dependency.
+`euc_renderer`: `tests/bench_frame_steady_state.rs` (the limit and its comment). No public
+signature changes; no shader, pipeline or setting changes.
+
+**API.**
+
+```rust
+/// Most colour attachments a render pass takes: WebGPU's and every backend's limit. A pass
+/// with more is a validation error and is skipped.
+pub const MAX_COLOR_ATTACHMENTS: usize = 8;
+// Everything else is crate-private: `Device::attachment_view(texture, mip, layer)`,
+// `Device::with_buffer_desc` / `with_texture_desc(handle, |desc| ..)`,
+// `EncoderScratch` (taken by `CommandEncoder::new`, handed back by the submit),
+// `PassMark::copy_from`, `Pool::get_mut`.
+```
+
+**Steps.**
+1. Measure first: the bench's zones in debug and release, and a one-off trace of every
+   allocation inside `euc.render.record` with its backtrace (a counting allocator that
+   records stacks; not committed), so each allocation is named before it is removed.
+2. Attachment views: `TextureEntry` keeps the single-mip, single-layer views render passes made,
+   by (mip, layer), and drops them with the texture. `begin_render_pass` asks the device for the
+   kept view and makes one only the first time.
+3. Checks read descriptions in place (`with_buffer_desc`, `with_texture_desc`) and copy a label
+   only for an error message: indirect draws, barriers, attachment usage, buffer ranges, clears,
+   staging copies.
+4. `begin_render_pass` holds the views and `wgpu` attachments in arrays of
+   `MAX_COLOR_ATTACHMENTS`; a pass with more is logged and skipped. The open pass is held
+   unboxed. Pass timestamps are checked without a list.
+5. The encoder's lists live in an `EncoderScratch` the device keeps: breadcrumbs (a mark from an
+   earlier list is reused, name and pipeline list cleared, so its memory is kept), tracked
+   texture states, open splits and readback writes. A submit hands each list's scratch back,
+   emptied, with its readback buffers let go; at most 64 are kept.
+6. The timeline's breadcrumb ring keeps its 64 slots and copies each submit's marks over the
+   oldest slot's kept marks (`PassMark::copy_from`), so a submit no longer moves its list into
+   the ring and the encoder gets its marks back at once.
+7. Measure again; set `RECORD_LIMIT` to the figure and say in the bench what is left and why.
+
+**Tests.** `command::tests::attachment_views_are_kept_per_mip_and_layer` (five passes on three
+(mip, layer) pairs keep three views, each clear lands in its own mip and layer, the views go
+with the texture); `command::tests::reused_breadcrumbs_carry_only_their_own_pass` (a list after
+a submitted one has its own name and no stale pipelines, over the kept marks' memory);
+`command::tests::too_many_colour_attachments_skip_the_pass`;
+`queue::tests::the_breadcrumb_ring_reuses_its_slots_and_keeps_only_each_submits_passes` (past
+64 submits a narrow submit lands in a wide one's slot, and the loss snapshot shows exactly its
+passes); `tests/record_alloc.rs` (a frame of a compute pass and two render passes on a mip and a
+layer with depth, pipelines, groups, vertex and index buffers, direct, indirect and
+indirect-count draws: every steady frame allocates alike, barriers and breadcrumbs allocate
+nothing, and twice the commands add at most two allocations a pass, `wgpu`'s list growth; on the
+old encoder it fails, 489 allocations a frame against 38). The bench's limit.
+
+**Settings.** None.
+
+**Done when.** From `engine/`: `cargo test -p euc_rhi`, `cargo test -p euc_renderer --test
+bench_frame_steady_state` (and by hand with `--release`), `cargo run -p xtask -- ci`.
+
+**Review.** No view is made in a steady frame and none outlives its texture; a reused mark never
+reports another pass's name or pipelines; a device-lost report still names the right passes;
+nothing on the error paths changed what is reported.
+
+**Built (review).** Measured on lavapipe, `bench_frame_steady_state`, allocations a frame by
+zone. Debug: `record` 171 → 33, `execute` 304 → 144, whole frame 604..606 → 444..454. Release:
+`record` 131 → 33, `execute` 260 → 140, whole frame 452..454 → 332..342, and `Renderer::render`
+0.39 ms → 0.35 ms median. The release trace named every one of the 131: views made per
+attachment, 50 (`make_view` reaches `wgpu`'s `create_view` and an error scope each time);
+description copies, 26 (16 indirect-draw checks, 10 attachment checks); `begin_render_pass`'s two
+lists and the boxed pass, 12; breadcrumbs, 10 (a name per pass, a pipeline list per pass, the
+list's growth). All 98 are gone. Debug counted 40 more of the same calls because `wgpu-core`
+built with debug assertions captures a backtrace on each snatch-lock read (`LockTrace`), which
+`create_view` takes; those went with the views.
+
+What is left is `wgpu` 30's, 33 a frame for four render passes, the same in debug and release:
+for each render pass, the `wgpu` backend's attachment list (`collect` in
+`CoreCommandEncoder::begin_render_pass`), `wgpu-core`'s resolved attachment list (`Cow::Owned`
+in `command_encoder_begin_render_pass`), the label's copy (`BasePass::new`), and the boxed
+dispatch pass; then the growth of the pass's command list, new for every pass (the first
+`set_pipeline` and the next few vertex, index and draw commands), and at the pass's end its
+move into the encoder's command list and a spilled `SmallVec` for passes with more than one
+colour target. None can go from outside: `wgpu`'s pass API takes a descriptor and builds a new
+pass object with empty lists each time, and has no way to hand it kept ones. Only a change to
+`wgpu` (reusable pass encoders) or the native backends (RHI-10 on) can take them away. Passing
+no label would save the copy, one a pass, and lose pass names in GPU captures and `wgpu`'s
+messages; that is a person's call.
+
+Choices:
+- **Views kept on the texture, not in a cache of their own.** The view lives exactly as long as
+  the texture, needs no eviction, and a destroyed texture's views go with its entry when it is
+  freed after the GPU is done. A texture keeps at most one view per mip and layer it was drawn
+  into.
+- **Scratch handed back by the submit, not by the encoder.** A submitted list's breadcrumbs go
+  to the ring by copy, so the encoder's marks come back at the submit: a steady frame records
+  without allocating from its second frame, not after 64 submits fill the ring. The ring's own
+  slots keep their marks' memory and stop allocating once each has seen the widest submit. A
+  list dropped without submit takes its scratch with it.
+- **A fixed cap of eight colour attachments.** It is WebGPU's and `wgpu`'s limit, so no pass
+  that worked before is refused; above it the pass was already refused by `wgpu`, now by the
+  RHI with a clear message.
+- **The bench's limit is the figure, not headroom.** `RECORD_LIMIT` is 33: anything the RHI
+  starts allocating again fails it; a `wgpu` upgrade that moves it needs a new trace.
+
+Provisional on: REND-30 and REND-11 (review), whose bench this tightens.
+
+Still open:
+- `wgpu`'s per-pass allocations, above. The submit zone still allocates two short lists per
+  `Queue::submit` and `wgpu`'s own submit work; encoder creation allocates inside `wgpu`.
+- Pass labels: pass none to `wgpu` in shipping builds to save one allocation a pass (a person's
+  call).
+
+Person check:
+- No shader, pipeline or material changed: PSO and material hashes are unchanged.
+- New dev-dependency edge `euc_rhi` → `euc_memory` (layer 0), for `tests/record_alloc.rs` only.
+- The `eucalyptus` MCP board was not reachable; this paragraph is the record.
 
 ## Module rules for implementers
 
