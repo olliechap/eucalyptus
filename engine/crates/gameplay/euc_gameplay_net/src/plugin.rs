@@ -283,17 +283,20 @@ impl GameplayNetPlugin {
                     desc(crate::sight::FOLLOW_SIGHT_BLOCKERS),
                     crate::sight::follow_sight_blockers,
                 );
-                // The animation LOD viewer from the active camera, and predicted characters
-                // pinned at Full (ANIM-18). Only a client sets a viewer: a server evaluates
-                // every character at Full.
+                // Predicted characters pinned at Full, and named as the focus of the
+                // animation LOD viewer that `gameplay.camera` or the frame presenter writes
+                // from the camera (ANIM-18). Only a client opts in to a viewer: a server
+                // evaluates every character at Full, and an offline world sets none.
+                world.insert_resource(euc_gameplay::CameraLodViewer::new());
+                let mut pins = crate::anim_lod::LodPins::default();
                 world.add_system_before(
-                    euc_animation::EVALUATE,
+                    euc_gameplay::CAMERA,
                     SystemDesc {
-                        name: crate::anim_lod::ANIM_LOD_VIEWER,
-                        reads: &[TRANSFORM_ACCESS, GAMEPLAY_ACCESS],
-                        writes: &[euc_animation::ANIM_ACCESS],
+                        name: crate::anim_lod::ANIM_LOD_PIN,
+                        reads: &[],
+                        writes: &[GAMEPLAY_ACCESS, euc_animation::ANIM_ACCESS],
                     },
-                    crate::anim_lod::anim_lod_viewer,
+                    move |world: &mut World| pins.run(world),
                 );
             }
         }

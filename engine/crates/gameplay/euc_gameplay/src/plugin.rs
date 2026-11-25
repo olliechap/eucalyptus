@@ -110,7 +110,11 @@ impl GameplayPlugin {
                 crate::sight::sight_blockers,
             );
         }
-        world.add_system_before(SAVES, desc(CAMERA), camera);
+        // It writes the animation LOD viewer too, in a world that opts in (ANIM-18).
+        let mut viewer = crate::anim_lod::ViewerWriter::default();
+        world.add_system_before(SAVES, hook(CAMERA), move |world: &mut World| {
+            camera(world, &mut viewer)
+        });
         world.add_system_before(CAMERA, desc(CAMERA_SHAKE), crate::shake::start_shakes);
         world.add_system_with(desc(SAVES), saves);
         // After the tick's movement and physics, so the tick's graph reads the tick's movement
@@ -377,7 +381,7 @@ fn respawn(world: &mut World) {
 
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
-fn camera(world: &mut World) {
+fn camera(world: &mut World, viewer: &mut crate::anim_lod::ViewerWriter) {
     // With per-frame presentation the game runs the rigs in `present_cameras` instead.
     if world
         .resource::<CameraPresentation>()
@@ -396,6 +400,7 @@ fn camera(world: &mut World) {
     for e in sorted(world.entities_with::<CameraRig>()) {
         frame_rig(world, e, None, dt);
     }
+    viewer.write(world);
 }
 
 /// Moves the rig on `e` by `dt` seconds and writes its [`CameraView`]. `look` replaces the

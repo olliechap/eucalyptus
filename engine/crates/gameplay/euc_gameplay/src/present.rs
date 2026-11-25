@@ -15,8 +15,12 @@
 //! `ctx.frame.dt as f32` (it is an `f64`).
 //!
 //! Presentation is cosmetic. It reads the pawns, their aim rigs and the physics query snapshot,
-//! and writes only [`CameraRig`] and [`CameraView`](crate::camera::CameraView), which no
-//! simulation system reads; the tick's `PawnInput` keeps the view the tick used, so hit-scan and
+//! and writes only [`CameraRig`], [`CameraView`](crate::camera::CameraView) and, in a world
+//! that opts in with a [`CameraLodViewer`](crate::CameraLodViewer), animation's `AnimLodViewer`
+//! (ANIM-18). No simulation system reads the first two. The viewer changes only how often a
+//! character's graph runs, and only a networked client opts in, where the characters it can
+//! slow make no root motion and the predicted pawn is pinned at Full; under `Frame` it follows
+//! the frame rate, which is cosmetic for the same reason. The tick's `PawnInput` keeps the view the tick used, so hit-scan and
 //! movement never see the latched angles until input folds them into the next tick's frame.
 
 //!
@@ -265,6 +269,7 @@ pub fn present_cameras(world: &mut World, frame_dt: f32, latched: Option<(Entity
     let mut rigs = world.entities_with::<CameraRig>();
     rigs.sort_by_key(|e| e.to_bits());
     present_rigs(world, &rigs, frame_dt, latched);
+    crate::anim_lod::ViewerWriter::default().write(world);
 }
 
 /// [`present_cameras`] over `rigs`, every camera rig in entity order, after the mode check:
