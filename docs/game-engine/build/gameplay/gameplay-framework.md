@@ -2424,7 +2424,7 @@ match `euc_gameplay_topdown`'s.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-29, GAME-30 | todo |
+| P4m | S | GAME-29, GAME-30 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-29 and GAME-30 done ruling (`reviews/done-sweep/batch22-ruling-b.md` B6), from
 their Still open items.
@@ -2437,6 +2437,13 @@ their Still open items.
 next frame.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (camera).
+
+**Built (review).** Allocations: `PresentWatch` is inserted once and counted in place (`PresentWatch::count_tick`, what `gameplay.camera` does each tick under `Frame`), and `CameraClock` is advanced in place. A new `FramePresenter` keeps cached queries for the rigs and the controllers plus scratch lists, and does what `present_frame` does (`FramePresenter::present`, `FramePresenter::look_rig`); the plugin's `LateLatch` callback owns one. `present_frame`, `present_cameras` and `look_rig` keep their signatures for a client with its own frame loop. One more allocation was in the camera collision sweep and the aim probe: `SceneQuery::sweep` built a shared (reference-counted) sphere on every call. It now builds a sphere on the stack, the same ball, so results are unchanged; this is an `euc_physics` change. Settings: `ShakeSettingsFeed` is a lock-free handle (one atomic) that holds the shake settings published last. `FramePresentationPlugin::shake_settings` hands it out. Before each present the driver writes a changed value into `ShakeSettings`, in place after the first insert. Until something is published the driver leaves the resource alone, so a game that writes it keeps working. The feed takes the player's settings from `euc_client`'s new `Client::on_settings_applied(listener)`, which calls the listener with the player's values when it is added and after every `apply_settings` (at start and after each Settings-screen change): `client.on_settings_applied(move |get| feed.publish_from(get))`. Tests:
+- `present_record_alloc` (harness off, counting allocator): 600 presented frames over the traversal course allocate nothing. Each frame runs the tick's watch every fourth frame, the feed apply with six mid-run publishes, the look rig and the present. The frames did present.
+- `tests/frame_plugin.rs` `a_published_shake_setting_reaches_the_next_frame`: twin worlds under the plugin, one with a running shake. A published scale 0, and later reduced motion through `publish_from`, makes the next frame's view equal the unshaken twin's.
+- `euc_client` `tests/client.rs` `a_settings_listener_hears_every_apply`.
+
+Still open for a person: the client does not connect the feed by itself, because `euc_client` does not own the gameplay world. A game that installs the plugin adds the one-line listener once at start. `CameraRig` is cloned per frame in `frame_rig`, so a rig with running shakes copies its shake list each frame; the zero-allocation run has no running shake.
 
 ## Module rules for implementers
 

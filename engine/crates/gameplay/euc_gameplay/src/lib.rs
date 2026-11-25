@@ -105,8 +105,8 @@ pub use error::GameplayError;
 /// The shared stamina meter (GAME-51), the type `euc_gameplay_topdown` uses too.
 pub use euc_gameplay_stamina::{Stamina, StaminaParams};
 pub use frame_plugin::{
-    look_rig, present_frame, FramePresentationPlugin, PresentWatch, FRAME_PRESENTATION_PLUGIN,
-    PRESENT_ORDER,
+    look_rig, present_frame, FramePresentationPlugin, FramePresenter, PresentWatch,
+    FRAME_PRESENTATION_PLUGIN, PRESENT_ORDER,
 };
 pub use intent::{
     frame_from_intent, intent_from_actions, intent_from_frame, look_angles, IntentBindings,
@@ -146,7 +146,7 @@ pub use scenario::{
     run_scenario, validate_gameplay_assets, AssetFinding, Expect, Lane, Scenario, ScenarioReport,
     ScenarioStep,
 };
-pub use shake::{CameraClock, ShakeAt, ShakeTriggers};
+pub use shake::{CameraClock, ShakeAt, ShakeSettingsFeed, ShakeTriggers};
 pub use sight::{
     sight_blocked, sight_blockers_at, sight_tick, smoke_volume, smoke_volumes_at, SightBlocker,
     SightBlocking, SmokeShape, SmokeSpawn, SIGHT_BLOCKERS,

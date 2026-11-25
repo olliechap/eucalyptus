@@ -30,14 +30,16 @@
 
 use std::sync::{Arc, Mutex};
 
-use euc_ecs::{Entity, Resource, World};
+use euc_ecs::{Entity, QueryState, Resource, With, World};
 use euc_input::{InputRuntime, LatchedView, PlayerSlot};
 use euc_kernel::{App, EnginePlugin, FramePhase};
 
 use crate::camera::CameraRig;
 use crate::present::{
-    present_cameras, CameraPresentation, PresentationRecorder, RECORD_PRESENTATION_ORDER,
+    present_cameras, present_rigs, presents_frames, CameraPresentation, PresentationRecorder,
+    RECORD_PRESENTATION_ORDER,
 };
+use crate::shake::{apply_feed, ShakeSettingsFeed};
 use crate::{ControllerKind, PlayerController};
 
 /// The plugin's name in the app.
@@ -60,13 +62,23 @@ pub struct PresentWatch {
 
 impl Resource for PresentWatch {}
 
-/// Counts a tick with frame presentation on, and warns once after `tick_rate` of them with no
-/// present between. Returns whether this call logged the warning.
+impl PresentWatch {
+    /// Counts a tick with frame presentation on, and warns once after `tick_rate` of them with
+    /// no present between: what `gameplay.camera` does each tick on
+    /// [`CameraPresentation::Frame`]. Returns whether this call logged the warning. Inserts
+    /// the resource the first time and counts in place after, so a tick allocates nothing.
+    pub fn count_tick(world: &mut World, tick_rate: u32) -> bool {
+        count_tick_without_present(world, tick_rate)
+    }
+}
+
 pub(crate) fn count_tick_without_present(world: &mut World, tick_rate: u32) -> bool {
-    let mut watch = world
-        .resource::<PresentWatch>()
-        .copied()
-        .unwrap_or_default();
+    if world.resource::<PresentWatch>().is_none() {
+        world.insert_resource(PresentWatch::default());
+    }
+    let Some(watch) = world.resource_mut::<PresentWatch>() else {
+        return false;
+    };
     watch.ticks_without_present = watch.ticks_without_present.saturating_add(1);
     let warn = !watch.warned && watch.ticks_without_present >= tick_rate.max(1);
     if warn {
@@ -78,7 +90,6 @@ pub(crate) fn count_tick_without_present(world: &mut World, tick_rate: u32) -> b
              or call present_cameras each frame"
         );
     }
-    world.insert_resource(watch);
     warn
 }
 
@@ -91,18 +102,25 @@ pub(crate) fn note_present(world: &mut World) {
 
 /// The rig the look player sees through: the camera rig of the local human controller for
 /// `slot`. Local human controllers are taken in player id order, so slot 0 is the first.
-/// `None` when there is no such controller or it has no rig.
+/// `None` when there is no such controller or it has no rig. [`FramePresenter::look_rig`] is
+/// the same without allocating.
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
 pub fn look_rig(world: &World, slot: PlayerSlot) -> Option<Entity> {
     let mut local: Vec<(u64, Entity)> = world
         .entities_with::<PlayerController>()
         .into_iter()
-        .filter_map(|e| {
-            let controller = world.get::<PlayerController>(e)?;
-            (controller.kind == ControllerKind::LocalHuman).then_some((controller.player.0, e))
-        })
+        .filter_map(|e| local_human(world.get::<PlayerController>(e)?, e))
         .collect();
+    rig_of_slot(world, &mut local, slot)
+}
+
+fn local_human(controller: &PlayerController, e: Entity) -> Option<(u64, Entity)> {
+    (controller.kind == ControllerKind::LocalHuman).then_some((controller.player.0, e))
+}
+
+/// Sorts the local human controllers and picks `slot`'s rig.
+fn rig_of_slot(world: &World, local: &mut [(u64, Entity)], slot: PlayerSlot) -> Option<Entity> {
     local.sort_unstable_by_key(|(player, e)| (*player, e.to_bits()));
     let (_, controller) = *local.get(usize::from(slot.0))?;
     let rig = world
@@ -114,10 +132,10 @@ pub fn look_rig(world: &World, slot: PlayerSlot) -> Option<Entity> {
 
 /// One rendered frame of camera presentation: every rig moves by `frame_dt` seconds, and the
 /// look player's rig ([`look_rig`]) looks along `look`, the view input latched this frame
-/// (`LookLatch::player` and `LookLatch::latched`). This is what the plugin calls; a client
-/// with a frame loop of its own calls it once a frame, after input's late latch and before it
-/// extracts the frame. It does nothing in a world that is not on
-/// [`CameraPresentation::Frame`].
+/// (`LookLatch::player` and `LookLatch::latched`). A client with a frame loop of its own calls
+/// it once a frame, after input's late latch and before it extracts the frame; one that calls
+/// it every frame keeps a [`FramePresenter`], which does the same without allocating. It does
+/// nothing in a world that is not on [`CameraPresentation::Frame`].
 pub fn present_frame(world: &mut World, frame_dt: f32, look: Option<(PlayerSlot, LatchedView)>) {
     let latched = look.and_then(|(slot, view)| Some((look_rig(world, slot)?, view)));
     present_cameras(
@@ -127,6 +145,76 @@ pub fn present_frame(world: &mut World, frame_dt: f32, look: Option<(PlayerSlot,
     );
 }
 
+/// [`present_frame`] with cached queries and scratch lists, so a steady frame allocates nothing
+/// (GAME-52). What the plugin calls each frame; a client with a frame loop of its own keeps
+/// one per world.
+#[derive(Default)]
+pub struct FramePresenter {
+    rigs: Option<QueryState<Entity, With<CameraRig>>>,
+    controllers: Option<QueryState<(Entity, &'static PlayerController)>>,
+    found: Vec<Entity>,
+    local: Vec<(u64, Entity)>,
+    /// The shake feed's value last written into the world.
+    shake_seen: u64,
+}
+
+impl std::fmt::Debug for FramePresenter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FramePresenter").finish_non_exhaustive()
+    }
+}
+
+impl FramePresenter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// What [`look_rig`] returns, from the cached query.
+    pub fn look_rig(&mut self, world: &World, slot: PlayerSlot) -> Option<Entity> {
+        let controllers = self
+            .controllers
+            .get_or_insert_with(|| QueryState::new(world));
+        self.local.clear();
+        self.local.extend(
+            controllers
+                .iter(world)
+                .filter_map(|(e, controller)| local_human(controller, e)),
+        );
+        rig_of_slot(world, &mut self.local, slot)
+    }
+
+    /// What [`present_frame`] does.
+    pub fn present(
+        &mut self,
+        world: &mut World,
+        frame_dt: f32,
+        look: Option<(PlayerSlot, LatchedView)>,
+    ) {
+        if !presents_frames(world) {
+            return;
+        }
+        let latched = look.and_then(|(slot, view)| Some((self.look_rig(world, slot)?, view)));
+        let rigs = self.rigs.get_or_insert_with(|| QueryState::new(world));
+        self.found.clear();
+        self.found.extend(rigs.iter(world));
+        self.found.sort_unstable_by_key(|e| e.to_bits());
+        present_rigs(
+            world,
+            &self.found,
+            frame_dt,
+            latched.as_ref().map(|(rig, view)| (*rig, view)),
+        );
+    }
+
+    /// Writes `feed`'s settings into the world's [`ShakeSettings`](crate::camera::ShakeSettings)
+    /// when they changed since the last call; before anything is published it leaves the
+    /// resource alone. The plugin calls it before each present, so a published change is drawn
+    /// on the next frame.
+    pub fn apply_shake_settings(&mut self, world: &mut World, feed: &ShakeSettingsFeed) {
+        apply_feed(world, feed, &mut self.shake_seen);
+    }
+}
+
 /// Frame presentation under the kernel's frame loop, for a windowed client's world. See the
 /// module docs. A server never installs it.
 pub struct FramePresentationPlugin {
@@ -134,11 +222,27 @@ pub struct FramePresentationPlugin {
     /// The input runtime whose late-latched look the local player's camera follows. Without
     /// one every rig looks along its pawn's tick view.
     pub input: Option<Arc<Mutex<InputRuntime>>>,
+    /// The player's shake settings: the driver writes what is published here into the world's
+    /// `ShakeSettings` before the next frame presents (GAME-52). Hand a clone to whatever
+    /// applies the player's settings, as [`FramePresentationPlugin::shake_settings`] says.
+    pub shake_settings: ShakeSettingsFeed,
 }
 
 impl FramePresentationPlugin {
     pub fn new(world: Arc<Mutex<World>>, input: Option<Arc<Mutex<InputRuntime>>>) -> Self {
-        Self { world, input }
+        Self {
+            world,
+            input,
+            shake_settings: ShakeSettingsFeed::new(),
+        }
+    }
+
+    /// The feed the driver reads the player's shake settings from. A windowed client publishes
+    /// into it on every settings apply, once at start and after each change, with
+    /// `client.on_settings_applied(move |get| feed.publish_from(get))`; a game that applies
+    /// settings itself calls [`ShakeSettingsFeed::publish_resolved`].
+    pub fn shake_settings(&self) -> ShakeSettingsFeed {
+        self.shake_settings.clone()
     }
 }
 
@@ -173,6 +277,8 @@ impl EnginePlugin for FramePresentationPlugin {
         );
         let world = Arc::clone(&self.world);
         let input = self.input.clone();
+        let feed = self.shake_settings.clone();
+        let mut presenter = FramePresenter::new();
         app.frame_loop_mut().add_phase_callback(
             FramePhase::LateLatch,
             PRESENT_ORDER,
@@ -185,7 +291,8 @@ impl EnginePlugin for FramePresentationPlugin {
                     Some((look.player, look.latched()))
                 });
                 if let Ok(mut world) = world.lock() {
-                    present_frame(&mut world, ctx.frame.dt as f32, look);
+                    presenter.apply_shake_settings(&mut world, &feed);
+                    presenter.present(&mut world, ctx.frame.dt as f32, look);
                 }
             },
         );
