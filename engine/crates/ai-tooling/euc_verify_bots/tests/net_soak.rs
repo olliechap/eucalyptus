@@ -20,8 +20,8 @@
 //!   dropped release is a phantom, listed as such (NETC-39's).
 
 use euc_verify_bots::net_soak::{
-    judge, project_root, run, Fault, ScriptedDrop, SoakBudgets, SoakConfig, SoakReport, Spike,
-    ENGINE_VALIDATORS, SCENE,
+    judge, project_root, run, DownDrop, Fault, LateConfirm, ScriptedDrop, SoakBudgets, SoakConfig,
+    SoakReport, Spike, ENGINE_VALIDATORS, SCENE,
 };
 
 /// Simulated seconds of the short form (reviews/mcp10-ver05-plan-review.md, C5: 30 s when one
@@ -134,7 +134,19 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
     assert!(k.in_limit as f64 >= k.samples as f64 * 0.99, "{k:?}");
     // A confirm a tick over the hard limit fails, and so does a missing one.
     let message = fails_on(&first, "hit_confirms", |r| r.confirm_ticks.over_hard = 1);
-    assert!(message.contains("more than a tick"), "{message}");
+    assert!(message.contains("over the hard limit"), "{message}");
+    // NETC-51: a confirm whose leg, less its lost run, passes the bound fails too, and every
+    // confirm of this run is within it.
+    let k = &first.confirm_ticks;
+    assert_eq!((k.residual_over, k.unjudged), (0, 0), "{k:?}");
+    assert!(
+        k.residual_max <= k.residual_bound && k.residual_bound == 5,
+        "{k:?}"
+    );
+    let message = fails_on(&first, "hit_confirms", |r| {
+        r.confirm_ticks.residual_over = 1
+    });
+    assert!(message.contains("less the snapshots lost"), "{message}");
     let message = fails_on(&first, "hit_confirms", |r| r.confirm_ticks.missing = 1);
     assert!(message.contains("never confirmed"), "{message}");
     let message = fails_on(&first, "hit_confirms", |r| r.confirm_ticks.overflowed = 1);
@@ -491,4 +503,110 @@ fn a_single_dropped_message_costs_no_verdict_with_late_claims() {
         other.summary()
     );
     assert_eq!(other.shots, other.heard, "{}", other.summary());
+}
+
+/// The confirm for shot `sequence` in client `client`'s log.
+fn logged(report: &SoakReport, client: usize, sequence: u32) -> LateConfirm {
+    report.clients[client]
+        .confirm_log
+        .iter()
+        .find(|c| c.sequence == sequence)
+        .cloned()
+        .unwrap_or_else(|| panic!("shot {sequence} of client {client} is not in the log"))
+}
+
+/// NETC-51 (M4): scripted downstream drops at 0% loss and no jitter. Losing the snapshot of the
+/// judging frame and the next delays the confirm two frames, counted as a run of 2; losing one
+/// after a carrier got through delays nothing and counts nothing.
+#[test]
+fn lost_snapshots_delay_a_confirm_only_from_the_judging_frame() {
+    let mut config = SoakConfig::gate(2, 20, 1);
+    config.loss_pct = 0.0;
+    config.jitter_ms = 0.0;
+    let base = run(&config, &budgets());
+    // A confirm well into the run, after the warm-up.
+    let shot = base.clients[0].confirm_log[20].clone();
+    let judged = shot.judged.expect("the judging was seen");
+    assert_eq!((shot.lost_run, shot.late_fire), (0, 0), "{shot:?}");
+    let leg = shot.arrived - judged;
+    assert!(leg <= 5, "{shot:?}");
+
+    config.down_drops = vec![
+        DownDrop {
+            client: 0,
+            frame: judged,
+        },
+        DownDrop {
+            client: 0,
+            frame: judged + 1,
+        },
+    ];
+    let two = run(&config, &budgets());
+    let late = logged(&two, 0, shot.sequence);
+    assert_eq!(late.judged, Some(judged), "{late:?}");
+    assert_eq!(late.lost_run, 2, "{late:?}");
+    assert_eq!(late.arrived - judged, leg + 2, "{late:?}");
+    let k = &two.confirm_ticks;
+    assert_eq!((k.over_hard, k.residual_over), (0, 0), "{k:?}");
+    assert_eq!(k.after_drops, 1, "{k:?}");
+    if late.arrived - late.fired > late.limit + 1 {
+        assert_eq!(k.over_hard_explained, 1, "{k:?}");
+    }
+    assert!(two.passed, "{}", two.summary());
+
+    // A snapshot after the judging frame's got through: no delay, no run.
+    config.down_drops = vec![DownDrop {
+        client: 0,
+        frame: judged + 1,
+    }];
+    let after = run(&config, &budgets());
+    let on_time = logged(&after, 0, shot.sequence);
+    assert_eq!(
+        (on_time.lost_run, on_time.arrived),
+        (0, shot.arrived),
+        "{on_time:?}"
+    );
+    assert_eq!(after.confirm_ticks.after_drops, 0);
+}
+
+/// NETC-51 (M2, M4): a shot whose input frame is lost upstream where the margin is 0 is fired a
+/// tick late (NETC-25's scripted drops, as in `a_single_dropped_message_costs_no_verdict_with_late_claims`:
+/// 3540 is that shot), and that tick counts as loss: with its judging snapshot lost too, it is
+/// a tick later still and explained.
+#[test]
+fn a_late_fire_counts_as_loss() {
+    let mut config = SoakConfig::gate(2, 85, 1);
+    config.loss_pct = 0.0;
+    config.jitter_ms = 0.0;
+    config.drops = [2305, 3540, 4110, 4752]
+        .map(|script_tick| ScriptedDrop {
+            client: 0,
+            script_tick,
+        })
+        .to_vec();
+    let base = run(&config, &budgets());
+    let fired_late: Vec<&LateConfirm> = base.clients[0]
+        .confirm_log
+        .iter()
+        .filter(|c| c.late_fire > 0)
+        .collect();
+    assert_eq!(fired_late.len(), 1, "{fired_late:?}");
+    let shot = fired_late[0].clone();
+    assert_eq!((shot.late_fire, shot.lost_run), (1, 0), "{shot:?}");
+    assert_eq!(base.clients[1].confirms_fired_late, 0);
+
+    let judged = shot.judged.expect("the judging was seen");
+    config.down_drops = vec![DownDrop {
+        client: 0,
+        frame: judged,
+    }];
+    let both = run(&config, &budgets());
+    let late = logged(&both, 0, shot.sequence);
+    assert_eq!((late.late_fire, late.lost_run), (1, 1), "{late:?}");
+    assert_eq!(late.arrived, shot.arrived + 1, "{late:?}");
+    let k = &both.confirm_ticks;
+    assert_eq!((k.over_hard, k.residual_over), (0, 0), "{k:?}");
+    if late.arrived - late.fired > late.limit + 1 {
+        assert_eq!(k.over_hard_explained, 1, "{k:?}");
+    }
 }
