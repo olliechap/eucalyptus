@@ -115,7 +115,9 @@
     // seeds; any panic or allocation over 64 MiB fails with the seed and case. `cargo test` runs
     // the same importers at a small size. Measured on 2026-10-24: the test body takes 5.5 s on four
     // cores (about 30 s with a warm release build), well inside timeout_s. engine/ci/nightly.ron
-    // runs it with the other Nightly gates.
+    // runs it with the other Nightly gates. APIPE-33 (reviews/done-sweep/batch15-ruling-b.md B1.4,
+    // signed in advance by the qa-lead): the release build keeps overflow checks on, so an
+    // arithmetic overflow in an importer fails the run instead of wrapping.
     (
         id: "gate.import_robustness",
         kind: Fuzz,
@@ -124,7 +126,7 @@
         owner: "qa-lead",
         timeout_s: 3600,
         flake_policy: (retries: Some(0)),
-        run: Cargo(["test", "--release", "-p", "euc_asset_pipeline", "--test", "robustness", "--", "--ignored"]),
+        run: Cargo(["test", "--release", "--config", "profile.release.overflow-checks=true", "-p", "euc_asset_pipeline", "--test", "robustness", "--", "--ignored"]),
     ),
     // Added in VER-05, approved in the delegated qa-lead review (2026-11-13,
     // reviews/mcp10-ver05-plan-review.md). The deterministic 16-client net soak (P3b): a server
