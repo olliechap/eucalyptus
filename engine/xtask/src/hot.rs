@@ -114,7 +114,7 @@ pub fn hot_build(root: &Path, args: Vec<String>) -> Result<HotBuildReport, Strin
         env: Vec::new(),
     };
     let settings = BuildSettings::load(&root.join(".."));
-    let host = crate::build::host();
+    let host = crate::build::host(root);
     if settings.sccache && host.sccache_installed {
         plan.env.push(("RUSTC_WRAPPER".into(), "sccache".into()));
     }

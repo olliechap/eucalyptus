@@ -1398,6 +1398,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 - a peer edge across two layers is refused by the layer map and the layer check alike (BUILD-25, review).
 - `xtask check-deps`' content check refuses game content by its shapes, with no titles: a non-`euc_` crate under `engine/crates`, game folders and `game.ron`, content `engine/content/manifest.ron` does not list with its origin, and binary assets outside the content folders that `engine/asset-allowlist.ron` does not allow (BUILD-26, review).
 - `xtask ci` tests the debug-sensitive crates with the profiles' own debug info in a target directory it deletes afterwards, and its report names the main run's debug setting (BUILD-20, review).
+- shipping profiles remap the build machine's home, rustup, Cargo, workspace and target folders for rustc (`--remap-path-prefix`) and C build scripts (`-ffile-prefix-map`) (PKG-15, review).
 
 **To do**
 - **P1 debt:** the layer map checked against `cargo metadata`; the editor, console and cook-worker profiles; the build-time baseline; the schema, cvar and bindgen tools the codegen driver runs; advisories and `cargo-vet`; forge hook; agent surface.
@@ -1422,7 +1423,8 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 - `euc-package package --target linux-server`: the dedicated server's OCI image layout and `images/server.json` with blake3 and sha256 digests, user 65532, the binary as entrypoint, the UDP port, a feature proof from the build's closure, and a static binary required unless `package.server_base_image` names a base (PKG-03, done).
 - Playtest archives with cooked content were built by `playtest.yml`, run by hand; the workflow moved out with the games.
 - A link to a folder inside a packed folder is refused by name, and notices read a dependency's licence file only from its own folder (PKG-22, review).
-- A server image refuses any test-only feature (`test-faults`, `test-net`, `test-hooks`, the crash gate, the test scene and the ECS fixtures) on any crate, by name, and its feature proof records `test_only: false` (PKG-18, review).
+- A server image refuses every `test-*` feature and the ECS fixtures on any crate, by name, and its feature proof records `test_only: false`; `xtask check-test-hooks` uses the same rule (PKG-18, review).
+- A shipping executable holding the build machine's home, rustup, Cargo or workspace folder, or any Cargo source folder, is refused at pack time, naming it (PKG-15, review).
 
 **To do**
 - **P2:** the first-launch hitch gate on the reference GPU; a warm-up that lasts past the first launch (needs RHI's on-disk cache); signature check during warm-up; loading-screen progress; Epic adapter.

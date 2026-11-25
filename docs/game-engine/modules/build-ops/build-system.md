@@ -56,6 +56,8 @@
 
 **Done (debug-sensitive crates tested with debug info on, BUILD-20, review).** `xtask ci`'s `test with debug info` step (`xtask debug-test`) runs `cargo test` for `euc_package`, `euc_diagnostics`, `euc_platform`, `euc_telemetry` and `euc_anticheat_integrity` with no `CARGO_PROFILE_*` override, in `<target>/ci-debug`, which it deletes on success and on failure. The ci report's `debug` line states the main run's setting (`debug: CARGO_PROFILE_DEV_DEBUG=<v> CARGO_PROFILE_TEST_DEBUG=<v>`, or `debug: profile defaults`).
 
+**Done (shipping builds remap the machine's folders, PKG-15, review).** A shipping profile's plan remaps the home, rustup, Cargo, workspace and set target folders, least specific first. rustc gets `--remap-path-prefix` in `CARGO_ENCODED_RUSTFLAGS`. C and C++ build scripts get `-ffile-prefix-map` in `CFLAGS` and `CXXFLAGS` (`CC_SHELL_ESCAPED_FLAGS=1`; not for MSVC targets). `xtask build` reads the folders from the environment (`BuildHost::paths`). Packaging refuses a binary that still holds one.
+
 **Still to do.** The RON layer map checked against `cargo metadata`, the editor, console and cook-worker profiles, a remote sccache, the codegen tools the driver execs, the hot-build benchmark, cook and verify steps, `cargo-vet`, warm snapshots, the forge hook and the agent surface. Remote execution is v2.
 
 ## Purpose and scope

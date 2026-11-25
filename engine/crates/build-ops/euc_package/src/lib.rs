@@ -31,6 +31,8 @@ pub mod codesign;
 #[cfg(feature = "tools")]
 pub mod elf;
 #[cfg(feature = "tools")]
+pub mod machine_paths;
+#[cfg(feature = "tools")]
 pub mod notices;
 #[cfg(feature = "tools")]
 pub mod pack;
@@ -38,7 +40,6 @@ pub mod pack;
 pub mod plan;
 #[cfg(feature = "prewarm")]
 pub mod prewarm;
-#[cfg(feature = "tools")]
 pub mod server_image;
 #[cfg(feature = "tools")]
 pub mod settings;

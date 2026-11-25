@@ -397,13 +397,19 @@ pub fn check_stripped(stripped: &[u8], id: Option<&ModuleId>) -> Result<(), Pack
 
 /// Makes an executable ready for an image under `policy`. `elf` says whether the target's
 /// binaries are ELF files, the only kind whose symbols this reads; for any other target the
-/// binary is copied and a shipping pack records that its symbols are not supported.
+/// binary is copied and a shipping pack records that its symbols are not supported. A shipping
+/// binary is refused first if it holds one of `machine`'s folders (PKG-15).
 pub fn prepare_executable(
     binary: &[u8],
     elf: bool,
     shipping: bool,
     policy: &SymbolsPolicy,
+    machine: &crate::machine_paths::MachinePaths,
 ) -> Result<PreparedExecutable, PackageError> {
+    // PKG-15: no build-machine path ships, whatever the target.
+    if shipping {
+        crate::machine_paths::check_no_machine_paths(binary, machine)?;
+    }
     if !elf {
         return Ok(PreparedExecutable {
             bytes: binary.to_vec(),

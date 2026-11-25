@@ -9,11 +9,11 @@
 //! wall times to `target/build-times/<profile>.json`; a person copies them into
 //! `verify/baselines` when the reference machine runs it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use euc_build::{BuildHost, BuildProfile, BuildSettings, CargoPlan};
+use euc_build::{BuildHost, BuildPaths, BuildProfile, BuildSettings, CargoPlan};
 
 use crate::server;
 
@@ -49,8 +49,8 @@ impl BuildArgs {
     }
 }
 
-/// The machine this runs on.
-pub fn host() -> BuildHost {
+/// The machine this runs on, building the workspace at `root`.
+pub fn host(root: &Path) -> BuildHost {
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
@@ -61,6 +61,27 @@ pub fn host() -> BuildHost {
             .arg("--version")
             .output()
             .is_ok_and(|out| out.status.success()),
+        paths: build_paths(root),
+    }
+}
+
+/// This machine's folders a shipping build remaps (PKG-15), as the environment gives them:
+/// Cargo hands rustc a dependency's path under `CARGO_HOME` as set. The workspace is resolved,
+/// since xtask names it through `xtask/..`, and so is a `CARGO_TARGET_DIR` outside it.
+fn build_paths(root: &Path) -> BuildPaths {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let home = var("HOME").or_else(|| var("USERPROFILE"));
+    BuildPaths {
+        rustup_home: var("RUSTUP_HOME").or_else(|| home.as_ref().map(|h| h.join(".rustup"))),
+        cargo_home: var("CARGO_HOME").or_else(|| home.as_ref().map(|h| h.join(".cargo"))),
+        workspace: Some(std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())),
+        // Only when it is set: by default it is inside the workspace.
+        target_dir: var("CARGO_TARGET_DIR").map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir)),
+        home,
     }
 }
 
@@ -92,7 +113,7 @@ pub fn plan(root: &Path, args: &BuildArgs) -> Result<(BuildProfile, CargoPlan), 
             &feature_tree(root, &profile, packages)?,
         )?;
     }
-    let plan = profile.plan(&args.packages, &BuildSettings::load(root), &host());
+    let plan = profile.plan(&args.packages, &BuildSettings::load(root), &host(root));
     Ok((profile, plan))
 }
 
@@ -151,7 +172,12 @@ fn run(root: &Path, plan: &CargoPlan) -> Result<f64, String> {
 }
 
 fn shown(plan: &CargoPlan) -> String {
-    let env: Vec<String> = plan.env.iter().map(|(k, v)| format!("{k}={v} ")).collect();
+    // Encoded flags are separated by 0x1f, shown as spaces.
+    let env: Vec<String> = plan
+        .env
+        .iter()
+        .map(|(k, v)| format!("{k}={} ", v.replace('\x1f', " ")))
+        .collect();
     format!("{}cargo {}", env.concat(), plan.args.join(" "))
 }
 
@@ -184,7 +210,7 @@ pub fn build(root: &Path, args: &BuildArgs) -> Result<(), String> {
     let out = root.join("target/build-times");
     std::fs::create_dir_all(&out).map_err(|err| format!("{}: {err}", out.display()))?;
     let file = out.join(format!("{}.json", profile.name));
-    let host = host();
+    let host = host(root);
     let json = serde_json::json!({
         "profile": profile.name,
         "command": shown(&plan),

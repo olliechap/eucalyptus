@@ -340,7 +340,7 @@ and a dev build reports `dev` and its GNU id. A person may revisit the direction
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | TELE-06 | todo |
+| P4m | M | TELE-06 | review |
 
 Filed from reviews/onln16-pr428-review.md (TELE-06 ride-along and Follow-ups). A binary
 stripped by `strip` still holds absolute build-machine paths in `.rodata`: the panic and
@@ -358,6 +358,23 @@ without the remap is refused by the check; a test packs a fixture and searches i
 the build machine's home and workspace paths.
 
 **Done when.** `cargo test -p euc_package -p euc_build`; `cargo run -p xtask -- ci`.
+
+**Built (review).** Built with the additions in `reviews/p4m-b6a-plan-ruling.md` (PKG-15): C code and the target folder.
+
+- **The remap.** A shipping profile's plan (`BuildProfile::plan`) remaps the build machine's folders from `BuildHost::paths` (`euc_build::BuildPaths`). Least specific first, since the last match wins: home → `/home`, `RUSTUP_HOME` → `/rustup`, `CARGO_HOME` → `/cargo`, the workspace → `/build`, and a `CARGO_TARGET_DIR` that is set → `/target`.
+  - rustc gets them as `--remap-path-prefix`, in `CARGO_ENCODED_RUSTFLAGS` after the profile's own flags. Cargo's `trim-paths` is not stable on 1.99.
+  - C and C++ build scripts get them as `-ffile-prefix-map` in `CFLAGS` and `CXXFLAGS`, shell-quoted with `CC_SHELL_ESCAPED_FLAGS=1`, which `cc` and the `cmake` crate read (libopus, SDL3, zstd, ring). MSVC has no prefix map, so an `-msvc` target gets none, and the pack check catches what remains.
+  - `xtask build` fills the paths from `HOME` (or `USERPROFILE`), `RUSTUP_HOME`, `CARGO_HOME`, the resolved workspace and `CARGO_TARGET_DIR`. A dev profile is unchanged, and the golden arguments are unchanged.
+- **The pack check.** `euc_package::machine_paths::check_no_machine_paths` runs in `prepare_executable` on every shipping executable, before symbols and stripping, for both the desktop pack and the server image. It refuses a binary holding this machine's home, rustup or Cargo folder, or the workspace the binary was built in (the folder above its `target` folder), each followed by a separator. It also refuses a Cargo `registry/src` or `git/checkouts` folder under any `.cargo`. The error names the first one in the file, with its byte offset and the string.
+
+Tests:
+- `euc_build`:
+  - `a_shipping_build_remaps_the_build_machines_folders` (order, encoding, C flags, MSVC, dev and root left alone).
+  - `tests/remap.rs`: a Rust fixture and a C fixture (`__FILE__`) built with the plan's flags name no folder, and without them they do.
+- `euc_package`:
+  - `machine_paths::tests` (first path named, any machine's Cargo source folder, separator, root left out).
+  - `tests/symbols.rs` `a_shipped_binary_names_no_build_machine_folder`: an unremapped fixture in `<ws>/target/release` is refused naming the workspace; a remapped one packs, and the shipped bytes hold neither the workspace nor `HOME` and `CARGO_HOME`.
+- The `cc` crate passing `CFLAGS` through a build script was checked by hand on a fixture crate with an absolute source path. Without the flags the binary held the path; with them it held `/build/src/w.c`.
 
 ### PKG-16 A static key copier for the fleet's init step
 
@@ -428,10 +445,16 @@ is refused; the shipping closure packs.
 
 **Done when.** `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
 
-**Built (review).** `server_image::TEST_ONLY_FEATURES` lists `test-faults`, `test-net`, `test-hooks`, `test-crash-gate`, `test-scene`, `determinism-fixture` and `cross-build-fixture`. `prove_features` refuses any of them on any crate and names each `crate/feature`, after the client and tool crate check and the `editor` and `tools` check. `FeatureProof` gains `test_only` (always `false` in an image), and the image config gains the label `org.eucalyptus.test-only: "false"`. The session hosts' builds were already covered by `xtask check-test-hooks` (MCP-23, VER-14), which `xtask ci` runs. Tests in `tests/server_image.rs`:
-- `a_test_only_feature_on_any_crate_is_refused_and_named` covers every listed feature.
-- `a_closure_with_physics_test_faults_is_refused` and `a_closure_with_platform_test_net_is_refused` use real `build_closure` closures from `cargo tree`.
-- `the_shipping_closure_packs` checks `euc_gameplay_net` over normal edges.
+**Built (review).** Following `reviews/p4m-b6a-plan-ruling.md` (PKG-18), the rule is by name: `server_image::is_test_only_feature` is true for every feature whose name starts with `test-` (`test-faults`, `test-net`, `test-hooks`, `test-crash-gate`, `test-scene` and any added later) and for `euc_ecs`'s `determinism-fixture` and `cross-build-fixture`. `prove_features` refuses any such feature on any crate, naming each `crate/feature`. The check runs after the client and tool crate check and the `editor` and `tools` check. `FeatureProof` gains `test_only` (always `false` in an image), and the image config gains the label `org.eucalyptus.test-only: "false"`.
+
+`xtask check-test-hooks`, the session hosts' check (MCP-23, VER-14), already covered the four hosts and is a step of `xtask ci`. It moves to the same rule on any crate. One exception: a tools host may have a test-only feature that the same crate's own `tools` feature turns on. Today that is only `euc_renderer/test-scene`, which backs the `render_*` surface (REND-08). A server image refuses that case through `tools` itself.
+
+Tests:
+- `tests/server_image.rs`:
+  - `a_test_only_feature_on_any_crate_is_refused_and_named` covers every listed feature, a new `test-*` name, and two near misses.
+  - `a_closure_with_physics_test_faults_is_refused`, `a_closure_with_platform_test_crash_gate_is_refused` and `a_closure_with_platform_test_net_is_refused` use real `build_closure` closures from `cargo tree`.
+  - `the_shipping_closure_packs` covers `euc_gameplay_net` over normal edges.
+- `xtask` `soak::tests` covers the prefix, the fixtures on any crate, and the tools exception.
 
 ### PKG-19 A loading screen draws the PSO warm-up progress
 

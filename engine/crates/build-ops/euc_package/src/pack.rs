@@ -14,6 +14,7 @@ use euc_kernel::JobSystem;
 
 use crate::chunk::scan_file;
 use crate::codesign::{sign_image, CodeSignConfig, CodeSignOutcome};
+use crate::machine_paths::MachinePaths;
 use crate::manifest::{check_name, check_rel_path, MANIFEST_FORMAT};
 use crate::notices::{Notices, NOTICES_JSON_FILE, NOTICES_TEXT_FILE};
 use crate::settings::PackageSettings;
@@ -194,6 +195,7 @@ impl Packager {
             req.target.os() == PcOs::Linux,
             ships_symbols,
             &req.symbols,
+            &MachinePaths::of_this_machine(Some(&req.executable)),
         )?;
         drop(unstripped);
         write_in(image, &layout.executable, &prepared.bytes)?;

@@ -597,8 +597,14 @@ fn server_image(args: &Args, target: &str) -> Result<(), String> {
         .to_string();
     // A server image always ships: its symbols are published and it is stripped, or the
     // command says `--no-symbols` (TELE-06).
-    let prepared =
-        prepare_executable(&binary, true, true, &symbols).map_err(|err| err.to_string())?;
+    let prepared = prepare_executable(
+        &binary,
+        true,
+        true,
+        &symbols,
+        &euc_package::machine_paths::MachinePaths::of_this_machine(Some(&binary_path)),
+    )
+    .map_err(|err| err.to_string())?;
     let binary = prepared.bytes;
     let build_id = BuildId::from_digest(euc_package::Digest::of(&binary));
     match (&prepared.id, &symbols) {

@@ -3,7 +3,7 @@
 use euc_package::server_image::{
     build_closure, build_server_image, closure_from, elf_info, elf_linkage, prove_features,
     BaseImage, Linkage, LinkedCrate, ServerImageInput, ServerImageLayout, DESCRIPTOR_FILE,
-    DYNAMIC_REFUSAL, SERVER_USER, TEST_ONLY_FEATURES,
+    DYNAMIC_REFUSAL, SERVER_USER,
 };
 use euc_package::settings::{PackageSettings, SERVER_BASE_IMAGE_KEY};
 use euc_package::{Arch, BuildId, PlatformTarget};
@@ -465,7 +465,16 @@ const SERVER_TRIPLE: &str = "x86_64-unknown-linux-gnu";
 #[test]
 fn a_test_only_feature_on_any_crate_is_refused_and_named() {
     // PKG-18: `cargo build --all-targets` unifies dev-dependency features into the binary.
-    for feature in TEST_ONLY_FEATURES {
+    for feature in [
+        "test-faults",
+        "test-net",
+        "test-hooks",
+        "test-crash-gate",
+        "test-scene",
+        "test-anything-new",
+        "determinism-fixture",
+        "cross-build-fixture",
+    ] {
         let on = format!("euc_kernel/{feature}");
         let err = image(&elf(false, 0), &shared(), std::slice::from_ref(&on), None)
             .unwrap_err()
@@ -473,8 +482,9 @@ fn a_test_only_feature_on_any_crate_is_refused_and_named() {
         assert!(err.contains(&on), "{err}");
         assert!(err.contains("test-only"), "{err}");
     }
-    // A feature whose name only starts like one is not refused.
-    assert!(prove_features(&shared(), &["euc_kernel/test-friendly".into()]).is_ok());
+    // A feature that only contains the word is not refused.
+    assert!(prove_features(&shared(), &["euc_kernel/fastest-path".into()]).is_ok());
+    assert!(prove_features(&shared(), &["euc_kernel/tests".into()]).is_ok());
 }
 
 #[test]
@@ -488,6 +498,19 @@ fn a_closure_with_physics_test_faults_is_refused() {
     .unwrap();
     let err = prove_features(&crates, &features).unwrap_err().to_string();
     assert!(err.contains("euc_physics/test-faults"), "{err}");
+}
+
+#[test]
+fn a_closure_with_platform_test_crash_gate_is_refused() {
+    let (crates, features) = build_closure(
+        &engine_root(),
+        "euc_platform",
+        SERVER_TRIPLE,
+        &["test-crash-gate".into()],
+    )
+    .unwrap();
+    let err = prove_features(&crates, &features).unwrap_err().to_string();
+    assert!(err.contains("euc_platform/test-crash-gate"), "{err}");
 }
 
 #[test]
