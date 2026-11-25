@@ -497,7 +497,7 @@ fn probes_after_the_gate(log: &PacketLogDump) -> u32 {
     use euc_transport::wire::{PacketType, FLAG_ACK_VALID, FLAG_PROBE};
     let mut connected = None;
     let mut sampled = false;
-    let mut sent = std::collections::HashMap::new();
+    let mut sent = std::collections::BTreeMap::new();
     let mut probes = 0;
     for e in &log.entries {
         if e.kind == PacketType::Connected {

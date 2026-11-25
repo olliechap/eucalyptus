@@ -933,6 +933,12 @@ fn an_owner_slot_over_64_bytes_is_refused() {
 
 #[test]
 fn no_snapshot_before_the_hello_is_acked() {
+    // The scene needs the client's `Hello` to pass on the server before the server's resent
+    // one reaches the client. Since TRAN-31 the client acks `Connected` in its first packet, so
+    // the server's round trip is exact and its resend comes first; this test is about
+    // replication's gate, not that timing, so it runs with TRAN-24's handshake seed (the
+    // switch is per thread).
+    euc_transport::faults::set_connected_ack_off(true);
     let link = |lose_up: bool, lose_down: bool| {
         let side = |lose: bool| LinkModel {
             loss: if lose {
