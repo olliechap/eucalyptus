@@ -513,7 +513,9 @@ impl VfxWorld {
         }
 
         // Follow targets; stop orphans.
-        for index in 0..self.slots.len() {
+        let mut at = None;
+        while let Some(index) = self.next_live(at) {
+            at = Some(index);
             let Some((attachment, occluding)) = self.slots[index]
                 .live
                 .as_ref()

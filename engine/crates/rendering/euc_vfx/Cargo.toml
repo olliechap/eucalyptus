@@ -46,6 +46,8 @@ euc_animation = { workspace = true }
 euc_lighting = { workspace = true }
 # Counts allocations for the `sync_ecs` test (VFX-05).
 euc_memory = { workspace = true }
+# The reserved-slot benches (VFX-21).
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
