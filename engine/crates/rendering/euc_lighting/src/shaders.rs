@@ -85,6 +85,8 @@ const FLAG_LIGHTMAP_SHADOW: u32 = 16384u;
 // Pixels without a lightmap take static lights' shadows from the probes' shadow channels, as
 // `probe_lights` names them (LGT-23).
 const FLAG_PROBE_SHADOW: u32 = 32768u;
+// The view has reflection captures (LGT-17): `lighting_captures` lists them.
+const FLAG_CAPTURES: u32 = 65536u;
 
 // Light kinds (`dir_kind.w`) and area light flags (`color.w`), as `lights.rs` packs them.
 const KIND_SPOT: u32 = 1u;
@@ -512,8 +514,10 @@ fn ambient_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 
 "#;
 
-/// The sky and the probes in reflections, for the resolve and SSR. Shaders that include it
-/// also include [`AMBIENT_WGSL`] and define `sky_cube_at(d, lod)`, a read of the sky cubemap.
+/// The captures, the sky and the probes in reflections, for the resolve and SSR. Shaders that
+/// include it also include [`AMBIENT_WGSL`] and the renderer's `CAPTURE_WGSL`, declare
+/// `lighting_captures` (the view's `ReflectionCaptures`) and define `sky_cube_at(d, lod)`, a
+/// read of the sky cubemap, and `capture_at(d, slot, lod)`, a read of the capture array.
 pub const SPECULAR_AMBIENT_WGSL: &str = r#"
 // The sky in direction `d` for a GGX lobe of `roughness`: the sky cubemap's mip for that
 // roughness where one is set, else the sky's SH or hemispheres.
@@ -526,7 +530,7 @@ fn sky_specular(d: vec3<f32>, roughness: f32) -> vec3<f32> {
 
 // `ambient_radiance` for a reflection: the probes where they cover `p`, else the sky as
 // `sky_specular` gives it.
-fn ambient_specular(p: vec3<f32>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
+fn probe_specular(p: vec3<f32>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
     if ((lighting.counts.w & FLAG_PROBES) != 0u) {
         let sh = probe_sh(p);
         if (sh[0].w > 0.0) {
@@ -534,6 +538,37 @@ fn ambient_specular(p: vec3<f32>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
         }
     }
     return sky_specular(d, roughness);
+}
+
+// Reflected radiance along unit `d` from `p` for a GGX lobe of `roughness`: the view's
+// reflection captures in order (LGT-17), each adding its share of what the ones before it
+// left, then what remains from `probe_specular`. Without captures it is `probe_specular`.
+// The renderer's `CaptureBlock::specular` is the CPU twin of the blend.
+fn ambient_specular(p: vec3<f32>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
+    if ((lighting.counts.w & FLAG_CAPTURES) == 0u) {
+        return probe_specular(p, d, roughness);
+    }
+    var color = vec3<f32>(0.0);
+    var acc = 0.0;
+    let count = min(lighting_captures.counts.x, REFL_MAX_CAPTURES);
+    for (var i = 0u; i < count; i = i + 1u) {
+        if (acc >= REFL_ACCUMULATED) {
+            break;
+        }
+        let c = lighting_captures.captures[i];
+        let w = refl_capture_weight(c, p);
+        if (w > 0.0) {
+            let lod = clamp(roughness, 0.0, 1.0) * c.position.w;
+            let s = capture_at(refl_capture_dir(c, p, d), c.slot.x, lod);
+            let share = (1.0 - acc) * w;
+            color = color + s * share;
+            acc = acc + share;
+        }
+    }
+    if (acc < 1.0) {
+        color = color + (1.0 - acc) * probe_specular(p, d, roughness);
+    }
+    return color;
 }
 "#;
 
@@ -1247,9 +1282,16 @@ pub const SSR_WGSL: &str = r#"
 @group(2) @binding(2) var<uniform> pass_params: vec4<f32>;
 @group(2) @binding(3) var sky_cube: texture_cube<f32>;
 @group(2) @binding(4) var sky_cube_samp: sampler;
+// The view's reflection captures and the capture array (LGT-17).
+@group(2) @binding(5) var<uniform> lighting_captures: ReflectionCaptures;
+@group(2) @binding(6) var capture_cubes: texture_cube_array<f32>;
 
 fn sky_cube_at(d: vec3<f32>, lod: f32) -> vec3<f32> {
     return textureSampleLevel(sky_cube, sky_cube_samp, d, lod).rgb;
+}
+
+fn capture_at(d: vec3<f32>, slot: u32, lod: f32) -> vec3<f32> {
+    return textureSampleLevel(capture_cubes, sky_cube_samp, d, i32(slot), lod).rgb;
 }
 
 // The ray starts off its own surface: a floor, plus a share of view depth as precision falls.
@@ -1901,6 +1943,9 @@ pub const RESOLVE_WGSL: &str = r#"
 // Per lightmap this frame, the light each mask channel holds: 0 none, LIGHTMAP_SUN the shadowed
 // directional light, slot + 1 a local light (LGT-21).
 @group(2) @binding(7) var<storage, read> lightmap_lights: array<vec4<u32>>;
+// The view's reflection captures and the capture array (LGT-17).
+@group(2) @binding(8) var<uniform> lighting_captures: ReflectionCaptures;
+@group(2) @binding(9) var capture_cubes: texture_cube_array<f32>;
 @group(3) @binding(0) var cascade_tex: texture_depth_2d_array;
 @group(3) @binding(1) var local_tex: texture_depth_2d_array;
 @group(3) @binding(2) var shadow_sampler: sampler_comparison;
@@ -1910,6 +1955,10 @@ pub const RESOLVE_WGSL: &str = r#"
 
 fn sky_cube_at(d: vec3<f32>, lod: f32) -> vec3<f32> {
     return textureSampleLevel(sky_cube, ltc_sampler, d, lod).rgb;
+}
+
+fn capture_at(d: vec3<f32>, slot: u32, lod: f32) -> vec3<f32> {
+    return textureSampleLevel(capture_cubes, ltc_sampler, d, i32(slot), lod).rgb;
 }
 
 
