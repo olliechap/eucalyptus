@@ -1311,6 +1311,11 @@ live-emitter walks, `draw_candidates`, `particle_runs`, `apply_params`, `reserve
 0.0027 → 0.0037 ms with 40 effects (keeping the list). An idle frame no longer grows with the
 reservation, and all four are far inside the 0.35 ms target. Every `euc_vfx` test passes
 unchanged.
+- Review S4: `reserve_instances` reserves the live list too, so spawning into a reservation
+  never grows it (`a_reservation_holds_the_live_list_too`).
+- Re-taken at 237bcba1 with the VER-26 guard, each bench alone in its process
+  (`ci-logs/p4m/b6b2-r2-benches-237bcba.log`): idle 0.0002 ms at 8,000 and at 64 slots, 40
+  effects 0.0048 ms at 8,000 and 0.0057 ms at 64. Still far inside the target.
 
 Still open:
 - Person check: the reserved-pool benches on the reference runner.

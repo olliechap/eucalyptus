@@ -470,13 +470,22 @@ property test unchanged.
   `euc_ecs`).
 - `BrainScheduler`'s pending wakes are a sorted `Vec` with `reserve_wakes`, so a wake from
   perception allocates nothing once warm.
+- Memory records: `remember` reserves room for every target in its buffer and in each
+  observer's records, so they grow only while the target count grows, not as targets become
+  known (review S1). `last_known` checks in debug builds that the records are in target order
+  (review N4).
 - Test: `tests/perceive_alloc.rs` (a counting allocator, `harness = false`): 64 observers and 64
-  moving targets behind a wall, 55 warm ticks after 5 to warm up, allocate nothing (245,700 rays
-  and 163,860 deferred checks over them). The information-hiding property test is unchanged.
-- `bench_perceive` now times the warm `Perceiver` the runtime keeps: median 0.566 ms in release
-  on a 4-vCPU cloud host, against 0.805 ms for main's perceive on the same host and run
-  (`ci-logs/p4m/b6b2-benches-7b8823d.log`). Still over the 0.35 ms target and the 0.5 ms hard limit there; the
-  budget is unchanged and the gap is filed as BEH-23.
+  moving targets, some behind a wall that one schedule tick first syncs into physics (review
+  S1: before, the wall was never a collider), 55 warm ticks after 5 to warm up, allocate
+  nothing (245,700 rays and 163,860 deferred checks over them). Without the reservation it
+  counts 4 allocations as memories fill. The information-hiding property test is unchanged.
+- `bench_perceive` times the warm `Perceiver` the runtime keeps, after one schedule tick, so
+  the wall is in physics (review S1). Release medians on a 4-vCPU cloud host, head and main
+  interleaved three times (`ci-logs/p4m/b6b2-r2-benches-237bcba.log`, at 237bcba1 against
+  main e3c2c08c with the same sync): 0.81 to 0.84 ms, against 1.01 to 1.07 ms for main's
+  perceive. The earlier 0.566 ms against 0.805 ms (`ci-logs/p4m/b6b2-benches-7b8823d.log`)
+  cast every ray into an empty physics world. Still over the 0.35 ms target and the 0.5 ms
+  hard limit; the budget is unchanged and the gap is filed as BEH-23.
 
 Still open:
 - Person check: `bench_perceive` on the reference runner.
@@ -524,9 +533,11 @@ think, with the trace taking what it needs first.
 | P4m | M | BEH-20 | todo |
 
 **Goal.** Filed by BEH-20. A warm `perceive` allocates nothing, but `bench_perceive` (64
-observers, 64 targets, 1,365 rays a tick under the default budget) still measures 0.566 ms in
-release on a 4-vCPU cloud host (`ci-logs/p4m/b6b2-benches-7b8823d.log`), over the 0.35 ms target
-and the 0.5 ms hard limit. The time is the serial raycasts. Bring it within the hard limit
+observers, 64 targets, 1,365 rays a tick under the default budget, the wall synced into
+physics) still measures 0.81 to 0.84 ms in release on a 4-vCPU cloud host
+(`ci-logs/p4m/b6b2-r2-benches-237bcba.log`; main 1.01 to 1.07 ms), over the 0.35 ms target and
+the 0.5 ms hard limit. The time is the serial raycasts: with no geometry in physics the same
+bench measures about 0.57 ms, so rays that reach the wall cost much of the rest. Bring it within the hard limit
 without loosening it and without allocating once warm: cast the batch on kernel jobs with
 per-worker buffers kept across ticks (physics' `batch_raycast` allocates today), a cheaper
 first test before the ray (a coarse occupancy or sight-cell check), or fewer rays per target
