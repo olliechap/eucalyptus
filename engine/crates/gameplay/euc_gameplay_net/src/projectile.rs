@@ -232,6 +232,7 @@ pub(crate) fn follow_projectiles(world: &mut World) {
 /// Launches the projectiles of `step`'s shots of the networked projectile weapon `weapon` (in
 /// `slot`), on either side: one predicted spawn per pellet, keyed by the input tick, the slot
 /// and the pellet's index in the tick. On the server each gets `class`'s `NetReplicate`.
+/// Returns the projectiles launched.
 pub(crate) fn launch_projectiles(
     world: &mut World,
     cx: &PredictionContext<'_>,
@@ -243,13 +244,14 @@ pub(crate) fn launch_projectiles(
         Option<f64>,
         Option<&DrawnBodies>,
     ),
-) {
+) -> u32 {
     let Some(def) = library.get(w.def) else {
-        return;
+        return 0;
     };
     let Some(shooter) = world.get::<NetId>(weapon).map(|id| id.0) else {
-        return;
+        return 0;
     };
+    let mut launched = 0;
     let pellets = def.pellets.max(1);
     for (i, shot) in step.shots.iter().enumerate() {
         for pellet in 0..pellets {
@@ -303,8 +305,10 @@ pub(crate) fn launch_projectiles(
                     },
                 );
             }
+            launched += 1;
         }
     }
+    launched
 }
 
 /// `gameplay_net.projectiles`: one tick of every networked projectile this side steps, after the
@@ -414,9 +418,20 @@ fn step_projectiles_with(
                 if cosmetic {
                     projectile_impact(world, library, &s, (&hit, dir, distance), authority);
                 }
+                if server {
+                    // NETC-49: a damaging impact counts its replicated target, as a hitscan
+                    // trace does.
+                    let target = (authority == ImpactAuthority::Damage)
+                        .then(|| crate::weapon::claim_target(world, hit.entity))
+                        .flatten();
+                    crate::outcome::projectile_done(world, (s.weapon, s.shot_seq), target, cx.tick);
+                }
                 cx.despawn(world, e);
             }
             ProjectileFate::Expired { position } => {
+                if server {
+                    crate::outcome::projectile_done(world, (s.weapon, s.shot_seq), None, cx.tick);
+                }
                 if cosmetic {
                     world.send_event(ProjectileExpired {
                         projectile: e,

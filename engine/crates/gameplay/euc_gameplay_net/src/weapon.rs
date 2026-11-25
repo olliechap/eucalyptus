@@ -30,8 +30,8 @@ use euc_gameplay::{PawnActions, PawnInput};
 use euc_gameplay_weapons::{
     apply_weapon_step_with, look_from_eye, pellet_line_in, reserve_for, run_swing, step_weapon,
     trace_hitscan_drawn_in, ActiveWeapon, Delivery, DrawnBodies, HitscanTrace, HitscanTraces,
-    HitscanView, Launch, RecoilState, Swing, Weapon, WeaponEvent, WeaponFired, WeaponId,
-    WeaponLibrary, WeaponState, WeaponStep,
+    HitscanView, Launch, RecoilState, ShotImpact, Swing, Weapon, WeaponEvent, WeaponFired,
+    WeaponId, WeaponLibrary, WeaponState, WeaponStep,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
@@ -854,8 +854,33 @@ fn step_weapons_with(
             if judge {
                 world.insert_resource(HitscanTraces::default());
             }
+            // A client's swing is judged as it runs (NETC-49): its damaging sweeps are read from
+            // the impacts it sent, which the world's events show a tick later.
+            let melee_by = matches!(def.delivery, Delivery::Melee { .. })
+                .then(|| client_owner(world, pawn))
+                .flatten();
+            if melee_by.is_some()
+                && let Some(seq) = crate::outcome::open_swing_of(world, e)
+            {
+                for i in world.read_events::<ShotImpact>() {
+                    if i.weapon == e
+                        && i.shot_seq == seq
+                        && i.target.is_some()
+                        && let Some(hit) = claim_target(world, i.hit.entity)
+                    {
+                        crate::outcome::swing_hit(world, (e, seq), hit);
+                    }
+                }
+                crate::outcome::send_swing(world, e, cx.tick, true);
+            }
+            if let (Some(conn), Some(seq)) = (melee_by, step.swing_started) {
+                crate::outcome::open_swing(world, (e, conn, binding.slot), seq, cx.tick);
+            }
             apply_weapon_step_with(world, e, &mut w, library, &step, launch);
             rewound_view = rewound;
+            if melee_by.is_some() && w.swing.is_none() {
+                crate::outcome::swing_ended(world, e);
+            }
             if judge {
                 let traces = world.remove_resource::<HitscanTraces>().unwrap_or_default();
                 send_fire_outcome(world, (e, pawn, binding.slot), &step, cx.tick, &traces.0);
@@ -906,7 +931,7 @@ fn step_weapons_with(
                 .filter(|_| client_owner(world, pawn).is_some())
                 .map(|s| (cx.tick as f64 - s.view.as_ticks_f64()).max(0.0));
             let drawn = (!server).then(|| DrawnBodies::of(world, pawn));
-            crate::projectile::launch_projectiles(
+            let launched = crate::projectile::launch_projectiles(
                 world,
                 cx,
                 (e, &w),
@@ -914,6 +939,19 @@ fn step_weapons_with(
                 library,
                 (class, rewind, drawn.as_ref()),
             );
+            // A client's projectile fire event is judged as its projectiles land (NETC-49).
+            if server
+                && let Some(conn) = client_owner(world, pawn)
+                && let (Some(first), Some(last)) = (step.shots.first(), step.shots.last())
+            {
+                crate::outcome::open_projectiles(
+                    world,
+                    (e, conn, binding.slot),
+                    (first.shot_seq, last.shot_seq),
+                    launched,
+                    cx.tick,
+                );
+            }
         }
         if rewound_view {
             world.remove_resource::<HitscanView>();
@@ -1136,7 +1174,7 @@ fn server_hitscan_view(
 /// hit-zone collider's owner) and the zone. `None` for the world, or anything not replicated.
 /// Whether the entity takes damage is the server's business: a client's copy has no
 /// `DamageTaker`.
-fn claim_target(world: &World, hit: Option<Entity>) -> Option<(NetEntity, u8)> {
+pub(crate) fn claim_target(world: &World, hit: Option<Entity>) -> Option<(NetEntity, u8)> {
     let hit = hit?;
     let (owner, zone) = match world.get::<euc_gameplay::HitZoneCollider>(hit) {
         Some(z) => (z.owner, z.zone),
@@ -1146,7 +1184,7 @@ fn claim_target(world: &World, hit: Option<Entity>) -> Option<(NetEntity, u8)> {
 }
 
 /// How good a hit a zone is, for a hit confirm's best zone (NETC-32): a head first.
-fn zone_rank(zone: u8) -> u8 {
+pub(crate) fn zone_rank(zone: u8) -> u8 {
     use euc_gameplay::HitZone;
     match zone {
         z if z == HitZone::Head as u8 => 4,

@@ -29,7 +29,9 @@ pub struct FireOutcome {
     pub slot: u8,
     /// The fire event's first shot number (the weapon's `shot_seq`).
     pub first_seq: u32,
-    /// The server tick it fired at.
+    /// The server tick it was judged at: the tick it fired for hitscan, the tick its last
+    /// projectile landed or expired, or the tick after its swing ended (NETC-49). The confirm's
+    /// age bound runs from it.
     pub tick: u64,
     /// The pellets whose damage the server applied: the entity each hit, the zone, and the
     /// zone's rank for the confirm's best zone (gameplay's; higher is better).
@@ -112,7 +114,7 @@ impl FireOutcome {
 /// frame, and as an event, which only the tick systems of the frame it arrives in see (each tick
 /// flips the event buffers, so a frame of two ticks clears it before the frame ends). It names
 /// no target. Gameplay matches it to its own shot by slot and the low 8 bits of the shot number.
-/// Only hitscan fire is confirmed; projectiles and melee are NETC-49.
+/// Hitscan, projectile and melee fire are all confirmed (NETC-32, NETC-49).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HitConfirmed {
     /// The weapon slot, 0 to 7.

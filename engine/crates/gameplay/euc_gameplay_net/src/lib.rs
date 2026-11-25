@@ -73,6 +73,7 @@ mod late;
 #[cfg(feature = "tools")]
 pub use late::LateClaimProbe;
 mod mirror;
+mod outcome;
 mod plugin;
 mod projectile;
 mod record;
@@ -93,6 +94,7 @@ pub use mirror::{
     load_movement, on_grid, NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion,
     NetPawnRig, NetShoulder,
 };
+pub use outcome::{PendingOutcomes, MAX_PENDING_OUTCOMES};
 pub use plugin::{
     make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, FOLLOW_PAWNS, HAND_OVER,
     NO_ROOT_MOTION, PAWN_STEP, PROJECTILE_STEP, PUBLISH_RIGS, WEAPON_STEP,
