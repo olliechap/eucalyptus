@@ -1133,11 +1133,15 @@ hooks once, in reverse plugin order, each given what is left of `SHUTDOWN_LIMIT`
 returns the names that ran; `Drop for App` shuts down an app that was not, except while a panic
 unwinds. `ReplicationPlugin`'s hook (a server core only) finishes a running recording through
 `ReplicationServer::finish_replay_at_shutdown`, within the time left and at most
-`REPLAY_SHUTDOWN_WAIT`; the server's `Drop` calls the same function as the backstop. Tests:
+`REPLAY_SHUTDOWN_WAIT`, but at least `REPLAY_SHUTDOWN_FLOOR` (100 ms): handed zero after earlier
+hooks used up the 2 s, the finish would time out at once and, having taken the recorder, leave the
+drop nothing to retry (review N4). So an app whose earlier hooks overran the limit may run past it
+by at most the floor. The server's `Drop` calls the same function as the backstop. Tests:
 `euc_kernel` `plugins_shut_down_once_in_reverse_order` (shutdown, a second shutdown, a drop, a
 panic's unwind); `euc_replication` `tests/handshake.rs`
 `a_recording_is_finished_by_the_shutdown_hook_not_the_drop` (the file is whole while the server
-is still alive) and `a_recording_left_by_a_panic_is_finished_by_the_drop`. Not built: draining
+is still alive) and `a_recording_left_by_a_panic_is_finished_by_the_drop`, and
+`the_shutdown_hook_waits_at_least_the_floor_and_at_most_the_limit`. Not built: draining
 jobs against the limit and logging jobs still running (the pool drains when the app drops).
 
 ## Module rules for implementers
