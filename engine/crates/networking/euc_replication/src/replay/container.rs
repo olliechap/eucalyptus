@@ -215,6 +215,10 @@ struct Shared {
     error: Mutex<Option<String>>,
     /// Jobs the writer has finished.
     done: AtomicU64,
+    /// In Wait mode, the thread that started the recording, the tick thread, which the writer
+    /// unparks after returning a buffer and as it ends, so a hand-over wakes at once (REPL-40).
+    /// Unset in Stop mode, which never parks.
+    waiter: std::sync::OnceLock<std::thread::Thread>,
 }
 
 impl Shared {
@@ -229,6 +233,17 @@ impl Shared {
 
     fn error(&self) -> Option<String> {
         self.error.lock().ok().and_then(|e| e.clone())
+    }
+}
+
+/// Unparks the tick thread when dropped, as the writer thread ends (REPL-40).
+struct Wake(Arc<Shared>);
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        if let Some(t) = self.0.waiter.get() {
+            t.unpark();
+        }
     }
 }
 
@@ -256,6 +271,8 @@ pub(crate) struct ChunkWriter {
     stopped: Option<String>,
     /// Jobs handed to the writer.
     sent: u64,
+    /// Hand-overs that waited for a buffer.
+    waits: u64,
     chunk_first: Option<u64>,
     chunk_ticks: u32,
     replay_id: u128,
@@ -293,6 +310,11 @@ impl ChunkWriter {
             let _ = pool_tx.try_send(Vec::with_capacity(2 * BLOCK_BYTES));
         }
         let shared = Arc::new(Shared::default());
+        // `start` runs on the tick thread; the handle is taken here, before the steady state,
+        // so a wait never allocates for it. Only Wait mode parks, so only it is unparked.
+        if wait {
+            let _ = shared.waiter.set(std::thread::current());
+        }
         let theirs = Arc::clone(&shared);
         let (ending, ended) = sync_channel::<()>(1);
         let thread = std::thread::Builder::new()
@@ -300,6 +322,8 @@ impl ChunkWriter {
             .spawn(move || {
                 // Dropped as the thread ends, however it ends.
                 let _ending = ending;
+                // Wakes a tick thread waiting for a buffer, however this thread ends.
+                let _wake = Wake(Arc::clone(&theirs));
                 let mut totals = Totals {
                     chunks: 0,
                     bytes: 0,
@@ -347,6 +371,9 @@ impl ChunkWriter {
                             data.clear();
                             data.reserve(high);
                             let _ = pool_tx.try_send(data);
+                            if let Some(t) = theirs.waiter.get() {
+                                t.unpark();
+                            }
                         }
                         Job::EndChunk { first_tick, ticks } => {
                             if !pending.is_empty() {
@@ -413,6 +440,7 @@ impl ChunkWriter {
             bounded: false,
             stopped: None,
             sent: 0,
+            waits: 0,
             chunk_first: None,
             chunk_ticks: 0,
             replay_id: header.replay_id,
@@ -530,19 +558,28 @@ impl ChunkWriter {
         self.send(Job::Data(full));
     }
 
-    /// Waits for the writer to return a buffer. Polls rather than blocking in the channel: a
+    /// Waits for the writer to return a buffer. Parks rather than blocking in the channel: a
     /// first blocking receive allocates on this thread (the channel's waiter list and the
-    /// thread's wait context), and the tick thread allocates nothing once warm (REPL-09).
-    fn wait_for_buffer(&self) -> Option<Vec<u8>> {
+    /// thread's wait context), and the tick thread allocates nothing once warm (REPL-09). The
+    /// writer unparks the thread that started the recording after it returns each buffer
+    /// (REPL-40), so the wait ends with the buffer and not on a polling quantum; the 1 ms
+    /// timeout bounds a wake that went elsewhere (a hand-over on another thread) or was missed.
+    fn wait_for_buffer(&mut self) -> Option<Vec<u8>> {
+        self.waits += 1;
         loop {
             match self.pool.try_recv() {
                 Ok(v) => return Some(v),
                 Err(TryRecvError::Empty) => {
-                    std::thread::sleep(std::time::Duration::from_micros(100));
+                    std::thread::park_timeout(std::time::Duration::from_millis(1));
                 }
                 Err(TryRecvError::Disconnected) => return None,
             }
         }
+    }
+
+    /// Hand-overs that waited for the writer to return a buffer (Wait mode only).
+    pub fn waits(&self) -> u64 {
+        self.waits
     }
 
     fn send(&mut self, job: Job) {

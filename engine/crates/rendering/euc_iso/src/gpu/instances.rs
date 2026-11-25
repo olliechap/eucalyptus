@@ -18,7 +18,7 @@ pub(crate) const KIND_SPRITE: u32 = 4;
 pub const MAX_ATLAS_SIDE: u32 = 8192;
 
 /// Bytes of one instance in the vertex buffer.
-pub const INSTANCE_BYTES: usize = 144;
+pub const INSTANCE_BYTES: usize = 160;
 
 /// One primitive as the GPU draws it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,6 +36,9 @@ pub struct IsoInstance {
     /// and radius then its height in `x`; a sprite's corner in canvas pixels and in the atlas,
     /// then its size, feet row and feet depth, then its normal and depth rise per row.
     pub params: [[f32; 4]; 6],
+    /// The paint of the upright faces (ISO-15): its code, its colour as RGBA8 (red in the low
+    /// byte), 1 when the draw has one, and 0. All 0 for none.
+    pub side: [u32; 4],
 }
 
 impl IsoInstance {
@@ -48,6 +51,7 @@ impl IsoInstance {
         for p in &self.params {
             out.extend(p.iter().flat_map(|v| v.to_le_bytes()));
         }
+        out.extend(self.side.iter().flat_map(|v| v.to_le_bytes()));
     }
 
     /// The lowest depth the primitive can reach: the ray never travels further than its
@@ -223,6 +227,7 @@ fn sprite(basis: &IsoBasis, d: &Draw<'_>, spot: [u32; 2], w: i32, h: i32) -> Opt
         // The card's top row is its nearest; its feet the farthest.
         extra: [prep.top, prep.top - feet_depth + 0.01, 0.0, 0.0],
         params,
+        side: [0; 4],
     })
 }
 
@@ -326,6 +331,11 @@ fn instance(basis: &IsoBasis, d: &Draw<'_>, w: i32, h: i32) -> Option<IsoInstanc
         ],
         extra: [top, 2.0 * radius + 0.01, 0.0, 0.0],
         params,
+        // As the CPU's `hit`: any traced pixel whose normal is horizontal, which on a sphere or
+        // a capsule is at most its outline.
+        side: d.side.map_or([0; 4], |side| {
+            [u32::from(side.code()), pack_rgba(side.color()), 1, 0]
+        }),
     })
 }
 

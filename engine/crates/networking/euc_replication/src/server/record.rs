@@ -433,6 +433,9 @@ pub struct ReplayStatus {
     /// Buffers and chunk ends handed to the writer thread that it has not finished: 0 when it
     /// has caught up.
     pub pending: u64,
+    /// Tick-record hand-overs that waited for the writer to return a buffer: Wait mode only,
+    /// on a run faster than the writer (REPL-40).
+    pub waits: u64,
 }
 
 /// How long a server dropped with a recording running waits for the replay writer to write
@@ -576,6 +579,7 @@ impl ReplicationServer {
             error,
             dropped_messages: r.dropped,
             pending: r.writer.as_ref().map_or(0, ChunkWriter::pending),
+            waits: r.writer.as_ref().map_or(0, ChunkWriter::waits),
         })
     }
 

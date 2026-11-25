@@ -648,6 +648,10 @@ impl EnginePlugin for NetcodeClientPlugin {
                 if server_connection(&endpoint).is_none() || !events.disconnected.is_empty() {
                     crate::clear_afterimages(&mut world);
                 }
+                // A predicted spawn's wait covers one resend on this link (NETC-48).
+                if let Some(c) = server_connection(&endpoint).and_then(|c| endpoint.connection(c)) {
+                    st.predict.note_link(c.stats());
+                }
                 st.predict.reconcile(&mut world, &st.history);
                 st.reconciled = true;
                 if let Some(tick) = core.server_tick()

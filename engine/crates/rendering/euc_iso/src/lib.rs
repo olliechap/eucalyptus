@@ -43,7 +43,10 @@ pub use gpu::{
     IsoInstance, IsoInstances, SpriteAtlas, CHUNKS_SHADER, COLOR_FORMAT, DEPTH_FORMAT,
     GPU_BAKED_TEXEL_BYTES, INSTANCE_BYTES, ISO_SHADER, MAX_ATLAS_SIDE, SURFACE_FORMAT,
 };
-pub use gpu::{IsoGpuLight, IsoGpuPasses, IsoGpuSunView, LIGHT_FORMAT, PASSES_SHADER};
+pub use gpu::{
+    GroundPaints, IsoGpuLight, IsoGpuPasses, IsoGpuSunView, GROUND_SHADER, LIGHT_FORMAT,
+    PASSES_SHADER,
+};
 pub use ground::{GroundImage, GroundPaint, GroundSample};
 pub use layers::{reveal_anchors, CutAway, XRay, CUT_AWAY_DENSITY};
 pub use light::{light_rgba, IsoLights, PointLight};
