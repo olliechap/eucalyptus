@@ -2109,6 +2109,14 @@ impl ReplicationServer {
         self.join_timeouts
     }
 
+    /// For tests: whether the server's `Hello` to `connection` has been acked, the gate for its
+    /// snapshots and its join's batches; `None` for a connection it does not hold (TRAN-31
+    /// review F1). Read-only.
+    #[doc(hidden)]
+    pub fn hello_acked(&self, connection: ConnectionId) -> Option<bool> {
+        self.clients.get(&connection).map(|view| view.hello_acked)
+    }
+
     /// For tests: the entities queued for, and in flight to, `connection` in its join, the ones
     /// it holds as spawned and the ones parked, each sorted. An entity is in at most one
     /// (REPL-10 review F2).

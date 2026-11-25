@@ -931,6 +931,16 @@ fn an_owner_slot_over_64_bytes_is_refused() {
     assert_eq!(raw.step(&[m]).as_ref().unwrap().malformed, 1);
 }
 
+/// No snapshot and no join batch goes to a client before the server's `Hello` to it is acked
+/// (TRAN-31 review F1). [`Session::step`] checks it at every send, in every scene; this scene
+/// holds a client in that state with the link and checks it from both ends.
+///
+/// The server's first `Hello` leaves with `Connected`, so the client is let in on a later
+/// `Connected` copy alone: the downstream is lost from the client's challenge response, then
+/// opened tick by tick until the client is connected and shut again. A `Connected` copy answers
+/// each resent response, a tick or a few apart; the `Hello` is resent only on its RTO, near a
+/// second with no RTT sample, so the opening carries no `Hello`. The scene asserts that order
+/// rather than assuming it. The entity moves every tick, so a snapshot is due at every send.
 #[test]
 fn no_snapshot_before_the_hello_is_acked() {
     let link = |lose_up: bool, lose_down: bool| {
@@ -951,10 +961,11 @@ fn no_snapshot_before_the_hello_is_acked() {
     let mut s = Session::with(1, |_| Some(link(false, false)), |_| {});
     s.record = true;
     let e = s.spawn();
-    s.server
-        .world
-        .insert(e, Position { x: 1.0, y: 2.0 })
-        .unwrap();
+    let step = |s: &mut Session| {
+        let x = s.tick as f32;
+        s.server.world.insert(e, Position { x, y: 2.0 }).unwrap();
+        s.step();
+    };
     let snapshots = |s: &Session| {
         s.clients[0]
             .received
@@ -963,56 +974,71 @@ fn no_snapshot_before_the_hello_is_acked() {
             .filter(|(ch, _)| *ch == s.channels.snapshot.0)
             .count()
     };
-    // The server's first flush to the connection, which carries its `Hello`, is lost.
-    let mut lost = false;
-    for _ in 0..60 {
-        s.now = s.now.add_micros(TICK_US);
-        s.tick += 1;
-        let now = s.now;
-        s.clients[0].endpoint.flush(now).unwrap();
-        let srv = &mut s.server;
-        srv.endpoint.poll(now, &mut srv.events).unwrap();
-        srv.core
-            .receive(&mut srv.world, &mut srv.endpoint, &srv.events, s.tick)
-            .unwrap();
-        s.last_send = srv
-            .core
-            .send(&mut srv.world, &mut srv.endpoint, s.tick)
-            .unwrap();
-        srv.endpoint.flush(now).unwrap();
-        let first = !lost && s.server_conn(0).is_some();
-        let c = &mut s.clients[0];
-        if first {
-            assert!(c.endpoint.set_conditioner(&link(false, true)));
-        }
-        c.endpoint.poll(now, &mut c.events).unwrap();
-        c.last = c.core.receive(&mut c.world, &mut c.endpoint, &c.events);
-        if first {
-            assert!(c.endpoint.set_conditioner(&link(false, false)));
-            lost = true;
+    // The challenge reaches the client; from its response on, nothing comes down: `Connected`
+    // and the first `Hello` are lost.
+    step(&mut s);
+    assert_eq!(s.clients[0].endpoint.connected_count(), 0);
+    assert!(s.clients[0].endpoint.set_conditioner(&link(false, true)));
+    for _ in 0..8 {
+        step(&mut s);
+    }
+    assert_eq!(s.clients[0].endpoint.connected_count(), 0);
+    // Open the downstream until a `Connected` copy lets the client in, then shut it.
+    assert!(s.clients[0].endpoint.set_conditioner(&link(false, false)));
+    for _ in 0..20 {
+        step(&mut s);
+        if s.clients[0].endpoint.connected_count() == 1 {
             break;
         }
     }
-    assert!(lost);
-    // Until the client's `Hello` has passed on the server, before the server's resent one
-    // arrives.
-    for _ in 0..60 {
-        s.step();
+    assert!(s.clients[0].endpoint.set_conditioner(&link(false, true)));
+    assert_eq!(s.clients[0].endpoint.connected_count(), 1);
+    assert!(
+        s.clients[0].core.server_tick().is_none(),
+        "the `Hello` came down with the `Connected` copy, at tick {}",
+        s.tick
+    );
+    // The client's `Hello` passes on the server; the server's is unacked.
+    for _ in 0..10 {
+        step(&mut s);
         if s.server.core.clients().count() == 1 {
             break;
         }
     }
     assert_eq!(s.server.core.clients().count(), 1);
+    let conn = s.server_conn(0).unwrap();
+    assert_eq!(s.server.core.hello_acked(conn), Some(false));
+    // A second of the gate shut, the entity moving.
+    for _ in 0..60 {
+        step(&mut s);
+    }
+    assert_eq!(s.server.core.hello_acked(conn), Some(false));
     assert!(s.clients[0].core.server_tick().is_none());
-    // The server's `Hello` arrives, and the client's acks are lost.
+    // The server's resent `Hello` comes down, and the client's acks are lost.
     assert!(s.clients[0].endpoint.set_conditioner(&link(true, false)));
-    s.run(60);
+    for _ in 0..240 {
+        step(&mut s);
+        if s.clients[0].core.server_tick().is_some() {
+            break;
+        }
+    }
     assert!(s.clients[0].core.server_tick().is_some());
-    assert!(s.server_conn(0).is_some());
+    for _ in 0..30 {
+        step(&mut s);
+    }
+    assert_eq!(s.server.core.hello_acked(conn), Some(false));
     assert_eq!(snapshots(&s), 0);
+    // The acks go up: the gate opens.
     assert!(s.clients[0].endpoint.set_conditioner(&link(false, false)));
-    s.run(60);
-    assert!(snapshots(&s) > 0);
+    for _ in 0..60 {
+        step(&mut s);
+    }
+    assert_eq!(s.server.core.hello_acked(conn), Some(true));
+    assert!(
+        snapshots(&s) >= 30,
+        "{} snapshots once the gate opened",
+        snapshots(&s)
+    );
     s.check_complete().unwrap();
 }
 

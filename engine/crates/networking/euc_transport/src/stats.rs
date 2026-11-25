@@ -84,6 +84,10 @@ pub struct TransportStats {
     /// Connections whose handshake loss hold ended on [`crate::connection::HANDSHAKE_HOLD_US`]
     /// rather than by `Connected`'s round trip closing: at most 1 (TRAN-32, ruling J7).
     pub handshake_holds_expired: u64,
+    /// The handshake's round-trip seed was exact (TRAN-31): on the server, from the `Connected`
+    /// copy the client's first packet named, or a single send; on the client, a single
+    /// `ChallengeResponse`. `false` for a bound seed or none.
+    pub handshake_seed_exact: bool,
     /// Round-trip steps congestion control ruled a route change, not queuing (TRAN-25).
     pub route_changes: u64,
     /// Cuts congestion control held back because one was made less than a round trip ago

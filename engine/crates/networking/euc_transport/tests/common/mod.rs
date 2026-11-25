@@ -69,6 +69,16 @@ impl World {
         conditioner: impl Fn(usize) -> Option<NetConditioner>,
         tweak_server: impl FnOnce(&mut EndpointDesc),
     ) -> Self {
+        Self::with_clients(clients, conditioner, tweak_server, |_| {})
+    }
+
+    /// [`World::with`], and `tweak_client` applied to every client's description.
+    pub fn with_clients(
+        clients: usize,
+        conditioner: impl Fn(usize) -> Option<NetConditioner>,
+        tweak_server: impl FnOnce(&mut EndpointDesc),
+        tweak_client: impl Fn(&mut EndpointDesc),
+    ) -> Self {
         let net = LoopbackNet::new();
         let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
         sdesc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
@@ -87,6 +97,7 @@ impl World {
         for i in 0..clients {
             let mut desc = EndpointDesc::client(PROTOCOL, layout());
             desc.conditioner = conditioner(i);
+            tweak_client(&mut desc);
             let mut client = Endpoint::loopback(desc, &world.net, addr(41_000 + i as u16)).unwrap();
             let id = client
                 .connect(

@@ -9,6 +9,8 @@ use euc_transport::*;
 
 const INPUT: ChannelId = ChannelId(0);
 const EVENTS: ChannelId = ChannelId(2);
+/// `connection::HANDSHAKE_HOLD_US`: the probe gate's cap (TRAN-31).
+const HOLD_US: u64 = 1_000_000;
 
 fn link(one_way_ms: f32, loss: f32, seed: u64) -> NetConditioner {
     link_with(one_way_ms, 4.0, loss, seed)
@@ -85,22 +87,29 @@ fn a_long_route_from_the_start_is_acked() {
     // 150 ms each way: a 300 ms round trip, past the 266 ms loss limit a connection has before
     // its first sample.
     let mut w = connect(150.0, 0.0, 1);
-    // TRAN-24 seeds exactly only on routes under about 100 ms: here `Connected` is resent
-    // before the client's first packet, so the seed is in doubt and J10 caps the RTO at
-    // `max(3 L, 200 ms)`, under this round trip. The first round trip's resends and spurious
-    // losses are reported, not judged, until `Connected` names the response it answers
-    // (TRAN-31, J13); 7 and 3 when J13 was ruled.
+    // `Connected` is resent before the client's first packet arrives, so TRAN-24's seed would
+    // be in doubt. Since TRAN-31 neither end probes before its first data sample, so the
+    // client's first ack names the server's first keep-alive and the server's first sample is
+    // exact: no unit is resent and no packet declared lost in the first round trip (7 and 3
+    // before TRAN-31, `with_tran31_off_the_long_route_resends_as_before`).
     ticks(&mut w, 400);
     let first = server_stats(&mut w);
+    let client = w.client_conn(0).stats().clone();
+    // The client's half (its seed is still a bound) is reported, not judged: its own WP
+    // carries the row (TRAN-31, Q3 and R17).
+    println!(
+        "first round trip: {} resends, {} spurious losses; client {} resends, {} spurious",
+        resends(&first),
+        first.spurious_losses,
+        resends(&client),
+        client.spurious_losses
+    );
+    assert_eq!(resends(&first), 0, "{first:?}");
+    assert_eq!(first.spurious_losses, 0, "{first:?}");
     // The server held loss verdicts while `Connected`'s round trip was open, and the client's
     // first packet closed it inside the 1 s cap: no hold ended on the cap (TRAN-32).
     assert!(first.handshake_loss_holds > 0, "{first:?}");
     assert_eq!(first.handshake_holds_expired, 0, "{first:?}");
-    println!(
-        "first round trip: {} resends, {} spurious losses",
-        resends(&first),
-        first.spurious_losses
-    );
     ticks(&mut w, 1_600);
     let s = server_stats(&mut w);
     let warm_spurious = s.spurious_losses;
@@ -390,4 +399,202 @@ fn just_past_the_supported_round_trip_the_connection_times_out() {
     let ms = at.expect("Timeout past the supported round trip");
     println!("840 ms round trip: Timeout {ms} ms after the connection");
     assert!((10_000..=15_000).contains(&ms), "after {ms} ms");
+}
+
+/// The server's first-round-trip row on the 300 ms route: resends and spurious losses.
+fn long_route_row(connected_ack_off: bool, probe_gate_off: bool) -> (u64, u64) {
+    faults::set_connected_ack_off(connected_ack_off);
+    faults::set_probe_gate_off(probe_gate_off);
+    let mut w = connect(150.0, 0.0, 1);
+    ticks(&mut w, 400);
+    faults::set_connected_ack_off(false);
+    faults::set_probe_gate_off(false);
+    let s = server_stats(&mut w);
+    (resends(&s), s.spurious_losses)
+}
+
+/// TRAN-31 (R8, R15): each switch shows its own effect on the long route's first round trip.
+/// The probe gate alone moves the row; naming `Connected` alone does not, because on a clean
+/// link the client's first ack names the server's first keep-alive, which samples exactly.
+#[test]
+fn with_tran31_off_the_long_route_resends_as_before() {
+    let rows = [(false, false), (true, true), (true, false), (false, true)]
+        .map(|(a, g)| ((a, g), long_route_row(a, g)));
+    for ((a, g), (r, l)) in rows {
+        println!("connected ack off {a}, probe gate off {g}: {r} resends, {l} spurious losses");
+    }
+    // Both off: main before TRAN-31.
+    assert_eq!(rows[1].1, (7, 3));
+    // `Connected` unnamed, gate on: the reported 0 and 0.
+    assert_eq!(rows[2].1, (0, 0));
+    // Named, gate off: the first flush's probe is the newest packet the client acks.
+    assert_eq!(rows[3].1, (7, 3));
+    assert_eq!(rows[0].1, (0, 0));
+}
+
+/// Of `seeds` connections on `link(seed)`, how many servers took an exact handshake seed, and
+/// the first such seed with its `srtt_ms`.
+fn exact_seeds(
+    connected_ack_off: bool,
+    seeds: std::ops::Range<u64>,
+    link: impl Fn(u64) -> (NetConditioner, f32),
+) -> (u32, Option<(u64, f32)>) {
+    let mut exact = 0;
+    let mut first = None;
+    for seed in seeds {
+        faults::set_connected_ack_off(connected_ack_off);
+        let (l, one_way) = link(seed);
+        let mut w = connect_on(l, one_way);
+        ticks(&mut w, 2_000);
+        faults::set_connected_ack_off(false);
+        let s = server_stats(&mut w);
+        if s.handshake_seed_exact {
+            exact += 1;
+            first.get_or_insert((seed, s.srtt_ms));
+        }
+    }
+    (exact, first)
+}
+
+/// TRAN-31 (S2): under loss the server's first keep-alive can be lost, so the client's first
+/// newest ack names a `Connected` copy. The ring names it and the seed is exact; with the
+/// switch, a resent `Connected` seeds only a bound.
+#[test]
+fn a_lossy_handshake_seeds_exactly_from_the_copy_named() {
+    let link = |seed| (link(150.0, 0.2, 100 + seed), 150.0);
+    let (on, _) = exact_seeds(false, 0..20, link);
+    let (off, _) = exact_seeds(true, 0..20, link);
+    println!("300 ms at 20% loss: {on} of 20 exact, {off} with the switch");
+    // Seeded, so fixed: 12 and 1 (a `Connected` sent once is exact either way).
+    assert_eq!((on, off), (12, 1));
+}
+
+/// TRAN-31 (T5): at the supported edge, 780 ms, a named `Connected` copy still seeds exactly:
+/// the ring holds the copy the client answers. On a clean link the first ack names the first
+/// keep-alive instead, which samples exactly as data.
+#[test]
+fn the_seed_is_exact_at_the_supported_round_trip() {
+    let link = |seed| (link_with(390.0, 0.0, 0.2, 200 + seed), 390.0);
+    let (on, first) = exact_seeds(false, 0..20, link);
+    let (off, _) = exact_seeds(true, 0..20, link);
+    println!("780 ms at 20% loss: {on} of 20 exact, {off} with the switch; first {first:?}");
+    assert_eq!((on, off), (4, 0));
+    let (_, srtt) = first.unwrap();
+    assert!(within(srtt, 780.0, 0.01), "srtt {srtt} ms");
+    let mut w = connect_on(link_with(390.0, 0.0, 0.0, 10), 390.0);
+    ticks(&mut w, 1_000);
+    let s = server_stats(&mut w);
+    assert!(within(s.srtt_ms, 780.0, 0.01), "{s:?}");
+    assert!(!s.rtt_handshake_only, "{s:?}");
+    assert_eq!((resends(&s), s.spurious_losses), (0, 0), "{s:?}");
+}
+
+/// Checks one end's packet log against TRAN-31's probe gate: no probe goes out before this
+/// end's first data sample (a received newest ack naming a packet it sent that is neither a
+/// probe nor `Connected`) or the 1 s cap (`HANDSHAKE_HOLD_US`) after it became connected. Returns the
+/// probes sent.
+fn probes_after_the_gate(log: &PacketLogDump) -> u32 {
+    use euc_transport::wire::{PacketType, FLAG_ACK_VALID, FLAG_PROBE};
+    let mut connected = None;
+    let mut sampled = false;
+    let mut sent = std::collections::BTreeMap::new();
+    let mut probes = 0;
+    for e in &log.entries {
+        if e.kind == PacketType::Connected {
+            connected.get_or_insert(e.t_us);
+        }
+        match e.dir {
+            PacketDir::Sent => {
+                sent.insert(
+                    e.seq as u16,
+                    e.flags & FLAG_PROBE != 0
+                        || e.kind != PacketType::Payload && e.kind != PacketType::KeepAlive,
+                );
+                if e.flags & FLAG_PROBE != 0 {
+                    let since = e.t_us - connected.expect("a probe after `Connected`");
+                    assert!(
+                        sampled || since >= HOLD_US,
+                        "a probe {since} us after `Connected`, before the first data sample"
+                    );
+                    probes += 1;
+                }
+            }
+            PacketDir::Received => {
+                if e.flags & FLAG_ACK_VALID != 0
+                    && let Some((ack, _)) = e.acks
+                    && sent.get(&ack) == Some(&false)
+                {
+                    sampled = true;
+                }
+            }
+        }
+    }
+    probes
+}
+
+/// TRAN-31 (T11): under 30% loss each way neither end probes before its first data sample or
+/// the 1 s cap, on every seed.
+#[test]
+fn neither_end_probes_before_its_first_data_sample() {
+    let mut probes = [0; 2];
+    for seed in 0..8u64 {
+        let mut w = World::with_clients(
+            1,
+            |_| Some(link(40.0, 0.3, 300 + seed)),
+            |d| d.config.packet_log = PacketLogMode::All,
+            |d| d.config.packet_log = PacketLogMode::All,
+        );
+        for _ in 0..1_000 {
+            if w.all_connected() {
+                break;
+            }
+            w.run(16, 4);
+        }
+        assert!(w.all_connected(), "seed {seed}");
+        ticks(&mut w, 1_500);
+        let server = w
+            .server_conn_of(1)
+            .packet_log_dump(PACKET_LOG_WINDOW_US)
+            .unwrap();
+        let client = w
+            .client_conn(0)
+            .packet_log_dump(PACKET_LOG_WINDOW_US)
+            .unwrap();
+        probes[0] += probes_after_the_gate(&server);
+        probes[1] += probes_after_the_gate(&client);
+    }
+    println!("probes sent, server and client: {probes:?}");
+    // The search still runs on both ends.
+    assert!(probes[0] > 0 && probes[1] > 0, "{probes:?}");
+}
+
+/// The datagrams the client sends in its first round trip on the 150 ms route (300 ms from its
+/// `Connected`), with TRAN-31's S1 on or off.
+fn first_round_trip_datagrams(connected_ack_off: bool) -> u64 {
+    faults::set_connected_ack_off(connected_ack_off);
+    let mut w = World::new(1, Some(link(150.0, 0.0, 1)));
+    for _ in 0..1_000 {
+        if w.clients[0].connected_count() == 1 {
+            break;
+        }
+        w.run(4, 4);
+    }
+    assert_eq!(w.clients[0].connected_count(), 1);
+    let before = w.clients[0].counters().datagrams_sent;
+    w.run(300, 4);
+    faults::set_connected_ack_off(false);
+    w.clients[0].counters().datagrams_sent - before
+}
+
+/// TRAN-31 (T6): acking `Connected` costs the client no datagram: its first packet carries
+/// the ack it would have sent anyway.
+#[test]
+fn acking_connected_adds_no_datagram() {
+    let (on, off) = (
+        first_round_trip_datagrams(false),
+        first_round_trip_datagrams(true),
+    );
+    println!("client datagrams in its first round trip: {on} with S1, {off} without");
+    assert!(on > 0);
+    assert_eq!(on, off);
 }

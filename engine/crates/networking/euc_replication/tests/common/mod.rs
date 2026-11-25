@@ -422,10 +422,38 @@ impl Session {
             s.world.insert_resource(SessionTick(self.tick));
             s.world.run_schedule();
         }
+        // TRAN-31 review F1: no connection is sent a snapshot or a join batch while the
+        // server's `Hello` to it is unacked. The gate's state as `send` reads it, and what each
+        // such connection's snapshot and blob channels had queued before it.
+        let (snapshot, blob) = (
+            self.channels.snapshot.0 as usize,
+            self.channels.blob.0 as usize,
+        );
+        let gated: Vec<(ConnectionId, u64, u64)> = s
+            .core
+            .clients()
+            .filter(|conn| s.core.hello_acked(*conn) == Some(false))
+            .filter_map(|conn| {
+                let per = &s.endpoint.connection(conn)?.stats().per_channel;
+                Some((conn, per[snapshot].messages_sent, per[blob].messages_sent))
+            })
+            .collect();
         self.last_send = s
             .core
             .send(&mut s.world, &mut s.endpoint, self.tick)
             .unwrap();
+        for (conn, snapshots, batches) in gated {
+            let Some(c) = s.endpoint.connection(conn) else {
+                continue;
+            };
+            let per = &c.stats().per_channel;
+            assert_eq!(
+                (per[snapshot].messages_sent, per[blob].messages_sent),
+                (snapshots, batches),
+                "tick {}, {conn:?}: a snapshot or join batch before the `Hello` was acked",
+                self.tick
+            );
+        }
         // REPL-10 review F2: at every send, each client's entities are in one state at most.
         let conns: Vec<ConnectionId> = s.core.clients().collect();
         for conn in conns {

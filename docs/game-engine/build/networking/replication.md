@@ -1242,8 +1242,9 @@ templates and how authored data spells a class moved to REPL-19.
 - `client_states_existed_on_the_server` runs inside `convergence_under_loss` and
   `late_loss_notice_converges`, and skips oversize entities, whose `EventState`s apply one at a
   time (REPL-20). `state_before_spawn_is_buffered`, the owner-slot refusal,
-  `no_snapshot_before_the_hello_is_acked` (the server's first `Hello` is lost, then the client's
-  ack of the resent one is held) and `hostile_nacks_are_bounded` are in `tests/handshake.rs`,
+  `no_snapshot_before_the_hello_is_acked` (the client is let in on a `Connected` copy without
+  the server's `Hello`, then its acks of the resent one are lost; since TRAN-31 the order is forced
+  by the link, and `Session::step` checks the gate at every send in every scene) and `hostile_nacks_are_bounded` are in `tests/handshake.rs`,
   which has the hand-made server and client. The decoder hardening is in `client/tests.rs`
   (including bodies that under- or over-fill their `len`) and `tests/handshake.rs`.
 - The client history is not in arenas (R4, Step 8): it is a `BTreeMap` per entity of states by
