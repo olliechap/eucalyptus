@@ -94,7 +94,7 @@ pub use mirror::{
     load_movement, on_grid, NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion,
     NetPawnRig, NetShoulder,
 };
-pub use outcome::{PendingOutcomes, MAX_PENDING_OUTCOMES};
+pub use outcome::{PendingOutcomes, MAX_PENDING_PER_CLIENT};
 pub use plugin::{
     make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, FOLLOW_PAWNS, HAND_OVER,
     NO_ROOT_MOTION, PAWN_STEP, PROJECTILE_STEP, PUBLISH_RIGS, WEAPON_STEP,

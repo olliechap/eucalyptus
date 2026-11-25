@@ -2126,8 +2126,11 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     }
                     // Judged by the server, never confirmed: a failure. One the server never
                     // fired is counted with the unfired shots.
-                    // Only a fire event the server judged as hitscan has a confirm (its
-                    // `FireOutcome`): projectiles and melee are NETC-49 (review M5).
+                    // `judged_fire` holds the hitscan fire events the server judged (their
+                    // `FireOutcome`); the soak's arsenal is hitscan only. Projectile and melee
+                    // events are confirmed too since NETC-49, judged when they land or end: an
+                    // arsenal with them needs VERDICT_GIVE_UP to allow for flight time (NETC-32
+                    // review M5).
                     if judged_fire.contains(seq) {
                         row.confirms_missing += 1;
                     }

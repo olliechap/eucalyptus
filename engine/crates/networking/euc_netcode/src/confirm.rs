@@ -16,8 +16,8 @@ use euc_transport::ConnectionId;
 
 use crate::{HitConfirm, HitConfirms, MAX_CONFIRM_HITS, MAX_CONFIRM_SLOT, MAX_HIT_CONFIRMS};
 
-/// Ticks after its fire event that a confirm may still be sent (the NETC-32 ruling's age
-/// bound). One older is dropped and counted in [`ConfirmRing::overflowed`].
+/// Ticks after its fire event was judged (its `FireOutcome::tick`) that a confirm may still be
+/// sent (the NETC-32 ruling's age bound). One older is dropped and counted in [`ConfirmRing::overflowed`].
 pub const MAX_CONFIRM_AGE_TICKS: u64 = 127;
 
 /// Server-local: one fire event of a client's weapon, as the server judged it (NETC-32). Never
@@ -188,7 +188,7 @@ impl HitConfirmInbox {
 #[derive(Clone, Copy, Debug)]
 struct Pending {
     confirm: HitConfirm,
-    /// The tick of its fire event.
+    /// The tick its fire event was judged.
     tick: u64,
     /// The send tick of the first report that carried it.
     first_sent: Option<u64>,
@@ -230,7 +230,7 @@ impl ConfirmRing {
         self.overflowed += (before - self.pending.len()) as u64;
     }
 
-    /// Holds `confirm` for the fire event at `tick`. A full ring drops its oldest, counted.
+    /// Holds `confirm` for the fire event judged at `tick`. A full ring drops its oldest, counted.
     pub fn push(&mut self, confirm: HitConfirm, tick: u64) {
         if self.pending.len() == MAX_HIT_CONFIRMS {
             self.pending.pop_front();
@@ -270,8 +270,8 @@ impl ConfirmRing {
 }
 
 /// The client's record of the confirms it has sent on (NETC-32): a repeat of one is not sent
-/// again. A confirm repeats only while its fire event is within [`MAX_CONFIRM_AGE_TICKS`] of the
-/// report's server tick, so each is remembered until the server tick is past that.
+/// again. A confirm repeats only while its fire event's judging tick is within
+/// [`MAX_CONFIRM_AGE_TICKS`] of the report's server tick, so each is remembered until the server tick is past that.
 #[derive(Debug)]
 pub struct ConfirmSeen {
     /// `(slot, shot, server tick first seen)`, oldest first.
@@ -303,8 +303,8 @@ impl ConfirmSeen {
         confirms: &HitConfirms,
         mut send: impl FnMut(HitConfirmed),
     ) {
-        // A repeat comes at most MAX_CONFIRM_AGE_TICKS after its fire event, which is no later
-        // than its first arrival.
+        // A repeat comes at most MAX_CONFIRM_AGE_TICKS after its fire event was judged, which
+        // is no later than its first arrival.
         while self
             .seen
             .front()

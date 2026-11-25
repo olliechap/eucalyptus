@@ -732,6 +732,15 @@ pub(crate) fn step_weapons(
     world.insert_resource(library);
 }
 
+/// Whole ticks `secs` spans at `tick_dt` seconds a tick, rounded up.
+fn ticks_for(secs: f32, tick_dt: f32) -> u64 {
+    if tick_dt > 0.0 {
+        (secs.max(0.0) / tick_dt).ceil() as u64
+    } else {
+        0
+    }
+}
+
 fn step_weapons_with(
     world: &mut World,
     cx: &PredictionContext<'_>,
@@ -743,7 +752,10 @@ fn step_weapons_with(
         .resource::<euc_gameplay::GameplayClock>()
         .copied()
         .unwrap_or_default();
-    if !server {
+    if server {
+        // Fire events never judged leave the confirm book (#709 review S1).
+        crate::outcome::expire(world, cx.tick);
+    } else {
         ledger_begin(world, cx.tick, cx.first_time_predicted);
     }
     // Slot swaps: a held slot button selects its slot.
@@ -873,8 +885,11 @@ fn step_weapons_with(
                 }
                 crate::outcome::send_swing(world, e, cx.tick, true);
             }
-            if let (Some(conn), Some(seq)) = (melee_by, step.swing_started) {
-                crate::outcome::open_swing(world, (e, conn, binding.slot), seq, cx.tick);
+            if let (Some(conn), Some(seq), Delivery::Melee { swing_secs, .. }) =
+                (melee_by, step.swing_started, def.delivery)
+            {
+                let length = ticks_for(swing_secs, clock.tick_dt);
+                crate::outcome::open_swing(world, (e, conn, binding.slot), (seq, length), cx.tick);
             }
             apply_weapon_step_with(world, e, &mut w, library, &step, launch);
             rewound_view = rewound;
@@ -943,12 +958,14 @@ fn step_weapons_with(
             if server
                 && let Some(conn) = client_owner(world, pawn)
                 && let (Some(first), Some(last)) = (step.shots.first(), step.shots.last())
+                && let Delivery::Projectile { lifetime_s, .. } = def.delivery
             {
+                let lifetime = ticks_for(lifetime_s, clock.tick_dt);
                 crate::outcome::open_projectiles(
                     world,
                     (e, conn, binding.slot),
                     (first.shot_seq, last.shot_seq),
-                    launched,
+                    (launched, lifetime),
                     cx.tick,
                 );
             }

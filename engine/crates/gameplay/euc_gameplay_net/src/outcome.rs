@@ -16,15 +16,22 @@
 //!
 //! The outcome's `tick` is the tick it was judged: the confirm's age bound runs from it, as it
 //! does from a hitscan shot's. The relevancy rule and the ring are NETC-32's, unchanged.
-//! Events are bounded: at [`MAX_PENDING_OUTCOMES`] open the oldest is dropped, with no confirm.
+//!
+//! Events are bounded per client (#709 review S1): at [`MAX_PENDING_PER_CLIENT`] open for one
+//! client, that client's oldest is dropped, so one client's fire never evicts another's. An
+//! event that is never judged (its pawn lost its client mid-swing, its weapon or projectile
+//! despawned another way) is aged out [`MAX_CONFIRM_AGE_TICKS`] after its own length (the
+//! projectile's lifetime, the swing's length) has run. Both drop it with no confirm and count it.
 
 use euc_ecs::{Entity, Resource, World};
-use euc_netcode::{FireHit, FireHits, FireOutcome};
+use euc_netcode::{FireHit, FireHits, FireOutcome, MAX_CONFIRM_AGE_TICKS};
 use euc_replication::NetEntity;
 use euc_transport::ConnectionId;
 
-/// Open fire events at most, over every client; past it the oldest is dropped (NETC-49).
-pub const MAX_PENDING_OUTCOMES: usize = 256;
+/// Open fire events at most for one client; past it that client's oldest is dropped (NETC-49,
+/// #709 review S1). The server's fire bucket bounds how fast a client opens them: 64 covers a
+/// 600 rpm weapon whose projectiles live 6 s.
+pub const MAX_PENDING_PER_CLIENT: usize = 64;
 
 /// A client's projectile or melee fire event the server has not finished judging.
 #[derive(Clone, Copy, Debug)]
@@ -37,9 +44,10 @@ struct Pending {
     last: u32,
     /// Projectiles not yet landed or expired; `None` for a swing.
     left: Option<u32>,
+    /// Each melee target is counted once, up to `MAX_CONFIRM_HITS`.
     hits: FireHits,
-    /// Melee: each target is hit once.
-    targets: [Option<NetEntity>; 4],
+    /// The last tick the event may still be judged; past it, it is aged out unjudged.
+    deadline: u64,
     /// Melee: the swing has ended; its last impacts are read, and the outcome sent, next tick.
     ended: bool,
 }
@@ -48,7 +56,8 @@ struct Pending {
 #[derive(Debug, Default)]
 pub struct PendingOutcomes {
     open: Vec<Pending>,
-    dropped: u64,
+    evicted: u64,
+    aged_out: u64,
 }
 
 impl Resource for PendingOutcomes {}
@@ -63,15 +72,32 @@ impl PendingOutcomes {
         self.open.is_empty()
     }
 
-    /// Events dropped unjudged because [`MAX_PENDING_OUTCOMES`] were open.
+    /// Fire events open for `shooter`'s client.
+    pub fn open_for(&self, shooter: ConnectionId) -> usize {
+        self.open.iter().filter(|p| p.shooter == shooter).count()
+    }
+
+    /// Events dropped unjudged because their client had [`MAX_PENDING_PER_CLIENT`] open.
+    pub fn evicted(&self) -> u64 {
+        self.evicted
+    }
+
+    /// Events dropped unjudged past their deadline.
+    pub fn aged_out(&self) -> u64 {
+        self.aged_out
+    }
+
+    /// Every event dropped with no confirm: [`Self::evicted`] and [`Self::aged_out`].
     pub fn dropped(&self) -> u64 {
-        self.dropped
+        self.evicted + self.aged_out
     }
 
     fn open(&mut self, pending: Pending) {
-        if self.open.len() == MAX_PENDING_OUTCOMES {
-            self.open.remove(0);
-            self.dropped += 1;
+        if self.open_for(pending.shooter) >= MAX_PENDING_PER_CLIENT
+            && let Some(i) = self.open.iter().position(|p| p.shooter == pending.shooter)
+        {
+            self.open.remove(i);
+            self.evicted += 1;
         }
         self.open.push(pending);
     }
@@ -88,6 +114,23 @@ fn pending(world: &mut World) -> &mut PendingOutcomes {
         world.insert_resource(PendingOutcomes::default());
     }
     world.resource_mut::<PendingOutcomes>().unwrap()
+}
+
+/// The last tick an event opened at `tick`, `length` ticks long, may be judged.
+fn deadline(tick: u64, length: u64) -> u64 {
+    tick.saturating_add(length)
+        .saturating_add(MAX_CONFIRM_AGE_TICKS)
+}
+
+/// Drops, uncounted for any confirm, every event whose deadline is before `tick` (#709 review
+/// S1). The server runs it each tick before its weapons step.
+pub(crate) fn expire(world: &mut World, tick: u64) {
+    let Some(book) = world.resource_mut::<PendingOutcomes>() else {
+        return;
+    };
+    let before = book.open.len();
+    book.open.retain(|p| p.deadline >= tick);
+    book.aged_out += (before - book.open.len()) as u64;
 }
 
 fn send(world: &mut World, p: &Pending, tick: u64) {
@@ -110,12 +153,13 @@ fn fire_hit((target, zone): (NetEntity, u8)) -> FireHit {
 }
 
 /// Opens a projectile fire event: shots `first..=last` of `weapon`, `slot`, fired by
-/// `shooter`'s client, with `projectiles` launched. None launched sends the outcome at once.
+/// `shooter`'s client, with `projectiles` launched, each living at most `lifetime` ticks. None
+/// launched sends the outcome at once.
 pub(crate) fn open_projectiles(
     world: &mut World,
     (weapon, shooter, slot): (Entity, ConnectionId, u8),
     (first, last): (u32, u32),
-    projectiles: u32,
+    (projectiles, lifetime): (u32, u64),
     tick: u64,
 ) {
     let p = Pending {
@@ -126,7 +170,7 @@ pub(crate) fn open_projectiles(
         last,
         left: Some(projectiles),
         hits: FireHits::default(),
-        targets: [None; 4],
+        deadline: deadline(tick, lifetime),
         ended: false,
     };
     if projectiles == 0 {
@@ -170,12 +214,12 @@ pub(crate) fn open_swing_of(world: &World, weapon: Entity) -> Option<u32> {
         .map(|p| p.first)
 }
 
-/// A swing of `weapon` started as shot `seq`, by `shooter`'s client: an open swing of the same
-/// weapon is sent first.
+/// A swing of `weapon` started as shot `seq`, by `shooter`'s client, `length` ticks long: an
+/// open swing of the same weapon is sent first.
 pub(crate) fn open_swing(
     world: &mut World,
     (weapon, shooter, slot): (Entity, ConnectionId, u8),
-    seq: u32,
+    (seq, length): (u32, u64),
     tick: u64,
 ) {
     send_swing(world, weapon, tick, false);
@@ -187,26 +231,23 @@ pub(crate) fn open_swing(
         last: seq,
         left: None,
         hits: FireHits::default(),
-        targets: [None; 4],
+        deadline: deadline(tick, length),
         ended: false,
     });
 }
 
 /// `weapon`'s swing `seq` damaged `hit` (a replicated target, with its zone): counted once a
-/// target.
+/// target, up to `MAX_CONFIRM_HITS` targets.
 pub(crate) fn swing_hit(world: &mut World, (weapon, seq): (Entity, u32), hit: (NetEntity, u8)) {
     let book = pending(world);
     let Some(i) = book.find(weapon, seq) else {
         return;
     };
     let p = &mut book.open[i];
-    if p.left.is_some() || p.targets.contains(&Some(hit.0)) {
+    if p.left.is_some() || p.hits.iter().any(|h| h.target == hit.0) {
         return;
     }
-    if let Some(slot) = p.targets.iter_mut().find(|t| t.is_none()) {
-        *slot = Some(hit.0);
-        let _ = p.hits.push(fire_hit(hit));
-    }
+    let _ = p.hits.push(fire_hit(hit));
 }
 
 /// `weapon`'s open swing ended this tick: its outcome goes next tick, with its last impacts.
@@ -236,4 +277,106 @@ pub(crate) fn send_swing(world: &mut World, weapon: Entity, tick: u64, only_ende
     };
     let p = book.open.remove(i);
     send(world, &p, tick);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(i: u32) -> NetEntity {
+        NetEntity::new(i, 1).unwrap()
+    }
+
+    /// The outcomes sent since the last call, as `(shooter, first_seq, tick, hits)`.
+    fn sent(world: &mut World) -> Vec<(ConnectionId, u32, u64, usize)> {
+        world.run_schedule();
+        world
+            .read_events::<FireOutcome>()
+            .iter()
+            .map(|o| (o.shooter, o.first_seq, o.tick, o.hits.len()))
+            .collect()
+    }
+
+    #[test]
+    fn a_projectile_event_is_confirmed_at_the_tick_it_is_judged() {
+        let mut world = World::new(euc_ecs::WorldDesc::default());
+        let weapon = world.spawn();
+        let a = ConnectionId(1);
+        // A 4 s projectile, past the confirm's 127-tick age: the outcome carries its landing
+        // tick, not its launch tick, so the confirm's age runs from the landing.
+        open_projectiles(&mut world, (weapon, a, 0), (5, 5), (1, 240), 10);
+        projectile_done(&mut world, (weapon, 5), Some((target(3), 0)), 230);
+        assert_eq!(sent(&mut world), [(a, 5, 230, 1)]);
+        // A swing: the tick its outcome is sent.
+        open_swing(&mut world, (weapon, a, 1), (9, 30), 300);
+        swing_hit(&mut world, (weapon, 9), (target(3), 0));
+        swing_hit(&mut world, (weapon, 9), (target(3), 0));
+        swing_ended(&mut world, weapon);
+        send_swing(&mut world, weapon, 331, true);
+        assert_eq!(sent(&mut world), [(a, 9, 331, 1)]);
+    }
+
+    #[test]
+    fn one_client_s_fire_does_not_evict_another_s() {
+        let mut world = World::new(euc_ecs::WorldDesc::default());
+        let weapon = world.spawn();
+        let other = world.spawn();
+        let (quiet, noisy) = (ConnectionId(1), ConnectionId(2));
+        open_projectiles(&mut world, (other, quiet, 0), (1, 1), (1, 600), 0);
+        let extra = 10;
+        for seq in 0..(MAX_PENDING_PER_CLIENT + extra) as u32 {
+            open_projectiles(&mut world, (weapon, noisy, 0), (seq, seq), (1, 600), 1);
+        }
+        let book = world.resource::<PendingOutcomes>().unwrap();
+        assert_eq!(book.open_for(noisy), MAX_PENDING_PER_CLIENT);
+        assert_eq!(book.open_for(quiet), 1);
+        assert_eq!(book.evicted(), extra as u64);
+        // The noisy client's oldest went: its first shots land with no confirm, its newest do.
+        projectile_done(&mut world, (weapon, 0), None, 50);
+        let newest = (MAX_PENDING_PER_CLIENT + extra - 1) as u32;
+        projectile_done(&mut world, (weapon, newest), None, 50);
+        projectile_done(&mut world, (other, 1), Some((target(7), 2)), 50);
+        assert_eq!(
+            sent(&mut world),
+            [(noisy, newest, 50, 0), (quiet, 1, 50, 1)]
+        );
+    }
+
+    #[test]
+    fn an_event_never_judged_is_aged_out() {
+        let mut world = World::new(euc_ecs::WorldDesc::default());
+        let (sword, rocket) = (world.spawn(), world.spawn());
+        let a = ConnectionId(1);
+        // A swing whose pawn lost its client mid-swing never ends; a projectile despawned
+        // another way never lands.
+        open_swing(&mut world, (sword, a, 1), (3, 30), 100);
+        open_projectiles(&mut world, (rocket, a, 0), (4, 4), (1, 180), 100);
+        let swing_last = 100 + 30 + MAX_CONFIRM_AGE_TICKS;
+        expire(&mut world, swing_last);
+        assert_eq!(world.resource::<PendingOutcomes>().unwrap().len(), 2);
+        expire(&mut world, swing_last + 1);
+        let book = world.resource::<PendingOutcomes>().unwrap();
+        assert_eq!((book.len(), book.aged_out()), (1, 1));
+        assert_eq!(open_swing_of(&world, sword), None);
+        expire(&mut world, 100 + 180 + MAX_CONFIRM_AGE_TICKS + 1);
+        let book = world.resource::<PendingOutcomes>().unwrap();
+        assert_eq!((book.len(), book.aged_out(), book.dropped()), (0, 2, 2));
+        // Neither is confirmed, and a late fate finds nothing.
+        projectile_done(&mut world, (rocket, 4), None, 500);
+        assert!(sent(&mut world).is_empty());
+    }
+
+    #[test]
+    fn a_swing_counts_every_target_up_to_the_confirm_s_limit() {
+        let mut world = World::new(euc_ecs::WorldDesc::default());
+        let sword = world.spawn();
+        let a = ConnectionId(1);
+        open_swing(&mut world, (sword, a, 1), (1, 30), 0);
+        for i in 0..40 {
+            swing_hit(&mut world, (sword, 1), (target(i % 36), 0));
+        }
+        send_swing(&mut world, sword, 31, false);
+        let max = usize::from(euc_netcode::MAX_CONFIRM_HITS);
+        assert_eq!(sent(&mut world), [(a, 1, 31, max)]);
+    }
 }
