@@ -15,7 +15,7 @@ pub mod shot_log;
 
 use std::cell::{Cell, RefCell};
 
-use euc_anticheat::integrity::{anticheat_channels, AcceptedManifests};
+use euc_anticheat::integrity::{anticheat_channels, IntegrityPolicy};
 use euc_anticheat::{
     AntiCheatHandle, AntiCheatServerConfig, AntiCheatServerPlugin, AntiCheatSettings, InputLimits,
     MatchId,
@@ -189,8 +189,15 @@ pub fn server_plugins(app: &mut App, replication: &ReplicationPlugin, transport:
         heartbeat_s: 5,
         ..AntiCheatSettings::default()
     };
-    let mut config =
-        AntiCheatServerConfig::from_settings(MatchId(5), HZ, settings, AcceptedManifests::new());
+    // A dev server: integrity required, dev attestations accepted. Its accepted set comes from
+    // the launch reader a dedicated server uses, which gives a dev server with no
+    // `EUC_ACCEPTED_MANIFESTS` an empty set (PKG-13).
+    let mut policy = IntegrityPolicy::from_settings(&settings);
+    policy.accept_dev = true;
+    let Ok(accepted) = euc_anticheat_server::accepted_for_launch(&policy) else {
+        return;
+    };
+    let mut config = AntiCheatServerConfig::from_settings(MatchId(5), HZ, settings, accepted);
     config.accept_dev = true;
     let Ok(plugin) = AntiCheatServerPlugin::new(replication, transport.poll_time(), config) else {
         return;

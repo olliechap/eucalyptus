@@ -16,6 +16,10 @@ use crate::{Digest, PackageError};
 pub const MANIFEST_FILE: &str = "manifest.mpman";
 /// File name of the detached manifest signature at the package root.
 pub const SIGNATURE_FILE: &str = "manifest.sig";
+/// File name of the client's build manifest for anti-cheat at the package root (PKG-13): an
+/// unlisted sidecar written after the manifest is sealed, so the build id does not depend on it.
+/// The same name as `euc_anticheat::integrity::INTEGRITY_FILE`.
+pub const INTEGRITY_FILE: &str = "integrity.ron";
 /// Manifest layout version. Readers refuse other values.
 pub const MANIFEST_FORMAT: u32 = 2;
 /// The pinned content-defined chunking algorithm (`fastcdc` crate, `v2020` module).

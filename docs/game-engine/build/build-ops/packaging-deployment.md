@@ -305,7 +305,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PKG-03, ACHT-06 | todo |
+| P4m | M | PKG-03, ACHT-06 | review |
 
 **Scope.** Filed by ACHT-10's ruling (`reviews/acht10-plan-review.md`, M9). Packaging writes each
 client platform package's `BuildManifest` as `integrity.ron`, derived from the signed
@@ -317,6 +317,10 @@ launch code: `euc_anticheat` stays without file IO. This is a dependency of a de
 competitive launch, not of ACHT-10: until it lands, a competitive server is given its accepted
 manifests by hand. Tests: a packed client attests `Ok` against the set its server image carries;
 a one-byte change to the executable or a module does not.
+
+Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`, PKG-13 and its addendum), S to M: the sidecar ships inside the client; modules are chosen by content; the image accepts only signed packages (a loose file only behind `--accepted-unsigned`); the read lives in a new `side = "server"` crate, `euc_anticheat_server`, and fails closed. Crates: `euc_package`, `euc_anticheat`, `euc_anticheat_integrity`, `euc_anticheat_server` (new), `euc_verify_scenes`, and `layers.ron` (protected).
+
+**Built (review).** `euc_package::integrity` (`build_manifest`, `is_native_object`, `accepted_from_package`, `accepted_unsigned`); `pack` writes `integrity.ron` after sealing, unlisted; `verify_install`, `write_archive`, `extract_archive` and the store layouts carry it. `ServerImageInput::accepted` places `/server/integrity/<id>.ron`, sets `EUC_ACCEPTED_MANIFESTS` in the config's `Env`, and records the sorted ids in the `org.eucalyptus.accepted-manifests` label and `ServerImage::accepted_manifests`, with `accepted-unsigned`; a build accepted twice is refused. The CLI takes `--accepted`, `--trust`, `--dev` and `--accepted-unsigned`. `euc_anticheat_server::accepted_for_launch` and `read_accepted_dir` fail closed; `AcceptedManifests::from_ron_files` is pure. The soak server launches through it. Tests: `euc_package/tests/integrity.rs` (modules by content, `libfoo.so.1` listed and a Java class not; the sidecar ships unlisted; a client from its signed zip attests `Ok` against the set read from the unpacked image layer, and a one-byte change to the executable or to a module does not; a tampered or missing sidecar, an untrusted key, a dev key under the strict policy and a loose file are refused; the labels and `server.json` carry the ids), `euc_anticheat_server/tests/launch.rs` (unset or empty variable, relative path, missing or empty folder, malformed, duplicate, stray file or folder, integrity off reads nothing, valid manifests load), `euc_anticheat/tests/integrity.rs` (`accepted_files`). The follow-up the addendum asks for is BUILD-28.
 
 **Spec.** Anti-cheat's module spec, Integrity; this module's spec, the manifest.
 

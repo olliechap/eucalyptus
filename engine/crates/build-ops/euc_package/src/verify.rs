@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::sign::{verify_signature, KeyKind, PublicKey};
-use crate::{PackageError, PackageManifest, MANIFEST_FILE, SIGNATURE_FILE};
+use crate::{PackageError, PackageManifest, INTEGRITY_FILE, MANIFEST_FILE, SIGNATURE_FILE};
 
 /// What verification accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,7 +101,7 @@ pub fn verify_install(
             .files
             .iter()
             .map(|file| file.path.as_str())
-            .chain([MANIFEST_FILE, SIGNATURE_FILE])
+            .chain([MANIFEST_FILE, SIGNATURE_FILE, INTEGRITY_FILE])
             .collect();
         for found in files_under(root)? {
             if !listed.contains(found.as_str()) {

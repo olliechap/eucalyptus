@@ -70,6 +70,7 @@ members = [
     "crates/networking/euc_tls",
     "crates/networking/euc_anticheat",
     "crates/networking/euc_anticheat_integrity",
+    "crates/networking/euc_anticheat_server",
     "crates/gameplay/euc_ui",
     "crates/gameplay/euc_ui_core",
     "crates/gameplay/euc_settings",
@@ -180,6 +181,7 @@ euc_online = { path = "crates/networking/euc_online" }
 euc_tls = { path = "crates/networking/euc_tls", default-features = false }
 euc_anticheat = { path = "crates/networking/euc_anticheat" }
 euc_anticheat_integrity = { path = "crates/networking/euc_anticheat_integrity" }
+euc_anticheat_server = { path = "crates/networking/euc_anticheat_server" }
 euc_ui = { path = "crates/gameplay/euc_ui" }
 euc_ui_core = { path = "crates/gameplay/euc_ui_core" }
 euc_settings = { path = "crates/gameplay/euc_settings" }

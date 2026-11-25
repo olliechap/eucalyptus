@@ -77,6 +77,8 @@ fn image(
         crates,
         features,
         base,
+        accepted: &[],
+        accepted_unsigned: false,
     })
 }
 
@@ -287,6 +289,8 @@ fn the_entrypoint_names_the_packed_binary() {
         crates: &shared(),
         features: &[],
         base: None,
+        accepted: &[],
+        accepted_unsigned: false,
     });
     assert!(bad.is_err());
 }
@@ -404,6 +408,8 @@ fn a_binary_for_the_wrong_arch_is_refused() {
             crates: &shared(),
             features: &[],
             base,
+            accepted: &[],
+            accepted_unsigned: false,
         })
         .unwrap_err()
         .to_string();
@@ -425,6 +431,8 @@ fn a_binary_for_the_wrong_arch_is_refused() {
         crates: &shared(),
         features: &[],
         base: None,
+        accepted: &[],
+        accepted_unsigned: false,
     })
     .unwrap();
     assert_eq!(ok.config().unwrap()["architecture"], "arm64");

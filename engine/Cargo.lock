@@ -970,6 +970,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_anticheat_server"
+version = "0.1.0"
+dependencies = [
+ "euc_anticheat",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_asset_db"
 version = "0.1.0"
 dependencies = [
@@ -1766,6 +1774,9 @@ dependencies = [
  "blake3",
  "ed25519-dalek",
  "euc_agent_surface",
+ "euc_anticheat",
+ "euc_anticheat_integrity",
+ "euc_anticheat_server",
  "euc_asset_db",
  "euc_compress",
  "euc_diagnostics",
@@ -2316,6 +2327,7 @@ version = "0.1.0"
 dependencies = [
  "euc_anticheat",
  "euc_anticheat_integrity",
+ "euc_anticheat_server",
  "euc_ecs",
  "euc_gameplay",
  "euc_gameplay_net",

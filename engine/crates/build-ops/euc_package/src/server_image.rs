@@ -32,6 +32,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::digest::hex_encode;
 pub use crate::elf::{elf_info, elf_machine, ElfInfo, Linkage};
+use euc_anticheat::integrity::{BuildManifest, ACCEPTED_MANIFESTS_DIR, ACCEPTED_MANIFESTS_ENV};
+
 use crate::{Arch, BuildId, Digest, PackageError};
 
 /// The user and group the server runs as: distroless's `nonroot`, never 0.
@@ -145,6 +147,15 @@ pub struct ServerImage {
     pub base: Option<BaseImage>,
     /// True when `base` is set: this layout is not runnable until it is assembled onto it.
     pub needs_base: bool,
+    /// The ids (`manifest_digest`) of the client builds the server accepts, sorted: one per
+    /// client platform package, two of each during a client patch (PKG-13). Matchmaking sends a
+    /// client to a server whose set holds its build.
+    #[serde(default)]
+    pub accepted_manifests: Vec<String>,
+    /// True when a loose, unsigned manifest was accepted (`--accepted-unsigned`, development
+    /// only).
+    #[serde(default)]
+    pub accepted_unsigned: bool,
 }
 
 /// Everything a server image is made from.
@@ -164,6 +175,12 @@ pub struct ServerImageInput<'a> {
     /// The build's resolved features, as `crate/feature`.
     pub features: &'a [String],
     pub base: Option<BaseImage>,
+    /// The client builds the server accepts (PKG-13), from `integrity::accepted_from_package`
+    /// or, for development, `integrity::accepted_unsigned`. Placed at
+    /// `/server/integrity/<id>.ron`, which the image's `EUC_ACCEPTED_MANIFESTS` names.
+    pub accepted: &'a [BuildManifest],
+    /// True when any of `accepted` came from a loose, unsigned file.
+    pub accepted_unsigned: bool,
 }
 
 /// A built image: each file of the layout by its path under the output folder, and the
@@ -323,15 +340,32 @@ pub fn build_server_image(input: &ServerImageInput<'_>) -> Result<ServerImageLay
     }
     check_binary(input.binary, input.arch, input.base.is_some())?;
     let entry = format!("/{SERVER_DIR}/{name}");
-    let layer = tar(&[
+    let accepted = accepted_files(input.accepted)?;
+    let accepted_dir = ACCEPTED_MANIFESTS_DIR.trim_start_matches('/');
+    let notices_path = format!("{SERVER_DIR}/NOTICES.txt");
+    let binary_path = format!("{SERVER_DIR}/{name}");
+    let mut entries = vec![
         TarEntry::Dir(SERVER_DIR),
-        TarEntry::File(
-            &format!("{SERVER_DIR}/NOTICES.txt"),
-            0o444,
-            input.notices.as_bytes(),
-        ),
-        TarEntry::File(&format!("{SERVER_DIR}/{name}"), 0o555, input.binary),
-    ]);
+        TarEntry::File(&notices_path, 0o444, input.notices.as_bytes()),
+        TarEntry::File(&binary_path, 0o555, input.binary),
+    ];
+    if !accepted.is_empty() {
+        entries.push(TarEntry::Dir(accepted_dir));
+        for (path, text) in &accepted {
+            entries.push(TarEntry::File(path, 0o444, text.as_bytes()));
+        }
+    }
+    let layer = tar(&entries);
+    let ids: Vec<String> = accepted
+        .iter()
+        .map(|(path, _)| {
+            path.rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(".ron")
+                .to_string()
+        })
+        .collect();
     let layer_id = sha256(&layer);
     let arch = match input.arch {
         Arch::X86_64 => "amd64",
@@ -339,16 +373,24 @@ pub fn build_server_image(input: &ServerImageInput<'_>) -> Result<ServerImageLay
     };
     let port = input.health_port;
     let labels = json!({
+        "org.eucalyptus.accepted-manifests": ids.join(","),
+        "org.eucalyptus.accepted-unsigned": input.accepted_unsigned.to_string(),
         "org.eucalyptus.build-id": input.build_id.to_hex(),
         "org.eucalyptus.editor": "false",
         "org.eucalyptus.health-port": port.to_string(),
         "org.eucalyptus.test-only": "false",
         "org.eucalyptus.tools": "false",
     });
+    let env: Vec<String> = if accepted.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!("{ACCEPTED_MANIFESTS_ENV}={ACCEPTED_MANIFESTS_DIR}")]
+    };
     let config = canonical(&json!({
         "architecture": arch,
         "os": "linux",
         "config": {
+            "Env": env,
             "User": SERVER_USER,
             "Entrypoint": [entry],
             "Cmd": [],
@@ -406,6 +448,8 @@ pub fn build_server_image(input: &ServerImageInput<'_>) -> Result<ServerImageLay
         entrypoint: vec![entry],
         needs_base: input.base.is_some(),
         base: input.base.clone(),
+        accepted_manifests: ids,
+        accepted_unsigned: input.accepted_unsigned,
     };
     let descriptor =
         serde_json::to_value(&image).map_err(|err| PackageError::format(DESCRIPTOR_FILE, err))?;
@@ -421,6 +465,31 @@ pub fn build_server_image(input: &ServerImageInput<'_>) -> Result<ServerImageLay
     files.insert(blob(&manifest_id), manifest.into_bytes());
     files.insert(DESCRIPTOR_FILE.into(), canonical(&descriptor).into_bytes());
     Ok(ServerImageLayout { files, image })
+}
+
+/// Each accepted manifest's path in the layer and its text, sorted by path; refuses one that
+/// does not check and two with the same id.
+fn accepted_files(accepted: &[BuildManifest]) -> Result<Vec<(String, String)>, PackageError> {
+    let mut out: Vec<(String, String)> = Vec::with_capacity(accepted.len());
+    for manifest in accepted {
+        let text = crate::integrity::integrity_text(manifest)?;
+        manifest
+            .check()
+            .map_err(|err| PackageError::Invalid(format!("an accepted manifest: {err}")))?;
+        let path = crate::integrity::accepted_path(manifest)
+            .to_str()
+            .map(|path| path.replace('\\', "/"))
+            .ok_or_else(|| PackageError::Invalid("an accepted manifest's path".into()))?;
+        out.push((path, text));
+    }
+    out.sort();
+    if let Some(pair) = out.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        return Err(PackageError::Invalid(format!(
+            "the same client build is accepted twice: {}",
+            pair[0].0
+        )));
+    }
+    Ok(out)
 }
 
 /// The workspace crates a build of `package` for `triple` with `features` links, with their

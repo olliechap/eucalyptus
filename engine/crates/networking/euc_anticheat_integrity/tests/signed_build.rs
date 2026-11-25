@@ -266,3 +266,23 @@ fn hash_time_of_a_large_package() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_package_manifest_is_read_from_the_package_root() {
+    use euc_anticheat::integrity::INTEGRITY_FILE;
+    use euc_anticheat_integrity::read_package_manifest;
+    let root = package("sidecar");
+    let m = manifest(&root);
+    fs::write(root.join(INTEGRITY_FILE), m.to_ron().unwrap()).unwrap();
+    assert_eq!(read_package_manifest(&root).unwrap(), m);
+    fs::write(root.join(INTEGRITY_FILE), "(version: 9)").unwrap();
+    assert!(matches!(
+        read_package_manifest(&root),
+        Err(IntegrityError::Manifest(_))
+    ));
+    fs::remove_file(root.join(INTEGRITY_FILE)).unwrap();
+    assert!(matches!(
+        read_package_manifest(&root),
+        Err(IntegrityError::File { .. })
+    ));
+}

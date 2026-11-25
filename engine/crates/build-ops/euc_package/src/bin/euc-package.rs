@@ -95,6 +95,13 @@ package --target linux-server (the dedicated server's OCI image; no signing key)
   --binary <file>                  the server-ship binary (xtask build --profile server-ship)
   --port <port>                    the transport port, exposed over UDP
   --symbols <dir> | --no-symbols   as above; one of them is required
+  --accepted <client package>      a signed client package (image folder or .zip) whose build
+                                   the server accepts; repeat for each platform. Its
+                                   integrity.ron goes to /server/integrity (PKG-13)
+  --trust <key.pub>                the release key --accepted packages are verified with
+  --dev                            also accept dev-key client packages
+  --accepted-unsigned <file.ron>   a loose build manifest, development only; recorded in the
+                                   image's labels
   package.server_base_image empty means FROM scratch: the binary must be static
 
 symbolicate (a crash report's frames, with function names from the symbol store):
@@ -537,6 +544,47 @@ fn package(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// The client builds a server image accepts (PKG-13): each `--accepted` client package (an
+/// image folder or its `.zip`) verified against the `--trust` keys and checked against its own
+/// `integrity.ron`, and, for development only, each `--accepted-unsigned` loose manifest.
+fn accepted_clients(
+    args: &Args,
+) -> Result<(Vec<euc_anticheat::integrity::BuildManifest>, bool), String> {
+    use euc_package::integrity::{accepted_from_package, accepted_unsigned};
+    let packages = args.all("accepted");
+    let loose = args.all("accepted-unsigned");
+    let trusted = args
+        .all("trust")
+        .into_iter()
+        .map(|path| PublicKey::load(Path::new(path)).map_err(|err| format!("{path}: {err}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !packages.is_empty() && trusted.is_empty() {
+        return Err("--accepted needs the release key: give --trust <key.pub>".into());
+    }
+    let policy = if args.switch("dev") {
+        VerifyPolicy::DEV
+    } else {
+        VerifyPolicy::STRICT
+    };
+    let mut out = Vec::new();
+    for package in packages {
+        let manifest = accepted_from_package(Path::new(package), &trusted, policy)
+            .map_err(|err| format!("--accepted {package}: {err}"))?;
+        println!("accepted: {package}, build {}", manifest.manifest_digest());
+        out.push(manifest);
+    }
+    for file in &loose {
+        let manifest = accepted_unsigned(Path::new(file))
+            .map_err(|err| format!("--accepted-unsigned {file}: {err}"))?;
+        println!(
+            "accepted UNSIGNED: {file}, build {} (development only; the image's labels say so)",
+            manifest.manifest_digest()
+        );
+        out.push(manifest);
+    }
+    Ok((out, !loose.is_empty()))
+}
+
 /// `package --target linux-server`: the dedicated server's OCI image layout from a
 /// `server-ship` binary (PKG-03).
 fn server_image(args: &Args, target: &str) -> Result<(), String> {
@@ -559,8 +607,13 @@ fn server_image(args: &Args, target: &str) -> Result<(), String> {
         "symbols",
         "debuginfo",
         "no-symbols",
+        "accepted",
+        "accepted-unsigned",
+        "trust",
+        "dev",
     ])?;
     let symbols = symbols_policy(args)?;
+    let (accepted, accepted_unsigned) = accepted_clients(args)?;
     let target = PlatformTarget::parse_server(target).ok_or_else(|| {
         format!(
             "unknown target {target:?}: linux-server, linux-server-x86_64 or linux-server-arm64"
@@ -632,6 +685,8 @@ fn server_image(args: &Args, target: &str) -> Result<(), String> {
         crates: &crates,
         features: &features,
         base,
+        accepted: &accepted,
+        accepted_unsigned,
     })
     .map_err(|err| err.to_string())?;
     let dir = out.join(format!("{product}-{}.oci", target.tag()));

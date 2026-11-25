@@ -211,6 +211,8 @@ fn packing_twice_gives_the_same_bytes_and_the_archive_checks_out() {
         ("content/dlc_one.mpak", 0o644, true),
         ("content/game.mreg", 0o644, false),
         ("game", 0o755, false),
+        // The anti-cheat build manifest, unlisted (PKG-13).
+        ("integrity.ron", 0o644, false),
         ("libhelper.so", 0o644, false),
         ("manifest.mpman", 0o644, false),
         ("manifest.sig", 0o644, false),

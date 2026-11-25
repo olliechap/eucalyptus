@@ -752,3 +752,85 @@ fn no_integrity_event_restricts_or_queues_enforcement() {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
+
+mod accepted_files {
+    use euc_anticheat::integrity::{AcceptedError, AcceptedManifests, BuildDigest, BuildManifest};
+
+    fn manifest(build: &str) -> String {
+        BuildManifest::new(
+            build,
+            ("game".to_owned(), BuildDigest::of(build.as_bytes())),
+            vec![("lib/a.so".to_owned(), BuildDigest::of(b"a"))],
+        )
+        .unwrap()
+        .to_ron()
+        .unwrap()
+    }
+
+    fn file(name: &str, text: &str) -> (String, String) {
+        (name.to_owned(), text.to_owned())
+    }
+
+    #[test]
+    fn two_builds_load_and_an_empty_set_is_refused() {
+        let set = AcceptedManifests::from_ron_files(vec![
+            file("b.ron", &manifest("new")),
+            file("a.ron", &manifest("old")),
+        ])
+        .unwrap();
+        assert_eq!(set.len(), 2);
+        let ids = set.ids();
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            AcceptedManifests::from_ron_files(Vec::new()),
+            Err(AcceptedError::Empty)
+        );
+    }
+
+    #[test]
+    fn a_malformed_file_is_named_whatever_the_read_order() {
+        for files in [
+            vec![
+                file("z.ron", "("),
+                file("m.ron", "nope"),
+                file("a.ron", &manifest("1")),
+            ],
+            vec![
+                file("a.ron", &manifest("1")),
+                file("z.ron", "("),
+                file("m.ron", "nope"),
+            ],
+        ] {
+            match AcceptedManifests::from_ron_files(files) {
+                Err(AcceptedError::Malformed { file, .. }) => assert_eq!(file, "m.ron"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_duplicate_by_name_or_by_manifest_is_refused() {
+        let err = AcceptedManifests::from_ron_files(vec![
+            file("a.ron", &manifest("1")),
+            file("a.ron", &manifest("2")),
+        ])
+        .unwrap_err();
+        assert_eq!(
+            err,
+            AcceptedError::DuplicateFile {
+                file: "a.ron".into()
+            }
+        );
+        let err = AcceptedManifests::from_ron_files(vec![
+            file("c.ron", &manifest("1")),
+            file("b.ron", &manifest("1")),
+        ])
+        .unwrap_err();
+        match err {
+            AcceptedError::DuplicateManifest { file, first, .. } => {
+                assert_eq!((file.as_str(), first.as_str()), ("c.ron", "b.ron"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}

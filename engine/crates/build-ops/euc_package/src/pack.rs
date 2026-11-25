@@ -14,6 +14,7 @@ use euc_kernel::JobSystem;
 
 use crate::chunk::scan_file;
 use crate::codesign::{sign_image, CodeSignConfig, CodeSignOutcome};
+use crate::integrity::{build_manifest_in, integrity_text};
 use crate::machine_paths::MachinePaths;
 use crate::manifest::{check_name, check_rel_path, MANIFEST_FORMAT};
 use crate::notices::{Notices, NOTICES_JSON_FILE, NOTICES_TEXT_FILE};
@@ -25,7 +26,8 @@ use crate::verify::files_under;
 use crate::warmup::{pso_entries, PSO_MANIFEST_FILE};
 use crate::{
     BuildId, ChunkParams, Digest, FileRole, MpakEntry, MpakRoot, NoticesRef, PackageError,
-    PackageManifest, PackagedFile, PlatformTarget, PsoPayloadRef, MANIFEST_FILE, SIGNATURE_FILE,
+    PackageManifest, PackagedFile, PlatformTarget, PsoPayloadRef, INTEGRITY_FILE, MANIFEST_FILE,
+    SIGNATURE_FILE,
 };
 
 /// Everything one package is made from.
@@ -113,6 +115,8 @@ pub struct PackedImage {
     pub manifest: PackageManifest,
     pub manifest_bytes: Vec<u8>,
     pub signature: Vec<u8>,
+    /// `integrity.ron`, the client's anti-cheat build manifest (PKG-13).
+    pub integrity: Vec<u8>,
     pub codesign: Vec<CodeSignOutcome>,
 }
 
@@ -366,11 +370,17 @@ impl Packager {
         let signature = key.sign_manifest(&manifest, &manifest_bytes)?;
         write_in(image, MANIFEST_FILE, &manifest_bytes)?;
         write_in(image, SIGNATURE_FILE, &signature)?;
+        // The client's anti-cheat build manifest (PKG-13), derived from the sealed manifest, so
+        // its digests are of the signed, code-signed bytes. Unlisted, so the build id does not
+        // depend on it.
+        let integrity = integrity_text(&build_manifest_in(image, &manifest)?)?.into_bytes();
+        write_in(image, INTEGRITY_FILE, &integrity)?;
         Ok(PackedImage {
             dir: image.to_path_buf(),
             manifest,
             manifest_bytes,
             signature,
+            integrity,
             codesign,
         })
     }

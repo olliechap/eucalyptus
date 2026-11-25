@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use euc_anticheat::integrity::{
     module_set_digest, Attestation, BuildDigest, BuildManifest, Heartbeat, IntegrityStamp,
-    ManifestError,
+    ManifestError, INTEGRITY_FILE,
 };
 
 /// Why the client could not attest. Its paths are for the local log only; they never go on the
@@ -239,6 +239,21 @@ pub fn manifest_from_files(
         .collect::<Result<Vec<_>, _>>()?;
     listed.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     Ok(BuildManifest::new(build_id, executable, listed)?)
+}
+
+/// The build manifest a packed client carries: [`INTEGRITY_FILE`] at the package root, which
+/// packaging writes beside the signed manifest (PKG-13). It is not signed: a tampered copy only
+/// makes this client's attestation fail, since the server compares against the manifests in its
+/// own image.
+///
+/// Blocking file IO: run it on a background job.
+pub fn read_package_manifest(root: &Path) -> Result<BuildManifest, IntegrityError> {
+    let path = root.join(INTEGRITY_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|source| IntegrityError::File {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(BuildManifest::from_ron(&text)?)
 }
 
 /// `root` joined with a `/`-separated package name.
