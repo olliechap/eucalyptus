@@ -13,8 +13,8 @@
 //! and the memory-per-entity metric (an `ecs.memory` metric, not a benchmark).
 
 use euc_ecs::{
-    ColumnSnapshot, Commands, Component, Entity, ExecutorMode, QueryState, Res, RollbackSet, World,
-    WorldDesc,
+    ColumnSnapshot, Component, Entity, ExecutorMode, QueryState, Res, RollbackSet, SpawnCommands,
+    World, WorldDesc,
 };
 use euc_kernel::{JobSystem, Stopwatch};
 use euc_math::{Rng, StreamId};
@@ -115,7 +115,7 @@ impl euc_ecs::Resource for ChurnRate {}
 
 /// High churn: each run despawns the oldest `ChurnRate` entities and spawns as many through
 /// commands.
-fn churn(rate: Res<ChurnRate>, live: euc_ecs::Query<Entity>, mut commands: Commands) {
+fn churn(rate: Res<ChurnRate>, live: euc_ecs::Query<Entity>, mut commands: SpawnCommands) {
     for entity in live.iter().take(rate.0) {
         commands.despawn(entity);
         let spawned = commands.spawn();
@@ -145,7 +145,7 @@ fn iterate(world: &mut World, query: &mut QueryState<(&'static A, &'static mut B
 fn spawn_batch(count: usize) -> World {
     struct Count(usize);
     impl euc_ecs::Resource for Count {}
-    fn spawner(count: Res<Count>, mut commands: Commands) {
+    fn spawner(count: Res<Count>, mut commands: SpawnCommands) {
         for index in 0..count.0 {
             commands.spawn_with(move |world, entity| {
                 let f = index as f32;

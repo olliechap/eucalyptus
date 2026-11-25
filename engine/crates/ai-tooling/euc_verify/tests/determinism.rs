@@ -116,3 +116,58 @@ fn the_seeded_fixture_world_holds_over_the_smoke_ticks() {
     assert_eq!(report.ticks_run, 120);
     assert!(report.finding().is_none());
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Born(u8, u32);
+impl Component for Born {}
+
+fn spawn_left(mut commands: euc_ecs::SpawnCommands) {
+    for k in 0..3 {
+        let entity = commands.spawn();
+        commands.insert(entity, Born(0, k));
+    }
+}
+
+fn spawn_right(mut commands: euc_ecs::SpawnCommands) {
+    for k in 0..2 {
+        commands.spawn_with(move |world, entity| {
+            let _ = world.insert(entity, Born(1, k));
+        });
+    }
+}
+
+fn cull(mut commands: euc_ecs::Commands, born: euc_ecs::Query<(euc_ecs::Entity, &Born)>) {
+    for (entity, born) in born.iter() {
+        if born.1 == 0 {
+            commands.despawn(entity);
+        }
+    }
+}
+
+/// ECS-26 (T5): two systems that spawn, in Parallel mode on four workers, give the ids and the
+/// free list a serial run gives, so the checker finds nothing.
+#[euc_test(tags = ["determinism"])]
+fn two_spawning_systems_hold_across_worker_counts() {
+    let source = EcsSource {
+        name: "fixtures.spawners".to_string(),
+        build: |workers: usize| {
+            let mut world = World::new(WorldDesc::default());
+            world.register_reflected::<Born>("Born");
+            if workers > 1 {
+                world.set_executor(ExecutorMode::Parallel);
+            }
+            world.add_fn_system(spawn_left).unwrap();
+            world.add_fn_system(spawn_right).unwrap();
+            world.add_fn_system(cull).unwrap();
+            world
+        },
+    };
+    let check = DeterminismCheck {
+        ticks: 60,
+        workers: [1, 4],
+        ignore: Vec::new(),
+    };
+    let report = check_determinism(&source, &check).unwrap();
+    assert!(report.passed(), "{}", report.summary());
+    assert_eq!(report.ticks_run, 60);
+}

@@ -1742,7 +1742,7 @@ nothing after warm-up.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ECS-04 | todo |
+| P4m | S | ECS-04, ECS-32 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-04 done ruling (`reviews/done-sweep/batch10-ruling-a.md` A2). The determinism test
 has one command-buffering system, and the first wave has none, so nothing checks the property that
@@ -1763,6 +1763,10 @@ or spawn entities. A job system whose finish order differs from schedule order (
 barrier that releases the later system first) must give the deterministic mode's snapshot and
 change ticks. Reverting the sort in `execute` must fail it. The spawn case asserts whichever rule
 the amendment above chooses; the resource-writing case stays as filed.
+- Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`, option (a)): spawns move to a `SpawnCommands` parameter that declares a write to a private allocator marker, so the ids are the same in every mode; ECS-32 lands first in the same PR.
+
+**Built (review).** `SpawnCommands` (`src/system.rs`) holds `spawn` and `spawn_with` and declares `write_resource::<EntityAllocator>()`, a crate-private marker; `Commands` keeps `insert`, `remove`, `despawn` and `push` and declares nothing (a `compile_fail` doctest shows `Commands::spawn` is gone). `execute`, `run_wave`, `apply_sync`, `invoke` and the run-condition check restore every taken body on unwind; the finished systems' commands stay pending for the next sync point in schedule order. Tests (`tests/spawn_order.rs`, on a Shuffle job system with a probed seed that starts the later job first): T1 spawning systems take ids in schedule order; T2 `Commands` alone does not serialize; T3 a later reserver never runs in an earlier wave; T4 a wave's commands apply in schedule order (same wave and across waves); T6 a caught panic leaves no no-op system, and a panicking run condition is kept. T5 (`euc_verify/tests/determinism.rs`) holds two spawning systems across one and four workers. Mutations (`ci-logs/p4m/ecs26-mutations.log`): no allocator write fails T1 and T3, no sort fails T1 and T4, the old `pack` fails T3; T5 alone does not catch the first, since real workers finish the two small spawners in order.
+
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (parallel execution).
 
@@ -1859,11 +1863,13 @@ when all of them decode.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` S5, `reviews/p4m-b5-pr695-review-b.md` N2). `World::pack` (`euc_ecs/src/lib.rs`) puts each system, in topological order, into the first wave whose members it does not conflict with, and never checks the waves after it. A system can land in a wave before its ordering predecessors, and before a system it conflicts with. With A writing `x`, B reading `x` and writing `y`, and C reading `y`, `ExecutorMode::Parallel` runs A, C, B while `Deterministic` runs A, B, C, against the spec's "the two modes leave the same world". Every anchor in the engine has the same exposure (ANIM-21's `anim.evaluate` after `physics.sync_out` among them). Latent: no engine world runs `Parallel` outside tests and benches. Place each system no earlier than one past the latest wave holding one of its predecessors or a system it conflicts with. A person may promote this if P4 games are meant to run `Parallel`.
 
 **Tests.** The A/B/C case; an `add_system_after` pair with disjoint access; `Parallel` equal to `Deterministic` over the headless fixture, and ANIM-21's `animation_runs_after_physics_sync_out` under both executors.
+
+**Built (review).** `World::pack` in Parallel mode places each system at one past the latest wave holding one of its ordering predecessors (`order_edges`) or an earlier system in `order` it conflicts with. Tests: `tests/waves.rs` (the A/B/C case gives `[[a],[b],[c]]` and both modes agree; a system added after another runs in a later wave; an unconstrained system keeps its parallelism), the headless fixture already compares the two modes, and `euc_gameplay/tests/animation.rs` checks `animation_runs_after_physics_sync_out` under both executors.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
 

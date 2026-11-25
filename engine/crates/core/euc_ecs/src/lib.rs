@@ -36,7 +36,7 @@ pub use removals::Removal;
 pub use rollback::{ColumnRestore, ColumnSnapshot, RollbackSet, RollbackSetBuilder};
 pub use system::{
     Commands, EventReader, EventWriter, IntoSystem, Local, Pool, Query, Res, ResMut, RunInfo,
-    System, SystemParam,
+    SpawnCommands, System, SystemParam,
 };
 
 use std::any::{Any, TypeId};
@@ -942,6 +942,9 @@ impl World {
     }
 
     /// What [`Self::reserve_entity`] reserves through, to share with jobs.
+    /// Ids follow the order jobs call it in, so a system that hands it to several jobs gets ids
+    /// in finish order; within one system, reserve on one thread. Systems reserve through
+    /// [`SpawnCommands`], which runs spawning systems one wave apart (ECS-26).
     pub fn entity_reserver(&self) -> EntityReserver<'_> {
         EntityReserver::of(self)
     }
@@ -2065,32 +2068,56 @@ impl World {
             .collect();
         let head = SyncItem::Ops(std::mem::take(&mut self.deferred));
         let mut ran: Vec<(usize, SyncItem)> = Vec::new();
-        for wave in &waves {
-            let together = mode == ExecutorMode::Parallel
-                && wave.len() > 1
-                && wave.iter().all(|index| self.is_function_system(*index));
-            if together {
-                self.run_wave(wave, &mut ran);
-                continue;
-            }
-            for &index in wave {
-                if self.invoke(index) {
-                    let item = match self.systems[index].body {
-                        Body::Legacy(_) => SyncItem::Ops(std::mem::take(&mut self.deferred)),
-                        Body::Boxed(_) => SyncItem::Apply(index),
-                    };
-                    ran.push((index, item));
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            for wave in &waves {
+                let together = mode == ExecutorMode::Parallel
+                    && wave.len() > 1
+                    && wave.iter().all(|index| self.is_function_system(*index));
+                if together {
+                    self.run_wave(wave, &mut ran);
+                    continue;
+                }
+                for &index in wave {
+                    if self.invoke(index) {
+                        let item = match self.systems[index].body {
+                            Body::Legacy(_) => SyncItem::Ops(std::mem::take(&mut self.deferred)),
+                            Body::Boxed(_) => SyncItem::Apply(index),
+                        };
+                        ran.push((index, item));
+                    }
                 }
             }
-        }
+        }));
         // The sync point applies in schedule order, however the waves packed and whatever ran
         // at once, so both executor modes leave the same world.
         let position = |index: usize| order.iter().position(|o| *o == index);
         ran.sort_by_key(|(index, _)| position(*index));
         let mut sync = vec![head];
         sync.extend(ran.into_iter().map(|(_, item)| item));
+        if let Err(payload) = outcome {
+            // A system panicked (ECS-26): every body is back in its slot. What was buffered
+            // stays pending: entities reserved during the run and exclusive systems' changes
+            // apply at the next sync point, and a function system's commands, kept in its own
+            // state, at the sync point after it next runs.
+            self.keep_pending(sync);
+            std::panic::resume_unwind(payload);
+        }
         self.apply_sync(sync);
         self.flip_events();
+    }
+
+    /// Puts the exclusive systems' changes in `sync` back on the deferred list, in order, ahead
+    /// of anything deferred since, for the next sync point. A function system's commands stay
+    /// in its own state and apply at the sync point after it next runs.
+    fn keep_pending(&mut self, sync: impl IntoIterator<Item = SyncItem>) {
+        let mut pending: Vec<WorldOp> = Vec::new();
+        for item in sync {
+            if let SyncItem::Ops(ops) = item {
+                pending.extend(ops);
+            }
+        }
+        pending.append(&mut self.deferred);
+        self.deferred = pending;
     }
 
     /// A function system with declared access: one a parallel wave may run on a job.
@@ -2102,76 +2129,112 @@ impl World {
     /// Runs a wave of function systems at once on the job pool (ECS-04). The planner put them
     /// in one wave because their access does not conflict, so one pool split off the world
     /// hands each its own columns and resources, and they run with no `unsafe`.
+    ///
+    /// Every body taken out for the wave goes back before a panic leaves it (ECS-26), whichever
+    /// system or run condition panicked, so no system is left a no-op.
     fn run_wave(&mut self, wave: &[usize], ran: &mut Vec<(usize, SyncItem)>) {
         let mut slots = Vec::with_capacity(wave.len());
-        for &index in wave {
-            if !self.allowed(index) {
-                continue;
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            for &index in wave {
+                if !self.allowed(index) {
+                    continue;
+                }
+                // Ticks go out in wave order, as one after another would give them.
+                let tick = self.stamp_now();
+                self.advance_change_tick();
+                let body = std::mem::replace(
+                    &mut self.systems[index].body,
+                    Body::Legacy(Box::new(|_| {})),
+                );
+                let Body::Boxed(body) = body else {
+                    unreachable!("a parallel wave holds only function systems");
+                };
+                slots.push(WaveSlot {
+                    index,
+                    name: self.systems[index].desc.name,
+                    tick,
+                    body,
+                    nanos: 0,
+                });
             }
-            // Ticks go out in wave order, as one after another would give them.
-            let tick = self.stamp_now();
-            self.advance_change_tick();
-            let body = std::mem::replace(
-                &mut self.systems[index].body,
-                Body::Legacy(Box::new(|_| {})),
-            );
-            let Body::Boxed(body) = body else {
-                unreachable!("a parallel wave holds only function systems");
-            };
-            slots.push(WaveSlot {
-                index,
-                name: self.systems[index].desc.name,
-                tick,
-                body,
-                nanos: 0,
-            });
-        }
-        for slot in &mut slots {
-            slot.body.update(self);
-        }
-        let jobs = self.jobs.clone();
-        run_prepared(self, &mut slots, jobs.as_deref());
+            for slot in &mut slots {
+                slot.body.update(self);
+            }
+            let jobs = self.jobs.clone();
+            run_prepared(self, &mut slots, jobs.as_deref());
+        }));
+        let ok = outcome.is_ok();
         for slot in slots {
             let system = &mut self.systems[slot.index];
             system.body = Body::Boxed(slot.body);
             system.nanos = system.nanos.saturating_add(slot.nanos);
-            ran.push((slot.index, SyncItem::Apply(slot.index)));
+            if ok {
+                ran.push((slot.index, SyncItem::Apply(slot.index)));
+            }
+        }
+        if let Err(payload) = outcome {
+            std::panic::resume_unwind(payload);
         }
     }
 
     /// Whether system `index`'s run condition lets it run.
+    /// The condition is back in place before a panic in it leaves (ECS-26).
     fn allowed(&mut self, index: usize) -> bool {
         let pred = self.systems[index].run_if.take();
-        let allow = match &pred {
+        let allow = catch_unwind(AssertUnwindSafe(|| match &pred {
             Some(pred) => pred(self),
             None => true,
-        };
+        }));
         self.systems[index].run_if = pred;
-        allow
+        allow.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
     }
 
     /// The sync point: each system's buffered changes, in system order and then in the order
     /// they were made.
+    ///
+    /// When a command panics, its system's body is back in place first (ECS-26), and what had
+    /// not applied stays pending for the next sync point: the rest of an exclusive system's
+    /// changes and the later systems' (see [`World::keep_pending`]).
     fn apply_sync(&mut self, sync: Vec<SyncItem>) {
         // Entities reserved during the run come alive before any command names them.
         self.flush_reserved();
-        for item in sync {
-            match item {
+        let mut items = sync.into_iter();
+        while let Some(item) = items.next() {
+            let outcome = match item {
                 SyncItem::Ops(ops) => {
-                    for op in ops {
-                        op(self);
+                    let mut ops = ops.into_iter();
+                    let outcome = catch_unwind(AssertUnwindSafe(|| {
+                        for op in ops.by_ref() {
+                            op(self);
+                        }
+                    }));
+                    if outcome.is_err() {
+                        let rest: Vec<WorldOp> = ops.collect();
+                        self.keep_pending(
+                            std::iter::once(SyncItem::Ops(rest)).chain(items.by_ref()),
+                        );
                     }
+                    outcome
                 }
                 SyncItem::Apply(index) => {
                     let mut body = std::mem::replace(
                         &mut self.systems[index].body,
                         Body::Legacy(Box::new(|_| {})),
                     );
-                    if let Body::Boxed(system) = &mut body {
-                        system.apply(self);
-                    }
+                    let outcome = catch_unwind(AssertUnwindSafe(|| {
+                        if let Body::Boxed(system) = &mut body {
+                            system.apply(self);
+                        }
+                    }));
                     self.systems[index].body = body;
+                    if outcome.is_err() {
+                        self.keep_pending(items.by_ref());
+                    }
+                    outcome
                 }
+            };
+            if let Err(payload) = outcome {
+                std::panic::resume_unwind(payload);
             }
             // A change applied here may defer more; it runs at this point too.
             self.flush_deferred();
@@ -2189,17 +2252,24 @@ impl World {
             Body::Legacy(Box::new(|_| {})),
         );
         let name = self.systems[index].desc.name;
-        named_panic(name, || match &mut body {
-            Body::Legacy(func) => func(self),
-            Body::Boxed(system) => {
-                // Each function system run writes at its own tick, so a later run's `Changed`
-                // sees it.
-                let tick = self.stamp_now();
-                self.advance_change_tick();
-                system.run(self, tick);
-            }
-        });
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            named_panic(name, || match &mut body {
+                Body::Legacy(func) => func(self),
+                Body::Boxed(system) => {
+                    // Each function system run writes at its own tick, so a later run's
+                    // `Changed` sees it.
+                    let tick = self.stamp_now();
+                    self.advance_change_tick();
+                    system.run(self, tick);
+                }
+            })
+        }));
+        // The body goes back before a panic leaves (ECS-26), so a caller that catches it and
+        // runs the schedule again runs this system, not a no-op.
         self.systems[index].body = body;
+        if let Err(payload) = outcome {
+            std::panic::resume_unwind(payload);
+        }
         self.systems[index].nanos = self.systems[index]
             .nanos
             .saturating_add(start.elapsed().as_nanos());
