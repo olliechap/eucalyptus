@@ -920,6 +920,10 @@ impl VfxWorld {
             self.free_slots.extend((have..n).rev());
         }
         self.free_slots.reserve(self.slots.len());
+        // The live list holds at most every slot, so spawning into the reservation never grows
+        // it (VFX invariant 6).
+        self.live
+            .reserve(self.slots.len().saturating_sub(self.live.len()));
         for slot in &mut self.slots {
             if slot.live.is_none() {
                 slot.spare_runs.reserve(emitters);
@@ -1689,6 +1693,28 @@ mod tests {
         // A box straddling the plane is seen.
         assert!(right.sees_box(at(-1.0), at(1.0)));
         assert!(!right.sees_box(at(-2.0), at(-1.0)));
+    }
+
+    #[test]
+    fn a_reservation_holds_the_live_list_too() {
+        let text = "(version: 1, name: \"loop\", category: Ambient, bounds_m: 1.0, emitters: [\
+            (name: \"e\", max_particles: 4, modules: [SpawnRate(per_second: 60.0), \
+            Lifetime(min_s: 0.5, max_s: 0.5)])])";
+        let (mut world, system) = world_with(VfxSettings::default(), text);
+        world.reserve_instances(500);
+        let capacity = world.live.capacity();
+        assert!(capacity >= 500, "the live list holds {capacity}");
+        for k in 0..500u32 {
+            world
+                .spawn(SpawnVfx::new(system, at(f64::from(k)), VfxSeed(k.into())))
+                .unwrap();
+        }
+        assert_eq!(world.live.len(), 500);
+        assert_eq!(
+            world.live.capacity(),
+            capacity,
+            "spawning grew the live list"
+        );
     }
 
     #[test]
