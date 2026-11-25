@@ -304,10 +304,17 @@ impl Default for Placement {
 /// contiguous [`Mat3x4`] in skeleton order, each `world(joint) * inverse_bind(joint)` with the
 /// translation relative to the camera, for this tick (`current`) and the last (`previous`, for
 /// motion vectors). It is the only skinning output of this crate.
+///
+/// `anim.palette` writes it every frame from the pose drawn between ticks (ANIM-16), so
+/// `previous` is the last frame's palette.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SkinningPalette {
     pub current: Vec<Mat3x4>,
     pub previous: Vec<Mat3x4>,
+    /// `euc_physics::drawn_snaps` when it was last written. When the count changes,
+    /// `anim.palette` sets `previous` to `current`, so the joints have no motion on the frame
+    /// that draws a snap (REND-28).
+    pub snaps: u32,
 }
 
 impl Component for SkinningPalette {}
