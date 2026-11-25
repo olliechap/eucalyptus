@@ -215,7 +215,7 @@ use euc_transport::{BitError, NetCodec, SendError};
 
 /// A component replication sends. Implement it with `#[derive(Replicated)]` and one
 /// `#[replicated(..)]`; see the crate docs for the keys.
-pub trait Replicated: Component + Reflect + NetCodec {
+pub trait Replicated: Component + Reflect + NetCodec + euc_transport::EntityRefs {
     /// The type's reflected path, `TypeInfo::path` (ECS-22): `concat!(module_path!(), "::",
     /// "<Type>")` without `r#`, as `Rpc::NAME`, or the type's `#[reflect(path = "...")]` pin. The
     /// registry's sort key, the world's component name, and the name the schema hash,

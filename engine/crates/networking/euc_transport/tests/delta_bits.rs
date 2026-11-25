@@ -291,6 +291,9 @@ struct WideFloat {
 #[derive(Clone, Debug, PartialEq)]
 struct Hand(u8);
 
+// A field of a derived type below, so it says it holds no entity reference (REPL-38).
+euc_transport::no_entity_refs!(Hand);
+
 impl NetCodec for Hand {
     const MAX_BITS: u32 = 8;
     fn encode(&self, w: &mut BitWriter<'_>) -> Result<(), BitError> {

@@ -570,6 +570,9 @@ pub struct ReplicationServer {
     parked: Vec<Entity>,
     /// NetEntities `assign` created this send, sorted.
     new: Vec<(NetEntity, Entity)>,
+    /// The same, in the order `create` made them (REPL-38): the replay recorder gives its own
+    /// ids in this order, which depends on the world alone.
+    created: Vec<NetEntity>,
     /// The NetEntities this send changed: snapshot state, facts or new, sorted.
     changes: Vec<NetEntity>,
     /// Of those, the ones whose `Owner` changed, sorted.
@@ -730,6 +733,7 @@ impl ReplicationServer {
             logged: BTreeSet::new(),
             parked: Vec::new(),
             new: Vec::new(),
+            created: Vec::new(),
             changes: Vec::new(),
             owner_changes: Vec::new(),
             nacks: 0,
@@ -1477,6 +1481,7 @@ impl ReplicationServer {
             }
             SendMode::FullState => {
                 self.new.clear();
+                self.created.clear();
                 self.assign_full(world, &mut report);
                 Some(self.gather_full(world, &mut report))
             }
@@ -2185,6 +2190,7 @@ impl ReplicationServer {
         self.history.begin_tick(tick);
         self.gatherer.gather(world, &self.registry);
         self.new.clear();
+        self.created.clear();
         let resync = self.gatherer.changes.resync;
         if resync {
             report.resyncs += 1;
@@ -2417,6 +2423,7 @@ impl ReplicationServer {
         );
         self.by_entity.insert(entity, net);
         self.new.push((net, entity));
+        self.created.push(net);
     }
 
     /// The lowest free index with its next generation, else a new index below 2^21.

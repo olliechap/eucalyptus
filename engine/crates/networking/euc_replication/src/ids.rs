@@ -107,12 +107,19 @@ impl NetClassDesc {
 /// An entity's id on the wire: a 22-bit index and a 10-bit generation, as
 /// `generation << 22 | index`. The server assigns them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Reflect, NetCodec)]
+#[net_entity_ref]
 pub struct NetEntity(u32);
 
 impl NetEntity {
     pub const INDEX_BITS: u32 = 22;
     pub const GENERATION_BITS: u32 = 10;
     const INDEX_MASK: u32 = (1 << Self::INDEX_BITS) - 1;
+
+    /// The id a replay recording writes for an entity reference it cannot map (REPL-38): one
+    /// the recording does not hold, such as a stale id or one never recorded. It resolves to no
+    /// entity on playback. No server, recorder or REPL-18 range ever assigns it: dynamic ids
+    /// stay below 2^21, and REPL-18's ranges exclude it.
+    pub const UNMAPPED: NetEntity = NetEntity(u32::MAX);
 
     /// `None` when `index` needs more than 22 bits or `generation` more than 10.
     pub const fn new(index: u32, generation: u16) -> Option<NetEntity> {
