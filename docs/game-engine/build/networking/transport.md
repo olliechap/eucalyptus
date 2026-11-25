@@ -2070,6 +2070,9 @@ R17 and Addendum A); no handshake byte changes, and the client half is TRAN-33.
   `three_hundred_copies_neither_close_the_round_trip_nor_grow` and
   `a_malformed_first_packet_closes_with_the_bound`; replication's
   `with_tran31_off_the_payloads_are_as_before_tran_31`.
+- **Netcode's duel capture** (`euc_netcode` `tests/golden/duel.mnetcap.txt`) is re-blessed: the
+  gate alone moves it (the client's first data sample, and so its clock sync and lead, come
+  earlier); with both switches main's golden reproduces byte for byte.
 
 ### TRAN-33 The client's handshake seed is exact too
 
