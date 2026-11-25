@@ -215,8 +215,9 @@ struct Shared {
     error: Mutex<Option<String>>,
     /// Jobs the writer has finished.
     done: AtomicU64,
-    /// The thread that started the recording, the tick thread, which the writer unparks after
-    /// returning a buffer and as it ends, so a Wait-mode hand-over wakes at once (REPL-40).
+    /// In Wait mode, the thread that started the recording, the tick thread, which the writer
+    /// unparks after returning a buffer and as it ends, so a hand-over wakes at once (REPL-40).
+    /// Unset in Stop mode, which never parks.
     waiter: std::sync::OnceLock<std::thread::Thread>,
 }
 
@@ -310,8 +311,10 @@ impl ChunkWriter {
         }
         let shared = Arc::new(Shared::default());
         // `start` runs on the tick thread; the handle is taken here, before the steady state,
-        // so a wait never allocates for it.
-        let _ = shared.waiter.set(std::thread::current());
+        // so a wait never allocates for it. Only Wait mode parks, so only it is unparked.
+        if wait {
+            let _ = shared.waiter.set(std::thread::current());
+        }
         let theirs = Arc::clone(&shared);
         let (ending, ended) = sync_channel::<()>(1);
         let thread = std::thread::Builder::new()

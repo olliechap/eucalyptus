@@ -765,10 +765,13 @@ impl PredictionClient {
     }
 
     /// Sizes a predicted spawn's wait from the server connection's link (NETC-48): one
-    /// resend past the round trip, `rto + srtt`, in ticks, and never less than the history
-    /// ring. The wait stays bounded, so a spawn that never comes still goes: the RTO is capped
-    /// at a second, and the whole wait at the ring and [`SPAWN_WAIT_MAX_MS`]. Before the
-    /// first round-trip sample, the ring alone.
+    /// resend past the round trip, `rto + srtt`, in ticks. The history ring is the minimum:
+    /// the wait is never shorter. It stays bounded, so a spawn that never comes still goes:
+    /// `rto + srtt` is capped at [`SPAWN_WAIT_MAX_MS`], so the wait is at most the larger of
+    /// the ring and that cap in ticks. Before the first round-trip sample (`rto_ms == 0`), the
+    /// ring alone. The `Spawn` is resent by the server, but the client's own RTO and round trip
+    /// toward the server stand in for the server's: the two ends share one path, and each end
+    /// sees the same round trip.
     pub fn note_link(&mut self, stats: &euc_transport::TransportStats) {
         let ms = if stats.rto_ms > 0.0 {
             f64::from(stats.rto_ms + stats.srtt_ms).min(SPAWN_WAIT_MAX_MS as f64)
@@ -1872,5 +1875,53 @@ mod tests {
         assert!(p.warn_snap(snap, 161));
         assert!(!p.warn_snap(None, 162));
         assert!(!p.warn_snap(snap, 163));
+    }
+
+    /// NETC-48 review S1: the spawn wait's two bounds. The ring is the minimum, and
+    /// `SPAWN_WAIT_MAX_MS` in ticks (rounded up) the maximum when it exceeds the ring.
+    #[test]
+    fn the_spawn_wait_is_at_least_the_ring_and_at_most_the_cap() {
+        let link = |rto_ms: f32, srtt_ms: f32| euc_transport::TransportStats {
+            rto_ms,
+            srtt_ms,
+            ..Default::default()
+        };
+        for tick_hz in [30, 60, 128] {
+            let config = PredictionConfig {
+                tick_hz,
+                ..PredictionConfig::default()
+            };
+            let mut p = PredictionClient::new(Prediction::new(), config);
+            let ring = p.ring.len() as u64;
+            assert!(ring > 0);
+            // No sample yet: the ring.
+            assert_eq!(p.spawn_wait_ticks(), ring, "{tick_hz} Hz, before any link");
+            p.note_link(&link(0.0, 0.0));
+            assert_eq!(p.spawn_wait_ticks(), ring, "{tick_hz} Hz, no sample");
+            // A small round trip: still the ring.
+            p.note_link(&link(1.0, 1.0));
+            assert_eq!(
+                p.spawn_wait_ticks(),
+                ring,
+                "{tick_hz} Hz, a small round trip"
+            );
+            // In between: rto + srtt in ticks, rounded up.
+            let cap = (SPAWN_WAIT_MAX_MS * u64::from(tick_hz)).div_ceil(1000);
+            let ms = (cap * 1000 / u64::from(tick_hz)).saturating_sub(3) as f32;
+            p.note_link(&link(ms - 1.5, 1.5));
+            let ticks = (f64::from(ms) * f64::from(tick_hz) / 1000.0).ceil() as u64;
+            assert_eq!(
+                p.spawn_wait_ticks(),
+                ticks.max(ring),
+                "{tick_hz} Hz, {ms} ms"
+            );
+            // Far over the cap: the larger of the ring and the cap, and no more.
+            p.note_link(&link(1.0e6, 1.0e9));
+            assert_eq!(
+                p.spawn_wait_ticks(),
+                ring.max(cap),
+                "{tick_hz} Hz, far over the cap"
+            );
+        }
     }
 }

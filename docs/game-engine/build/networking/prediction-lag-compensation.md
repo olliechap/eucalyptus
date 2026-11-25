@@ -3748,7 +3748,12 @@ to one resend reaches `[0, 0]` there, so that test keeps its exact accounting ag
 wait (`expired == late_spawns`), and the new
 `a_predicted_spawn_outwaits_one_resend_on_a_long_route` (100 ms each way, 10% loss) asserts
 `expired == [0, 0]` where the ring's window would expire 2 (`ring_late`); with the wait held to
-the ring it fails `[0, 2]`.
+the ring it fails `[0, 2]`. The lossy test still expires `[1, 1]`. The PR #691 review accepted
+the deviation on two conditions (`reviews/p4m-b8a-pr691-review.md`, ruling (b)), both met:
+`reconcile.rs`'s `the_spawn_wait_is_at_least_the_ring_and_at_most_the_cap` pins both bounds
+(the ring with no sample and with a small round trip, `rto + srtt` in ticks rounded up between,
+and the larger of the ring and the cap far over it, at 30, 60 and 128 Hz), and the prediction
+spec records `[1, 1]` and why.
 
 ### NETC-41 Server teleports a client accepts
 
