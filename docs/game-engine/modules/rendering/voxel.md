@@ -32,7 +32,9 @@
 
 **Review (chunk LODs, VOX-07).** `VoxelChunks::with_lods` (or `from_params` with `voxel.chunk_lods`, 2 by default, 0 to 3) gives every chunk coarse levels at 2x2, 4x4 and 8x8 blocks (VOX-03's `VoxelLod`, built from the chunk's own pixels), and `ChunkGeometries::replace_lods` uploads a chunk's levels as one renderer geometry, the fine mesh at error 0 and each level at half a block. The renderer picks each instance's level on the GPU from its distance alone, so neighbouring chunks may draw at any two levels; the seam method is that every level closes on its own. A chunk with levels is meshed as if everything outside it were a hole, so on each side it stands a wall from its tops to 0, facing out: wherever one chunk's side stands above its neighbour's, that wall covers the gap, whatever the two levels, and where they stand level the two walls face away from each other and are hidden. Stitching was rejected because the CPU never knows which level a neighbour draws. The hidden walls cost about 3.5% more quads at the fine level on rough ground in 16-pixel chunks, and buy chunks whose meshes read only their own pixels, so an edit dirties one chunk and its levels rebuild together. A chunk's rebuild is charged every level's columns (a 32-pixel chunk with two levels costs 1,344), so `voxel.rebuild_columns` stays a measure of meshing time and the default budget takes three such chunks a frame, every level of each, never a level late. Each level's colours are the integer average of the fine texels under its blocks, read from the atlas, and `rebuild_lods` writes them into one image per level the game packs beside the field's (`lod_image_sizes`, `ChunkLodAtlas`) with `Atlas::write_region`, which repeats the image's edge into the padding where a chunk reaches it, and returns the rectangles for `Atlas::upload_rects`. A chunk on the field's east or south border whose sides do not divide by a level's block keeps only the levels before it, and a level with no faces ends a chunk's list. Tests check every pair of neighbouring chunks at every pair of levels for cracks cell by cell, every level watertight with its volume, rebuilt levels and atlas bytes equal to building from scratch, and golden hashes of the levels and atlas after 500 seeded edits. VOX-05's shared-wall chunks are unchanged with zero levels.
 
-**Still to do.** A mesher without T-junctions whose rectangles share corners, for a bigger cut in vertices than sharing gives greedy rectangles (sharing a per-pixel mesh would leave about a quarter of the vertices), texel edits (VOX-09), replicated edits, facades other than the oblique box (signs, fences and trees are columns with relief), an asset processor that bakes voxel meshes, and an agent surface.
+**Review (texel edits, VOX-09).** Edits change colours as well as heights: `EditOp::Paint` writes an RGBA into each texel of a shape and `EditOp::Blend` mixes each texel's RGB toward a colour by its alpha in integers (`(old * (255 - a) + c * a + 127) / 255`, the texel's alpha kept), so a scorch mark is one blend. Texel ops touch holes' texels too and never heights; a game that digs and scorches sends two edits. A field that is painted gives its texels to the chunks (`VoxelChunks::with_texels`), which keep each painted texel's value before its first change beside the heights' bases, so a texel put back leaves no edit and `ChunkEdits` lists paint as `[index, r, g, b, a]` beside its columns; the new field is `#[reflect(default)]`, so components cooked or saved before it load with none, and a cell's paint rides its delta and the save exactly as heights do. Without held texels a texel op changes nothing. A chunk's meshes never depend on its colours, so paint marks its own chunk for a texel rebuild only: `rebuild_lods` rewrites its fine texels into the field's atlas image (the atlas image `ChunkLodAtlas` finds that is exactly the field) and every level's averages (VOX-03's rule, now from the held texels) in the frame that takes it, without meshing, and lists it in `LodRebuild::painted`; a chunk that also changed height is meshed as before and writes its fine texels too. The queue orders both kinds together and charges a painted chunk its pixels (a 32 × 32 chunk 1,024 columns, so the default budget takes four), and every level of a painted chunk is rewritten in one frame. `rebuild`, which has no atlas, refuses chunks that hold texels rather than drop their paint. The `MVED` list gains version 2, with the two texel ops; a list without one is still written as version 1, byte for byte as before, and the reader refuses a texel op in version 1 and a version-2 list without one, so every list keeps one encoding. Rewriting a frame of four painted 32 × 32 chunks with two levels takes about 0.11 ms, against about 1.3 ms to mesh them. Tests check the integer blend, that paint never meshes, that a painted frame's atlas equals building from scratch, seeded mixes of height and texel edits within a budget against a fresh build at zero to two levels, golden hashes of texels, meshes and atlas, the encodings (VOX-05's bytes unchanged, 20,000 seeded damages), order independence, loading twice, refusals, and paint surviving cell unload, reload and a save, including on a cell cooked before `ChunkEdits` had texels.
+
+**Still to do.** A mesher without T-junctions whose rectangles share corners, for a bigger cut in vertices than sharing gives greedy rectangles (sharing a per-pixel mesh would leave about a quarter of the vertices), replicated edits, facades other than the oblique box (signs, fences and trees are columns with relief), an asset processor that bakes voxel meshes, and an agent surface.
 
 ## Purpose and scope
 
@@ -61,7 +63,7 @@ Pixel art is drawn flat. A game that wants the same art in 3D (a voxel take on a
 3. Oblique boxes. Built.
 4. Extruded sprite figures and sheet frames. Built.
 5. Index-shared vertices and merging across heights; LODs for far areas.
-6. Run-time edits with chunked rebuilds (v2). Built (VOX-05, review); chunk LODs built (VOX-07, review); texel edits are VOX-09, replication VOX-08.
+6. Run-time edits with chunked rebuilds (v2). Built (VOX-05, review); chunk LODs built (VOX-07, review); texel edits built (VOX-09, review); replication is VOX-08.
 7. An asset processor that bakes meshes, and the agent surface.
 
 ## Public API sketch
@@ -112,8 +114,16 @@ impl VoxelChunks {
     pub fn rebuild_lods(&mut self, columns: u32, focus: Option<[u32; 2]>, atlas: &mut Atlas,
         lods: &ChunkLodAtlas, params: &VoxelParams) -> Result<LodRebuild, VoxelError>;
 }
-pub struct ChunkLods { pub chunk: ChunkCoord, pub meshes: Vec<MeshData>, pub errors: Vec<f32>, /* texels */ }
+pub struct ChunkLods { pub chunk: ChunkCoord, pub meshes: Vec<MeshData>, pub errors: Vec<f32>, /* texels, fine */ }
 impl ChunkGeometries { pub fn replace_lods(&mut self, renderer: &mut Renderer, lods: &ChunkLods) -> Result<ChunkSwap, VoxelError>; }
+
+// Texel edits (VOX-09): paint persists beside the heights; a painted chunk is not meshed again.
+pub enum EditOp { Set(Option<u16>), Raise(i16), Paint([u8; 4]), Blend([u8; 4]) }
+impl VoxelChunks {
+    pub fn with_texels(self, image: &PixelImage<'_>) -> Result<Self, VoxelError>;
+    pub fn texel(&self, x: u32, y: u32) -> Option<[u8; 4]>;
+}
+pub struct ChunkEdits { pub chunk: [i32; 2], pub columns: Vec<[i32; 2]>, pub texels: Vec<[i32; 5]> }
 ```
 
 ## Integration points
