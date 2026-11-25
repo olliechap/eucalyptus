@@ -3413,6 +3413,8 @@ mod tests {
         }
         let s = server.connection(sid).unwrap().stats();
         assert!(held > 0, "the hold ran");
+        // It ended on the cap, counted once however many scans follow (TRAN-32).
+        assert_eq!(s.handshake_holds_expired, 1, "{s:?}");
         assert_eq!(
             Some(s.handshake_loss_holds),
             after_hold,

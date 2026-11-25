@@ -567,3 +567,96 @@ fn resources_can_be_taken_out() {
     assert_eq!(world.remove_resource::<Score>(), Some(Score(7)));
     assert!(world.resource::<Score>().is_none());
 }
+
+/// Eight types the cross-build fixture folds into the state by `TypeId` (VER-14). They live in
+/// this test crate, whose metadata hash, and so every `TypeId` in it, changes with the
+/// package's features: the determinism step's second build turns `tools` on.
+#[cfg(feature = "cross-build-fixture")]
+mod type_order {
+    use super::*;
+    use std::any::TypeId;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    struct T0;
+    struct T1;
+    struct T2;
+    struct T3;
+    struct T4;
+    struct T5;
+    struct T6;
+    struct T7;
+
+    /// What the fixture folded: on its own entity, so it is in the state the trace hashes.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct TypeFold(u64);
+    impl Component for TypeFold {}
+
+    /// A system that folds each type's `TypeId` hash into the state on the first tick, so a
+    /// build whose `TypeId`s differ diverges there, and the same build never does.
+    pub fn add(world: &mut World) {
+        world.register_reflected::<TypeFold>("TypeFold");
+        let entity = world.spawn();
+        world.insert(entity, TypeFold::default()).unwrap();
+        let mut first = true;
+        world.add_system_with(
+            euc_ecs::SystemDesc {
+                name: "fixture.type_order",
+                reads: &[],
+                writes: &["TypeFold"],
+            },
+            move |world: &mut World| {
+                if !std::mem::take(&mut first) {
+                    return;
+                }
+                let mut fold = DefaultHasher::new();
+                for id in [
+                    TypeId::of::<T0>(),
+                    TypeId::of::<T1>(),
+                    TypeId::of::<T2>(),
+                    TypeId::of::<T3>(),
+                    TypeId::of::<T4>(),
+                    TypeId::of::<T5>(),
+                    TypeId::of::<T6>(),
+                    TypeId::of::<T7>(),
+                ] {
+                    id.hash(&mut fold);
+                }
+                world.get_mut::<TypeFold>(entity).unwrap().0 = fold.finish();
+            },
+        );
+    }
+}
+
+/// VER-14: the trace the determinism step compares across two builds of this test. The serial
+/// headless world from seed 7, for `verify.determinism_smoke_ticks` ticks (or
+/// `EUC_DETERMINISM_TRACE_TICKS`), writes one line a tick to the file `EUC_DETERMINISM_TRACE`
+/// names: the tick and blake3 of the world's snapshot. Without that variable it does nothing.
+/// With the test-only `cross-build-fixture` feature the world also folds `TypeId`s into its
+/// state, which must make two differently built binaries' traces differ.
+#[test]
+#[ignore = "xtask determinism runs it in two builds and compares the traces (VER-14)"]
+fn determinism_trace() {
+    use std::io::Write;
+
+    let Ok(path) = std::env::var("EUC_DETERMINISM_TRACE") else {
+        return;
+    };
+    let ticks: u64 = match std::env::var("EUC_DETERMINISM_TRACE_TICKS") {
+        Ok(ticks) => ticks
+            .parse()
+            .expect("EUC_DETERMINISM_TRACE_TICKS is a number"),
+        Err(_) => {
+            let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+            euc_verify::VerifySettings::load(&project).determinism_smoke_ticks
+        }
+    };
+    let mut run = Headless::new(7, 0);
+    #[cfg(feature = "cross-build-fixture")]
+    type_order::add(&mut run.world.lock().unwrap());
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    for tick in 1..=ticks {
+        run.run(1);
+        writeln!(out, "{tick} {}", run.hash()).unwrap();
+    }
+    out.flush().unwrap();
+}

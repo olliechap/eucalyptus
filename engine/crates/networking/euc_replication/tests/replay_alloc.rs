@@ -22,11 +22,16 @@ static GLOBAL: EucAllocator = EucAllocator::new();
 
 const TAG: MemTag = MemTag::Tools;
 
+/// The file a recording writes into; a slow one sleeps on each write, on the writer thread, so
+/// the tick thread outruns it and waits for buffers (REPL-40).
 #[derive(Clone, Default)]
-struct File(Arc<Mutex<Vec<u8>>>);
+struct File(Arc<Mutex<Vec<u8>>>, bool);
 
 impl Write for File {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.1 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         self.0.lock().unwrap().extend_from_slice(buf);
         Ok(buf.len())
     }
@@ -63,6 +68,23 @@ fn step_tagged(s: &mut Session) {
 fn main() {
     a_recorded_send_allocates_nothing_once_warm();
     println!("a_recorded_send_allocates_nothing_once_warm ... ok");
+    a_send_waiting_on_a_slow_writer_allocates_nothing();
+    println!("a_send_waiting_on_a_slow_writer_allocates_nothing ... ok");
+}
+
+/// What [`run`] measured: the tick thread's allocations and bytes over the measured sends, and
+/// the hand-overs that waited for the writer in them.
+struct Measured {
+    counted: (u64, i64),
+    waits: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Recording {
+    Off,
+    On,
+    /// Behind a slow writer, beside a thread spinning on each other core.
+    Behind,
 }
 
 /// 200 entities, a tenth moving each tick and an event-stream value changing every few, with a
@@ -71,7 +93,32 @@ fn main() {
 /// sends, ten keyframes among them, allocate nothing and grow nothing on the tick thread; and
 /// they allocate exactly what the same sends do without the recorder.
 fn a_recorded_send_allocates_nothing_once_warm() {
-    let run = |recording: bool| {
+    let plain = run(Recording::Off).counted;
+    let recorded = run(Recording::On).counted;
+    println!("  300 sends: plain {plain:?}, recorded {recorded:?} (allocations, bytes)");
+    assert_eq!(recorded, plain, "recording allocated on the tick thread");
+    assert_eq!(recorded, (0, 0));
+}
+
+/// REPL-40: in Wait mode behind a writer that sleeps on each write, with every other core busy,
+/// the tick thread waits for buffers many times in the measured sends, parked, and still
+/// allocates nothing; the recording writes every tick.
+fn a_send_waiting_on_a_slow_writer_allocates_nothing() {
+    let plain = run(Recording::Off).counted;
+    let behind = run(Recording::Behind);
+    println!(
+        "  300 sends behind a slow writer: plain {plain:?}, recorded {:?}, {} waits",
+        behind.counted, behind.waits
+    );
+    assert!(behind.waits > 0, "the writer never fell behind");
+    assert_eq!(behind.counted, plain, "a wait allocated on the tick thread");
+    assert_eq!(behind.counted, (0, 0));
+}
+
+/// 200 entities as in [`a_recorded_send_allocates_nothing_once_warm`]: 900 warm-up sends, then
+/// 300 measured.
+fn run(recording: Recording) -> Measured {
+    {
         let mut s = Session::with_builder(0, |_| None, &rpc_builder());
         let entities: Vec<_> = (0..200)
             .map(|k| {
@@ -90,8 +137,8 @@ fn a_recorded_send_allocates_nothing_once_warm() {
                 e
             })
             .collect();
-        let file = File::default();
-        if recording {
+        let file = File(Default::default(), recording == Recording::Behind);
+        if recording != Recording::Off {
             let mut d = ReplayDesc::new(1);
             d.chunk_ticks = Some(30);
             d.when_behind = WhenBehind::Wait;
@@ -116,12 +163,35 @@ fn a_recorded_send_allocates_nothing_once_warm() {
         for _ in 0..900 {
             tick(&mut s);
         }
+        // Spawned before the count: a thread spinning on each other core.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let busy: Vec<_> = if recording == Recording::Behind {
+            let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+            (1..cores)
+                .map(|_| {
+                    let stop = Arc::clone(&stop);
+                    std::thread::spawn(move || {
+                        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            std::hint::spin_loop();
+                        }
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let waits_before = s.server.core.replay_status().map_or(0, |r| r.waits);
         let before = counted();
         for _ in 0..300 {
             tick(&mut s);
         }
         let after = counted();
-        if recording {
+        let waits = s.server.core.replay_status().map_or(0, |r| r.waits) - waits_before;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for b in busy {
+            b.join().unwrap();
+        }
+        if recording != Recording::Off {
             let status = s.server.core.replay_status().unwrap();
             assert!(
                 status.recording && status.dropped_messages == 0,
@@ -131,11 +201,9 @@ fn a_recorded_send_allocates_nothing_once_warm() {
             assert_eq!((manifest.ticks, manifest.chunks), (1200, 40));
             assert!(file.0.lock().unwrap().len() as u64 == manifest.bytes);
         }
-        (after.0 - before.0, after.1 - before.1)
-    };
-    let plain = run(false);
-    let recorded = run(true);
-    println!("  300 sends: plain {plain:?}, recorded {recorded:?} (allocations, bytes)");
-    assert_eq!(recorded, plain, "recording allocated on the tick thread");
-    assert_eq!(recorded, (0, 0));
+        Measured {
+            counted: (after.0 - before.0, after.1 - before.1),
+            waits,
+        }
+    }
 }

@@ -58,6 +58,10 @@ fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Vec<Box<dyn Erased>>> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The longest a predicted spawn waits for its server entity, in milliseconds, when the history
+/// ring is shorter (NETC-48): the transport's 1 s RTO cap and a second of round trip.
+pub const SPAWN_WAIT_MAX_MS: u64 = 2_000;
+
 /// How the client predicts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PredictionConfig {
@@ -335,6 +339,10 @@ pub struct PredictionClient {
     /// allocated once, and how much of it is in use: until a capture takes it.
     server_states: Vec<u8>,
     server_states_len: usize,
+    /// How long a predicted spawn waits for its server entity, in ticks heard past its key:
+    /// the history ring, or one resend past the round trip when that is longer (NETC-48). Set
+    /// from the connection's link stats by [`Self::note_link`].
+    spawn_wait: u64,
     /// Test seam (NETC-44, H10): entities whose next compared state goes down the too-old
     /// branch, as a state older than the history would. Only with `test-net`.
     #[cfg(feature = "test-net")]
@@ -388,6 +396,7 @@ impl PredictionClient {
             press_saved: Vec::new(),
             server_states: vec![0; crate::capture::CAPTURE_TICK_BYTES],
             server_states_len: 0,
+            spawn_wait: 0,
             #[cfg(feature = "test-net")]
             forced_too_old: Vec::new(),
         }
@@ -755,17 +764,42 @@ impl PredictionClient {
         self.mapped = mapped;
     }
 
+    /// Sizes a predicted spawn's wait from the server connection's link (NETC-48): one
+    /// resend past the round trip, `rto + srtt`, in ticks. The history ring is the minimum:
+    /// the wait is never shorter. It stays bounded, so a spawn that never comes still goes:
+    /// `rto + srtt` is capped at [`SPAWN_WAIT_MAX_MS`], so the wait is at most the larger of
+    /// the ring and that cap in ticks. Before the first round-trip sample (`rto_ms == 0`), the
+    /// ring alone. The `Spawn` is resent by the server, but the client's own RTO and round trip
+    /// toward the server stand in for the server's: the two ends share one path, and each end
+    /// sees the same round trip.
+    pub fn note_link(&mut self, stats: &euc_transport::TransportStats) {
+        let ms = if stats.rto_ms > 0.0 {
+            f64::from(stats.rto_ms + stats.srtt_ms).min(SPAWN_WAIT_MAX_MS as f64)
+        } else {
+            0.0
+        };
+        self.spawn_wait = (ms * f64::from(self.config.tick_hz.max(1)) / 1000.0).ceil() as u64;
+    }
+
+    /// The ticks a predicted spawn waits for its server entity, heard past its key (NETC-48).
+    pub fn spawn_wait_ticks(&self) -> u64 {
+        self.spawn_wait.max(self.ring.len() as u64)
+    }
+
     /// Predicted spawns, local predicted despawns and matched keys whose tick has left the
     /// window at `tick` go.
     fn expire_spawns(&mut self, world: &mut World, client: &ReplicationClient, tick: u64) {
         let window = self.ring.len() as u64;
         let gone = |t: u64| t + window <= tick;
         // A predicted spawn waits for the server's entity until the server has been heard a
-        // window past its tick (NETC-07): at any round trip it outlives the time its entity takes
-        // to arrive, which is at least the round trip. Before anything is heard, the window.
+        // wait past its tick (NETC-07): at any round trip it outlives the time its entity takes
+        // to arrive, which is at least the round trip. The wait covers one reliable resend
+        // (NETC-48), so a lost first send does not make the player see it pop. Before anything
+        // is heard, the window.
         let heard = client.server_tick();
+        let wait = self.spawn_wait_ticks();
         let spawn_gone = |t: u64| match heard {
-            Some(h) => t + window <= h,
+            Some(h) => t + wait <= h,
             None => gone(t),
         };
         for (e, s) in spawn::with::<PredictedSpawn>(world) {
@@ -1841,5 +1875,53 @@ mod tests {
         assert!(p.warn_snap(snap, 161));
         assert!(!p.warn_snap(None, 162));
         assert!(!p.warn_snap(snap, 163));
+    }
+
+    /// NETC-48 review S1: the spawn wait's two bounds. The ring is the minimum, and
+    /// `SPAWN_WAIT_MAX_MS` in ticks (rounded up) the maximum when it exceeds the ring.
+    #[test]
+    fn the_spawn_wait_is_at_least_the_ring_and_at_most_the_cap() {
+        let link = |rto_ms: f32, srtt_ms: f32| euc_transport::TransportStats {
+            rto_ms,
+            srtt_ms,
+            ..Default::default()
+        };
+        for tick_hz in [30, 60, 128] {
+            let config = PredictionConfig {
+                tick_hz,
+                ..PredictionConfig::default()
+            };
+            let mut p = PredictionClient::new(Prediction::new(), config);
+            let ring = p.ring.len() as u64;
+            assert!(ring > 0);
+            // No sample yet: the ring.
+            assert_eq!(p.spawn_wait_ticks(), ring, "{tick_hz} Hz, before any link");
+            p.note_link(&link(0.0, 0.0));
+            assert_eq!(p.spawn_wait_ticks(), ring, "{tick_hz} Hz, no sample");
+            // A small round trip: still the ring.
+            p.note_link(&link(1.0, 1.0));
+            assert_eq!(
+                p.spawn_wait_ticks(),
+                ring,
+                "{tick_hz} Hz, a small round trip"
+            );
+            // In between: rto + srtt in ticks, rounded up.
+            let cap = (SPAWN_WAIT_MAX_MS * u64::from(tick_hz)).div_ceil(1000);
+            let ms = (cap * 1000 / u64::from(tick_hz)).saturating_sub(3) as f32;
+            p.note_link(&link(ms - 1.5, 1.5));
+            let ticks = (f64::from(ms) * f64::from(tick_hz) / 1000.0).ceil() as u64;
+            assert_eq!(
+                p.spawn_wait_ticks(),
+                ticks.max(ring),
+                "{tick_hz} Hz, {ms} ms"
+            );
+            // Far over the cap: the larger of the ring and the cap, and no more.
+            p.note_link(&link(1.0e6, 1.0e9));
+            assert_eq!(
+                p.spawn_wait_ticks(),
+                ring.max(cap),
+                "{tick_hz} Hz, far over the cap"
+            );
+        }
     }
 }

@@ -24,6 +24,10 @@ pub struct ChannelStats {
 pub struct TransportStats {
     pub srtt_ms: f32,
     pub rttvar_ms: f32,
+    /// A reliable unit's resend timeout now: `srtt + 4 × rttvar`, the peer's ack delay and the
+    /// handshake seed's cap (TRAN-24, TRAN-26). Netcode sizes a predicted spawn's wait from it
+    /// (NETC-48). 0 before the first round-trip sample.
+    pub rto_ms: f32,
     /// The base queuing delay is measured from: the smallest RTT seen over the last 10 s, or
     /// a route step's new base when that is higher (TRAN-25).
     pub min_rtt_ms: f32,
@@ -77,6 +81,9 @@ pub struct TransportStats {
     /// Loss scans the server skipped while `Connected`'s round trip was open, for at most
     /// [`crate::connection::HANDSHAKE_HOLD_US`] (TRAN-24).
     pub handshake_loss_holds: u64,
+    /// Connections whose handshake loss hold ended on [`crate::connection::HANDSHAKE_HOLD_US`]
+    /// rather than by `Connected`'s round trip closing: at most 1 (TRAN-32, ruling J7).
+    pub handshake_holds_expired: u64,
     /// Round-trip steps congestion control ruled a route change, not queuing (TRAN-25).
     pub route_changes: u64,
     /// Cuts congestion control held back because one was made less than a round trip ago

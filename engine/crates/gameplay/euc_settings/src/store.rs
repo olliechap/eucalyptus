@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use euc_input::{BindingProfile, InputRuntime, InputTuning, StickPreview};
 use euc_platform::{DisplaySettings, Side, WindowMode};
-use euc_reflect::settings::{Catalogue, PlayerScope, Resolved, SettingValue, Tier, Values};
+use euc_reflect::settings::{
+    Catalogue, PlayerScope, Problem, Resolved, Scope, SettingValue, Tier, Values,
+};
 use euc_reflect::CVarRegistry;
 
 use crate::document::{
@@ -123,6 +125,9 @@ pub struct SettingsStore {
     locks: SessionLocks,
     /// A fixed clock for category stamps (tests); the system clock otherwise.
     now: Option<u64>,
+    /// The game's saved values that apply (SET-11): rows with no player scope, and player
+    /// rows with no tiers, where they are each row's starting value.
+    game: Values,
     /// A document was committed since [`SettingsStore::take_committed`].
     committed: AtomicBool,
 }
@@ -140,6 +145,7 @@ impl SettingsStore {
             applied: BTreeMap::new(),
             locks: SessionLocks::new(),
             now: None,
+            game: Values::new(),
             committed: AtomicBool::new(false),
         }
     }
@@ -292,7 +298,11 @@ impl SettingsStore {
     /// Every setting's effective value: defaults, the preset, the documents, then safe video
     /// and a staged display mode.
     pub fn resolved(&self) -> Resolved {
-        let mut saved = merged(&self.machine.values, &self.profile.values);
+        // The game's values under the player's, and over the catalogue (settings doc §3). The
+        // player never holds a row with no player scope (`set` refuses it, `sanitize` drops it),
+        // so those rows always take the game's value.
+        let mut saved = self.game.clone();
+        saved.extend(merged(&self.machine.values, &self.profile.values));
         let mut preset = None;
         if self.safe_video {
             preset = Some(Tier::Low);
@@ -324,6 +334,65 @@ impl SettingsStore {
             );
         }
         self.catalogue.resolve(&saved, preset)
+    }
+
+    // ----- the game's values -----
+
+    /// Puts the game's saved values (its `config/<module>.ron`, SET-11) under the player's,
+    /// replacing any before. Returns what was not applied:
+    ///
+    /// - values a game may not save (an unknown key, a setting of another scope, a value the
+    ///   row refuses, a row the engine does not read yet), as the studio reports them;
+    /// - a value for a player row with tiers: such a row follows the preset, whose tiers are
+    ///   the game's values for it (settings doc §4), and one saved value would pin it under
+    ///   every preset.
+    ///
+    /// A row with no player scope then takes the game's value, which nothing the player does
+    /// changes. A player row with no tiers starts at it: the player's saved value wins, and a
+    /// reset returns to it.
+    pub fn set_game_values(&mut self, values: &Values) -> Vec<Problem> {
+        let mut problems = self.catalogue.value_problems(values, Scope::Game);
+        let mut game = Values::new();
+        for (key, value) in values.iter() {
+            if problems
+                .iter()
+                .any(|p| p.key.as_deref() == Some(key.as_str()))
+            {
+                continue;
+            }
+            let Some(setting) = self.catalogue.setting(key) else {
+                continue;
+            };
+            if setting.player.is_some() && setting.tiers.is_some() {
+                problems.push(Problem {
+                    module: self
+                        .catalogue
+                        .owner(key)
+                        .map(|m| m.module.clone())
+                        .unwrap_or_default(),
+                    key: Some(key.clone()),
+                    message: "follows the quality preset: save its tiers instead".into(),
+                });
+                continue;
+            }
+            game.set(key.clone(), value.clone());
+        }
+        self.game = game;
+        problems
+    }
+
+    /// The game's values in force: those [`SettingsStore::set_game_values`] applied.
+    pub fn game_values(&self) -> &Values {
+        &self.game
+    }
+
+    /// The value a row has with nothing of the player's saved: the game's, else the default.
+    fn base_value(&self, key: &str) -> Option<SettingValue> {
+        self.game.get(key).cloned().or_else(|| {
+            self.catalogue
+                .setting(key)
+                .map(|setting| setting.default.clone())
+        })
     }
 
     // ----- session locks -----
@@ -577,9 +646,10 @@ impl SettingsStore {
         self.save()
     }
 
-    /// Stores a non-tiered row, or removes it when it equals its default.
+    /// Stores a non-tiered row, or removes it when it equals its base: the game's value, else
+    /// the default.
     fn store_row(&mut self, key: &str, scope: PlayerScope, value: SettingValue) {
-        let default = self.catalogue.setting(key).map(|s| s.default.clone());
+        let default = self.base_value(key);
         let values = match scope {
             PlayerScope::Machine => &mut self.machine.values,
             PlayerScope::Profile => &mut self.profile.values,
@@ -591,7 +661,7 @@ impl SettingsStore {
         }
     }
 
-    /// Restores one row to its default (or its preset value).
+    /// Restores one row to the game's value, else its default (or its preset value).
     pub fn reset(&mut self, key: &str) -> Result<(), SettingsError> {
         self.machine.values.remove(key);
         if self.profile.values.remove(key).is_some() {

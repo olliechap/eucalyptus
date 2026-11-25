@@ -22,6 +22,7 @@ use euc_rhi::Device;
 use euc_ui::{LocArg, SubtitleSettings, TextSource, UiSettings};
 
 use crate::document::LoadReport;
+use crate::game_values::GameValues;
 use crate::locks::{LockRule, SessionLocks};
 use crate::look::{LookUnits, CM_PER_360_KEY, DPI_KEY};
 use crate::menu::{build_menu, source_strings, MenuOptions, MenuRow, Page, RowWidget};
@@ -82,6 +83,10 @@ pub struct PlayerSettingsDesc {
     /// The game's own settings, in the `.settings.ron` format: rows it registers and applies
     /// itself. They join the engine's catalogue; list their keys in `rows` to show them.
     pub modules: Vec<ModuleSettings>,
+    /// The game's saved values (its `config/<module>.ron`, SET-11): rows with no player scope
+    /// take them, and player rows with no tiers start at them. Empty: every row starts at its
+    /// default. See [`crate::SettingsStore::set_game_values`].
+    pub game_values: GameValues,
 }
 
 impl PlayerSettingsDesc {
@@ -90,7 +95,14 @@ impl PlayerSettingsDesc {
         Self {
             rows: rows.iter().map(|r| r.to_string()).collect(),
             modules: Vec::new(),
+            game_values: GameValues::new(),
         }
+    }
+
+    /// The game's saved values, usually from [`crate::game_values!`].
+    pub fn with_game_values(mut self, values: GameValues) -> Self {
+        self.game_values = values;
+        self
     }
 
     /// Adds a settings module of the game's own.
@@ -358,10 +370,12 @@ impl PlayerSettings {
         let mut modules = engine_modules();
         modules.extend(desc.modules);
         let catalogue = Catalogue::new(modules);
-        let (store, report) = match dir {
+        let (mut store, mut report) = match dir {
             Some(dir) => SettingsStore::open(catalogue, dir),
             None => (SettingsStore::new(catalogue), LoadReport::default()),
         };
+        // Checked once, here: what a game may not save is dropped and reported.
+        report.game_values = store.set_game_values(desc.game_values.values());
         (
             Self {
                 store,
@@ -420,11 +434,20 @@ impl PlayerSettings {
         self.store.finish_first_launch(brightness)
     }
 
-    /// The value of a row the game honours. Rows it does not show read as unset, so their
-    /// owners keep their own defaults. Pass `|k| settings.value(k)` to a module's
-    /// `from_settings` or `apply_settings`.
+    /// The value of a row the game honours. Player rows it does not show read as unset, so
+    /// their owners keep their own defaults. A row with no player scope is not a row of the
+    /// Settings screen: it reads as the game's saved value, else its default, whether or not
+    /// the game lists it (SET-11). Pass `|k| settings.value(k)` to a module's `from_settings`
+    /// or `apply_settings`.
     pub fn value(&self, key: &str) -> Option<SettingValue> {
-        self.honours(key).then(|| self.store.get(key)).flatten()
+        let fixed = self
+            .store
+            .catalogue()
+            .setting(key)
+            .is_some_and(|s| s.player.is_none());
+        (fixed || self.honours(key))
+            .then(|| self.store.get(key))
+            .flatten()
     }
 
     /// The preset in effect (its base when rows were edited).
