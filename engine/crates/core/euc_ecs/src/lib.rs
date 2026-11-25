@@ -433,7 +433,7 @@ pub struct SystemDesc {
 }
 
 /// A one-shot change to apply to a world later.
-type WorldOp = Box<dyn FnOnce(&mut World) + Send>;
+pub(crate) type WorldOp = Box<dyn FnOnce(&mut World) + Send>;
 
 pub struct CommandBuffer {
     ops: Vec<WorldOp>,
@@ -2115,15 +2115,19 @@ impl World {
 
     /// Puts `sync`'s items back on the deferred list, in order, ahead of anything deferred
     /// since, for the next sync point: an exclusive system's changes as they are, and a
-    /// function system's buffered commands as one change that applies them (ECS-26).
+    /// function system's buffered commands moved out of its state into changes that own them
+    /// (ECS-26). Moving them out keeps the next run's commands behind them, and a panic in
+    /// that run cannot drop them (PR #706 re-review, R1).
     fn keep_pending(&mut self, sync: impl IntoIterator<Item = SyncItem>) {
         let mut pending: Vec<WorldOp> = Vec::new();
         for item in sync {
             match item {
                 SyncItem::Ops(ops) => pending.extend(ops),
-                SyncItem::Apply(index) => pending.push(Box::new(move |world: &mut World| {
-                    world.apply_buffered(index)
-                })),
+                SyncItem::Apply(index) => {
+                    if let Body::Boxed(system) = &mut self.systems[index].body {
+                        system.take_buffered(&mut pending);
+                    }
+                }
             }
         }
         pending.append(&mut self.deferred);
@@ -2251,8 +2255,16 @@ impl World {
             if let Err(payload) = outcome {
                 std::panic::resume_unwind(payload);
             }
-            // A change applied here may defer more; it runs at this point too.
-            self.flush_deferred();
+            // A change applied here may defer more; it runs at this point too. If one of those
+            // panics, what it left stays ahead of the items after it (PR #706 re-review, R2).
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.flush_deferred())) {
+                let leftover = std::mem::take(&mut self.deferred);
+                self.keep_pending(items.by_ref());
+                let mut pending = leftover;
+                pending.append(&mut self.deferred);
+                self.deferred = pending;
+                std::panic::resume_unwind(payload);
+            }
         }
     }
 

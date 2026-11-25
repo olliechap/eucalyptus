@@ -6,8 +6,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 
 use euc_ecs::{
-    Commands, Component, ExecutorMode, IntoSystem, Query, Res, ResMut, Resource, SpawnCommands,
-    SystemDesc, World, WorldDesc,
+    Commands, Component, ExecutorMode, IntoSystem, Local, Query, Res, ResMut, Resource,
+    SpawnCommands, SystemDesc, World, WorldDesc,
 };
 use euc_kernel::{JobMode, JobSystem};
 use serde::{Deserialize, Serialize};
@@ -450,4 +450,122 @@ fn whole_world_systems_keep_schedule_order() {
         reference.snapshot_binary().unwrap(),
         "{plan:?}"
     );
+}
+
+/// What the commands in the pending tests applied, in order.
+#[derive(Default)]
+struct Log(Vec<String>);
+impl Resource for Log {}
+
+fn mark(commands: &mut Commands, name: String) {
+    commands.push(move |world| world.resource_mut::<Log>().unwrap().0.push(name));
+}
+
+fn log_of(world: &World) -> Vec<String> {
+    world.resource::<Log>().unwrap().0.clone()
+}
+
+fn push_a(mut commands: Commands, mut run: Local<u32>) {
+    *run += 1;
+    mark(&mut commands, format!("a{}", *run));
+}
+
+/// Pushes `cN`, and panics on its first run.
+fn push_c(mut commands: Commands, mut run: Local<u32>) {
+    *run += 1;
+    mark(&mut commands, format!("c{}", *run));
+    if *run == 1 {
+        panic!("c1");
+    }
+}
+
+/// PR #706 re-review, R1: commands kept after a panic apply ahead of the next run's, in
+/// schedule order, so a function system's later commands never jump a legacy system's earlier
+/// change.
+#[test]
+fn kept_commands_apply_before_the_next_runs() {
+    for mode in [ExecutorMode::Deterministic, ExecutorMode::Parallel] {
+        let mut world = world(mode);
+        world.insert_resource(Log::default());
+        world.add_fn_system(push_a).unwrap();
+        let run = Arc::new(Mutex::new(0u32));
+        world.add_system("l", move |world| {
+            let mut run = run.lock().unwrap();
+            *run += 1;
+            let name = format!("l{}", *run);
+            world.defer(move |world| world.resource_mut::<Log>().unwrap().0.push(name));
+        });
+        world.add_fn_system(push_c).unwrap();
+        assert!(catch_unwind(AssertUnwindSafe(|| world.run_schedule())).is_err());
+        world.run_schedule();
+        assert_eq!(log_of(&world), ["a1", "l1", "a2", "l2", "c2"], "{mode:?}");
+    }
+}
+
+/// Panics on runs 2 of `p` and 1 of `q`.
+fn push_pp(mut commands: Commands, mut run: Local<u32>, _: Query<&Pos>) {
+    *run += 1;
+    mark(&mut commands, format!("p{}", *run));
+    if *run == 2 {
+        panic!("p2");
+    }
+}
+
+fn push_qq(mut commands: Commands, mut run: Local<u32>, _: Query<&Vel>) {
+    *run += 1;
+    mark(&mut commands, format!("q{}", *run));
+    if *run == 1 {
+        panic!("q1");
+    }
+}
+
+/// PR #706 re-review, R1: a finished run's kept commands survive that system panicking on its
+/// next run.
+#[test]
+fn kept_commands_survive_a_second_panic() {
+    for mode in [ExecutorMode::Deterministic, ExecutorMode::Parallel] {
+        let mut world = world(mode);
+        world.insert_resource(Log::default());
+        world.add_fn_system(push_pp).unwrap();
+        world.add_fn_system(push_qq).unwrap();
+        for _ in 0..2 {
+            assert!(catch_unwind(AssertUnwindSafe(|| world.run_schedule())).is_err());
+        }
+        world.run_schedule();
+        // Deterministic mode stops at the panic, so `q` never ran on run 2; in Parallel mode
+        // both run in one wave and `q`'s second run finished beside `p`'s panic.
+        let expected: &[&str] = match mode {
+            ExecutorMode::Deterministic => &["p1", "p3", "q2"],
+            ExecutorMode::Parallel => &["p1", "q2", "p3", "q3"],
+        };
+        assert_eq!(log_of(&world), expected, "{mode:?}");
+    }
+}
+
+/// PR #706 re-review, R2: a deferred change that panics at a sync point leaves the changes
+/// after it, and the later systems' commands, pending in order.
+#[test]
+fn a_panicking_flush_keeps_what_follows_in_order() {
+    for mode in [ExecutorMode::Deterministic, ExecutorMode::Parallel] {
+        let mut world = world(mode);
+        world.insert_resource(Log::default());
+        let armed = Arc::new(Mutex::new(true));
+        world.add_system("d", move |world| {
+            let blow = std::mem::replace(&mut *armed.lock().unwrap(), false);
+            world.defer(move |world| {
+                // A change deferred while the sync point applies, which then panics.
+                world.defer(move |world| {
+                    if blow {
+                        panic!("flush");
+                    }
+                    world.resource_mut::<Log>().unwrap().0.push("d".into());
+                });
+                world.defer(|world| world.resource_mut::<Log>().unwrap().0.push("e".into()));
+            });
+        });
+        world.add_fn_system(push_a).unwrap();
+        assert!(catch_unwind(AssertUnwindSafe(|| world.run_schedule())).is_err());
+        world.run_schedule();
+        assert_eq!(log_of(&world), ["e", "a1", "d", "e", "a2"], "{mode:?}");
+    }
 }

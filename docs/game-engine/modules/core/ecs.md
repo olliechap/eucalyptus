@@ -224,7 +224,8 @@ flowchart LR
   an `add_system*` system deferred) is dropped, so half a run never applies; what it changed in
   the world directly stays. The systems that finished before the panic, in that wave or an
   earlier one, keep their commands: they apply in schedule order at the start of the next sync
-  point, with the entities reserved during the run. At a sync point, a system's changes that
+  point, ahead of anything those systems buffer on their next run, with the entities reserved
+  during the run. A later panic in the same system does not drop them. At a sync point, a system's changes that
   panic part-way stop there, and the systems after it stay pending for the next sync point.
 - **Fixed-step schedules**: `Tick` runs 0..N times per frame driven by `TickClock` from the
   kernel (accumulator pattern, max catch-up of 4 ticks before slowing time).

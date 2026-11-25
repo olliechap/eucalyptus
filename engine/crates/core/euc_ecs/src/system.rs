@@ -22,7 +22,7 @@ use std::ops::{Deref, DerefMut};
 use crate::query::{Access, Claimed, Offer, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData};
 use crate::{
     Anchor, CommandBuffer, Component, EcsError, Entity, EntityReserver, Event, EventQueues,
-    Location, QueryState, Resource, World,
+    Location, QueryState, Resource, World, WorldOp,
 };
 
 /// One run's view of the world, which parameters claim their parts from.
@@ -213,6 +213,10 @@ pub trait SystemParam {
     fn apply(_state: &mut Self::State, _world: &mut World) {}
     /// The run panicked: drop what it buffered, so half a run never applies (ECS-26).
     fn discard(_state: &mut Self::State) {}
+    /// A later system panicked before this finished run's sync point: move what it buffered
+    /// out, as changes that apply it, so the next run's buffer starts empty and a panic in that
+    /// run cannot drop it (ECS-26; PR #706 re-review, R1).
+    fn take_buffered(_state: &mut Self::State, _ops: &mut Vec<WorldOp>) {}
 }
 
 // ---------- Query ----------
@@ -435,6 +439,11 @@ impl SystemParam for Commands<'_, '_> {
     fn discard(state: &mut CommandBuffer) {
         *state = CommandBuffer::new();
     }
+
+    fn take_buffered(state: &mut CommandBuffer, ops: &mut Vec<WorldOp>) {
+        let buffer = std::mem::take(state);
+        ops.push(Box::new(move |world: &mut World| buffer.apply(world)));
+    }
 }
 
 /// The world's entity allocator, as an access only: [`SpawnCommands`] declares a write to it,
@@ -517,6 +526,11 @@ impl SystemParam for SpawnCommands<'_, '_> {
     fn discard(state: &mut CommandBuffer) {
         *state = CommandBuffer::new();
     }
+
+    fn take_buffered(state: &mut CommandBuffer, ops: &mut Vec<WorldOp>) {
+        let buffer = std::mem::take(state);
+        ops.push(Box::new(move |world: &mut World| buffer.apply(world)));
+    }
 }
 
 // ---------- events ----------
@@ -582,6 +596,18 @@ impl<T: Event> SystemParam for EventWriter<'_, T> {
 
     fn discard(state: &mut Vec<T>) {
         state.clear();
+    }
+
+    fn take_buffered(state: &mut Vec<T>, ops: &mut Vec<WorldOp>) {
+        if state.is_empty() {
+            return;
+        }
+        let events = std::mem::take(state);
+        ops.push(Box::new(move |world: &mut World| {
+            for event in events {
+                world.send_event(event);
+            }
+        }));
     }
 }
 
@@ -660,6 +686,11 @@ macro_rules! tuple_param {
                 let ($($name,)*) = state;
                 $($name::discard($name);)*
             }
+
+            fn take_buffered(state: &mut Self::State, ops: &mut Vec<WorldOp>) {
+                let ($($name,)*) = state;
+                $($name::take_buffered($name, ops);)*
+            }
         }
     };
 }
@@ -696,6 +727,8 @@ pub(crate) trait RunSystem: Send {
     fn apply(&mut self, world: &mut World);
     /// The run panicked: drop what it buffered (ECS-26).
     fn discard(&mut self) {}
+    /// Move what the finished run buffered out, as changes in schedule order (R1).
+    fn take_buffered(&mut self, _ops: &mut Vec<WorldOp>) {}
 }
 
 struct FunctionSystem<Func, P: SystemParam> {
@@ -859,6 +892,12 @@ macro_rules! function_system {
             fn discard(&mut self) {
                 if let Some(state) = &mut self.state {
                     <($($name,)*) as SystemParam>::discard(state);
+                }
+            }
+
+            fn take_buffered(&mut self, ops: &mut Vec<WorldOp>) {
+                if let Some(state) = &mut self.state {
+                    <($($name,)*) as SystemParam>::take_buffered(state, ops);
                 }
             }
         }
