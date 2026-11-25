@@ -97,7 +97,7 @@ fn effect_follows_entity() {
 #[test]
 fn effect_follows_bone() {
     // A bone is a socket-follower entity, a ChildOf the character, whose WorldTransform the
-    // animation's socket system writes each tick (ANIM-16). This test writes it the same way.
+    // animation's socket system writes each tick (ANIM-19). This test writes it the same way.
     let (mut vfx, system) = setup();
     let mut world = World::new(WorldDesc::default());
     let character = world.spawn();
@@ -160,6 +160,104 @@ fn effect_follows_bone() {
     assert_eq!(report.stopped, 1);
     assert_eq!(vfx.stats().orphaned_stopped, 1);
     assert!(vfx.plan_step().iter().all(|j| j.spawn == 0));
+}
+
+/// ANIM-19: an effect on a socket follower of an animated character stays on the socket as
+/// animation moves it, within 0.1 mm of `Skeleton::socket_world` (animation is only a
+/// dev-dependency; `euc_vfx` follows the follower's `WorldTransform`).
+#[test]
+fn effect_follows_animated_socket() {
+    use euc_animation::fixture::{biped, biped_cycle};
+    use euc_animation::{
+        placement_of, AnimClip, AnimGraph, AnimGraphInstance, AnimationPlugin, Pose, Skeleton,
+        SkeletonRig, SocketFollower,
+    };
+    use std::sync::Arc;
+
+    let (mut vfx, system) = setup();
+    let mut world = World::new(WorldDesc::default());
+    euc_physics::PhysicsPlugin::new(euc_physics::PhysicsWorldDesc {
+        deterministic: true,
+        ..euc_physics::PhysicsWorldDesc::default()
+    })
+    .install(&mut world)
+    .unwrap();
+    AnimationPlugin::default().install(&mut world);
+    let mut skel = Skeleton::from_ir(&biped()).unwrap();
+    skel.apply_rig(
+        &SkeletonRig::from_ron(
+            r#"(sockets: [(name: "hand", joint: "foot_r", translation: (0.0, 0.1, 0.2))])"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let skel = Arc::new(skel);
+    let walk = Arc::new(AnimClip::from_ir(&biped_cycle("walk", 1.0, 0.5, 0.0), &skel).unwrap());
+    let graph = AnimGraph::from_ron(
+        r#"(version: 1, name: "walker", nodes: [(name: "walk", node: Clip((clip: "walk")))], root: "walk")"#,
+    )
+    .unwrap()
+    .bind(Arc::clone(&skel), |_| Some(Arc::clone(&walk)))
+    .unwrap();
+    let character = world.spawn();
+    world
+        .insert(
+            character,
+            WorldTransform {
+                position: at(10.0, 0.0, 5.0),
+                rotation: Quat::from_axis_angle(Vec3::UP, 0.6),
+            },
+        )
+        .unwrap();
+    world
+        .insert(character, AnimGraphInstance::new(graph))
+        .unwrap();
+    world.insert(character, Pose::default()).unwrap();
+    let socket = world.spawn();
+    world.insert(socket, ChildOf(character)).unwrap();
+    world
+        .insert(socket, SocketFollower::socket("hand"))
+        .unwrap();
+    world.run_schedule();
+    world
+        .insert(socket, Emitter::new(system, VfxSeed(3)))
+        .unwrap();
+    vfx.sync_ecs(&world);
+    let id = vfx.emitter_instance(socket).expect("instance");
+    let mut travelled = 0.0;
+    let mut last: Option<WorldPos> = None;
+    for frame in 0..60u32 {
+        let feet = at(10.0 + f64::from(frame) * 0.03, 0.0, 5.0);
+        let rotation = world.get::<WorldTransform>(character).unwrap().rotation;
+        world
+            .insert(
+                character,
+                WorldTransform {
+                    position: feet,
+                    rotation,
+                },
+            )
+            .unwrap();
+        world.run_schedule();
+        vfx.sync_ecs(&world);
+        let pose = world.get::<Pose>(character).unwrap();
+        let (want, want_rot) = skel
+            .socket_world("hand", pose, placement_of(&world, character))
+            .unwrap();
+        let job = job_of(&vfx.plan_step(), &vfx, id);
+        assert!(
+            near(job.position, want, 1e-4),
+            "frame {frame}: {:?} vs {:?}",
+            job.position,
+            want
+        );
+        assert!(quat_near(job.rotation, want_rot));
+        if let Some(l) = last {
+            travelled += job.position.distance(l);
+        }
+        last = Some(job.position);
+    }
+    assert!(travelled > 0.5, "the effect moved only {travelled} m");
 }
 
 /// Steps until the effect ends, at most `limit` steps. How many it took.

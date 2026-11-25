@@ -710,7 +710,7 @@ changes again (reviews/tele04-plan-review.md, R13).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | TELE-04 | todo |
+| P4m | M | TELE-04 | review |
 
 **Scope.** TELE-04 built the reporters and nothing in the engine calls them. Wire them in:
 
@@ -731,6 +731,8 @@ No new event and no change to a shipped one (TELE-16). The async-runtime and lay
 `euc_telemetry`'s `net` feature stays off by default.
 
 **Spec.** Module spec, "Network and session events" (reviews/tele04-pr414-review.md, C4).
+
+**Built (review).** `ProfileRoaming` remembers the last online call it made, and `step_reported` (or `report_error` after `step`) sends a failed call as `online.error` through the client's `TelemetryClient` (`report_online_error`); a refused write after a conflict reports as `PutProfileBytes` with `Aborted`, and roaming off or a settings error sends nothing. A dedicated server's telemetry session is `SessionId::for_this_run()`: random per process run, made once, and never taken from the online session. The reporters gate on `Consent::allows(EventClass::Session | Perf)`, not a level comparison, and `net.server` below five connections zeroes `loss_pct` and its byte sums as it does its percentiles (module spec updated). The networked client and server host is not wired in the engine: no engine crate runs a networked client loop or a dedicated server with telemetry, and `euc_gameplay_net` (L4) cannot depend on `euc_telemetry` (L5), so the host that owns both, a game today, calls `NetReporter` and `ServerNetReporter`; `docs/games.md` ("Network telemetry") says what it wires. The `net` feature stays off by default and no async runtime is added. Tests: `tests/net_events.rs::a_servers_session_is_its_runs_and_never_the_online_session` and the floor and bots tests extended for loss and bytes; `euc_client` `tests/roaming.rs::reported::a_failed_write_is_reported_as_online_error` and `a_start_that_fails_is_reported_and_roaming_off_is_not`.
 
 ### TELE-18 Platform minidumps
 
@@ -813,6 +815,18 @@ many batches in one flush; the rest are sent once it accepts again.
 
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (upload, the
 spool), TELE-21.
+
+### TELE-23 The engine's networked host calls the network reporters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | TELE-17 | todo |
+
+**Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` S4). TELE-17 wired the online-error reporter and gave the network reporters consent checks and a per-run session id, but no engine code calls `NetReporter` or `ServerNetReporter`: `euc_gameplay_net` (L4) cannot depend on `euc_telemetry` (L5), and no engine crate runs a networked client loop or a dedicated server with telemetry. When the engine's networked client loop or dedicated server host is built, it calls both reporters; until then a game's host does (`docs/games.md`, "Network telemetry").
+
+**Tests.** A headless networked client and server run for N ticks with telemetry on and send `net.client` and `net.server` events with the expected fields; with consent off they send none.
+
+**Spec.** Module spec, "Network and session events".
 
 ## Module rules for implementers
 

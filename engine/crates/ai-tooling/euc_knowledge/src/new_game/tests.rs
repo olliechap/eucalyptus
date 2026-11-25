@@ -428,10 +428,19 @@ fn create_writes_the_game_and_refuses_it_twice() {
     );
     assert!(program.contains("const NAME: &str = \"Rooftop Run\";"));
     assert!(program.contains("const PROGRAM: &str = \"rooftop-run\";"));
-    assert!(program.contains("PieGame::new(NAME, desc.tick_rate)"));
+    assert!(program.contains("PieGame::new(NAME, kernel.tick_rate)"));
     // With no flags it opens the window, and Play's Standalone opens the same one.
-    assert!(program.contains("None => window(&args),"), "{program}");
-    assert!(program.contains("game.run_with_window(play, || window(&args), |_| app(desc))"));
+    assert!(
+        program.contains("None => window(&args, kernel),"),
+        "{program}"
+    );
+    assert!(
+        program.contains("game.run_with_window(play, || window(&args, kernel), |_| app(kernel))")
+    );
+    // The kernel boots from the game's config folder with Play's session values (KERN-23).
+    assert!(program.contains("concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/config\")"));
+    assert!(program.contains("AppDesc::from_game_config(Path::new(DEV_CONFIG), &session)"));
+    assert!(program.contains("desc.kernel = kernel;"));
     assert!(program.contains("EmptyScene::new(client)"));
     // The engine's workspace line for the client is lean (MCP-18), so a game without a
     // template crate turns its defaults back on.
@@ -1685,4 +1694,60 @@ fn starter_paths_must_stay_in_the_folder() {
     ] {
         assert!(!templates::safe_starter_path(bad), "{bad:?}");
     }
+}
+
+/// KERN-23: a scaffolded game whose `config/runtime-kernel.ron` sets `kernel.tick_rate: 60`
+/// runs Play at 60 Hz. The program reads its config folder as below; this runs the same calls.
+#[test]
+fn a_game_saving_a_tick_rate_plays_at_it() {
+    use euc_kernel::pie::{PieArgs, PieGame, PieMode};
+    use euc_kernel::{App, AppDesc, JobMode};
+
+    let root = temp_project("tick_rate");
+    let game = NewGame::load(&root).unwrap();
+    let answers = Answers {
+        name: "Rooftop Run".into(),
+        ..Answers::default()
+    };
+    game.create(&answers, "test").unwrap();
+    let folder = root.join("engine/games/rooftop-run");
+    let program = fs::read_to_string(folder.join("src/main.rs")).unwrap();
+    assert!(
+        program.contains("PieGame::new(NAME, kernel.tick_rate)"),
+        "{program}"
+    );
+    // The studio saves the row as `settings_set` does.
+    let catalogue = crate::settings::load_catalogue(&root).unwrap().catalogue;
+    let config = folder.join("config");
+    crate::settings::save_value(
+        &config,
+        &catalogue,
+        "kernel.tick_rate",
+        Some(SettingValue::Int(60)),
+    )
+    .unwrap();
+    assert!(config.join(euc_kernel::KERNEL_CONFIG_FILE).is_file());
+
+    // Simulate, with session settings from Play's flags.
+    let flags = [
+        "--pie",
+        "--pie-mode",
+        "simulate",
+        "--pie-setting",
+        "kernel.deterministic=true",
+        // Play passes every Session setting; another module's is left to it (review A-S1).
+        "--pie-setting",
+        "net.lag_ms=80",
+    ];
+    let (play, _) = PieArgs::take(flags.iter().map(|s| s.to_string())).unwrap();
+    let play = play.unwrap();
+    assert_eq!(play.mode, PieMode::Simulate);
+    let kernel = AppDesc::from_game_config(&config, &play.settings).unwrap();
+    assert_eq!(kernel.tick_rate, 60);
+    let hello = PieGame::new("Rooftop Run", kernel.tick_rate).hello(&play, false);
+    assert_eq!(hello.tick_hz, Some(60));
+    let app = App::new(kernel).unwrap();
+    assert_eq!(app.clock().tick_rate(), 60);
+    assert!(matches!(app.jobs().mode(), JobMode::Deterministic { .. }));
+    let _ = fs::remove_dir_all(root);
 }

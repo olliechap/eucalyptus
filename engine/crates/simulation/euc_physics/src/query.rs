@@ -1227,7 +1227,8 @@ impl SceneQuery {
         )
     }
 
-    /// Moves `shape` from `from` along `dir` up to `dist` and reports the first hit.
+    /// Moves `shape` from `from` along `dir` up to `dist` and reports the first hit. A sphere
+    /// sweep allocates nothing.
     pub fn sweep(
         &self,
         shape: &ShapeRef,
@@ -1237,6 +1238,18 @@ impl SceneQuery {
         dist: f32,
         filter: &QueryFilter,
     ) -> Option<SweepHit> {
+        // A sphere is built on the stack: the cameras sweep one every frame, and a presented
+        // frame allocates nothing (GAME-52). The same ball the shared shape would hold.
+        if let ShapeRef::Sphere { radius } = *shape {
+            if !(radius.is_finite() && radius > 0.0) {
+                return None;
+            }
+            let ball = rapier3d::parry::shape::Ball::new(radius);
+            return self
+                .sweep_shape(&ball, from, rot, dir, dist, filter, SweepOptions::default())
+                .ok()
+                .flatten();
+        }
         let shape = crate::convert::shared_shape(shape).ok()?;
         self.sweep_shape(
             &*shape,

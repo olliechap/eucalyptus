@@ -60,6 +60,7 @@ mod ragdoll;
 mod rig;
 mod settings;
 mod skeleton;
+mod socket;
 mod tick_pose;
 
 #[cfg(feature = "tools")]
@@ -96,17 +97,22 @@ pub use lod::{
 };
 pub use math::Mat3x4;
 pub use mclip::{
-    cook_clip, Mclip, MclipHeader, MCLIP_HEADER_BYTES, MCLIP_MAGIC, MCLIP_NOTIFIES,
-    MCLIP_RANGE_QUANTISED, MCLIP_ROOT_TRACK, MCLIP_VERSION,
+    cook_clip, cook_clip_with, ClipCookOptions, Mclip, MclipHeader, RetargetBake,
+    MCLIP_HEADER_BYTES, MCLIP_MAGIC, MCLIP_NOTIFIES, MCLIP_RANGE_QUANTISED, MCLIP_ROOT_TRACK,
+    MCLIP_VERSION,
 };
 pub use net::{AnimNetState, NetMachine, NetMontage, NET_MACHINES, NET_PARAMS};
 pub use pose::{BoneFlag, Placement, Pose, SkinningPalette};
 pub use ragdoll::{
     BonePose, BoneVelocity, CapsuleEnd, RagdollBoneDecl, RagdollProfile, RagdollRig,
 };
-pub use rig::{HumanoidMap, Retarget, SkeletonRig, Socket, SocketDecl, HUMANOID_SLOTS};
+pub use rig::{
+    mskel_path, HumanoidMap, Retarget, SkeletonRig, Socket, SocketDecl, HUMANOID_SLOTS,
+    MSKEL_EXTENSION,
+};
 pub use settings::{AnimConfig, SETTING_KEYS};
 pub use skeleton::{Skeleton, MAX_JOINTS};
+pub use socket::{SocketAttach, SocketFollower, SOCKETS};
 pub use tick_pose::{drawn_pose, record_poses, register_previous_pose, PreviousPose};
 
 /// A scalar keyframe curve with linear sampling (phase 1).

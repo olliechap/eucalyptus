@@ -261,6 +261,12 @@ fn sprite(in: VsOut) -> FsOut {
 
 @fragment
 fn fs(in: VsOut) -> FsOut {
+    return prim(in);
+}
+
+// The primitive's surface under the pixel, or a discard where its ray misses: `fs`'s body,
+// which the layered entries (layered.wgsl, ISO-23) share.
+fn prim(in: VsOut) -> FsOut {
     if (in.info.x == KIND_SPRITE) {
         return sprite(in);
     }

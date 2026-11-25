@@ -23,6 +23,7 @@ use crate::{
     CharacterMovement, Checkpoint, CheckpointReached, ControllerInput, ExternalStep, FreeRoam,
     GameplayError, MovementMode, MovementParams, Pawn, PawnEye, PawnInput, PawnStep, Persistent,
     PlayerController, RespawnPoint, RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
+    SprintStamina,
 };
 
 pub const CONTROLLERS: &str = "gameplay.controllers";
@@ -109,10 +110,17 @@ impl GameplayPlugin {
                 crate::sight::sight_blockers,
             );
         }
-        world.add_system_before(SAVES, desc(CAMERA), camera);
+        // It writes the animation LOD viewer too, in a world that opts in (ANIM-18).
+        let mut viewer = crate::anim_lod::ViewerWriter::default();
+        world.add_system_before(SAVES, hook(CAMERA), move |world: &mut World| {
+            camera(world, &mut viewer)
+        });
         world.add_system_before(CAMERA, desc(CAMERA_SHAKE), crate::shake::start_shakes);
         world.add_system_with(desc(SAVES), saves);
-        world.add_system_before(
+        // After the tick's movement and physics, so the tick's graph reads the tick's movement
+        // (ANIM-21); `anim.evaluate` is anchored after `physics.sync_out` too.
+        world.add_system_between(
+            euc_physics::SYNC_OUT,
             euc_animation::EVALUATE,
             hook(anim::ANIM_PARAMS),
             anim::anim_params,
@@ -180,11 +188,13 @@ struct Job {
     input: PawnInput,
     root: Vec3,
     body: Option<BodyHandle>,
+    sprint: Option<SprintStamina>,
 }
 
 struct Done {
     entity: Entity,
     movement: CharacterMovement,
+    sprint: Option<SprintStamina>,
     feet: WorldPos,
     crouch_changed: bool,
     params: MovementParams,
@@ -203,9 +213,15 @@ fn run_job(query: &SceneQuery, dt: f32, job: Job) -> Done {
     };
     let mut movement = job.movement;
     let was = movement.crouched;
-    let feet = step_movement(&step, &mut movement, job.feet, &job.input.0, job.root);
+    let mut sprint = job.sprint;
+    let intent = match &mut sprint {
+        Some(stamina) => stamina.gate(&movement, &job.input.0, dt),
+        None => job.input.0,
+    };
+    let feet = step_movement(&step, &mut movement, job.feet, &intent, job.root);
     Done {
         entity: job.entity,
+        sprint,
         crouch_changed: was != movement.crouched,
         movement,
         feet,
@@ -238,6 +254,7 @@ fn movement(world: &mut World) {
                     .get::<RootMotion>(entity)
                     .map_or(Vec3::ZERO, |r| r.displacement),
                 body: physics.body_of(entity),
+                sprint: world.get::<SprintStamina>(entity).copied(),
             })
         })
         .collect();
@@ -268,6 +285,9 @@ fn movement(world: &mut World) {
             },
         );
         let _ = world.insert(d.entity, d.movement);
+        if let Some(sprint) = d.sprint {
+            let _ = world.insert(d.entity, sprint);
+        }
         if let Some(r) = world.get_mut::<RootMotion>(d.entity) {
             *r = RootMotion::default();
         }
@@ -361,7 +381,7 @@ fn respawn(world: &mut World) {
 
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
-fn camera(world: &mut World) {
+fn camera(world: &mut World, viewer: &mut crate::anim_lod::ViewerWriter) {
     // With per-frame presentation the game runs the rigs in `present_cameras` instead.
     if world
         .resource::<CameraPresentation>()
@@ -380,6 +400,7 @@ fn camera(world: &mut World) {
     for e in sorted(world.entities_with::<CameraRig>()) {
         frame_rig(world, e, None, dt);
     }
+    viewer.write(world);
 }
 
 /// Moves the rig on `e` by `dt` seconds and writes its [`CameraView`]. `look` replaces the

@@ -626,6 +626,7 @@ fn loading_chunk_edits_twice_is_loading_them_once() {
         .load_chunk_edits(&ChunkEdits {
             chunk: [c.x as i32, c.y as i32],
             columns: Vec::new(),
+            ..Default::default()
         })
         .unwrap();
     let base = VoxelChunks::new(ground(), 16).unwrap();
@@ -637,30 +638,37 @@ fn loading_chunk_edits_twice_is_loading_them_once() {
         ChunkEdits {
             chunk: [5, 0],
             columns: vec![],
+            ..Default::default()
         },
         ChunkEdits {
             chunk: [-1, 0],
             columns: vec![],
+            ..Default::default()
         },
         ChunkEdits {
             chunk: [0, 0],
             columns: vec![[3, 1], [2, 1]],
+            ..Default::default()
         },
         ChunkEdits {
             chunk: [0, 0],
             columns: vec![[256, 1]],
+            ..Default::default()
         },
         ChunkEdits {
             chunk: [4, 2],
             columns: vec![[6 * 13, 1]],
+            ..Default::default()
         },
         ChunkEdits {
             chunk: [0, 0],
             columns: vec![[0, -2]],
+            ..Default::default()
         },
         ChunkEdits {
             chunk: [0, 0],
             columns: vec![[0, 65_536]],
+            ..Default::default()
         },
     ] {
         assert!(loaded.load_chunk_edits(&bad).is_err(), "{bad:?}");

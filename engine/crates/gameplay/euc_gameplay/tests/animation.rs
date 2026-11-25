@@ -211,3 +211,78 @@ fn root_motion_moves_the_pawn_through_the_movement_step() {
     let pose = h.world.get::<Pose>(pawn).unwrap();
     assert!(pose.translation[0].length() < 1e-6);
 }
+
+/// ANIM-21: gameplay writes graph parameters and the graph evaluates after the tick's movement
+/// and physics, whatever order the plugins were installed in. The schedule's waves are its run
+/// order.
+#[test]
+fn animation_runs_after_physics_sync_out() {
+    let order = |world: &euc_ecs::World| {
+        let graph = world.system_graph_json();
+        let waves = &graph[graph.find("\"waves\":").unwrap()..];
+        let wave_of = |name: &str| {
+            let at = waves
+                .find(&format!("\"{name}\""))
+                .unwrap_or_else(|| panic!("{name} is not scheduled"));
+            waves[..at].matches('[').count()
+        };
+        let (movement, sync_out, params, evaluate) = (
+            wave_of(MOVEMENT),
+            wave_of(euc_physics::SYNC_OUT),
+            wave_of(anim::ANIM_PARAMS),
+            wave_of(EVALUATE),
+        );
+        assert!(
+            movement < sync_out && sync_out < params && params < evaluate,
+            "movement {movement}, sync_out {sync_out}, params {params}, evaluate {evaluate}"
+        );
+    };
+    // Animation installed last, as the harness does.
+    let (mut h, _) = animated(0, GRAPH);
+    order(&h.world);
+    // A system added later between the step and sync out, as netcode's server step is.
+    h.world.add_system_between(
+        euc_physics::STEP,
+        euc_physics::SYNC_OUT,
+        euc_ecs::SystemDesc {
+            name: "test.after_step",
+            reads: &[],
+            writes: &[],
+        },
+        |_| {},
+    );
+    order(&h.world);
+    // Animation installed first, before physics and gameplay.
+    let mut world = euc_ecs::World::new(euc_ecs::WorldDesc::default());
+    AnimationPlugin::default().install(&mut world);
+    euc_physics::PhysicsPlugin::new(euc_physics::PhysicsWorldDesc::default())
+        .install(&mut world)
+        .unwrap();
+    GameplayPlugin::default().install(&mut world).unwrap();
+    order(&world);
+}
+
+/// ANIM-21: a pawn that starts walking on tick T has a non-zero `speed` in the graph that
+/// evaluates on tick T.
+#[test]
+fn a_pawn_that_starts_walking_has_speed_on_that_tick() {
+    let (mut h, pawn) = animated(0, GRAPH);
+    for _ in 0..10 {
+        h.step(MoveIntent::idle_at(FACE_PLUS_X));
+    }
+    let speed = |h: &TraversalHarness| match h
+        .world
+        .get::<AnimGraphInstance>(pawn)
+        .unwrap()
+        .param("speed")
+    {
+        Some(ParamValue::Float(v)) => v,
+        other => panic!("speed {other:?}"),
+    };
+    assert_eq!(speed(&h), 0.0);
+    h.step(MoveIntent::forward_at(FACE_PLUS_X));
+    let v = h.movement().unwrap().velocity;
+    let moving = (v.x * v.x + v.z * v.z).sqrt();
+    assert!(moving > 0.0, "the pawn did not start moving");
+    assert_eq!(speed(&h), moving);
+}

@@ -295,6 +295,11 @@ impl GpuChunkCache {
         proj: &IsoProjection,
         dynamic: &[Draw<'_>],
     ) -> Result<IsoGpuReport, RhiError> {
+        if frame.layers().is_some() {
+            return Err(invalid(
+                "GpuChunkCache composes plain frames; layered compose is ISO-24",
+            ));
+        }
         let basis = proj.basis();
         let built = gpu_instances(&basis, dynamic, frame.width(), frame.height());
         let (ox, oy) = (proj.origin.x.floor() as i32, proj.origin.y.floor() as i32);
@@ -341,7 +346,7 @@ impl GpuChunkCache {
                 GLOBALS_BYTES as u64,
                 BufferUsage::UNIFORM,
             ),
-            &globals(&basis, frame, range),
+            &globals(&basis, frame.width(), frame.height(), range),
         )?;
         let mut rects = Vec::with_capacity(parts.len());
         for (rect, _, _) in &parts {
@@ -451,7 +456,12 @@ impl GpuChunkCache {
                 GLOBALS_BYTES as u64,
                 BufferUsage::UNIFORM,
             ),
-            &globals(&basis, frame, DepthRange::new(0.0, 0.0)),
+            &globals(
+                &basis,
+                frame.width(),
+                frame.height(),
+                DepthRange::new(0.0, 0.0),
+            ),
         )?;
         let origin = [proj.origin.x.floor() as i32, proj.origin.y.floor() as i32];
         let mut params = Vec::with_capacity(32);

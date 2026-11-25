@@ -3,6 +3,10 @@
 //! `panic` panics in `register`, `late-panic` panics in `register` after it has added its
 //! component and its system, and `crash` scores 1 a tick and panics in its system when a
 //! score reaches 5, as a game with a bug does mid-run (engine MCP's process session tests).
+//!
+//! Every build also keeps a reflected `Lap` (SCRIPT-16), whose layout changes in `2`: `count` is
+//! renamed `laps`, `best` is added with a default and `label` is removed on purpose, so a swap
+//! from `1` to `2` migrates it.
 
 use euc_ecs::{Component, World};
 use euc_script::{export_plugin, GamePlugin};
@@ -24,6 +28,31 @@ pub struct Spin {
     pub rate: i64,
 }
 impl Component for Spin {}
+
+/// `Lap` before build `2`.
+pub mod lap_v1 {
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    #[reflect(path = "script_fixture_plugin::Lap")]
+    pub struct Lap {
+        pub count: i64,
+        pub label: String,
+    }
+    impl euc_ecs::Component for Lap {}
+}
+
+/// `Lap` in build `2`: `count` renamed, `best` added with a default, `label` removed.
+pub mod lap_v2 {
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    #[reflect(path = "script_fixture_plugin::Lap")]
+    #[reflect(attr(removed = "label"))]
+    pub struct Lap {
+        #[reflect(attr(renamed_from = "count"))]
+        pub laps: i64,
+        #[reflect(default)]
+        pub best: i32,
+    }
+    impl euc_ecs::Component for Lap {}
+}
 
 pub struct Fixture;
 
@@ -53,11 +82,23 @@ impl GamePlugin for Fixture {
         if spin {
             world.register_reflected::<Spin>("Spin");
         }
+        if VERSION == "2" {
+            world.register_reflect::<lap_v2::Lap>();
+        } else {
+            world.register_reflect::<lap_v1::Lap>();
+        }
         world.add_system("fixture.play", move |world: &mut World| {
             if world.alive_count() == 0 {
-                for _ in 0..3 {
+                for n in 0..3 {
                     let e = world.spawn();
                     let _ = world.insert(e, Score { points: 0 });
+                    if VERSION != "2" {
+                        let lap = lap_v1::Lap {
+                            count: n + 1,
+                            label: "lap".into(),
+                        };
+                        let _ = world.insert(e, lap);
+                    }
                     if spin {
                         let _ = world.insert(e, Spin { rate: 5 });
                     }

@@ -495,3 +495,27 @@ fn recreate_after_loss() {
     assert!(device.take_validation_errors().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// GAME-52: a settings listener hears the player's values when it is added and after every
+/// apply, which is how a world's camera shake follows the Settings screen.
+#[test]
+fn a_settings_listener_hears_every_apply() {
+    let mut desc = desc();
+    desc.settings = PlayerSettingsDesc::rows(&["snd.master_db"]);
+    let mut client = Client::headless(desc).unwrap();
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = std::sync::Arc::clone(&heard);
+    client.on_settings_applied(move |get| {
+        log.lock()
+            .unwrap()
+            .push((get("snd.master_db").is_some(), get("snd.music_db")));
+    });
+    assert_eq!(heard.lock().unwrap().len(), 1);
+    client.apply_settings();
+    client.apply_settings();
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard.len(), 3);
+    assert!(heard
+        .iter()
+        .all(|(master, music)| *master && music.is_none()));
+}

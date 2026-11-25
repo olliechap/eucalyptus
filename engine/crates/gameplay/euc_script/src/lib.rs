@@ -12,7 +12,9 @@
 //! The `#[script_api]` attribute and bindgen, the Rust and WASM graph back ends and the WASM
 //! sandbox are later phases.
 
-#![forbid(unsafe_code)]
+// README §7.3 allows `unsafe` here at the host boundary: one `#[allow(unsafe_code)]`, where a
+// loaded plugin's library is unmapped (`PluginInstance::unload`, SCRIPT-14). Nothing else.
+#![deny(unsafe_code)]
 
 #[cfg(feature = "tools")]
 mod agent_surface;
@@ -108,6 +110,11 @@ pub enum ScriptError {
     HotReloadOff,
     #[error("game library: {0}")]
     Load(String),
+    #[error(
+        "module {0:?} is the running game plugin: unload it with ScriptHost::unload_plugin, \
+         which rebuilds the world"
+    )]
+    PluginNeedsWorld(ScriptModuleId),
     #[error("world snapshot: {0}")]
     Snapshot(String),
     #[error("node {0:?} has no exec input to break on")]

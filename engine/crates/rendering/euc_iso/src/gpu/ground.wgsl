@@ -38,6 +38,11 @@ struct FsOut {
 
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> FsOut {
+    return ground_texel(pos);
+}
+
+// The ground's texel at the pixel, or a discard: `fs`'s body, which the layered entries share.
+fn ground_texel(pos: vec4<f32>) -> FsOut {
     let q = vec2<i32>(floor(pos.xy));
     let t = textureLoad(paints, q, 0);
     let flags = t.z >> 16u;
@@ -50,4 +55,35 @@ fn fs(@builtin(position) pos: vec4<f32>) -> FsOut {
     out.surface = vec4<u32>(t.x, UP, t.z & 0xffffu, 1u | (flags << FLAGS_SHIFT));
     out.depth = clamp((d - g.range.x) * g.range.y, 0.0, 1.0);
     return out;
+}
+
+// ---- Layered frames (ISO-23) ----
+
+// The id the ground pass's texels carry in a layered frame's object target.
+const GROUND_OBJECT: u32 = 0xffffffffu;
+// The top layer's object target, read by the under pass.
+@group(0) @binding(2) var top_object: texture_2d<u32>;
+
+struct LayeredOut {
+    @location(0) color: vec4<f32>,
+    @location(1) surface: vec4<u32>,
+    @location(2) object: u32,
+    @builtin(frag_depth) depth: f32,
+}
+
+// The ground in a layered frame's top layer.
+@fragment
+fn fs_layered(@builtin(position) pos: vec4<f32>) -> LayeredOut {
+    let f = ground_texel(pos);
+    return LayeredOut(f.color, f.surface, GROUND_OBJECT, f.depth);
+}
+
+// The ground in the under layer, where the top is not the ground itself.
+@fragment
+fn fs_under(@builtin(position) pos: vec4<f32>) -> LayeredOut {
+    if (textureLoad(top_object, vec2<i32>(floor(pos.xy)), 0).x == GROUND_OBJECT) {
+        discard;
+    }
+    let f = ground_texel(pos);
+    return LayeredOut(f.color, f.surface, GROUND_OBJECT, f.depth);
 }

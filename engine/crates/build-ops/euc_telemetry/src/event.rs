@@ -205,6 +205,34 @@ pub struct EventId(pub u16);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SessionId(pub u64);
 
+impl SessionId {
+    /// This process run's telemetry session (TELE-17): the same for every call in the run and
+    /// different from another run's. A dedicated server's `TelemetryClient` takes it. It comes
+    /// from the clock and the process id only, so it is never an online session id (anti-cheat's
+    /// match id) or anything else the services hand a server.
+    pub fn for_this_run() -> SessionId {
+        static RUN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let id = *RUN.get_or_init(|| {
+            // A run's id only has to differ from other runs', never to repeat: the wall clock
+            // is read once, here, and never reaches an event's time.
+            #[allow(clippy::disallowed_methods)]
+            let nanos = web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64);
+            #[cfg(not(target_arch = "wasm32"))]
+            let salt = u64::from(std::process::id());
+            #[cfg(target_arch = "wasm32")]
+            let salt = 0;
+            // splitmix64's finaliser, so runs close in time get unrelated ids.
+            let mut z = nanos ^ salt.rotate_left(32);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        });
+        SessionId(id)
+    }
+}
+
 /// Telemetry's pseudonym for an account (TELE-13): the random per-account id the account service
 /// issues at login (`LoginResponse::telemetry_id`, `euc_online::OnlineClient::telemetry_id`) and
 /// destroys with the account, so a deleted account's events cannot be joined to its ledger or its

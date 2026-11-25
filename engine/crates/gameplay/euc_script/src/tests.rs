@@ -840,6 +840,70 @@ fn a_rollback_whose_register_panics_leaves_no_plugin_and_none_of_its_code() {
     assert_eq!(world.get::<Hit>(e), Some(&Hit(6)));
 }
 
+#[test]
+fn a_world_setup_that_panics_during_a_refused_load_leaves_a_world_that_runs() {
+    // SCRIPT-14: the refusal replaces the world from the world setup, which panics, so the
+    // load unwinds with what `register` added still in the caller's world. The plugin is
+    // dropped by the unwind, which for a library leaks it instead of unloading it.
+    let mut host = ScriptHost::new();
+    host.set_world_setup(|| -> World { panic!("the world setup fails") });
+    let mut world = world_with_hit();
+    let e = world.spawn();
+    world.insert(e, Hit(5)).unwrap();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        host.add_plugin(late_game(0), &mut world)
+    }));
+    assert!(
+        caught.is_err(),
+        "the world setup's panic unwinds out of the load"
+    );
+    assert_eq!(host.plugin(), None);
+    assert!(host.modules().next().is_none());
+    assert_eq!(world.system_names().collect::<Vec<_>>(), ["late.hit"]);
+    world.run_schedule();
+    assert_eq!(
+        world.get::<Hit>(e),
+        Some(&Hit(105)),
+        "its system still runs"
+    );
+    // The world outlives the host.
+    drop(host);
+    world.run_schedule();
+    assert_eq!(world.get::<Hit>(e), Some(&Hit(205)));
+}
+
+#[test]
+fn unload_by_module_id_refuses_the_running_plugin() {
+    let mut host = ScriptHost::new();
+    host.set_world_setup(world_with_hit);
+    let mut world = world_with_hit();
+    host.add_plugin(game(1, 1, false), &mut world).unwrap();
+    let id = host.modules().next().unwrap().id;
+    let err = host.unload(id).unwrap_err();
+    assert!(
+        matches!(err, ScriptError::PluginNeedsWorld(found) if found == id),
+        "{err}"
+    );
+    assert!(err.to_string().contains("unload_plugin"), "{err}");
+    assert_eq!(
+        host.plugin(),
+        Some(("static_game", 1)),
+        "the plugin still runs"
+    );
+    assert_eq!(host.modules().next().map(|m| m.id), Some(id));
+    let e = world.spawn();
+    world.insert(e, Hit(1)).unwrap();
+    host.unload_plugin(&mut world).unwrap();
+    assert_eq!(host.plugin(), None);
+    assert!(host.modules().next().is_none());
+    assert_eq!(world.system_names().count(), 0);
+    assert_eq!(world.get::<Hit>(e), Some(&Hit(1)), "state kept by name");
+    assert!(matches!(
+        host.unload(id),
+        Err(ScriptError::UnknownModule(_))
+    ));
+}
+
 // Each version lives in its own module, as a moved type does: the pin keeps one path, so the
 // swap migrates the column instead of dropping it (ECS-22).
 mod score_v1 {

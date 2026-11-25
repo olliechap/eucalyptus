@@ -21,6 +21,8 @@ euc_asset_db = { workspace = true }
 euc_ecs = { workspace = true }
 euc_kernel = { workspace = true }
 euc_math = { workspace = true }
+# The plugin loader refuses libraries under the engine allocator (SCRIPT-14).
+euc_memory = { workspace = true }
 euc_platform = { workspace = true }
 euc_reflect = { workspace = true }
 euc_weather = { workspace = true }
@@ -36,7 +38,8 @@ euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
 
 [lints.rust]
-unsafe_code = "forbid"
+# README §7.3 allows `unsafe` here at the host boundary: one allow, on `LoadedPlugin::unload`.
+unsafe_code = "deny"
 
 [lints.clippy]
 # Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.

@@ -100,11 +100,17 @@ in the surface target; `IsoGpuPasses::shadows_with` with shadow receivers and ke
 sun's view framed on the casters; ramp grain in the shade pass; and `IsoGpuPasses::light_pass`
 for darkness and pools of light.
 
+On the GPU path, the layers (ISO-23, review), matching the CPU per pixel on lavapipe:
+`IsoGpu::layered_frame` makes a frame whose texels carry their objects (anchors), with the
+under layer drawn by a peeling pass and the ground layer kept from the `GroundPaints` it drew
+(`IsoGpuLayers`, `IsoGpu::read_layers`); `IsoGpuLayerPasses` runs `reveal_anchors`, `cut_away`,
+the anchor-aware `draw_explore_mask` and `xray` as full-screen passes. Plain frames are
+unchanged.
+
 **Still to do.** Recording the iso draw itself inside the canvas pass (today it is submitted just
-before the frame and only the copy is in the pass). On the GPU: the under and ground layers with
-anchors, `reveal_anchors`, the anchor-aware mask, cut-away and x-ray (ISO-23, P4); swaying texels,
-decals, baked ground and baked shadows in `GpuChunkCache` (ISO-24, P4); `shade_with`'s per-call
-offset and `light_rgba` stay CPU only.
+before the frame and only the copy is in the pass). On the GPU: swaying texels, decals, baked
+ground, baked shadows and the layers in `GpuChunkCache`, and shadow marks on the under and ground
+layers (ISO-24, P4); `shade_with`'s per-call offset and `light_rgba` stay CPU only.
 
 ## Purpose and scope
 
