@@ -199,6 +199,7 @@
             scope: Session,
             restart: true,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -209,7 +210,9 @@
             kind: Int(min: 0, max: 4294967295),
             default: 0,
             scope: Session,
+            restart: true,
             phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
     ],

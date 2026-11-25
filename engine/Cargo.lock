@@ -1201,6 +1201,7 @@ dependencies = [
  "euc_math",
  "euc_memory",
  "euc_reflect",
+ "euc_verify_harness",
  "serde",
  "serde_json",
  "tracing",
@@ -1523,6 +1524,7 @@ dependencies = [
  "euc_agent_surface",
  "euc_math",
  "euc_memory",
+ "euc_platform",
  "euc_reflect",
  "serde_json",
  "thiserror 2.0.21",
@@ -1533,6 +1535,7 @@ dependencies = [
 name = "euc_knowledge"
 version = "0.1.0"
 dependencies = [
+ "euc_kernel",
  "euc_reflect",
  "serde",
  "thiserror 2.0.21",

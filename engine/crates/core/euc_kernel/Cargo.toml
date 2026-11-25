@@ -29,6 +29,9 @@ thiserror = { workspace = true }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
+# `server_tick_soak` measures busy time on the platform's thread clock (KERN-24). Dev only: the
+# kernel itself takes the clock from its caller.
+euc_platform = { workspace = true }
 
 # A counting-allocator test runs alone in its own binary (`tests/common/alone.rs`).
 [[test]]

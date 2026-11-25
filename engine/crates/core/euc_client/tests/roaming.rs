@@ -229,3 +229,149 @@ fn roaming_off_reads_and_writes_nothing() {
     ));
     assert_eq!(service.0.borrow().log().len(), calls);
 }
+
+/// TELE-17: every online failure a sync meets reaches telemetry as `online.error`, by the call
+/// that failed and its codes, never the message.
+mod reported {
+    use super::*;
+    use euc_online::StatusCode;
+    use euc_telemetry::{
+        BuildId, Consent, EventRegistry, Prop, SessionId, TelemetryClient, TelemetrySettings,
+    };
+    use std::collections::BTreeSet;
+
+    const SECRET: &str = "profile of player 203.0.113.9 is locked";
+
+    /// The shared fake, except that every profile write fails as `unavailable`.
+    #[derive(Clone)]
+    struct FailingWrites {
+        inner: Shared,
+        writes: Rc<RefCell<BTreeSet<CallId>>>,
+    }
+
+    impl OnlineTransport for FailingWrites {
+        fn start(
+            &mut self,
+            method: Method,
+            auth: Option<&[u8]>,
+            request: Vec<u8>,
+            deadline: std::time::Instant,
+        ) -> Result<CallId, OnlineError> {
+            let id = self.inner.start(method, auth, request, deadline)?;
+            if method == Method::PutProfileBytes {
+                self.writes.borrow_mut().insert(id);
+            }
+            Ok(id)
+        }
+        fn poll(&mut self, call: CallId) -> CallPoll {
+            if self.writes.borrow_mut().remove(&call) {
+                self.inner.cancel(call);
+                return CallPoll::Ready(Err(OnlineError::Status {
+                    code: StatusCode::Unavailable,
+                    message: SECRET.into(),
+                }));
+            }
+            self.inner.poll(call)
+        }
+        fn cancel(&mut self, call: CallId) {
+            self.writes.borrow_mut().remove(&call);
+            self.inner.cancel(call)
+        }
+    }
+
+    fn telemetry() -> TelemetryClient {
+        TelemetryClient::new(
+            EventRegistry::engine().unwrap(),
+            TelemetrySettings {
+                consent: Consent::Full,
+                upload: true,
+                ..TelemetrySettings::default()
+            },
+            BuildId(1),
+            SessionId(1),
+        )
+    }
+
+    /// The `online.error` events `telemetry` kept, as their text props.
+    fn errors(telemetry: &TelemetryClient) -> Vec<Vec<String>> {
+        telemetry
+            .sink()
+            .drain(usize::MAX)
+            .into_iter()
+            .map(|event| {
+                event
+                    .props
+                    .iter()
+                    .map(|p| match p {
+                        Prop::Str(s) => s.clone(),
+                        other => panic!("{other:?} in online.error"),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_write_is_reported_as_online_error() {
+        let service = service();
+        let (_, mut settings) = machine(&service, 100);
+        let transport = FailingWrites {
+            inner: service.clone(),
+            writes: Rc::default(),
+        };
+        let mut online = OnlineClient::new(transport);
+        let mut login = online
+            .login(PlatformToken {
+                platform: "dev".into(),
+                token: b"player".to_vec(),
+            })
+            .unwrap();
+        for _ in 0..100 {
+            if let Poll::Ready(r) = online.poll(&mut login) {
+                r.unwrap();
+                break;
+            }
+        }
+        let telemetry = telemetry();
+        let mut roaming = ProfileRoaming::new();
+        roaming.start(&mut online, &settings.store).unwrap();
+        let mut result = None;
+        for _ in 0..100 {
+            if let Poll::Ready(r) =
+                roaming.step_reported(&mut online, &mut settings.store, &telemetry, 1.0)
+            {
+                result = Some(r);
+                break;
+            }
+        }
+        assert!(matches!(result, Some(Err(RoamingError::Online(_)))));
+        assert_eq!(
+            errors(&telemetry),
+            [["accounts", "put_profile_bytes", "status", "unavailable"]]
+        );
+    }
+
+    #[test]
+    fn a_start_that_fails_is_reported_and_roaming_off_is_not() {
+        let service = service();
+        let mut online = OnlineClient::new(service.clone());
+        let settings = PlayerSettings::open(PlayerSettingsDesc::rows(&[]), None).0;
+        let telemetry = telemetry();
+        let mut roaming = ProfileRoaming::new();
+        // Not logged in: the read cannot start.
+        let error = roaming.start(&mut online, &settings.store).unwrap_err();
+        assert!(matches!(
+            error,
+            RoamingError::Online(OnlineError::NotLoggedIn)
+        ));
+        assert_eq!(roaming.report_error(&telemetry, 1.0, &error), Ok(true));
+        assert_eq!(
+            roaming.report_error(&telemetry, 1.0, &RoamingError::Off),
+            Ok(false)
+        );
+        assert_eq!(
+            errors(&telemetry),
+            [["accounts", "get_profile_bytes", "not_logged_in", "none"]]
+        );
+    }
+}

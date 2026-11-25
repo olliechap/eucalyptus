@@ -1320,11 +1320,15 @@ fn plugin_recording(enabled: bool, sink: bool, late: bool) -> (Option<u64>, Vec<
     (ticks, bytes)
 }
 
-/// REPL-30: a session ended by dropping its app (with the plugin that made the server) leaves
-/// a file with its last chunk and its index, which opens without being `recovered`.
-#[test]
-fn a_recording_is_finished_when_the_app_shuts_down() {
-    use euc_replication::{ReplayDesc, ReplayReader, ReplayRequest, ReplaySource, WhenBehind};
+/// An app with a dedicated server recording a replay to a file of its own, 90 frames in:
+/// the app, the plugin, the file and the registry.
+fn recording_server_app() -> (
+    App,
+    ReplicationPlugin,
+    ReplayFile,
+    Arc<euc_replication::ReplicationRegistry>,
+) {
+    use euc_replication::{ReplayDesc, ReplayRequest, WhenBehind};
     let net = LoopbackNet::new();
     let (world, endpoint, events) = host_parts(true, &net, SERVER_PORT);
     let registry = Arc::new(builder().finish(&mut world.lock().unwrap()).unwrap());
@@ -1368,12 +1372,63 @@ fn a_recording_is_finished_when_the_app_shuts_down() {
         .unwrap()
         .replay_status()
         .is_some());
+    (app, plugin, file, registry)
+}
+
+/// REPL-30: a session ended by dropping its app (with the plugin that made the server) leaves
+/// a file with its last chunk and its index, which opens without being `recovered`.
+#[test]
+fn a_recording_is_finished_when_the_app_shuts_down() {
+    use euc_replication::{ReplayReader, ReplaySource};
+    let (app, plugin, file, registry) = recording_server_app();
     // The session ends: nothing calls `finish_replay`.
     drop(app);
     drop(plugin);
     let bytes = file.0.lock().unwrap().clone();
     let reader = ReplayReader::open(ReplaySource::Bytes(bytes.into()), &registry).unwrap();
     assert!(!reader.recovered(), "the index was written");
+}
+
+/// KERN-27: the plugin's shutdown hook finishes the recording when the app shuts down, while
+/// the server is still alive, so its drop is left nothing to do; the drop stays the backstop
+/// for an exit that runs no hook.
+#[test]
+fn a_recording_is_finished_by_the_shutdown_hook_not_the_drop() {
+    use euc_replication::{ReplayReader, ReplaySource};
+    let (mut app, plugin, file, registry) = recording_server_app();
+    let ran = app.shutdown();
+    assert!(ran.contains(&REPLICATION_PLUGIN), "{ran:?}");
+    let server = plugin.server().unwrap();
+    assert!(
+        server.lock().unwrap().replay_status().is_none(),
+        "the hook ended the recording"
+    );
+    // The app and the server are still alive: the file is whole already.
+    let bytes = file.0.lock().unwrap().clone();
+    let reader = ReplayReader::open(ReplaySource::Bytes(bytes.into()), &registry).unwrap();
+    assert!(!reader.recovered(), "the index was written by the hook");
+    drop(app);
+}
+
+/// KERN-27: the drop backstop still finishes a recording when no shutdown hook ran, as when
+/// a panic unwinds through the app.
+#[test]
+fn a_recording_left_by_a_panic_is_finished_by_the_drop() {
+    use euc_replication::{ReplayReader, ReplaySource};
+    let (app, plugin, file, registry) = recording_server_app();
+    let server = plugin.server().unwrap();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _app = app;
+        let _plugin = plugin;
+        panic!("the session failed");
+    }));
+    assert!(unwound.is_err());
+    // The app ran no hook: the server still records until its last owner drops it.
+    assert!(server.lock().unwrap().replay_status().is_some());
+    drop(server);
+    let bytes = file.0.lock().unwrap().clone();
+    let reader = ReplayReader::open(ReplaySource::Bytes(bytes.into()), &registry).unwrap();
+    assert!(!reader.recovered(), "the index was written by the drop");
 }
 
 /// A replay file whose writes wait while its gate is shut.

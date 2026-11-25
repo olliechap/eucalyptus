@@ -40,18 +40,36 @@ impl SessionKernel {
     /// (`mcp.deterministic_workers` for a process session); 0 runs jobs on the calling thread.
     /// The deterministic mode orders job results the same way at any worker count.
     pub fn headless_with_workers(tick_rate: u32, workers: usize) -> Result<Self, KernelError> {
-        let mode = JobMode::Deterministic {
-            single_thread: workers == 0,
+        Self::from_desc(
+            AppDesc {
+                tick_rate,
+                ..AppDesc::default()
+            },
+            workers,
+        )
+    }
+
+    /// A session's kernel from its resolved settings (KERN-23): the host passes
+    /// [`AppDesc::from_settings`] of the game's values with the session's layered last. The app
+    /// takes its tick rate, catch-up, frame step and nudge limits from `desc`. The world's pool
+    /// has `workers` workers and is always deterministic, since a session's state must not
+    /// depend on threads: `kernel.shuffle_seed` above 0 (`JobMode::Shuffle`) shuffles its jobs,
+    /// and any other mode, `kernel.deterministic` on or off, runs them in spawn order.
+    pub fn from_desc(desc: AppDesc, workers: usize) -> Result<Self, KernelError> {
+        let mode = match desc.job_mode {
+            JobMode::Shuffle { seed } => JobMode::Shuffle { seed },
+            JobMode::Normal | JobMode::Deterministic { .. } => JobMode::Deterministic {
+                single_thread: workers == 0,
+            },
         };
         let mut app = App::new(AppDesc {
             mode: AppMode::Headless,
             workers: Some(0),
-            tick_rate,
             // The app's own pool runs nothing of the world's; it stays on the calling thread.
             job_mode: JobMode::Deterministic {
                 single_thread: true,
             },
-            ..AppDesc::default()
+            ..desc
         })?;
         // Latency markers are wall time for people to read; nothing in the world sees them.
         let watch = Stopwatch::start();
@@ -126,7 +144,7 @@ impl AgentSurface for KernelSurface {
             ToolDesc::new(
                 "kernel_status",
                 "Kernel status",
-                "The session kernel's mode, worker count, tick rate, tick, frame, frames in flight, whether it is paused, whether its jobs are deterministic, and its time scale.",
+                "The session kernel's mode, worker count, tick rate, tick, frame, frames in flight, whether it is paused, whether its jobs are deterministic, the seed that shuffles them (0 for none), and its time scale.",
                 Permission::WorldRead,
             )
             .example("The session's clock", serde_json::json!({"session": "s1"}))
@@ -245,6 +263,10 @@ impl AgentSurface for KernelSurface {
                         "frames_in_flight": 1,
                         "paused": paused,
                         "deterministic": true,
+                        "shuffle_seed": match kernel.jobs.mode() {
+                            JobMode::Shuffle { seed } => seed,
+                            _ => 0,
+                        },
                         "time_scale": time_scale,
                         "dropped_ticks": kernel.app.clock().dropped_ticks()
                     })

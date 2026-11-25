@@ -439,13 +439,22 @@ pub struct ReplayStatus {
 /// the last chunk and the index (REPL-30): the kernel spec's hard limit on draining at shutdown.
 pub const REPLAY_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// A server that ends a session normally, or is dropped with its app, finishes a running
-/// recording so its file keeps the last chunk and the index (REPL-30). The wait is bounded by
-/// [`REPLAY_SHUTDOWN_WAIT`]; a writer that failed or does not finish in time is reported, not
-/// waited on.
+/// A server dropped with a recording still running finishes it, so its file keeps the last
+/// chunk and the index (REPL-30). The plugin's shutdown hook does this when the app exits
+/// (KERN-27); the drop is the backstop for an exit that ran no hook, such as a panic. The wait
+/// is bounded by [`REPLAY_SHUTDOWN_WAIT`]; a writer that failed or does not finish in time is
+/// reported, not waited on.
 impl Drop for ReplicationServer {
     fn drop(&mut self) {
-        match self.finish_replay_within(Some(REPLAY_SHUTDOWN_WAIT)) {
+        self.finish_replay_at_shutdown(REPLAY_SHUTDOWN_WAIT);
+    }
+}
+
+impl ReplicationServer {
+    /// Finishes a running recording within `limit` and reports how it went: the plugin's
+    /// shutdown hook and the drop's backstop (KERN-27). Nothing to do when none runs.
+    pub(crate) fn finish_replay_at_shutdown(&mut self, limit: std::time::Duration) {
+        match self.finish_replay_within(Some(limit)) {
             None => {}
             Some(Ok(m)) => tracing::info!(
                 "replication: the replay was finished at shutdown: {} ticks, {} bytes",
