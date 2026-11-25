@@ -10,7 +10,10 @@ use crate::VfxError;
 /// The most occluding effects that may run at once (VFX-22): the composite's per-pixel loop
 /// reads at most this many, so a spawn past it is refused rather than drawn in part. It is
 /// gameplay's cap on live sight blockers (VFX-25), so a game that spawns smoke through
-/// `euc_gameplay::spawn_sight_blocker` never reaches this refusal.
+/// `euc_gameplay::spawn_sight_blocker` should not normally reach this refusal. It still can for
+/// a frame: an emitter added for a smoke that has not started, beside one that ends a tick later
+/// on the drawn tick, is refused once and retried until the slot frees; and an `Occluding`
+/// effect with no sight blocker (a `SpawnVfx` event) takes a slot gameplay does not count.
 pub const MAX_OCCLUDERS: usize = euc_math::MAX_LIVE_SIGHT_BLOCKERS;
 
 /// The gameplay volume an occluding effect draws, and the colour it has where no particle is.

@@ -80,13 +80,48 @@ impl SmokeSpawn {
 }
 
 /// A sight-blocking volume on an entity: smoke from a grenade, a launcher or a level's vent.
-/// Spawn it on the authority; a networked game replicates the spawn data (`euc_gameplay_net`).
+///
+/// Its field is private, so every blocker goes through the cap (VFX-25): the authority spawns
+/// one with [`spawn_sight_blocker`] (`euc_gameplay_net::make_networked_smoke` for networked
+/// smoke), and a client follows the authority's with [`follow_sight_blocker`]. A bare insert
+/// does not compile:
+///
+/// ```compile_fail
+/// # use euc_gameplay::{SightBlocker, SmokeSpawn};
+/// fn bare(spawn: SmokeSpawn) -> SightBlocker {
+///     SightBlocker { spawn }
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SightBlocker {
-    pub spawn: SmokeSpawn,
+    spawn: SmokeSpawn,
 }
 
 impl Component for SightBlocker {}
+
+impl SightBlocker {
+    /// The spawn data that fixes this volume over its life.
+    pub fn spawn(&self) -> &SmokeSpawn {
+        &self.spawn
+    }
+}
+
+/// Smoke spawns the authority refused, by reason: a resource [`spawn_sight_blocker`] keeps, so a
+/// game or server can see when the cap binds in large modes. Each refusal is also logged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SightBlockerStats {
+    /// Refused with [`GameplayError::TooManySightBlockers`].
+    pub refused_full: u64,
+    /// Refused with [`GameplayError::InvalidSmoke`].
+    pub refused_invalid: u64,
+    /// Refused with [`GameplayError::SmokeStartsInThePast`].
+    pub refused_past: u64,
+    /// Blockers a client followed while more than [`MAX_LIVE_SIGHT_BLOCKERS`] were live: only
+    /// an authority that skips the cap causes it (the readers still count the first 64).
+    pub followed_past_cap: u64,
+}
+
+impl euc_ecs::Resource for SightBlockerStats {}
 
 /// The volume of `spawn` at `tick`, or `None` before it starts, from its end, and for a spawn
 /// that fails [`SmokeSpawn::is_valid`]. Only + − × ÷ on `f32`, so the bits are the same on every
@@ -174,31 +209,89 @@ pub fn sight_tick(world: &World) -> u64 {
 }
 
 /// Spawns smoke on the authority (VFX-25): gives `entity` a [`SightBlocker`] for `spawn`, unless
-/// the spawn is not valid ([`GameplayError::InvalidSmoke`]) or
-/// [`MAX_LIVE_SIGHT_BLOCKERS`] blockers are already live at the world's sight tick
-/// ([`GameplayError::TooManySightBlockers`]); a refused spawn adds nothing. A blocker is live from
-/// its spawn until its volume ends ([`SmokeSpawn::end_tick`]), not until the game despawns its
-/// entity, so a slot frees on the tick its volume ends. One cap for sight and drawing: VFX's
-/// smoke composite holds the same number, so every client draws exactly the smoke that blocks
-/// sight. Spawning past it with a bare `insert` is not refused here, but readers count only the
-/// first [`MAX_LIVE_SIGHT_BLOCKERS`] ([`sight_blockers_at`], [`smoke_volumes_at`]).
+/// - the spawn is not valid ([`GameplayError::InvalidSmoke`]),
+/// - it starts before the world's sight tick ([`GameplayError::SmokeStartsInThePast`]): the cap
+///   is checked at the sight tick, so a backdated start could leave a client drawing an earlier
+///   tick with more than the cap started, or
+/// - [`MAX_LIVE_SIGHT_BLOCKERS`] blockers are already live at the sight tick
+///   ([`GameplayError::TooManySightBlockers`]).
+///
+/// A refused spawn adds nothing, is logged, and is counted in [`SightBlockerStats`]; the game
+/// decides what a refused throw does (fizzle with feedback, or refund it). A blocker is live from
+/// its spawn until its volume ends ([`SmokeSpawn::end_tick`]), including before it starts, not
+/// until the game despawns its entity, so a slot frees on the tick its volume ends. One cap for
+/// sight and drawing: VFX's smoke composite holds the same number, so every client draws exactly
+/// the smoke that blocks sight.
 pub fn spawn_sight_blocker(
     world: &mut World,
     entity: Entity,
     spawn: SmokeSpawn,
 ) -> Result<(), GameplayError> {
-    if !spawn.is_valid() {
-        return Err(GameplayError::InvalidSmoke);
-    }
     let tick = sight_tick(world);
-    if live_sight_blockers(world, tick) >= MAX_LIVE_SIGHT_BLOCKERS {
-        return Err(GameplayError::TooManySightBlockers {
+    let refused = if !spawn.is_valid() {
+        Some(GameplayError::InvalidSmoke)
+    } else if spawn.start_tick < tick {
+        Some(GameplayError::SmokeStartsInThePast {
+            start: spawn.start_tick,
+            now: tick,
+        })
+    } else if live_sight_blockers(world, tick) >= MAX_LIVE_SIGHT_BLOCKERS {
+        Some(GameplayError::TooManySightBlockers {
             max: MAX_LIVE_SIGHT_BLOCKERS,
-        });
+        })
+    } else {
+        None
+    };
+    if let Some(error) = refused {
+        let mut stats = world
+            .resource::<SightBlockerStats>()
+            .copied()
+            .unwrap_or_default();
+        match error {
+            GameplayError::InvalidSmoke => stats.refused_invalid += 1,
+            GameplayError::SmokeStartsInThePast { .. } => stats.refused_past += 1,
+            _ => stats.refused_full += 1,
+        }
+        world.insert_resource(stats);
+        tracing::warn!(?entity, %error, "sight blocker refused");
+        return Err(error);
     }
     world
         .insert(entity, SightBlocker { spawn })
         .map_err(|_| GameplayError::NoEntity(entity))
+}
+
+/// A client's copy of a blocker the authority spawned (`euc_gameplay_net`'s follower): gives
+/// `entity` a [`SightBlocker`] for `spawn` without the cap check, since the authority already
+/// made it, and a client holding a relevant subset never holds more than the authority. Not for
+/// an authority: spawn there with [`spawn_sight_blocker`]. Should more than
+/// [`MAX_LIVE_SIGHT_BLOCKERS`] be live after it, that is counted in
+/// [`SightBlockerStats::followed_past_cap`] and logged, and the readers count the first 64.
+pub fn follow_sight_blocker(
+    world: &mut World,
+    entity: Entity,
+    spawn: SmokeSpawn,
+) -> Result<(), GameplayError> {
+    world
+        .insert(entity, SightBlocker { spawn })
+        .map_err(|_| GameplayError::NoEntity(entity))?;
+    let tick = sight_tick(world);
+    let live = live_sight_blockers(world, tick);
+    if live > MAX_LIVE_SIGHT_BLOCKERS {
+        let mut stats = world
+            .resource::<SightBlockerStats>()
+            .copied()
+            .unwrap_or_default();
+        stats.followed_past_cap += 1;
+        world.insert_resource(stats);
+        tracing::warn!(
+            ?entity,
+            live,
+            max = MAX_LIVE_SIGHT_BLOCKERS,
+            "followed a sight blocker past the cap"
+        );
+    }
+    Ok(())
 }
 
 /// How many [`SightBlocker`]s are live at `tick`: spawned and whose volume has not ended,
@@ -228,30 +321,53 @@ fn blockers(world: &World) -> Vec<(Entity, SightBlocker)> {
     blockers
 }
 
+/// A total order on spawn data alone: start tick, then centre, then every other field's bits.
+/// Two spawns equal in it are the same smoke, so either may be kept.
+fn order_key(s: &SmokeSpawn) -> (u64, [u64; 3], [u32; 8], u32, [u32; 3]) {
+    let c = s.centre.0;
+    let shape = match s.shape {
+        SmokeShape::Sphere { radius } => [0, radius.to_bits(), 0, 0, 0, 0, 0, 0],
+        SmokeShape::Box {
+            half_extents: h,
+            rotation: r,
+        } => [
+            1,
+            h.x.to_bits(),
+            h.y.to_bits(),
+            h.z.to_bits(),
+            r.x.to_bits(),
+            r.y.to_bits(),
+            r.z.to_bits(),
+            r.w.to_bits(),
+        ],
+    };
+    (
+        s.start_tick,
+        [c.x.to_bits(), c.y.to_bits(), c.z.to_bits()],
+        shape,
+        s.core_depth.to_bits(),
+        [s.grow_ticks, s.hold_ticks, s.fade_ticks],
+    )
+}
+
 /// The blockers that count at `tick`, by entity, each with whether it is within the cap: of
-/// those live, the first [`MAX_LIVE_SIGHT_BLOCKERS`] by start tick and then centre, an order
-/// from the spawn data alone, so a server and its clients pick the same ones whatever their
-/// entity ids. Only a world filled past the cap with bare inserts leaves any out.
+/// those live, the first [`MAX_LIVE_SIGHT_BLOCKERS`] by [`order_key`], an order from the spawn
+/// data alone, so a server and its clients pick the same ones whatever their entity ids. The
+/// authority never holds more than the cap ([`spawn_sight_blocker`]), so this binds only on a
+/// client following an authority that skipped it.
 fn counted(world: &World, tick: u64) -> Vec<(Entity, SightBlocker, bool)> {
     let all = blockers(world);
-    let mut alive: Vec<(u64, [u64; 3], usize)> = all
+    let mut alive: Vec<(_, usize)> = all
         .iter()
         .enumerate()
         .filter(|(_, (_, b))| live(b, tick))
-        .map(|(i, (_, b))| {
-            let c = b.spawn.centre.0;
-            (
-                b.spawn.start_tick,
-                [c.x.to_bits(), c.y.to_bits(), c.z.to_bits()],
-                i,
-            )
-        })
+        .map(|(i, (_, b))| (order_key(&b.spawn), i))
         .collect();
     let mut within = vec![false; all.len()];
     if alive.len() > MAX_LIVE_SIGHT_BLOCKERS {
         alive.sort_unstable();
     }
-    for &(_, _, i) in alive.iter().take(MAX_LIVE_SIGHT_BLOCKERS) {
+    for &(_, i) in alive.iter().take(MAX_LIVE_SIGHT_BLOCKERS) {
         within[i] = true;
     }
     all.into_iter()

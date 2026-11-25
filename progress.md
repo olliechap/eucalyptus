@@ -298,6 +298,7 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ determinism, quantisation · P4 v2 `f6
 - `Spline`: centripetal Catmull-Rom and cubic Bézier, a Gauss-Legendre arc-length table, `t_at_distance` and rotation-minimising frames, anchored at a `WorldPos` (MATH-04).
 - `math.strict` applied at boot by the client; a debug check that the sim thread's FP environment (FTZ, DAZ, rounding) was not changed.
 - `SightVolume`: a sight-blocking sphere or oriented box with a core optical depth, and `optical_depth` along a segment using only + − × ÷ and sqrt, shared by gameplay line of sight, bots and VFX's occluding smoke (VFX-11, done).
+- `MAX_LIVE_SIGHT_BLOCKERS` (64): the one cap on live sight-blocking volumes, shared by gameplay's refusal and VFX's occluder bound (VFX-25, review).
 - `DAabb` world bounds (with WPART-01); `QuantizedWorldPos`: a world position as 54 or 78 bits inside a `CellFrame` (a cell's corner and size), half a step of error at most, never leaving its cell, with bit-stream helpers and rows in `error_bounds()`; the precision soak flies a 100 km world and holds 0.1 mm per axis in the local `f32` frame (measured 0.061 mm) (MATH-06, done).
 - `Plane`, `Sphere`, `Containment` and `Frustum` (from a reverse-Z view-projection matrix, with plane masks for hierarchical culling), `Aabb::transformed`, the 8-wide SoA types `Vec3x8` and `Aabbx8`, and batch kernels for frustum culling, sphere overlap, union and transform of bounds and packing world `DAabb`s into a local frame; safe Rust the compiler vectorises, each kernel bit-identical to its scalar reference; `bench_frustum_batch` (MATH-12, done).
 
@@ -356,7 +357,7 @@ Roadmap: P1 **v1** desktop · P2 ↑ gamepads · P3 ↑ raw high-poll input · P
 - SDL3 gamepads (PLAT-10, review): SDL's joystick, HIDAPI and sensor subsystems on their own thread, `euc-pad-input`, through a lock-free ring; gyro and accelerometer samples as `PadMotion` with device times mapped onto `now_ns`, pad motion dropped before any press on overflow, trigger rumble, Steam Deck handheld detection, one SDL owner per process, gilrs as the fallback. Linux built and tested headless; Windows reviewed by reading; macOS is PLAT-13.
 - gilrs off Linux and Windows (PLAT-11, review): a macOS-only dependency until PLAT-13, no fallback elsewhere, the five gyro rows live. The manual pad check did not run; Ollie decided on 2026-11-13 to assume it is fine.
 - `load_or_quarantine` sets aside a save over 16 MiB unread (PLAT-23, review).
-- losing window focus releases the modifier keys still down (UI-17, review).
+- losing window focus releases every key and mouse button still down (UI-17, review).
 
 **To do**
 - **P1 debt:** Windows crash handler, crash hooks for the log tail, clipboard, file dialogs, power events.
@@ -1087,7 +1088,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - `gameplay_*` reads only gameplay assets of at most 1 MiB and skips linked folders (GAME-50, review).
 - a mission retry checks the checkpoint save before loading it (GAME-49, review).
 - smoke spawns share `SightVolume::is_valid`; blocking depth through `det::ln` (GAME-47, review).
-- `spawn_sight_blocker` refuses smoke past 64 live; sight and drawing count the same 64 (VFX-25, review).
+- every sight blocker goes through `spawn_sight_blocker`, which refuses smoke past 64 live, logged and counted; sight and drawing count the same 64 (VFX-25, review).
 - A streamed world's cell deltas in save files: a `CellStore` on `Saves`, `save_world::PartitionCells` over world partition behind the `world` feature; cell content's tombstones and pawns saved in its cell; schema 4 (GAME-45, review).
 
 **To do**
@@ -1143,7 +1144,7 @@ Roadmap: P1 S text, buttons · P2 **v1** menus, HUD · P3 ↑ mission HUD · P4 
 - `.mui` templates (`UiTemplate`, RON, a `.mui` asset format) with widget types, ids, classes, properties and bindings, typed at load against reflected components and resources and built through a `WidgetFactory`; a binding table whose extract reads a component field only when its change tick moved and writes it into a signal (UI-07, done).
 - A session browser and lobby: a model (rows, filter, sort, selection, party, ready check) and a menu screen with a golden; `euc_ui` makes no online call and `euc_client` converts online services' sessions and parties for it (UI-09, done).
 - AltGr characters type into text fields (UI-15, review).
-- Shift, Ctrl and Alt clear when the window loses focus, so Alt-Tab does not leave Alt stuck in text fields (UI-17, review).
+- keys and buttons clear when the window loses focus, so Alt-Tab does not leave Alt stuck in text fields (UI-17, review).
 - the session browser's party row has a text cue and the leader keeps its label (UI-16, review).
 - Distance-field glyphs: an MTSDF per glyph made once at a 48 px em from its swash outline (edge colouring, pseudo-distances, the outline of the fill where contours overlap, clash correction; no new crate), RGBA8 atlas pages beside the coverage pages, `DrawCmd::FieldGlyph` read bilinearly with the same `f32` order on the canvas and the GPU; text at `ui.msdf.min_px` (live) and up, or with `text-rendering: geometricPrecision`, stays sharp under `transform` scale and any UI scale; field text shadows read the true distance under a Gaussian edge (UI-10, review).
 

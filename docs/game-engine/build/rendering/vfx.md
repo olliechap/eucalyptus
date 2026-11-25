@@ -1406,26 +1406,42 @@ draw.
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (Smoke grenades and competitive fairness),
 [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (sight blockers).
 
-**Built (review).** Items 1 and 2, on the "server refuses past 64" option of the design question
-(no merging; a person confirms the choice). `euc_math::MAX_LIVE_SIGHT_BLOCKERS` is 64 and
-`euc_vfx::MAX_OCCLUDERS` is defined as it; a VFX test checks the composite shader's constant
-matches. `euc_gameplay::spawn_sight_blocker` is the server's way to add smoke: it refuses an
-invalid spawn (`GameplayError::InvalidSmoke`) and a spawn while 64 are live at the sight tick
-(`TooManySightBlockers`); a blocker is live from its spawn until `end_tick`, so a finished one
-frees its slot without being despawned (`live_sight_blockers` counts them). A `SightBlocker`
-inserted directly (or followed by a client) is still capped: `sight_blockers_at` and
-`smoke_volumes_at` both count only the first 64 live blockers, ordered by start tick and then
-centre bits, so sight and drawing agree on which smokes exist and both sides order them the
-same. On the client, `draw_smoke` removes the `Occluding` `Emitter` once its blocker's volume has
-ended, so VFX's `sync_ecs` ends the effect and frees the occluding slot in that frame's extract.
-Tests: `euc_gameplay/tests/sight.rs`
-`smoke_past_the_cap_is_refused_and_an_ended_volume_frees_its_slot` and
-`sight_and_drawing_count_the_same_smokes_past_the_cap`; `euc_client/tests/smoke.rs`
-`a_smoke_emitter_follows_its_volume` now expects the emitter removed once the volume ends; and
-`euc_vfx` `the_smoke_composite_matches_its_cpu_side`. Item 3 (tiles) is not built: the cap stays
-64. Limit: the order is over the blockers a world holds, so a client that does not hold every
-live blocker (relevancy) could pick a different 64 only when more than 64 are live, which the
-server's refusal prevents for smoke spawned through `spawn_sight_blocker`.
+**Built (review).** Items 1 and 2, on the "server refuses past 64" option (no merging), which
+the review of #714 accepted; a person confirms it.
+- `euc_math::MAX_LIVE_SIGHT_BLOCKERS` is 64 and `euc_vfx::MAX_OCCLUDERS` is defined as it; a VFX
+  test checks the composite shader's constant matches.
+- The cap is structural. `SightBlocker`'s field is private (a `compile_fail` doctest shows a bare
+  one does not build), so a blocker comes only from `euc_gameplay::spawn_sight_blocker` on the
+  authority, which `euc_gameplay_net::make_networked_smoke` now calls (it takes the `SmokeSpawn`
+  and returns the refusal), or from `follow_sight_blocker`, a client's copy of what the authority
+  accepted.
+- `spawn_sight_blocker` refuses an invalid spawn (`InvalidSmoke`), one that starts before the
+  sight tick (`SmokeStartsInThePast`, so the cap checked at the sight tick holds at every earlier
+  drawn tick), and one while 64 are live (`TooManySightBlockers`). Each refusal is logged and
+  counted in the `SightBlockerStats` resource. A blocker is live from spawn until `end_tick`, so
+  a finished one frees its slot before it is despawned; one not started yet counts.
+- `sight_blockers_at` and `smoke_volumes_at` count only the first 64 live blockers, ordered by
+  every bit of the spawn data (start tick, centre, shape, depth, timings), never by entity. This
+  binds only on a client following an authority that skipped the cap; `follow_sight_blocker`
+  then logs it and counts it in `followed_past_cap`.
+- On the client, `draw_smoke` removes the `Occluding` `Emitter` at the first drawn tick from the
+  blocker's `end_tick`, so VFX's `sync_ecs` ends the effect and frees the slot in that frame's
+  extract. The removal is one way: a game must not add the emitter back.
+
+Tests:
+- `euc_gameplay/tests/sight.rs`: `smoke_past_the_cap_is_refused_and_an_ended_volume_frees_its_slot`
+  (also the backdated refusal and the counts), `sight_and_drawing_count_the_same_smokes_past_the_cap`
+  (a client following past the cap), and `the_cap_breaks_ties_on_the_spawn_data`.
+- `euc_gameplay_net/tests/sight.rs`: `networked_smoke_past_the_cap_is_refused_on_the_server`
+  (66 networked spawns: the server refuses two and replicates none of them; the client holds 64).
+- `euc_client/tests/smoke.rs`: `an_ended_volume_frees_its_occluding_slot_in_the_same_frame` (64
+  running, one ends as a 65th starts: one `draw_smoke` and one `sync_ecs` admit it with no
+  refusal; without the `draw_smoke` VFX refuses it), and
+  `client_smoke_occluder_matches_the_server_volume_at_the_drawn_tick`, which steps one frame at a
+  time near the end and expects the emitter removed exactly from `end_tick`.
+- `euc_vfx`: `the_smoke_composite_matches_its_cpu_side` checks the shader constant.
+
+Item 3 (tiles) is not built: the cap stays 64.
 
 ### VFX-26 Particles in the translucency queue
 

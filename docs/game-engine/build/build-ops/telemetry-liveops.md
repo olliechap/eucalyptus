@@ -823,7 +823,13 @@ a failure; kept in memory without a spool). The bound is one dropped batch a flu
 refused batch was held, spooled or new. Test: `tests/telemetry.rs::a_wrong_400_does_not_drain_the_spool`:
 a transport that answers 400 to everything, ten spooled batches and a new one; three flushes
 each drop one, and once it accepts again the remaining eight go in one flush. TELE-21's test now
-expects the good batch after a refusal to wait for the next flush.
+expects the good batch after a refusal to wait for the next flush. After the review of #714,
+`tests/ingest_policy.rs` covers the other two paths: `a_wrong_400_drops_one_held_batch_a_flush`
+(events held across a region change: one batch dropped a flush, the rest sent under their region
+once ingest accepts) and `a_wrong_400_drops_one_sink_batch_a_flush` (an empty spool and three
+batches in the sink: one dropped, two spooled, or kept in the ring without a spool). Each fails if
+its branch goes on sending after the refusal. A refused held batch also comes off the held byte
+count, so the held cap does not drop events early afterwards.
 
 ### TELE-23 The engine's networked host calls the network reporters
 

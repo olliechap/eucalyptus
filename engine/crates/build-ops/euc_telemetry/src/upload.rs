@@ -1149,6 +1149,13 @@ impl Uploader {
                         if !h.events.is_empty() {
                             self.held.push_front(h);
                         }
+                        // The dropped batch no longer counts toward the held bytes.
+                        self.held_bytes = self
+                            .held
+                            .iter()
+                            .flat_map(|h| &h.events)
+                            .map(|e| event_bytes(registry, e))
+                            .sum();
                         return Sent::Refused;
                     }
                     Posted::Failed => {}

@@ -434,19 +434,14 @@ pub struct RawInput {
     window_focused: bool,
     /// Buttons the raw input thread has delivered as down, bit `button as u8`.
     raw_held: u8,
-    /// Modifier keys pushed as down and not yet up, bit by [`MODIFIER_KEYS`] index (UI-17).
-    modifiers_held: u8,
+    /// Keys pushed as down and not yet up, in the order they went down (UI-17).
+    keys_held: Vec<KeyCode>,
+    /// Mouse buttons pushed as down and not yet up, bit `button as u8` (UI-17).
+    buttons_held: u8,
 }
 
-/// The modifier keys whose release can go missing when the window loses focus (UI-17).
-const MODIFIER_KEYS: [KeyCode; 6] = [
-    KeyCode::ShiftLeft,
-    KeyCode::ShiftRight,
-    KeyCode::ControlLeft,
-    KeyCode::ControlRight,
-    KeyCode::AltLeft,
-    KeyCode::AltRight,
-];
+/// Room for this many keys held at once before `keys_held` grows.
+const KEYS_HELD: usize = 16;
 
 impl RawInput {
     /// Opens the backend `desc` names, and only that one. If it cannot start (not built, no
@@ -552,7 +547,8 @@ impl RawInput {
             mouse_captured: false,
             window_focused: true,
             raw_held: 0,
-            modifiers_held: 0,
+            keys_held: Vec::with_capacity(KEYS_HELD),
+            buttons_held: 0,
         }
     }
 
@@ -616,35 +612,52 @@ impl RawInput {
     /// whatever has focus, so while the window has none its events are dropped: clicks in
     /// another app never reach the game, even with the cursor still captured.
     ///
-    /// Losing focus releases every modifier key still down (UI-17): after Alt-Tab the Alt
-    /// release usually goes to the other app, so without this Alt would stay down here, and Ctrl
-    /// and Shift the same.
+    /// Losing focus releases every key and mouse button still down (UI-17): after Alt-Tab the
+    /// Alt release usually goes to the other app, and so does the release of a movement key
+    /// or a button held across it (macOS sends no synthetic releases), so without this they
+    /// would stay down here. Buttons the raw input thread left down are released first, then
+    /// any other, so none is released twice.
     pub fn set_window_focused(&mut self, focused: bool) {
         let lost = self.window_focused && !focused;
         self.window_focused = focused;
         self.update_raw_mouse();
         if lost {
-            self.release_modifiers();
+            self.release_held();
         }
     }
 
-    /// Pushes a release for each modifier key still down.
-    fn release_modifiers(&mut self) {
+    /// Pushes a release for each key still down, in the order they went down, then for each
+    /// mouse button still down.
+    fn release_held(&mut self) {
         let t_ns = now_ns();
-        for (i, key) in MODIFIER_KEYS.into_iter().enumerate() {
-            if self.modifiers_held & (1 << i) != 0 {
+        let keys = std::mem::take(&mut self.keys_held);
+        for &key in &keys {
+            self.push(RawInputEvent {
+                device: DeviceId::KEYBOARD,
+                t_ns,
+                kind: RawInputKind::Key {
+                    key,
+                    pressed: false,
+                    repeat: false,
+                },
+            });
+        }
+        // Keep the list's room for the next time.
+        self.keys_held = keys;
+        self.keys_held.clear();
+        for button in MouseButton::ALL {
+            if self.buttons_held & (1 << button as u8) != 0 {
                 self.push(RawInputEvent {
-                    device: DeviceId::KEYBOARD,
+                    device: DeviceId::MOUSE,
                     t_ns,
-                    kind: RawInputKind::Key {
-                        key,
+                    kind: RawInputKind::MouseButton {
+                        button,
                         pressed: false,
-                        repeat: false,
                     },
                 });
             }
         }
-        self.modifiers_held = 0;
+        self.buttons_held = 0;
     }
 
     fn owns_mouse(&self) -> bool {
@@ -763,14 +776,26 @@ impl RawInput {
 
     /// Adds one event (keyboard and mouse from the app's window, or a backend's).
     pub fn push(&mut self, event: RawInputEvent) {
-        if let RawInputKind::Key { key, pressed, .. } = event.kind
-            && let Some(i) = MODIFIER_KEYS.iter().position(|&k| k == key)
-        {
-            if pressed {
-                self.modifiers_held |= 1 << i;
-            } else {
-                self.modifiers_held &= !(1 << i);
+        match event.kind {
+            RawInputKind::Key { key, pressed, .. } => {
+                let at = self.keys_held.iter().position(|&k| k == key);
+                match (pressed, at) {
+                    (true, None) => self.keys_held.push(key),
+                    (false, Some(i)) => {
+                        self.keys_held.remove(i);
+                    }
+                    _ => {}
+                }
             }
+            RawInputKind::MouseButton { button, pressed } => {
+                let bit = 1 << button as u8;
+                if pressed {
+                    self.buttons_held |= bit;
+                } else {
+                    self.buttons_held &= !bit;
+                }
+            }
+            _ => {}
         }
         if self.ring.len() >= self.capacity {
             self.make_room(&event);
@@ -1791,7 +1816,7 @@ pub(crate) mod tests {
 
     /// UI-17: losing focus releases the modifiers still down, once, and nothing else.
     #[test]
-    fn losing_focus_releases_the_modifiers_left_down() {
+    fn losing_focus_releases_every_key_and_button_left_down() {
         let mut input = RawInput::headless();
         let key = |t, key, pressed| {
             ev(
@@ -1804,16 +1829,36 @@ pub(crate) mod tests {
                 },
             )
         };
+        let button = |t, button, pressed| {
+            ev(
+                DeviceId::MOUSE,
+                t,
+                RawInputKind::MouseButton { button, pressed },
+            )
+        };
         input.inject(&[
             key(1, KeyCode::ShiftRight, true),
             key(2, KeyCode::ControlLeft, true),
             key(3, KeyCode::W, true),
-            key(4, KeyCode::AltRight, true),
-            key(5, KeyCode::ShiftRight, false),
+            button(4, MouseButton::Right, true),
+            key(5, KeyCode::AltRight, true),
+            key(6, KeyCode::ShiftRight, false),
+            button(7, MouseButton::Left, true),
+            button(8, MouseButton::Left, false),
+            // A repeat of a held key is not a second hold.
+            ev(
+                DeviceId::KEYBOARD,
+                9,
+                RawInputKind::Key {
+                    key: KeyCode::W,
+                    pressed: true,
+                    repeat: true,
+                },
+            ),
         ]);
         let mut out = Vec::new();
         input.drain_until(u64::MAX, &mut out);
-        assert_eq!(out.len(), 5);
+        assert_eq!(out.len(), 9);
         input.set_window_focused(false);
         out.clear();
         input.drain_until(u64::MAX, &mut out);
@@ -1824,11 +1869,16 @@ pub(crate) mod tests {
                     key,
                     pressed: false,
                     ..
-                } => key,
+                } => format!("{key:?}"),
+                RawInputKind::MouseButton {
+                    button,
+                    pressed: false,
+                } => format!("{button:?}"),
                 other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(released, [KeyCode::ControlLeft, KeyCode::AltRight]);
+        // The movement key and the held button too, each once, in the order they went down.
+        assert_eq!(released, ["ControlLeft", "W", "AltRight", "Right"]);
         // Losing focus again, or getting it back, releases nothing more.
         input.set_window_focused(false);
         input.set_window_focused(true);

@@ -16,13 +16,16 @@ pub const SMOKE_OCCLUDERS: &str = "client.smoke_occluders";
 /// Sets the occluder volume of the `Occluding` emitter on each sight blocker's entity to the
 /// blocker's volume at `tick`, keeping its colour. An emitter is written only when its volume
 /// changes. A blocker whose volume has ended loses its `Occluding` emitter, which ends the
-/// effect and frees its occluding slot (VFX-25). Returns how many it wrote or removed.
+/// effect and frees its occluding slot (VFX-25). Removing it is one way: a game must not add the
+/// emitter back to an ended blocker (it would start and be removed again each frame), and a
+/// sight tick that goes back past the end does not bring it back. Returns how many it wrote or
+/// removed.
 pub fn draw_smoke(world: &mut World, tick: u64) -> u32 {
     let mut written = 0;
     for (entity, volume) in euc_gameplay::smoke_volumes_at(world, tick) {
         let ended = world
             .get::<SightBlocker>(entity)
-            .is_some_and(|b| tick >= b.spawn.end_tick());
+            .is_some_and(|b| tick >= b.spawn().end_tick());
         let Some(emitter) = world.get_mut::<Emitter>(entity) else {
             continue;
         };

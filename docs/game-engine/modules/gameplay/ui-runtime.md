@@ -50,7 +50,7 @@
 
 **Done (AltGr text, UI-15, review).** AltGr characters (Ctrl+Alt on Windows) type into text fields instead of being taken as shortcuts.
 
-**Built (modifiers clear on focus loss, UI-17, review).** When the window loses focus, the platform's `RawInput` releases every Shift, Ctrl and Alt key still down, so a release that went to another app (Alt-Tab) does not leave the modifier stuck: back in the window, Ctrl+A, C, X and V work in a text field at once. Every winit platform sends a focus event, so no frame-based fallback is kept.
+**Built (held input clears on focus loss, UI-17, review).** When the window loses focus, the platform's `RawInput` releases every key and mouse button still down, so a release that went to another app (Alt-Tab) does not leave a modifier, a movement key or a button stuck: back in the window, Ctrl+A, C, X and V work in a text field at once. Every winit platform sends a focus event, so no frame-based fallback is kept.
 
 **Done (party cue and leader label, UI-16, review).** The session browser marks the party's row in text, and the leader keeps the "Leader" label when ready.
 

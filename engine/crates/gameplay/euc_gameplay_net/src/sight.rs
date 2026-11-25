@@ -3,7 +3,9 @@
 //! volume at a tick is the server's bit for bit. The volume's size is never sent.
 
 use euc_ecs::{Component, Entity, World};
-use euc_gameplay::{SightBlocker, SmokeShape, SmokeSpawn};
+use euc_gameplay::{
+    follow_sight_blocker, spawn_sight_blocker, GameplayError, SightBlocker, SmokeShape, SmokeSpawn,
+};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::Reflect;
 use euc_replication::{NetClass, NetReplicate, Replicated};
@@ -104,22 +106,28 @@ impl NetSightBlocker {
     }
 }
 
-/// Replicates the smoke on `entity` (its [`SightBlocker`]) as `class`, on the server. The spawn
-/// goes once; every client computes the volume of each tick itself.
-pub fn make_networked_smoke(world: &mut World, entity: Entity, class: NetClass) -> Option<()> {
-    let spawn = world.get::<SightBlocker>(entity)?.spawn;
+/// Spawns networked smoke on the server: [`spawn_sight_blocker`] gives `entity` its
+/// [`SightBlocker`] for `spawn` (refused past the cap, VFX-25), then it is replicated as `class`.
+/// The spawn goes once; every client computes the volume of each tick itself. A refused spawn
+/// adds nothing and returns the refusal.
+pub fn make_networked_smoke(
+    world: &mut World,
+    entity: Entity,
+    spawn: SmokeSpawn,
+    class: NetClass,
+) -> Result<(), GameplayError> {
+    spawn_sight_blocker(world, entity, spawn)?;
+    let replicate = NetReplicate {
+        class,
+        template: None,
+    };
     world
         .insert(entity, NetSightBlocker::capture(&spawn))
-        .ok()?;
+        .map_err(|_| GameplayError::NoEntity(entity))?;
     world
-        .insert(
-            entity,
-            NetReplicate {
-                class,
-                template: None,
-            },
-        )
-        .ok()
+        .insert(entity, replicate)
+        .map_err(|_| GameplayError::NoEntity(entity))?;
+    Ok(())
 }
 
 /// A client's `gameplay_net.follow_sight_blockers`: a replicated smoke entity gets (or keeps) the
@@ -135,8 +143,8 @@ pub(crate) fn follow_sight_blockers(world: &mut World) {
         let Some(spawn) = net.spawn() else {
             continue;
         };
-        if world.get::<SightBlocker>(e).map(|b| b.spawn) != Some(spawn) {
-            let _ = world.insert(e, SightBlocker { spawn });
+        if world.get::<SightBlocker>(e).map(|b| *b.spawn()) != Some(spawn) {
+            let _ = follow_sight_blocker(world, e, spawn);
         }
     }
 }

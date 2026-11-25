@@ -889,3 +889,113 @@ fn policy_document_refusals() {
     // Entries for regions this ingest does not serve are allowed: one document per game.
     assert!(start(GAME, &["us"], "us").is_ok());
 }
+
+/// Answers 400 to every request while `refuse` is set, and passes requests to `inner` otherwise
+/// (TELE-22).
+struct Refusing {
+    inner: HttpTransport,
+    refuse: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Transport for Refusing {
+    fn send(&mut self, request: &Request) -> Result<Response, TelemetryError> {
+        if self.refuse.load(Ordering::Relaxed) {
+            return Ok(Response {
+                status: 400,
+                body: Vec::new(),
+            });
+        }
+        self.inner.send(request)
+    }
+}
+
+/// An uploader on the refusing transport with the smallest batches: two session starts each.
+fn refusing(
+    server: &IngestServer,
+    spool: Option<Spool>,
+) -> (Uploader, Arc<std::sync::atomic::AtomicBool>) {
+    let refuse = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let transport = Refusing {
+        inner: HttpTransport::loopback(server.addr()).unwrap(),
+        refuse: refuse.clone(),
+    };
+    (
+        Uploader::new(Box::new(transport), spool).with_batch_bytes(1),
+        refuse,
+    )
+}
+
+/// `n` session starts emitted into `sink`, from `t0`.
+fn emit_starts(sink: &BatchingSink, t0: f64, n: usize) {
+    for i in 0..n {
+        let e = registry()
+            .event(
+                "session.start",
+                t0 + i as f64,
+                SessionId(1),
+                None,
+                BuildId(0xb1),
+                &[("mode", Prop::Str("mission".into()))],
+            )
+            .unwrap();
+        assert!(sink.emit(e));
+    }
+}
+
+/// TELE-22 review S3: events held across a region change, with ingest wrongly refusing every
+/// batch, lose one batch a flush and keep the rest, which go once ingest accepts again.
+#[test]
+fn a_wrong_400_drops_one_held_batch_a_flush() {
+    let (server, _) = ingest();
+    let (mut up, refuse) = refusing(&server, None);
+    let sink = BatchingSink::new(registry(), Consent::Full);
+    up.set_region(Some("test-b"), &sink);
+    emit_starts(&sink, 0.0, 6);
+    // Moving to test-a holds the six (three batches) under test-b.
+    up.set_region(Some("test-a"), &sink);
+    assert_eq!(up.held_events(), 6);
+    for k in 1..=2 {
+        let r = up.flush(&sink, 60.0 * k as f64);
+        assert_eq!((r.rejected, r.batches_sent), (1, 0), "{r:?}");
+        assert_eq!(up.held_events(), 6 - 2 * k, "one batch dropped a flush");
+    }
+    refuse.store(false, Ordering::Relaxed);
+    let r = up.flush(&sink, 180.0);
+    assert_eq!((r.rejected, r.events_sent), (0, 2), "{r:?}");
+    assert_eq!(up.held_events(), 0);
+    assert_eq!(server.store().region("test-b").events.len(), 2);
+}
+
+/// TELE-22 review S3: with nothing held or spooled, a refused batch from the sink ends the flush:
+/// the rest is spooled, or stays in the sink when there is no spool.
+#[test]
+fn a_wrong_400_drops_one_sink_batch_a_flush() {
+    let (server, _) = ingest();
+    for spooled in [true, false] {
+        let dir = temp(if spooled {
+            "sink-400-spool"
+        } else {
+            "sink-400"
+        });
+        let spool = spooled.then(|| Spool::open(&dir, 64).unwrap());
+        let (mut up, refuse) = refusing(&server, spool.clone());
+        let sink = BatchingSink::new(registry(), Consent::Full);
+        // Three batches of two.
+        emit_starts(&sink, 0.0, 6);
+        let r = up.flush(&sink, 0.0);
+        assert_eq!((r.rejected, r.batches_sent), (1, 0), "{r:?}");
+        if let Some(spool) = &spool {
+            assert_eq!(r.spooled, 2, "{r:?}");
+            assert_eq!(spool.pending().len(), 2);
+            assert_eq!(sink.len(), 0);
+        } else {
+            assert_eq!(r.spooled, 0, "{r:?}");
+            assert_eq!(sink.len(), 4, "kept in the ring");
+        }
+        refuse.store(false, Ordering::Relaxed);
+        let r = up.flush(&sink, 60.0);
+        assert_eq!(r.rejected, 0, "{r:?}");
+        assert_eq!(r.spool_sent + r.batches_sent, 2, "{r:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
