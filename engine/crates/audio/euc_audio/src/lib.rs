@@ -51,9 +51,9 @@ pub use cue::{
     SPEED_OF_SOUND_FROM_M,
 };
 pub use engine::{
-    AudioEngine, AudioStats, BankHandle, CaptionCue, MediaId, MixSettings, OutputInfo, PlayOptions,
-    VoiceInfo, OCCLUSION_HARD_LIMIT_S, OCCLUSION_RAY_BUDGET, OCCLUSION_TARGET_S, STANDARD_BUSES,
-    STEAL_FADE_MS,
+    AudioEngine, AudioStats, BankHandle, CaptionCue, MediaId, MixSettings, OcclusionTimer,
+    OutputInfo, PlayOptions, VoiceInfo, OCCLUSION_HARD_LIMIT_S, OCCLUSION_RAY_BUDGET,
+    OCCLUSION_TARGET_S, STANDARD_BUSES, STEAL_FADE_MS,
 };
 pub use euc_audio_types::{GameplayLoudness, LoudnessKind};
 pub use event::{

@@ -218,13 +218,14 @@ fn hugging_the_door_or_wall_stays_occluded() {
     assert_eq!(wall.hits, 1);
 }
 
-/// Nine emitters cast 45 rays a batch (within the 64-ray budget, unless a slow round halves
-/// it), more than [`RAYS_PER_JOB`], so the batch runs on jobs: each emitter's occlusion matches
-/// the inline run.
+/// Nine emitters cast 45 rays a batch (within the 64-ray budget), more than [`RAYS_PER_JOB`],
+/// so the batch runs on jobs: each emitter's occlusion matches the inline run. The rounds are
+/// timed by a timer that never moves, so no round is halved, whatever the machine (AUD-16).
 #[test]
 fn door_fixture_on_jobs_matches() {
     let run = |jobs: Option<Arc<JobSystem>>| {
         let mut f = fixture(jobs);
+        f.audio.set_occlusion_timer(Some(Box::new(|| 0.0)));
         let mut emitters = vec![f.shot];
         for i in 0..8 {
             let e = f.world.spawn();
@@ -242,9 +243,8 @@ fn door_fixture_on_jobs_matches() {
         let before = f.audio.stats().occlusion_rays;
         f.settle();
         let cast = f.audio.stats().occlusion_rays - before;
-        // Whole emitters (five rays each) each round; the ray budget (AUD-16) halves on a slow round, so a round
-        // may cast fewer than all nine, by wall time.
-        assert!(cast >= 45 && cast.is_multiple_of(5), "{cast} rays");
+        // All nine emitters, five rays each, every round.
+        assert!(cast >= 45 && cast.is_multiple_of(45), "{cast} rays");
         const { assert!(45 > RAYS_PER_JOB) };
         emitters
             .iter()

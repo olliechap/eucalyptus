@@ -383,6 +383,8 @@ pub struct AudioEngine {
     /// How many rays the next round may cast, and where the round robin goes on (AUD-16).
     occlusion_budget: RayBudget,
     occlusion_cursor: usize,
+    /// What times an occlusion round for the budget: `None` is the wall clock (AUD-16).
+    occlusion_timer: Option<OcclusionTimer>,
     latency: LatencyMarker,
     /// Where stream refills run; `None` refills on the game thread in `update`.
     jobs: Option<Arc<euc_kernel::JobSystem>>,
@@ -468,6 +470,7 @@ impl AudioEngine {
             occlusion: BTreeMap::new(),
             occlusion_due: 0,
             occlusion_budget: RayBudget::default(),
+            occlusion_timer: None,
             occlusion_cursor: 0,
             latency: LatencyMarker::default(),
             jobs: None,
@@ -1526,6 +1529,16 @@ impl AudioEngine {
         }
     }
 
+    /// Times occlusion rounds with `timer` instead of the wall clock: each call returns a time
+    /// in seconds, and a round's cost is the difference between the calls either side of its
+    /// queries. The ray budget halves after a round over [`OCCLUSION_HARD_LIMIT_S`] and doubles
+    /// back after one within [`OCCLUSION_TARGET_S`] (AUD-16). For tests and replays that must
+    /// not depend on the machine: a timer that always returns the same time keeps the full
+    /// budget. `None` goes back to the wall clock, which stays the safety valve in a game.
+    pub fn set_occlusion_timer(&mut self, timer: Option<OcclusionTimer>) {
+        self.occlusion_timer = timer;
+    }
+
     /// The occlusion an emitter has now, when it has been cast.
     pub fn occlusion(&self, emitter: Entity) -> Option<OcclusionResult> {
         self.occlusion.get(&emitter.to_bits()).map(|(now, _)| *now)
@@ -1864,10 +1877,19 @@ impl AudioEngine {
             }
             let mut results = vec![OcclusionResult::CLEAR; rays.len()];
             if let Some(query) = self.acoustics.as_mut() {
-                let started = Instant::now();
-                query.occlusion_batch(&rays, &mut results);
-                self.occlusion_budget
-                    .after_job(started.elapsed().as_secs_f64());
+                let elapsed = match self.occlusion_timer.as_mut() {
+                    Some(timer) => {
+                        let started = timer();
+                        query.occlusion_batch(&rays, &mut results);
+                        timer() - started
+                    }
+                    None => {
+                        let started = Instant::now();
+                        query.occlusion_batch(&rays, &mut results);
+                        started.elapsed().as_secs_f64()
+                    }
+                };
+                self.occlusion_budget.after_job(elapsed);
             }
             self.stats.occlusion_rays += rays.len() as u64;
             self.stats.occlusion_ray_budget = self.occlusion_budget.rays() as u64;
@@ -2413,6 +2435,9 @@ fn close(a: &GainMatrix, b: &GainMatrix) -> bool {
         .zip(b.iter().flatten())
         .all(|(x, y)| (x - y).abs() < 1e-4)
 }
+
+/// A clock for [`AudioEngine::set_occlusion_timer`]: seconds, from any start.
+pub type OcclusionTimer = Box<dyn FnMut() -> f64 + Send>;
 
 /// The most rays one occlusion round casts (the module spec's acoustics row, AUD-16): twelve
 /// emitters of five rays.
