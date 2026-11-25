@@ -65,13 +65,16 @@ impl SocketFollower {
 
 impl Component for SocketFollower {}
 
+/// A follower that is no character's child.
+type Unparented = (With<SocketFollower>, Without<ChildOf>);
+
 /// `anim.sockets`: writes every follower's `WorldTransform` from its character's pose. It keeps
 /// its queries and scratch lists across ticks and reads each follower by reference, so a steady
 /// tick allocates nothing.
 #[derive(Default)]
 pub(crate) struct Sockets {
     parented: Option<QueryState<(Entity, &'static ChildOf), With<SocketFollower>>>,
-    unparented: Option<QueryState<Entity, (With<SocketFollower>, Without<ChildOf>)>>,
+    unparented: Option<QueryState<Entity, Unparented>>,
     /// (character, follower), sorted.
     followers: Vec<(Entity, Entity)>,
     /// The model transforms of the character last built.
