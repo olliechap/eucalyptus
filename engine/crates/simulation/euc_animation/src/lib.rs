@@ -56,6 +56,7 @@ mod math;
 mod mclip;
 mod net;
 mod pose;
+mod predict;
 mod ragdoll;
 mod rig;
 mod settings;
@@ -103,6 +104,10 @@ pub use mclip::{
 };
 pub use net::{AnimNetState, NetMachine, NetMontage, NET_MACHINES, NET_PARAMS};
 pub use pose::{BoneFlag, Placement, Pose, SkinningPalette};
+pub use predict::{
+    AnimExternalStep, AnimNetMotion, NetMachineMotion, NetMontageMotion, NetRootDelta,
+    MAX_NET_STATES, MAX_NET_TRANSITIONS, ROOT_TRANSLATION_STEP_M, ROOT_YAW_STEP_RAD,
+};
 pub use ragdoll::{
     BonePose, BoneVelocity, CapsuleEnd, RagdollBoneDecl, RagdollProfile, RagdollRig,
 };

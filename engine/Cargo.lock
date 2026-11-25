@@ -916,6 +916,7 @@ dependencies = [
  "euc_ecs",
  "euc_kernel",
  "euc_math",
+ "euc_memory",
  "euc_physics",
  "euc_reflect",
  "euc_verify_harness",
@@ -1419,6 +1420,7 @@ dependencies = [
  "euc_reflect",
  "euc_replication",
  "euc_transport",
+ "euc_verify_harness",
  "tracing",
 ]
 

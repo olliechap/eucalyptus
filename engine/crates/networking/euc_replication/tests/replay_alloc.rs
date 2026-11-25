@@ -22,6 +22,29 @@ static GLOBAL: EucAllocator = EucAllocator::new();
 
 const TAG: MemTag = MemTag::Tools;
 
+/// REPL-38 (T10): a value holding an entity reference, changed on some entities every tick, so
+/// the recorder maps references on every send.
+#[derive(
+    euc_reflect::Reflect,
+    euc_transport::NetCodec,
+    euc_replication::Replicated,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[replicated(stream = snapshot, condition = All)]
+pub struct Link {
+    pub to: euc_replication::NetEntity,
+    pub n: u32,
+}
+impl euc_ecs::Component for Link {}
+
+fn builder_with_link() -> euc_replication::ReplicationRegistryBuilder {
+    let mut b = rpc_builder();
+    b.register::<Link>().unwrap();
+    b
+}
+
 /// The file a recording writes into; a slow one sleeps on each write, on the writer thread, so
 /// the tick thread outruns it and waits for buffers (REPL-40).
 #[derive(Clone, Default)]
@@ -87,8 +110,9 @@ enum Recording {
     Behind,
 }
 
-/// 200 entities, a tenth moving each tick and an event-stream value changing every few, with a
-/// keyframe every 30 ticks. With no client connected the send is the gather and the recorder.
+/// 200 entities, a tenth moving each tick, five changing a `Link` to another entity (REPL-38) and
+/// an event-stream value changing every few, with a keyframe every 30 ticks. With no client
+/// connected the send is the gather and the recorder.
 /// After a warm-up in which every buffer has been through the writer thread and back, 300
 /// sends, ten keyframes among them, allocate nothing and grow nothing on the tick thread; and
 /// they allocate exactly what the same sends do without the recorder.
@@ -119,7 +143,7 @@ fn a_send_waiting_on_a_slow_writer_allocates_nothing() {
 /// 300 measured.
 fn run(recording: Recording) -> Measured {
     {
-        let mut s = Session::with_builder(0, |_| None, &rpc_builder());
+        let mut s = Session::with_builder(0, |_| None, &builder_with_link());
         let entities: Vec<_> = (0..200)
             .map(|k| {
                 let e = s.spawn();
@@ -153,6 +177,14 @@ fn run(recording: Recording) -> Measured {
                 let e = entities[rng.below(entities.len() as u64) as usize];
                 let (x, y) = (rng.unit() * 500.0, rng.unit() * 500.0);
                 s.server.world.insert(e, Position { x, y }).unwrap();
+            }
+            for _ in 0..5 {
+                let e = entities[rng.below(entities.len() as u64) as usize];
+                let to = entities[rng.below(entities.len() as u64) as usize];
+                if let Some(to) = s.server.core.net_entity(to) {
+                    let n = s.tick as u32;
+                    s.server.world.insert(e, Link { to, n }).unwrap();
+                }
             }
             if s.tick.is_multiple_of(7) {
                 let e = entities[rng.below(entities.len() as u64) as usize];

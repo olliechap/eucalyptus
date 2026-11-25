@@ -96,6 +96,9 @@ pub(crate) const MIN_BATCH_ENTRY_BITS: u64 = 8 + 32 + 16 + 1 + 1 + 8;
 /// Bits of an `Rpc` header: kind, tick and id, then a multicast's entity. Both are whole bytes.
 pub(crate) const RPC_HEADER_BITS: u64 = 8 + 64 + 16;
 pub(crate) const RPC_ABOUT_BITS: u64 = 32;
+// `rpc_set_about` and the replay recorder's argument mapping (REPL-38) address the subject and
+// the arguments by byte.
+const _: () = assert!(RPC_HEADER_BITS.is_multiple_of(8) && RPC_ABOUT_BITS.is_multiple_of(8));
 
 /// `Hello`'s length since version 2.
 pub(crate) const HELLO_BYTES: usize = 31;
@@ -513,6 +516,20 @@ pub(crate) fn event_state(
     })
 }
 
+/// Renames the entity an `Rpc` message from [`rpc`] is about, in place: its 32 bits after the
+/// kind, tick and id, byte-aligned (bits are packed least significant first). `false` when the
+/// message is too short to hold one (REPL-38's recorder ids).
+pub(crate) fn rpc_set_about(bytes: &mut [u8], net: NetEntity) -> bool {
+    const AT: usize = (RPC_HEADER_BITS / 8) as usize;
+    match bytes.get_mut(AT..AT + 4) {
+        Some(b) => {
+            b.copy_from_slice(&net.to_bits().to_le_bytes());
+            true
+        }
+        None => false,
+    }
+}
+
 /// An `Rpc` message: the header, then the payload `write` writes. `Ok(None)` when the payload
 /// takes more than [`crate::MAX_RPC_BYTES`].
 pub(crate) fn rpc(
@@ -693,6 +710,19 @@ pub(crate) fn read_net_entity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REPL-38: renaming an `Rpc` message's entity in place writes what encoding it with the
+    /// new entity writes.
+    #[test]
+    fn an_rpc_renamed_in_place_is_the_rpc_about_the_new_entity() {
+        let body = |w: &mut BitWriter<'_>| w.write_bits(0x2a5, 11);
+        let a = NetEntity::new(7, 3).unwrap();
+        let b = NetEntity::new(70_001, 9).unwrap();
+        let mut renamed = rpc(1234, 5, Some(a), body).unwrap().unwrap();
+        assert!(rpc_set_about(&mut renamed, b));
+        assert_eq!(renamed, rpc(1234, 5, Some(b), body).unwrap().unwrap());
+        assert!(!rpc_set_about(&mut [0u8; 12], b));
+    }
 
     /// The word-wise copy writes what a 32-bit-at-a-time copy writes, at every alignment, and
     /// refuses bytes shorter than `bits`.

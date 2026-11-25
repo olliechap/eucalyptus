@@ -81,17 +81,54 @@ struct Scene {
     idle: Option<Entity>,
     /// `ToClient` RPCs sent.
     hints: u32,
+    /// Client 0's `Despawn`s are refused for backpressure for 30 sends from tick 89, so the
+    /// server holds the index of the pawn despawned at 90 past the respawn at 95 (REPL-38).
+    block_despawns: bool,
+    /// A second pawn at tick 95, so two entities are first recorded in one send (REPL-38's B2).
+    two: bool,
+    /// Entity references (REPL-38): each pawn carries a `Mark`, and gets a weapon the tick
+    /// after it has a net id, whose `Wield` and `Holster` name the pawn; the first pawn's weapon
+    /// multicasts a `Struck` naming it every 45 ticks. Off for the golden.
+    refs: bool,
+    /// Each pawn's weapon, by the pawn.
+    weapons: Vec<(Entity, Entity)>,
 }
 
 impl Scene {
     fn new(clients: usize, conditioner: impl Fn(usize) -> Option<NetConditioner>) -> Self {
-        let s = Session::with_builder(clients, conditioner, &rpc_builder());
+        Self::with_builder(clients, conditioner, &rpc_builder())
+    }
+
+    /// The scene with entity references (REPL-38), a second pawn at 95, and client 0's
+    /// `Despawn`s blocked when `block`.
+    fn with_refs(
+        clients: usize,
+        conditioner: impl Fn(usize) -> Option<NetConditioner>,
+        block: bool,
+    ) -> Self {
+        let mut scene = Self::with_builder(clients, conditioner, &refs_builder());
+        scene.refs = true;
+        scene.two = true;
+        scene.block_despawns = block;
+        scene
+    }
+
+    fn with_builder(
+        clients: usize,
+        conditioner: impl Fn(usize) -> Option<NetConditioner>,
+        builder: &euc_replication::ReplicationRegistryBuilder,
+    ) -> Self {
+        let s = Session::with_builder(clients, conditioner, builder);
         Scene {
             s,
             rng: Rng(0x9e37_79b9_7f4a_7c15),
             ents: Vec::new(),
             idle: None,
             hints: 0,
+            block_despawns: false,
+            two: false,
+            refs: false,
+            weapons: Vec::new(),
         }
     }
 
@@ -113,7 +150,66 @@ impl Scene {
         w.insert(e, Secret { code: 0xdead_beef }).unwrap();
         w.insert(e, Plan(7)).unwrap();
         w.insert(e, NetTeam(1)).unwrap();
+        if self.refs {
+            w.insert(e, Mark(k)).unwrap();
+        }
         e
+    }
+
+    /// REPL-38: weapons for pawns that have a net id and none yet; every weapon heats, so its
+    /// snapshot changes; and the first pawn's weapon multicasts a `Struck` naming it.
+    fn arm(&mut self, t: u64) {
+        let pawns: Vec<Entity> = self.ents.iter().flatten().copied().collect();
+        for pawn in pawns {
+            if self.weapons.iter().any(|(p, _)| *p == pawn) {
+                continue;
+            }
+            let Some(net) = self.s.server.core.net_entity(pawn) else {
+                continue;
+            };
+            let mark = self.s.server.world.get::<Mark>(pawn).unwrap().0;
+            let weapon = self.s.spawn();
+            let w = &mut self.s.server.world;
+            w.insert(weapon, Position { x: 0.0, y: 0.0 }).unwrap();
+            w.insert(
+                weapon,
+                Wield {
+                    pawn: net,
+                    mark,
+                    heat: 0,
+                },
+            )
+            .unwrap();
+            w.insert(weapon, Holster { pawn: net, mark }).unwrap();
+            self.weapons.push((pawn, weapon));
+        }
+        for &(pawn, weapon) in &self.weapons {
+            let w = &mut self.s.server.world;
+            // A weapon whose pawn is gone keeps its value, so it is not recorded again until a
+            // keyframe (T5).
+            if !w.is_alive(pawn) {
+                continue;
+            }
+            if let Some(mut wield) = w.get::<Wield>(weapon).cloned() {
+                wield.heat = (t % 251) as u8;
+                w.insert(weapon, wield).unwrap();
+            }
+        }
+        if t.is_multiple_of(45)
+            && let Some(pawn) = self.ents[0]
+            && let Some(&(_, weapon)) = self.weapons.iter().find(|(p, _)| *p == pawn)
+            && let (Some(about), Some(target)) = (
+                self.s.server.core.net_entity(weapon),
+                self.s.server.core.net_entity(pawn),
+            )
+        {
+            let mark = self.s.server.world.get::<Mark>(pawn).unwrap().0;
+            self.s
+                .server
+                .core
+                .multicast(about, Struck { target, mark })
+                .unwrap();
+        }
     }
 
     /// One tick: the script for the tick about to run, then the session's step.
@@ -176,6 +272,14 @@ impl Scene {
             w.insert(e, Secret { code: t as u32 }).unwrap();
             w.insert(e, Plan((t % 200) as u8)).unwrap();
         }
+        if self.block_despawns
+            && t == 89
+            && let Some(conn) = self.s.server_conn(0)
+        {
+            use euc_replication::faults::{inject, FaultKind, SendFault};
+            inject(conn, FaultKind::Despawn, SendFault::Blocked, 30);
+        }
+        let w = &mut self.s.server.world;
         if t == 90
             && let Some(e) = self.ents[3].take()
         {
@@ -184,6 +288,13 @@ impl Scene {
         if t == 95 || t == 700 {
             let e = self.pawn(t as u32);
             self.ents.push(Some(e));
+            if self.two && t == 95 {
+                let e = self.pawn(t as u32 + 1);
+                self.ents.push(Some(e));
+            }
+        }
+        if self.refs {
+            self.arm(t);
         }
         if t == 200
             && let Some(e) = self.idle
@@ -237,7 +348,11 @@ fn record(
     conditioner: impl Fn(usize) -> Option<NetConditioner>,
     ticks: u64,
 ) -> (Vec<u8>, ReplayManifest, Scene) {
-    let mut scene = Scene::new(clients, conditioner);
+    record_scene(Scene::new(clients, conditioner), ticks)
+}
+
+/// Records `scene` for `ticks`; the file and its manifest.
+fn record_scene(mut scene: Scene, ticks: u64) -> (Vec<u8>, ReplayManifest, Scene) {
     let file = File::default();
     scene
         .s
@@ -344,86 +459,14 @@ fn two_runs_of_the_seeded_session_give_the_same_file_and_the_golden() {
     );
 }
 
-/// One tick's replicated state: per entity, its net id as bits and its components' ids and
-/// bytes.
-type TickState = Vec<(u32, Vec<(u32, Vec<u8>)>)>;
-
-/// Every tick's replicated state in a file, played through a client.
-fn states_by_tick(bytes: &[u8]) -> Vec<TickState> {
-    let (mut client, mut world, registry) = player();
-    let mut reader = open(bytes, &registry);
-    let mut out = Vec::new();
-    while reader.step_into(&mut client, &mut world, 1).unwrap() == 1 {
-        let state = client.state(&world);
-        out.push(
-            state
-                .iter()
-                .map(|(net, components)| {
-                    let comps = components
-                        .iter()
-                        .map(|(id, bytes)| (u32::from(id.index()), bytes.to_vec()))
-                        .collect();
-                    (net.to_bits(), comps)
-                })
-                .collect(),
-        );
-    }
-    out
-}
-
-/// Whether two files' states are equal tick for tick once `b`'s net ids are renamed to
-/// `a`'s, under a renaming that is one-to-one. Entities are paired by their state the tick
-/// they first appear.
-fn equal_up_to_net_ids(a: &[u8], b: &[u8]) -> Result<usize, String> {
-    use std::collections::BTreeMap;
-    let (a, b) = (states_by_tick(a), states_by_tick(b));
-    if a.len() != b.len() {
-        return Err(format!("{} ticks against {}", a.len(), b.len()));
-    }
-    let mut map: BTreeMap<u32, u32> = BTreeMap::new();
-    let mut back: BTreeMap<u32, u32> = BTreeMap::new();
-    for (t, (sa, sb)) in a.iter().zip(&b).enumerate() {
-        if sa.len() != sb.len() {
-            return Err(format!(
-                "tick {t}: {} entities against {}",
-                sa.len(),
-                sb.len()
-            ));
-        }
-        // New in this tick on both sides, paired by their state.
-        let new_a: Vec<_> = sa.iter().filter(|(n, _)| !map.contains_key(n)).collect();
-        let mut new_b: Vec<_> = sb.iter().filter(|(n, _)| !back.contains_key(n)).collect();
-        for (na, ca) in new_a {
-            let Some(i) = new_b.iter().position(|(_, cb)| cb == ca) else {
-                return Err(format!(
-                    "tick {t}: no entity in the other file matches {na:#x}"
-                ));
-            };
-            let (nb, _) = new_b.remove(i);
-            map.insert(*na, *nb);
-            if back.insert(*nb, *na).is_some() {
-                return Err(format!("tick {t}: {nb:#x} renamed twice"));
-            }
-        }
-        for (na, ca) in sa {
-            let nb = map[na];
-            match sb.iter().find(|(n, _)| *n == nb) {
-                Some((_, cb)) if cb == ca => {}
-                _ => return Err(format!("tick {t}: {na:#x} (as {nb:#x}) differs")),
-            }
-        }
-    }
-    Ok(map.iter().filter(|(a, b)| a != b).count())
-}
-
 /// C7: the recorder's baselines are its own, so the file is the same with no clients, with
 /// clients on clean links and with clients losing a fifth of their packets, whatever they
 /// acknowledged, owned or were sent.
 ///
-/// Under loss the file is equal only up to a renaming of net ids (J12): the recorder writes the
-/// server's ids, and an index is reused only once every client has acked its `Despawn`, so a
-/// lossy client's late ack gives a respawn a fresh index. REPL-38 makes the recorder's ids its
-/// own; until then the lossy case compares tick for tick after a one-to-one renaming.
+/// Byte for byte under loss too: the recorder's net ids are its own (REPL-38). The server
+/// reuses an index only once every client has been sent its `Despawn`, so a client whose
+/// `Despawn` waits gives the server's respawn a fresh index; the recorder's rule does not see
+/// the clients.
 #[test]
 fn the_file_does_not_depend_on_the_clients_or_the_network() {
     let (alone, _, _) = record(0, |_| None, TICKS);
@@ -432,9 +475,381 @@ fn the_file_does_not_depend_on_the_clients_or_the_network() {
     scene.s.check_complete().unwrap();
     let (rough, _, _) = record(3, |i| Some(lossy(11 + i as u64)), TICKS);
     assert!(alone == clean, "two clean clients changed the file");
-    let renamed = equal_up_to_net_ids(&alone, &rough)
-        .unwrap_or_else(|e| panic!("three lossy clients changed the file: {e}"));
-    println!("lossy clients: equal after renaming {renamed} net ids");
+    assert!(alone == rough, "three lossy clients changed the file");
+}
+
+/// REPL-38: the file does not depend on the server's net ids. The server frees a despawned
+/// entity's index once every client has been sent its `Despawn`; a client whose `Despawn`s are
+/// refused for backpressure holds the index of the pawn despawned at tick 90, so the pawn
+/// spawned at 95 gets a fresh index where with no clients it reuses that one (J12's leak). A
+/// second pawn at 95 is first recorded in the same send (B2). The files are the same bytes;
+/// recording the server's ids, or giving ids in the order of their `Entity` bits, they were not.
+#[test]
+fn the_file_does_not_depend_on_the_servers_net_ids() {
+    let run = |clients: usize, block: bool| {
+        let mut scene = Scene::new(clients, |_| None);
+        scene.block_despawns = block;
+        scene.two = true;
+        let (bytes, _, scene) = record_scene(scene, TICKS);
+        euc_replication::faults::clear();
+        // The server ids of the scene's pawns, as bits.
+        let ids: Vec<u32> = scene
+            .ents
+            .iter()
+            .flatten()
+            .filter_map(|e| scene.s.server.core.net_entity(*e))
+            .map(|n| n.to_bits())
+            .collect();
+        (bytes, ids)
+    };
+    let (alone, alone_ids) = run(0, false);
+    let (blocked, blocked_ids) = run(2, true);
+    println!("the pawns' server ids: alone {alone_ids:x?}, blocked {blocked_ids:x?}");
+    assert_ne!(alone_ids, blocked_ids, "the server's ids did not move");
+    assert!(alone == blocked, "the server's net ids reached the file");
+}
+
+/// REPL-38: a pawn's own mark, so a reference is checked by the value it reaches, never by id.
+#[derive(
+    euc_reflect::Reflect,
+    euc_transport::NetCodec,
+    euc_replication::Replicated,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[replicated(stream = event, condition = All)]
+pub struct Mark(pub u32);
+impl euc_ecs::Component for Mark {}
+
+/// REPL-38: a weapon names its pawn, as `NetWeaponBinding::pawn` does, and heats every tick, so
+/// its snapshot deltas carry the reference.
+#[derive(
+    euc_reflect::Reflect,
+    euc_transport::NetCodec,
+    euc_replication::Replicated,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[replicated(stream = snapshot, condition = All)]
+pub struct Wield {
+    pub pawn: euc_replication::NetEntity,
+    pub mark: u32,
+    pub heat: u8,
+}
+impl euc_ecs::Component for Wield {}
+
+/// REPL-38: the same reference on the event stream.
+#[derive(
+    euc_reflect::Reflect,
+    euc_transport::NetCodec,
+    euc_replication::Replicated,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[replicated(stream = event, condition = All)]
+pub struct Holster {
+    pub pawn: euc_replication::NetEntity,
+    pub mark: u32,
+}
+impl euc_ecs::Component for Holster {}
+
+/// REPL-38: a multicast whose argument names an entity.
+#[euc_replication::rpc(multicast, reliable)]
+#[derive(euc_transport::NetCodec, Clone, Debug, PartialEq)]
+pub struct Struck {
+    pub target: euc_replication::NetEntity,
+    pub mark: u32,
+}
+
+/// The scene's registry with REPL-38's referencing types; the golden's does not hold them.
+fn refs_builder() -> euc_replication::ReplicationRegistryBuilder {
+    let mut b = rpc_builder();
+    b.register::<Mark>().unwrap();
+    b.register::<Wield>().unwrap();
+    b.register::<Holster>().unwrap();
+    b.register_rpc::<Struck>().unwrap();
+    b
+}
+
+/// Records the referencing scene; its file and each pawn's server id by mark.
+fn record_refs(
+    clients: usize,
+    conditioner: impl Fn(usize) -> Option<NetConditioner>,
+    block: bool,
+) -> (Vec<u8>, std::collections::BTreeMap<u32, u32>) {
+    let (bytes, _, scene) = record_scene(Scene::with_refs(clients, conditioner, block), TICKS);
+    euc_replication::faults::clear();
+    let ids = scene
+        .ents
+        .iter()
+        .flatten()
+        .filter_map(|e| {
+            let mark = scene.s.server.world.get::<Mark>(*e)?.0;
+            let net = scene.s.server.core.net_entity(*e)?;
+            Some((mark, net.to_bits()))
+        })
+        .collect();
+    (bytes, ids)
+}
+
+/// What playing a referencing file found (REPL-38).
+#[derive(Debug, Default)]
+struct Resolved {
+    /// References that reached the pawn with their mark.
+    right: u64,
+    /// References that reached another pawn, or another entity: `(tick, mark)`.
+    wrong: Vec<(u64, u32)>,
+    /// Marks whose references reached no entity.
+    dangling: std::collections::BTreeSet<u32>,
+    /// References whose recorded id differs from the pawn's server id at the end.
+    renamed: u64,
+    /// `Struck`s received, by tick.
+    struck: std::collections::BTreeSet<u64>,
+}
+
+/// Plays `bytes` every tick and resolves every weapon's `Wield` and `Holster`, and every
+/// `Struck`, through the player's own map to the pawn's `Mark`.
+fn resolve(bytes: &[u8], server_ids: &std::collections::BTreeMap<u32, u32>) -> Resolved {
+    let (world, registry) = world_with(&refs_builder());
+    let channels = euc_replication::ReplicationChannels::from_layout(&layout()).unwrap();
+    let mut client = ReplicationClient::new(Arc::clone(&registry), channels);
+    let mut world = world;
+    let mut reader = open(bytes, &registry);
+    let mut out = Resolved::default();
+    let first = reader.keyframes().next().unwrap();
+    assert_eq!(reader.seek(&mut client, &mut world, first).unwrap(), first);
+    loop {
+        let tick = reader.tick().unwrap();
+        let map = client.map();
+        let check = |pawn: euc_replication::NetEntity, mark: u32, out: &mut Resolved| {
+            match map.entity(pawn) {
+                Some(p) => {
+                    if world.get::<Mark>(p).map(|m| m.0) == Some(mark) {
+                        out.right += 1;
+                    } else {
+                        out.wrong.push((tick, mark));
+                    }
+                }
+                None => {
+                    out.dangling.insert(mark);
+                }
+            }
+            if server_ids
+                .get(&mark)
+                .is_some_and(|bits| *bits != pawn.to_bits())
+            {
+                out.renamed += 1;
+            }
+        };
+        for (_, e) in map.iter() {
+            if let Some(w) = world.get::<Wield>(e) {
+                check(w.pawn, w.mark, &mut out);
+            }
+            if let Some(h) = world.get::<Holster>(e) {
+                check(h.pawn, h.mark, &mut out);
+            }
+        }
+        if let Some(inbox) = world.resource::<euc_replication::RpcInbox<Struck>>() {
+            for r in inbox.received() {
+                out.struck.insert(r.tick);
+                check(r.rpc.target, r.rpc.mark, &mut out);
+            }
+        }
+        if reader.step_into(&mut client, &mut world, 1).unwrap() == 0 {
+            break;
+        }
+    }
+    out
+}
+
+/// REPL-38 (T1): with the server's ids and the recorder's diverging (client 0's `Despawn`s
+/// refused for 30 sends, then two pawns at tick 95), every weapon's references and every
+/// `Struck`'s target reach, on playback, the pawn with the same mark: the references in the
+/// payloads are the recorder's ids, as the entities are. Some recorded ids differ from the
+/// server's, so the test is not vacuous. Only the pawn despawned at 90 is ever unreachable.
+#[test]
+fn a_reference_in_a_payload_reaches_the_same_entity_on_playback() {
+    let (bytes, server_ids) = record_refs(2, |_| None, true);
+    let found = resolve(&bytes, &server_ids);
+    println!(
+        "right {}, renamed {}, dangling {:?}, struck {}",
+        found.right,
+        found.renamed,
+        found.dangling,
+        found.struck.len()
+    );
+    assert!(
+        found.wrong.is_empty(),
+        "references reached the wrong entity at (tick, mark) {:?}",
+        &found.wrong[..found.wrong.len().min(8)]
+    );
+    assert!(found.right > 10_000, "too few references were checked");
+    assert!(
+        found.renamed > 0,
+        "no recorded id differed from the server's"
+    );
+    assert!(
+        found.dangling.iter().all(|m| *m == 3),
+        "{:?}",
+        found.dangling
+    );
+    assert_eq!(found.struck.len() as u64, TICKS / 45);
+}
+
+/// REPL-38 (T2): the referencing scene's file is the same bytes recorded alone, with clients
+/// whose `Despawn`s are blocked, and with three lossy clients.
+#[test]
+fn a_file_with_references_does_not_depend_on_the_clients() {
+    let (alone, _) = record_refs(0, |_| None, false);
+    let (blocked, blocked_ids) = record_refs(2, |_| None, true);
+    let (_, alone_ids) = record_refs(0, |_| None, false);
+    assert_ne!(alone_ids, blocked_ids, "the server's ids did not move");
+    let (rough, _) = record_refs(3, |i| Some(lossy(11 + i as u64)), false);
+    assert!(alone == blocked, "blocked despawns changed the file");
+    assert!(alone == rough, "three lossy clients changed the file");
+}
+
+/// REPL-38 (T5): the pawn despawned at tick 90 is still named by its weapon, and the pawn at 95
+/// takes its recorder index at the next generation in the same chunk. On playback the weapon's
+/// reference reaches no entity, never the new pawn: before the next keyframe it is the old id,
+/// after it the sentinel, counted in `unmapped_refs`.
+#[test]
+fn a_reference_to_a_despawned_entity_reaches_nothing() {
+    let mut scene = Scene::with_refs(0, |_| None, false);
+    let file = File::default();
+    scene
+        .s
+        .server
+        .core
+        .start_replay(desc(), Box::new(file.clone()))
+        .unwrap();
+    for _ in 0..400 {
+        scene.step();
+    }
+    let status = scene.s.server.core.replay_status().unwrap();
+    assert!(status.unmapped_refs > 0, "{status:?}");
+    scene.s.server.core.finish_replay().unwrap().unwrap();
+    let bytes = file.bytes();
+    let (world, registry) = world_with(&refs_builder());
+    let channels = euc_replication::ReplicationChannels::from_layout(&layout()).unwrap();
+    let mut client = ReplicationClient::new(Arc::clone(&registry), channels);
+    let mut world = world;
+    let mut reader = open(&bytes, &registry);
+    let weapon_of_3 = |client: &ReplicationClient, world: &World| {
+        client
+            .map()
+            .iter()
+            .find_map(|(_, e)| world.get::<Wield>(e).filter(|w| w.mark == 3).cloned())
+            .unwrap()
+    };
+    // Before the keyframe: the old id, at the index the pawn at 95 now holds a generation on.
+    assert_eq!(reader.seek(&mut client, &mut world, 100).unwrap(), 100);
+    let before = weapon_of_3(&client, &world);
+    assert_ne!(before.pawn, euc_replication::NetEntity::UNMAPPED);
+    assert!(client.map().entity(before.pawn).is_none());
+    let reused = client
+        .map()
+        .iter()
+        .find(|(net, _)| net.index() == before.pawn.index())
+        .map(|(net, e)| (net, world.get::<Mark>(e).map(|m| m.0)));
+    assert!(
+        matches!(reused, Some((net, Some(95 | 96))) if net.generation() == before.pawn.generation() + 1),
+        "the despawned pawn's index was not reused by a pawn at 95: {reused:?}"
+    );
+    // After the keyframe at 301: the sentinel.
+    assert_eq!(reader.seek(&mut client, &mut world, 310).unwrap(), 310);
+    let after = weapon_of_3(&client, &world);
+    assert_eq!(after.pawn, euc_replication::NetEntity::UNMAPPED);
+    assert!(client.map().entity(after.pawn).is_none());
+}
+
+/// REPL-38 (T7): a resync, such as the server's first send, creates entities with
+/// `assign_full`, in the world's index order, as full-state mode does every send. Two spawns in
+/// that send whose ECS generations invert that order against their `Entity` bits get the
+/// recorder ids the server gave them, with no clients: the recorder follows the order the server
+/// created them, not a sort. (A recording needs delta mode, so the resync stands in for
+/// full-state mode.)
+#[test]
+fn the_recorder_gives_ids_in_the_order_the_server_created_them() {
+    let mut s = Session::with_builder(0, |_| None, &rpc_builder());
+    let file = File::default();
+    // Plain entities to the index 10, then index 3 twice reborn and index 10 once.
+    let w = &mut s.server.world;
+    let plain: Vec<Entity> = (0..11).map(|_| w.spawn()).collect();
+    let mut low = plain[3];
+    for _ in 0..2 {
+        w.despawn(low).unwrap();
+        low = w.spawn();
+    }
+    w.despawn(plain[10]).unwrap();
+    let mut high = w.spawn();
+    if high.index() != 10 {
+        // The ECS gave another index: find index 10's next life.
+        w.despawn(high).unwrap();
+        high = w.spawn();
+    }
+    assert_eq!((low.index(), high.index()), (3, 10), "{low:?} {high:?}");
+    assert!(
+        low.generation() > high.generation() && low.to_bits() > high.to_bits(),
+        "the generations do not invert the order: {low:?} {high:?}"
+    );
+    let class = s.server.registry.class("pawn").unwrap();
+    for (e, k) in [(low, 1.0), (high, 2.0)] {
+        let w = &mut s.server.world;
+        w.insert(
+            e,
+            euc_replication::NetReplicate {
+                class,
+                template: None,
+            },
+        )
+        .unwrap();
+        w.insert(e, Position { x: k, y: k }).unwrap();
+    }
+    s.server
+        .core
+        .start_replay(desc(), Box::new(file.clone()))
+        .unwrap();
+    s.step();
+    s.step();
+    let server: Vec<u32> = [low, high]
+        .iter()
+        .map(|e| s.server.core.net_entity(*e).unwrap().to_bits())
+        .collect();
+    s.server.core.finish_replay().unwrap().unwrap();
+    let (mut client, mut world, registry) = player();
+    let mut reader = open(&file.bytes(), &registry);
+    let first = reader.keyframes().next().unwrap();
+    assert_eq!(reader.seek(&mut client, &mut world, first).unwrap(), first);
+    while reader.step_into(&mut client, &mut world, 1).unwrap() > 0 {}
+    println!(
+        "server ids {server:x?}; played {:?}",
+        client
+            .map()
+            .iter()
+            .map(|(n, e)| (n, world.get::<Position>(e).cloned()))
+            .collect::<Vec<_>>()
+    );
+    let recorded: Vec<u32> = [1.0f32, 2.0]
+        .iter()
+        .map(|k| {
+            client
+                .map()
+                .iter()
+                .find(|(_, e)| {
+                    world
+                        .get::<Position>(*e)
+                        .is_some_and(|p| (p.x - *k).abs() < 0.1)
+                })
+                .unwrap()
+                .0
+                .to_bits()
+        })
+        .collect();
+    assert_eq!(recorded, server, "the recorder's ids are not the server's");
 }
 
 /// TRAN-22: the recorder's deltas are the same bytes whether written from the encodings' bits

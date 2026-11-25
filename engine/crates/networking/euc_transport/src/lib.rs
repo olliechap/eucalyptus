@@ -764,6 +764,53 @@ impl NetCodec for euc_math::Vec3 {
     }
 }
 
+/// The entity references a wire type holds (REPL-38). Replication's replay recorder maps them
+/// to the file's own ids at record time: it decodes a value whose `ENTITY_REFS` is true, calls
+/// [`EntityRefs::map_entity_refs`] and encodes the result. Nothing else reads it, and it changes
+/// no byte of any encoding.
+///
+/// It has no defaults on purpose: a type that holds a reference and says it holds none would
+/// write a wrong replay file, so every type says. `#[derive(NetCodec)]` implements it from its
+/// fields (each field's type must implement it too); `#[net_entity_ref]` beside the derive marks
+/// the one-`u32` newtype that *is* a reference (replication's `NetEntity`); a hand-written codec
+/// writes its own, or uses [`no_entity_refs!`] when it holds none.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not say whether it holds entity references",
+    note = "derive `NetCodec`, or implement `EntityRefs` (`euc_transport::no_entity_refs!` for a type that holds none)"
+)]
+pub trait EntityRefs {
+    /// Whether any value of the type can hold an entity reference.
+    const ENTITY_REFS: bool;
+    /// Calls `f` on each entity reference's bits, in declaration order (an enum: its active
+    /// variant's), so `f` may rewrite them.
+    fn map_entity_refs(&mut self, f: &mut dyn FnMut(&mut u32));
+}
+
+/// Implements [`EntityRefs`] for types that hold no entity reference.
+#[macro_export]
+macro_rules! no_entity_refs {
+    ($($t:ty),* $(,)?) => {
+        $(impl $crate::EntityRefs for $t {
+            const ENTITY_REFS: bool = false;
+            fn map_entity_refs(&mut self, _: &mut dyn FnMut(&mut u32)) {}
+        })*
+    };
+}
+
+no_entity_refs!(
+    u8,
+    u16,
+    u32,
+    u64,
+    bool,
+    i8,
+    i16,
+    i32,
+    i64,
+    f32,
+    euc_math::Vec3
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

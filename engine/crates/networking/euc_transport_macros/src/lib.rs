@@ -28,7 +28,7 @@ use syn::{
 };
 
 /// Implements `euc_transport::NetCodec`. See the crate docs.
-#[proc_macro_derive(NetCodec, attributes(net))]
+#[proc_macro_derive(NetCodec, attributes(net, net_entity_ref))]
 pub fn derive_net_codec(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand(input)
@@ -650,6 +650,25 @@ impl Shape<'_> {
         self.build(decode_field)
     }
 
+    /// `false || <F as EntityRefs>::ENTITY_REFS || ..` over the sent fields (REPL-38).
+    fn entity_refs(&self) -> TokenStream {
+        let items = self.sent().map(|f| {
+            let ty = &f.ty;
+            quote!(<#ty as ::euc_transport::EntityRefs>::ENTITY_REFS)
+        });
+        quote!(false #(|| #items)*)
+    }
+
+    /// Visits each sent field's references in declaration order, the fields bound by
+    /// `pattern("")` to `&mut`.
+    fn map_entity_refs(&self) -> TokenStream {
+        let items = self.sent().map(|f| {
+            let b = &f.bind;
+            quote!(::euc_transport::EntityRefs::map_entity_refs(#b, f);)
+        });
+        quote!(#(#items)*)
+    }
+
     fn max_bits(&self) -> TokenStream {
         let items = self.sent().map(max_bits);
         quote!(0u32 #(+ #items)*)
@@ -860,9 +879,13 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             param
                 .bounds
                 .push(syn::parse_quote!(::euc_transport::NetCodec));
+            param
+                .bounds
+                .push(syn::parse_quote!(::euc_transport::EntityRefs));
         }
     }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    let refs = entity_refs_impl(&input)?;
 
     let body = match &input.data {
         Data::Struct(data) => {
@@ -1109,6 +1132,100 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
         impl #impl_generics ::euc_transport::NetCodec for #ident #ty_generics #where_clause {
             #body
         }
+
+        #[automatically_derived]
+        #[allow(unused_variables)]
+        impl #impl_generics ::euc_transport::EntityRefs for #ident #ty_generics #where_clause {
+            #refs
+        }
+    })
+}
+
+/// The body of the `EntityRefs` impl (REPL-38): the type's own, from `#[net_entity_ref]`, or
+/// from its fields.
+fn entity_refs_impl(input: &DeriveInput) -> Result<TokenStream> {
+    let ident = &input.ident;
+    let marker = input
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("net_entity_ref"))
+        .collect::<Vec<_>>();
+    if let Some(&attr) = marker.first() {
+        if marker.len() > 1 || !matches!(attr.meta, syn::Meta::Path(_)) {
+            return Err(Error::new_spanned(
+                attr,
+                "write `#[net_entity_ref]` once, with no arguments",
+            ));
+        }
+        let one_u32 = match &input.data {
+            Data::Struct(data) => match &data.fields {
+                Fields::Unnamed(f) if f.unnamed.len() == 1 => {
+                    let ty = &f.unnamed[0].ty;
+                    quote!(#ty).to_string() == "u32"
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if !one_u32 || !input.generics.params.is_empty() {
+            return Err(Error::new_spanned(
+                attr,
+                format!(
+                    "`#[net_entity_ref]` marks an entity id: `{ident}` must be a tuple struct of \
+                     exactly one `u32`, with no generics"
+                ),
+            ));
+        }
+        return Ok(quote! {
+            const ENTITY_REFS: bool = true;
+            fn map_entity_refs(&mut self, f: &mut dyn ::core::ops::FnMut(&mut u32)) {
+                f(&mut self.0);
+            }
+        });
+    }
+    Ok(match &input.data {
+        Data::Struct(data) => {
+            let parsed = fields(&data.fields)?;
+            let shape = Shape {
+                fields: &parsed,
+                kind: &data.fields,
+            };
+            let any = shape.entity_refs();
+            let pattern = shape.pattern("");
+            let visit = shape.map_entity_refs();
+            quote! {
+                const ENTITY_REFS: bool = #any;
+                fn map_entity_refs(&mut self, f: &mut dyn ::core::ops::FnMut(&mut u32)) {
+                    let Self #pattern = self;
+                    #visit
+                }
+            }
+        }
+        Data::Enum(data) => {
+            let mut any = Vec::new();
+            let mut arms = Vec::new();
+            for variant in &data.variants {
+                let parsed = fields(&variant.fields)?;
+                let shape = Shape {
+                    fields: &parsed,
+                    kind: &variant.fields,
+                };
+                any.push(shape.entity_refs());
+                let pattern = shape.pattern("");
+                let visit = shape.map_entity_refs();
+                let name = &variant.ident;
+                arms.push(quote!(Self::#name #pattern => { #visit }));
+            }
+            quote! {
+                const ENTITY_REFS: bool = false #(|| #any)*;
+                #[allow(unreachable_patterns)]
+                fn map_entity_refs(&mut self, f: &mut dyn ::core::ops::FnMut(&mut u32)) {
+                    match self { #(#arms)* }
+                }
+            }
+        }
+        // `expand` refuses a union with its own message.
+        Data::Union(_) => quote!(),
     })
 }
 

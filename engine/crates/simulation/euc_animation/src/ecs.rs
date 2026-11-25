@@ -13,6 +13,11 @@
 //!    raycast them through physics as one batch ([`cast_foot_probes`]), before any solve.
 //! 3. Solve foot IK on the gathered hits (kernel jobs again), keeping the goals as [`IkGoals`].
 //!
+//! An entity with an [`AnimExternalStep`] has its graph's logic stepped elsewhere (gameplay's
+//! prediction step, ANIM-20a): step 1 only poses it, at Full, from its current logic state
+//! ([`AnimGraphInstance::pose_drawn`]), and writes no [`RootMotionDelta`] or notifies for it.
+//! Steps 2 and 3, the previous pose and `anim.sockets` run for it as for any other.
+//!
 //! Each step is a profiler zone on the simulation job pool: [`SPAN_EVALUATE`],
 //! [`SPAN_FOOT_PROBES`] and [`SPAN_IK`].
 //!
@@ -41,8 +46,8 @@ use crate::instance::HotReloadReport;
 use crate::pose::{Placement, SkinningPalette};
 use crate::tick_pose::{drawn_parts, record_poses, register_previous_pose};
 use crate::{
-    AnimConfig, AnimError, AnimGraphInstance, AnimLod, AnimLodClock, AnimLodPin, AnimLodState,
-    AnimLodViewer, PhaseOnly, Pose,
+    AnimConfig, AnimError, AnimExternalStep, AnimGraphInstance, AnimLod, AnimLodClock, AnimLodPin,
+    AnimLodState, AnimLodViewer, PhaseOnly, Pose,
 };
 
 /// System names, for ordering other systems around them.
@@ -169,6 +174,8 @@ struct Job {
     pose: Pose,
     placement: Placement,
     foot: Option<FootIk>,
+    /// [`AnimExternalStep`]: pose only, from the logic state the prediction step left.
+    external: bool,
 }
 
 struct Evaluated {
@@ -265,11 +272,17 @@ fn evaluate_system(world: &mut World) {
         };
         let mut instance = instance.clone();
         instance.root_motion_enabled = config.root_motion;
-        // A character with a graph never drops below Quarter.
+        let external = world.get::<AnimExternalStep>(entity).is_some();
+        // A character with a graph never drops below Quarter; one whose logic steps elsewhere
+        // is always posed at Full (ANIM-20a, R12).
         let lod = world
             .get::<AnimLodPin>(entity)
             .map(|p| p.0)
+            .filter(|_| !external)
             .or_else(|| {
+                if external {
+                    return Some(AnimLod::Full);
+                }
                 let at = placement_of(world, entity).position;
                 viewer.map(|v| config.lod.lod_at(at.relative_to(v).length() as f64))
             })
@@ -281,7 +294,12 @@ fn evaluate_system(world: &mut World) {
             if state.is_some() {
                 let _ = world.remove::<AnimLodState>(entity);
             }
-            (dt + state.map_or(0.0, |s| s.pending_dt), None)
+            let pending = if external {
+                0.0
+            } else {
+                state.map_or(0.0, |s| s.pending_dt)
+            };
+            (dt + pending, None)
         } else {
             let mut state = state.unwrap_or_default();
             if state.lod != lod {
@@ -311,6 +329,7 @@ fn evaluate_system(world: &mut World) {
                 None
             },
             lod: lod_state,
+            external,
             instance,
             pose: world.get::<Pose>(entity).cloned().unwrap_or_default(),
             placement: placement_of(world, entity),
@@ -332,10 +351,13 @@ fn evaluate_system(world: &mut World) {
             .into_iter()
             .map(|mut job| {
                 let mut notifies = Vec::new();
-                let error = job
-                    .instance
-                    .evaluate(job.dt, &mut job.pose, &mut notifies)
-                    .err();
+                let error = if job.external {
+                    job.instance.pose_drawn(job.dt, &mut job.pose).err()
+                } else {
+                    job.instance
+                        .evaluate(job.dt, &mut job.pose, &mut notifies)
+                        .err()
+                };
                 let skeleton = &job.instance.graph().skeleton;
                 let probes = match (&job.foot, &error) {
                     (Some(f), None) => Some(f.probes(&job.pose, skeleton, job.placement)),
@@ -443,6 +465,10 @@ fn evaluate_system(world: &mut World) {
             let _ = world.insert(entity, goals);
         }
         let _ = world.insert(entity, e.job.instance);
+        if e.job.external {
+            // The prediction step writes the root delta and sends the notifies.
+            continue;
+        }
         let _ = world.insert(entity, delta);
         for notify in &e.notifies {
             world.send_event(AnimNotifyEvent {
