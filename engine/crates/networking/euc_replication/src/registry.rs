@@ -10,17 +10,18 @@ use std::sync::Arc;
 
 use euc_asset_db::{ContentHash, ContentHasher};
 use euc_ecs::{ComponentId, Entity, World, WorldId};
-use euc_reflect::{FieldInfo, TypeInfo, TypeKind};
+use euc_reflect::{FieldInfo, Reflect, TypeInfo, TypeKind};
 use euc_replication_attrs::{parse_replicated, AttrError};
 use euc_transport::{
-    check_net_plan, net_plan, BitReader, BitWriter, CodecError, FieldCodec, NetPlan, OwnedNetPlan,
+    check_net_plan, net_plan, BitReader, BitWriter, CodecError, EntityRefs, FieldCodec, NetCodec,
+    NetPlan, OwnedNetPlan,
 };
 use serde_json::{json, Value};
 
 use crate::rpc::{Deliver, NoValidator, Typed};
 use crate::{
-    ComponentNetId, NetClass, NetClassDesc, Replicated, ReplicatedDesc, ReplicationCondition,
-    ReplicationError, Rpc, RpcDirection, RpcValidator, StreamKind,
+    ComponentNetId, NetClass, NetClassDesc, NetEntity, Replicated, ReplicatedDesc,
+    ReplicationCondition, ReplicationError, Rpc, RpcDirection, RpcValidator, StreamKind,
 };
 
 /// The version of the hash encoding and of [`ReplicationRegistry::export_schema`]'s shape.
@@ -48,6 +49,10 @@ type BindFn = fn(&mut World) -> ComponentId;
 type DeltaEncodeFn = fn(&[u8], &[u8], &mut BitWriter<'_>) -> Result<(), ReplicationError>;
 type DeltaDecodeFn = fn(&[u8], &mut BitReader<'_>, &mut Vec<u8>) -> Result<u32, ReplicationError>;
 type ReadValueFn = fn(&mut BitReader<'_>, &mut Vec<u8>) -> Result<u32, ReplicationError>;
+/// Decodes a value, calls `EntityRefs::map_entity_refs` with the closure, and appends the
+/// result's encoding to the `Vec`, zero-padded to whole bytes; returns its bits (REPL-38).
+pub(crate) type MapRefsFn =
+    fn(&mut BitReader<'_>, &mut Vec<u8>, &mut dyn FnMut(&mut u32)) -> Result<u32, ReplicationError>;
 type DecodeWithFn =
     fn(&mut BitReader<'_>, &mut dyn FnMut(&dyn std::any::Any)) -> Result<(), ReplicationError>;
 type HasFn = fn(&World, Entity) -> bool;
@@ -124,6 +129,13 @@ pub enum RegistryError {
     /// More than [`MAX_RPCS`] RPCs.
     #[error("more than 4,096 RPCs")]
     TooManyRpcs,
+    /// A type whose `EntityRefs` says it holds no entity reference, while its reflected fields
+    /// reach a `NetEntity` at `field` (REPL-38): a recording would keep the server's id there.
+    #[error(
+        "`{name}` says it holds no entity reference (`EntityRefs::ENTITY_REFS` is false), but \
+         `{field}` is a `NetEntity`; derive `NetCodec` or implement `EntityRefs` to visit it"
+    )]
+    HiddenEntityRef { name: &'static str, field: String },
 }
 
 /// A registered RPC, in [`ReplicationRegistry`].
@@ -144,6 +156,10 @@ pub struct RegisteredRpc {
     pub fields: Option<&'static [&'static str]>,
     /// [`Rpc::field_types`]: each field's type, which the privacy check walks.
     pub field_types: Option<Vec<crate::RpcFieldType>>,
+    /// [`euc_transport::EntityRefs::ENTITY_REFS`]: its arguments can hold a `NetEntity`, which a
+    /// replay recording maps (REPL-38). Not part of the schema.
+    pub entity_refs: bool,
+    pub(crate) map_refs: MapRefsFn,
     pub(crate) type_id: TypeId,
     pub(crate) deliver: Arc<dyn Deliver>,
 }
@@ -206,6 +222,11 @@ pub struct RegisteredComponent {
     /// Decodes a value on the stack and passes it to `f` (REPL-22 sinks). Untrusted input:
     /// errors, never panics.
     pub(crate) decode_with: DecodeWithFn,
+    /// [`euc_transport::EntityRefs::ENTITY_REFS`]: its value can hold a `NetEntity`, which a
+    /// replay recording maps (REPL-38). Not part of the schema: it changes no byte on the wire.
+    pub entity_refs: bool,
+    /// Decodes a value, maps its entity references and re-encodes it (REPL-38).
+    pub(crate) map_refs: MapRefsFn,
     /// Whether the entity holds the component.
     pub(crate) has: HasFn,
     /// Sends its [`crate::NetReplicated`] change event (REPL-23).
@@ -271,6 +292,11 @@ impl ReplicationRegistryBuilder {
         }
         check_net_plan::<T>().map_err(|error| RegistryError::Codec { name, error })?;
         let plan = net_plan(info).map_err(|error| RegistryError::Codec { name, error })?;
+        if !T::ENTITY_REFS
+            && let Some(field) = entity_ref_field(info, "", &mut Vec::new())
+        {
+            return Err(RegistryError::HiddenEntityRef { name, field });
+        }
         if self.components.iter().any(|p| p.entry.name == name) {
             return Err(RegistryError::Duplicate { name });
         }
@@ -299,6 +325,8 @@ impl ReplicationRegistryBuilder {
                 delta_decode: delta_decode::<T>,
                 read_value: read_value::<T>,
                 decode_with: decode_with::<T>,
+                entity_refs: T::ENTITY_REFS,
+                map_refs: map_refs::<T>,
                 has: has::<T>,
                 notify: notify::<T>,
             },
@@ -411,6 +439,18 @@ impl ReplicationRegistryBuilder {
         if self.rpcs.len() >= MAX_RPCS {
             return Err(RegistryError::TooManyRpcs);
         }
+        let field_types = R::field_types();
+        if !R::ENTITY_REFS
+            && let Some(field) = field_types.iter().flatten().find_map(|f| match f.info {
+                Some(info) if info.path == NetEntity::type_info().path => Some(f.at.to_string()),
+                Some(info) => entity_ref_field(info, f.at, &mut Vec::new()),
+                None => {
+                    (f.type_name.rsplit("::").next() == Some("NetEntity")).then(|| f.at.to_string())
+                }
+            })
+        {
+            return Err(RegistryError::HiddenEntityRef { name, field });
+        }
         self.rpcs.push(RegisteredRpc {
             id: 0,
             name,
@@ -420,7 +460,9 @@ impl ReplicationRegistryBuilder {
             max_bits: R::MAX_BITS,
             plan: R::NET_PLAN,
             fields: R::FIELDS,
-            field_types: R::field_types(),
+            field_types,
+            entity_refs: R::ENTITY_REFS,
+            map_refs: map_refs::<R>,
             type_id,
             deliver,
         });
@@ -888,7 +930,72 @@ fn notify<T: Replicated>(world: &mut World, entity: Entity, net: crate::NetEntit
     world.send_event(crate::NetReplicated::<T>::new(entity, net, tick));
 }
 
-fn append_encoding<T: Replicated>(value: &T, arena: &mut Vec<u8>) -> Result<u32, ReplicationError> {
+fn map_refs<T: NetCodec + EntityRefs>(
+    r: &mut BitReader<'_>,
+    out: &mut Vec<u8>,
+    f: &mut dyn FnMut(&mut u32),
+) -> Result<u32, ReplicationError> {
+    let mut value = T::decode(r)?;
+    value.map_entity_refs(f);
+    append_encoding(&value, out)
+}
+
+/// The first field under `info` that is a `NetEntity`, as `at.field.field` (REPL-38's second
+/// check, behind `EntityRefs` having no defaults). It reads reflection, so it is blind where
+/// reflection describes nothing: inside `Option` and arrays (reflected as leaves) and `Opaque`
+/// types. `seen` holds the types on the current path, so a recursive type is read once.
+fn entity_ref_field(
+    info: &'static TypeInfo,
+    at: &str,
+    seen: &mut Vec<&'static str>,
+) -> Option<String> {
+    let entity = NetEntity::type_info().path;
+    if seen.contains(&info.path) || seen.len() >= 16 {
+        return None;
+    }
+    seen.push(info.path);
+    let variants: Vec<(Option<&str>, &'static [FieldInfo])> = if info.kind == TypeKind::Enum {
+        info.variants
+            .iter()
+            .map(|v| (Some(v.name), v.fields))
+            .collect()
+    } else {
+        vec![(None, info.fields)]
+    };
+    let mut found = None;
+    'all: for (variant, fields) in variants {
+        for field in fields {
+            let mut path = at.to_string();
+            if let Some(v) = variant {
+                path = if path.is_empty() {
+                    v.to_string()
+                } else {
+                    format!("{path}::{v}")
+                };
+            }
+            path = if path.is_empty() {
+                field.name.to_string()
+            } else {
+                format!("{path}.{}", field.name)
+            };
+            let Some(nested) = field.type_info.map(|t| t()) else {
+                continue;
+            };
+            if nested.path == entity {
+                found = Some(path);
+                break 'all;
+            }
+            if let Some(hit) = entity_ref_field(nested, &path, seen) {
+                found = Some(hit);
+                break 'all;
+            }
+        }
+    }
+    seen.pop();
+    found
+}
+
+fn append_encoding<T: NetCodec>(value: &T, arena: &mut Vec<u8>) -> Result<u32, ReplicationError> {
     let at = arena.len();
     let len = (T::MAX_BITS as usize).div_ceil(8) + 1;
     arena.resize(at + len, 0);

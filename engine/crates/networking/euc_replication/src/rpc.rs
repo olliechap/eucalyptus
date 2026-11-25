@@ -25,7 +25,7 @@ pub enum RpcDirection {
 /// `NetCodec`. It is sent with [`crate::ReplicationClient::send_rpc`],
 /// [`crate::ReplicationServer::send_rpc_to`] or [`crate::ReplicationServer::multicast`] once the
 /// registry holds it ([`crate::ReplicationRegistryBuilder::register_rpc`]).
-pub trait Rpc: NetCodec + Send + Sync + 'static {
+pub trait Rpc: NetCodec + euc_transport::EntityRefs + Send + Sync + 'static {
     /// `module_path!()` and the type's name, such as `my_game::weapons::RequestReload`.
     const NAME: &'static str;
     const DIRECTION: RpcDirection;

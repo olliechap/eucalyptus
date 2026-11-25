@@ -2216,7 +2216,10 @@ entity's index in the level's cooked, sorted guid table (the ECS-09 resolution u
 What-to-build item 2), so server and client compute the same `NetEntity` and the client finds
 its entity with `World::guid_entity`. Such entities need no `Spawn`. Decide how instance ranges
 are assigned when a level is instanced several times or nested, how a client learns that a
-stable entity was destroyed, and how replays name them. Bumps `WIRE_VERSION`. Until this lands,
+stable entity was destroyed, and how replays name them. Its ranges exclude `NetEntity::UNMAPPED`
+(`u32::MAX`), which a replay recording writes for a reference it cannot map (REPL-38); decide
+whether stable ids pass through the recorder unchanged. Until then the recorder maps any id it
+does not hold, one at or above 2^21 included, to that sentinel. Bumps `WIRE_VERSION`. Until this lands,
 a game spawns its replicated level entities on the server only, and clients receive them by
 `Spawn`.
 
@@ -2999,21 +3002,69 @@ verdict for a known pair and an error for an unknown one; the bench figures are 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-09 | todo |
+| P4m | M | REPL-09 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the batch 3 ruling J12 (`plans/p4m-b3-transport-plan.md`).
 The replay recorder writes the server's net ids, and an index is reused only once every client
-has acked its `Despawn`, so a lossy client's late ack gives a respawn a fresh index and client
-loss reaches the file (C7). Give the recorder ids of its own, assigned in its own order and
-reused by its own rule, so the file depends on the server's world alone. A reuse gate the
-recorder cannot see only hides the leak.
+has been sent its `Despawn`, so a `Despawn` refused for backpressure, or a join in flight, gives
+a respawn a fresh index and the clients reach the file (C7). Give the recorder ids of its own,
+assigned in its own order and reused by its own rule, so the file depends on the server's world
+alone; and map every `NetEntity` inside a recorded payload to them, so the file is
+self-consistent (`NetWeaponBinding::pawn`, `NetProjectileSpec::shooter`, and any game's).
+Plan: `plans/repl38-entity-refs-plan.md`; ruling, conditions E1 to E20 and tests T1 to T12:
+`reviews/repl38-plan-ruling.md` (after the PR #691 review, B1 and B2).
 
-**Tests.** `tests/replay.rs` `the_file_does_not_depend_on_the_clients_or_the_network` compares
-the lossy case byte for byte again, without the net-id renaming it allows until then.
+**Crates.** `euc_transport` (the `EntityRefs` trait; `NetCodec` unchanged),
+`euc_transport_macros`, `euc_replication` (ids, registry, recorder, the server's create order),
+`euc_narrative` (one `EntityRefs` impl), and the tests of `euc_replication`, `euc_transport` and
+`euc_gameplay_net`.
+
+**Tests.** T1 to T12 of the ruling: `tests/replay.rs`
+`a_reference_in_a_payload_reaches_the_same_entity_on_playback` (T1),
+`a_file_with_references_does_not_depend_on_the_clients` (T2),
+`the_file_does_not_depend_on_the_clients_or_the_network` and
+`the_file_does_not_depend_on_the_servers_net_ids` with a second pawn at 95 (T3),
+`a_reference_to_a_despawned_entity_reaches_nothing` (T5),
+`the_recorder_gives_ids_in_the_order_the_server_created_them` (T7); `record.rs`
+`an_index_is_retired_at_its_last_generation_and_no_id_is_issued_twice` (T6); `euc_transport`
+`tests/entity_refs.rs` (T8); `compile_checks.rs` (T9); `tests/replay_alloc.rs` with a `Link`
+component (T10); `registry/tests.rs` `a_hidden_entity_reference_is_refused_and_the_flag_is_not_schema`
+(T11); `euc_gameplay_net` `tests/projectile.rs`
+`a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities` (T12). T4: see Built.
+
+**Done when.** The tests above, `tests/golden/replay.txt` unmoved, and `cargo run -p xtask -- ci`.
 
 **Review.** Networking code, a person's review (module rule 4).
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (replays).
+
+**Built (review).**
+- **`EntityRefs`** (`euc_transport`): `ENTITY_REFS` and `map_entity_refs`, with no defaults. A
+  supertrait of `Replicated` and `Rpc`, so a type that does not say is a compile error.
+  `#[derive(NetCodec)]` implements it from the sent fields (an enum's active variant; never a
+  `#[reflect(skip)]` field), and `#[net_entity_ref]`, read by the NetCodec derive only, marks
+  `NetEntity` itself: `NetEntity`'s `TypeInfo` and every schema hash are unchanged.
+  `no_entity_refs!` covers transport's primitives, `Vec3` and `NetObjectives`.
+- **The registry.** Each component and RPC carries `entity_refs` and a decode, map and encode
+  function; neither enters `schema_hash`, `class_table_hash` or `export_schema`. A second
+  check at registration refuses a type that says `false` while its reflected fields reach a
+  `NetEntity` (`RegistryError::HiddenEntityRef`, with the field's path); it is blind inside
+  `Option`, arrays and `Opaque` types.
+- **Ids.** The server keeps the order `create` made this send's entities (`created`); the
+  recorder gives every one still held an id in that order, before any payload is mapped,
+  whether or not its `Spawn` is written then (Decision 2). Entities held before the recording
+  started get one at its first keyframe, by `Entity` bits. Lowest free index below 2^21, at its
+  next generation; an index freed at a `Despawn` is free from the next send, and one whose
+  generation reaches 1023 is retired (Decision 3).
+- **Mapping.** Every recorded value of a flagged type is decoded, mapped and encoded again,
+  never copied: `Spawn` state, `EventState` values, snapshot full and delta bodies, and multicast
+  RPC arguments. A reference the recorder does not hold becomes `NetEntity::UNMAPPED`
+  (`u32::MAX`), counted in `ReplayStatus::unmapped_refs`. A snapshot delta's base for a flagged
+  component is its mapped value as recorded then, kept per entity, since mapping the server's
+  state at that tick again could differ.
+- **T4.** A game learns an entity's `NetEntity` only after the send that creates it, so a value
+  cannot name an entity created later in the same send; reserving at creation makes the order
+  inside a send irrelevant, which T1's second pawn at 95 exercises. Not written as its own test.
 
 ### REPL-39 Server gather cost
 

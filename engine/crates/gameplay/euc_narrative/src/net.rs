@@ -142,6 +142,9 @@ fn mission_from_bits(bits: u8) -> MissionState {
     }
 }
 
+// Objective states and counts: no entity reference (REPL-38).
+euc_transport::no_entity_refs!(NetObjectives);
+
 /// A 7-bit length, then two state bits and 16 count bits for each objective.
 impl NetCodec for NetObjectives {
     const MAX_BITS: u32 = LEN_BITS + MAX_NET_OBJECTIVES as u32 * (STATE_BITS + COUNT_BITS);

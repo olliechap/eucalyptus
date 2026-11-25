@@ -12,6 +12,27 @@
 //! reader starting at the chunk, `Despawn`s and `EventState`s for one continuing from the tick
 //! before, and the rest for both. Every baseline is forgotten at a keyframe, so no delta in a
 //! chunk reaches back before it.
+//!
+//! The file names entities by the recorder's own net ids (REPL-38), not the server's. The server
+//! reuses an index only once every client has been sent its `Despawn`, so its ids depend on the
+//! clients and their losses. The recorder gives an id to every entity the server creates, in the
+//! order the server created them that send, whether or not its `Spawn` is written then: the
+//! lowest free index of its own, below 2^21, at that index's next generation. An index is freed
+//! at the entity's `Despawn` and is free from the next send; one whose generation reaches 1023 is
+//! retired for the rest of the recording, so no id is issued twice. That is the server's rule
+//! with no client connected, but the ids are not claimed equal to the server's. (At 2^21 live
+//! entities the server parks entities until clients ack, so its create order could depend on
+//! the clients; that limit predates REPL-38.)
+//!
+//! Every `NetEntity` inside a recorded payload is mapped too: a component or RPC whose
+//! `EntityRefs::ENTITY_REFS` is true is decoded, each reference is replaced by the recorder's id
+//! for it, and the value is encoded again, always (never copied because the mapping happened to
+//! be the identity, which would make the bytes depend on the clients). A reference to an entity
+//! the recorder does not hold, stale or unknown, becomes [`NetEntity::UNMAPPED`], counted in
+//! `ReplayStatus::unmapped_refs`. A reference to an entity that later despawns is not recorded
+//! again; its id's generation no longer matches any entity, as on the live wire. Every baseline
+//! and "last recorded" value holds mapped bytes, so the file is self-consistent and playback
+//! maps nothing.
 
 use super::*;
 use crate::replay::container::{ChunkWriter, ReplayHeader, ReplayManifest};
@@ -28,8 +49,14 @@ const SNAPSHOT_BYTES: usize = 1200;
 #[derive(Debug, Default)]
 struct RecEnt {
     net: Option<NetEntity>,
+    /// The recorder's id for the server's entity at this index, from the tick it was first
+    /// written (or tried, if that `Spawn` could not be written) until its `Despawn` (REPL-38).
+    local: Option<(NetEntity, NetEntity)>,
     /// The tick of its last recorded snapshot state in this chunk.
     base: Option<u64>,
+    /// Its mapped values at `base` of components that hold entity references (REPL-38): the
+    /// delta base, since mapping the server's state at `base` again could differ.
+    refs: StateBuf,
     /// Its event-stream values as last recorded.
     events: StateBuf,
 }
@@ -53,6 +80,14 @@ pub(super) struct Recorder {
     current: StateBuf,
     msg: Vec<u8>,
     nets: Vec<NetEntity>,
+    /// The recorder's net ids (REPL-38).
+    ids: LocalIds,
+    /// Entities the server held before the recording gave them ids, by `Entity` bits.
+    unheld: Vec<(u64, NetEntity)>,
+    /// Scratch for a mapped encoding (REPL-38).
+    mapped: Vec<u8>,
+    /// References mapped to `NetEntity::UNMAPPED` (REPL-38).
+    unmapped: u64,
     /// Messages that could not be written: over the message limit, or an encode failure.
     dropped: u64,
     /// A benchmark records each tick itself ([`ReplicationServer::bench_record_tick`]).
@@ -137,11 +172,135 @@ fn write_despawn(buf: &mut Vec<u8>, tick: u64, net: NetEntity) -> Option<usize> 
     })
 }
 
+/// What [`map_value`] did with a value (REPL-38).
+enum Mapped {
+    /// Its component holds no entity reference: the bytes as they are.
+    Unflagged,
+    /// Decoded, mapped and encoded into the scratch, this many bits.
+    To(u32),
+    /// It did not decode or encode: left out.
+    Failed,
+}
+
+/// The recorder's id for the server's reference `bits`, or [`NetEntity::UNMAPPED`] for one the
+/// recorder does not hold (REPL-38).
+fn map_ref(ents: &[RecEnt], bits: &mut u32, unmapped: &mut u64) {
+    let net = NetEntity::from_bits(*bits);
+    let local = ents
+        .get(net.index() as usize)
+        .and_then(|e| e.local)
+        .and_then(|(server, local)| (server == net).then_some(local));
+    *bits = match local {
+        Some(local) => local.to_bits(),
+        None => {
+            *unmapped += 1;
+            NetEntity::UNMAPPED.to_bits()
+        }
+    };
+}
+
+/// Maps the entity references in component `id`'s encoding `bytes` into `scratch`, when its
+/// type holds any; always decoded and encoded again, never copied (REPL-38, E13).
+fn map_value(
+    registry: &ReplicationRegistry,
+    ents: &[RecEnt],
+    scratch: &mut Vec<u8>,
+    unmapped: &mut u64,
+    id: ComponentNetId,
+    bytes: &[u8],
+) -> Mapped {
+    let Some(c) = registry.component(id) else {
+        return Mapped::Failed;
+    };
+    if !c.entity_refs {
+        return Mapped::Unflagged;
+    }
+    scratch.clear();
+    let mut r = BitReader::new(bytes);
+    match (c.map_refs)(&mut r, scratch, &mut |b| map_ref(ents, b, unmapped)) {
+        Ok(bits) => Mapped::To(bits),
+        Err(_) => Mapped::Failed,
+    }
+}
+
+/// The recorder's own net ids (REPL-38): per index, its latest generation; the free indices,
+/// sorted highest first so the lowest pops; and those freed this send, free from the next.
+#[derive(Debug, Default)]
+struct LocalIds {
+    gens: Vec<u16>,
+    free: Vec<u32>,
+    freed_now: Vec<u32>,
+}
+
+impl LocalIds {
+    /// The highest generation; an index that reaches it is retired, never freed, so no id is
+    /// issued twice in one recording.
+    const LAST_GENERATION: u16 = (1 << NetEntity::GENERATION_BITS) - 1;
+
+    /// The lowest free index at its next generation, else a new index below 2^21; `None` past
+    /// that.
+    fn give(&mut self) -> Option<NetEntity> {
+        if let Some(index) = self.free.pop() {
+            let g = self.gens.get_mut(index as usize)?;
+            *g += 1;
+            return NetEntity::new(index, *g);
+        }
+        let index = u32::try_from(self.gens.len()).ok()?;
+        if index >= DYNAMIC_INDEX_LIMIT {
+            return None;
+        }
+        self.gens.push(0);
+        NetEntity::new(index, 0)
+    }
+
+    /// Ends `local`: its index is free from the next send, unless its generation is the last.
+    fn end(&mut self, local: NetEntity) {
+        if local.generation() < Self::LAST_GENERATION {
+            self.freed_now.push(local.index());
+        }
+    }
+
+    /// Frees the indices ended this send.
+    fn next_send(&mut self) {
+        if !self.freed_now.is_empty() {
+            self.free.append(&mut self.freed_now);
+            self.free.sort_unstable_by(|a, b| b.cmp(a));
+        }
+    }
+}
+
 impl Recorder {
     fn holds(&self, net: NetEntity) -> bool {
         self.ents
             .get(net.index() as usize)
             .is_some_and(|e| e.net == Some(net))
+    }
+
+    /// The recorder's id for the server's `net`, if it has given it one (REPL-38).
+    fn local(&self, net: NetEntity) -> Option<NetEntity> {
+        self.ents
+            .get(net.index() as usize)
+            .and_then(|e| e.local)
+            .and_then(|(server, local)| (server == net).then_some(local))
+    }
+
+    /// Gives the server's `net` the recorder's id, if it has none; `None` past the id space
+    /// (the entity is then not recorded).
+    fn give_local(&mut self, net: NetEntity) -> Option<NetEntity> {
+        if let Some(local) = self.local(net) {
+            return Some(local);
+        }
+        let local = self.ids.give()?;
+        self.ents[net.index() as usize].local = Some((net, local));
+        Some(local)
+    }
+
+    /// Ends the server's `net`'s recorder id.
+    fn end_local(&mut self, net: NetEntity) {
+        if let Some(local) = self.local(net) {
+            self.ents[net.index() as usize].local = None;
+            self.ids.end(local);
+        }
     }
 
     fn put(&mut self, tag: u8, len: Option<usize>, keyframe: bool) -> bool {
@@ -193,13 +352,25 @@ impl Recorder {
         // In the keyframe's tick, what only a reader continuing from the tick before applies.
         let seq = if key { TAG_SEQUENTIAL } else { TAG_ALWAYS };
 
-        // 1. Despawns.
+        // 1. Despawns, in the recorder's id order. An entity given an id whose `Spawn` was
+        // never written gives its id back unwritten.
+        let mut nets = std::mem::take(&mut self.nets);
+        nets.clear();
         for &net in &s.retired_now {
-            if !self.holds(net) {
-                continue;
+            if self.holds(net) {
+                nets.push(net);
+            } else {
+                self.end_local(net);
             }
-            let len = write_despawn(&mut self.msg, tick, net);
+        }
+        nets.sort_unstable_by_key(|n| self.local(*n).map(NetEntity::index));
+        for &net in &nets {
+            let Some(local) = self.local(net) else {
+                continue;
+            };
+            let len = write_despawn(&mut self.msg, tick, local);
             self.put(seq | CH_EVENTS, len, false);
+            self.end_local(net);
             let e = &mut self.ents[net.index() as usize];
             e.net = None;
             e.base = None;
@@ -211,9 +382,32 @@ impl Recorder {
             }
         }
 
-        // 2. Spawns and event-stream values, in NetEntity order: every entity at a keyframe or
-        // a resync, else this send's new entities and the ones an event-stream value changed on.
-        let mut nets = std::mem::take(&mut self.nets);
+        // 2. Ids, then spawns and event-stream values in the recorder's id order. Every entity
+        // the server created this send gets an id first, in the order it created them, whether
+        // or not its `Spawn` is written now, so a reference to it maps before its `Spawn`
+        // (REPL-38). At a keyframe or a resync, any entity still without one (held before the
+        // recording started, or past the id space before) gets one, by its world `Entity` bits.
+        for &net in &s.created {
+            if s.table.get(&net).is_some() {
+                let _ = self.give_local(net);
+            }
+        }
+        if every {
+            let mut unheld = std::mem::take(&mut self.unheld);
+            unheld.clear();
+            for (net, rec) in s.table.iter() {
+                if self.local(*net).is_none() {
+                    unheld.push((rec.entity.to_bits(), *net));
+                }
+            }
+            unheld.sort_unstable();
+            for &(_, net) in &unheld {
+                let _ = self.give_local(net);
+            }
+            self.unheld = unheld;
+        }
+        // Then the entities written: every entity at a keyframe or a resync, else this send's
+        // new entities and the ones an event-stream value changed on.
         nets.clear();
         if every {
             nets.extend(s.table.keys().copied());
@@ -223,13 +417,17 @@ impl Recorder {
             nets.sort_unstable();
             nets.dedup();
         }
+        nets.retain(|n| {
+            s.table.get(n).is_some() && s.history.born(*n).is_some() && self.local(*n).is_some()
+        });
+        nets.sort_unstable_by_key(|n| self.local(*n).map(NetEntity::index));
         for &net in &nets {
             let Some(rec) = s.table.get(&net) else {
                 continue;
             };
-            if s.history.born(net).is_none() {
+            let Some(local) = self.local(net) else {
                 continue;
-            }
+            };
             let held = self.holds(net);
             // The event-stream values now.
             self.current.clear();
@@ -239,6 +437,21 @@ impl Recorder {
                 if self.skip.get(i).copied().unwrap_or(true) {
                     continue;
                 }
+                let (bits, bytes) = match map_value(
+                    &s.registry,
+                    &self.ents,
+                    &mut self.mapped,
+                    &mut self.unmapped,
+                    id,
+                    bytes,
+                ) {
+                    Mapped::Unflagged => (bits, bytes),
+                    Mapped::To(bits) => (bits, &self.mapped[..]),
+                    Mapped::Failed => {
+                        self.dropped += 1;
+                        continue;
+                    }
+                };
                 self.target.push(id, bits, bytes);
                 if s.meta[i].0 == StreamKind::Event {
                     self.current.push(id, bits, bytes);
@@ -251,13 +464,13 @@ impl Recorder {
                 for (id, bits, bytes) in current.iter() {
                     if events.get(id) != Some((bits, bytes)) {
                         let len =
-                            write_event_state(&mut self.msg, tick, net, id, Some((bits, bytes)));
+                            write_event_state(&mut self.msg, tick, local, id, Some((bits, bytes)));
                         self.put(seq | CH_EVENTS, len, false);
                     }
                 }
                 for (id, _, _) in events.iter() {
                     if current.get(id).is_none() {
-                        let len = write_event_state(&mut self.msg, tick, net, id, None);
+                        let len = write_event_state(&mut self.msg, tick, local, id, None);
                         self.put(seq | CH_EVENTS, len, false);
                     }
                 }
@@ -269,7 +482,7 @@ impl Recorder {
                 let len = write_spawn(
                     &mut self.msg,
                     tick,
-                    net,
+                    local,
                     rec.class,
                     rec.template,
                     &self.target,
@@ -309,10 +522,41 @@ impl Recorder {
                 } else {
                     CH_RPC_UNRELIABLE
                 };
-                let written = self
-                    .writer
-                    .as_mut()
-                    .is_some_and(|w| w.message(TAG_ALWAYS | channel, &m.bytes, false));
+                // Named by the recorder's id, and its arguments' references mapped (REPL-38).
+                self.msg.clear();
+                let flagged = s.registry.rpc(m.id).filter(|r| r.entity_refs);
+                match flagged {
+                    None => self.msg.extend_from_slice(&m.bytes),
+                    Some(rpc) => {
+                        const ARGS: usize =
+                            ((wire::RPC_HEADER_BITS + wire::RPC_ABOUT_BITS) / 8) as usize;
+                        let (Some(head), Some(args)) = (m.bytes.get(..ARGS), m.bytes.get(ARGS..))
+                        else {
+                            self.dropped += 1;
+                            continue;
+                        };
+                        self.msg.extend_from_slice(head);
+                        let mut r = BitReader::new(args);
+                        let (ents, unmapped) = (&self.ents, &mut self.unmapped);
+                        if (rpc.map_refs)(&mut r, &mut self.msg, &mut |b| {
+                            map_ref(ents, b, unmapped)
+                        })
+                        .is_err()
+                        {
+                            self.dropped += 1;
+                            continue;
+                        }
+                    }
+                }
+                let named = self
+                    .local(m.about)
+                    .is_some_and(|local| wire::rpc_set_about(&mut self.msg, local));
+                let msg = &self.msg;
+                let written = named
+                    && self
+                        .writer
+                        .as_mut()
+                        .is_some_and(|w| w.message(TAG_ALWAYS | channel, msg, false));
                 if !written {
                     self.dropped += 1;
                 }
@@ -336,13 +580,30 @@ impl Recorder {
             if !self.holds(net) {
                 continue;
             }
+            let Some(local) = self.local(net) else {
+                continue;
+            };
             let skip = &self.skip;
             let recorded =
                 |id: ComponentNetId| !skip.get(usize::from(id.index())).copied().unwrap_or(true);
+            // The state now, mapped (REPL-38); and the mapped values of components holding
+            // references, kept as the next delta's base.
             self.target.clear();
             for (id, bits, bytes) in s.history.components_at(net, tick) {
-                if recorded(id) {
-                    self.target.push(id, bits, bytes);
+                if !recorded(id) {
+                    continue;
+                }
+                match map_value(
+                    &s.registry,
+                    &self.ents,
+                    &mut self.mapped,
+                    &mut self.unmapped,
+                    id,
+                    bytes,
+                ) {
+                    Mapped::Unflagged => self.target.push(id, bits, bytes),
+                    Mapped::To(bits) => self.target.push(id, bits, &self.mapped),
+                    Mapped::Failed => self.dropped += 1,
                 }
             }
             let base = self.ents[net.index() as usize]
@@ -351,9 +612,19 @@ impl Recorder {
             let body = match base {
                 None => write_full_body(&mut self.arena, &mut self.parts, &self.target),
                 Some(b) => {
+                    // The base as recorded at `b`: a value holding references from the mapped
+                    // copy kept then, since mapping the state at `b` now could differ.
                     self.base.clear();
+                    let kept = &self.ents[net.index() as usize].refs;
                     for (id, bits, bytes) in s.history.components_at(net, b) {
-                        if recorded(id) {
+                        if !recorded(id) {
+                            continue;
+                        }
+                        if s.registry.component(id).is_some_and(|c| c.entity_refs) {
+                            if let Some((bits, bytes)) = kept.get(id) {
+                                self.base.push(id, bits, bytes);
+                            }
+                        } else {
                             self.base.push(id, bits, bytes);
                         }
                     }
@@ -379,13 +650,20 @@ impl Recorder {
             };
             self.plan.push(Planned {
                 offset: base.map_or(0, |b| tick - b),
-                net,
+                net: local,
                 body,
                 full: base.is_none(),
                 facts: 0,
                 unsettled: false,
             });
-            self.ents[net.index() as usize].base = Some(tick);
+            let e = &mut self.ents[net.index() as usize];
+            e.base = Some(tick);
+            e.refs.clear();
+            for (id, bits, bytes) in self.target.iter() {
+                if s.registry.component(id).is_some_and(|c| c.entity_refs) {
+                    e.refs.push(id, bits, bytes);
+                }
+            }
         }
         self.nets = nets;
         order_plan(&mut self.plan);
@@ -418,6 +696,8 @@ impl Recorder {
         if let Some(writer) = &mut self.writer {
             writer.end_tick();
         }
+        // Indices freed this send are free from the next, lowest first (REPL-38).
+        self.ids.next_send();
     }
 }
 
@@ -436,6 +716,9 @@ pub struct ReplayStatus {
     /// Tick-record hand-overs that waited for the writer to return a buffer: Wait mode only,
     /// on a run faster than the writer (REPL-40).
     pub waits: u64,
+    /// Entity references in recorded values that named an entity the recording does not hold,
+    /// written as `NetEntity::UNMAPPED` (REPL-38).
+    pub unmapped_refs: u64,
 }
 
 /// How long a server dropped with a recording running waits for the replay writer to write
@@ -552,6 +835,10 @@ impl ReplicationServer {
             skip,
             skip_rpc,
             ents: Vec::new(),
+            ids: LocalIds::default(),
+            unheld: Vec::new(),
+            mapped: Vec::new(),
+            unmapped: 0,
             plan: Vec::new(),
             arena: Vec::new(),
             parts: Vec::new(),
@@ -580,6 +867,7 @@ impl ReplicationServer {
             dropped_messages: r.dropped,
             pending: r.writer.as_ref().map_or(0, ChunkWriter::pending),
             waits: r.writer.as_ref().map_or(0, ChunkWriter::waits),
+            unmapped_refs: r.unmapped,
         })
     }
 
@@ -673,5 +961,42 @@ mod tests {
             REPLAY_SHUTDOWN_WAIT
         );
         assert!(REPLAY_SHUTDOWN_FLOOR < REPLAY_SHUTDOWN_WAIT);
+    }
+
+    /// REPL-38 (T6): an index is reused at its next generation, lowest first and only from the
+    /// next send; one that reaches the last generation is retired, so no id is issued twice.
+    #[test]
+    fn an_index_is_retired_at_its_last_generation_and_no_id_is_issued_twice() {
+        let mut ids = LocalIds::default();
+        let a = ids.give().unwrap();
+        let b = ids.give().unwrap();
+        assert_eq!(
+            (a, b),
+            (NetEntity::new(0, 0).unwrap(), NetEntity::new(1, 0).unwrap())
+        );
+        ids.end(b);
+        ids.end(a);
+        // Not free until the next send.
+        assert_eq!(ids.give().unwrap(), NetEntity::new(2, 0).unwrap());
+        ids.next_send();
+        assert_eq!(ids.give().unwrap(), NetEntity::new(0, 1).unwrap());
+        assert_eq!(ids.give().unwrap(), NetEntity::new(1, 1).unwrap());
+
+        // One index through every generation.
+        let mut ids = LocalIds::default();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut id = ids.give().unwrap();
+        loop {
+            assert!(seen.insert(id), "{id:?} was issued twice");
+            ids.end(id);
+            ids.next_send();
+            id = ids.give().unwrap();
+            if id.index() != 0 {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), 1 << NetEntity::GENERATION_BITS);
+        assert_eq!(id, NetEntity::new(1, 0).unwrap(), "index 0 was not retired");
+        assert!(seen.iter().all(|n| n.index() == 0));
     }
 }

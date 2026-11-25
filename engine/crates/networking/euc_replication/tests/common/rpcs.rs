@@ -52,6 +52,9 @@ pub struct Wave {
     pub id: u8,
 }
 
+// The hand-written RPCs below hold no entity reference (REPL-38).
+euc_transport::no_entity_refs!(Words, Upload, Download);
+
 /// A payload of `count` zero words, with a hand-written codec: its size is chosen at run time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Words(pub u16);

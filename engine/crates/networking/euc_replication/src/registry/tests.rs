@@ -194,6 +194,19 @@ mod shapes {
     pub struct Wider {
         pub v: u32,
     }
+
+    /// An entity reference beside a value (REPL-38).
+    #[derive(Reflect, NetCodec, Clone, Debug, PartialEq)]
+    pub struct Pointer {
+        pub v: u16,
+        pub at: crate::NetEntity,
+    }
+
+    /// The reference one level down.
+    #[derive(Reflect, NetCodec, Clone, Debug, PartialEq)]
+    pub struct Holds {
+        pub inner: Pointer,
+    }
 }
 
 use euc_reflect::{Attr, ReflectError, Value};
@@ -206,7 +219,8 @@ const MARKER: Attr = Attr {
 macro_rules! hand_written {
     (
         $ty:ident: $shape:ty, name = $name:expr, info = $info:expr, attrs = $attrs:expr,
-        desc = $desc:expr $(, plan = $plan:expr)? $(, path = $path:expr)? $(,)?
+        desc = $desc:expr $(, plan = $plan:expr)? $(, path = $path:expr)?
+        $(, refs = $refs:expr)? $(,)?
     ) => {
         #[derive(Clone, Debug, PartialEq)]
         pub struct $ty(pub $shape);
@@ -239,6 +253,13 @@ macro_rules! hand_written {
             }
         }
 
+        impl euc_transport::EntityRefs for $ty {
+            const ENTITY_REFS: bool = hand_written!(@refs $shape $(, $refs)?);
+            fn map_entity_refs(&mut self, f: &mut dyn FnMut(&mut u32)) {
+                euc_transport::EntityRefs::map_entity_refs(&mut self.0, f);
+            }
+        }
+
         impl NetCodec for $ty {
             const MAX_BITS: u32 = <$shape as NetCodec>::MAX_BITS;
             const NET_PLAN: Option<&'static euc_transport::NetPlan> =
@@ -259,6 +280,8 @@ macro_rules! hand_written {
         }
     };
     (@plan $shape:ty) => { <$shape as NetCodec>::NET_PLAN };
+    (@refs $shape:ty) => { <$shape as euc_transport::EntityRefs>::ENTITY_REFS };
+    (@refs $shape:ty, $refs:expr) => { $refs };
     (@plan $shape:ty, $plan:expr) => { $plan };
     // `TypeInfo::path` is `NAME` unless a test says otherwise.
     (@path $name:expr) => { $name };
@@ -855,4 +878,44 @@ fn delta_decode_refuses_hostile_bytes() {
             Err(_) => assert_eq!(arena.len(), before),
         }
     }
+}
+
+hand_written!(Points: shapes::Pointer, name = "game::Points", info = "Points", attrs = &[MARKER],
+    desc = D);
+hand_written!(LiesFlat: shapes::Pointer, name = "game::LiesFlat", info = "LiesFlat",
+    attrs = &[MARKER], desc = D, refs = false);
+hand_written!(LiesDeep: shapes::Holds, name = "game::LiesDeep", info = "LiesDeep",
+    attrs = &[MARKER], desc = D, refs = false);
+
+/// REPL-38 (T11): a type whose `EntityRefs` says it holds no reference while its reflected
+/// fields reach a `NetEntity` is refused, named with the field's path, nested too; one that says
+/// so is flagged; and the flag changes neither the schema hash nor the exported schema.
+#[test]
+fn a_hidden_entity_reference_is_refused_and_the_flag_is_not_schema() {
+    let mut b = ReplicationRegistry::builder();
+    assert_eq!(
+        b.register::<LiesFlat>(),
+        Err(RegistryError::HiddenEntityRef {
+            name: "game::LiesFlat",
+            field: "at".into()
+        })
+    );
+    assert_eq!(
+        b.register::<LiesDeep>(),
+        Err(RegistryError::HiddenEntityRef {
+            name: "game::LiesDeep",
+            field: "inner.at".into()
+        })
+    );
+    b.register::<Points>().unwrap();
+    let mut world = World::new(WorldDesc::default());
+    let mut reg = b.finish(&mut world).unwrap();
+    assert!(entry::<Points>(&reg).entity_refs);
+    // The flag is not schema: cleared, the same registry hashes and exports the same.
+    let (hash, export) = (reg.schema_hash(), reg.export_schema());
+    for c in &mut reg.components {
+        c.entity_refs = false;
+    }
+    assert_eq!(schema_hash(&reg.components, &reg.rpcs), hash);
+    assert_eq!(reg.export_schema(), export);
 }

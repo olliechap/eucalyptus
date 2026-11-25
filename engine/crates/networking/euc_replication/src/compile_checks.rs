@@ -278,3 +278,50 @@
 //!     always_relevant_to_owner: true,
 //! };
 //! ```
+//!
+//! REPL-38: every wire type says whether it holds entity references (`EntityRefs`, with no
+//! defaults). A derived type holding a field whose hand-written codec does not say ("does not
+//! say whether it holds entity references"):
+//!
+//! ```compile_fail
+//! # use euc_transport::{BitError, BitReader, BitWriter, NetCodec};
+//! #[derive(Clone, Debug, PartialEq)]
+//! pub struct Raw(u8);
+//! impl NetCodec for Raw {
+//!     const MAX_BITS: u32 = 8;
+//!     fn encode(&self, w: &mut BitWriter<'_>) -> Result<(), BitError> { self.0.encode(w) }
+//!     fn decode(r: &mut BitReader<'_>) -> Result<Self, BitError> { u8::decode(r).map(Raw) }
+//! }
+//! #[derive(NetCodec, Clone, Debug, PartialEq)]
+//! pub struct Holder { pub raw: Raw }
+//! ```
+//!
+//! A hand-written `Rpc` that does not say ("does not say whether it holds entity references"):
+//!
+//! ```compile_fail
+//! # use euc_transport::{BitError, BitReader, BitWriter, NetCodec};
+//! # use euc_replication::{Rpc, RpcDirection};
+//! #[derive(Clone, Debug, PartialEq)]
+//! pub struct Poke(u8);
+//! impl NetCodec for Poke {
+//!     const MAX_BITS: u32 = 8;
+//!     fn encode(&self, w: &mut BitWriter<'_>) -> Result<(), BitError> { self.0.encode(w) }
+//!     fn decode(r: &mut BitReader<'_>) -> Result<Self, BitError> { u8::decode(r).map(Poke) }
+//! }
+//! impl Rpc for Poke {
+//!     const NAME: &'static str = "game::Poke";
+//!     const DIRECTION: RpcDirection = RpcDirection::ToClient;
+//!     const RELIABLE: bool = true;
+//!     const MAX_PER_SECOND: u16 = 0;
+//! }
+//! ```
+//!
+//! The entity-id marker on a type that is not a tuple struct of one `u32` ("must be a tuple
+//! struct of exactly one `u32`"):
+//!
+//! ```compile_fail
+//! # use euc_transport::NetCodec;
+//! #[derive(NetCodec, Clone, Debug, PartialEq)]
+//! #[net_entity_ref]
+//! pub struct Id(u16);
+//! ```

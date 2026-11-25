@@ -623,3 +623,138 @@ fn another_players_projectiles_are_drawn_at_render_time() {
     assert!(checked > 50, "{checked} samples of {keys:?}");
     assert!(keys.len() >= 3, "{keys:?}");
 }
+
+/// A file the replay writer fills.
+#[derive(Clone, Default)]
+struct ReplayFile(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for ReplayFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// REPL-38 (T12): a recorded and replayed duel in which a sword is dropped and a new one bound
+/// in its slot, so its index is reused. On playback, at every tick, every weapon's
+/// `NetWeaponBinding::pawn` reaches a pawn, each of the two pawns holds slots 0, 1 and 2, and every
+/// projectile's `NetProjectileSpec::shooter` reaches the weapon of its def: the references in
+/// the payloads are the file's own ids, as the entities are.
+#[test]
+fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
+    use euc_replication::{
+        ReplayDesc, ReplayReader, ReplaySource, ReplicationChannels, ReplicationClient, WhenBehind,
+    };
+    let mut scene = Scene::with(
+        2,
+        CLEAN,
+        false,
+        Setup {
+            script: volley,
+            server: arm_server,
+            client: arm_client,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    let file = ReplayFile::default();
+    let mut desc = ReplayDesc::new(38);
+    desc.when_behind = WhenBehind::Wait;
+    desc.chunk_ticks = Some(60);
+    scene
+        .replication
+        .lock()
+        .unwrap()
+        .start_replay(desc, Box::new(file.clone()))
+        .unwrap();
+    let mut rebound = false;
+    for frame in 0..240 {
+        scene.frame();
+        if frame == 120 {
+            // Drop the first pawn's sword and bind a new one in its slot.
+            let mut w = scene.server_world.lock().unwrap();
+            let pawn = scene.pawns[0];
+            let old = w
+                .query::<(euc_ecs::Entity, &euc_gameplay_net::NetWeaponOf)>()
+                .iter(&w)
+                .find(|(_, of)| of.pawn == pawn && of.slot == 2)
+                .map(|(e, _)| e)
+                .unwrap();
+            let weapon = *w.get::<Weapon>(old).unwrap();
+            w.despawn(old).unwrap();
+            let class = scene
+                .replication
+                .lock()
+                .unwrap()
+                .registry()
+                .class("weapon")
+                .unwrap();
+            let new = w.spawn();
+            w.insert(new, weapon).unwrap();
+            make_networked_weapon(&mut w, new, pawn, 2, class).unwrap();
+            rebound = true;
+        }
+    }
+    assert!(rebound);
+    scene
+        .replication
+        .lock()
+        .unwrap()
+        .finish_replay()
+        .unwrap()
+        .unwrap();
+    let bytes = file.0.lock().unwrap().clone();
+
+    let mut world = euc_ecs::World::new(euc_ecs::WorldDesc::default());
+    let registry = registry_with(&mut world, false);
+    let channels = ReplicationChannels::from_layout(&layout()).unwrap();
+    let mut client = ReplicationClient::new(std::sync::Arc::clone(&registry), channels);
+    let mut reader = ReplayReader::open(ReplaySource::Bytes(bytes.into()), &registry).unwrap();
+    let first = reader.keyframes().next().unwrap();
+    assert_eq!(reader.seek(&mut client, &mut world, first).unwrap(), first);
+    let (mut bindings, mut shots) = (0u64, 0u64);
+    loop {
+        let map = client.map();
+        let mut slots: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
+        for (_, e) in map.iter() {
+            if let Some(b) = world.get::<NetWeaponBinding>(e) {
+                let pawn = map.entity(b.pawn).unwrap_or_else(|| {
+                    panic!(
+                        "tick {:?}: a weapon's pawn {:?} is not held",
+                        reader.tick(),
+                        b.pawn
+                    )
+                });
+                assert!(world.get::<euc_gameplay_net::NetPawn>(pawn).is_some());
+                slots.entry(pawn.to_bits()).or_default().push(b.slot);
+                bindings += 1;
+            }
+            if let Some(spec) = world.get::<NetProjectileSpec>(e) {
+                let shooter = map.entity(spec.shooter).unwrap_or_else(|| {
+                    panic!(
+                        "tick {:?}: a projectile's weapon is not held",
+                        reader.tick()
+                    )
+                });
+                let b = world.get::<NetWeaponBinding>(shooter).unwrap();
+                assert_eq!(b.def, spec.def, "a projectile reached another weapon");
+                shots += 1;
+            }
+        }
+        // Both pawns are held, and each holds slots 0, 1 and 2 once.
+        assert_eq!(slots.len(), 2, "tick {:?}: {slots:?}", reader.tick());
+        for (pawn, mut s) in slots {
+            s.sort_unstable();
+            assert_eq!(s, [0, 1, 2], "tick {:?}: pawn {pawn:?}", reader.tick());
+        }
+        if reader.step_into(&mut client, &mut world, 1).unwrap() == 0 {
+            break;
+        }
+    }
+    println!("{bindings} bindings and {shots} projectile references resolved");
+    assert!(bindings > 1_000 && shots > 0);
+}
