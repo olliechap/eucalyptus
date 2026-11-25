@@ -191,6 +191,16 @@ fn volley(t: u64) -> &'static [&'static str] {
     }
 }
 
+/// [`volley`], then the slot-1 weapon bound at frame 120 (about script tick 110) selected again
+/// and fired (REPL-38's T12).
+fn volley_rebound(t: u64) -> &'static [&'static str] {
+    match t {
+        150..153 => &["slot_1"],
+        160 | 180 => &["fire"],
+        _ => volley(t),
+    }
+}
+
 /// One rocket burst at script tick 30.
 fn one_burst(t: u64) -> &'static [&'static str] {
     match t {
@@ -639,8 +649,9 @@ impl std::io::Write for ReplayFile {
     }
 }
 
-/// REPL-38 (T12): a recorded and replayed duel in which a sword is dropped and a new one bound
-/// in its slot, so its index is reused. On playback, at every tick, every weapon's
+/// REPL-38 (T12): a recorded and replayed duel in which the first pawn's slot-1 weapon is
+/// dropped and a new one bound in its slot and fired, while client 0's `Despawn`s are refused,
+/// so the new weapon's recorder id is not the server's. On playback, at every tick, every weapon's
 /// `NetWeaponBinding::pawn` reaches a pawn, each of the two pawns holds slots 0, 1 and 2, and every
 /// projectile's `NetProjectileSpec::shooter` reaches the weapon of its def: the references in
 /// the payloads are the file's own ids, as the entities are.
@@ -654,7 +665,7 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
         CLEAN,
         false,
         Setup {
-            script: volley,
+            script: volley_rebound,
             server: arm_server,
             client: arm_client,
             ..Setup::pawn()
@@ -671,17 +682,29 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
         .unwrap()
         .start_replay(desc, Box::new(file.clone()))
         .unwrap();
-    let mut rebound = false;
-    for frame in 0..240 {
+    let mut rebound = None;
+    for frame in 0..360 {
         scene.frame();
+        if frame == 90 {
+            // Client 0 refuses `Despawn`s for 60 sends: the server holds the indices of the
+            // projectiles that end meanwhile, the recorder frees them, so the weapon bound at 120
+            // gets a recorder id that is not the server's.
+            use euc_replication::faults::{inject, FaultKind, SendFault};
+            inject(
+                scene.conn(0).unwrap(),
+                FaultKind::Despawn,
+                SendFault::Blocked,
+                60,
+            );
+        }
         if frame == 120 {
-            // Drop the first pawn's sword and bind a new one in its slot.
+            // Drop the first pawn's slot-1 weapon and bind a new one in its slot.
             let mut w = scene.server_world.lock().unwrap();
             let pawn = scene.pawns[0];
             let old = w
                 .query::<(euc_ecs::Entity, &euc_gameplay_net::NetWeaponOf)>()
                 .iter(&w)
-                .find(|(_, of)| of.pawn == pawn && of.slot == 2)
+                .find(|(_, of)| of.pawn == pawn && of.slot == 1)
                 .map(|(e, _)| e)
                 .unwrap();
             let weapon = *w.get::<Weapon>(old).unwrap();
@@ -695,11 +718,13 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
                 .unwrap();
             let new = w.spawn();
             w.insert(new, weapon).unwrap();
-            make_networked_weapon(&mut w, new, pawn, 2, class).unwrap();
-            rebound = true;
+            make_networked_weapon(&mut w, new, pawn, 1, class).unwrap();
+            rebound = Some(new);
         }
     }
-    assert!(rebound);
+    let new = rebound.unwrap();
+    let server_id = scene.replication.lock().unwrap().net_entity(new).unwrap();
+    euc_replication::faults::clear();
     scene
         .replication
         .lock()
@@ -716,7 +741,20 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
     let mut reader = ReplayReader::open(ReplaySource::Bytes(bytes.into()), &registry).unwrap();
     let first = reader.keyframes().next().unwrap();
     assert_eq!(reader.seek(&mut client, &mut world, first).unwrap(), first);
-    let (mut bindings, mut shots) = (0u64, 0u64);
+    let (mut bindings, mut shots, mut new_shots) = (0u64, 0u64, 0u64);
+    let slot_1 = |client: &ReplicationClient, world: &euc_ecs::World| {
+        client
+            .map()
+            .iter()
+            .filter(|(_, e)| {
+                world
+                    .get::<NetWeaponBinding>(*e)
+                    .is_some_and(|b| b.slot == 1)
+            })
+            .map(|(net, _)| net)
+            .collect::<Vec<_>>()
+    };
+    let first_slot_1 = slot_1(&client, &world);
     loop {
         let map = client.map();
         let mut slots: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
@@ -743,6 +781,9 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
                 let b = world.get::<NetWeaponBinding>(shooter).unwrap();
                 assert_eq!(b.def, spec.def, "a projectile reached another weapon");
                 shots += 1;
+                if b.slot == 1 && !first_slot_1.contains(&spec.shooter) {
+                    new_shots += 1;
+                }
             }
         }
         // Both pawns are held, and each holds slots 0, 1 and 2 once.
@@ -755,6 +796,15 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
             break;
         }
     }
-    println!("{bindings} bindings and {shots} projectile references resolved");
+    // Not vacuous: the new weapon's recorded id is not the server's, and it fired.
+    let recorded = slot_1(&client, &world)
+        .into_iter()
+        .find(|net| !first_slot_1.contains(net));
+    println!(
+        "{bindings} bindings and {shots} projectile references resolved, {new_shots} to the new \
+         weapon, which is {server_id:?} on the server and {recorded:?} in the file"
+    );
+    assert!(recorded.is_some_and(|r| r != server_id));
+    assert!(new_shots > 0, "the new weapon did not fire");
     assert!(bindings > 1_000 && shots > 0);
 }

@@ -3017,7 +3017,8 @@ Plan: `plans/repl38-entity-refs-plan.md`; ruling, conditions E1 to E20 and tests
 **Crates.** `euc_transport` (the `EntityRefs` trait; `NetCodec` unchanged),
 `euc_transport_macros`, `euc_replication` (ids, registry, recorder, the server's create order),
 `euc_narrative` (one `EntityRefs` impl), and the tests of `euc_replication`, `euc_transport` and
-`euc_gameplay_net`.
+`euc_gameplay_net` (whose dev-dependency on `euc_replication` turns on `test-faults`, so T12 can
+refuse a client's `Despawn`s).
 
 **Tests.** T1 to T12 of the ruling: `tests/replay.rs`
 `a_reference_in_a_payload_reaches_the_same_entity_on_playback` (T1),

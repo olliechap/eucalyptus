@@ -912,10 +912,18 @@ fn a_hidden_entity_reference_is_refused_and_the_flag_is_not_schema() {
     let mut reg = b.finish(&mut world).unwrap();
     assert!(entry::<Points>(&reg).entity_refs);
     // The flag is not schema: cleared, the same registry hashes and exports the same.
-    let (hash, export) = (reg.schema_hash(), reg.export_schema());
+    let (hash, classes, export) = (
+        reg.schema_hash(),
+        reg.class_table_hash(),
+        reg.export_schema(),
+    );
     for c in &mut reg.components {
         c.entity_refs = false;
     }
+    for r in &mut reg.rpcs {
+        r.entity_refs = false;
+    }
     assert_eq!(schema_hash(&reg.components, &reg.rpcs), hash);
+    assert_eq!(class_table_hash(&reg.classes), classes);
     assert_eq!(reg.export_schema(), export);
 }
