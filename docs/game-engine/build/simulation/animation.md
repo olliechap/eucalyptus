@@ -572,6 +572,14 @@ Tests (`tests/anim_predict.rs`, in full sessions with the harness's `net_pawn_ro
 
 Mutants (each run, then reverted; all killed): in `NetAnimMotion::motion`, dropping each field of either machine (fade kind, previous state, its phase, transition, fade ticks, ticks in state), the montage's blend-in ticks, blend-out length and ticks, `stopped` and `from_frozen`, the root translation and the root yaw (19, each killed by `the_motion_mirror_is_lossless_and_fits_32_bytes`); fading on every correction (`a_movement_only_correction_starts_no_fade`); never fading (`corrections_mid_crossfade_and_mid_blend_resimulate_exactly`, `a_server_only_montage_is_corrected_with_a_fade`); loading the mirrors on every first-time tick (`networked_pawns_move_by_root_motion_only_when_predicted`: the server's lunge, started by a world system, is lost); never reloading on a first-time tick (five session tests); applying no root motion (`networked_pawns_move_by_root_motion_only_when_predicted`); not turning the delta by the pawn's rotation (the clean-link, corrections and loss tests); not adding the root yaw to the facing (`networked_pawns_move_by_root_motion_only_when_predicted`, after the harness's lunge was given a 0.5 rad turn for it); `anim_release` keeping the marker or predicted mode (`a_hand_over_from_bot_to_player_to_bot_is_continuous`, after it was made to check predicted mode); notifies written on re-simulated ticks (`corrections_mid_crossfade_and_mid_blend_resimulate_exactly`, after it was made to check); and `begin_predicting` not snapping (`begin_predicting_puts_a_stepped_instance_on_the_predicted_grid`, after it was made to compare the pose and the carried seconds before stepping). A second snap in `begin_predicting`, onto the net grid, survived because every net-bound tick already ends on that grid; it was removed. Not mutation-tested: `begin_predicting` ending `follow` driving.
 
+Review of PR #704 (`reviews/anim20-pr704-review.md`):
+- **Compatibility (S2).** `NetAnimMotion` is a new replicated component, so the schema hash of every app with `NetAnimPlugin` changes: a client and a server built before and after this change refuse each other, and replays recorded before it do not load.
+- **The clean link's check (S1).** `a_clean_link_predicts_root_motion_bit_for_bit` also asserts that no tick after the hand-over was re-simulated, so no compared row was overwritten by a re-simulation and the one allowed rollback is the hand-over's.
+- **`ModelFacing` must agree on both sides (N1).** `root_motion_of` reads it, and it is a local component a game sets per world: a server and a client that give the pawn different values mispredict every tick. Binding it into the graph or skeleton identity, so `net_hash` covers it, is left for later.
+- **A snapped correction cuts the pose (N2).** When netcode snaps a server state (outside the history, or newer than the newest prediction), nothing is re-simulated, the first-time tick loads the new mirrors with no clone, and the pose cuts with no fade. That is the right result for a snap.
+- **Allocations (N3).** `anim_predict` builds an entity list, a notifies list and an `AnimNotifies` value each tick (plus one clone per correction, accepted by R9): ANIM-23.
+- **The bench row (N4)** was measured in a debug build only (1.01× and 1.18× of `anim.evaluate` for 64 pawns, a shared container); a release figure is a person check for VER-20's reference benches.
+
 ### ANIM-21 Evaluate animation after the tick's movement
 
 | Milestone | Size | Depends on | Status |
@@ -599,6 +607,19 @@ Mutants (each run, then reverted; all killed): in `NetAnimMotion::motion`, dropp
 **Tests.** An offline world with the camera 20 m from a root-motion pawn and a cosmetic character: the pawn stays at Full and its movement trace is bit-identical to a run with no viewer; the cosmetic character runs at Half.
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (LOD update rates).
+
+
+### ANIM-23 `anim_predict` allocates nothing in steady state
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | ANIM-08 | todo |
+
+**Goal.** Filed by the review of PR #704 (`reviews/anim20-pr704-review.md` N3), after ANIM-20b. `gameplay_net.anim_predict` builds an entity list, a notifies list and an `AnimNotifies` value every tick; ANIM-08's R11 S1 had made the owner path it replaces allocation-free. Keep cached queries and scratch lists in the system's state and write notifies in place. The clone per correction stays (R9).
+
+**Tests.** A counting-allocator run of an owned pawn over 600 predicted ticks on a clean link adds no allocations after warm-up.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (root motion, ANIM-08).
 
 ## Module rules for implementers
 

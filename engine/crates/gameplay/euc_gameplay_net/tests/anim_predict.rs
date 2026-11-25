@@ -29,6 +29,9 @@ struct AnimLog {
     /// Re-simulated ticks on which `gameplay_net.anim_predict` wrote `AnimNotifies` (the
     /// montage hook takes them off first): there must be none.
     resim_notifies: u64,
+    /// The latest tick re-simulated after a rollback, if any (review S1: a clean link has none
+    /// after the hand-over, so no re-simulation overwrote a compared row).
+    last_resim: Option<u64>,
     footsteps: BTreeMap<u64, u32>,
     finished: BTreeMap<u64, u32>,
 }
@@ -109,6 +112,7 @@ fn anim_predict(p: &mut Prediction, _side: NetSide) {
             log.rows.insert(cx.tick, rows);
             if !cx.first_time_predicted {
                 log.resim_notifies += written;
+                log.last_resim = log.last_resim.max(Some(cx.tick));
             }
             if cx.first_time_predicted {
                 log.footsteps.insert(cx.tick, steps);
@@ -259,8 +263,17 @@ fn a_clean_link_predicts_root_motion_bit_for_bit() {
     assert!(compared >= 600, "{compared} compared");
     assert!(moving > 300, "{moving} ticks of root motion");
     assert!(lunging > 50, "{lunging} ticks of the lunge");
-    // The hand-over's one correction (HAND_OVER_TICKS), and none after it.
+    // The hand-over's one correction (HAND_OVER_TICKS), and none after it: no tick after the
+    // hand-over was re-simulated, so every compared row is the one first predicted.
     assert!(scene.rollbacks(0) <= 1, "a clean link rolled back");
+    assert!(
+        client
+            .last_resim
+            .is_none_or(|t| t < start_of(&client) + HAND_OVER_TICKS),
+        "a tick after the hand-over was re-simulated: {:?} (prediction started at {})",
+        client.last_resim,
+        start_of(&client)
+    );
     assert!(steps.1 >= 2, "{steps:?}");
     assert_eq!(steps.0, steps.1, "footsteps");
     assert!(done.1 >= 2, "{done:?}");
