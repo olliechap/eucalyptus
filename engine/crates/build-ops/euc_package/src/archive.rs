@@ -17,9 +17,12 @@ use crate::manifest::check_rel_path;
 use crate::sign::PublicKey;
 use crate::verify::verify_manifest;
 use crate::{
-    Digest, FileRole, PackageError, PackageManifest, VerifiedPackage, VerifyPolicy, MANIFEST_FILE,
-    SIGNATURE_FILE,
+    Digest, FileRole, PackageError, PackageManifest, VerifiedPackage, VerifyPolicy, INTEGRITY_FILE,
+    MANIFEST_FILE, SIGNATURE_FILE,
 };
+
+/// The most of an archive's `integrity.ron` that is unpacked; a manifest is a few kilobytes.
+const MAX_INTEGRITY_BYTES: u64 = 1024 * 1024;
 
 /// The folder every entry sits under, and the archive's file name without `.zip`.
 pub fn archive_stem(manifest: &PackageManifest) -> String {
@@ -62,6 +65,9 @@ pub fn write_archive(
         .collect();
     entries.push((MANIFEST_FILE, false, CompressionMethod::Deflated));
     entries.push((SIGNATURE_FILE, false, CompressionMethod::Deflated));
+    if image.join(INTEGRITY_FILE).is_file() {
+        entries.push((INTEGRITY_FILE, false, CompressionMethod::Deflated));
+    }
     entries.sort_by(|a, b| a.0.cmp(b.0));
 
     if let Some(parent) = out.parent() {
@@ -207,6 +213,20 @@ fn check_archive(
                     &signature_bytes
                 };
                 crate::write_atomic(&dest.join(rel), bytes)?;
+            }
+            continue;
+        }
+        if rel == INTEGRITY_FILE {
+            // The unlisted anti-cheat sidecar (PKG-13): not signed, so only carried over; a
+            // server image checks it against the signed manifest before accepting it.
+            if let Some(dest) = unpack {
+                let mut bytes = Vec::new();
+                zip.by_index(index)
+                    .map_err(|err| PackageError::format("zip", err))?
+                    .take(MAX_INTEGRITY_BYTES)
+                    .read_to_end(&mut bytes)
+                    .map_err(|err| PackageError::format("zip", err))?;
+                crate::write_atomic(&dest.join(rel), &bytes)?;
             }
             continue;
         }

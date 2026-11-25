@@ -16,6 +16,7 @@ use euc_diagnostics::symbols::{ModuleId, SymbolTable};
 use euc_diagnostics::{CrashKind, CrashReport};
 use euc_package::codesign::CodeSignConfig;
 use euc_package::elf::ElfFile;
+use euc_package::machine_paths::MachinePaths;
 use euc_package::notices::{CrateNotice, Notices};
 use euc_package::pack::{PackRequest, Packager};
 use euc_package::settings::PackageSettings;
@@ -700,7 +701,14 @@ fn a_binary_stripped_by_the_linker_is_refused() {
         store: store.clone(),
         debuginfo: false,
     };
-    let err = prepare_executable(&linker_stripped, true, true, &policy).unwrap_err();
+    let err = prepare_executable(
+        &linker_stripped,
+        true,
+        true,
+        &policy,
+        &MachinePaths::default(),
+    )
+    .unwrap_err();
     assert!(
         err.to_string().contains("stripped when it was linked"),
         "{err}"
@@ -710,7 +718,8 @@ fn a_binary_stripped_by_the_linker_is_refused() {
         "nothing was published for it"
     );
     // Stripped after the link, the id is the one the symbols are under.
-    let prepared = prepare_executable(&kept, true, true, &policy).unwrap();
+    let prepared =
+        prepare_executable(&kept, true, true, &policy, &MachinePaths::default()).unwrap();
     assert_eq!(prepared.id.as_ref(), Some(&id));
     assert_eq!(build_id(&prepared.bytes).unwrap(), id);
     assert_eq!(
@@ -1019,4 +1028,68 @@ fn no_table_bytes_make_the_decoder_panic() {
         }
     }
     assert!(accepted < 10_000, "most mutations are refused");
+}
+
+/// PKG-15: a panic location is an absolute source path that `strip` keeps. Built in a
+/// workspace as Cargo lays it out (`<ws>/target/release/game`), a fixture without the shipping
+/// profile's remap is refused by the packer, naming the workspace; with it, it packs, and the
+/// shipped bytes name neither the workspace nor this machine's home.
+#[test]
+fn a_shipped_binary_names_no_build_machine_folder() {
+    let dir = temp("machine_paths");
+    let ws = std::fs::canonicalize(&dir).unwrap().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::create_dir_all(ws.join("target/release")).unwrap();
+    let source = ws.join("src/main.rs");
+    std::fs::write(
+        &source,
+        "fn main() { let v: Vec<u8> = Vec::new(); println!(\"{}\", v[std::env::args().count()]); }\n",
+    )
+    .unwrap();
+    let exe = ws.join("target/release/game");
+    let build = |remap: bool| {
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let mut command = Command::new(rustc);
+        command.args(["--edition", "2021", "-O", "-C", "strip=none"]);
+        if remap {
+            command.arg(format!("--remap-path-prefix={}=/build", ws.display()));
+        }
+        let status = command.arg(&source).arg("-o").arg(&exe).status().unwrap();
+        assert!(status.success());
+    };
+    let key = SigningKey::from_seed(KeyKind::Release, Digest::of(b"machine paths test").0);
+    let packer = Packager::new(&PackageSettings::default()).unwrap();
+    let linux = PlatformTarget::pc(PcOs::Linux, Arch::X86_64, PcStore::Sideload);
+    let codesign = CodeSignConfig::default();
+    let pack = |name: &str| {
+        let mut req = request(&dir, linux, b"");
+        req.executable = exe.clone();
+        req.symbols = SymbolsPolicy::Declined;
+        packer.pack(&req, &dir.join(name), &key, &codesign)
+    };
+
+    build(false);
+    let err = pack("plain.image").unwrap_err().to_string();
+    assert!(
+        err.contains(&format!("build machine's path {}", ws.display())),
+        "{err}"
+    );
+    assert!(!dir.join("plain.image").exists());
+
+    build(true);
+    let image = pack("remapped.image").unwrap();
+    let shipped = std::fs::read(image.dir.join("game")).unwrap();
+    let holds = |folder: &str| {
+        shipped
+            .windows(folder.len())
+            .any(|w| w == folder.as_bytes())
+    };
+    assert!(!holds(&ws.display().to_string()));
+    for home in ["HOME", "CARGO_HOME"] {
+        if let Some(path) = std::env::var_os(home) {
+            assert!(!holds(&format!("{}/", path.to_string_lossy())), "{home}");
+        }
+    }
+    assert!(holds("/build/src/main.rs"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,0 +1,33 @@
+[package]
+name = "euc_anticheat_server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The dedicated server's anti-cheat launch IO (PKG-13): reads the accepted build manifests the
+# server image carries. The server mirror of the client crate `euc_anticheat_integrity`; side
+# "server", so no client links it (reviews/p4m-b6a-plan-ruling.md, addendum).
+[package.metadata.euc]
+side = "server"
+ships = true
+
+[features]
+default = []
+# Dev servers: an `IntegrityPolicy` with `accept_dev` may launch without accepted manifests.
+# Shipping profiles refuse `tools`.
+tools = ["euc_anticheat/tools"]
+
+[dependencies]
+euc_anticheat = { workspace = true }
+thiserror = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Server crates may run on a server's fixed tick: no wall clock, unseeded RNG or default-hasher
+# containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

@@ -33,6 +33,8 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # Scenario tests on real sessions; tests/ only (euc_engine_mcp depends on this crate).
 euc_engine_mcp = { workspace = true }
+# tests/determinism.rs gives a Parallel world a shuffling job system (ECS-26, T5).
+euc_kernel = { workspace = true }
 euc_math = { workspace = true }
 euc_renderer = { workspace = true }
 euc_verify_harness = { workspace = true }

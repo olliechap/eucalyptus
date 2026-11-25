@@ -19,7 +19,7 @@ use crate::sign::PublicKey;
 use crate::target::PcOs;
 use crate::{
     verify_install, Digest, PackageError, PackageManifest, PcStore, VerifiedPackage, VerifyPolicy,
-    MANIFEST_FILE, SIGNATURE_FILE,
+    INTEGRITY_FILE, MANIFEST_FILE, SIGNATURE_FILE,
 };
 
 /// Path to `steamcmd`.
@@ -255,6 +255,7 @@ impl StoreUploader for FirstPartyDepot {
         let build = Self::build_dir(&depot, &image.manifest);
         crate::write_atomic(&build.join(MANIFEST_FILE), &image.manifest_bytes)?;
         crate::write_atomic(&build.join(SIGNATURE_FILE), &image.signature)?;
+        crate::write_atomic(&build.join(INTEGRITY_FILE), &image.integrity)?;
         Ok(StoreBuild {
             store: PcStore::FirstParty,
             root: depot,
@@ -333,7 +334,7 @@ fn copy_image(image: &PackedImage, dest: &Path) -> Result<(), PackageError> {
         .files
         .iter()
         .map(|file| file.path.as_str())
-        .chain([MANIFEST_FILE, SIGNATURE_FILE]);
+        .chain([MANIFEST_FILE, SIGNATURE_FILE, INTEGRITY_FILE]);
     for rel in names {
         let source = image.dir.join(rel);
         let target = dest.join(rel);

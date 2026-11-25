@@ -21,11 +21,13 @@
 //! [`crate::AntiCheatServerPlugin`] runs the monitor and the client's
 //! `euc_anticheat_integrity::IntegrityClientPlugin` attests and heartbeats.
 
+mod accepted;
 mod channel;
 mod manifest;
 mod monitor;
 mod wire;
 
+pub use accepted::{AcceptedError, ACCEPTED_MANIFESTS_DIR, ACCEPTED_MANIFESTS_ENV, INTEGRITY_FILE};
 pub use channel::{
     anticheat_channels, IntegrityChannels, IntegrityLayoutError, IntegrityMessage, IntegrityNotice,
     MessageError, ANTICHEAT_CHANNEL, INTEGRITY_SCHEMA_NAME, INTEGRITY_SCHEMA_VERSION, KIND_ATTEST,

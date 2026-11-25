@@ -12,6 +12,7 @@
 pub mod access;
 #[cfg(feature = "tools")]
 mod agent_surface;
+pub mod bounds;
 pub mod color;
 pub mod drs;
 pub mod effects;

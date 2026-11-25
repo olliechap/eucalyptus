@@ -2,7 +2,7 @@
 
 use euc_ecs::{
     Commands, Component, EcsError, Entity, Event, EventReader, EventWriter, ExecutorMode, Local,
-    Query, Res, ResMut, Resource, With, World, WorldDesc,
+    Query, Res, ResMut, Resource, SpawnCommands, With, World, WorldDesc,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -201,7 +201,7 @@ fn first(mut commands: Commands, mut log: ResMut<Log>) {
     });
 }
 
-fn second(mut commands: Commands, mut log: ResMut<Log>) {
+fn second(mut commands: SpawnCommands, mut log: ResMut<Log>) {
     log.0.push("second ran".into());
     commands.spawn_with(|world, entity| {
         world.insert(entity, A(7)).unwrap();

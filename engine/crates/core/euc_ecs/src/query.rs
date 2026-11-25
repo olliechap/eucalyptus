@@ -546,9 +546,120 @@ impl<'w, T> RowsMut<'w, T> {
 
 struct SparseMut<'w, T> {
     index: &'w [u32],
-    /// By dense slot; each one is taken once.
-    items: Vec<Option<&'w mut T>>,
+    items: SparseItems<'w, T>,
     changed: &'w [AtomicU32],
+}
+
+/// A sparse dense column handed out row by row, in whatever slot order the entities come in
+/// (ECS-25). The first row is split off the column directly, so `get_mut` is O(1) and allocates
+/// nothing; a second row turns the rest into one slot list, whose buffer comes from a per-thread
+/// pool, so iterating allocates nothing once each thread has iterated a column that long.
+enum SparseItems<'w, T> {
+    /// Nothing taken yet.
+    Whole { column: &'w mut TypedCol<T> },
+    /// One slot taken: the column around it.
+    One {
+        before: &'w mut [Chunk<T>],
+        left: &'w mut [T],
+        right: &'w mut [T],
+        after: &'w mut [Chunk<T>],
+    },
+    /// By dense slot; each one is taken once.
+    Slots(Pooled<'w, T>),
+    /// Between states.
+    Moving,
+}
+
+impl<'w, T> SparseItems<'w, T> {
+    fn take(&mut self, slot: usize) -> &'w mut T {
+        match std::mem::replace(self, Self::Moving) {
+            Self::Whole { column } => {
+                let cap = column.cap();
+                let (before, rest) = column.chunks_mut().split_at_mut(slot / cap);
+                let (chunk, after) = rest.split_first_mut().expect("a slot inside the column");
+                let (left, tail) = chunk.as_mut_slice().split_at_mut(slot % cap);
+                let (item, right) = tail.split_first_mut().expect("a slot inside its chunk");
+                *self = Self::One {
+                    before,
+                    left,
+                    right,
+                    after,
+                };
+                item
+            }
+            Self::One {
+                before,
+                left,
+                right,
+                after,
+            } => {
+                let mut slots = Pooled::take();
+                let rows = |chunks: &'w mut [Chunk<T>]| {
+                    chunks
+                        .iter_mut()
+                        .flat_map(|chunk| chunk.as_mut_slice().iter_mut().map(Some))
+                };
+                slots.0.extend(rows(before));
+                slots.0.extend(left.iter_mut().map(Some));
+                slots.0.push(None);
+                slots.0.extend(right.iter_mut().map(Some));
+                slots.0.extend(rows(after));
+                let item = slots.0[slot].take().expect("each entity is fetched once");
+                *self = Self::Slots(slots);
+                item
+            }
+            Self::Slots(mut slots) => {
+                let item = slots.0[slot].take().expect("each entity is fetched once");
+                *self = Self::Slots(slots);
+                item
+            }
+            Self::Moving => unreachable!("a fetch never runs while another is moving"),
+        }
+    }
+}
+
+thread_local! {
+    /// Emptied slot buffers, kept for the next sparse `&mut T` iteration on this thread. Each is
+    /// a `Vec` of pointer-sized items, stored as `usize` so one pool serves every type.
+    static SLOT_POOL: std::cell::RefCell<Vec<Vec<usize>>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+/// The most emptied buffers a thread keeps.
+const SLOT_POOL_MAX: usize = 8;
+
+/// A slot buffer from [`SLOT_POOL`], returned to it, emptied, when dropped. Moving a buffer
+/// between element types goes through an in-place `collect` of an empty `Vec`, which keeps the
+/// allocation, since every element is one pointer wide; no `unsafe` is involved.
+struct Pooled<'w, T>(Vec<Option<&'w mut T>>);
+
+impl<'w, T> Pooled<'w, T> {
+    fn take() -> Self {
+        let buffer = SLOT_POOL
+            .try_with(|pool| pool.borrow_mut().pop())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Self(buffer.into_iter().map(|_| None).collect())
+    }
+}
+
+impl<T> Drop for Pooled<'_, T> {
+    fn drop(&mut self) {
+        let mut slots = std::mem::take(&mut self.0);
+        slots.clear();
+        if slots.capacity() == 0 {
+            return;
+        }
+        let buffer: Vec<usize> = slots.into_iter().map(|_| 0).collect();
+        let _ = SLOT_POOL.try_with(|pool| {
+            let mut pool = pool.borrow_mut();
+            if pool.len() < SLOT_POOL_MAX {
+                pool.push(buffer);
+            }
+        });
+    }
 }
 
 #[doc(hidden)]
@@ -589,15 +700,11 @@ impl<T: Component> QueryData for &mut T {
             return;
         };
         match offer.index {
-            // The slow path: sparse rows come in entity order, so collect the column once.
+            // Sparse rows come in entity order, not slot order ([`SparseItems`]).
             Some(index) => {
                 fetch.set = Some(SparseMut {
                     index,
-                    items: column
-                        .chunks_mut()
-                        .iter_mut()
-                        .flat_map(|chunk| chunk.as_mut_slice().iter_mut().map(Some))
-                        .collect(),
+                    items: SparseItems::Whole { column },
                     changed,
                 });
             }
@@ -629,7 +736,7 @@ impl<T: Component> QueryData for &mut T {
         if let Some(set) = &mut fetch.set {
             let slot = sparse_slot(set.index, entity).expect("checked by has");
             set.changed[slot].store(tick, Ordering::Relaxed);
-            return set.items[slot].take().expect("each entity is fetched once");
+            return set.items.take(slot);
         }
         let (rows, changed) = fetch.table.as_mut().expect("checked by has");
         changed[row].store(tick, Ordering::Relaxed);

@@ -31,6 +31,10 @@ pub mod codesign;
 #[cfg(feature = "tools")]
 pub mod elf;
 #[cfg(feature = "tools")]
+pub mod integrity;
+#[cfg(feature = "tools")]
+pub mod machine_paths;
+#[cfg(feature = "tools")]
 pub mod notices;
 #[cfg(feature = "tools")]
 pub mod pack;
@@ -38,7 +42,6 @@ pub mod pack;
 pub mod plan;
 #[cfg(feature = "prewarm")]
 pub mod prewarm;
-#[cfg(feature = "tools")]
 pub mod server_image;
 #[cfg(feature = "tools")]
 pub mod settings;
@@ -54,7 +57,8 @@ pub use agent_surface::{PackageSurface, PACKAGE_OUT_DIR};
 pub use digest::Digest;
 pub use manifest::{
     BuildId, ChunkParams, ChunkRef, FileRole, MpakEntry, MpakRoot, NoticesRef, PackageManifest,
-    PackagedFile, PsoPayloadRef, SymbolsRecord, MANIFEST_FILE, MANIFEST_FORMAT, SIGNATURE_FILE,
+    PackagedFile, PsoPayloadRef, SymbolsRecord, INTEGRITY_FILE, MANIFEST_FILE, MANIFEST_FORMAT,
+    SIGNATURE_FILE,
 };
 pub use sign::{KeyKind, PublicKey};
 pub use target::{Arch, PcOs, PcStore, PlatformTarget};

@@ -210,10 +210,13 @@ impl AccessSettings {
     /// fits.
     pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
         match key {
-            SHARPEN => value.as_f64().is_some_and(|v| {
-                self.sharpen = (v as f32).clamp(0.0, 1.0);
-                true
-            }),
+            SHARPEN => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(SHARPEN, v))
+                .is_some_and(|v| {
+                    self.sharpen = v;
+                    true
+                }),
             FLASH_LIMITER => value.as_bool().is_some_and(|v| {
                 self.flash_limiter = v;
                 true
@@ -225,10 +228,13 @@ impl AccessSettings {
                     self.filter = v;
                     true
                 }),
-            COLORBLIND_STRENGTH => value.as_f64().is_some_and(|v| {
-                self.filter_strength = (v as f32).clamp(0.0, 1.0);
-                true
-            }),
+            COLORBLIND_STRENGTH => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(COLORBLIND_STRENGTH, v))
+                .is_some_and(|v| {
+                    self.filter_strength = v;
+                    true
+                }),
             COLORBLIND_SIMULATION => value
                 .as_str()
                 .and_then(ColorVision::parse)

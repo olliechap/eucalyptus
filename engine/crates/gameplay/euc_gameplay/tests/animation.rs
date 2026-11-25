@@ -214,10 +214,11 @@ fn root_motion_moves_the_pawn_through_the_movement_step() {
 
 /// ANIM-21: gameplay writes graph parameters and the graph evaluates after the tick's movement
 /// and physics, whatever order the plugins were installed in. The schedule's waves are its run
-/// order.
+/// order, under both executors (ECS-32: a parallel wave never runs a system before its
+/// predecessors).
 #[test]
 fn animation_runs_after_physics_sync_out() {
-    let order = |world: &euc_ecs::World| {
+    let in_waves = |world: &euc_ecs::World| {
         let graph = world.system_graph_json();
         let waves = &graph[graph.find("\"waves\":").unwrap()..];
         let wave_of = |name: &str| {
@@ -237,9 +238,18 @@ fn animation_runs_after_physics_sync_out() {
             "movement {movement}, sync_out {sync_out}, params {params}, evaluate {evaluate}"
         );
     };
+    let order = |world: &mut euc_ecs::World| {
+        for mode in [
+            euc_ecs::ExecutorMode::Deterministic,
+            euc_ecs::ExecutorMode::Parallel,
+        ] {
+            world.set_executor(mode);
+            in_waves(world);
+        }
+    };
     // Animation installed last, as the harness does.
     let (mut h, _) = animated(0, GRAPH);
-    order(&h.world);
+    order(&mut h.world);
     // A system added later between the step and sync out, as netcode's server step is.
     h.world.add_system_between(
         euc_physics::STEP,
@@ -251,7 +261,7 @@ fn animation_runs_after_physics_sync_out() {
         },
         |_| {},
     );
-    order(&h.world);
+    order(&mut h.world);
     // Animation installed first, before physics and gameplay.
     let mut world = euc_ecs::World::new(euc_ecs::WorldDesc::default());
     AnimationPlugin::default().install(&mut world);
@@ -259,7 +269,7 @@ fn animation_runs_after_physics_sync_out() {
         .install(&mut world)
         .unwrap();
     GameplayPlugin::default().install(&mut world).unwrap();
-    order(&world);
+    order(&mut world);
 }
 
 /// ANIM-21: a pawn that starts walking on tick T has a non-zero `speed` in the graph that

@@ -22,7 +22,7 @@ use std::ops::{Deref, DerefMut};
 use crate::query::{Access, Claimed, Offer, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData};
 use crate::{
     Anchor, CommandBuffer, Component, EcsError, Entity, EntityReserver, Event, EventQueues,
-    Location, QueryState, Resource, World,
+    Location, QueryState, Resource, World, WorldOp,
 };
 
 /// One run's view of the world, which parameters claim their parts from.
@@ -211,6 +211,12 @@ pub trait SystemParam {
     ) -> Self::Item<'w, 's>;
     /// At the sync point, in system order: apply what the run buffered.
     fn apply(_state: &mut Self::State, _world: &mut World) {}
+    /// The run panicked: drop what it buffered, so half a run never applies (ECS-26).
+    fn discard(_state: &mut Self::State) {}
+    /// A later system panicked before this finished run's sync point: move what it buffered
+    /// out, as changes that apply it, so the next run's buffer starts empty and a panic in that
+    /// run cannot drop it (ECS-26; PR #706 re-review, R1).
+    fn take_buffered(_state: &mut Self::State, _ops: &mut Vec<WorldOp>) {}
 }
 
 // ---------- Query ----------
@@ -368,31 +374,22 @@ impl<T: Resource> SystemParam for ResMut<'_, T> {
 // ---------- commands ----------
 
 /// Structural changes, buffered in the system's own [`CommandBuffer`] and applied at the
-/// schedule's sync point.
+/// schedule's sync point. `Commands` reserves no entity, so systems that take it keep their
+/// parallelism; a system that spawns takes [`SpawnCommands`] instead (ECS-26).
+///
+/// ```compile_fail
+/// fn spawner(mut commands: euc_ecs::Commands) {
+///     commands.spawn(); // only `SpawnCommands` reserves ids
+/// }
+/// ```
 pub struct Commands<'w, 's> {
     buffer: &'s mut CommandBuffer,
-    reserver: EntityReserver<'w>,
+    _world: PhantomData<&'w ()>,
 }
 
 impl Commands<'_, '_> {
     pub fn push(&mut self, op: impl FnOnce(&mut World) + Send + 'static) {
         self.buffer.push(op);
-    }
-
-    /// Reserves an entity now, without a lock; it comes alive at the sync point, before any
-    /// command runs, so later commands may insert on it (ECS-06).
-    pub fn spawn(&mut self) -> Entity {
-        self.reserver.reserve()
-    }
-
-    /// Reserves an entity and hands it to `build` at the sync point.
-    pub fn spawn_with(
-        &mut self,
-        build: impl FnOnce(&mut World, Entity) + Send + 'static,
-    ) -> Entity {
-        let entity = self.spawn();
-        self.buffer.push(move |world| build(world, entity));
-        entity
     }
 
     pub fn insert<T: Component>(&mut self, entity: Entity, component: T) {
@@ -426,17 +423,113 @@ impl SystemParam for Commands<'_, '_> {
 
     fn fetch<'w, 's>(
         state: &'s mut CommandBuffer,
-        pool: &mut Pool<'w>,
+        _: &mut Pool<'w>,
         _: &RunInfo,
     ) -> Commands<'w, 's> {
         Commands {
             buffer: state,
+            _world: PhantomData,
+        }
+    }
+
+    fn apply(state: &mut CommandBuffer, world: &mut World) {
+        std::mem::take(state).apply(world);
+    }
+
+    fn discard(state: &mut CommandBuffer) {
+        *state = CommandBuffer::new();
+    }
+
+    fn take_buffered(state: &mut CommandBuffer, ops: &mut Vec<WorldOp>) {
+        let buffer = std::mem::take(state);
+        ops.push(Box::new(move |world: &mut World| buffer.apply(world)));
+    }
+}
+
+/// The world's entity allocator, as an access only: [`SpawnCommands`] declares a write to it,
+/// so the planner never puts two systems that reserve ids in one parallel wave, and with
+/// ECS-32's placement they reserve in schedule order in both executor modes. The pool never
+/// holds it; the system graph shows it.
+pub(crate) struct EntityAllocator;
+
+/// [`Commands`] that can also reserve entities during the run (ECS-06): `spawn` returns the
+/// id now, and the entity comes alive at the sync point, before any command runs. Taking it
+/// declares a write to the entity allocator, so two spawning systems never share a wave and
+/// Parallel mode hands out the ids Deterministic mode does (ECS-26).
+pub struct SpawnCommands<'w, 's> {
+    commands: Commands<'w, 's>,
+    reserver: EntityReserver<'w>,
+}
+
+impl SpawnCommands<'_, '_> {
+    /// Reserves an entity now, without a lock; it comes alive at the sync point, before any
+    /// command runs, so later commands may insert on it (ECS-06).
+    pub fn spawn(&mut self) -> Entity {
+        self.reserver.reserve()
+    }
+
+    /// Reserves an entity and hands it to `build` at the sync point.
+    pub fn spawn_with(
+        &mut self,
+        build: impl FnOnce(&mut World, Entity) + Send + 'static,
+    ) -> Entity {
+        let entity = self.spawn();
+        self.commands.push(move |world| build(world, entity));
+        entity
+    }
+}
+
+impl<'w, 's> Deref for SpawnCommands<'w, 's> {
+    type Target = Commands<'w, 's>;
+
+    fn deref(&self) -> &Commands<'w, 's> {
+        &self.commands
+    }
+}
+
+impl DerefMut for SpawnCommands<'_, '_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.commands
+    }
+}
+
+impl SystemParam for SpawnCommands<'_, '_> {
+    type State = CommandBuffer;
+    type Item<'w, 's> = SpawnCommands<'w, 's>;
+
+    fn init(_: &mut World) -> CommandBuffer {
+        CommandBuffer::new()
+    }
+
+    fn access(access: &mut Access) {
+        access.write_resource::<EntityAllocator>();
+    }
+
+    fn fetch<'w, 's>(
+        state: &'s mut CommandBuffer,
+        pool: &mut Pool<'w>,
+        _: &RunInfo,
+    ) -> SpawnCommands<'w, 's> {
+        SpawnCommands {
+            commands: Commands {
+                buffer: state,
+                _world: PhantomData,
+            },
             reserver: pool.reserver,
         }
     }
 
     fn apply(state: &mut CommandBuffer, world: &mut World) {
         std::mem::take(state).apply(world);
+    }
+
+    fn discard(state: &mut CommandBuffer) {
+        *state = CommandBuffer::new();
+    }
+
+    fn take_buffered(state: &mut CommandBuffer, ops: &mut Vec<WorldOp>) {
+        let buffer = std::mem::take(state);
+        ops.push(Box::new(move |world: &mut World| buffer.apply(world)));
     }
 }
 
@@ -499,6 +592,22 @@ impl<T: Event> SystemParam for EventWriter<'_, T> {
         for event in state.drain(..) {
             world.send_event(event);
         }
+    }
+
+    fn discard(state: &mut Vec<T>) {
+        state.clear();
+    }
+
+    fn take_buffered(state: &mut Vec<T>, ops: &mut Vec<WorldOp>) {
+        if state.is_empty() {
+            return;
+        }
+        let events = std::mem::take(state);
+        ops.push(Box::new(move |world: &mut World| {
+            for event in events {
+                world.send_event(event);
+            }
+        }));
     }
 }
 
@@ -572,6 +681,16 @@ macro_rules! tuple_param {
                 let ($($name,)*) = state;
                 $($name::apply($name, world);)*
             }
+
+            fn discard(state: &mut Self::State) {
+                let ($($name,)*) = state;
+                $($name::discard($name);)*
+            }
+
+            fn take_buffered(state: &mut Self::State, ops: &mut Vec<WorldOp>) {
+                let ($($name,)*) = state;
+                $($name::take_buffered($name, ops);)*
+            }
         }
     };
 }
@@ -606,6 +725,10 @@ pub(crate) trait RunSystem: Send {
         None
     }
     fn apply(&mut self, world: &mut World);
+    /// The run panicked: drop what it buffered (ECS-26).
+    fn discard(&mut self) {}
+    /// Move what the finished run buffered out, as changes in schedule order (R1).
+    fn take_buffered(&mut self, _ops: &mut Vec<WorldOp>) {}
 }
 
 struct FunctionSystem<Func, P: SystemParam> {
@@ -763,6 +886,18 @@ macro_rules! function_system {
             fn apply(&mut self, world: &mut World) {
                 if let Some(state) = &mut self.state {
                     <($($name,)*) as SystemParam>::apply(state, world);
+                }
+            }
+
+            fn discard(&mut self) {
+                if let Some(state) = &mut self.state {
+                    <($($name,)*) as SystemParam>::discard(state);
+                }
+            }
+
+            fn take_buffered(&mut self, ops: &mut Vec<WorldOp>) {
+                if let Some(state) = &mut self.state {
+                    <($($name,)*) as SystemParam>::take_buffered(state, ops);
                 }
             }
         }

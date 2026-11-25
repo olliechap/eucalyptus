@@ -1117,6 +1117,18 @@ P4 world.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (benchmarks and budgets).
 
+### VER-30 The determinism checker runs ECS worlds on real jobs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | — | todo |
+
+**Goal.** Filed by the PR #706 review (`reviews/p4m-b6a-pr706-review-ecs.md`, S2). `euc_verify`'s `EcsSource` never gives a world a job system, so its worker-count comparison runs a Parallel-mode world's waves inline, in wave order, for every ECS world: the comparison runs no threads. Give a Parallel build a job system with the given worker count (or a probed Shuffle seed), as ECS-26's T5 now does by hand.
+
+**Tests.** A fixture whose wave order matters, with the checker's own job system, diverges when the executor's sort is removed.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (determinism); [ecs.md](../../modules/core/ecs.md) (deterministic mode).
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,

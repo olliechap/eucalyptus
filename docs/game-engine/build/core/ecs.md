@@ -284,7 +284,7 @@ lock, and the result is the same as a single-threaded run.
 
 ```rust
 impl World { pub fn reserve_entity(&self) -> Entity; } // &self: atomic cursor
-impl<'w> Commands<'w> { pub fn spawn(&mut self) -> Entity; } // reserves now, materialises at sync
+impl SpawnCommands<'_, '_> { pub fn spawn(&mut self) -> Entity; } // reserves now, materialises at sync (was Commands until ECS-26)
 ```
 
 **Tests.** `reserved_ids_unique_across_threads` (8 jobs × 10,000 reservations, no duplicates);
@@ -1723,7 +1723,7 @@ diverges.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ECS-02 | todo |
+| P4m | S | ECS-02 | review |
 
 **Goal.** The sparse `&mut T` fetch takes rows from the dense column without collecting a `Vec` per
 iteration. Today `MutFetch::offer` (`euc_ecs/src/query.rs`:592 to :600) collects a
@@ -1736,13 +1736,17 @@ allocation per `iter` call after the first". Off the P3b → P4 gate. Filed by t
 `iter`, `iter_mut` and `get_mut`, over table and sparse components, reading and writing, allocate
 nothing after warm-up.
 
+Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`): the test covers `for_each_chunk`, and reads as well as writes.
+
+**Built (review).** The sparse `&mut T` fetch (`SparseItems`, `src/query.rs`) splits the first row it is asked for straight off the dense column (chunk `slot / cap`, row `slot % cap`), so `get_mut` is O(1) and allocates nothing; a second row turns the rest into one slot list whose buffer comes from a per-thread pool of emptied buffers (at most 8 per thread, moved between element types by an in-place `collect` of an empty `Vec`, with no `unsafe`), so iteration allocates nothing once a thread has iterated a column that long. Tests: `tests/query_alloc.rs` (`harness = false`, counting allocator: `iter`, `iter_mut`, `get_mut` and `for_each_chunk` over table and sparse components, reading and writing, allocate and free nothing after five warm-up rounds; it fails on the old fetch at `iter_mut, sparse write`), `tests/query.rs` `sparse_writes_reach_the_right_rows_across_chunks`.
+
 **Spec.** [ecs.md](../../modules/core/ecs.md) (queries).
 
 ### ECS-26 Parallel-wave sync order test
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ECS-04 | todo |
+| P4m | S | ECS-04, ECS-32 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-04 done ruling (`reviews/done-sweep/batch10-ruling-a.md` A2). The determinism test
 has one command-buffering system, and the first wave has none, so nothing checks the property that
@@ -1763,6 +1767,9 @@ or spawn entities. A job system whose finish order differs from schedule order (
 barrier that releases the later system first) must give the deterministic mode's snapshot and
 change ticks. Reverting the sort in `execute` must fail it. The spawn case asserts whichever rule
 the amendment above chooses; the resource-writing case stays as filed.
+- Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`, option (a)): spawns move to a `SpawnCommands` parameter that declares a write to a private allocator marker, so the ids are the same in every mode; ECS-32 lands first in the same PR.
+
+**Built (review).** `SpawnCommands` (`src/system.rs`) holds `spawn` and `spawn_with` and declares `write_resource::<EntityAllocator>()`, a crate-private marker; `Commands` keeps `insert`, `remove`, `despawn` and `push` and declares nothing (a `compile_fail` doctest shows `Commands::spawn` is gone). `execute`, `run_wave`, `apply_sync`, `invoke`, `flush_deferred` and the run-condition check restore every taken body on unwind. A panicking run's own buffer is dropped (`SystemParam::discard`; an `add_system*` system's deferred changes are truncated); the systems that finished keep theirs, which are moved out of the system's state (`SystemParam::take_buffered`) and apply in schedule order at the start of the next sync point, ahead of the next run's and safe from a panic in it; a sync item that panics part-way drops the rest of itself, and the items after it stay pending, behind what a panicking flush at that sync point left (PR #706 re-review, R1 and R2). After the PR #706 review (B1), `pack` also keeps every system that takes the whole world after every earlier system. Tests (`tests/spawn_order.rs`, on a Shuffle job system with a probed seed that starts the later job first): T1 spawning systems take ids in schedule order (the snapshot is asserted first); T2 `Commands` alone does not serialize; T3 a later reserver never runs in an earlier wave; T4 a wave's commands apply in schedule order (same wave and across waves); T6 a caught panic leaves no no-op system and pins what applies (the panicking run's command never does; Deterministic 10,101, Parallel 10,202), and a panicking run condition is kept; T7 two `add_system*` spawners with disjoint names keep schedule order and ids. After the re-review: kept commands apply before the next run's (`[a1, l1, a2, l2, c2]`), survive the system panicking again, and a panicking flush keeps what follows in order; all three fail on f925887's code (logged). T5 (`euc_verify/tests/determinism.rs`) runs the two spawners on a Shuffle seed 1 job system, so it can fail; VER-30 is filed for the checker, which gives no ECS world a job system. Mutations (`ci-logs/p4m/ecs26-mutations.log`): no allocator write fails T1 (the ids differ), T3 and T5 (diverged at tick 3); no sort fails T1 and T4; the old `pack` fails T3, T7 and two of `waves.rs`'s three tests; T7 fails against the 2bd1bca `pack`.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (parallel execution).
 
@@ -1859,11 +1866,13 @@ when all of them decode.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` S5, `reviews/p4m-b5-pr695-review-b.md` N2). `World::pack` (`euc_ecs/src/lib.rs`) puts each system, in topological order, into the first wave whose members it does not conflict with, and never checks the waves after it. A system can land in a wave before its ordering predecessors, and before a system it conflicts with. With A writing `x`, B reading `x` and writing `y`, and C reading `y`, `ExecutorMode::Parallel` runs A, C, B while `Deterministic` runs A, B, C, against the spec's "the two modes leave the same world". Every anchor in the engine has the same exposure (ANIM-21's `anim.evaluate` after `physics.sync_out` among them). Latent: no engine world runs `Parallel` outside tests and benches. Place each system no earlier than one past the latest wave holding one of its predecessors or a system it conflicts with. A person may promote this if P4 games are meant to run `Parallel`.
 
 **Tests.** The A/B/C case; an `add_system_after` pair with disjoint access; `Parallel` equal to `Deterministic` over the headless fixture, and ANIM-21's `animation_runs_after_physics_sync_out` under both executors.
+
+**Built (review).** `World::pack` in Parallel mode places each system at one past the latest wave holding one of its ordering predecessors (`order_edges`) or an earlier system in `order` it conflicts with. Tests: `tests/waves.rs` (the A/B/C case gives `[[a],[b],[c]]` and both modes agree; a system added after another runs in a later wave; an unconstrained system keeps its parallelism), the headless fixture already compares the two modes, and `euc_gameplay/tests/animation.rs` checks `animation_runs_after_physics_sync_out` under both executors.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
 

@@ -32,6 +32,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::digest::hex_encode;
 pub use crate::elf::{elf_info, elf_machine, ElfInfo, Linkage};
+use euc_anticheat::integrity::{BuildManifest, ACCEPTED_MANIFESTS_DIR, ACCEPTED_MANIFESTS_ENV};
+
 use crate::{Arch, BuildId, Digest, PackageError};
 
 /// The user and group the server runs as: distroless's `nonroot`, never 0.
@@ -58,11 +60,33 @@ pub struct LinkedCrate {
     pub side: String,
 }
 
-/// What the image proves about its build: editor and tools code is off.
+/// What the image proves about its build: editor and tools code is off, and so is every
+/// test-only feature ([`is_test_only_feature`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureProof {
     pub editor: bool,
     pub tools: bool,
+    /// Whether any test-only feature is on (PKG-18).
+    pub test_only: bool,
+}
+
+/// Features that exist only for tests, refused on any crate of a server image (PKG-18): every
+/// feature whose name starts with [`TEST_FEATURE_PREFIX`], and the ECS determinism fixtures. A
+/// `cargo build --all-targets` unifies dev-dependency features into the binary, so a server
+/// built beside tests would carry them: the `test-faults` switches that turn PHYS-21, PHYS-22
+/// and ACHT-12's credit rule off, the `test-net` seams of the platform, transport and netcode,
+/// the `test-hooks` tap that records each UDP session's key, the platform's `test-crash-gate`
+/// and the renderer's `test-scene`. `xtask check-test-hooks` applies the same rule to the
+/// session hosts, which no server image holds.
+pub const TEST_FEATURE_PREFIX: &str = "test-";
+
+/// Test-only features whose names do not start with [`TEST_FEATURE_PREFIX`].
+pub const TEST_ONLY_FIXTURES: [&str; 2] = ["determinism-fixture", "cross-build-fixture"];
+
+/// Whether `feature` (a name, or `crate/name`) exists only for tests.
+pub fn is_test_only_feature(feature: &str) -> bool {
+    let name = feature.rsplit('/').next().unwrap_or(feature);
+    name.starts_with(TEST_FEATURE_PREFIX) || TEST_ONLY_FIXTURES.contains(&name)
 }
 
 /// The base image a dynamically linked server is assembled onto, from
@@ -123,6 +147,19 @@ pub struct ServerImage {
     pub base: Option<BaseImage>,
     /// True when `base` is set: this layout is not runnable until it is assembled onto it.
     pub needs_base: bool,
+    /// The ids (`manifest_digest`) of the client builds the server accepts, sorted: one per
+    /// client platform package, two of each during a client patch (PKG-13). Matchmaking sends a
+    /// client to a server whose set holds its build.
+    #[serde(default)]
+    pub accepted_manifests: Vec<String>,
+    /// True when a loose, unsigned manifest was accepted (`--accepted-unsigned`, development
+    /// only).
+    #[serde(default)]
+    pub accepted_unsigned: bool,
+    /// True when a client package signed with a dev key was accepted (`--dev`): a playtest
+    /// build, which a production image should not trust.
+    #[serde(default)]
+    pub accepted_dev: bool,
 }
 
 /// Everything a server image is made from.
@@ -142,6 +179,14 @@ pub struct ServerImageInput<'a> {
     /// The build's resolved features, as `crate/feature`.
     pub features: &'a [String],
     pub base: Option<BaseImage>,
+    /// The client builds the server accepts (PKG-13), from `integrity::accepted_from_package`
+    /// or, for development, `integrity::accepted_unsigned`. Placed at
+    /// `/server/integrity/<id>.ron`, which the image's `EUC_ACCEPTED_MANIFESTS` names.
+    pub accepted: &'a [BuildManifest],
+    /// True when any of `accepted` came from a loose, unsigned file.
+    pub accepted_unsigned: bool,
+    /// True when any of `accepted` came from a package signed with a dev key.
+    pub accepted_dev: bool,
 }
 
 /// A built image: each file of the layout by its path under the output folder, and the
@@ -199,8 +244,9 @@ impl ServerImageLayout {
     }
 }
 
-/// Proves the build carries no editor or tools code: no `client` or `tool` crate and no
-/// `editor` or `tools` feature.
+/// Proves the build carries no editor, tools or test code: no `client` or `tool` crate, no
+/// `editor` or `tools` feature and no test-only feature ([`is_test_only_feature`]), each named
+/// by its crate.
 pub fn prove_features(
     crates: &[LinkedCrate],
     features: &[String],
@@ -230,9 +276,21 @@ pub fn prove_features(
             on.join(", ")
         )));
     }
+    let test_only: Vec<&str> = features
+        .iter()
+        .map(String::as_str)
+        .filter(|f| is_test_only_feature(f))
+        .collect();
+    if !test_only.is_empty() {
+        return Err(PackageError::Invalid(format!(
+            "a server image is built with no test-only feature, but this build turns on {}",
+            test_only.join(", ")
+        )));
+    }
     Ok(FeatureProof {
         editor: false,
         tools: false,
+        test_only: false,
     })
 }
 
@@ -288,15 +346,32 @@ pub fn build_server_image(input: &ServerImageInput<'_>) -> Result<ServerImageLay
     }
     check_binary(input.binary, input.arch, input.base.is_some())?;
     let entry = format!("/{SERVER_DIR}/{name}");
-    let layer = tar(&[
+    let accepted = accepted_files(input.accepted)?;
+    let accepted_dir = ACCEPTED_MANIFESTS_DIR.trim_start_matches('/');
+    let notices_path = format!("{SERVER_DIR}/NOTICES.txt");
+    let binary_path = format!("{SERVER_DIR}/{name}");
+    let mut entries = vec![
         TarEntry::Dir(SERVER_DIR),
-        TarEntry::File(
-            &format!("{SERVER_DIR}/NOTICES.txt"),
-            0o444,
-            input.notices.as_bytes(),
-        ),
-        TarEntry::File(&format!("{SERVER_DIR}/{name}"), 0o555, input.binary),
-    ]);
+        TarEntry::File(&notices_path, 0o444, input.notices.as_bytes()),
+        TarEntry::File(&binary_path, 0o555, input.binary),
+    ];
+    if !accepted.is_empty() {
+        entries.push(TarEntry::Dir(accepted_dir));
+        for (path, text) in &accepted {
+            entries.push(TarEntry::File(path, 0o444, text.as_bytes()));
+        }
+    }
+    let layer = tar(&entries);
+    let ids: Vec<String> = accepted
+        .iter()
+        .map(|(path, _)| {
+            path.rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(".ron")
+                .to_string()
+        })
+        .collect();
     let layer_id = sha256(&layer);
     let arch = match input.arch {
         Arch::X86_64 => "amd64",
@@ -304,15 +379,25 @@ pub fn build_server_image(input: &ServerImageInput<'_>) -> Result<ServerImageLay
     };
     let port = input.health_port;
     let labels = json!({
+        "org.eucalyptus.accepted-manifests": ids.join(","),
+        "org.eucalyptus.accepted-dev": input.accepted_dev.to_string(),
+        "org.eucalyptus.accepted-unsigned": input.accepted_unsigned.to_string(),
         "org.eucalyptus.build-id": input.build_id.to_hex(),
         "org.eucalyptus.editor": "false",
         "org.eucalyptus.health-port": port.to_string(),
+        "org.eucalyptus.test-only": "false",
         "org.eucalyptus.tools": "false",
     });
+    let env: Vec<String> = if accepted.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!("{ACCEPTED_MANIFESTS_ENV}={ACCEPTED_MANIFESTS_DIR}")]
+    };
     let config = canonical(&json!({
         "architecture": arch,
         "os": "linux",
         "config": {
+            "Env": env,
             "User": SERVER_USER,
             "Entrypoint": [entry],
             "Cmd": [],
@@ -370,6 +455,9 @@ pub fn build_server_image(input: &ServerImageInput<'_>) -> Result<ServerImageLay
         entrypoint: vec![entry],
         needs_base: input.base.is_some(),
         base: input.base.clone(),
+        accepted_manifests: ids,
+        accepted_unsigned: input.accepted_unsigned,
+        accepted_dev: input.accepted_dev,
     };
     let descriptor =
         serde_json::to_value(&image).map_err(|err| PackageError::format(DESCRIPTOR_FILE, err))?;
@@ -385,6 +473,31 @@ pub fn build_server_image(input: &ServerImageInput<'_>) -> Result<ServerImageLay
     files.insert(blob(&manifest_id), manifest.into_bytes());
     files.insert(DESCRIPTOR_FILE.into(), canonical(&descriptor).into_bytes());
     Ok(ServerImageLayout { files, image })
+}
+
+/// Each accepted manifest's path in the layer and its text, sorted by path; refuses one that
+/// does not check and two with the same id.
+fn accepted_files(accepted: &[BuildManifest]) -> Result<Vec<(String, String)>, PackageError> {
+    let mut out: Vec<(String, String)> = Vec::with_capacity(accepted.len());
+    for manifest in accepted {
+        let text = crate::integrity::integrity_text(manifest)?;
+        manifest
+            .check()
+            .map_err(|err| PackageError::Invalid(format!("an accepted manifest: {err}")))?;
+        let path = crate::integrity::accepted_path(manifest)
+            .to_str()
+            .map(|path| path.replace('\\', "/"))
+            .ok_or_else(|| PackageError::Invalid("an accepted manifest's path".into()))?;
+        out.push((path, text));
+    }
+    out.sort();
+    if let Some(pair) = out.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        return Err(PackageError::Invalid(format!(
+            "the same client build is accepted twice: {}",
+            pair[0].0
+        )));
+    }
+    Ok(out)
 }
 
 /// The workspace crates a build of `package` for `triple` with `features` links, with their

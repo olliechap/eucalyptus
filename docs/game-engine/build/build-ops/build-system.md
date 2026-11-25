@@ -822,6 +822,18 @@ command and step list. Print `ci ok (pipeline <id>)` when the pipeline is not th
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (ci).
 
+### BUILD-28 A client crate never depends on a server crate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | — | todo |
+
+**Goal.** Filed by the PKG-13 addendum of the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`). `sides.rs` refuses a `shared` or `server` crate that depends on a `client` crate, but nothing refuses a `client` crate that depends on a `server` crate, so `server` does not yet mean "never in a client". `euc_anticheat_server` is the first `server` crate. Refuse a normal dependency from a `client` crate on a `server` crate, naming both.
+
+**Tests.** A fixture `client` crate depending on a `server` crate fails `check-deps`; a dev-dependency does not; the real tree passes.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (crate sides).
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.

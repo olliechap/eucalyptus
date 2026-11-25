@@ -16,8 +16,8 @@ pub use ci::{
     StepStatus, DEBUG_SENSITIVE_CRATES, DEBUG_VARS, NIGHTLY, PRE_MERGE, REPORT_PATH,
 };
 pub use profile::{
-    BuildHost, BuildProfile, BuildSettings, CargoPlan, DebugInfo, Lto, OptLevel, ProfileSide,
-    DEV_ONLY_FEATURES, PROFILES,
+    BuildHost, BuildPaths, BuildProfile, BuildSettings, CargoPlan, DebugInfo, Lto, OptLevel,
+    ProfileSide, DEV_ONLY_FEATURES, PROFILES,
 };
 
 pub fn required_checks() -> &'static [&'static str] {

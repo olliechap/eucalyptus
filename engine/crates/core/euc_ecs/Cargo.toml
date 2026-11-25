@@ -53,6 +53,11 @@ disallowed_types = "deny"
 name = "changed_alloc"
 harness = false
 
+# ECS-25: typed queries allocate nothing after warm-up; the count runs alone.
+[[test]]
+name = "query_alloc"
+harness = false
+
 [[test]]
 name = "removals_alloc"
 harness = false

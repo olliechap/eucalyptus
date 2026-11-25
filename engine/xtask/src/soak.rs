@@ -11,10 +11,11 @@
 //!   rebuilds that crate and the crates above it, not the engine below.
 //! - **`check-test-hooks`** reads the feature tree of the binaries that host sessions
 //!   (`eucalyptus-mcp`, `eucalyptus-session`, `net-soak`, `euc-verify`) as cargo resolves them
-//!   for a normal build on every target (`--target all`), and fails if `test-hooks` or
-//!   `test-faults` is on anywhere in it, `euc_platform`'s `test-crash-gate` is, or `test-net` is
-//!   on `euc_platform`, `euc_transport` or `euc_netcode` (#440 F3, L7, #465 F7, PLAT-02, NETC-44
-//!   H10), or `euc_ecs`'s determinism fixtures (`determinism-fixture`, `cross-build-fixture`) are,
+//!   for a normal build on every target (`--target all`), and fails if any test-only feature is
+//!   on anywhere in it: a feature named `test-*` (`test-hooks`, `test-faults`, `test-net`,
+//!   `test-crash-gate`, `test-scene`; #440 F3, L7, #465 F7, PLAT-02, NETC-44 H10) or `euc_ecs`'s
+//!   determinism fixtures (`determinism-fixture`, `cross-build-fixture`), the rule a server
+//!   image applies too (PKG-18),
 //!   or if `net-soak`'s tree turns `tools` on in the engine crates below it.
 
 use std::path::{Path, PathBuf};
@@ -79,29 +80,35 @@ fn parse_tree(text: &str) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// What is wrong with one host package's tree.
-/// The crates whose `test-net` seam no session host may turn on: the platform's test sockets,
-/// transport's forced buffers (TRAN-27) and netcode's forced too-old snap (NETC-44 H10).
-const TEST_NET_PACKAGES: &[&str] = &["euc_platform", "euc_transport", "euc_netcode"];
+/// Whether `feature` exists only for tests: a name starting with `test-`, or one of the ECS
+/// determinism fixtures (VER-01, VER-14). The same rule as `euc_package::server_image::
+/// is_test_only_feature`, which refuses them in a server image (PKG-18).
+fn is_test_only_feature(feature: &str) -> bool {
+    feature.starts_with(TEST_FEATURE_PREFIX) || TEST_ONLY_FIXTURES.contains(&feature)
+}
 
+/// The same two definitions as `euc_package::server_image`, word for word; a test pins them
+/// (PR #706 review, N1).
+const TEST_FEATURE_PREFIX: &str = "test-";
+const TEST_ONLY_FIXTURES: [&str; 2] = ["determinism-fixture", "cross-build-fixture"];
+
+/// Test-only features a crate's own `tools` feature turns on, so a tools host has them on
+/// purpose: the renderer's shared test scene backs its `render_*` agent surface (REND-08). A
+/// server image refuses them with `tools` itself.
+const TURNED_ON_BY_TOOLS: [(&str, &str); 1] = [("euc_renderer", "test-scene")];
+
+/// What is wrong with one host package's tree.
 fn problems(host: &str, tree: &[(String, Vec<String>)]) -> Vec<String> {
     let mut found = Vec::new();
     for (package, features) in tree {
-        for hook in ["test-hooks", "test-faults"] {
-            if features.iter().any(|f| f == hook) {
-                found.push(format!("{host}: {package} has {hook} in a normal build"));
-            }
-        }
-        for (hook, packages) in [
-            ("test-net", TEST_NET_PACKAGES),
-            ("test-crash-gate", &["euc_platform"][..]),
-            // The determinism step's fixtures (VER-01, VER-14).
-            ("determinism-fixture", &["euc_ecs"][..]),
-            ("cross-build-fixture", &["euc_ecs"][..]),
-        ] {
-            if packages.contains(&package.as_str()) && features.iter().any(|f| f == hook) {
-                found.push(format!("{host}: {package} has {hook} in a normal build"));
-            }
+        let tools = features.iter().any(|f| f == "tools");
+        let by_tools =
+            |feature: &str| tools && TURNED_ON_BY_TOOLS.contains(&(package.as_str(), feature));
+        for feature in features
+            .iter()
+            .filter(|f| is_test_only_feature(f) && !by_tools(f))
+        {
+            found.push(format!("{host}: {package} has {feature} in a normal build"));
         }
         if host == "euc_verify_bots"
             && NO_TOOLS_IN_NET_SOAK.contains(&package.as_str())
@@ -133,7 +140,7 @@ pub fn check_test_hooks(workspace: &Path) -> Result<(), String> {
     }
     if found.is_empty() {
         println!(
-            "no test-hooks, test-faults, test-net or test-crash-gate in a session host's build; no tools below net-soak"
+            "no test-only feature (test-*, the ECS fixtures) in a session host's build, but for what a crate's own tools turns on; no tools below net-soak"
         );
         Ok(())
     } else {
@@ -229,6 +236,25 @@ pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The rule is the server image's, character for character (PR #706 review, N1).
+    #[test]
+    fn the_rule_matches_the_server_images() {
+        let source = include_str!("../../crates/build-ops/euc_package/src/server_image.rs");
+        for line in [
+            format!("pub const TEST_FEATURE_PREFIX: &str = {TEST_FEATURE_PREFIX:?};"),
+            format!(
+                "pub const TEST_ONLY_FIXTURES: [&str; 2] = [{:?}, {:?}];",
+                TEST_ONLY_FIXTURES[0], TEST_ONLY_FIXTURES[1]
+            ),
+        ] {
+            assert!(
+                source.contains(&line),
+                "server_image.rs no longer has: {line}"
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -289,8 +315,8 @@ mod tests {
             problems("euc_verify", &gate),
             ["euc_verify: euc_platform has test-crash-gate in a normal build"]
         );
-        // VER-01, VER-14: the determinism step's fixtures never reach a session host; another
-        // crate's feature of the same name is not theirs.
+        // VER-01, VER-14: the determinism step's fixtures never reach a session host. PKG-18:
+        // the rule is by name on any crate, as the server image applies it.
         let fixtures = parse_tree(
             "euc_ecs v0.1.0 (/e)|cross-build-fixture,determinism-fixture,tools\neuc_other v0.1.0 (/o)|cross-build-fixture\n",
         );
@@ -299,6 +325,20 @@ mod tests {
             [
                 "euc_engine_mcp: euc_ecs has cross-build-fixture in a normal build",
                 "euc_engine_mcp: euc_ecs has determinism-fixture in a normal build",
+                "euc_engine_mcp: euc_other has cross-build-fixture in a normal build",
+            ]
+        );
+        // Any `test-*` feature, including the renderer's test scene and one added later.
+        let scene = parse_tree(
+            "euc_renderer v0.1.0 (/r)|test-scene
+euc_new v0.1.0 (/n)|test-seam
+",
+        );
+        assert_eq!(
+            problems("euc_verify", &scene),
+            [
+                "euc_verify: euc_new has test-seam in a normal build",
+                "euc_verify: euc_renderer has test-scene in a normal build",
             ]
         );
         let clean = parse_tree("euc_verify_scenes v0.1.0 (/y)|\neuc_anticheat v0.1.0 (/w)|tools\n");

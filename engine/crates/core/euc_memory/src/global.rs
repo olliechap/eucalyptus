@@ -468,13 +468,18 @@ impl Default for CountingAllocator {
 
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // The request counts towards `largest` before the system allocator answers, so a
+        // request refused on this machine (and granted on one with more memory) still shows in
+        // a test's bound (APIPE-33). A refusal moves nothing else.
+        self.largest
+            .fetch_max(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: `layout` is the caller's, passed on unchanged; `GlobalAlloc::alloc`'s contract
+        // (a non-zero size) is the caller's to keep, as it is for `System`.
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             self.allocations.fetch_add(1, Ordering::Relaxed);
             self.live_bytes
                 .fetch_add(layout.size() as u64, Ordering::Relaxed);
-            self.largest
-                .fetch_max(layout.size() as u64, Ordering::Relaxed);
         }
         ptr
     }
@@ -507,6 +512,26 @@ mod tests {
         assert_eq!(allocator.largest_allocation(), 32);
         allocator.reset_largest();
         assert_eq!(allocator.largest_allocation(), 0);
+    }
+
+    /// APIPE-33: a request the system refuses still raises `largest`, and only `largest`. The
+    /// size is near `isize::MAX`, which no host grants (overcommit included). Miri reports
+    /// such a request rather than refusing it, so it runs natively only.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_refused_request_still_raises_largest() {
+        let allocator = CountingAllocator::new();
+        let size = (isize::MAX as usize) & !7;
+        let layout = Layout::from_size_align(size, 8).unwrap();
+        let before = allocator.report();
+        // `black_box`, or an optimised build may assume the unused request succeeded.
+        let ptr = std::hint::black_box(unsafe { GlobalAlloc::alloc(&allocator, layout) });
+        if !ptr.is_null() {
+            unsafe { GlobalAlloc::dealloc(&allocator, ptr, layout) };
+            panic!("no host grants {size} bytes");
+        }
+        assert_eq!(allocator.largest_allocation(), size as u64);
+        assert_eq!(allocator.report(), before);
     }
     static ALLOCATOR: EucAllocator = EucAllocator::new();
 

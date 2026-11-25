@@ -143,6 +143,11 @@ impl AcceptedManifests {
     pub fn is_empty(&self) -> bool {
         self.by_id.is_empty()
     }
+
+    /// The accepted manifest ids, sorted.
+    pub fn ids(&self) -> Vec<BuildDigest> {
+        self.by_id.keys().copied().collect()
+    }
 }
 
 /// What the monitor found about one connection.

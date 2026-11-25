@@ -319,7 +319,9 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 - Typed queries (ECS-02): `QueryState<D, F>` over `Entity`, `&T`, `&mut T`, `Option` and tuples, with `With`, `Without`, `Added` and `Changed`, cached archetype matches, sparse components, `get` and `for_each_chunk`, all without `unsafe`. Columns keep added and changed ticks; `entities_with` is deprecated.
 - Function systems (ECS-03): `add_fn_system` takes functions whose `Query`, `Res`, `ResMut`, `Commands`, `EventReader`, `EventWriter` and `Local` parameters declare their access; the planner reads it, conflicting parameters are refused, and commands apply in system order at the sync point.
 - Parallel waves (ECS-04): `ExecutorMode::Parallel` with `set_job_system` runs a wave's function systems at once on kernel jobs, without `unsafe`; both modes give the same snapshot.
-- Entity reservation (ECS-06): `reserve_entity(&self)` and `Commands::spawn` reserve ids without a lock; they come alive at the sync point, and deterministic runs always get the same ids.
+- Entity reservation (ECS-06): `reserve_entity(&self)` and `SpawnCommands::spawn` (`Commands::spawn` until ECS-26) reserve ids without a lock; they come alive at the sync point, and deterministic runs always get the same ids.
+- Typed queries allocate nothing after warm-up, sparse writes included; `get_mut` on a sparse `&mut T` is O(1) (ECS-25, review).
+- Spawn order and waves (ECS-26, ECS-32, review): spawns go through `SpawnCommands`, which serializes spawning systems so every mode gives the same ids; waves never run a system before its predecessors or an earlier conflicting system; a caught panic leaves no no-op systems.
 - Reflected components (ECS-07): `register_reflect`, `get_value` and `set_value` by name; snapshots and the MCP `ecs_set`/`ecs_query` carry them.
 - Benchmarks (ECS-08): the budget table's `bench_*` rows as ignored perf-gate tests in `tests/bench.rs`, with the standard fixtures smoke-tested at 10,000 entities.
 - A headless world on a kernel `App` runs 10,000 fixed ticks with structural changes, and one seed always gives the same snapshot hash (`tests/headless.rs`).
@@ -415,6 +417,7 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - FBX through ufbx in a worker process; PNG, EXR, WAV decode with size limits.
 - JPEG, KTX2 (RGBA8, RGBA16F, BC5, BC7 levels kept as they are) and OBJ with `.mtl` materials (APIPE-02, done).
 - Mutation robustness runs for every importer with a 64 MiB single-allocation cap; fixed a glTF accessor panic and an oversized EXR allocation (APIPE-03, done).
+- The robustness bound counts requests the system refuses, and the nightly run keeps overflow checks on (APIPE-33, review).
 - meshoptimizer, `MSH2` mesh cook, mips, BC7 (mode 6) and BC5, RGBA16F for HDR, quantised animation clips.
 - Local DDC with hash checks and LRU eviction; parallel `Cooker` for `editor`, `pc-client`, `pc-server`; budget rules; release cook refuses unapproved content; hot reload; `eucalyptus-cook`.
 - `Content` loads cooked `content.mpak` or loose `content/` with the same calls.
@@ -781,6 +784,7 @@ Roadmap: P1 S simple glow · P2 **v1** TAA, tonemap · P3 ↑ competitive mode �
 - **P2–P3 (v1):** TAA thin features and disocclusion at native resolution (POST-14); accessibility filters and the flash limiter.
 - **P3:** competitive profile rules; DRS and latency overlays.
 - Dynamic resolution without reallocation: render-size targets allocated at the largest scale DRS may pick and drawn in a rectangle of them, fog, cluster and cloud grids over the allocation, and every render-size history (lighting, the HZB, fog, clouds, TAA before a spatial upscaler) read through last frame's rectangle; a sweep through every step allocates nothing (POST-18, review).
+- Number `r.post.*` settings clamp to the ranges in `post-upscaling.settings.ron`, built in; DRS's target starts at 4 ms and its scales at 0.5, as the file says (POST-21, review).
 - **P4 (v2):** a wide-gamut display transform, the UI on an HDR10 target.
 - **P5:** in-house ML upscaler, temporal FSR (POST-19) and vendor upscaler plugins after a licence decision (POST-20).
 - **P7 (v3):** frame interpolation, perceptual DRS.
@@ -1253,11 +1257,12 @@ Roadmap: P1–P2 — · P3 **v1** server validation · P4 ↑ · P5 ↑ · P6 v2
 - Movement and fire-rate validators (ACHT-02, done): `MovementValidator` bounds each axis's speed gained above the pawn's envelope (both modes' at a mode change, plus step and snap allowances on the ground) and lets carried momentum only fall, skipping outside moves netcode's `ServerMotion` stamps; `FireRateValidator` reports a server shot that overdrew its weapon's shared `FireBucket`; `UnmatchedClaimValidator` reports a client whose claims too often match no server shot. All `Review` at most, never `Restrict`, while the pawn or shot is the server's own, with `anticheat.*` counters for the game team. The record is pinned around the step and the respawns, and an owned networked pawn's respawn now sticks (its mirrors follow it).
 - Visibility policy (ACHT-03, review): `VisibilityPolicy` and `install_visibility` keep a pawn or projectile a client could see (five rays from the eye, its sides and the top of its reach), hear (a hearing floor, `GameplayLoudness` radii, shots) or saw within the hold, and drop the rest; the margins come from the connection's lag-compensation ceiling and the pawns' envelopes, the view follows a third-person camera, and no view, frame, physics or ray budget fails open. Over real replication on `good_wifi` and `cross_continent`, a hidden target is held 133 to 300 ms on the client, and relevant on the server 233 to 400 ms, before it first comes into the predicted eye's sight; a projectile behind a wall never reaches the client.
 
-- Integrity on the wire and the server loop (ACHT-10, review): the `anticheat` channel (`Attest`, `Heartbeat`, `Policy`, `Notice`), `AntiCheatServerPlugin` owning the `AntiCheatServer` and the `IntegrityMonitor` (validators at `Tick`, events filed through one rate limit and case book, a coarse `Notice` and then `Kicked`), the client's `IntegrityClientPlugin` (hash on a background job, the server's heartbeat interval), a `tools`-only rule that a paused PIE session is not kicked, transport's flood and malformed counts as `Info`-only evidence, and 20 `anticheat.*` settings live. Seats are never judged for integrity. Accepted manifests are supplied by hand until PKG-13.
+- Accepted manifests at launch (PKG-13, review): the new server crate `euc_anticheat_server` reads the server image's accepted set at start and fails closed when integrity is required and the folder is unset, relative, missing, empty or holds a bad file.
+- Integrity on the wire and the server loop (ACHT-10, review): the `anticheat` channel (`Attest`, `Heartbeat`, `Policy`, `Notice`), `AntiCheatServerPlugin` owning the `AntiCheatServer` and the `IntegrityMonitor` (validators at `Tick`, events filed through one rate limit and case book, a coarse `Notice` and then `Kicked`), the client's `IntegrityClientPlugin` (hash on a background job, the server's heartbeat interval), a `tools`-only rule that a paused PIE session is not kicked, transport's flood and malformed counts as `Info`-only evidence, and 20 `anticheat.*` settings live. Seats are never judged for integrity. Accepted manifests come from the server image (PKG-13).
 - Line-of-sight sampler (ACHT-05, done): `LosSampler` re-traces sampled confirmed hitscan hits from netcode's `HitTrace` in `RewindBuffer::view_at` at the view the verdict used, with the weapon's bullet layers and the shooter and target left out, and reports a blocked line at `Review` only; defence in depth behind NETC-07's cover rule, not an aimbot detector; projectiles are not checked.
 
 **To do**
-- **P3 (v1):** line-of-sight checks for penetrating weapons and swing claims; packaging writing `integrity.ron` and the server image carrying the accepted manifests (PKG-13).
+- **P3 (v1):** line-of-sight checks for penetrating weapons and swing claims.
 - **P6 (v2):** detection model, review cases, required manifests, enforcement.
 - **P7 (v3):** the same inside the 6 ms tick across shards.
 
@@ -1398,6 +1403,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 - a peer edge across two layers is refused by the layer map and the layer check alike (BUILD-25, review).
 - `xtask check-deps`' content check refuses game content by its shapes, with no titles: a non-`euc_` crate under `engine/crates`, game folders and `game.ron`, content `engine/content/manifest.ron` does not list with its origin, and binary assets outside the content folders that `engine/asset-allowlist.ron` does not allow (BUILD-26, review).
 - `xtask ci` tests the debug-sensitive crates with the profiles' own debug info in a target directory it deletes afterwards, and its report names the main run's debug setting (BUILD-20, review).
+- Shipping profiles remap the build machine's home, rustup, Cargo, workspace and target folders for rustc (`--remap-path-prefix`) and C build scripts (`-ffile-prefix-map`) (PKG-15, review).
 
 **To do**
 - **P1 debt:** the layer map checked against `cargo metadata`; the editor, console and cook-worker profiles; the build-time baseline; the schema, cvar and bindgen tools the codegen driver runs; advisories and `cargo-vet`; forge hook; agent surface.
@@ -1422,6 +1428,9 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 - `euc-package package --target linux-server`: the dedicated server's OCI image layout and `images/server.json` with blake3 and sha256 digests, user 65532, the binary as entrypoint, the UDP port, a feature proof from the build's closure, and a static binary required unless `package.server_base_image` names a base (PKG-03, done).
 - Playtest archives with cooked content were built by `playtest.yml`, run by hand; the workflow moved out with the games.
 - A link to a folder inside a packed folder is refused by name, and notices read a dependency's licence file only from its own folder (PKG-22, review).
+- A server image refuses every `test-*` feature and the ECS fixtures on any crate, by name, and its feature proof records `test_only: false`; `xtask check-test-hooks` uses the same rule (PKG-18, review).
+- A shipping executable holding the build machine's home, rustup, Cargo or workspace folder, or any Cargo source folder, is refused at pack time, naming it (PKG-15, review).
+- Each client package carries its anti-cheat build manifest (`integrity.ron`, modules by content); a server image accepts a client only from a verified, signed package, places it at `/server/integrity`, names that folder in `EUC_ACCEPTED_MANIFESTS` and lists the ids in its labels and `server.json` (PKG-13, review).
 
 **To do**
 - **P2:** the first-launch hitch gate on the reference GPU; a warm-up that lasts past the first launch (needs RHI's on-disk cache); signature check during warm-up; loading-screen progress; Epic adapter.

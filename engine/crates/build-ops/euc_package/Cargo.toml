@@ -24,6 +24,10 @@ required-features = ["tools"]
 name = "server_image"
 required-features = ["tools"]
 
+[[test]]
+name = "integrity"
+required-features = ["tools"]
+
 # Crashes a copy of itself and reads the crash by name from a symbol store (TELE-06).
 [[test]]
 name = "symbols"
@@ -41,6 +45,7 @@ default = ["tools"]
 # only verify an install and run the PSO warm-up build without it.
 tools = [
     "dep:euc_agent_surface",
+    "dep:euc_anticheat",
     "dep:euc_compress",
     "dep:euc_diagnostics",
     "dep:euc_platform",
@@ -61,6 +66,9 @@ prewarm = ["dep:euc_materials", "dep:euc_platform", "dep:euc_rhi"]
 [dependencies]
 blake3 = { workspace = true }
 euc_agent_surface = { workspace = true, optional = true }
+# The client's anti-cheat build manifest (`integrity.ron`) and the server image's accepted set
+# (PKG-13): the manifest type and the names packaging and the server share. Tools only.
+euc_anticheat = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true }
 # The symbol store (TELE-06): the table format and lookup are diagnostics', a stored table is
 # one zstd frame, and the build-id note parser is the one the crash hook reads its image with.
@@ -85,6 +93,11 @@ thiserror = { workspace = true }
 zip = { workspace = true, optional = true }
 
 [dev-dependencies]
+# PKG-13: a packed client attests against its server image's set, which the server's launch
+# reads.
+euc_anticheat_integrity = { workspace = true }
+euc_anticheat_server = { workspace = true }
+serde_json = { workspace = true }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 euc_asset_db = { workspace = true }

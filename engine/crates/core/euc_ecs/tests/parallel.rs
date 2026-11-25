@@ -10,7 +10,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use euc_ecs::{
-    Commands, Component, Entity, ExecutorMode, Query, Res, ResMut, Resource, World, WorldDesc,
+    Commands, Component, Entity, ExecutorMode, Query, Res, ResMut, Resource, SpawnCommands, World,
+    WorldDesc,
 };
 use euc_kernel::JobSystem;
 use euc_math::{Rng, StreamId};
@@ -278,7 +279,7 @@ impl Component for Born {}
 struct Spawned(Vec<Entity>);
 impl Resource for Spawned {}
 
-fn breed(mut commands: Commands, mut spawned: ResMut<Spawned>) {
+fn breed(mut commands: SpawnCommands, mut spawned: ResMut<Spawned>) {
     for n in 0..3 {
         let entity = commands.spawn();
         commands.insert(entity, Born(n));
@@ -286,7 +287,7 @@ fn breed(mut commands: Commands, mut spawned: ResMut<Spawned>) {
     }
 }
 
-fn breed_more(mut commands: Commands, parents: Query<&Born>) {
+fn breed_more(mut commands: SpawnCommands, parents: Query<&Born>) {
     let count = parents.iter().count() as u32;
     commands.spawn_with(move |world, entity| world.insert(entity, Born(100 + count)).unwrap());
 }

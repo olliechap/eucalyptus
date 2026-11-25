@@ -16,6 +16,9 @@ ships = false
 # a dev server (`tools` is its `accept_dev`) and the integrity plugin on every client.
 euc_anticheat = { workspace = true, features = ["tools"] }
 euc_anticheat_integrity = { workspace = true }
+# The soak server reads its accepted manifests the way a dedicated server launches (PKG-13);
+# `tools` lets its dev policy launch without any.
+euc_anticheat_server = { workspace = true, features = ["tools"] }
 euc_ecs = { workspace = true }
 euc_gameplay = { workspace = true }
 euc_gameplay_net = { workspace = true, features = ["tools"] }

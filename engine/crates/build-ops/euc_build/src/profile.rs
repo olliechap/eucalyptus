@@ -9,7 +9,7 @@
 //! [`BuildProfile::check_closure`].
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use euc_reflect::settings::{SettingValue, Values};
 use serde::{Deserialize, Serialize};
@@ -132,7 +132,7 @@ impl BuildSettings {
 }
 
 /// Where the build runs, for the parts of a plan that depend on it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildHost {
     /// Shared CI (the `CI` variable is set).
     pub ci: bool,
@@ -140,6 +140,66 @@ pub struct BuildHost {
     pub cores: u16,
     /// `sccache` is on `PATH`.
     pub sccache_installed: bool,
+    /// The build machine's own folders, which a shipping build remaps (PKG-15).
+    pub paths: BuildPaths,
+}
+
+/// The build machine's folders that would otherwise end up in a binary's panic and
+/// `#[track_caller]` locations, and in the `__FILE__` of C code built by build scripts
+/// (libopus, SDL3, zstd, ring): `strip` removes neither, and on a person's machine the home
+/// folder often holds their user name (PKG-15). A shipping plan remaps each one to a fixed
+/// name: `--remap-path-prefix` for rustc (Cargo's `trim-paths` is not stable on the pinned
+/// toolchain) and `-ffile-prefix-map` in `CFLAGS` and `CXXFLAGS`, which `cc` and `cmake` build
+/// scripts read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BuildPaths {
+    /// `HOME` (`USERPROFILE` on Windows), remapped to `/home`.
+    pub home: Option<PathBuf>,
+    /// `RUSTUP_HOME`, remapped to `/rustup`.
+    pub rustup_home: Option<PathBuf>,
+    /// `CARGO_HOME` (registry and git sources), remapped to `/cargo`.
+    pub cargo_home: Option<PathBuf>,
+    /// The workspace being built, remapped to `/build`.
+    pub workspace: Option<PathBuf>,
+    /// Cargo's target folder (build scripts' `OUT_DIR`s), remapped to `/target`.
+    pub target_dir: Option<PathBuf>,
+}
+
+impl BuildPaths {
+    /// The `--remap-path-prefix` flags, least specific first: rustc applies the last mapping
+    /// that matches, so a workspace or Cargo home inside the home folder keeps its own name.
+    /// A folder that is the file system root, or empty, is left alone.
+    pub fn remap_flags(&self) -> Vec<String> {
+        self.mappings()
+            .map(|(from, to)| format!("--remap-path-prefix={from}={to}"))
+            .collect()
+    }
+
+    /// The same mappings for C and C++ compilers, `-ffile-prefix-map=<from>=<to>` (GCC and
+    /// Clang; it covers `__FILE__` and debug info).
+    pub fn c_flags(&self) -> Vec<String> {
+        self.mappings()
+            .map(|(from, to)| format!("-ffile-prefix-map={from}={to}"))
+            .collect()
+    }
+
+    /// Each folder and its fixed name, least specific first.
+    fn mappings(&self) -> impl Iterator<Item = (&str, &'static str)> {
+        [
+            (&self.home, "/home"),
+            (&self.rustup_home, "/rustup"),
+            (&self.cargo_home, "/cargo"),
+            (&self.workspace, "/build"),
+            (&self.target_dir, "/target"),
+        ]
+        .into_iter()
+        .filter_map(|(path, to)| {
+            let path = path.as_ref()?;
+            path.parent()?;
+            let text = path.to_str()?.trim_end_matches(['/', '\\']);
+            (!text.is_empty()).then_some((text, to))
+        })
+    }
 }
 
 /// A Cargo invocation: its arguments and the environment it adds.
@@ -371,7 +431,35 @@ impl BuildProfile {
         if settings.sccache && host.sccache_installed {
             env.push(("RUSTC_WRAPPER".into(), "sccache".into()));
         }
-        if !self.rustflags.is_empty() {
+        let remap = if self.ships {
+            host.paths.remap_flags()
+        } else {
+            Vec::new()
+        };
+        if !remap.is_empty() {
+            // Encoded, so a folder with a space in its name stays one flag.
+            let flags: Vec<String> = self.rustflags.iter().cloned().chain(remap).collect();
+            env.push(("CARGO_ENCODED_RUSTFLAGS".into(), flags.join("\x1f")));
+            // GCC and Clang only: MSVC has no prefix map, and the packer's path check refuses
+            // a binary whose C code still names a folder.
+            let msvc = match &self.target {
+                Some(triple) => triple.ends_with("-msvc"),
+                None => cfg!(target_env = "msvc"),
+            };
+            if !msvc {
+                // Shell-quoted, read back by `cc` under `CC_SHELL_ESCAPED_FLAGS`.
+                let quoted: Vec<String> = host
+                    .paths
+                    .c_flags()
+                    .iter()
+                    .map(|flag| format!("'{}'", flag.replace('\'', "'\\''")))
+                    .collect();
+                let quoted = quoted.join(" ");
+                env.push(("CFLAGS".into(), quoted.clone()));
+                env.push(("CXXFLAGS".into(), quoted));
+                env.push(("CC_SHELL_ESCAPED_FLAGS".into(), "1".into()));
+            }
+        } else if !self.rustflags.is_empty() {
             env.push(("RUSTFLAGS".into(), self.rustflags.join(" ")));
         }
         CargoPlan { args, env }
@@ -484,6 +572,13 @@ mod tests {
         ci: false,
         cores: 12,
         sccache_installed: false,
+        paths: BuildPaths {
+            home: None,
+            rustup_home: None,
+            cargo_home: None,
+            workspace: None,
+            target_dir: None,
+        },
     };
 
     fn args(name: &str) -> String {
@@ -529,6 +624,7 @@ mod tests {
             ci: true,
             cores: 16,
             sccache_installed: true,
+            paths: BuildPaths::default(),
         };
         let plan = ship.plan(&["my_game".into()], &BuildSettings::default(), &ci);
         assert!(plan
@@ -613,6 +709,76 @@ mod tests {
             let arg = format!("profile.release.strip={strips}");
             assert!(plan.args.contains(&arg), "{triple}: {:?}", plan.args);
         }
+    }
+
+    /// PKG-15: a shipping build remaps the machine's folders, least specific first, so a
+    /// person's user name never reaches a binary; a dev build keeps its paths.
+    #[test]
+    fn a_shipping_build_remaps_the_build_machines_folders() {
+        let host = BuildHost {
+            paths: BuildPaths {
+                home: Some("/home/ana".into()),
+                rustup_home: Some("/home/ana/.rustup".into()),
+                cargo_home: Some("/home/ana/.cargo/".into()),
+                workspace: Some("/home/ana/my game".into()),
+                target_dir: Some("/scratch/target".into()),
+            },
+            ..LAPTOP
+        };
+        let plan = profile("client-ship").plan(&[], &BuildSettings::default(), &host);
+        let (key, flags) = plan
+            .env
+            .iter()
+            .find(|(key, _)| key == "CARGO_ENCODED_RUSTFLAGS")
+            .expect("a shipping plan remaps");
+        assert_eq!(key, "CARGO_ENCODED_RUSTFLAGS");
+        assert_eq!(
+            flags.split('\x1f').collect::<Vec<_>>(),
+            [
+                "--remap-path-prefix=/home/ana=/home",
+                "--remap-path-prefix=/home/ana/.rustup=/rustup",
+                "--remap-path-prefix=/home/ana/.cargo=/cargo",
+                "--remap-path-prefix=/home/ana/my game=/build",
+                "--remap-path-prefix=/scratch/target=/target",
+            ]
+        );
+        // C and C++ build scripts get the same mappings, quoted for `cc`.
+        let cflags = plan.env.iter().find(|(key, _)| key == "CFLAGS").unwrap();
+        assert!(cflags.1.starts_with("'-ffile-prefix-map=/home/ana=/home' "));
+        assert!(cflags
+            .1
+            .contains("'-ffile-prefix-map=/home/ana/my game=/build'"));
+        assert!(plan
+            .env
+            .contains(&("CC_SHELL_ESCAPED_FLAGS".into(), "1".into())));
+        assert!(plan.env.iter().any(|(key, _)| key == "CXXFLAGS"));
+        let mut windows = profile("client-ship");
+        windows.target = Some("x86_64-pc-windows-msvc".into());
+        let plan = windows.plan(&[], &BuildSettings::default(), &host);
+        assert!(
+            !plan.env.iter().any(|(key, _)| key == "CFLAGS"),
+            "MSVC has no prefix map"
+        );
+        assert!(!plan.env.iter().any(|(key, _)| key == "RUSTFLAGS"));
+        // A profile's own flags come first.
+        let mut flagged = profile("server-ship");
+        flagged.rustflags = vec!["-Ctarget-cpu=x86-64-v2".into()];
+        let plan = flagged.plan(&[], &BuildSettings::default(), &host);
+        let flags = &plan
+            .env
+            .iter()
+            .find(|(k, _)| k == "CARGO_ENCODED_RUSTFLAGS")
+            .unwrap()
+            .1;
+        assert!(flags.starts_with("-Ctarget-cpu=x86-64-v2\x1f--remap-path-prefix=/home/ana=/home"));
+        // A dev build is left alone, and so is a home that is the root.
+        let dev = profile("dev").plan(&[], &BuildSettings::default(), &host);
+        assert!(dev.env.is_empty(), "{:?}", dev.env);
+        let root = BuildPaths {
+            home: Some("/".into()),
+            ..BuildPaths::default()
+        };
+        assert!(root.remap_flags().is_empty());
     }
 
     /// TELE-06: a binary stripped by the linker has another build id and no table to publish.
