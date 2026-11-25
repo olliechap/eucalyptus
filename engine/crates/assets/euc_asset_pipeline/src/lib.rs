@@ -387,7 +387,14 @@ impl SourceLoader {
                 Ok(data)
             };
             if format == Some(AssetFormat::Obj) {
-                import_obj(path, &bytes, &mut read)?
+                // Each `.mtl` is read only up to what is left of the import's cap (APIPE-36), so
+                // `extra` stays within it too.
+                let mut read_mtl = |relative: &str, limit: usize| -> Result<Vec<u8>, AssetError> {
+                    let data = vfs.read_prefix(relative, limit as u64 + 1)?;
+                    extra.extend_from_slice(&data);
+                    Ok(data)
+                };
+                import_obj(path, &bytes, &mut read_mtl)?
             } else {
                 import_gltf_scene(path, &bytes, &mut read)?
             }

@@ -1673,7 +1673,7 @@ inputs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | APIPE-32 | todo |
+| P4m | XS | APIPE-32 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the review of PR #584 (`reviews/p4m-b1-pr584-review.md` S4). APIPE-32 bounds the total
 `.mtl` bytes one OBJ import reads, but each of the three `read` callbacks (`cook.rs`'s
@@ -1686,6 +1686,24 @@ each read stops at the limit, and keep `extra` within it.
 the three callbacks.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (OBJ import).
+
+**Built (review).** Batch 8. `import_obj` takes an `MtlRead` callback, `(path, limit)`, where
+`limit` is the bytes left under `MAX_OBJ_MTL_BYTES`; each callback reads at most `limit + 1`
+bytes and the import refuses anything past `limit`, so one huge `.mtl` is read only to the cap.
+The old "too large" warning for a single file is gone: the cap refuses it first.
+- `cook.rs` reads a prefix of the file (`read_prefix`: `File::take`).
+- `lib.rs`'s `load_mesh` reads with `Vfs::read_prefix`, a new `euc_io` call; `extra`, which it
+  hashes, gets only those bytes, so it stays within the cap.
+- `content.rs` sends a path request with a length (`fetch_path_prefix`). In `euc_io`,
+  `DirMount::read_stored` now reads only a path range's bytes from a loose file (it read the
+  file whole and cut it); packages already read only a range's blocks.
+
+Tests: `obj_import` `one_mtl_over_the_cap_is_refused_and_each_read_is_bounded` (each read is
+told what is left; a file of exactly the cap is read, one byte more refused), and for each
+callback's read a 64 GiB sparse `.mtl` read with a 4 KiB bound returns 4,097 bytes:
+`cook::a_cook_prefix_read_reads_only_its_bound`,
+`content::tests::a_bounded_path_fetch_reads_only_its_bound` and `euc_io`'s
+`a_loose_prefix_reads_only_its_bound` (with a range and the missing and escaping paths).
 
 ## Module rules for implementers
 

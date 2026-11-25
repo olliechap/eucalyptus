@@ -1447,15 +1447,22 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                 resolve_fbx_textures(&job.path, &mut scene);
                 scene
             } else {
-                let mut read = |rel: &str| -> Result<Vec<u8>, AssetError> {
-                    let bytes = std::fs::read(ctx.content_root.join(rel))
-                        .map_err(|e| AssetError::Gltf(format!("{rel}: {e}")))?;
-                    read_files.push((rel.to_string(), ContentHash::of(&bytes)));
-                    Ok(bytes)
-                };
                 if job.importer.name == "obj" {
-                    crate::import_obj(&job.path, &job.bytes, &mut read)?
+                    // Each `.mtl` is read only up to what is left of the import's cap (APIPE-36).
+                    let mut read_mtl = |rel: &str, limit: usize| -> Result<Vec<u8>, AssetError> {
+                        let bytes = read_prefix(&ctx.content_root.join(rel), limit as u64 + 1)
+                            .map_err(|e| AssetError::Gltf(format!("{rel}: {e}")))?;
+                        read_files.push((rel.to_string(), ContentHash::of(&bytes)));
+                        Ok(bytes)
+                    };
+                    crate::import_obj(&job.path, &job.bytes, &mut read_mtl)?
                 } else {
+                    let mut read = |rel: &str| -> Result<Vec<u8>, AssetError> {
+                        let bytes = std::fs::read(ctx.content_root.join(rel))
+                            .map_err(|e| AssetError::Gltf(format!("{rel}: {e}")))?;
+                        read_files.push((rel.to_string(), ContentHash::of(&bytes)));
+                        Ok(bytes)
+                    };
                     gltf_import::import_gltf_scene(&job.path, &job.bytes, &mut read)?
                 }
             };
@@ -2503,4 +2510,33 @@ pub fn texture_preview(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), AssetError> 
     let cooked = crate::texture::CookedTexture::decode(bytes)?;
     let rgba = cooked.level_rgba8(0)?;
     Ok((cooked.width, cooked.height, rgba))
+}
+
+/// At most `max` bytes from the start of the file at `path`: a bounded read of a huge file reads
+/// only its bound (APIPE-36).
+#[cfg(feature = "mesh")]
+fn read_prefix(path: &std::path::Path, max: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(max)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// APIPE-36: the cook's `.mtl` read stops at its bound. The file is 64 GiB and sparse, so reading
+/// it whole would not finish.
+#[cfg(all(test, feature = "mesh"))]
+#[test]
+fn a_cook_prefix_read_reads_only_its_bound() {
+    let dir = std::env::temp_dir().join(format!("euc-cook-prefix-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("huge.mtl");
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(64 << 30)
+        .unwrap();
+    assert_eq!(read_prefix(&path, 4097).unwrap().len(), 4097);
+    let _ = std::fs::remove_dir_all(&dir);
 }

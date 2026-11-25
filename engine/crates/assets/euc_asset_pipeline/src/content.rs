@@ -629,6 +629,28 @@ impl Content {
         Ok(self.request_path(path, category).wait(scope)?)
     }
 
+    /// At most `max` bytes from the start of `path`: a loose file is read only that far.
+    #[cfg(feature = "mesh")]
+    fn fetch_path_prefix(
+        &self,
+        path: &str,
+        max: u64,
+        category: StreamCategory,
+        scope: &LoadingScope,
+    ) -> Result<Vec<u8>, AssetError> {
+        let request = IoRequest {
+            source: euc_io::IoSource::Path {
+                path: path.to_string(),
+                offset: 0,
+                len: Some(max),
+            },
+            ..IoRequest::path(path, IoPriority::Critical)
+        }
+        .with_deadline(Deadline::Asap)
+        .with_category(category);
+        Ok(self.io.request(request).wait(scope)?)
+    }
+
     fn fetch_asset(
         &self,
         id: AssetId,
@@ -668,8 +690,9 @@ impl Content {
             return FbxWorker::find()?.import(&bytes);
         }
         if format == Some(AssetFormat::Obj) {
-            return import_obj(path, &bytes, &mut |rel: &str| {
-                self.fetch_path(rel, StreamCategory::Geometry, scope)
+            // Each `.mtl` is read only up to what is left of the import's cap (APIPE-36).
+            return import_obj(path, &bytes, &mut |rel: &str, limit: usize| {
+                self.fetch_path_prefix(rel, limit as u64 + 1, StreamCategory::Geometry, scope)
             });
         }
         import_gltf_scene(path, &bytes, &mut |rel: &str| {
@@ -909,5 +932,30 @@ impl SoundMedia {
             SoundMedia::Pcm(wav) => Ok(wav),
             SoundMedia::Encoded { bytes, .. } => decode_audio(&bytes),
         }
+    }
+}
+
+#[cfg(all(test, feature = "mesh"))]
+mod tests {
+    use super::*;
+
+    /// APIPE-36: the OBJ import's `.mtl` read through the IO service stops at its bound. The file
+    /// is 64 GiB and sparse, so reading it whole would not finish.
+    #[test]
+    fn a_bounded_path_fetch_reads_only_its_bound() {
+        let dir = std::env::temp_dir().join(format!("euc-content-prefix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::File::create(dir.join("huge.mtl"))
+            .unwrap()
+            .set_len(64 << 30)
+            .unwrap();
+        let content = Content::open(ContentSource::Folder(dir.clone())).unwrap();
+        let scope = LoadingScope::begin("test");
+        let bytes = content
+            .fetch_path_prefix("huge.mtl", 4097, StreamCategory::Geometry, &scope)
+            .unwrap();
+        assert_eq!(bytes.len(), 4097);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
