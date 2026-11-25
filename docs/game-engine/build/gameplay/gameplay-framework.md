@@ -2405,7 +2405,7 @@ project file whole, with no size cap or extension check, and reads `full` after 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-36 | todo |
+| P4m | S | GAME-36 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-36 done ruling (`reviews/done-sweep/batch21-ruling-b.md` B5): GAME-36's Scope said
 "with the 3D movement reading it unchanged", which was not done (`euc_gameplay`'s stamina is climb
@@ -2417,6 +2417,8 @@ pulling physics into the lean 2D client.
 match `euc_gameplay_topdown`'s.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
+
+**Built (review).** `Stamina` and `StaminaParams` moved, unchanged, from `euc_gameplay_topdown` into a new crate, `euc_gameplay_stamina` (serde only, layer 3, below both gameplay crates, so neither needs a peer edge and the 2D client links no physics through it); `euc_gameplay_topdown` and `euc_gameplay` re-export it. No existing crate fitted: `euc_math`, the only lower crate both already use, has no dependencies by design (its spec), and the type derives serde. The new crate needed a row in the protected `engine/layers.ron`, which is in its own commit for the architect. `euc_gameplay` gains the optional `SprintStamina` component (`params`, `meter`): `gameplay.movement` steps it through `SprintStamina::gate` before `step_movement`, using it while the intent would sprint on the ground (sprint held, moving, standing, walking or sprinting) and clearing `sprint` when the meter refuses. A pawn without it moves exactly as before, and climb stamina is untouched. Tests (`tests/sprint_stamina.rs`): `sprint_drains_the_shared_meter_then_walks_until_it_recovers` (the pawn's meter equals a bare `Stamina` stepped with the same input on every tick; sprint for 60 ticks, walk 30 while it refills to half, sprint again; released, it refills) and `a_meter_that_never_empties_leaves_movement_unchanged` (a scripted run's trace is bit-identical with and without the component); every existing `euc_gameplay` test, the replay and movement hashes included, passes unchanged. Not built: `SprintStamina` is not registered for snapshots (a registered column would change every world's snapshot bytes) and networked prediction (`euc_gameplay_net`) does not step it, so a networked pawn with it would mispredict; both are follow-ups.
 
 ### GAME-52 Frame presentation follow-ups
 

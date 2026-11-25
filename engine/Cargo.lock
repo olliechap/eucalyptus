@@ -1348,6 +1348,7 @@ dependencies = [
  "euc_behavior",
  "euc_ecs",
  "euc_gameplay_camera",
+ "euc_gameplay_stamina",
  "euc_input",
  "euc_kernel",
  "euc_math",
@@ -1412,9 +1413,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_gameplay_stamina"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "euc_gameplay_topdown"
 version = "0.1.0"
 dependencies = [
+ "euc_gameplay_stamina",
  "euc_math",
  "euc_nav",
  "euc_tilemap",

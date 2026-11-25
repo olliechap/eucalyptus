@@ -102,6 +102,8 @@ pub use effects::{
     GameplayClock, GameplayEffect, StackingPolicy, EFFECT_SOURCE_BIT,
 };
 pub use error::GameplayError;
+/// The shared stamina meter (GAME-51), the type `euc_gameplay_topdown` uses too.
+pub use euc_gameplay_stamina::{Stamina, StaminaParams};
 pub use frame_plugin::{
     look_rig, present_frame, FramePresentationPlugin, PresentWatch, FRAME_PRESENTATION_PLUGIN,
     PRESENT_ORDER,
@@ -117,7 +119,7 @@ pub use interaction::{
 pub use loudness::{emit_loudness, movement_noise_radius, FootstepState, MOVING_MPS};
 pub use movement::{
     pawn_capsule, step_movement, CharacterMovement, ExternalStep, LadderGrip, Mantle, MovementMode,
-    PawnStep, RootMotion, WallGrip,
+    PawnStep, RootMotion, SprintStamina, WallGrip,
 };
 pub use params::{MovementParams, SETTING_KEYS};
 pub use player::{

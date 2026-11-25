@@ -5,6 +5,7 @@
 //! writes the results back in entity order, so replays match on any worker count.
 
 use euc_ecs::Component;
+use euc_gameplay_stamina::{Stamina, StaminaParams};
 use euc_math::{Quat, Transform, Vec3, WorldPos};
 use euc_physics::{
     move_and_slide, serde_math, BodyHandle, CharacterShape, Collider, MoveResult, OverlapHit,
@@ -159,6 +160,48 @@ pub struct CharacterMovement {
 }
 
 impl Component for CharacterMovement {}
+
+/// Sprint stamina for a 3D pawn (GAME-51): the shared [`Stamina`] meter, the type
+/// `euc_gameplay_topdown`'s walker uses. A pawn without it sprints for as long as sprint is
+/// held, as before, so movement is unchanged for every pawn that has none. With it,
+/// `gameplay.movement` steps the meter each tick through [`SprintStamina::gate`]: holding sprint
+/// while the pawn would sprint drains it, and once it is empty the pawn walks until the meter has
+/// refilled to its recovery fraction. Climb stamina ([`CharacterMovement::stamina`]) is a
+/// separate meter. Not registered for snapshots, like [`ExternalStep`]: a game that wants it
+/// saved registers it, and networked prediction does not step it yet.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SprintStamina {
+    pub params: StaminaParams,
+    pub meter: Stamina,
+}
+
+impl Component for SprintStamina {}
+
+impl SprintStamina {
+    /// A full meter with `params`.
+    pub fn full(params: StaminaParams) -> Self {
+        Self {
+            meter: Stamina::full(&params),
+            params,
+        }
+    }
+
+    /// One fixed tick for a pawn in state `m` with `intent`: the meter is used while the intent
+    /// would sprint on the ground (sprint held, moving, standing, walking or sprinting), and the
+    /// returned intent keeps `sprint` only when the meter granted it.
+    pub fn gate(&mut self, m: &CharacterMovement, intent: &MoveIntent, dt: f32) -> MoveIntent {
+        let mut intent = *intent;
+        let sprinting = intent.sprint
+            && intent.move_axis.length() > 1e-3
+            && !m.crouched
+            && matches!(m.mode, MovementMode::Walking | MovementMode::Sprinting);
+        let granted = self.meter.step(&self.params, sprinting, dt);
+        if sprinting && !granted {
+            intent.sprint = false;
+        }
+        intent
+    }
+}
 
 /// On a pawn that something other than `gameplay.movement` steps, such as networked prediction
 /// (`euc_gameplay_net`, GAME-13): `gameplay.movement` leaves it alone, and `gameplay.controllers`

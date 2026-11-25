@@ -23,6 +23,7 @@ use crate::{
     CharacterMovement, Checkpoint, CheckpointReached, ControllerInput, ExternalStep, FreeRoam,
     GameplayError, MovementMode, MovementParams, Pawn, PawnEye, PawnInput, PawnStep, Persistent,
     PlayerController, RespawnPoint, RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
+    SprintStamina,
 };
 
 pub const CONTROLLERS: &str = "gameplay.controllers";
@@ -180,11 +181,13 @@ struct Job {
     input: PawnInput,
     root: Vec3,
     body: Option<BodyHandle>,
+    sprint: Option<SprintStamina>,
 }
 
 struct Done {
     entity: Entity,
     movement: CharacterMovement,
+    sprint: Option<SprintStamina>,
     feet: WorldPos,
     crouch_changed: bool,
     params: MovementParams,
@@ -203,9 +206,15 @@ fn run_job(query: &SceneQuery, dt: f32, job: Job) -> Done {
     };
     let mut movement = job.movement;
     let was = movement.crouched;
-    let feet = step_movement(&step, &mut movement, job.feet, &job.input.0, job.root);
+    let mut sprint = job.sprint;
+    let intent = match &mut sprint {
+        Some(stamina) => stamina.gate(&movement, &job.input.0, dt),
+        None => job.input.0,
+    };
+    let feet = step_movement(&step, &mut movement, job.feet, &intent, job.root);
     Done {
         entity: job.entity,
+        sprint,
         crouch_changed: was != movement.crouched,
         movement,
         feet,
@@ -238,6 +247,7 @@ fn movement(world: &mut World) {
                     .get::<RootMotion>(entity)
                     .map_or(Vec3::ZERO, |r| r.displacement),
                 body: physics.body_of(entity),
+                sprint: world.get::<SprintStamina>(entity).copied(),
             })
         })
         .collect();
@@ -268,6 +278,9 @@ fn movement(world: &mut World) {
             },
         );
         let _ = world.insert(d.entity, d.movement);
+        if let Some(sprint) = d.sprint {
+            let _ = world.insert(d.entity, sprint);
+        }
         if let Some(r) = world.get_mut::<RootMotion>(d.entity) {
             *r = RootMotion::default();
         }
