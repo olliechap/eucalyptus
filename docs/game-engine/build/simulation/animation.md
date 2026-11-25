@@ -613,9 +613,9 @@ Review of PR #704 (`reviews/anim20-pr704-review.md`):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ANIM-08 | todo |
+| P4m | S | ANIM-20b | todo |
 
-**Goal.** Filed by the review of PR #704 (`reviews/anim20-pr704-review.md` N3), after ANIM-20b. `gameplay_net.anim_predict` builds an entity list, a notifies list and an `AnimNotifies` value every tick; ANIM-08's R11 S1 had made the owner path it replaces allocation-free. Keep cached queries and scratch lists in the system's state and write notifies in place. The clone per correction stays (R9).
+**Goal.** Filed by the review of PR #704 (`reviews/anim20-pr704-review.md` N3). `gameplay_net.anim_predict` builds an entity list, a notifies list and an `AnimNotifies` value every tick; ANIM-08's R11 S1 had made the owner path it replaces allocation-free. Keep cached queries and scratch lists in the system's state and write notifies in place. The clone per correction stays (R9).
 
 **Tests.** A counting-allocator run of an owned pawn over 600 predicted ticks on a clean link adds no allocations after warm-up.
 

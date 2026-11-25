@@ -322,10 +322,14 @@ fn is_id(id: &str) -> bool {
     let Some((prefix, number)) = id.split_once('-') else {
         return false;
     };
+    // Two digits, then an optional lowercase letter for a WP split in parts (ANIM-20a, ISO-07b).
+    let digits = number
+        .strip_suffix(|c: char| c.is_ascii_lowercase())
+        .unwrap_or(number);
     !prefix.is_empty()
         && prefix.chars().all(|c| c.is_ascii_uppercase())
-        && number.len() == 2
-        && number.chars().all(|c| c.is_ascii_digit())
+        && digits.len() == 2
+        && digits.chars().all(|c| c.is_ascii_digit())
 }
 
 fn status_ok(status: &str) -> bool {
@@ -809,6 +813,36 @@ mod tests {
         assert!(problems.contains("status \"started\""));
         assert!(problems.contains("size \"XXL\""));
         assert!(problems.contains("dependency cycle"));
+    }
+
+    #[test]
+    fn a_split_work_package_has_a_status_and_dependencies() {
+        let text = "### ANIM-20a First part\n\n| Milestone | Size | Depends on | Status |\n\
+                    |---|---|---|---|\n| P4m | M | ANIM-08 | done |\n\n**Goal.** A.\n\n\
+                    ### ANIM-20b Second part\n\n| Milestone | Size | Depends on | Status |\n\
+                    |---|---|---|---|\n| P4m | M | ANIM-20a | todo |\n\n**Goal.** B.\n\n\
+                    ### ANIM-08 Base\n\n| Milestone | Size | Depends on | Status |\n\
+                    |---|---|---|---|\n| P3b | M | — | done |\n\n**Goal.** C.\n";
+        let wps = parse("simulation/animation.md", text).unwrap();
+        let ids: Vec<&str> = wps.iter().map(|wp| wp.id.as_str()).collect();
+        assert_eq!(ids, ["ANIM-20a", "ANIM-20b", "ANIM-08"]);
+        assert_eq!(wps[1].status, "todo");
+        assert_eq!(wps[1].depends, ["ANIM-20a"]);
+        let ready: Vec<&str> = ready(&wps).iter().map(|wp| wp.id.as_str()).collect();
+        assert_eq!(ready, ["ANIM-20b"]);
+        assert!(is_id("ISO-07c"));
+        assert!(!is_id("ISO-07C") && !is_id("ISO-7a") && !is_id("ISO-07ab"));
+    }
+
+    #[test]
+    fn an_id_defined_twice_is_a_problem() {
+        let problems = check(&[wp("BUILD-28", "todo", &[]), wp("BUILD-28", "review", &[])]);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("BUILD-28 is defined twice")),
+            "{problems:?}"
+        );
     }
 
     #[test]
