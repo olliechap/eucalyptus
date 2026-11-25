@@ -15,13 +15,14 @@ use euc_rhi::{
     BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
     BindingResource, BindingType, BufferDesc, BufferUsage, ColorAttachment, ColorTarget, Device,
     Format, GraphicsPipelineDesc, PipelineDesc, PipelineHandle, PipelineStatus, RenderPassDesc,
-    RhiError, ShaderLibrary, ShaderStages, Texture, TextureDesc, TextureUsage,
+    RhiError, ShaderLibrary, ShaderStages, Texture, TextureDesc, TextureRegion, TextureUsage,
 };
 
 use super::{invalid, IsoGpu, IsoGpuFrame, COLOR_FORMAT};
 use crate::frame::{Draw, Rgba8};
 use crate::gpu::gpu_instances;
-use crate::passes::{sun_projection, EdgeStyle};
+use crate::light::IsoLights;
+use crate::passes::{caster_projection, sun_projection, EdgeStyle, ShadowPass, ShadowReceivers};
 use crate::projection::{IsoBasis, IsoProjection, MIN_PITCH};
 use crate::shade::{IsoShading, Palette, Sun, MAX_RAMP_STEPS};
 
@@ -32,8 +33,15 @@ pub const PASSES_SHADER: &str = include_str!("passes.wgsl");
 /// The light target's format: red 1 where the sun is blocked, green the occlusion byte.
 pub const LIGHT_FORMAT: Format = Format::Rg8Unorm;
 
-const PARAM_WORDS: usize = 44;
-const RAMP_WORDS: usize = 1 + MAX_RAMP_STEPS;
+const PARAM_WORDS: usize = 56;
+/// Per ramp: the step count, the steps, then its grain (ISO-13): 1 when it has one, the cell's
+/// two sides and the strength as `f32` bits, and the noise key's low and high words.
+const RAMP_WORDS: usize = 1 + MAX_RAMP_STEPS + 6;
+/// Per point light (ISO-13): the position, the radius, the inner share and the colour.
+const LIGHT_WORDS: usize = 8;
+const RECEIVE_ALL: u32 = 0;
+const RECEIVE_GROUND: u32 = 1;
+const RECEIVE_PAINTS: u32 = 2;
 const FLAG_DITHER: u32 = 1;
 
 /// What the shadow and occlusion passes leave for [`IsoGpuPasses::shade`]: per pixel the
@@ -77,9 +85,13 @@ struct Pass {
 pub struct IsoGpuPasses {
     device: Device,
     shadow: Pass,
+    /// Shadows on chosen receivers, replacing or keeping marks (ISO-13, from ISO-15).
+    shadow_with: Pass,
     ao: Pass,
     shade: Pass,
     edges: Pass,
+    /// Darkness and pools of light (ISO-13, from ISO-14).
+    lights: Pass,
 }
 
 impl IsoGpuPasses {
@@ -97,6 +109,18 @@ impl IsoGpuPasses {
                 (0, B::UniformBuffer),
                 (1, B::TEXTURE_2D_UINT),
                 (2, B::TEXTURE_2D_UINT),
+            ],
+            light,
+        )?;
+        let shadow_with = pass(
+            device,
+            &library,
+            "shadow_with",
+            &[
+                (0, B::UniformBuffer),
+                (1, B::TEXTURE_2D_UINT),
+                (2, B::TEXTURE_2D_UINT),
+                (5, B::STORAGE_READ),
             ],
             light,
         )?;
@@ -127,12 +151,26 @@ impl IsoGpuPasses {
             &[(0, B::UniformBuffer), (1, B::TEXTURE_2D_UINT)],
             ColorTarget::new(COLOR_FORMAT),
         )?;
+        let lights = pass(
+            device,
+            &library,
+            "lights",
+            &[
+                (0, B::UniformBuffer),
+                (1, B::TEXTURE_2D_UINT),
+                (6, B::STORAGE_READ),
+                (7, B::TEXTURE_2D_UNFILTERED),
+            ],
+            ColorTarget::new(COLOR_FORMAT),
+        )?;
         Ok(Self {
             device: device.clone(),
             shadow,
+            shadow_with,
             ao,
             shade,
             edges,
+            lights,
         })
     }
 
@@ -223,12 +261,7 @@ impl IsoGpuPasses {
                 gpu.destroy_frame(f);
                 return Err(e);
             }
-            let sb = v.projection.basis();
-            params.vec4f(4, [sb.cos_yaw, sb.sin_yaw, sb.cos_pitch, sb.sin_pitch]);
-            // Two sun texels of slack, so a surface does not shadow itself.
-            let bias = 2.0 / v.projection.pixels_per_metre;
-            params.vec4f(5, [sb.pixels_per_metre, sb.origin.x, sb.origin.y, bias]);
-            params.vec4u(6, [v.width, v.height, 0, 0]);
+            sun_params(&mut params, &v);
             sun_frame = Some(f);
         }
         let sun_surface = sun_frame.as_ref().map_or(frame.surface(), |f| f.surface());
@@ -303,6 +336,21 @@ impl IsoGpuPasses {
             words.push(steps.len() as u32);
             words.extend(steps.iter().map(|c| u32::from_le_bytes(*c)));
             words.resize(words.len() + MAX_RAMP_STEPS - steps.len(), 0);
+            match ramp.grain() {
+                // As Grain::offset: a grain without a cell or strength moves nothing.
+                Some(g) if g.cell.x > 0.0 && g.cell.y > 0.0 && g.strength != 0.0 => {
+                    let key = g.noise_key();
+                    words.extend([
+                        1,
+                        g.cell.x.to_bits(),
+                        g.cell.y.to_bits(),
+                        g.strength.to_bits(),
+                        key as u32,
+                        (key >> 32) as u32,
+                    ]);
+                }
+                _ => words.extend([0; 6]),
+            }
         }
         if words.is_empty() {
             words.resize(RAMP_WORDS, 0);
@@ -354,6 +402,156 @@ impl IsoGpuPasses {
     /// Reads `light` back, row by row: each pixel's shadowed flag and occlusion byte, as
     /// [`Texel::shadowed`](crate::Texel::shadowed) and
     /// [`Texel::occlusion`](crate::Texel::occlusion) hold them. Blocks until the GPU is done.
+    /// Marks shadows from `casters` on the texels `pass` names, as
+    /// [`IsoFrame::shadows_with`](crate::IsoFrame::shadows_with) does on a frame of one layer
+    /// (ISO-13, from ISO-15): the sun's view is framed on the casters' bounds, a receiver takes
+    /// the sun test, and a texel that does not receive is cleared, or with
+    /// [`ShadowPass::keep`] keeps its mark, as a receiver the sun reaches does. Returns the sun's
+    /// view, `None` without casters or for a sun at or below the horizon.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shadows_with(
+        &self,
+        gpu: &IsoGpu,
+        frame: &IsoGpuFrame,
+        light: &mut IsoGpuLight,
+        proj: &IsoProjection,
+        sun: &Sun,
+        casters: &[Draw<'_>],
+        pass: &ShadowPass,
+    ) -> Result<Option<IsoGpuSunView>, RhiError> {
+        check_light(frame, light)?;
+        let basis = proj.basis();
+        let view = caster_projection(sun, proj.pixels_per_metre, casters).map(
+            |(projection, width, height)| IsoGpuSunView {
+                projection,
+                width,
+                height,
+            },
+        );
+        let mut params = Params::new(&basis, frame.width(), frame.height());
+        let (mode, codes): (u32, &[u16]) = match &pass.receivers {
+            ShadowReceivers::All => (RECEIVE_ALL, &[]),
+            ShadowReceivers::Ground => (RECEIVE_GROUND, &[]),
+            ShadowReceivers::Paints(codes) => (RECEIVE_PAINTS, codes),
+        };
+        let count = u32::try_from(codes.len()).unwrap_or(u32::MAX);
+        params.vec4u(11, [mode, u32::from(pass.keep), count, 0]);
+        let mut sun_frame = None;
+        if let Some(v) = view {
+            let mut f = gpu.frame(v.width, v.height)?;
+            if let Err(e) = gpu.draw(&mut f, &v.projection, casters) {
+                gpu.destroy_frame(f);
+                return Err(e);
+            }
+            sun_params(&mut params, &v);
+            sun_frame = Some(f);
+        }
+        let mut words: Vec<u32> = codes.iter().map(|c| u32::from(*c)).collect();
+        if words.is_empty() {
+            words.push(0);
+        }
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let result = self
+            .device
+            .create_buffer_init(
+                &BufferDesc::new(
+                    "iso.gpu.receivers",
+                    bytes.len() as u64,
+                    BufferUsage::STORAGE,
+                ),
+                &bytes,
+            )
+            .and_then(|receivers| {
+                let sun_surface = sun_frame.as_ref().map_or(frame.surface(), |f| f.surface());
+                let run = self.run(
+                    "iso.gpu.shadow_with",
+                    &self.shadow_with,
+                    light.texture,
+                    &params,
+                    vec![
+                        (1, BindingResource::Texture(frame.surface())),
+                        (2, BindingResource::Texture(sun_surface)),
+                        (5, BindingResource::buffer(receivers)),
+                    ],
+                );
+                self.device.destroy_buffer(receivers);
+                run
+            });
+        if let Some(f) = sun_frame {
+            gpu.destroy_frame(f);
+        }
+        result.map(|()| view)
+    }
+
+    /// Darkness and pools of light, as [`IsoFrame::light`](crate::IsoFrame::light) does
+    /// (ISO-13, from ISO-14): each drawn pixel's colour times, per channel, the brightest of
+    /// the ambient and every light at its strength, the bands dithered on the world-fixed Bayer
+    /// matrix. Run it last, after shading and edges. Daylight changes nothing and runs nothing.
+    pub fn light_pass(
+        &self,
+        frame: &mut IsoGpuFrame,
+        proj: &IsoProjection,
+        lights: &IsoLights,
+    ) -> Result<(), RhiError> {
+        if lights.is_daylight() {
+            return Ok(());
+        }
+        let (w, h) = (frame.width(), frame.height());
+        let mut params = Params::new(&proj.basis(), w, h);
+        let origin = [proj.origin.x.floor() as i32, proj.origin.y.floor() as i32];
+        params.vec4i(8, [1, origin[0], origin[1], 0]);
+        let [r, g, b] = lights.ambient;
+        params.vec4f(12, [r, g, b, 0.0]);
+        let count = u32::try_from(lights.lights.len()).unwrap_or(u32::MAX);
+        params.vec4u(13, [count, u32::from(lights.bands), 0, 0]);
+        let mut words = Vec::with_capacity(lights.lights.len().max(1) * LIGHT_WORDS);
+        for l in &lights.lights {
+            let [cr, cg, cb] = l.color;
+            let p = l.position;
+            words.extend([p.x, p.y, p.z, l.radius, l.inner, cr, cg, cb].map(f32::to_bits));
+        }
+        if words.is_empty() {
+            words.resize(LIGHT_WORDS, 0);
+        }
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        // The pass reads the colour it multiplies from a copy.
+        let source = self.device.create_texture(&TextureDesc::d2(
+            "iso.gpu.lights.source",
+            w,
+            h,
+            COLOR_FORMAT,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        let region = TextureRegion::full(w, h);
+        let color = frame.color();
+        self.device.submit_with("iso.gpu.lights.copy", |enc| {
+            enc.copy_texture(color, &region, source, &region);
+        });
+        let result = self
+            .device
+            .create_buffer_init(
+                &BufferDesc::new("iso.gpu.lights", bytes.len() as u64, BufferUsage::STORAGE),
+                &bytes,
+            )
+            .and_then(|buffer| {
+                let run = self.run(
+                    "iso.gpu.lights",
+                    &self.lights,
+                    color,
+                    &params,
+                    vec![
+                        (1, BindingResource::Texture(frame.surface())),
+                        (6, BindingResource::buffer(buffer)),
+                        (7, BindingResource::Texture(source)),
+                    ],
+                );
+                self.device.destroy_buffer(buffer);
+                run
+            });
+        self.device.destroy_texture(source);
+        result
+    }
+
     pub fn read_light(&self, light: &IsoGpuLight) -> Result<Vec<(bool, u8)>, RhiError> {
         let bytes = self.device.read_texture(light.texture, 0, 0)?.bytes;
         let n = light.width as usize * light.height as usize;
@@ -445,6 +643,16 @@ fn pass(
         ));
     }
     Ok(Pass { pipeline, layout })
+}
+
+/// The sun view's slots of the pass parameters.
+fn sun_params(params: &mut Params, v: &IsoGpuSunView) {
+    let sb = v.projection.basis();
+    params.vec4f(4, [sb.cos_yaw, sb.sin_yaw, sb.cos_pitch, sb.sin_pitch]);
+    // Two sun texels of slack, so a surface does not shadow itself.
+    let bias = 2.0 / v.projection.pixels_per_metre;
+    params.vec4f(5, [sb.pixels_per_metre, sb.origin.x, sb.origin.y, bias]);
+    params.vec4u(6, [v.width, v.height, 0, 0]);
 }
 
 fn check_light(frame: &IsoGpuFrame, light: &IsoGpuLight) -> Result<(), RhiError> {

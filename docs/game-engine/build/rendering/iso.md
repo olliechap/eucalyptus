@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third, ISO-20 to ISO-22 from the fourth); GPU path in review (ISO-07a to ISO-07e) |
+| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third, ISO-20 to ISO-22 from the fourth); GPU path in review (ISO-07a to ISO-07e, and ISO-13 for the third round on one layer) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `f19fc89` |
 
@@ -31,7 +31,12 @@
   walks only a band's own swaying texels and reads only the layers a pixel holds, and moving
   water repainted over the job pool (ISO-20), shade over the job pool (ISO-21), and shading
   baked with the chunks (ISO-22).
-- **Missing:** nothing in P3c. ISO-08 to ISO-11 and ISO-14 to ISO-19 on the GPU (ISO-13, P4).
+- **Built (review):** on the GPU, the third round's features a frame of one layer shows: side
+  paint, the ground pass with animated ground, shadow receivers and keeping passes, ramp grain,
+  and darkness with pools of light (ISO-13).
+- **Missing:** nothing in P3c. On the GPU, the layers, the fall-through, cut-away and x-ray
+  (ISO-23, P4), and the chunk cache's flutter, decals, baked ground and baked shadows (ISO-24,
+  P4).
 
 ## Work packages
 
@@ -793,7 +798,7 @@ sampling with `sample_over`, unchanged in result. Tests as listed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ISO-10, ISO-14, ISO-15, ISO-18 | doing |
+| P4 | L | ISO-10, ISO-14, ISO-15, ISO-18 | review |
 
 **Goal.** A game on the GPU path gets the per-pixel features of the third round that need no
 second layer: gabled roofs with wall-coloured ends, a ground pass with moving water, rough
@@ -910,6 +915,66 @@ earlier GPU parity test unchanged; `cargo clippy -p euc_iso --all-targets -- -D 
 changed too. No material or renderer shader changed. The ground pass costs what the CPU's
 callback costs, once a pixel: it is for a game that colours its ground in code; ground from an
 image sampled on the GPU is a follow-up.
+
+**Built (review).** As above, in `euc_iso` only: `gpu/instances.rs`, `gpu/iso.wgsl` and
+`gpu/mod.rs` (the side paint as a tenth vertex attribute, the flags word, `read_texels` returning
+the flags, `IsoGpuFrame::depth_range`), new `gpu/ground.rs` and `gpu/ground.wgsl`
+(`GroundPaints`, `IsoGpu::draw_over_ground`, `IsoGpu::repaint_animated`, `GROUND_SHADER`),
+`gpu/passes.rs` and `gpu/passes.wgsl` (`IsoGpuPasses::shadows_with`, `IsoGpuPasses::light_pass`,
+the grain in `fs_shade`), `passes.rs` (`caster_projection`, the casters' framing shared by the
+CPU's `SunView` and the GPU), `shade.rs` (`Grain::noise_key`, crate-private). Tests as listed, in
+`gpu/round3_tests.rs`, plus `gpu_grain_key_is_the_noise_key` (no adapter needed). No other crate,
+no setting, no dependency; `layers.ron` untouched.
+
+Measured on lavapipe (llvmpipe, Mesa 25.2): side paint, 1 pixel of 15,360 differs (a horizontal
+normal on a sphere's outline, as both sides' rule allows), depth within 2.4e-6 m; ground at two
+heights and three repaint steps, no pixel differs; shadow receivers (all, ground, a paint) and
+the keeping and replacing passes, no mark differs; grain at three yaws, no colour differs; lights
+in daylight, at night and in three bands, no channel differs. Every earlier GPU test is unchanged
+(30 GPU tests pass here).
+
+Choices, and why:
+- **The game's ground colour stays on the CPU.** `draw_ground` takes a Rust closure, which a
+  shader cannot run; `GroundPaints` asks it once a pixel and keeps the plane's depth beside the
+  answer, so the GPU writes the CPU's bits and the ground matches exactly. A GPU-sampled
+  `GroundImage` would save the callback's cost; it is left for when a game asks (Still open).
+- **Repaint by an equal depth test.** The GPU frame cannot tell the CPU which pixels show
+  ground without a readback, so `repaint_animated` redraws every animated pixel of the
+  `GroundPaints` with an Equal depth test and no write: only where the ground is still on top
+  does it land, which is the CPU's rule for the top layer. The frame keeps the depth range it was
+  drawn with for this.
+- **Keeping marks without reading them.** The shadow pass writes the mark through the light
+  target's red mask and discards where a keeping pass leaves a texel alone, so it never reads
+  the target it writes.
+- **The lights pass reads a copy of the colour.** A blend cannot multiply by more than 1, and
+  lights may be brighter than white, so the pass copies the colour aside and writes the product,
+  rounded as the CPU rounds.
+- **64-bit hashing on 32-bit words.** The grain's lattice hash is `mix64` on pairs of `u32`s, so
+  every GPU hashes the same lattice the CPU does; `gpu_grain_key_is_the_noise_key` pins the key
+  against `Noise::value2` at lattice points.
+- **Storage buffers.** One per pipeline (the palette, the receiver codes, the lights), far under
+  D3D12's 16 per stage.
+
+Provisional on: ISO-07a to ISO-07e (review), whose GPU frame, passes and tolerances these extend.
+
+Still open:
+- `IsoFrame::shade_with`'s per-call offset is a Rust closure and stays CPU only; a GPU frame
+  takes only the ramps' own grain.
+- `light_rgba` (a picture without depth) has no GPU pass.
+- Ground from a `GroundImage` sampled on the GPU, so the callback's cost (once a pixel, about
+  130k calls at 480 × 270) is not paid each `GroundPaints::new`.
+- The layers, the fall-through, cut-away and x-ray (ISO-23) and the chunk cache's options
+  (ISO-24).
+
+Person check:
+- **PSOs changed.** The iso pipeline's vertex layout (144 to 160 bytes an instance, a tenth
+  attribute) and the shade pass's ramp record (17 to 23 words) changed, so `iso.gpu.prims` and
+  `iso.gpu.shade` are new PSOs; `iso.gpu.shadow_with`, `iso.gpu.lights`, `iso.gpu.ground` and
+  `iso.gpu.ground.repaint` are added. No material, no renderer shader and no material hash
+  changed.
+- The surface target's fourth word now carries the texel's flags above bit 0. A reader outside
+  this crate that tested it for exactly 1 would see drawn ground as something else; none does in
+  this repository.
 
 ## From the third round of feedback (ISO-14 to ISO-19)
 

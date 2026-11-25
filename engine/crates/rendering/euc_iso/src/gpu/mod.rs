@@ -492,4 +492,6 @@ mod tests;
 #[cfg(test)]
 mod chunks_tests;
 #[cfg(test)]
+mod round3_tests;
+#[cfg(test)]
 mod sprite_tests;

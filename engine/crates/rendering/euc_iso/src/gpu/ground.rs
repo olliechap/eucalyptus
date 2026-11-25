@@ -12,8 +12,8 @@ use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, BufferDesc, BufferUsage, ColorAttachment, ColorTarget, CompareFunction,
     DepthAttachment, DepthState, Device, Format, GraphicsPipelineDesc, PipelineDesc,
-    PipelineHandle, PipelineStatus, RenderPassDesc, RhiError, ShaderLibrary, ShaderStages,
-    Texture, TextureDesc, TextureRegion, TextureUsage,
+    PipelineHandle, PipelineStatus, RenderPassDesc, RhiError, ShaderLibrary, ShaderStages, Texture,
+    TextureDesc, TextureRegion, TextureUsage,
 };
 
 use super::{

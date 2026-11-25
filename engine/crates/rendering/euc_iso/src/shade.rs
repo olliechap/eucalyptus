@@ -67,6 +67,13 @@ impl Grain {
         let q = Vec2::new(p.dot(along) / self.cell.x, p.dot(up) / self.cell.y);
         Noise::new(self.seed).value2(q) * self.strength
     }
+
+    /// The key `Noise::new(seed)` hashes its lattice with, for the GPU's shade pass (ISO-13),
+    /// which hashes the same lattice. `gpu_grain_key_is_the_noise_key` checks it against
+    /// [`Noise::value2`].
+    pub(crate) fn noise_key(&self) -> u64 {
+        euc_math::mix64(self.seed ^ 0x6e6f_6973_655f_6b65)
+    }
 }
 
 /// A material's colours from darkest to lightest: a few steps, built by hand or generated.
