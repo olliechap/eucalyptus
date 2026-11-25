@@ -13,6 +13,9 @@ pub const FLAKE_RETRIES: &str = "verify.flake_retries";
 pub const IMAGE_MEAN_MAX: &str = "verify.golden.image_mean_max";
 pub const IMAGE_P99_MAX: &str = "verify.golden.image_p99_max";
 pub const DETERMINISM_SMOKE_TICKS: &str = "verify.determinism_smoke_ticks";
+/// Ticks each trace covers in the determinism step's comparison across builds (VER-14). `xtask`
+/// reads it from the project's settings for the trace tests it runs.
+pub const CROSS_BUILD_TICKS: &str = "verify.cross_build_ticks";
 pub const SCENARIO_STEP_TICKS: &str = "verify.scenario_step_ticks";
 pub const FINDING_LOG_LINES: &str = "verify.finding_log_lines";
 pub const QUARANTINE_AFTER: &str = "verify.quarantine_after";
@@ -36,6 +39,8 @@ pub struct VerifySettings {
     pub image_p99_max: f64,
     /// Ticks of the determinism smoke run.
     pub determinism_smoke_ticks: u64,
+    /// Ticks each trace covers when two builds are compared (VER-14).
+    pub cross_build_ticks: u64,
     /// Ticks a scenario steps between assertion checks.
     pub scenario_step_ticks: u64,
     /// Log lines kept with a finding.
@@ -58,6 +63,7 @@ impl Default for VerifySettings {
             image_mean_max: 0.01,
             image_p99_max: 0.1,
             determinism_smoke_ticks: 1000,
+            cross_build_ticks: 600,
             scenario_step_ticks: 60,
             finding_log_lines: 200,
             quarantine_after: 3,
@@ -86,6 +92,7 @@ impl VerifySettings {
             image_mean_max: number(IMAGE_MEAN_MAX, d.image_mean_max),
             image_p99_max: number(IMAGE_P99_MAX, d.image_p99_max),
             determinism_smoke_ticks: whole(DETERMINISM_SMOKE_TICKS, d.determinism_smoke_ticks),
+            cross_build_ticks: whole(CROSS_BUILD_TICKS, d.cross_build_ticks).max(1),
             scenario_step_ticks: whole(SCENARIO_STEP_TICKS, d.scenario_step_ticks).max(1),
             finding_log_lines: whole(FINDING_LOG_LINES, d.finding_log_lines as u64) as usize,
             quarantine_after: whole(QUARANTINE_AFTER, d.quarantine_after.into()).max(1) as u32,

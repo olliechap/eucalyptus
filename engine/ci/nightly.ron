@@ -8,6 +8,11 @@
     id: "ci.nightly",
     steps: [
         (name: "nightly gates", step: Verify(["run", "--trigger", "nightly", "--all"]), timeout_min: Some(240)),
+        // The networked prediction scene compared across two builds of its test (VER-14): too
+        // slow for every change, so nightly; the pre-merge determinism step compares the ECS
+        // world. Added under Ollie's standing instruction (cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg),
+        // reviews/ver14-plan-review.md V6.
+        (name: "determinism across builds, net scene", step: Xtask(["determinism-net"]), timeout_min: Some(30)),
         // Each starter template built and tested against this engine commit (MCP-21). It fetches
         // the starter, so with no network or credential it is skipped with a message.
         (name: "starter check 2d_top_down", step: Xtask(["starter-check", "2d_top_down", "--skip-offline"]), timeout_min: Some(60)),
