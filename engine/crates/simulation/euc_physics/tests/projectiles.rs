@@ -308,3 +308,133 @@ fn bench_projectile_sweeps() {
         out.len()
     });
 }
+
+/// What casting every candidate gives: each body swept alone, the nearest contact winning, ties
+/// to the lower collider handle, as the culled sweep orders them.
+fn sweep_every_body(
+    world: &PhysicsWorld,
+    shape: &ShapeRef,
+    from: WorldPos,
+    dir: Vec3,
+    dist: f32,
+) -> Option<SweepHit> {
+    let q = world.query();
+    world
+        .bodies()
+        .into_iter()
+        .filter_map(|b| {
+            let mut only = QueryFilter::default();
+            only.only = Some(b);
+            q.sweep(shape, from, euc_math::Quat::IDENTITY, dir, dist, &only)
+        })
+        .min_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then(a.collider.to_bits().cmp(&b.collider.to_bits()))
+        })
+}
+
+/// 160 walls 10 cm apart along -Z, each 2 m wide at its own offset across X, so a sweep down
+/// the stack has more candidates than the sorted path keeps and misses some of them.
+fn ragged_walls() -> PhysicsWorld {
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    let mut rng = Lcg(0x7a11_5eed);
+    for i in 0..160 {
+        let x = (f64::from(rng.next()) - 0.5) * 4.0;
+        let body = world
+            .create_body(&BodyDesc::fixed(wp(x, 0.0, -2.0 - 0.1 * f64::from(i))))
+            .unwrap();
+        world
+            .attach_collider(
+                body,
+                &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(1.0, 1.0, 0.02))),
+            )
+            .unwrap();
+    }
+    world
+}
+
+/// The culled sweep equals casting every candidate (PHYS-36), on the sorted path (the city,
+/// a few dozen candidates) and past it (the ragged walls, over 64), for balls, capsules, boxes
+/// and points. Leaving candidates out, on either path, changes some result.
+#[test]
+fn culled_sweeps_equal_casting_every_candidate() {
+    let shapes = [
+        ShapeRef::sphere(0.3),
+        ShapeRef::capsule(0.6, 0.3),
+        ShapeRef::cuboid(Vec3::new(0.4, 0.2, 0.3)),
+    ];
+    let city = city();
+    let mut compared = 0;
+    let mut hits = 0;
+    for (i, p) in city_volley(240).iter().enumerate() {
+        let dist = p.velocity.length() * p.dt * 0.1;
+        let dir = p.velocity * (1.0 / p.velocity.length());
+        let shape = &shapes[i % shapes.len()];
+        let want = sweep_every_body(&city, shape, p.from, dir, dist);
+        let got = city.query().sweep(
+            shape,
+            p.from,
+            euc_math::Quat::IDENTITY,
+            dir,
+            dist,
+            &QueryFilter::default(),
+        );
+        assert_eq!(got, want, "city sweep {i}");
+        compared += 1;
+        hits += usize::from(got.is_some());
+    }
+    assert!(
+        hits > 40 && hits < compared,
+        "{hits} of {compared} city sweeps hit"
+    );
+    let walls = ragged_walls();
+    let mut wall_hits = std::collections::BTreeSet::new();
+    for i in 0..60u32 {
+        let x = f64::from(i) / 60.0 * 5.0 - 2.5;
+        let y = f64::from(i % 7) * 0.25 - 0.75;
+        let from = wp(x, y, 0.0);
+        let dir = Vec3::new(0.02 * (i % 3) as f32 - 0.02, 0.0, -1.0).normalize_or_zero();
+        for shape in &shapes {
+            let want = sweep_every_body(&walls, shape, from, dir, 30.0);
+            let got = walls.query().sweep(
+                shape,
+                from,
+                euc_math::Quat::IDENTITY,
+                dir,
+                30.0,
+                &QueryFilter::default(),
+            );
+            assert_eq!(got, want, "wall sweep {i}, {shape:?}");
+            if let Some(h) = got {
+                wall_hits.insert(h.collider.to_bits());
+            }
+        }
+        // Points through the batch take the same culling.
+        let batch = [Projectile {
+            from,
+            velocity: dir * 1800.0,
+            radius: 0.0,
+            dt: 1.0 / 60.0,
+        }];
+        let mut out = Vec::new();
+        walls
+            .query()
+            .sweep_projectiles(&batch, &QueryFilter::default(), &mut out);
+        let ray = walls
+            .query()
+            .raycast(&Ray::new(from, dir, 30.0), &QueryFilter::default());
+        assert_eq!(
+            out[0].map(|h| h.collider),
+            ray.map(|h| h.collider),
+            "wall point {i}"
+        );
+    }
+    // Different walls are hit first from different places, so the first wall in the stack is
+    // not always the answer.
+    assert!(wall_hits.len() > 3, "{} walls hit first", wall_hits.len());
+}
