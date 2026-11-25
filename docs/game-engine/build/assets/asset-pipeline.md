@@ -1646,7 +1646,7 @@ shorter than one frame; 11, the WAV scale is 32767 against 32768; 8, an `eam_dec
 
 Still open:
 - The Tests line's "the fuzz target runs in the nightly fuzz job" is not met: no gate runs `cargo fuzz`. VER-07 (fuzz and mutation workers) owns nightly scheduling, with the module spec's 1 CPU-hour a night and REPL-28's `-malloc_limit_mb=64 -rss_limit_mb=2048`.
-- Person check: approve the moved `GOLDEN_PCM16` and `GOLDEN_ADPCM` goldens and the pinned sound key in `png_scene_and_sound_keys_are_pinned`, all moved once by item 11's scale change (32767 to 32768); the PR 710 body classifies the diff.
+- Person check: approve the moved `GOLDEN_PCM16` and `GOLDEN_ADPCM` goldens and the pinned sound key in `png_scene_and_sound_keys_are_pinned`, all moved once by item 11's scale change (32767 to 32768); the PR 710 body classifies the diff. Approved by the PR 710 re-review (`reviews/p4m-b6b1-pr710-review.md`, Re-review, S7) under Ollie's standing instruction to follow the reviewer's recommendation (project message cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): one intended cause, the 32768 scale.
 
 ### APIPE-35 Texture usage strictness and a pinned cache key
 

@@ -330,7 +330,9 @@ Delta upload: per frame, list of (slot, column, value) -> scatter compute pass.
   and a feature mask, so a shadow view skips material resolve and an editor viewport can enable
   debug passes without affecting the game view.
 - Per-view history (previous depth, colour, motion) is a persistent graph resource keyed by view ID,
-  needed by TAA, GI and occlusion culling.
+  needed by TAA, GI and occlusion culling. A history pair that no pass has asked for in 8 frames
+  (`POOL_KEEP_FRAMES`, the transients' grace) is freed by `ResourcePool::end_frame`, so an effect
+  or setting turned off, or a view gone, gives its memory back without a cut or resize (POST-17).
 - View priority drives budget: secondary views (mirrors, scopes) render at reduced resolution and
   refresh rate under load. A scope in a competitive shooter is a `Mirror`-class view with a
   dedicated priority so it never drops below 1/2 main-view refresh.
