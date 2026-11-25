@@ -211,6 +211,8 @@ pub trait SystemParam {
     ) -> Self::Item<'w, 's>;
     /// At the sync point, in system order: apply what the run buffered.
     fn apply(_state: &mut Self::State, _world: &mut World) {}
+    /// The run panicked: drop what it buffered, so half a run never applies (ECS-26).
+    fn discard(_state: &mut Self::State) {}
 }
 
 // ---------- Query ----------
@@ -429,6 +431,10 @@ impl SystemParam for Commands<'_, '_> {
     fn apply(state: &mut CommandBuffer, world: &mut World) {
         std::mem::take(state).apply(world);
     }
+
+    fn discard(state: &mut CommandBuffer) {
+        *state = CommandBuffer::new();
+    }
 }
 
 /// The world's entity allocator, as an access only: [`SpawnCommands`] declares a write to it,
@@ -507,6 +513,10 @@ impl SystemParam for SpawnCommands<'_, '_> {
     fn apply(state: &mut CommandBuffer, world: &mut World) {
         std::mem::take(state).apply(world);
     }
+
+    fn discard(state: &mut CommandBuffer) {
+        *state = CommandBuffer::new();
+    }
 }
 
 // ---------- events ----------
@@ -568,6 +578,10 @@ impl<T: Event> SystemParam for EventWriter<'_, T> {
         for event in state.drain(..) {
             world.send_event(event);
         }
+    }
+
+    fn discard(state: &mut Vec<T>) {
+        state.clear();
     }
 }
 
@@ -641,6 +655,11 @@ macro_rules! tuple_param {
                 let ($($name,)*) = state;
                 $($name::apply($name, world);)*
             }
+
+            fn discard(state: &mut Self::State) {
+                let ($($name,)*) = state;
+                $($name::discard($name);)*
+            }
         }
     };
 }
@@ -675,6 +694,8 @@ pub(crate) trait RunSystem: Send {
         None
     }
     fn apply(&mut self, world: &mut World);
+    /// The run panicked: drop what it buffered (ECS-26).
+    fn discard(&mut self) {}
 }
 
 struct FunctionSystem<Func, P: SystemParam> {
@@ -832,6 +853,12 @@ macro_rules! function_system {
             fn apply(&mut self, world: &mut World) {
                 if let Some(state) = &mut self.state {
                     <($($name,)*) as SystemParam>::apply(state, world);
+                }
+            }
+
+            fn discard(&mut self) {
+                if let Some(state) = &mut self.state {
+                    <($($name,)*) as SystemParam>::discard(state);
                 }
             }
         }

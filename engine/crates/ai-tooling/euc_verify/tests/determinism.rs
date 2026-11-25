@@ -144,8 +144,10 @@ fn cull(mut commands: euc_ecs::Commands, born: euc_ecs::Query<(euc_ecs::Entity, 
     }
 }
 
-/// ECS-26 (T5): two systems that spawn, in Parallel mode on four workers, give the ids and the
-/// free list a serial run gives, so the checker finds nothing.
+/// ECS-26 (T5): two systems that spawn, in Parallel mode on a job system whose shuffle starts
+/// the later job of a two-job wave first (seed 1, the seed `euc_ecs`'s `spawn_order` tests
+/// probe), give the ids and the free list a serial run gives, so the checker finds nothing.
+/// Without the job system the wave would run inline in wave order and could not fail.
 #[euc_test(tags = ["determinism"])]
 fn two_spawning_systems_hold_across_worker_counts() {
     let source = EcsSource {
@@ -155,6 +157,10 @@ fn two_spawning_systems_hold_across_worker_counts() {
             world.register_reflected::<Born>("Born");
             if workers > 1 {
                 world.set_executor(ExecutorMode::Parallel);
+                world.set_job_system(std::sync::Arc::new(euc_kernel::JobSystem::with_mode(
+                    0,
+                    euc_kernel::JobMode::Shuffle { seed: 1 },
+                )));
             }
             world.add_fn_system(spawn_left).unwrap();
             world.add_fn_system(spawn_right).unwrap();

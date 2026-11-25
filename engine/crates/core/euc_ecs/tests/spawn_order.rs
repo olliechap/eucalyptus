@@ -135,13 +135,15 @@ fn spawning_systems_take_ids_in_schedule_order() {
         reference.run_schedule();
         parallel.run_schedule();
     }
+    // The property first, so a regression shows the ids diverging; then the plan behind it.
+    assert_eq!(
+        parallel.snapshot_ron().unwrap(),
+        reference.snapshot_ron().unwrap(),
+        "the ids differ between modes"
+    );
     let plan = parallel.last_plan();
     let wave_of = |name: &str| plan.iter().position(|w| w.contains(&name)).unwrap();
     assert_ne!(wave_of("spawn.a"), wave_of("spawn.b"), "{plan:?}");
-    assert_eq!(
-        parallel.snapshot_binary().unwrap(),
-        reference.snapshot_binary().unwrap()
-    );
     assert_eq!(parallel.change_tick(), reference.change_tick());
 }
 
@@ -295,8 +297,10 @@ struct Fuse {
 }
 impl Resource for Fuse {}
 
-fn fragile(mut fuse: ResMut<Fuse>) {
+/// Buffers a command, then panics once: the command must never apply (PR #706 review, S1).
+fn fragile(mut fuse: ResMut<Fuse>, mut commands: Commands) {
     fuse.runs += 1;
+    commands.push(|world| world.resource_mut::<Count>().unwrap().0 += 10_000);
     if fuse.blow {
         fuse.blow = false;
         panic!("blown");
@@ -341,13 +345,16 @@ fn a_caught_panic_leaves_no_system_a_no_op() {
         assert!(catch_unwind(AssertUnwindSafe(|| world.run_schedule())).is_err());
         world.run_schedule();
         assert_eq!(world.resource::<Fuse>().unwrap().runs, 2, "{mode:?}");
-        // `steady` ran on the second run, and its commands applied: those of that run, and in
-        // Parallel mode those it buffered beside the panic too.
+        // The panicking run's own command is dropped; `fragile`'s second run adds 10,000.
+        // `steady` ran on the second run and its commands applied. In Deterministic mode it
+        // never ran on the first (it comes after `fragile`); in Parallel mode the shuffle ran it
+        // first, it finished, and what it buffered beside the panic applied too.
         let count = world.resource::<Count>().unwrap().0;
-        assert!(
-            count >= 101 && count % 100 == count / 100,
-            "{mode:?}: steady ran and its commands applied: {count}"
-        );
+        let expected = match mode {
+            ExecutorMode::Deterministic => 10_000 + 101,
+            ExecutorMode::Parallel => 10_000 + 202,
+        };
+        assert_eq!(count, expected, "{mode:?}");
 
         // A panicking command at the sync point.
         world.add_fn_system(bad_command).unwrap();
@@ -394,4 +401,53 @@ fn a_panicking_run_condition_is_kept() {
         // system that always runs.
         assert_eq!(world.resource::<Count>().unwrap().0, 0, "{mode:?}");
     }
+}
+
+fn legacy_world(mode: ExecutorMode) -> World {
+    let mut world = world(mode);
+    world.add_system_with(
+        SystemDesc {
+            name: "l0",
+            reads: &[],
+            writes: &["x"],
+        },
+        |_| {},
+    );
+    world.add_system_with(
+        SystemDesc {
+            name: "l1",
+            reads: &["x"],
+            writes: &[],
+        },
+        |world| {
+            let entity = world.spawn();
+            world.insert(entity, Born(1, entity.index())).unwrap();
+        },
+    );
+    world.add_system("l2", |world| {
+        let entity = world.spawn();
+        world.insert(entity, Born(2, entity.index())).unwrap();
+    });
+    world
+}
+
+/// T7 (PR #706 review, B1): two systems that take the whole world, with disjoint declared
+/// names, keep schedule order in Parallel mode even when the earlier one is held back a wave
+/// by a name conflict, so they spawn the ids Deterministic mode gives.
+#[test]
+fn whole_world_systems_keep_schedule_order() {
+    let mut reference = legacy_world(ExecutorMode::Deterministic);
+    let mut parallel = legacy_world(ExecutorMode::Parallel);
+    for _ in 0..5 {
+        reference.run_schedule();
+        parallel.run_schedule();
+    }
+    let plan = parallel.last_plan();
+    let wave_of = |name: &str| plan.iter().position(|w| w.contains(&name)).unwrap();
+    assert!(wave_of("l1") < wave_of("l2"), "{plan:?}");
+    assert_eq!(
+        parallel.snapshot_binary().unwrap(),
+        reference.snapshot_binary().unwrap(),
+        "{plan:?}"
+    );
 }

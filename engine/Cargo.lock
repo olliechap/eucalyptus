@@ -2264,6 +2264,7 @@ dependencies = [
  "euc_asset_pipeline",
  "euc_ecs",
  "euc_engine_mcp",
+ "euc_kernel",
  "euc_knowledge",
  "euc_math",
  "euc_reflect",

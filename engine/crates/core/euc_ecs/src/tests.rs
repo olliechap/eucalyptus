@@ -341,7 +341,9 @@ fn parallel_plan_keeps_conflicts_in_different_waves() {
     );
     world.run_schedule();
     let plan = world.last_plan();
-    assert!(plan.iter().any(|wave| wave.len() >= 2));
+    // Systems that take the whole world keep schedule order against every earlier one (PR #706
+    // review, B1): such a wave ran one system at a time anyway, so each gets its own.
+    assert_eq!(plan, [vec!["write_a"], vec!["read_b"], vec!["write_a_too"]]);
     let graph = world.system_graph_json();
     assert!(graph.contains("write_a"));
     assert!(graph.contains("conflicts"));
