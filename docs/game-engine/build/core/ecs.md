@@ -1723,7 +1723,7 @@ diverges.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ECS-02 | todo |
+| P4m | S | ECS-02 | review |
 
 **Goal.** The sparse `&mut T` fetch takes rows from the dense column without collecting a `Vec` per
 iteration. Today `MutFetch::offer` (`euc_ecs/src/query.rs`:592 to :600) collects a
@@ -1735,6 +1735,10 @@ allocation per `iter` call after the first". Off the P3b → P4 gate. Filed by t
 **Tests.** A `harness = false` counting-allocator test (as `tests/changed_alloc.rs`) shows that
 `iter`, `iter_mut` and `get_mut`, over table and sparse components, reading and writing, allocate
 nothing after warm-up.
+
+Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`): the test covers `for_each_chunk`, and reads as well as writes.
+
+**Built (review).** The sparse `&mut T` fetch (`SparseItems`, `src/query.rs`) splits the first row it is asked for straight off the dense column (chunk `slot / cap`, row `slot % cap`), so `get_mut` is O(1) and allocates nothing; a second row turns the rest into one slot list whose buffer comes from a per-thread pool of emptied buffers (at most 8 per thread, moved between element types by an in-place `collect` of an empty `Vec`, with no `unsafe`), so iteration allocates nothing once a thread has iterated a column that long. Tests: `tests/query_alloc.rs` (`harness = false`, counting allocator: `iter`, `iter_mut`, `get_mut` and `for_each_chunk` over table and sparse components, reading and writing, allocate and free nothing after five warm-up rounds; it fails on the old fetch at `iter_mut, sparse write`), `tests/query.rs` `sparse_writes_reach_the_right_rows_across_chunks`.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (queries).
 

@@ -370,3 +370,34 @@ fn query_matches_naive_model() {
         }
     }
 }
+
+/// ECS-25: a sparse `&mut T` column of many chunks hands out the right row, whichever slot
+/// order the entities come in, through `get_mut` and through iteration.
+#[test]
+fn sparse_writes_reach_the_right_rows_across_chunks() {
+    #[derive(Clone, Copy)]
+    struct Big([u32; 1024]);
+    impl Component for Big {}
+
+    let mut world = World::new(WorldDesc::default());
+    world.register_component::<Big>("query::Big", true);
+    let entities: Vec<Entity> = (0..40).map(|_| world.spawn()).collect();
+    // Inserted in reverse, so slot order runs against entity order.
+    for (i, entity) in entities.iter().enumerate().rev() {
+        world.insert(*entity, Big([i as u32; 1024])).unwrap();
+    }
+    let mut query = world.query::<(Entity, &mut Big)>();
+    for (entity, big) in query.iter_mut(&mut world) {
+        let i = entities.iter().position(|e| *e == entity).unwrap() as u32;
+        assert_eq!(big.0[0], i);
+        big.0[1023] = i * 10;
+    }
+    let mut one = world.query::<&mut Big>();
+    for (i, entity) in entities.iter().enumerate() {
+        let big = one.get_mut(&mut world, *entity).unwrap();
+        assert_eq!((big.0[0], big.0[1023]), (i as u32, i as u32 * 10));
+        big.0[5] = 7;
+    }
+    let mut read = world.query::<&Big>();
+    assert!(read.iter(&world).all(|big| big.0[5] == 7));
+}
