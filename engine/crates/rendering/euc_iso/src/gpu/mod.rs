@@ -13,6 +13,8 @@ mod canvas;
 mod chunks;
 mod ground;
 mod instances;
+mod layered;
+mod layers;
 mod passes;
 
 use euc_rhi::{
@@ -30,6 +32,8 @@ pub use ground::{GroundPaints, GROUND_SHADER};
 pub use instances::{
     gpu_instances, IsoInstance, IsoInstances, SpriteAtlas, INSTANCE_BYTES, MAX_ATLAS_SIDE,
 };
+pub use layered::{IsoGpuLayers, IsoGpuTexels, OBJECT_FORMAT};
+pub use layers::{IsoGpuLayerPasses, LAYERS_SHADER};
 pub use passes::{IsoGpuLight, IsoGpuPasses, IsoGpuSunView, LIGHT_FORMAT, PASSES_SHADER};
 
 use crate::frame::{Draw, Texel};
@@ -61,6 +65,8 @@ pub struct IsoGpu {
     atlas: std::sync::Mutex<Option<(u64, Texture)>>,
     /// The ground pass and its repaint (ISO-13).
     ground: ground::GroundPipes,
+    /// The layered draw's pipelines (ISO-23), built with the first layered frame.
+    layered: std::sync::Mutex<Option<layered::LayeredPipes>>,
 }
 
 /// Offscreen targets of canvas size that [`IsoGpu::draw`] fills.
@@ -73,6 +79,10 @@ pub struct IsoGpuFrame {
     /// The depth range the frame was last drawn with, which a pass that tests against its
     /// depth target must map by too.
     range: Option<DepthRange>,
+    /// The objects, the under and ground layers of a layered frame (ISO-23).
+    layered: Option<Box<layered::Layered>>,
+    /// The frame an x-ray draws its primitives into, kept for the next (ISO-23).
+    scratch: Option<Box<IsoGpuFrame>>,
 }
 
 impl IsoGpuFrame {
@@ -103,6 +113,16 @@ impl IsoGpuFrame {
     /// The depths the depth target maps into 0..1, once something was drawn.
     pub fn depth_range(&self) -> Option<DepthRange> {
         self.range
+    }
+
+    /// The layers a layered frame keeps ([`IsoGpu::layered_frame`]); `None` for a plain one.
+    pub fn layers(&self) -> Option<IsoGpuLayers> {
+        self.layered.as_ref().map(|l| l.layers)
+    }
+
+    /// A layered frame's object target ([`OBJECT_FORMAT`]).
+    pub fn object(&self) -> Option<Texture> {
+        self.layered.as_ref().map(|l| l.object)
     }
 }
 
@@ -173,6 +193,7 @@ impl IsoGpu {
             layout,
             atlas: std::sync::Mutex::new(None),
             ground: ground::GroundPipes::new(device)?,
+            layered: std::sync::Mutex::new(None),
         })
     }
 
@@ -239,6 +260,8 @@ impl IsoGpu {
             surface,
             depth,
             range: None,
+            layered: None,
+            scratch: None,
         })
     }
 
@@ -247,16 +270,26 @@ impl IsoGpu {
         self.device.destroy_texture(frame.color);
         self.device.destroy_texture(frame.surface);
         self.device.destroy_texture(frame.depth);
+        if let Some(l) = &frame.layered {
+            self.destroy_layered(l);
+        }
+        if let Some(s) = frame.scratch {
+            self.destroy_frame(*s);
+        }
     }
 
     /// Clears `frame` and draws `draws` in order into it, as a fresh
-    /// [`IsoFrame::draw`](crate::IsoFrame::draw) would.
+    /// [`IsoFrame::draw`](crate::IsoFrame::draw) would; into every layer a layered frame keeps
+    /// (ISO-23), its ground layer left empty.
     pub fn draw(
         &self,
         frame: &mut IsoGpuFrame,
         proj: &IsoProjection,
         draws: &[Draw<'_>],
     ) -> Result<IsoGpuReport, RhiError> {
+        if frame.layered.is_some() {
+            return self.draw_layered(frame, proj, None, draws);
+        }
         let basis = proj.basis();
         let built = gpu_instances(&basis, draws, frame.width, frame.height);
         let range = DepthRange::of(&built.instances);
@@ -274,6 +307,11 @@ impl IsoGpu {
         range: DepthRange,
         clear: bool,
     ) -> Result<IsoGpuReport, RhiError> {
+        if frame.layered.is_some() {
+            return Err(invalid(
+                "a layered iso frame is drawn by IsoGpu::draw or draw_over_ground",
+            ));
+        }
         let report = IsoGpuReport {
             instances: built.instances.len(),
             skipped_sprites: built.skipped_sprites,
@@ -283,7 +321,7 @@ impl IsoGpu {
             i.write_bytes(&mut bytes);
         }
         let atlas = self.atlas_texture(&built.atlas)?;
-        let globals = globals(basis, frame, range);
+        let globals = globals(basis, frame.width, frame.height, range);
         let uniform = self.device.create_buffer_init(
             &BufferDesc::new(
                 "iso.gpu.globals",
@@ -456,7 +494,7 @@ impl DepthRange {
     }
 }
 
-fn globals(basis: &IsoBasis, frame: &IsoGpuFrame, range: DepthRange) -> Vec<u8> {
+fn globals(basis: &IsoBasis, width: u32, height: u32, range: DepthRange) -> Vec<u8> {
     // As IsoBasis::screen_to_plane clamps it.
     let sin_pitch = if basis.sin_pitch.abs() < MIN_PITCH {
         MIN_PITCH.copysign(basis.sin_pitch)
@@ -478,8 +516,8 @@ fn globals(basis: &IsoBasis, frame: &IsoGpuFrame, range: DepthRange) -> Vec<u8> 
         toward.y,
         toward.z,
         0.0,
-        frame.width as f32,
-        frame.height as f32,
+        width as f32,
+        height as f32,
         lo,
         scale,
     ];
@@ -491,6 +529,8 @@ mod tests;
 
 #[cfg(test)]
 mod chunks_tests;
+#[cfg(test)]
+mod layers_tests;
 #[cfg(test)]
 mod round3_tests;
 #[cfg(test)]
