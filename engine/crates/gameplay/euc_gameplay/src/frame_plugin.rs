@@ -156,6 +156,8 @@ pub struct FramePresenter {
     local: Vec<(u64, Entity)>,
     /// The shake feed's value last written into the world.
     shake_seen: u64,
+    /// Writes the animation LOD viewer after the rigs move (ANIM-18).
+    viewer: crate::anim_lod::ViewerWriter,
 }
 
 impl std::fmt::Debug for FramePresenter {
@@ -204,6 +206,7 @@ impl FramePresenter {
             frame_dt,
             latched.as_ref().map(|(rig, view)| (*rig, view)),
         );
+        self.viewer.write(world);
     }
 
     /// Writes `feed`'s settings into the world's [`ShakeSettings`](crate::camera::ShakeSettings)

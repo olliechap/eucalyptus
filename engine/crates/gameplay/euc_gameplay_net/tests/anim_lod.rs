@@ -9,14 +9,15 @@ use std::sync::Arc;
 use common::*;
 use euc_animation::fixture::{biped, biped_cycle};
 use euc_animation::{
-    AnimClip, AnimGraph, AnimGraphInstance, AnimLod, AnimLodState, AnimLodViewer, AnimationPlugin,
-    BoundGraph, RootMotionDelta, Skeleton,
+    AnimClip, AnimGraph, AnimGraphInstance, AnimLod, AnimLodPin, AnimLodState, AnimLodViewer,
+    AnimationPlugin, BoundGraph, RootMotionDelta, Skeleton,
 };
 use euc_ecs::{Entity, SystemDesc, With, World};
-use euc_gameplay::camera::{CameraMode, CameraView};
+use euc_gameplay::camera::{CameraMode, CameraRig, CameraView};
 use euc_gameplay_net::NetPawn;
 use euc_math::{Quat, Vec3};
 use euc_netcode::Predicted;
+use euc_replication::Owner;
 
 const ROOTED: &str = r#"(
     version: 1,
@@ -150,4 +151,133 @@ fn a_predicted_pawn_stays_at_full_while_a_remote_as_far_drops_to_half() {
         remote_moves * 2 <= ticks + 1 && remote_moves * 2 + 1 >= ticks,
         "remote root motion on {remote_moves} of {ticks} ticks"
     );
+}
+
+fn view_at(at: euc_math::WorldPos) -> CameraView {
+    CameraView {
+        position: at,
+        rotation: Quat::IDENTITY,
+        fov_deg: 70.0,
+        mode: CameraMode::ThirdPerson,
+    }
+}
+
+/// N4: the rig that follows the predicted pawn is the viewer, ahead of a camera earlier in
+/// entity order; a game's own pin is never taken over or removed; the crate's pin goes when
+/// prediction stops; and with no camera the viewer goes.
+#[test]
+fn the_viewer_follows_the_predicted_pawns_rig_and_pins_come_and_go_with_prediction() {
+    let mut scene = Scene::with(
+        2,
+        CLEAN,
+        false,
+        Setup {
+            script: still,
+            client,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    let own = scene.own_pawn(0).unwrap();
+    let other = scene.own_pawn(1).unwrap();
+    // On client 0: a bare camera first, then a rig that follows the predicted pawn.
+    let (fallback, rig) = {
+        let mut w = scene.clients[0].world.lock().unwrap();
+        let fallback = w.spawn();
+        w.insert(
+            fallback,
+            view_at(euc_math::WorldPos::ORIGIN.offset(Vec3::new(500.0, 500.0, 500.0))),
+        )
+        .unwrap();
+        let rig = w.spawn();
+        let at = euc_physics::drawn_transform(&w, own).unwrap().position;
+        w.insert(
+            rig,
+            CameraRig {
+                target: Some(own),
+                ..CameraRig::default()
+            },
+        )
+        .unwrap();
+        w.insert(rig, view_at(at)).unwrap();
+        assert!(fallback.to_bits() < rig.to_bits());
+        (fallback, rig)
+    };
+    // On client 1: the game pins its own predicted pawn at Half over the crate's pin.
+    scene.frames(2);
+    {
+        let mut w = scene.clients[1].world.lock().unwrap();
+        assert_eq!(w.get::<AnimLodPin>(other), Some(&AnimLodPin(AnimLod::Full)));
+        w.insert(other, AnimLodPin(AnimLod::Half)).unwrap();
+    }
+    scene.frames(4);
+    {
+        let w = scene.clients[0].world.lock().unwrap();
+        let viewer = w.resource::<AnimLodViewer>().expect("a viewer").0;
+        assert_eq!(viewer, w.get::<CameraView>(rig).unwrap().position);
+        assert_ne!(viewer, w.get::<CameraView>(fallback).unwrap().position);
+        assert_eq!(w.get::<AnimLodPin>(own), Some(&AnimLodPin(AnimLod::Full)));
+        let w1 = scene.clients[1].world.lock().unwrap();
+        assert_eq!(
+            w1.get::<AnimLodPin>(other),
+            Some(&AnimLodPin(AnimLod::Half))
+        );
+    }
+    // The server takes both pawns from their owners: prediction stops on both clients.
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        for &p in &scene.pawns {
+            w.remove::<Owner>(p).unwrap();
+        }
+    }
+    scene.frames(10);
+    {
+        let w = scene.clients[0].world.lock().unwrap();
+        assert!(w.get::<Predicted>(own).is_none(), "client 0 still predicts");
+        assert!(w.get::<AnimLodPin>(own).is_none(), "the crate's pin stayed");
+        // The rig still follows the pawn, now remote; with no predicted pawn it is the
+        // first camera in entity order.
+        let viewer = w.resource::<AnimLodViewer>().expect("a viewer").0;
+        assert_eq!(viewer, w.get::<CameraView>(fallback).unwrap().position);
+        let w1 = scene.clients[1].world.lock().unwrap();
+        assert!(
+            w1.get::<Predicted>(other).is_none(),
+            "client 1 still predicts"
+        );
+        assert_eq!(
+            w1.get::<AnimLodPin>(other),
+            Some(&AnimLodPin(AnimLod::Half)),
+            "the game's pin was removed"
+        );
+    }
+    // No camera: no viewer.
+    {
+        let mut w = scene.clients[0].world.lock().unwrap();
+        w.despawn(fallback).unwrap();
+        w.despawn(rig).unwrap();
+    }
+    scene.frame();
+    let w = scene.clients[0].world.lock().unwrap();
+    assert!(w.resource::<AnimLodViewer>().is_none(), "the viewer stayed");
+}
+
+/// An offline world (no `GameplayNetPlugin`, so no `CameraLodViewer`) never gets a viewer from
+/// its camera: its simulation cannot depend on where the camera is.
+#[test]
+fn an_offline_world_with_a_camera_gets_no_viewer() {
+    let (mut world, _) = game_world(None);
+    AnimationPlugin::default().install(&mut world);
+    let rig = world.spawn();
+    world.insert(rig, CameraRig::default()).unwrap();
+    world
+        .insert(
+            rig,
+            view_at(euc_math::WorldPos::ORIGIN.offset(Vec3::new(0.0, 2.0, 0.0))),
+        )
+        .unwrap();
+    for _ in 0..3 {
+        world.run_schedule();
+    }
+    assert!(world.resource::<euc_gameplay::CameraLodViewer>().is_none());
+    assert!(world.resource::<AnimLodViewer>().is_none());
 }

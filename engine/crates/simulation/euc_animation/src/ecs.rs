@@ -144,7 +144,10 @@ impl AnimationPlugin {
                 reads: &[PHYSICS_ACCESS],
                 writes: &[ANIM_ACCESS, TRANSFORM_ACCESS],
             },
-            crate::socket::sockets_system,
+            {
+                let mut sockets = crate::socket::Sockets::default();
+                move |world: &mut World| sockets.run(world)
+            },
         );
         world.add_scheduled_system(
             ScheduleLabel::Extract,

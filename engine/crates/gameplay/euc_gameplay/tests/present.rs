@@ -257,3 +257,51 @@ fn the_camera_follows_the_drawn_pawn() {
         assert_eq!(view(&smoothed).rotation, view(&plain).rotation, "{mode:?}");
     }
 }
+
+/// ANIM-18: the camera's owner writes animation's LOD viewer, only in a world that opts in
+/// with a `CameraLodViewer`: from `gameplay.camera` under `Tick`, from the presenter under
+/// `Frame`. Offline worlds do not opt in, so their simulation never depends on the camera.
+#[test]
+fn the_lod_viewer_follows_the_camera_only_where_a_world_opts_in() {
+    use euc_animation::AnimLodViewer;
+    let offline = {
+        let mut h = harness(CameraRig::default(), false);
+        for _ in 0..3 {
+            h.step(MoveIntent::forward_at(0.0));
+        }
+        h.world.resource::<AnimLodViewer>().copied()
+    };
+    assert_eq!(offline, None, "a world that did not opt in got a viewer");
+
+    let mut tick = harness(CameraRig::default(), false);
+    tick.world.insert_resource(CameraLodViewer::new());
+    for _ in 0..3 {
+        tick.step(MoveIntent::forward_at(0.0));
+        let viewer = tick.world.resource::<AnimLodViewer>().expect("a viewer").0;
+        assert_eq!(viewer, view(&tick).position);
+    }
+
+    let mut frame = harness(CameraRig::default(), true);
+    frame.world.insert_resource(CameraLodViewer::new());
+    let mut presenter = FramePresenter::new();
+    for _ in 0..3 {
+        frame.step(MoveIntent::forward_at(0.0));
+        assert!(
+            frame.world.resource::<AnimLodViewer>().is_none(),
+            "gameplay.camera wrote the viewer under Frame"
+        );
+    }
+    for f in 0..3 {
+        presenter.present(&mut frame.world, TICK / 4.0, None);
+        let viewer = frame.world.resource::<AnimLodViewer>().expect("a viewer").0;
+        assert_eq!(viewer, view(&frame).position, "frame {f}");
+    }
+    let rig = frame.controller;
+    frame.world.remove::<CameraView>(rig).unwrap();
+    frame.world.remove::<CameraRig>(rig).unwrap();
+    presenter.present(&mut frame.world, TICK / 4.0, None);
+    assert!(
+        frame.world.resource::<AnimLodViewer>().is_none(),
+        "no camera, still a viewer"
+    );
+}

@@ -170,6 +170,19 @@ failed online calls itself, through `ProfileRoaming::step_reported`. The game wi
 
 `euc_gameplay_net` cannot call these, because it sits below telemetry in the engine's layers.
 
+## Camera shake settings
+
+A windowed client that installs `FramePresentationPlugin` hands the player's shake settings to it
+with one line, after it builds the client:
+
+```rust
+let feed = frame_presentation.shake_settings();
+client.on_settings_applied(move |get| feed.publish_from(get));
+```
+
+The client then publishes at start and after every settings change, and the next frame draws the
+new shake (GAME-52). A game that applies settings itself calls `ShakeSettingsFeed::publish_resolved`.
+
 ## Engine changes a game needs
 
 A game records the engine changes it needs in its own `docs/engine-improvements.md`. Each note
