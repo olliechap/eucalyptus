@@ -334,15 +334,11 @@ impl NetAnimPlugin {
             writes: &[euc_animation::ANIM_ACCESS],
         };
         world.insert_resource(NetAnimStats::default());
-        // On the server the graph evaluates after netcode's pawn step, so tick T's animation
-        // reads tick T's movement, as the client's does (its prediction steps the pawn before
-        // the world schedule runs). Nothing else orders `anim.evaluate` after the step.
-        let after = match self.side {
-            NetAnimSide::Server => euc_netcode::SERVER_AFTER,
-            NetAnimSide::Client => euc_gameplay::anim::ANIM_PARAMS,
-        };
+        // Every world evaluates after `physics.sync_out` (ANIM-21): on the server that is after
+        // netcode's pawn step, and on a client its prediction steps the pawn before the world
+        // schedule runs, so tick T's animation reads tick T's movement on both sides.
         world.add_system_between(
-            after,
+            euc_gameplay::anim::ANIM_PARAMS,
             euc_animation::EVALUATE,
             desc(ANIM_FROM_MIRRORS),
             from_mirrors,

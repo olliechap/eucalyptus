@@ -112,7 +112,10 @@ impl GameplayPlugin {
         world.add_system_before(SAVES, desc(CAMERA), camera);
         world.add_system_before(CAMERA, desc(CAMERA_SHAKE), crate::shake::start_shakes);
         world.add_system_with(desc(SAVES), saves);
-        world.add_system_before(
+        // After the tick's movement and physics, so the tick's graph reads the tick's movement
+        // (ANIM-21); `anim.evaluate` is anchored after `physics.sync_out` too.
+        world.add_system_between(
+            euc_physics::SYNC_OUT,
             euc_animation::EVALUATE,
             hook(anim::ANIM_PARAMS),
             anim::anim_params,

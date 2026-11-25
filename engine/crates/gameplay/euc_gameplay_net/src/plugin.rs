@@ -196,9 +196,10 @@ impl GameplayNetPlugin {
     /// prediction and `gameplay.movement` by ownership, publishing their rigs and unowned
     /// pawns' mirrors, filling netcode's validation limits from the weapon library and each pawn's
     /// params (GAME-14), and feeding replication's interest management (`NetOrigin`, and each
-    /// owner's view and team in `NetViews`, GAME-41); on a client, giving replicated pawns their gameplay components and
-    /// following the ones it does not predict. Install it after `euc_physics::PhysicsPlugin` and
-    /// `euc_gameplay::GameplayPlugin`.
+    /// owner's view and team in `NetViews`, GAME-41); on a client, giving replicated pawns their
+    /// gameplay components, following the ones it does not predict, and setting the animation LOD
+    /// viewer from the active camera with predicted characters at Full (ANIM-18). Install it after
+    /// `euc_physics::PhysicsPlugin` and `euc_gameplay::GameplayPlugin`.
     pub fn install(&self, world: &mut World) {
         world.insert_resource(self.intent.clone());
         world.insert_resource(NetPawnParams(self.params.clone()));
@@ -281,6 +282,18 @@ impl GameplayNetPlugin {
                     POSE_COLLIDERS,
                     desc(crate::sight::FOLLOW_SIGHT_BLOCKERS),
                     crate::sight::follow_sight_blockers,
+                );
+                // The animation LOD viewer from the active camera, and predicted characters
+                // pinned at Full (ANIM-18). Only a client sets a viewer: a server evaluates
+                // every character at Full.
+                world.add_system_before(
+                    euc_animation::EVALUATE,
+                    SystemDesc {
+                        name: crate::anim_lod::ANIM_LOD_VIEWER,
+                        reads: &[TRANSFORM_ACCESS, GAMEPLAY_ACCESS],
+                        writes: &[euc_animation::ANIM_ACCESS],
+                    },
+                    crate::anim_lod::anim_lod_viewer,
                 );
             }
         }

@@ -5,7 +5,8 @@
 //!   `RootMotionDelta` (from last tick's `anim.evaluate`, in the character's frame) into a
 //!   world-space [`RootMotion`] displacement, which movement collision-checks and applies, and
 //!   a yaw that turns the pawn.
-//! - `gameplay.anim_params` runs before `anim.evaluate`. It writes the movement state into
+//! - `gameplay.anim_params` runs after `physics.sync_out` and before `anim.evaluate`, so a
+//!   tick's graph reads that tick's movement (ANIM-21). It writes the movement state into
 //!   every pawn's `AnimGraphInstance` ([`write_anim_params`]) and turns foot IK off in the air.
 
 use euc_animation::{placement_of, AnimGraphInstance, FootIk, RootMotionDelta};

@@ -220,3 +220,114 @@ fn retarget_refuses_mismatches() {
         .apply(&from, &to, &Pose::rest(&to), &mut out)
         .is_err());
 }
+
+/// ANIM-17: the cook's skeleton reader applies the `.mskel` beside an imported skin; the rig
+/// adds sockets and the humanoid map and leaves the hash alone.
+#[test]
+fn mskel_applies_to_the_imported_skeleton() {
+    use euc_asset_pipeline::ir::{NodeIr, SceneIr};
+    let scene = SceneIr {
+        nodes: vec![NodeIr::default(); biped().joints.len()],
+        skins: vec![biped()],
+        ..SceneIr::default()
+    };
+    let plain = Skeleton::from_scene_with_mskel(&scene, 0, None).unwrap();
+    assert!(plain.sockets.is_empty() && plain.humanoid.is_empty());
+    let rigged = Skeleton::from_scene_with_mskel(&scene, 0, Some(BIPED_RIG.as_bytes())).unwrap();
+    assert_eq!(rigged.hash, plain.hash);
+    assert_eq!(
+        rigged.socket("visor").unwrap().joint,
+        rigged.find("head").unwrap()
+    );
+    assert_eq!(rigged.humanoid.joint("hips"), rigged.find("pelvis"));
+    // A .mskel naming a joint the skin lacks, or not RON, or not UTF-8, is refused.
+    let wrong = r#"(sockets: [(name: "s", joint: "tail")])"#;
+    assert!(Skeleton::from_scene_with_mskel(&scene, 0, Some(wrong.as_bytes())).is_err());
+    assert!(Skeleton::from_scene_with_mskel(&scene, 0, Some(b"(sockets: [")).is_err());
+    assert!(Skeleton::from_scene_with_mskel(&scene, 0, Some(&[0xff, 0xfe])).is_err());
+    assert_eq!(
+        mskel_path(std::path::Path::new("chars/hero.glb")),
+        std::path::Path::new("chars/hero.mskel")
+    );
+}
+
+/// ANIM-17: the clip cook bakes a clip authored on one biped for another through
+/// `AnimClip::retarget`; the `.mclip` names the target skeleton, plays on it like the source
+/// within the codec's error, keeps its footsteps on the matching joints, and is deterministic.
+#[test]
+fn clip_cook_bakes_a_retargeted_clip() {
+    let from = rigged(&biped(), BIPED_RIG);
+    let to = rigged(&other_biped(1.0), &other_rig());
+    let walk_ir = biped_cycle("walk", 1.0, 0.5, 1.2);
+    let notifies = vec![
+        NotifyDecl {
+            time: 0.25,
+            kind: NotifyKind::Footstep("foot_l".into()),
+        },
+        NotifyDecl {
+            time: 0.5,
+            kind: NotifyKind::Cue("mid".into()),
+        },
+    ];
+    let settings = euc_asset_pipeline::AnimSettings::default();
+    let options = ClipCookOptions {
+        retarget: Some(RetargetBake {
+            source: &from,
+            rate_hz: 30.0,
+        }),
+    };
+    let bytes = cook_clip_with(&walk_ir, &to, &settings, &notifies, options).unwrap();
+    assert_eq!(
+        cook_clip_with(&walk_ir, &to, &settings, &notifies, options).unwrap(),
+        bytes,
+        "the bake is deterministic"
+    );
+    // The cooked clip is for the target only.
+    assert!(AnimClip::from_mclip(&bytes, &from).is_err());
+    let cooked = AnimClip::from_mclip(&bytes, &to).unwrap();
+    assert_eq!(cooked.skeleton, to.hash);
+    let foot = to.find("mx_foot_l").unwrap();
+    assert!(cooked
+        .notifies
+        .iter()
+        .any(|n| n.notify == AnimNotify::Footstep { bone: foot }));
+    assert_eq!(cooked.notifies.len(), 2);
+    // It plays on the target as the source clip plays on the source.
+    let walk = AnimClip::from_ir(&walk_ir, &from).unwrap();
+    let (mut a, mut b) = (Pose::rest(&from), Pose::rest(&to));
+    let (mut ma, mut mb) = (
+        vec![Transform::IDENTITY; from.len()],
+        vec![Transform::IDENTITY; to.len()],
+    );
+    for i in 0..=20 {
+        let t = i as f32 * 0.05;
+        walk.sample(&from, t, &mut a).unwrap();
+        cooked.sample(&to, t, &mut b).unwrap();
+        a.model_transforms(&from, &mut ma);
+        b.model_transforms(&to, &mut mb);
+        for (j, name) in from.names.iter().enumerate() {
+            let k = to.find(&format!("mx_{name}")).unwrap() as usize;
+            let err = (ma[j].translation - mb[k].translation).length();
+            assert!(err < 5e-3, "{name} at {t}: {err} m");
+        }
+    }
+    // Without the option the same call cooks for the skeleton the clip was made on.
+    let plain = cook_clip_with(
+        &walk_ir,
+        &from,
+        &settings,
+        &notifies,
+        ClipCookOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        plain,
+        cook_clip(&walk_ir, &from, &settings, &notifies).unwrap()
+    );
+    // A footstep on a joint the target cannot place is refused.
+    let lost = vec![NotifyDecl {
+        time: 0.1,
+        kind: NotifyKind::Footstep("nowhere".into()),
+    }];
+    assert!(cook_clip_with(&walk_ir, &to, &settings, &lost, options).is_err());
+}

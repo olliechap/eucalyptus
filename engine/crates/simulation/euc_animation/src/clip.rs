@@ -402,6 +402,59 @@ impl AnimClip {
         })
     }
 
+    /// The keyed clip as importer IR on `skeleton` (the one it was mapped to), so a clip baked at
+    /// cook time ([`AnimClip::retarget`]) goes through the same compression as an imported one
+    /// (ANIM-17). Each track becomes a channel on its joint's scene node; morph weights keep
+    /// their nodes. A compressed clip, or one for another skeleton, is refused.
+    pub fn to_ir(&self, skeleton: &Skeleton) -> Result<AnimationIr, AnimError> {
+        if self.skeleton != skeleton.hash {
+            return Err(AnimError::SkeletonMismatch {
+                clip: self.skeleton,
+                pose: skeleton.hash,
+            });
+        }
+        let Tracks::Keyed(tracks) = &self.tracks else {
+            return Err(AnimError::Clip(format!(
+                "{}: a compressed clip has no keyed form",
+                self.name
+            )));
+        };
+        let mut channels = Vec::with_capacity(tracks.len() + self.morphs.len());
+        for t in tracks {
+            let node = *skeleton.nodes.get(t.joint as usize).ok_or_else(|| {
+                AnimError::Clip(format!("{}: joint {} has no node", self.name, t.joint))
+            })?;
+            let path = match t.path {
+                Path::Translation => AnimPath::Translation,
+                Path::Rotation => AnimPath::Rotation,
+                Path::Scale => AnimPath::Scale,
+            };
+            channels.push(euc_asset_pipeline::ir::AnimChannelIr {
+                node,
+                path,
+                interpolation: t.interpolation,
+                times: t.times.clone(),
+                values: t.values.clone(),
+                components: t.path.components() as u32,
+            });
+        }
+        for m in &self.morphs {
+            channels.push(euc_asset_pipeline::ir::AnimChannelIr {
+                node: m.node,
+                path: AnimPath::Weights,
+                interpolation: m.interpolation,
+                times: m.times.clone(),
+                values: m.values.clone(),
+                components: m.count as u32,
+            });
+        }
+        Ok(AnimationIr {
+            name: self.name.clone(),
+            duration: self.duration_s,
+            channels,
+        })
+    }
+
     /// Adds a notify marker. Times outside the clip are clamped into it.
     pub fn add_notify(&mut self, time_s: f32, notify: AnimNotify) {
         let time_s = if time_s.is_finite() {

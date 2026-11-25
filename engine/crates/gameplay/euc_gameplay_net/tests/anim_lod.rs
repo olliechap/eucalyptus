@@ -1,0 +1,153 @@
+//! ANIM-18: a client sets the animation LOD viewer from its active camera, and its predicted
+//! pawn evaluates at Full whatever its distance, while a remote pawn as far away drops a rate.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use common::*;
+use euc_animation::fixture::{biped, biped_cycle};
+use euc_animation::{
+    AnimClip, AnimGraph, AnimGraphInstance, AnimLod, AnimLodState, AnimLodViewer, AnimationPlugin,
+    BoundGraph, RootMotionDelta, Skeleton,
+};
+use euc_ecs::{Entity, SystemDesc, With, World};
+use euc_gameplay::camera::{CameraMode, CameraView};
+use euc_gameplay_net::NetPawn;
+use euc_math::{Quat, Vec3};
+use euc_netcode::Predicted;
+
+const ROOTED: &str = r#"(
+    version: 1,
+    name: "rooted",
+    nodes: [(name: "step", node: Clip((clip: "step", root_motion: true)))],
+    root: "step",
+)"#;
+
+fn rooted() -> Arc<BoundGraph> {
+    let skel = Arc::new(Skeleton::from_ir(&biped()).unwrap());
+    let clips: BTreeMap<String, Arc<AnimClip>> = [biped_cycle("step", 1.0, 0.3, 1.0)]
+        .iter()
+        .map(|c| {
+            (
+                c.name.clone(),
+                Arc::new(AnimClip::from_ir(c, &skel).unwrap()),
+            )
+        })
+        .collect();
+    AnimGraph::from_ron(ROOTED)
+        .unwrap()
+        .bind(skel, |n| clips.get(n).cloned())
+        .unwrap()
+}
+
+/// The game's part on the client: every replicated pawn gets a graph that always makes root
+/// motion. Networked animation (`NetAnimPlugin`) is not installed, so only ANIM-18's system
+/// pins the predicted pawn.
+fn give_graphs(world: &mut World) {
+    let mut pawns: Vec<Entity> = world
+        .query_filtered::<Entity, With<NetPawn>>()
+        .iter(world)
+        .collect();
+    pawns.sort_by_key(|e| e.to_bits());
+    for p in pawns {
+        if world.get::<AnimGraphInstance>(p).is_none() {
+            let _ = world.insert(p, AnimGraphInstance::new(rooted()));
+        }
+    }
+}
+
+fn client(world: &mut World) {
+    AnimationPlugin::default().install(world);
+    world.add_system_before(
+        euc_animation::EVALUATE,
+        SystemDesc {
+            name: "test.give_graphs",
+            reads: &[],
+            writes: &[euc_animation::ANIM_ACCESS],
+        },
+        give_graphs,
+    );
+}
+
+fn still(_: u64) -> &'static [&'static str] {
+    &[]
+}
+
+#[test]
+fn a_predicted_pawn_stays_at_full_while_a_remote_as_far_drops_to_half() {
+    let mut scene = Scene::with(
+        2,
+        CLEAN,
+        false,
+        Setup {
+            script: still,
+            client,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    let own = scene.own_pawn(0).unwrap();
+    let remote = {
+        let mut w = scene.clients[0].world.lock().unwrap();
+        w.query_filtered::<Entity, With<NetPawn>>()
+            .iter(&w)
+            .find(|e| *e != own)
+            .unwrap()
+    };
+    // A camera 20 m above the predicted pawn: past `anim.lod_distances_m.full` (8 m) and within
+    // `half` (25 m) for both pawns, which stand 6 m apart.
+    let camera = {
+        let mut w = scene.clients[0].world.lock().unwrap();
+        let e = w.spawn();
+        let at = euc_physics::drawn_transform(&w, own).unwrap().position;
+        w.insert(
+            e,
+            CameraView {
+                position: at.offset(Vec3::new(0.0, 20.0, 0.0)),
+                rotation: Quat::IDENTITY,
+                fov_deg: 70.0,
+                mode: CameraMode::ThirdPerson,
+            },
+        )
+        .unwrap();
+        e
+    };
+    let (mut own_moves, mut remote_moves, mut ticks) = (0, 0, 0);
+    for _ in 0..40 {
+        scene.frame();
+        let w = scene.clients[0].world.lock().unwrap();
+        assert!(w.get::<Predicted>(own).is_some());
+        let viewer = w
+            .resource::<AnimLodViewer>()
+            .expect("the client sets a viewer");
+        assert_eq!(viewer.0, w.get::<CameraView>(camera).unwrap().position);
+        let moved = |e: Entity| {
+            w.get::<RootMotionDelta>(e)
+                .is_some_and(|d| *d != RootMotionDelta::default())
+        };
+        assert!(
+            w.get::<AnimLodState>(own).is_none(),
+            "the predicted pawn left Full"
+        );
+        assert_eq!(
+            w.get::<AnimLodState>(remote).map(|s| s.lod),
+            Some(AnimLod::Half),
+            "the remote pawn is not at Half"
+        );
+        ticks += 1;
+        own_moves += usize::from(moved(own));
+        remote_moves += usize::from(moved(remote));
+    }
+    // The predicted pawn makes its root motion every tick, as the server does; the remote one
+    // on every 2nd.
+    assert_eq!(
+        own_moves, ticks,
+        "root motion on {own_moves} of {ticks} ticks"
+    );
+    assert!(
+        remote_moves * 2 <= ticks + 1 && remote_moves * 2 + 1 >= ticks,
+        "remote root motion on {remote_moves} of {ticks} ticks"
+    );
+}

@@ -1,7 +1,8 @@
 //! ECS systems: `anim.evaluate` on the fixed tick and `anim.palette` in extract.
 //!
-//! `anim.evaluate` runs after physics, so it sees where the capsule ended up this tick. For each
-//! entity with an [`AnimGraphInstance`] and a [`Pose`], in entity order:
+//! `anim.evaluate` runs after `physics.sync_out` in every world (ANIM-21), so it sees where the
+//! capsule ended up this tick and reads this tick's movement. For each entity with an
+//! [`AnimGraphInstance`] and a [`Pose`], in entity order:
 //!
 //! 1. Evaluate the graph (kernel jobs, or the calling thread with `anim.deterministic`). The
 //!    root motion goes to the entity's [`RootMotionDelta`] for gameplay's next movement step,
@@ -17,6 +18,10 @@
 //!
 //! The pose sits on the capsule: its model space is the entity's `WorldTransform`, so the
 //! capsule is authoritative and animation follows it.
+//!
+//! A collider posed from a bone (`physics.pose_colliders` runs before `physics.sync_in`) reads
+//! the pose of tick T−1 on tick T, on servers and clients alike, because the tick's
+//! evaluation comes after the step.
 
 use std::sync::Arc;
 
@@ -25,7 +30,7 @@ use euc_kernel::JobSystem;
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{
     drawn_snaps, drawn_transform, PhysicsWorld, QueryFilter, Ray, RayHit, SceneQuery, SimJobs,
-    WorldTransform, PHYSICS_ACCESS, TRANSFORM_ACCESS,
+    WorldTransform, PHYSICS_ACCESS, SYNC_OUT, TRANSFORM_ACCESS,
 };
 
 use crate::clip::{AnimNotify, RootMotionDelta};
@@ -96,6 +101,9 @@ pub struct AnimStats {
     pub interpolated: u32,
     /// Graphs swapped by an [`AnimGraphReload`] this tick.
     pub hot_reloads: u32,
+    /// Socket followers `anim.sockets` could not place this tick (they keep their last
+    /// transform; [`crate::SocketFollower`]).
+    pub socket_errors: u32,
 }
 
 impl Resource for AnimStats {}
@@ -107,10 +115,10 @@ pub struct PaletteCamera(pub WorldPos);
 
 impl Resource for PaletteCamera {}
 
-/// Installs the animation systems. Install it after `euc_physics::PhysicsPlugin` (and after
-/// gameplay, so evaluation sees this tick's movement). A game's system that writes parameters
-/// goes `add_system_before(EVALUATE, …)`; one that adjusts the evaluated pose goes
-/// `add_system_after(EVALUATE, …)`.
+/// Installs the animation systems. `anim.evaluate` is anchored after `physics.sync_out`, so it
+/// sees this tick's movement whatever order the plugins are installed in. A game's system that
+/// writes parameters from movement goes `add_system_between(SYNC_OUT, EVALUATE, …)`; one that
+/// adjusts the evaluated pose goes `add_system_after(EVALUATE, …)`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnimationPlugin {
     pub config: AnimConfig,
@@ -120,13 +128,23 @@ impl AnimationPlugin {
     pub fn install(&self, world: &mut World) {
         world.insert_resource(self.config);
         register_previous_pose(world);
-        world.add_system_with(
+        world.add_system_after(
+            SYNC_OUT,
             SystemDesc {
                 name: EVALUATE,
                 reads: &[PHYSICS_ACCESS, TRANSFORM_ACCESS],
                 writes: &[ANIM_ACCESS],
             },
             evaluate_system,
+        );
+        world.add_system_after(
+            EVALUATE,
+            SystemDesc {
+                name: crate::socket::SOCKETS,
+                reads: &[PHYSICS_ACCESS],
+                writes: &[ANIM_ACCESS, TRANSFORM_ACCESS],
+            },
+            crate::socket::sockets_system,
         );
         world.add_scheduled_system(
             ScheduleLabel::Extract,
