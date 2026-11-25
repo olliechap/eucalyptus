@@ -509,7 +509,7 @@ dev-dependency, within 0.1 mm of `Skeleton::socket_world`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | ANIM-08 | todo |
+| P4m | M | ANIM-08 | review |
 
 **Goal.** Networked pawns can move by root motion. Their animation state, and the root motion it makes, is predicted with the pawn's movement in the prediction step, so the client and the server apply the same displacement each tick. Until then, `gameplay_net.no_root_motion` drops root motion on every networked pawn (ANIM-08 R2). Filed by ANIM-08 (`reviews/anim08-plan.md` R2). Split from ANIM-20 at the crate boundary by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md`, "ANIM-20 ruling", R12 to R17), which sized the whole at L. This part is `euc_animation`'s:
 - an `AnimExternalStep` marker: on an entity that carries it, `anim.evaluate` does not advance the graph or write `RootMotionDelta` or notifies, poses it from its current logic state at Full, then runs foot IK, `PreviousPose` and `anim.sockets` as usual (R12);
@@ -522,6 +522,18 @@ Resolution (delegated review, 2026-11-25): R12 to R14 of `reviews/p4m-b5-pr695-r
 **Tests.** The split is bit-identical for entities that do not predict: offline goldens and pose hashes unchanged. `load_predicted` after `advance_logic` round-trips every carried field; `bind_net` refuses an eased non-`net` float on a root-motion graph; the stored data fits 32 B (R17).
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (root motion, ANIM-08).
+
+**Built (review).** In `euc_animation` only; see the module spec's Implementation status. `src/predict.rs` (`AnimExternalStep`, `AnimNetMotion` with `NetMachineMotion`, `NetMontageMotion` and `NetRootDelta`, the grids and `AnimNetMotion::BITS`), the instance's `advance_logic`, `pose`, `pose_drawn`, `predicted_state`, `load_predicted`, `fade_from`, `root_motion_clamped`, and `anim.evaluate`'s external path; `bind_net`'s new refusals in `src/net.rs`. No new crate edge, no setting (`anim.root_motion_clamped` is a counter gameplay keeps, not a setting).
+
+Choices:
+- **Predicted mode is a state of the instance.** `load_predicted` turns it on and `advance_logic` then keeps the carried fields on their grids; without it `advance_logic` is exactly `evaluate`'s logic, so the split changes no bit for any entity that does not predict, net-bound ones (remotes, NPCs) included. Only the predicted path snaps the fading state's phase and counts seconds in ticks.
+- **Ticks are derived from seconds.** The instance keeps seconds; in predicted mode each is put back on `n × dt` after the tick, and stored as `n = round(s / dt)`. That reloads to the same bits. A blend out that begins near a montage's end starts a fraction of a tick in, and is rounded to a whole tick on both sides alike.
+- **The fade's transition is recorded when it fires** (a new `via` on the machine state). A fade no transition began (a `restore` or `follow` fade, a hot reload) cannot be stored, so a predicted tick ends it; on the predicted path every fade comes from a fired transition.
+- **State and transition indices take 8 bits on the wire,** so the stored state fits: 2 × 66 + 50 + 64 = 246 bits. `bind_net` refuses a machine with more than 256 states or transitions (no graph in the engine comes near).
+- **The unit grid is the existing one** (65,535 steps, `quant_unit`), which the ruling calls 1/65536; the previous state's phase uses it too.
+- **`load_predicted` ends any `follow` driving,** so a pawn that turns predicted on a client stops being driven at once.
+
+Mutants (each run against `tests/predicted.rs`, then reverted; all killed): dropping from `load_predicted` the previous state, its phase, the transition, `from_frozen`, the fade's ticks, the ticks in state, the montage's blend-in ticks, blend-out length, blend-out ticks, `from_frozen` or `stopped`, or the root delta; storing a zero previous phase, no ticks in state, no fade ticks or `stopped` false; and not snapping the previous phase, the root delta or the time in state in predicted mode. All but the last three load mutants fail both `load_predicted_after_advance_logic_round_trips_every_field` and `a_predicted_instance_reloaded_at_any_tick_matches_one_that_was_never_reloaded`; the root-delta load mutant and the store mutants fail the first, and the time-in-state snap mutant fails it on the bitwise time-in-state check.
 
 ### ANIM-20b Predicted root motion: the networked pawn
 
