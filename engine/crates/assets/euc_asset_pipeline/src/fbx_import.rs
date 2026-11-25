@@ -18,18 +18,21 @@ use crate::ir::{
     AnimChannelIr, AnimPath, AnimationIr, Interpolation, MaterialIr, MeshIr, MorphTargetIr, NodeIr,
     SceneIr, SceneTexture, Submesh, TextureRef, TextureSource, TextureUsage, Transform,
 };
-use crate::raster::{ImageBudget, MAX_SCENE_IMAGE_PIXELS};
+use crate::raster::{ImageBudget, MAX_SCENE_IMAGE_BYTES};
 use crate::AssetError;
 
 /// Largest FBX the worker reads, in bytes.
 pub const MAX_FBX_BYTES: u64 = 2 << 30;
 
 /// The most bytes the parent reads back from the worker (APIPE-24): the scene's embedded images
-/// at 8-bit RGBA ([`MAX_SCENE_IMAGE_PIXELS`] × 4) plus twice the largest input for meshes and
-/// animation. A worker that writes more is killed and the import fails, so the parent's memory is
-/// bounded whatever the worker decodes. A scene of HDR embedded images can reach it first; it
-/// fails as an error naming the cap.
-pub const MAX_FBX_WORKER_OUTPUT: u64 = MAX_SCENE_IMAGE_PIXELS * 4 + 2 * MAX_FBX_BYTES;
+/// ([`MAX_SCENE_IMAGE_BYTES`]) plus the largest input again for meshes and animation, 4 GiB. A
+/// worker that writes more is killed and the import fails, so the parent's memory is bounded
+/// whatever the worker decodes: the read buffer never grows past the cap (it does not double
+/// past it), and decoding the scene copies it once.
+///
+/// A constant, not a setting, for the same reason as [`MAX_SCENE_IMAGE_BYTES`]: it bounds what an
+/// untrusted file can make the cook allocate. Pinned by `importers::the_scene_limits_are_pinned`.
+pub const MAX_FBX_WORKER_OUTPUT: u64 = MAX_SCENE_IMAGE_BYTES + MAX_FBX_BYTES;
 
 /// The most of the worker's error text the parent keeps.
 const MAX_WORKER_STDERR: u64 = 64 << 10;
@@ -106,21 +109,23 @@ impl FbxWorker {
         // Never more than `cap` bytes of the scene, however much the worker writes.
         let mut stdout = child.stdout.take().expect("piped");
         let mut scene = Vec::new();
-        let read = (&mut stdout).take(cap + 1).read_to_end(&mut scene);
-        if scene.len() as u64 > cap {
+        let read = read_capped(&mut stdout, cap + 1, &mut scene);
+        if scene.len() as u64 > cap || read.is_err() {
+            // Over the cap, or a failed read: the worker may be blocked writing, so it is
+            // killed before it is waited on.
             let _ = child.kill();
             drop(stdout);
             let _ = child.wait();
             let _ = writer.join();
             let _ = errors.join();
-            return Err(AssetError::Fbx(format!(
-                "the worker's scene is larger than {cap} bytes (APIPE-24)"
-            )));
+            return Err(AssetError::Fbx(match read {
+                Err(e) => e.to_string(),
+                Ok(_) => format!("the worker's scene is larger than {cap} bytes (APIPE-24)"),
+            }));
         }
         let status = child.wait().map_err(|e| AssetError::Fbx(e.to_string()));
         let _ = writer.join();
         let stderr = errors.join().unwrap_or_default();
-        read.map_err(|e| AssetError::Fbx(e.to_string()))?;
         let status = status?;
         if !status.success() {
             let message = String::from_utf8_lossy(&stderr);
@@ -132,6 +137,36 @@ impl FbxWorker {
             }));
         }
         SceneIr::decode(&scene)
+    }
+}
+
+/// Reads `from` to its end or to `limit` bytes into `out`, growing `out` by doubling but never
+/// past `limit`, so its capacity stays within the limit (APIPE-24) where `read_to_end` could
+/// reach twice it.
+fn read_capped(from: &mut impl Read, limit: u64, out: &mut Vec<u8>) -> std::io::Result<()> {
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let mut filled = out.len();
+    loop {
+        if filled == limit {
+            return Ok(());
+        }
+        if filled == out.len() {
+            let grow = out.len().max(64 << 10).min(limit - out.len());
+            out.reserve_exact(grow);
+            out.resize(out.len() + grow, 0);
+        }
+        match from.read(&mut out[filled..]) {
+            Ok(0) => {
+                out.truncate(filled);
+                return Ok(());
+            }
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                out.truncate(filled);
+                return Err(e);
+            }
+        }
     }
 }
 
@@ -183,13 +218,13 @@ fn matrix(m: &ufbx::Matrix) -> [[f32; 4]; 4] {
 
 /// Imports FBX bytes in this process. Call it only from the worker.
 pub fn import_fbx(bytes: &[u8]) -> Result<SceneIr, AssetError> {
-    import_fbx_within(bytes, MAX_SCENE_IMAGE_PIXELS)
+    import_fbx_within(bytes, MAX_SCENE_IMAGE_BYTES)
 }
 
-/// [`import_fbx`] with the scene's embedded images held to `max_image_pixels` decoded pixels in
+/// [`import_fbx`] with the scene's embedded images held to `max_image_bytes` decoded bytes in
 /// all; a scene over it is refused (APIPE-24).
-pub fn import_fbx_within(bytes: &[u8], max_image_pixels: u64) -> Result<SceneIr, AssetError> {
-    let images = ImageBudget::new(max_image_pixels);
+pub fn import_fbx_within(bytes: &[u8], max_image_bytes: u64) -> Result<SceneIr, AssetError> {
+    let images = ImageBudget::new(max_image_bytes);
     let limit = ufbx::AllocatorOpts {
         memory_limit: 4 << 30,
         ..Default::default()

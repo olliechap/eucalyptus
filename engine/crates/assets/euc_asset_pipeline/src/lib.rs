@@ -97,7 +97,7 @@ pub use placeholder::{
 };
 pub use raster::{
     decode_exr, decode_png_texture, encode_exr, is_exr, linear_to_srgb8, srgb_decode, srgb_encode,
-    MAX_IMAGE_PIXELS, MAX_SCENE_IMAGE_PIXELS,
+    MAX_IMAGE_PIXELS, MAX_SCENE_IMAGE_BYTES,
 };
 pub use scene_import::{FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION};
 pub use settings::{ColorImages, CookExecution, PipelineSettings, FARM_BATCH_MISSES};

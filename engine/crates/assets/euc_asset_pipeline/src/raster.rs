@@ -196,15 +196,29 @@ pub fn srgb_decode(v: u8) -> f32 {
     }
 }
 
-/// The most decoded pixels all the images embedded in one scene may add up to (APIPE-24): twice
-/// one largest image, so 32 embedded 4K textures fit. A glTF or FBX scene over it is refused, so
-/// a small file embedding many highly compressible large images cannot exhaust memory.
-pub const MAX_SCENE_IMAGE_PIXELS: u64 = 2 * MAX_IMAGE_PIXELS;
+/// The most decoded bytes all the images embedded in one scene may add up to (APIPE-24): 2 GiB,
+/// so 32 embedded 4K textures at 8-bit RGBA fit, or 8 at float RGBA (16 bytes a pixel). A glTF
+/// or FBX scene over it is refused, so a small file embedding many highly compressible large
+/// images cannot exhaust memory. The import holds at most this plus the one image that crosses
+/// it, which [`MAX_IMAGE_PIXELS`] bounds (1 GiB at 8-bit RGBA, 4 GiB at float RGBA).
+///
+/// A constant, not a setting (`docs/game-engine/settings.md`, "What stays a constant"): it
+/// bounds untrusted input beside [`MAX_IMAGE_PIXELS`], and a project setting that raised it
+/// would only weaken that bound. Pinned by `importers::the_scene_limits_are_pinned`.
+pub const MAX_SCENE_IMAGE_BYTES: u64 = 2 << 30;
 
-/// What a scene's embedded images have decoded so far, against [`MAX_SCENE_IMAGE_PIXELS`]. Once
-/// over, nothing more is decoded, so a scene holds at most the budget plus one image; the
-/// importer then refuses the scene with [`ImageBudget::check`]. Only the scene importers
-/// (`mesh`) use it.
+/// The bytes a decoded image holds: 4 a pixel at 8-bit RGBA, 16 at float RGBA.
+pub(crate) fn decoded_bytes(texture: &crate::ir::TextureIr) -> u64 {
+    match &texture.pixels {
+        crate::ir::Pixels::Rgba8(p) => p.len() as u64,
+        crate::ir::Pixels::RgbaF32(p) => p.len() as u64 * 4,
+    }
+}
+
+/// What a scene's embedded images have decoded so far, in bytes, against
+/// [`MAX_SCENE_IMAGE_BYTES`]. Once over, nothing more is decoded, so a scene holds at most the
+/// budget plus one image; the importer then refuses the scene with [`ImageBudget::check`]. Only
+/// the scene importers (`mesh`) use it.
 #[cfg(feature = "mesh")]
 pub(crate) struct ImageBudget {
     limit: u64,
@@ -215,7 +229,7 @@ pub(crate) struct ImageBudget {
 #[cfg(feature = "mesh")]
 impl Default for ImageBudget {
     fn default() -> Self {
-        Self::new(MAX_SCENE_IMAGE_PIXELS)
+        Self::new(MAX_SCENE_IMAGE_BYTES)
     }
 }
 
@@ -229,8 +243,8 @@ impl ImageBudget {
         }
     }
 
-    /// Decodes one embedded image through `decode` and charges its pixels; refuses without
-    /// decoding once the scene is over.
+    /// Decodes one embedded image through `decode` and charges its decoded bytes; refuses
+    /// without decoding once the scene is over.
     pub(crate) fn decode(
         &mut self,
         decode: impl FnOnce() -> Result<crate::ir::TextureIr, AssetError>,
@@ -239,9 +253,7 @@ impl ImageBudget {
             return Err(self.error());
         }
         let texture = decode()?;
-        self.used = self
-            .used
-            .saturating_add(texture.width as u64 * texture.height as u64);
+        self.used = self.used.saturating_add(decoded_bytes(&texture));
         if self.used > self.limit {
             self.over = true;
             return Err(self.error());
@@ -259,7 +271,7 @@ impl ImageBudget {
 
     fn error(&self) -> AssetError {
         AssetError::Texture(format!(
-            "the scene's embedded images decode to more than {} pixels in all (APIPE-24)",
+            "the scene's embedded images decode to more than {} bytes in all (APIPE-24)",
             self.limit
         ))
     }

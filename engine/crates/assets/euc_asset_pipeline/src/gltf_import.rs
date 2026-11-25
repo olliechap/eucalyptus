@@ -35,18 +35,18 @@ pub fn import_gltf_scene(
     bytes: &[u8],
     read: &mut dyn FnMut(&str) -> Result<Vec<u8>, AssetError>,
 ) -> Result<SceneIr, AssetError> {
-    import_gltf_scene_within(path, bytes, read, crate::MAX_SCENE_IMAGE_PIXELS)
+    import_gltf_scene_within(path, bytes, read, crate::MAX_SCENE_IMAGE_BYTES)
 }
 
-/// [`import_gltf_scene`] with the scene's embedded images held to `max_image_pixels` decoded
-/// pixels in all; a scene over it is refused (APIPE-24).
+/// [`import_gltf_scene`] with the scene's embedded images held to `max_image_bytes` decoded
+/// bytes in all; a scene over it is refused (APIPE-24).
 pub fn import_gltf_scene_within(
     path: &str,
     bytes: &[u8],
     read: &mut dyn FnMut(&str) -> Result<Vec<u8>, AssetError>,
-    max_image_pixels: u64,
+    max_image_bytes: u64,
 ) -> Result<SceneIr, AssetError> {
-    let images = ImageBudget::new(max_image_pixels);
+    let images = ImageBudget::new(max_image_bytes);
     let gltf = parse(bytes)?;
     let doc = &gltf.document;
     let mut scene = SceneIr {
