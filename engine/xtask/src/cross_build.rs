@@ -26,9 +26,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Ticks each trace covers.
-pub const TICKS: u64 = 600;
-
 /// One scene's trace test.
 #[derive(Clone, Copy, Debug)]
 pub struct Scene {
@@ -137,69 +134,106 @@ pub struct Trace {
     pub took: Duration,
 }
 
-/// Runs `scene`'s trace test with `features`, in build B when `variant` (its own target
-/// directory `b_target`, codegen-units=1).
-pub fn run(
-    cargo: &OsStr,
-    root: &Path,
-    scene: &Scene,
-    features: &[&str],
-    b_target: Option<&Path>,
-    out: &Path,
-) -> Result<Trace, String> {
-    let _ = std::fs::remove_file(out);
-    let mut command = Command::new(cargo);
-    command
-        .args(args(scene, features))
-        .current_dir(root)
-        .env("EUC_DETERMINISM_TRACE", out)
-        .env("EUC_DETERMINISM_TRACE_TICKS", TICKS.to_string())
-        .env("RUST_BACKTRACE", "0")
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit());
-    if let Some(target) = b_target {
+/// One trace run: `scene`'s trace test with `features`, writing `ticks` lines to `out`, in build
+/// B when `b_target` is given.
+pub trait Runner {
+    fn run(
+        &mut self,
+        scene: &Scene,
+        features: &[&str],
+        b_target: Option<&Path>,
+        ticks: u64,
+        out: &Path,
+    ) -> Result<Trace, String>;
+}
+
+/// Runs the trace tests with cargo, from `root`.
+pub struct Cargo<'a> {
+    pub cargo: &'a OsStr,
+    pub root: &'a Path,
+}
+
+impl Runner for Cargo<'_> {
+    fn run(
+        &mut self,
+        scene: &Scene,
+        features: &[&str],
+        b_target: Option<&Path>,
+        ticks: u64,
+        out: &Path,
+    ) -> Result<Trace, String> {
+        let _ = std::fs::remove_file(out);
+        let mut command = Command::new(self.cargo);
         command
-            .env("CARGO_TARGET_DIR", target)
-            .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1");
+            .args(args(scene, features))
+            .current_dir(self.root)
+            .env("EUC_DETERMINISM_TRACE", out)
+            .env("EUC_DETERMINISM_TRACE_TICKS", ticks.to_string())
+            .env("RUST_BACKTRACE", "0")
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        if let Some(target) = b_target {
+            command
+                .env("CARGO_TARGET_DIR", target)
+                .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1");
+        }
+        let start = Instant::now();
+        let status = command
+            .status()
+            .map_err(|err| format!("could not run cargo: {err}"))?;
+        let took = start.elapsed();
+        if !status.success() {
+            return Err(format!(
+                "{}'s trace test failed ({})",
+                scene.name,
+                args(scene, features).join(" ")
+            ));
+        }
+        let text = std::fs::read_to_string(out)
+            .map_err(|err| format!("{}: no trace at {}: {err}", scene.name, out.display()))?;
+        Ok(Trace { text, took })
     }
-    let start = Instant::now();
-    let status = command
-        .status()
-        .map_err(|err| format!("could not run cargo: {err}"))?;
-    let took = start.elapsed();
-    if !status.success() {
-        return Err(format!(
-            "{}'s trace test failed ({})",
-            scene.name,
-            args(scene, features).join(" ")
-        ));
-    }
-    let text = std::fs::read_to_string(out)
-        .map_err(|err| format!("{}: no trace at {}: {err}", scene.name, out.display()))?;
-    Ok(Trace { text, took })
+}
+
+/// The setting that sets how many ticks each trace covers.
+pub const TICKS_KEY: &str = "verify.cross_build_ticks";
+
+/// `verify.cross_build_ticks` as the project at `project` resolves it: its declared default and
+/// anything saved in the project's `config/`.
+pub fn ticks(project: &Path) -> Result<u64, String> {
+    use euc_knowledge::settings::{load_catalogue, load_values, PROJECT_CONFIG_DIR};
+    let loaded =
+        load_catalogue(project).map_err(|err| format!("could not read the settings: {err}"))?;
+    let (saved, _) = load_values(&project.join(PROJECT_CONFIG_DIR), &loaded.catalogue);
+    let resolved = loaded.catalogue.resolve(&saved, None);
+    resolved
+        .get(TICKS_KEY)
+        .and_then(|value| value.as_f64())
+        .filter(|ticks| *ticks >= 1.0)
+        .map(|ticks| ticks as u64)
+        .ok_or_else(|| format!("{TICKS_KEY} is not declared"))
 }
 
 /// A scene's verdict: its A trace twice (the control), then A against B.
 pub fn check_scene(
-    cargo: &OsStr,
-    root: &Path,
+    runner: &mut dyn Runner,
     scene: &Scene,
     b_target: &Path,
     dir: &Path,
+    ticks: u64,
 ) -> Result<String, String> {
-    let a = run(cargo, root, scene, &[], None, &dir.join("a.trace"))?;
-    let again = run(cargo, root, scene, &[], None, &dir.join("a2.trace"))?;
-    compare(&a.text, &again.text, TICKS)
+    let a = runner.run(scene, &[], None, ticks, &dir.join("a.trace"))?;
+    let again = runner.run(scene, &[], None, ticks, &dir.join("a2.trace"))?;
+    compare(&a.text, &again.text, ticks)
         .map_err(|err| format!("{}: build A differs from itself: {err}", scene.name))?;
-    let b = run(
-        cargo,
-        root,
+    let b = runner.run(
         scene,
         scene.variant,
         Some(b_target),
+        ticks,
         &dir.join("b.trace"),
     )?;
-    compare(&a.text, &b.text, TICKS).map_err(|err| {
+    compare(&a.text, &b.text, ticks).map_err(|err| {
         format!(
             "{}: differs across builds (B adds {}, codegen-units=1): {err}",
             scene.name,
@@ -207,7 +241,7 @@ pub fn check_scene(
         )
     })?;
     Ok(format!(
-        "{}: same across builds over {TICKS} ticks (B adds {}, codegen-units=1); A {:.1} s, A again {:.1} s, B {:.1} s",
+        "{}: same across builds over {ticks} ticks (B adds {}, codegen-units=1); A {:.1} s, A again {:.1} s, B {:.1} s",
         scene.name,
         scene.variant.join(", "),
         a.took.as_secs_f64(),
@@ -218,27 +252,26 @@ pub fn check_scene(
 
 /// The fixture's verdict: with [`FIXTURE`], A matches itself and differs from B.
 pub fn check_fixture(
-    cargo: &OsStr,
-    root: &Path,
+    runner: &mut dyn Runner,
     b_target: &Path,
     dir: &Path,
+    ticks: u64,
 ) -> Result<String, String> {
-    let a = run(cargo, root, &ECS, &[FIXTURE], None, &dir.join("fa.trace"))?;
-    let again = run(cargo, root, &ECS, &[FIXTURE], None, &dir.join("fa2.trace"))?;
-    compare(&a.text, &again.text, TICKS).map_err(|err| {
+    let a = runner.run(&ECS, &[FIXTURE], None, ticks, &dir.join("fa.trace"))?;
+    let again = runner.run(&ECS, &[FIXTURE], None, ticks, &dir.join("fa2.trace"))?;
+    compare(&a.text, &again.text, ticks).map_err(|err| {
         format!("the {FIXTURE} control failed: build A differs from itself: {err}")
     })?;
     let mut b_features = vec![FIXTURE];
     b_features.extend(ECS.variant);
-    let b = run(
-        cargo,
-        root,
+    let b = runner.run(
         &ECS,
         &b_features,
         Some(b_target),
+        ticks,
         &dir.join("fb.trace"),
     )?;
-    match compare(&a.text, &b.text, TICKS) {
+    match compare(&a.text, &b.text, ticks) {
         Ok(_) => Err(format!(
             "the {FIXTURE} builds agree, so the step no longer catches a result that depends on the build"
         )),
@@ -257,12 +290,16 @@ pub fn check_fixture(
 /// traces, whatever happened. The pre-merge determinism step runs [`ECS`] and the fixture;
 /// `xtask determinism-net`, a nightly step, runs [`NET`], whose second release build of the
 /// netcode stack is too slow for every change.
+///
+/// The directories are removed when the step returns, pass or fail. A step killed from outside
+/// (a ci timeout) leaves them; the next run removes a stale trace before writing it, and cargo
+/// reuses build B's directory.
 pub fn check(
-    cargo: &OsStr,
-    root: &Path,
+    runner: &mut dyn Runner,
     workspace_target: &Path,
     scenes: &[Scene],
     fixture: bool,
+    ticks: u64,
 ) -> Result<String, String> {
     let b_target = target_dir(workspace_target);
     let dir = workspace_target.join("determinism-traces");
@@ -271,10 +308,10 @@ pub fn check(
     let result = (|| -> Result<Vec<String>, String> {
         let mut lines = Vec::new();
         for scene in scenes {
-            lines.push(check_scene(cargo, root, scene, &b_target, &dir)?);
+            lines.push(check_scene(runner, scene, &b_target, &dir, ticks)?);
         }
         if fixture {
-            lines.push(check_fixture(cargo, root, &b_target, &dir)?);
+            lines.push(check_fixture(runner, &b_target, &dir, ticks)?);
         }
         Ok(lines)
     })();
@@ -320,10 +357,10 @@ mod tests {
 
     #[test]
     fn a_net_line_names_the_field_that_differs() {
-        let a = "5 state 01 client0 aa sent0 10 client1 bb sent1 20 server_sent 30";
-        let b = "5 state 01 client0 aa sent0 10 client1 bb sent1 21 server_sent 30";
+        let a = "5 state 01 client0 aa packets0 10 client1 bb packets1 20";
+        let b = "5 state 01 client0 aa packets0 10 client1 bb packets1 21";
         let err = compare(a, b, 1).unwrap_err();
-        assert!(err.starts_with("diverged at tick 5 in sent1"), "{err}");
+        assert!(err.starts_with("diverged at tick 5 in packets1"), "{err}");
     }
 
     #[test]
@@ -350,6 +387,102 @@ mod tests {
             "--nocapture".into()
         ]));
         assert!(b.contains(&"--release".to_string()));
+    }
+
+    /// A runner that writes the traces it is given: `fixture_b` for the fixture's B build, the
+    /// same trace for everything else. Build B makes its target directory, as cargo does.
+    struct Fake {
+        fixture_b: String,
+        fail_b: bool,
+    }
+
+    const SAME: &str = "1 aa\n2 bb\n3 cc\n";
+
+    impl Runner for Fake {
+        fn run(
+            &mut self,
+            scene: &Scene,
+            features: &[&str],
+            b_target: Option<&Path>,
+            _ticks: u64,
+            out: &Path,
+        ) -> Result<Trace, String> {
+            if let Some(target) = b_target {
+                std::fs::create_dir_all(target.join("release")).unwrap();
+                if self.fail_b {
+                    return Err(format!("{}'s trace test failed", scene.name));
+                }
+            }
+            let text = if b_target.is_some() && features.contains(&FIXTURE) {
+                self.fixture_b.clone()
+            } else {
+                SAME.to_string()
+            };
+            std::fs::write(out, &text).unwrap();
+            Ok(Trace {
+                text,
+                took: Duration::ZERO,
+            })
+        }
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("euc-cross-build-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_fixture_pair_that_matches_fails_the_step() {
+        let target = temp("matching");
+        let mut fake = Fake {
+            fixture_b: SAME.into(),
+            fail_b: false,
+        };
+        let err = check(&mut fake, &target, &[ECS], true, 3).unwrap_err();
+        assert!(err.contains("builds agree"), "{err}");
+        assert!(!target_dir(&target).exists());
+    }
+
+    #[test]
+    fn a_fixture_pair_that_differs_passes_and_cleans_up() {
+        let target = temp("caught");
+        let mut fake = Fake {
+            fixture_b: "1 aa\n2 bx\n3 cx\n".into(),
+            fail_b: false,
+        };
+        let verdict = check(&mut fake, &target, &[ECS], true, 3).unwrap();
+        assert!(
+            verdict.contains("same across builds over 3 ticks"),
+            "{verdict}"
+        );
+        assert!(
+            verdict.contains("caught across builds: diverged at tick 2"),
+            "{verdict}"
+        );
+        assert!(!target_dir(&target).exists());
+        assert!(!target.join("determinism-traces").exists());
+    }
+
+    #[test]
+    fn build_b_is_removed_when_the_step_fails() {
+        let target = temp("failing");
+        let mut fake = Fake {
+            fixture_b: String::new(),
+            fail_b: true,
+        };
+        let err = check(&mut fake, &target, &[NET], false, 3).unwrap_err();
+        assert!(err.contains("trace test failed"), "{err}");
+        assert!(!target_dir(&target).exists(), "build B's directory stayed");
+        assert!(!target.join("determinism-traces").exists());
+    }
+
+    #[test]
+    fn the_trace_length_is_a_project_setting() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert_eq!(ticks(&project), Ok(600));
     }
 
     #[test]

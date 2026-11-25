@@ -3023,9 +3023,12 @@ fn a_despawn_overrule_from_before_the_history_waits_for_the_history() {
 /// VER-14: the trace the determinism step compares across two builds. One networked scene, the
 /// long-round-trip shot scene above (a server and two predicting clients over the loopback link
 /// with a seeded conditioner and a virtual clock), run for `EUC_DETERMINISM_TRACE_TICKS` ticks
-/// (default 600). Each tick it writes one line to the file `EUC_DETERMINISM_TRACE` names: the
-/// tick, a hash of the server world's state, of each client world's predicted state, and of the
-/// bytes each endpoint has sent so far. Without that variable it does nothing.
+/// (`xtask determinism-net` sets it from `verify.cross_build_ticks`; 600 without). Each tick it
+/// writes one line to the file `EUC_DETERMINISM_TRACE` names: the tick, a hash of the server
+/// world's state, of each client world's predicted state, and of the packets each client's
+/// connection carried both ways in the last two seconds, from the server's packet log (header
+/// fields, acks, message counts per channel and the first plaintext bytes of each payload).
+/// Without that variable it does nothing.
 #[test]
 #[ignore = "xtask determinism runs it in two builds and compares the traces (VER-14)"]
 fn prediction_trace() {
@@ -3059,11 +3062,17 @@ fn prediction_trace() {
         let mut line = format!("{} state {server:016x}", s.tick);
         for (i, c) in s.clients.iter().enumerate() {
             let predicted = hash(&c.world.snapshot_binary().unwrap());
-            let sent = c.endpoint.counters().bytes_sent;
-            line.push_str(&format!(" client{i} {predicted:016x} sent{i} {sent}"));
+            let packets = s
+                .conn(i)
+                .and_then(|conn| {
+                    s.server_endpoint
+                        .packet_log(conn, euc_transport::PACKET_LOG_WINDOW_US)
+                })
+                .map_or(0, |log| hash(&log.to_bytes()));
+            line.push_str(&format!(
+                " client{i} {predicted:016x} packets{i} {packets:016x}"
+            ));
         }
-        let sent = s.server_endpoint.counters().bytes_sent;
-        line.push_str(&format!(" server_sent {sent}"));
         writeln!(out, "{line}").unwrap();
     }
     out.flush().unwrap();

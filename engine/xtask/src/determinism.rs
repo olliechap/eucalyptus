@@ -99,12 +99,14 @@ pub fn run(
     workspace_target: &std::path::Path,
 ) -> Result<String, String> {
     let within = run_double(cargo, root)?;
+    let ticks = crate::cross_build::ticks(&root.join(".."))?;
+    let mut runner = crate::cross_build::Cargo { cargo, root };
     let across = crate::cross_build::check(
-        cargo,
-        root,
+        &mut runner,
         workspace_target,
         &[crate::cross_build::ECS],
         true,
+        ticks,
     )?;
     Ok(format!("{within}\n{across}"))
 }

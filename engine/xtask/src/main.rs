@@ -296,7 +296,14 @@ fn check_determinism_net() {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let root = workspace_root();
     let target = target_guard::target_dir(&root);
-    match cross_build::check(&cargo, &root, &target, &[cross_build::NET], false) {
+    let result = cross_build::ticks(&root.join("..")).and_then(|ticks| {
+        let mut runner = cross_build::Cargo {
+            cargo: &cargo,
+            root: &root,
+        };
+        cross_build::check(&mut runner, &target, &[cross_build::NET], false, ticks)
+    });
+    match result {
         Ok(verdict) => println!("{verdict}"),
         Err(err) => {
             eprintln!("{err}");

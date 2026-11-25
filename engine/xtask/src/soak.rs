@@ -289,6 +289,18 @@ mod tests {
             problems("euc_verify", &gate),
             ["euc_verify: euc_platform has test-crash-gate in a normal build"]
         );
+        // VER-01, VER-14: the determinism step's fixtures never reach a session host; another
+        // crate's feature of the same name is not theirs.
+        let fixtures = parse_tree(
+            "euc_ecs v0.1.0 (/e)|cross-build-fixture,determinism-fixture,tools\neuc_other v0.1.0 (/o)|cross-build-fixture\n",
+        );
+        assert_eq!(
+            problems("euc_engine_mcp", &fixtures),
+            [
+                "euc_engine_mcp: euc_ecs has cross-build-fixture in a normal build",
+                "euc_engine_mcp: euc_ecs has determinism-fixture in a normal build",
+            ]
+        );
         let clean = parse_tree("euc_verify_scenes v0.1.0 (/y)|\neuc_anticheat v0.1.0 (/w)|tools\n");
         assert!(problems("euc_verify_bots", &clean).is_empty());
     }
