@@ -3,8 +3,10 @@
 //! the feature's extract copies it into the render world, and its prepare spawns, moves, poses
 //! and despawns the scene instance to match.
 //!
-//! The pose is a [`CharacterPose`]. This crate does not link `euc_animation`, so whatever runs
-//! animation copies `SkinningPalette::current` into it: the same `Mat3x4` rows, flattened.
+//! The pose is a [`CharacterPose`], in model space. This crate does not link `euc_animation`
+//! (CHAR-D5), so the game client writes it from animation: `euc_client::install_character_poses`
+//! (CHAR-18) writes the pose drawn between ticks each frame, at `model_placement_of`. Animation's
+//! `SkinningPalette` is the same pose in camera-relative world space, so it is not copied as it is.
 
 use euc_ecs::Component;
 use euc_math::Vec3;
@@ -40,7 +42,9 @@ impl SkinnedCharacter {
 
 /// The joint palette of a [`SkinnedCharacter`]: per joint, three rows of four, row-major, in
 /// model space and already multiplied by the inverse bind matrix, as
-/// [`crate::Characters::set_pose_rows`] takes. Without one the character keeps its bind pose.
+/// [`crate::Characters::set_pose_rows`] takes. Model space is the instance's: the entity's drawn
+/// position, rotation and scale are applied on top. Without one the character keeps its bind
+/// pose. For an animated entity the game client writes it (module docs).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CharacterPose {
     pub rows: Vec<[f32; 12]>,

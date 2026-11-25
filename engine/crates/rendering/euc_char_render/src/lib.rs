@@ -7,8 +7,10 @@
 //! as the test oracle. Characters and costumes are not authored here.
 //!
 //! The joint palette is the GPU scene's: [`Characters::set_pose`] takes a plain slice of joint
-//! matrices (model space, already multiplied by the inverse bind matrices), which is what
-//! animation's `SkinningPalette` holds, so this crate does not depend on `euc_animation`.
+//! matrices (model space, already multiplied by the inverse bind matrices), so this crate does
+//! not depend on `euc_animation`. Animation's `SkinningPalette` is camera-relative world space;
+//! the game client writes an animated ECS character's [`CharacterPose`] in model space
+//! (`euc_client::install_character_poses`, CHAR-18).
 
 #![forbid(unsafe_code)]
 

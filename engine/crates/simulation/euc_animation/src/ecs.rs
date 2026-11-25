@@ -209,6 +209,16 @@ pub fn drawn_placement_of(world: &World, entity: Entity) -> Placement {
     })
 }
 
+/// Where an entity's pose sits in the entity's own space: at the origin, turned by
+/// [`ModelFacing`]. A palette written at it is in model space, the space a renderer's instance
+/// placed at the entity draws in, and that instance times the palette is the palette written
+/// at [`drawn_placement_of`] (CHAR-18: what `euc_client` writes into character rendering's
+/// `CharacterPose`).
+pub fn model_placement_of(world: &World, entity: Entity) -> Placement {
+    let facing = world.get::<ModelFacing>(entity).map_or(0.0, |f| f.0);
+    Placement::new(WorldPos::ORIGIN, Quat::from_axis_angle(Vec3::UP, facing))
+}
+
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
 fn evaluate_system(world: &mut World) {

@@ -75,9 +75,9 @@ pub use debug::{
     IK_GOAL_SIZE,
 };
 pub use ecs::{
-    cast_foot_probes, drawn_placement_of, placement_of, AnimGraphReload, AnimHotReloaded,
-    AnimNotifies, AnimNotifyEvent, AnimStats, AnimationPlugin, ModelFacing, PaletteCamera,
-    ANIM_ACCESS, EVALUATE, PALETTE, SPAN_EVALUATE, SPAN_FOOT_PROBES, SPAN_IK,
+    cast_foot_probes, drawn_placement_of, model_placement_of, placement_of, AnimGraphReload,
+    AnimHotReloaded, AnimNotifies, AnimNotifyEvent, AnimStats, AnimationPlugin, ModelFacing,
+    PaletteCamera, ANIM_ACCESS, EVALUATE, PALETTE, SPAN_EVALUATE, SPAN_FOOT_PROBES, SPAN_IK,
 };
 pub use error::AnimError;
 pub use graph::{
