@@ -287,8 +287,10 @@ fn bench_perceive() {
             wp(20.0 + f64::from(i % 8), 0.0, f64::from(i / 8) * 3.0 - 12.0),
         );
     }
+    // The runtime keeps one `Perceiver` across ticks (BEH-20), so the bench does too.
+    let mut perceiver = euc_behavior::Perceiver::default();
     euc_verify_harness::bench::measure("euc_behavior::bench_perceive", || {
-        euc_behavior::perceive(&mut w);
+        perceiver.run(&mut w);
         w.resource::<PerceptionStats>().unwrap().rays
     });
 }
