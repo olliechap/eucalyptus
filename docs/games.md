@@ -154,6 +154,35 @@ A pin is two or more `::`-separated identifiers ending in the type's name. Tools
 accept the short name (`Health`) while no other reflected type has it. The rules are in the
 reflection spec's "Type paths" section.
 
+## Network telemetry
+
+A game that owns its network endpoint reports it through `euc_telemetry` with the `net` feature on
+(off by default; it adds no async runtime). The engine's game client reports profile roaming's
+failed online calls itself, through `ProfileRoaming::step_reported`. The game wires the rest:
+
+- **Client.** Keep one `NetReporter` beside the connection and call it on connect, on disconnect,
+  on each `net.stats` sample and on online session start and end. It checks consent itself.
+- **Dedicated server.** Open the server's `TelemetryClient` with `SessionId::for_this_run()`,
+  never the online session id. Each tick, when `ServerNetReporter::due` is true, pass
+  `server_links` and `server_bots` to `ServerNetReporter::report`.
+- **Online errors.** Send a failed call from the game's own online code with
+  `euc_client::report_online_error`.
+
+`euc_gameplay_net` cannot call these, because it sits below telemetry in the engine's layers.
+
+## Camera shake settings
+
+A windowed client that installs `FramePresentationPlugin` hands the player's shake settings to it
+with one line, after it builds the client:
+
+```rust
+let feed = frame_presentation.shake_settings();
+client.on_settings_applied(move |get| feed.publish_from(get));
+```
+
+The client then publishes at start and after every settings change, and the next frame draws the
+new shake (GAME-52). A game that applies settings itself calls `ShakeSettingsFeed::publish_resolved`.
+
 ## Engine changes a game needs
 
 A game records the engine changes it needs in its own `docs/engine-improvements.md`. Each note

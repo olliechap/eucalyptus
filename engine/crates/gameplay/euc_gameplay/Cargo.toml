@@ -29,6 +29,8 @@ euc_behavior = { workspace = true }
 euc_audio_types = { workspace = true }
 euc_input = { workspace = true }
 euc_gameplay_camera = { workspace = true }
+# The stamina meter shared with euc_gameplay_topdown (GAME-51).
+euc_gameplay_stamina = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

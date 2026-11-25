@@ -403,6 +403,28 @@ pub enum EcsError {
     RemovalsUntracked(ComponentId),
 }
 
+/// A copy of `name` that lives until the process exits, one per distinct text (SCRIPT-15).
+///
+/// A world keeps the names it is given (components, reflected types, resources, systems) and
+/// hands them back as `&'static str`. Names a plugin library passes point into that library,
+/// which is unmapped when it unloads, so the world stores this copy instead: it is on the heap,
+/// which a library's unload does not touch. Names are registered once per type or system, so
+/// the copies are bounded by the distinct names the process has seen (and, in development,
+/// once more per library load, since a library carries its own copy of this function's set).
+fn intern(name: &'static str) -> &'static str {
+    static NAMES: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut names = NAMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(found) = names.get(name) {
+        return found;
+    }
+    let copy: &'static str = Box::leak(Box::from(name));
+    names.insert(copy);
+    copy
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SystemDesc {
     pub name: &'static str,
@@ -864,7 +886,7 @@ impl World {
         }
         self.registry.push(CompReg {
             id,
-            name,
+            name: intern(name),
             type_id: TypeId::of::<T>(),
             type_name: std::any::type_name::<T>(),
             sparse,
@@ -874,6 +896,10 @@ impl World {
         id
     }
 
+    /// The name `id` was registered under. This name, and those [`Self::reflected_names`],
+    /// [`Self::system_names`], [`Self::system_timings`] and [`Self::conflicts`] return, are the
+    /// world's own copies, so they stay readable after the code that registered them (a plugin
+    /// library) is unloaded (SCRIPT-15).
     pub fn component_name(&self, id: ComponentId) -> Option<&'static str> {
         self.registry
             .iter()
@@ -1376,7 +1402,10 @@ impl World {
         system: impl FnMut(&mut World) + Send + 'static,
     ) {
         self.systems.push(SystemEntry {
-            desc,
+            desc: SystemDesc {
+                name: intern(desc.name),
+                ..desc
+            },
             label: ScheduleLabel::Tick,
             before: Some(before),
             after: Some(after),
@@ -1550,6 +1579,7 @@ impl World {
             debug_assert!(false, "the component name `{name}` is reserved");
             return;
         }
+        let name = intern(name);
         self.register_component::<T>(name, self.is_sparse::<T>());
         if self.codecs.iter().any(|codec| codec.name == name) {
             return;
@@ -1571,7 +1601,7 @@ impl World {
     /// snapshot codec and the reflected entry.
     pub fn register_reflect<T: Component + euc_reflect::Reflect>(&mut self) {
         let info = T::type_info();
-        let name = info.path;
+        let name = intern(info.path);
         // `EntityGuid` is built in: every world reads it by name and snapshots it as a fixed
         // column, so registering it changes nothing. Its short name is reserved for it, and
         // `ChildOf`'s for the hierarchy.
@@ -1729,6 +1759,7 @@ impl World {
         if self.reflected_resources.iter().any(|reg| reg.name == name) {
             return;
         }
+        let name = intern(name);
         self.reflected_resources.push(ResourceReg {
             name,
             info: R::type_info,
@@ -2007,7 +2038,10 @@ impl World {
             None => (None, None),
         };
         self.systems.push(SystemEntry {
-            desc,
+            desc: SystemDesc {
+                name: intern(desc.name),
+                ..desc
+            },
             label,
             before,
             after,

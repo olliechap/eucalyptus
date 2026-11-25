@@ -445,7 +445,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | ANIM-05, ANIM-06 | todo |
+| P4m | M | ANIM-05, ANIM-06 | review |
 
 **Goal.** A `.mskel` reader that applies a `SkeletonRig` (`Skeleton::apply_rig`) to the imported
 skeleton, and a clip cook option that bakes a clip for a target skeleton through
@@ -457,11 +457,13 @@ ruling (`reviews/done-sweep/batch2-ruling-b.md` B8).
 **Spec.** [animation.md](../../modules/simulation/animation.md) (sockets and retargeting, ANIM-05;
 clip and graph cooking, ANIM-06).
 
+**Built (review).** See the module spec's Implementation status. `SkeletonRig::read_mskel` and `Skeleton::from_scene_with_mskel` (the skin with the `.mskel` beside it applied; `mskel_path` names it), and `cook_clip_with` with `ClipCookOptions { retarget: Some(RetargetBake { source, rate_hz }) }`, which bakes through `Retarget::new` and `AnimClip::retarget` and cooks the result for the target skeleton (`AnimClip::to_ir` turns the baked clip back into IR). A footstep moves to the target joint in the same humanoid slot. Both live in `euc_animation` beside `cook_clip`: the pipeline cannot depend on animation (animation depends on it), and nothing in the pipeline calls the clip processor yet (it waits for a processor interface, as ANIM-06 notes). Tests: `mskel_applies_to_the_imported_skeleton`, `clip_cook_bakes_a_retargeted_clip`.
+
 ### ANIM-18 LOD viewer from the client camera; predicted pawns at Full
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ANIM-07 | todo |
+| P4m | S | ANIM-07 | review |
 
 **Goal.** The client sets `AnimLodViewer` from the active camera before `anim.evaluate`, and the
 locally controlled (predicted) pawn evaluates at Full whatever its distance. Today no engine crate
@@ -475,11 +477,13 @@ root motion every tick; a remote pawn at the same distance runs at Half.
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (LOD update rates, ANIM-07).
 
+**Built (review).** The camera's owner writes `AnimLodViewer` (review B-S1): `euc_gameplay` sets it from the active camera (the first rig, in entity order, following one of `CameraLodViewer::focus`, else the first `CameraView`; none removes the viewer), from `gameplay.camera` under `CameraPresentation::Tick` and from `present_cameras` and `FramePresenter` under `Frame`, written in place through a cached query (B-S2). Only a world with a `CameraLodViewer` resource gets a viewer, and only `GameplayNetPlugin` on a client inserts one: an offline world's root motion feeds `gameplay.movement`, so a viewer there would make the simulation depend on the camera; an offline viewer needs every root-motion pawn pinned at Full first and is left to a follow-up WP. `euc_gameplay_net` reads nothing from the camera: its `gameplay_net.anim_lod_pin`, before `gameplay.camera` on a client, pins predicted characters with a graph and no pin at Full, names the predicted pawns as the viewer's focus, and on a character that stops being predicted removes only the pin it set, so a game's own pin at any rate is never taken over or removed (N4); it keeps its query and scratch list, so a steady tick allocates nothing. It works with or without `NetAnimPlugin`, whose owner path pins at Full as before. Tests: `a_predicted_pawn_stays_at_full_while_a_remote_as_far_drops_to_half` (a mutant that drops the pin fails it), `the_viewer_follows_the_predicted_pawns_rig_and_pins_come_and_go_with_prediction` and `an_offline_world_with_a_camera_gets_no_viewer` (`euc_gameplay_net`), `the_lod_viewer_follows_the_camera_only_where_a_world_opts_in` (`euc_gameplay`, Tick, Frame and no opt-in).
+
 ### ANIM-19 Socket followers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ANIM-05 | todo |
+| P4m | S | ANIM-05 | review |
 
 **Goal.** Animation writes a socket follower's transform, so an effect or item attached to a bone
 follows it. The binding layer review of VFX-05's attachment design asked for this WP (its condition
@@ -499,23 +503,50 @@ dev-dependency, within 0.1 mm of `Skeleton::socket_world`.
 **Spec.** [animation.md](../../modules/simulation/animation.md) (sockets),
 [vfx.md](../../modules/rendering/vfx.md) (attachment).
 
-### ANIM-20 Predicted root motion
+**Built (review).** `SocketFollower { attach: SocketAttach::SocketName | SocketAttach::Joint, offset }`, and `anim.sockets` after `anim.evaluate` (writes `TRANSFORM_ACCESS`), on every side; errors count in `AnimStats::socket_errors`. The system keeps its queries and its follower and model-transform lists across ticks, reads each follower by reference and looks its socket up by name in place, so a steady tick allocates nothing (review B-S4). `SocketFollower` is not registered for replication or reflection. Tests: `follower_tracks_socket`, `follower_with_missing_socket_keeps_last_transform_and_counts_an_error`, `followers_hash_the_same_across_worker_counts`, and `effect_follows_animated_socket` in `euc_vfx` with `euc_animation` as a dev-dependency (dev-dependencies are not layer-checked; `layers.ron` is unchanged).
+
+### ANIM-20a Predicted root motion: the animation side
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4m | M | ANIM-08 | todo |
 
-**Goal.** Networked pawns can move by root motion. Their animation state, and the root motion it makes, is predicted with the pawn's movement in the prediction step, so the client and the server apply the same displacement each tick. Until then, `gameplay_net.no_root_motion` drops root motion on every networked pawn (ANIM-08 R2). Filed by ANIM-08 (`reviews/anim08-plan.md` R2).
+**Goal.** Networked pawns can move by root motion. Their animation state, and the root motion it makes, is predicted with the pawn's movement in the prediction step, so the client and the server apply the same displacement each tick. Until then, `gameplay_net.no_root_motion` drops root motion on every networked pawn (ANIM-08 R2). Filed by ANIM-08 (`reviews/anim08-plan.md` R2). Split from ANIM-20 at the crate boundary by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md`, "ANIM-20 ruling", R12 to R17), which sized the whole at L. This part is `euc_animation`'s:
+- an `AnimExternalStep` marker: on an entity that carries it, `anim.evaluate` does not advance the graph or write `RootMotionDelta` or notifies, poses it from its current logic state at Full, then runs foot IK, `PreviousPose` and `anim.sockets` as usual (R12);
+- the instance's `step` split into `advance_logic(dt, notifies) -> RootMotionDelta` and `pose(out)`, with `step` the two in sequence for every other entity (R12);
+- `load_predicted` and the stored data with its quantisation, as plain data: per machine the previous state and its phase on the 1/65536 grid, the fading transition's index, `from_frozen`, the fade's elapsed ticks and the ticks in state; the montage slot's blend ticks and bits; the tick's root delta on a 2^-14 m (±2 m) and 2^-16 rad (±0.5 rad) grid, clamped and counted in `anim.root_motion_clamped`; seconds counted in ticks on this path (R13, R14);
+- `bind_net` refusing, for a graph with root-motion content, an eased float parameter that is not `net` (R13).
 
-**Tests.** A root-motion montage on an owned pawn moves it the same on server and client, with no rollbacks on a clean link. Under loss, a correction restores both the pawn and its animation.
+Resolution (delegated review, 2026-11-25): R12 to R14 of `reviews/p4m-b5-pr695-review-b.md` answer the three open questions (the graph's logic steps in the prediction list, `anim.evaluate` only poses it; `NetAnim` plus an owner-only `NetAnimMotion` of at most 32 B are the predicted state and the instance is never rolled back; the grids above). Not a Decided section.
+
+**Tests.** The split is bit-identical for entities that do not predict: offline goldens and pose hashes unchanged. `load_predicted` after `advance_logic` round-trips every carried field; `bind_net` refuses an eased non-`net` float on a root-motion graph; the stored data fits 32 B (R17).
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (root motion, ANIM-08).
+
+### ANIM-20b Predicted root motion: the networked pawn
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | ANIM-20a | todo |
+
+**Goal.** The `euc_gameplay_net` half of ANIM-20 (`reviews/p4m-b5-pr695-review-b.md` R12, R13, R15 to R17):
+- `NetAnimMotion` (`#[replicated(stream = snapshot, condition = Owner)]`, predicted) and `NetAnim` registered with `prediction.interpolate::<NetAnim>()`, exact `matches` on the grid;
+- `gameplay_net.anim_predict` with `prediction.add_after_physics`: load, parameters from the mirrors, `advance_logic`, store; notifies only when `first_time_predicted`; on the server for owned pawns and on the client for the predicted pawn;
+- the pawn step on tick T+1 applies the root delta stored on tick T; `no_root_motion` lifts only for bound pawns that carry `AnimExternalStep`, which comes and goes with `Predicted` (`prediction.carry::<AnimExternalStep>()`);
+- a fade only when the logic state at the present differs after re-simulation (a clone at the first re-simulated tick);
+- `NetAnimRing`, `gameplay_net.record_anim` and the owner branch of `follow_anim` removed.
+
+No change to netcode's `Prediction` API is expected (R15). If one turns out to be needed, it lands after #691, which edits `reconcile.rs` and `plugin.rs`; NETC-49 and NETC-50 are not waited for.
+
+**Tests.** R17 in full: a 600-tick clean link with root-motion locomotion and an input-started montage, mirrors bit-identical every tick with no rollbacks and equal footstep and `ActionFinished` counts; corrections mid-crossfade and mid-blend; a movement-only correction starts no fade; mutants that drop each `NetAnimMotion` field; bot to player to bot hand-over; `NetAnim` ≤ 23 B and `NetAnimMotion` ≤ 32 B; a bench row for `anim_predict` plus the pose on 64 owned pawns; `Drawn<NetAnim>` still reaches remotes.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (root motion, ANIM-08), [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md).
 
 ### ANIM-21 Evaluate animation after the tick's movement
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ANIM-03 | todo |
+| P4m | S | ANIM-03 | review |
 
 **Goal.** `anim.evaluate` runs after the tick's movement and physics in every world, so a tick's animation reads that tick's movement. Today `gameplay.anim_params` is anchored only before `anim.evaluate`, and nothing anchors either after movement. In the ANIM-08 test server, the scheduler ran `anim.evaluate` ahead of netcode's pawn step (measured with probe systems). Nothing guarantees that any world's animation reads the tick's own movement. ANIM-08 orders it on a networked server only (`gameplay_net.anim_from_mirrors` after `netcode.server.after`). The owner may move this WP earlier. Filed by ANIM-08.
 
@@ -524,6 +555,20 @@ dev-dependency, within 0.1 mm of `Skeleton::socket_world`.
 **Done when.** Every world runs `gameplay.anim_params` and `anim.evaluate` in one order, after `physics.sync_out`. `NetAnimPlugin`'s server anchor (`gameplay_net.anim_from_mirrors` after `netcode.server.after`) is removed, and `the_server_evaluates_after_the_tick_moves` in `euc_gameplay_net` still passes (`reviews/anim08-plan.md` R11).
 
 **Spec.** [animation.md](../../modules/simulation/animation.md), [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md).
+
+**Built (review).** `AnimationPlugin` adds `anim.evaluate` with `add_system_after(physics.sync_out)`, and `GameplayPlugin` adds `gameplay.anim_params` between `physics.sync_out` and `anim.evaluate`. `NetAnimPlugin` puts `gameplay_net.anim_from_mirrors` between `gameplay.anim_params` and `anim.evaluate` on both sides; the server anchor after `netcode.server.after` is removed. A collider posed from a bone at `physics.pose_colliders` reads tick T−1's pose on tick T, on every side (R11). Tests: `animation_runs_after_physics_sync_out` (it fails without the anchors once a system is added between the step and sync out), `a_pawn_that_starts_walking_has_speed_on_that_tick`; `the_server_evaluates_after_the_tick_moves` passes unchanged.
+
+### ANIM-22 A LOD viewer offline
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | ANIM-18 | todo |
+
+**Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-b.md` S1). ANIM-18 sets `AnimLodViewer` only on a networked client, so every character in an offline world runs at Full. Give offline worlds the viewer too, from the side that owns the camera, on one condition: every pawn whose root motion feeds `gameplay.movement` is pinned at Full, so its movement never depends on where the camera is and offline determinism and replays hold.
+
+**Tests.** An offline world with the camera 20 m from a root-motion pawn and a cosmetic character: the pawn stays at Full and its movement trace is bit-identical to a run with no viewer; the cosmetic character runs at Half.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (LOD update rates).
 
 ## Module rules for implementers
 

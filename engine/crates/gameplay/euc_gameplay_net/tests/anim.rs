@@ -319,8 +319,9 @@ fn networked_pawns_have_no_root_motion() {
 }
 
 /// R11 S2: the server evaluates its graphs after the physics step and netcode's pawn step, so
-/// a tick's animation reads that tick's movement (until ANIM-21 orders every world so). The
-/// schedule's waves are its run order.
+/// a tick's animation reads that tick's movement. ANIM-21 orders every world so (`anim.evaluate`
+/// after `physics.sync_out`); this server no longer has an anchor of its own. The schedule's
+/// waves are its run order.
 #[test]
 fn the_server_evaluates_after_the_tick_moves() {
     let scene = Scene::with(1, CLEAN, false, setup());

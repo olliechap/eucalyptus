@@ -197,7 +197,8 @@ pub use rpc::{
     MAX_RECORDED_REJECTIONS, MAX_RPC_BYTES, SERVER_BURST_SECONDS,
 };
 pub use server::{
-    EncodedComponent, ReplayStatus, ReplicationServer, SendMode, Snapshot, REPLAY_SHUTDOWN_WAIT,
+    EncodedComponent, ReplayStatus, ReplicationServer, SendMode, Snapshot, REPLAY_SHUTDOWN_FLOOR,
+    REPLAY_SHUTDOWN_WAIT,
 };
 pub use sink::{ReplicationSink, SinkId, SinkRemoval, SinkValue};
 pub use state::{

@@ -3575,7 +3575,7 @@
           },
           "name": "kernel_status",
           "permission": "world.read",
-          "summary": "The session kernel's mode, worker count, tick rate, tick, frame, frames in flight, whether it is paused, whether its jobs are deterministic, and its time scale.",
+          "summary": "The session kernel's mode, worker count, tick rate, tick, frame, frames in flight, whether it is paused, whether its jobs are deterministic, the seed that shuffles them (0 for none), and its time scale.",
           "title": "Kernel status",
           "version": 1
         },

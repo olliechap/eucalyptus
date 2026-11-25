@@ -40,6 +40,19 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/rendering/voxel.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_voxel::bench_voxel_paint_frame",
+      "metric": "Rewriting one frame's default budget of painted chunks (four 32 × 32 chunks, fine texels and both levels' averages, no meshing)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00025,
+      "hard_limit": 0.0005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/voxel.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

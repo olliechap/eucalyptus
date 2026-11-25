@@ -422,12 +422,17 @@ impl ScriptHost {
         Ok(report)
     }
 
-    /// Removes a module.
+    /// Removes a module. The running game plugin's module is refused with
+    /// [`ScriptError::PluginNeedsWorld`]: unloading it rebuilds the world, so it goes through
+    /// [`ScriptHost::unload_plugin`] (SCRIPT-14).
     pub fn unload(&mut self, id: ScriptModuleId) -> Result<(), ScriptError> {
         let before = self.graphs.len();
         self.graphs.retain(|m| m.info.id != id);
         if self.graphs.len() == before {
             if self.native.as_ref().is_some_and(|n| n.id == id) {
+                if self.plugin.is_some() {
+                    return Err(ScriptError::PluginNeedsWorld(id));
+                }
                 self.native = None;
                 self.loaded = None;
                 self.loaded_version = None;
