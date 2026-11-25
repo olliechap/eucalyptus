@@ -492,8 +492,21 @@ handle). `euc_client` keeps `LaunchWarmup` and draws first-launch progress throu
 - Test: `tests/prewarm.rs` `the_loading_screen_bar_reaches_total` on lavapipe: the bar drawn at
   each report of the first launch's walk never shrinks, starts empty and is full (120 of 200
   pixels) at 8 of 8; the next launch's boot progress, drawn over a frame, is full.
+- Test: `prewarm::tests::the_bar_is_presented_first_at_most_every_33_ms_and_last` (PR 710
+  review S4): the first launch's present throttle presents the first report, then at most one
+  bar every 33 ms, and always the last.
 - Not tested: presenting on a real swapchain, which lavapipe's headless device has none of; the
-  bar's draw is the same call on an offscreen target.
+  bar's draw is the same call on an offscreen target. The client glue (`launch_warmup`,
+  `draw_boot_warmup`) needs a window and swapchain, so the person check below covers it.
+
+Still open:
+- Person check: a packaged playtest build on a real GPU and window (at least one of Windows or
+  Linux, X11 or Wayland). A first launch with the PSO cache cleared shows the bar filling and
+  reaching full; a second launch shows the boot walk's bar over the first frames, then gone; a
+  resize or minimise during the first launch's walk does not fail the launch.
+- Not done (PR 710 review N3): the overlay makes an atlas and a vertex buffer each frame while
+  the boot walk runs, and draws over whatever the game shows with no opt-out, beside
+  `Client::warmup_progress` for a game's own bar.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (PSO warm-up).
 

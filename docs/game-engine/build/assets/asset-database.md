@@ -328,6 +328,7 @@ decided by a person).
 Still open:
 - Person check: record `bench_mreg_resolve` samples on the reference runner.
 - Person decision: the layering design.
+- The nightly `cargo fuzz` target the Goal asks for: the target and seeds exist, but no gate runs `cargo fuzz` yet. VER-07 (fuzz and mutation workers) owns nightly scheduling, with REPL-28's `-malloc_limit_mb=64 -rss_limit_mb=2048`.
 
 ## Module rules for implementers
 

@@ -1360,7 +1360,19 @@ optional setting on, a native TAA view creates no `post.taa_lock`.
   kept at a scale of 0.5); `stack::tests::the_taa_lock_setting_and_its_memory` (the key, the
   presets, and the sizes: 132.7, 66.4 and 132.7 MB at 4K, 33.2, 16.6 and 33.2 MB at 1080p).
 - Found: the three pairs come to 332 MB at a 4K output, over the 240 MB hard limit for all of
-  post's GPU memory. Filed as POST-22; the limit is unchanged.
+  post's GPU memory. Filed as POST-22; the limit is unchanged. The four rows record measured
+  allocations held to POST-22, not budgets that fit the 240 MB row (PR 710 review S5).
+- The PR 710 review's S8: history pairs were freed only on a cut or resize, so turning the
+  setting off live freed nothing. `ResourcePool::end_frame` now frees a pair no pass asked for
+  within its 8-frame grace. Test `a_live_taa_toggle_frees_its_history` (the lock pair gone 10
+  frames after the setting goes off, made again when it comes back, every TAA pair gone 10
+  frames after TAA goes off).
+
+Still open:
+- Person check: approve the four TAA memory rows in the module spec's Performance budgets (new
+  thresholds), as measured allocations held to POST-22.
+- Not tested (PR 710 review N7): the dummy-lock branch for a lock pair made this frame; under
+  DRS with the setting off, the lock is made and dropped as the scale crosses 1.0.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (Performance budgets).
 
