@@ -22,7 +22,7 @@
 //! With the `net` feature, `From` impls and helpers build the inputs from `euc_transport` and
 //! `euc_netcode` types. Without it the crate links no networking crate.
 
-use crate::{valid_region, Consent, Prop, TelemetryClient, TelemetryError};
+use crate::{valid_region, EventClass, Prop, TelemetryClient, TelemetryError};
 
 /// A link's counters as transport reports them. Totals since the connection began, except
 /// the three gauges and the two rates.
@@ -476,7 +476,7 @@ impl NetReporter {
         let handshake = self.connecting_s.take().map_or(0, |t| window_ms(now_s, t));
         self.connected_s = Some(now_s);
         self.window = None;
-        if telemetry.consent() != Consent::Full {
+        if !telemetry.consent().allows(EventClass::Session) {
             return Ok(false);
         }
         telemetry.emit(
@@ -503,7 +503,7 @@ impl NetReporter {
             .map_or(0.0, |t| (now_s - t).max(0.0));
         self.connecting_s = None;
         self.window = None;
-        if telemetry.consent() != Consent::Full {
+        if !telemetry.consent().allows(EventClass::Session) {
             return Ok(false);
         }
         telemetry.emit(
@@ -537,7 +537,7 @@ impl NetReporter {
         link: &LinkSample,
         prediction: Option<&PredictionSample>,
     ) -> usize {
-        if telemetry.consent() != Consent::Full {
+        if !telemetry.consent().allows(EventClass::Perf) {
             self.window = None;
             return 0;
         }
@@ -604,7 +604,7 @@ impl NetReporter {
         if !valid_region(event.region) {
             return Err(TelemetryError::BadRegion(event.region.to_string()));
         }
-        if telemetry.consent() != Consent::Full {
+        if !telemetry.consent().allows(EventClass::Session) {
             return Ok(false);
         }
         let wait = match event.action {
@@ -632,7 +632,7 @@ impl NetReporter {
         call: OnlineCall,
         failure: OnlineFailure,
     ) -> Result<bool, TelemetryError> {
-        if telemetry.consent() != Consent::Full {
+        if !telemetry.consent().allows(EventClass::Session) {
             return Ok(false);
         }
         telemetry.emit(
@@ -648,8 +648,8 @@ impl NetReporter {
     }
 }
 
-/// Below this many connections `net.server` reports its percentiles as 0, so one player's
-/// round-trip time is never a row of its own.
+/// Below this many connections `net.server` reports its round-trip percentiles, its loss and
+/// its byte sums as 0, so one player's figures are never a row of their own.
 pub const MIN_PERCENTILE_CONNECTIONS: usize = 5;
 
 /// How often a server reports, in seconds: the spec's budget row, not a setting.
@@ -707,7 +707,7 @@ impl ServerNetReporter {
         self.last_s = Some(now_s);
         let counts = (self.connects, self.disconnects, self.timeouts);
         (self.connects, self.disconnects, self.timeouts) = (0, 0, 0);
-        if telemetry.consent() != Consent::Full {
+        if !telemetry.consent().allows(EventClass::Perf) {
             return false;
         }
         self.rtts.clear();
@@ -728,7 +728,15 @@ impl ServerNetReporter {
             let rank = (n * p).div_ceil(100).max(1);
             f64::from(self.rtts[rank - 1])
         };
-        let mean_loss = if n == 0 { 0.0 } else { loss / n as f64 };
+        // Below the floor every per-link figure is 0, not only the percentiles: with one or two
+        // players the mean loss and the byte sums are a player's own figures (TELE-17).
+        let floor = n < MIN_PERCENTILE_CONNECTIONS;
+        let mean_loss = if floor || n == 0 {
+            0.0
+        } else {
+            loss / n as f64
+        };
+        let (up, down) = if floor { (0, 0) } else { (up, down) };
         telemetry
             .emit(
                 "net.server",

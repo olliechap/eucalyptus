@@ -13,11 +13,21 @@
 //! The sync never blocks: [`ProfileRoaming::step`] polls the call in flight, as a game does each
 //! frame. Saving the merged settings to disk stays with the game: when a finished sync reports
 //! [`RoamingSync::changed`], call [`SettingsStore::save`] (and apply the settings again).
+//!
+//! Every online failure a sync meets goes to telemetry as `online.error` (TELE-17) when the game
+//! steps it with [`ProfileRoaming::step_reported`], or passes a `start` error to
+//! [`ProfileRoaming::report_error`]: the call that failed and its status code, never the
+//! message.
 
 use std::task::Poll;
 
-use euc_online::{Call, OnlineClient, OnlineError, OnlineTransport, ProfileBytes, StatusCode};
+use euc_online::{
+    Call, Method, OnlineClient, OnlineError, OnlineTransport, ProfileBytes, StatusCode,
+};
 use euc_settings::{RoamingReport, SettingsError, SettingsStore};
+use euc_telemetry::{TelemetryClient, TelemetryError};
+
+use crate::report_online_error;
 
 /// Reads, merges and writes in all before a sync gives up on writers that keep going first.
 pub const ROAMING_TRIES: u32 = 3;
@@ -67,6 +77,8 @@ pub struct ProfileRoaming {
     tries: u32,
     merged: Option<RoamingReport>,
     changed: bool,
+    /// The last call the sync made, which an online failure is reported against.
+    last_call: Method,
 }
 
 impl Default for ProfileRoaming {
@@ -82,6 +94,7 @@ impl ProfileRoaming {
             tries: 0,
             merged: None,
             changed: false,
+            last_call: Method::GetProfileBytes,
         }
     }
 
@@ -124,6 +137,7 @@ impl ProfileRoaming {
         online: &mut OnlineClient<T>,
     ) -> Result<(), RoamingError> {
         self.tries += 1;
+        self.last_call = Method::GetProfileBytes;
         self.state = State::Reading(online.profile_bytes().map_err(RoamingError::Online)?);
         Ok(())
     }
@@ -203,12 +217,54 @@ impl ProfileRoaming {
         if doc.as_bytes() == stored.data.as_slice() {
             return Poll::Ready(Ok(self.finish(false, stored.revision)));
         }
+        self.last_call = Method::PutProfileBytes;
         match online.put_profile_bytes(doc.into_bytes(), stored.revision) {
             Ok(call) => {
                 self.state = State::Writing(call);
                 Poll::Pending
             }
             Err(e) => Poll::Ready(Err(RoamingError::Online(e))),
+        }
+    }
+
+    /// [`Self::step`], reporting an online failure that ends the sync to `telemetry` as
+    /// `online.error` at `now_s` (TELE-17). A sync that lost every try to another writer is
+    /// reported as the write's `aborted` status.
+    pub fn step_reported<T: OnlineTransport>(
+        &mut self,
+        online: &mut OnlineClient<T>,
+        settings: &mut SettingsStore,
+        telemetry: &TelemetryClient,
+        now_s: f64,
+    ) -> Poll<Result<RoamingSync, RoamingError>> {
+        let out = self.step(online, settings);
+        if let Poll::Ready(Err(e)) = &out {
+            // A report the sink refuses changes nothing for the sync.
+            let _ = self.report_error(telemetry, now_s, e);
+        }
+        out
+    }
+
+    /// Emits `online.error` for `error` when it is an online failure, against the call the
+    /// sync made last; any other error emits nothing (`Ok(false)`). For a `start` that failed.
+    pub fn report_error(
+        &self,
+        telemetry: &TelemetryClient,
+        now_s: f64,
+        error: &RoamingError,
+    ) -> Result<bool, TelemetryError> {
+        match error {
+            RoamingError::Online(e) => report_online_error(telemetry, now_s, self.last_call, e),
+            RoamingError::Conflict => report_online_error(
+                telemetry,
+                now_s,
+                Method::PutProfileBytes,
+                &OnlineError::Status {
+                    code: StatusCode::Aborted,
+                    message: String::new(),
+                },
+            ),
+            RoamingError::Off | RoamingError::Settings(_) => Ok(false),
         }
     }
 
