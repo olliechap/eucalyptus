@@ -391,18 +391,27 @@ impl PostStack {
                 self.output.mode = m;
                 true
             }),
-            HDR_PEAK_NITS => value.as_f64().is_some_and(|v| {
-                self.output.peak_nits = (v as f32).clamp(0.0, 10_000.0);
-                true
-            }),
-            PAPER_WHITE => value.as_f64().is_some_and(|v| {
-                self.output.paper_white_nits = (v as f32).clamp(80.0, 500.0);
-                true
-            }),
-            TAA_GAMMA => value.as_f64().is_some_and(|v| {
-                self.taa.gamma = (v as f32).clamp(0.5, 2.0);
-                true
-            }),
+            HDR_PEAK_NITS => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(HDR_PEAK_NITS, v))
+                .is_some_and(|v| {
+                    self.output.peak_nits = v;
+                    true
+                }),
+            PAPER_WHITE => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(PAPER_WHITE, v))
+                .is_some_and(|v| {
+                    self.output.paper_white_nits = v;
+                    true
+                }),
+            TAA_GAMMA => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(TAA_GAMMA, v))
+                .is_some_and(|v| {
+                    self.taa.gamma = v;
+                    true
+                }),
             UPSCALER => value.as_str().is_some_and(|name| {
                 let name = name.trim().to_ascii_lowercase();
                 let ok = !name.is_empty();
@@ -411,38 +420,56 @@ impl PostStack {
                 }
                 ok
             }),
-            SCALE => value.as_f64().is_some_and(|v| {
-                self.upscale.scale = (v as f32).clamp(0.33, 1.0);
-                true
-            }),
+            SCALE => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(SCALE, v))
+                .is_some_and(|v| {
+                    self.upscale.scale = v;
+                    true
+                }),
             DRS => value.as_bool().is_some_and(|on| {
                 self.drs.enabled = on;
                 true
             }),
-            DRS_TARGET_MS => value.as_f64().is_some_and(|v| {
-                self.drs.target_gpu_ms = (v as f32).clamp(1.0, 50.0);
-                true
-            }),
-            DRS_MIN_SCALE => value.as_f64().is_some_and(|v| {
-                self.drs.min_scale = (v as f32).clamp(0.33, 1.0);
-                true
-            }),
-            DRS_MAX_SCALE => value.as_f64().is_some_and(|v| {
-                self.drs.max_scale = (v as f32).clamp(0.33, 1.0);
-                true
-            }),
-            DRS_HYSTERESIS => value.as_f64().is_some_and(|v| {
-                self.drs.hysteresis = (v as f32).clamp(0.0, 0.1);
-                true
-            }),
+            DRS_TARGET_MS => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(DRS_TARGET_MS, v))
+                .is_some_and(|v| {
+                    self.drs.target_gpu_ms = v;
+                    true
+                }),
+            DRS_MIN_SCALE => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(DRS_MIN_SCALE, v))
+                .is_some_and(|v| {
+                    self.drs.min_scale = v;
+                    true
+                }),
+            DRS_MAX_SCALE => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(DRS_MAX_SCALE, v))
+                .is_some_and(|v| {
+                    self.drs.max_scale = v;
+                    true
+                }),
+            DRS_HYSTERESIS => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(DRS_HYSTERESIS, v))
+                .is_some_and(|v| {
+                    self.drs.hysteresis = v;
+                    true
+                }),
             BLOOM => value.as_bool().is_some_and(|on| {
                 self.bloom.enabled = on;
                 true
             }),
-            EXPOSURE_COMPENSATION => value.as_f64().is_some_and(|v| {
-                self.exposure.compensation_ev = (v as f32).clamp(-5.0, 5.0);
-                true
-            }),
+            EXPOSURE_COMPENSATION => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(EXPOSURE_COMPENSATION, v))
+                .is_some_and(|v| {
+                    self.exposure.compensation_ev = v;
+                    true
+                }),
             TONEMAPPER => value.as_str().and_then(Tonemapper::parse).is_some_and(|t| {
                 self.grade.tonemapper = t;
                 true
@@ -567,6 +594,49 @@ mod tests {
         assert_eq!(jitter_phases(8, 0.67), 18);
         assert_eq!(jitter_phases(8, 0.5), 32);
         assert_eq!(jitter_phases(8, 0.33), 32, "at most four times the base");
+    }
+
+    /// POST-21: every number setting in `post-upscaling.settings.ron` is clamped to the range
+    /// the file declares, at both ends. The keys come from the file, so a new one is covered
+    /// (and `read` must learn it).
+    #[test]
+    fn every_number_setting_is_clamped_to_the_files_range() {
+        fn read(stack: &PostStack, key: &str) -> f32 {
+            match key {
+                SCALE => stack.upscale.scale,
+                TAA_GAMMA => stack.taa.gamma,
+                DRS_TARGET_MS => stack.drs.target_gpu_ms,
+                DRS_MIN_SCALE => stack.drs.min_scale,
+                DRS_MAX_SCALE => stack.drs.max_scale,
+                DRS_HYSTERESIS => stack.drs.hysteresis,
+                EXPOSURE_COMPENSATION => stack.exposure.compensation_ev,
+                PAPER_WHITE => stack.output.paper_white_nits,
+                HDR_PEAK_NITS => stack.output.peak_nits,
+                crate::access::SHARPEN => stack.access.sharpen,
+                crate::access::COLORBLIND_STRENGTH => stack.access.filter_strength,
+                other => panic!("{other} is a number setting the test cannot read back"),
+            }
+        }
+        let ranges = crate::bounds::number_ranges();
+        assert!(ranges.len() >= 11, "{ranges:?}");
+        for (key, min, max) in ranges {
+            assert!(key.starts_with("r.post."), "{key}");
+            let eps = (max - min).max(1.0) * 1e-3;
+            let mut stack = PostStack::default();
+            assert!(
+                stack.apply_setting(key, &SettingValue::Float(min - eps)),
+                "{key}"
+            );
+            assert_eq!(read(&stack, key), *min as f32, "{key} below its minimum");
+            assert!(
+                stack.apply_setting(key, &SettingValue::Float(max + eps)),
+                "{key}"
+            );
+            assert_eq!(read(&stack, key), *max as f32, "{key} above its maximum");
+            let mid = (min + max) / 2.0;
+            assert!(stack.apply_setting(key, &SettingValue::Float(mid)), "{key}");
+            assert_eq!(read(&stack, key), mid as f32, "{key} inside its range");
+        }
     }
 
     #[test]

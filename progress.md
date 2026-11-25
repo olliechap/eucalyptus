@@ -417,6 +417,7 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - FBX through ufbx in a worker process; PNG, EXR, WAV decode with size limits.
 - JPEG, KTX2 (RGBA8, RGBA16F, BC5, BC7 levels kept as they are) and OBJ with `.mtl` materials (APIPE-02, done).
 - Mutation robustness runs for every importer with a 64 MiB single-allocation cap; fixed a glTF accessor panic and an oversized EXR allocation (APIPE-03, done).
+- The robustness bound counts requests the system refuses, and the nightly run keeps overflow checks on (APIPE-33, review).
 - meshoptimizer, `MSH2` mesh cook, mips, BC7 (mode 6) and BC5, RGBA16F for HDR, quantised animation clips.
 - Local DDC with hash checks and LRU eviction; parallel `Cooker` for `editor`, `pc-client`, `pc-server`; budget rules; release cook refuses unapproved content; hot reload; `eucalyptus-cook`.
 - `Content` loads cooked `content.mpak` or loose `content/` with the same calls.
@@ -783,6 +784,7 @@ Roadmap: P1 S simple glow · P2 **v1** TAA, tonemap · P3 ↑ competitive mode �
 - **P2–P3 (v1):** TAA thin features and disocclusion at native resolution (POST-14); accessibility filters and the flash limiter.
 - **P3:** competitive profile rules; DRS and latency overlays.
 - Dynamic resolution without reallocation: render-size targets allocated at the largest scale DRS may pick and drawn in a rectangle of them, fog, cluster and cloud grids over the allocation, and every render-size history (lighting, the HZB, fog, clouds, TAA before a spatial upscaler) read through last frame's rectangle; a sweep through every step allocates nothing (POST-18, review).
+- Number `r.post.*` settings clamp to the ranges in `post-upscaling.settings.ron`, built in; DRS's target starts at 4 ms and its scales at 0.5, as the file says (POST-21, review).
 - **P4 (v2):** a wide-gamut display transform, the UI on an HDR10 target.
 - **P5:** in-house ML upscaler, temporal FSR (POST-19) and vendor upscaler plugins after a licence decision (POST-20).
 - **P7 (v3):** frame interpolation, perceptual DRS.
