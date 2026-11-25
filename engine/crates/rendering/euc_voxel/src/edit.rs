@@ -201,8 +201,9 @@ impl VoxelEdit {
             EditOp::Paint(rgba) => rgba,
             EditOp::Blend([r, g, b, a]) => {
                 let a = u32::from(a);
-                let mix =
-                    |o: u8, c: u8| ((u32::from(o) * (255 - a) + u32::from(c) * a + 127) / 255) as u8;
+                let mix = |o: u8, c: u8| {
+                    ((u32::from(o) * (255 - a) + u32::from(c) * a + 127) / 255) as u8
+                };
                 [mix(old[0], r), mix(old[1], g), mix(old[2], b), old[3]]
             }
             EditOp::Set(_) | EditOp::Raise(_) => old,

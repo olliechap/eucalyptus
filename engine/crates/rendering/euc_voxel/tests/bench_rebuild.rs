@@ -3,7 +3,10 @@
 //! columns) is four 32 × 32 chunks; the voxel spec's budgets hold both rows, and the perf gate
 //! judges the samples these record. `bench_voxel_rebuild_frame_lods` is the same frame with
 //! VOX-07's two levels per chunk: every level of each chunk taken, and its texels written into
-//! the atlas (three chunks, as the default budget charges every level). Run them by hand
+//! the atlas (three chunks, as the default budget charges every level).
+//! `bench_voxel_paint_frame` is VOX-09's frame of texel edits: four 32 × 32 chunks scorched,
+//! each charged its pixels, their fine texels and both levels' averages rewritten without
+//! meshing. Run them by hand
 //! optimised:
 //! `cargo test --release -p euc_voxel --test bench_rebuild -- --ignored --nocapture`.
 
@@ -147,6 +150,67 @@ fn bench_voxel_rebuild_frame_lods() {
         // The fourth chunk waits a frame; take it too so every round starts alike.
         chunks.next_rebuilds(u32::MAX, None);
         built.chunks.len()
+    });
+}
+
+/// The ground with its levels, holding its colours as texels, drained.
+fn painted_ground() -> (VoxelChunks, Atlas, ChunkLodAtlas) {
+    let (chunks, mut atlas, lods) = ground_with_lods();
+    let rgba = atlas.texels(atlas.rects[0]);
+    let mut chunks = chunks
+        .with_texels(&PixelImage::new(256, 256, &rgba).unwrap())
+        .unwrap();
+    while chunks.dirty_count() > 0 {
+        chunks
+            .rebuild_lods(u32::MAX, None, &mut atlas, &lods, &params())
+            .unwrap();
+    }
+    (chunks, atlas, lods)
+}
+
+/// A scorch mark over the four chunks around (96, 96), darker each round.
+fn scorch(chunks: &mut VoxelChunks, round: u16) {
+    chunks.apply(&VoxelEdit {
+        shape: euc_voxel::EditShape::Disc {
+            centre: [96, 96],
+            radius: 12,
+        },
+        op: euc_voxel::EditOp::Blend([20, 16, 12, 40 + (round % 100) as u8]),
+    });
+}
+
+#[test]
+fn the_paint_bench_rewrites_four_chunks_a_frame() {
+    let (mut chunks, mut atlas, lods) = painted_ground();
+    scorch(&mut chunks, 1);
+    assert_eq!(chunks.dirty_count(), 4);
+    let budget = ChunkParams::default().rebuild_columns;
+    let built = chunks
+        .rebuild_lods(budget, Some([96, 96]), &mut atlas, &lods, &params())
+        .unwrap();
+    assert!(built.chunks.is_empty());
+    assert_eq!(built.painted.len(), 4);
+    assert_eq!(
+        built.rects.len(),
+        12,
+        "fine texels and two levels per chunk"
+    );
+}
+
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_voxel_paint_frame() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let (mut chunks, mut atlas, lods) = painted_ground();
+    let budget = ChunkParams::default().rebuild_columns;
+    let mut round = 0u16;
+    euc_verify_harness::bench::measure("euc_voxel::bench_voxel_paint_frame", || {
+        round = round.wrapping_add(1);
+        scorch(&mut chunks, round);
+        let built = chunks
+            .rebuild_lods(budget, Some([96, 96]), &mut atlas, &lods, &params())
+            .unwrap();
+        built.painted.len()
     });
 }
 

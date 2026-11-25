@@ -205,8 +205,7 @@ impl VoxelChunks {
     /// ([`Self::rebuild_lods`]). Refuses an image of another size.
     pub fn with_texels(mut self, image: &PixelImage<'_>) -> Result<Self, VoxelError> {
         let (w, h) = (self.field.width(), self.field.height());
-        if [image.width, image.height] != [w, h]
-            || image.rgba.len() != w as usize * h as usize * 4
+        if [image.width, image.height] != [w, h] || image.rgba.len() != w as usize * h as usize * 4
         {
             return Err(VoxelError::Image(format!(
                 "the field is {w}x{h}; its texels are {}x{}",

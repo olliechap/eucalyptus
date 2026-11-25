@@ -129,6 +129,7 @@ Measured on the reference machine (README §2.1), optimised. Benches in `euc_vox
 | Meshing one frame's default rebuild budget again (four 32 × 32 chunks of rough ground, about 1,000 quads each, closed) | ≤ 1 ms | 2 ms | `bench_voxel_rebuild_frame` |
 | Meshing one such 32 × 32 chunk again | ≤ 0.3 ms | 0.6 ms | `bench_voxel_chunk_rebuild_32` |
 | Rebuilding one frame's default budget with two LOD levels per chunk (three such chunks, every level, texels into the atlas) | ≤ 1 ms | 2 ms | `bench_voxel_rebuild_frame_lods` |
+| Rewriting one frame's default budget of painted chunks (four 32 × 32 chunks, fine texels and both levels' averages, no meshing) | ≤ 0.25 ms | 0.5 ms | `bench_voxel_paint_frame` |
 
 ## Evolution path
 
