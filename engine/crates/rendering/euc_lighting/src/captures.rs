@@ -1,0 +1,875 @@
+//! Reflection captures (LGT-17): parallax-corrected cube maps of the light around a point,
+//! prefiltered for GGX roughness into a mip chain, placed as boxes with blend margins.
+//!
+//! A capture is baked offline by `euc_lighting_bake` (`euc.lighting.capture_bake`, the CPU path
+//! tracer, deterministic and cached) into the `MRCP` format below, or built from any six faces
+//! of radiance with [`ReflectionCapture::from_faces`]. Mip 0 holds the radiance at
+//! `face_size` texels a face; mip `m` holds it prefiltered for GGX roughness `m / (mips − 1)`
+//! with n = v = r (the split-sum convention ENV-14's sky cubemap uses), down to 4 texels a
+//! face. The prefilter ([`Prefilter`]) uses only `+ − × ÷ √` and fixed loops, so its result is
+//! the same on every machine.
+//!
+//! At run time, `LightingHandle::set_reflection_capture` places captures. Each frame each view
+//! picks its nearest ([`select_view_captures`]), a fixed pool of cube slots holds them
+//! ([`CaptureResidency`]), and the resolve, SSR's misses and the forward contract blend them in
+//! the view's order, handing what remains to the probes or the sky ([`capture_specular`] is
+//! the CPU twin of that blend).
+//!
+//! Cube faces follow the GPU's cube convention, in the order +X, −X, +Y, −Y, +Z, −Z, rows from
+//! the top: [`cube_texel_dir`] and [`cube_face_uv`].
+
+use std::collections::BTreeMap;
+use std::f32::consts::PI;
+use std::sync::Arc;
+
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_renderer::{CaptureBlock, GpuCapture, MAX_VIEW_CAPTURES};
+use euc_rhi::{f16_to_f32, f32_to_f16};
+
+use crate::LightingError;
+
+/// The smallest face size; the last mip is 4 texels a face.
+pub const MIN_CAPTURE_FACE: u32 = 8;
+/// The largest face size.
+pub const MAX_CAPTURE_FACE: u32 = 1024;
+/// Texels across a face at the last mip.
+pub const LAST_MIP_FACE: u32 = 4;
+
+const MAGIC: [u8; 4] = *b"MRCP";
+const VERSION: u16 = 1;
+
+/// A capture's box, in which it is read: a centre, the half extents along its axes and the
+/// rotation that takes the world axes onto them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptureBox {
+    pub centre: WorldPos,
+    pub half_extents: Vec3,
+    pub rotation: Quat,
+}
+
+impl CaptureBox {
+    /// A box along the world axes.
+    pub fn axis_aligned(centre: WorldPos, half_extents: Vec3) -> Self {
+        Self {
+            centre,
+            half_extents,
+            rotation: Quat::IDENTITY,
+        }
+    }
+
+    /// The box's unit axes in the world.
+    pub fn axes(&self) -> [Vec3; 3] {
+        [Vec3::X, Vec3::Y, Vec3::Z].map(|a| self.rotation.rotate(a).normalize_or_zero())
+    }
+
+    /// The volume in cubic metres.
+    pub fn volume(&self) -> f32 {
+        8.0 * self.half_extents.x * self.half_extents.y * self.half_extents.z
+    }
+
+    /// The distance from `p` to the box, 0 inside.
+    pub fn distance(&self, p: WorldPos) -> f32 {
+        let q = p.relative_to(self.centre);
+        let [ax, ay, az] = self.axes();
+        let h = self.half_extents;
+        let out = |v: f32, half: f32| (v.abs() - half).max(0.0);
+        let d = Vec3::new(out(q.dot(ax), h.x), out(q.dot(ay), h.y), out(q.dot(az), h.z));
+        d.length()
+    }
+}
+
+/// Where a capture is seen from, the box it covers, how far inside the box its weight reaches
+/// 1, and its face size (a power of two, [`MIN_CAPTURE_FACE`] to [`MAX_CAPTURE_FACE`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptureDesc {
+    pub position: WorldPos,
+    pub bounds: CaptureBox,
+    pub blend_m: f32,
+    pub face_size: u32,
+}
+
+impl CaptureDesc {
+    /// 128 texels a face and a 1 m blend margin.
+    pub fn new(position: WorldPos, bounds: CaptureBox) -> Self {
+        Self {
+            position,
+            bounds,
+            blend_m: 1.0,
+            face_size: 128,
+        }
+    }
+
+    pub fn with_face_size(mut self, face_size: u32) -> Self {
+        self.face_size = face_size;
+        self
+    }
+
+    pub fn with_blend(mut self, blend_m: f32) -> Self {
+        self.blend_m = blend_m;
+        self
+    }
+
+    /// Mips down to [`LAST_MIP_FACE`] texels a face.
+    pub fn mips(&self) -> u32 {
+        mips_for(self.face_size)
+    }
+
+    /// Why the description cannot make a capture, if it cannot.
+    pub fn check(&self) -> Result<(), LightingError> {
+        let bad = |why: &str| Err(LightingError::BadCapture(why.to_string()));
+        let s = self.face_size;
+        if !s.is_power_of_two() || !(MIN_CAPTURE_FACE..=MAX_CAPTURE_FACE).contains(&s) {
+            return bad("the face size must be a power of two from 8 to 1024");
+        }
+        let h = self.bounds.half_extents;
+        if ![h.x, h.y, h.z].iter().all(|v| v.is_finite() && *v > 0.0) {
+            return bad("the box's half extents must be positive");
+        }
+        if !(self.blend_m.is_finite() && self.blend_m >= 0.0) {
+            return bad("the blend margin must be 0 or more");
+        }
+        let finite = |p: WorldPos| [p.0.x, p.0.y, p.0.z].iter().all(|v| v.is_finite());
+        if !finite(self.position) || !finite(self.bounds.centre) {
+            return bad("the position and the box's centre must be finite");
+        }
+        if !self.bounds.rotation.is_normalized() {
+            return bad("the box's rotation must be a unit quaternion");
+        }
+        Ok(())
+    }
+
+    /// The capture as a view's block lists it, relative to `origin`.
+    pub fn gpu(&self, origin: WorldPos, slot: u32) -> GpuCapture {
+        GpuCapture {
+            position: self.position.relative_to(origin),
+            centre: self.bounds.centre.relative_to(origin),
+            axes: self.bounds.axes(),
+            half_extents: self.bounds.half_extents,
+            blend_m: self.blend_m,
+            slot,
+            max_lod: self.mips().saturating_sub(1) as f32,
+        }
+    }
+}
+
+/// Mips from `face_size` down to [`LAST_MIP_FACE`] texels a face.
+pub fn mips_for(face_size: u32) -> u32 {
+    (face_size.max(LAST_MIP_FACE) / LAST_MIP_FACE).ilog2() + 1
+}
+
+/// The direction through the centre of texel `(i, j)` (row `j` from the top) of `face` of a
+/// cube `size` texels across, not normalised, in the GPU's cube convention.
+pub fn cube_texel_dir(face: usize, i: u32, j: u32, size: u32) -> Vec3 {
+    let s = size.max(1) as f32;
+    let u = (i as f32 + 0.5) / s * 2.0 - 1.0;
+    let v = (j as f32 + 0.5) / s * 2.0 - 1.0;
+    match face {
+        0 => Vec3::new(1.0, -v, -u),
+        1 => Vec3::new(-1.0, -v, u),
+        2 => Vec3::new(u, 1.0, v),
+        3 => Vec3::new(u, -1.0, -v),
+        4 => Vec3::new(u, -v, 1.0),
+        _ => Vec3::new(-u, -v, -1.0),
+    }
+}
+
+/// The face and the coordinates in it (0 to 1, `v` down) that direction `d` reads, as the GPU
+/// picks them; the inverse of [`cube_texel_dir`].
+pub fn cube_face_uv(d: Vec3) -> (usize, f32, f32) {
+    let (ax, ay, az) = (d.x.abs(), d.y.abs(), d.z.abs());
+    let (face, sc, tc, ma) = if ax >= ay && ax >= az {
+        if d.x > 0.0 {
+            (0, -d.z, -d.y, ax)
+        } else {
+            (1, d.z, -d.y, ax)
+        }
+    } else if ay >= az {
+        if d.y > 0.0 {
+            (2, d.x, d.z, ay)
+        } else {
+            (3, d.x, -d.z, ay)
+        }
+    } else if d.z > 0.0 {
+        (4, d.x, -d.y, az)
+    } else {
+        (5, -d.x, -d.y, az)
+    };
+    let ma = ma.max(1e-30);
+    (face, 0.5 * (sc / ma + 1.0), 0.5 * (tc / ma + 1.0))
+}
+
+/// The solid angle of a texel whose centre is at face coordinates `(u, v)` (−1 to 1) of a
+/// face `size` texels across, to first order: `(2 / size)² / (1 + u² + v²)^1.5`. Only
+/// arithmetic and a square root, so it is the same everywhere.
+fn texel_solid_angle(u: f32, v: f32, size: u32) -> f32 {
+    let t = 2.0 / size as f32;
+    let r2 = 1.0 + u * u + v * v;
+    t * t / (r2 * r2.sqrt())
+}
+
+fn normalize(v: Vec3) -> Vec3 {
+    let len = v.dot(v).sqrt();
+    v * (1.0 / len.max(1e-30))
+}
+
+/// The GGX prefilter of one capture: a box pyramid of its radiance, and each prefiltered mip's
+/// texels computed from it one at a time, so a cook can spread them over workers.
+pub struct Prefilter {
+    face_size: u32,
+    mips: u32,
+    /// The radiance box-filtered to each mip's size.
+    pyramid: Vec<Vec<[f32; 3]>>,
+}
+
+impl Prefilter {
+    /// `base` is six faces of `face_size`² texels.
+    pub fn new(face_size: u32, base: &[Vec<[f32; 3]>; 6]) -> Self {
+        let mips = mips_for(face_size);
+        let mut level: Vec<[f32; 3]> = base.iter().flatten().copied().collect();
+        let mut pyramid = Vec::with_capacity(mips as usize);
+        let mut size = face_size;
+        for _ in 0..mips {
+            let half = (size / 2).max(1);
+            let mut next = vec![[0.0f32; 3]; 6 * (half * half) as usize];
+            for f in 0..6 {
+                for j in 0..half {
+                    for i in 0..half {
+                        let at = |x: u32, y: u32| level[(f * size * size + y * size + x) as usize];
+                        let quad = [
+                            at(2 * i, 2 * j),
+                            at(2 * i + 1, 2 * j),
+                            at(2 * i, 2 * j + 1),
+                            at(2 * i + 1, 2 * j + 1),
+                        ];
+                        let out = &mut next[(f * half * half + j * half + i) as usize];
+                        for c in 0..3 {
+                            out[c] = (quad[0][c] + quad[1][c] + quad[2][c] + quad[3][c]) * 0.25;
+                        }
+                    }
+                }
+            }
+            pyramid.push(std::mem::replace(&mut level, next));
+            size = half;
+        }
+        Self {
+            face_size,
+            mips,
+            pyramid,
+        }
+    }
+
+    pub fn mips(&self) -> u32 {
+        self.mips
+    }
+
+    /// Texels across a face at `mip`.
+    pub fn size(&self, mip: u32) -> u32 {
+        (self.face_size >> mip).max(1)
+    }
+
+    /// Texels in `mip` (six faces).
+    pub fn texels(&self, mip: u32) -> usize {
+        let s = self.size(mip) as usize;
+        6 * s * s
+    }
+
+    /// The pyramid level mip `mip` is prefiltered from: one level finer than itself, but mip
+    /// 1 from its own size (mip 0 is the radiance itself).
+    fn source(&self, mip: u32) -> u32 {
+        mip.saturating_sub(1).max(1).min(self.mips - 1)
+    }
+
+    /// Texel `index` (face-major, rows from the top) of `mip`: the radiance itself at mip 0;
+    /// otherwise every texel of the source level weighted by `D(h) (n·l) dω` with n = v the
+    /// texel's direction and roughness `mip / (mips − 1)`, normalised by the weights' sum.
+    pub fn texel(&self, mip: u32, index: usize) -> [f32; 3] {
+        if mip == 0 {
+            return self.pyramid[0][index];
+        }
+        let size = self.size(mip);
+        let per_face = (size * size) as usize;
+        let face = index / per_face;
+        let (i, j) = ((index % per_face) as u32 % size, (index % per_face) as u32 / size);
+        let n = normalize(cube_texel_dir(face, i, j, size));
+        let roughness = mip as f32 / (self.mips - 1).max(1) as f32;
+        let a = roughness * roughness;
+        let a2 = a * a;
+        let src = self.source(mip);
+        let ss = self.size(src);
+        let level = &self.pyramid[src as usize];
+        let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
+        for f in 0..6 {
+            for y in 0..ss {
+                for x in 0..ss {
+                    let d = cube_texel_dir(f, x, y, ss);
+                    let len2 = d.dot(d);
+                    let l = d * (1.0 / len2.sqrt());
+                    let nl = n.dot(l);
+                    if nl <= 0.0 {
+                        continue;
+                    }
+                    // n = v, so h = normalize(n + l) and (n·h)² = (1 + n·l) / 2.
+                    let nh2 = 0.5 * (1.0 + nl);
+                    let k = nh2 * (a2 - 1.0) + 1.0;
+                    let dist = a2 / (PI * k * k);
+                    let u = (x as f32 + 0.5) / ss as f32 * 2.0 - 1.0;
+                    let v = (y as f32 + 0.5) / ss as f32 * 2.0 - 1.0;
+                    let w = dist * nl * texel_solid_angle(u, v, ss);
+                    let r = level[(f as u32 * ss * ss + y * ss + x) as usize];
+                    for c in 0..3 {
+                        sum[c] += r[c] * w;
+                    }
+                    weight += w;
+                }
+            }
+        }
+        let inv = 1.0 / weight.max(1e-30);
+        sum.map(|s| s * inv)
+    }
+
+    /// Every texel of `mip`, in order, on this thread.
+    pub fn level(&self, mip: u32) -> Vec<[f32; 3]> {
+        (0..self.texels(mip)).map(|t| self.texel(mip, t)).collect()
+    }
+}
+
+/// The GGX prefilter of six faces of `face_size`² texels on this thread: every mip, mip 0 the
+/// radiance itself. See [`Prefilter`].
+pub fn prefilter_ggx(face_size: u32, base: &[Vec<[f32; 3]>; 6]) -> Vec<Vec<[f32; 3]>> {
+    let p = Prefilter::new(face_size, base);
+    (0..p.mips()).map(|m| p.level(m)).collect()
+}
+
+/// Rounds through a half, as the capture is stored and the GPU reads it.
+fn as_half(v: f32) -> f32 {
+    f16_to_f32(f32_to_f16(v))
+}
+
+/// A baked reflection capture: its description and its mips (each six faces, face-major,
+/// rows from the top), every value as stored (a half).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReflectionCapture {
+    pub desc: CaptureDesc,
+    pub levels: Vec<Vec<[f32; 3]>>,
+}
+
+impl ReflectionCapture {
+    /// Prefilters six faces of radiance (`face_size`² texels each, in nits) into a capture.
+    pub fn from_faces(desc: CaptureDesc, faces: [Vec<[f32; 3]>; 6]) -> Result<Self, LightingError> {
+        desc.check()?;
+        let per_face = (desc.face_size * desc.face_size) as usize;
+        if faces.iter().any(|f| f.len() != per_face) {
+            return Err(LightingError::BadCapture(format!(
+                "a face of a {0}² capture needs {per_face} texels",
+                desc.face_size
+            )));
+        }
+        Self::from_levels(desc, prefilter_ggx(desc.face_size, &faces))
+    }
+
+    /// A capture from mips already prefiltered (as [`Prefilter`] makes them), rounded to halves.
+    pub fn from_levels(
+        desc: CaptureDesc,
+        levels: Vec<Vec<[f32; 3]>>,
+    ) -> Result<Self, LightingError> {
+        desc.check()?;
+        let mips = desc.mips();
+        let sizes_ok = levels.len() == mips as usize
+            && levels.iter().enumerate().all(|(m, l)| {
+                let s = (desc.face_size >> m) as usize;
+                l.len() == 6 * s * s
+            });
+        if !sizes_ok {
+            return Err(LightingError::BadCapture(
+                "the levels do not match the face size".into(),
+            ));
+        }
+        if levels.iter().flatten().flatten().any(|v| !v.is_finite()) {
+            return Err(LightingError::BadCapture("a texel is not finite".into()));
+        }
+        let levels = levels
+            .into_iter()
+            .map(|l| l.into_iter().map(|t| t.map(|c| as_half(c.max(0.0)))).collect())
+            .collect();
+        Ok(Self { desc, levels })
+    }
+
+    pub fn mips(&self) -> u32 {
+        self.levels.len() as u32
+    }
+
+    /// Mip `mip` as `Rgba16Float` texels (alpha 1), face-major, rows from the top: what the
+    /// run time uploads.
+    pub fn rgba16f(&self, mip: u32) -> Vec<u8> {
+        let one = f32_to_f16(1.0).to_le_bytes();
+        let mut out = Vec::with_capacity(self.levels[mip as usize].len() * 8);
+        for t in &self.levels[mip as usize] {
+            for c in t {
+                out.extend_from_slice(&f32_to_f16(*c).to_le_bytes());
+            }
+            out.extend_from_slice(&one);
+        }
+        out
+    }
+
+    /// The cooked bytes: `magic "MRCP", version u16`, the position and box centre (3 × f64
+    /// each), half extents (3 × f32), rotation (x, y, z, w f32), blend f32, face size u32,
+    /// mips u32, then every mip's texels as RGB halves; little-endian.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let d = &self.desc;
+        let mut out = Vec::new();
+        out.extend_from_slice(&MAGIC);
+        out.extend_from_slice(&VERSION.to_le_bytes());
+        for p in [d.position, d.bounds.centre] {
+            for v in [p.0.x, p.0.y, p.0.z] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let h = d.bounds.half_extents;
+        let r = d.bounds.rotation;
+        for v in [h.x, h.y, h.z, r.x, r.y, r.z, r.w, d.blend_m] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&d.face_size.to_le_bytes());
+        out.extend_from_slice(&self.mips().to_le_bytes());
+        for t in self.levels.iter().flatten() {
+            for c in t {
+                out.extend_from_slice(&f32_to_f16(*c).to_le_bytes());
+            }
+        }
+        out
+    }
+
+    /// Reads [`Self::to_bytes`]; never panics.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, LightingError> {
+        let bad = || LightingError::BadCapture("not a reflection capture of this version".into());
+        let mut at = 0usize;
+        let mut take = |n: usize| -> Result<&[u8], LightingError> {
+            let s = bytes.get(at..at + n).ok_or_else(bad)?;
+            at += n;
+            Ok(s)
+        };
+        if take(4)? != MAGIC || take(2)? != VERSION.to_le_bytes() {
+            return Err(bad());
+        }
+        let mut f64s = [0.0f64; 6];
+        for v in &mut f64s {
+            *v = f64::from_le_bytes(take(8)?.try_into().map_err(|_| bad())?);
+        }
+        let mut f32s = [0.0f32; 8];
+        for v in &mut f32s {
+            *v = f32::from_le_bytes(take(4)?.try_into().map_err(|_| bad())?);
+        }
+        let face_size = u32::from_le_bytes(take(4)?.try_into().map_err(|_| bad())?);
+        let mips = u32::from_le_bytes(take(4)?.try_into().map_err(|_| bad())?);
+        let desc = CaptureDesc {
+            position: WorldPos(DVec3::new(f64s[0], f64s[1], f64s[2])),
+            bounds: CaptureBox {
+                centre: WorldPos(DVec3::new(f64s[3], f64s[4], f64s[5])),
+                half_extents: Vec3::new(f32s[0], f32s[1], f32s[2]),
+                rotation: Quat {
+                    x: f32s[3],
+                    y: f32s[4],
+                    z: f32s[5],
+                    w: f32s[6],
+                },
+            },
+            blend_m: f32s[7],
+            face_size,
+        };
+        desc.check()?;
+        if mips != desc.mips() {
+            return Err(bad());
+        }
+        let mut levels = Vec::with_capacity(mips as usize);
+        for m in 0..mips {
+            let s = (face_size >> m) as usize;
+            let raw = take(6 * s * s * 6)?;
+            let level = raw
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .map(|t| {
+                    std::array::from_fn(|c| f16_to_f32(u16::from_le_bytes([t[2 * c], t[2 * c + 1]])))
+                })
+                .collect();
+            levels.push(level);
+        }
+        if at != bytes.len() {
+            return Err(bad());
+        }
+        Ok(Self { desc, levels })
+    }
+
+    /// Mip `mip` read bilinearly in direction `d` (clamped at the face's edges), as the GPU's
+    /// linear sampler reads it inside a face.
+    pub fn sample_mip(&self, mip: u32, d: Vec3) -> [f32; 3] {
+        let mip = mip.min(self.mips() - 1);
+        let size = (self.desc.face_size >> mip).max(1);
+        let level = &self.levels[mip as usize];
+        let (face, u, v) = cube_face_uv(d);
+        let (x, y) = (u * size as f32 - 0.5, v * size as f32 - 0.5);
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let top = size as i64 - 1;
+        let at = |dx: i64, dy: i64| {
+            let xi = (x0 as i64 + dx).clamp(0, top) as u32;
+            let yi = (y0 as i64 + dy).clamp(0, top) as u32;
+            level[(face as u32 * size * size + yi * size + xi) as usize]
+        };
+        let lerp = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
+            std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
+        };
+        lerp(lerp(at(0, 0), at(1, 0), fx), lerp(at(0, 1), at(1, 1), fx), fy)
+    }
+
+    /// The capture read in direction `d` at fractional mip `lod`, trilinear: the GPU's read.
+    pub fn sample(&self, d: Vec3, lod: f32) -> [f32; 3] {
+        let top = (self.mips() - 1) as f32;
+        let lod = lod.clamp(0.0, top);
+        let m0 = lod.floor();
+        let t = lod - m0;
+        let a = self.sample_mip(m0 as u32, d);
+        if t <= 0.0 {
+            return a;
+        }
+        let b = self.sample_mip(m0 as u32 + 1, d);
+        std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
+    }
+
+    /// The capture's share at `p` (see `euc_renderer::GpuCapture::weight`).
+    pub fn weight(&self, p: WorldPos) -> f32 {
+        let origin = self.desc.bounds.centre;
+        self.desc.gpu(origin, 0).weight(p.relative_to(origin))
+    }
+
+    /// The direction to read the capture in for a ray from `p` along unit `d` (see
+    /// `euc_renderer::GpuCapture::lookup_dir`).
+    pub fn lookup_dir(&self, p: WorldPos, d: Vec3) -> Vec3 {
+        let origin = self.desc.bounds.centre;
+        self.desc.gpu(origin, 0).lookup_dir(p.relative_to(origin), d)
+    }
+}
+
+/// The reflected radiance along unit `d` from `p` on a surface of `roughness`, as shading
+/// blends `captures` (in their order) over `fallback` (the probes' or the sky's radiance along
+/// `d`): the CPU twin of the resolve's and the forward contract's capture blend.
+pub fn capture_specular(
+    captures: &[&ReflectionCapture],
+    p: WorldPos,
+    d: Vec3,
+    roughness: f32,
+    fallback: [f32; 3],
+) -> [f32; 3] {
+    let block = CaptureBlock {
+        captures: captures
+            .iter()
+            .enumerate()
+            .map(|(i, c)| c.desc.gpu(p, i as u32))
+            .collect(),
+    };
+    block.specular(Vec3::ZERO, d, roughness, fallback, |g, dir, lod| {
+        captures[g.slot as usize].sample(dir, lod)
+    })
+}
+
+/// A capture's name in a lighting handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CaptureId(pub u64);
+
+/// A placed capture and its version (a replaced capture is uploaded again).
+#[derive(Clone, Debug)]
+pub struct PlacedCapture {
+    pub capture: Arc<ReflectionCapture>,
+    pub generation: u64,
+}
+
+/// Up to `max` captures for a view whose camera is at `eye`: the nearest boxes (0 inside),
+/// ties by id, then ordered for blending, smallest box first (ties by id), so a small room's
+/// capture wins over the street's around it.
+pub fn select_view_captures(
+    captures: &BTreeMap<CaptureId, PlacedCapture>,
+    eye: WorldPos,
+    max: usize,
+) -> Vec<CaptureId> {
+    let max = max.min(MAX_VIEW_CAPTURES);
+    let mut near: Vec<(f32, CaptureId)> = captures
+        .iter()
+        .map(|(id, c)| (c.capture.desc.bounds.distance(eye), *id))
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    near.truncate(max);
+    let mut picked: Vec<(f32, CaptureId)> = near
+        .into_iter()
+        .map(|(_, id)| (captures[&id].capture.desc.bounds.volume(), id))
+        .collect();
+    picked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    picked.into_iter().map(|(_, id)| id).collect()
+}
+
+/// A fixed pool of cube slots holding captures: a capture asked for keeps its slot, a new one
+/// takes a free slot or the one used longest ago, and nothing is evicted that this frame
+/// already asked for.
+#[derive(Clone, Debug, Default)]
+pub struct CaptureResidency {
+    /// Per slot: the capture and its generation, and the frame it was last asked for.
+    slots: Vec<Option<(CaptureId, u64, u64)>>,
+}
+
+impl CaptureResidency {
+    pub fn new(slots: u32) -> Self {
+        Self {
+            slots: vec![None; slots as usize],
+        }
+    }
+
+    pub fn slots(&self) -> u32 {
+        self.slots.len() as u32
+    }
+
+    /// The slot of `id` at `generation`, if it is resident.
+    pub fn slot_of(&self, id: CaptureId, generation: u64) -> Option<u32> {
+        self.slots
+            .iter()
+            .position(|s| matches!(s, Some((i, g, _)) if *i == id && *g == generation))
+            .map(|s| s as u32)
+    }
+
+    /// Makes `id` at `generation` resident for `frame`: its slot, and whether it must be
+    /// uploaded. `None` when every slot is already asked for this frame.
+    pub fn request(&mut self, id: CaptureId, generation: u64, frame: u64) -> Option<(u32, bool)> {
+        if let Some(slot) = self.slot_of(id, generation) {
+            if let Some(s) = &mut self.slots[slot as usize] {
+                s.2 = frame;
+            }
+            return Some((slot, false));
+        }
+        // Another generation of the same capture gives its slot up first.
+        let stale = self
+            .slots
+            .iter()
+            .position(|s| matches!(s, Some((i, _, _)) if *i == id));
+        let free = stale.or_else(|| self.slots.iter().position(Option::is_none));
+        let slot = free.or_else(|| {
+            self.slots
+                .iter()
+                .enumerate()
+                .filter_map(|(k, s)| s.map(|(_, _, used)| (used, k)))
+                .filter(|(used, _)| *used < frame)
+                .min()
+                .map(|(_, k)| k)
+        })?;
+        self.slots[slot] = Some((id, generation, frame));
+        Some((slot as u32, true))
+    }
+
+    /// Forgets captures that are no longer placed.
+    pub fn retain(&mut self, placed: impl Fn(CaptureId, u64) -> bool) {
+        for s in &mut self.slots {
+            if let Some((id, g, _)) = *s
+                && !placed(id, g)
+            {
+                *s = None;
+            }
+        }
+    }
+
+    /// The resident captures, by slot.
+    pub fn resident(&self) -> Vec<(u32, CaptureId)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(k, s)| s.map(|(id, _, _)| (k as u32, id)))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room(face: u32) -> CaptureDesc {
+        CaptureDesc::new(
+            WorldPos::ORIGIN,
+            CaptureBox::axis_aligned(WorldPos::ORIGIN, Vec3::new(2.0, 1.5, 3.0)),
+        )
+        .with_face_size(face)
+        .with_blend(0.5)
+    }
+
+    fn faces_of(face: u32, f: impl Fn(Vec3) -> [f32; 3]) -> [Vec<[f32; 3]>; 6] {
+        std::array::from_fn(|k| {
+            (0..face * face)
+                .map(|t| f(normalize(cube_texel_dir(k, t % face, t / face, face))))
+                .collect()
+        })
+    }
+
+    #[test]
+    fn face_coordinates_invert_texel_directions() {
+        let size = 8;
+        for face in 0..6 {
+            for t in 0..size * size {
+                let (i, j) = (t % size, t / size);
+                let (f, u, v) = cube_face_uv(cube_texel_dir(face, i, j, size));
+                assert_eq!(f, face);
+                assert!((u * size as f32 - 0.5 - i as f32).abs() < 1e-4);
+                assert!((v * size as f32 - 0.5 - j as f32).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn capture_round_trips_through_bytes() {
+        let desc = room(16);
+        let faces = faces_of(16, |d| [d.x.max(0.0) * 3.0, d.y.abs(), 0.25 + d.z * 0.1]);
+        let c = ReflectionCapture::from_faces(desc, faces).unwrap();
+        assert_eq!(c.mips(), 3);
+        let bytes = c.to_bytes();
+        let back = ReflectionCapture::from_bytes(&bytes).unwrap();
+        assert_eq!(back, c);
+        assert!(ReflectionCapture::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+        assert!(ReflectionCapture::from_bytes(b"MRCP").is_err());
+    }
+
+    #[test]
+    fn mip_counts_end_at_four_texels() {
+        assert_eq!(mips_for(8), 2);
+        assert_eq!(mips_for(128), 6);
+        assert_eq!(mips_for(1024), 9);
+        assert!(room(12).check().is_err());
+        assert!(room(4).check().is_err());
+    }
+
+    /// The prefilter against an f64 Monte Carlo GGX integral of an analytic environment: the
+    /// split-sum's prefiltered radiance, `∫ L(l) D(h) (n·l) dl / ∫ D(h) (n·l) dl` with n = v,
+    /// by uniform sampling of the sphere.
+    #[test]
+    fn capture_prefilter_matches_the_ggx_integral() {
+        let face = 32;
+        // A bright lobe around +x over a dim gradient: smooth, so the box pyramid holds it.
+        let env = |d: Vec3| {
+            let lobe = (d.x.max(0.0)).powi(8) * 20.0;
+            [lobe + 0.5 + 0.25 * d.y, lobe * 0.5 + 0.5, 0.5 - 0.25 * d.y]
+        };
+        let p = Prefilter::new(face, &faces_of(face, env));
+        assert_eq!(p.mips(), 4);
+        let mut rng = 0x1234_5678u64;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let samples: Vec<[f64; 3]> = (0..400_000)
+            .map(|_| {
+                let z = 2.0 * next() - 1.0;
+                let phi = 2.0 * std::f64::consts::PI * next();
+                let r = (1.0 - z * z).sqrt();
+                [r * phi.cos(), r * phi.sin(), z]
+            })
+            .collect();
+        for mip in 1..p.mips() {
+            let roughness = mip as f64 / (p.mips() - 1) as f64;
+            let a2 = roughness.powi(4);
+            let size = p.size(mip);
+            // Texels near the lobe and away from it, on two faces.
+            for (f, i, j) in [(0, size / 2, size / 2), (0, 0, size / 2), (2, size / 2, 1)] {
+                let index = (f * size * size + j * size + i) as usize;
+                let n = normalize(cube_texel_dir(f as usize, i, j, size));
+                let (mut sum, mut weight) = ([0.0f64; 3], 0.0f64);
+                for l in &samples {
+                    let nl = n.x as f64 * l[0] + n.y as f64 * l[1] + n.z as f64 * l[2];
+                    if nl <= 0.0 {
+                        continue;
+                    }
+                    let nh2 = 0.5 * (1.0 + nl);
+                    let k = nh2 * (a2 - 1.0) + 1.0;
+                    let w = a2 / (std::f64::consts::PI * k * k) * nl;
+                    let e = env(Vec3::new(l[0] as f32, l[1] as f32, l[2] as f32));
+                    for c in 0..3 {
+                        sum[c] += e[c] as f64 * w;
+                    }
+                    weight += w;
+                }
+                let want = sum.map(|s| s / weight);
+                let got = p.texel(mip, index);
+                for c in 0..3 {
+                    let err = (got[c] as f64 - want[c]).abs() / want[c].max(0.05);
+                    assert!(
+                        err < 0.06,
+                        "mip {mip} texel {index} channel {c}: {} against {}",
+                        got[c],
+                        want[c]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parallax_lookup_hits_the_box_wall() {
+        let c = ReflectionCapture::from_faces(room(8), faces_of(8, |_| [1.0; 3])).unwrap();
+        // From (1, 0, 0) straight up: the ceiling at (1, 1.5, 0), seen from the origin.
+        let p = WorldPos::ORIGIN.offset(Vec3::new(1.0, 0.0, 0.0));
+        let d = c.lookup_dir(p, Vec3::Y);
+        assert!((d - Vec3::new(1.0, 1.5, 0.0)).length() < 1e-5, "{d:?}");
+        // Outside the box the weight is 0, deep inside 1.
+        assert_eq!(c.weight(WorldPos::ORIGIN.offset(Vec3::new(3.0, 0.0, 0.0))), 0.0);
+        assert_eq!(c.weight(WorldPos::ORIGIN), 1.0);
+    }
+
+    #[test]
+    fn capture_blend_hands_the_remainder_to_the_fallback() {
+        let lit = ReflectionCapture::from_faces(room(8), faces_of(8, |_| [2.0; 3])).unwrap();
+        let fallback = [0.5; 3];
+        // Half the margin in from the +x face: weight smoothstep(0.5) = 0.5.
+        let p = WorldPos::ORIGIN.offset(Vec3::new(1.75, 0.0, 0.0));
+        let out = capture_specular(&[&lit], p, Vec3::Y, 0.3, fallback);
+        for c in out {
+            assert!((c - 1.25).abs() < 1e-5, "{out:?}");
+        }
+        // Outside: the fallback exactly.
+        let outside = WorldPos::ORIGIN.offset(Vec3::new(5.0, 0.0, 0.0));
+        assert_eq!(capture_specular(&[&lit], outside, Vec3::Y, 0.3, fallback), fallback);
+    }
+
+    #[test]
+    fn views_pick_the_nearest_and_blend_the_smallest_first() {
+        let place = |x: f32, half: f32| PlacedCapture {
+            capture: Arc::new(ReflectionCapture {
+                desc: CaptureDesc::new(
+                    WorldPos::ORIGIN,
+                    CaptureBox::axis_aligned(
+                        WorldPos::ORIGIN.offset(Vec3::new(x, 0.0, 0.0)),
+                        Vec3::new(half, half, half),
+                    ),
+                ),
+                levels: Vec::new(),
+            }),
+            generation: 0,
+        };
+        let mut all = BTreeMap::new();
+        all.insert(CaptureId(1), place(0.0, 50.0));
+        all.insert(CaptureId(2), place(0.0, 2.0));
+        all.insert(CaptureId(3), place(100.0, 1.0));
+        let picked = select_view_captures(&all, WorldPos::ORIGIN, 2);
+        assert_eq!(picked, [CaptureId(2), CaptureId(1)]);
+    }
+
+    #[test]
+    fn residency_keeps_what_is_asked_and_evicts_the_oldest() {
+        let mut r = CaptureResidency::new(2);
+        assert_eq!(r.request(CaptureId(1), 0, 1), Some((0, true)));
+        assert_eq!(r.request(CaptureId(2), 0, 1), Some((1, true)));
+        // Full this frame: a third waits.
+        assert_eq!(r.request(CaptureId(3), 0, 1), None);
+        assert_eq!(r.request(CaptureId(2), 0, 2), Some((1, false)));
+        // Capture 1 was used longest ago.
+        assert_eq!(r.request(CaptureId(3), 0, 2), Some((0, true)));
+        // A new generation is uploaded again, in place.
+        assert_eq!(r.request(CaptureId(2), 1, 3), Some((1, true)));
+        r.retain(|id, _| id != CaptureId(3));
+        assert_eq!(r.resident(), [(1, CaptureId(2))]);
+    }
+}

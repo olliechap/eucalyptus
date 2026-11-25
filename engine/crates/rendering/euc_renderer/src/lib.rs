@@ -10,6 +10,7 @@
 #[cfg(feature = "tools")]
 mod agent_surface;
 pub mod bind_cache;
+pub mod captures;
 pub mod canvas;
 pub mod deferred;
 pub mod feature;
@@ -38,6 +39,9 @@ pub mod visbuffer;
 #[cfg(feature = "tools")]
 pub use agent_surface::{
     RenderDebugView, RenderSurface, MAX_CAPTURE_SIZE, MAX_TIMING_FRAMES, UNBUILT_DEBUG_VIEWS,
+};
+pub use captures::{
+    CaptureBlock, GpuCapture, FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES, MAX_VIEW_CAPTURES,
 };
 pub use bind_cache::{BindCacheStats, BindGroupCache, BIND_GROUP_KEEP_FRAMES, MAX_CACHED_ENTRIES};
 pub use canvas::{
