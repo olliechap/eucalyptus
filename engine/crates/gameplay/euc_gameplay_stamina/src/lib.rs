@@ -150,3 +150,6 @@ fn recover_at(params: &StaminaParams) -> f32 {
     };
     rate(params.max) * fraction
 }
+
+#[cfg(test)]
+mod tests;
