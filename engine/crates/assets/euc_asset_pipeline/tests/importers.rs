@@ -406,8 +406,10 @@ fn the_scene_limits_are_pinned() {
     use euc_asset_pipeline::{
         MAX_FBX_BYTES, MAX_FBX_WORKER_OUTPUT, MAX_IMAGE_PIXELS, MAX_SCENE_IMAGE_BYTES,
     };
-    assert_eq!(MAX_SCENE_IMAGE_BYTES, 2 << 30);
-    assert!(MAX_SCENE_IMAGE_BYTES >= MAX_IMAGE_PIXELS * 4);
-    assert_eq!(MAX_FBX_WORKER_OUTPUT, MAX_SCENE_IMAGE_BYTES + MAX_FBX_BYTES);
-    assert_eq!(MAX_FBX_WORKER_OUTPUT, 4 << 30);
+    const {
+        assert!(MAX_SCENE_IMAGE_BYTES == 2 << 30);
+        assert!(MAX_SCENE_IMAGE_BYTES >= MAX_IMAGE_PIXELS * 4);
+        assert!(MAX_FBX_WORKER_OUTPUT == MAX_SCENE_IMAGE_BYTES + MAX_FBX_BYTES);
+        assert!(MAX_FBX_WORKER_OUTPUT == 4 << 30);
+    }
 }

@@ -838,7 +838,7 @@ fn a_slow_round_halves_the_ray_budget_and_a_fast_one_restores_it() {
         let t = now.fetch_add(by.load(Ordering::Relaxed), Ordering::Relaxed);
         t as f64 * 1e-6
     }));
-    assert!(1e-3 > OCCLUSION_HARD_LIMIT_S);
+    const { assert!(1e-3 > OCCLUSION_HARD_LIMIT_S) };
     let first = audio.stats().occlusion_rays;
     assert_eq!(rounds_cast(&mut audio, first, 4), [60, 30, 15, 5, 5]);
     assert_eq!(audio.stats().occlusion_ray_budget, 5);

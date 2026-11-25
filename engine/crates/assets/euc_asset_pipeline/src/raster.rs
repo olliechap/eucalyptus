@@ -208,6 +208,7 @@ pub fn srgb_decode(v: u8) -> f32 {
 pub const MAX_SCENE_IMAGE_BYTES: u64 = 2 << 30;
 
 /// The bytes a decoded image holds: 4 a pixel at 8-bit RGBA, 16 at float RGBA.
+#[cfg(feature = "mesh")]
 pub(crate) fn decoded_bytes(texture: &crate::ir::TextureIr) -> u64 {
     match &texture.pixels {
         crate::ir::Pixels::Rgba8(p) => p.len() as u64,
