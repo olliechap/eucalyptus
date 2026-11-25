@@ -194,6 +194,19 @@ mod shapes {
     pub struct Wider {
         pub v: u32,
     }
+
+    /// An entity reference beside a value (REPL-38).
+    #[derive(Reflect, NetCodec, Clone, Debug, PartialEq)]
+    pub struct Pointer {
+        pub v: u16,
+        pub at: crate::NetEntity,
+    }
+
+    /// The reference one level down.
+    #[derive(Reflect, NetCodec, Clone, Debug, PartialEq)]
+    pub struct Holds {
+        pub inner: Pointer,
+    }
 }
 
 use euc_reflect::{Attr, ReflectError, Value};
@@ -206,7 +219,8 @@ const MARKER: Attr = Attr {
 macro_rules! hand_written {
     (
         $ty:ident: $shape:ty, name = $name:expr, info = $info:expr, attrs = $attrs:expr,
-        desc = $desc:expr $(, plan = $plan:expr)? $(, path = $path:expr)? $(,)?
+        desc = $desc:expr $(, plan = $plan:expr)? $(, path = $path:expr)?
+        $(, refs = $refs:expr)? $(,)?
     ) => {
         #[derive(Clone, Debug, PartialEq)]
         pub struct $ty(pub $shape);
@@ -239,6 +253,13 @@ macro_rules! hand_written {
             }
         }
 
+        impl euc_transport::EntityRefs for $ty {
+            const ENTITY_REFS: bool = hand_written!(@refs $shape $(, $refs)?);
+            fn map_entity_refs(&mut self, f: &mut dyn FnMut(&mut u32)) {
+                euc_transport::EntityRefs::map_entity_refs(&mut self.0, f);
+            }
+        }
+
         impl NetCodec for $ty {
             const MAX_BITS: u32 = <$shape as NetCodec>::MAX_BITS;
             const NET_PLAN: Option<&'static euc_transport::NetPlan> =
@@ -259,6 +280,8 @@ macro_rules! hand_written {
         }
     };
     (@plan $shape:ty) => { <$shape as NetCodec>::NET_PLAN };
+    (@refs $shape:ty) => { <$shape as euc_transport::EntityRefs>::ENTITY_REFS };
+    (@refs $shape:ty, $refs:expr) => { $refs };
     (@plan $shape:ty, $plan:expr) => { $plan };
     // `TypeInfo::path` is `NAME` unless a test says otherwise.
     (@path $name:expr) => { $name };
@@ -855,4 +878,141 @@ fn delta_decode_refuses_hostile_bytes() {
             Err(_) => assert_eq!(arena.len(), before),
         }
     }
+}
+
+hand_written!(Points: shapes::Pointer, name = "game::Points", info = "Points", attrs = &[MARKER],
+    desc = D);
+hand_written!(LiesFlat: shapes::Pointer, name = "game::LiesFlat", info = "LiesFlat",
+    attrs = &[MARKER], desc = D, refs = false);
+hand_written!(LiesDeep: shapes::Holds, name = "game::LiesDeep", info = "LiesDeep",
+    attrs = &[MARKER], desc = D, refs = false);
+
+/// REPL-38 (T11): a type whose `EntityRefs` says it holds no reference while its reflected
+/// fields reach a `NetEntity` is refused, named with the field's path, nested too; one that says
+/// so is flagged; and the flag changes neither the schema hash nor the exported schema.
+#[test]
+fn a_hidden_entity_reference_is_refused_and_the_flag_is_not_schema() {
+    let mut b = ReplicationRegistry::builder();
+    assert_eq!(
+        b.register::<LiesFlat>(),
+        Err(RegistryError::HiddenEntityRef {
+            name: "game::LiesFlat",
+            field: "at".into()
+        })
+    );
+    assert_eq!(
+        b.register::<LiesDeep>(),
+        Err(RegistryError::HiddenEntityRef {
+            name: "game::LiesDeep",
+            field: "inner.at".into()
+        })
+    );
+    b.register::<Points>().unwrap();
+    let mut world = World::new(WorldDesc::default());
+    let mut reg = b.finish(&mut world).unwrap();
+    assert!(entry::<Points>(&reg).entity_refs);
+    // The flag is not schema: cleared, the same registry hashes and exports the same.
+    let (hash, classes, export) = (
+        reg.schema_hash(),
+        reg.class_table_hash(),
+        reg.export_schema(),
+    );
+    for c in &mut reg.components {
+        c.entity_refs = false;
+    }
+    for r in &mut reg.rpcs {
+        r.entity_refs = false;
+    }
+    assert_eq!(schema_hash(&reg.components, &reg.rpcs), hash);
+    assert_eq!(class_table_hash(&reg.classes), classes);
+    assert_eq!(reg.export_schema(), export);
+}
+
+/// Hand-written `ToClient` RPCs that say they hold no entity reference while their described
+/// fields reach one (REPL-38's guard, PR #703 review N1): a `NetEntity` field read by its
+/// `TypeInfo`, one nested in a reflected type, and one known only by its type name.
+macro_rules! lying_rpc {
+    ($t:ident, $name:literal, $fields:expr) => {
+        #[derive(Clone, Debug, PartialEq)]
+        struct $t(shapes::Pointer);
+        impl NetCodec for $t {
+            const MAX_BITS: u32 = <shapes::Pointer as NetCodec>::MAX_BITS;
+            fn encode(&self, w: &mut BitWriter<'_>) -> Result<(), euc_transport::BitError> {
+                self.0.encode(w)
+            }
+            fn decode(r: &mut BitReader<'_>) -> Result<Self, euc_transport::BitError> {
+                shapes::Pointer::decode(r).map($t)
+            }
+        }
+        euc_transport::no_entity_refs!($t);
+        impl crate::Rpc for $t {
+            const NAME: &'static str = $name;
+            const DIRECTION: crate::RpcDirection = crate::RpcDirection::ToClient;
+            const RELIABLE: bool = true;
+            const MAX_PER_SECOND: u16 = 0;
+            fn field_types() -> Option<Vec<crate::RpcFieldType>> {
+                Some($fields)
+            }
+        }
+    };
+}
+
+lying_rpc!(
+    RpcFlat,
+    "game::RpcFlat",
+    vec![crate::RpcFieldType {
+        at: "target",
+        type_name: "NetEntity",
+        info: Some(crate::NetEntity::type_info()),
+    }]
+);
+lying_rpc!(
+    RpcDeep,
+    "game::RpcDeep",
+    vec![
+        crate::RpcFieldType {
+            at: "n",
+            type_name: "u32",
+            info: None,
+        },
+        crate::RpcFieldType {
+            at: "held",
+            type_name: "Holds",
+            info: Some(shapes::Holds::type_info()),
+        },
+    ]
+);
+lying_rpc!(
+    RpcNamed,
+    "game::RpcNamed",
+    vec![crate::RpcFieldType {
+        at: "who",
+        type_name: "euc_replication::NetEntity",
+        info: None,
+    }]
+);
+
+/// REPL-38 (T11, the RPC half): the guard reads an RPC's described fields, by `TypeInfo` where
+/// there is one, nested types included, and by type name where there is none.
+#[test]
+fn a_hidden_entity_reference_in_an_rpc_is_refused() {
+    let mut b = ReplicationRegistry::builder();
+    let refused = |name: &'static str, field: &str| {
+        Err(RegistryError::HiddenEntityRef {
+            name,
+            field: field.into(),
+        })
+    };
+    assert_eq!(
+        b.register_rpc::<RpcFlat>(),
+        refused("game::RpcFlat", "target")
+    );
+    assert_eq!(
+        b.register_rpc::<RpcDeep>(),
+        refused("game::RpcDeep", "held.inner.at")
+    );
+    assert_eq!(
+        b.register_rpc::<RpcNamed>(),
+        refused("game::RpcNamed", "who")
+    );
 }
