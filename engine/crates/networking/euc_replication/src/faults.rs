@@ -120,3 +120,22 @@ pub(crate) fn burst_join() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("EUC_REPL10_BURST_JOIN").is_some_and(|v| v == "1"))
 }
+
+thread_local! {
+    static GATHER_NS: std::cell::Cell<[u64; 4]> = const { std::cell::Cell::new([0; 4]) };
+}
+
+/// REPL-39: where the server's delta gathers on this thread spent their time since the last
+/// take, in nanoseconds: reading the ECS's changes and removals, assigning NetEntities, encoding
+/// into the history, and the rest (owners and this send's change list). Read by the bench.
+pub fn take_gather_ns() -> [u64; 4] {
+    GATHER_NS.with(|c| c.replace([0; 4]))
+}
+
+pub(crate) fn add_gather_ns(part: usize, ns: u64) {
+    GATHER_NS.with(|c| {
+        let mut parts = c.get();
+        parts[part] += ns;
+        c.set(parts);
+    });
+}

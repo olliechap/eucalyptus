@@ -151,6 +151,7 @@ fn run_16x60(name: &str, budget: Option<(u32, u32)>) {
     let mut candidates = 0u64;
     let mut bytes = 0u64;
     TOOK.with(|t| t.set(0.0));
+    euc_replication::faults::take_gather_ns();
     let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
         .map(|_| {
             let mut total = 0.0;
@@ -181,6 +182,18 @@ fn run_16x60(name: &str, budget: Option<(u32, u32)>) {
         client * 1e3 / f64::from(ticks * s.clients.len() as u32)
     );
     println!("{name}: {}", fast_deltas(&s.server.registry));
+    // REPL-39: the server's delta gather, within the server mean.
+    let gather =
+        euc_replication::faults::take_gather_ns().map(|ns| ns as f64 / 1e3 / f64::from(ticks));
+    println!(
+        "{name}: gather {:.1} us a tick of the server mean (changes {:.1}, assign {:.1}, encode \
+         {:.1}, the rest {:.1})",
+        gather.iter().sum::<f64>(),
+        gather[0],
+        gather[1],
+        gather[2],
+        gather[3]
+    );
     if budget.is_none() {
         // The gate measures the backlog path: the default budget must hold entities back.
         assert!(

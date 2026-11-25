@@ -2194,9 +2194,11 @@ impl ReplicationServer {
 
     /// The delta mode's gather: change records, then `assign` from them, then the encodes.
     fn gather_delta(&mut self, world: &mut World, tick: u64, report: &mut SendReport) {
+        let mut clock = GatherClock::start();
         self.owner_changes.clear();
         self.history.begin_tick(tick);
         self.gatherer.gather(world, &self.registry);
+        clock.lap(0);
         self.new.clear();
         self.created.clear();
         let resync = self.gatherer.changes.resync;
@@ -2225,6 +2227,7 @@ impl ReplicationServer {
         for &(net, _) in &self.new {
             self.history.spawn(net);
         }
+        clock.lap(1);
         let by_entity = &self.by_entity;
         let logged = &mut self.logged;
         let encoded = self.gatherer.encode(
@@ -2246,6 +2249,7 @@ impl ReplicationServer {
         );
         report.encoded = encoded.encoded;
         report.encode_errors += encoded.errors;
+        clock.lap(2);
         let refused = self.history.refused();
         report.history_refused = u32::try_from(refused - self.refused_before).unwrap_or(u32::MAX);
         self.refused_before = refused;
@@ -2274,6 +2278,7 @@ impl ReplicationServer {
         self.changes.dedup();
         self.owner_changes.sort_unstable();
         self.owner_changes.dedup();
+        clock.lap(3);
     }
 
     /// Re-examines `entities` (sorted by bits, deduplicated): retires stale NetEntities, assigns
@@ -5077,6 +5082,35 @@ fn named(
         .collect();
     out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
     out
+}
+
+/// REPL-39: times the parts of a delta gather into `faults::take_gather_ns` under `test-faults`;
+/// without it, nothing.
+struct GatherClock {
+    #[cfg(feature = "test-faults")]
+    at: std::time::Instant,
+}
+
+impl GatherClock {
+    fn start() -> Self {
+        GatherClock {
+            // A measurement for the bench under `test-faults`, never read by the simulation.
+            #[cfg(feature = "test-faults")]
+            #[allow(clippy::disallowed_methods)]
+            at: std::time::Instant::now(),
+        }
+    }
+
+    #[cfg_attr(not(feature = "test-faults"), allow(clippy::unused_self))]
+    fn lap(&mut self, _part: usize) {
+        #[cfg(feature = "test-faults")]
+        {
+            #[allow(clippy::disallowed_methods)]
+            let now = std::time::Instant::now();
+            crate::faults::add_gather_ns(_part, (now - self.at).as_nanos() as u64);
+            self.at = now;
+        }
+    }
 }
 
 #[cfg(test)]

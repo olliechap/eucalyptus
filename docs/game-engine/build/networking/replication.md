@@ -3078,7 +3078,7 @@ component (T10); `registry/tests.rs` `a_hidden_entity_reference_is_refused_and_t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-23 | todo |
+| P4m | S | REPL-23 | review |
 
 **Goal.** Filed by the REPL-23 review (`reviews/p4m-b3c-pr641-review.md`, point 4). REPL-07 found
 gather took 62 µs a tick on `bench_repl_16x60` at P3b for 200 changes, about 300 ns a change shared
@@ -3093,6 +3093,28 @@ and change iteration spend it.
 figure in the Built note; `cargo run -p xtask -- ci`.
 
 **Review.** Networking code, a person's review (module rule 4).
+
+**Built.**
+- **Measured.** Under `test-faults` the delta gather times its parts and the bench prints them
+  beside the server mean (`faults::take_gather_ns`; without the feature the clock is empty). At
+  the base, on one cloud host, three runs: gather 83.1, 86.3 and 89.2 µs a tick, of which reading
+  the ECS's changes 20.5 to 23.9, assigning NetEntities 0.4, encoding into the history 62.0 to
+  64.5, and the rest 0.4. Encoding was not the encoders: an instrumented run put about 68 µs a
+  tick in `StateHistory::set`, about 300 ns over each of its 190 calls a tick, walking to the
+  newest record of the component to compare it (a cache miss a step), against 16 µs in the
+  encoders and 16 µs in the liveness check and scratch clearing.
+- **Cut.** Each component's history keeps a 64-bit hash of its newest encoding (`CompHist::hash`,
+  0 for absent, odd for any value), set on every write; `set` compares the hash first and walks
+  to the record only when it matches, so a changed value, the common case, costs no walk. Equal
+  encodings hash equal, so the result is unchanged; a collision only costs the full compare. The
+  same three runs after: gather 49.6, 49.0 and 46.8 µs a tick (encode 23.8 to 25.3); candidates,
+  writes and bytes a client are identical, so the wire is unchanged. Dropping the liveness check
+  and the clearing measured within noise and is not in.
+- **Not cut.** Reading the changes (about 22 µs) is `euc_ecs::changed_since` scanning each of the
+  17 registered components' change stamps; it is the ECS's, unchanged here.
+- **Tests.** `steady_send_allocates_nothing` stays at 0, and every `euc_replication` test passes.
+  Bench: `cargo test -p euc_replication --release --test bench -- --ignored --exact
+  bench_repl_16x60 --nocapture`, log `ci-logs/p4m/repl39-bench.log`.
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (server data model).
 
