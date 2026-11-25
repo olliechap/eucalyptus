@@ -1422,6 +1422,7 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 - `euc-package package --target linux-server`: the dedicated server's OCI image layout and `images/server.json` with blake3 and sha256 digests, user 65532, the binary as entrypoint, the UDP port, a feature proof from the build's closure, and a static binary required unless `package.server_base_image` names a base (PKG-03, done).
 - Playtest archives with cooked content were built by `playtest.yml`, run by hand; the workflow moved out with the games.
 - A link to a folder inside a packed folder is refused by name, and notices read a dependency's licence file only from its own folder (PKG-22, review).
+- A server image refuses any test-only feature (`test-faults`, `test-net`, `test-hooks`, the crash gate, the test scene and the ECS fixtures) on any crate, by name, and its feature proof records `test_only: false` (PKG-18, review).
 
 **To do**
 - **P2:** the first-launch hitch gate on the reference GPU; a warm-up that lasts past the first launch (needs RHI's on-disk cache); signature check during warm-up; loading-screen progress; Epic adapter.

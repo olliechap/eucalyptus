@@ -1,9 +1,9 @@
 //! PKG-03: the dedicated server's OCI image layout.
 
 use euc_package::server_image::{
-    build_server_image, closure_from, elf_info, elf_linkage, prove_features, BaseImage, Linkage,
-    LinkedCrate, ServerImageInput, ServerImageLayout, DESCRIPTOR_FILE, DYNAMIC_REFUSAL,
-    SERVER_USER,
+    build_closure, build_server_image, closure_from, elf_info, elf_linkage, prove_features,
+    BaseImage, Linkage, LinkedCrate, ServerImageInput, ServerImageLayout, DESCRIPTOR_FILE,
+    DYNAMIC_REFUSAL, SERVER_USER, TEST_ONLY_FEATURES,
 };
 use euc_package::settings::{PackageSettings, SERVER_BASE_IMAGE_KEY};
 use euc_package::{Arch, BuildId, PlatformTarget};
@@ -209,8 +209,9 @@ fn server_image_has_no_client_crate() {
     let descriptor: serde_json::Value = serde_json::from_slice(&ok.files[DESCRIPTOR_FILE]).unwrap();
     assert_eq!(
         descriptor["features_proof"],
-        serde_json::json!({"editor": false, "tools": false})
+        serde_json::json!({"editor": false, "tools": false, "test_only": false})
     );
+    assert_eq!(labels["org.eucalyptus.test-only"], "false");
     assert!(prove_features(&shared(), &["euc_platform/window".into()]).is_ok());
 }
 
@@ -451,4 +452,65 @@ fn a_binary_for_the_wrong_arch_is_refused() {
     crafted[0x38..0x3a].copy_from_slice(&u16::MAX.to_le_bytes());
     crafted[0x20..0x28].copy_from_slice(&(u64::MAX - 100).to_le_bytes());
     assert!(elf_info(&crafted).is_err());
+}
+
+/// The engine workspace this crate is in.
+fn engine_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+/// The dedicated server's target: `cargo tree` resolves for it without building anything.
+const SERVER_TRIPLE: &str = "x86_64-unknown-linux-gnu";
+
+#[test]
+fn a_test_only_feature_on_any_crate_is_refused_and_named() {
+    // PKG-18: `cargo build --all-targets` unifies dev-dependency features into the binary.
+    for feature in TEST_ONLY_FEATURES {
+        let on = format!("euc_kernel/{feature}");
+        let err = image(&elf(false, 0), &shared(), std::slice::from_ref(&on), None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&on), "{err}");
+        assert!(err.contains("test-only"), "{err}");
+    }
+    // A feature whose name only starts like one is not refused.
+    assert!(prove_features(&shared(), &["euc_kernel/test-friendly".into()]).is_ok());
+}
+
+#[test]
+fn a_closure_with_physics_test_faults_is_refused() {
+    let (crates, features) = build_closure(
+        &engine_root(),
+        "euc_physics",
+        SERVER_TRIPLE,
+        &["test-faults".into()],
+    )
+    .unwrap();
+    let err = prove_features(&crates, &features).unwrap_err().to_string();
+    assert!(err.contains("euc_physics/test-faults"), "{err}");
+}
+
+#[test]
+fn a_closure_with_platform_test_net_is_refused() {
+    // Through transport, whose own `test-net` turns the platform's on.
+    let (crates, features) = build_closure(
+        &engine_root(),
+        "euc_platform",
+        SERVER_TRIPLE,
+        &["test-net".into()],
+    )
+    .unwrap();
+    let err = prove_features(&crates, &features).unwrap_err().to_string();
+    assert!(err.contains("euc_platform/test-net"), "{err}");
+}
+
+#[test]
+fn the_shipping_closure_packs() {
+    // The networked gameplay a dedicated server links, over normal edges only: its
+    // dev-dependencies' test features stay out.
+    let (crates, features) =
+        build_closure(&engine_root(), "euc_gameplay_net", SERVER_TRIPLE, &[]).unwrap();
+    assert!(crates.iter().any(|c| c.name == "euc_physics"), "{crates:?}");
+    let proof = prove_features(&crates, &features).unwrap();
+    assert!(!proof.test_only && !proof.tools && !proof.editor);
 }

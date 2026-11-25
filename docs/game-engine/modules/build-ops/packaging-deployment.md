@@ -40,6 +40,8 @@
 
 **Done (folder links and notices reads, PKG-22, review).** A link to a folder inside a packed folder fails the pack by name, and dependency licence files are read only from inside the crate's own folder (a path crate may also use the workspace), at most 1 MiB each.
 
+**Done (the server image refuses test-only features, PKG-18, review).** A server image's feature proof refuses `test-faults`, `test-net`, `test-hooks`, `test-crash-gate`, `test-scene` and the ECS determinism fixtures on any crate, naming each one, and records `test_only: false`.
+
 **Still to do.** The first-launch hitch gate on the reference GPU (not run: it needs a person with that GPU). The first-launch warm-up checks file hashes but not the signature, since a playtest build is signed with a key thrown away on the runner, and no loading screen or menu draws its progress yet (the client warms before it has a swapchain and does not keep the boot walk). Real code signing, notarisation and store upload have only run against stand-in tools; they need a person with the certificates and store accounts. The Epic adapter. The delta applicator, the `CurrentCell` patch phase and live patch apply with a mount swap. DLC entitlements, the mod packer, console targets, certification reports, and streaming hosts. For server images: assembling a dynamically linked server onto `package.server_base_image` (a registry fetch, or crane or buildah), deterministic layer compression, pushing to a registry, and building the binary from the `server-ship` profile inside the command rather than taking it with `--binary`; until then `FeatureProof` attests the cargo closure of `--game` with its features, not the bytes passed with `--binary`. TLS roots for a scratch server: link the PEM roots on Linux server builds, as the plan review rules, since `rustls-platform-verifier` finds no system store on an empty filesystem.
 
 ## Purpose and scope
@@ -287,7 +289,7 @@ pub struct ServerImage {
     pub build_id: u128,
     pub arch: Arch,
     pub health_port: u16,
-    pub features_proof: FeatureProof,     // editor: false, tools: false
+    pub features_proof: FeatureProof,     // editor: false, tools: false, test_only: false
 }
 
 #[derive(thiserror::Error, Debug)]

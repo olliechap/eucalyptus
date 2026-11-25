@@ -406,7 +406,7 @@ that reaches `tools` or a client crate is refused; the cluster script uses the p
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PKG-03 | todo |
+| P4m | S | PKG-03 | review |
 
 Filed from reviews/phys21-22-pr437-review.md (N1). `cargo build --all-targets` unifies
 dev-dependency features, so a binary built beside tests carries them: the `test-faults`
@@ -427,6 +427,11 @@ for tests), and `xtask ci` runs it on the builds without dev-dependencies of `eu
 is refused; the shipping closure packs.
 
 **Done when.** `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
+
+**Built (review).** `server_image::TEST_ONLY_FEATURES` lists `test-faults`, `test-net`, `test-hooks`, `test-crash-gate`, `test-scene`, `determinism-fixture` and `cross-build-fixture`. `prove_features` refuses any of them on any crate and names each `crate/feature`, after the client and tool crate check and the `editor` and `tools` check. `FeatureProof` gains `test_only` (always `false` in an image), and the image config gains the label `org.eucalyptus.test-only: "false"`. The session hosts' builds were already covered by `xtask check-test-hooks` (MCP-23, VER-14), which `xtask ci` runs. Tests in `tests/server_image.rs`:
+- `a_test_only_feature_on_any_crate_is_refused_and_named` covers every listed feature.
+- `a_closure_with_physics_test_faults_is_refused` and `a_closure_with_platform_test_net_is_refused` use real `build_closure` closures from `cargo tree`.
+- `the_shipping_closure_packs` checks `euc_gameplay_net` over normal edges.
 
 ### PKG-19 A loading screen draws the PSO warm-up progress
 

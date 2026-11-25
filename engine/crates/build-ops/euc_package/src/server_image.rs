@@ -58,12 +58,32 @@ pub struct LinkedCrate {
     pub side: String,
 }
 
-/// What the image proves about its build: editor and tools code is off.
+/// What the image proves about its build: editor and tools code is off, and so is every
+/// test-only feature ([`TEST_ONLY_FEATURES`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureProof {
     pub editor: bool,
     pub tools: bool,
+    /// Whether any test-only feature is on (PKG-18).
+    pub test_only: bool,
 }
+
+/// Features that exist only for tests, refused on any crate of a server image (PKG-18). A
+/// `cargo build --all-targets` unifies dev-dependency features into the binary, so a server
+/// built beside tests would carry them: the `test-faults` switches that turn PHYS-21, PHYS-22
+/// and ACHT-12's credit rule off, the `test-net` seams of the platform, transport and
+/// netcode, the `test-hooks` tap that records each UDP session's key, the platform's crash
+/// gate, the renderer's test scene and the ECS determinism fixtures. `xtask check-test-hooks`
+/// checks the same for the session hosts, which no server image holds.
+pub const TEST_ONLY_FEATURES: [&str; 7] = [
+    "test-faults",
+    "test-net",
+    "test-hooks",
+    "test-crash-gate",
+    "test-scene",
+    "determinism-fixture",
+    "cross-build-fixture",
+];
 
 /// The base image a dynamically linked server is assembled onto, from
 /// `package.server_base_image` (`name` or `name@sha256:<hex>`).
@@ -199,8 +219,8 @@ impl ServerImageLayout {
     }
 }
 
-/// Proves the build carries no editor or tools code: no `client` or `tool` crate and no
-/// `editor` or `tools` feature.
+/// Proves the build carries no editor, tools or test code: no `client` or `tool` crate, no
+/// `editor` or `tools` feature and no [`TEST_ONLY_FEATURES`] feature, each named by its crate.
 pub fn prove_features(
     crates: &[LinkedCrate],
     features: &[String],
@@ -230,9 +250,24 @@ pub fn prove_features(
             on.join(", ")
         )));
     }
+    let test_only: Vec<&str> = features
+        .iter()
+        .map(String::as_str)
+        .filter(|f| {
+            let name = f.rsplit('/').next().unwrap_or(f);
+            TEST_ONLY_FEATURES.contains(&name)
+        })
+        .collect();
+    if !test_only.is_empty() {
+        return Err(PackageError::Invalid(format!(
+            "a server image is built with no test-only feature, but this build turns on {}",
+            test_only.join(", ")
+        )));
+    }
     Ok(FeatureProof {
         editor: false,
         tools: false,
+        test_only: false,
     })
 }
 
@@ -307,6 +342,7 @@ pub fn build_server_image(input: &ServerImageInput<'_>) -> Result<ServerImageLay
         "org.eucalyptus.build-id": input.build_id.to_hex(),
         "org.eucalyptus.editor": "false",
         "org.eucalyptus.health-port": port.to_string(),
+        "org.eucalyptus.test-only": "false",
         "org.eucalyptus.tools": "false",
     });
     let config = canonical(&json!({
