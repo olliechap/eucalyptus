@@ -29,7 +29,12 @@ serde = { workspace = true }
 
 [dev-dependencies]
 euc_verify_harness = { workspace = true }
+euc_memory = { workspace = true }
 euc_nav_build = { workspace = true }
+
+[[test]]
+name = "perceive_alloc"
+harness = false
 
 [lints.rust]
 unsafe_code = "forbid"

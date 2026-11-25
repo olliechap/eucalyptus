@@ -6,7 +6,7 @@ use euc_animation::{AnimNotifies, AnimNotify};
 use euc_ecs::{Component, Entity, Event, World};
 use euc_gameplay::{resolve_hit, send_damage, DamageRequest, DamageSource, GameplayClock};
 use euc_math::{Vec3, WorldPos};
-use euc_physics::{PhysicsWorld, Projectile, QueryFilter, SceneQuery, SweepHit};
+use euc_physics::{PhysicsWorld, Projectile, QueryFilter, SceneQuery, SimJobs, SweepHit};
 
 use crate::{look_from_eye, Delivery, DrawnBodies, ShotHit, WeaponId, WeaponLibrary};
 
@@ -432,13 +432,22 @@ pub fn fly_projectiles_seen(
         });
     }
     let mut hits = Vec::new();
-    match world.resource::<PhysicsWorld>() {
-        Some(physics) => {
+    // The batch runs on the simulation's jobs when it has workers (PHYS-36); each result is its
+    // own sweep's, so the fates are the same at any worker count. Inline jobs take the serial
+    // batch, which allocates nothing beyond `hits`.
+    match (
+        world.resource::<PhysicsWorld>(),
+        world.resource::<SimJobs>(),
+    ) {
+        (Some(physics), Some(jobs)) if jobs.0.worker_count() > 0 => physics
+            .query()
+            .sweep_projectiles_on(&jobs.0, &batch, &QueryFilter::default(), &mut hits),
+        (Some(physics), _) => {
             physics
                 .query()
                 .sweep_projectiles(&batch, &QueryFilter::default(), &mut hits)
         }
-        None => hits.resize(batch.len(), None),
+        (None, _) => hits.resize(batch.len(), None),
     }
     for (i, (_, s)) in shots.iter().enumerate() {
         let mut s = *s;

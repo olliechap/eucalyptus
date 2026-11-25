@@ -1646,7 +1646,7 @@ mover's proof.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | — | todo |
+| P4m | M | — | review |
 
 **Scope.** `bench_projectile_sweeps` measures about 24 ms on the 4-vCPU CI machine against the
 module spec's row (2,000 sweeps in 0.5 ms, hard limit 1.0 ms), and the nightly `gate.perf`
@@ -1658,6 +1658,46 @@ record a person's budget change. Off the P3b → P4 gate. Filed by the PHYS-03 d
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries, the projectile
 budget row), PHYS-03.
+
+**Built (review).** Batch 6b-2 (`plans/p4m-b6b-plan.md`), under the plan ruling's PHYS-36 line
+(ship the improvement with measured numbers, keep the budget, file any gap).
+- Culling: `sweep_local` culls by the shape's bounding sphere, takes each candidate's entry
+  distance from its loosened box, and casts candidates nearest entry first, stopping once an
+  entry is past the best hit (up to 64 on the stack, then every candidate in tree order with
+  the same pruning). The result equals casting every candidate, and nothing is allocated.
+- Jobs: `SceneQuery::sweep_projectiles_on(jobs, …)` runs the Morton-ordered batch on kernel jobs
+  in chunks of the world's batch bucket, as `batch_raycast` does, and equals the serial batch
+  at any worker count (`city_batches_match_on_jobs`, 0, 1 and 3 workers). It allocates its
+  chunks; the serial `sweep_projectiles` still allocates nothing once warm.
+- Scene: `bench_projectile_sweeps` now builds the row's scene: city statics (a 240 m ground
+  slab, a 12 × 12 grid of blocks 6 to 60 m tall with parapets and rooftop boxes) and 300 dynamic
+  crates and cars, 2,000 rounds at 900 m/s from street level, half points and half 2 cm balls
+  (1,578 hit).
+- Ballistics (review B1): `fly_projectiles_seen`, the game's only caller, runs the batch with
+  `sweep_projectiles_on` when the world's `SimJobs` has workers and the serial batch otherwise
+  (`euc_gameplay_weapons/tests/ballistics_jobs.rs`: 500 shots, the same fates at 0, 1 and 3
+  workers).
+- Culling's tests (review S2): `culled_sweeps_equal_casting_every_candidate` compares `sweep`
+  and the point batch against each body swept alone, on the city (the sorted path) and on 160
+  ragged walls (past 64 candidates), for balls, capsules and boxes. It fails when the overflow
+  path casts nothing and when the sorted path casts only the nearest entry.
+- Measured in release on a 4-vCPU cloud host, head and main interleaved three times
+  (`ci-logs/p4m/b6b2-r2-benches-237bcba.log`, at 237bcba1 against main e3c2c08c on the same
+  city scene and volley):
+  - on jobs with 4 workers, the path ballistics takes when the simulation has workers: 0.76 to
+    0.82 ms, inside the 1.0 ms hard limit and over the 0.5 ms target;
+  - serial, the path it takes with inline `SimJobs`: 1.61 to 2.34 ms at head against 2.01 to
+    2.84 ms on main, so culling alone gives about 15 to 20% (review S3). The rest of the drop
+    from about 24 ms is the new scene and the 4 workers; the old 50-wall scene is not like for
+    like.
+- **Over the hard limit by default.** The engine's default `SimJobs` is inline (the physics
+  plugin inserts `SimJobs::new(0)`, and no runtime gives it workers yet), so a game that does
+  not insert its own runs the serial batch at 1.6 to 2.3 ms. The budget is unchanged; the gap
+  is filed as PHYS-43.
+- The baseline file keeps its existing row; samples come from the reference runner.
+
+Still open:
+- Person check: `bench_projectile_sweeps` on the reference runner, against the 0.5 ms target.
 
 ### PHYS-37 The character-pair collision policy
 
@@ -1707,7 +1747,7 @@ must match across OSes. Use `euc_math::det::atan2`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-34 | todo |
+| P4m | S | PHYS-34 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PHYS-34 done ruling (`reviews/done-sweep/batch22-ruling-b.md` B4), from its two
 follow-ups.
@@ -1719,7 +1759,73 @@ follow-ups.
 **Tests.** The ball's time per query is within main's before PHYS-34, logged; the production-path
 digest is pinned.
 
+**Built (review).** Batch 6b-2 (`plans/p4m-b6b-plan.md`).
+- N11: `phys41_production_golden_quick` (500 queries per class, in the suite) and
+  `phys41_production_golden` (10⁵, ignored, release) pin every bit of every result on the
+  production paths, beside PHYS-34's digests on the paths as cut. Both pass in debug and
+  release; the as-cut digests are unchanged.
+- N8: the ball is not back to main's cost. Interleaved release runs of `phys34_time` at 2 × 10⁵
+  queries (`ci-logs/p4m/phys41-ball-time-7b8823d.log`): head 173 to 205 ns a ball query, main
+  before PHYS-34 (634bdde7) 144 to 147 ns; every other class but the 255-point hull is as fast
+  or faster at head (a 40 m cuboid floor 520 to 586 ns against 1,291 to 1,325). Found so far:
+  the lib tests' path hooks (`path_mutant`, `as_cut`, read under `cfg(test)`) cost the ball
+  about 15 ns that a production build does not pay (compiled out, the ball measured 159 to 160
+  ns against main's 144 to 146); callgrind counts head's ball query at 1,715 instructions
+  against main's 2,575, with half the mispredicted branches, so the remaining wall time is not
+  more work. Two changes went in that hold the goldens: a part's fixed points shrink from eight
+  to three, a cuboid's corners made from its half extents as they are read (the round cuboid
+  measures 475 to 513 ns, from about 500), and the hooks are read once per query into the
+  frame. The gap is filed as PHYS-42.
+- The gap is PHYS-34's, not this change's: the review timed `phys34_time` at this head and at
+  main e3c2c08c (after PHYS-34) interleaved five times, ball medians 252 and 247 ns, within the
+  host's noise (`reviews/p4m-b6b2-pr713-review.md`, check 1).
+- `phys34_time` times one class alone under `EUC_PHYS41_ONLY`.
+
 **Spec.** [physics.md](../../modules/simulation/physics.md) (queries).
+
+### PHYS-42 The precise ball query's wall time
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-41 | todo |
+
+**Goal.** Filed by PHYS-41. A ball part's precise query measures 173 to 205 ns at PHYS-41's head
+against 144 to 147 ns on main before PHYS-34, interleaved on one 4-vCPU cloud host
+(`ci-logs/p4m/phys41-ball-time-7b8823d.log`), although callgrind counts a third fewer
+instructions and half the mispredicts at head. About 15 ns is the lib tests' path hooks, which a
+production build does not have. The gap came with PHYS-34 and is on main: PHYS-41's head and
+main after PHYS-34 (e3c2c08c) measure the same (`reviews/p4m-b6b2-pr713-review.md`, check 1).
+Measure the production build directly (a bench outside
+`cfg(test)`, or the hooks behind a feature the timing run leaves off), find the rest (likely
+stores and copies of the frame's inline points, or code layout), and bring the ball within
+main's cost without moving either golden.
+
+**Tests.** The ball's time per query against main's before PHYS-34, logged from a production
+build; both goldens unchanged.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (queries).
+
+### PHYS-43 Projectile sweeps within the hard limit by default
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-36 | todo |
+
+**Goal.** Filed by PHYS-36 (review B1 of `reviews/p4m-b6b2-pr713-review.md`). Ballistics sweeps
+its batch on the simulation's jobs when `SimJobs` has workers, 0.76 to 0.82 ms with 4 on a
+4-vCPU host, but the physics plugin's default `SimJobs` is inline and no runtime gives it
+workers, so by default the batch runs serially at 1.6 to 2.3 ms, over the 1.0 ms hard limit
+(`ci-logs/p4m/b6b2-r2-benches-237bcba.log`). Bring the default path within the limit: give the
+simulation workers by default (a setting, declared in the owning `*.settings.ron`, sized from
+the platform's cores), make the serial batch faster, or record a person's budget decision. If
+the jobs path becomes the default, keep its buffers across ticks so a warm batch allocates
+nothing beyond `out` (PHYS-03).
+
+**Tests.** `bench_projectile_sweeps` on the path a default game takes, within the hard limit,
+logged; the jobs and serial batches stay identical (`city_batches_match_on_jobs`,
+`ballistics_jobs`).
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (projectile sweeps, budgets).
 
 ## Module rules for implementers
 

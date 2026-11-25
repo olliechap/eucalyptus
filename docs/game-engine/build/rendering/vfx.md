@@ -1290,7 +1290,7 @@ per-kind draw scale, and age offsets for spawns within one emitter step (N6).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VFX-05 | todo |
+| P4m | S | VFX-05 | review |
 
 **Scope.** Since VFX-05 the client reserves `VFX_SPAWNS_PER_FRAME_LIMIT` (8,000) instance slots
 when it builds the feature (`euc_client` `features.rs`). `plan_step`, `rank`, `apply_params`,
@@ -1299,6 +1299,26 @@ proportion to 8,000 rather than to the high-water mark. Add a bench of an idle f
 40-effect frame with 8,000 reserved slots, measured against the 0.35 ms CPU-per-frame target
 (module spec, budgets). If the walk shows, keep a dense list of live slots and walk that. Off the
 P3b → P4 gate. Filed by the review of the VFX-05 fix (`reviews/combined-pr529-review.md` X6).
+
+**Built (review).** Batch 6b-2 (`plans/p4m-b6b-plan.md`). The walk showed, so the world keeps
+`live`, a sorted list of live slot indices (marked on spawn, removed on release, `next_live`
+as a cursor for walks that mutate). `plan_step`, `rank`, `stats`, the unpainted and
+live-emitter walks, `draw_candidates`, `particle_runs`, `apply_params`, `reserve_params` and
+`sync_ecs`'s follow loop walk it. Bench `tests/bench.rs`: `bench_reserved_idle` and
+`bench_reserved_40_effects`, each at 8,000 and at 64 reserved slots. Release medians on a
+4-vCPU cloud host (`ci-logs/p4m/b6b2-benches-7b8823d.log`), main's walk then this one: idle at 8,000 slots 0.0706 →
+0.0001 ms, 40 effects at 8,000 slots 0.0733 → 0.0036 ms; at 64 slots 0.0007 → 0.0001 ms idle and
+0.0027 → 0.0037 ms with 40 effects (keeping the list). An idle frame no longer grows with the
+reservation, and all four are far inside the 0.35 ms target. Every `euc_vfx` test passes
+unchanged.
+- Review S4: `reserve_instances` reserves the live list too, so spawning into a reservation
+  never grows it (`a_reservation_holds_the_live_list_too`).
+- Re-taken at 237bcba1 with the VER-26 guard, each bench alone in its process
+  (`ci-logs/p4m/b6b2-r2-benches-237bcba.log`): idle 0.0002 ms at 8,000 and at 64 slots, 40
+  effects 0.0048 ms at 8,000 and 0.0057 ms at 64. Still far inside the target.
+
+Still open:
+- Person check: the reserved-pool benches on the reference runner.
 
 ### VFX-22 Validate occluders and cap occluding paint
 

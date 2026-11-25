@@ -107,6 +107,10 @@ fn phys34_time() {
     let mut rng = Lcg(7);
     let capsule = Capsule::new_y(0.5, 0.35);
     for (name, shape, part, top) in classes(&mut rng) {
+        // `EUC_PHYS41_ONLY=ball` times one class alone (PHYS-41).
+        if std::env::var("EUC_PHYS41_ONLY").is_ok_and(|o| o != name) {
+            continue;
+        }
         let mut rng = Lcg(11);
         let cases: Vec<(Pose, Vector)> = (0..n)
             .map(|i| {

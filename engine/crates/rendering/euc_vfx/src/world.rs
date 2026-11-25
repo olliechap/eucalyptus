@@ -415,6 +415,10 @@ pub struct VfxWorld {
     /// `(effect, parameter)` pairs already logged by `param_event_error`.
     pub(crate) param_logged: std::collections::BTreeSet<(u32, u32)>,
     pub(crate) slots: Vec<Slot>,
+    /// The indices of the slots with a live effect, ascending: every per-step walk goes over
+    /// these, not the whole table, so an idle frame costs the same whatever
+    /// [`Self::reserve_instances`] reserved (VFX-21).
+    pub(crate) live: Vec<u32>,
     free_slots: Vec<u32>,
     pages: RangeAllocator,
     free_records: Vec<u32>,
@@ -471,6 +475,7 @@ impl VfxWorld {
             spawn_errors: 0,
             param_logged: Default::default(),
             slots: Vec::new(),
+            live: Vec::new(),
             free_slots: Vec::new(),
             pages,
             free_records: (0..MAX_RECORDS).rev().collect(),
@@ -715,7 +720,7 @@ impl VfxWorld {
     /// effect, by index, each once: its effect's rows, and its own rows when it set a value.
     pub fn live_emitters(&self) -> Vec<(u32, &CompiledEmitter)> {
         let mut out: std::collections::BTreeMap<u32, &CompiledEmitter> = Default::default();
-        for instance in self.slots.iter().filter_map(|s| s.live.as_ref()) {
+        for instance in self.live_instances() {
             let system = instance.spawn.system.0 as usize;
             for (k, emitter) in self.systems[system].emitters.iter().enumerate() {
                 out.insert(self.param_base[system] + k as u32, emitter);
@@ -736,7 +741,7 @@ impl VfxWorld {
     /// build, before the frame's steps). In slot order, then emitter order.
     pub fn draw_candidates(&self) -> Vec<DrawCandidate> {
         let mut out = Vec::new();
-        for instance in self.slots.iter().filter_map(|s| s.live.as_ref()) {
+        for instance in self.live_instances() {
             let occluding = instance.occluding();
             if !occluding && instance.unseen > OFFSCREEN_GRACE_STEPS {
                 continue;
@@ -759,7 +764,7 @@ impl VfxWorld {
     /// capacity and its parameter row. The fog's smoke reads these (ENV-18).
     pub fn particle_runs(&self) -> Vec<(u32, u32, u32)> {
         let mut out = Vec::new();
-        for instance in self.slots.iter().filter_map(|s| s.live.as_ref()) {
+        for instance in self.live_instances() {
             if !instance.occluding() && instance.unseen > OFFSCREEN_GRACE_STEPS {
                 continue;
             }
@@ -877,11 +882,13 @@ impl VfxWorld {
         };
         if self.admit(&mut instance) {
             self.slots[index as usize].live = Some(instance);
+            self.mark_live(index);
         } else if instance.occluding() {
             // Opacity never depends on the heap (VFX-11 rule 2): with no pages the effect runs
             // with no particles, and its volume draws in its flat colour.
             instance.runs.clear();
             self.slots[index as usize].live = Some(instance);
+            self.mark_live(index);
         } else {
             self.culled += 1;
             let slot = &mut self.slots[index as usize];
@@ -913,6 +920,10 @@ impl VfxWorld {
             self.free_slots.extend((have..n).rev());
         }
         self.free_slots.reserve(self.slots.len());
+        // The live list holds at most every slot, so spawning into the reservation never grows
+        // it (VFX invariant 6).
+        self.live
+            .reserve(self.slots.len().saturating_sub(self.live.len()));
         for slot in &mut self.slots {
             if slot.live.is_none() {
                 slot.spare_runs.reserve(emitters);
@@ -1018,7 +1029,7 @@ impl VfxWorld {
     }
 
     pub fn stats(&self) -> VfxStats {
-        let live = self.slots.iter().filter_map(|s| s.live.as_ref());
+        let live = self.live_instances();
         let (mut running, mut lod1, mut offscreen, mut asleep, mut attached) = (0, 0, 0, 0, 0);
         for instance in live {
             running += 1;
@@ -1046,9 +1057,7 @@ impl VfxWorld {
             occluder_errors: self.occluder_errors,
             spawn_errors: self.spawn_errors,
             unpainted_occluders: self
-                .slots
-                .iter()
-                .filter_map(|s| s.live.as_ref())
+                .live_instances()
                 .filter(|i| i.occluding() && i.runs.is_empty())
                 .count() as u32,
         }
@@ -1122,8 +1131,9 @@ impl VfxWorld {
         let scale_tier = self.settings.tier.scale();
         let mut jobs = Vec::new();
         let mut ended = Vec::new();
-        for (index, slot) in self.slots.iter_mut().enumerate() {
-            let Some(instance) = slot.live.as_mut() else {
+        for &live in &self.live {
+            let index = live as usize;
+            let Some(instance) = self.slots[index].live.as_mut() else {
                 continue;
             };
             let system = &self.systems[instance.spawn.system.0 as usize];
@@ -1214,6 +1224,26 @@ impl VfxWorld {
         jobs
     }
 
+    /// The live effects, in slot order.
+    pub(crate) fn live_instances(&self) -> impl Iterator<Item = &Instance> + '_ {
+        self.live
+            .iter()
+            .filter_map(|&i| self.slots[i as usize].live.as_ref())
+    }
+
+    fn mark_live(&mut self, index: u32) {
+        if let Err(at) = self.live.binary_search(&index) {
+            self.live.insert(at, index);
+        }
+    }
+
+    /// The first live slot after `after` (or the first of all), for walks that may end effects
+    /// as they go.
+    pub(crate) fn next_live(&self, after: Option<usize>) -> Option<usize> {
+        let from = after.map_or(0, |a| self.live.partition_point(|&i| i as usize <= a));
+        self.live.get(from).map(|&i| i as usize)
+    }
+
     pub(crate) fn live_index(&self, id: VfxInstanceId) -> Option<usize> {
         let slot = self.slots.get(id.index as usize)?;
         (slot.generation == id.generation && slot.live.is_some()).then_some(id.index as usize)
@@ -1232,6 +1262,10 @@ impl VfxWorld {
         let Some(mut instance) = slot.live.take() else {
             return;
         };
+        if let Ok(at) = self.live.binary_search(&(index as u32)) {
+            self.live.remove(at);
+        }
+        let slot = &mut self.slots[index];
         // The id still reads the end state until the slot is reused.
         slot.ended = Some(state);
         self.free_slots.push(index as u32);
@@ -1327,8 +1361,8 @@ impl VfxWorld {
     /// effects back to LOD 0 while it stays under [`PROMOTE_HEADROOM`] of its budget.
     fn rank(&mut self) {
         let camera = self.camera;
-        for slot in &mut self.slots {
-            if let Some(instance) = slot.live.as_mut() {
+        for &index in &self.live {
+            if let Some(instance) = self.slots[index as usize].live.as_mut() {
                 let bounds_m = self.systems[instance.spawn.system.0 as usize].bounds_m;
                 instance.score = significance(
                     instance.spawn.importance,
@@ -1346,12 +1380,14 @@ impl VfxWorld {
                 continue;
             };
             let of = |slots: &[Slot],
+                      live: &[u32],
                       systems: &[CompiledSystem],
                       keep: &dyn Fn(&Instance) -> bool,
                       out: &mut Vec<(f64, usize)>| {
                 out.clear();
-                out.extend(slots.iter().enumerate().filter_map(|(index, slot)| {
-                    let instance = slot.live.as_ref()?;
+                out.extend(live.iter().filter_map(|&index| {
+                    let index = index as usize;
+                    let instance = slots[index].live.as_ref()?;
                     (systems[instance.spawn.system.0 as usize].category == category
                         && !instance.occluding()
                         && keep(instance))
@@ -1360,7 +1396,13 @@ impl VfxWorld {
                 out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             };
             if self.category_use[c] > cap {
-                of(&self.slots, &self.systems, &|i| i.lod == 0, &mut ranked);
+                of(
+                    &self.slots,
+                    &self.live,
+                    &self.systems,
+                    &|i| i.lod == 0,
+                    &mut ranked,
+                );
                 for &(_, index) in ranked.iter() {
                     if self.category_use[c] <= cap {
                         break;
@@ -1369,6 +1411,7 @@ impl VfxWorld {
                 }
                 of(
                     &self.slots,
+                    &self.live,
                     &self.systems,
                     &|i| i.spawn.importance != VfxImportance::Critical,
                     &mut ranked,
@@ -1383,6 +1426,7 @@ impl VfxWorld {
                 let step = self.step;
                 of(
                     &self.slots,
+                    &self.live,
                     &self.systems,
                     &|i| i.lod == 1 && !i.stopped && step - i.lod_since >= LOD_DWELL_STEPS,
                     &mut ranked,
@@ -1392,6 +1436,7 @@ impl VfxWorld {
                 // score first.
                 of(
                     &self.slots,
+                    &self.live,
                     &self.systems,
                     &|i| i.lod == 0 && step - i.lod_since >= LOD_DWELL_STEPS,
                     &mut lowest,
@@ -1648,6 +1693,28 @@ mod tests {
         // A box straddling the plane is seen.
         assert!(right.sees_box(at(-1.0), at(1.0)));
         assert!(!right.sees_box(at(-2.0), at(-1.0)));
+    }
+
+    #[test]
+    fn a_reservation_holds_the_live_list_too() {
+        let text = "(version: 1, name: \"loop\", category: Ambient, bounds_m: 1.0, emitters: [\
+            (name: \"e\", max_particles: 4, modules: [SpawnRate(per_second: 60.0), \
+            Lifetime(min_s: 0.5, max_s: 0.5)])])";
+        let (mut world, system) = world_with(VfxSettings::default(), text);
+        world.reserve_instances(500);
+        let capacity = world.live.capacity();
+        assert!(capacity >= 500, "the live list holds {capacity}");
+        for k in 0..500u32 {
+            world
+                .spawn(SpawnVfx::new(system, at(f64::from(k)), VfxSeed(k.into())))
+                .unwrap();
+        }
+        assert_eq!(world.live.len(), 500);
+        assert_eq!(
+            world.live.capacity(),
+            capacity,
+            "spawning grew the live list"
+        );
     }
 
     #[test]

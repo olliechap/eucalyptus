@@ -50,7 +50,7 @@ pub use eqs::{
 };
 pub use hsm::{Hsm, HsmDef, StateDef, TransitionDef, WhenDef};
 pub use perception::{
-    perceive, Awareness, Perceivable, Perception, PerceptionConfig, PerceptionMemory,
+    perceive, Awareness, Perceivable, Perceiver, Perception, PerceptionConfig, PerceptionMemory,
     PerceptionStats, SenseKind, Stimulus, StimulusKind, TargetMemory, PERCEIVE, SPAN_PERCEIVE,
 };
 pub use runtime::{

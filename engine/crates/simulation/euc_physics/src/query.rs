@@ -14,7 +14,7 @@ use euc_math::{Quat, Vec3, WorldPos};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
-use rapier3d::parry::query::{self as pq, Ray as PRay, ShapeCastOptions, ShapeCastStatus};
+use rapier3d::parry::query::{self as pq, Ray as PRay, RayCast, ShapeCastOptions, ShapeCastStatus};
 use rapier3d::parry::shape::{Capsule, FeatureId, Shape, SharedShape};
 
 use crate::capsule_pair;
@@ -898,6 +898,18 @@ impl BodyMove {
     }
 }
 
+/// A projectile's start as a Morton key of 1 m cells, for the batch order.
+fn projectile_cell(local: Vec3) -> u64 {
+    let cell = |v: f32| {
+        if v.is_finite() {
+            (v.clamp(-1_048_576.0, 1_048_575.0) + 1_048_576.0) as u32
+        } else {
+            0
+        }
+    };
+    morton3(cell(local.x), cell(local.y), cell(local.z))
+}
+
 /// A projectile for [`SceneQuery::sweep_projectiles`]: a ball (or a point, radius 0) that moves
 /// `velocity * dt` from `from` this tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1168,24 +1180,47 @@ impl SceneQuery {
             let mut order = order.borrow_mut();
             order.clear();
             for (i, p) in batch.iter().enumerate() {
-                let local = p.from.relative_to(self.origin);
-                let cell = |v: f32| {
-                    if v.is_finite() {
-                        (v.clamp(-1_048_576.0, 1_048_575.0) + 1_048_576.0) as u32
-                    } else {
-                        0
-                    }
-                };
-                order.push((
-                    morton3(cell(local.x), cell(local.y), cell(local.z)),
-                    i as u32,
-                ));
+                order.push((projectile_cell(p.from.relative_to(self.origin)), i as u32));
             }
             order.sort_unstable();
             for &(_, i) in order.iter() {
                 out[i as usize] = self.sweep_projectile(&batch[i as usize], filter);
             }
         });
+    }
+
+    /// [`Self::sweep_projectiles`] on kernel jobs, as [`Self::batch_raycast`] runs rays (PHYS-36):
+    /// the batch in Morton order, cut into chunks of the world's batch bucket, one job each.
+    /// Each projectile's result is its own sweep's, so `out` equals the serial batch's at any
+    /// worker count. Unlike the serial batch this allocates (the chunks and their results).
+    pub fn sweep_projectiles_on(
+        &self,
+        jobs: &JobSystem,
+        batch: &[Projectile],
+        filter: &QueryFilter,
+        out: &mut Vec<Option<SweepHit>>,
+    ) {
+        out.clear();
+        out.resize(batch.len(), None);
+        let mut order: Vec<(u64, u32)> = batch
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (projectile_cell(p.from.relative_to(self.origin)), i as u32))
+            .collect();
+        order.sort_unstable();
+        let items: Vec<(u32, Projectile)> =
+            order.iter().map(|&(_, i)| (i, batch[i as usize])).collect();
+        let view = Arc::new(self.clone());
+        let filter = *filter;
+        let results = jobs.for_each_chunk(items, self.batch_bucket.max(1), false, move |chunk| {
+            chunk
+                .iter()
+                .map(|(i, p)| (*i, view.sweep_projectile(p, &filter)))
+                .collect::<Vec<_>>()
+        });
+        for (i, hit) in results {
+            out[i as usize] = hit;
+        }
     }
 
     /// One projectile of [`Self::sweep_projectiles`].
@@ -1335,43 +1370,99 @@ impl SceneQuery {
             stop_at_penetration: options.stop_at_penetration,
             compute_impact_geometry_on_penetration: true,
         };
-        let mut best: Option<(f32, ColliderHandle, SweepHit)> = None;
+        // Culling (PHYS-36): each candidate's earliest possible contact is where the ray from
+        // the shape's bounding-sphere centre enters the candidate's box grown by that sphere's
+        // radius and the skin; a contact can come no sooner. Candidates are cast nearest entry
+        // first, and once the best contact is nearer than the next entry the rest cannot beat
+        // it, so the result is the one casting every candidate gives.
+        let sphere = shape.compute_bounding_sphere(start);
+        let grow = sphere.radius() + options.skin + 1e-3;
+        let axis = PRay::new(sphere.center(), dir);
         let trees = self.trees();
         let trees = if options.statics_only {
             &trees[..1]
         } else {
             &trees[..]
         };
+        // Up to `SWEEP_SORTED` candidates are kept on the stack and cast nearest first; past
+        // that, every candidate is cast in tree order, still skipping those whose entry is past
+        // the best contact so far. Either way nothing is allocated.
+        const SWEEP_SORTED: usize = 64;
+        let mut sorted: [(f32, Option<&QueryEntry>); SWEEP_SORTED] = [(0.0, None); SWEEP_SORTED];
+        let mut count = 0;
+        let mut overflow = false;
+        let entry_of = |e: &QueryEntry| {
+            e.aabb
+                .loosened(grow)
+                .cast_local_ray(&axis, dist + grow, true)
+        };
         for tree in trees {
             for e in tree.by_aabb(&swept) {
                 if !filter.passes(e) {
                     continue;
                 }
-                let Some(hit) = cast_pair(start, dir, shape, e, &opts, filter) else {
+                let Some(entry) = entry_of(e) else {
                     continue;
                 };
-                let better = match &best {
+                if count == SWEEP_SORTED {
+                    overflow = true;
+                    break;
+                }
+                sorted[count] = (entry, Some(e));
+                count += 1;
+            }
+        }
+        let mut best: Option<(f32, ColliderHandle, SweepHit)> = None;
+        let consider =
+            |entry: f32, e: &QueryEntry, best: &mut Option<(f32, ColliderHandle, SweepHit)>| {
+                if best.as_ref().is_some_and(|(toi, _, _)| entry > *toi) {
+                    return;
+                }
+                let Some(hit) = cast_pair(start, dir, shape, e, &opts, filter) else {
+                    return;
+                };
+                let better = match &*best {
                     None => true,
                     Some((toi, c, _)) => (hit.toi, e.collider.to_bits()) < (*toi, c.to_bits()),
                 };
-                if !better {
-                    continue;
+                if better {
+                    *best = Some((
+                        hit.toi,
+                        e.collider,
+                        SweepHit {
+                            position: self.world(hit.point),
+                            normal: m3(hit.normal),
+                            distance: hit.toi,
+                            body: e.body,
+                            collider: e.collider,
+                            entity: e.entity,
+                            material: e.material_of(hit.subshape),
+                            user_tag: e.user_tag,
+                            penetrating: hit.penetrating,
+                        },
+                    ));
                 }
-                best = Some((
-                    hit.toi,
-                    e.collider,
-                    SweepHit {
-                        position: self.world(hit.point),
-                        normal: m3(hit.normal),
-                        distance: hit.toi,
-                        body: e.body,
-                        collider: e.collider,
-                        entity: e.entity,
-                        material: e.material_of(hit.subshape),
-                        user_tag: e.user_tag,
-                        penetrating: hit.penetrating,
-                    },
-                ));
+            };
+        if overflow {
+            for tree in trees {
+                for e in tree.by_aabb(&swept) {
+                    if filter.passes(e)
+                        && let Some(entry) = entry_of(e)
+                    {
+                        consider(entry, e, &mut best);
+                    }
+                }
+            }
+        } else {
+            let sorted = &mut sorted[..count];
+            sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            for &(entry, e) in sorted.iter() {
+                if best.as_ref().is_some_and(|(toi, _, _)| entry > *toi) {
+                    break;
+                }
+                if let Some(e) = e {
+                    consider(entry, e, &mut best);
+                }
             }
         }
         best.map(|(_, _, hit)| hit)

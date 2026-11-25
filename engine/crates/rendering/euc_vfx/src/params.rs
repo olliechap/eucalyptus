@@ -341,7 +341,9 @@ impl VfxWorld {
     pub(crate) fn apply_params(&mut self) {
         // Built only when an instance changed, so a step with no changes allocates nothing.
         let mut registry: Option<ModuleRegistry> = None;
-        for index in 0..self.slots.len() {
+        let mut at = None;
+        while let Some(index) = self.next_live(at) {
+            at = Some(index);
             let Some(instance) = self.slots[index].live.as_mut() else {
                 continue;
             };
@@ -423,7 +425,9 @@ impl VfxWorld {
     /// entry, filled with its effect's defaults, so the GPU buffers hold every row a step will
     /// read. [`VfxWorld::apply_params`] writes the values at the step.
     pub(crate) fn reserve_params(&mut self) {
-        for index in 0..self.slots.len() {
+        let mut at = None;
+        while let Some(index) = self.next_live(at) {
+            at = Some(index);
             let Some(instance) = self.slots[index].live.as_ref() else {
                 continue;
             };

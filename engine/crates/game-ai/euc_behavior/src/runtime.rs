@@ -322,7 +322,11 @@ impl BehaviorPlugin {
                 reads: &[euc_physics::PHYSICS_ACCESS],
                 writes: &[AI_ACCESS],
             },
-            crate::perceive,
+            {
+                // Its buffers are kept from tick to tick, so a warm tick allocates nothing.
+                let mut perceiver = crate::Perceiver::default();
+                move |world: &mut World| perceiver.run(world)
+            },
         );
         world.add_system_with(
             SystemDesc {

@@ -328,6 +328,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 - `EntityGuid` (ECS-09, done): immutable persistent identity, a per-world index kept by a crate-private hook table, and a built-in snapshot column.
 - a snapshot restore decodes every row before it changes the world (ECS-31, review).
 - the chunk tests run under Miri, required when the chunk storage changes (ECS-29, review).
+- `World::events::<T>()` reads last run's events in place, without copying them out (BEH-20, review).
 - registered names are the world's own heap copies, so a name outlives the plugin library that registered it (SCRIPT-15, review).
 
 **To do**
@@ -818,6 +819,7 @@ Roadmap: P1 S 2D particles · P2 **v1** · P3 ↑ impacts, tracers · P4 ↑ dus
 - Occluders are validated with GAME-47's rule, occluding paint is capped, the composite loop is bounded at 64, and dropped views free their smoke buffers (VFX-22, review).
 - Particles in the renderer's translucency queue: one item per visible emitter, sorted with glass; each of VFX's spans is one run, the smoke composite and debug overlay are `After` items (VFX-26, review).
 - Lit particle materials may read lighting's volume (`Volume`, `VolumeIsotropic`): four reads a vertex whatever the lights, local shadows, probes and the sky's SH; the volume pass runs only while a volume run is live (VFX-27, review).
+- The world walks only live instance slots, so an idle frame costs the same with 8,000 reserved as with 64, and a reservation holds the live list too (VFX-21, review).
 - `CollideScene`: particles collide with a 64 m height field about the camera, cast from physics' `SceneQuery` within `vfx.cpu_collision_queries` rays a frame, on screen and off it (VFX-20, review).
 
 **To do**
@@ -851,6 +853,8 @@ Roadmap: P1 S planar collisions · P2 **v1** · P3 ↑ rewind, batched queries, 
 - Tick interpolation of the drawn pose (REND-17, done): `PreviousTransform` (sparse, in no state hash) and `TickAlpha`; root moving bodies tracked by default; `drawn_transform` blends below alpha 1 and is unchanged at 1; `shift` and `snap` for moves outside a tick; `TickInterpolationPlugin` for windowed clients, installed by nothing until GAME-29. `PreviousTransform::snaps` and `drawn_snaps` count snaps for drawers with motion history (REND-28, review).
 - the ragdoll drive angle uses `det::atan2` (PHYS-40, review).
 - the collider cook refuses `max_hull_vertices` below 8 (PHYS-38, review).
+- Projectile sweeps cull nearest entry first and run on kernel jobs (`sweep_projectiles_on`), which ballistics uses when `SimJobs` has workers; `bench_projectile_sweeps` on the city scene the row names, 0.76 to 0.82 ms on jobs on a 4-vCPU host, inside the 1.0 ms limit, but 1.6 to 2.3 ms serially, the default path, over it: PHYS-43 (PHYS-36, review).
+- The precise query's production paths have their own golden digests; the ball's wall-time gap to main before PHYS-34, which came with PHYS-34, is PHYS-42 (PHYS-41, review).
 
 **To do**
 - **P3:** rewind buffers and `step_subset`; allocation-free queries and Morton-ordered batch rays; island and BVH debug draw; the rest of the agent surface.
@@ -984,6 +988,7 @@ Roadmap: P1 — · P2 S · P3 **v1** combat bots · P4 ↑ · P5 v2 perception, 
 - Position queries' path cost runs navigation's bounded query and spends its expansions from the evaluation budget (BEH-18, done).
 - The `ai_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (BEH-19, done).
 - A brain's transition log keeps its 16 latest changes (BEH-22, review).
+- A warm `perceive` allocates nothing, its memories included, and casts the tick's rays in one serial pass across observers; `bench_perceive` with the wall in physics 0.81 to 0.84 ms on a 4-vCPU host (1.01 to 1.07 before), still over the 0.5 ms limit: BEH-23 (BEH-20, review).
 - The ten-minute bot soak runs in the nightly and release gate `gate.bot_soak` (BEH-21, review; gate approved by qa-lead 2026-11-24).
 
 **To do**
