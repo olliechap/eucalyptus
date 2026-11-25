@@ -35,7 +35,10 @@ use std::time::Duration;
 
 use euc_materials::PsoPrewarmer;
 use euc_platform::{known_dir, KnownDir};
-use euc_rhi::{Device, PipelineHandle, PipelineStatus};
+use euc_rhi::{
+    ColorAttachment, Device, Format, PipelineHandle, PipelineStatus, RenderPassDesc, RhiError,
+    SpriteDraw, SpriteRenderer, SpriteVertex, Swapchain, Texture,
+};
 
 use crate::warmup::{
     DriverId, PipelinePrewarm, PsoEntry, PsoWarmup, WarmupOutcome, WarmupProgress, WarmupReport,
@@ -53,6 +56,17 @@ pub const PSO_WARMUP_RECORD: &str = "pso_warmup.ron";
 /// package has no payload. A problem is printed, never fatal: the material runtime compiles
 /// whatever the warm-up did not.
 pub fn warm_pipelines(game: &str, device: &Device) -> Option<LaunchWarmup> {
+    warm_pipelines_with(game, device, &mut |_| ControlFlow::Continue(()))
+}
+
+/// [`warm_pipelines`] with the first launch's progress handed to `progress` after each
+/// pipeline, for a loading screen ([`WarmupBar`], PKG-19). A later launch's boot walk reports
+/// through [`BootWarmup::progress`] instead.
+pub fn warm_pipelines_with(
+    game: &str,
+    device: &Device,
+    progress: &mut dyn FnMut(&WarmupProgress) -> ControlFlow<()>,
+) -> Option<LaunchWarmup> {
     let exe = std::env::current_exe().ok()?;
     let root = install_root(&exe)?;
     let record = match known_dir(game, KnownDir::Cache) {
@@ -63,7 +77,7 @@ pub fn warm_pipelines(game: &str, device: &Device) -> Option<LaunchWarmup> {
         }
     };
     let started = Instant::now();
-    match launch_install(&root, device, &record, &mut |_| ControlFlow::Continue(())) {
+    match launch_install(&root, device, &record, progress) {
         Ok(Some(launch)) => {
             if launch.report.outcome == WarmupOutcome::Finished {
                 eprintln!(
@@ -134,6 +148,21 @@ pub struct BootWarmup {
     /// Entries that could not even be requested (a record the RHI refused).
     refused: u32,
     total: u32,
+}
+
+impl LaunchWarmup {
+    /// The warm-up's progress now: the boot walk's on a later launch, while it runs; the
+    /// blocking walk's report otherwise.
+    pub fn progress(&self) -> WarmupProgress {
+        match &self.boot {
+            Some(boot) => boot.progress(),
+            None => WarmupProgress {
+                done: self.report.done,
+                total: self.report.total,
+                failed: self.report.failed.len() as u32,
+            },
+        }
+    }
 }
 
 impl BootWarmup {
@@ -275,6 +304,136 @@ impl PipelinePrewarm for InstallPrewarm<'_> {
             .save_to_disk()
             .map(|_| ())
             .map_err(|e| format!("pipeline cache: {e}"))
+    }
+}
+
+/// The loading screen's warm-up progress bar (PKG-19): a dark track across the lower middle of
+/// the target and a light fill as long as the share of pipelines done, drawn with the RHI's
+/// sprite pipeline. The first launch shows it on the swapchain between pipelines
+/// ([`Self::present`], from [`warm_pipelines_with`]'s callback); a later launch draws it over
+/// each frame while the boot walk runs ([`Self::overlay`]).
+pub struct WarmupBar {
+    sprites: SpriteRenderer,
+    /// When the bar was last presented, so a fast walk is not held to the display's rate.
+    shown: Option<Instant>,
+}
+
+/// The bar's track and fill colours, linear RGBA.
+const BAR_TRACK: [f32; 4] = [0.08, 0.08, 0.09, 1.0];
+const BAR_FILL: [f32; 4] = [0.75, 0.78, 0.8, 1.0];
+/// The bar in clip space: x from -`BAR_HALF_WIDTH` to +`BAR_HALF_WIDTH`, y about `BAR_Y`.
+const BAR_HALF_WIDTH: f32 = 0.6;
+const BAR_Y: f32 = -0.6;
+const BAR_HALF_HEIGHT: f32 = 0.015;
+/// The shortest time between two presented bars on the first launch, except the last.
+const BAR_INTERVAL: Duration = Duration::from_millis(33);
+
+impl WarmupBar {
+    /// A bar for targets of `format`, such as the swapchain's.
+    pub fn new(device: &Device, format: Format) -> Result<Self, RhiError> {
+        Ok(Self {
+            sprites: SpriteRenderer::new(device, format)?,
+            shown: None,
+        })
+    }
+
+    /// The bar's quads at `progress`: the track, then the fill, sampling a one-texel white atlas.
+    pub fn quads(progress: &WarmupProgress) -> SpriteDraw {
+        let fraction = progress.fraction().clamp(0.0, 1.0);
+        let mut vertices = Vec::with_capacity(12);
+        let mut quad = |x0: f32, x1: f32, color: [f32; 4]| {
+            let (y0, y1) = (BAR_Y - BAR_HALF_HEIGHT, BAR_Y + BAR_HALF_HEIGHT);
+            for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)] {
+                vertices.push(SpriteVertex {
+                    pos: [x, y],
+                    uv: [0.5, 0.5],
+                    color,
+                });
+            }
+        };
+        quad(-BAR_HALF_WIDTH, BAR_HALF_WIDTH, BAR_TRACK);
+        if fraction > 0.0 {
+            quad(
+                -BAR_HALF_WIDTH,
+                -BAR_HALF_WIDTH + 2.0 * BAR_HALF_WIDTH * fraction,
+                BAR_FILL,
+            );
+        }
+        SpriteDraw {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+            vertices,
+        }
+    }
+
+    /// Clears `target` to black and draws the bar on it.
+    pub fn draw(
+        &self,
+        device: &Device,
+        target: Texture,
+        progress: &WarmupProgress,
+    ) -> Result<(), RhiError> {
+        self.record(
+            device,
+            ColorAttachment::clear(target, [0.0, 0.0, 0.0, 1.0]),
+            progress,
+        )
+    }
+
+    /// Draws the bar over what `target` holds, as a frame's last pass.
+    pub fn overlay(
+        &self,
+        device: &Device,
+        target: Texture,
+        progress: &WarmupProgress,
+    ) -> Result<(), RhiError> {
+        self.record(device, ColorAttachment::load(target), progress)
+    }
+
+    fn record(
+        &self,
+        device: &Device,
+        attachment: ColorAttachment,
+        progress: &WarmupProgress,
+    ) -> Result<(), RhiError> {
+        let draw = Self::quads(progress);
+        let mut result = Ok(());
+        device.submit_with("euc_package.warmup_bar", |encoder| {
+            encoder.begin_render_pass(&RenderPassDesc {
+                label: "euc_package.warmup_bar".into(),
+                color: vec![attachment],
+                ..RenderPassDesc::default()
+            });
+            result = self.sprites.record(encoder, &draw);
+            encoder.end_render_pass();
+        });
+        result
+    }
+
+    /// Whether the first launch should present `progress` now: the first report, the last,
+    /// and otherwise at most one every 33 ms.
+    pub fn due(&self, progress: &WarmupProgress) -> bool {
+        progress.done >= progress.total || self.shown.is_none_or(|at| at.elapsed() >= BAR_INTERVAL)
+    }
+
+    /// Shows the bar at `progress` on the next swapchain image, when it is [`Self::due`].
+    pub fn present(
+        &mut self,
+        device: &Device,
+        swapchain: &mut Swapchain,
+        progress: &WarmupProgress,
+    ) -> Result<(), RhiError> {
+        if !self.due(progress) {
+            return Ok(());
+        }
+        if let Some(image) = swapchain.acquire()? {
+            let drawn = self.draw(device, image.texture(), progress);
+            swapchain.present(image);
+            drawn?;
+        }
+        self.shown = Some(Instant::now());
+        Ok(())
     }
 }
 

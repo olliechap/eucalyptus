@@ -470,7 +470,7 @@ Tests:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PKG-04 | todo |
+| P4m | S | PKG-04 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PKG-04 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A5, F3): the Goal's last
 clause, "a loading screen shows warm-up progress", is not built (the client drops the boot walk's
@@ -479,6 +479,21 @@ handle). `euc_client` keeps `LaunchWarmup` and draws first-launch progress throu
 `BootWarmup::progress` on later launches.
 
 **Tests.** Progress reaches `total` on lavapipe.
+
+**Built (review).** Planned in the batch 6b plan (`plans/p4m-batch6-plan.md`, 6b-1).
+- `euc_package::prewarm`: `WarmupBar` (`new`, `quads`, `draw`, `overlay`, `due`, `present`)
+  over `euc_rhi::SpriteRenderer`; `warm_pipelines_with(game, device, progress)`, which
+  `warm_pipelines` now calls with a no-op; `LaunchWarmup::progress`.
+- `euc_client`: the swapchain is made before the warm-up (after the first launch's quality
+  pick); the first launch presents the bar between pipelines, at most every 33 ms and always at
+  the end; a later launch keeps `LaunchWarmup` and a bar, draws the boot walk's progress over
+  each frame until it is done, then drops the bar; `Client::warmup_progress` for a menu; a device
+  loss drops both.
+- Test: `tests/prewarm.rs` `the_loading_screen_bar_reaches_total` on lavapipe: the bar drawn at
+  each report of the first launch's walk never shrinks, starts empty and is full (120 of 200
+  pixels) at 8 of 8; the next launch's boot progress, drawn over a frame, is full.
+- Not tested: presenting on a real swapchain, which lavapipe's headless device has none of; the
+  bar's draw is the same call on an offscreen target.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (PSO warm-up).
 
