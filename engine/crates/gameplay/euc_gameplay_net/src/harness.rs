@@ -202,12 +202,15 @@ pub struct Setup {
     /// Plugins each client adds after netcode's.
     pub client_plugins: Option<PluginsFn>,
     /// Networked animation (ANIM-08): every world installs `AnimationPlugin` and
-    /// [`crate::NetAnimPlugin`] and registers its components and tick probe. The `server` and
+    /// [`crate::NetAnimPlugin`] and registers its components and prediction system. The `server` and
     /// `client` setups give the pawns their graphs and the clients their library.
     pub anim: bool,
     /// With `anim`: only the server registers networked animation, as a client built without
     /// it would (the schema hash then refuses the connection).
     pub anim_server_only: bool,
+    /// With `anim`: prediction systems a test adds on each side after networked animation's
+    /// (ANIM-20b): an input-started montage before the physics step, a record after it.
+    pub anim_predict: Option<fn(&mut Prediction, NetSide)>,
 }
 
 /// Adds plugins to an app that already has transport, replication and netcode.
@@ -235,6 +238,7 @@ impl Setup {
             client_plugins: None,
             anim: false,
             anim_server_only: false,
+            anim_predict: None,
         }
     }
 }
@@ -317,9 +321,16 @@ fn install_anim(world: &mut World, side: crate::NetAnimSide) {
     crate::NetAnimPlugin { side }.install(world);
 }
 
-fn anim_prediction(mut p: Prediction, anim: bool) -> Prediction {
+fn anim_prediction(mut p: Prediction, anim: bool, side: NetSide, setup: &Setup) -> Prediction {
     if anim {
-        crate::NetAnimPlugin::register(&mut p);
+        let anim_side = match side {
+            NetSide::Server => crate::NetAnimSide::Server,
+            NetSide::Client => crate::NetAnimSide::Client,
+        };
+        crate::NetAnimPlugin { side: anim_side }.register(&mut p);
+        if let Some(extra) = setup.anim_predict {
+            extra(&mut p, side);
+        }
     }
     p
 }
@@ -851,7 +862,12 @@ impl ServerPart {
         let server_records = Records::default();
         let netcode = NetcodeServerPlugin::new(
             &replication,
-            anim_prediction(prediction(NetSide::Server, &server_records), setup.anim),
+            anim_prediction(
+                prediction(NetSide::Server, &server_records),
+                setup.anim,
+                NetSide::Server,
+                &setup,
+            ),
             intent().layout.schema().clone(),
             transport.poll_time(),
             setup
@@ -1061,6 +1077,8 @@ impl ClientPart {
             anim_prediction(
                 prediction(NetSide::Client, &records),
                 setup.anim && !setup.anim_server_only,
+                NetSide::Client,
+                &setup,
             ),
             intent().layout.schema().clone(),
             source,
@@ -1396,4 +1414,4 @@ pub fn client_weapon(world: &mut World, slot: u8) -> Entity {
         .unwrap()
 }
 
-pub use crate::anim::{net_pawn_graph, NET_PAWN_GRAPH};
+pub use crate::anim::{net_pawn_graph, net_pawn_root_graph, NET_PAWN_GRAPH};

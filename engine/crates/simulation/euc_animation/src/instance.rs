@@ -877,9 +877,28 @@ impl AnimGraphInstance {
 
     // ----- Prediction (ANIM-20a) -----
 
-    /// True once [`Self::load_predicted`] put the instance in predicted mode.
+    /// True once [`Self::load_predicted`] or [`Self::begin_predicting`] put the instance in
+    /// predicted mode.
     pub fn is_predicted(&self) -> bool {
         self.predicted_dt.is_some()
+    }
+
+    /// Puts the instance in predicted mode from its own state, with ticks of `dt_s`, when no
+    /// stored state is at hand (a pawn that starts being predicted: a bot handed to a player,
+    /// ANIM-20b). Its carried fields go on their grids at once, as after a predicted tick, so
+    /// [`Self::predicted_state`] reloads exactly; a fade no transition began ends. Does nothing
+    /// to an instance already in predicted mode, or to a graph not bound for the network.
+    pub fn begin_predicting(&mut self, dt_s: f32) {
+        if self.predicted_dt.is_some() || !self.graph.is_networked() {
+            return;
+        }
+        let dt = Self::tick_length(dt_s);
+        self.followed = None;
+        self.driven = false;
+        self.predicted_dt = Some(dt);
+        // The net state is on its grid already: every tick of a net-bound graph ends there.
+        self.snap_predicted(dt);
+        self.root_clamped = false;
     }
 
     /// Leaves predicted mode: [`Self::advance_logic`] no longer counts in ticks. The logic

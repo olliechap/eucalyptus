@@ -198,6 +198,7 @@ fn scene(rockets: bool, cover: bool) -> Scene {
             client_plugins: None,
             anim: false,
             anim_server_only: false,
+            anim_predict: None,
         },
     )
 }

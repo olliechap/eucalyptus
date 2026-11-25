@@ -214,8 +214,9 @@ impl GameplayNetPlugin {
             writes: &[PHYSICS_ACCESS, TRANSFORM_ACCESS, GAMEPLAY_ACCESS],
         };
         // The capsule is authoritative: a pawn the server moved by root motion its client does
-        // not predict would mispredict every tick, so networked pawns have none, with or without
-        // networked animation (predicted root motion is P4m).
+        // not predict would mispredict every tick, so networked pawns have none from
+        // `anim.evaluate`, with or without networked animation. Predicted root motion comes
+        // through the pawn step instead, for pawns whose graph prediction steps (ANIM-20b).
         world.add_system_before(
             euc_gameplay::anim::ROOT_MOTION,
             SystemDesc {
@@ -357,8 +358,21 @@ pub fn make_networked(world: &mut World, pawn: Entity, class: NetClass) -> Optio
         .ok()
 }
 
+/// `a` in (-pi, pi], as movement wraps a facing.
+fn wrap_angle(a: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let wrapped = (a + PI).rem_euclid(TAU) - PI;
+    if wrapped <= -PI {
+        wrapped + TAU
+    } else {
+        wrapped
+    }
+}
+
 /// `gameplay_net.no_root_motion`: the root motion each networked pawn's graph made last tick
-/// is dropped before gameplay applies it.
+/// is dropped before gameplay applies it. A pawn whose graph prediction steps
+/// (`AnimExternalStep`, ANIM-20b) makes none here: its root motion is predicted and the pawn
+/// step applies it.
 fn no_root_motion(world: &mut World) {
     let pawns: Vec<Entity> = world
         .query_filtered::<Entity, With<NetPawn>>()
@@ -453,7 +467,14 @@ fn step_pawns(
             filter,
             dt,
         };
-        let feet = step_movement(&step, &mut m, feet, &frame_intent, Vec3::ZERO);
+        // The root delta the pawn's predicted graph made on the tick before (ANIM-20b, R12);
+        // zero for every pawn whose graph prediction does not step (R2).
+        let (root, root_yaw) = crate::anim::root_motion_of(world, e, &pawn);
+        let feet = step_movement(&step, &mut m, feet, &frame_intent, root);
+        // A turn lands after the move, as `gameplay.movement` applies it offline.
+        if root_yaw != 0.0 && m.mode != euc_gameplay::MovementMode::Mantling {
+            m.facing_yaw = wrap_angle(m.facing_yaw + root_yaw);
+        }
         let stored = NetPawn::capture(&m, feet);
         let _ = world.insert(e, stored);
         let _ = world.insert(e, NetPawnMotion::capture(&m));

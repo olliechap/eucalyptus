@@ -83,9 +83,9 @@ mod validation;
 mod weapon;
 
 pub use anim::{
-    NetAnim, NetAnimGraph, NetAnimLibrary, NetAnimPlugin, NetAnimRing, NetAnimSide, NetAnimStats,
-    NetAnimTick, ANIM_FROM_MIRRORS, ANIM_RING_TICKS, ANIM_TICK, FOLLOW_ANIM, NET_ANIM_PRIORITY,
-    PUBLISH_ANIM, RECORD_ANIM,
+    root_motion_of, NetAnim, NetAnimGraph, NetAnimLibrary, NetAnimMotion, NetAnimPlugin,
+    NetAnimPredict, NetAnimSide, NetAnimStats, ANIM_FROM_MIRRORS, ANIM_PREDICT, ANIM_RELEASE,
+    FOLLOW_ANIM, NET_ANIM_PRIORITY, PUBLISH_ANIM,
 };
 pub use anim_lod::ANIM_LOD_PIN;
 pub use interest::{NetViewKind, PUBLISH_INTEREST};

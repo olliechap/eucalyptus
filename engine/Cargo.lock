@@ -1411,6 +1411,7 @@ dependencies = [
  "euc_reflect",
  "euc_replication",
  "euc_transport",
+ "euc_verify_harness",
  "tracing",
 ]
 

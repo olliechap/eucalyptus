@@ -487,3 +487,75 @@ fn anim_evaluate_only_poses_an_entity_whose_logic_steps_elsewhere() {
         1
     );
 }
+
+/// A pawn that starts being predicted (a bot handed to a player): `begin_predicting` puts an
+/// instance stepped by `step` in predicted mode from its own state, at any tick, mid-crossfade
+/// or mid-montage, so that its stored state reloads exactly and the twin that reloads it
+/// steps on like the original. It does nothing to an instance already predicted, or to a
+/// graph not bound for the network.
+#[test]
+fn begin_predicting_puts_a_stepped_instance_on_the_predicted_grid() {
+    let graph = bind(GRAPH, true).unwrap();
+    let (mut n, mut pose) = (Vec::new(), Pose::rest(&graph.skeleton));
+    let mut out = Pose::rest(&graph.skeleton);
+    for start in [0u32, 1, 17, 52, 90, 151] {
+        let mut inst = AnimGraphInstance::new(Arc::clone(&graph));
+        for tick in 0..start {
+            inputs(&mut inst, tick);
+            if tick == 50 {
+                inst.play_montage("wave").unwrap();
+            }
+            inst.evaluate(DT, &mut out, &mut n).unwrap();
+        }
+        inst.begin_predicting(DT);
+        assert!(inst.is_predicted(), "start {start}");
+        let stored = inst.predicted_state().unwrap();
+        // Already predicted: nothing changes.
+        inst.begin_predicting(DT);
+        assert_eq!(inst.predicted_state(), Some(stored), "start {start}");
+        let mut twin = AnimGraphInstance::new(Arc::clone(&graph));
+        twin.load_predicted(&stored.0, &stored.1, DT).unwrap();
+        assert_eq!(twin.predicted_state(), Some(stored), "start {start}");
+        // On the grid already: what the graph reads, and the pose, are the reloaded twin's to
+        // the bit before either steps.
+        for m in 0..2 {
+            assert_eq!(
+                inst.time_in_state(m).to_bits(),
+                twin.time_in_state(m).to_bits(),
+                "start {start}"
+            );
+            assert_eq!(
+                inst.crossfade_weight(m).to_bits(),
+                twin.crossfade_weight(m).to_bits(),
+                "start {start}"
+            );
+        }
+        assert_eq!(
+            inst.montage_weight("body").to_bits(),
+            twin.montage_weight("body").to_bits(),
+            "start {start}"
+        );
+        inst.pose(&mut pose).unwrap();
+        twin.pose(&mut out).unwrap();
+        assert_eq!(pose.hash(), out.hash(), "start {start}");
+        for tick in start..start + 40 {
+            inputs(&mut inst, tick);
+            inputs(&mut twin, tick);
+            let a = inst.advance_logic(DT, &mut n);
+            let b = twin.advance_logic(DT, &mut n);
+            assert_eq!(bits(a), bits(b), "start {start}, tick {tick}");
+            assert_eq!(
+                inst.predicted_state(),
+                twin.predicted_state(),
+                "start {start}, tick {tick}"
+            );
+            inst.pose(&mut pose).unwrap();
+            twin.pose(&mut out).unwrap();
+            assert_eq!(pose.hash(), out.hash(), "start {start}, tick {tick}");
+        }
+    }
+    let local = bind(GRAPH, false).unwrap();
+    let mut inst = AnimGraphInstance::new(local);
+    inst.begin_predicting(DT);
+    assert!(!inst.is_predicted());
+}
