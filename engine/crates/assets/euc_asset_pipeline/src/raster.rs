@@ -203,19 +203,23 @@ pub const MAX_SCENE_IMAGE_PIXELS: u64 = 2 * MAX_IMAGE_PIXELS;
 
 /// What a scene's embedded images have decoded so far, against [`MAX_SCENE_IMAGE_PIXELS`]. Once
 /// over, nothing more is decoded, so a scene holds at most the budget plus one image; the
-/// importer then refuses the scene with [`ImageBudget::check`].
+/// importer then refuses the scene with [`ImageBudget::check`]. Only the scene importers
+/// (`mesh`) use it.
+#[cfg(feature = "mesh")]
 pub(crate) struct ImageBudget {
     limit: u64,
     used: u64,
     over: bool,
 }
 
+#[cfg(feature = "mesh")]
 impl Default for ImageBudget {
     fn default() -> Self {
         Self::new(MAX_SCENE_IMAGE_PIXELS)
     }
 }
 
+#[cfg(feature = "mesh")]
 impl ImageBudget {
     pub(crate) fn new(limit: u64) -> Self {
         Self {
