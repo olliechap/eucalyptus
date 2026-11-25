@@ -1728,13 +1728,16 @@ fn a_game_saving_a_tick_rate_plays_at_it() {
     .unwrap();
     assert!(config.join(euc_kernel::KERNEL_CONFIG_FILE).is_file());
 
-    // Simulate, with a session setting from Play's flags.
+    // Simulate, with session settings from Play's flags.
     let flags = [
         "--pie",
         "--pie-mode",
         "simulate",
         "--pie-setting",
         "kernel.deterministic=true",
+        // Play passes every Session setting; another module's is left to it (review A-S1).
+        "--pie-setting",
+        "net.lag_ms=80",
     ];
     let (play, _) = PieArgs::take(flags.iter().map(|s| s.to_string())).unwrap();
     let play = play.unwrap();

@@ -295,7 +295,8 @@ impl EnginePlugin for ReplicationPlugin {
     }
 
     /// A server finishes a running replay recording when the app exits (KERN-27), within
-    /// what is left of the kernel's shutdown limit and at most [`crate::REPLAY_SHUTDOWN_WAIT`].
+    /// what is left of the kernel's shutdown limit and at most [`crate::REPLAY_SHUTDOWN_WAIT`],
+    /// but never less than [`crate::REPLAY_SHUTDOWN_FLOOR`] (see there).
     fn shutdown(&self) -> Option<ShutdownHook> {
         let Core::Server(core) = &self.core else {
             return None;
@@ -303,7 +304,7 @@ impl EnginePlugin for ReplicationPlugin {
         let core = Arc::clone(core);
         Some(Box::new(move |_: &mut App, left| match core.lock() {
             Ok(mut server) => {
-                server.finish_replay_at_shutdown(left.min(crate::REPLAY_SHUTDOWN_WAIT))
+                server.finish_replay_at_shutdown(crate::server::replay_shutdown_wait(left))
             }
             Err(_) => poisoned("server"),
         }))

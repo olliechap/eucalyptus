@@ -1773,13 +1773,23 @@ mod tests {
             json!({ "settings": { "kernel.shuffle_seed": 9 } }),
         )
         .unwrap();
+        call(
+            &mut registry,
+            "session_open",
+            json!({ "settings": { "kernel.deterministic": false } }),
+        )
+        .unwrap();
         let mut store = lock(&sessions);
-        assert_eq!(
-            store.session("s1").unwrap().kernel.jobs.mode(),
-            euc_kernel::JobMode::Deterministic {
-                single_thread: true
-            }
-        );
+        // A session's world pool is deterministic whatever `kernel.deterministic` says, since a
+        // session's state must not depend on threads (`SessionKernel::from_desc`). So `true` and
+        // `false` cannot be told apart here, by design (review N6): this checks that the key is
+        // taken as a session value and that both give spawn order. `kernel.deterministic`'s
+        // effect on a game's own pool is `euc_kernel`'s `session_values_pick_the_job_mode`.
+        let spawn_order = euc_kernel::JobMode::Deterministic {
+            single_thread: true,
+        };
+        assert_eq!(store.session("s1").unwrap().kernel.jobs.mode(), spawn_order);
+        assert_eq!(store.session("s3").unwrap().kernel.jobs.mode(), spawn_order);
         let shuffled = store.session("s2").unwrap();
         assert_eq!(
             shuffled.kernel.jobs.mode(),

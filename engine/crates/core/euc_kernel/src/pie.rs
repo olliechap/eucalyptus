@@ -14,7 +14,8 @@
 //!   root. `--pie-paused` starts with the simulation paused. `--pie-setting key=value`, once
 //!   for each, gives the run a `Session` setting (KERN-23), such as `kernel.deterministic=true`:
 //!   `true` and `false` are toggles, a number is a number and anything else is text. The game
-//!   checks them with the rest of its settings ([`crate::AppDesc::from_game_config`]).
+//!   checks the kernel's with the rest of its settings ([`crate::AppDesc::from_game_config`]);
+//!   another module's keys are left to that module.
 //! - **Game to studio**: lines on stdout that start with [`PREFIX`], each a JSON object with a
 //!   `pie` field: `hello` once, first; `status` with the tick, whether it is paused and a
 //!   game-specific `detail` object; `bye` before it exits. Every other line on stdout or stderr is

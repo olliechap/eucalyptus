@@ -439,6 +439,20 @@ pub struct ReplayStatus {
 /// the last chunk and the index (REPL-30): the kernel spec's hard limit on draining at shutdown.
 pub const REPLAY_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The least the plugin's shutdown hook waits for the replay writer, even when the plugins shut
+/// down before it used up the kernel's shutdown limit (review N4 of KERN-27). Without it the hook
+/// would be handed zero, its finish would time out at once, and since the finish takes the
+/// recorder the drop's backstop could not try again, so the file would lose its index. It can
+/// take the app's whole shutdown past the kernel's 2 s limit by at most this much, and only when
+/// earlier hooks overran it.
+pub const REPLAY_SHUTDOWN_FLOOR: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How long the shutdown hook waits for the replay writer when `left` is what remains of the
+/// kernel's shutdown limit: at least [`REPLAY_SHUTDOWN_FLOOR`], at most [`REPLAY_SHUTDOWN_WAIT`].
+pub(crate) fn replay_shutdown_wait(left: std::time::Duration) -> std::time::Duration {
+    left.clamp(REPLAY_SHUTDOWN_FLOOR, REPLAY_SHUTDOWN_WAIT)
+}
+
 /// A server dropped with a recording still running finishes it, so its file keeps the last
 /// chunk and the index (REPL-30). The plugin's shutdown hook does this when the app exits
 /// (KERN-27); the drop is the backstop for an exit that ran no hook, such as a panic. The wait
@@ -630,5 +644,30 @@ impl ReplicationServer {
             r.tick(self, tick);
             self.recorder = Some(r);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn the_shutdown_hook_waits_at_least_the_floor_and_at_most_the_limit() {
+        // Earlier hooks used up the kernel's limit: the writer still gets the floor.
+        assert_eq!(replay_shutdown_wait(Duration::ZERO), REPLAY_SHUTDOWN_FLOOR);
+        assert_eq!(
+            replay_shutdown_wait(Duration::from_millis(10)),
+            REPLAY_SHUTDOWN_FLOOR
+        );
+        assert_eq!(
+            replay_shutdown_wait(Duration::from_millis(700)),
+            Duration::from_millis(700)
+        );
+        assert_eq!(
+            replay_shutdown_wait(Duration::from_secs(5)),
+            REPLAY_SHUTDOWN_WAIT
+        );
+        assert!(REPLAY_SHUTDOWN_FLOOR < REPLAY_SHUTDOWN_WAIT);
     }
 }
