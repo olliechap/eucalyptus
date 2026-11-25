@@ -1742,7 +1742,7 @@ sample (Karn).
 
 **Review.** A plan ruling before code, as a handshake change.
 
-**Built (review).** The handshake seeds the round trip (ruling J1 to J7, J9, J10 and J13 in the batch 3 plan). The client times its first `ChallengeResponse` to `Connected`, the server `Connected` to the first packet it authenticates under the traffic keys, by arrival. A message sent once gives an exact sample, which seeds the estimator and congestion control's min window. After a resend the round trip lies in [L, U], timed from the last and the first send: the estimator takes `srtt = U` and `rttvar = max((U - L) / 2, min_rto / 4)`, never the min window or `rtt_over_since`; until the first data sample the unit RTO is at most `max(3 L, 200 ms)`, and that sample replaces the seed. Responses and `Connected` are resent every 100 ms, so the seed is exact only on routes under about 100 ms until `Connected` names the response it answers (TRAN-31). The server holds loss verdicts and unit resends while `Connected`'s round trip is open, for at most 1 s (`HANDSHAKE_HOLD_US`), counted in `handshake_loss_holds`. No wire byte changes. Fault switches (`test-faults`): `set_handshake_seed_off`, `set_seed_doubt_off`, `set_seed_cap_off`; the replication pin proofs reproduce each earlier set of digests. Tests: `tests/late_acks.rs` (both ends seeded on an 80 ms round trip; a resent handshake seeds a bound and not the min window; the seed off gives no sample; the 300 ms route acked from the start with no spurious loss after warm-up, its first round trip's 7 resends and 3 spurious losses reported for TRAN-31), `endpoint::tests::a_seed_in_doubt_is_an_interval_and_caps_the_rto_until_data` and `the_handshake_hold_ends_after_a_second`; `relevancy`'s heavy_loss connects within 200 ticks at 30% loss each way.
+**Built (review).** The handshake seeds the round trip (ruling J1 to J7, J9, J10 and J13 in the batch 3 plan). The client times its first `ChallengeResponse` to `Connected`, the server `Connected` to the first packet it authenticates under the traffic keys, by arrival. A message sent once gives an exact sample, which seeds the estimator and congestion control's min window. After a resend the round trip lies in [L, U], timed from the last and the first send: the estimator takes `srtt = U` and `rttvar = max((U - L) / 2, min_rto / 4)`, never the min window or `rtt_over_since`; until the first data sample the unit RTO is at most `max(3 L, 200 ms)`, and that sample replaces the seed. The client resends its response every 100 ms (`net.handshake_resend_ms`), and the server answers each response it receives with a copy of `Connected`, so `Connected` is client-paced, through the handshake rate limiter, not timer-paced. Since TRAN-31 the server's seed is exact up to the supported round trip (the client's first ack names the `Connected` copy it answers, from a ring of the last 16 sends); the client's is still a bound on routes over about 100 ms (TRAN-33). The server holds loss verdicts and unit resends while `Connected`'s round trip is open, for at most 1 s (`HANDSHAKE_HOLD_US`), counted in `handshake_loss_holds`. No wire byte changes. Fault switches (`test-faults`): `set_handshake_seed_off`, `set_seed_doubt_off`, `set_seed_cap_off`; the replication pin proofs reproduce each earlier set of digests. Tests: `tests/late_acks.rs` (both ends seeded on an 80 ms round trip; a resent handshake seeds a bound and not the min window; the seed off gives no sample; the 300 ms route acked from the start with no spurious loss after warm-up, its first round trip judged since TRAN-31: 0 resends and 0 spurious losses, where TRAN-24 left 7 and 3), `endpoint::tests::a_seed_in_doubt_is_an_interval_and_caps_the_rto_until_data` and `the_handshake_hold_ends_after_a_second`; `relevancy`'s heavy_loss connects within 200 ticks at 30% loss each way.
 
 ### TRAN-25 Tell a route change from queuing
 
@@ -2003,7 +2003,7 @@ counting tests).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | TRAN-24 | todo |
+| P4m | M | TRAN-24 | review |
 
 **Goal.** Filed by the batch 3 ruling J13 (`plans/p4m-b3-transport-plan.md`). Responses and
 `Connected` are resent every 100 ms, so on any route over about 100 ms the handshake seed is a
@@ -2019,6 +2019,79 @@ one acked. The client half changes the `Connected` body, the AEAD input and the 
 
 **Review.** A plan ruling before code; the client half is a handshake and wire change and needs a
 person (module rule 3).
+
+**Spec.** [transport.md](../../modules/networking/transport.md) (handshake).
+
+**Built (review).** The server half, under the plan ruling (`reviews/tran31-plan-ruling.md`, R1 to
+R17 and Addendum A); no handshake byte changes, and the client half is TRAN-33.
+- **S1.** The client's first packet acks the `Connected` it answers: on `Connected`'s arrival,
+  after every check, its receive tracking starts at that sequence (`recv_highest`, no jitter, no
+  extra datagram), so the ack bits gain sequence 0.
+- **S2.** The server keeps a ring of its last 16 `Connected` sends (`CONNECTED_SENDS`, written after
+  `seal`, 256 bytes, no allocation; a `const` assertion holds it at twice the supported round trip
+  at the default 100 ms response resend). Its handshake round trip is an explicit state (unsent,
+  open with the first and last send and the count, closed). When the first well-formed packet's
+  newest ack, rebuilt against `next_seq - 1`, is a ring entry, that send is timed exactly through
+  the same sample helper as a data ack (raw interval, the clamped ack delay subtracted once, the
+  50 µs floor); anything else closes the round trip with TRAN-24's bound, as before. The ack bits
+  never seed (R4).
+- **The probe gate (Addendum A).** Each end's first flush sent a keep-alive and a path MTU probe
+  together, and a probe is acked without a sample, so the peer's first newest ack named the probe
+  and starved the first data sample. Neither end now sends a probe until its first data sample, at
+  most 1 s (`HANDSHAKE_HOLD_US`) after it became connected (the server on `Connected`'s first
+  send, the client on its arrival). One predicate, one-shot; later searches are never gated. The
+  path MTU search starts about one round trip later.
+- `TransportStats::handshake_seed_exact` is true on the server for a seed named from the ring or a
+  single send, on the client for a single response. Fault switches (`test-faults`):
+  `set_connected_ack_off` (S1 and S2) and `set_probe_gate_off`; with both, the long route and
+  replication's digests are main's.
+- **Measured.** On the 300 ms route the server's first round trip is 0 resends and 0 spurious
+  losses (7 and 3 before; the gate alone moves it, since on a clean link the client's first ack
+  names the server's first keep-alive, which samples exactly as data). The client's row, which
+  TRAN-33 carries: 0 resends, 3 spurious losses. Under 20% loss, 12 of 20 seeds take an exact
+  server seed on the 300 ms route (1 with the switch) and 4 of 20 at 780 ms (0). heavy_loss
+  connects within 145 ticks at most over its 288 connections (167 on main; J13's figure 185),
+  median 52 (48). No path MTU test moved.
+- **Deviation.** T5 asks for `handshake_seed_exact` on the 780 ms route; on a clean link the first
+  ack names the first keep-alive, so the server's first sample is an exact data sample and the
+  stat stays false. The test asserts that sample (782 ms, 0 resends, 0 spurious losses) and the
+  ring's exact seed under 20% loss, where a lost keep-alive leaves a `Connected` copy newest.
+- **Golden.** `tests/golden/packet_log.txt` moved twice, one commit each: S1 adds the bit for
+  sequence 0 to the client's ack bits (26 lines), and the gate moves each end's probe from its
+  first flush to its first flush after its first data sample, with the one-step sequence shift
+  that follows (10 lines); packet counts are unchanged.
+- Tests: `tests/late_acks.rs` (`a_long_route_from_the_start_is_acked` judges the first round trip,
+  `with_tran31_off_the_long_route_resends_as_before`,
+  `a_lossy_handshake_seeds_exactly_from_the_copy_named`,
+  `the_seed_is_exact_at_the_supported_round_trip`,
+  `neither_end_probes_before_its_first_data_sample` from both ends' packet logs at 30% loss);
+  `endpoint::tests` `a_named_connected_seeds_exactly_and_a_hostile_claim_is_clamped`,
+  `only_a_newest_ack_in_the_ring_is_exact`,
+  `three_hundred_copies_neither_close_the_round_trip_nor_grow` and
+  `a_malformed_first_packet_closes_with_the_bound`; replication's
+  `with_tran31_off_the_payloads_are_as_before_tran_31`.
+
+### TRAN-33 The client's handshake seed is exact too
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | TRAN-31 | todo |
+
+**Goal.** Filed by the TRAN-31 plan ruling (Q3). TRAN-31 made the server's handshake seed exact;
+the client's is still a bound on routes over about 100 ms, because the client resends its
+`ChallengeResponse` and cannot tell which one `Connected` answers. Make it exact. The plan weighs
+first a mirror of TRAN-31 that changes no handshake byte: the server tracks the accepted
+response's sequence, and each repeated one, in its ack state, so its first packet after `Connected`
+acks it; the client keeps a ring of its response sends and samples from that ack, with the
+server's ack delay clamped. That sits beside `replay.mark` in `on_response`, so it needs a person
+too, but avoids a wire revision. If a `Connected` body change is chosen instead, it rides the next
+wire-revision bump.
+
+**Tests.** The client's first-round-trip row on the 300 ms route, TRAN-31's baseline: 0 resends
+and 3 spurious losses. If the plan finds it small enough under loss, it may propose closing this
+WP; a person decides.
+
+**Review.** A plan ruling before code; a handshake change needs a person (module rule 3).
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (handshake).
 
