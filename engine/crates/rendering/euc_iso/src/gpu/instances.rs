@@ -37,7 +37,8 @@ pub struct IsoInstance {
     /// then its size, feet row and feet depth, then its normal and depth rise per row.
     pub params: [[f32; 4]; 6],
     /// The paint of the upright faces (ISO-15): its code, its colour as RGBA8 (red in the low
-    /// byte), 1 when the draw has one, and 0. All 0 for none.
+    /// byte), 1 when the draw has one, then the draw's object id in a layered frame (ISO-23),
+    /// else 0. All 0 for none in a plain frame.
     pub side: [u32; 4],
 }
 
@@ -147,25 +148,38 @@ pub fn gpu_instances(
     width: u32,
     height: u32,
 ) -> IsoInstances {
+    instances_with(basis, draws, width, height, &|_| 0)
+}
+
+/// [`gpu_instances`] with each instance's fourth side word set to `object` of its draw's index:
+/// a layered frame's object id (ISO-23). A plain frame's instances keep it 0.
+pub(crate) fn instances_with(
+    basis: &IsoBasis,
+    draws: &[Draw<'_>],
+    width: u32,
+    height: u32,
+    object: &dyn Fn(usize) -> u32,
+) -> IsoInstances {
     let (atlas, spots) = pack(draws);
     let mut out = IsoInstances {
         instances: Vec::with_capacity(draws.len()),
         skipped_sprites: 0,
         atlas,
     };
-    for (d, spot) in draws.iter().zip(spots) {
-        if matches!(d.prim, Prim::Sprite { .. }) {
+    for (k, (d, spot)) in draws.iter().zip(spots).enumerate() {
+        let built = if matches!(d.prim, Prim::Sprite { .. }) {
             match spot {
-                Some(at) => {
-                    if let Some(i) = sprite(basis, d, at, width as i32, height as i32) {
-                        out.instances.push(i);
-                    }
+                Some(at) => sprite(basis, d, at, width as i32, height as i32),
+                None => {
+                    out.skipped_sprites += 1;
+                    None
                 }
-                None => out.skipped_sprites += 1,
             }
-            continue;
-        }
-        if let Some(i) = instance(basis, d, width as i32, height as i32) {
+        } else {
+            instance(basis, d, width as i32, height as i32)
+        };
+        if let Some(mut i) = built {
+            i.side[3] = object(k);
             out.instances.push(i);
         }
     }

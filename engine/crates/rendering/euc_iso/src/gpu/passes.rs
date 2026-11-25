@@ -668,7 +668,13 @@ fn rgba(c: Rgba8) -> u32 {
 
 /// The eight corners of the canvas between depths `lo` and `hi`: every point drawn there lies
 /// inside, since a pixel's world point is linear in its position and depth.
-fn canvas_volume(basis: &IsoBasis, w: u32, h: u32, lo: f32, hi: f32) -> impl Iterator<Item = Vec3> {
+pub(super) fn canvas_volume(
+    basis: &IsoBasis,
+    w: u32,
+    h: u32,
+    lo: f32,
+    hi: f32,
+) -> impl Iterator<Item = Vec3> {
     let toward = basis.toward_camera();
     let (w, h) = (w as f32, h as f32);
     let corners = [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]];

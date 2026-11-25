@@ -40,7 +40,7 @@ pub struct GroundPaints {
     /// The animated pixels, by index, and the samples they were asked with.
     animated: Vec<(usize, GroundSample)>,
     /// The lowest and highest depth drawn.
-    span: (f32, f32),
+    pub(super) span: (f32, f32),
 }
 
 fn texel(paint: Paint, flags: u8, depth: f32) -> [u32; 4] {
@@ -128,7 +128,7 @@ impl GroundPaints {
         count
     }
 
-    fn bytes(&self) -> Vec<u8> {
+    pub(super) fn bytes(&self) -> Vec<u8> {
         self.texels
             .iter()
             .flat_map(|t| t.iter().flat_map(|w| w.to_le_bytes()))
@@ -140,7 +140,23 @@ impl GroundPaints {
 pub(crate) struct GroundPipes {
     draw: PipelineHandle,
     repaint: PipelineHandle,
-    layout: BindGroupLayout,
+    pub(super) layout: BindGroupLayout,
+}
+
+/// The ground shader's uniforms: the canvas, 1 to write only animated pixels, and the depth
+/// range.
+pub(super) fn ground_uniform(width: u32, height: u32, repaint: bool, range: DepthRange) -> Vec<u8> {
+    let words: [u32; 8] = [
+        width,
+        height,
+        u32::from(repaint),
+        0,
+        range.lo.to_bits(),
+        range.scale.to_bits(),
+        0,
+        0,
+    ];
+    words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
 impl GroundPipes {
@@ -198,7 +214,8 @@ impl IsoGpu {
     /// Clears `frame`, draws `ground` into it, then `draws` over it, with one depth range over
     /// both: [`IsoFrame::draw_ground`](crate::IsoFrame::draw_ground) then
     /// [`IsoFrame::draw`](crate::IsoFrame::draw) on the CPU. On a depth tie the ground, drawn
-    /// first, wins.
+    /// first, wins. A layered frame (ISO-23) gets every layer it keeps, its ground layer the
+    /// paints themselves.
     pub fn draw_over_ground(
         &self,
         frame: &mut IsoGpuFrame,
@@ -207,18 +224,23 @@ impl IsoGpu {
         draws: &[Draw<'_>],
     ) -> Result<IsoGpuReport, RhiError> {
         check_size(frame, ground)?;
+        if frame.layered.is_some() {
+            return self.draw_layered(frame, proj, Some(ground), draws);
+        }
         let basis = proj.basis();
         let built = gpu_instances(&basis, draws, frame.width(), frame.height());
         let (lo, hi) = DepthRange::span(&built.instances);
         let range = DepthRange::new(lo.min(ground.span.0), hi.max(ground.span.1));
-        self.write_ground(frame, ground, range, false)?;
+        let targets = (frame.color, frame.surface, frame.depth);
+        self.write_ground(frame, targets, ground, range, false)?;
         self.record(frame, &basis, &built, range, false)
     }
 
     /// Writes the animated pixels of `ground` into `frame` again where the frame's depth still
     /// equals the ground's, so ground a primitive covers stays hidden: call
     /// [`GroundPaints::repaint`] first. `frame` must have been drawn by
-    /// [`IsoGpu::draw_over_ground`] with these paints.
+    /// [`IsoGpu::draw_over_ground`] with these paints. A layered frame (ISO-23) is repainted in
+    /// its under layer the same way, and its ground layer takes the new paints.
     pub fn repaint_animated(
         &self,
         frame: &mut IsoGpuFrame,
@@ -231,14 +253,37 @@ impl IsoGpu {
         if ground.animated.is_empty() {
             return Ok(());
         }
-        self.write_ground(frame, ground, range, true)
+        let targets = (frame.color, frame.surface, frame.depth);
+        self.write_ground(frame, targets, ground, range, true)?;
+        let Some(layered) = frame.layered.as_deref() else {
+            return Ok(());
+        };
+        let under = layered
+            .under
+            .as_ref()
+            .map(|u| (u.color, u.surface, u.depth));
+        let layer = layered.ground;
+        if let Some(targets) = under {
+            self.write_ground(frame, targets, ground, range, true)?;
+        }
+        if let Some(g) = layer {
+            self.device.write_texture(
+                g,
+                &TextureRegion::full(ground.width, ground.height),
+                &ground.bytes(),
+                None,
+            )?;
+        }
+        Ok(())
     }
 
-    /// Writes `ground` into `frame` under `range`: cleared first and depth-tested Greater, or
-    /// only its animated pixels where the depth is equal.
+    /// Writes `ground` into `targets` (colour, surface and depth of `frame` or of its under
+    /// layer) under `range`: cleared first and depth-tested Greater, or only its animated
+    /// pixels where the depth is equal.
     fn write_ground(
         &self,
         frame: &mut IsoGpuFrame,
+        targets: (Texture, Texture, Texture),
         ground: &GroundPaints,
         range: DepthRange,
         repaint: bool,
@@ -261,17 +306,7 @@ impl IsoGpu {
             device.destroy_texture(paints);
             return Err(e);
         }
-        let words: [u32; 8] = [
-            frame.width(),
-            frame.height(),
-            u32::from(repaint),
-            0,
-            range.lo.to_bits(),
-            range.scale.to_bits(),
-            0,
-            0,
-        ];
-        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let bytes = ground_uniform(frame.width(), frame.height(), repaint, range);
         let uniform = match device.create_buffer_init(
             &BufferDesc::new("iso.gpu.ground", bytes.len() as u64, BufferUsage::UNIFORM),
             &bytes,
@@ -284,24 +319,22 @@ impl IsoGpu {
         };
         let pipes = &self.ground;
         frame.range = Some(range);
+        let (color, surface, depth) = targets;
         device.submit_with("iso.gpu.ground", |enc| {
             enc.begin_render_pass(&RenderPassDesc {
                 label: "iso.gpu.ground".into(),
                 color: if repaint {
-                    vec![
-                        ColorAttachment::load(frame.color),
-                        ColorAttachment::load(frame.surface),
-                    ]
+                    vec![ColorAttachment::load(color), ColorAttachment::load(surface)]
                 } else {
                     vec![
-                        ColorAttachment::clear(frame.color, [0.0; 4]),
-                        ColorAttachment::clear(frame.surface, [0.0; 4]),
+                        ColorAttachment::clear(color, [0.0; 4]),
+                        ColorAttachment::clear(surface, [0.0; 4]),
                     ]
                 },
                 depth: Some(if repaint {
-                    DepthAttachment::load(frame.depth)
+                    DepthAttachment::load(depth)
                 } else {
-                    DepthAttachment::clear(frame.depth, 0.0)
+                    DepthAttachment::clear(depth, 0.0)
                 }),
                 timestamps: None,
             });
