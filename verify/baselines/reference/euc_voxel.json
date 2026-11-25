@@ -30,7 +30,7 @@
     },
     {
       "bench": "euc_voxel::bench_voxel_rebuild_frame_lods",
-      "metric": "Rebuilding one frame's default budget with two LOD levels per chunk (three 32 × 32 chunks of the same ground, every level, texels into the atlas)",
+      "metric": "Rebuilding one frame's default budget with two LOD levels per chunk (three such chunks, every level, texels into the atlas)",
       "unit": "s",
       "dimension": "time",
       "target": 0.001,
