@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use euc_input::BindingProfile;
-use euc_reflect::settings::{SettingValue, Values};
+use euc_reflect::settings::{Problem, SettingValue, Values};
 use serde::{Deserialize, Serialize};
 
 use crate::SettingsError;
@@ -92,6 +92,9 @@ pub struct LoadReport {
     pub set_aside: Vec<PathBuf>,
     /// Saved keys dropped because the setting no longer exists or the value is out of range.
     pub dropped: Vec<String>,
+    /// The game's saved values that were not applied, and why
+    /// (`SettingsStore::set_game_values`, SET-11).
+    pub game_values: Vec<Problem>,
 }
 
 impl LoadReport {
