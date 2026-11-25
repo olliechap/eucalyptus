@@ -567,3 +567,34 @@ fn neither_end_probes_before_its_first_data_sample() {
     // The search still runs on both ends.
     assert!(probes[0] > 0 && probes[1] > 0, "{probes:?}");
 }
+
+/// The datagrams the client sends in its first round trip on the 150 ms route (300 ms from its
+/// `Connected`), with TRAN-31's S1 on or off.
+fn first_round_trip_datagrams(connected_ack_off: bool) -> u64 {
+    faults::set_connected_ack_off(connected_ack_off);
+    let mut w = World::new(1, Some(link(150.0, 0.0, 1)));
+    for _ in 0..1_000 {
+        if w.clients[0].connected_count() == 1 {
+            break;
+        }
+        w.run(4, 4);
+    }
+    assert_eq!(w.clients[0].connected_count(), 1);
+    let before = w.clients[0].counters().datagrams_sent;
+    w.run(300, 4);
+    faults::set_connected_ack_off(false);
+    w.clients[0].counters().datagrams_sent - before
+}
+
+/// TRAN-31 (T6): acking `Connected` costs the client no datagram: its first packet carries
+/// the ack it would have sent anyway.
+#[test]
+fn acking_connected_adds_no_datagram() {
+    let (on, off) = (
+        first_round_trip_datagrams(false),
+        first_round_trip_datagrams(true),
+    );
+    println!("client datagrams in its first round trip: {on} with S1, {off} without");
+    assert!(on > 0);
+    assert_eq!(on, off);
+}

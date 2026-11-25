@@ -702,6 +702,25 @@ impl Connection {
         self.connected_rtt
     }
 
+    /// Whether the handshake's loss hold is on at `now` (TRAN-24's `handshake_open`).
+    #[cfg(test)]
+    pub(crate) fn test_handshake_open(&self, now: NetInstant) -> bool {
+        self.handshake_open(now)
+    }
+
+    /// When the least round trip went over the supported one, if it has (TRAN-21).
+    #[cfg(test)]
+    pub(crate) fn test_rtt_over_since(&self) -> Option<NetInstant> {
+        self.rtt_over_since
+    }
+
+    /// The receive tracking the ack fields are built from: the highest sequence, its bits, and
+    /// the jitter estimate (TRAN-31's S1 tests).
+    #[cfg(test)]
+    pub(crate) fn test_recv_state(&self) -> (Option<u64>, u32, f64) {
+        (self.recv_highest, self.recv_bits, self.jitter_us)
+    }
+
     #[cfg(test)]
     pub(crate) fn test_peer_ack_delay(&self, now: NetInstant) -> Option<u64> {
         self.peer_ack_delay.max(now)
@@ -814,9 +833,9 @@ impl Connection {
                 .is_some_and(|at| now.since(at) < HANDSHAKE_HOLD_US)
     }
 
-    /// Marks the client connected at `now`, on `Connected`'s arrival (TRAN-31's probe gate).
-    pub(crate) fn note_connected(&mut self, now: NetInstant) {
-        self.connected_at = Some(now);
+    /// Marks the client connected at `at`, `Connected`'s arrival (TRAN-31's probe gate).
+    pub(crate) fn note_connected(&mut self, at: NetInstant) {
+        self.connected_at = Some(at);
     }
 
     /// `Connected` is out and nothing has closed its round trip: no sample, no packet from the
@@ -2070,9 +2089,10 @@ impl Connection {
     /// in what the send budget has spare: a keep-alive padded to `size`, flagged so the receiver
     /// skips the padding. A saturated connection sends no probes; its search waits.
     ///
-    /// No probe goes out while `Connected`'s round trip is open (TRAN-31): sent in the same
-    /// flush as `Connected`, it would be the client's newest ack, which never samples, and push
-    /// `Connected` into the ack bits; the seed would then be the bound.
+    /// No probe goes out until this end's first data sample, at most [`HANDSHAKE_HOLD_US`]
+    /// after it became connected ([`Connection::probe_held`], TRAN-31's gate): a probe is acked
+    /// without a sample, so one in an early flush can be the newest packet the peer's first ack
+    /// names and starve the first sample.
     fn send_probe(&mut self, now: NetInstant, out: &mut Vec<Vec<u8>>, spare: &mut FreeList) {
         if self.state != ConnectionState::Connected || self.probe_held(now) {
             return;

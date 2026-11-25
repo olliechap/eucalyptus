@@ -2067,12 +2067,28 @@ R17 and Addendum A); no handshake byte changes, and the client half is TRAN-33.
   `neither_end_probes_before_its_first_data_sample` from both ends' packet logs at 30% loss);
   `endpoint::tests` `a_named_connected_seeds_exactly_and_a_hostile_claim_is_clamped`,
   `only_a_newest_ack_in_the_ring_is_exact`,
-  `three_hundred_copies_neither_close_the_round_trip_nor_grow` and
-  `a_malformed_first_packet_closes_with_the_bound`; replication's
+  `three_hundred_copies_neither_close_the_round_trip_nor_grow`,
+  `a_malformed_first_packet_closes_with_the_bound`,
+  `a_hostile_first_packet_leaves_another_connection_alone` (T1's second connection),
+  `a_first_packet_seeds_only_within_the_timeout` (T2), `connected_starts_the_ack_state_once` and
+  `a_connected_for_another_layout_starts_no_ack_state` (T6),
+  `a_forged_or_flood_dropped_first_packet_neither_samples_nor_closes` (T8), and `late_acks`'
+  `acking_connected_adds_no_datagram`; replication's
   `with_tran31_off_the_payloads_are_as_before_tran_31`.
+- **Hello gate (review F1).** Replication's `Session::step` checks at every send, in every scene,
+  that no connection is sent a snapshot or a join batch while the server's `Hello` to it is unacked
+  (through a read-only, doc-hidden `ReplicationServer::hello_acked`). `no_snapshot_before_the_hello_is_acked`
+  no longer uses a fault switch: the link lets the client in on a `Connected` copy alone, holds
+  the server's `Hello` unacked for a second with the entity moving, then delivers the resent
+  `Hello` while the client's acks are lost. Removing the join gate fails the scene and 24 others
+  at the check; removing the snapshot gate fails 17 scenes at the check
+  (`ci-logs/p4m/tran31-hello-mutations.log`).
 - **Netcode's duel capture** (`euc_netcode` `tests/golden/duel.mnetcap.txt`) is re-blessed: the
   gate alone moves it (the client's first data sample, and so its clock sync and lead, come
-  earlier); with both switches main's golden reproduces byte for byte.
+  earlier). Only `lead`, `est` and `dil` move; the inputs, server states and predicted states are
+  the same. With both switches main's golden reproduces byte for byte
+  (`ci-logs/p4m/tran31-duel-repro.log`, a temporary patch: netcode's tests cannot reach
+  `test-faults`).
 
 ### TRAN-33 The client's handshake seed is exact too
 
