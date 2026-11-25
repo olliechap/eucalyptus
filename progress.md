@@ -1090,7 +1090,7 @@ Roadmap: P1 S Rust hot reload · P2 **v1** visual scripting · P3 ↑ · P4 ↑ 
 - cdylib gameplay reload with an ECS RON snapshot.
 - `GamePlugin` ABI with `export_plugin!`, a build fingerprint check, and the full-swap reload that keeps the old plugin on failure (SCRIPT-01, done).
 - Plugin ABI 2: the entry point's type is checked by name, the plugin owns its library and drops first, names are borrowed, and the fingerprint hashes the building workspace's lock (SCRIPT-13, done).
-- Plugin libraries unload only explicitly, after the world holding their code is replaced; any other drop leaks the library. A host on `EucAllocator` refuses libraries, and `unload(id)` refuses the running plugin (SCRIPT-14, review).
+- Plugin libraries unload only explicitly (`PluginInstance::unload` is an `unsafe fn`), after the world holding their code is replaced; any other drop leaks the library. A host on `EucAllocator` refuses libraries, and `unload(id)` refuses the running plugin (SCRIPT-14, review).
 - Names a plugin library registers are copied into the world, so they outlive the library; `GamePlugin::name` is borrowed (SCRIPT-15, review).
 - Reflected components migrate on a swap: renamed, defaulted and declared-removed fields, `script.migration_policy` for the rest, lossy migrations reported (SCRIPT-02, done).
 - The fixture game crate's library builds migrate a reflected component across a full swap, checked in the report and the values (SCRIPT-16, review).

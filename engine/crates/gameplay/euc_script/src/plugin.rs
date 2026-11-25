@@ -156,10 +156,16 @@ pub(crate) enum LoadedPlugin {
 impl LoadedPlugin {
     /// Drops the plugin and unmaps its library. Only a path that has just replaced the world
     /// the plugin registered into calls this, so none of the library's code is left anywhere.
+    #[allow(unsafe_code)]
     fn unload(self) {
         match self {
             Self::Static(plugin) => drop(plugin),
-            Self::Library(instance) => instance.unload(),
+            // SAFETY: every caller has just replaced (and so dropped) the world the plugin
+            // registered into, which held every closure, vtable and `'static` reference from
+            // the library; `intern` copied the names the host keeps, panic payloads were turned
+            // into owned text while the library was mapped, and the `GamePlugin` contract says a
+            // plugin starts no thread that outlives `unregister` (SCRIPT-14). Exercised by `tests/plugin_reload.rs` with the fixture library.
+            Self::Library(instance) => unsafe { instance.unload() },
         }
     }
 }

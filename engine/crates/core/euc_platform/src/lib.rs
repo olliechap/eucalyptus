@@ -315,12 +315,18 @@ pub struct PluginInstance<T: ?Sized> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<T: ?Sized> PluginInstance<T> {
-    /// Drops the value, then unmaps the library. Call it only once nothing the value's code
-    /// made is still alive: no closure, trait object or `'static` reference from the library
-    /// is held anywhere (a world it registered into has been dropped or replaced), and no
-    /// thread it started is running. Otherwise drop the instance instead, which leaks the
-    /// library. If the value's drop panics, the library is leaked.
-    pub fn unload(self) {
+    /// Drops the value, then unmaps the library. If the value's drop panics, the library is
+    /// leaked. Dropping the instance instead is always safe: it leaks the library.
+    ///
+    /// # Safety
+    ///
+    /// Nothing the value's code made may still be alive: no closure, trait object, vtable or
+    /// `'static` reference from the library is held anywhere (a world it registered into has
+    /// been dropped or replaced), and no thread it started is running. Otherwise later use of
+    /// any of them runs or reads unmapped memory. This is an `unsafe fn` (review N1 of
+    /// SCRIPT-14) so that only a crate allowed `unsafe` (README §7.3), today `euc_script`, can
+    /// unmap a library, each call with its own `// SAFETY:` comment.
+    pub unsafe fn unload(self) {
         let mut this = std::mem::ManuallyDrop::new(self);
         // SAFETY: `this` is never used again and its own `Drop` does not run, so each field is
         // dropped exactly once here: the value first, while its library is mapped, then the
