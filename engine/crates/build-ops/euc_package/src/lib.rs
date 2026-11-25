@@ -42,6 +42,7 @@ pub mod pack;
 pub mod plan;
 #[cfg(feature = "prewarm")]
 pub mod prewarm;
+#[cfg(feature = "tools")]
 pub mod server_image;
 #[cfg(feature = "tools")]
 pub mod settings;
