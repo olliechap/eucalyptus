@@ -83,6 +83,10 @@ pub struct AudioStats {
     pub hrtf_voices: u32,
     /// Occlusion rays cast so far.
     pub occlusion_rays: u64,
+    /// The rays the next occlusion round may cast: [`OCCLUSION_RAY_BUDGET`], halved after a
+    /// round over the 0.40 ms hard limit and doubled back after one within the 0.20 ms target
+    /// (AUD-16).
+    pub occlusion_ray_budget: u64,
     /// Real voices playing streamed media.
     pub streams: u32,
     /// Mixer blocks in which a stream's ring ran dry, so the voice played silence.
@@ -376,6 +380,9 @@ pub struct AudioEngine {
     /// Per emitter: the occlusion in force and the last cast's result it moves toward.
     occlusion: BTreeMap<u64, (OcclusionResult, OcclusionResult)>,
     occlusion_due: u64,
+    /// How many rays the next round may cast, and where the round robin goes on (AUD-16).
+    occlusion_budget: RayBudget,
+    occlusion_cursor: usize,
     latency: LatencyMarker,
     /// Where stream refills run; `None` refills on the game thread in `update`.
     jobs: Option<Arc<euc_kernel::JobSystem>>,
@@ -460,6 +467,8 @@ impl AudioEngine {
             acoustics: None,
             occlusion: BTreeMap::new(),
             occlusion_due: 0,
+            occlusion_budget: RayBudget::default(),
+            occlusion_cursor: 0,
             latency: LatencyMarker::default(),
             jobs: None,
         };
@@ -1836,9 +1845,14 @@ impl AudioEngine {
         if self.occlusion_due == 0 && !emitters.is_empty() {
             self.occlusion_due = period.max(1);
             let listener = self.listener.position;
-            let mut rays = Vec::with_capacity(emitters.len() * 5);
-            let mut cast = Vec::with_capacity(emitters.len());
-            for e in &emitters {
+            // At most the budget's emitters a round, taking turns (AUD-16): the ones skipped
+            // keep their last result until their turn comes.
+            let turn = self.occlusion_budget.emitters().min(emitters.len());
+            let start = self.occlusion_cursor % emitters.len();
+            self.occlusion_cursor = (start + turn) % emitters.len();
+            let mut rays = Vec::with_capacity(turn * RAYS_PER_EMITTER);
+            let mut cast = Vec::with_capacity(turn);
+            for e in emitters.iter().cycle().skip(start).take(turn) {
                 if let Some(pose) = self.emitters.get(e) {
                     rays.extend(occlusion_rays(
                         listener,
@@ -1850,10 +1864,14 @@ impl AudioEngine {
             }
             let mut results = vec![OcclusionResult::CLEAR; rays.len()];
             if let Some(query) = self.acoustics.as_mut() {
+                let started = Instant::now();
                 query.occlusion_batch(&rays, &mut results);
+                self.occlusion_budget
+                    .after_job(started.elapsed().as_secs_f64());
             }
             self.stats.occlusion_rays += rays.len() as u64;
-            for (e, chunk) in cast.iter().zip(results.chunks(5)) {
+            self.stats.occlusion_ray_budget = self.occlusion_budget.rays() as u64;
+            for (e, chunk) in cast.iter().zip(results.chunks(RAYS_PER_EMITTER)) {
                 let target = combine_rays(chunk);
                 // A new emitter starts where its first cast says.
                 let entry = self.occlusion.entry(*e).or_insert((target, target));
@@ -2394,4 +2412,49 @@ fn close(a: &GainMatrix, b: &GainMatrix) -> bool {
         .flatten()
         .zip(b.iter().flatten())
         .all(|(x, y)| (x - y).abs() < 1e-4)
+}
+
+/// The most rays one occlusion round casts (the module spec's acoustics row, AUD-16): twelve
+/// emitters of five rays.
+pub const OCCLUSION_RAY_BUDGET: usize = 64;
+/// One direct and four jittered rays per emitter ([`occlusion_rays`]).
+pub(crate) const RAYS_PER_EMITTER: usize = 5;
+/// The acoustics job's target and hard limit, in seconds (`bench_occlusion`).
+pub const OCCLUSION_TARGET_S: f64 = 0.20e-3;
+pub const OCCLUSION_HARD_LIMIT_S: f64 = 0.40e-3;
+
+/// The occlusion rounds' ray budget (AUD-16): a round that takes longer than the hard limit
+/// halves the next round's rays (never below one emitter's), and one within the target doubles
+/// them back toward [`OCCLUSION_RAY_BUDGET`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RayBudget {
+    rays: usize,
+}
+
+impl Default for RayBudget {
+    fn default() -> Self {
+        Self {
+            rays: OCCLUSION_RAY_BUDGET,
+        }
+    }
+}
+
+impl RayBudget {
+    pub(crate) fn rays(&self) -> usize {
+        self.rays
+    }
+
+    /// The emitters a round casts for: whole emitters inside the budget, at least one.
+    pub(crate) fn emitters(&self) -> usize {
+        (self.rays / RAYS_PER_EMITTER).max(1)
+    }
+
+    /// Adjusts the budget by the time the round's job took.
+    pub(crate) fn after_job(&mut self, seconds: f64) {
+        if seconds > OCCLUSION_HARD_LIMIT_S {
+            self.rays = (self.rays / 2).max(RAYS_PER_EMITTER);
+        } else if seconds <= OCCLUSION_TARGET_S {
+            self.rays = (self.rays * 2).min(OCCLUSION_RAY_BUDGET);
+        }
+    }
 }

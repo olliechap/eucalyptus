@@ -149,7 +149,9 @@ pub fn capped_duck_db(total_db: f32, competitive: bool) -> f32 {
 pub struct AcousticRay {
     pub from: WorldPos,
     pub to: WorldPos,
-    /// The emitter the ray is cast for, so the query can ignore the emitter's own body.
+    /// The emitter the ray is cast for, so the query can ignore the emitter's own body. `None`
+    /// ignores nothing, so an emitter's own collider occludes its sound; set it for any emitter
+    /// that has a body (AUD-16).
     pub emitter: Option<Entity>,
 }
 

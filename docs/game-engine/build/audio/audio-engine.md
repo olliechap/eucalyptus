@@ -439,7 +439,7 @@ P3b → P4 gate. Filed by the AUD-01 done ruling (`reviews/done-sweep/conformanc
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AUD-05 | todo |
+| P4m | S | AUD-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the AUD-05 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A6) for
 `reviews/aud05-pr185-review.md`'s follow-ups.
@@ -453,6 +453,14 @@ P3b → P4 gate. Filed by the AUD-01 done ruling (`reviews/done-sweep/conformanc
   world-geometry layers (`euc_audio_world/src/lib.rs`:266).
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (occlusion).
+
+**Built (review).**
+- Budget: `engine::RayBudget` (64 rays, halved after a round over `OCCLUSION_HARD_LIMIT_S`, never below 5, doubled back after one within `OCCLUSION_TARGET_S`); `update_occlusion` casts the budget's emitters from a round-robin cursor and times `occlusion_batch`. Tests `the_ray_budget_halves_and_recovers` and `occlusion_rounds_stay_in_the_budget_and_take_turns` (30 emitters: no round over 64 rays, every emitter cast within three rounds; before this change a round cast 150).
+- Bench: `euc_audio_world/tests/bench.rs` `bench_occlusion`, recorded as `euc_audio::bench_occlusion` in ms: 64 rays over a 12 × 12 city block, most of them crossing a building. A stamped release run here gives a median of 0.017 ms on a 4-vCPU cloud host (`ci-logs/p4m/aud16-bench-occlusion.log`). The baseline row already exists with no samples; samples come from the reference runner, a person's check.
+- The 2 cm skin: documented as a limit on `CONTACT_SKIN_M` rather than re-cast, since physics reports one hit per collider; the two notes are on `AcousticRay::emitter` and `AudioWorld::filter`.
+
+Still open:
+- Person check: record `bench_occlusion` samples on the reference runner.
 
 ### AUD-17 Bounded whole decodes of encoded media
 

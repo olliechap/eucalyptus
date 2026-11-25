@@ -19,6 +19,10 @@ euc_math = { workspace = true }
 # `SceneQuery` rays, the material table's surface types, and the ECS pose components.
 euc_physics = { workspace = true }
 
+[dev-dependencies]
+# `bench_occlusion` (AUD-16) holds the bench lock and records its samples.
+euc_verify_harness = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

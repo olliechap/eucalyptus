@@ -923,6 +923,7 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ gunshot readability · P4 ↑ vehicles
 - Opus media (codec 2) in the new L0 crate `euc_audio_codec` with `EAM1`, PCM16 and ADPCM (moved, same bytes): libopus 1.6.1 scalar, 20 ms packets with a seek index and a prepared loop entry, hostile media refused before libopus; streamed Opus is bit-identical to resident through three loops; `bench_stream_decode_opus` 0.081 ms per 20 ms stereo (APIPE-08, done).
 - The chip synth and song sequencer in their own crate, `euc_audio_chip`, loading songs as mixer media (AUD-03, done).
 - `euc_audio_world`: the listener and emitters follow their ECS entities, and occlusion rays go through physics' `SceneQuery` with an audio-owned surface transmission table, batched on kernel jobs outside the mixer; tested on a fake world and the door fixture (AUD-05, done).
+- Occlusion rounds cast at most 64 rays, round-robin through the emitters, halving after a round over 0.40 ms; `bench_occlusion` times a round through real physics (AUD-16, review).
 - The cue bar in the slice: a headless bot names 8/8 enemy shot sectors on headphones under its own fire, its own weapon ducks enemy cues by 3 dB in the competitive mix, and threat cues keep their HRTF whatever the voice budget (AUD-06, done).
 - Whole decodes are capped at about two minutes of 48 kHz stereo (largest allocation under 64 MiB), and Opus output grows as it decodes (AUD-17, review).
 - Media rates are 8 to 192 kHz, and stream rings count against the audio memory budget (AUD-15, review).

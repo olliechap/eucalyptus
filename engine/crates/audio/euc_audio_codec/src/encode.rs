@@ -242,12 +242,15 @@ pub(crate) fn cos_pi(num: i64, den: i64) -> f64 {
 /// `2 fc sinc(2 fc t) w(t)` with `fc` 0.475 cycles and `t` in samples of the lower rate, under a
 /// 4-term Blackman-Harris window 256 lower-rate samples wide; each phase is scaled to unit gain
 /// at DC by its own sum, taken in tap order.
+/// A resampling kernel: the phase table and its taps.
+pub(crate) type Kernel = (Vec<f64>, usize);
+
 /// The resampling kernel for `source_rate`, built once per rate per process and shared after
 /// (APIPE-34, item 4); a cook resamples every sound at one of a handful of rates.
-pub(crate) fn kernel_table(source_rate: u32) -> std::sync::Arc<(Vec<f64>, usize)> {
+pub(crate) fn kernel_table(source_rate: u32) -> std::sync::Arc<Kernel> {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex, OnceLock};
-    static TABLES: OnceLock<Mutex<BTreeMap<u32, Arc<(Vec<f64>, usize)>>>> = OnceLock::new();
+    static TABLES: OnceLock<Mutex<BTreeMap<u32, Arc<Kernel>>>> = OnceLock::new();
     let tables = TABLES.get_or_init(Default::default);
     if let Some(table) = tables
         .lock()

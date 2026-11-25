@@ -52,7 +52,8 @@ pub use cue::{
 };
 pub use engine::{
     AudioEngine, AudioStats, BankHandle, CaptionCue, MediaId, MixSettings, OutputInfo, PlayOptions,
-    VoiceInfo, STANDARD_BUSES, STEAL_FADE_MS,
+    VoiceInfo, OCCLUSION_HARD_LIMIT_S, OCCLUSION_RAY_BUDGET, OCCLUSION_TARGET_S, STANDARD_BUSES,
+    STEAL_FADE_MS,
 };
 pub use euc_audio_types::{GameplayLoudness, LoudnessKind};
 pub use event::{

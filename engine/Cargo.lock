@@ -1093,6 +1093,7 @@ dependencies = [
  "euc_kernel",
  "euc_math",
  "euc_physics",
+ "euc_verify_harness",
 ]
 
 [[package]]

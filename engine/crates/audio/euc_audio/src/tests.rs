@@ -723,3 +723,79 @@ fn code_made_media_plays_as_a_placed_event_under_an_overhead_listener() {
     let right = pose.to_local(euc_math::Vec3::new(5.0, 0.0, 0.0));
     assert!(right.x > 4.9, "{right:?}");
 }
+
+/// AUD-16: a round over the 0.40 ms hard limit halves the next round's rays, never below one
+/// emitter's five; a round within the 0.20 ms target doubles them back to 64.
+#[test]
+fn the_ray_budget_halves_and_recovers() {
+    use crate::engine::{RayBudget, OCCLUSION_RAY_BUDGET};
+    let mut budget = RayBudget::default();
+    assert_eq!(
+        (budget.rays(), budget.emitters()),
+        (OCCLUSION_RAY_BUDGET, 12)
+    );
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        budget.after_job(0.5e-3);
+        seen.push(budget.rays());
+    }
+    assert_eq!(seen, [32, 16, 8, 5, 5]);
+    assert_eq!(budget.emitters(), 1);
+    // Between the target and the hard limit nothing changes.
+    budget.after_job(0.3e-3);
+    assert_eq!(budget.rays(), 5);
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        budget.after_job(0.1e-3);
+        seen.push(budget.rays());
+    }
+    assert_eq!(seen, [10, 20, 40, 64, 64]);
+}
+
+/// AUD-16: with more emitters than the budget holds, each round casts at most 64 rays, and
+/// the round robin reaches every emitter within ceil(n / 12) rounds.
+#[test]
+fn occlusion_rounds_stay_in_the_budget_and_take_turns() {
+    let mut audio = headless();
+    audio
+        .load_media("tone", &[0.5; 480_000], 1, 48_000)
+        .unwrap();
+    audio
+        .load_bank(&bank(vec![spatial("src", "tone")]))
+        .unwrap();
+    let emitters: Vec<Entity> = (0..30).map(|i| ent(100 + i)).collect();
+    for (i, e) in emitters.iter().enumerate() {
+        audio.set_emitter(*e, at(i as f64, 0.0, -2.0));
+        audio.post(SoundEventId::from_name("src"), Some(*e), &[]);
+    }
+    let cast = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+    let seen = cast.clone();
+    audio.set_acoustics(Some(Box::new(move |ray: &AcousticRay| {
+        if let Some(e) = ray.emitter {
+            seen.lock().unwrap().insert(e.to_bits());
+        }
+        OcclusionResult::CLEAR
+    })));
+    let playing = {
+        audio.mix(16);
+        audio.stats().real_voices + audio.stats().virtual_voices
+    };
+    assert!(playing >= 25, "{playing} voices");
+    let mut rounds = 0;
+    let mut last = audio.stats().occlusion_rays;
+    while cast.lock().unwrap().len() < 30 && rounds < 20 {
+        // A 30 Hz round is 1,600 frames at 48 kHz.
+        audio.mix(1_600);
+        let now = audio.stats().occlusion_rays;
+        assert!(now - last <= 64, "a round cast {} rays", now - last);
+        if now > last {
+            rounds += 1;
+        }
+        last = now;
+    }
+    assert_eq!(cast.lock().unwrap().len(), 30, "after {rounds} rounds");
+    assert!(
+        rounds <= 3,
+        "{rounds} rounds to reach 30 emitters at 12 a round"
+    );
+}
