@@ -1029,7 +1029,9 @@ yet, so it boots on the defaults. Tests: `settings.rs` (`a_game_config_sets_the_
 `the_built_in_settings_file_reads`), `pie.rs` (`flags_round_trip_and_leave_the_rest_in_order`
 with settings), `euc_knowledge` `a_game_saving_a_tick_rate_plays_at_it` (with a `net.lag_ms`
 flag beside the kernel's), `euc_engine_mcp`
-`a_session_runs_its_jobs_in_the_mode_its_settings_pick`, `euc_client`
+`a_session_runs_its_jobs_in_the_mode_its_settings_pick` (a session's world pool is
+deterministic whatever `kernel.deterministic` says, so there `true` and `false` both give spawn
+order and the test checks both, saying so; review N6), `euc_client`
 `client_job_pool_follows_kernel_workers`. No test compiles a scaffolded game: the flow's test
 checks the program's calls and runs the same calls over the folder the flow wrote.
 
