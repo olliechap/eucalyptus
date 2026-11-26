@@ -548,7 +548,7 @@ code, which is REFL-01's. Off the P3b → P4 gate. Filed by the REFL-05 done-swe
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-05 | todo |
+| P4 | M | REFL-05 | doing |
 
 **Goal.** `encode_versioned` and `decode_versioned` reach every versioned value in a tree, not
 only those in the fields of structs and tuple structs. Today both walks skip a value inside
@@ -556,25 +556,128 @@ only those in the fields of structs and tuple structs. Today both walks skip a v
 change to it: this is the one path left where old data can load without its chain, and no other
 work package owns it (ECS-21 only records that a container's `TypeInfo` is a leaf). It must land
 before any save or scene format beyond WPART-13's leaf `CellDelta` adopts `encode_versioned`. Off
-the P3b → P4 gate. Filed by the REFL-05 fix review (`reviews/refl05-pr523-review.md` F11).
+the P3b → P4 gate. Filed by the REFL-05 fix review (`reviews/refl05-pr523-review.md` F11; that
+review, its F2 and F7, and the recheck on judging drops per value are not in this repository, so
+this package is written from the outline, the module spec and the code).
 
-**Scope.**
-1. A container's `TypeInfo` names its element type (module spec, Still to do).
-2. Both walks enter `Option`, `Vec` and array elements, and enum variant payloads. Variant
-   `FieldInfo`s already carry `field_type`.
-3. Per-field `writes` on a `Migration`, which closes the two limits REFL-05's Built paragraph
-   records for values a step creates (review F7).
-4. `TypeRegistry::register_nested::<T>()`, which registers `T` and every type reachable through
-   its fields, so an adopter does not register each nested type by hand (review F2).
-5. `drops` is judged per value. Today a `drops` declaration excuses its type for the whole
-   load, so once the walks reach containers and enum payloads it would also cover a value a step
-   moved into one instead of removing (review recheck).
+**Read first.** Module spec [reflection.md](../../modules/core/reflection.md): Versioning,
+Invariants, Implementation status. REFL-05 above, its Steps and its Built paragraph (the two
+limits of `writes`, the check after the walk, "nested types are found through the fields of
+structs and tuple structs only"). `euc_reflect/src/migrate.rs` (the whole file),
+`registry.rs` (`TypeInfo`, `FieldInfo`, `TypeRegistry`), `lib.rs` (`Reflect` for `Vec<T>`,
+`[T; N]`, `Option<T>`, `to_binary`, `MAX_DEPTH`), `euc_reflect_macros/src/lib.rs` (how a field
+records its type, how an enum's payload is laid out). The one adopter:
+`euc_world/src/activate/persist.rs` (`CellDelta::encode`, `decode_with`, the canonical-bytes
+check), WPART-13, and the save file that carries its bytes, `euc_gameplay/src/save.rs` and
+`save_world.rs` (GAME-43, GAME-45).
 
-**Tests.** An old versioned value inside each of `Option`, `Vec`, an array and an enum variant
-loads migrated, and is listed when written; a step that replaces a value in place names its field
-and is read at the version it wrote; `register_nested` registers a three-level type.
+**Change.** `euc_reflect`: `src/registry.rs` (a container's element type, `register_nested`),
+`src/lib.rs` (the element type of `Vec<T>`, `[T; N]` and `Option<T>`), `src/migrate.rs` (both
+walks, header format 2, per-field `writes`, the check after the walk), new
+`tests/migrations_containers.rs` and `tests/versioned_goldens.rs`. Golden tests of bytes
+written by `main` before this change: `euc_world/tests/persistence.rs` (a cell delta) and
+`euc_gameplay/tests/save_cells.rs` (a save file with cells). No other crate's code changes.
 
-**Spec.** [reflection.md](../../modules/core/reflection.md) (Versioning).
+**API.**
+
+```rust
+impl TypeInfo {
+    /// The element type of a list or an option: `T` of `Vec<T>`, `[T; N]`, `Option<T>`.
+    pub const fn with_element(self, element: fn() -> &'static TypeInfo) -> Self;
+    pub fn element_type(&self) -> Option<&'static TypeInfo>;
+}
+impl TypeRegistry {
+    /// `T` and every struct, tuple struct and enum reachable from it through fields, variant
+    /// fields and container elements.
+    pub fn register_nested<T: Reflect>(&mut self);
+}
+impl Migration {
+    /// The fields of the holder this step wrote whole (created or replaced in place), each
+    /// with the versions of the types inside it.
+    pub const fn writes_fields(self, fields: &'static [(&'static str, &'static [(&'static str, u16)])]) -> Self;
+}
+pub const VERSIONED_FORMAT: u8 = 2;   // reads 1 and 2
+```
+
+**Steps.**
+1. **A container names its element.** `TypeInfo` gains a private-by-convention
+   `element: Option<fn() -> &'static TypeInfo>` (a function, as `FieldInfo::type_info`, so a
+   type that holds itself through a container still has a constant description), built per
+   element type with an inline `const` so `Vec<A>` and `Vec<B>` get different descriptions.
+   `Debug` leaves it out (a function prints as an address); `PartialEq` compares the element's
+   path. A container described by hand without an element stays a leaf.
+2. **Both walks enter every place a value can hold another.** A slot's type is walked by kind:
+   a struct, tuple struct or enum is a node (registered, listed, migrated); a list or option
+   enters its element (`Vec`, arrays, `Some`'s payload); an enum node's payload (a struct named
+   after the variant) is walked field by field against that variant's `FieldInfo`s; primitives,
+   opaque types and maps hold nothing the walk can see. `Value` shapes that do not match the
+   type are left for `from_value` to refuse, as today.
+3. **Header format 2.** Each entry of the type table is `(path, version, count u32)`: `count`
+   is how many values of that type the body holds, found by the same walk at write time over
+   the current layout. The table lists every versioned type reachable from the root by type
+   (so the list does not depend on which containers are empty); `count` may be 0. Format 1
+   files (every file written before this package) still load, with the rules they had: no
+   counts, and an unlisted type is read as current.
+4. **Which version a nested value is read at.** As REFL-05 for a field the walk meets, with
+   two changes. A field the holder's chain named in `writes_fields` is read at the versions
+   that entry gives, for the field and everything under it, whether the field is new or
+   replaced in place (closes REFL-05's first limit). In a format 2 file a value whose type the
+   file does not list was created by a step; one whose type is above version 1 and that no
+   `writes` or `writes_fields` covers fails the load, because nothing says which layout it is
+   in (closes the second limit). A type at version 1 has only one layout and needs no entry.
+5. **Drops are judged per value** (format 2). After the walk, for each type the file lists
+   below this build's version: the values met that the file held (read at the file's version)
+   are counted, and if they are fewer than the file's `count`, the shortfall is excused only
+   by a step that ran and names the type in `drops`. A value met elsewhere no longer stands in
+   for one that vanished, and a type with no values in the file needs no `drops`. Format 1
+   keeps the per-type rule.
+6. **`register_nested::<T>()`** registers `T` and every struct, tuple struct and enum reached
+   from it through derived fields, variant fields and container elements, once each, without
+   recursion limits on self-holding types. Hand-written fields without a type are not followed.
+7. **`MigrationSet::check`** also reports a `writes` or `writes_fields` entry naming an
+   unregistered type, version 0, or a version above the type's.
+8. **Goldens.** Bytes written by `main` at d636759 before this change, checked in as hex: a
+   cell delta with something of everything, a whole save file with two cells' deltas, and
+   format 1 values of reflection's own fixtures. Each still decodes to the same value.
+
+**Tests.** `euc_reflect/tests/migrations_containers.rs`:
+`a_container_names_its_element_type`,
+`an_old_value_in_an_option_loads_migrated_and_is_listed_when_written`,
+`an_old_value_in_a_vec_loads_migrated_and_is_listed_when_written`,
+`an_old_value_in_an_array_loads_migrated_and_is_listed_when_written`,
+`an_old_value_in_an_enum_variant_loads_migrated_and_is_listed_when_written`,
+`an_enum_held_in_a_container_migrates_and_walks_its_payload`,
+`a_value_nested_in_containers_of_containers_is_reached`,
+`an_unregistered_element_type_is_an_error_both_ways`,
+`a_self_holding_type_is_listed_once_and_walked_to_its_depth`,
+`a_step_that_replaces_a_value_in_place_names_its_field_and_is_read_at_that_version`,
+`a_field_a_step_wrote_is_read_at_the_versions_it_names_inside_containers`,
+`a_created_value_above_version_1_that_no_step_names_is_refused`,
+`a_created_value_at_version_1_needs_no_name`,
+`a_value_moved_into_a_container_is_read_at_the_files_version`,
+`a_vanished_value_is_refused_even_when_another_of_its_type_was_met`,
+`a_declared_drop_excuses_the_shortfall`,
+`a_type_with_no_values_in_the_file_needs_no_drop`,
+`the_check_reports_bad_writes`,
+`register_nested_registers_a_three_level_type`,
+`the_same_value_gives_the_same_bytes`,
+`damaged_format_2_bytes_never_panic` (every truncation and 20,000 seeded mutations).
+`euc_reflect/tests/versioned_goldens.rs`: `format_1_bytes_from_before_refl14_load_the_same`.
+`euc_world/tests/persistence.rs`: `a_delta_written_before_refl14_reads_the_same`.
+`euc_gameplay/tests/save_cells.rs`: `a_save_written_before_refl14_loads_the_same`. Every
+existing test in `migrations.rs` and `migrations_nested.rs` passes unchanged.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_reflect -p euc_reflect_macros -p euc_world`,
+`cargo test -p euc_gameplay --features world --test save_cells` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** No path loads old data without its chain: every place a registered versioned type
+can sit in a derived type is walked, or the load fails. Old bytes (format 1) decode to what
+they did before, except where the old reader loaded a value without migrating it or refused a
+listed type the walk could not reach. `decode_versioned` cannot panic or over-allocate on any
+bytes. Same value, same bytes. `TypeInfo`'s `Debug` output does not change.
 
 ## Module rules for implementers
 
