@@ -107,6 +107,11 @@
         // ENV-D5; ENV-02).
         "euc_env_water": 3,
         "euc_voxel": 3,
+        // The voxel module's bake side: a field's image and heights baked into every chunk's
+        // meshes at every LOD level and their atlas, as a cached cook step and a source generator
+        // (voxel spec, Crate(s); VOX-06). Tool side: tools and the cook farm link it; a game loads
+        // the baked file with euc_voxel alone.
+        "euc_voxel_bake": 3,
         "euc_animation": 3,
         // Vehicles: the `VehicleDesc` schema and the API skeleton, and later the wheel, tyre,
         // drivetrain and LOD modules over physics (vehicles spec, Crate(s); VEH-01).
@@ -282,6 +287,9 @@
         // The baker writes the probe volume format lighting reads (lighting spec, Crate(s); LGT-07).
         // euc_lighting never depends on its baker.
         ("euc_lighting_bake", "euc_lighting"),
+        // The bake builds chunks with euc_voxel's mesher and writes the baked format euc_voxel
+        // reads (voxel spec, Crate(s); VOX-06). euc_voxel never depends on its bake.
+        ("euc_voxel_bake", "euc_voxel"),
         ("euc_post", "euc_renderer"),
         // Post draws the post-process materials a view's stack names: their pipelines and
         // instances come from the material runtime (MAT-17).
