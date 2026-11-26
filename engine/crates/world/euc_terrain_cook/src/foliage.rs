@@ -22,11 +22,11 @@
 use std::collections::BTreeMap;
 
 use euc_math::det::soft;
-use euc_math::{mix64, DVec3, Noise, Quat, Vec2, WorldPos};
+use euc_math::{mix64, DVec3, Noise, Vec2, WorldPos};
 use euc_terrain::{
-    FoliageCellData, FoliageInstance, FoliagePlacement, FoliageTier, FoliageType, HeightfieldTile,
-    SamplePrecision, ScatterRule, SplineKind, Terrain, TerrainError, FOLIAGE_FLAG_PLACED,
-    MAX_FOLIAGE_SCALE, MIN_FOLIAGE_SCALE,
+    foliage_rotation, FoliageCellData, FoliageInstance, FoliagePlacement, FoliageTier, FoliageType,
+    HeightfieldTile, SamplePrecision, ScatterRule, SplineKind, Terrain, TerrainError,
+    FOLIAGE_FLAG_PLACED, MAX_FOLIAGE_SCALE, MIN_FOLIAGE_SCALE,
 };
 use euc_world::{CellId, GridDesc};
 
@@ -528,7 +528,7 @@ impl FoliageScatter {
         }
         let ty = &self.types[usize::from(c.type_index)];
         let yaw = (mix64(c.hash ^ 3) >> 40) as f64 * FRACTION * std::f64::consts::TAU;
-        let rotation = yaw_and_tilt(yaw, c.normal, f64::from(ty.align_to_normal));
+        let rotation = foliage_rotation(yaw, c.normal, f64::from(ty.align_to_normal));
         let u = (mix64(c.hash ^ 4) >> 40) as f64 * FRACTION;
         let (lo, hi) = (f64::from(ty.scale_range.0), f64::from(ty.scale_range.1));
         FoliageInstance::new(c.type_index, offset, rotation, (lo + (hi - lo) * u) as f32)
@@ -704,79 +704,9 @@ fn morton2(x: u32, z: u32) -> u64 {
     spread(u64::from(x)) | (spread(u64::from(z)) << 1)
 }
 
-/// A turn of `yaw` radians about up, then a lean from up towards the unit `normal` by
-/// `align` (0 to 1). Only basic operations and `det::soft`, so the bits are the same on every
-/// machine.
-fn yaw_and_tilt(yaw: f64, normal: [f64; 3], align: f64) -> Quat {
-    let half = yaw * 0.5;
-    let (ys, yc) = (soft::sin64(half), soft::cos64(half));
-    // The leaned up vector, then the shortest turn from up to it: (v × up-ish, 1 + v.y).
-    let v = [
-        normal[0] * align,
-        1.0 - align + normal[1] * align,
-        normal[2] * align,
-    ];
-    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    let v = if len > 1e-9 {
-        [v[0] / len, v[1] / len, v[2] / len]
-    } else {
-        [0.0, 1.0, 0.0]
-    };
-    // Rotation from (0, 1, 0) to v: axis (v.z, 0, -v.x), w = 1 + v.y, normalised.
-    let (tx, tz, tw) = (v[2], -v[0], 1.0 + v[1]);
-    let tl = (tx * tx + tz * tz + tw * tw).sqrt();
-    let (tx, tz, tw) = if tl > 1e-9 {
-        (tx / tl, tz / tl, tw / tl)
-    } else {
-        (0.0, 0.0, 1.0)
-    };
-    // tilt * yaw, with tilt = (tx, 0, tz, tw) and yaw = (0, ys, 0, yc).
-    let x = tw * 0.0 + tx * yc + 0.0 * 0.0 - tz * ys;
-    let y = tw * ys - tx * 0.0 + 0.0 * yc + tz * 0.0;
-    let z = tw * 0.0 + tx * ys - 0.0 * 0.0 + tz * yc;
-    let w = tw * yc - tx * 0.0 - 0.0 * ys - tz * 0.0;
-    Quat {
-        x: x as f32,
-        y: y as f32,
-        z: z as f32,
-        w: w as f32,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use euc_math::Vec3;
-
-    #[test]
-    fn yaw_and_tilt_quaternions_are_unit_and_lean_to_the_normal() {
-        let n = {
-            let v = [0.3f64, 0.9, -0.2];
-            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-            [v[0] / l, v[1] / l, v[2] / l]
-        };
-        for yaw in [0.0, 1.0, 2.5, 6.0] {
-            for align in [0.0, 0.5, 1.0] {
-                let q = yaw_and_tilt(yaw, n, align);
-                let len = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
-                assert!((len - 1.0).abs() < 1e-6);
-                let up = q.rotate(Vec3::Y);
-                let want = Vec3::new(
-                    (n[0] * align) as f32,
-                    (1.0 - align + n[1] * align) as f32,
-                    (n[2] * align) as f32,
-                )
-                .normalize_or_zero();
-                assert!((up - want).length() < 1e-5, "{up:?} {want:?}");
-                // The yaw turns the instance's forward about its up.
-                if align == 0.0 {
-                    let fwd = q.rotate(Vec3::Z);
-                    let want = Vec3::new(yaw.sin() as f32, 0.0, yaw.cos() as f32);
-                    assert!((fwd - want).length() < 1e-5, "{fwd:?} {want:?}");
-                }
-            }
-        }
-    }
 
     #[test]
     fn morton_interleaves_x_in_the_even_bits() {

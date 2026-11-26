@@ -199,7 +199,7 @@ impl Device {
             list.scratch.marks(),
             Some((bytes, &mut copy)),
         );
-        self.shared.timeline.return_scratch(list.scratch);
+        self.shared.timeline.return_scratch(list.scratch, serial);
         match slice {
             Some(slice) if serial != 0 => {
                 let readback = self.ring_readback(slice, bytes, serial);

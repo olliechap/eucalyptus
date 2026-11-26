@@ -991,7 +991,7 @@ impl Device {
         let list = encoder.finish();
         let timeline = &self.shared.timeline;
         let serial = timeline.submit_marked([list.raw], list.scratch.marks());
-        timeline.return_scratch(list.scratch);
+        timeline.return_scratch(list.scratch, serial);
         serial
     }
 
@@ -2340,12 +2340,14 @@ impl Device {
         }
     }
 
-    /// Frees destroyed resources the GPU has finished with. Returns how many were freed.
+    /// Frees destroyed resources, and released pipelines (RHI-25), the GPU has finished with.
+    /// Returns how many were freed.
     pub fn collect_garbage(&self) -> usize {
         self.shared.timeline.poll();
         let done = self.shared.timeline.completed();
         self.staging().retire(done);
         self.readback_ring().retire(done);
+        let pipelines = self.shared.pipelines.collect(done);
         let ready: Vec<Retired> = match self.shared.retired.lock() {
             Ok(mut retired) => {
                 let (ready, waiting): (Vec<_>, Vec<_>) =
@@ -2353,10 +2355,10 @@ impl Device {
                 *retired = waiting;
                 ready.into_iter().map(|(_, item)| item).collect()
             }
-            Err(_) => return 0,
+            Err(_) => return pipelines,
         };
         if ready.is_empty() {
-            return 0;
+            return pipelines;
         }
         let mut resources = self.resources_mut();
         for item in &ready {
@@ -2387,7 +2389,7 @@ impl Device {
                 }
             }
         }
-        ready.len()
+        ready.len() + pipelines
     }
 
     /// Checks for finished GPU work and runs readback callbacks, without blocking.

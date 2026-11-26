@@ -168,6 +168,7 @@ pub fn spec() -> BakeSpec {
         name: name.into(),
         pin,
         drift_m: 4.0,
+        terrain: None,
     };
     BakeSpec {
         version: 1,
