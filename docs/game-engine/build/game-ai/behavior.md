@@ -546,6 +546,17 @@ where the first is clear; or bring a measured case for a different limit to a pe
 **Tests.** `bench_perceive` against the budget row; `perceive_alloc` and the information-hiding
 property test unchanged.
 
+**Tried (P4m batch 9, not landed).**
+- **Fewer rays.** A check stops at its first point seen (lazy rays), with a `cast` count beside
+  `rays` in `PerceptionStats`. Six interleaved rounds against PR #731's head fedfe929: base 1.20
+  to 2.00 ms, lazy 1.03 to 1.68 ms, about 4% on the median of medians and inside the host's
+  round-to-round noise (`ci-logs/p4m/beh23-lazy-rays-bench-fedfe92.log`). The partial is saved
+  as `/mnt/project-files/wip/beh23-lazy-rays-wip.patch` (it applies to fedfe929), not on a branch.
+- **Rays on kernel jobs.** It breaks `perceive_alloc`'s zero-allocation rule, because the pool
+  allocates two per job and one per scope: KERN-31 first.
+- **Not tried.** The coarse first test before the ray (occupancy or sight cells), and a measured
+  case for a different limit.
+
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (perception, budgets).
 
 ## Module rules for implementers

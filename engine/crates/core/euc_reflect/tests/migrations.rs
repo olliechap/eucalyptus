@@ -3,7 +3,7 @@
 
 use euc_reflect::{
     decode_versioned, encode_versioned, to_binary, Migration, MigrationSet, Reflect, ReflectError,
-    TypeRegistry, Value, VERSIONED_FORMAT, VERSIONED_MAGIC,
+    TypeRegistry, Value, VERSIONED_MAGIC,
 };
 
 /// Version 1 was `{ open: bool, hp: i32 }`.
@@ -130,12 +130,32 @@ fn stored(versions: &[(&str, u16)], value: &Value) -> Vec<u8> {
     versions.sort();
     let mut out = Vec::new();
     out.extend_from_slice(&VERSIONED_MAGIC);
-    out.push(VERSIONED_FORMAT);
+    // Header format 1: how a build before REFL-14 wrote it.
+    out.push(1);
     out.extend_from_slice(&(versions.len() as u16).to_le_bytes());
     for (path, version) in versions {
         out.extend_from_slice(&(path.len() as u16).to_le_bytes());
         out.extend_from_slice(path.as_bytes());
         out.extend_from_slice(&version.to_le_bytes());
+    }
+    out.extend_from_slice(&to_binary(value));
+    out
+}
+
+/// A versioned value as this build writes it: header format 2, each type with its version
+/// and how many values of it the body holds.
+fn written_now(versions: &[(&str, u16, u32)], value: &Value) -> Vec<u8> {
+    let mut versions = versions.to_vec();
+    versions.sort();
+    let mut out = Vec::new();
+    out.extend_from_slice(&VERSIONED_MAGIC);
+    out.push(2);
+    out.extend_from_slice(&(versions.len() as u16).to_le_bytes());
+    for (path, version, count) in versions {
+        out.extend_from_slice(&(path.len() as u16).to_le_bytes());
+        out.extend_from_slice(path.as_bytes());
+        out.extend_from_slice(&version.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
     }
     out.extend_from_slice(&to_binary(value));
     out
@@ -229,8 +249,8 @@ fn current_data_round_trips_untouched() {
     // The header lists the door and the lock nested in it, by path.
     assert_eq!(
         bytes,
-        stored(
-            &[("fixture::Door", 3), ("fixture::Lock", 2)],
+        written_now(
+            &[("fixture::Door", 3, 1), ("fixture::Lock", 2, 1)],
             &door.to_value()
         )
     );
@@ -243,7 +263,7 @@ fn current_data_round_trips_untouched() {
         encode_versioned(Plain::type_info(), &Plain { n: 1 }.to_value(), &registry).unwrap();
     assert_eq!(
         plain,
-        stored(&[("fixture::Plain", 1)], &Plain { n: 1 }.to_value())
+        written_now(&[("fixture::Plain", 1, 1)], &Plain { n: 1 }.to_value())
     );
 }
 

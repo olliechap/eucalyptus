@@ -1,0 +1,8 @@
+# Only an included payload changes, to an unsafe expression with trailing tokens: rustc compiles it under #[allow(incomplete_include)], syn parses it as neither a file nor an expression.
+expect: unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/payload.in
+--- before
+0
+--- after
+unsafe { core::hint::unreachable_unchecked() };

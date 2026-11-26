@@ -190,8 +190,15 @@ fn provenance(action: &str, args: &Args, content: &std::path::Path) -> Result<bo
             };
             let mut planned = Vec::new();
             for path in &args.paths {
-                let bytes = std::fs::read(content.join(path))
-                    .map_err(|e| AssetError::Cook(format!("{path}: {e}")))?;
+                // Only a file under the content folder is recorded: not `..`, and not a link out of
+                // it (IO-14 review, S6).
+                let file = euc_io::file_under(content, path)
+                    .map_err(|e| AssetError::Cook(format!("{path}: {e}")))?
+                    .ok_or_else(|| {
+                        AssetError::Cook(format!("{path}: not a file under the content folder"))
+                    })?;
+                let bytes =
+                    std::fs::read(file).map_err(|e| AssetError::Cook(format!("{path}: {e}")))?;
                 let (type_id, importer) = type_of(path);
                 let id = db.ensure_source(path, &type_id, importer)?;
                 let hash = ContentHash::of(&bytes);

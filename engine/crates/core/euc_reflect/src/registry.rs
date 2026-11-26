@@ -188,7 +188,7 @@ impl VariantInfo {
 
 /// What a reflected type is made of. Built with [`TypeInfo::leaf`] and the `with_*` builders;
 /// `#[non_exhaustive]`, so a new field does not break code outside this crate (ECS-22).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct TypeInfo {
     /// The short display name, as the type is written (`Health`, `r#loop`).
@@ -206,6 +206,46 @@ pub struct TypeInfo {
     /// The type's version, from `#[reflect(version = N)]`; 1 unless it says otherwise. It
     /// goes up when old data needs a [`crate::Migration`] to load (REFL-05).
     pub version: u16,
+    /// A list's or an option's element type: `T` of `Vec<T>`, `[T; N]` and `Option<T>`
+    /// (REFL-14). Read it with [`TypeInfo::element_type`]. A function, as
+    /// [`FieldInfo::type_info`], so a type that holds itself through a container still has a
+    /// constant description. `None` for other kinds and for a container described by hand
+    /// without [`TypeInfo::with_element`].
+    pub element: Option<fn() -> &'static TypeInfo>,
+}
+
+/// Everything but `element`, which is a function and prints as an address that differs from
+/// run to run. A container's element is in its `Debug` as `element_path`.
+impl std::fmt::Debug for TypeInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("TypeInfo");
+        out.field("name", &self.name)
+            .field("path", &self.path)
+            .field("kind", &self.kind)
+            .field("fields", &self.fields)
+            .field("variants", &self.variants)
+            .field("attrs", &self.attrs)
+            .field("version", &self.version);
+        if let Some(element) = self.element_type() {
+            out.field("element_path", &element.path);
+        }
+        out.finish()
+    }
+}
+
+/// Equal when everything is equal and the elements, if any, have the same path: function
+/// pointers do not compare reliably, and following the element further could loop.
+impl PartialEq for TypeInfo {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.path == other.path
+            && self.kind == other.kind
+            && self.fields == other.fields
+            && self.variants == other.variants
+            && self.attrs == other.attrs
+            && self.version == other.version
+            && self.element_type().map(|e| e.path) == other.element_type().map(|e| e.path)
+    }
 }
 
 impl TypeInfo {
@@ -219,7 +259,21 @@ impl TypeInfo {
             variants: &[],
             attrs: &[],
             version: 1,
+            element: None,
         }
+    }
+
+    /// Says which type a list or an option holds, as that type's `Reflect::type_info`
+    /// (REFL-14). `Vec<T>`, `[T; N]` and `Option<T>` call it; a container written by hand
+    /// should too, or the versioned encoding cannot reach what it holds.
+    pub const fn with_element(mut self, element: fn() -> &'static TypeInfo) -> Self {
+        self.element = Some(element);
+        self
+    }
+
+    /// A list's or an option's element type, when it was recorded.
+    pub fn element_type(&self) -> Option<&'static TypeInfo> {
+        self.element.map(|element| element())
     }
 
     /// The same type at `version`. 0 is not a version and is kept as 1.
@@ -391,6 +445,42 @@ impl TypeRegistry {
     pub fn register<T: Reflect>(&mut self) {
         let info = T::type_info();
         self.types.insert(info.path, info);
+    }
+
+    /// Adds `T` and every type reachable from it: through the fields of structs and tuple
+    /// structs, the fields of enum variants and the elements of lists and options, as far as
+    /// they go (REFL-14). Only structs, tuple structs and enums are added besides `T` itself:
+    /// they are what the versioned encoding needs registered. A field described by hand
+    /// without [`FieldInfo::with_type_info`] is not followed, and a type that holds itself is
+    /// added once.
+    pub fn register_nested<T: Reflect>(&mut self) {
+        let root = T::type_info();
+        self.types.insert(root.path, root);
+        let mut seen = std::collections::BTreeSet::from([root.path]);
+        let mut open = vec![root];
+        while let Some(info) = open.pop() {
+            let fields = info
+                .fields
+                .iter()
+                .chain(info.variants.iter().flat_map(|variant| variant.fields));
+            let reached = fields
+                .filter_map(FieldInfo::field_type)
+                .chain(info.element_type());
+            for next in reached {
+                if matches!(
+                    next.kind,
+                    TypeKind::Struct | TypeKind::TupleStruct | TypeKind::Enum
+                ) {
+                    self.types.insert(next.path, next);
+                }
+                // A container is followed, not added: `Vec` is the path of every `Vec<T>`,
+                // so it is not deduplicated by path either. A chain of containers always ends
+                // in an element that is not one.
+                if next.element.is_some() || seen.insert(next.path) {
+                    open.push(next);
+                }
+            }
+        }
     }
 
     /// The type registered under exactly this path.
