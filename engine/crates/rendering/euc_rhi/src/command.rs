@@ -1506,7 +1506,9 @@ impl CommandEncoder {
     /// and the bytes land once the list's submit has finished (take them with
     /// [`Readback::try_take`], calling [`Device::poll`] between tries, or await the read).
     /// [`Readback::serial`] is 0 until the list is submitted; a read whose list is dropped or
-    /// refused gives an error at once.
+    /// refused gives an error at once. Reads recorded in lists before either is submitted can
+    /// share a chunk of the ring, which maps once every such list is submitted or dropped: a
+    /// read lands after that, and [`Readback::wait`] before it is refused, not a hang.
     ///
     /// `offset` and `size` must be 4-byte aligned and the range inside a `COPY_SRC` buffer,
     /// with no pass open. A `MemoryLocation::Readback` buffer has no `COPY_SRC`: read it with

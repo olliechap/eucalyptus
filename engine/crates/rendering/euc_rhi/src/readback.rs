@@ -484,6 +484,14 @@ impl ReadbackCore {
         }
     }
 
+    /// Whether an in-stream copy into the chunk is still owed by a list not yet submitted or
+    /// dropped, so it cannot map yet.
+    pub fn owed(&self, id: u32, generation: u32) -> bool {
+        self.chunks
+            .get(id as usize)
+            .is_some_and(|c| c.generation == generation && c.unsubmitted > 0)
+    }
+
     /// Tags the closed chunks with the submit's serial and returns them, to map now. A chunk
     /// with an in-stream copy still unsubmitted waits, pinned, for the submit (or frame end)
     /// after its last copy is settled; this submit maps the waiting ones it now can (RHI-26).
@@ -871,6 +879,11 @@ impl ReadbackRing {
     /// [`Self::after_submit`]) or its list dropped (RHI-26).
     pub(crate) fn settle(&self, chunk: u32, generation: u32) {
         self.lock().core.settle(chunk, generation);
+    }
+
+    /// Whether the chunk waits on an in-stream copy whose list is not submitted yet.
+    pub(crate) fn owed(&self, chunk: u32, generation: u32) -> bool {
+        self.lock().core.owed(chunk, generation)
     }
 
     /// Settles the reads handed out with `into_wgpu` at the submit `serial` (inside the submit

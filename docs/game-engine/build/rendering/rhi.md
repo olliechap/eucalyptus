@@ -1563,6 +1563,11 @@ Choices:
   A painter that submits the buffer through anything but `Device::submit_wgpu`, or after another
   submit, can see its submit refused by `wgpu` (the chunk mapped under it); documented on
   `into_wgpu` ("Submit it next").
+- **Lists share chunks.** Reads from several lists recorded before a submit bump from one
+  chunk, which maps once every such list is submitted or dropped; one chunk per list would cost
+  256 KiB per list that reads. So a read can land after a sibling list's submit, not its own, and
+  `wait` on it while a sibling is unsubmitted is refused with a validation error instead of a
+  timeout. Lists submitted together, as a frame's are, see no difference.
 - **Explicit resolve.** `read_timestamps` reads resolved slots, as `Device::read_timestamps_async`
   does; it does not resolve for the caller.
 - No new settings, crates, layer edges, shaders or pipelines.
@@ -1574,7 +1579,8 @@ unrelated submit and a frame end between recording and the list's submit),
 `an_in_stream_read_adds_no_submit`, `a_read_in_a_dropped_or_refused_list_fails_without_waiting`,
 `a_dropped_list_wakes_its_waiting_future`, `in_stream_reads_reuse_chunks` (1,000 frames, lists
 submitted in reverse, `grows` and `memory_report().buffers` flat), `in_stream_reads_validate`,
-`a_list_handed_to_wgpu_settles_its_reads_at_the_next_submit`, `in_stream_timestamps_land`;
+`a_list_handed_to_wgpu_settles_its_reads_at_the_next_submit`,
+`a_read_sharing_a_chunk_with_an_unsubmitted_list_lands_after_it`, `in_stream_timestamps_land`;
 renderer `a_timed_frame_is_one_submit` (fails on the old renderer: 3 submits against 1).
 `tests/record_alloc.rs` and `bench_frame_steady_state` (`RECORD_LIMIT` 33) pass unchanged.
 

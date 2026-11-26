@@ -614,10 +614,22 @@ impl Readback {
             return self.try_take().unwrap_or(Err(RhiError::Timeout));
         }
         let serial = self.serial();
-        if self.in_stream.is_some() && serial == readback::READ_UNSUBMITTED {
-            return Err(validation(
-                "wait on a read whose command list has not been submitted".to_string(),
-            ));
+        if self.in_stream.is_some() {
+            if serial == readback::READ_UNSUBMITTED {
+                return Err(validation(
+                    "wait on a read whose command list has not been submitted".to_string(),
+                ));
+            }
+            // Its chunk maps only once every list with a read in it is submitted or dropped.
+            if let ReadSource::Ring { ring, slice } = &self.source
+                && ring.owed(slice.chunk, slice.generation)
+            {
+                return Err(validation(
+                    "wait on a read that shares its readback chunk with a read in a list not \
+                     submitted yet; submit or drop that list first"
+                        .to_string(),
+                ));
+            }
         }
         device.shared.timeline.wait(serial, None)?;
         for _ in 0..1000 {

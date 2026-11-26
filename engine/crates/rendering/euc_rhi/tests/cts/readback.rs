@@ -803,3 +803,20 @@ fn a_list_handed_to_wgpu_settles_its_reads_at_the_next_submit() {
     assert_eq!(take(&device, &mut read), vec![6; 16]);
     no_errors(&device);
 }
+
+#[test]
+fn a_read_sharing_a_chunk_with_an_unsubmitted_list_lands_after_it() {
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &[8; 16]);
+    let queue = device.queue(QueueKind::Graphics);
+    let mut a = device.encoder(QueueKind::Graphics);
+    let mut b = device.encoder(QueueKind::Graphics);
+    let read_a = a.read_buffer(buffer, 0, 8).unwrap();
+    let mut read_b = b.read_buffer(buffer, 8, 8).unwrap();
+    queue.submit(vec![a.finish()], &[], &[]).unwrap();
+    // `b`'s copy into the shared chunk is still owed: a wait is refused, not a hang.
+    assert!(matches!(read_a.wait(&device), Err(RhiError::Validation(_))));
+    queue.submit(vec![b.finish()], &[], &[]).unwrap();
+    assert_eq!(take(&device, &mut read_b), vec![8; 8]);
+    no_errors(&device);
+}
