@@ -32,6 +32,7 @@ pub const VOLUME_DETAIL: &str = "r.light.volume_detail";
 pub const REFLECTION_CAPTURES: &str = "r.gi.reflection_captures";
 pub const CAPTURE_SLOTS: &str = "r.gi.capture_slots";
 pub const CAPTURES_PER_VIEW: &str = "r.gi.captures_per_view";
+pub const CAPTURE_ROUGHNESS_CORRECTION: &str = "r.gi.capture_roughness_correction";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -64,6 +65,7 @@ pub const KEYS: &[&str] = &[
     REFLECTION_CAPTURES,
     CAPTURE_SLOTS,
     CAPTURES_PER_VIEW,
+    CAPTURE_ROUGHNESS_CORRECTION,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -213,6 +215,9 @@ pub struct LightingSettings {
     pub capture_slots: u32,
     /// Most captures a view reads, 1 to 16.
     pub captures_per_view: u32,
+    /// Captures are read at the roughness corrected for the distance to their box wall
+    /// (LGT-28).
+    pub capture_roughness_correction: bool,
 }
 
 impl Default for LightingSettings {
@@ -270,6 +275,7 @@ impl LightingSettings {
             reflection_captures: true,
             capture_slots: pick([8, 16, 32, 64]),
             captures_per_view: pick([4, 8, 16, 16]),
+            capture_roughness_correction: true,
         }
     }
 
@@ -352,6 +358,10 @@ impl LightingSettings {
                 .is_some(),
             CAPTURE_SLOTS => set(&mut self.capture_slots, int(2, 256)),
             CAPTURES_PER_VIEW => set(&mut self.captures_per_view, int(1, 16)),
+            CAPTURE_ROUGHNESS_CORRECTION => value
+                .as_bool()
+                .map(|on| self.capture_roughness_correction = on)
+                .is_some(),
             _ => false,
         }
     }
@@ -454,6 +464,18 @@ mod tests {
         assert!(!s.volume);
         assert!(!s.apply(VOLUME, &SettingValue::Int(1)));
         assert!(!s.apply(VOLUME_DETAIL, &SettingValue::Text("x".into())));
+    }
+
+    #[test]
+    fn capture_roughness_correction_toggles() {
+        for tier in [QualityTier::Low, QualityTier::Ultra] {
+            assert!(LightingSettings::for_tier(tier).capture_roughness_correction);
+        }
+        let mut s = LightingSettings::default();
+        assert!(s.apply(CAPTURE_ROUGHNESS_CORRECTION, &SettingValue::Bool(false)));
+        assert!(!s.capture_roughness_correction);
+        assert!(!s.apply(CAPTURE_ROUGHNESS_CORRECTION, &SettingValue::Int(1)));
+        assert!(!s.capture_roughness_correction);
     }
 
     #[test]

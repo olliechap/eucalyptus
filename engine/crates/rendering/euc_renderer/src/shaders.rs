@@ -1162,13 +1162,16 @@ struct ReflectionCapture {
     slot: vec4<u32>,
 };
 struct ReflectionCaptures {
-    // x: captures in use, in the order they blend.
+    // x: captures in use, in the order they blend; y: flags (REFL_ROUGHNESS_CORRECTION).
     counts: vec4<u32>,
     captures: array<ReflectionCapture, 16>,
 };
 const REFL_MAX_CAPTURES: u32 = 16u;
 const REFL_PARALLEL: f32 = 1e-6;
 const REFL_ACCUMULATED: f32 = 0.999;
+// counts.y: read captures at the roughness corrected for the distance to the box wall.
+const REFL_ROUGHNESS_CORRECTION: u32 = 1u;
+const REFL_MIN_DISTANCE: f32 = 1e-3;
 
 fn refl_capture_local(c: ReflectionCapture, p: vec3<f32>) -> vec3<f32> {
     let q = p - c.centre.xyz;
@@ -1197,24 +1200,46 @@ fn refl_exit(q: f32, v: f32, half: f32) -> f32 {
     return (select(-half, half, v > 0.0) - q) / v;
 }
 
-// From the capture's position to where the ray from p along unit d leaves its box.
-fn refl_capture_dir(c: ReflectionCapture, p: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
+// Where the ray from p along unit d leaves the box, relative to the capture's position (xyz),
+// and how far along the ray that is (w).
+fn refl_capture_hit(c: ReflectionCapture, p: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
     let l = refl_capture_local(c, p);
     let dl = vec3<f32>(dot(d, c.axis_x.xyz), dot(d, c.axis_y.xyz), dot(d, c.axis_z.xyz));
     let t = max(min(min(refl_exit(l.x, dl.x, c.axis_x.w), refl_exit(l.y, dl.y, c.axis_y.w)),
         refl_exit(l.z, dl.z, c.axis_z.w)), 0.0);
-    let out = p + d * t - c.position.xyz;
+    return vec4<f32>(p + d * t - c.position.xyz, t);
+}
+
+// From the capture's position to where the ray from p along unit d leaves its box.
+fn refl_capture_dir(c: ReflectionCapture, p: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
+    let out = refl_capture_hit(c, p, d).xyz;
     if (dot(out, out) < REFL_PARALLEL * REFL_PARALLEL) {
         return d;
     }
     return out;
 }
+
+// The mip to read a capture at for a ray from p along unit d on a surface of `roughness`
+// (LGT-28): with the block's REFL_ROUGHNESS_CORRECTION flag (`flags`, its counts.y), the
+// roughness times the square root of the ratio of the point's distance to where the ray leaves
+// the box to the capture's (GGX's alpha scales with the distance its lobe covers), clamped to
+// 1; without, the roughness. crate::captures::GpuCapture::lookup is the CPU twin.
+fn refl_capture_lod(c: ReflectionCapture, p: vec3<f32>, d: vec3<f32>, roughness: f32, flags: u32) -> f32 {
+    let r = clamp(roughness, 0.0, 1.0);
+    if ((flags & REFL_ROUGHNESS_CORRECTION) == 0u || r <= 0.0) {
+        return r * c.position.w;
+    }
+    let hit = refl_capture_hit(c, p, d);
+    let ratio = max(hit.w, 0.0) / max(length(hit.xyz), REFL_MIN_DISTANCE);
+    return min(r * sqrt(ratio), 1.0) * c.position.w;
+}
 "#
     };
 }
 
-/// Reflection captures (LGT-17): the `ReflectionCaptures` block and `refl_capture_weight` and
-/// `refl_capture_dir`. Part of [`FORWARD_LIGHT_WGSL`]; lighting's passes include it on its own.
+/// Reflection captures (LGT-17): the `ReflectionCaptures` block and `refl_capture_weight`,
+/// `refl_capture_dir` and `refl_capture_lod` (LGT-28's roughness correction). Part of
+/// [`FORWARD_LIGHT_WGSL`]; lighting's passes include it on its own.
 pub const CAPTURE_WGSL: &str = capture_wgsl!();
 
 /// Forward lighting (REND-07 v1, LGT-14 v2), after [`VIEW_WGSL`]: the frame's
@@ -1748,7 +1773,7 @@ fn fwd_specular_radiance(p: vec3<f32>, d: vec3<f32>, roughness: f32, sh: array<v
         let c = fwd_captures.captures[i];
         let w = refl_capture_weight(c, p);
         if (w > 0.0) {
-            let lod = clamp(roughness, 0.0, 1.0) * c.position.w;
+            let lod = refl_capture_lod(c, p, d, roughness, fwd_captures.counts.y);
             let s = textureSampleLevel(fwd_capture_cubes, fwd_capture_sampler, refl_capture_dir(c, p, d), i32(c.slot.x), lod).rgb;
             let share = (1.0 - acc) * w;
             color = color + s * share;
