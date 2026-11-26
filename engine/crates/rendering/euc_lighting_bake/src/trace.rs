@@ -239,6 +239,141 @@ impl Bvh {
     }
 }
 
+impl Bvh {
+    /// The nearest triangle to `p` closer than `sqrt(max_d2)`: `(squared distance, triangle)`.
+    /// Children are walked nearer box first; ties keep the lower triangle index, so the answer
+    /// never depends on the walk (LGT-08).
+    pub(crate) fn closest(&self, triangles: &[[V3; 3]], p: V3, max_d2: f32) -> Option<(f32, u32)> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let mut best: Option<(f32, u32)> = None;
+        let bound = |best: &Option<(f32, u32)>| best.map_or(max_d2, |b| b.0);
+        let mut stack = [0u32; STACK];
+        let mut top = 1;
+        while top > 0 {
+            top -= 1;
+            let at = stack[top];
+            let node = self.nodes[at as usize];
+            if box_d2(&node, p) > bound(&best) {
+                continue;
+            }
+            if node.count > 0 {
+                for i in node.next..node.next + node.count {
+                    let t = self.order[i as usize];
+                    let d2 = point_triangle_d2(p, &triangles[t as usize]);
+                    let better = match best {
+                        None => d2 <= max_d2,
+                        Some((b, bt)) => d2 < b || (d2 == b && t < bt),
+                    };
+                    if better {
+                        best = Some((d2, t));
+                    }
+                }
+            } else {
+                let (left, right) = (at + 1, node.next);
+                let (dl, dr) = (
+                    box_d2(&self.nodes[left as usize], p),
+                    box_d2(&self.nodes[right as usize], p),
+                );
+                // The nearer child is popped first.
+                let (first, second) = if dr < dl {
+                    (right, left)
+                } else {
+                    (left, right)
+                };
+                stack[top] = second;
+                stack[top + 1] = first;
+                top += 2;
+            }
+        }
+        best
+    }
+}
+
+/// The squared distance from `p` to a node's box, 0 inside it.
+fn box_d2(node: &Node, p: V3) -> f32 {
+    let mut d2 = 0.0f32;
+    for (k, v) in p.iter().enumerate() {
+        let d = (node.min[k] - v).max(v - node.max[k]).max(0.0);
+        d2 += d * d;
+    }
+    d2
+}
+
+/// The point of a triangle nearest `p` (Ericson, "Real-Time Collision Detection", 5.1.5), by
+/// the Voronoi region of `p`; a degenerate triangle falls to its nearest edge or corner.
+pub(crate) fn closest_on_triangle(p: V3, tri: &[V3; 3]) -> V3 {
+    let [a, b, c] = *tri;
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 && d1 - d3 > 0.0 {
+        return add(a, scale(ab, d1 / (d1 - d3)));
+    }
+    let cp = sub(p, c);
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 && d2 - d6 > 0.0 {
+        return add(a, scale(ac, d2 / (d2 - d6)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 && (d4 - d3) + (d5 - d6) > 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return add(b, scale(sub(c, b), w));
+    }
+    let sum = va + vb + vc;
+    if sum > 0.0 {
+        let v = vb / sum;
+        let w = vc / sum;
+        return add(a, add(scale(ab, v), scale(ac, w)));
+    }
+    // Degenerate: the nearest of the three edges.
+    let mut best = a;
+    let mut best_d2 = f32::MAX;
+    for (s, e) in [(a, b), (b, c), (c, a)] {
+        let q = closest_on_segment(p, s, e);
+        let d = sub(p, q);
+        if dot(d, d) < best_d2 {
+            best_d2 = dot(d, d);
+            best = q;
+        }
+    }
+    best
+}
+
+fn closest_on_segment(p: V3, a: V3, b: V3) -> V3 {
+    let ab = sub(b, a);
+    let len2 = dot(ab, ab);
+    if len2 <= 0.0 {
+        return a;
+    }
+    let t = (dot(sub(p, a), ab) / len2).clamp(0.0, 1.0);
+    add(a, scale(ab, t))
+}
+
+/// The squared distance from `p` to a triangle.
+pub(crate) fn point_triangle_d2(p: V3, tri: &[V3; 3]) -> f32 {
+    let d = sub(p, closest_on_triangle(p, tri));
+    dot(d, d)
+}
+
 fn slab(node: &Node, origin: V3, inv: V3, t_max: f32) -> bool {
     let (mut near, mut far) = (0.0f32, t_max);
     for k in 0..3 {
