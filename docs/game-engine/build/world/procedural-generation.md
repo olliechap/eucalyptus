@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes), `euc_procgen_bake` (tool side, the bake) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review), the bake with provenance and overrides (PROC-10, review), bake writers into terrain (PROC-21, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review), the bake with provenance and overrides (PROC-10, review), bake writers into terrain (PROC-21, review), source inputs, field deltas and lock regions (PROC-23, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1443,7 +1443,7 @@ is. Choices made here, for a person to confirm:
   unchanged, so `PROC_DDC_VERSION` stays 2.
 
 Still open:
-- PROC-21, PROC-22 and PROC-23 (outlines below); PROC-20 now names this crate for its edge.
+- PROC-21, PROC-22 and PROC-23 (below); PROC-20 now names this crate for its edge.
 - `procgen.explain` and `procgen.orphans` (PROC-12) can read the manifest and the report.
 - Overrides on fields, and patches made in the studio (the editor writes `OverrideSet` with
   `upsert`; the studio is another repository).
@@ -1888,7 +1888,7 @@ points: asset-database, asset-pipeline).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-10 | doing |
+| P4 | M | PROC-10 | review |
 
 **Goal.** Split from PROC-10. Three kinds of authored data reach a bake. **Source inputs**: a
 painted mask or a height stamp, saved as a `.procfield`, is read by a graph node whose
@@ -2027,6 +2027,69 @@ check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
 nothing reads a file inside a node. A bake with no sources or layers has PROC-10's key and
 bytes. A delta or region that does not fit is reported, never applied to a guess. Held values
 come back bit for bit.
+
+**Built (review).** As above. Provisional on: PROC-10 (review), whose bake step, override file
+and manifest this extends, and through it PROC-04 (review). Choices made here, for a person to
+confirm:
+- **Sources reach nodes through the context, keyed by a hashed parameter.** `GenContext` gains
+  `sources: Option<Arc<SourceInputs>>` (the rasters of a run by content path and hash) and
+  `Evaluator::with_sources`; the source nodes read only that, and refuse to run when their
+  `hash` parameter is empty or names another file. Binding (`SourceInputs::bind`) writes the
+  hash into the graph before it compiles, so the node key, everything downstream of it, the
+  proc DDC and the bake step's graph text all carry it, and a node that does not read the
+  source keeps its key (tested at both levels). A node never opens a file. The other choices
+  (a node type that holds its own store, or the bake substituting rasters into a node) would
+  have hidden the data from the key or from the Strict step's inputs.
+- **One source format: `.procfield`.** A painted mask or stamp is the bake's own field format
+  (rectangle and resolution place it in the world); the node moves it by an offset, grows it by
+  a scale and multiplies it, bilinear, exact on its own samples, `f64` and `floor` only (no
+  trig, so no rotation yet). PNG or EXR import (the spec's zoning and mask maps) is the asset
+  pipeline's, as an importer to `.procfield`. A height file may be read as a mask (held to 0 to
+  1): a height brush is a fair mask.
+- **Every file is a declared step input.** `BakeFiles` (content path or layer name to bytes) goes
+  in beside the graph; each file a bake needs is the input `file:<path>`, and only those, so a
+  file the graph does not read changes nothing. Missing or damaged files stop the bake
+  (`BakeError::Input`); a person's layer is never silently dropped.
+- **Deltas and held fields are files, not RON.** A sculpt covers thousands of samples; the
+  override file names a `.procfield` beside it (lower-case name, no folder) and the manifest
+  records each file's hash. Held elements are inline (RON, by id), like PROC-10's locks.
+- **Order and conflicts.** Generation, patches, deltas, then regions. A patch made inside a
+  region is `InsideLock` and not applied (the region holds that place); regions on one output
+  may not overlap (`OverrideSet::lock` replaces the one a new region overlaps); a generated
+  element outside a region with a held element's id is dropped and reported (`DroppedTwin`),
+  since ids must stay unique and the held one is the person's. A delta on a mask is held to
+  0 to 1 after it is added.
+- **No version bumps.** The override file is written as format 1 when it has no layers (its
+  text is PROC-10's) and format 2 when it has, so an older engine refuses it by version. The
+  manifest's `inputs`, the report's `layers_applied` and `layers` and an output's `layers` are
+  left out when empty. `BAKE_STEP_VERSION` stays 1 and `PROC_DDC_VERSION` stays 2: no existing
+  input bakes to different bytes. Checked across versions: a bake (with and without a patch)
+  cooked by main's code into a cache was a cache hit with the same bytes on this branch. One
+  existing test changed for that reason: `a_bad_override_file_is_refused` now uses format 3 as
+  the "newer" file, since 2 is now read.
+- The tiling test over every built-in node skips the two source nodes (it runs without
+  sources); `a_source_is_the_same_for_any_tiling` holds them to it instead.
+
+Still open:
+- A delta on a height field changes the baked field, not what the graph made from it: placements
+  on the ground (`scatter.place@1`) and masks from height are made before the delta is added. A
+  sculpt that should move what stands on it needs the delta inside the graph (a source node of
+  the delta, blended in) or a second stage; the spec's stack of graphs (each stage reading the
+  previous one's baked outputs) is the intended way.
+- Rotated stamps (needs deterministic trig from `euc_math`), PNG and EXR masks (an importer), and
+  sources of other kinds (point sets, splines: sketch splines are `points.anchors@1` for now).
+- Making deltas and regions in the studio (`OverrideSet::set_delta`, `lock`,
+  `LockRegion::of_set`, `of_field`, `BakedField::crop` are its helpers; the studio is another
+  repository), and `procgen.orphans` (PROC-12) listing layer issues beside patch issues.
+- PROC-22 records `BakeResult::provenance` in the asset database; the manifest's `inputs` are
+  what it can name as the bake's sources.
+- Person check: the formats: override file format 2 (`deltas`, `locks`), the manifest's `inputs`,
+  the report's `layers`, and the source nodes' parameters (`source.height@1`, `source.mask@1`);
+  changing any of them changes baked bytes or keys.
+- Person check: `GenContext` gains a public field (`sources`), which a plugin that builds a
+  context by hand (tests) must now set.
+- Person check: `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did
+  not connect, so the task board was not updated.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Overrides and
 stable IDs; Pipeline: authored intent).
