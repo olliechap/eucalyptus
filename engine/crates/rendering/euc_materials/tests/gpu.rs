@@ -1471,3 +1471,119 @@ fn every_node_kind_compiles_in_the_resolve_variant() {
     drop(rt);
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
+
+/// RHI-25: the device's pipelines and the runtime's held pipelines after `settle`.
+fn pipeline_counts(r: &Renderer, runtime: &SharedRuntime) -> (u32, u32) {
+    (
+        r.device().memory_report().pipelines,
+        runtime.lock().unwrap().counters().pso_live,
+    )
+}
+
+/// RHI-25: 100 hot reloads of a WGSL include each swap in a new pipeline; the superseded ones
+/// are released, so the device's pipeline count stays flat, nothing logs an error, and the
+/// last edit draws.
+#[test]
+fn hot_reload_releases_superseded_pipelines() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Albedo);
+    let tint = |blue: u32| {
+        format!(
+            "fn tint() -> vec3<f32> {{\n    return vec3<f32>(0.1, 0.1, {:.3});\n}}\n",
+            0.3 + blue as f32 * 0.005
+        )
+    };
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.set_include("tint", tint(0)).unwrap();
+        let mut graph = MaterialGraph::new(MaterialDomain::Surface);
+        let call = graph.add(NodeOp::Custom {
+            include: "tint".into(),
+            function: "tint".into(),
+            inputs: vec![],
+            output: ValueType::Vec3,
+        });
+        graph.connect_output(call, "out", "base_color");
+        rt.add_material(Material::new("hot", graph)).unwrap();
+        rt.add_instance(r.scene_mut(), MaterialInstance::new("hot.a", "hot"))
+            .unwrap()
+    };
+    cube(&mut r, id);
+    settle(&mut r, &runtime);
+    let mut warm = None;
+    for edit in 1..=100u32 {
+        runtime
+            .lock()
+            .unwrap()
+            .set_include("tint", tint(edit))
+            .unwrap();
+        settle(&mut r, &runtime);
+        frame(&mut r);
+        if edit == 10 {
+            warm = Some(pipeline_counts(&r, &runtime));
+        }
+    }
+    assert_eq!(Some(pipeline_counts(&r, &runtime)), warm);
+    let counters = runtime.lock().unwrap().counters();
+    assert_eq!(counters.swaps, 101);
+    assert!(counters.pso_released >= 100, "{counters:?}");
+    let drawn = centre(&mut r);
+    assert!(
+        close(drawn, [srgb(0.1), srgb(0.1), srgb(0.8)], 3),
+        "{drawn:?}"
+    );
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+/// RHI-25: material changes (a new graph each time, then the material's instance moved to
+/// another material and back) release what they supersede; the device's pipeline count
+/// returns to where it was.
+#[test]
+fn material_changes_release_superseded_pipelines() {
+    let Some((mut r, runtime)) = setup(settings()) else {
+        return;
+    };
+    r.set_debug_view(DebugView::Albedo);
+    let id = {
+        let mut rt = runtime.lock().unwrap();
+        rt.add_material(Material::new("paint", colour_graph([0.8, 0.1, 0.1])))
+            .unwrap();
+        rt.add_instance(r.scene_mut(), MaterialInstance::new("paint.a", "paint"))
+            .unwrap()
+    };
+    cube(&mut r, id);
+    settle(&mut r, &runtime);
+    frame(&mut r);
+    let start = pipeline_counts(&r, &runtime);
+    for step in 1..=30u32 {
+        let green = step as f32 / 40.0;
+        runtime
+            .lock()
+            .unwrap()
+            .update_material(Material::new("paint", colour_graph([0.1, green, 0.8])))
+            .unwrap();
+        settle(&mut r, &runtime);
+        frame(&mut r);
+        assert_eq!(pipeline_counts(&r, &runtime), start, "after change {step}");
+    }
+    let drawn = centre(&mut r);
+    assert!(
+        close(drawn, [srgb(0.1), srgb(0.75), srgb(0.8)], 3),
+        "{drawn:?}"
+    );
+    // Back to an earlier graph: its pipelines were freed, so it compiles again and the count
+    // is unchanged.
+    runtime
+        .lock()
+        .unwrap()
+        .update_material(Material::new("paint", colour_graph([0.8, 0.1, 0.1])))
+        .unwrap();
+    settle(&mut r, &runtime);
+    frame(&mut r);
+    assert_eq!(pipeline_counts(&r, &runtime), start);
+    let counters = runtime.lock().unwrap().counters();
+    assert!(counters.pso_released >= 31, "{counters:?}");
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}

@@ -24,7 +24,7 @@
 //! their caller with a registered [`ParticleVertexStage`], through
 //! [`MaterialRuntime::particle_draw`].
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -120,6 +120,11 @@ pub struct MaterialCounters {
     /// Pipelines the runtime asked for that the device had not compiled or started: none
     /// after a warm-up that covered every material drawn ([`PrewarmGate`]).
     pub pso_compiles: u64,
+    /// Pipelines the runtime holds: its modules' and its stages' standard ones.
+    pub pso_live: u32,
+    /// Pipelines given back to the RHI cache because no module or instance used them any more,
+    /// after a hot reload or a material change (RHI-25).
+    pub pso_released: u64,
     pub swaps: u64,
     pub compile_errors: u64,
     pub param_bytes: u64,
@@ -224,17 +229,63 @@ impl BytecodeSource for ShaderStore {
     }
 }
 
-/// The material PSO cache: [`PsoKey`] to RHI pipeline, over the RHI pipeline cache.
+/// The material PSO cache: [`PsoKey`] to RHI pipeline, over the RHI pipeline cache. It holds
+/// one RHI hold per pipeline. A module's pipelines are let go by [`MaterialRuntime`]'s sweep
+/// once nothing uses them (RHI-25); a stage's standard pipelines are pinned and kept.
 #[derive(Default)]
 struct PsoCache {
-    handles: HashMap<PsoKey, PipelineHandle>,
+    /// Each pipeline, and whether it is pinned.
+    handles: HashMap<PsoKey, (PipelineHandle, bool)>,
     hits: u64,
     misses: u64,
     /// Misses the RHI cache did not have either, so they compiled here.
     compiles: u64,
+    /// Pipelines given back to the RHI cache.
+    released: u64,
+    /// Bumped by anything that may leave a pipeline unused: a miss, a swap, a dropped module,
+    /// a rebound instance. The sweep runs when it moved.
+    epoch: u64,
+    swept: u64,
 }
 
 impl PsoCache {
+    /// Something may have left a pipeline unused: sweep at the next frame boundary.
+    fn touch(&mut self) {
+        self.epoch += 1;
+    }
+
+    /// As [`Self::get`], and the pipeline is never swept.
+    fn get_pinned(
+        &mut self,
+        device: &Device,
+        store: &ShaderStore,
+        record: &PsoRecord,
+        blocking: bool,
+    ) -> Result<PipelineHandle, MaterialError> {
+        let handle = self.get(device, store, record, blocking)?;
+        if let Some(entry) = self.handles.get_mut(&PsoKey(record.id()?)) {
+            entry.1 = true;
+        }
+        Ok(handle)
+    }
+
+    /// Gives back to the RHI cache every unpinned pipeline `keep` lacks. Returns how many.
+    fn sweep(&mut self, device: &Device, keep: &HashSet<PipelineHandle>) -> usize {
+        self.swept = self.epoch;
+        let cache = device.pipeline_cache();
+        let before = self.handles.len();
+        self.handles.retain(|_, (handle, pinned)| {
+            let kept = *pinned || keep.contains(handle);
+            if !kept {
+                cache.release(*handle);
+            }
+            kept
+        });
+        let released = before - self.handles.len();
+        self.released += released as u64;
+        released
+    }
+
     fn get(
         &mut self,
         device: &Device,
@@ -243,10 +294,11 @@ impl PsoCache {
         blocking: bool,
     ) -> Result<PipelineHandle, MaterialError> {
         let key = PsoKey(record.id()?);
-        if let Some(handle) = self.handles.get(&key) {
+        if let Some((handle, _)) = self.handles.get(&key) {
             self.hits += 1;
             return Ok(*handle);
         }
+        self.touch();
         self.misses += 1;
         let desc = record.desc(device)?;
         let cache = device.pipeline_cache();
@@ -259,7 +311,7 @@ impl PsoCache {
         if cache.stats().misses != before {
             self.compiles += 1;
         }
-        self.handles.insert(key, handle);
+        self.handles.insert(key, (handle, false));
         Ok(handle)
     }
 }
@@ -1028,6 +1080,7 @@ impl MaterialRuntime {
         if !entry.material.graph.domain.is_drawn() {
             // No pass draws it now: drop its modules and unbind its instances.
             entry.slots.clear();
+            self.pso.touch();
             let mut released = Vec::new();
             for instance in self.instances.values_mut().filter(|i| i.material == name) {
                 if let Some(bound) = instance.bound.take() {
@@ -1069,6 +1122,7 @@ impl MaterialRuntime {
                 .and_then(|m| m.slots.get_mut(&switches))
             {
                 slot.pending = Some(module);
+                self.pso.touch();
             }
         }
         Ok(())
@@ -1377,6 +1431,7 @@ impl MaterialRuntime {
                         diagnostic.message = message;
                     }
                     module.resolve = Some(ResolvePart::Failed(vec![diagnostic]));
+                    self.pso.touch();
                 }
             }
         }
@@ -1593,6 +1648,7 @@ impl MaterialRuntime {
                     by: "an instance in the scene".into(),
                 })?;
         }
+        self.pso.touch();
         if let Some(bound) = self.instances.remove(name).and_then(|entry| entry.bound) {
             // This frame's draws must not name the freed bind group.
             self.frame_draws
@@ -1637,6 +1693,7 @@ impl MaterialRuntime {
             });
         }
         self.materials.remove(name);
+        self.pso.touch();
         Ok(())
     }
 
@@ -2027,7 +2084,43 @@ impl MaterialRuntime {
         self.settle_pending();
         self.shading_models.publish(scene);
         self.update_instances(scene, true)?;
-        self.update_decals(scene.origin())
+        self.update_decals(scene.origin())?;
+        if self.pso.epoch != self.pso.swept {
+            self.sweep_pipelines();
+        }
+        Ok(())
+    }
+
+    /// Gives back every module pipeline that no module (active, pending or its resolve part)
+    /// and no bound instance uses any more, so hot reload and material changes do not grow the
+    /// device's pipeline cache (RHI-25). This frame's draws were built from those, so nothing
+    /// recorded after this frame boundary binds a released pipeline, and the RHI keeps each
+    /// one until the frames that bound it have completed. Runs only after something changed:
+    /// a steady frame does not allocate for it.
+    fn sweep_pipelines(&mut self) -> usize {
+        let mut keep: HashSet<PipelineHandle> = HashSet::new();
+        for slot in self.materials.values().flat_map(|m| m.slots.values()) {
+            for module in slot.active.iter().chain(slot.pending.iter()) {
+                keep.extend(module.all_pipes());
+                if let Some(ResolvePart::Built { pipeline, .. }) = &module.resolve {
+                    keep.insert(*pipeline);
+                }
+            }
+        }
+        for bound in self.instances.values().filter_map(|i| i.bound.as_ref()) {
+            keep.extend(bound.pipes.iter().flatten());
+            keep.extend(bound.back.iter().flatten());
+            keep.extend(bound.shadow.iter().flatten());
+        }
+        keep.extend(self.frame_decals.iter().map(|run| run.pipeline));
+        keep.extend(self.decal_targets.values().filter_map(|t| match t {
+            DecalTarget::Ready { pipeline, .. } => Some(*pipeline),
+            _ => None,
+        }));
+        for stage in &self.stages {
+            keep.extend(stage.fallbacks());
+        }
+        self.pso.sweep(&self.device, &keep)
     }
 
     /// The draws [`Self::begin_frame`] chose for this frame.
@@ -2224,7 +2317,9 @@ impl MaterialRuntime {
         // for a stage with volume entries; all blocking.
         let mut pipelines = Vec::with_capacity(4);
         for record in fallback_records(&base, &stage, &self.layouts) {
-            let pipeline = self.pso.get(&self.device, &self.store, &record, true)?;
+            let pipeline = self
+                .pso
+                .get_pinned(&self.device, &self.store, &record, true)?;
             let cache = self.device.pipeline_cache();
             if cache.status(pipeline) == PipelineStatus::Failed {
                 let message = cache
@@ -2477,7 +2572,9 @@ impl MaterialRuntime {
         let compiled = Arc::new(volume::stage_compiled(&base, &stage));
         self.store.add(&compiled);
         let record = volume_standard_record(&base, &stage, &self.layouts);
-        let pipeline = self.pso.get(&self.device, &self.store, &record, true)?;
+        let pipeline = self
+            .pso
+            .get_pinned(&self.device, &self.store, &record, true)?;
         let cache = self.device.pipeline_cache();
         if cache.status(pipeline) == PipelineStatus::Failed {
             let message = cache
@@ -2747,7 +2844,9 @@ impl MaterialRuntime {
         let compiled = Arc::new(terrain::stage_compiled(&base, &stage));
         self.store.add(&compiled);
         let record = terrain_standard_record(&base, &stage, &self.layouts);
-        let pipeline = self.pso.get(&self.device, &self.store, &record, true)?;
+        let pipeline = self
+            .pso
+            .get_pinned(&self.device, &self.store, &record, true)?;
         let cache = self.device.pipeline_cache();
         if cache.status(pipeline) == PipelineStatus::Failed {
             let message = cache
@@ -2944,7 +3043,9 @@ impl MaterialRuntime {
         let records = foliage_standard_records(&base, &stage, &self.layouts);
         let mut pipes = Vec::with_capacity(2);
         for record in &records {
-            let pipeline = self.pso.get(&self.device, &self.store, record, true)?;
+            let pipeline = self
+                .pso
+                .get_pinned(&self.device, &self.store, record, true)?;
             let cache = self.device.pipeline_cache();
             if cache.status(pipeline) == PipelineStatus::Failed {
                 let message = cache
@@ -3187,6 +3288,7 @@ impl MaterialRuntime {
             let Some(slot) = material.slots.get_mut(&switches) else {
                 continue;
             };
+            self.pso.touch();
             match failure {
                 None => {
                     slot.active = slot.pending.take();
@@ -3624,6 +3726,8 @@ impl MaterialRuntime {
         compiled: &CompiledGraph,
         pipes: Option<BinPipelines>,
     ) -> Result<(), MaterialError> {
+        // The instance's old pipelines may now be unused.
+        self.pso.touch();
         let values = self.instances[name].values.clone();
         let flags = self.header_flags(&self.instances[name].material);
         let bytes = self.block_bytes(id, bin, flags, compiled, &values);
@@ -3869,6 +3973,8 @@ impl MaterialRuntime {
             pso_hits: self.pso.hits,
             pso_misses: self.pso.misses,
             pso_compiles: self.pso.compiles,
+            pso_live: self.pso.handles.len() as u32,
+            pso_released: self.pso.released,
             swaps: self.swaps,
             compile_errors: self.compile_errors,
             param_bytes: self.blocks.used,

@@ -207,8 +207,12 @@ impl Timeline {
             .unwrap_or_default()
     }
 
-    /// Keeps a submitted list's scratch for the next encoder.
-    pub(crate) fn return_scratch(&self, mut scratch: EncoderScratch) {
+    /// Keeps a list's scratch for the next encoder, once the pipelines it bound are settled
+    /// against `serial`, its submit (0 when nothing was submitted; RHI-25).
+    pub(crate) fn return_scratch(&self, mut scratch: EncoderScratch, serial: u64) {
+        scratch
+            .pipelines
+            .settle(crate::pipeline::ListEnd::Submitted(serial));
         scratch.reset();
         if let Ok(mut spare) = self.scratch.lock()
             && spare.len() < SPARE_SCRATCH
@@ -586,7 +590,7 @@ impl Queue {
             .submit_marked(buffers, scratches.iter().flat_map(EncoderScratch::marks));
         drop(reading);
         for scratch in scratches {
-            self.timeline.return_scratch(scratch);
+            self.timeline.return_scratch(scratch, serial);
         }
         for (fence, value) in signals {
             if let Err(error) = fence.signal(*value, serial) {
@@ -607,7 +611,10 @@ mod tests {
     fn mark(name: &str, pipelines: &[u32]) -> PassMark {
         PassMark {
             name: name.into(),
-            pipelines: pipelines.iter().map(|&p| PipelineHandle(p)).collect(),
+            pipelines: pipelines
+                .iter()
+                .map(|&p| PipelineHandle(u64::from(p)))
+                .collect(),
             dropped: pipelines.len() as u32 / 2,
         }
     }

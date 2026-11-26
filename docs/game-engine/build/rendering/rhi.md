@@ -1043,9 +1043,9 @@ No other crate's test newly logs `InvalidHandle` (`xtask ci`). Provisional on: R
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | RHI-05 | todo |
+| P4 | M | RHI-05 | review |
 
-**Scope.** Pipelines stay in `PipelineCache` for the device's lifetime, so hot reload
+**Scope (outline).** Pipelines stay in `PipelineCache` for the device's lifetime, so hot reload
 ([materials-shaders](../../modules/rendering/materials-shaders.md), Hot reload) and long sessions
 grow it without bound. Add a release path that the cache owns, not its callers: either a
 superseded pipeline released once the frames that used it complete (deferred like every destroy),
@@ -1053,6 +1053,171 @@ or eviction of entries unused for a number of frames. Binding a released handle 
 error, never a panic, and the on-disk key index is unaffected. Bind group layouts stay interned
 (bounded by distinct descriptions) unless the soak shows growth. Tests: 100 hot-reload swaps leave
 `memory_report().pipelines` flat; binding a released handle logs one error.
+
+**Goal.** A pipeline nobody uses any more is freed, so 100 hot-reload swaps or material changes
+leave the device's pipeline count and shader modules flat, and nothing a recorded or in-flight
+command uses is ever freed. Binding a released pipeline is one `InvalidHandle` error and skips the
+draws, in every build.
+
+**Read first.** Module spec: Pipelines and the pipeline cache, Resource model (deferred
+destruction), Testing (the soak row), Implementation status (RHI-05, RHI-24, MAT-15, RHI-32).
+`src/pipeline.rs` (`PipelineCache`, `Entry`, `lookup_or_insert`, `compile`, `save`),
+`src/command.rs` (`set_pipeline`, `EncoderScratch`, `CommandList::into_wgpu`), `src/queue.rs`
+(`Queue::submit`, `Timeline::return_scratch`), `src/device.rs` (`collect_garbage`, `retire`,
+`memory_report`). [materials-shaders](../../modules/rendering/materials-shaders.md) Hot reload, and
+`euc_materials/src/runtime.rs` (`PsoCache`, `Module`, `Slot`, `settle_pending`, `recompile`,
+`begin_frame`, `Bound`). RHI-24's decision above (pipelines had no destroy call), RHI-32's Built
+paragraph (no allocation while recording), MAT-15 (the compile thread).
+
+**Decision: holds, not idle eviction.** The outline offered eviction of pipelines unused for N
+frames. That would free pipelines a caller still means to use (a fallback, a menu's pipeline, a
+prewarmed one): binding them later would either be an error for a correct program or recompile
+and show fallback visuals, the hitch RHI-D6 exists to prevent. Instead each `get_or_create*` takes
+a hold and `PipelineCache::release` gives one back. The cache owns everything after that: it is
+content-keyed and shared, so a pipeline two callers asked for lives until both release it; it
+defers the free to fence completion; it checks generations; it frees the shader modules with
+their last pipeline. A caller that never releases (the renderer's, iso's, UI's fixed pipelines)
+behaves exactly as before. What supersedes a pipeline is known only to the code that asked for it,
+so that code says so: in-tree, the materials runtime, the only source of hot reload and material
+changes.
+
+**Change.**
+- `src/pipeline.rs`:
+  - `PipelineHandle` becomes a slot index plus generation (`u64`), so a freed slot can be reused
+    and an old handle never reaches the new pipeline.
+  - `Entry` gains `generation`, `vacant`, `holds`, `recorded` (unsubmitted lists that bound it),
+    `last_list`, `last_serial` (newest submit that bound it), `listed` and the content hashes of its
+    shaders. Freed slots go on a free list.
+  - `get_or_create`, `get_or_create_blocking` and `prewarm` take one hold each, hit or miss.
+    `release(handle)` gives one back; at zero the handle goes on the released list. A stale
+    handle, or one with no holds, logs one `InvalidHandle`.
+  - A released pipeline reads `Failed` from `status`, `"pipeline released"` from `error`, and
+    `compiled` refuses it. `key` and `label` answer until it is freed, so a device-lost report
+    still names it. Asking for the same description before it is freed takes it back (a hit, no
+    compile).
+  - `collect(completed)` frees a released pipeline when `holds == 0`, `recorded == 0` and
+    `last_serial <= completed`. It removes the key from `by_key`, drops the compiled pipeline and
+    vacates the slot. It drops a reference on each shader module and frees a module at zero. A
+    ready pipeline's key goes into the on-disk index's known set, so the `.mpso` index is what it
+    would have been without the release.
+  - A compile that finishes after its pipeline was freed finds the generation changed and drops
+    its result.
+  - `PipelineUses` (in the encoder's scratch): the pipelines one list bound, noted at most about
+    once per list under the entry lock `set_pipeline` already takes. It is settled by the submit
+    (`last_serial = serial`), by a drop (no serial), or by `into_wgpu` (the next serial, documented).
+    It holds a `Weak` to the cache, so the timeline's scratch pool makes no cycle and MAT-15's
+    join on the last handle still holds.
+  - `PipelineCacheStats` gains `released`, `freed` and `shader_modules`. `entries` counts live
+    slots, so `memory_report().pipelines` falls when pipelines are freed.
+- `src/command.rs`: `set_pipeline` notes uses and reports a released handle as `InvalidHandle`
+  (`"set_pipeline on released pipeline …"`). `EncoderScratch` carries the `PipelineUses`, begun
+  by each encoder.
+- `src/queue.rs`, `src/device.rs`, `src/pass_timer.rs`: `return_scratch` takes the submit's serial
+  and settles the uses. `collect_garbage` also runs the pipeline cache's collect and counts what
+  it frees.
+- `euc_materials/src/runtime.rs`: `PsoCache` keeps a pinned flag per pipeline (a stage's standard
+  pipelines are pinned) and an epoch bumped by anything that may leave a pipeline unused: a miss,
+  a swap or failed pending module, a dropped module, a rebound or removed instance, a resolve
+  part replaced, a removed material. At the end of `begin_frame`, when the epoch moved, the sweep
+  marks every pipeline a module (active, pending or its resolve part), a bound instance, this
+  frame's decals or a stage uses, and releases the unpinned rest. `MaterialCounters` gains
+  `pso_live` and `pso_released`.
+
+**API.** `PipelineCache::release(&self, PipelineHandle)`; `PipelineCacheStats::{released, freed,
+shader_modules}`; `MaterialCounters::{pso_live, pso_released}`. `PipelineHandle`'s field is
+crate-private, so its widening changes no caller.
+
+**Steps.**
+1. Generational handles and the free list.
+2. Holds, `release`, the released list and what a released handle answers.
+3. `PipelineUses`: noting binds, settling at submit, drop and `into_wgpu`.
+4. `collect`, with shader module counts and the key index.
+5. The materials sweep.
+6. Tests, mutations, the allocation bench, docs.
+
+**Tests.**
+- `tests/cts/release.rs`: `hot_reload_swaps_leave_pipelines_flat` (100 swaps, each dispatched and
+  the old one released while its frame may be on the GPU: pipelines and shader modules flat after
+  a warm-up, 100 freed, the last one wrote); `binding_a_released_handle_logs_one_error_and_skips_the_dispatch`
+  (also after the slot is reused); `a_recorded_list_keeps_its_pipeline_until_its_submit_completes`;
+  `an_open_encoder_keeps_its_pipeline`; `a_dropped_list_gives_its_pipelines_back`;
+  `holds_are_counted`; `asking_again_takes_a_released_pipeline_back`;
+  `releasing_a_stale_handle_logs_one_error`; `shared_shader_modules_outlive_one_pipeline`;
+  `a_pipeline_released_while_compiling_is_dropped_quietly`.
+- `src/pipeline.rs` unit tests, with serials set by hand: `released_pipelines_wait_for_their_last_submit`
+  (two lists, freed only at the later list's serial, then a reused slot with a new generation)
+  and `dropped_uses_free_without_a_serial`.
+- `euc_materials/tests/gpu.rs`: `hot_reload_releases_superseded_pipelines` (100 WGSL include
+  edits, pipeline count flat after 10, the last edit draws, no validation error) and
+  `material_changes_release_superseded_pipelines` (30 graph changes and one back to the first,
+  count equal to the start after each).
+
+**Settings.** None. The release is driven by callers and fences, not by a frame count.
+
+**Done when.**
+- `cargo test -p euc_rhi -p euc_materials`; `bench_frame_steady_state` within its limits;
+  `cargo run -p xtask -- ci`.
+- Mutations: the sweep never running, `collect` ignoring unsubmitted lists, `collect` ignoring
+  the serial, and binding ignoring the release each fail a named test.
+- Module spec Implementation status, this Built paragraph, `progress.md`'s RHI row and section.
+
+**Review.**
+- Protected area (`engine/crates/*/euc_rhi*/**`): the architect signs off before merge.
+- Recording takes no new lock and allocates nothing in a steady frame: the note reuses the
+  scratch's memory.
+- No pipeline is freed while `recorded > 0` or before its last submit completes.
+
+**Built (review).** Built as above. `PipelineCache` counts holds. `get_or_create`,
+`get_or_create_blocking` and `prewarm` take one each. `release` gives one back and, at zero,
+releases the pipeline. Binding it is one `InvalidHandle` and skips the draws, its status reads
+`Failed`, and asking for the same description takes it back until it is freed.
+`Device::collect_garbage` (run by `end_frame` and `wait_idle`) frees a released pipeline only
+when no unsubmitted command list has bound it and the newest submit that did has completed. Each
+list notes the pipelines it binds under the lock `set_pipeline` already took, and the note is
+settled at submit with the serial, at drop with none, or at `into_wgpu` with the next one.
+Handles carry a generation, so a reused slot never answers to an old handle. Shader modules are
+counted and freed with their last pipeline. The `.mpso` key index keeps a freed pipeline's key.
+The materials runtime releases a module's pipelines once no module, bound instance, decal or stage
+uses them, swept at the frame boundary only after something changed. A stage's standard pipelines
+are pinned. `PipelineCacheStats` reports `released`, `freed` and `shader_modules`;
+`MaterialCounters` reports `pso_live` and `pso_released`. The tests are listed above. The four
+mutations each fail: the sweep off fails both materials tests; ignoring unsubmitted lists fails
+two CTS tests; ignoring the serial fails the unit test; binding a released handle fails the
+binding test. `bench_frame_steady_state` is unchanged: 33 allocations recording, 445 to 455 a
+frame. `record_alloc` passes. No shader or PSO changes: pipeline keys and descriptions are the
+same. Provisional on: RHI-05 (done), RHI-32 (review), MAT-15 (done).
+
+Choices:
+- Holds, not idle eviction (the Decision above). Eviction would break correct callers that keep a
+  pipeline for later, or recompile and show fallback visuals.
+- The uses are tracked per list rather than freeing on `submitted()` as buffers do. A list
+  recorded before a release but submitted after it is the case "never free what a recorded
+  command uses" names. Tracking costs a compare per bind and a push the first time a list binds a
+  pipeline, into memory the scratch reuses.
+- The materials runtime marks and sweeps rather than counting acquisitions. Modules are taken
+  apart, extended and put back in many places, and instances keep drawing with an old module's
+  pipelines until the new one is bound. A full mark over modules and bound instances cannot
+  release something still drawn. Missing an epoch bump only delays a release.
+- A released pipeline stays reachable by its description until it is freed, so an edit undone
+  within a frame or two costs no compile.
+
+Still open:
+- `ShaderStore` (materials' WGSL by content hash) and an `euc_rhi::ShaderLibrary` keep every WGSL
+  text they were given. That is CPU memory a long hot-reload session grows by about one shader
+  source per edit. Pruning it is not in this WP.
+- The `.mpso` key index never forgets a key (as before this WP). A long editing session adds one
+  key per edit to the file.
+- A caller that hands a list to `wgpu` through `into_wgpu` and submits it later than the next
+  submit relies on `wgpu`'s own reference to the pipeline. Native backends have no `into_wgpu`.
+- Bind group layouts stay interned. Hot reload of a material whose layout description changes
+  each time would grow them; none of the tests do.
+
+Person check:
+- The architect signs off on `euc_rhi` (protected) and on `PipelineHandle` carrying a generation.
+- The holds design (callers release) replacing the outline's "release path the cache owns" wording.
+- The materials sweep releasing pipelines at the frame boundary. A `ParticleDraw`, `UiMaterialDraw`
+  or other per-frame draw kept past the next `begin_frame` was already invalid for its bind group.
+  Its pipeline may now be released too, which logs one `InvalidHandle`.
 
 **Spec.** Pipelines and the pipeline cache; Testing, the soak row.
 
