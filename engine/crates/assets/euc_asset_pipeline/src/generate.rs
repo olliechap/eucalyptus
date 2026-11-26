@@ -12,7 +12,7 @@
 //! [`Cooker::generate_sources`]: crate::Cooker::generate_sources
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use euc_asset_db::{
@@ -311,6 +311,7 @@ mod tests {
     use super::*;
     use crate::{Cooker, PipelineSettings};
     use euc_asset_db::{AssetId, DbSettings, UserId};
+    use std::path::PathBuf;
     use std::sync::Mutex;
 
     struct Project(PathBuf);

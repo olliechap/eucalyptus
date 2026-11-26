@@ -70,8 +70,8 @@ pub use fbx_import::{
     WORKER_PROGRAM,
 };
 #[cfg(feature = "mesh")]
-pub use generate::{GenerateCtx, GenerateReport, GeneratedFile, GeneratedSource, SourceGenerator};
 pub use gltf_import::{encode_base64, import_gltf_scene, import_gltf_scene_within, make_glb};
+pub use generate::{GenerateCtx, GenerateReport, GeneratedFile, GeneratedSource, SourceGenerator};
 pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
 pub use image_import::{
     decode_data_texture, decode_jpeg_texture, decode_ktx2, decode_pixel_texture, decode_texture,
