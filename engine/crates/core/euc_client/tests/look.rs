@@ -6,7 +6,7 @@
 
 use euc_client::{Camera, Client, ClientDesc};
 use euc_lighting::LightDesc;
-use euc_materials::{PbrAlphaMode, PbrMaterialData};
+use euc_materials::{PbrAlphaMode, PbrMaterialData, TextureOptions};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{GeometryId, InstanceDesc, MaterialId, MeshData};
 
@@ -81,6 +81,36 @@ fn settle(client: &mut Client, camera: &Camera, frames: usize) -> Vec<u8> {
         client.render(camera, Some(&path)).unwrap();
     }
     rgba
+}
+
+/// Compares a settled image with `tests/goldens/{name}.png` by FLIP on a software driver;
+/// `EUC_LOOK_BLESS=1` rewrites the golden after a deliberate change to the look.
+fn against_golden(client: &Client, name: &str, rgba: &[u8]) {
+    use euc_verify::image::{flip, Image, DEFAULT_PPD};
+    if !client.renderer.device().info().is_software() {
+        eprintln!("{name}: not a software driver, golden skipped");
+        return;
+    }
+    let image = Image::new(W, H, rgba.to_vec()).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/goldens")
+        .join(format!("{name}.png"));
+    if std::env::var_os("EUC_LOOK_BLESS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image.save_png(&path).unwrap();
+        eprintln!("{name}: wrote {}", path.display());
+        return;
+    }
+    let golden = Image::load_png(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}; bless it with EUC_LOOK_BLESS=1", path.display()));
+    let result = flip(&golden, &image, DEFAULT_PPD, &[]).expect("flip");
+    assert!(
+        result.mean <= 0.01,
+        "{name}: FLIP mean {} against the golden (p99 {}, max {})",
+        result.mean,
+        result.p99,
+        result.max
+    );
 }
 
 fn pixel(rgba: &[u8], x: u32, y: u32) -> [f32; 3] {
@@ -184,6 +214,7 @@ fn masked_cards_cut_holes_in_themselves_and_their_shadows() {
         card > total / 4 && hole > total / 4,
         "card {card}, hole {hole} of {total}: a checkerboard is about half and half"
     );
+    against_golden(&client, "masked_card", &rgba);
     let hole_luma = hole_luma / hole as f32;
     // Open ground in the corners, well outside the card and its shadow.
     let open = [(4, 4), (W - 5, 4), (4, H - 5), (W - 5, H - 5)]
@@ -323,5 +354,170 @@ fn translucent_cards_blend_over_the_ground() {
     assert!(
         centre[1] > 0.15 * open[1],
         "the ground shows through: {centre:?} vs open {open:?}"
+    );
+}
+
+/// Mean absolute difference between horizontally neighbouring pixels' luma over `rows`: high
+/// where a texture shimmers into moiré, low where it has filtered to a smooth tone.
+fn roughness(rgba: &[u8], rows: std::ops::Range<u32>) -> f32 {
+    let (mut sum, mut n) = (0.0, 0.0);
+    for y in rows {
+        for x in 1..W {
+            sum += (luma(pixel(rgba, x, y)) - luma(pixel(rgba, x - 1, y))).abs();
+            n += 1.0;
+        }
+    }
+    sum / n
+}
+
+/// A ground of one-texel black and white checks tiled to the horizon: with mips (the default)
+/// the far ground filters to grey; with `TextureOptions::no_mips` it is noise.
+#[test]
+fn mipmapped_textures_stay_smooth_into_the_distance() {
+    let far = |options: TextureOptions| {
+        let mut client = client();
+        let size = 64u32;
+        let mut rgba = Vec::new();
+        for y in 0..size {
+            for x in 0..size {
+                let v = if (x + y) % 2 == 0 { 255 } else { 0 };
+                rgba.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        {
+            let world = client.features.world().unwrap().clone();
+            let mut runtime = world.materials.lock().unwrap();
+            runtime
+                .upload_texture_with("look.fine", size, size, &rgba, true, options)
+                .unwrap();
+        }
+        let ground = material(
+            &mut client,
+            &PbrMaterialData {
+                name: "look.fine".into(),
+                base_color_texture: Some("look.fine".into()),
+                metallic: 0.0,
+                roughness: 0.9,
+                ..PbrMaterialData::default()
+            },
+        );
+        // 400 m of ground with the texture repeated every 2 m.
+        let mut mesh = MeshData::plane(200.0, 200.0);
+        for uv in &mut mesh.uvs {
+            *uv = uv.map(|v| v * 200.0);
+        }
+        let plane = geometry(&mut client, &mesh);
+        spawn(&mut client, plane, ground, Vec3::ZERO, Vec3::ONE);
+        let world = client.features.world().unwrap();
+        let sun = Vec3::new(0.3, -0.8, 0.2).normalize_or_zero();
+        world
+            .lighting
+            .set_light(1, LightDesc::directional(sun, 80_000.0));
+        let camera = Camera::looking_at(
+            WorldPos(DVec3::new(0.0, 1.7, 0.0)),
+            WorldPos(DVec3::new(0.0, 0.0, -40.0)),
+            60f32.to_radians(),
+        );
+        let rgba = settle(&mut client, &camera, 8);
+        // The ground from about 20 m out to the horizon.
+        roughness(&rgba, H / 2 + 2..H / 2 + 14)
+    };
+    let (mipped, raw) = (
+        far(TextureOptions::default()),
+        far(TextureOptions::no_mips()),
+    );
+    assert!(
+        mipped < raw * 0.5,
+        "far ground roughness: mipped {mipped}, without mips {raw}"
+    );
+}
+
+/// A box on the ground, its visible face away from the sun: with an AO bake against the ground
+/// its foot is darker than its top, and its vertex colour tints it.
+#[test]
+fn baked_vertex_occlusion_darkens_contact_edges_and_colours_tint() {
+    use euc_renderer::bake::{ambient_occlusion, AoBakeOptions};
+    let shade = |bake: bool| {
+        let mut client = client();
+        let ground = material(
+            &mut client,
+            &PbrMaterialData {
+                name: "look.ground".into(),
+                base_color: [0.5, 0.5, 0.5, 1.0],
+                metallic: 0.0,
+                roughness: 0.9,
+                ..PbrMaterialData::default()
+            },
+        );
+        let white = material(
+            &mut client,
+            &PbrMaterialData {
+                name: "look.box".into(),
+                base_color: [0.9, 0.9, 0.9, 1.0],
+                metallic: 0.0,
+                roughness: 0.9,
+                ..PbrMaterialData::default()
+            },
+        );
+        let mut cube = MeshData::cube(0.5);
+        if bake {
+            let options = AoBakeOptions {
+                max_distance: 2.0,
+                ..AoBakeOptions::default().with_ground(-0.501, 20.0)
+            };
+            let ao = ambient_occlusion(&cube, &options).unwrap();
+            cube.colors = vec![[1.0, 0.6, 0.6, 1.0]; cube.positions.len()];
+            cube.set_occlusion(&ao);
+        }
+        let box_geometry = geometry(&mut client, &cube);
+        let plane = geometry(&mut client, &MeshData::plane(50.0, 50.0));
+        spawn(&mut client, plane, ground, Vec3::ZERO, Vec3::ONE);
+        spawn(
+            &mut client,
+            box_geometry,
+            white,
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::ONE,
+        );
+        // The sun behind the box, so the face the camera sees is lit by the sky alone.
+        let sun = Vec3::new(0.0, -0.6, 0.8).normalize_or_zero();
+        let world = client.features.world().unwrap();
+        world
+            .lighting
+            .set_light(1, LightDesc::directional(sun, 80_000.0));
+        let camera = Camera::looking_at(
+            WorldPos(DVec3::new(0.0, 0.5, 2.2)),
+            WorldPos(DVec3::new(0.0, 0.5, 0.0)),
+            60f32.to_radians(),
+        );
+        let rgba = settle(&mut client, &camera, 8);
+        // The face spans about the middle of the image: compare its top and foot bands.
+        let band = |rows: std::ops::Range<u32>| {
+            let mut sum = [0.0f32; 3];
+            let mut n = 0.0;
+            for y in rows {
+                for x in W * 2 / 5..W * 3 / 5 {
+                    let p = pixel(&rgba, x, y);
+                    for c in 0..3 {
+                        sum[c] += p[c];
+                    }
+                    n += 1.0;
+                }
+            }
+            sum.map(|v| v / n)
+        };
+        (band(H * 3 / 10..H * 4 / 10), band(H * 6 / 10..H * 7 / 10))
+    };
+    let (plain_top, plain_foot) = shade(false);
+    let (baked_top, baked_foot) = shade(true);
+    let ratio = |top: [f32; 3], foot: [f32; 3]| luma(foot) / luma(top).max(1.0);
+    assert!(
+        ratio(baked_top, baked_foot) < ratio(plain_top, plain_foot) * 0.85,
+        "foot over top: plain {plain_top:?} {plain_foot:?}, baked {baked_top:?} {baked_foot:?}"
+    );
+    // The vertex colour tints the face red.
+    assert!(
+        baked_top[0] > baked_top[1] * 1.2 && plain_top[0] < plain_top[1] * 1.1,
+        "plain {plain_top:?} baked {baked_top:?}"
     );
 }

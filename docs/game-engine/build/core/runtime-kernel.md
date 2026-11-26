@@ -1160,7 +1160,8 @@ standard domain the deferred pipeline draws.
 **Tests.** `euc_client` `tests/look.rs`: `masked_cards_cut_holes_in_themselves_and_their_shadows`
 (a red `Mask(0.5)` card with a checkerboard alpha over a grey ground under a near-overhead sun:
 about half the card is cut, and the ground seen through the holes is as bright as the open
-ground, so the shadow is cut too) and `double_sided_masked_cards_draw_their_back_faces` (from
+ground, so the shadow is cut too; the image is the golden `tests/goldens/masked_card.png`, FLIP
+on a software driver, rewritten with `EUC_LOOK_BLESS=1`) and `double_sided_masked_cards_draw_their_back_faces` (from
 below, a double-sided card draws, a one-sided one does not), and
 `translucent_cards_blend_over_the_ground` (a `Blend` card tints the ground seen through it).
 

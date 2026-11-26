@@ -3,7 +3,8 @@
 //! The vertex and index pools are also storage buffers, so the visibility buffer's fetch
 //! ([`crate::shaders::VIS_FETCH_WGSL`]) reads them.
 //!
-//! Static vertices are 56 bytes (position, normal, uv, tangent, then the second UV set). Skinned
+//! Static vertices are 60 bytes (position, normal, uv, tangent, the second UV set, then the
+//! vertex colour as four unorm bytes). Skinned
 //! vertices are 80 bytes (position, normal, uv, four `u16` joint indices and four `f32` weights,
 //! the second UV set, then the tangent, which skins with the normal; REND-05). Indices are `u32`. Buffers grow by doubling with a GPU copy, so mesh handles stay valid.
 //!
@@ -18,13 +19,16 @@ use crate::RenderError;
 
 /// Most discrete LODs one geometry can have.
 pub const MAX_LODS: usize = 4;
-/// Bytes per static vertex: position, normal and uv (`f32`), the tangent (`f32x4`), then the
-/// second UV set (`f32x2`).
-pub const STATIC_STRIDE: u64 = 56;
+/// Bytes per static vertex: position, normal and uv (`f32`), the tangent (`f32x4`), the second
+/// UV set (`f32x2`), then the vertex colour (`unorm8x4`).
+pub const STATIC_STRIDE: u64 = 60;
 /// Byte offset of the tangent in a static vertex.
 pub const STATIC_TANGENT_OFFSET: u64 = 32;
 /// Byte offset of the second UV set in a static vertex.
 pub const STATIC_UV1_OFFSET: u64 = 48;
+/// Byte offset of the vertex colour (`unorm8x4`, linear RGB and ambient occlusion in alpha) in
+/// a static vertex.
+pub const STATIC_COLOR_OFFSET: u64 = 56;
 /// Bytes per skinned vertex.
 pub const SKINNED_STRIDE: u64 = 80;
 /// Byte offset of the second UV set in a skinned vertex.
@@ -58,6 +62,11 @@ pub struct MeshData {
     /// Up to four joint indices per vertex, into the instance's joint palette.
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
+    /// Per-vertex colours for static meshes, linear RGBA from 0 to 1, stored as four unorm
+    /// bytes. Empty is white. The standard materials multiply RGB into the base colour, and
+    /// alpha into the material occlusion, which darkens only ambient (sky and GI) light: write
+    /// a bake from [`crate::bake::ambient_occlusion`] into it. Skinned meshes take none.
+    pub colors: Vec<[f32; 4]>,
 }
 
 impl MeshData {
@@ -140,6 +149,15 @@ impl MeshData {
         }
         if self.tangents.iter().flatten().any(|v| !v.is_finite()) {
             return bad("a tangent is not finite");
+        }
+        if !self.colors.is_empty() && self.colors.len() != n {
+            return bad("colour count differs from position count");
+        }
+        if self.colors.iter().flatten().any(|v| !v.is_finite()) {
+            return bad("a colour is not finite");
+        }
+        if self.is_skinned() && !self.colors.is_empty() {
+            return bad("vertex colours are for static meshes; a skinned mesh takes none");
         }
         if self.is_skinned() && (self.joints.len() != n || self.weights.len() != n) {
             return bad("joint or weight count differs from position count");
@@ -235,6 +253,10 @@ impl MeshData {
             let uv1 = self.uv1.get(i).copied().unwrap_or(uv);
             for f in uv1 {
                 out.extend(f.to_le_bytes());
+            }
+            if !self.is_skinned() {
+                let color = self.colors.get(i).copied().unwrap_or([1.0; 4]);
+                out.extend(color.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
             }
             if self.is_skinned() {
                 let tangent = self.tangents.get(i).copied().unwrap_or([0.0; 4]);
@@ -793,6 +815,25 @@ mod tests {
 
     fn v3(a: [f32; 3]) -> Vec3 {
         Vec3::new(a[0], a[1], a[2])
+    }
+
+    #[test]
+    fn static_vertices_carry_colours_and_default_to_white() {
+        let mut cube = MeshData::cube(0.5);
+        let at = |bytes: &[u8], v: usize| {
+            let o = v * STATIC_STRIDE as usize + STATIC_COLOR_OFFSET as usize;
+            [bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]
+        };
+        assert_eq!(at(&cube.vertex_bytes(), 3), [255; 4]);
+        cube.colors = vec![[0.5, 0.0, 1.0, 0.25]; cube.positions.len()];
+        cube.validate().unwrap();
+        let bytes = cube.vertex_bytes();
+        assert_eq!(bytes.len(), cube.positions.len() * STATIC_STRIDE as usize);
+        assert_eq!(at(&bytes, 7), [128, 0, 255, 64]);
+        cube.colors.pop();
+        assert!(cube.validate().is_err());
+        cube.colors = vec![[f32::NAN; 4]; cube.positions.len()];
+        assert!(cube.validate().is_err());
     }
 
     #[test]

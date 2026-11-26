@@ -422,7 +422,7 @@ const VIS_TRIANGLE_BITS: u32 = 7u;
 const VIS_SOURCE_STATIC: u32 = 0u;
 const VIS_SOURCE_SKINNED: u32 = 1u;
 // Words per vertex in the mesh pool (STATIC_STRIDE and SKINNED_STRIDE over 4).
-const VIS_STATIC_WORDS: u32 = 14u;
+const VIS_STATIC_WORDS: u32 = 15u;
 const VIS_SKINNED_WORDS: u32 = 20u;
 
 struct VisCluster {
@@ -454,6 +454,8 @@ struct VisVertex {
     tangent: vec4<f32>,
     joints: vec4<u32>,
     weights: vec4<f32>,
+    // Linear RGB and ambient occlusion; white on skinned vertices.
+    color: vec4<f32>,
 };
 
 fn vis_word(source: u32, word: u32) -> u32 {
@@ -475,7 +477,8 @@ fn vis_f4(source: u32, word: u32) -> vec4<f32> {
     return vec4<f32>(vis_f2(source, word), vis_f2(source, word + 2u));
 }
 
-// Static: words 0-2 position, 3-5 normal, 6-7 uv, 8-11 tangent, 12-13 uv1. Skinned: 0-2
+// Static: words 0-2 position, 3-5 normal, 6-7 uv, 8-11 tangent, 12-13 uv1, 14 colour
+// (unorm8x4). Skinned: 0-2
 // position, 3-5 normal, 6-7 uv, 8-9 joints (u16 pairs, low half first), 10-13 weights, 14-15
 // uv1, 16-19 tangent.
 fn vis_vertex(source: u32, vertex: u32) -> VisVertex {
@@ -491,6 +494,7 @@ fn vis_vertex(source: u32, vertex: u32) -> VisVertex {
         v.weights = vis_f4(source, o + 10u);
         v.uv1 = vis_f2(source, o + 14u);
         v.tangent = vis_f4(source, o + 16u);
+        v.color = vec4<f32>(1.0);
     } else {
         let o = vertex * VIS_STATIC_WORDS;
         v.position = vis_f3(source, o);
@@ -498,6 +502,7 @@ fn vis_vertex(source: u32, vertex: u32) -> VisVertex {
         v.uv = vis_f2(source, o + 6u);
         v.tangent = vis_f4(source, o + 8u);
         v.uv1 = vis_f2(source, o + 12u);
+        v.color = unpack4x8unorm(vis_word(source, o + 14u));
         v.joints = vec4<u32>(0u);
         v.weights = vec4<f32>(0.0);
     }
@@ -511,6 +516,7 @@ struct VisWorldVertex {
     tangent: vec4<f32>,
     uv: vec2<f32>,
     uv1: vec2<f32>,
+    color: vec4<f32>,
 };
 
 // One vertex as the scene's vertex shaders place it: skinned when the slot has a palette and the
@@ -536,6 +542,7 @@ fn vis_world_vertex(slot: u32, source: u32, vertex: u32) -> VisWorldVertex {
     out.tangent = instance_tangent(slot, local_tangent);
     out.uv = v.uv;
     out.uv1 = v.uv1;
+    out.color = v.color;
     return out;
 }
 

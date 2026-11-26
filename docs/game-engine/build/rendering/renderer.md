@@ -2893,6 +2893,56 @@ Still open:
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Testing, Performance budgets).
 
+### REND-35 Vertex colours on static meshes and a baked ambient occlusion
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | review |
+
+**Goal.** Filed from a game's engine request. Static meshes had no vertex colour, so a game could
+not tint vertices or bake contact shading into a mesh without a texture per mesh. Add an RGBA
+vertex colour to static meshes, multiplied into the material's base colour, with its alpha as
+ambient occlusion, and a CPU ambient-occlusion baker that fills it.
+
+**Tests.** `euc_renderer` `static_vertices_carry_colours_and_default_to_white` (the 60-byte
+layout, white when none is given, the wrong count, non-finite values and colours on a skinned
+mesh refused) and the `bake` unit tests (`an_l_shapes_inner_corner_bakes_darker_than_its_open_edge`,
+`a_ground_occluder_darkens_a_boxs_lower_edges`, `bakes_are_deterministic_and_seeded`,
+`five_thousand_triangles_bake_in_a_reasonable_time`);
+`euc_client` `tests/look.rs` `baked_vertex_occlusion_darkens_contact_edges_and_colours_tint`
+(baked AO darkens a box's bottom rim against the ground; a red vertex colour tints its top).
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (Implementation status).
+
+**Built (review).** `MeshData::colors: Vec<[f32; 4]>` (empty is white), stored as `unorm8x4` at
+`STATIC_COLOR_OFFSET` (56) of a 60-byte static vertex (`STATIC_STRIDE`); skinned meshes take
+none. The deferred material shaders read it at location 5 (`MatVsOut` location 8) and the
+visibility buffer from fetch word 14 (`VIS_STATIC_WORDS` 15): `rgb` multiplies the base colour
+and `a` the material occlusion, which darkens ambient light only, as the G-buffer's occlusion
+does; the forward (translucent) path multiplies by the colour. `euc_renderer::bake`:
+`ambient_occlusion(&MeshData, &AoBakeOptions) -> Vec<f32>` casts cosine-weighted rays from each
+vertex against the mesh and optional occluding triangles through a BVH (`rays` 64, `max_distance`
+1 m, `bias`, `seed`, `strength`; `with_ground(y, half)` adds a ground quad), and
+`MeshData::set_occlusion` writes it into the colours' alpha. The bake validates the mesh (a
+`Result`), uses its own `sin` and `cos` from basic arithmetic so it is the same bits on every
+platform, and reuses one traversal stack per job. `ambient_occlusion` runs on the caller's
+thread; `ambient_occlusion_on(&JobSystem, ..)` splits the vertices into jobs of 64 on the
+kernel's pool (no threads of its own, README §8.2), and since each vertex depends only on its
+index and seed the result has the same bits (the timing test checks it). Measured in release in
+a 4-vCPU cloud container: 5,000 triangles (2,601 vertices, 64 rays) in about 85 ms on one
+thread and about 25 ms on 4 workers; the request's 10 ms is not met. A change from the request: the bake
+is a library call for tools and games to run at build or load time, not a cook step, since the
+engine has no mesh cook option for it yet.
+
+Still open:
+- The bake's 10 ms for 5,000 triangles (measured about 25 ms on 4 workers): a faster traversal or
+  fewer rays near open ground, if a game bakes at load time.
+- Every surface material multiplies by the vertex colour, so a graph that also wires the vertex
+  colour into its base colour gets it twice.
+- Vertex colours on skinned meshes.
+- A cook-time option for the bake in the asset pipeline.
+- Person check: a run on real GPU hardware.
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.

@@ -1179,6 +1179,7 @@ dependencies = [
  "euc_telemetry",
  "euc_transport",
  "euc_ui",
+ "euc_verify",
  "euc_vfx",
  "thiserror 2.0.21",
  "wasm-bindgen",

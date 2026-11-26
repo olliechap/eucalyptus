@@ -82,6 +82,8 @@
 
 **Still to do.** `forward3d`. Async compute scheduling, extension columns, scatter-shader uploads and shaders that read compact static instances in place. Glow and other post effects as features in `euc_post`. Cluster IDs and VT residency debug views. Virtual texturing and the studio map. Order-independent and low-resolution translucency through the queue (VFX-13); local-light shadows and LTC area lights on forward surfaces.
 
+**Vertex colours and baked AO (REND-35, review).** Static meshes carry `MeshData::colors` (RGBA, white when empty) as `unorm8x4` in a 60-byte vertex; the material shaders and the visibility buffer (fetch word 14) multiply the base colour by its `rgb` and the material occlusion, which darkens ambient light only, by its `a`. Skinned meshes take none. `euc_renderer::bake::ambient_occlusion` bakes per-vertex AO on the CPU (cosine-weighted rays through a BVH, optional occluding triangles such as `AoBakeOptions::with_ground`), and `MeshData::set_occlusion` stores it in the colours' alpha.
+
 ## Purpose and scope
 
 The renderer turns the simulated world into frames. It owns the per-frame **render graph** (the DAG
