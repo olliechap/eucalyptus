@@ -198,6 +198,7 @@ impl Device {
             [list.raw],
             list.scratch.marks(),
             Some((bytes, &mut copy)),
+            &list.scratch.reads,
         );
         self.shared.timeline.return_scratch(list.scratch, serial);
         match slice {

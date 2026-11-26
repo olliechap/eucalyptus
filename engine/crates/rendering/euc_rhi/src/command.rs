@@ -11,14 +11,20 @@
 //! drops it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 
 use crate::binding::{BindGroup, BindGroupDesc};
 use crate::pipeline::{CompiledPipeline, ListEnd, PipelineHandle, PipelineUses, Unbound};
 use crate::query::GpuTimestamp;
+use crate::readback::{PendingRead, READ_UNSUBMITTED};
 use crate::staging::{self, StagingSlice, StagingTextureSlice};
 use crate::types::{IndexFormat, LoadOp, StoreOp, TextureAspect, TextureUsage};
-use crate::validation::ValidationKind;
-use crate::{Buffer, Device, QueueKind, Texture, TextureView};
+use crate::validation::{RhiValidationError, ValidationKind};
+use crate::{
+    Buffer, Device, QueueKind, Readback, RhiError, Texture, TextureView, TimestampPool,
+    TimestampReadback,
+};
 
 /// Largest push-constant block, as in the spec.
 pub const MAX_PUSH_CONSTANT_BYTES: u32 = 128;
@@ -426,6 +432,9 @@ pub(crate) struct EncoderScratch {
     /// The pipelines it bound, which the pipeline cache keeps until its submit completes
     /// (RHI-25).
     pub(crate) pipelines: PipelineUses,
+    /// Its in-stream reads (RHI-26), which its submit settles with its serial; dropped
+    /// unsettled, each marks its read abandoned.
+    pub(crate) reads: Vec<PendingRead>,
 }
 
 impl EncoderScratch {
@@ -441,6 +450,7 @@ impl EncoderScratch {
         self.texture_states.clear();
         self.open_splits.clear();
         self.mapped_writes.clear();
+        self.reads.clear();
     }
 }
 
@@ -474,9 +484,14 @@ pub struct CommandList {
 impl CommandList {
     /// The `wgpu` command buffer, for [`crate::Device::submit_wgpu`] beside a `wgpu` painter's
     /// own buffers. Submit it next: a pipeline it binds that is released meanwhile is kept
-    /// only until the device's next submit completes (RHI-25).
+    /// only until the device's next submit completes (RHI-25), and its in-stream reads
+    /// ([`CommandEncoder::read_buffer`]) take the device's next submit as theirs (RHI-26).
     pub fn into_wgpu(mut self) -> wgpu::CommandBuffer {
         self.scratch.pipelines.settle(ListEnd::Handed);
+        // Its reads' chunks wait for that next submit too, so none is mapped under it (RHI-26).
+        for read in self.scratch.reads.drain(..) {
+            read.hand();
+        }
         self.raw
     }
 
@@ -1439,6 +1454,23 @@ impl CommandEncoder {
         size: u64,
         usage: crate::BufferUsage,
     ) -> bool {
+        // A destroyed buffer (`None`) is the caller's to report.
+        let Some(message) = self.buffer_range_problem(what, buffer, offset, size, usage) else {
+            return true;
+        };
+        self.report(ValidationKind::EncoderState, message);
+        false
+    }
+
+    /// What is wrong with a buffer range, as [`Self::check_buffer_range`] checks it.
+    fn buffer_range_problem(
+        &self,
+        what: &str,
+        buffer: Buffer,
+        offset: u64,
+        size: u64,
+        usage: crate::BufferUsage,
+    ) -> Option<String> {
         let problem = self.device.with_buffer_desc(buffer, |desc| {
             if !offset.is_multiple_of(4) || !size.is_multiple_of(4) {
                 Some(format!(
@@ -1457,12 +1489,121 @@ impl CommandEncoder {
                 None
             }
         });
-        // A destroyed buffer (`None`) is the caller's to report.
-        let Some(Some(message)) = problem else {
-            return true;
+        problem.flatten()
+    }
+
+    // ----- readback (RHI-26) -----
+
+    /// Logs a refused read as a validation error, counts it, and returns it.
+    fn refuse_read(&mut self, kind: ValidationKind, message: String) -> RhiError {
+        self.report(kind, message.clone());
+        RhiError::Validation(RhiValidationError::new(kind, message))
+    }
+
+    /// Copies `size` bytes of `buffer` from `offset` to the CPU at this point in the stream:
+    /// the read sees every command recorded before it in this encoder, and every earlier
+    /// submit, and nothing recorded after it. It adds no submit: the copy rides in this list,
+    /// and the bytes land once the list's submit has finished (take them with
+    /// [`Readback::try_take`], calling [`Device::poll`] between tries, or await the read).
+    /// [`Readback::serial`] is 0 until the list is submitted; a read whose list is dropped or
+    /// refused gives an error at once. Reads recorded in lists before either is submitted can
+    /// share a chunk of the ring, which maps once every such list is submitted or dropped: a
+    /// read lands after that, and [`Readback::wait`] before it is refused, not a hang.
+    ///
+    /// `offset` and `size` must be 4-byte aligned and the range inside a `COPY_SRC` buffer,
+    /// with no pass open. A `MemoryLocation::Readback` buffer has no `COPY_SRC`: read it with
+    /// [`Device::read_buffer_async`]. Misuse is logged as a validation error and returned.
+    pub fn read_buffer(
+        &mut self,
+        buffer: Buffer,
+        offset: u64,
+        size: u64,
+    ) -> Result<Readback, RhiError> {
+        self.device.alive()?;
+        if self.in_pass() {
+            return Err(self.refuse_read(
+                ValidationKind::EncoderState,
+                "read_buffer inside a pass; end the pass first".into(),
+            ));
+        }
+        let Some(raw) = self.device.buffer_raw(buffer) else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                format!("read_buffer on destroyed buffer {buffer:?}"),
+            );
+            return Err(RhiError::InvalidHandle(buffer.raw()));
         };
-        self.report(ValidationKind::EncoderState, message);
-        false
+        let problem = if size == 0 {
+            Some("read_buffer of 0 bytes".to_string())
+        } else {
+            self.buffer_range_problem(
+                "read_buffer",
+                buffer,
+                offset,
+                size,
+                crate::BufferUsage::COPY_SRC,
+            )
+        };
+        if let Some(message) = problem {
+            return Err(self.refuse_read(ValidationKind::EncoderState, message));
+        }
+        self.read_in_stream(&raw, offset, size)
+    }
+
+    /// The same as [`Self::read_buffer`] for `count` resolved timestamp slots from `first`, as
+    /// nanoseconds on the GPU clock. Resolve them first, earlier in this encoder
+    /// ([`Self::resolve_timestamps`]) or in an earlier submit.
+    pub fn read_timestamps(
+        &mut self,
+        pool: TimestampPool,
+        first: u32,
+        count: u32,
+    ) -> Result<TimestampReadback, RhiError> {
+        self.device.alive()?;
+        if self.in_pass() {
+            return Err(self.refuse_read(
+                ValidationKind::EncoderState,
+                "read_timestamps inside a pass; end the pass first".into(),
+            ));
+        }
+        let Some((_, resolve, slots)) = self.device.query_resolve(pool) else {
+            self.report(
+                ValidationKind::InvalidHandle,
+                format!("read_timestamps on destroyed pool {pool:?}"),
+            );
+            return Err(RhiError::InvalidHandle(pool.raw()));
+        };
+        if count == 0 || first.checked_add(count).is_none_or(|end| end > slots) {
+            return Err(self.refuse_read(
+                ValidationKind::EncoderState,
+                format!("read_timestamps of {count} slots from {first} in a {slots}-slot pool"),
+            ));
+        }
+        let read = self.read_in_stream(&resolve, u64::from(first) * 8, u64::from(count) * 8)?;
+        Ok(self.device.timestamp_readback(read))
+    }
+
+    /// Places an in-stream slice and records the copy into it here; the list keeps the read
+    /// pending until its submit.
+    fn read_in_stream(
+        &mut self,
+        raw: &wgpu::Buffer,
+        offset: u64,
+        size: u64,
+    ) -> Result<Readback, RhiError> {
+        let ring = Arc::clone(self.device.readback_ring());
+        let slice = ring.alloc(size, Some(&mut self.raw), |encoder, dst, at| {
+            encoder.copy_buffer_to_buffer(raw, offset, dst, at, size);
+        })?;
+        let serial = Arc::new(AtomicU64::new(READ_UNSUBMITTED));
+        self.scratch.reads.push(PendingRead {
+            chunk: slice.chunk,
+            generation: slice.generation,
+            serial: Arc::clone(&serial),
+            ring: Some(ring),
+        });
+        self.stats.copies += 1;
+        Ok(self.device.in_stream_readback(slice, size, serial))
     }
 
     /// Copies `size` bytes between buffers. Offsets and size must be multiples of 4, the

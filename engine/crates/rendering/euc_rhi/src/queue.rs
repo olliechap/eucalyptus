@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::command::{CommandList, EncoderScratch, PassMark};
 use crate::lost::LossState;
-use crate::readback::{ReadbackRing, RingSlice};
+use crate::readback::{PendingRead, ReadbackRing, RingSlice};
 
 use crate::staging::{self, StagingRing};
 use crate::validation::{ErrorLog, RhiValidationError, ValidationKind};
@@ -195,7 +195,7 @@ impl Timeline {
         buffers: impl IntoIterator<Item = wgpu::CommandBuffer>,
         passes: impl IntoIterator<Item = &'a PassMark>,
     ) -> u64 {
-        self.submit_marked_reading(buffers, passes, None).0
+        self.submit_marked_reading(buffers, passes, None, []).0
     }
 
     /// An encoder's lists: a submitted list's, emptied, or new ones (RHI-32).
@@ -223,14 +223,16 @@ impl Timeline {
 
     /// As [`Self::submit_marked`], and when `read` is given, places an in-stream readback slice
     /// of its bytes under the submit lock and records its copy as the submit's last command
-    /// buffer, so no other submit or frame end can map the slice's chunk before the copy is
-    /// submitted. Returns the slice too, or `None` when nothing was submitted or the slice
-    /// could not be placed.
-    pub(crate) fn submit_marked_reading<'a>(
+    /// buffer. Returns the slice too, or `None` when nothing was submitted or the slice could
+    /// not be placed. `in_stream` are the in-stream reads the `buffers` record (RHI-26): the submit
+    /// settles them, with the slice's and any handed out with `into_wgpu`, before the ring's
+    /// `after_submit`, so their chunks map at this submit once nothing else is owed.
+    pub(crate) fn submit_marked_reading<'a, 'r>(
         &self,
         buffers: impl IntoIterator<Item = wgpu::CommandBuffer>,
         passes: impl IntoIterator<Item = &'a PassMark>,
         read: Option<InStreamRead<'_>>,
+        in_stream: impl IntoIterator<Item = &'r PendingRead>,
     ) -> (u64, Option<RingSlice>) {
         if self.is_lost() {
             return (0, None);
@@ -265,6 +267,13 @@ impl Timeline {
             .submit(uploads.into_iter().chain(reads).chain(buffers).chain(copy));
         *submitted += 1;
         let serial = *submitted;
+        if let Some(slice) = &slice {
+            self.readback.settle(slice.chunk, slice.generation);
+        }
+        for read in in_stream {
+            read.submitted(&self.readback, serial);
+        }
+        self.readback.settle_handed(serial);
         self.staging.after_submit(serial);
         self.readback.after_submit(serial);
         let completed = Arc::clone(&self.completed);
@@ -585,9 +594,12 @@ impl Queue {
             buffers.push(list.raw);
             scratches.push(list.scratch);
         }
-        let serial = self
-            .timeline
-            .submit_marked(buffers, scratches.iter().flat_map(EncoderScratch::marks));
+        let (serial, _) = self.timeline.submit_marked_reading(
+            buffers,
+            scratches.iter().flat_map(EncoderScratch::marks),
+            None,
+            scratches.iter().flat_map(|s| s.reads.iter()),
+        );
         drop(reading);
         for scratch in scratches {
             self.timeline.return_scratch(scratch, serial);
