@@ -174,7 +174,7 @@ fn sizes_past_the_limits_are_refused_before_allocating() {
          "pxHei": 32768, "layerInstances": [{{"__identifier": "A", "__type": "Tiles",
          "__cWid": 4096, "__cHei": 4096, "__gridSize": 8, "__tilesetDefUid": 1,
          "gridTiles": [{}]}}]}}]}}"#,
-        vec![r#"{"px": [0, 0], "src": [0, 0], "t": 0}"#; 5].join(", ")
+        [r#"{"px": [0, 0], "src": [0, 0], "t": 0}"#; 5].join(", ")
     );
     let err = import_ldtk(
         "m.ldtk",
