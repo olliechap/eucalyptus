@@ -19,9 +19,9 @@
 //!
 //! An output can also be written into terrain's source data (PROC-21): a height field into
 //! source tiles' heights, a mask into a layer's weights, placements into foliage placements
-//! ([`TerrainTarget`], [`BakeResult::write_terrain`]). Terrain's writer replaces only what the
-//! bake wrote before and nobody has changed since, so hand sculpting and painting survive a
-//! re-bake.
+//! ([`TerrainTarget`], [`BakeResult::write_terrain`]), and splines into terrain roads styled by
+//! tag (PROC-20). Terrain's writers replace only what the bake wrote before and nobody has
+//! changed since, so hand sculpting, painting and road edits survive a re-bake.
 //!
 //! A bake runs in the ordinary cook: [`BakeGenerator`] is one of the asset pipeline's source
 //! generators, so every cook runs every bake file first, writes only the files whose bytes
@@ -56,5 +56,11 @@ pub use sets::{
     BakedElements, BakedField, BakedPlacement, BakedPoint, BakedSet, BakedSpline, BakedVertex,
     ElementId, FieldKind, FIELD_EXTENSION, SET_EXTENSION,
 };
-pub use spec::{BakeOutput, BakeSpec, TerrainTarget, DEFAULT_DRIFT_M};
-pub use terrain::{FoliageIssue, TerrainBake, TerrainWrite, TERRAIN_RECORD_FILE};
+pub use spec::{
+    BakeOutput, BakeSpec, RoadStyle, StyleProfilePoint, TerrainTarget, DEFAULT_DRIFT_M,
+    MAX_SUPERELEVATION,
+};
+pub use terrain::{
+    superelevation, FoliageIssue, SplineIssue, TerrainBake, TerrainWrite, GRAVITY_MPS2,
+    TERRAIN_RECORD_FILE,
+};

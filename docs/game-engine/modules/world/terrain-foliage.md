@@ -157,6 +157,12 @@ record does not name (`NotWritten`); a layer a tile lacks is added, an all-zero 
 ninth weighted layer is refused. Written cells' metas name the writer as `procgen_source`. The cook's
 `yaw_and_tilt` is now `euc_terrain::foliage_rotation`, unchanged, so a procgen bake turns a
 placement's `up` and `yaw` into the same rotation the cook would. Holes are not written yet.
+Splines from generators (PROC-20, review): `TerrainSplineWriter`, beside it, takes `SplineRoad`s
+under keys its caller chooses, gives each a world id (the lowest above every id in the world and
+the record) and keeps key, id and hash in the same `SourceWriteRecord` (`splines`, left out when
+empty); a spline is replaced or removed only while it has the hash the writer left, one a person
+edited or deleted is kept and reported, and splines the record does not name are never touched.
+`SplineRoad`, the edit log and `MTRD` are unchanged.
 
 The cook through the derived-data cache (TERR-23, review): `euc_terrain_cook::TerrainCooker`
 cooks each leaf cell's tile (`euc.terrain.tile`), each far cell's source and tile

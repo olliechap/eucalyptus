@@ -58,6 +58,13 @@ pub trait MapCasterDraws: Send + Sync {
     fn casters(&self) -> u32;
     /// Records map `pass.map`'s draws.
     fn record(&self, pass: &mut MapCasterPass<'_>);
+    /// Render graph buffers the draws read as vertices, such as [`crate::SKINNED`], which a
+    /// compute pass writes earlier in the frame (CHAR-21). The map's pass declares a vertex read
+    /// of each one the graph has, so it runs after the writer and behind its barrier. None by
+    /// default: a hook whose draws read only buffers outside the graph names nothing.
+    fn reads(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
 }
 
 /// A feature's casters in shadow maps culled on the CPU.

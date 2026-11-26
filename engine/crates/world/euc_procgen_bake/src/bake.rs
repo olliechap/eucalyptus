@@ -348,10 +348,11 @@ fn bakeable(graph: &CompiledGraph, spec: &BakeSpec) -> Result<(), BakeError> {
             Some(TerrainTarget::Heights) => ty == PinType::Heightfield,
             Some(TerrainTarget::Layer(_)) => ty == PinType::Mask,
             Some(TerrainTarget::Foliage { .. }) => ty == PinType::Placements,
+            Some(TerrainTarget::Splines { .. }) => ty == PinType::SplineSet,
         };
         if !fits {
             return Err(BakeError::Spec(format!(
-                "output `{}`: a {ty:?} cannot be written as terrain {:?} (heights take a height field, layers a mask, foliage placements)",
+                "output `{}`: a {ty:?} cannot be written as terrain {:?} (heights take a height field, layers a mask, foliage placements, splines a spline set)",
                 output.name,
                 output.terrain.as_ref().expect("a target")
             )));
