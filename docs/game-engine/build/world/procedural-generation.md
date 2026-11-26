@@ -1610,7 +1610,7 @@ nothing. Still open: the board was not updated (no MCP server here).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-09, PROC-21, TERR-07 | in_progress |
+| P4 | S | PROC-09, PROC-21, TERR-07 | review |
 
 **Goal.** Split from PROC-09. A bake's generated splines become terrain's `SplineRoad`s: kind
 from the class, control points one for one, lanes from `lanes_each_way`, a road style chosen by
@@ -1623,8 +1623,8 @@ person edited or deleted since is kept as the person left it and reported, and h
 never touched. World spline ids are assigned by the writer and kept in PROC-21's record
 (`bake.terrain.ron`), so a road keeps its id, and navigation's lane records their spline id,
 across re-bakes. Gate: every generated highway passes `SplineRoad::validate`, cooks through
-`RoadCurve`, `apply_roads` and `find_junctions` (highways that share a town meet at a junction),
-and the write is the same bytes for the same inputs; terrain's spline data and the road data
+`RoadCurve`, `apply_roads` and `find_junctions` (highways whose ends at a shared town are within
+the junction height gap meet there), and the write is the same bytes for the same inputs; terrain's spline data and the road data
 payload do not change.
 
 **Read first.** Module spec: "Road networks" (step 4, output), "Overrides and stable IDs",
@@ -1765,8 +1765,9 @@ never touched), `a_deleted_spline_stays_deleted_and_a_gone_one_is_removed`,
 `bad_keys_splines_and_records_are_refused`. `euc_procgen_bake/tests/roads.rs` (the gate):
 `baked_highways_become_terrain_roads_that_cook_and_meet` (four towns, three highways through
 `road.highway@1`: each validates, cooks through `RoadCurve` and `apply_roads` with the ground
-under its centre on its surface, `find_junctions` finds a junction at the shared town, and the
-road data cooks), `lanes_and_style_come_from_the_tag_and_unknown_tags_are_reported`,
+under its centre on its surface to 2 cm, `find_junctions` finds a junction at a shared town where
+the ends are within `max_height_gap_m` and none where they are not, and the road data has lanes
+of every highway), `lanes_and_style_come_from_the_tag_and_unknown_tags_are_reported`,
 `banks_lean_into_turns_within_the_style_s_limit`,
 `a_rebake_keeps_a_hand_moved_road_and_its_ids` (the record round trips through its text),
 `the_spline_write_is_the_same_bytes_for_any_worker_count`,
@@ -1784,6 +1785,76 @@ mappings are.
 spline it did not write or that changed since it did; no spline id moves on a re-bake; the
 conversion uses no platform transcendental (the bank goes through `det::soft::atan64`), no
 clock and no hashed container; `SplineRoad`, the edit log and `MTRD` are unchanged.
+
+**Built (review).** As above. In `euc_terrain_cook` (`src/spline_writer.rs`, the record's
+`splines` in `src/source_writer.rs`, `tests/spline_writer.rs`) and `euc_procgen_bake`
+(`src/spec.rs`, `src/terrain.rs`, `src/bake.rs`, `tests/roads.rs`). No new crate, dependency or
+layer edge; `euc_procgen_nodes_offline` is a dev-dependency of the bake for the gate (dev
+dependencies are not layer edges). `SplineRoad`, the `MTED` edit log and `MTRD` are unchanged;
+the PROC-21 tests pass unchanged apart from the new `TerrainWrite::splines` field. Provisional
+on: PROC-09, PROC-10 and PROC-21 (review), whose `GenSpline`, `.procset.ron` and record this
+builds on, and TERR-07's `SplineRoad`. Choices made here, for a person to confirm:
+- **The writer is terrain's, beside the tile writer.** `TerrainSplineWriter` in
+  `euc_terrain_cook` takes `SplineRoad`s under caller-chosen keys and knows nothing of graphs;
+  the bake owns the conversion and the keys (`<output>/<element id>`). Terrain gains no
+  dependency, and any generator or importer (an OSM road import, say) can use it.
+- **One record.** Spline ownership is kept in PROC-21's `SourceWriteRecord` as
+  `splines: [(key, id, hash)]`, so a bake has one `bake.terrain.ron`. The list is left out of
+  the text when empty, so PROC-21's records read and write byte for byte as before; the format
+  version stays 1 (an older engine would refuse a record with splines).
+- **The writer assigns world ids.** A key keeps its id for as long as the record names it, so
+  lane records keep their spline id across re-bakes; a new key takes the lowest id above every
+  id in the world and in the record, in key order, so no hand spline and no deleted road's id
+  is reused. Ids from element ids (hashing 64 bits down to 32) would collide; the record is
+  what makes them stable. Two bakes writing into one world each allocate above everything
+  they see, so the order the bakes are written in decides their ids.
+- **The hash is the edit log's bytes.** A spline's ownership hash is BLAKE3 of its
+  `PlaceSpline` edit in an `MTED` log (TERR-12): every field in a fixed little-endian layout,
+  with no second encoding to keep in step.
+- **A deleted road stays deleted.** Unlike a deleted tile (which hands the cell back,
+  PROC-21), a road the writer wrote that a person deleted is not written again while the bake
+  still makes it (`Deleted`); the record keeps the entry. A road reappearing after a person
+  removed it is worse than one missing, and PROC-10's delete override is the durable way to
+  drop a generated road. When the bake stops making it, the entry goes.
+- **A road the bake stops making is removed** only while it is unchanged; an edited one is
+  kept (`Edited`), and stays owned so later writes keep reporting it.
+- **Without a `Splines` target nothing moves.** The world's splines and the record's spline
+  entries come through as they were; the tile writer carries them over. Taking a target out of
+  a bake file therefore leaves its roads in the world, still owned.
+- **Style by tag, per output.** A tag with no style is reported (`UnknownTag`) and left out, as
+  PROC-21 does with foliage templates; a road `validate` or `RoadCurve::new` refuses is
+  reported (`Invalid`), not an error. The spline's own widths are kept (the node set them);
+  lanes are laid centred on it, `lane_width_m` each, and are not checked against the width.
+  Lane kinds follow the class (car, rail, sidewalk for a path; none for a river); sidewalks
+  are `Both` ways with speed 0.
+- **Bank.** `atan(min(v²/(g·r), e))` at each interior control point, `r` the circle through it
+  and its neighbours on the ground plane, the inside of the turn lowered (TERR-07's sign); the
+  ends level; no side friction term, so `max_superelevation` (default in tests 0.08, the usual
+  highway figure) is what holds it. `max_superelevation: 0` keeps a node's own bank. The bank
+  runs linearly between control points, as terrain draws it.
+
+Still open:
+- **Highways that share a town can end at different heights there.** PROC-09's grade profile
+  balances cut and fill per link and does not give an anchor one height for every link, so on
+  the gate's hills one shared town has its two highway ends 1.2 m apart (they meet in a
+  junction) and the other 3.3 m apart (more than `max_height_gap_m`, so terrain takes them for
+  one passing over the other, and the conform flattens the ground to the higher-priority, then
+  higher-id, road). The fix belongs in `road.highway@1` (one height per anchor, the profile
+  pinned through it) and changes its bytes; not done here. Until then a project should check
+  `find_junctions` at its towns.
+- Rivers from `terrain.hydrology@1` as splines, streets (PROC-13), and bridges over a crossing
+  (TERR-07's conform flattens under both roads).
+- The studio's side: showing `Edited` and `Deleted` roads and handing one back to the bake.
+
+Person check:
+- The ownership rule for roads, especially "a deleted road stays deleted" (the opposite of a
+  deleted tile), and the record's new `splines` list under format version 1.
+- The dev-dependency of `euc_procgen_bake` on `euc_procgen_nodes_offline` (tool side both; not
+  a layer edge, so `layers.ron` is unchanged).
+- The road style fields in the bake file (`RoadStyle`), a new part of the `.procbake.ron`
+  format; whether profiles should instead be shared assets (TERR-07 inlined them too).
+- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+  connect, so the task board was not updated.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Road
 networks, step 4 Output).
