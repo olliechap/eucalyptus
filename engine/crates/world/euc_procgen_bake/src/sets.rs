@@ -395,6 +395,25 @@ impl BakedField {
         })
     }
 
+    /// The samples in `rect`, as a field of the same kind and resolution; `None` unless
+    /// `rect` is a non-empty part of this field. What a lock region on a field holds.
+    pub fn crop(&self, rect: GridRect) -> Option<Self> {
+        let sane = crate::layers::sane_rect;
+        if rect.is_empty()
+            || !sane(rect)
+            || !sane(self.field.rect())
+            || !self.field.rect().contains_rect(rect)
+        {
+            return None;
+        }
+        let field = Field::from_fn(rect, |x, z| self.field.get(x, z).expect("inside"));
+        Some(Self {
+            kind: self.kind,
+            resolution_m: self.resolution_m,
+            field,
+        })
+    }
+
     pub fn to_pin(&self) -> PinData {
         let field = Arc::new(self.field.clone());
         match self.kind {
@@ -577,5 +596,23 @@ mod tests {
         damaged[4] = 9;
         assert!(BakedField::decode(&damaged).is_err());
         assert!(BakedField::decode(&[]).is_err());
+    }
+
+    #[test]
+    fn a_field_crops_to_a_part_of_itself() {
+        let rect = GridRect::new(-4, 2, 8, 6);
+        let field = BakedField {
+            kind: FieldKind::Mask,
+            resolution_m: 0.5,
+            field: Field::from_fn(rect, |x, z| (x * 10 + z) as f32),
+        };
+        let part = field.crop(GridRect::new(-2, 3, 3, 2)).expect("inside");
+        assert_eq!(part.kind, FieldKind::Mask);
+        assert_eq!(part.resolution_m, 0.5);
+        assert_eq!(part.field.data(), [-17.0, -7.0, 3.0, -16.0, -6.0, 4.0]);
+        assert_eq!(field.crop(rect), Some(field.clone()));
+        assert!(field.crop(GridRect::new(-5, 2, 2, 2)).is_none());
+        assert!(field.crop(GridRect::new(0, 3, 0, 2)).is_none());
+        assert!(field.crop(GridRect::new(i64::MAX - 1, 0, 4, 4)).is_none());
     }
 }

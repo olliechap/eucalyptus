@@ -126,6 +126,7 @@ fn a_node_reads_typed_inputs_and_parameters() {
         tile: None,
         resolution_m: 1.0,
         mode: euc_procgen::EvalMode::Offline,
+        sources: None,
     };
     let input = PinData::Scalar(2.5);
     let pins = [("in", Some(&input))];

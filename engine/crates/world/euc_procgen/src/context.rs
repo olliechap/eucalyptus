@@ -1,8 +1,10 @@
 //! What a node may depend on besides its inputs and parameters.
 
+use std::sync::Arc;
+
 use euc_math::{mix64, HashRng, Rng, StreamId};
 
-use crate::{GridRect, NodeStableId, TileKey};
+use crate::{GridRect, NodeStableId, SourceInputs, TileKey};
 
 /// Whether a run is a bake or happens while a game plays.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -29,6 +31,10 @@ pub struct GenContext {
     /// Metres between lattice samples.
     pub resolution_m: f32,
     pub mode: EvalMode,
+    /// Authored rasters (painted masks, stamps) source nodes read, each named by its content
+    /// path and hash. A node reads one only through a parameter that carries its hash, so the
+    /// hash is in the node's key (PROC-23).
+    pub sources: Option<Arc<SourceInputs>>,
 }
 
 /// Separates the tile stream of a global evaluation from every real tile's.
@@ -84,6 +90,7 @@ mod tests {
             tile,
             resolution_m: 0.5,
             mode: EvalMode::Offline,
+            sources: None,
         }
     }
 
