@@ -248,8 +248,10 @@ fn a_failed_load_leaves_nothing_behind_and_can_be_retried() {
         panic!("a non-finite colour should fail the load");
     };
     // The retry fails the same way, not on a leftover of the first attempt.
+    // The second material is the one refused, after the first was added: the retry meets the
+    // same refusal, so the first attempt's material was taken back out.
+    assert!(first.contains("material blue"), "{first}");
     assert_eq!(first, second);
-    assert!(!second.contains("uplicate"), "{second}");
     assert_eq!(
         client.renderer.scene().meshes().geometry_count(),
         geometries
