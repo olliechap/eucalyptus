@@ -14,7 +14,9 @@ use euc_procgen::{
 use crate::manifest::{hex, ManifestNode, ManifestOutput};
 use crate::overrides::{apply, Issue, Patch};
 use crate::sets::{BakedField, BakedSet, FIELD_EXTENSION, SET_EXTENSION};
-use crate::{BakeError, BakeManifest, BakeSpec, OverrideReport, OverrideSet, MANIFEST_VERSION};
+use crate::{
+    BakeError, BakeManifest, BakeSpec, OverrideReport, OverrideSet, TerrainTarget, MANIFEST_VERSION,
+};
 
 /// The step's name in the derived-data cache.
 pub const BAKE_STEP: &str = "euc.procgen.bake";
@@ -217,7 +219,8 @@ fn options(spec: &BakeSpec) -> CompileOptions {
     }
 }
 
-/// Refuses an output pin the graph does not have, or one that is not a field or element set.
+/// Refuses an output pin the graph does not have, one that is not a field or element set, and
+/// a terrain target that does not fit its pin's type.
 fn bakeable(graph: &CompiledGraph, spec: &BakeSpec) -> Result<(), BakeError> {
     for output in &spec.outputs {
         let source = graph.output(&output.pin)?;
@@ -233,6 +236,19 @@ fn bakeable(graph: &CompiledGraph, spec: &BakeSpec) -> Result<(), BakeError> {
             return Err(BakeError::Spec(format!(
                 "output `{}`: the pin {} is a {ty:?}, which is not bakeable (fields and element sets are)",
                 output.name, output.pin
+            )));
+        }
+        let fits = match &output.terrain {
+            None => true,
+            Some(TerrainTarget::Heights) => ty == PinType::Heightfield,
+            Some(TerrainTarget::Layer(_)) => ty == PinType::Mask,
+            Some(TerrainTarget::Foliage { .. }) => ty == PinType::Placements,
+        };
+        if !fits {
+            return Err(BakeError::Spec(format!(
+                "output `{}`: a {ty:?} cannot be written as terrain {:?} (heights take a height field, layers a mask, foliage placements)",
+                output.name,
+                output.terrain.as_ref().expect("a target")
             )));
         }
     }
