@@ -3586,6 +3586,11 @@ mod tests {
     fn the_smoke_composite_matches_its_cpu_side() {
         // The sky distance and the buffer layout the WGSL reads.
         assert!(SMOKE_WGSL.contains(&format!("SMOKE_SKY_M: f32 = {SMOKE_SKY_M:.1};")));
+        // The composite's loop bound is gameplay's sight-blocker cap (VFX-25).
+        assert!(SMOKE_WGSL.contains(&format!(
+            "const MAX_OCCLUDERS: u32 = {}u;",
+            euc_math::MAX_LIVE_SIGHT_BLOCKERS
+        )));
         let occluder = crate::Occluder {
             volume: euc_math::SightVolume {
                 centre: WorldPos::ORIGIN.offset(Vec3::new(1.0, 2.0, 3.0)),

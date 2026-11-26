@@ -275,21 +275,32 @@ fn crate_of(path: &str) -> Option<String> {
         .find(|krate| !krate.is_empty())
 }
 
-/// Changed files that are not `.rs` but that a changed `.rs` file names through `#[path]`,
-/// `include!`, `include_str!` or `include_bytes!`, on either side, each with the first `.rs`
-/// file naming it.
+/// Changed files that are not `.rs` but that a changed `.rs` file names through `#[path]`
+/// (also under `cfg_attr`), `include!`, `include_str!` or `include_bytes!`, on either side, each
+/// with the first `.rs` file naming it. A name that cannot be resolved (`env!` other than a
+/// leading `env!("CARGO_MANIFEST_DIR")`, a macro, a path out of the project), and every file that
+/// is line scanned, fails closed: every changed file in the change that is not `.rs`, in any
+/// crate or none, counts as named (AGENT-20).
 fn included_files(change: &ChangeSet) -> BTreeMap<String, String> {
     let changed: BTreeSet<&str> = change.files.iter().map(|f| f.path.as_str()).collect();
     let mut out = BTreeMap::new();
     for file in change.files.iter().filter(|f| f.path.ends_with(".rs")) {
         for side in [file.before_text(), file.after_text()] {
             for (_, name) in inclusions(side) {
-                let Some(name) = name else { continue };
-                let Some(target) = resolve(&file.path, &name) else {
-                    continue;
-                };
-                if !target.ends_with(".rs") && changed.contains(target.as_str()) {
-                    out.entry(target).or_insert_with(|| file.path.clone());
+                match name.and_then(|name| resolve(&file.path, &name)) {
+                    Some(target) => {
+                        if !target.ends_with(".rs") && changed.contains(target.as_str()) {
+                            out.entry(target).or_insert_with(|| file.path.clone());
+                        }
+                    }
+                    None => {
+                        for other in &changed {
+                            if !other.ends_with(".rs") {
+                                out.entry(other.to_string())
+                                    .or_insert_with(|| file.path.clone());
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -297,10 +308,33 @@ fn included_files(change: &ChangeSet) -> BTreeMap<String, String> {
     out
 }
 
-/// `name` relative to the folder of the `.rs` file at `from`, with `.` and `..` resolved; `None`
-/// for an absolute name or one that climbs out of the project.
+/// The folder of the crate a path is in, with its trailing `/`: what comes before its `src/`,
+/// `tests/`, `benches/` or `examples/`.
+fn crate_root(path: &str) -> Option<&str> {
+    ["/src/", "/tests/", "/benches/", "/examples/"]
+        .iter()
+        .filter_map(|dir| path.find(dir).map(|at| &path[..=at]))
+        .min_by_key(|root| root.len())
+}
+
+/// What [`path_tokens`] puts first for a leading `env!("CARGO_MANIFEST_DIR")`: a NUL, which a
+/// string literal the scan reads never holds.
+const MANIFEST_DIR: &str = "\0CARGO_MANIFEST_DIR";
+
+/// `name` relative to the folder of the `.rs` file at `from` (or to its crate's folder, for a
+/// name that starts with [`MANIFEST_DIR`] then `/`), with `.` and `..` resolved; `None` for an
+/// absolute name, one that climbs out of the project, a crate folder that cannot be found, or a
+/// [`MANIFEST_DIR`] not followed by `/`.
 fn resolve(from: &str, name: &str) -> Option<String> {
-    if name.starts_with('/') || name.contains('\\') || name.contains(':') {
+    let (from, name) = match name.strip_prefix(MANIFEST_DIR) {
+        // Only a `/` ends the crate's folder: `"_evil/…"` names a sibling folder (AGENT-20).
+        Some(rest) => (
+            format!("{}Cargo.toml", crate_root(from)?),
+            rest.strip_prefix('/')?,
+        ),
+        None => (from.to_string(), name),
+    };
+    if name.starts_with('/') || name.contains('\\') || name.contains(':') || name.contains('\0') {
         return None;
     }
     let mut parts: Vec<&str> = from.split('/').collect();
@@ -317,21 +351,33 @@ fn resolve(from: &str, name: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// Every `#[path = "…"]`, `include!`, `include_str!` and `include_bytes!` in `src`: the form
-/// and the literal path, or `None` for a path that is not one string literal (`concat!`,
-/// `env!`). Read from tokens, or from lines when the source does not tokenise or is too deep.
+/// Every `#[path = "…"]` (also inside `#[cfg_attr(…, path = "…")]`), `include!`,
+/// `include_str!` and `include_bytes!` in `src`: the form and the path, from one string literal
+/// or a `concat!` of string literals (the first part may be `env!("CARGO_MANIFEST_DIR")`), or
+/// `None` for a path that is neither (`env!`, a macro). Read from tokens, or from lines when the
+/// source does not tokenise or is too deep. The line scan is a degraded mode: it always adds one
+/// `None`, so a line-scanned file fails closed whatever its lines say (AGENT-20).
 fn inclusions(src: &str) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
     match tokens_of(src) {
         Some(stream) => walk_inclusions(stream, &mut out, 0),
         None => {
+            out.push(("line scan".to_string(), None));
             for line in src.lines() {
                 let code = line.split("//").next().unwrap_or("");
                 for form in ["include!", "include_str!", "include_bytes!", "#[path"] {
                     if code.contains(form) {
                         let name = code.split('"').nth(1).map(str::to_string);
-                        out.push((form.trim_start_matches("#[").to_string(), name));
+                        let plain = code.matches('"').count() == 2
+                            && code.matches('!').count() <= usize::from(form != "#[path");
+                        out.push((
+                            form.trim_start_matches("#[").to_string(),
+                            name.filter(|_| plain),
+                        ));
                     }
+                }
+                if code.contains("cfg_attr") && code.contains("path") {
+                    out.push(("path".to_string(), None));
                 }
             }
         }
@@ -339,21 +385,88 @@ fn inclusions(src: &str) -> Vec<(String, Option<String>)> {
     out
 }
 
+/// A string literal's text, for a plain literal with no escapes.
+fn string_literal(t: Option<&TokenTree>) -> Option<String> {
+    match t {
+        Some(TokenTree::Literal(l)) => {
+            let text = l.to_string();
+            text.strip_prefix('"')
+                .and_then(|t| t.strip_suffix('"'))
+                .filter(|t| !t.contains('\\') && !t.contains('\0'))
+                .map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
+/// The path that `tokens` spell: one string literal, or `concat!(…)` of string literals whose first
+/// part may be `env!("CARGO_MANIFEST_DIR")`, spelt with [`MANIFEST_DIR`] (AGENT-20).
+fn path_tokens(tokens: &[TokenTree]) -> Option<String> {
+    match tokens {
+        [one] => string_literal(Some(one)),
+        [TokenTree::Ident(id), TokenTree::Punct(bang), TokenTree::Group(g)]
+            if id == "concat" && bang.as_char() == '!' =>
+        {
+            let parts: Vec<TokenTree> = g.stream().into_iter().collect();
+            let mut path = String::new();
+            let split = parts.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','));
+            for (i, part) in split.enumerate() {
+                match part {
+                    [] => {}
+                    [one] => path.push_str(&string_literal(Some(one))?),
+                    [TokenTree::Ident(env), TokenTree::Punct(bang), TokenTree::Group(arg)]
+                        if i == 0
+                            && env == "env"
+                            && bang.as_char() == '!'
+                            && arg.delimiter() == Delimiter::Parenthesis
+                            && string_literal(arg.stream().into_iter().next().as_ref())
+                                .is_some_and(|v| v == "CARGO_MANIFEST_DIR")
+                            && arg.stream().into_iter().count() == 1 =>
+                    {
+                        path.push_str(MANIFEST_DIR)
+                    }
+                    _ => return None,
+                }
+            }
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
+/// The `path = …` attributes inside the attribute tokens `attr`: `path = "…"` itself, or each
+/// one in a `cfg_attr(condition, …)`, nested too (AGENT-20).
+fn path_attributes(attr: &[TokenTree], out: &mut Vec<(String, Option<String>)>, depth: usize) {
+    if depth > NEST_MAX {
+        return;
+    }
+    match attr {
+        [TokenTree::Ident(id), TokenTree::Punct(eq), rest @ ..]
+            if id == "path" && eq.as_char() == '=' =>
+        {
+            out.push(("path".to_string(), path_tokens(rest)));
+        }
+        [TokenTree::Ident(id), TokenTree::Group(g)]
+            if id == "cfg_attr" && g.delimiter() == Delimiter::Parenthesis =>
+        {
+            let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+            // The first part is the condition; each other part is an attribute.
+            for part in inner
+                .split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','))
+                .skip(1)
+            {
+                path_attributes(part, out, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn walk_inclusions(stream: TokenStream, out: &mut Vec<(String, Option<String>)>, depth: usize) {
     if depth > NEST_MAX {
         return;
     }
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
-    let literal = |t: Option<&TokenTree>| match t {
-        Some(TokenTree::Literal(l)) => {
-            let text = l.to_string();
-            text.strip_prefix('"')
-                .and_then(|t| t.strip_suffix('"'))
-                .filter(|t| !t.contains('\\'))
-                .map(str::to_string)
-        }
-        _ => None,
-    };
     for (i, tree) in tokens.iter().enumerate() {
         match tree {
             TokenTree::Ident(id)
@@ -365,11 +478,7 @@ fn walk_inclusions(stream: TokenStream, out: &mut Vec<(String, Option<String>)>,
                 let name = match tokens.get(i + 2) {
                     Some(TokenTree::Group(g)) => {
                         let inner: Vec<TokenTree> = g.stream().into_iter().collect();
-                        if inner.len() == 1 {
-                            literal(inner.first())
-                        } else {
-                            None
-                        }
+                        path_tokens(&inner)
                     }
                     _ => None,
                 };
@@ -377,16 +486,9 @@ fn walk_inclusions(stream: TokenStream, out: &mut Vec<(String, Option<String>)>,
             }
             TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket => {
                 let inner: Vec<TokenTree> = g.stream().into_iter().collect();
-                if matches!(inner.first(), Some(TokenTree::Ident(id)) if id == "path")
-                    && matches!(inner.get(1), Some(TokenTree::Punct(p)) if p.as_char() == '=')
-                {
-                    let name = if inner.len() == 3 {
-                        literal(inner.get(2))
-                    } else {
-                        None
-                    };
-                    out.push(("path".to_string(), name));
-                } else {
+                let before = out.len();
+                path_attributes(&inner, out, depth + 1);
+                if out.len() == before {
                     walk_inclusions(g.stream(), out, depth + 1);
                 }
             }
@@ -592,7 +694,10 @@ fn rust_file(gates: &mut Gates, file: &FileChange) {
     let names = |src: &str| -> Vec<String> {
         inclusions(src)
             .into_iter()
-            .map(|(form, name)| format!("{form}({})", name.as_deref().unwrap_or("not a literal")))
+            .map(|(form, name)| {
+                let name = name.map(|n| n.replace(MANIFEST_DIR, "$CARGO_MANIFEST_DIR"));
+                format!("{form}({})", name.as_deref().unwrap_or("not a literal"))
+            })
             .collect()
     };
     let (old, new) = (names(before), names(after));

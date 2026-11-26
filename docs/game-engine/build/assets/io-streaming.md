@@ -633,6 +633,25 @@ categories.
 - **The streaming page.** `OverlayPageId::Streaming` (`diag.overlay = "streaming"`, after net in the overlay key's cycle) shows the `euc.io.*` rows. While it shows, `euc_client` publishes its content's IO service each frame as `IO_METRICS` (`publish_io`): each category's resident bytes, the categories over budget, the queue, reads in flight, the prefetch share and the deadline misses. The rows are listed by name, like the other pages. Off the page nothing is read, since the residency report allocates.
 - **Tests** (`euc_engine_mcp/tests/io.rs`). `a_streaming_session_shows_its_reads_in_the_io_tools`: `world_setup` with `disk: "io"` and a pinned region, stepped until the reads finish; `io_stats` with `session` shows the partition's submitted and completed requests and bytes read from the real service, `io_mounts` its mount, and the server's own service none of it. `a_host_attached_service_shows_its_asset_in_io_residency`: `io_stats` reads 0 submitted, a texture is read through the attached service, and the next call reads 1, so both calls read the same service; `io_residency`, `io_mounts` and `io_overlay` show the texture. `a_session_that_streams_through_no_service_is_an_error_and_starts_none`: every tool errors and the session has no `SessionIo` afterwards. `a_partition_installed_with_an_io_service_attaches_it`: a second install leaves the first service attached. `a_session_needs_a_host_that_runs_sessions` (`euc_io`). `overlay_draws_the_streaming_page_categories` and `io_gauges_follow_the_categories` (`euc_client`): the page draws every category's row, with the texture's 4,096 bytes; `pages_cycle` (`euc_diagnostics`) includes the page.
 
+### IO-14 Loose reads refuse symlinks out of their root
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | — | todo |
+
+**Goal.** Filed by the #715 review (`reviews/p4m-b8-pr715-review.md`, S3; not a regression).
+`join_under` is lexical, so `..`, absolute and empty paths are refused, but `is_file()` and
+`File::open` follow symlinks: `DirMount::read` and `read_stored` read a file a symlink inside the
+mount points at outside it, and the asset pipeline's cook (`content_root.join(rel)`) does the
+same. Refuse an escape on every loose read: open with `O_NOFOLLOW` per component, or canonicalise
+and check the result is under the canonical root, on every platform.
+
+**Tests.** A symlink inside a `DirMount` to a file outside it is refused (`EscapesMount`) by
+`read`, `read_stored` and `read_prefix`, and by the cook's reads; a symlink to a file inside the
+root still reads, where the platform allows symlinks.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (mounts).
+
 ## Module rules for implementers
 
 1. Hostile package headers error before anything is allocated.
