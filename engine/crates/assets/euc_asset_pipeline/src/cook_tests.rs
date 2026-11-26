@@ -3358,3 +3358,223 @@ fn a_cook_never_reads_through_a_link_out_of_the_content() {
     }
     assert!(!opened.exists("../outside/secret.png"));
 }
+
+/// A mesh processor for the hook's tests (LGT-30): writes, for each mesh, the sub-asset kinds
+/// it is given, each holding the mesh's name, whether it is skinned and its cooked size; or
+/// fails.
+#[cfg(feature = "mesh")]
+struct Probe {
+    kinds: Vec<&'static str>,
+    fail: bool,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(feature = "mesh")]
+impl Probe {
+    fn new(kinds: &[&'static str]) -> Self {
+        Self {
+            kinds: kinds.to_vec(),
+            fail: false,
+            calls: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "mesh")]
+impl crate::MeshProcessor for Probe {
+    fn name(&self) -> &str {
+        "test.probe"
+    }
+    fn key(&self) -> Vec<u8> {
+        format!("{:?}", self.kinds).into_bytes()
+    }
+    fn process(
+        &self,
+        ctx: &crate::MeshProcessorCtx<'_>,
+        mesh: &crate::MeshProcessorInput<'_>,
+    ) -> Result<Vec<crate::MeshProcessorOutput>, String> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.fail {
+            return Err("no".into());
+        }
+        // The cooked bytes are the mesh's own artifact's.
+        assert_eq!(
+            decode_cooked_mesh(mesh.cooked).unwrap().indices.len(),
+            mesh.mesh.indices.len()
+        );
+        let _ = ctx.runner();
+        Ok(self
+            .kinds
+            .iter()
+            .map(|kind| crate::MeshProcessorOutput {
+                kind,
+                type_id: "test.probe",
+                bytes: format!(
+                    "{} {} {} {}",
+                    mesh.mesh.name,
+                    mesh.mesh.is_skinned(),
+                    mesh.cooked.len(),
+                    mesh.importer.name
+                )
+                .into_bytes(),
+                warnings: vec![format!("{kind} made")],
+            })
+            .collect())
+    }
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn mesh_processors_write_sub_assets_beside_each_mesh() {
+    let id = AssetId(0x0190_0000_0000_7000_8000_0000_0000_0043);
+    let project = Project::new("mesh-processors");
+    project.write("props/crate.glb", &two_boxes());
+    project.write("chars/rig.glb", &crate::gltf_import::tests::skinned_glb());
+    scene_meta(&project, "props/crate.glb", Some(id), &[]);
+    let mut cooker = project.cooker();
+    let probe = Probe::new(&["probe", "extra"]);
+    let calls = std::sync::Arc::clone(&probe.calls);
+    cooker.add_mesh_processor(Box::new(probe));
+    let report = dev_cook(&project, &cooker);
+    let crate_cook = report
+        .sources
+        .iter()
+        .find(|s| s.path == "props/crate.glb")
+        .unwrap();
+    assert!(crate_cook.error.is_none(), "{:?}", crate_cook.error);
+    let mesh = crate_cook
+        .artifacts
+        .iter()
+        .find(|a| a.type_id == types::MESH)
+        .unwrap();
+    let mesh_name = mesh.name.clone();
+    for kind in ["probe", "extra"] {
+        let out = crate_cook
+            .artifacts
+            .iter()
+            .find(|a| a.sub_path.as_deref() == Some(&format!("{kind}/{mesh_name}")))
+            .unwrap_or_else(|| panic!("{kind}"));
+        assert_eq!(out.id, AssetId::derive(id, &format!("{kind}/{mesh_name}")));
+        assert_eq!(out.type_id, "test.probe");
+        assert_eq!(
+            String::from_utf8(out.bytes.clone()).unwrap(),
+            format!("{mesh_name} false {} gltf", mesh.bytes.len())
+        );
+        assert!(crate_cook
+            .warnings
+            .contains(&format!("{kind} {mesh_name}: {kind} made")));
+    }
+    // A skinned mesh reaches the processor with its joints: the processor decides.
+    let rig = report
+        .sources
+        .iter()
+        .find(|s| s.path == "chars/rig.glb")
+        .unwrap();
+    let probe = rig
+        .artifacts
+        .iter()
+        .find(|a| {
+            a.sub_path
+                .as_deref()
+                .is_some_and(|p| p.starts_with("probe/"))
+        })
+        .unwrap();
+    assert!(String::from_utf8(probe.bytes.clone())
+        .unwrap()
+        .contains(" true "));
+    // The scene record caches the outputs: a second cook runs no processor.
+    let before = calls.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(before >= 2);
+    let again = dev_cook(&project, &cooker);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), before);
+    let probes = |r: &crate::CookReport| -> Vec<(AssetId, Vec<u8>, bool)> {
+        r.artifacts()
+            .filter(|a| a.type_id == "test.probe")
+            .map(|a| (a.id, a.bytes.clone(), a.cache_hit))
+            .collect()
+    };
+    assert!(probes(&again).iter().all(|(_, _, hit)| *hit));
+    assert_eq!(
+        probes(&again)
+            .into_iter()
+            .map(|(id, b, _)| (id, b))
+            .collect::<Vec<_>>(),
+        probes(&report)
+            .into_iter()
+            .map(|(id, b, _)| (id, b))
+            .collect::<Vec<_>>()
+    );
+    // The double cook runs them past the cache and finds the same bytes.
+    let double = cooker
+        .double_cook(&mut project.db(), &CookTarget::editor())
+        .unwrap();
+    assert!(double.ok(), "{:?}", double.lines());
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_mesh_processor_changes_only_scene_keys() {
+    let project = Project::new("mesh-processor-keys");
+    fill(&project);
+    let plain = project.cooker();
+    let mut with = project.cooker();
+    with.add_mesh_processor(Box::new(Probe::new(&["probe"])));
+    let mut other = project.cooker();
+    other.add_mesh_processor(Box::new(Probe::new(&["other"])));
+    let mut db = project.db();
+    plain.register_sources(&mut db).unwrap();
+    let target = CookTarget::editor();
+    for path in ["textures/wall.png", "sounds/blip.wav", "data/tuning.ron"] {
+        let key = plain.source_key_hex(&db, &target, path);
+        assert_eq!(key, with.source_key_hex(&db, &target, path), "{path}");
+    }
+    for path in ["chars/rig.glb", "props/tri.gltf"] {
+        let a = plain.source_key_hex(&db, &target, path);
+        let b = with.source_key_hex(&db, &target, path);
+        let c = other.source_key_hex(&db, &target, path);
+        assert!(a != b && b != c && a != c, "{path}");
+    }
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn bad_mesh_processor_outputs_fail_the_source() {
+    let cases: Vec<(&str, Probe, &str)> = vec![
+        (
+            "builtin",
+            Probe::new(&["collider"]),
+            "one the scene cook writes",
+        ),
+        ("word", Probe::new(&["Bad/kind"]), "not a lowercase word"),
+        ("twice", Probe::new(&["same", "same"]), "written twice"),
+        (
+            "fails",
+            Probe {
+                fail: true,
+                ..Probe::new(&["probe"])
+            },
+            ": no",
+        ),
+    ];
+    for (name, probe, why) in cases {
+        let project = Project::new(&format!("mesh-processor-bad-{name}"));
+        project.write("props/crate.glb", &two_boxes());
+        let mut cooker = project.cooker();
+        cooker.add_mesh_processor(Box::new(probe));
+        let report = dev_cook(&project, &cooker);
+        let source = report
+            .sources
+            .iter()
+            .find(|s| s.path == "props/crate.glb")
+            .unwrap();
+        let error = source.error.as_deref().unwrap_or_default();
+        assert!(
+            error.contains("mesh processor test.probe on mesh") && error.contains(why),
+            "{name}: {error}"
+        );
+    }
+}

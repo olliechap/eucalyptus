@@ -44,6 +44,7 @@ use crate::mesh::{encode_cooked_mesh, optimize_mesh};
 use crate::mesh::{
     MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES, MESH_PROCESSOR_VERSION,
 };
+use crate::mesh_processor::{processors_key, MeshProcessor};
 use crate::settings::{ColorImages, CookExecution, PipelineSettings};
 use crate::texture::{cook_texture, Compression, TEXTURE_PROCESSOR_VERSION};
 use crate::{
@@ -512,6 +513,8 @@ pub struct Cooker {
     colliders: ColliderCookSettings,
     /// Steps that write sources before each cook reads them (PROC-22).
     generators: Vec<Box<dyn SourceGenerator>>,
+    /// Steps that make sub-assets from each cooked mesh (LGT-30).
+    mesh_processors: Vec<Arc<dyn MeshProcessor>>,
 }
 
 /// What one cook step can see.
@@ -533,6 +536,9 @@ struct Ctx {
     colliders: ColliderCookSettings,
     /// `cook.color_images`, from the pipeline settings.
     color_images: ColorImages,
+    /// The mesh processors, in the order added, and the runner their steps run on (LGT-30).
+    mesh_processors: Vec<Arc<dyn MeshProcessor>>,
+    runner: Arc<StepRunner>,
 }
 
 /// Admission control for `cook.max_memory_gb`: a step waits while the estimates of the steps
@@ -686,6 +692,7 @@ impl Cooker {
             #[cfg(feature = "mesh")]
             colliders: ColliderCookSettings::default(),
             generators: Vec::new(),
+            mesh_processors: Vec::new(),
         })
     }
 
@@ -693,6 +700,13 @@ impl Cooker {
     /// writes its outputs from its `.procbake.ron`. Generators run in the order added.
     pub fn add_generator(&mut self, generator: Box<dyn SourceGenerator>) {
         self.generators.push(generator);
+    }
+
+    /// Adds a step that makes sub-assets from each cooked mesh: lighting's distance fields and
+    /// surface cards. The scene cook runs processors in the order added, over every mesh of
+    /// every scene; registering one changes every scene's cache key, and nothing else's.
+    pub fn add_mesh_processor(&mut self, processor: Box<dyn MeshProcessor>) {
+        self.mesh_processors.push(Arc::from(processor));
     }
 
     /// Runs every source generator over the content folder and writes what they made: only
@@ -970,6 +984,8 @@ impl Cooker {
             #[cfg(feature = "mesh")]
             colliders: self.colliders,
             color_images: self.settings.color_images,
+            mesh_processors: self.mesh_processors.clone(),
+            runner: Arc::new(self.step_runner()),
         }
     }
 
@@ -1331,6 +1347,11 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .input("target", &ctx.target.fingerprint())
         .input("audio", audio_key(ctx, job).as_bytes())
         .input("collider", scene_collider_key(ctx, job).as_bytes());
+    // Only a scene, and only when a processor is registered, so every key of a cooker without
+    // one stays as it was (LGT-30).
+    if job.type_id == types::SCENE && !ctx.mesh_processors.is_empty() {
+        key = key.input("mesh-processors", &processors_key(&ctx.mesh_processors));
+    }
     if job.type_id == types::SPRITE_SHEET {
         key = key.input(
             "sprite-sheet",
@@ -1417,6 +1438,8 @@ impl Ctx {
             #[cfg(feature = "mesh")]
             colliders: ctx.colliders,
             color_images: ctx.color_images,
+            mesh_processors: ctx.mesh_processors.clone(),
+            runner: Arc::clone(&ctx.runner),
         }
     }
 }
@@ -1862,12 +1885,13 @@ fn process_scene(
     for (i, mesh) in scene.meshes.iter().enumerate() {
         // Submeshes keep material indices into the scene's material list.
         let (cooked, _) = optimize_mesh(mesh)?;
+        let mesh_bytes = encode_cooked_mesh(&cooked)?;
         outputs.push(Output {
             id: mesh_ids[i].1,
             type_id: types::MESH,
             name: mesh.name.clone(),
             sub_path: Some(mesh_ids[i].0.clone()),
-            bytes: encode_cooked_mesh(&cooked)?,
+            bytes: mesh_bytes.clone(),
         });
         // The mesh's collider, beside it at `collider/<name>` (APIPE-15).
         if let Some(bytes) = cook_collider(mesh, &collider, &ctx.colliders)? {
@@ -1878,6 +1902,18 @@ fn process_scene(
                 sub_path: Some(collider_ids[i].0.clone()),
                 bytes,
             });
+        }
+        // What the mesh processors make from it, beside it at `<kind>/<name>` (LGT-30).
+        if !ctx.mesh_processors.is_empty() {
+            outputs.extend(process_mesh(
+                ctx,
+                source,
+                importer,
+                scene,
+                i,
+                &mesh_bytes,
+                warnings,
+            )?);
         }
     }
     for (i, skin) in scene.skins.iter().enumerate() {
@@ -1941,6 +1977,63 @@ fn process_scene(
         &scene.name,
         record.encode(),
     ));
+    Ok(outputs)
+}
+
+/// Runs every mesh processor over the scene's mesh `i` (its cooked bytes `cooked`): each output
+/// becomes the sub-asset `<kind>/<mesh name>`, its id derived over every mesh's name as any
+/// sub-asset's is, so it does not depend on which meshes a processor skipped (LGT-30).
+#[cfg(feature = "mesh")]
+fn process_mesh(
+    ctx: &Ctx,
+    source: AssetId,
+    importer: &ImporterMeta,
+    scene: &SceneIr,
+    i: usize,
+    cooked: &[u8],
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Output>, AssetError> {
+    let mesh = &scene.meshes[i];
+    let names: Vec<&str> = scene.meshes.iter().map(|m| m.name.as_str()).collect();
+    let pctx = crate::mesh_processor::MeshProcessorCtx::new(&ctx.runner, ctx.fresh);
+    let input = crate::mesh_processor::MeshProcessorInput {
+        mesh,
+        cooked,
+        importer,
+    };
+    let mut kinds: BTreeSet<&'static str> = BTreeSet::new();
+    let mut outputs = Vec::new();
+    for processor in &ctx.mesh_processors {
+        let fail = |why: String| {
+            AssetError::Cook(format!(
+                "mesh processor {} on mesh {}: {why}",
+                processor.name(),
+                mesh.name
+            ))
+        };
+        for out in processor.process(&pctx, &input).map_err(fail)? {
+            crate::mesh_processor::check_kind(out.kind).map_err(fail)?;
+            if !kinds.insert(out.kind) {
+                return Err(fail(format!("output kind {:?} written twice", out.kind)));
+            }
+            if out.type_id.is_empty() {
+                return Err(fail(format!("output kind {:?} has no type", out.kind)));
+            }
+            warnings.extend(
+                out.warnings
+                    .into_iter()
+                    .map(|w| format!("{} {}: {w}", out.kind, mesh.name)),
+            );
+            let sub_path = sub_paths(ctx.policy, out.kind, &names).swap_remove(i);
+            outputs.push(Output {
+                id: AssetId::derive(source, &sub_path),
+                type_id: out.type_id,
+                name: mesh.name.clone(),
+                sub_path: Some(sub_path),
+                bytes: out.bytes,
+            });
+        }
+    }
     Ok(outputs)
 }
 
