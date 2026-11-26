@@ -912,7 +912,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-38, CHAR-20, CHAR-21 | doing |
+| P4 | M | REND-38, CHAR-20, CHAR-21 | review |
 
 **Goal.** Filed after REND-38 (#745), which left this crate alone. A character with several
 materials (CHAR-19) is one hidden GPU-scene instance per part, each with its own full-layout
@@ -981,6 +981,87 @@ paragraph.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md)
 (Implementation status).
+
+**Built (review).** As the Change list says, in `euc_char_render/src/feature.rs`.
+`set_part_materials` adds each later part with `GpuScene::spawn_part(character_instance,
+mesh_geometry, material, FLAG_HIDDEN)`, so the parts join the character instance's full-layout
+entry: one transform, previous transform, sphere, overrides and joint palette.
+`Characters::set_transform` and `teleport` make one scene call on the character's instance, and
+`update_scene` no longer copies the character's overrides to its parts each frame. Despawn and
+the orphan sweep (a character whose own instance is despawned behind the handle's back) are
+unchanged; REND-38 keeps the entry for the remaining parts until the sweep takes them. No
+public signature changes; `part_instances` documents that its instances are the character's
+model. A dev-dependency on `euc_verify_harness` (already in the workspace; no new third-party
+crate) times the bench.
+
+**No PSO or material hash change.** No shader, pipeline, draw word, binding or material
+changes. Every part already drew from its own slot's transform, which held the same values; it
+is now the same entry. The entry's sphere is the union of the parts' geometry spheres, and every
+part names the character's one whole-mesh geometry, so `sphere_union` returns the mesh's sphere
+bit for bit. Re-blessing `character_normal_mapped.png` (CHAR-16) and `character_parts.png`
+(CHAR-20) on lavapipe wrote byte-identical files.
+
+Measured (`tests/bench_character_parts.rs`, release, 4-vCPU cloud container, lavapipe; 1,024
+characters of three parts, each with its own material, all moved every frame with
+`Characters::set_transform`, then the scene's upload and `end_frame`; two runs each):
+
+| | CPU a frame | Transforms uploaded | Bytes uploaded |
+|---|---|---|---|
+| Before (a full entry a part) | 0.50 to 0.52 ms | 3,072 | 540,672 |
+| After (one model a character) | 0.18 to 0.20 ms | 1,024 | 245,696 |
+| One part a character (floor) | 0.15 to 0.30 ms | 1,024 | 180,224 |
+
+The after row writes 32-byte records between moved ones because the upload coalesces records
+closer than 8 slots (as REND-38's bench).
+
+Tests:
+- `tests/parts.rs` `a_multi_part_character_moves_with_one_upload`: the three part instances
+  are the character instance's `model_parts`; a still frame uploads no transform; a move
+  uploads one (`SceneStats::uploaded_transforms`). On the GPU every part reads the same
+  transform, previous transform, sphere and palette, and the move has motion.
+- `tests/parts.rs` `a_snap_gives_every_part_zero_motion`: after a posed move with motion, a
+  pose then a teleport gives every part's GPU transform equal to its previous one and one
+  palette. The motion-vector view over the body and the card equals the still wall's.
+- `tests/bench_character_parts.rs` `moving_characters_upload_one_transform_each_whatever_their_parts`
+  and the ignored `bench_character_parts_{three,one}`.
+- On the old code the first two and the bench check fail: the parts are not one model, there is
+  no shared palette (a part names `NO_SKIN`), and 48 transforms are uploaded for 16 characters.
+- Unchanged and passing: every other `euc_char_render` test, including CHAR-16's
+  `tests/normal_map.rs` and CHAR-20's `tests/parts.rs` goldens, CHAR-21's
+  `tests/map_shadows.rs`, the REND-28 snap test in `tests/ecs.rs`, and `euc_client`'s
+  `tests/character_poses.rs` (CHAR-18).
+
+Provisional on: REND-38 (review), CHAR-20 (review) and CHAR-21 (review), and through them
+CHAR-16, CHAR-19, REND-37 and WPART-31 (review). Their person checks carry forward:
+- CHAR-16's and CHAR-20's goldens;
+- CHAR-20's and CHAR-21's PSO re-cooks;
+- the character-held coverage;
+- CHAR-21's real-hardware run of `tests/map_shadows.rs`.
+
+Choices:
+- **The character's own instance is the model's anchor.** Parts are added to it with
+  `spawn_part`, not spawned together with `GpuScene::spawn_parts`. `spawn_parts` would make the
+  character's instance and its parts at once, but `set_part_materials` can also add parts to a
+  character that already exists. One path for both keeps `spawn` and the ECS path unchanged.
+- **Parts stay `FLAG_HIDDEN` and keep their own slot.** Each part still needs a slot of its own
+  for its material, which the draw words name. The renderer and lighting skip hidden instances.
+  The cast flag is still the character's (`Draw::cast_shadow`), so CHAR-21's hook and the
+  renderer's shadow views see the same draws as before.
+- **The orphan sweep stays.** When the character's own instance is despawned directly, REND-38
+  hands the entry to the next part, so the parts would otherwise keep drawing nothing but
+  holding slots. The sweep still despawns them on the next frame.
+- **No setting.** Sharing is always right for a character's parts: they are one skinned mesh
+  and can never move apart.
+
+Still open:
+- A game that moved a part instance directly (`part_instances` and `GpuScene::set_transform`)
+  now moves the whole character. Nothing in the engine did this, and the doc comment says so.
+- A part still costs a slot and a 32-byte record. Dropping the hidden part instances altogether
+  (the draw naming the material directly) would need the scene's materials to reach the
+  character draw without a slot.
+- Person check: carried forward from the dependencies, listed under Provisional on above.
+- The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
+  are not installed here.
 
 ## Module rules for implementers
 

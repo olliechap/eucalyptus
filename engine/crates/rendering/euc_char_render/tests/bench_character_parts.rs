@@ -114,7 +114,7 @@ fn moving_characters_upload_one_transform_each_whatever_their_parts() {
             let mut c = crowd(&device, parts, n);
             c.frame(&device);
             let (_, transforms) = c.frame(&device);
-            (parts, transforms, c.scene.len() as u32)
+            (parts, transforms, c.scene.len())
         })
         .collect();
     assert_eq!(rows, vec![(1, n, n), (3, n, n * 3)]);
