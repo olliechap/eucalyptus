@@ -1179,6 +1179,7 @@ dependencies = [
  "euc_telemetry",
  "euc_transport",
  "euc_ui",
+ "euc_verify",
  "euc_vfx",
  "thiserror 2.0.21",
  "wasm-bindgen",
@@ -1971,6 +1972,7 @@ dependencies = [
  "font8x8",
  "serde",
  "serde_json",
+ "swash",
  "thiserror 2.0.21",
 ]
 
@@ -2152,6 +2154,21 @@ dependencies = [
  "euc_verify_harness",
  "ron",
  "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_tilemap_cook"
+version = "0.1.0"
+dependencies = [
+ "euc_compress",
+ "euc_ddc",
+ "euc_math",
+ "euc_tilemap",
+ "miniz_oxide 0.8.9",
+ "ron",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

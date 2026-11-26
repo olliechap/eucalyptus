@@ -37,8 +37,12 @@ pub const HOT_RELOAD: &str = "mat.hot_reload";
 /// `r.mat.debug_bins`: colour the G-buffer by material bin.
 pub const DEBUG_BINS: &str = "r.mat.debug_bins";
 
+/// `r.mat.anisotropy`: anisotropic filtering of material textures sampled without a sampler
+/// parameter of their own (1 is off).
+pub const ANISOTROPY: &str = "r.mat.anisotropy";
+
 /// Every key, in the order of the settings file.
-pub const MATERIAL_SETTINGS: [&str; 14] = [
+pub const MATERIAL_SETTINGS: [&str; 15] = [
     MAX_PERMUTATIONS,
     SURFACE_PERMUTATION_BUDGET,
     DECAL_PERMUTATION_BUDGET,
@@ -53,6 +57,7 @@ pub const MATERIAL_SETTINGS: [&str; 14] = [
     UBER_FALLBACK,
     HOT_RELOAD,
     DEBUG_BINS,
+    ANISOTROPY,
 ];
 
 /// Material settings with their defaults from the settings file.
@@ -72,6 +77,8 @@ pub struct MaterialSettings {
     pub uber_fallback: bool,
     pub hot_reload: bool,
     pub debug_bins: bool,
+    /// Anisotropy of the default material sampler, 1 to 16 (`r.mat.anisotropy`).
+    pub anisotropy: u8,
 }
 
 impl Default for MaterialSettings {
@@ -91,6 +98,7 @@ impl Default for MaterialSettings {
             uber_fallback: true,
             hot_reload: true,
             debug_bins: false,
+            anisotropy: 8,
         }
     }
 }
@@ -131,6 +139,13 @@ impl MaterialSettings {
             COST_SAMPLES_MAX => (&mut self.cost_samples_max, int(1.0, 24.0)),
             COST_ALU_MAX => (&mut self.cost_alu_max, int(32.0, 384.0)),
             PARAM_BUFFER_MB => (&mut self.param_buffer_mb, int(16.0, 96.0)),
+            ANISOTROPY => {
+                let Some(v) = int(1.0, 16.0) else {
+                    return false;
+                };
+                self.anisotropy = v as u8;
+                return true;
+            }
             UBER_FALLBACK | HOT_RELOAD | DEBUG_BINS => {
                 let Some(on) = value.as_bool() else {
                     return false;
@@ -205,6 +220,11 @@ mod tests {
         assert!(!other.apply("mat.unknown", &SettingValue::Int(1)));
         assert!(other.apply(DEBUG_BINS, &SettingValue::Bool(true)));
         assert!(other.debug_bins);
+        assert_eq!(other.anisotropy, 8);
+        assert!(other.apply(ANISOTROPY, &SettingValue::Int(40)));
+        assert_eq!(other.anisotropy, 16);
+        assert!(other.apply(ANISOTROPY, &SettingValue::Int(0)));
+        assert_eq!(other.anisotropy, 1);
     }
 
     #[test]

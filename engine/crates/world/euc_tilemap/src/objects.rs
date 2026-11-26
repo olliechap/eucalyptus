@@ -8,7 +8,8 @@
 //! and down from it, a polygon's points are offsets from it, and `rotation` (radians from +x
 //! toward +y, so clockwise on screen) turns the object about it. Objects marked `solid` become
 //! blockers in a [`CollisionWorld`] through [`TileMap::add_solids`](crate::TileMap::add_solids):
-//! a rectangle as one oriented box, a polygon as its convex pieces.
+//! a rectangle as one oriented box, a polygon as its convex pieces, an ellipse as a 16-sided
+//! polygon. Ellipses, polylines and tile objects (TILE-03) carry what Tiled and LDtk maps hold.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +17,10 @@ use euc_math::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::polygon::{checked, polygon_holds};
-use crate::{Blocker, BlockerId, CollisionWorld, ConvexBlocker, TilemapError};
+use crate::{
+    is_false, Blocker, BlockerId, CollisionWorld, ConvexBlocker, TileId, TilemapError,
+    MAX_POLYGON_POINTS,
+};
 
 /// An object's id, unique across its map. Ids are the map's to give; Tiled starts at 1.
 pub type ObjectId = u32;
@@ -32,7 +36,57 @@ pub enum ObjectShape {
     /// A simple polygon (its edges do not cross or touch), points as offsets from the anchor,
     /// in either winding.
     Polygon { points: Vec<(f32, f32)> },
+    /// The ellipse inside a `width` by `height` box extending right and down from the anchor.
+    /// Solid, it blocks as the 16-sided polygon inside it.
+    Ellipse { width: f32, height: f32 },
+    /// An open path of at least 2 points, as offsets from the anchor: a patrol route, a rail.
+    /// It holds no point and cannot be solid.
+    Polyline { points: Vec<(f32, f32)> },
+    /// A tile of the map's tile set `set` drawn as an object, stretched over a `width` by
+    /// `height` box extending right and down from the anchor (the anchor is the box's top-left
+    /// corner, as for a rectangle), with flips as a layer's tiles have them. It holds points and
+    /// blocks as its box.
+    Tile {
+        set: u16,
+        tile: TileId,
+        #[serde(default)]
+        flip: u8,
+        width: f32,
+        height: f32,
+    },
 }
+
+/// cos and sin of k × 22.5°, for the ellipse's 16 points.
+const SIXTEENTHS: [(f32, f32); 16] = [
+    (1.0, 0.0),
+    (0.923_879_5, 0.382_683_43),
+    (
+        std::f32::consts::FRAC_1_SQRT_2,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ),
+    (0.382_683_43, 0.923_879_5),
+    (0.0, 1.0),
+    (-0.382_683_43, 0.923_879_5),
+    (
+        -std::f32::consts::FRAC_1_SQRT_2,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ),
+    (-0.923_879_5, 0.382_683_43),
+    (-1.0, 0.0),
+    (-0.923_879_5, -0.382_683_43),
+    (
+        -std::f32::consts::FRAC_1_SQRT_2,
+        -std::f32::consts::FRAC_1_SQRT_2,
+    ),
+    (-0.382_683_43, -0.923_879_5),
+    (0.0, -1.0),
+    (0.382_683_43, -0.923_879_5),
+    (
+        std::f32::consts::FRAC_1_SQRT_2,
+        -std::f32::consts::FRAC_1_SQRT_2,
+    ),
+    (0.923_879_5, -0.382_683_43),
+];
 
 /// A property's value. The game names the keys and reads the values.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -115,17 +169,41 @@ impl MapObject {
                     return refuse(self.id, "a point cannot be solid");
                 }
             }
-            ObjectShape::Rect { width, height } => {
+            ObjectShape::Rect { width, height }
+            | ObjectShape::Ellipse { width, height }
+            | ObjectShape::Tile { width, height, .. } => {
                 if !(width.is_finite() && height.is_finite() && *width >= 0.0 && *height >= 0.0) {
-                    return refuse(self.id, format!("rectangle size {width} x {height}"));
+                    return refuse(self.id, format!("box size {width} x {height}"));
                 }
                 if self.solid && (*width == 0.0 || *height == 0.0) {
-                    return refuse(self.id, "a solid rectangle needs an area");
+                    return refuse(self.id, "a solid box or ellipse needs an area");
+                }
+                if let ObjectShape::Tile { flip, .. } = &self.shape
+                    && *flip > 7
+                {
+                    return refuse(self.id, format!("flip value {flip} is not 0 to 7"));
                 }
             }
             ObjectShape::Polygon { points } => {
                 checked(&to_vec2(points))
                     .map_err(|e| TilemapError::Object(format!("object {}: {e}", self.id)))?;
+            }
+            ObjectShape::Polyline { points } => {
+                if self.solid {
+                    return refuse(self.id, "a polyline cannot be solid");
+                }
+                if points.len() < 2 || points.len() > MAX_POLYGON_POINTS {
+                    return refuse(
+                        self.id,
+                        format!(
+                            "a polyline needs 2 to {MAX_POLYGON_POINTS} points, not {}",
+                            points.len()
+                        ),
+                    );
+                }
+                if !points.iter().all(|p| p.0.is_finite() && p.1.is_finite()) {
+                    return refuse(self.id, "a polyline point is not finite");
+                }
             }
         }
         Ok(())
@@ -147,18 +225,26 @@ impl MapObject {
     fn local_outline(&self) -> Vec<Vec2> {
         match &self.shape {
             ObjectShape::Point => vec![Vec2::ZERO],
-            ObjectShape::Rect { width, height } => vec![
+            ObjectShape::Rect { width, height } | ObjectShape::Tile { width, height, .. } => vec![
                 Vec2::ZERO,
                 Vec2::new(*width, 0.0),
                 Vec2::new(*width, *height),
                 Vec2::new(0.0, *height),
             ],
-            ObjectShape::Polygon { points } => to_vec2(points),
+            ObjectShape::Polygon { points } | ObjectShape::Polyline { points } => to_vec2(points),
+            ObjectShape::Ellipse { width, height } => {
+                let (rx, ry) = (width * 0.5, height * 0.5);
+                SIXTEENTHS
+                    .iter()
+                    .map(|&(c, s)| Vec2::new(rx + rx * c, ry + ry * s))
+                    .collect()
+            }
         }
     }
 
-    /// The outline in map pixels after rotation: the point, the rectangle's four corners from
-    /// the anchor clockwise on screen, or the polygon's points.
+    /// The outline in map pixels after rotation: the point, the four corners of a rectangle
+    /// or tile from the anchor clockwise on screen, the points of a polygon or polyline, or the
+    /// 16 points of the polygon inside an ellipse.
     pub fn outline(&self) -> Vec<(f32, f32)> {
         let (sin, cos) = self.turn();
         self.local_outline()
@@ -188,12 +274,20 @@ impl MapObject {
         let (dx, dy) = (point.0 - self.x, point.1 - self.y);
         let local = Vec2::new(cos * dx + sin * dy, cos * dy - sin * dx);
         match &self.shape {
-            ObjectShape::Point => false,
-            ObjectShape::Rect { width, height } => {
+            ObjectShape::Point | ObjectShape::Polyline { .. } => false,
+            ObjectShape::Rect { width, height } | ObjectShape::Tile { width, height, .. } => {
                 local.x >= 0.0 && local.y >= 0.0 && local.x <= *width && local.y <= *height
             }
             ObjectShape::Polygon { points } => {
                 points.len() >= 3 && polygon_holds(&to_vec2(points), local)
+            }
+            ObjectShape::Ellipse { width, height } => {
+                let (rx, ry) = (width * 0.5, height * 0.5);
+                if rx <= 0.0 || ry <= 0.0 {
+                    return false;
+                }
+                let (u, v) = ((local.x - rx) / rx, (local.y - ry) / ry);
+                u * u + v * v <= 1.0
             }
         }
     }
@@ -211,8 +305,8 @@ impl MapObject {
         let scale = place.metres_per_pixel;
         let at = |p: (f32, f32)| place.offset + Vec2::new(p.0, p.1) * scale;
         match &self.shape {
-            ObjectShape::Point => Ok(Vec::new()),
-            ObjectShape::Rect { width, height } => {
+            ObjectShape::Point | ObjectShape::Polyline { .. } => Ok(Vec::new()),
+            ObjectShape::Rect { width, height } | ObjectShape::Tile { width, height, .. } => {
                 let (sin, cos) = self.turn();
                 let (hx, hy) = (width * 0.5, height * 0.5);
                 let center = (self.x + cos * hx - sin * hy, self.y + sin * hx + cos * hy);
@@ -223,7 +317,7 @@ impl MapObject {
                     blocks_rays: self.blocks_rays,
                 })])
             }
-            ObjectShape::Polygon { .. } => {
+            ObjectShape::Polygon { .. } | ObjectShape::Ellipse { .. } => {
                 let points: Vec<Vec2> = self.outline().into_iter().map(at).collect();
                 crate::convex_pieces(&points)
                     .and_then(|pieces| {
@@ -260,6 +354,13 @@ pub struct ObjectLayer {
     pub order: i16,
     #[serde(default)]
     pub objects: Vec<MapObject>,
+    /// Hidden in the editor the map came from. The engine draws no objects, so this is only
+    /// data for the game and tools; a hidden layer's solids still block.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+    /// The layer's properties, as the game names them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, PropertyValue>,
 }
 
 impl ObjectLayer {
@@ -268,6 +369,8 @@ impl ObjectLayer {
             name: name.into(),
             order,
             objects: Vec::new(),
+            hidden: false,
+            properties: BTreeMap::new(),
         }
     }
 

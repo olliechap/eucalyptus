@@ -123,6 +123,10 @@
         "euc_population": 3,
         "euc_weather": 3,
         "euc_tilemap": 3,
+        // The tilemap's cook side: Tiled and LDtk maps imported into euc_tilemap's cooked map as a
+        // cached cook step (tilemap spec, Crate(s); TILE-03). Tools and the cook link it; a game
+        // loads the cooked map with euc_tilemap alone.
+        "euc_tilemap_cook": 3,
         // The stamina meter shared by euc_gameplay's 3D sprint and euc_gameplay_topdown: serde
         // only, so the lean 2D client links no physics through it (gameplay framework spec,
         // Crate(s); GAME-51).
@@ -303,6 +307,9 @@
         // Iso frames draw the tilemap's exploration masks as a dither (iso spec, Integration
         // points; ISO-06). The tilemap never depends on euc_iso.
         ("euc_iso", "euc_tilemap"),
+        // The import writes the cooked map euc_tilemap reads (tilemap spec, Crate(s); TILE-03).
+        // euc_tilemap never depends on its cook.
+        ("euc_tilemap_cook", "euc_tilemap"),
         // The offline nodes implement euc_procgen's ProcNode and register into its NodeRegistry
         // (procedural-generation spec, Crate(s); PROC-01). euc_procgen never depends on them.
         ("euc_procgen_nodes_offline", "euc_procgen"),

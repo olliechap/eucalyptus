@@ -17,7 +17,7 @@ use euc_materials::{
     standard_material, DecalChannels, DecalDesc, InstanceStatus, Material, MaterialDomain,
     MaterialFeature, MaterialGraph, MaterialInstance, MaterialRuntime, MaterialSettings, NodeOp,
     ParameterDecl, PbrAlphaMode, PbrMaterialData, PsoCook, SamplerValue, SharedRuntime,
-    StaticSwitchDecl, TextureRef, STANDARD_MASKED, STANDARD_OPAQUE,
+    StaticSwitchDecl, TextureOptions, TextureRef, STANDARD_MASKED, STANDARD_OPAQUE,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
@@ -31,9 +31,13 @@ use euc_rhi::{Device, Format, TextureDesc, TextureUsage};
 
 const WAIT: Duration = Duration::from_secs(120);
 
+/// Anisotropy 1: lavapipe filters `textureSampleGrad` (the resolve) and implicit samples (the
+/// raster) differently under anisotropic filtering, by up to 30 steps of albedo on the
+/// grazing floor, so the parity tests hold both to plain trilinear filtering (MAT-22).
 fn settings() -> MaterialSettings {
     MaterialSettings {
         param_buffer_mb: 16,
+        anisotropy: 1,
         ..MaterialSettings::default()
     }
 }
@@ -149,11 +153,17 @@ fn bumps() -> Vec<u8> {
     out
 }
 
-fn upload_textures(rt: &mut MaterialRuntime) {
-    rt.upload_texture("checker", 8, 8, &checker(), true)
+/// The parity tests upload one level each: the raster picks mips by its 2 × 2 quad's finite differences and the resolve
+/// by analytic per-pixel gradients, so with mips (MAT-22) they part by a few steps where the
+/// level changes. These tests hold the resolve to the raster texel for texel;
+/// `mipmapped_resolve_stays_near_the_raster` bounds the mipmapped case.
+fn upload_textures_with(rt: &mut MaterialRuntime, options: TextureOptions) {
+    rt.upload_texture_with("checker", 8, 8, &checker(), true, options)
         .unwrap();
-    rt.upload_texture("ao", 4, 4, &ao(), false).unwrap();
-    rt.upload_texture("bumps", 16, 16, &bumps(), false).unwrap();
+    rt.upload_texture_with("ao", 4, 4, &ao(), false, options)
+        .unwrap();
+    rt.upload_texture_with("bumps", 16, 16, &bumps(), false, options)
+        .unwrap();
 }
 
 fn constant(graph: &mut MaterialGraph, value: &[f32]) -> euc_materials::NodeId {
@@ -320,10 +330,19 @@ fn role_name(role: SceneRole) -> &'static str {
 /// material). The checker's alpha is the fence's mask, so it is opaque except where the mask
 /// cuts it: masked fences use a checker whose dark squares have alpha 0.
 fn build_scene(rig: &mut Rig, roles: &[SceneRole], masked_fence: bool) -> SharedScene {
+    build_scene_with(rig, roles, masked_fence, TextureOptions::no_mips())
+}
+
+fn build_scene_with(
+    rig: &mut Rig,
+    roles: &[SceneRole],
+    masked_fence: bool,
+    textures: TextureOptions,
+) -> SharedScene {
     let device = rig.r.device().clone();
     let shared = SharedScene::build(&device, rig.r.scene_mut()).expect("shared scene");
     let mut rt = rig.runtime.lock().unwrap();
-    upload_textures(&mut rt);
+    upload_textures_with(&mut rt, textures);
     if masked_fence {
         let mut cut = checker();
         for texel in cut.as_chunks_mut::<4>().0 {
@@ -331,7 +350,8 @@ fn build_scene(rig: &mut Rig, roles: &[SceneRole], masked_fence: bool) -> Shared
                 texel[3] = 0;
             }
         }
-        rt.upload_texture("checker_cut", 8, 8, &cut, true).unwrap();
+        rt.upload_texture_with("checker_cut", 8, 8, &cut, true, TextureOptions::no_mips())
+            .unwrap();
     }
     rt.add_material(standard_material(MaterialDomain::Surface))
         .unwrap();
@@ -569,6 +589,49 @@ fn assert_within_bounds(c: &Comparison) {
 
 fn slot_of(rig: &Rig, instance: InstanceId) -> u32 {
     rig.r.scene().slot(instance).expect("slot")
+}
+
+/// With mip chains (MAT-22) the resolve's analytic per-pixel gradients and the raster's 2 × 2
+/// quad differences pick slightly different levels, so the two part by a few steps where the
+/// level changes, and no more.
+#[test]
+fn mipmapped_resolve_stays_near_the_raster() {
+    let Some(mut rig) = Rig::new(settings()) else {
+        return;
+    };
+    let shared = build_scene_with(&mut rig, &SceneRole::ALL, false, TextureOptions::default());
+    let a = run_raster(&mut rig, &shared);
+    let b = run_resolve(&mut rig, &shared);
+    let c = compare(&a, &b);
+    println!("{c:?}");
+    assert!(c.ids_differ() <= 1e-3, "{c:?}");
+    // Measured on lavapipe: albedo max 5 steps, normal max 4.4e-2.
+    assert!(c.albedo_max <= 8.0 && c.occlusion_max <= 8.0, "{c:?}");
+    assert!(c.normal_max <= 6e-2, "{c:?}");
+}
+
+/// The shipped default, mips with `r.mat.anisotropy` 8, measured, ABOVE the design's ceilings
+/// (albedo 4, normal 1e-2): on lavapipe the resolve's `textureSampleGrad` and the raster's
+/// implicit samples filter anisotropically differently. Bounds are the lavapipe measurement
+/// (albedo max 27, occlusion 10, normal max 0.55) × 1.3, so a change either way shows. MAT-23
+/// is the work to bring it within the ceilings; MAT-22's Still open holds the hardware check.
+#[test]
+fn default_anisotropy_resolve_gap_is_pinned() {
+    let Some(mut rig) = Rig::new(MaterialSettings {
+        anisotropy: 8,
+        ..settings()
+    }) else {
+        return;
+    };
+    let shared = build_scene_with(&mut rig, &SceneRole::ALL, false, TextureOptions::default());
+    let a = run_raster(&mut rig, &shared);
+    let b = run_resolve(&mut rig, &shared);
+    let c = compare(&a, &b);
+    println!("{c:?}");
+    assert!(c.ids_differ() <= 1e-3, "{c:?}");
+    assert!(c.albedo_max <= bound(27.0, 255.0), "{c:?}");
+    assert!(c.occlusion_max <= bound(10.0, 255.0), "{c:?}");
+    assert!(c.normal_max <= bound(0.55, 2.0), "{c:?}");
 }
 
 #[test]

@@ -122,6 +122,11 @@ pub struct ClientDesc {
     pub replay: Option<PathBuf>,
     /// Where to save this run's input as a recording when it stops.
     pub record: Option<PathBuf>,
+    /// The render scale an offscreen client draws its world at, over `r.post.scale` and
+    /// dynamic resolution, so screenshots are sharp on any GPU. The default is 1, full
+    /// resolution; `--shot-scale` sets it, and `None` keeps the game's and player's settings.
+    /// A window ignores it.
+    pub shot_scale: Option<f32>,
     /// The game's kernel settings (KERN-23): `AppDesc::from_game_config` of its `config/`
     /// folder and Play's session values. The job pool takes its workers (`kernel.workers`)
     /// and job mode from it. The default is `kernel.workers` 0, the core count minus 2.
@@ -156,6 +161,7 @@ impl ClientDesc {
             shots: Vec::new(),
             replay: None,
             record: None,
+            shot_scale: Some(1.0),
             kernel: AppDesc {
                 workers: None,
                 ..AppDesc::default()
@@ -286,6 +292,10 @@ pub struct Client {
     warmup: Option<euc_package::prewarm::LaunchWarmup>,
     #[cfg(feature = "world")]
     warmup_bar: Option<euc_package::prewarm::WarmupBar>,
+    /// Scenes [`Client::spawn_scene`] has loaded, by path (KERN-30).
+    #[cfg(feature = "world")]
+    pub(crate) scenes:
+        std::collections::HashMap<String, std::sync::Arc<crate::scene_spawn::LoadedScene>>,
     overlay: Overlay,
     /// Called at the end of each [`Client::apply_settings`] (GAME-52).
     settings_listeners: Vec<SettingsListener>,
@@ -448,6 +458,13 @@ impl Client {
         )
         .map_err(|e| e.to_string())?;
         let features = Features::add(&mut renderer, desc.pipeline, desc.canvas)?;
+        // Offscreen shots draw at the shot scale whatever the settings and the GPU's speed.
+        #[cfg(feature = "world")]
+        if desc.offscreen
+            && let Some(world) = &features.world
+        {
+            world.post.force_render_scale(desc.shot_scale);
+        }
         let mut input = Input::new(desc.input, !desc.offscreen, |k| settings.value(k));
         if let Some(path) = &desc.replay {
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -533,6 +550,8 @@ impl Client {
             warmup: None,
             #[cfg(feature = "world")]
             warmup_bar: None,
+            #[cfg(feature = "world")]
+            scenes: std::collections::HashMap::new(),
             frame_dt: None,
             overlay: Overlay::new(&desc.overlay),
             settings_listeners: Vec::new(),
@@ -1233,10 +1252,11 @@ impl Client {
             && let Ok(e) = world.post.exposure(self.renderer.device(), OFFSCREEN_VIEW)
         {
             println!(
-                "shot {} (EV100 {:.1}, metered {:.1})",
+                "shot {} (EV100 {:.1}, metered {:.1}, render scale {:.2})",
                 path.display(),
                 e.ev100,
-                e.metered_ev100
+                e.metered_ev100,
+                world.post.render_scale()
             );
             return;
         }

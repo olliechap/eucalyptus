@@ -2893,6 +2893,159 @@ Still open:
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Testing, Performance budgets).
 
+### REND-35 Vertex colours on static meshes and a baked ambient occlusion
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | review |
+
+**Goal.** Filed from a game's engine request. Static meshes had no vertex colour, so a game could
+not tint vertices or bake contact shading into a mesh without a texture per mesh. Add an RGBA
+vertex colour to static meshes, multiplied into the material's base colour, with its alpha as
+ambient occlusion, and a CPU ambient-occlusion baker that fills it.
+
+**Tests.** `euc_renderer` `static_vertices_carry_colours_and_default_to_white` (the 60-byte
+layout, white when none is given, the wrong count, non-finite values and colours on a skinned
+mesh refused) and the `bake` unit tests (`an_l_shapes_inner_corner_bakes_darker_than_its_open_edge`,
+`a_ground_occluder_darkens_a_boxs_lower_edges`, `bakes_are_deterministic_and_seeded`,
+`five_thousand_triangles_bake_in_a_reasonable_time`);
+`euc_client` `tests/look.rs` `baked_vertex_occlusion_darkens_contact_edges_and_colours_tint`
+(baked AO darkens a box's bottom rim against the ground; a red vertex colour tints its top).
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (Implementation status).
+
+**Built (review).** `MeshData::colors: Vec<[f32; 4]>` (empty is white), stored as `unorm8x4` at
+`STATIC_COLOR_OFFSET` (56) of a 60-byte static vertex (`STATIC_STRIDE`); skinned meshes take
+none. The deferred material shaders read it at location 5 (`MatVsOut` location 8) and the
+visibility buffer from fetch word 14 (`VIS_STATIC_WORDS` 15): `rgb` multiplies the base colour
+and `a` the material occlusion, which darkens ambient light only, as the G-buffer's occlusion
+does; the forward (translucent) path multiplies by the colour. `euc_renderer::bake`:
+`ambient_occlusion(&MeshData, &AoBakeOptions) -> Vec<f32>` casts cosine-weighted rays from each
+vertex against the mesh and optional occluding triangles through a BVH (`rays` 64, `max_distance`
+1 m, `bias`, `seed`, `strength`; `with_ground(y, half)` adds a ground quad), and
+`MeshData::set_occlusion` writes it into the colours' alpha. The bake validates the mesh (a
+`Result`), uses its own `sin` and `cos` from basic arithmetic so it is the same bits on every
+platform, and reuses one traversal stack per job. `ambient_occlusion` runs on the caller's
+thread; `ambient_occlusion_on(&JobSystem, ..)` splits the vertices into jobs of 64 on the
+kernel's pool (no threads of its own, README §8.2), and since each vertex depends only on its
+index and seed the result has the same bits (the timing test checks it). Measured in release in
+a 4-vCPU cloud container: 5,000 triangles (2,601 vertices, 64 rays) in about 85 ms on one
+thread and about 25 ms on 4 workers; the request's 10 ms is not met. A change from the request: the bake
+is a library call for tools and games to run at build or load time, not a cook step, since the
+engine has no mesh cook option for it yet.
+
+Still open:
+- The bake's 10 ms for 5,000 triangles (measured about 25 ms on 4 workers): a faster traversal or
+  fewer rays near open ground, if a game bakes at load time.
+- Every surface material multiplies by the vertex colour, so a graph that also wires the vertex
+  colour into its base colour gets it twice.
+- Vertex colours on skinned meshes.
+- A cook-time option for the bake in the asset pipeline.
+- Person check: a run on real GPU hardware.
+
+### REND-36 TrueType text on the pixel canvas
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | review |
+
+**Goal.** Filed from a game's engine request. The canvas drew text only in the 8x8 bitmap font,
+so a game's titles, dialogue and HUD could not use its own typeface. Draw TrueType and OpenType
+text on the canvas at any size, with an outline, a shadow and a box behind it, in the same
+frame and batches as the canvas's sprites.
+
+**Tests.** `euc_renderer` `canvas::ttf` unit tests `text_is_shaped_packed_and_measured`,
+`outlines_and_shadows_scale_with_the_size_and_boxes_cover_the_text`,
+`huge_glyphs_are_refused_before_their_mask_is_made`,
+`sizes_round_to_whole_pixels_and_reach_is_capped` and
+`the_atlas_stops_at_its_page_cap_and_still_draws`, and `tests/canvas.rs`
+`truetype_text_draws_with_an_outline` (golden `tests/goldens/canvas_ttf_text.png`: "Hello" at 24
+and 48 px in `content/fonts/Ubuntu-Light.ttf`, outlined, over the clear colour).
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (Pixel canvas, Implementation
+status).
+
+**Built (review).** `Canvas2d::add_font(bytes) -> Result<CanvasFont, String>` loads a TTF or
+OTF through `swash` (MIT OR Apache-2.0). `CanvasFont` is cheap to clone and shareable;
+`metrics(size)` gives ascent, descent and line height, `measure(text, size)` the drawn size, and
+`CanvasFrame::text(&font, text, top_left, size_px, &TextStyle)` draws it with the bitmap font's
+`TextStyle`: its tint, its effect (outline or shadow) and its background box; `\n` starts a
+line. Glyphs are shaped, rasterised once per font, glyph and size
+(sizes clamp to 4..256 px and round to whole pixels, so animated sizes reuse glyphs) into
+1024x1024 atlas pages with a shelf packer, and drawn as white-with-coverage quads tinted per
+vertex, so text batches with sprites; the outline and shadow reach `round(size / 16)` px, from 1
+to 4 (an outline is at most 68 copies of each glyph). A glyph's outline bounds are checked
+against the page before its mask is allocated, so a malformed font's huge glyph is skipped. A
+font keeps at most `MAX_FONT_PAGES` (8) pages; when they are full it forgets every glyph and
+packs again from the first page (text laid out across the clear is laid out again). A page that
+could not be made is not remembered against the glyph, so a later draw retries it. Changes from the request: wrapping to a
+width and right-to-left text are the game's, and the 8x8 bitmap font is unchanged.
+
+Still open:
+- Eviction is all at once: text drawn earlier in the frame that clears the pages can show the
+  wrong glyphs for that frame. A least-recently-used page would avoid it.
+- Each dirty page uploads all of its 4 MiB; a dirty rectangle would upload less.
+- `euc_renderer` links `swash` even for clients that draw no TrueType text; a feature could
+  leave it out of 2D-only and wasm builds.
+- Wrapping to a width, and bidirectional text.
+- Person check: the golden's look on a real GPU.
+
+### REND-37 Meshes with several materials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | review |
+
+**Goal.** Filed from a game's engine request. A mesh drew with one material, so a model with a
+painted body and glass windows had to be split by hand. Let one mesh carry its material ranges
+and spawn with a material per range.
+
+**Tests.** `euc_renderer` `mesh::tests::submeshes_split_into_parts_with_their_own_vertices`
+(ranges validated: non-empty, whole triangles, in range; each part keeps only its own
+vertices) and the `euc_client` `tests/scene_spawn.rs` tests (KERN-30), which draw one mesh's
+two parts in two colours.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (GPU scene, Implementation status).
+
+**Built (review).** `MeshData::submeshes: Vec<Range<u32>>` (index ranges; empty is one part),
+`MeshData::parts()` and `split_parts()`, `MeshPool::upload_parts(device, &mesh) -> Vec<GeometryId>`
+(one geometry per part, its vertices compacted), and
+`GpuScene::spawn_parts(InstanceDesc, &[(GeometryId, MaterialId)]) -> Vec<InstanceId>`, which
+spawns one instance per part at the same pose and despawns what it spawned on an error.
+`GpuScene::pose(id)` reads an instance's pose. A change from the request: `InstanceDesc` keeps one
+geometry and one material (it stays `Copy` and every existing caller is unchanged), so a model is
+one instance per part rather than one instance with a material list; each part culls and sorts
+on its own.
+
+Still open:
+- Parts share vertices only by copy: a vertex on a material seam is uploaded once per part.
+- `validate` does not refuse overlapping ranges (drawn twice) or indices no range covers
+  (dropped by `upload_parts`).
+- Parts are one-LOD geometries: multi-material models have no LOD chain yet.
+- One shared model transform for a model's parts is REND-38.
+- One instance per part costs a GPU-scene slot each; a model with many materials uses many.
+
+### REND-38 One model transform shared by a multi-material model's parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-37 | todo |
+
+**Goal.** Filed from PR #721's review. A multi-material model (REND-37) is one GPU-scene
+instance per part, so each part is its own slot, culling test and transform upload, and moving
+a model is one `set_transform` per part. That gives back much of the prop-budget gain the
+game's request asked multi-material meshes for. Let parts reference one shared model transform
+(a parent slot), so a model moves with one call and uploads one transform, without changing
+`InstanceDesc` (it stays `Copy` with one geometry and one material).
+
+**Tests.** A model of three parts moves with one call and uploads one transform a frame; its
+parts cull as one; a bench of many three-part props against the same props as one part each.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (GPU scene).
+
+**Read first.** REND-37 (`spawn_parts`, `GpuScene::pose`); the GPU scene's slots, transform
+upload and culling; KERN-30's `SceneInstance::set_transform`, which would use it.
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.

@@ -76,6 +76,8 @@ mod region;
 #[cfg(feature = "online")]
 mod roaming;
 mod run;
+#[cfg(feature = "world")]
+mod scene_spawn;
 #[cfg(feature = "gameplay-vfx")]
 mod smoke;
 mod starter;
@@ -109,6 +111,8 @@ pub use region::region_choice;
 #[cfg(feature = "online")]
 pub use roaming::{ProfileRoaming, RoamingError, RoamingSync, ROAMING_TRIES};
 pub use run::{frame, run, start_game, Game};
+#[cfg(feature = "world")]
+pub use scene_spawn::{mesh_data_from_ir, pbr_from_ir, SceneInstance, SceneNode, SceneOptions};
 #[cfg(feature = "gameplay-vfx")]
 pub use smoke::{draw_smoke, install_smoke_occluders, SMOKE_OCCLUDERS};
 #[cfg(feature = "world")]
