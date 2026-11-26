@@ -1858,7 +1858,10 @@ impl MaterialRuntime {
         self.refresh_textures();
     }
 
-    /// Uploads RGBA8 texels and registers the texture. `srgb` for colour data.
+    /// Uploads RGBA8 texels and registers the texture. `srgb` for colour data. It builds a
+    /// plain mip chain: upload an alpha-cut (`PbrAlphaMode::Mask`) card's texture with
+    /// [`Self::upload_texture_with`] and `TextureOptions::masked(cutoff)` so it keeps its
+    /// coverage in the distance, and a normal map with `TextureOptions::normal_map()`.
     pub fn upload_texture(
         &mut self,
         name: impl Into<String>,

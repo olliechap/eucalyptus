@@ -465,7 +465,7 @@ fn baked_vertex_occlusion_darkens_contact_edges_and_colours_tint() {
                 max_distance: 2.0,
                 ..AoBakeOptions::default().with_ground(-0.501, 20.0)
             };
-            let ao = ambient_occlusion(&cube, &options);
+            let ao = ambient_occlusion(&cube, &options).unwrap();
             cube.colors = vec![[1.0, 0.6, 0.6, 1.0]; cube.positions.len()];
             cube.set_occlusion(&ao);
         }

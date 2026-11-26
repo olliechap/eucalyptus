@@ -2923,11 +2923,20 @@ does; the forward (translucent) path multiplies by the colour. `euc_renderer::ba
 `ambient_occlusion(&MeshData, &AoBakeOptions) -> Vec<f32>` casts cosine-weighted rays from each
 vertex against the mesh and optional occluding triangles through a BVH (`rays` 64, `max_distance`
 1 m, `bias`, `seed`, `strength`; `with_ground(y, half)` adds a ground quad), and
-`MeshData::set_occlusion` writes it into the colours' alpha. A change from the request: the bake
+`MeshData::set_occlusion` writes it into the colours' alpha. The bake validates the mesh (a
+`Result`), uses its own `sin` and `cos` from basic arithmetic so it is the same bits on every
+platform, reuses one traversal stack per thread and splits the vertices over threads (each
+vertex depends only on its index and seed, so the result does not depend on the thread count).
+Measured in release in a 4-vCPU cloud container: 5,000 triangles (2,601 vertices, 64 rays) in
+44 ms on 4 threads, 85 ms on one; the request's 10 ms is not met. A change from the request: the bake
 is a library call for tools and games to run at build or load time, not a cook step, since the
 engine has no mesh cook option for it yet.
 
 Still open:
+- The bake's 10 ms for 5,000 triangles (measured 44 ms on 4 threads): a faster traversal or
+  fewer rays near open ground, if a game bakes at load time.
+- Every surface material multiplies by the vertex colour, so a graph that also wires the vertex
+  colour into its base colour gets it twice.
 - Vertex colours on skinned meshes.
 - A cook-time option for the bake in the asset pipeline.
 - Person check: a run on real GPU hardware.

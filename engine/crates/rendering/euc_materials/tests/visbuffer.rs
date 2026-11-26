@@ -610,6 +610,30 @@ fn mipmapped_resolve_stays_near_the_raster() {
     assert!(c.normal_max <= 6e-2, "{c:?}");
 }
 
+/// The shipped default, mips with `r.mat.anisotropy` 8, measured, ABOVE the design's ceilings
+/// (albedo 4, normal 1e-2): on lavapipe the resolve's `textureSampleGrad` and the raster's
+/// implicit samples filter anisotropically differently. Bounds are the lavapipe measurement
+/// (albedo max 27, occlusion 10, normal max 0.55) × 1.3, so a change either way shows. MAT-23
+/// is the work to bring it within the ceilings; MAT-22's Still open holds the hardware check.
+#[test]
+fn default_anisotropy_resolve_gap_is_pinned() {
+    let Some(mut rig) = Rig::new(MaterialSettings {
+        anisotropy: 8,
+        ..settings()
+    }) else {
+        return;
+    };
+    let shared = build_scene_with(&mut rig, &SceneRole::ALL, false, TextureOptions::default());
+    let a = run_raster(&mut rig, &shared);
+    let b = run_resolve(&mut rig, &shared);
+    let c = compare(&a, &b);
+    println!("{c:?}");
+    assert!(c.ids_differ() <= 1e-3, "{c:?}");
+    assert!(c.albedo_max <= bound(27.0, 255.0), "{c:?}");
+    assert!(c.occlusion_max <= bound(10.0, 255.0), "{c:?}");
+    assert!(c.normal_max <= bound(0.55, 2.0), "{c:?}");
+}
+
 #[test]
 fn resolve_matches_the_raster_gbuffer() {
     let Some(mut rig) = Rig::new(settings()) else {

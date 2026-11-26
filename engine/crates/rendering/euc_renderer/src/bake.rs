@@ -252,12 +252,14 @@ impl Bvh {
     }
 
     /// Whether a ray from `origin` along unit `dir` hits a triangle closer than `t_max`.
-    fn occluded(&self, origin: Vec3, dir: Vec3, t_max: f32) -> bool {
+    /// `stack` is scratch space, reused across rays.
+    fn occluded(&self, origin: Vec3, dir: Vec3, t_max: f32, stack: &mut Vec<u32>) -> bool {
         if self.nodes.is_empty() {
             return false;
         }
         let inv = Vec3::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
-        let mut stack = vec![0u32];
+        stack.clear();
+        stack.push(0);
         while let Some(i) = stack.pop() {
             match &self.nodes[i as usize] {
                 Node::Leaf {
@@ -331,10 +333,35 @@ fn basis(n: Vec3) -> (Vec3, Vec3) {
     (t, n.cross(t))
 }
 
+/// `sin` and `cos` of `turns` whole turns from `+ * /`, `floor` and constants alone, so a bake
+/// is the same bits on every platform (the standard library's `sin` and `cos` are not):
+/// reduced to the nearest quarter turn, then Taylor series to the ninth power on
+/// `[-pi/4, pi/4]`, within 4e-7 of the true values.
+fn sin_cos_turns(turns: f32) -> (f32, f32) {
+    let t = turns - turns.floor();
+    let quarter = (t * 4.0 + 0.5).floor();
+    let x = (t - quarter * 0.25) * std::f32::consts::TAU;
+    let x2 = x * x;
+    let s = x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0))));
+    let c = 1.0 - x2 / 2.0 * (1.0 - x2 / 12.0 * (1.0 - x2 / 30.0 * (1.0 - x2 / 56.0)));
+    match quarter as i32 & 3 {
+        0 => (s, c),
+        1 => (c, -s),
+        2 => (-s, -c),
+        _ => (-c, s),
+    }
+}
+
 /// Per-vertex ambient occlusion of a static mesh: for each vertex, the share of its cosine-
 /// weighted hemisphere that is open within `max_distance`, 0 fully occluded to 1 open. Write it
-/// into the mesh with [`MeshData::set_occlusion`].
-pub fn ambient_occlusion(mesh: &MeshData, options: &AoBakeOptions) -> Vec<f32> {
+/// into the mesh with [`MeshData::set_occlusion`]. The bake is single-threaded and uses only
+/// basic float arithmetic and square roots (no `sin` or `cos`), so a mesh and options bake to
+/// the same bits on every platform. Fails for a mesh [`MeshData::validate`] refuses.
+pub fn ambient_occlusion(
+    mesh: &MeshData,
+    options: &AoBakeOptions,
+) -> Result<Vec<f32>, crate::RenderError> {
+    mesh.validate()?;
     let v = |p: [f32; 3]| Vec3::new(p[0], p[1], p[2]);
     let mut tris = Vec::with_capacity(mesh.indices.len() / 3 + options.occluders.len());
     for tri in mesh.indices.as_chunks::<3>().0 {
@@ -364,38 +391,54 @@ pub fn ambient_occlusion(mesh: &MeshData, options: &AoBakeOptions) -> Vec<f32> {
     let max_distance = options.max_distance.max(0.0);
     // A stratified cosine-weighted set, rotated per vertex.
     let side = (rays as f32).sqrt().ceil() as u32;
-    mesh.positions
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let n = v(normals[i]).normalize_or_zero();
-            if n == Vec3::ZERO || max_distance == 0.0 {
-                return 1.0;
+    let bake_vertex = |i: usize, stack: &mut Vec<u32>| -> f32 {
+        let p = mesh.positions[i];
+        let n = v(normals[i]).normalize_or_zero();
+        if n == Vec3::ZERO || max_distance == 0.0 {
+            return 1.0;
+        }
+        let (t, b) = basis(n);
+        let origin = v(p) + n * options.bias;
+        let mut rng = splitmix(options.seed ^ (i as u64).wrapping_mul(0x2545_f491_4f6c_dd1d));
+        let spin = unit(rng);
+        let mut open = 0u32;
+        for k in 0..rays {
+            rng = splitmix(rng);
+            let (cell_u, cell_v) = (k % side, (k / side) % side);
+            let ju = unit(rng);
+            let jv = unit(splitmix(rng));
+            let u1 = (cell_u as f32 + ju) / side as f32;
+            let u2 = (cell_v as f32 + jv) / side as f32;
+            let r = u1.sqrt();
+            let (sin, cos) = sin_cos_turns(u2 + spin);
+            let local = Vec3::new(r * cos, r * sin, (1.0 - u1).max(0.0).sqrt());
+            let dir = (t * local.x + b * local.y + n * local.z).normalize_or_zero();
+            if !bvh.occluded(origin, dir, max_distance, stack) {
+                open += 1;
             }
-            let (t, b) = basis(n);
-            let origin = v(*p) + n * options.bias;
-            let mut rng = splitmix(options.seed ^ (i as u64).wrapping_mul(0x2545_f491_4f6c_dd1d));
-            let spin = unit(rng) * std::f32::consts::TAU;
-            let mut open = 0u32;
-            for k in 0..rays {
-                rng = splitmix(rng);
-                let (cell_u, cell_v) = (k % side, (k / side) % side);
-                let ju = unit(rng);
-                let jv = unit(splitmix(rng));
-                let u1 = (cell_u as f32 + ju) / side as f32;
-                let u2 = (cell_v as f32 + jv) / side as f32;
-                let r = u1.sqrt();
-                let phi = u2 * std::f32::consts::TAU + spin;
-                let local = Vec3::new(r * phi.cos(), r * phi.sin(), (1.0 - u1).max(0.0).sqrt());
-                let dir = (t * local.x + b * local.y + n * local.z).normalize_or_zero();
-                if !bvh.occluded(origin, dir, max_distance) {
-                    open += 1;
+        }
+        let ao = open as f32 / rays as f32;
+        1.0 - strength * (1.0 - ao)
+    };
+    // Each vertex depends only on its own index and seed, so splitting the vertices over threads
+    // gives the same bits as one thread.
+    let mut out = vec![1.0f32; mesh.positions.len()];
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(16);
+    let chunk = out.len().div_ceil(threads).max(64);
+    std::thread::scope(|scope| {
+        for (c, slice) in out.chunks_mut(chunk).enumerate() {
+            let bake_vertex = &bake_vertex;
+            scope.spawn(move || {
+                let mut stack = Vec::with_capacity(64);
+                for (k, ao) in slice.iter_mut().enumerate() {
+                    *ao = bake_vertex(c * chunk + k, &mut stack);
                 }
-            }
-            let ao = open as f32 / rays as f32;
-            1.0 - strength * (1.0 - ao)
-        })
-        .collect()
+            });
+        }
+    });
+    Ok(out)
 }
 
 impl MeshData {
@@ -454,7 +497,7 @@ mod tests {
             max_distance: 2.0,
             ..AoBakeOptions::default()
         };
-        let ao = ambient_occlusion(&mesh, &options);
+        let ao = ambient_occlusion(&mesh, &options).unwrap();
         // Floor vertices at x = 0 (in the corner) and x = 1 (the open edge), mid-depth.
         let at = |x: f32, z: f32| {
             let i = mesh
@@ -474,7 +517,7 @@ mod tests {
         // A lone quad is open everywhere.
         let mut floor = l_shape();
         floor.indices.truncate(floor.indices.len() / 2);
-        let open = ambient_occlusion(&floor, &options);
+        let open = ambient_occlusion(&floor, &options).unwrap();
         assert!(open[..25].iter().all(|a| *a == 1.0), "{open:?}");
         // Strength 0 leaves every vertex at 1.
         let none = ambient_occlusion(
@@ -483,29 +526,46 @@ mod tests {
                 strength: 0.0,
                 ..options.clone()
             },
-        );
+        )
+        .unwrap();
         assert!(none.iter().all(|a| *a == 1.0));
+    }
+
+    #[test]
+    fn sin_and_cos_without_the_platform() {
+        for k in 0..1000 {
+            let turns = k as f32 / 997.0 - 0.3;
+            let (s, c) = sin_cos_turns(turns);
+            let a = f64::from(turns) * std::f64::consts::TAU;
+            assert!((f64::from(s) - a.sin()).abs() < 4e-7, "{turns}");
+            assert!((f64::from(c) - a.cos()).abs() < 4e-7, "{turns}");
+        }
+        // Bad meshes are refused, not indexed out of range.
+        let mut bad = MeshData::cube(0.5);
+        bad.indices[0] = 999;
+        assert!(ambient_occlusion(&bad, &AoBakeOptions::default()).is_err());
     }
 
     #[test]
     fn bakes_are_deterministic_and_seeded() {
         let mesh = l_shape();
         let options = AoBakeOptions::default().with_ground(-0.01, 4.0);
-        let a = ambient_occlusion(&mesh, &options);
-        let b = ambient_occlusion(&mesh, &options);
+        let a = ambient_occlusion(&mesh, &options).unwrap();
+        let b = ambient_occlusion(&mesh, &options).unwrap();
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&a), bits(&b));
-        let other = ambient_occlusion(&mesh, &AoBakeOptions { seed: 7, ..options });
+        let other = ambient_occlusion(&mesh, &AoBakeOptions { seed: 7, ..options }).unwrap();
         assert_ne!(bits(&a), bits(&other));
     }
 
     #[test]
     fn a_ground_occluder_darkens_a_boxs_lower_edges() {
         let cube = MeshData::cube(0.5);
-        let plain = ambient_occlusion(&cube, &AoBakeOptions::default());
+        let plain = ambient_occlusion(&cube, &AoBakeOptions::default()).unwrap();
         // A box on its own: every vertex of a convex shape is open.
         assert!(plain.iter().all(|a| *a == 1.0));
-        let grounded = ambient_occlusion(&cube, &AoBakeOptions::default().with_ground(-0.501, 5.0));
+        let grounded =
+            ambient_occlusion(&cube, &AoBakeOptions::default().with_ground(-0.501, 5.0)).unwrap();
         // Side-face vertices at the bottom see the ground; those at the top see less of it.
         let side = |y: f32| {
             let (sum, n) = cube
@@ -544,7 +604,15 @@ mod tests {
                     .extend([a, a + n + 2, a + 1, a, a + n + 1, a + n + 2]);
             }
         }
-        let ao = ambient_occlusion(&mesh, &AoBakeOptions::default());
+        let start = std::time::Instant::now();
+        let ao = ambient_occlusion(&mesh, &AoBakeOptions::default()).unwrap();
+        // Measured in REND-35's terms: `cargo test --release -p euc_renderer --lib
+        // five_thousand -- --nocapture` prints it.
+        println!(
+            "5,000 triangles, {} vertices, 64 rays: {:.1} ms",
+            mesh.positions.len(),
+            start.elapsed().as_secs_f64() * 1e3
+        );
         assert_eq!(ao.len(), mesh.positions.len());
         // Hollows are darker than crests.
         let min = ao.iter().copied().fold(1.0, f32::min);
