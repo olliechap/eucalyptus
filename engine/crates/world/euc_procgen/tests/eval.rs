@@ -101,6 +101,7 @@ fn stack_reference(r1: i64, r2: i64, region: GridRect) -> (Field, Field) {
         tile: None,
         resolution_m: 1.0,
         mode: EvalMode::Offline,
+        sources: None,
     };
     let after_blur2 = region.expand(1);
     let after_add = after_blur2.expand(r2 as u32);
@@ -406,6 +407,7 @@ fn a_global_node_runs_once_over_the_region_and_its_readers_margin() {
         tile: None,
         resolution_m: 1.0,
         mode: EvalMode::Offline,
+        sources: None,
     };
     let source = Field::from_fn(domain, |x, z| hash_value(&ctx, x, z, 10.0));
     let lowest = source.data().iter().copied().fold(f32::INFINITY, f32::min);

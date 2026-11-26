@@ -437,5 +437,5 @@ fn a_bad_override_file_is_refused() {
     }];
     assert!(bad_move.check().is_err());
     assert!(OverrideSet::from_ron("(version: 1, bake: \"Bad Name\")").is_err());
-    assert!(OverrideSet::from_ron("(version: 2, bake: \"zone\")").is_err());
+    assert!(OverrideSet::from_ron("(version: 3, bake: \"zone\")").is_err());
 }

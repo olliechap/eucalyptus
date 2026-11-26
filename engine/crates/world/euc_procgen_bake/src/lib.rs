@@ -29,6 +29,8 @@
 
 mod bake;
 mod error;
+mod inputs;
+mod layers;
 mod manifest;
 mod overrides;
 mod sets;
@@ -37,7 +39,9 @@ mod terrain;
 
 pub use bake::{BakeResult, BakedFile, Baker, BAKE_STEP, BAKE_STEP_VERSION, MANIFEST_FILE};
 pub use error::BakeError;
-pub use manifest::{BakeManifest, ManifestNode, ManifestOutput, MANIFEST_VERSION};
+pub use inputs::BakeFiles;
+pub use layers::{FieldDelta, Held, Layer, LayerIssue, LayerProblem, LockRegion};
+pub use manifest::{BakeManifest, ManifestInput, ManifestNode, ManifestOutput, MANIFEST_VERSION};
 pub use overrides::{
     Issue, LockedElement, Nearest, OverrideReport, OverrideSet, Patch, PatchIssue, PatchOp,
 };
