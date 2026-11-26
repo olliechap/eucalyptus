@@ -7,7 +7,9 @@
 //! `face_size` texels a face; mip `m` holds it prefiltered for GGX roughness `m / (mips − 1)`
 //! with n = v = r (the split-sum convention ENV-14's sky cubemap uses), down to 4 texels a
 //! face. The prefilter ([`Prefilter`]) uses only `+ − × ÷ √` and fixed loops, so its result is
-//! the same on every machine.
+//! the same on every machine. A capture stores its mips as RGB halves or, as the bake writes
+//! them by default, as BC6H blocks encoded by the texture cook's encoder (LGT-25,
+//! [`CaptureEncoding`]): an eighth of the GPU memory of `Rgba16Float`.
 //!
 //! At run time, `LightingHandle::set_reflection_capture` places captures. Each frame each view
 //! picks its nearest ([`select_view_captures`]), a fixed pool of cube slots holds them
@@ -22,6 +24,7 @@ use std::collections::BTreeMap;
 use std::f32::consts::PI;
 use std::sync::Arc;
 
+use euc_asset_format::bc6h_decode_block;
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{CaptureBlock, GpuCapture, MAX_VIEW_CAPTURES};
 use euc_rhi::{f16_to_f32, f32_to_f16};
@@ -36,7 +39,7 @@ pub const MAX_CAPTURE_FACE: u32 = 1024;
 pub const LAST_MIP_FACE: u32 = 4;
 
 const MAGIC: [u8; 4] = *b"MRCP";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 
 /// A capture's box, in which it is read: a centre, the half extents along its axes and the
 /// rotation that takes the world axes onto them.
@@ -353,21 +356,90 @@ pub fn prefilter_ggx(face_size: u32, base: &[Vec<[f32; 3]>; 6]) -> Vec<Vec<[f32;
     (0..p.mips()).map(|m| p.level(m)).collect()
 }
 
-/// Rounds through a half, as the capture is stored and the GPU reads it.
-fn as_half(v: f32) -> f32 {
-    f16_to_f32(f32_to_f16(v))
+/// How a capture's texels are stored, in memory, in `MRCP` and on the GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CaptureEncoding {
+    /// RGB halves; uploaded as `Rgba16Float` (8 bytes a texel on the GPU).
+    Half,
+    /// BC6H unsigned blocks, 4×4 texels in 16 bytes, as the texture cook encodes them (LGT-25);
+    /// uploaded as they are (1 byte a texel), or decoded to `Rgba16Float` on a GPU without BC.
+    Bc6h,
+}
+
+impl CaptureEncoding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CaptureEncoding::Half => "half",
+            CaptureEncoding::Bc6h => "bc6h",
+        }
+    }
+
+    fn byte(self) -> u8 {
+        match self {
+            CaptureEncoding::Half => 0,
+            CaptureEncoding::Bc6h => 1,
+        }
+    }
+
+    fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0 => Some(CaptureEncoding::Half),
+            1 => Some(CaptureEncoding::Bc6h),
+            _ => None,
+        }
+    }
+}
+
+/// The GPU bytes of one capture slot of `face_size` texels a face with every mip: what
+/// `r.gi.capture_slots` multiplies. BC6H is uploaded as it is; halves as `Rgba16Float`.
+pub fn capture_slot_bytes(face_size: u32, encoding: CaptureEncoding) -> u64 {
+    let texels: u64 = (0..mips_for(face_size))
+        .map(|m| 6 * u64::from(face_size >> m).pow(2))
+        .sum();
+    match encoding {
+        CaptureEncoding::Half => texels * 8,
+        CaptureEncoding::Bc6h => texels,
+    }
+}
+
+/// BC6H blocks across one face of a level `size` texels across.
+fn blocks_across(size: u32) -> usize {
+    size.div_ceil(4) as usize
+}
+
+/// Block `block` of a level `size` texels across (six faces, face-major, rows from the top),
+/// numbered face by face and row-major in each face: its 16 texels, row-major, as
+/// `euc_asset_pipeline::bc6h_encode_block` takes them. `size` is a multiple of 4.
+pub fn block_texels(level: &[[f32; 3]], size: u32, block: usize) -> [[f32; 3]; 16] {
+    let across = blocks_across(size);
+    let per_face = across * across;
+    let (face, b) = (block / per_face, block % per_face);
+    let (bx, by) = (b % across * 4, b / across * 4);
+    let size = size as usize;
+    std::array::from_fn(|k| level[face * size * size + (by + k / 4) * size + bx + k % 4])
+}
+
+/// A capture's texels, compact: every mip, six faces each, face-major, rows from the top.
+#[derive(Clone, Debug, PartialEq)]
+enum Texels {
+    /// RGB half bit patterns, texel by texel.
+    Half(Vec<Vec<[u16; 3]>>),
+    /// BC6H blocks, face by face, row-major in each face.
+    Bc6h(Vec<Vec<u8>>),
 }
 
 /// A baked reflection capture: its description and its mips (each six faces, face-major,
-/// rows from the top), every value as stored (a half).
+/// rows from the top), as halves or BC6H blocks ([`CaptureEncoding`]). Every read
+/// ([`Self::texel`], [`Self::sample`]) gives the value as stored, which is what the GPU reads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReflectionCapture {
     pub desc: CaptureDesc,
-    pub levels: Vec<Vec<[f32; 3]>>,
+    texels: Texels,
 }
 
 impl ReflectionCapture {
-    /// Prefilters six faces of radiance (`face_size`² texels each, in nits) into a capture.
+    /// Prefilters six faces of radiance (`face_size`² texels each, in nits) into a capture of
+    /// halves.
     pub fn from_faces(desc: CaptureDesc, faces: [Vec<[f32; 3]>; 6]) -> Result<Self, LightingError> {
         desc.check()?;
         let per_face = (desc.face_size * desc.face_size) as usize;
@@ -380,7 +452,7 @@ impl ReflectionCapture {
         Self::from_levels(desc, prefilter_ggx(desc.face_size, &faces))
     }
 
-    /// A capture from mips already prefiltered (as [`Prefilter`] makes them), rounded to halves.
+    /// A capture of halves from mips already prefiltered (as [`Prefilter`] makes them).
     pub fn from_levels(
         desc: CaptureDesc,
         levels: Vec<Vec<[f32; 3]>>,
@@ -404,34 +476,148 @@ impl ReflectionCapture {
             .into_iter()
             .map(|l| {
                 l.into_iter()
-                    .map(|t| t.map(|c| as_half(c.max(0.0))))
+                    .map(|t| t.map(|c| f32_to_f16(c.max(0.0))))
                     .collect()
             })
             .collect();
-        Ok(Self { desc, levels })
+        Ok(Self {
+            desc,
+            texels: Texels::Half(levels),
+        })
+    }
+
+    /// A capture of BC6H blocks: every mip's blocks, face by face and row-major in each face
+    /// ([`block_texels`] numbers them), each as `euc_asset_pipeline::bc6h_encode_block` writes
+    /// it. Blocks the run time cannot decode are refused.
+    pub fn from_bc6h(desc: CaptureDesc, blocks: Vec<Vec<u8>>) -> Result<Self, LightingError> {
+        desc.check()?;
+        let mips = desc.mips();
+        let sizes_ok = blocks.len() == mips as usize
+            && blocks.iter().enumerate().all(|(m, l)| {
+                let across = blocks_across(desc.face_size >> m);
+                l.len() == 6 * across * across * 16
+            });
+        if !sizes_ok {
+            return Err(LightingError::BadCapture(
+                "the blocks do not match the face size".into(),
+            ));
+        }
+        for block in blocks.iter().flat_map(|l| l.as_chunks::<16>().0) {
+            bc6h_decode_block(block).map_err(|e| LightingError::BadCapture(e.to_string()))?;
+        }
+        Ok(Self {
+            desc,
+            texels: Texels::Bc6h(blocks),
+        })
     }
 
     pub fn mips(&self) -> u32 {
-        self.levels.len() as u32
+        match &self.texels {
+            Texels::Half(l) => l.len() as u32,
+            Texels::Bc6h(l) => l.len() as u32,
+        }
+    }
+
+    pub fn encoding(&self) -> CaptureEncoding {
+        match self.texels {
+            Texels::Half(_) => CaptureEncoding::Half,
+            Texels::Bc6h(_) => CaptureEncoding::Bc6h,
+        }
+    }
+
+    /// Texels across a face at `mip`.
+    fn size(&self, mip: u32) -> u32 {
+        (self.desc.face_size >> mip).max(1)
+    }
+
+    /// Texel `index` (face-major, rows from the top) of mip `mip`, as stored.
+    pub fn texel(&self, mip: u32, index: usize) -> [f32; 3] {
+        match &self.texels {
+            Texels::Half(levels) => levels[mip as usize][index].map(f16_to_f32),
+            Texels::Bc6h(levels) => {
+                let size = self.size(mip) as usize;
+                let (face, at) = (index / (size * size), index % (size * size));
+                let (x, y) = (at % size, at / size);
+                let across = blocks_across(size as u32);
+                let block = (face * across + y / 4) * across + x / 4;
+                let bytes = &levels[mip as usize][block * 16..block * 16 + 16];
+                let bytes: &[u8; 16] = bytes.try_into().expect("16 bytes");
+                // Every block was decoded when the capture was made.
+                bc6h_decode_block(bytes)
+                    .map_or([0.0; 3], |t| t[(y % 4) * 4 + x % 4].map(f16_to_f32))
+            }
+        }
+    }
+
+    /// Mip `mip` as stored, decoded: six faces, face-major, rows from the top.
+    pub fn level(&self, mip: u32) -> Vec<[f32; 3]> {
+        match &self.texels {
+            Texels::Half(levels) => levels[mip as usize]
+                .iter()
+                .map(|t| t.map(f16_to_f32))
+                .collect(),
+            Texels::Bc6h(_) => self
+                .decoded(mip)
+                .into_iter()
+                .map(|t| t.map(f16_to_f32))
+                .collect(),
+        }
+    }
+
+    /// Mip `mip` of a BC6H capture as half bit patterns, texel by texel.
+    fn decoded(&self, mip: u32) -> Vec<[u16; 3]> {
+        let Texels::Bc6h(levels) = &self.texels else {
+            return Vec::new();
+        };
+        let size = self.size(mip) as usize;
+        let across = blocks_across(size as u32);
+        let mut out = vec![[0u16; 3]; 6 * size * size];
+        for (block, bytes) in levels[mip as usize].as_chunks::<16>().0.iter().enumerate() {
+            let Ok(texels) = bc6h_decode_block(bytes) else {
+                continue;
+            };
+            let (face, b) = (block / (across * across), block % (across * across));
+            let (bx, by) = (b % across * 4, b / across * 4);
+            for (k, t) in texels.iter().enumerate() {
+                let (x, y) = (bx + k % 4, by + k / 4);
+                if x < size && y < size {
+                    out[face * size * size + y * size + x] = *t;
+                }
+            }
+        }
+        out
     }
 
     /// Mip `mip` as `Rgba16Float` texels (alpha 1), face-major, rows from the top: what the
-    /// run time uploads.
+    /// run time uploads for halves, and for BC6H on a GPU without BC support.
     pub fn rgba16f(&self, mip: u32) -> Vec<u8> {
         let one = f32_to_f16(1.0).to_le_bytes();
-        let mut out = Vec::with_capacity(self.levels[mip as usize].len() * 8);
-        for t in &self.levels[mip as usize] {
+        let halves = match &self.texels {
+            Texels::Half(levels) => levels[mip as usize].clone(),
+            Texels::Bc6h(_) => self.decoded(mip),
+        };
+        let mut out = Vec::with_capacity(halves.len() * 8);
+        for t in &halves {
             for c in t {
-                out.extend_from_slice(&f32_to_f16(*c).to_le_bytes());
+                out.extend_from_slice(&c.to_le_bytes());
             }
             out.extend_from_slice(&one);
         }
         out
     }
 
-    /// The cooked bytes: `magic "MRCP", version u16`, the position and box centre (3 × f64
+    /// Mip `mip`'s BC6H blocks, face by face, as the run time uploads them; `None` for halves.
+    pub fn bc6h(&self, mip: u32) -> Option<&[u8]> {
+        match &self.texels {
+            Texels::Half(_) => None,
+            Texels::Bc6h(levels) => levels.get(mip as usize).map(Vec::as_slice),
+        }
+    }
+
+    /// The cooked bytes: `magic "MRCP", version u16` (2), the position and box centre (3 × f64
     /// each), half extents (3 × f32), rotation (x, y, z, w f32), blend f32, face size u32,
-    /// mips u32, then every mip's texels as RGB halves; little-endian.
+    /// mips u32, the encoding u8 (0 halves, 1 BC6H), then every mip: its texels as RGB halves,
+    /// or its BC6H blocks face by face, row-major in each face; little-endian.
     pub fn to_bytes(&self) -> Vec<u8> {
         let d = &self.desc;
         let mut out = Vec::new();
@@ -449,15 +635,24 @@ impl ReflectionCapture {
         }
         out.extend_from_slice(&d.face_size.to_le_bytes());
         out.extend_from_slice(&self.mips().to_le_bytes());
-        for t in self.levels.iter().flatten() {
-            for c in t {
-                out.extend_from_slice(&f32_to_f16(*c).to_le_bytes());
+        out.push(self.encoding().byte());
+        match &self.texels {
+            Texels::Half(levels) => {
+                for c in levels.iter().flatten().flatten() {
+                    out.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            Texels::Bc6h(levels) => {
+                for l in levels {
+                    out.extend_from_slice(l);
+                }
             }
         }
         out
     }
 
-    /// Reads [`Self::to_bytes`]; never panics.
+    /// Reads [`Self::to_bytes`]; never panics. `MRCP` v1 (LGT-17's, halves only) is refused:
+    /// the bake step's version changed with it, so no cache holds it.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, LightingError> {
         let bad = || LightingError::BadCapture("not a reflection capture of this version".into());
         let mut at = 0usize;
@@ -479,6 +674,7 @@ impl ReflectionCapture {
         }
         let face_size = u32::from_le_bytes(take(4)?.try_into().map_err(|_| bad())?);
         let mips = u32::from_le_bytes(take(4)?.try_into().map_err(|_| bad())?);
+        let encoding = CaptureEncoding::from_byte(take(1)?[0]).ok_or_else(bad)?;
         let desc = CaptureDesc {
             position: WorldPos(DVec3::new(f64s[0], f64s[1], f64s[2])),
             bounds: CaptureBox {
@@ -498,34 +694,55 @@ impl ReflectionCapture {
         if mips != desc.mips() {
             return Err(bad());
         }
-        let mut levels = Vec::with_capacity(mips as usize);
-        for m in 0..mips {
-            let s = (face_size >> m) as usize;
-            let raw = take(6 * s * s * 6)?;
-            let level = raw
-                .as_chunks::<6>()
-                .0
-                .iter()
-                .map(|t| {
-                    std::array::from_fn(|c| {
-                        f16_to_f32(u16::from_le_bytes([t[2 * c], t[2 * c + 1]]))
-                    })
-                })
-                .collect();
-            levels.push(level);
-        }
+        let capture = match encoding {
+            CaptureEncoding::Half => {
+                let mut levels = Vec::with_capacity(mips as usize);
+                for m in 0..mips {
+                    let s = (face_size >> m) as usize;
+                    let raw = take(6 * s * s * 6)?;
+                    let level: Vec<[u16; 3]> = raw
+                        .as_chunks::<6>()
+                        .0
+                        .iter()
+                        .map(|t| {
+                            std::array::from_fn(|c| u16::from_le_bytes([t[2 * c], t[2 * c + 1]]))
+                        })
+                        .collect();
+                    levels.push(level);
+                }
+                if levels
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .any(|h| !f16_to_f32(*h).is_finite())
+                {
+                    return Err(bad());
+                }
+                Self {
+                    desc,
+                    texels: Texels::Half(levels),
+                }
+            }
+            CaptureEncoding::Bc6h => {
+                let mut levels = Vec::with_capacity(mips as usize);
+                for m in 0..mips {
+                    let across = blocks_across(face_size >> m);
+                    levels.push(take(6 * across * across * 16)?.to_vec());
+                }
+                Self::from_bc6h(desc, levels)?
+            }
+        };
         if at != bytes.len() {
             return Err(bad());
         }
-        Ok(Self { desc, levels })
+        Ok(capture)
     }
 
     /// Mip `mip` read bilinearly in direction `d` (clamped at the face's edges), as the GPU's
     /// linear sampler reads it inside a face.
     pub fn sample_mip(&self, mip: u32, d: Vec3) -> [f32; 3] {
         let mip = mip.min(self.mips() - 1);
-        let size = (self.desc.face_size >> mip).max(1);
-        let level = &self.levels[mip as usize];
+        let size = self.size(mip);
         let (face, u, v) = cube_face_uv(d);
         let (x, y) = (u * size as f32 - 0.5, v * size as f32 - 0.5);
         let (x0, y0) = (x.floor(), y.floor());
@@ -534,7 +751,7 @@ impl ReflectionCapture {
         let at = |dx: i64, dy: i64| {
             let xi = (x0 as i64 + dx).clamp(0, top) as u32;
             let yi = (y0 as i64 + dy).clamp(0, top) as u32;
-            level[(face as u32 * size * size + yi * size + xi) as usize]
+            self.texel(mip, (face as u32 * size * size + yi * size + xi) as usize)
         };
         let lerp = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
             std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
@@ -757,6 +974,146 @@ mod tests {
         assert!(ReflectionCapture::from_bytes(b"MRCP").is_err());
     }
 
+    /// `levels` as BC6H, encoded by the texture cook's encoder as the bake does.
+    fn bc6h_of(desc: CaptureDesc, levels: &[Vec<[f32; 3]>]) -> ReflectionCapture {
+        let blocks = levels
+            .iter()
+            .enumerate()
+            .map(|(m, l)| {
+                (0..l.len() / 16)
+                    .flat_map(|b| {
+                        euc_asset_pipeline::bc6h_encode_block(&block_texels(
+                            l,
+                            desc.face_size >> m,
+                            b,
+                        ))
+                    })
+                    .collect()
+            })
+            .collect();
+        ReflectionCapture::from_bc6h(desc, blocks).unwrap()
+    }
+
+    fn painted(d: Vec3) -> [f32; 3] {
+        let lobe = d.x.max(0.0).powi(8) * 20.0;
+        [
+            lobe + 1.0 + 0.8 * d.y,
+            1.0 + 0.6 * d.z,
+            1.0 - 0.7 * d.y + 0.3 * d.x * d.z,
+        ]
+    }
+
+    #[test]
+    fn bc6h_capture_round_trips_through_bytes() {
+        let desc = room(16);
+        let levels = prefilter_ggx(16, &faces_of(16, painted));
+        let c = bc6h_of(desc, &levels);
+        assert_eq!((c.mips(), c.encoding()), (3, CaptureEncoding::Bc6h));
+        let bytes = c.to_bytes();
+        // The header, then one byte a texel.
+        let texels: usize = (0..3).map(|m| 6 * (16usize >> m).pow(2)).sum();
+        assert_eq!(bytes.len(), 4 + 2 + 48 + 32 + 8 + 1 + texels);
+        let back = ReflectionCapture::from_bytes(&bytes).unwrap();
+        assert_eq!(back, c);
+        assert!(ReflectionCapture::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+        let mut odd = bytes.clone();
+        odd[4 + 2 + 48 + 32 + 8] = 7;
+        assert!(ReflectionCapture::from_bytes(&odd).is_err());
+        // LGT-17's version 1 is refused.
+        let mut v1 = bytes;
+        v1[4] = 1;
+        assert!(ReflectionCapture::from_bytes(&v1).is_err());
+    }
+
+    #[test]
+    fn bc6h_texels_are_the_decoded_blocks() {
+        let desc = room(8);
+        let c = bc6h_of(desc, &prefilter_ggx(8, &faces_of(8, painted)));
+        for mip in 0..c.mips() {
+            let size = (8 >> mip) as usize;
+            let level = c.level(mip);
+            let rgba = c.rgba16f(mip);
+            let blocks = c.bc6h(mip).unwrap();
+            assert_eq!(blocks.len(), level.len());
+            for (i, t) in level.iter().enumerate() {
+                assert_eq!(c.texel(mip, i), *t);
+                for ch in 0..3 {
+                    let h = u16::from_le_bytes([rgba[i * 8 + ch * 2], rgba[i * 8 + ch * 2 + 1]]);
+                    assert_eq!(f16_to_f32(h), t[ch]);
+                }
+                // Against the block decoded directly.
+                let (face, at) = (i / (size * size), i % (size * size));
+                let (x, y) = (at % size, at / size);
+                let across = size / 4;
+                let b = (face * across + y / 4) * across + x / 4;
+                let decoded =
+                    bc6h_decode_block(blocks[b * 16..b * 16 + 16].try_into().unwrap()).unwrap();
+                assert_eq!(decoded[(y % 4) * 4 + x % 4].map(f16_to_f32), *t);
+            }
+        }
+        let halves =
+            ReflectionCapture::from_levels(desc, prefilter_ggx(8, &faces_of(8, painted))).unwrap();
+        assert_eq!(halves.bc6h(0), None);
+    }
+
+    /// The encoder's error over a smooth environment with a bright lobe: what BC6H costs a
+    /// capture against its halves, every mip.
+    #[test]
+    fn bc6h_capture_is_close_to_the_halves() {
+        let desc = room(32);
+        let levels = prefilter_ggx(32, &faces_of(32, painted));
+        let halves = ReflectionCapture::from_levels(desc, levels.clone()).unwrap();
+        let blocks = bc6h_of(desc, &levels);
+        let (mut sum, mut worst, mut n) = (0.0f64, 0.0f32, 0usize);
+        for mip in 0..halves.mips() {
+            let (mut level_sum, mut level_worst) = (0.0f64, 0.0f32);
+            let (a, b) = (halves.level(mip), blocks.level(mip));
+            for (a, b) in a.iter().zip(&b) {
+                for c in 0..3 {
+                    let e = (a[c] - b[c]).abs() / a[c].max(0.05);
+                    level_sum += f64::from(e);
+                    level_worst = level_worst.max(e);
+                }
+            }
+            eprintln!(
+                "mip {mip}: mean {:.4}, worst {level_worst:.4}",
+                level_sum / (3 * a.len()) as f64
+            );
+            sum += level_sum;
+            worst = worst.max(level_worst);
+            n += 3 * a.len();
+        }
+        let mean = sum / n as f64;
+        eprintln!("BC6H against halves: mean {mean:.5}, worst {worst:.5} over {n} values");
+        // Measured 0.0157 and 0.3415 (the worst at the last mips, one block a face: the cook's
+        // encoder writes mode 11, one colour line a block, so a strongly coloured face loses
+        // some of its weakest channel). The bounds are the measured values × 1.3.
+        assert!(mean < 0.021, "{mean}");
+        assert!(worst < 0.45, "{worst}");
+    }
+
+    #[test]
+    fn bad_blocks_are_refused() {
+        let desc = room(8);
+        let mut blocks: Vec<Vec<u8>> = (0..desc.mips())
+            .map(|m| vec![0x03; 6 * ((8 >> m) / 4usize).pow(2) * 16])
+            .collect();
+        assert!(ReflectionCapture::from_bc6h(desc, blocks.clone()).is_ok());
+        // A mode the run time does not decode.
+        blocks[1][0] = 0;
+        assert!(ReflectionCapture::from_bc6h(desc, blocks.clone()).is_err());
+        // Too few blocks.
+        blocks[1].truncate(16);
+        assert!(ReflectionCapture::from_bc6h(desc, blocks).is_err());
+    }
+
+    #[test]
+    fn slot_bytes() {
+        // A 128² capture: 131,040 texels over six mips.
+        assert_eq!(capture_slot_bytes(128, CaptureEncoding::Half), 1_048_320);
+        assert_eq!(capture_slot_bytes(128, CaptureEncoding::Bc6h), 131_040);
+    }
+
     #[test]
     fn mip_counts_end_at_four_texels() {
         assert_eq!(mips_for(8), 2);
@@ -876,7 +1233,7 @@ mod tests {
                         Vec3::new(half, half, half),
                     ),
                 ),
-                levels: Vec::new(),
+                texels: Texels::Half(Vec::new()),
             }),
             generation: 0,
         };
