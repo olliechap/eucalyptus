@@ -84,6 +84,51 @@ impl<'a> MapCooker<'a> {
         options: &ImportOptions,
         read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
     ) -> Result<CookedMap, ImportError> {
+        let inputs = Inputs::read(path, level, options, read)?;
+        let out = self
+            .runner
+            .run(&ImportStep, &inputs.step())
+            .map_err(|e| ImportError::new(path, e.to_string()))?;
+        Ok(CookedMap {
+            bytes: out.bytes,
+            warnings: out.warnings,
+            cache_hit: out.cache_hit,
+        })
+    }
+
+    /// Cooks the map twice past the cache, with one worker and with several, and says whether
+    /// the bytes matched.
+    pub fn double_cook(
+        &self,
+        path: &str,
+        level: Option<&str>,
+        options: &ImportOptions,
+        read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+    ) -> Result<bool, ImportError> {
+        let inputs = Inputs::read(path, level, options, read)?;
+        self.runner
+            .double_cook(&ImportStep, &inputs.step())
+            .map(|d| d.same())
+            .map_err(|e| ImportError::new(path, e.to_string()))
+    }
+}
+
+/// Everything a cook of one map is keyed on.
+struct Inputs {
+    path: String,
+    source: Vec<u8>,
+    level: String,
+    options: String,
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl Inputs {
+    fn read(
+        path: &str,
+        level: Option<&str>,
+        options: &ImportOptions,
+        read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+    ) -> Result<Self, ImportError> {
         let format = MapFormat::from_path(path)
             .ok_or_else(|| ImportError::new(path, "not a .tmx, .tmj or .ldtk file"))?;
         let source = read(path).map_err(|m| ImportError::new(path, m))?;
@@ -92,24 +137,24 @@ impl<'a> MapCooker<'a> {
             let bytes = read(&dep).map_err(|m| ImportError::new(&dep, m))?;
             files.insert(format!("{FILE}{dep}"), bytes);
         }
-        let level = level.unwrap_or("");
-        let options = options.to_ron();
+        Ok(Self {
+            path: path.to_string(),
+            source,
+            level: level.unwrap_or("").to_string(),
+            options: options.to_ron(),
+            files,
+        })
+    }
+
+    fn step(&self) -> StepInputs<'_> {
         let mut inputs = StepInputs::new()
-            .with(SOURCE, &source)
-            .with(PATH, path.as_bytes())
-            .with(LEVEL, level.as_bytes())
-            .with(OPTIONS, options.as_bytes());
-        for (name, bytes) in &files {
+            .with(SOURCE, &self.source)
+            .with(PATH, self.path.as_bytes())
+            .with(LEVEL, self.level.as_bytes())
+            .with(OPTIONS, self.options.as_bytes());
+        for (name, bytes) in &self.files {
             inputs = inputs.with(name, bytes);
         }
-        let out = self
-            .runner
-            .run(&ImportStep, &inputs)
-            .map_err(|e| ImportError::new(path, e.to_string()))?;
-        Ok(CookedMap {
-            bytes: out.bytes,
-            warnings: out.warnings,
-            cache_hit: out.cache_hit,
-        })
+        inputs
     }
 }
