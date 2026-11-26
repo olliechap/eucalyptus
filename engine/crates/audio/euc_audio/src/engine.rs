@@ -1640,8 +1640,9 @@ impl AudioEngine {
                         euc_kernel::JobDesc {
                             name: "euc.audio.stream_decode",
                             priority: euc_kernel::TaskPriority::High,
-                            // euc_memory has no audio tag yet.
-                            tag: euc_memory::MemTag::Untagged,
+                            // Charged to the audio budget once the kernel charges a job's
+                            // allocations to its tag (MEM-13).
+                            tag: euc_memory::MemTag::Audio,
                         },
                         move || feed.refill(),
                     );

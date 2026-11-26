@@ -1,0 +1,4 @@
+BudgetProfile(base: "pc_high", tags: {
+    "Renderer.Textures": (soft_mb: 6144, hard_mb: 7168),
+    "Audio": (soft_mb: 0, hard_mb: 0),
+})

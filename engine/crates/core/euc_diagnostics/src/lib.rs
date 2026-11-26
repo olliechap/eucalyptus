@@ -11,6 +11,7 @@ mod agent_surface;
 mod capture;
 mod crash;
 mod kernel;
+mod memory_config;
 mod metrics;
 mod overlay;
 mod registry;
@@ -37,6 +38,7 @@ pub use kernel::{
     ProfilerClock, TracyProfiler, AGGREGATE, DIAGNOSTICS_PLUGIN, GPU_TRACE_TID, JOB_METRICS,
     LATENCY_METRICS, SERVER_METRICS,
 };
+pub use memory_config::{memory_config, parse_budget_profile, MemoryConfigError};
 pub use metrics::{Histogram, MetricKey, Metrics, Recorded, HISTOGRAM_BOUNDS};
 pub use overlay::{
     publish_frame, publish_gpu_frame, OverlayPageId, OverlayPages, OverlayRow, OverlaySettings,

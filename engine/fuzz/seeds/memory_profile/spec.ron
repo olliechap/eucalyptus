@@ -1,0 +1,13 @@
+BudgetProfile(
+    platform_limit_gb: 24.0,
+    reserve_headroom_gb: 2.0,
+    tags: {
+        "Renderer.Textures":  (soft_mb: 6144, hard_mb: 7168),
+        "Renderer.Geometry":  (soft_mb: 3072, hard_mb: 3584),
+        "Streaming":          (soft_mb: 2048, hard_mb: 2560),
+        "Ecs":                (soft_mb: 1536, hard_mb: 2048),
+        "Physics":            (soft_mb:  768, hard_mb: 1024),
+        "Audio":              (soft_mb:  512, hard_mb:  640),
+        "Untagged":           (soft_mb:  128, hard_mb:  256),
+    },
+)
