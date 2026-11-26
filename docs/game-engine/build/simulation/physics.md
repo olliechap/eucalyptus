@@ -1809,7 +1809,7 @@ build; both goldens unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-36 | todo |
+| P4m | S | PHYS-36 | review |
 
 **Goal.** Filed by PHYS-36 (review B1 of `reviews/p4m-b6b2-pr713-review.md`). Ballistics sweeps
 its batch on the simulation's jobs when `SimJobs` has workers, 0.76 to 0.82 ms with 4 on a
@@ -1826,6 +1826,30 @@ logged; the jobs and serial batches stay identical (`city_batches_match_on_jobs`
 `ballistics_jobs`).
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (projectile sweeps, budgets).
+
+**Built (review).** Batch 9. Workers by default:
+- **The setting.** `physics.sim_workers` (`physics.settings.ron`, Int 0 to 64, default 0, live):
+  0 picks the machine's cores, at most 8 (none where the count is unknown, as on wasm32); a
+  number is that many. `PhysicsWorldDesc::sim_workers` reads it and `sim_job_workers()` resolves
+  it. `PhysicsPlugin::install` inserts `SimJobs::new(desc.sim_job_workers())` when the world has
+  no `SimJobs`, so ballistics takes `sweep_projectiles_on` by default. A game or harness that
+  inserts its own (`TraversalHarness`, the animation tests) keeps it.
+- **Buffers kept across ticks.** `sweep_projectiles_on` keeps the Morton order and the results in
+  that order in thread-locals beside the serial batch's, and runs `JobSystem::parallel_chunks_mut`
+  over the results, each job sweeping its own part; `batch_raycast` runs it over `out` itself.
+  Neither allocates for its data now; the pool allocates two per job (the job's box and its
+  completion) and one per scope, so a warm 2,000-item batch of 32 jobs makes 65 allocations at 0
+  or 3 workers (`tests/batch_jobs_alloc.rs`, its own binary with a counting allocator). Nothing
+  but the jobs remains; a pool that spawns without allocating would be a kernel change.
+- **Time.** `bench_projectile_sweeps` now runs the default path (`sim_job_workers()`, 4 on a
+  4-vCPU host). Six interleaved rounds against main's jobs path at 76ba3f30
+  (`ci-logs/p4m/phys43-benches-a9c3090.log`): head 0.93 to 1.23 ms, main 0.97 to 1.39 ms, serial
+  2.3 to 3.5 ms. The host was noisy that day: the same scene measured main's jobs path at 0.76 to
+  0.82 ms the day before (`ci-logs/p4m/b6b2-r2-benches-237bcba.log`). So the default path is now
+  the jobs path, at least as fast as before; that it is inside the 1.0 ms hard limit rests on the
+  quieter host's run and wants the reference runner. The budget is unchanged.
+- Tests: `city_batches_match_on_jobs` and `ballistics_jobs` unchanged and passing; every crate
+  whose worlds now get workers is in the batch's targeted log.
 
 ## Module rules for implementers
 

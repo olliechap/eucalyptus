@@ -861,6 +861,7 @@ Roadmap: P1 S planar collisions · P2 **v1** · P3 ↑ rewind, batched queries, 
 - Tick interpolation of the drawn pose (REND-17, done): `PreviousTransform` (sparse, in no state hash) and `TickAlpha`; root moving bodies tracked by default; `drawn_transform` blends below alpha 1 and is unchanged at 1; `shift` and `snap` for moves outside a tick; `TickInterpolationPlugin` for windowed clients, installed by nothing until GAME-29. `PreviousTransform::snaps` and `drawn_snaps` count snaps for drawers with motion history (REND-28, review).
 - the ragdoll drive angle uses `det::atan2` (PHYS-40, review).
 - the collider cook refuses `max_hull_vertices` below 8 (PHYS-38, review).
+- The physics plugin gives the simulation job workers by default (`physics.sim_workers`, the machine's cores), so ballistics sweeps on jobs; a warm jobs batch allocates only its jobs (PHYS-43, review).
 - Projectile sweeps cull nearest entry first and run on kernel jobs (`sweep_projectiles_on`), which ballistics uses when `SimJobs` has workers; `bench_projectile_sweeps` on the city scene the row names, 0.76 to 0.82 ms on jobs on a 4-vCPU host, inside the 1.0 ms limit, but 1.6 to 2.3 ms serially, the default path, over it: PHYS-43 (PHYS-36, review).
 - The precise query's production paths have their own golden digests; the ball's wall-time gap to main before PHYS-34, which came with PHYS-34, is PHYS-42 (PHYS-41, review).
 
