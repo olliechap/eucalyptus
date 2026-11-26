@@ -3113,8 +3113,8 @@ Choices:
 Still open:
 - Characters' parts (CHAR-19's `set_part_materials`) still spawn as separate instances that
   `Characters::set_transform` and `teleport` move one by one; they could use `spawn_part`, but the
-  shared palette and overrides need checking against the character features (CHAR-20 is working
-  on character parts).
+  shared palette and overrides need checking against the character features (CHAR-20, now on
+  main, gives parts their own coverage and keeps them separate).
 - A part cannot have its own tint or emission: overrides are per model.
 - One slot and one 32-byte record per part remain; a model with many materials still uses many
   slots.
