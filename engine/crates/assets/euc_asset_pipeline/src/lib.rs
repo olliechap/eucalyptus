@@ -29,6 +29,7 @@ pub mod cluster_cook;
 mod fbx_import;
 #[cfg(feature = "mesh")]
 mod gltf_import;
+pub mod generate;
 pub mod hot_reload;
 mod image_import;
 #[cfg(feature = "mesh")]
@@ -69,6 +70,7 @@ pub use fbx_import::{
     WORKER_PROGRAM,
 };
 #[cfg(feature = "mesh")]
+pub use generate::{GenerateCtx, GenerateReport, GeneratedFile, GeneratedSource, SourceGenerator};
 pub use gltf_import::{encode_base64, import_gltf_scene, import_gltf_scene_within, make_glb};
 pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
 pub use image_import::{
@@ -699,6 +701,21 @@ pub fn find_assets(dir: &Path) -> Vec<PathBuf> {
     let mut found = scan_assets(dir).files;
     found.retain(|path| AssetKind::of(path).is_some());
     found
+}
+
+/// Every file under `dir`, whatever its format, sorted; hidden folders and build output are
+/// skipped as [`scan_assets`] skips them. Source generators look for their sources with it.
+pub(crate) fn scan_all_files(dir: &Path) -> Vec<PathBuf> {
+    let mut walk = Walk {
+        files: Vec::new(),
+        seen: 0,
+        limit: MAX_WALK,
+        truncated: false,
+    };
+    walk.dir(dir, true);
+    let mut files = walk.files;
+    files.sort();
+    files
 }
 
 fn scan_with_limit(dir: &Path, limit: usize) -> AssetScan {
