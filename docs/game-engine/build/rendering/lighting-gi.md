@@ -355,18 +355,147 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-07 | todo |
+| P4 | L | LGT-07 | doing |
 
-**Scope.** Cook processors for surface cards and mesh distance fields. Gate: cook determinism; size
-budgets.
+**Goal.** The software-traced GI of LGT-09 needs two things cooked per mesh: a signed distance
+field to trace against, and surface cards to cache lighting on. This WP builds the first and
+the part the second rests on: a mesh distance field format the runtime reads (`MeshSdf`, `MSDF`
+v1, in `euc_lighting` beside `ProbeVolume`) and the cook step that makes it from a cooked mesh,
+`euc.lighting.mesh_sdf`, in `euc_lighting_bake`. The field is the format the spec names, sparse
+8³ `R8_SNORM` bricks under a brick index, and it is `Strict`: the same bytes on every machine and
+worker count. Surface card placement and attaching both steps to every mesh cook are split off
+as LGT-29 and LGT-30 (see "Split" below), ordered by value: the SDF is what LGT-09's Medium tier
+traces first, and its global clipmap is built from these fields.
 
-**Spec.** Task slicing step 8.
+**Read first.** Module spec: "Global illumination" (SDF trace, surface cache), "Data formats and
+schemas" (surface cards, mesh distance fields), Task slicing step 8, Risks (card coverage on odd
+topology), invariant 1. Asset-pipeline spec: "Cook graph and cache keys", "Determinism rules";
+APIPE-09's Decisions (`CookStep`, `CookCtx::par_map`, `StepRunner`, `Determinism::Strict`). The
+Built paragraphs of LGT-07 (the tracer's determinism rules), LGT-20 and LGT-21 (a step whose input
+is a cooked `MSH2` mesh: `euc.lighting.lightmap_mesh`), LGT-23 and LGT-17, LGT-25, LGT-28 (formats
+in `euc_lighting`, bakes in `euc_lighting_bake`). `euc_lighting_bake/src/trace.rs` (the BVH,
+`Rng`), `src/mesh.rs`; `euc_asset_pipeline::decode_cooked_mesh`; `euc_lighting/src/captures.rs`
+(`to_bytes`, `from_bytes`).
+
+**Change.** `euc_lighting`: new `src/mesh_sdf.rs` (the format and its CPU sampler), exported from
+`lib.rs`, and `LightingError::BadMeshSdf`. `euc_lighting_bake`: new `src/sdf.rs` (settings, the
+generator, the step, the cooker); `src/trace.rs` gains a closest-point query on the BVH and an
+exact point–triangle distance (the ray query is unchanged); `tests/mesh_sdf.rs`. No new crate,
+no new dependency, no shader, PSO or material hash change, no storage buffer anywhere. Docs: the
+module spec's Implementation status, this build spec, `progress.md`.
+
+**API.**
+
+```rust
+// euc_lighting::mesh_sdf
+pub const MESH_SDF_BRICK: u32 = 8;            // samples a brick side
+pub const MESH_SDF_BRICK_CELLS: u32 = 7;      // cells a brick side: neighbours share a face
+pub const MESH_SDF_EMPTY: u32 = 1 << 31;      // index entry: no brick
+pub const MESH_SDF_INSIDE: u32 = 1 << 30;     // with EMPTY: the brick's region is inside
+pub const MAX_MESH_SDF_BRICKS: u32 = 1 << 18; // per axis product of the brick grid
+pub struct MeshSdf {
+    pub mesh_min: [f32; 3], pub mesh_max: [f32; 3],   // the mesh's own bounds, mesh space
+    pub lattice_min: [f32; 3],                         // sample (0, 0, 0), mesh space
+    pub voxel: f32,                                    // sample spacing, mesh units
+    pub band_voxels: f32,                              // snorm ±1 is ±band_voxels * voxel
+    pub two_sided: bool,                               // unsigned field
+    pub bricks: [u32; 3],                              // brick grid
+    pub index: Vec<u32>,                               // per brick, x fastest
+    pub data: Vec<i8>,                                 // 512 per stored brick, x fastest
+}
+impl MeshSdf {
+    pub fn brick_count(&self) -> u32;  pub fn samples(&self) -> [u32; 3];
+    pub fn sample(&self, p: [f32; 3]) -> f32;          // the CPU twin of a GPU read
+    pub fn to_bytes(&self) -> Vec<u8>;                 // "MSDF" v1
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, LightingError>;   // never panics
+}
+
+// euc_lighting_bake
+pub const MESH_SDF_STEP: &str = "euc.lighting.mesh_sdf";
+pub const MESH_SDF_STEP_VERSION: u32 = 1;
+pub struct MeshSdfSettings { pub voxels_per_m: f32, pub min_resolution: u32,
+    pub max_resolution: u32, pub band_voxels: f32, pub two_sided: bool,
+    pub inside_fraction: f32 }
+impl MeshSdfSettings { pub fn check(&self) -> Result<(), BakeError>;
+    pub fn encode(&self) -> Vec<u8>; pub fn decode(b: &[u8]) -> Result<Self, BakeError> } // "MSDS" v1
+pub fn bake_mesh_sdf(positions: &[[f32; 3]], indices: &[u32], settings: &MeshSdfSettings)
+    -> Result<MeshSdf, BakeError>;
+pub struct MeshSdfStep;                        // CookStep: inputs "mesh" (MSH2), "sdf"
+pub struct MeshSdfBaker<'a> { pub runner: &'a StepRunner }
+impl MeshSdfBaker<'_> {
+    pub fn bake(&self, mesh: &[u8], settings: &MeshSdfSettings) -> Result<MeshSdfCook, BakeError>;
+    pub fn key(&self, mesh: &[u8], settings: &MeshSdfSettings) -> CacheKey;
+}
+pub struct MeshSdfCook { pub sdf: MeshSdf, pub bytes: Vec<u8>, pub key: CacheKey,
+    pub cache_hit: bool, pub verified: Option<bool> }
+```
+
+**Steps.**
+1. The lattice. The mesh's bounds, widened on every side by `band_voxels + 1` voxels so the band
+   around every surface fits. The voxel is the longest side over a resolution of
+   `ceil(side * voxels_per_m)` clamped to `[min_resolution, max_resolution]`, so a field's cost
+   grows with the mesh's size and is capped. Samples sit on lattice points; a brick is 8³
+   samples spanning 7 cells, so neighbouring bricks repeat their shared face and a trilinear read
+   never needs two bricks (one fetch on the GPU, one atlas slot a brick).
+2. Distances. The unsigned distance of a sample is the exact distance to the nearest triangle
+   (Ericson's closest point, through a closest-point walk of the bake's BVH). The sign is a vote:
+   the step's fixed set of 32 directions (the tracer's `Rng`, drawn once) is cast from the
+   sample, and the sample is inside when more than `inside_fraction` of them first hit a back face.
+   A vote, not the pseudo-normal of the nearest feature, so meshes with holes and stray faces
+   still get a usable sign (the spec's risk: generated meshes with odd topology). `two_sided`
+   meshes (foliage cards, cloth) store an unsigned field and cast no rays.
+3. Sparsity. A brick is tested first by its centre: if the centre's distance less the brick's
+   half diagonal is at least the band, no point in it is within the band and it is empty. Otherwise
+   its 512 samples are evaluated, and it is kept when any is within the band. An empty brick's
+   index entry holds its side (inside or outside) and a conservative lower bound of the distance
+   anywhere in it, in whole voxels, so a tracer can step over it. Samples are quantised to
+   `round(clamp(d / (band * voxel), -1, 1) * 127)`.
+4. Determinism. As LGT-07: `f32` add, subtract, multiply, divide, square root, min, max and round
+   only; bricks made through `CookCtx::par_map` and joined in order; `bake_mesh_sdf` is the same
+   bake on the calling thread, bit for bit.
+5. The step. `MeshSdfStep` decodes `mesh` (a cooked `MSH2`; positions and indices only, so normals,
+   UVs and meshlets do not change the key's result) and `sdf`, and returns `MeshSdf::to_bytes`. A
+   mesh with no triangles or no area is refused with a reason. `MeshSdfBaker` runs it on a cook's
+   `StepRunner`.
+
+**Tests.** `tests/mesh_sdf.rs`: `a_sphere_field_matches_the_analytic_distance` (an icosphere,
+every sample in the band within the quantisation step plus the facet error, signs right
+everywhere), `a_box_field_matches_the_analytic_distance` (interior, faces, edges and corners;
+`sample` between lattice points within half a voxel), `an_open_mesh_still_gets_a_sign` (a box
+with one face missing: inside samples away from the hole are negative),
+`a_two_sided_field_is_unsigned`, `the_cooked_field_is_the_bake_on_any_worker_count` (four workers
+double-cooked, three in another cache, one a hit; equal to `bake_mesh_sdf`; every input changes
+the key; normals and UVs do not change the bytes), `the_field_bytes_are_pinned`,
+`fields_and_settings_round_trip_and_damage_never_panics`, `bad_meshes_and_settings_are_refused`,
+`fields_stay_within_the_size_budget` (the size of a field against its cooked mesh's, reported,
+and the brick count against the surface-area bound). Unit tests: point–triangle distance against
+brute force over a dense set of points, the closest-point walk against brute force, the empty
+brick bound against brute force.
+
+**Settings.** None. The field's quality is the step's input (`MeshSdfSettings`), part of its key,
+as LGT-07's bake quality is. Per-project defaults for the mesh cook come with LGT-30.
+
+**Done when.** `cargo test -p euc_lighting_bake`, `cargo test -p euc_lighting --lib`,
+`cargo run -p xtask -- check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No `sin`, `cos`, `exp`, `log` or `powf` in the generator; no map with a default
+hasher; the step reads nothing but its inputs. `from_bytes` refuses truncated, damaged and
+trailing bytes, an index entry naming a brick that is not there, and a grid over the cap, without
+allocating for a damaged count. The sign vote is not tuned per test.
+
+**Split.** The outline's scope is three pieces; this WP is the first.
+- LGT-29: surface card placement as a cook step: up to six axis-aligned cards per mesh LOD
+  (`{card_count u8, cards: [{obb, axis, resolution_log2}]}` beside `ClusterMesh`), the coverage
+  validator (fewer than 80% of the surface seen by a card falls back to SDF hit lighting), goldens.
+- LGT-30: the mesh SDF and card steps run for every static mesh in the asset cook, with the mesh
+  importer's settings and a budget row for their size over a real corpus; far-field mips if
+  LGT-09's tracer needs them.
 
 ### LGT-09 SDF real-time GI
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | LGT-08, LGT-03 | todo |
+| P4 | XL | LGT-08, LGT-29, LGT-03 | todo |
 
 **Scope.** Surface cache, radiance cache and screen probes (three sub-PRs), integrated. Gate: goldens
 at Medium and High, response test, leaking test.
@@ -2369,6 +2498,41 @@ Person check:
 - Run `the_bake_bytes_are_pinned` on another platform, as for LGT-07.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Shadows", "Baked fallback").
+
+### LGT-29 Surface card placement
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-08 | todo |
+
+**Scope.** Split from LGT-08. Surface cards as a `Strict` cook step in `euc_lighting_bake`
+(`euc.lighting.surface_cards`): up to six axis-aligned cards per mesh LOD, each the tight box of
+the triangles facing its axis, with a resolution from its projected area, in the format the spec
+names (`{card_count u8, cards: [{obb, axis, resolution_log2}]}`, beside `ClusterMesh`). A
+coverage validator measures the share of the surface (area-weighted samples, a ray toward each
+card) that some card sees; a mesh under 80% is flagged for SDF hit lighting. Gate: cook
+determinism on any worker count, pinned bytes, coverage goldens on convex, concave and open
+meshes, size budget.
+
+**Spec.** Task slicing step 8; "Global illumination" item 3; "Data formats and schemas"; Risks
+(card coverage on odd topology). LGT-08's Built paragraph.
+
+### LGT-30 Mesh SDFs and cards in the mesh cook
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-08, LGT-29 | todo |
+
+**Scope.** Split from LGT-08. Every static mesh the asset cook makes gets its distance field and
+cards through the derived-data cache, with the importer's per-asset settings (two-sided meshes,
+voxel density, opt-out) and per-project defaults in the lighting settings; skinned meshes get
+none. A budget row for field and card size against cooked mesh size over a real corpus (the
+spec's "≤ 2% of mesh cooked size on average"), and far-field mips of the distance field if
+LGT-09's tracer needs them. Gate: a cooked cell's meshes all carry fields, the budget row, cook
+determinism.
+
+**Spec.** Task slicing step 8; "Data formats and schemas"; asset-pipeline spec, "Cook graph and
+cache keys". LGT-08's Built paragraph.
 
 ## Module rules for implementers
 
