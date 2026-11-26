@@ -2,7 +2,10 @@
 //! narrows it to the rows a game honours and [`crate::SettingsScreen`] draws it.
 
 use euc_platform::Side;
-use euc_reflect::settings::{Catalogue, Cost, Kind, Setting, SettingValue};
+use euc_reflect::settings::{
+    setting_help_id, setting_name_id, setting_option_id, Catalogue, Cost, Kind, Setting,
+    SettingValue,
+};
 use euc_reflect::LocKey;
 
 use crate::store::SettingsStore;
@@ -42,9 +45,18 @@ impl Page {
         }
     }
 
-    /// The page title's key: `settings.page.<id>`.
+    /// The page title's key: `settings.page.<id>`. Written out so the build's key check
+    /// (REFL-06) sees each id.
     pub fn title(self) -> LocKey {
-        LocKey::from_id(&format!("settings.page.{}", self.id()))
+        match self {
+            Page::Display => LocKey::from_id("settings.page.display"),
+            Page::Graphics => LocKey::from_id("settings.page.graphics"),
+            Page::Audio => LocKey::from_id("settings.page.audio"),
+            Page::Controls => LocKey::from_id("settings.page.controls"),
+            Page::Accessibility => LocKey::from_id("settings.page.accessibility"),
+            Page::Interface => LocKey::from_id("settings.page.interface"),
+            Page::Gameplay => LocKey::from_id("settings.page.gameplay"),
+        }
     }
 
     /// The page a setting belongs on.
@@ -166,8 +178,8 @@ impl Default for MenuOptions {
 /// The name, help and option keys of a setting.
 pub fn row_keys(key: &str) -> (LocKey, LocKey) {
     (
-        LocKey::from_id(&format!("setting.{key}.name")),
-        LocKey::from_id(&format!("setting.{key}.help")),
+        LocKey::from_id(&setting_name_id(key)),
+        LocKey::from_id(&setting_help_id(key)),
     )
 }
 
@@ -182,11 +194,11 @@ pub fn source_strings(catalogue: &Catalogue) -> Vec<(String, String)> {
         ));
     }
     for (_, s) in catalogue.settings().filter(|(_, s)| s.player.is_some()) {
-        out.push((format!("setting.{}.name", s.key), s.name.clone()));
-        out.push((format!("setting.{}.help", s.key), s.help.clone()));
+        out.push((setting_name_id(&s.key), s.name.clone()));
+        out.push((setting_help_id(&s.key), s.help.clone()));
         if let Kind::Choice(options) = &s.kind {
             for o in options {
-                out.push((format!("setting.{}.{}", s.key, o.value), o.name.clone()));
+                out.push((setting_option_id(&s.key, &o.value), o.name.clone()));
             }
         }
     }
@@ -226,7 +238,7 @@ fn widget(s: &Setting, current: &SettingValue) -> RowWidget {
                 .filter(|o| o.offered || current.as_str() == Some(o.value.as_str()))
                 .map(|o| RowOption {
                     value: o.value.clone(),
-                    name: LocKey::from_id(&format!("setting.{}.{}", s.key, o.value)),
+                    name: LocKey::from_id(&setting_option_id(&s.key, &o.value)),
                     available: s.option_live(o),
                 })
                 .collect(),
@@ -310,4 +322,20 @@ pub fn search<'a>(
         .flat_map(|p| p.rows.iter())
         .filter(|r| r.key.contains(&q) || text(r).to_lowercase().contains(&q))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The literal page title ids (REFL-06) are the ones the string table is given.
+    #[test]
+    fn page_titles_match_source_strings() {
+        let strings = source_strings(&Catalogue::default());
+        for page in Page::ALL {
+            let id = format!("settings.page.{}", page.id());
+            assert!(strings.iter().any(|(s, _)| *s == id), "{id}");
+            assert_eq!(page.title(), LocKey::from_id(&id), "{id}");
+        }
+    }
 }
