@@ -597,6 +597,43 @@ fn pass_timing_does_not_block_and_lands_later() {
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
 
+/// RHI-26: pass and frame timings are read in the frame's own lists, so a timed frame takes
+/// as many submits as an untimed one.
+#[test]
+fn a_timed_frame_is_one_submit() {
+    let Some(mut r) = renderer() else { return };
+    add_cube(&mut r, MaterialParams::default(), WorldPos::ORIGIN);
+    let views = [camera(at(0.0, 0.0, 4.0), WorldPos::ORIGIN)];
+    let submits = |r: &mut Renderer| {
+        let before = r.device().submitted_serial();
+        r.render(&FrameInput {
+            views: &views,
+            time: 0.0,
+        })
+        .unwrap();
+        r.device().submitted_serial() - before
+    };
+    // Warm up, then an untimed frame's submits.
+    for _ in 0..3 {
+        submits(&mut r);
+    }
+    let untimed = submits(&mut r);
+    r.set_pass_timing(true);
+    r.set_frame_timing(true);
+    if !r.timing_passes() || !r.timing_frames() {
+        return;
+    }
+    for frame in 0..4 {
+        assert_eq!(submits(&mut r), untimed, "timed frame {frame}");
+    }
+    assert!(r.wait_pass_timings().is_some(), "pass timings still land");
+    assert!(
+        r.wait_gpu_frame_time().is_some(),
+        "the frame time still lands"
+    );
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
 /// Records the whole-frame GPU time post's dynamic resolution reads (POST-05).
 struct FrameTimeReader {
     seen: std::sync::Arc<std::sync::Mutex<Vec<(u64, euc_renderer::GpuFrameTime)>>>,

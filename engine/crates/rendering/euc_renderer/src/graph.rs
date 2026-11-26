@@ -2740,6 +2740,8 @@ pub struct PassTimer {
     next: u32,
     open: Option<(String, u32)>,
     spans: Vec<(String, u32, u32)>,
+    /// The read [`Self::resolve`] recorded in the frame's own list (RHI-26).
+    read: Option<euc_rhi::TimestampReadback>,
 }
 
 impl PassTimer {
@@ -2773,6 +2775,7 @@ impl PassTimer {
             next: 0,
             open: None,
             spans: Vec::new(),
+            read: None,
         }
     }
 
@@ -2801,18 +2804,27 @@ impl PassTimer {
         }
     }
 
-    /// Resolves the written timestamps; call after the last pass.
-    pub fn resolve(&self, encoder: &mut CommandEncoder) {
+    /// Resolves the written timestamps and records their read in the same encoder, so the
+    /// timings ride in the frame's own submit (RHI-26); call after the last pass.
+    pub fn resolve(&mut self, encoder: &mut CommandEncoder) {
+        if self.next == 0 {
+            return;
+        }
         encoder.resolve_timestamps(self.pool, 0, self.next);
+        self.read = encoder.read_timestamps(self.pool, 0, self.next).ok();
     }
 
     /// Starts reading the timings back without blocking; call after the frame's submit.
     /// `None` when nothing was timed or the read could not start. The read copies the slots
-    /// out, so the pool can be reused at once; a pool the timer made is freed here.
-    pub fn start_read(self, device: &Device) -> Option<PendingPassTimings> {
-        let read = (self.next > 0)
-            .then(|| device.read_timestamps_async(self.pool, 0, self.next).ok())
-            .flatten();
+    /// out, so the pool can be reused at once; a pool the timer made is freed here. After
+    /// [`Self::resolve`] it is the read recorded there and adds no submit; without it, a read
+    /// of its own.
+    pub fn start_read(mut self, device: &Device) -> Option<PendingPassTimings> {
+        let read = self.read.take().or_else(|| {
+            (self.next > 0)
+                .then(|| device.read_timestamps_async(self.pool, 0, self.next).ok())
+                .flatten()
+        });
         if self.owned {
             device.destroy_timestamp_pool(self.pool);
         }
@@ -2823,13 +2835,13 @@ impl PassTimer {
     }
 
     /// Per-pass GPU milliseconds. Blocks until the frame is done.
-    pub fn read(self, device: &Device) -> Vec<(String, f64)> {
-        let times = if self.next == 0 {
-            Vec::new()
-        } else {
-            device
+    pub fn read(mut self, device: &Device) -> Vec<(String, f64)> {
+        let times = match self.read.take() {
+            Some(read) => read.wait(device).unwrap_or_default(),
+            None if self.next == 0 => Vec::new(),
+            None => device
                 .read_timestamps(self.pool, 0, self.next)
-                .unwrap_or_default()
+                .unwrap_or_default(),
         };
         if self.owned {
             device.destroy_timestamp_pool(self.pool);

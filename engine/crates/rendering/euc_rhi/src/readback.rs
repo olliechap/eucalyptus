@@ -9,11 +9,12 @@
 //! A device-path read records its copy in the ring's pending list, which the next submit runs
 //! right after the staging ring's pending uploads, and then submits, so the copy is on the GPU
 //! before the call returns. A submit closes every open chunk; an unpinned chunk takes the
-//! submit's serial and is mapped once, whole. An in-stream slice (the pass timer's) bumps from
-//! a chunk of its own, which device-path reads never share, is placed and copied under the
-//! submit lock as the submit's last command buffer, and pins its chunk until the frame's end,
-//! which gives it the newest serial and maps it. So no pinned chunk is mapped while a copy into
-//! it is still unsubmitted.
+//! submit's serial and is mapped once, whole. An in-stream slice (the pass timer's, and
+//! `CommandEncoder::read_buffer` and `read_timestamps`, RHI-26) bumps from a chunk of its own,
+//! which device-path reads never share, and its copy is recorded in a command list. The chunk
+//! counts the in-stream copies recorded into it whose list has not been submitted or dropped;
+//! it is mapped by the first submit (or frame end) that finds it closed with that count at 0,
+//! at that submit's serial. So no chunk is mapped while a copy into it is still unsubmitted.
 //!
 //! This is the staging ring's rule with the mapping reversed: a chunk goes back to the free
 //! list only when its serial has completed, every slice in it has been taken or dropped, and it
@@ -257,6 +258,9 @@ struct Chunk {
     map: MapState,
     /// Slices handed out and not yet taken or dropped.
     slices: u32,
+    /// In-stream copies recorded into it whose list has not been submitted or dropped yet
+    /// (RHI-26). It is never mapped while this is above 0.
+    unsubmitted: u32,
     last_used_frame: u64,
 }
 
@@ -370,6 +374,7 @@ impl ReadbackCore {
         chunk.used = offset + padded;
         chunk.pinned |= in_stream;
         chunk.slices += 1;
+        chunk.unsubmitted += u32::from(in_stream);
         chunk.last_used_frame = frame;
         let generation = chunk.generation;
         self.frame_reads += 1;
@@ -393,6 +398,7 @@ impl ReadbackCore {
             serial: 0,
             map: MapState::Idle,
             slices: 0,
+            unsubmitted: 0,
             last_used_frame: self.frame,
         };
         let id = match self.dead.pop() {
@@ -468,38 +474,54 @@ impl ReadbackCore {
         self.closing.append(&mut self.open);
     }
 
-    /// Tags the closed chunks with the submit's serial. Returns the unpinned ones, to map now;
-    /// pinned chunks wait for `end_frame`.
+    /// An in-stream copy into the chunk was submitted, or its list dropped unsubmitted
+    /// (RHI-26). A stale generation is ignored.
+    pub fn settle(&mut self, id: u32, generation: u32) {
+        if let Some(chunk) = self.chunks.get_mut(id as usize)
+            && chunk.generation == generation
+        {
+            chunk.unsubmitted = chunk.unsubmitted.saturating_sub(1);
+        }
+    }
+
+    /// Tags the closed chunks with the submit's serial and returns them, to map now. A chunk
+    /// with an in-stream copy still unsubmitted waits, pinned, for the submit (or frame end)
+    /// after its last copy is settled; this submit maps the waiting ones it now can (RHI-26).
     pub fn end_submit(&mut self, serial: u64) -> Vec<u32> {
         let mut map = Vec::new();
         for id in std::mem::take(&mut self.closing) {
-            let chunk = &mut self.chunks[id as usize];
-            if chunk.pinned {
-                chunk.state = ChunkState::ClosedPinned;
-                self.pinned.push(id);
-            } else {
-                chunk.state = ChunkState::InFlight;
-                chunk.serial = serial;
-                chunk.map = MapState::Pending;
-                self.in_flight.push(id);
-                map.push(id);
-            }
+            self.chunks[id as usize].state = ChunkState::ClosedPinned;
+            self.pinned.push(id);
         }
+        self.map_settled(serial, &mut map);
         map
     }
 
-    /// Ends the frame: pinned chunks take `submitted` (the newest serial) and are returned to
-    /// map, the frame's stats are kept, at most one idle chunk is trimmed, and the frame advances.
-    pub fn end_frame(&mut self, submitted: u64) -> FrameEnd {
-        let mut out = FrameEnd::default();
-        for id in std::mem::take(&mut self.pinned) {
+    /// Moves every closed chunk with no unsubmitted copy in flight at `serial`.
+    fn map_settled(&mut self, serial: u64, map: &mut Vec<u32>) {
+        let mut waiting = std::mem::take(&mut self.pinned);
+        waiting.retain(|&id| {
             let chunk = &mut self.chunks[id as usize];
+            if chunk.unsubmitted > 0 {
+                return true;
+            }
             chunk.state = ChunkState::InFlight;
-            chunk.serial = submitted;
+            chunk.serial = serial;
             chunk.map = MapState::Pending;
             self.in_flight.push(id);
-            out.map.push(id);
-        }
+            map.push(id);
+            false
+        });
+        self.pinned = waiting;
+    }
+
+    /// Ends the frame: closed chunks whose last unsubmitted copy was dropped since the last
+    /// submit take `submitted` (the newest serial) and are returned to map, the frame's stats
+    /// are kept, at most one idle chunk is trimmed, and the frame advances. A chunk whose copy
+    /// is still unsubmitted stays pinned.
+    pub fn end_frame(&mut self, submitted: u64) -> FrameEnd {
+        let mut out = FrameEnd::default();
+        self.map_settled(submitted, &mut out.map);
         self.last_frame_reads = std::mem::take(&mut self.frame_reads);
         self.last_frame_bytes = std::mem::take(&mut self.frame_bytes);
         let frame = self.frame;
@@ -643,6 +665,75 @@ struct Inner {
     pending: Option<wgpu::CommandEncoder>,
     /// Chunks whose map callback has not been seen by the core yet.
     awaiting: Vec<u32>,
+    /// In-stream reads of lists handed out with `CommandList::into_wgpu` (RHI-26).
+    handed: Vec<PendingRead>,
+}
+
+/// A [`PendingRead`]'s serial before its list is submitted.
+pub(crate) const READ_UNSUBMITTED: u64 = 0;
+/// A [`PendingRead`]'s serial once its list was dropped or refused unsubmitted.
+pub(crate) const READ_ABANDONED: u64 = u64::MAX;
+
+/// An in-stream copy recorded in a command list whose submit has not happened yet (RHI-26).
+/// The list's submit settles it with its serial ([`Self::submitted`]), which the read's
+/// [`crate::Readback`] sees through the shared cell. Dropped unsettled (the encoder or list
+/// dropped, the list refused, the device lost), it settles its chunk's count and marks the read
+/// abandoned, so the chunk can map and the read fails at once instead of waiting.
+pub(crate) struct PendingRead {
+    pub(crate) chunk: u32,
+    pub(crate) generation: u32,
+    pub(crate) serial: Arc<AtomicU64>,
+    /// `None` once handed to the ring ([`Self::hand`]): then only a submit settles it.
+    pub(crate) ring: Option<Arc<ReadbackRing>>,
+}
+
+impl PendingRead {
+    /// Its list went to the GPU in the submit `serial`. Inside the submit lock, after
+    /// `queue.submit` and before the ring's `after_submit`.
+    pub(crate) fn submitted(&self, ring: &ReadbackRing, serial: u64) {
+        if self
+            .serial
+            .compare_exchange(
+                READ_UNSUBMITTED,
+                serial,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            ring.settle(self.chunk, self.generation);
+        }
+    }
+
+    /// Its list was handed to a `wgpu` painter (`CommandList::into_wgpu`), which is to submit
+    /// it next: the device's next submit settles it, as RHI-25 settles the list's pipelines.
+    pub(crate) fn hand(mut self) {
+        if let Some(ring) = self.ring.take() {
+            ring.lock().handed.push(self);
+        }
+    }
+}
+
+impl Drop for PendingRead {
+    fn drop(&mut self) {
+        let Some(ring) = &self.ring else {
+            return;
+        };
+        if self
+            .serial
+            .compare_exchange(
+                READ_UNSUBMITTED,
+                READ_ABANDONED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            ring.settle(self.chunk, self.generation);
+            // A future waiting on the read resolves to its error now.
+            ring.wakers.wake_chunk(self.chunk);
+        }
+    }
 }
 
 /// A slice of the ring a read holds until it is taken or dropped.
@@ -670,6 +761,7 @@ impl ReadbackRing {
                 gpu: Vec::new(),
                 pending: None,
                 awaiting: Vec::new(),
+                handed: Vec::new(),
             }),
         }
     }
@@ -773,6 +865,35 @@ impl ReadbackRing {
             buffer,
             map: Arc::new(AtomicU8::new(MAP_IDLE)),
         })
+    }
+
+    /// An in-stream copy into `chunk` was submitted (inside the submit lock, before
+    /// [`Self::after_submit`]) or its list dropped (RHI-26).
+    pub(crate) fn settle(&self, chunk: u32, generation: u32) {
+        self.lock().core.settle(chunk, generation);
+    }
+
+    /// Settles the reads handed out with `into_wgpu` at the submit `serial` (inside the submit
+    /// lock, before [`Self::after_submit`]).
+    pub(crate) fn settle_handed(&self, serial: u64) {
+        let mut inner = self.lock();
+        if inner.handed.is_empty() {
+            return;
+        }
+        for read in std::mem::take(&mut inner.handed) {
+            if read
+                .serial
+                .compare_exchange(
+                    READ_UNSUBMITTED,
+                    serial,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                inner.core.settle(read.chunk, read.generation);
+            }
+        }
     }
 
     /// A read took or dropped its slice. The last slice of a mapped chunk unmaps it.
@@ -944,7 +1065,16 @@ mod tests {
 
     /// Submits with the open chunks closed at `serial`, then maps what it closed.
     fn submit(core: &mut ReadbackCore, serial: u64) -> Vec<u32> {
+        submit_carrying(core, serial, &[])
+    }
+
+    /// As [`submit`], carrying the lists of these in-stream slices (settled after the queue's
+    /// submit, before the ring's `end_submit`, as the timeline does).
+    fn submit_carrying(core: &mut ReadbackCore, serial: u64, carried: &[&Placement]) -> Vec<u32> {
         core.begin_submit();
+        for p in carried {
+            core.settle(p.chunk, p.generation);
+        }
         core.end_submit(serial)
     }
 
@@ -1036,27 +1166,60 @@ mod tests {
     }
 
     #[test]
-    fn pinned_readback_chunks_wait_for_the_frame_end() {
+    fn in_stream_chunks_map_once_every_copy_is_submitted() {
         let mut core = ReadbackCore::new();
-        let slice = core.alloc(16, true);
+        let a = core.alloc(16, true);
+        let b = core.alloc(16, true);
+        assert_eq!(a.chunk, b.chunk);
         assert!(
             submit(&mut core, 3).is_empty(),
-            "pinned: not mapped at submit"
+            "a submit carrying neither list closes the chunk but does not map it"
         );
-        submit(&mut core, 4);
-        let end = core.end_frame(5);
-        assert_eq!(end.map, vec![slice.chunk]);
-        core.mapped(slice.chunk, true);
-        assert!(core.release(slice.chunk, slice.generation));
-        core.unmapped(slice.chunk);
+        assert!(core.end_frame(3).map.is_empty(), "nor does the frame's end");
+        assert!(
+            submit_carrying(&mut core, 4, &[&a]).is_empty(),
+            "b's copy is still unsubmitted"
+        );
+        assert_eq!(
+            submit_carrying(&mut core, 5, &[&b]),
+            vec![a.chunk],
+            "mapped by the submit that carried its last copy"
+        );
+        core.mapped(a.chunk, true);
+        assert!(!core.release(a.chunk, a.generation));
+        assert!(core.release(b.chunk, b.generation));
+        core.unmapped(a.chunk);
         core.retire(4);
         assert_eq!(
             core.stats().free_chunks,
             0,
-            "it took the frame's newest serial"
+            "it took the last copy's serial"
         );
         core.retire(5);
         assert_eq!(core.stats().free_chunks, 1);
+    }
+
+    #[test]
+    fn a_dropped_in_stream_copy_frees_its_chunk() {
+        let mut core = ReadbackCore::new();
+        let a = core.alloc(16, true);
+        assert!(submit(&mut core, 1).is_empty());
+        // Its list is dropped unsubmitted: the frame's end maps the chunk at the newest serial.
+        core.settle(a.chunk, a.generation);
+        assert_eq!(core.end_frame(1).map, vec![a.chunk]);
+        assert!(
+            !core.mapped(a.chunk, true),
+            "the read still holds its slice"
+        );
+        assert!(core.release(a.chunk, a.generation));
+        core.unmapped(a.chunk);
+        core.retire(1);
+        assert_eq!(core.stats().free_chunks, 1);
+        // A settle of the old generation after reuse changes nothing.
+        let b = core.alloc(16, true);
+        assert_eq!(b.chunk, a.chunk);
+        core.settle(a.chunk, a.generation);
+        assert!(submit(&mut core, 2).is_empty(), "b's copy still counts");
     }
 
     #[test]
@@ -1079,7 +1242,7 @@ mod tests {
                 vec![read.chunk],
                 "the device-path read maps at its submit (in-stream first: {in_stream_first})"
             );
-            assert_eq!(core.end_frame(1).map, vec![timer.chunk]);
+            assert_eq!(submit_carrying(&mut core, 2, &[&timer]), vec![timer.chunk]);
         }
     }
 
@@ -1142,8 +1305,8 @@ mod tests {
             let mut core = ReadbackCore::new();
             // Live slices: (chunk, generation, offset, size, in-stream).
             let mut live: Vec<(u32, u32, u64, u64, bool)> = Vec::new();
-            // Chunks with an in-stream copy recorded and not yet submitted.
-            let mut unsubmitted: Vec<u32> = Vec::new();
+            // In-stream copies recorded and not yet submitted or dropped.
+            let mut unsubmitted: Vec<Placement> = Vec::new();
             let mut unmapped_owed: Vec<u32> = Vec::new();
             let (mut submitted, mut completed) = (0u64, 0u64);
             for _ in 0..60 {
@@ -1162,13 +1325,26 @@ mod tests {
                         }
                         live.push((p.chunk, p.generation, p.offset, bytes, in_stream));
                         if in_stream {
-                            unsubmitted.push(p.chunk);
+                            unsubmitted.push(p);
                         }
                     }
                     2 => {
+                        // The submit carries some of the recorded lists; one may be dropped.
                         submitted += 1;
-                        submit(&mut core, submitted);
-                        unsubmitted.clear();
+                        let mut carried = Vec::new();
+                        unsubmitted.retain(|p| {
+                            let carry = rng.next_u32().is_multiple_of(2);
+                            if carry {
+                                carried.push(*p);
+                            }
+                            !carry
+                        });
+                        let carried: Vec<&Placement> = carried.iter().collect();
+                        submit_carrying(&mut core, submitted, &carried);
+                        if !unsubmitted.is_empty() && rng.next_u32().is_multiple_of(4) {
+                            let p = unsubmitted.swap_remove(0);
+                            core.settle(p.chunk, p.generation);
+                        }
                     }
                     3 => {
                         core.end_frame(submitted);
@@ -1222,14 +1398,14 @@ mod tests {
                     }
                 }
                 // No chunk is mapped while an in-stream copy into it is unsubmitted.
-                for &id in &unsubmitted {
-                    let c = core.chunks[id as usize];
+                for p in &unsubmitted {
+                    let c = core.chunks[p.chunk as usize];
                     assert_eq!(c.map, MapState::Idle, "seed {seed}: mapped before its copy");
-                    assert_eq!(
-                        c.state,
-                        ChunkState::Open,
-                        "seed {seed}: closed before its copy"
+                    assert!(
+                        matches!(c.state, ChunkState::Open | ChunkState::ClosedPinned),
+                        "seed {seed}: in flight before its copy"
                     );
+                    assert!(c.unsubmitted > 0, "seed {seed}: copy not counted");
                 }
                 let stats = core.stats();
                 let pooled = core
