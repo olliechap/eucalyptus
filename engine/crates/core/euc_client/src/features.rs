@@ -86,7 +86,7 @@ pub const FEATURES_WORLD_2D: [&str; 8] = [
 pub struct WorldFeatures {
     /// Skinned characters, drawn into the G-buffer (`euc_char_render`).
     pub characters: Characters,
-    /// The material runtime, with the standard opaque surface material (`euc_materials`).
+    /// The material runtime, with the standard opaque, masked and translucent materials (`euc_materials`).
     pub materials: SharedRuntime,
     /// Lights, shadows and GI (`euc_lighting`).
     pub lighting: LightingHandle,
@@ -222,9 +222,19 @@ impl WorldFeatures {
         let device = renderer.device().clone();
         let mut materials = MaterialRuntime::new(&device, MaterialSettings::default())
             .map_err(|e| e.to_string())?;
-        materials
-            .add_material(standard_material(MaterialDomain::Surface))
-            .map_err(|e| e.to_string())?;
+        // Every standard domain the deferred pipeline draws, so a `PbrMaterialData` of any
+        // alpha mode adds: opaque and masked in the G-buffer (masked ones alpha-tested there and
+        // in the sun's shadow views) and blended ones in the translucency pass. Foliage's
+        // standard material registers itself with the first foliage stage.
+        for domain in [
+            MaterialDomain::Surface,
+            MaterialDomain::Masked,
+            MaterialDomain::Translucent,
+        ] {
+            materials
+                .add_material(standard_material(domain))
+                .map_err(|e| e.to_string())?;
+        }
         for model in shading_models() {
             materials
                 .register_shading_model(model)

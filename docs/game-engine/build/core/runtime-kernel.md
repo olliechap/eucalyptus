@@ -1146,6 +1146,61 @@ is still alive) and `a_recording_left_by_a_panic_is_finished_by_the_drop`, and
 `the_shutdown_hook_waits_at_least_the_floor_and_at_most_the_limit`. Not built: draining
 jobs against the limit and logging jobs still running (the pool drains when the app drops).
 
+### KERN-28 Every standard material domain in the game client
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | — | review |
+
+**Goal.** Filed from a game's engine request. The client's material runtime registered only the
+opaque standard material, so `PbrMaterialData` with `PbrAlphaMode::Mask` failed with `unknown
+material or instance standard.masked` (and `Blend` with `standard.translucent`). Register every
+standard domain the deferred pipeline draws.
+
+**Tests.** `euc_client` `tests/look.rs`: `masked_cards_cut_holes_in_themselves_and_their_shadows`
+(a red `Mask(0.5)` card with a checkerboard alpha over a grey ground under a near-overhead sun:
+about half the card is cut, and the ground seen through the holes is as bright as the open
+ground, so the shadow is cut too) and `double_sided_masked_cards_draw_their_back_faces` (from
+below, a double-sided card draws, a one-sided one does not), and
+`translucent_cards_blend_over_the_ground` (a `Blend` card tints the ground seen through it).
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client).
+
+**Built (review).** `WorldFeatures::add` registers the standard Surface, Masked and Translucent
+materials; Foliage's registers itself with its first stage. Masked shadows were already drawn by
+lighting from the runtime's `MaskedShadowDraw`s. `MeshData::plane(half_x, half_z)` was added to
+`euc_renderer` for a card or tile. `EUC_LOOK_DUMP=dir` saves the test images.
+
+Still open:
+- Translucent surfaces are drawn after the environment's analytic fog and distance haze, so
+  those do not reach them (ENV-28).
+- Person check: a run on real GPU hardware.
+
+### KERN-29 Offscreen shots at full resolution
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | POST-05 | review |
+
+**Goal.** Filed from a game's engine request. `r.post.scale` defaults to 0.67 and dynamic
+resolution drops further on a slow GPU, so shots on lavapipe were drawn at about a third of
+their size. An offscreen client draws its world at render scale 1 unless asked otherwise.
+
+**Tests.** `euc_client` `offscreen_shots_draw_at_full_resolution` (scale 0.5 and DRS on still
+draw at 1; `--shot-scale 0.5` draws at 0.5; `shot_scale: None` keeps the settings) and
+`args::tests::shot_scale_parses_within_its_range`.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client),
+[post-upscaling.md](../../modules/rendering/post-upscaling.md).
+
+**Built (review).** `PostHandle::force_render_scale(Option<f32>)` wins over `r.post.scale` and
+dynamic resolution while set (DRS stops steering and reading GPU time), and
+`PostHandle::render_scale()` says the scale the next frame draws at. `ClientDesc::shot_scale`
+(default `Some(1.0)`) is forced on every offscreen client; `--shot-scale S` (0.33 to 1) sets it
+and `None` keeps the game's and player's settings. The `shot …` line prints `render scale`.
+A change from the request: it does not try to tell whether the game set `r.post.scale` itself;
+a game that wants its own scale in shots sets `shot_scale` to `None`.
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists

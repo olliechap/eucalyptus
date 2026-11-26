@@ -798,6 +798,7 @@ fn debug_view_shows_the_tables_and_fog_takes_the_horizon_colour() {
         },
         inscatter: 1.0,
         sky_distance_m: 2_000.0,
+        ..FogSettings::default()
     });
     let view = rig.camera(at(0.0, EYE_M, 0.0), at(1.0, EYE_M, 0.0));
     let image = rig.render(&view);
