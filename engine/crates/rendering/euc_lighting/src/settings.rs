@@ -33,6 +33,7 @@ pub const REFLECTION_CAPTURES: &str = "r.gi.reflection_captures";
 pub const CAPTURE_SLOTS: &str = "r.gi.capture_slots";
 pub const CAPTURES_PER_VIEW: &str = "r.gi.captures_per_view";
 pub const CAPTURE_ROUGHNESS_CORRECTION: &str = "r.gi.capture_roughness_correction";
+pub const CAPTURE_FROXEL_LISTS: &str = "r.gi.capture_froxel_lists";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -66,6 +67,7 @@ pub const KEYS: &[&str] = &[
     CAPTURE_SLOTS,
     CAPTURES_PER_VIEW,
     CAPTURE_ROUGHNESS_CORRECTION,
+    CAPTURE_FROXEL_LISTS,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -213,11 +215,15 @@ pub struct LightingSettings {
     pub reflection_captures: bool,
     /// Cubes kept resident for captures, 2 to 256.
     pub capture_slots: u32,
-    /// Most captures a view reads, 1 to 16.
+    /// Most captures a view keeps resident for its froxel lists to index, 1 to 64 (LGT-26;
+    /// LGT-17's most a view, walked by every pixel, was 16).
     pub captures_per_view: u32,
     /// Captures are read at the roughness corrected for the distance to their box wall
     /// (LGT-28).
     pub capture_roughness_correction: bool,
+    /// A point reads the captures marked in its froxel rather than every capture of its view
+    /// (LGT-26).
+    pub capture_froxel_lists: bool,
 }
 
 impl Default for LightingSettings {
@@ -274,8 +280,9 @@ impl LightingSettings {
             volume_detail: pick([1, 1, 2, 2]),
             reflection_captures: true,
             capture_slots: pick([8, 16, 32, 64]),
-            captures_per_view: pick([4, 8, 16, 16]),
+            captures_per_view: pick([8, 16, 32, 64]),
             capture_roughness_correction: true,
+            capture_froxel_lists: true,
         }
     }
 
@@ -357,10 +364,14 @@ impl LightingSettings {
                 .map(|on| self.reflection_captures = on)
                 .is_some(),
             CAPTURE_SLOTS => set(&mut self.capture_slots, int(2, 256)),
-            CAPTURES_PER_VIEW => set(&mut self.captures_per_view, int(1, 16)),
+            CAPTURES_PER_VIEW => set(&mut self.captures_per_view, int(1, 64)),
             CAPTURE_ROUGHNESS_CORRECTION => value
                 .as_bool()
                 .map(|on| self.capture_roughness_correction = on)
+                .is_some(),
+            CAPTURE_FROXEL_LISTS => value
+                .as_bool()
+                .map(|on| self.capture_froxel_lists = on)
                 .is_some(),
             _ => false,
         }
@@ -476,6 +487,23 @@ mod tests {
         assert!(!s.capture_roughness_correction);
         assert!(!s.apply(CAPTURE_ROUGHNESS_CORRECTION, &SettingValue::Int(1)));
         assert!(!s.capture_roughness_correction);
+    }
+
+    #[test]
+    fn capture_froxel_lists_toggle_and_the_resident_set_reaches_64() {
+        for tier in [QualityTier::Low, QualityTier::Ultra] {
+            let s = LightingSettings::for_tier(tier);
+            assert!(s.capture_froxel_lists);
+            assert_eq!(s.captures_per_view, s.capture_slots);
+        }
+        let mut s = LightingSettings::default();
+        assert!(s.apply(CAPTURE_FROXEL_LISTS, &SettingValue::Bool(false)));
+        assert!(!s.capture_froxel_lists);
+        assert!(!s.apply(CAPTURE_FROXEL_LISTS, &SettingValue::Int(1)));
+        assert!(s.apply(CAPTURES_PER_VIEW, &SettingValue::Int(100)));
+        assert_eq!(s.captures_per_view, 64);
+        assert!(s.apply(CAPTURES_PER_VIEW, &SettingValue::Int(0)));
+        assert_eq!(s.captures_per_view, 1);
     }
 
     #[test]

@@ -2,9 +2,13 @@
 //! slices) and each froxel gets the list of lights whose bounding sphere touches its view-space
 //! box and, for a one-sided area light, whose lit half-space the box reaches. The GPU builds the lists in a compute pass (`build_clusters` in [`crate::shaders`]);
 //! [`assign_lights`] is the same algorithm on the CPU, the oracle for tests and tools.
+//!
+//! The same pass marks, per froxel, which of the view's reflection captures may cover it
+//! (LGT-26): a 64-bit mask a froxel, after the light indices; [`assign_captures`] is its CPU
+//! oracle.
 
 use euc_math::{Vec3, WorldPos};
-use euc_renderer::{Projection, View};
+use euc_renderer::{CaptureLists, GpuCapture, Projection, View, MAX_VIEW_CAPTURES};
 
 use crate::lights::GpuLight;
 
@@ -127,14 +131,33 @@ impl ClusterView {
         y: u32,
         z: u32,
     ) -> (Vec3, Vec3) {
+        let _ = grid;
+        self.padded_box(config, x, y, z, false)
+    }
+
+    /// The froxel's box as the capture lists test it (LGT-26): [`Self::froxel_box`] grown by
+    /// [`CAPTURE_PAD_PX`] pixels across and [`CAPTURE_PAD_DEPTH`] of its depth range at both
+    /// ends, so a point a shader finds in the froxel (through a jittered projection, or a
+    /// rounded slice) is inside the box. `capture_froxel_box` in `build_clusters`, term for
+    /// term.
+    pub fn capture_froxel_box(&self, config: &ClusterConfig, x: u32, y: u32, z: u32) -> (Vec3, Vec3) {
+        self.padded_box(config, x, y, z, true)
+    }
+
+    fn padded_box(&self, config: &ClusterConfig, x: u32, y: u32, z: u32, pad: bool) -> (Vec3, Vec3) {
         let tile = config.tile_px.max(1) as f32;
         let (w, h) = (self.width as f32, self.height as f32);
-        let x0 = (x as f32 * tile).min(w) / w * 2.0 - 1.0;
-        let x1 = ((x + 1) as f32 * tile).min(w) / w * 2.0 - 1.0;
-        let y0 = 1.0 - ((y + 1) as f32 * tile).min(h) / h * 2.0;
-        let y1 = 1.0 - (y as f32 * tile).min(h) / h * 2.0;
-        let _ = grid;
-        let (dn, df) = slice_range(config, self.orthographic, z);
+        let mut x0 = (x as f32 * tile).min(w) / w * 2.0 - 1.0;
+        let mut x1 = ((x + 1) as f32 * tile).min(w) / w * 2.0 - 1.0;
+        let mut y0 = 1.0 - ((y + 1) as f32 * tile).min(h) / h * 2.0;
+        let mut y1 = 1.0 - (y as f32 * tile).min(h) / h * 2.0;
+        let (mut dn, mut df) = slice_range(config, self.orthographic, z);
+        if pad {
+            let (px, py) = (CAPTURE_PAD_PX * 2.0 / w, CAPTURE_PAD_PX * 2.0 / h);
+            (x0, x1, y0, y1) = (x0 - px, x1 + px, y0 - py, y1 + py);
+            let span = (df - dn).min(dn.max(1.0));
+            (dn, df) = ((dn - span * CAPTURE_PAD_DEPTH).max(0.0), df + span * CAPTURE_PAD_DEPTH);
+        }
         let mut lo = Vec3::new(f32::MAX, f32::MAX, -df);
         let mut hi = Vec3::new(f32::MIN, f32::MIN, -dn);
         for d in [dn, df] {
@@ -151,6 +174,27 @@ impl ClusterView {
             }
         }
         (lo, hi)
+    }
+
+    /// How shading finds a point's froxel and its capture mask on this view's grid (LGT-26):
+    /// the masks start at word `mask_base` of the light-index buffer.
+    pub fn capture_lists(&self, config: &ClusterConfig, mask_base: u32) -> CaptureLists {
+        let grid = ClusterGrid::for_view(config, self.width, self.height);
+        let near = config.near_m.max(1e-4);
+        let far = config.far_m.max(near * 1.001);
+        let z = grid.z as f32;
+        CaptureLists {
+            mask_base,
+            grid: [grid.x, grid.y, grid.z],
+            orthographic: self.orthographic,
+            near_m: near,
+            slice_scale: if self.orthographic {
+                z / (far - near)
+            } else {
+                z / (far / near).ln()
+            },
+            tile_px: config.tile_px.max(1) as f32,
+        }
     }
 
     /// A light's bounding sphere in view space.
@@ -171,6 +215,77 @@ impl ClusterView {
             .normalize_or_zero();
         Some((n, n.dot(self.view.transform_point(light.position()))))
     }
+}
+
+/// Pixels a froxel's box grows by across for the capture lists (LGT-26): TAA's jitter is under
+/// a pixel.
+pub const CAPTURE_PAD_PX: f32 = 1.0;
+/// The share of a froxel's depth range (at most a metre's worth of its near distance) its box
+/// grows by at each end for the capture lists (LGT-26).
+pub const CAPTURE_PAD_DEPTH: f32 = 1e-3;
+
+/// True when the oriented box (`centre`, unit `axes`, `half` extents) may touch the
+/// axis-aligned box `lo..hi`: no separating axis among the aligned box's three and the
+/// oriented box's three. Conservative: the edge-pair axes are not tested, so a few boxes that
+/// miss near an edge pass. `obb_touches_box` in `build_clusters`, term for term.
+pub fn obb_touches_box(centre: Vec3, axes: [Vec3; 3], half: Vec3, lo: Vec3, hi: Vec3) -> bool {
+    let bc = (lo + hi) * 0.5;
+    let be = (hi - lo) * 0.5;
+    let t = centre - bc;
+    let h = [half.x, half.y, half.z];
+    let arr = |v: Vec3| [v.x, v.y, v.z];
+    let (ta, ba, ax) = (arr(t), arr(be), axes.map(arr));
+    // The aligned box's axes.
+    for k in 0..3 {
+        let reach = h[0] * ax[0][k].abs() + h[1] * ax[1][k].abs() + h[2] * ax[2][k].abs();
+        if ta[k].abs() > ba[k] + reach {
+            return false;
+        }
+    }
+    // The oriented box's axes.
+    for (i, a) in axes.iter().enumerate() {
+        let r = be.x * a.x.abs() + be.y * a.y.abs() + be.z * a.z.abs();
+        if t.dot(*a).abs() > h[i] + r {
+            return false;
+        }
+    }
+    true
+}
+
+/// Per froxel, the mask of `captures` (a view's block, at most [`MAX_VIEW_CAPTURES`]; bit `i`
+/// capture `i`) whose box may touch the froxel's padded box
+/// ([`ClusterView::capture_froxel_box`]): what `build_clusters` writes after the light
+/// indices (LGT-26). Captures are relative to the scene origin the view's matrix is for.
+pub fn assign_captures(
+    view: &ClusterView,
+    config: &ClusterConfig,
+    captures: &[GpuCapture],
+) -> (ClusterGrid, Vec<u64>) {
+    let grid = ClusterGrid::for_view(config, view.width, view.height);
+    let boxes: Vec<(Vec3, [Vec3; 3], Vec3)> = captures
+        .iter()
+        .take(MAX_VIEW_CAPTURES)
+        .map(|c| {
+            let axes = c.axes.map(|a| view.view.transform_vector(a));
+            (view.view.transform_point(c.centre), axes, c.half_extents)
+        })
+        .collect();
+    let mut out = Vec::with_capacity(grid.len() as usize);
+    for z in 0..grid.z {
+        for y in 0..grid.y {
+            for x in 0..grid.x {
+                let (lo, hi) = view.capture_froxel_box(config, x, y, z);
+                let mut mask = 0u64;
+                for (i, (c, a, h)) in boxes.iter().enumerate() {
+                    if obb_touches_box(*c, *a, *h, lo, hi) {
+                        mask |= 1 << i;
+                    }
+                }
+                out.push(mask);
+            }
+        }
+    }
+    (grid, out)
 }
 
 /// True when part of the box lies on the lit side: n·s ≥ o at the box's support point s along n.
@@ -412,6 +527,135 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn random_capture(f: &mut impl FnMut() -> f32, around: Vec3) -> GpuCapture {
+        let rotation = euc_math::Quat::from_axis_angle(
+            Vec3::new(f() - 0.5, f() - 0.5, f() - 0.5).normalize_or_zero(),
+            f() * 6.0,
+        );
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| rotation.rotate(a).normalize_or_zero());
+        GpuCapture {
+            position: around,
+            centre: around,
+            axes,
+            half_extents: Vec3::new(0.2 + f() * 4.0, 0.2 + f() * 2.0, 0.2 + f() * 6.0),
+            blend_m: 0.3,
+            slot: 0,
+            max_lod: 5.0,
+        }
+    }
+
+    /// LGT-26: a point inside a capture's box finds the capture marked in the froxel a shader
+    /// looks it up in (`CaptureLists::froxel`, from its view-space position), whatever the box's
+    /// rotation, for perspective and orthographic views.
+    #[test]
+    fn captures_in_a_froxel_never_miss_a_point() {
+        let config = ClusterConfig {
+            tile_px: 16,
+            slices: 12,
+            near_m: 0.1,
+            far_m: 60.0,
+        };
+        let mut rng = Rng::stream(11, StreamId(2));
+        let mut f = || rng.f32();
+        let mut checked = 0;
+        for case in 0..24 {
+            let eye = WorldPos(DVec3::new(f() as f64 * 10.0, 2.0, f() as f64 * 10.0));
+            let target = eye.offset(Vec3::new(f() - 0.5, f() * 0.4 - 0.2, -1.0));
+            let mut view = View::perspective(ViewId(0), eye, 1.1, 64, 48).looking_at(target);
+            if case % 4 == 3 {
+                view.projection = Projection::Orthographic {
+                    height: 20.0,
+                    near: 0.1,
+                    far: 60.0,
+                };
+            }
+            let cv = ClusterView::new(&view, WorldPos::ORIGIN);
+            let fwd = cv.view.inverse().unwrap();
+            let captures: Vec<GpuCapture> = (0..MAX_VIEW_CAPTURES)
+                .map(|_| {
+                    let ahead = Vec3::new((f() - 0.5) * 30.0, (f() - 0.5) * 10.0, -f() * 50.0);
+                    random_capture(&mut f, fwd.transform_point(ahead))
+                })
+                .collect();
+            let (grid, masks) = assign_captures(&cv, &config, &captures);
+            assert_eq!(masks.len() as u32, grid.len());
+            let lists = cv.capture_lists(&config, 0);
+            let viewport = [64.0, 48.0];
+            for (i, c) in captures.iter().enumerate() {
+                for _ in 0..60 {
+                    let local = Vec3::new(f() * 2.0 - 1.0, f() * 2.0 - 1.0, f() * 2.0 - 1.0);
+                    let p = c.centre
+                        + c.axes[0] * (local.x * c.half_extents.x)
+                        + c.axes[1] * (local.y * c.half_extents.y)
+                        + c.axes[2] * (local.z * c.half_extents.z);
+                    let q = cv.view.transform_point(p);
+                    // Only points a pixel shows: on the screen, in front of the camera.
+                    let mut ndc = [q.x * cv.scale[0], q.y * cv.scale[1]];
+                    if !cv.orthographic {
+                        if -q.z < config.near_m {
+                            continue;
+                        }
+                        ndc = [ndc[0] / -q.z, ndc[1] / -q.z];
+                    }
+                    if ndc[0].abs() >= 1.0 || ndc[1].abs() >= 1.0 || -q.z < 0.0 {
+                        continue;
+                    }
+                    let froxel = lists.froxel(q, cv.scale, viewport);
+                    assert!(
+                        masks[froxel as usize] & (1 << i) != 0,
+                        "case {case} capture {i} froxel {froxel}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 5000, "{checked} points");
+    }
+
+    /// LGT-26: froxels away from a capture's box are not marked, and the separating-axis test
+    /// rejects boxes apart along either box's axes.
+    #[test]
+    fn froxels_far_from_a_box_are_not_marked() {
+        let config = ClusterConfig {
+            tile_px: 16,
+            slices: 12,
+            near_m: 0.1,
+            far_m: 60.0,
+        };
+        let eye = WorldPos::ORIGIN.offset(Vec3::new(0.0, 1.5, 0.0));
+        let view = View::perspective(ViewId(0), eye, 1.1, 64, 48)
+            .looking_at(eye.offset(Vec3::new(0.0, 0.0, -1.0)));
+        let cv = ClusterView::new(&view, WorldPos::ORIGIN);
+        // A 1 m cube 10 m ahead, straight on.
+        let cube = GpuCapture {
+            position: Vec3::new(0.0, 1.5, -10.0),
+            centre: Vec3::new(0.0, 1.5, -10.0),
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            half_extents: Vec3::new(0.5, 0.5, 0.5),
+            blend_m: 0.1,
+            slot: 0,
+            max_lod: 5.0,
+        };
+        let (grid, masks) = assign_captures(&cv, &config, &[cube]);
+        let marked = masks.iter().filter(|m| **m != 0).count();
+        // It covers about 3 × 3 tiles in the middle and two or three slices.
+        assert!(marked > 0 && marked <= 4 * 4 * 3, "{marked} of {}", grid.len());
+        let lists = cv.capture_lists(&config, 0);
+        let near_slice = lists.froxel(Vec3::new(0.0, 0.0, -2.0), cv.scale, [64.0, 48.0]);
+        assert_eq!(masks[near_slice as usize], 0);
+        let middle = lists.froxel(Vec3::new(0.0, 0.0, -10.0), cv.scale, [64.0, 48.0]);
+        assert_eq!(masks[middle as usize], 1);
+        // Apart along an aligned axis, along a rotated one, and touching.
+        let (lo, hi) = (Vec3::ZERO, Vec3::ONE);
+        let r = euc_math::Quat::from_axis_angle(Vec3::Y, std::f32::consts::FRAC_PI_4);
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| r.rotate(a));
+        assert!(!obb_touches_box(Vec3::new(3.0, 0.5, 0.5), axes, Vec3::new(0.5, 0.5, 0.5), lo, hi));
+        assert!(obb_touches_box(Vec3::new(1.6, 0.5, 0.5), axes, Vec3::new(0.5, 0.5, 0.5), lo, hi));
+        // Diagonal: apart along the rotated box's axis only.
+        let c = Vec3::new(1.0, 0.5, 1.0) + (Vec3::new(1.0, 0.0, 1.0).normalize_or_zero() * 0.75);
+        assert!(!obb_touches_box(c, axes, Vec3::new(0.05, 0.5, 0.05), lo, hi));
     }
 
     #[test]

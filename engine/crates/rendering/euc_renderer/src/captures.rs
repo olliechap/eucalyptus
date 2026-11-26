@@ -3,11 +3,18 @@
 //! CPU twin of `CAPTURE_WGSL` (a capture's weight at a point and its parallax-corrected lookup
 //! direction). Lighting owns the captures, picks each view's and fills the block
 //! ([`FORWARD_CAPTURES`]) and the cube array ([`FORWARD_CAPTURE_CUBES`]) it publishes.
+//!
+//! Per-froxel lists (LGT-26): the block is the view's resident set, up to [`MAX_VIEW_CAPTURES`]
+//! captures, and lighting's froxel pass marks per froxel which of them its box may overlap: a
+//! 64-bit mask a froxel, two words at `mask_base + 2f` of `forward.froxel_lights` after the
+//! light indices ([`CaptureLists`]). Shading walks the set bits in order, which is the block's
+//! order, smallest box first.
 
 use euc_math::Vec3;
 
-/// Most captures a view's block lists.
-pub const MAX_VIEW_CAPTURES: usize = 16;
+/// Most captures a view's block lists: the resident set the per-froxel masks index, one bit
+/// each in a froxel's two mask words (LGT-26; LGT-17 had 16).
+pub const MAX_VIEW_CAPTURES: usize = 64;
 
 /// The view's [`CaptureBlock`] (uniform, [`CaptureBlock::BYTES`]), published by lighting.
 pub const FORWARD_CAPTURES: &str = "forward.captures";
@@ -139,6 +146,56 @@ pub fn capture_roughness(roughness: f32, from_point: f32, from_capture: f32) -> 
     (roughness * ratio.sqrt()).min(1.0)
 }
 
+/// Where a view's per-froxel capture masks are and how a point finds its froxel (LGT-26): the
+/// froxel grid lighting's light assignment uses. Froxel `f`'s mask is the two words at
+/// `mask_base + 2f` of `forward.froxel_lights`, low word first; bit `i` is capture `i` of the
+/// block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptureLists {
+    /// The word of `forward.froxel_lights` where froxel 0's mask starts: the light capacity.
+    pub mask_base: u32,
+    /// Froxels along x, y and depth.
+    pub grid: [u32; 3],
+    /// Depth slices are linear between near and far, not logarithmic.
+    pub orthographic: bool,
+    /// The slicing's near distance, in metres.
+    pub near_m: f32,
+    /// Slices per unit of `ln(depth / near)` (perspective) or of `depth − near` (orthographic).
+    pub slice_scale: f32,
+    /// Screen tile size in pixels.
+    pub tile_px: f32,
+}
+
+impl CaptureLists {
+    /// The froxel of view-space point `q` (looking down −Z) for a projection whose
+    /// `proj[0][0]`, `proj[1][1]` are `scale`, on a render rectangle of `viewport` pixels:
+    /// lighting's `froxel_of` at the pixel `q` projects to. `refl_froxel` in `CAPTURE_WGSL`,
+    /// term for term.
+    pub fn froxel(&self, q: Vec3, scale: [f32; 2], viewport: [f32; 2]) -> u32 {
+        let depth = -q.z;
+        let (mut nx, mut ny) = (q.x * scale[0], q.y * scale[1]);
+        if !self.orthographic {
+            let d = depth.max(1e-6);
+            nx /= d;
+            ny /= d;
+        }
+        let px = (nx * 0.5 + 0.5) * viewport[0];
+        let py = (0.5 - ny * 0.5) * viewport[1];
+        let [gx, gy, gz] = self.grid.map(|g| g.max(1));
+        let tile = self.tile_px.max(1.0);
+        let tx = (px.max(0.0) / tile) as u32;
+        let ty = (py.max(0.0) / tile) as u32;
+        let near = self.near_m.max(1e-6);
+        let k = if self.orthographic {
+            (depth - near) * self.slice_scale
+        } else {
+            (depth.max(1e-6) / near).ln() * self.slice_scale
+        };
+        let slice = (k.floor().max(0.0) as u32).min(gz - 1);
+        (slice * gy + ty.min(gy - 1)) * gx + tx.min(gx - 1)
+    }
+}
+
 /// A view's captures, in the order shading blends them (each adds its share of what the ones
 /// before it left).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -147,15 +204,23 @@ pub struct CaptureBlock {
     /// Read each capture at the roughness [`capture_roughness`] corrects for the distance to
     /// the box wall (LGT-28, `r.gi.capture_roughness_correction`); packed in `counts.y`.
     pub roughness_correction: bool,
+    /// Shading reads each froxel's mask of the captures that may cover it (LGT-26,
+    /// `r.gi.capture_froxel_lists`); `None` walks every capture, as LGT-17 did.
+    pub lists: Option<CaptureLists>,
 }
 
 /// `counts.y` of the block: the roughness correction is on (`REFL_ROUGHNESS_CORRECTION` in
 /// `CAPTURE_WGSL`).
 pub const CAPTURE_FLAG_ROUGHNESS_CORRECTION: u32 = 1;
+/// `counts.y` of the block: shading reads the per-froxel masks (`REFL_FROXEL_LISTS`, LGT-26).
+pub const CAPTURE_FLAG_FROXEL_LISTS: u32 = 2;
+
+/// The block's header: `counts`, `froxels` and `froxel_maths`, a `vec4` each.
+const HEADER_BYTES: u64 = 48;
 
 impl CaptureBlock {
-    /// `counts` (16 bytes) and [`MAX_VIEW_CAPTURES`] captures.
-    pub const BYTES: u64 = 16 + MAX_VIEW_CAPTURES as u64 * GpuCapture::BYTES;
+    /// The header (48 bytes) and [`MAX_VIEW_CAPTURES`] captures: 6,192 bytes.
+    pub const BYTES: u64 = HEADER_BYTES + MAX_VIEW_CAPTURES as u64 * GpuCapture::BYTES;
 
     /// The uniform block `CAPTURE_WGSL` reads as `ReflectionCaptures`; past
     /// [`MAX_VIEW_CAPTURES`] captures are left out.
@@ -167,8 +232,14 @@ impl CaptureBlock {
             words[1] |= CAPTURE_FLAG_ROUGHNESS_CORRECTION;
         }
         let f = |v: f32| v.to_bits();
+        if let Some(l) = &self.lists {
+            words[1] |= CAPTURE_FLAG_FROXEL_LISTS;
+            words[2] = l.mask_base;
+            words[4..8].copy_from_slice(&[l.grid[0], l.grid[1], l.grid[2], l.orthographic as u32]);
+            words[8..12].copy_from_slice(&[f(l.near_m), f(l.slice_scale), f(l.tile_px), 0]);
+        }
         for (i, c) in self.captures.iter().take(count).enumerate() {
-            let at = 4 + i * 24;
+            let at = HEADER_BYTES as usize / 4 + i * 24;
             let (p, o) = (c.position, c.centre);
             words[at..at + 4].copy_from_slice(&[f(p.x), f(p.y), f(p.z), f(c.max_lod)]);
             words[at + 4..at + 8].copy_from_slice(&[f(o.x), f(o.y), f(o.z), f(c.blend_m)]);
@@ -184,20 +255,39 @@ impl CaptureBlock {
 
     /// The radiance shading reads for a ray from `p` along unit `d` on a surface of
     /// `roughness`: each capture's share of `read(capture, direction, lod)` in order (the mip
-    /// from [`GpuCapture::lookup`]), and what remains of `fallback`. `fwd_specular_radiance` in `FORWARD_LIGHT_WGSL`, term for term.
+    /// from [`GpuCapture::lookup`]), and what remains of `fallback`. `fwd_specular_radiance` in
+    /// `FORWARD_LIGHT_WGSL` without the lists, term for term.
     pub fn specular(
         &self,
         p: Vec3,
         d: Vec3,
         roughness: f32,
         fallback: [f32; 3],
+        read: impl FnMut(&GpuCapture, Vec3, f32) -> [f32; 3],
+    ) -> [f32; 3] {
+        self.specular_masked(p, d, roughness, fallback, u64::MAX, read)
+    }
+
+    /// [`Self::specular`] over the captures whose bit is set in `mask` (bit `i` capture `i`),
+    /// in order: the walk over a froxel's list (LGT-26). `fwd_specular_radiance` with the lists,
+    /// term for term.
+    pub fn specular_masked(
+        &self,
+        p: Vec3,
+        d: Vec3,
+        roughness: f32,
+        fallback: [f32; 3],
+        mask: u64,
         mut read: impl FnMut(&GpuCapture, Vec3, f32) -> [f32; 3],
     ) -> [f32; 3] {
         let mut color = [0.0f32; 3];
         let mut acc = 0.0f32;
-        for c in self.captures.iter().take(MAX_VIEW_CAPTURES) {
+        for (i, c) in self.captures.iter().take(MAX_VIEW_CAPTURES).enumerate() {
             if acc >= ACCUMULATED {
                 break;
+            }
+            if mask & (1u64 << i) == 0 {
+                continue;
             }
             let w = c.weight(p);
             if w > 0.0 {
@@ -261,13 +351,15 @@ mod tests {
         let block = CaptureBlock {
             captures: vec![unit_box(); 20],
             roughness_correction: false,
+            lists: None,
         };
         let bytes = block.to_bytes();
         assert_eq!(bytes.len() as u64, CaptureBlock::BYTES);
-        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 16);
+        assert_eq!(CaptureBlock::BYTES, 6192);
+        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 20);
         assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 0);
         // Capture 0's slot.
-        let slot = 16 + 80;
+        let slot = 48 + 80;
         assert_eq!(
             u32::from_le_bytes(bytes[slot..slot + 4].try_into().unwrap()),
             3
@@ -287,6 +379,7 @@ mod tests {
         let block = CaptureBlock {
             captures: vec![unit_box()],
             roughness_correction: true,
+            lists: None,
         };
         let bytes = block.to_bytes();
         assert_eq!(bytes.len() as u64, CaptureBlock::BYTES);
@@ -294,6 +387,80 @@ mod tests {
             u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
             CAPTURE_FLAG_ROUGHNESS_CORRECTION
         );
+    }
+
+    fn lists() -> CaptureLists {
+        CaptureLists {
+            mask_base: 1000,
+            grid: [4, 3, 8],
+            orthographic: false,
+            near_m: 0.1,
+            slice_scale: 8.0 / (100.0f32 / 0.1).ln(),
+            tile_px: 16.0,
+        }
+    }
+
+    #[test]
+    fn block_packs_the_froxel_lists() {
+        let block = CaptureBlock {
+            captures: vec![unit_box(); 2],
+            roughness_correction: true,
+            lists: Some(lists()),
+        };
+        let bytes = block.to_bytes();
+        let word = |i: usize| u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap());
+        assert_eq!(
+            word(1),
+            CAPTURE_FLAG_ROUGHNESS_CORRECTION | CAPTURE_FLAG_FROXEL_LISTS
+        );
+        assert_eq!(word(2), 1000);
+        assert_eq!([word(4), word(5), word(6), word(7)], [4, 3, 8, 0]);
+        assert_eq!(f32::from_bits(word(8)), 0.1);
+        assert_eq!(f32::from_bits(word(10)), 16.0);
+        // Capture 1's slot.
+        assert_eq!(word(12 + 24 + 20), 3);
+    }
+
+    #[test]
+    fn masked_walk_reads_only_the_marked_captures() {
+        let mut inner = unit_box();
+        inner.slot = 0;
+        inner.half_extents = Vec3::new(1.0, 0.5, 1.0);
+        let outer = unit_box();
+        let block = CaptureBlock {
+            captures: vec![inner, outer],
+            roughness_correction: false,
+            lists: None,
+        };
+        let read = |c: &GpuCapture, _: Vec3, _: f32| [c.slot as f32 + 1.0; 3];
+        let (p, d, f) = (Vec3::ZERO, Vec3::Y, [0.25; 3]);
+        // Every bit is the whole walk.
+        assert_eq!(
+            block.specular_masked(p, d, 0.3, f, u64::MAX, read),
+            block.specular(p, d, 0.3, f, read)
+        );
+        // The inner box holds the point fully: the outer is never reached.
+        assert_eq!(block.specular(p, d, 0.3, f, read), [1.0; 3]);
+        // Without the inner box's bit, the outer's.
+        assert_eq!(block.specular_masked(p, d, 0.3, f, 0b10, read), [4.0; 3]);
+        // No bit: the fallback, exactly.
+        assert_eq!(block.specular_masked(p, d, 0.3, f, 0, read), f);
+    }
+
+    #[test]
+    fn a_point_finds_its_froxel() {
+        let l = lists();
+        let (scale, viewport) = ([1.0, 1.0], [64.0, 48.0]);
+        // Straight ahead at 1 m: the middle of the screen, (32, 24) px, tile (2, 1).
+        let k = ((1.0f32 / 0.1).ln() * l.slice_scale).floor() as u32;
+        assert_eq!(l.froxel(Vec3::new(0.0, 0.0, -1.0), scale, viewport), (k * 3 + 1) * 4 + 2);
+        // The top-left corner at 2 m, and past the screen: clamped onto the grid.
+        let k2 = ((2.0f32 / 0.1).ln() * l.slice_scale).floor() as u32;
+        assert_eq!(l.froxel(Vec3::new(-1.99, 1.99, -2.0), scale, viewport), k2 * 12);
+        assert_eq!(l.froxel(Vec3::new(9.0, -9.0, -2.0), scale, viewport), (k2 * 3 + 2) * 4 + 3);
+        // Behind the near plane and far past the last slice.
+        assert_eq!(l.froxel(Vec3::new(0.0, 0.0, -0.01), scale, viewport) / 12, 0);
+        assert_eq!(l.froxel(Vec3::new(0.0, 0.0, -1.0e6), scale, viewport) / 12, 7);
     }
 
     #[test]

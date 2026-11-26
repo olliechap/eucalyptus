@@ -1,13 +1,15 @@
 //! The screen-space reflection pass (LGT-04): one ray per pixel at render size into
 //! [`SSR_TRACE`], which the denoiser then turns into [`crate::REFLECTIONS`].
 
-use euc_renderer::graph::{HistoryTexture, InsertionPoint, PassKind, RenderGraph, TextureRead};
+use euc_renderer::graph::{
+    BufferRead, HistoryTexture, InsertionPoint, PassKind, RenderGraph, TextureRead,
+};
 use euc_renderer::{GBUFFER_MOTION, GBUFFER_NORMAL};
 use euc_rhi::{BindGroupLayout, BindingResource, Buffer, PipelineHandle, Sampler, Texture};
 
 use crate::gpu::{draw_fullscreen, f32_bytes, resolve, sampled};
 use crate::timing::GpuTimer;
-use crate::{LINEAR_DEPTH, SSR_TRACE};
+use crate::{FROXEL_LIGHTS, LINEAR_DEPTH, SSR_TRACE};
 
 /// Where SSR's "history valid" flag sits in the view's pass-params buffer. SSGI's is at 0, so
 /// each is right whichever of the two runs.
@@ -20,7 +22,8 @@ pub(crate) struct SsrPass {
     pub view_layout: BindGroupLayout,
     /// Depth, normal, motion, HDR history.
     pub textures_layout: BindGroupLayout,
-    /// The lighting uniform, the probes, the pass params.
+    /// The lighting uniform, the probes, the pass params, the sky, the captures, and the
+    /// froxel light-index buffer, whose tail holds the capture masks (LGT-26).
     pub data_layout: BindGroupLayout,
     pub uniform: Buffer,
     pub probes: Buffer,
@@ -51,6 +54,10 @@ pub(crate) fn add_ssr_pass(
                 pass.read_texture(hdr_history.previous, TextureRead::Sampled),
             ));
             let target = crate::feature::target(pass, SSR_TRACE);
+            // The froxels' capture masks (LGT-26), written by the cluster pass.
+            let lists = pass
+                .buffer(FROXEL_LIGHTS)
+                .map(|b| pass.read_buffer(b, BufferRead::Storage));
             Box::new(move |ctx| {
                 let valid = ctx.resources.history_valid(hdr_history.previous);
                 let flag = if valid { 1.0 } else { 0.0 };
@@ -59,7 +66,11 @@ pub(crate) fn add_ssr_pass(
                     SSR_PARAMS_OFFSET,
                     &f32_bytes(&[flag, 0.0, 0.0, 0.0]),
                 );
-                let (Some(target), Some(resources)) = (target, resolve(ctx, &inputs)) else {
+                let (Some(target), Some(resources), Some(lists)) = (
+                    target,
+                    resolve(ctx, &inputs),
+                    lists.and_then(|b| ctx.buffer(b)),
+                ) else {
                     return;
                 };
                 let stamps = timer.pass(ctx.pass_name());
@@ -85,6 +96,7 @@ pub(crate) fn add_ssr_pass(
                                 BindingResource::Sampler(ssr.sampler),
                                 BindingResource::buffer(ssr.captures),
                                 BindingResource::Texture(ssr.capture_cubes),
+                                BindingResource::buffer(lists),
                             ],
                         ),
                     ],
