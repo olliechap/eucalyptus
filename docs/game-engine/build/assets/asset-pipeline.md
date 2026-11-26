@@ -1703,7 +1703,18 @@ told what is left; a file of exactly the cap is read, one byte more refused), an
 callback's read a 64 GiB sparse `.mtl` read with a 4 KiB bound returns 4,097 bytes:
 `cook::a_cook_prefix_read_reads_only_its_bound`,
 `content::tests::a_bounded_path_fetch_reads_only_its_bound` and `euc_io`'s
-`a_loose_prefix_reads_only_its_bound` (with a range and the missing and escaping paths).
+`a_loose_prefix_reads_only_its_bound` (with a range and the missing and escaping paths). The
+64 GiB tests run on Unix only, where `set_len` makes a sparse file (on NTFS it may reserve the
+whole size), and remove their folder on drop, so a failed assert leaves nothing behind.
+
+Round 1 of the #715 review (`reviews/p4m-b8-pr715-review.md`, S1): each callback is now a named
+reader (`cook::mtl_reader`, `Content::mtl_reader`, `lib.rs`'s `mtl_reader`) that the import site
+calls, and each has a test that a limit of 100 reads 101 bytes of a 10,000-byte file:
+`cook::the_cook_mtl_callback_reads_only_its_bound` (and records what it read),
+`content::tests::the_content_mtl_callback_reads_only_its_bound` and
+`tests::the_load_mesh_mtl_callback_reads_only_its_bound` (and keeps the bytes for the cache key).
+With `limit as u64 + 1` replaced by `u64::MAX` in all three, all three fail. The review's S3
+(loose reads follow symlinks out of the mount) is filed as IO-14.
 
 ## Module rules for implementers
 

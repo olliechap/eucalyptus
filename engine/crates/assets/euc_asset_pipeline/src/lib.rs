@@ -389,12 +389,7 @@ impl SourceLoader {
             if format == Some(AssetFormat::Obj) {
                 // Each `.mtl` is read only up to what is left of the import's cap (APIPE-36), so
                 // `extra` stays within it too.
-                let mut read_mtl = |relative: &str, limit: usize| -> Result<Vec<u8>, AssetError> {
-                    let data = vfs.read_prefix(relative, limit as u64 + 1)?;
-                    extra.extend_from_slice(&data);
-                    Ok(data)
-                };
-                import_obj(path, &bytes, &mut read_mtl)?
+                import_obj(path, &bytes, &mut mtl_reader(vfs, &mut extra))?
             } else {
                 import_gltf_scene(path, &bytes, &mut read)?
             }
@@ -1040,6 +1035,20 @@ impl DerivedCache {
     }
 }
 
+/// `load_mesh`'s `.mtl` reader for the OBJ import: each read is at most `limit + 1` bytes from
+/// `vfs`, and is appended to `extra` (APIPE-36).
+#[cfg(feature = "mesh")]
+fn mtl_reader<'a>(
+    vfs: &'a Vfs,
+    extra: &'a mut Vec<u8>,
+) -> impl FnMut(&str, usize) -> Result<Vec<u8>, AssetError> + 'a {
+    move |relative: &str, limit: usize| {
+        let data = vfs.read_prefix(relative, limit as u64 + 1)?;
+        extra.extend_from_slice(&data);
+        Ok(data)
+    }
+}
+
 #[cfg(test)]
 mod cook_tests;
 
@@ -1392,5 +1401,20 @@ mod tests {
         .unwrap();
         assert_eq!(cached.positions.len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// APIPE-36: `load_mesh`'s `.mtl` callback passes the import's bound: a limit of 100 reads
+    /// 101 bytes of a 10,000-byte file, and keeps them for the cache key.
+    #[cfg(feature = "mesh")]
+    #[test]
+    fn the_load_mesh_mtl_callback_reads_only_its_bound() {
+        let vfs = Vfs::new();
+        let mount = MemoryMount::new("boot");
+        mount.insert("big.mtl", vec![b'#'; 10_000]);
+        vfs.mount(Box::new(mount), 1);
+        let mut extra = Vec::new();
+        let bytes = mtl_reader(&vfs, &mut extra)("big.mtl", 100).unwrap();
+        assert_eq!(bytes.len(), 101);
+        assert_eq!(extra, bytes);
     }
 }

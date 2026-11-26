@@ -1449,12 +1449,7 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             } else {
                 if job.importer.name == "obj" {
                     // Each `.mtl` is read only up to what is left of the import's cap (APIPE-36).
-                    let mut read_mtl = |rel: &str, limit: usize| -> Result<Vec<u8>, AssetError> {
-                        let bytes = read_prefix(&ctx.content_root.join(rel), limit as u64 + 1)
-                            .map_err(|e| AssetError::Gltf(format!("{rel}: {e}")))?;
-                        read_files.push((rel.to_string(), ContentHash::of(&bytes)));
-                        Ok(bytes)
-                    };
+                    let mut read_mtl = mtl_reader(&ctx.content_root, &mut read_files);
                     crate::import_obj(&job.path, &job.bytes, &mut read_mtl)?
                 } else {
                     let mut read = |rel: &str| -> Result<Vec<u8>, AssetError> {
@@ -2524,19 +2519,68 @@ fn read_prefix(path: &std::path::Path, max: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// APIPE-36: the cook's `.mtl` read stops at its bound. The file is 64 GiB and sparse, so reading
-/// it whole would not finish.
+/// The cook's `.mtl` reader for the OBJ import: each read is at most `limit + 1` bytes from the
+/// file under `root`, and is recorded in `read_files` (APIPE-36).
+#[cfg(feature = "mesh")]
+fn mtl_reader<'a>(
+    root: &'a std::path::Path,
+    read_files: &'a mut Vec<(String, ContentHash)>,
+) -> impl FnMut(&str, usize) -> Result<Vec<u8>, AssetError> + 'a {
+    move |rel: &str, limit: usize| {
+        let bytes = read_prefix(&root.join(rel), limit as u64 + 1)
+            .map_err(|e| AssetError::Gltf(format!("{rel}: {e}")))?;
+        read_files.push((rel.to_string(), ContentHash::of(&bytes)));
+        Ok(bytes)
+    }
+}
+
+/// APIPE-36: the cook's `.mtl` callback passes the import's bound: a limit of 100 reads 101
+/// bytes of a 10,000-byte file, and records what it read.
 #[cfg(all(test, feature = "mesh"))]
 #[test]
+fn the_cook_mtl_callback_reads_only_its_bound() {
+    let dir = tempfile_dir("euc-cook-mtl");
+    std::fs::write(dir.join("big.mtl"), vec![b'#'; 10_000]).unwrap();
+    let mut read_files = Vec::new();
+    let bytes = mtl_reader(&dir, &mut read_files)("big.mtl", 100).unwrap();
+    assert_eq!(bytes.len(), 101);
+    assert_eq!(
+        read_files,
+        vec![("big.mtl".to_string(), ContentHash::of(&bytes))]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A fresh, empty folder for one test.
+#[cfg(all(test, feature = "mesh"))]
+fn tempfile_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// APIPE-36: the cook's `.mtl` read stops at its bound. The file is 64 GiB and sparse, so reading
+/// it whole would not finish.
+/// Unix only: there `set_len` makes a sparse file; on NTFS it may reserve the full 64 GiB.
+#[cfg(all(test, feature = "mesh", unix))]
+#[test]
 fn a_cook_prefix_read_reads_only_its_bound() {
+    // Removed even when an assert fails: a full-size file would be left behind otherwise.
+    struct RemoveOnDrop(std::path::PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     let dir = std::env::temp_dir().join(format!("euc-cook-prefix-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    let _remove = RemoveOnDrop(dir.clone());
     let path = dir.join("huge.mtl");
     std::fs::File::create(&path)
         .unwrap()
         .set_len(64 << 30)
         .unwrap();
     assert_eq!(read_prefix(&path, 4097).unwrap().len(), 4097);
-    let _ = std::fs::remove_dir_all(&dir);
 }

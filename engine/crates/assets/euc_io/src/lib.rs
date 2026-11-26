@@ -881,18 +881,28 @@ mod tests {
 
     /// APIPE-36: a bounded read of a loose file reads only its bound. The file is 64 GiB and
     /// sparse, so reading it whole would not finish.
+    /// Unix only: there `set_len` makes a sparse file; on NTFS it may reserve the full 64 GiB.
+    #[cfg(unix)]
     #[test]
     fn a_loose_prefix_reads_only_its_bound() {
+        // Removed even when an assert fails: a full-size file would be left behind otherwise.
+        struct RemoveOnDrop(std::path::PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
         let dir = std::env::temp_dir().join(format!("euc-io-prefix-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        let _remove = RemoveOnDrop(dir.clone());
         let huge = std::fs::File::create(dir.join("huge.mtl")).unwrap();
         huge.set_len(64 << 30).unwrap();
         std::fs::write(dir.join("small.mtl"), b"newmtl a\n").unwrap();
         let vfs = Vfs::new();
         vfs.mount(Box::new(DirMount::new(&dir)), 1);
-        assert_eq!(vfs.read_prefix("huge.mtl", 1025).unwrap().len(), 1025);
-        assert_eq!(vfs.read_prefix("small.mtl", 1025).unwrap(), b"newmtl a\n");
+        assert_eq!(vfs.read_prefix("huge.mtl", 4097).unwrap().len(), 4097);
+        assert_eq!(vfs.read_prefix("small.mtl", 4097).unwrap(), b"newmtl a\n");
         let range = vfs
             .read_stored(&IoSource::Path {
                 path: "small.mtl".into(),
@@ -911,7 +921,6 @@ mod tests {
             vfs.read_prefix("../huge.mtl", 8),
             Err(IoError::EscapesMount(_))
         ));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
