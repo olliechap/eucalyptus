@@ -2943,6 +2943,109 @@ Still open:
 - A cook-time option for the bake in the asset pipeline.
 - Person check: a run on real GPU hardware.
 
+### REND-36 TrueType text on the pixel canvas
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | review |
+
+**Goal.** Filed from a game's engine request. The canvas drew text only in the 8x8 bitmap font,
+so a game's titles, dialogue and HUD could not use its own typeface. Draw TrueType and OpenType
+text on the canvas at any size, with an outline, a shadow and a box behind it, in the same
+frame and batches as the canvas's sprites.
+
+**Tests.** `euc_renderer` `canvas::ttf` unit tests `text_is_shaped_packed_and_measured`,
+`outlines_and_shadows_scale_with_the_size_and_boxes_cover_the_text`,
+`huge_glyphs_are_refused_before_their_mask_is_made`,
+`sizes_round_to_whole_pixels_and_reach_is_capped` and
+`the_atlas_stops_at_its_page_cap_and_still_draws`, and `tests/canvas.rs`
+`truetype_text_draws_with_an_outline` (golden `tests/goldens/canvas_ttf_text.png`: "Hello" at 24
+and 48 px in `content/fonts/Ubuntu-Light.ttf`, outlined, over the clear colour).
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (Pixel canvas, Implementation
+status).
+
+**Built (review).** `Canvas2d::add_font(bytes) -> Result<CanvasFont, String>` loads a TTF or
+OTF through `swash` (MIT OR Apache-2.0). `CanvasFont` is cheap to clone and shareable;
+`metrics(size)` gives ascent, descent and line height, `measure(text, size)` the drawn size, and
+`CanvasFrame::text(&font, text, top_left, size_px, &TextStyle)` draws it with the bitmap font's
+`TextStyle`: its tint, its effect (outline or shadow) and its background box; `\n` starts a
+line. Glyphs are shaped, rasterised once per font, glyph and size
+(sizes clamp to 4..256 px and round to whole pixels, so animated sizes reuse glyphs) into
+1024x1024 atlas pages with a shelf packer, and drawn as white-with-coverage quads tinted per
+vertex, so text batches with sprites; the outline and shadow reach `round(size / 16)` px, from 1
+to 4 (an outline is at most 68 copies of each glyph). A glyph's outline bounds are checked
+against the page before its mask is allocated, so a malformed font's huge glyph is skipped. A
+font keeps at most `MAX_FONT_PAGES` (8) pages; when they are full it forgets every glyph and
+packs again from the first page (text laid out across the clear is laid out again). A page that
+could not be made is not remembered against the glyph, so a later draw retries it. Changes from the request: wrapping to a
+width and right-to-left text are the game's, and the 8x8 bitmap font is unchanged.
+
+Still open:
+- Eviction is all at once: text drawn earlier in the frame that clears the pages can show the
+  wrong glyphs for that frame. A least-recently-used page would avoid it.
+- Each dirty page uploads all of its 4 MiB; a dirty rectangle would upload less.
+- `euc_renderer` links `swash` even for clients that draw no TrueType text; a feature could
+  leave it out of 2D-only and wasm builds.
+- Wrapping to a width, and bidirectional text.
+- Person check: the golden's look on a real GPU.
+
+### REND-37 Meshes with several materials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | review |
+
+**Goal.** Filed from a game's engine request. A mesh drew with one material, so a model with a
+painted body and glass windows had to be split by hand. Let one mesh carry its material ranges
+and spawn with a material per range.
+
+**Tests.** `euc_renderer` `mesh::tests::submeshes_split_into_parts_with_their_own_vertices`
+(ranges validated: non-empty, whole triangles, in range; each part keeps only its own
+vertices) and the `euc_client` `tests/scene_spawn.rs` tests (KERN-30), which draw one mesh's
+two parts in two colours.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (GPU scene, Implementation status).
+
+**Built (review).** `MeshData::submeshes: Vec<Range<u32>>` (index ranges; empty is one part),
+`MeshData::parts()` and `split_parts()`, `MeshPool::upload_parts(device, &mesh) -> Vec<GeometryId>`
+(one geometry per part, its vertices compacted), and
+`GpuScene::spawn_parts(InstanceDesc, &[(GeometryId, MaterialId)]) -> Vec<InstanceId>`, which
+spawns one instance per part at the same pose and despawns what it spawned on an error.
+`GpuScene::pose(id)` reads an instance's pose. A change from the request: `InstanceDesc` keeps one
+geometry and one material (it stays `Copy` and every existing caller is unchanged), so a model is
+one instance per part rather than one instance with a material list; each part culls and sorts
+on its own.
+
+Still open:
+- Parts share vertices only by copy: a vertex on a material seam is uploaded once per part.
+- `validate` does not refuse overlapping ranges (drawn twice) or indices no range covers
+  (dropped by `upload_parts`).
+- Parts are one-LOD geometries: multi-material models have no LOD chain yet.
+- One shared model transform for a model's parts is REND-38.
+- One instance per part costs a GPU-scene slot each; a model with many materials uses many.
+
+### REND-38 One model transform shared by a multi-material model's parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-37 | todo |
+
+**Goal.** Filed from PR #721's review. A multi-material model (REND-37) is one GPU-scene
+instance per part, so each part is its own slot, culling test and transform upload, and moving
+a model is one `set_transform` per part. That gives back much of the prop-budget gain the
+game's request asked multi-material meshes for. Let parts reference one shared model transform
+(a parent slot), so a model moves with one call and uploads one transform, without changing
+`InstanceDesc` (it stays `Copy` with one geometry and one material).
+
+**Tests.** A model of three parts moves with one call and uploads one transform a frame; its
+parts cull as one; a bench of many three-part props against the same props as one part each.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (GPU scene).
+
+**Read first.** REND-37 (`spawn_parts`, `GpuScene::pose`); the GPU scene's slots, transform
+upload and culling; KERN-30's `SceneInstance::set_transform`, which would use it.
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.

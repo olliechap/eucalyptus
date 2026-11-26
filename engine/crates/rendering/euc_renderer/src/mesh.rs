@@ -65,8 +65,15 @@ pub struct MeshData {
     /// Per-vertex colours for static meshes, linear RGBA from 0 to 1, stored as four unorm
     /// bytes. Empty is white. The standard materials multiply RGB into the base colour, and
     /// alpha into the material occlusion, which darkens only ambient (sky and GI) light: write
-    /// a bake from [`crate::bake::ambient_occlusion`] into it. Skinned meshes take none.
+    /// a bake from [`crate::bake::ambient_occlusion`] into it. Skinned meshes take none. Every
+    /// surface material gets the multiply, so a material graph that also wires the vertex
+    /// colour into its base colour gets it twice.
     pub colors: Vec<[f32; 4]>,
+    /// Ranges of `indices`, one per material: a glTF mesh's primitives. Empty is one part, the
+    /// whole mesh. [`MeshPool::upload_parts`] makes a geometry of each for
+    /// [`crate::GpuScene::spawn_parts`], and characters draw each with its own material. A
+    /// plain [`MeshPool::upload`] draws them all as one.
+    pub submeshes: Vec<std::ops::Range<u32>>,
 }
 
 impl MeshData {
@@ -124,6 +131,55 @@ impl MeshData {
         mesh
     }
 
+    /// The index ranges of its parts: [`Self::submeshes`], or the whole mesh when empty.
+    pub fn parts(&self) -> Vec<std::ops::Range<u32>> {
+        if self.submeshes.is_empty() {
+            std::iter::once(0..self.indices.len() as u32).collect()
+        } else {
+            self.submeshes.clone()
+        }
+    }
+
+    /// Each part as a mesh of its own, holding only the vertices its triangles use (in their
+    /// first-use order), without submeshes.
+    pub fn split_parts(&self) -> Vec<MeshData> {
+        fn take<T: Copy>(v: &[T], keep: &[u32]) -> Vec<T> {
+            if v.is_empty() {
+                Vec::new()
+            } else {
+                keep.iter().map(|&i| v[i as usize]).collect()
+            }
+        }
+        self.parts()
+            .into_iter()
+            .map(|part| {
+                let mut map = std::collections::HashMap::new();
+                let mut keep = Vec::new();
+                let indices = self.indices[part.start as usize..part.end as usize]
+                    .iter()
+                    .map(|&i| {
+                        *map.entry(i).or_insert_with(|| {
+                            keep.push(i);
+                            keep.len() as u32 - 1
+                        })
+                    })
+                    .collect();
+                MeshData {
+                    positions: take(&self.positions, &keep),
+                    normals: take(&self.normals, &keep),
+                    uvs: take(&self.uvs, &keep),
+                    uv1: take(&self.uv1, &keep),
+                    tangents: take(&self.tangents, &keep),
+                    indices,
+                    joints: take(&self.joints, &keep),
+                    weights: take(&self.weights, &keep),
+                    colors: take(&self.colors, &keep),
+                    submeshes: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
     pub fn is_skinned(&self) -> bool {
         !self.joints.is_empty()
     }
@@ -137,6 +193,15 @@ impl MeshData {
         }
         if !self.indices.len().is_multiple_of(3) {
             return bad("index count is not a multiple of 3");
+        }
+        for part in &self.submeshes {
+            if part.start >= part.end
+                || part.end as usize > self.indices.len()
+                || !part.start.is_multiple_of(3)
+                || !part.end.is_multiple_of(3)
+            {
+                return bad("a submesh is not a non-empty range of whole triangles in the indices");
+            }
         }
         if !self.normals.is_empty() && self.normals.len() != n {
             return bad("normal count differs from position count");
@@ -578,6 +643,46 @@ impl MeshPool {
         Ok(GeometryId(slot as u32))
     }
 
+    /// Uploads each part of `mesh` ([`MeshData::submeshes`]) as a mesh of its own and returns a
+    /// one-LOD geometry for each, in part order, for [`crate::GpuScene::spawn_parts`]. A mesh
+    /// without submeshes gives one. On an error nothing it uploaded is left behind.
+    pub fn upload_parts(
+        &mut self,
+        device: &Device,
+        mesh: &MeshData,
+    ) -> Result<Vec<GeometryId>, RenderError> {
+        mesh.validate()?;
+        let mut out = Vec::new();
+        for part in mesh.split_parts() {
+            let uploaded = self
+                .upload(device, &part)
+                .and_then(|handle| self.single(handle).inspect_err(|_| self.remove(handle)));
+            match uploaded {
+                Ok(geometry) => out.push(geometry),
+                Err(e) => {
+                    for geometry in out {
+                        self.release_geometry(geometry);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Removes a geometry and frees the meshes of its LODs, as for one [`Self::upload_parts`]
+    /// made: for a geometry whose meshes nothing else uses.
+    pub fn release_geometry(&mut self, id: GeometryId) {
+        let lods = self
+            .geometry(id)
+            .map(|g| g.lods.iter().map(|&(mesh, _)| mesh).collect::<Vec<_>>())
+            .unwrap_or_default();
+        self.remove_geometry(id);
+        for mesh in lods {
+            self.remove(mesh);
+        }
+    }
+
     /// A one-LOD geometry for `mesh`.
     pub fn single(&mut self, mesh: MeshHandle) -> Result<GeometryId, RenderError> {
         self.add_geometry(&[(mesh, 0.0)])
@@ -815,6 +920,38 @@ mod tests {
 
     fn v3(a: [f32; 3]) -> Vec3 {
         Vec3::new(a[0], a[1], a[2])
+    }
+
+    #[test]
+    fn submeshes_split_into_parts_with_their_own_vertices() {
+        let mut cube = MeshData::cube(0.5);
+        cube.colors = vec![[1.0, 0.0, 0.0, 1.0]; cube.positions.len()];
+        assert_eq!(cube.parts(), vec![0..36]);
+        // The top and bottom faces' 12 indices first in a second part.
+        cube.submeshes = vec![0..12, 12..36];
+        cube.validate().unwrap();
+        let parts = cube.split_parts();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].indices.len(), 12);
+        assert_eq!(parts[1].indices.len(), 24);
+        for (part, range) in parts.iter().zip(cube.parts()) {
+            part.validate().unwrap();
+            assert!(part.submeshes.is_empty());
+            assert_eq!(part.colors.len(), part.positions.len());
+            // The same triangles, through the part's own vertices.
+            for (k, &i) in part.indices.iter().enumerate() {
+                let original = cube.indices[range.start as usize + k] as usize;
+                assert_eq!(part.positions[i as usize], cube.positions[original]);
+            }
+        }
+        assert_eq!(
+            parts.iter().map(|p| p.positions.len()).sum::<usize>(),
+            cube.positions.len()
+        );
+        for (start, end) in [(0, 13), (3, 3), (0, 39)] {
+            cube.submeshes = std::iter::once(start..end).collect();
+            assert!(cube.validate().is_err());
+        }
     }
 
     #[test]
