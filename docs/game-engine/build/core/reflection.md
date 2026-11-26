@@ -548,7 +548,7 @@ code, which is REFL-01's. Off the P3b → P4 gate. Filed by the REFL-05 done-swe
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-05 | doing |
+| P4 | M | REFL-05 | review |
 
 **Goal.** `encode_versioned` and `decode_versioned` reach every versioned value in a tree, not
 only those in the fields of structs and tuple structs. Today both walks skip a value inside
@@ -662,10 +662,13 @@ pub const VERSIONED_FORMAT: u8 = 2;   // reads 1 and 2
 `register_nested_registers_a_three_level_type`,
 `the_same_value_gives_the_same_bytes`,
 `damaged_format_2_bytes_never_panic` (every truncation and 20,000 seeded mutations).
-`euc_reflect/tests/versioned_goldens.rs`: `format_1_bytes_from_before_refl14_load_the_same`.
+`euc_reflect/tests/versioned_goldens.rs`: `format_1_bytes_of_current_values_load_the_same`,
+`format_1_bytes_of_old_values_load_with_every_lock_migrated`.
 `euc_world/tests/persistence.rs`: `a_delta_written_before_refl14_reads_the_same`.
 `euc_gameplay/tests/save_cells.rs`: `a_save_written_before_refl14_loads_the_same`. Every
-existing test in `migrations.rs` and `migrations_nested.rs` passes unchanged.
+existing test in `migrations.rs` and `migrations_nested.rs` passes; their hand-built old files
+are now written in header format 1, as the builds they stand for wrote them, and the tests that
+compare what `encode_versioned` writes compare it with format 2.
 
 **Settings.** None.
 
@@ -678,6 +681,59 @@ can sit in a derived type is walked, or the load fails. Old bytes (format 1) dec
 they did before, except where the old reader loaded a value without migrating it or refused a
 listed type the walk could not reach. `decode_versioned` cannot panic or over-allocate on any
 bytes. Same value, same bytes. `TypeInfo`'s `Debug` output does not change.
+
+**Built (review).** As above. Provisional on: nothing; REFL-05 is `done`. The review findings
+the outline cites (`reviews/refl05-pr523-review.md` F2, F7, F11 and the recheck on judging
+drops per value) are not in this repository, so what they asked for could not be checked
+against them: F2 is read as `register_nested`, F7 as per-field `writes`, F11 as the walks, and
+the recheck as the per-type counts below. If the recheck meant something else, step 5 is the
+part to revisit. Choices made here:
+- **A header format, not a save schema.** Judging drops per value needs to know how many
+  values of a type the file held, which only the writer knows, so the table gains a `count`
+  per type (format 2, 4 bytes an entry). Format 1 still loads with REFL-05's rules, so every
+  cell delta and save written before this loads (the goldens), and nothing needs a migration
+  of its own. `SAVE_SCHEMA` stays 4: the save holds a delta's bytes as they are. A build from
+  before this refuses a format 2 delta as an unknown header format, as any older build
+  refuses newer data.
+- **Format 1 files reach containers too.** An old file lists each type once, at the one
+  version its build wrote, so a value of a listed type in a list, option or variant is now
+  migrated from that version. Before, it loaded unmigrated (when another value of its type
+  sat in a field) or the load was refused; that is the only way an old file decodes
+  differently, and the reflection golden shows it. An unlisted type in a format 1 file is read
+  as current, as before.
+- **Format 2 is stricter where the table is now complete.** It lists every type reachable
+  from the root by type, so a value of an unlisted type was made by a step; above version 1
+  and unnamed, it fails the load rather than being guessed current. A type with one version
+  needs no name.
+- **A field replaced in place is named in `writes_fields` and its old type in `drops`.** The
+  replacement removed the value the file held there; the count check holds the step to saying
+  so. A field a step only moves is named nowhere and is read at the file's version.
+- **A copy is allowed:** more values met than the file held passes, since a step may
+  duplicate a value. A copy can therefore hide another value of the same type that vanished
+  without a `drops` (Still open).
+- **Element types per instantiation.** `Vec<T>`, `[T; N]` and `Option<T>` build their
+  `TypeInfo` in an inline `const`, so each `T` has its own; a `static` in a generic function
+  would be shared by every `T`. `TypeInfo`'s `Debug` adds `element_path` for a container only,
+  and `PartialEq` compares elements by path, so no other `TypeInfo`'s output changes.
+  `component_layout_hash` (euc_world) does not read the element, so cooked layout hashes do not
+  change.
+- **`CellDelta`'s one-encoding check** compares bytes only when their header matches today's
+  (format 2). A format 1 delta is read and not compared, since re-encoding it gives format 2;
+  `euc_world`'s code is not changed.
+- **Limits.** The value walks allow 256 levels, more than any value `from_binary` returns. Maps
+  are not walked (there is no map impl). `register_nested` follows derived fields and
+  container elements; a hand-written field without `with_type_info` is not followed.
+
+Still open:
+- Person check: header format 2 (a `count` per listed type). Every cell delta written from now
+  on has it; deltas and saves written before load as they did (goldens in `euc_world` and
+  `euc_gameplay`), and a build from before this refuses the new bytes.
+- Person check: the stricter rules for format 2 files: a value a step created above version 1
+  that no `writes` or `writes_fields` names fails the load, and a field replaced in place needs
+  `drops` for the value it replaced.
+- A step that copies a value can hide, in the count, another value of the same type that a
+  step removed without `drops`. Telling them apart needs the old layout (MERF's field ids).
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ## Module rules for implementers
 
