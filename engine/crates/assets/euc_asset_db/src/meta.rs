@@ -141,9 +141,11 @@ pub fn meta_path_for(source: &Path) -> PathBuf {
 
 /// Writes `bytes` to `path` through a temporary file and a rename, so readers never see a
 /// half-written file. The temporary file beside `path` has an unpredictable name and is created
-/// new (`O_EXCL`, and `O_NOFOLLOW` on Unix), so a link planted at a temporary name is never
-/// followed: the write takes another name instead (IO-15). The rename replaces a link at `path`
-/// itself, never what it points at.
+/// new: `create_new` refuses any existing entry at that name, a link included and never
+/// followed, dangling or not (`O_CREAT | O_EXCL` on POSIX, `CREATE_NEW` on Windows, which
+/// refuses a reparse point too), so a link planted at a temporary name is never written through
+/// and the write takes another name instead (IO-15). The rename replaces a link at `path` itself,
+/// never what it points at.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AssetDbError> {
     write_atomic_named(path, bytes, |_| uuid::Uuid::now_v7().simple().to_string())
 }
@@ -167,14 +169,11 @@ fn write_atomic_named(
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(format!(".tmp{}", name(attempt)));
         let tmp = PathBuf::from(tmp);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW);
-        }
-        let mut file = match options.open(&tmp) {
             Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(fail(err)),

@@ -985,7 +985,6 @@ dependencies = [
  "blake3",
  "euc_reflect",
  "euc_verify_harness",
- "libc",
  "ron",
  "serde",
  "serde_json",

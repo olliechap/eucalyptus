@@ -330,6 +330,26 @@ Still open:
 - Person decision: the layering design.
 - The nightly `cargo fuzz` target the Goal asks for: the target and seeds exist, but no gate runs `cargo fuzz` yet. VER-07 (fuzz and mutation workers) owns nightly scheduling, with REPL-28's `-malloc_limit_mb=64 -rss_limit_mb=2048`.
 
+### ADB-10 `.meta` writes refuse a linked folder out of the content
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | IO-15 | todo |
+
+**Goal.** Filed by the #741 re-review (`reviews/p4m-b10-pr741-review.md`, N2; not a
+regression). `write_atomic` no longer follows a link at its temporary name (IO-15), but a `.meta`
+sidecar is written beside its source by joining the content root and the source's path, so a
+folder inside the content that is a link to a folder outside gets the sidecar, and its temporary
+file, written outside. Check the sidecar's folder as source generation does (`write_target`: the
+nearest existing folder must resolve inside the content root, and the target may not be a link)
+before every sidecar write, or move the check into a shared helper both use.
+
+**Tests.** A source under a folder linked out of the content: saving its `.meta` is refused
+and nothing is written outside; a source under a folder linked inside still saves. Unix, where
+tests can make links.
+
+**Spec.** [asset-database.md](../../modules/assets/asset-database.md) (sidecar `.meta` files).
+
 ## Module rules for implementers
 
 1. Asset ids never change once written; moves leave redirects.

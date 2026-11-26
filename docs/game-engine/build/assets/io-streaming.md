@@ -720,7 +720,8 @@ with the generation pass at a1671d2b.
 The #741 review (`reviews/p4m-b10-pr741-review.md`, B1) wrote outside the folder through the
 write's temporary file: `euc_asset_db::write_atomic` wrote `<path>.tmp<pid>` with `fs::write`,
 which follows a link planted there. `write_atomic` now creates its temporary file new
-(`create_new`, so `O_EXCL`, and `O_NOFOLLOW` on Unix, through `libc`) under an unpredictable name
+(`create_new`: `O_EXCL` on POSIX and `CREATE_NEW` on Windows refuse an existing link) under an
+unpredictable name
 (a UUID v7), and takes another name, up to 16 tries, when one is taken; the rename replaces a link
 at the target itself, never what it points at. Every `write_atomic` user (`.meta` sidecars, the
 database) gains it. Tests: `a_link_at_the_temporary_name_is_never_written_through` (a link and a
