@@ -670,7 +670,10 @@ fn lavapipe_resolves_gradient_samples_isotropically() {
     let (raster1, resolve1, _) = mipmapped_frames(1).expect("the same adapter");
     let same = compare(&resolve1, &resolve8);
     println!("resolve 1 vs 8: {same:?}");
-    assert!(same.albedo_max == 0.0 && same.occlusion_max == 0.0, "{same:?}");
+    assert!(
+        same.albedo_max == 0.0 && same.occlusion_max == 0.0,
+        "{same:?}"
+    );
     assert!(same.normal_max == 0.0, "{same:?}");
     let raster = compare(&raster1, &raster8);
     println!("raster 1 vs 8: {raster:?}");
@@ -1072,7 +1075,10 @@ fn resolve_derivatives_track_hardware_derivatives() {
         );
         // Measured 0 on tiles 0 to 2 (one LOD per quad); tiles 3 and 4 at most 0.547.
         if tile <= 2 {
-            assert!(quad_spread == 0.0, "tile {tile}: quad LOD spread {quad_spread}");
+            assert!(
+                quad_spread == 0.0,
+                "tile {tile}: quad LOD spread {quad_spread}"
+            );
         }
         // Every pixel, not only top-left ones: measured at most 0.0539 mean and 0.2501 p99
         // (ceilings 0.15 and 0.6). Per-pixel forward differences measured 0.196 and 0.541.
@@ -1080,7 +1086,10 @@ fn resolve_derivatives_track_hardware_derivatives() {
             all_mean <= bound(0.0539, 0.15),
             "tile {tile}: all mean {all_mean}"
         );
-        assert!(all_p99 <= bound(0.2501, 0.6), "tile {tile}: all p99 {all_p99}");
+        assert!(
+            all_p99 <= bound(0.2501, 0.6),
+            "tile {tile}: all p99 {all_p99}"
+        );
         assert!(spread >= 1.5, "tile {tile}: raster LOD spread {spread}");
         assert!(far_mean >= 1.0, "tile {tile}: resolve far LOD {far_mean}");
     }
@@ -1413,4 +1422,3 @@ fn decals_apply_after_the_resolve() {
     assert!(glow >= 20, "{glow} glow pixels");
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }
-

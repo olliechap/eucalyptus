@@ -1155,8 +1155,8 @@ linear light, normals renormalised, alpha coverage kept for a cutoff); `euc_clie
 `tests/look.rs` `mipmapped_textures_stay_smooth_into_the_distance` (a fine checker ground seen at
 a grazing angle: the far rows' neighbour-to-neighbour roughness falls well below the unmipped
 texture's); `euc_materials` `tests/visbuffer.rs` `mipmapped_resolve_stays_near_the_raster` (with
-mips the visibility-buffer resolve stays within 8 steps of albedo and 6e-2 of normal of the
-raster G-buffer; measured 5 and 4.4e-2) and `default_anisotropy_resolve_gap_is_pinned` (the
+mips the visibility-buffer resolve stays near the raster G-buffer; measured 5 and 4.4e-2, and
+3 and 1.71e-2 since MAT-23's coarse gradients) and `default_anisotropy_resolve_gap_is_pinned` (the
 shipped default, mips with anisotropy 8, pinned at its lavapipe measurement × 1.3, above the
 MAT-03 ceilings; MAT-23). The texel-exact parity tests there upload one level and set anisotropy
 1, as MAT-03 defines them.
@@ -1191,7 +1191,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-22 | todo |
+| P4 | M | MAT-22 | review |
 
 **Goal.** Filed from MAT-22's review. With mips and `r.mat.anisotropy` 8, the shipped default, the
 resolve's `textureSampleGrad` and the raster's implicit samples part on lavapipe by albedo max 27,
@@ -1206,6 +1206,47 @@ ceilings for the anisotropic case.
 the hardware check covers.
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md).
+
+**Built (review).** The hardware check could not run here (only lavapipe), so the cause was
+found on lavapipe instead, and it is lavapipe's. Lavapipe runs `nir_lower_tex` with `lower_txd`
+(Mesa 25.2 `src/gallium/frontends/lavapipe/lvp_pipeline.c`): every `textureSampleGrad` becomes an
+explicit-LOD sample, and llvmpipe turns anisotropy off for explicit LOD (`lp_bld_sample_soa.c`).
+So the resolve is filtered isotropically there whatever its gradients, while the raster's
+implicit samples are anisotropic. The new test `lavapipe_resolves_gradient_samples_isotropically`
+shows it: the resolve under anisotropy 8 is the resolve under anisotropy 1 pixel for pixel, and
+the raster's own change from 1 to 8 is the whole gap (albedo 27, occlusion 9, normal 0.541).
+Hardware Vulkan, D3D12 and Metal drivers filter gradient samples anisotropically from the
+gradients given, so no shader-side anisotropy was added.
+- The resolve's gradients are now the coarse ones (`MATERIAL_RESOLVE_WGSL`): the forward
+  differences at the 2 × 2 quad's top-left pixel on the triangle's own plane, for all four
+  pixels, falling back to the pixel's own when that point is degenerate. That is how rasters take
+  implicit derivatives (lavapipe and, typically, hardware), so the LOD and the anisotropic
+  footprint are the raster's for the whole quad. With mips and anisotropy 1 the gap fell from
+  albedo 5, occlusion 5, normal 4.35e-2 to 3, 2 and 1.71e-2; derivatives are only used for
+  texture gradients, and a derived tangent frame is the same anywhere on a planar triangle.
+- `default_anisotropy_resolve_gap_is_pinned` asserts the MAT-03 ceilings on any adapter that is
+  not llvmpipe, and on llvmpipe pins the measurement × 1.3.
+  `resolve_derivatives_track_hardware_derivatives` now checks one LOD per quad (spread 0 on the
+  linear chains) and every pixel against the raster (mean ≤ 0.0539, p99 ≤ 0.2501 measured; the
+  per-pixel differences measured 0.196 and 0.541), in place of the per-pixel envelope.
+- **PSO hashes:** every Surface material's resolve module text changed, so its resolve PSO
+  hashes change, and cooked resolve records miss once (compiled on first use). Raster, shadow
+  and other domain pipelines and every material hash are unchanged; the resolve is off by
+  default, so manifests cooked with it off are unchanged.
+- No setting, crate or layer edge added; no storage buffer added to the cull.
+- Provisional on: MAT-22 (review).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Still open:
+- Whether resolved and raster materials agree within the MAT-03 ceilings under
+  `r.mat.anisotropy` 8 on real GPUs; `default_anisotropy_resolve_gap_is_pinned` checks it on any
+  hardware adapter. If one fails, the options remain shader-side anisotropy for resolved bins
+  or anisotropy 1 for them, a person's choice.
+- With mips the resolve stays a few steps above the texel-exact MAT-03 ceilings even at
+  anisotropy 1 on lavapipe (LOD from lowered gradients against llvmpipe's implicit LOD
+  approximation; equal derivatives at quad top-left pixels still part by about 0.03 LOD).
+- Person check: run `cargo test -p euc_materials --test visbuffer` on at least one hardware
+  adapter per vendor (MAT-22's check).
 
 ## Module rules for implementers
 
