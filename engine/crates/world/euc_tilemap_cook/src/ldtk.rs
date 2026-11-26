@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::props::{json_member, Props};
 use crate::{
     check_size, marked, resolve, tile_flags, ImportError, ImportOptions, Imported, MAX_LAYERS,
-    MAX_LAYER_CELLS, MAX_OBJECTS, MAX_TILESETS,
+    MAX_LAYER_CELLS, MAX_MAP_CELLS, MAX_OBJECTS, MAX_TILESETS,
 };
 
 /// Deepest stack of tiles on one cell that becomes layers.
@@ -286,6 +286,18 @@ fn convert(
         }
     }
 
+    // Every value and tile layer made counts against the map's cells, so stacked tiles cannot
+    // multiply a level's size.
+    let mut made = 0u64;
+    let mut budget = |cells: u64| -> Result<(), String> {
+        made += cells;
+        if made > MAX_MAP_CELLS {
+            return Err(format!(
+                "the level's layers hold more than {MAX_MAP_CELLS} cells"
+            ));
+        }
+        Ok(())
+    };
     // LDtk lists the top layer first; the engine pushes from the bottom.
     for layer in layers.iter().rev() {
         let name = s(layer, "__identifier").to_string();
@@ -307,6 +319,7 @@ fn convert(
         )?;
         let above = i16::from(marked(&options.above, [name.as_str()], &Props::new()));
         if kind == "IntGrid" {
+            budget(cells)?;
             let csv = arr(layer, "intGridCsv")?;
             if csv.len() as u64 != cells {
                 return Err(format!(
@@ -404,6 +417,7 @@ fn convert(
                 }
                 depth[cell] += 1;
                 if d == stack.len() {
+                    budget(cells)?;
                     stack.push(TileLayer::filled(cw, ch, EMPTY_TILE));
                 }
                 stack[d].set(col, row, id as u16);

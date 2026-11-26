@@ -167,6 +167,18 @@ fn sizes_past_the_limits_are_refused_before_allocating() {
         &options()
     )
     .is_err());
+    // Five tiles stacked on one cell of a 4096 × 4096 layer would be five full layers.
+    let stacked = format!(
+        r#"{{"defs": {{"tilesets": [{{"uid": 1, "identifier": "T", "relPath": "t.png", "pxWid": 8,
+         "pxHei": 8, "tileGridSize": 8}}]}}, "levels": [{{"identifier": "L", "pxWid": 32768,
+         "pxHei": 32768, "layerInstances": [{{"__identifier": "A", "__type": "Tiles",
+         "__cWid": 4096, "__cHei": 4096, "__gridSize": 8, "__tilesetDefUid": 1,
+         "gridTiles": [{}]}}]}}]}}"#,
+        vec![r#"{"px": [0, 0], "src": [0, 0], "t": 0}"#; 5].join(", ")
+    );
+    let err = import_ldtk("m.ldtk", stacked.as_bytes(), "L", &BTreeMap::new(), &options())
+        .unwrap_err();
+    assert!(err.message.contains("more than"), "{err}");
     let deep = format!("{}{}", "{\"a\":[".repeat(200), "]}".repeat(200));
     let _ = import_ldtk("m.ldtk", deep.as_bytes(), "L", &BTreeMap::new(), &options());
     let deep = format!(

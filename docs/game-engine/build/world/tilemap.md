@@ -24,7 +24,12 @@
   points, rectangles and polygons on `TileMap::objects`; convex polygon blockers in
   `CollisionWorld`; `convex_pieces` splits simple polygons; `TileMap::add_solids` feeds solid
   objects to a collision world.
-- **Missing:** Tiled and LDtk import, autotiling, per-tile collision shapes, chunked layers,
+- `euc_tilemap_cook` (TILE-03, review): Tiled (`.tmx`, `.tmj`, `.tsx`, `.tsj`) and LDtk
+  (`.ldtk`, `.ldtkl`) import into `TileMapAsset` (`src/asset.rs` in `euc_tilemap`), and
+  `MapCooker`, the cook step `euc.tilemap.import`. `euc_tilemap` gained empty cells, flips,
+  margin and spacing, several sets per map (`visible_sets`), layer offsets, hidden layers,
+  layer properties, value layers and ellipse, polyline and tile objects.
+- **Missing:** autotile rules, Tiled templates, per-tile collision shapes, chunked layers,
   the agent surface, the editor paint tool.
 
 v2 has no phase: it starts when a 2D game needs it. Its WPs sit under P4 as a placeholder and can
@@ -323,7 +328,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TILE-02, APIPE-02 | doing |
+| P4 | M | TILE-02, APIPE-02 | review |
 
 **Goal.** A 2D game made in Tiled or LDtk loads its maps without a converter of its own. A
 Tiled map (`.tmx` or `.tmj`, with its `.tsx` or `.tsj` tile sets) or one level of an LDtk
@@ -416,7 +421,8 @@ pub struct ObjectLayer { /* … */ #[serde(default)] pub hidden: bool,
 pub enum MapFormat { Tmx, Tmj, Ldtk }
 impl MapFormat { pub fn from_path(path: &str) -> Option<Self>; }
 /// The game's marks. A mark matches a tile's or object's class (Tiled), an entity's
-/// identifier or tag or a tile's enum tag (LDtk), or a bool property or field set true.
+/// identifier or tag or a tile's enum tag (LDtk), a layer's or its groups' name or class, or a
+/// bool property or field set true.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImportOptions {
     pub tile_flags: BTreeMap<String, u32>,  // mark -> flag bits ORed onto the tile
@@ -443,6 +449,9 @@ impl<'a> MapCooker<'a> {
     pub fn new(runner: &'a StepRunner) -> Self;
     pub fn cook(&self, path: &str, level: Option<&str>, options: &ImportOptions,
                 read: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<CookedMap, ImportError>;
+    /// Cooks twice past the cache, one worker and several; true when the bytes match.
+    pub fn double_cook(&self, path: &str, level: Option<&str>, options: &ImportOptions,
+                       read: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<bool, ImportError>;
 }
 pub struct CookedMap { pub bytes: Vec<u8>, pub warnings: Vec<String>, pub cache_hit: bool }
 ```
@@ -484,8 +493,9 @@ pub struct CookedMap { pub bytes: Vec<u8>, pub warnings: Vec<String>, pub cache_
    five entities and character references; depth and size limits), base64, gzip framing
    over `miniz_oxide`'s inflate with a size limit, the Tiled model read from XML and JSON
    into one shape, then one conversion; the LDtk reader; the cook step.
-4. Limits checked before allocation: 64 MiB per file, 16 M cells per layer, 4096 layers,
-   1 M objects, 256 tile sets.
+4. Limits checked before allocation: 64 MiB per file, 16 M cells per layer and 64 M per
+   map (counting the layers a split or a stack makes), 4096 layers, 1 M objects, 256 tile
+   sets.
 5. Tests make every fixture by hand in the test source; no downloaded maps, no game's
    content.
 
@@ -499,11 +509,14 @@ pub struct CookedMap { pub bytes: Vec<u8>, pub warnings: Vec<String>, pub cache_
 `a_layer_using_two_sets_is_split`, `groups_flatten_offsets_and_parallax`,
 `infinite_maps_keep_their_chunk_bounds`, `external_tile_sets_are_read_and_paths_resolved`,
 `animations_convert_to_ticks`, `marks_set_flags_solids_and_above_layers`,
-`tile_objects_move_their_anchor`, `unsupported_maps_are_refused_with_a_reason`.
+`tile_objects_move_their_anchor`, `unsupported_maps_are_refused_with_a_reason`,
+`the_cooked_asset_reads_back`.
 `tests/ldtk.rs`: `an_ldtk_level_imports_tiles_values_and_entities`,
 `auto_layer_stacks_become_layers`, `entity_pivots_and_references`,
-`external_levels_are_read`. `tests/robustness.rs`: `random_and_mutated_files_never_panic`
-(seeded truncations, byte flips and random bytes over each fixture, as APIPE-03 does).
+`external_levels_are_read`, `bad_levels_are_refused_with_a_reason`. `tests/robustness.rs`:
+`the_fixtures_import`, `random_and_mutated_files_never_panic` (seeded truncations, byte
+flips and random bytes over each fixture, as APIPE-03 does),
+`sizes_past_the_limits_are_refused_before_allocating`.
 `tests/cook.rs`: `the_cook_step_repeats_bytes_and_hits_the_cache`,
 `a_changed_tile_set_misses_the_cache`.
 
@@ -518,6 +531,71 @@ are the game's import options, like its `CellClasses`, not engine settings.
 the game's mark. Import is deterministic (no `HashMap`, no clock; the double cook passes).
 Every size is checked before it is allocated, and no input panics. Maps and tile sets saved
 before this change read back and draw the same.
+
+**Built (review).** As above: `euc_tilemap_cook` (`lib.rs`, `xml.rs`, `data.rs`,
+`props.rs`, `tiled.rs`, `ldtk.rs`, `cook.rs`, and `tests/tiled.rs`, `ldtk.rs`, `cook.rs`,
+`robustness.rs`), and in `euc_tilemap` the new `asset.rs` and `asset_tests.rs` with the
+additions to `lib.rs` and `objects.rs`. Every earlier `euc_tilemap` test passes unchanged
+apart from the two `TileDraw` literals, which gained `set` and `flip`. No setting.
+
+Provisional on: TILE-02 (review), whose object layers this fills; APIPE-02 is done.
+
+Choices made here, and why:
+- **A module cook crate, not the asset pipeline.** The pipeline is L1 and cannot see
+  `euc_tilemap` (L3), so the import is the tilemap module's cook side, `euc_tilemap_cook` at
+  L3, a cook step through `euc_ddc` like `euc_terrain_cook`'s. Games load the cooked map with
+  `euc_tilemap` alone, and parsers never ship in a game.
+- **The runtime types grew instead of the import dropping data.** Empty cells, flips,
+  spaced sheets, several sets per map, offsets, hidden layers and layer properties are what
+  every real Tiled map uses. `EMPTY_TILE` is `TileId::MAX`, so a set now holds at most
+  65,535 tiles instead of 65,536; every addition has a serde default and is not written when
+  unused, so older RON reads back and writes the same.
+- **A layer that uses several sets becomes one layer per set**, each with the same name and
+  order, rather than a per-cell set index, so `TileLayer` stays one `u16` per cell and
+  `TileMap::visible` with one set behaves as before.
+- **Marks, not property keys.** The engine reads no property: `ImportOptions` lists the
+  game's marks for flags, solids, see-through solids and above-sprite layers. Animation
+  durations become ticks at the game's `tick_hz`; frames of uneven lengths are repeated to one
+  `ticks_per_frame` (at most 1024 frames), because `TileAnimation` has one frame length.
+- **Own parsing, one new crate.** A ~300-line XML reader and base64 by hand; JSON through
+  `serde_json`, already in the workspace. `miniz_oxide` 0.8 (MIT OR Zlib OR Apache-2.0,
+  already in the lock through `png` and `exr`) inflates zlib and gzip data; gzip framing and
+  its CRC are checked by hand. zstd goes through `euc_compress`.
+- **Cooked format is RON** (`TileMapAsset::to_ron`), like `TileSet`: readable, diffable and
+  deterministic; a binary form can follow if maps grow large.
+- **Deterministic.** `BTreeMap`s only, no clock; tile-object rotations use
+  `euc_math::det::{sin, cos}`; the step's double cook passes.
+- **Tiled objects keep their ids**; ids missing (old maps) get the next free ones. LDtk
+  entities are numbered from 1 in layer and file order and named by their `iid`; references
+  to entities in the level become `PropertyValue::Object`, others stay the target's `iid` as
+  text.
+
+Still open:
+- Autotile rules: LDtk's computed auto-layer tiles import as tiles, but its rules and Tiled's
+  Wang sets do not; the engine has no autotile model yet.
+- Tiled object templates (`.tx`, `.tj`) and image-collection tile sets are refused (the
+  latter only when a cell or object uses one); text objects and image layers are skipped
+  with a warning; layer opacity and tint are not kept; per-tile collision shapes in Tiled
+  sets are not imported.
+- LDtk layer parallax is not imported (the sign convention needs a check against the
+  editor); auto-layer tiles off the grid (rule offsets) are skipped with a warning; a level
+  whose tile layers use different grid sizes is refused.
+- zstd tile data decodes only within `euc_compress`'s 128 KiB window, so a large layer
+  saved with zstd is refused; CSV, zlib and gzip have no such limit.
+- Isometric, staggered and hexagonal Tiled maps are refused: `TileMap` draws orthogonal
+  grids only.
+- No `eucalyptus-cook` subcommand calls `MapCooker` yet; a game's cook or TILE-04's tools
+  call it.
+
+Person check:
+- `engine/layers.ron` (protected): the new crate `euc_tilemap_cook` at L3 and the peer edge
+  `("euc_tilemap_cook", "euc_tilemap")`.
+- The module spec's Out of scope line moves map import from the asset pipeline to this
+  module's cook crate, for the layer reason above.
+- The new direct dependency `miniz_oxide` 0.8 (already in the lock).
+- `EMPTY_TILE` lowers a tile set's limit from 65,536 to 65,535 tiles.
+- cargo-deny and Miri were not run (not installed in the container); the `eucalyptus` MCP
+  server did not connect, so the board was not updated.
 
 ### TILE-04 Agent surface and paint tool
 

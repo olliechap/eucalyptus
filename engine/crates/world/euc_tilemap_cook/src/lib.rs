@@ -36,6 +36,8 @@ pub use tiled::import_tiled;
 pub const MAX_FILE_BYTES: usize = 64 << 20;
 /// The most cells one layer may hold (16 M).
 pub const MAX_LAYER_CELLS: u64 = 1 << 24;
+/// The most cells all of one map's layers may hold together (64 M).
+pub const MAX_MAP_CELLS: u64 = 1 << 26;
 /// The most layers one map may hold, groups flattened.
 pub const MAX_LAYERS: usize = 4096;
 /// The most objects one map may hold.

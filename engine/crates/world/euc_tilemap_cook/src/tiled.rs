@@ -14,7 +14,7 @@ use crate::props::{self, Props};
 use crate::xml::{self, Element};
 use crate::{
     animation, check_size, marked, resolve, tile_flags, whole_offset, ImportError, ImportOptions,
-    Imported, MapFormat, MAX_LAYERS, MAX_LAYER_CELLS, MAX_OBJECTS, MAX_TILESETS,
+    Imported, MapFormat, MAX_LAYERS, MAX_LAYER_CELLS, MAX_MAP_CELLS, MAX_OBJECTS, MAX_TILESETS,
 };
 
 const GID_FLIP_X: u32 = 0x8000_0000;
@@ -289,7 +289,7 @@ fn map_from_xml(path: &str, root: &Element) -> Result<TMap, String> {
             },
         });
     }
-    let mut count = 0;
+    let mut tally = Tally::default();
     Ok(TMap {
         orientation: root.attr("orientation").unwrap_or("orthogonal").to_string(),
         infinite: root.attr("infinite") == Some("1"),
@@ -298,7 +298,7 @@ fn map_from_xml(path: &str, root: &Element) -> Result<TMap, String> {
         width: num(root, "width", None)?,
         height: num(root, "height", None)?,
         tilesets,
-        layers: layers_from_xml(root, &mut count)?,
+        layers: layers_from_xml(root, &mut tally)?,
         props: props::from_xml(root)?,
     })
 }
@@ -348,7 +348,7 @@ fn common_xml(e: &Element) -> Result<Common, String> {
 }
 
 /// The XML reader limits nesting, so groups need no depth check here.
-fn layers_from_xml(parent: &Element, count: &mut usize) -> Result<Vec<TLayer>, String> {
+fn layers_from_xml(parent: &Element, tally: &mut Tally) -> Result<Vec<TLayer>, String> {
     let mut out = Vec::new();
     for e in &parent.children {
         let layer = match e.name.as_str() {
@@ -360,7 +360,7 @@ fn layers_from_xml(parent: &Element, count: &mut usize) -> Result<Vec<TLayer>, S
                     common: common_xml(e)?,
                     width,
                     height,
-                    data: data_from_xml(data, width, height)?,
+                    data: data_from_xml(data, width, height, tally)?,
                 }
             }
             "objectgroup" => {
@@ -375,30 +375,51 @@ fn layers_from_xml(parent: &Element, count: &mut usize) -> Result<Vec<TLayer>, S
             }
             "group" => TLayer::Group {
                 common: common_xml(e)?,
-                layers: layers_from_xml(e, count)?,
+                layers: layers_from_xml(e, tally)?,
             },
             "imagelayer" => TLayer::Image {
                 common: common_xml(e)?,
             },
             _ => continue,
         };
-        *count += 1;
-        if *count > MAX_LAYERS {
-            return Err(format!("more than {MAX_LAYERS} layers"));
-        }
+        tally.layer()?;
         out.push(layer);
     }
     Ok(out)
 }
 
-fn cells(width: u32, height: u32) -> Result<usize, String> {
-    let n = u64::from(width) * u64::from(height);
-    if n > MAX_LAYER_CELLS {
-        return Err(format!(
-            "{width}x{height} cells is more than {MAX_LAYER_CELLS}"
-        ));
+/// What a map has asked for so far while it is read: layers, and cells across every layer.
+#[derive(Default)]
+struct Tally {
+    layers: usize,
+    cells: u64,
+}
+
+impl Tally {
+    /// Counts `width` × `height` more cells, refusing a layer or a map past its limit.
+    fn cells(&mut self, width: u32, height: u32) -> Result<usize, String> {
+        let n = u64::from(width) * u64::from(height);
+        if n > MAX_LAYER_CELLS {
+            return Err(format!(
+                "{width}x{height} cells is more than {MAX_LAYER_CELLS}"
+            ));
+        }
+        self.cells += n;
+        if self.cells > MAX_MAP_CELLS {
+            return Err(format!(
+                "the map's layers hold more than {MAX_MAP_CELLS} cells"
+            ));
+        }
+        Ok(n as usize)
     }
-    Ok(n as usize)
+
+    fn layer(&mut self) -> Result<(), String> {
+        self.layers += 1;
+        if self.layers > MAX_LAYERS {
+            return Err(format!("more than {MAX_LAYERS} layers"));
+        }
+        Ok(())
+    }
 }
 
 /// The gids of `width` × `height` cells, from a `<data>` or `<chunk>` element.
@@ -426,12 +447,17 @@ fn gids_from_xml(
     }
 }
 
-fn data_from_xml(data: &Element, width: u32, height: u32) -> Result<TData, String> {
+fn data_from_xml(
+    data: &Element,
+    width: u32,
+    height: u32,
+    tally: &mut Tally,
+) -> Result<TData, String> {
     let encoding = data.attr("encoding");
     let compression = data.attr("compression");
     let chunks: Vec<&Element> = data.children_named("chunk").collect();
     if chunks.is_empty() {
-        let n = cells(width, height)?;
+        let n = tally.cells(width, height)?;
         return Ok(TData::Cells(gids_from_xml(data, encoding, compression, n)?));
     }
     if chunks.len() > MAX_CHUNKS {
@@ -440,7 +466,7 @@ fn data_from_xml(data: &Element, width: u32, height: u32) -> Result<TData, Strin
     let mut out = Vec::new();
     for c in chunks {
         let (w, h): (u32, u32) = (num(c, "width", None)?, num(c, "height", None)?);
-        let gids = gids_from_xml(c, encoding, compression, cells(w, h)?)?;
+        let gids = gids_from_xml(c, encoding, compression, tally.cells(w, h)?)?;
         out.push((num(c, "x", None)?, num(c, "y", None)?, w, h, gids));
     }
     Ok(TData::Chunks(out))
@@ -570,7 +596,7 @@ fn map_from_json(path: &str, root: &Value) -> Result<TMap, String> {
             },
         });
     }
-    let mut count = 0;
+    let mut tally = Tally::default();
     Ok(TMap {
         orientation: match jstr(root, "orientation") {
             "" => "orthogonal",
@@ -586,7 +612,7 @@ fn map_from_json(path: &str, root: &Value) -> Result<TMap, String> {
         width: jnum(root, "width", None)?,
         height: jnum(root, "height", None)?,
         tilesets,
-        layers: layers_from_json(root, &mut count, 0)?,
+        layers: layers_from_json(root, &mut tally, 0)?,
         props: props::from_json(root)?,
     })
 }
@@ -632,7 +658,7 @@ fn common_json(v: &Value) -> Result<Common, String> {
 
 fn layers_from_json(
     parent: &Value,
-    count: &mut usize,
+    tally: &mut Tally,
     depth: usize,
 ) -> Result<Vec<TLayer>, String> {
     if depth > 64 {
@@ -655,7 +681,7 @@ fn layers_from_json(
                     for c in chunks {
                         let (w, h): (u32, u32) =
                             (jnum(c, "width", None)?, jnum(c, "height", None)?);
-                        let gids = gids_from_json(c, encoding, compression, cells(w, h)?)?;
+                        let gids = gids_from_json(c, encoding, compression, tally.cells(w, h)?)?;
                         out.push((jnum(c, "x", None)?, jnum(c, "y", None)?, w, h, gids));
                     }
                     TData::Chunks(out)
@@ -664,7 +690,7 @@ fn layers_from_json(
                         v,
                         encoding,
                         compression,
-                        cells(width, height)?,
+                        tally.cells(width, height)?,
                     )?)
                 };
                 TLayer::Tiles {
@@ -686,17 +712,14 @@ fn layers_from_json(
             }
             "group" => TLayer::Group {
                 common: common_json(v)?,
-                layers: layers_from_json(v, count, depth + 1)?,
+                layers: layers_from_json(v, tally, depth + 1)?,
             },
             "imagelayer" => TLayer::Image {
                 common: common_json(v)?,
             },
             other => return Err(format!("layer type {other:?} is not one Tiled writes")),
         };
-        *count += 1;
-        if *count > MAX_LAYERS {
-            return Err(format!("more than {MAX_LAYERS} layers"));
-        }
+        tally.layer()?;
         out.push(layer);
     }
     Ok(out)
@@ -878,6 +901,8 @@ fn convert(map: &TMap, sets: &[(u32, &TSet)], options: &ImportOptions) -> Result
     let mut pending = Vec::new();
     let mut bounds: Option<(i64, i64, i64, i64)> = None;
     let mut objects_seen = 0usize;
+    // The cells of the layers made, so splitting by set cannot multiply a map's size.
+    let mut made = Tally::default();
     flatten(
         &map.layers,
         &Common {
@@ -913,7 +938,7 @@ fn convert(map: &TMap, sets: &[(u32, &TSet)], options: &ImportOptions) -> Result
                         common.offset.1 + f64::from(origin.1) * f64::from(map.tile_h),
                         &mut warnings,
                     )?;
-                    for layer in tile_layers(&sets, &cells, w, h)? {
+                    for layer in tile_layers(&sets, &cells, w, h, &mut made)? {
                         let mut out = MapLayer::new(common.name.clone(), layer.1, i16::from(above));
                         out.tileset = layer.0;
                         out.offset = offset;
@@ -1073,6 +1098,7 @@ fn tile_layers(
     gids: &[u32],
     w: u32,
     h: u32,
+    made: &mut Tally,
 ) -> Result<Vec<(u16, TileLayer)>, String> {
     let mut cells = Vec::with_capacity(gids.len());
     let mut used = BTreeSet::new();
@@ -1084,10 +1110,12 @@ fn tile_layers(
         cells.push(cell);
     }
     if used.is_empty() {
+        made.cells(w, h)?;
         return Ok(vec![(0, TileLayer::filled(w, h, EMPTY_TILE))]);
     }
     let mut out = Vec::new();
     for set in used {
+        made.cells(w, h)?;
         let mut layer = TileLayer::filled(w, h, EMPTY_TILE);
         for (i, cell) in cells.iter().enumerate() {
             if let Some((s, tile, flip)) = *cell
