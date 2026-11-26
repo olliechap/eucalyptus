@@ -39,9 +39,10 @@ pub use frame::{
     sway_offset, Draw, IsoFrame, IsoImage, Paint, Prim, Rgba8, Sway, Texel, BAND_ROWS,
 };
 pub use gpu::{
-    gpu_instances, DepthRange, GpuChunkCache, IsoGpu, IsoGpuCanvas, IsoGpuFrame, IsoGpuReport,
-    IsoInstance, IsoInstances, SpriteAtlas, CHUNKS_SHADER, COLOR_FORMAT, DEPTH_FORMAT,
-    GPU_BAKED_TEXEL_BYTES, INSTANCE_BYTES, ISO_SHADER, MAX_ATLAS_SIDE, SURFACE_FORMAT,
+    gpu_baked_texel_bytes, gpu_instances, DepthRange, GpuChunkCache, IsoGpu, IsoGpuCanvas,
+    IsoGpuFrame, IsoGpuReport, IsoInstance, IsoInstances, SpriteAtlas, CHUNKS_SHADER, COLOR_FORMAT,
+    DEPTH_FORMAT, GPU_BAKED_TEXEL_BYTES, INSTANCE_BYTES, ISO_SHADER, MAX_ATLAS_SIDE,
+    SURFACE_FORMAT,
 };
 pub use gpu::{
     GroundPaints, IsoGpuLight, IsoGpuPasses, IsoGpuSunView, GROUND_SHADER, LIGHT_FORMAT,

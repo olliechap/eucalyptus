@@ -18,10 +18,10 @@ const W: u32 = 160;
 const H: u32 = 96;
 // ISO-07a's tolerances per layer, and ISO-07d's per pass, as shares of the canvas: on lavapipe
 // no pixel differs in any test below unless its comment says otherwise.
-const MAX_DRAW: f64 = 0.002;
+pub(crate) const MAX_DRAW: f64 = 0.002;
 const MAX_DEPTH: f32 = 1e-3;
-const MAX_PASS: f64 = 0.005;
-const FOG: [u8; 4] = [10, 10, 30, 255];
+pub(crate) const MAX_PASS: f64 = 0.005;
+pub(crate) const FOG: [u8; 4] = [10, 10, 30, 255];
 const PINK: [u8; 4] = [250, 60, 200, 255];
 const WATER: [u8; 4] = [30, 90, 200, 255];
 
@@ -32,12 +32,12 @@ fn proj() -> IsoProjection {
     }
 }
 
-struct Gpu {
-    draw: IsoGpu,
-    layers: IsoGpuLayerPasses,
+pub(crate) struct Gpu {
+    pub(crate) draw: IsoGpu,
+    pub(crate) layers: IsoGpuLayerPasses,
 }
 
-fn gpu() -> Option<Gpu> {
+pub(crate) fn gpu() -> Option<Gpu> {
     let Some(device) = Device::headless_for_test() else {
         eprintln!("no GPU adapter: skipping the ISO-23 GPU comparisons");
         return None;
@@ -52,13 +52,13 @@ fn frame(g: &Gpu, layers: IsoGpuLayers) -> IsoGpuFrame {
     g.draw.layered_frame(W, H, layers).expect("layered frame")
 }
 
-fn read(g: &Gpu, frame: &IsoGpuFrame) -> IsoGpuTexels {
+pub(crate) fn read(g: &Gpu, frame: &IsoGpuFrame) -> IsoGpuTexels {
     g.draw.read_layers(frame).expect("readback")
 }
 
 /// The share of pixels whose texel differs (coverage, colour, paint, flags or anchor), and the
 /// largest depth gap where they agree.
-fn differ(cpu: &[Texel], gpu: &[Texel]) -> (f64, f32) {
+pub(crate) fn differ(cpu: &[Texel], gpu: &[Texel]) -> (f64, f32) {
     assert_eq!(cpu.len(), gpu.len());
     let mut n = 0;
     let mut depth = 0.0f32;
@@ -79,7 +79,7 @@ fn differ(cpu: &[Texel], gpu: &[Texel]) -> (f64, f32) {
 }
 
 /// Every layer of `gpu` against `cpu`'s within ISO-07a's tolerances.
-fn assert_layers(what: &str, cpu: &IsoFrame, gpu: &IsoGpuTexels, share: f64) {
+pub(crate) fn assert_layers(what: &str, cpu: &IsoFrame, gpu: &IsoGpuTexels, share: f64) {
     let layers = [
         ("top", Some(cpu.texels()), Some(&gpu.top[..])),
         ("under", cpu.under(), gpu.under.as_deref()),
@@ -111,12 +111,12 @@ fn colours(texels: &[Texel]) -> Vec<[u8; 4]> {
 }
 
 /// The share of pixels whose colour differs.
-fn colour_share(cpu: &[Texel], gpu: &[[u8; 4]]) -> f64 {
+pub(crate) fn colour_share(cpu: &[Texel], gpu: &[[u8; 4]]) -> f64 {
     let n = cpu.iter().zip(gpu).filter(|(c, g)| c.color != **g).count();
     n as f64 / cpu.len() as f64
 }
 
-fn gpu_colours(g: &Gpu, frame: &IsoGpuFrame) -> Vec<[u8; 4]> {
+pub(crate) fn gpu_colours(g: &Gpu, frame: &IsoGpuFrame) -> Vec<[u8; 4]> {
     let bytes = g
         .draw
         .device()
