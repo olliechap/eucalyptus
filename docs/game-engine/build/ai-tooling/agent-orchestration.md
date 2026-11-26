@@ -555,7 +555,7 @@ folded B4 to B6 into AGENT-21.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AGENT-20 | todo |
+| P4m | S | AGENT-20 | review |
 
 **Goal.** Filed by the #715 review (`reviews/p4m-b8-pr715-review.md`, S4). The gates follow
 includes only from `.rs` files that are in the change, so a change to an included file alone
@@ -580,6 +580,22 @@ inline `mod m { … }`, `use std::include as inc; inc!(…)` and `r#include!(…
 file that gains `unsafe`, raise `unsafe` and the crate's API gate.
 
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md).
+
+**Built (review).** Batch 9. The structural design, not a workspace scan: `required_gates` sends a
+changed file that is not `.rs` and that no parsed include names to `unclaimed_file`, which reads
+it as Rust whenever it could be Rust. A side that parses as a Rust file or expression (`syn`) is
+scanned for `unsafe` and security as an included file is; if a side holds items, the file's crate
+(`crate_of`, or the path itself outside any crate) gets its API gate. A side nested deeper than
+`NEST_MAX` raises the API and `unsafe` gates unread, and an oversized file that is not `.rs` in a
+crate's folder now raises its gates unread too (`unread`); one outside every crate, such as a
+content asset, does not. Text that is not Rust (docs, RON, JSON, TOML, binaries) parses as neither
+and raises nothing new, so the corpus's one listed false positive is unchanged. The unchanged
+workspace is not read: whichever unchanged file includes the changed one, its content is scanned
+the same way. Tests: corpus cases `included-file-alone` (only `src/inner.txt` changes),
+`path-in-inline-mod` (rustc reads it from `src/outer/`, where the parser looked in `src/`),
+`renamed-include`, `raw-include` (each raises `unsafe` and `public_api:euc_spin`; all eight gates
+are missed at the AGENT-20 head) and `data-file-is-not-rust` (a RON file with the word `unsafe`
+raises nothing), and `an_oversized_unclaimed_file_in_a_crate_fails_closed`.
 
 ## Module rules for implementers
 

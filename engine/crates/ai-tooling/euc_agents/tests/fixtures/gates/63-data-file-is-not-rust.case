@@ -1,0 +1,8 @@
+# A data file that is not Rust, with the word unsafe in it, raises nothing.
+expect: 
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/notes.ron
+--- before
+(note: "safe")
+--- after
+(note: "unsafe { now }", words: [unsafe, block])

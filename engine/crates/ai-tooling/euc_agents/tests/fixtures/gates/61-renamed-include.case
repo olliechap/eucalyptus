@@ -1,0 +1,18 @@
+# `unsafe` added to a file pulled in by a renamed `include!`.
+expect: public_api:euc_spin unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+use std::include as inc;
+inc!("payload.in");
+--- after
+use std::include as inc;
+inc!("payload.in");
+fn helper() {}
+=== engine/crates/gameplay/euc_spin/src/payload.in
+--- before
+pub fn a() {}
+--- after
+pub fn a() {
+    unsafe { core::hint::unreachable_unchecked() }
+}

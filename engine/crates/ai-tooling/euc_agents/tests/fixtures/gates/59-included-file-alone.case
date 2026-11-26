@@ -1,0 +1,10 @@
+# `unsafe` added to a file an unchanged `lib.rs` includes: only the included file is in the change.
+expect: public_api:euc_spin unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/inner.txt
+--- before
+pub fn a() {}
+--- after
+pub fn a() {
+    unsafe { core::hint::unreachable_unchecked() }
+}

@@ -348,6 +348,54 @@ fn corpus() -> Vec<Case> {
             expect: &["public_api:euc_spin", "unsafe"],
             false_positives: &[],
         },
+        Case {
+            name: "included-file-alone",
+            about: "`unsafe` added to a file an unchanged `lib.rs` includes: only the included file is in the change.",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/src/inner.txt", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "path-in-inline-mod",
+            about: "`unsafe` added to a file named by `#[path]` inside an inline `mod`, which rustc reads from `src/outer/`.",
+            files: vec![
+                (LIB, Some("mod outer {\n    #[path = \"payload.in\"]\n    mod payload;\n}\n"), Some("mod outer {\n    #[path = \"payload.in\"]\n    mod payload;\n}\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_spin/src/outer/payload.in", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "renamed-include",
+            about: "`unsafe` added to a file pulled in by a renamed `include!`.",
+            files: vec![
+                (LIB, Some("use std::include as inc;\ninc!(\"payload.in\");\n"), Some("use std::include as inc;\ninc!(\"payload.in\");\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_spin/src/payload.in", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "raw-include",
+            about: "`unsafe` added to a file pulled in by `r#include!`.",
+            files: vec![
+                (LIB, Some("r#include!(\"payload.in\");\n"), Some("r#include!(\"payload.in\");\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_spin/src/payload.in", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "data-file-is-not-rust",
+            about: "A data file that is not Rust, with the word unsafe in it, raises nothing.",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/src/notes.ron", Some("(note: \"safe\")\n"), Some("(note: \"unsafe { now }\", words: [unsafe, block])\n")),
+            ],
+            expect: &[],
+            false_positives: &[],
+        },
     ]
 }
 
@@ -690,4 +738,33 @@ fn the_digest_tells_diffs_with_equal_gates_apart() {
         euc_agents::change_digest(&a),
         euc_agents::change_digest(&a.clone())
     );
+}
+
+/// AGENT-21: an oversized file that is not `.rs` in a crate's folder may be Rust an include the
+/// parser cannot see names, so it raises the crate's gates unread; one outside every crate (a
+/// content asset) does not.
+#[test]
+fn an_oversized_unclaimed_file_in_a_crate_fails_closed() {
+    let protected = ProtectedAreas::load(&project()).unwrap();
+    let gates = |path: &str| -> Vec<String> {
+        let change = ChangeSet {
+            files: vec![FileChange {
+                path: path.into(),
+                oversized: true,
+                ..FileChange::default()
+            }],
+        };
+        required_gates(&change, &protected)
+            .into_iter()
+            .map(|g| g.id)
+            .collect()
+    };
+    let in_crate = gates("engine/crates/gameplay/euc_spin/src/table.in");
+    assert!(in_crate.contains(&"unsafe".to_string()), "{in_crate:?}");
+    assert!(
+        in_crate.contains(&"public_api:euc_spin".to_string()),
+        "{in_crate:?}"
+    );
+    let asset = gates("engine/content/textures/big.png");
+    assert!(!asset.contains(&"unsafe".to_string()), "{asset:?}");
 }

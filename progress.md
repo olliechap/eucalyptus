@@ -1337,6 +1337,7 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - A task's `game` is one plain folder name, refused otherwise at creation and update, and approvals never reach a folder whose real path leaves `engine/games/` (AGENT-19, done).
 - approval gates cover `#[path]` and `include!` targets and the gate map, cap parsing, fail closed on a half-removed workspace, and check a diff digest at done (AGENT-18, review).
 - the gates follow `cfg_attr` paths and `concat!` includes, an include spelt with a leading `env!("CARGO_MANIFEST_DIR")` resolves from the crate's folder, and an include they cannot resolve, or any line-scanned file, fails closed on every changed file that is not `.rs` (AGENT-20, review).
+- a changed file that is not `.rs` and that no parsed include names is read as Rust whenever it parses as Rust, so every include shape is scanned whatever the parser sees, an included file changed alone too (AGENT-21, review).
 - `xtask provenance verify` reports a `Task:`/`Harness:`/`Gates:` block above the message's last paragraph as misplaced, and the agent guidance puts trailers in the last paragraph (AGENT-17, review).
 
 **To do**
