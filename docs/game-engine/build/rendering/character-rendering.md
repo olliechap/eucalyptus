@@ -631,7 +631,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | CHAR-19 | todo |
+| P4 | M | CHAR-19 | review |
 
 **Goal.** Filed from PR #721's review. A character's parts (CHAR-19) all draw through the
 character's opaque G-buffer and shadow path, whatever their material's domain, so a translucent
@@ -651,6 +651,89 @@ behind the translucent part tinted; the skinned vertex count is unchanged (skinn
 materials runtime's masked and translucent draws; the renderer's translucency pass.
 
 Until it is built, a game gives characters opaque part materials only.
+
+**Built (review).** `euc_char_render::parts`: `PartCoverage { texture, cutoff }`, `PartDomain`
+(`Opaque`, `AlphaCut`, `Translucent`), `part_domain` and `part_opacity`; `Characters::set_part_coverage`,
+`part_coverage` and `part_domain`; `CharacterError::InvalidCoverage` and `UnknownPart`. The prepare
+step gives each part draw its domain from its material's uploaded flags and its coverage. Opaque
+and alpha-cut parts draw in `char.gbuffer`, which now drops an alpha-cut part's pixels below its
+cutoff; in shadow views alpha-cut parts draw with the new `char.depth_cut` (a fragment stage that
+drops the same pixels) and every other caster keeps `char.depth`. Translucent parts draw in neither:
+the feature submits them to the renderer's translucency queue (source `char.translucent`, one item
+per part, `TranslucentLayer::Sorted` at the character's posed sphere), and the queue's pass records
+them with the new `char.translucent` pipelines from `geo.skinned`. `CharacterFeature::uses`
+declares `renderer.translucent_queue` (`Modify`, `Translucency`), so it builds before the
+translucency feature. Draw words grow from 8 to 9 (the cutoff's bits); group 3 of the pipelines
+with a fragment stage gains binding 2, the coverage texture (a white 1 × 1 when a part has none).
+No setting, no new crate edge, no `layers.ron` change.
+
+**⚠ PSO change.** `char.gbuffer` and `char.depth` change (one more draw word, a coverage binding
+and varying, the cut's discard in `fs_character`), and three pipelines are new: `char.depth_cut`,
+`char.translucent` and `char.translucent.back`. Character PSOs need a re-cook. No material hash
+changes, and no renderer or materials pipeline changes.
+
+Provisional on: CHAR-19 (`review`) and CHAR-16 (`review`); the coverage belonging to the character
+rather than its material, until the GPU scene's materials can name textures (as CHAR-16's map).
+
+Choices:
+- **The domain comes from the material where the scene can say it.** Translucency is a GPU scene
+  material flag (`MATERIAL_FLAG_TRANSLUCENT`), which `euc_materials` sets for translucent materials,
+  so a part's translucency follows its material with no call. An alpha cut needs a texture and a
+  cutoff, which the scene's three-vec4 materials do not hold and this crate cannot read from
+  `euc_materials` (no edge; a new one is a layer change). So, as with CHAR-16's normal map, the
+  part holds them (`PartCoverage`) and the app passes what the part's material names. When the
+  scene's materials gain texture slots, the draw should read them and `set_part_coverage` become
+  a shim.
+- **Translucent parts use the translucency queue (REND-14), not the renderer's glass list.** The
+  queue is the renderer's contract for other features' translucent surfaces, so the parts sort
+  with glass, particles and water by the same key, and the renderer is unchanged. The character
+  draws them with its own pipelines because materials' registered translucent pipelines take the
+  mesh pool's vertex layouts, not the deformed vertices (stride 64, previous position at 32,
+  tangent at 48); a materials vertex path for deformed vertices would let textured translucent
+  materials draw on characters, and is the longer-term fix (Still open).
+- **Shaded as the default translucent material, term for term.** `fs_char_translucent` builds the
+  same `TranslucentSurface` from the material entry and the tint as `fs_translucent_default`, with
+  the default options, fog in front, and the view's published forward lighting (the froxel
+  lights, cascades, probes and captures through `ForwardLightReads`), so a visor on a character
+  looks as the same material on a static mesh. The coverage's alpha and the fade scale the
+  opacity; the first part's normal map turns its normal.
+- **One sort key per character.** Every translucent part sorts at the character's posed sphere,
+  tie-broken by its part instance's id, the same key the renderer's glass uses for an instance.
+  Per-part spheres would need posed part bounds, which geometry does not keep.
+- **Cut in the existing G-buffer pipeline, a separate shadow pipeline.** `fs_character` already
+  discards for the fade, so the cut adds a branch, not a pipeline; opaque characters' pixels are
+  unchanged (the normal-map golden and the bit-identical test pass). The shadow pass keeps
+  `char.depth` without a fragment stage for every caster that is not cut.
+- **Translucent parts cast no shadow**, as translucent materials do not (`MATERIAL_FLAG_TRANSLUCENT`).
+
+Tests: `tests/parts.rs` `parts_draw_opaque_cut_and_translucent_from_one_skinning` (an opaque red
+body, a green card cut by a 4 × 4 checker and a translucent blue visor, one character: the body
+draws red; the card keeps 30 to 70 % of its pixels with the checker and none when every texel is
+below the cutoff; a shadow view's depth keeps 30 to 70 % of the card, none of the visor and all of
+the body; the wall shows through the visor tinted blue, and the visor drawn opaque hides it; the
+stats count one character and 32 skinned vertices; the queue holds the visor and a red glass
+pane from two sources; and the lit frame against the golden `character_parts.png`) and
+`coverage_is_validated_and_removable`; unit tests in `parts.rs`. The existing character tests,
+the normal-map golden among them, pass unchanged. GPU tests ran on lavapipe here.
+
+Still open:
+- Person check: approval into `goldens` of
+  `engine/crates/rendering/euc_char_render/tests/goldens/character_parts.png` (blessed on lavapipe
+  here).
+- Person check: the character-held coverage (choice 1), as for CHAR-16's map.
+- Person check: the PSO change above (character PSOs need a re-cook).
+- Characters reach shadows only through the renderer's shadow views (`char.shadow_depth`):
+  `euc_lighting`'s sun and local-light maps skip hidden instances, so a character, cut or not,
+  casts no shadow in a lit scene with lighting's cascades. Found while writing the test; it predates
+  this WP. A follow-up should make characters a map caster source (WPART-31's `MapCasters`, as
+  impostors and world proxies are), with the cut. Not built here.
+- Textured translucent materials on characters (a materials vertex path for deformed vertices);
+  translucent parts draw the scene entry's factors and the coverage's alpha only.
+- Two translucent parts of one character sort by the one sphere; no per-part order.
+- Profiles (skin, eye, teeth) per part, and ECS characters with part materials or coverage, stay
+  as CHAR-19 left them.
+- The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
+  are not installed here.
 
 ## Module rules for implementers
 
