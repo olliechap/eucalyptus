@@ -1690,3 +1690,24 @@ fn a_player_who_leaves_and_comes_back_finds_the_changes() {
     assert_eq!(*world.get::<Prop>(car).unwrap(), authored_prop(7));
     assert_eq!(partition.capture_deltas(&world), deltas);
 }
+
+/// Hex, possibly over several lines, as bytes.
+fn unhex(text: &str) -> Vec<u8> {
+    let digits: Vec<u8> = text.bytes().filter(u8::is_ascii_hexdigit).collect();
+    digits
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+/// REFL-14 golden: `sample_delta` as `main` wrote it before REFL-14 (header format 1), not
+/// regenerated. It reads back as the same delta.
+#[test]
+fn a_delta_written_before_refl14_reads_the_same() {
+    let bytes = unhex(include_str!("goldens/cell_delta_pre_refl14.hex"));
+    assert_eq!(bytes[4], 1, "written in header format 1");
+    assert_eq!(CellDelta::decode(&bytes).unwrap(), sample_delta());
+    // Written again, it is the same delta in today's header.
+    let again = sample_delta().encode().unwrap();
+    assert_eq!(CellDelta::decode(&again).unwrap(), sample_delta());
+}

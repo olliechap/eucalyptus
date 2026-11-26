@@ -257,7 +257,8 @@ pub mod settings;
 pub use euc_reflect_macros::Reflect;
 pub use loc::LocKey;
 pub use migrate::{
-    decode_versioned, encode_versioned, Migration, MigrationSet, VERSIONED_FORMAT, VERSIONED_MAGIC,
+    decode_versioned, encode_versioned, FieldWrites, Migration, MigrationSet, VERSIONED_FORMAT,
+    VERSIONED_MAGIC,
 };
 pub use patch::{Patch, PatchOp, Path, PathSeg};
 pub use registry::{
@@ -655,8 +656,8 @@ impl<T: Reflect> Reflect for Vec<T> {
         "Vec"
     }
     fn type_info() -> &'static TypeInfo {
-        static INFO: TypeInfo = TypeInfo::leaf("Vec", TypeKind::List);
-        &INFO
+        // One description per element type: a `static` here would be shared by every `T`.
+        const { &TypeInfo::leaf("Vec", TypeKind::List).with_element(T::type_info) }
     }
     fn to_value(&self) -> Value {
         Value::List(self.iter().map(Reflect::to_value).collect())
@@ -675,8 +676,8 @@ impl<T: Reflect, const N: usize> Reflect for [T; N] {
         "array"
     }
     fn type_info() -> &'static TypeInfo {
-        static INFO: TypeInfo = TypeInfo::leaf("array", TypeKind::List);
-        &INFO
+        // One description per element type: a `static` here would be shared by every `T`.
+        const { &TypeInfo::leaf("array", TypeKind::List).with_element(T::type_info) }
     }
     fn to_value(&self) -> Value {
         Value::List(self.iter().map(Reflect::to_value).collect())
@@ -704,8 +705,8 @@ impl<T: Reflect> Reflect for Option<T> {
         "Option"
     }
     fn type_info() -> &'static TypeInfo {
-        static INFO: TypeInfo = TypeInfo::leaf("Option", TypeKind::Option);
-        &INFO
+        // One description per element type: a `static` here would be shared by every `T`.
+        const { &TypeInfo::leaf("Option", TypeKind::Option).with_element(T::type_info) }
     }
     fn to_value(&self) -> Value {
         match self {
