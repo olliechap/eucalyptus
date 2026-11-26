@@ -3,7 +3,7 @@
 
 use euc_reflect::{
     decode_versioned, encode_versioned, to_binary, FieldInfo, Migration, MigrationSet, Reflect,
-    ReflectError, TypeInfo, TypeKind, TypeRegistry, Value, VERSIONED_FORMAT, VERSIONED_MAGIC,
+    ReflectError, TypeInfo, TypeKind, TypeRegistry, Value, VERSIONED_MAGIC,
 };
 
 /// Two types share the short name `Lock`; only `locks::Lock` has a history.
@@ -172,12 +172,32 @@ fn stored(versions: &[(&str, u16)], value: &Value) -> Vec<u8> {
     versions.sort();
     let mut out = Vec::new();
     out.extend_from_slice(&VERSIONED_MAGIC);
-    out.push(VERSIONED_FORMAT);
+    // Header format 1: how a build before REFL-14 wrote it.
+    out.push(1);
     out.extend_from_slice(&(versions.len() as u16).to_le_bytes());
     for (path, version) in versions {
         out.extend_from_slice(&(path.len() as u16).to_le_bytes());
         out.extend_from_slice(path.as_bytes());
         out.extend_from_slice(&version.to_le_bytes());
+    }
+    out.extend_from_slice(&to_binary(value));
+    out
+}
+
+/// A versioned value as this build writes it: header format 2, each type with its version
+/// and how many values of it the body holds.
+fn written_now(versions: &[(&str, u16, u32)], value: &Value) -> Vec<u8> {
+    let mut versions = versions.to_vec();
+    versions.sort();
+    let mut out = Vec::new();
+    out.extend_from_slice(&VERSIONED_MAGIC);
+    out.push(2);
+    out.extend_from_slice(&(versions.len() as u16).to_le_bytes());
+    for (path, version, count) in versions {
+        out.extend_from_slice(&(path.len() as u16).to_le_bytes());
+        out.extend_from_slice(path.as_bytes());
+        out.extend_from_slice(&version.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
     }
     out.extend_from_slice(&to_binary(value));
     out
@@ -239,11 +259,11 @@ fn a_qualified_or_shared_name_is_still_recorded_when_writing() {
     let bytes = encode_versioned(Gate::type_info(), &gate.to_value(), &registry()).unwrap();
     assert_eq!(
         bytes,
-        stored(
+        written_now(
             &[
-                ("nested::Gate", 1),
-                ("nested::canals::Lock", 1),
-                ("nested::locks::Lock", 2)
+                ("nested::Gate", 1, 1),
+                ("nested::canals::Lock", 1, 1),
+                ("nested::locks::Lock", 2, 4)
             ],
             &gate.to_value()
         )
@@ -344,8 +364,8 @@ fn a_hand_written_field_resolves_by_whole_trailing_segments() {
         let info = by_hand(written);
         assert_eq!(
             encode_versioned(info, &current, &registry).unwrap(),
-            stored(
-                &[("nested::Chest", 1), ("nested::locks::Lock", 2)],
+            written_now(
+                &[("nested::Chest", 1, 1), ("nested::locks::Lock", 2, 1)],
                 &current
             ),
             "{written}"
@@ -368,7 +388,7 @@ fn a_hand_written_field_resolves_by_whole_trailing_segments() {
         let info = by_hand(written);
         assert_eq!(
             encode_versioned(info, &current, &registry).unwrap(),
-            stored(&[("nested::Chest", 1)], &current),
+            written_now(&[("nested::Chest", 1, 1)], &current),
             "{written}"
         );
         let bytes = stored(&[("nested::Chest", 1)], &current);
@@ -423,7 +443,10 @@ fn a_hand_written_field_two_types_could_answer_to_is_an_error_both_ways() {
         let value = strukt("Chest", vec![("lock", new_lock("1"))]);
         assert_eq!(
             encode_versioned(info, &value, &registry).unwrap(),
-            stored(&[("nested::Chest", 1), ("nested::locks::Lock", 2)], &value),
+            written_now(
+                &[("nested::Chest", 1, 1), ("nested::locks::Lock", 2, 1)],
+                &value
+            ),
             "{written}"
         );
     }
@@ -455,8 +478,8 @@ fn a_tuple_struct_is_walked_like_a_struct() {
     // Writing lists the lock inside the tuple struct, as root and as a field.
     assert_eq!(
         encode_versioned(Sealed::type_info(), &sealed.to_value(), &registry).unwrap(),
-        stored(
-            &[("nested::Sealed", 1), ("nested::locks::Lock", 2)],
+        written_now(
+            &[("nested::Sealed", 1, 1), ("nested::locks::Lock", 2, 1)],
             &sealed.to_value()
         )
     );
@@ -553,8 +576,8 @@ fn a_generic_field_is_refused_both_ways_and_self_is_recorded() {
     };
     assert_eq!(
         encode_versioned(tree, &value.to_value(), &registry).unwrap(),
-        stored(
-            &[("nested::Tree", 1), ("nested::locks::Lock", 2)],
+        written_now(
+            &[("nested::Tree", 1, 1), ("nested::locks::Lock", 2, 1)],
             &value.to_value()
         )
     );
