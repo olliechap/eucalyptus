@@ -484,7 +484,8 @@ pub struct CommandList {
 impl CommandList {
     /// The `wgpu` command buffer, for [`crate::Device::submit_wgpu`] beside a `wgpu` painter's
     /// own buffers. Submit it next: a pipeline it binds that is released meanwhile is kept
-    /// only until the device's next submit completes (RHI-25).
+    /// only until the device's next submit completes (RHI-25), and its in-stream reads
+    /// ([`CommandEncoder::read_buffer`]) take the device's next submit as theirs (RHI-26).
     pub fn into_wgpu(mut self) -> wgpu::CommandBuffer {
         self.scratch.pipelines.settle(ListEnd::Handed);
         // Its reads' chunks wait for that next submit too, so none is mapped under it (RHI-26).
