@@ -325,7 +325,7 @@ struct Unpacked {
     sphere: (Vec3, f32),
 }
 
-/// An entry of the full layout: what the GPU keeps in `scene_full` (transforms, bounds,
+/// An entry of the full layout: what the GPU keeps per full instance (transforms, bounds,
 /// overrides) and the joint palette, shared by every slot drawn from it. An ordinary instance is
 /// one slot; a model spawned with [`GpuScene::spawn_parts`] or [`GpuScene::spawn_part`] is one
 /// slot per part (REND-38).
