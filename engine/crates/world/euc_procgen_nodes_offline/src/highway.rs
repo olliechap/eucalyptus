@@ -1,4 +1,4 @@
-//! Highways (PROC-09): `road.highway@1` joins anchor points with least-cost routes over the
+//! Highways (PROC-09, PROC-24): `road.highway@2` joins anchor points with least-cost routes over the
 //! height field and returns each route as a road spline.
 //!
 //! 1. **Which anchors.** The anchors are joined by a minimum spanning tree on straight-line
@@ -13,10 +13,16 @@
 //! 3. **Smoothing.** The lattice route is simplified (Douglas-Peucker, half a cell), resampled
 //!    to control points `spacing_m` apart, and relaxed where three points in a row turn on a
 //!    circle tighter than `min_radius_m`. The ends stay on the anchors.
-//! 4. **Grade.** The heights along the route are replaced by the mean of the highest and the
-//!    lowest profiles that climb at most `max_grade` between control points and stay below
-//!    (above) the ground: cuts and fills balance, and no two control points are steeper than
-//!    `max_grade` apart.
+//! 4. **Anchor heights.** Every anchor gets one height, which every highway ending at it ends
+//!    at exactly, so highways that share a town meet there (PROC-24). It is the anchor's
+//!    ground height wherever each link can climb between its two anchors' ground at
+//!    `max_grade` over its route; elsewhere the heights are evened out along the tree just
+//!    enough that every link can (see [`anchor_heights`]).
+//! 5. **Grade.** The heights along the route are the mean of the highest and the lowest
+//!    profiles that climb at most `max_grade` between control points and stay below (above)
+//!    the ground, so cuts and fills balance, clamped near the ends so they reach the anchors'
+//!    heights within the grade (see [`pinned_profile`]). No two control points are steeper
+//!    than `max_grade` apart.
 //!
 //! Everything is plain `f64` arithmetic and square roots, in a fixed order, so the splines are
 //! the same bits on every machine. A spline's id comes from the node and the ids of the two
@@ -39,7 +45,8 @@ pub const MAX_HIGHWAY_POINTS: usize = 4096;
 /// Relaxation passes for the turning radius, at most.
 const RELAX_PASSES: usize = 512;
 
-/// `road.highway@1`. Global and offline only.
+/// `road.highway@2`. Global and offline only. Version 2 (PROC-24) gives each anchor one
+/// height for every highway that ends at it; version 1 is no longer registered.
 pub struct Highway;
 
 /// The 16 moves: `(dx, dz)` in cells.
@@ -406,6 +413,74 @@ pub fn grade_profile(ground: &[f64], gaps: &[f64], grade: f64) -> Vec<f64> {
     low.iter().zip(&high).map(|(l, h)| (l + h) * 0.5).collect()
 }
 
+/// [`grade_profile`] pinned to `ends`: the free profile clamped between the two cones that
+/// climb at most `grade` per metre from each end, with the end points exactly `ends`. Where
+/// the ends can be joined within the grade (`|ends[1] - ends[0]|` at most `grade` times the
+/// length), no two points are steeper than `grade` apart; away from the ends the profile is
+/// the free one.
+pub fn pinned_profile(ground: &[f64], gaps: &[f64], grade: f64, ends: [f64; 2]) -> Vec<f64> {
+    let n = ground.len();
+    let mut profile = grade_profile(ground, gaps, grade);
+    if n == 0 {
+        return profile;
+    }
+    // Distance to the end, summed from the end so both cones are as exact at their own end.
+    let mut to_end = vec![0.0; n];
+    for k in (0..n - 1).rev() {
+        to_end[k] = to_end[k + 1] + gaps[k];
+    }
+    let mut from_start = 0.0;
+    for k in 0..n {
+        if k > 0 {
+            from_start += gaps[k - 1];
+        }
+        let low = (ends[0] - grade * from_start).max(ends[1] - grade * to_end[k]);
+        let high = (ends[0] + grade * from_start).min(ends[1] + grade * to_end[k]);
+        profile[k] = profile[k].min(high).max(low);
+    }
+    profile[0] = ends[0];
+    profile[n - 1] = ends[1];
+    profile
+}
+
+/// One height per anchor. `links` are the spanning tree's links, `(a, b, route length)`. With
+/// `D(a, b)` the route length between two anchors along the tree, the height of `a` is the
+/// mean of `min_b(ground_b + grade · D(a, b))` and `max_b(ground_b - grade · D(a, b))`: the
+/// highest heights on or under the ground and the lowest on or over it that change by at most
+/// `grade` per metre along the tree. Both change by at most that along every link, so their
+/// mean does too and every link can climb between its ends; where every link already can,
+/// each height is the ground's. Anchors the links do not join to `a` do not count for it.
+pub fn anchor_heights(ground: &[f64], links: &[(usize, usize, f64)], grade: f64) -> Vec<f64> {
+    let n = ground.len();
+    let mut next: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+    for &(a, b, length) in links {
+        next[a].push((b, length));
+        next[b].push((a, length));
+    }
+    let mut heights = Vec::with_capacity(n);
+    let mut reach = vec![f64::INFINITY; n];
+    let mut stack = Vec::new();
+    for a in 0..n {
+        reach.fill(f64::INFINITY);
+        reach[a] = 0.0;
+        stack.push(a);
+        let (mut low, mut high) = (ground[a], ground[a]);
+        // A tree: each anchor is reached once, by its one path from `a`.
+        while let Some(at) = stack.pop() {
+            for &(b, length) in &next[at] {
+                if reach[b].is_infinite() {
+                    reach[b] = reach[at] + length;
+                    low = low.min(ground[b] + grade * reach[b]);
+                    high = high.max(ground[b] - grade * reach[b]);
+                    stack.push(b);
+                }
+            }
+        }
+        heights.push((low + high) * 0.5);
+    }
+    heights
+}
+
 /// A union-find over anchor indices, for the spanning tree.
 fn find(parent: &mut [usize], mut a: usize) -> usize {
     while parent[a] != a {
@@ -423,7 +498,7 @@ impl ProcNode for Highway {
                 .unit(unit)
         };
         NodeDesc {
-            name: NodeTypeName::new("road.highway", 1).expect("a well-formed name"),
+            name: NodeTypeName::new("road.highway", 2).expect("a well-formed name"),
             category: "roads".into(),
             inputs: vec![
                 PinDesc::new("height", PinType::Heightfield),
@@ -544,7 +619,9 @@ impl ProcNode for Highway {
         }
         links.sort_unstable();
         let mut parent: Vec<usize> = (0..points.len()).collect();
-        let mut splines = Vec::new();
+        // Every link of the tree with its route length, and the routes that are roads.
+        let mut tree: Vec<(usize, usize, f64)> = Vec::new();
+        let mut routes: Vec<(usize, usize, Vec<[f64; 2]>, Vec<f64>)> = Vec::new();
         for (_, a, b) in links {
             let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
             if ra == rb {
@@ -572,7 +649,9 @@ impl ProcNode for Highway {
             line[0] = [pa.x, pa.z];
             line[last] = [pb.x, pb.z];
             if distance(line[0], line[last]) == 0.0 && line.len() == 2 {
-                continue; // two anchors in one place need no road
+                // Two anchors in one place need no road, and share a height.
+                tree.push((a, b, 0.0));
+                continue;
             }
             let mut line = resample(&simplify(&line, s.step_m * 0.5, &blocker), s.spacing_m);
             relax(&mut line, s.min_radius_m, &blocker);
@@ -587,12 +666,25 @@ impl ProcNode for Highway {
                     ),
                 });
             }
+            let gaps: Vec<f64> = line.windows(2).map(|w| distance(w[0], w[1])).collect();
+            tree.push((a, b, gaps.iter().sum()));
+            routes.push((a, b, line, gaps));
+        }
+
+        // One height per anchor, then each route's profile pinned to its two anchors.
+        let ground_at: Vec<f64> = points
+            .iter()
+            .map(|p| bilinear(height, p.x, p.z, res))
+            .collect();
+        let anchor_y = anchor_heights(&ground_at, &tree, s.max_grade);
+        let mut splines = Vec::with_capacity(routes.len());
+        for (a, b, line, gaps) in routes {
+            let (pa, pb) = (&points[a], &points[b]);
             let ground: Vec<f64> = line
                 .iter()
                 .map(|p| bilinear(height, p[0], p[1], res))
                 .collect();
-            let gaps: Vec<f64> = line.windows(2).map(|w| distance(w[0], w[1])).collect();
-            let heights = grade_profile(&ground, &gaps, s.max_grade);
+            let heights = pinned_profile(&ground, &gaps, s.max_grade, [anchor_y[a], anchor_y[b]]);
             let (lo, hi) = (pa.id.0.min(pb.id.0), pa.id.0.max(pb.id.0));
             splines.push(GenSpline {
                 id: OutputElementId::in_cell(ctx.node, lo as i64, hi as i64, 0),
@@ -630,6 +722,52 @@ mod tests {
         }
         // Flat ground stays as it is.
         assert_eq!(grade_profile(&[2.0; 4], &[1.0; 3], 0.06), vec![2.0; 4]);
+    }
+
+    #[test]
+    fn a_pinned_profile_meets_its_ends_within_the_grade() {
+        let ground = [0.0, 10.0, -5.0, 3.0, 3.0, 40.0, 0.0];
+        let gaps = [20.0, 20.0, 5.0, 50.0, 20.0, 20.0];
+        let ends = [4.0, -3.0];
+        let profile = pinned_profile(&ground, &gaps, 0.06, ends);
+        assert_eq!((profile[0], profile[6]), (4.0, -3.0));
+        for (k, gap) in gaps.iter().enumerate() {
+            assert!((profile[k + 1] - profile[k]).abs() <= 0.06 * gap * (1.0 + 1e-12));
+        }
+        // Away from the ends (here, ten times as far apart) it is the free profile.
+        let far = gaps.map(|g| g * 10.0);
+        let free = grade_profile(&ground, &far, 0.06);
+        assert_eq!(pinned_profile(&ground, &far, 0.06, ends)[3], free[3]);
+        // Flat ground with its own height at the ends stays as it is.
+        assert_eq!(
+            pinned_profile(&[2.0; 4], &[1.0; 3], 0.06, [2.0, 2.0]),
+            vec![2.0; 4]
+        );
+    }
+
+    #[test]
+    fn anchor_heights_keep_the_ground_unless_a_link_is_too_steep() {
+        // A path of three anchors 100 m apart: 5 m rises are within 0.06.
+        let links = [(0, 1, 100.0), (1, 2, 100.0)];
+        assert_eq!(
+            anchor_heights(&[0.0, 5.0, 3.0], &links, 0.06),
+            vec![0.0, 5.0, 3.0]
+        );
+        // A 20 m rise over 100 m is not: the two ends move toward each other, the third
+        // anchor stays where its link allows.
+        let heights = anchor_heights(&[0.0, 20.0, 20.0], &links, 0.06);
+        assert!(
+            (heights[1] - heights[0]).abs() <= 6.0 * (1.0 + 1e-12),
+            "{heights:?}"
+        );
+        assert!(
+            (heights[2] - heights[1]).abs() <= 6.0 * (1.0 + 1e-12),
+            "{heights:?}"
+        );
+        assert_eq!(heights, vec![7.0, 13.0, 16.0]);
+        // Two anchors in one place share a height.
+        let heights = anchor_heights(&[0.0, 1.0, 9.0], &[(0, 1, 0.0), (1, 2, 1000.0)], 0.06);
+        assert_eq!(heights[0], heights[1]);
     }
 
     #[test]

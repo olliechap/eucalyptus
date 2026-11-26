@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes), `euc_procgen_bake` (tool side, the bake) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review), the bake with provenance and overrides (PROC-10, review), bake writers into terrain (PROC-21, review), source inputs, field deltas and lock regions (PROC-23, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review) with one height per anchor (PROC-24, review), the bake with provenance and overrides (PROC-10, review), bake writers into terrain (PROC-21, review), source inputs, field deltas and lock regions (PROC-23, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1835,7 +1835,8 @@ builds on, and TERR-07's `SplineRoad`. Choices made here, for a person to confir
 
 Still open:
 - **Highways that share a town can end at different heights there** (1.2 m and 3.3 m at
-  the gate's two shared towns; the second makes no junction). Filed as PROC-24.
+  the gate's two shared towns; the second made no junction). PROC-24 (review) gives each
+  anchor one height; the gate now asserts both towns meet.
 - Rivers from `terrain.hydrology@1` as splines, streets (PROC-13), and bridges over a crossing
   (TERR-07's conform flattens under both roads).
 - The studio's side: showing `Edited` and `Deleted` roads and handing one back to the bake.
@@ -2526,7 +2527,7 @@ stable IDs; Pipeline: authored intent).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-09, PROC-20 | todo |
+| P4 | S | PROC-09, PROC-20 | review |
 
 **Goal.** Found by PROC-20's gate. `road.highway@1` sets each link's heights with its own
 cut-and-fill profile, so two highways that end at one anchor can end there at different
@@ -2609,6 +2610,46 @@ asserts a height gap of 0 and a junction with every arm at both shared towns.
 **Review.** Every highway ending at an anchor ends at that anchor's height, bit for bit; no two
 control points are steeper than `max_grade`; the node uses no transcendental function, clock or
 hashed container; the version is bumped and nothing else still names `road.highway@1`.
+
+**Built (review).** As above, in `euc_procgen_nodes_offline` (`src/highway.rs`, its tests) and
+the PROC-20 gate (`euc_procgen_bake/tests/roads.rs`). On the gate's hills the two shared towns'
+ends were 1.2 m and 3.3 m apart; both are now 0 (the same bits), and `find_junctions` makes a
+junction with an arm for every highway at both. No new crate, dependency, layer edge or setting.
+Provisional on: PROC-09 and PROC-20 (review), whose node and gate this changes, and through them
+PROC-10 and PROC-21. Choices made here, for a person to confirm:
+- **The anchor's own ground, where the links allow.** A town sits on its ground, so a feasible
+  tree keeps each anchor's ground height exactly (tested on the hills: every town's ends are its
+  ground sample). Where a link cannot climb between its towns' ground at `max_grade` over its
+  route, the heights are the mean of the highest and lowest grade-limited heights along the
+  tree, the same cut-and-fill rule PROC-09 uses along a route, so every link can be built
+  within the grade and the anchors move as little as the tree needs. The alternative, the mean
+  of each link's free end heights, would depend on how many links a town has and could still
+  leave a link too steep.
+- **Pinned by clamping, not a second profile.** Each link keeps PROC-09's balanced profile and
+  is clamped into the two cones of slope `max_grade` from its ends; the clamp of a profile no
+  steeper than the grade between two such bounds is no steeper either, so the grade holds
+  everywhere and only the stretch near a town changes. The ends are set to the anchor height
+  exactly so every highway at a town carries the same bits.
+- **Route length, not straight distance.** Heights are made consistent over the length of each
+  routed and smoothed line, so routes are now made for every link before any height is set.
+  Two anchors in one place are a link of length 0 (still no road) and share a height.
+- **Version 2, version 1 dropped.** The output bytes change, so the node is `road.highway@2`
+  (the module's trap: a format change without a bump reuses stale cache entries). Every node key
+  from the highway down, and so its proc DDC entries and PROC-10's bake cache keys and
+  manifest, changes; no `@1` entry is reused, and the next bake re-routes. `@1` is not kept
+  registered: it is the buggy profile, nothing in the repository or shipped content names it,
+  and a graph that does fails to compile with an unknown node type, which says what to change.
+  No pinned golden covers highway bytes (PROC-10's and PROC-20's tests compare runs, not
+  hashes), so none changed; PROC-20's spline-write bytes change with the heights.
+
+Still open:
+- Towns that a designer wants above or below their ground (a raised plaza, a cutting) have no
+  height parameter on `points.anchors@1`; anchors are 2D. A `y` per anchor would pin it.
+- Person check: dropping `road.highway@1` from the registry rather than keeping it beside
+  `@2`; and taking the anchor's ground as its height (rather than a balanced height) where the
+  grade allows.
+- Person check: `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server
+  did not connect, so the task board was not updated.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Road
 networks, step 1).
