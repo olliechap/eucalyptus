@@ -1154,7 +1154,10 @@ maps and alpha-cut cards, and filter anisotropically by a setting.
 linear light, normals renormalised, alpha coverage kept for a cutoff); `euc_client`
 `tests/look.rs` `mipmapped_textures_stay_smooth_into_the_distance` (a fine checker ground seen at
 a grazing angle: the far rows' neighbour-to-neighbour roughness falls well below the unmipped
-texture's).
+texture's); `euc_materials` `tests/visbuffer.rs` `mipmapped_resolve_stays_near_the_raster` (with
+mips the visibility-buffer resolve stays within 8 steps of albedo and 6e-2 of normal of the
+raster G-buffer; measured 5 and 4.4e-2). The texel-exact parity tests there upload one level and
+set anisotropy 1.
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (Implementation
 status).
@@ -1171,6 +1174,10 @@ the request: the chain is built on the CPU at upload (no GPU blit pass), so it i
 every backend and needs no extra pipeline; cooked textures with their own mips are unchanged.
 
 Still open:
+- On lavapipe, anisotropic filtering differs between `textureSampleGrad` (the visibility-buffer
+  resolve) and implicit samples (the raster path), by up to about 30 steps of albedo on a
+  grazing textured floor; check on real hardware whether resolved and raster materials agree
+  under `r.mat.anisotropy` 8.
 - GPU mip generation for textures written at run time, if a caller needs it.
 - Person check: a run on real GPU hardware.
 
