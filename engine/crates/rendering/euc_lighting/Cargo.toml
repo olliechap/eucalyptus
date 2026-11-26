@@ -35,6 +35,8 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 euc_lighting = { path = ".", features = ["reference"] }
+# The GPU tests encode captures as the bake does (LGT-25).
+euc_asset_pipeline = { workspace = true, default-features = false }
 # The budget benchmarks record their samples for the perf gate.
 euc_verify_harness = { workspace = true }
 # FLIP for the screen-space goldens (LGT-04).
