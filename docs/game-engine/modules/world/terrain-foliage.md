@@ -147,6 +147,17 @@ rest through a temporary file and a rename; the reader checks every size before 
 Each cell's `meta.ron` keeps its procgen source, and a save stamps it with the BLAKE3 hash of the
 history's `MTED` edit log.
 
+Writes from generators (PROC-21, procedural generation's build spec, review): the
+`TerrainSourceWriter` the procedural-generation row of Integration points asks for, in
+`euc_terrain_cook` beside `SourceSet`. It takes heights and layer weights as `SourceSamples` on the
+source lattice of one tile resolution and writes whole cells only; a part (a tile's heights, or one
+layer's weights) is replaced only when the writer's `SourceWriteRecord` names it and it still has the
+hash the writer left, so a sculpt or a repaint since is kept and reported (`Edited`), as is a part the
+record does not name (`NotWritten`); a layer a tile lacks is added, an all-zero layer takes no slot, a
+ninth weighted layer is refused. Written cells' metas name the writer as `procgen_source`. The cook's
+`yaw_and_tilt` is now `euc_terrain::foliage_rotation`, unchanged, so a procgen bake turns a
+placement's `up` and `yaw` into the same rotation the cook would. Holes are not written yet.
+
 The cook through the derived-data cache (TERR-23, review): `euc_terrain_cook::TerrainCooker`
 cooks each leaf cell's tile (`euc.terrain.tile`), each far cell's source and tile
 (`euc.terrain.far_source`, `euc.terrain.far`) and each leaf cell's foliage list

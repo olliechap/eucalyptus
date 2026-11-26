@@ -34,7 +34,9 @@ the whole world; `forest_dense` is its test world. Editing (TERR-12, review): a
 edits with undo and redo, saves them as the `MTED` edit log and cooks only the stale region
 again; debug views read the cooked ground as numbers and lines; the `terrain_*` agent surface
 drives it in a headless session, and draws the level and weights views as pictures
-(TERR-24, review). Characters and vehicles bend and flatten ground cover through an
+(TERR-24, review). Generators write source tiles through `TerrainSourceWriter` (PROC-21, in
+procedural generation's build spec, review), which replaces only the parts it wrote and nobody has
+changed since. Characters and vehicles bend and flatten ground cover through an
 interaction field around the camera, and trees, bushes and rocks are removed by a
 position-keyed event kept through world partition's cell deltas (TERR-10, review). Nothing
 collides yet, and no plugin wires

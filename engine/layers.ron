@@ -320,6 +320,13 @@
         // The bake compiles and evaluates graphs (procedural-generation spec, Crate(s); PROC-10).
         // euc_procgen never depends on it.
         ("euc_procgen_bake", "euc_procgen"),
+        // The bake writes its outputs into terrain's source data through terrain's own
+        // source-tile writer, foliage placements and grid (procedural-generation spec,
+        // Integration points; terrain spec, Integration points; PROC-21). Terrain never
+        // depends on a procgen crate.
+        ("euc_procgen_bake", "euc_terrain"),
+        ("euc_procgen_bake", "euc_terrain_cook"),
+        ("euc_procgen_bake", "euc_world"),
         ("euc_asset_pipeline", "euc_asset_db"),
         ("euc_asset_pipeline", "euc_io"),
         ("euc_io", "euc_asset_db"),
