@@ -1888,15 +1888,145 @@ points: asset-database, asset-pipeline).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-10 | todo |
+| P4 | M | PROC-10 | doing |
 
-**Scope.** Split from PROC-10. Source assets as graph inputs (a painted mask or a stamp, read
-through a node whose parameters carry the asset's content hash so it reaches the node key, the
-proc DDC and the bake's manifest), hand edits on a generated height field or mask that survive a
-re-bake (a delta field per output in the override file, applied after generation), and lock
-regions (every element of an output inside a rectangle held as it is). Gate: a re-bake after an
-upstream edit keeps a sculpted delta and the locked region bit for bit; a changed input asset
+**Goal.** Split from PROC-10. Three kinds of authored data reach a bake. **Source inputs**: a
+painted mask or a height stamp, saved as a `.procfield`, is read by a graph node whose
+parameters carry the file's content hash, so the hash reaches the node's key, the proc DDC and
+the bake's manifest, and a changed file misses exactly the nodes that read it. **Field deltas**:
+a hand sculpt on a generated height field, or paint on a generated mask, is a delta field kept
+beside the override file and added after generation, so it survives a re-bake. **Lock regions**:
+every element of an output inside a rectangle, or every sample of a field inside it, held as it
+was when the region was locked, whatever generation now makes there. Gate: a re-bake after an
+upstream edit keeps a sculpted delta and a locked region bit for bit, and a changed source file
 misses exactly the nodes that read it.
+
+**Read first.** Module spec: "Pipeline from intent to streamed content" (authored intent),
+"Overrides and stable IDs", "Data formats and schemas" (override patches, baked outputs),
+"Risks and open questions" (lock regions before large upstream edits), module rules 1 to 3
+below. PROC-10 above (the bake step, its inputs, `.procfield`, the override file and its
+report) and PROC-04 (node keys and the proc DDC). `euc_procgen` `context.rs` (`GenContext`),
+`evaluator.rs` (where the context is made), `nodes/fieldops.rs` (a field node);
+`euc_procgen_bake` `bake.rs`, `overrides.rs`, `sets.rs`, `manifest.rs`.
+
+**Change.**
+- `euc_procgen`: `src/sources.rs` (new: `SourceRaster`, `SourceInputs`, binding a graph's
+  source nodes to their files), `src/nodes/source.rs` (new: `source.height@1` and
+  `source.mask@1`), `src/context.rs` (`GenContext::sources`), `src/evaluator.rs`
+  (`Evaluator::with_sources`), `src/nodes/mod.rs`, `src/lib.rs`, `tests/sources.rs` (new), and
+  the four tests that build a `GenContext` by hand.
+- `euc_procgen_bake`: `src/inputs.rs` (new: `BakeFiles`), `src/overrides.rs` (field deltas,
+  lock regions, their issues), `src/bake.rs` (`Baker::bake_with`, `double_cook_with`, the files
+  as step inputs, applying deltas and locks), `src/manifest.rs` (`inputs`), `src/sets.rs`
+  (`BakedField::crop`, `BakedSet::inside`), `src/lib.rs`, `tests/sources.rs` and
+  `tests/layers.rs` (new).
+- No new crate, crate edge, third-party dependency or setting.
+
+**API.**
+
+```rust
+// euc_procgen sources.rs
+pub struct SourceRaster { pub resolution_m: f32, pub field: Field }   // sample (x, z) at (x·res, z·res) m
+pub struct SourceInputs { /* asset content path → (BLAKE3 as 64 hex digits, Arc<SourceRaster>) */ }
+impl SourceInputs {
+    pub fn new() -> Self;
+    pub fn insert(&mut self, asset: &str, hash: [u8; 32], raster: SourceRaster) -> Result<(), ProcError>;
+    pub fn get(&self, asset: &str) -> Option<(&str, &SourceRaster)>;
+    /// Writes each source node's `hash` parameter from its file; refuses a node whose file is missing.
+    pub fn bind(&self, graph: &mut ProcGraph) -> Result<(), ProcError>;
+}
+pub fn source_assets(graph: &ProcGraph) -> Result<Vec<(NodeStableId, String)>, ProcError>;
+pub fn is_source_node(name: &NodeTypeName) -> bool;
+// GenContext gains `pub sources: Option<Arc<SourceInputs>>`; Evaluator gains `with_sources`.
+
+// euc_procgen_bake inputs.rs
+pub struct BakeFiles { /* content path → bytes */ }
+impl BakeFiles { pub fn new() -> Self; pub fn insert(&mut self, path: &str, bytes: Vec<u8>); pub fn get(&self, path: &str) -> Option<&[u8]>; }
+
+// overrides.rs: two new lists in `<bake>.procoverrides.ron`, left out when empty
+pub struct FieldDelta { pub pin: PinRef, pub file: String }            // a `.procfield` beside the override file
+pub struct LockRegion { pub pin: PinRef, pub rect: GridRect, pub held: Held }
+pub enum Held { Elements(Vec<LockedElement>), Field(String) }          // the field: a `.procfield` file
+pub struct LayerIssue { pub pin: PinRef, pub layer: String, pub issue: LayerProblem }
+pub enum LayerProblem { NoSuchOutput, WrongKind, Mismatch(String), OutsideRegion, DroppedTwin { element: ElementId } }
+// Issue gains `InsideLock`; OverrideReport gains `layers_applied` and `layers`.
+impl OverrideSet { pub fn files(&self) -> Vec<&str>; }
+impl LockRegion { pub fn of_set(pin: PinRef, rect: GridRect, set: &BakedSet) -> Self; }
+
+// sets.rs
+impl BakedField { pub fn crop(&self, rect: GridRect) -> Option<BakedField>; }
+
+// bake.rs
+impl Baker<'_> {
+    pub fn bake_with(&self, spec: &BakeSpec, graph: &ProcGraph, overrides: &OverrideSet, files: &BakeFiles) -> Result<BakeResult, BakeError>;
+    pub fn double_cook_with(&self, spec: &BakeSpec, graph: &ProcGraph, overrides: &OverrideSet, files: &BakeFiles) -> Result<bool, BakeError>;
+}
+// manifest.rs: `inputs: Vec<ManifestInput { path, hash }>`, left out when empty
+```
+
+**Steps.**
+1. **Source nodes.** `source.height@1` (a height field) and `source.mask@1` (a mask) read a
+   raster from `ctx.sources` by the `asset` parameter (a content path) and refuse to run when
+   the raster's hash is not the node's `hash` parameter, or the `hash` is empty: the graph must
+   be bound first, so a source can never reach a key without its hash. Each sample is the
+   raster read bilinearly at the sample's world place, moved by `offset_x_m`, `offset_z_m` and
+   grown by `scale` (so the same file can be stamped in several places), times `amplitude`,
+   and `outside` where the raster does not reach; a mask is held to 0 to 1. A sample that lands
+   on a raster sample takes it exactly. Per-sample and halo-free, so the value does not depend
+   on the tiling. `f64` arithmetic and `floor` only.
+2. **Binding.** `SourceInputs::bind` writes each source node's `hash` from the file supplied
+   for its `asset`. A bake binds the graph before it compiles it, so the graph text the step is
+   keyed on, every node key downstream of a source, the proc DDC entries and the manifest's
+   node keys all carry the hash; nodes that do not read the source keep their keys.
+3. **Files a bake reads.** `Baker::bake_with` takes the source files and the override layers'
+   files as `BakeFiles`. Each is a step input named `file:<path>`, in path order. A missing
+   file is a `BakeError`, never a silently empty layer. A bake with no source nodes and no
+   layers has exactly PROC-10's inputs, so existing bakes keep their step key.
+4. **Field deltas.** One delta per field output: a `.procfield` of the output's kind at the
+   bake's resolution, added sample by sample where it overlaps the region (a mask is held to
+   0 to 1 after it). A delta for an element set is `WrongKind`, one of another kind or
+   resolution `Mismatch`, one that misses the region `OutsideRegion`; none of those is applied.
+5. **Lock regions.** A region is a rectangle of the bake's lattice on one output. On an element
+   set every element whose place (PROC-10's: a spline's first point) lies inside it is replaced
+   by the held elements; a held element outside the rectangle is a `Mismatch` and the region is
+   not applied. A generated element elsewhere with a held element's id is dropped and reported
+   (`DroppedTwin`), so ids stay unique. On a field the held `.procfield` (same kind,
+   resolution and rectangle) is written over the samples. Regions on one output may not
+   overlap. A patch made inside a region (its `at`) is reported `InsideLock` and not applied:
+   the region holds that place. Order: generation, patches, then deltas, then regions.
+6. **Formats.** The override file keeps `version: 1` and its text when it has no deltas or
+   regions, and is written as `version: 2` when it has either, so an older engine refuses it by
+   version. The manifest gains `inputs` (every file a bake read, with its BLAKE3), and the
+   report `layers_applied` and `layers`, each left out when empty: a PROC-10 bake's manifest
+   text is unchanged. `BAKE_STEP_VERSION` stays 1 and `PROC_DDC_VERSION` stays 2: no existing
+   input bakes to different bytes. Decoders never panic: a damaged `.procfield` is a
+   `BakeError`.
+7. **Helpers for editors.** `LockRegion::of_set` captures the elements a baked set holds in a
+   rectangle; `BakedField::crop` cuts the held field. The studio makes deltas and regions.
+
+**Tests.** `euc_procgen/tests/sources.rs`: `a_source_node_reads_its_raster_and_lands_on_samples_exactly`,
+`a_stamp_moves_and_scales`, `an_unbound_or_changed_source_is_refused`,
+`a_source_is_the_same_for_any_tiling`, `binding_changes_exactly_the_keys_that_read_the_source`.
+`euc_procgen_bake/tests/sources.rs`: `a_changed_source_file_misses_exactly_the_nodes_that_read_it`
+(proc DDC stats per node), `a_bake_with_sources_is_the_same_for_any_worker_count`,
+`a_missing_or_damaged_source_file_is_refused`, `the_manifest_lists_the_files_a_bake_read`.
+`euc_procgen_bake/tests/layers.rs` (the gate): `a_sculpted_delta_and_a_locked_region_survive_an_upstream_edit`
+(bit for bit, after a seed and a parameter change), `a_locked_region_holds_elements_and_drops_twins`,
+`a_patch_inside_a_locked_region_is_reported`, `layers_that_do_not_fit_are_reported`,
+`a_bake_without_layers_keeps_its_step_key` (the key and the bytes equal a PROC-10 bake's),
+`a_bad_override_file_with_layers_is_refused` (two deltas on one pin, overlapping regions, a bad
+file name). Unit tests: override files with layers round-trip and write `version: 2`;
+`BakedField::crop`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_procgen -p euc_procgen_bake`, `cargo run -p xtask --
+check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** A source reaches the bake only through a hashed parameter and a declared step input;
+nothing reads a file inside a node. A bake with no sources or layers has PROC-10's key and
+bytes. A delta or region that does not fit is reported, never applied to a guess. Held values
+come back bit for bit.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Overrides and
 stable IDs; Pipeline: authored intent).
