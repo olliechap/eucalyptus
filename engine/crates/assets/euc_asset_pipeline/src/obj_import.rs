@@ -94,20 +94,21 @@ fn err(message: impl std::fmt::Display) -> AssetError {
 /// A corner's indices into the position, UV and normal lists.
 type Corner = (u32, Option<u32>, Option<u32>);
 
+/// What an OBJ import calls to fetch a `.mtl`: its content-relative path and `limit`, the bytes
+/// left under [`MAX_OBJ_MTL_BYTES`]. It reads at most `limit + 1` bytes of the file (APIPE-36):
+/// the import refuses anything past `limit`, so a huge `.mtl` is never read whole.
+pub type MtlRead<'a> = dyn FnMut(&str, usize) -> Result<Vec<u8>, AssetError> + 'a;
+
 /// Imports an OBJ at content-relative `path`; `read` fetches its `.mtl` files by
-/// content-relative path.
-pub fn import_obj(
-    path: &str,
-    bytes: &[u8],
-    read: &mut dyn FnMut(&str) -> Result<Vec<u8>, AssetError>,
-) -> Result<SceneIr, AssetError> {
+/// content-relative path, each read bounded by what is left of [`MAX_OBJ_MTL_BYTES`].
+pub fn import_obj(path: &str, bytes: &[u8], read: &mut MtlRead) -> Result<SceneIr, AssetError> {
     import_obj_capped(path, bytes, read, CAPS)
 }
 
 fn import_obj_capped(
     path: &str,
     bytes: &[u8],
-    read: &mut dyn FnMut(&str) -> Result<Vec<u8>, AssetError>,
+    read: &mut MtlRead,
     caps: Caps,
 ) -> Result<SceneIr, AssetError> {
     if bytes.len() > MAX_OBJ_BYTES {
@@ -238,7 +239,9 @@ fn import_obj_capped(
                         return Err(at(&format!("more than {} mtllib files", caps.materials)));
                     }
                     libraries.insert(rel.clone());
-                    let got = read(&rel);
+                    // The read stops one byte past what is left, so one huge file is never read
+                    // whole (APIPE-36).
+                    let got = read(&rel, caps.mtl_bytes.saturating_sub(mtl_bytes));
                     if let Ok(bytes) = &got {
                         mtl_bytes = mtl_bytes.saturating_add(bytes.len());
                         if mtl_bytes > caps.mtl_bytes {
@@ -249,7 +252,7 @@ fn import_obj_capped(
                         }
                     }
                     match got {
-                        Ok(bytes) if bytes.len() <= MAX_OBJ_BYTES => {
+                        Ok(bytes) => {
                             if referenced.insert(rel.clone()) {
                                 scene.references.push(rel.clone());
                             }
@@ -261,7 +264,6 @@ fn import_obj_capped(
                             };
                             read_mtl(&rel, &bytes, &mut scene, &mut mtl)?;
                         }
-                        Ok(_) => warnings.push(&mut scene, || format!("{rel} is too large")),
                         Err(e) => warnings.push(&mut scene, || format!("{rel} skipped: {e}")),
                     }
                 }
@@ -475,7 +477,7 @@ mod tests {
         }
     }
 
-    fn no_files(_: &str) -> Result<Vec<u8>, AssetError> {
+    fn no_files(_: &str, _: usize) -> Result<Vec<u8>, AssetError> {
         Err(AssetError::Mesh("no file".into()))
     }
 
@@ -521,7 +523,7 @@ mod tests {
     fn a_repeated_mtllib_loads_its_materials_once() {
         let mtl = b"newmtl red\nKd 1 0 0\nmap_Kd red.png\nnewmtl blue\nKd 0 0 1\n".to_vec();
         let mut reads = 0;
-        let mut read = |rel: &str| {
+        let mut read = |rel: &str, _: usize| {
             assert_eq!(rel, "props/a.mtl");
             reads += 1;
             Ok(mtl.clone())
@@ -551,7 +553,7 @@ mod tests {
     fn one_mtl_in_many_spellings_is_refused_once_the_total_read_passes_the_cap() {
         let mtl = b"newmtl red\nKd 1 0 0\n".to_vec();
         let mut reads = 0;
-        let mut read = |_: &str| {
+        let mut read = |_: &str, _: usize| {
             reads += 1;
             Ok(mtl.clone())
         };
@@ -565,15 +567,61 @@ mod tests {
         assert!(e.to_string().contains("mtllib files are more than"), "{e}");
         assert_eq!(reads, 4);
         let three = format!("mtllib a.mtl A.mtl a.MTL\n{TRIANGLE}f 1 2 3\n");
-        let mut read = |_: &str| Ok(mtl.clone());
+        let mut read = |_: &str, _: usize| Ok(mtl.clone());
         assert!(import_obj_capped("a.obj", three.as_bytes(), &mut read, limit).is_ok());
         assert_eq!(MAX_OBJ_MTL_BYTES, MAX_OBJ_BYTES);
+    }
+
+    /// APIPE-36: each `.mtl` read is told what is left of the cap, and a single file over it is
+    /// refused without the read going past it.
+    #[test]
+    fn one_mtl_over_the_cap_is_refused_and_each_read_is_bounded() {
+        let small = b"newmtl red\nKd 1 0 0\n".to_vec();
+        let limit = Caps {
+            mtl_bytes: 100,
+            ..CAPS
+        };
+        let mut asked = Vec::new();
+        // A source of endless bytes that honours the bound, as the three callbacks do.
+        let mut read = |rel: &str, left: usize| {
+            asked.push((rel.to_string(), left));
+            Ok(if rel == "small.mtl" {
+                small.clone()
+            } else {
+                vec![b'#'; left + 1]
+            })
+        };
+        let text = format!("mtllib small.mtl huge.mtl\n{TRIANGLE}f 1 2 3\n");
+        let e = import_obj_capped("a.obj", text.as_bytes(), &mut read, limit).unwrap_err();
+        assert!(
+            e.to_string().contains("mtllib files are more than 100"),
+            "{e}"
+        );
+        assert_eq!(
+            asked,
+            [
+                ("small.mtl".to_string(), 100),
+                ("huge.mtl".to_string(), 100 - small.len())
+            ]
+        );
+        // Alone, a file of exactly the cap is read; one byte more is refused.
+        for (len, ok) in [(100, true), (101, false)] {
+            let mut read = |_: &str, left: usize| {
+                assert_eq!(left, 100);
+                let mut bytes = b"newmtl a\n".to_vec();
+                bytes.resize(len, b'#');
+                Ok(bytes)
+            };
+            let one = format!("mtllib a.mtl\n{TRIANGLE}f 1 2 3\n");
+            let got = import_obj_capped("a.obj", one.as_bytes(), &mut read, limit);
+            assert_eq!(got.is_ok(), ok, "{len}");
+        }
     }
 
     #[test]
     fn a_missing_mtllib_is_asked_for_and_warned_about_once() {
         let mut reads = 0;
-        let mut read = |_: &str| {
+        let mut read = |_: &str, _: usize| {
             reads += 1;
             Err(AssetError::Mesh("no file".into()))
         };
@@ -587,7 +635,7 @@ mod tests {
     fn materials_and_textures_past_the_cap_are_refused() {
         let text = format!("mtllib a.mtl b.mtl\n{TRIANGLE}f 1 2 3\n");
         // Three materials across two files against a cap of two.
-        let mut read = |rel: &str| {
+        let mut read = |rel: &str, _: usize| {
             Ok(if rel == "a.mtl" {
                 b"newmtl one\nnewmtl two\n".to_vec()
             } else {
@@ -601,8 +649,9 @@ mod tests {
         );
         assert!(import_obj_capped("a.obj", text.as_bytes(), &mut read, caps(12, 3)).is_ok());
         // One material that names a texture three times.
-        let mut read =
-            |_: &str| Ok(b"newmtl one\nmap_Kd a.png\nmap_Kd b.png\nmap_Kd c.png\n".to_vec());
+        let mut read = |_: &str, _: usize| {
+            Ok(b"newmtl one\nmap_Kd a.png\nmap_Kd b.png\nmap_Kd c.png\n".to_vec())
+        };
         let one = format!("mtllib a.mtl\n{TRIANGLE}f 1 2 3\n");
         let e = import_obj_capped("a.obj", one.as_bytes(), &mut read, caps(12, 2)).unwrap_err();
         assert!(e.to_string().contains("more than 2 textures"), "{e}");
@@ -645,7 +694,7 @@ mod tests {
         for _ in 0..100 {
             mtl.push_str("map_Kd ../../../out.png\n");
         }
-        let mut read = |_: &str| Ok(mtl.clone().into_bytes());
+        let mut read = |_: &str, _: usize| Ok(mtl.clone().into_bytes());
         let text = format!("mtllib a.mtl\n{TRIANGLE}f 1 2 3\n");
         let scene = import_obj_capped("a.obj", text.as_bytes(), &mut read, CAPS).unwrap();
         assert_eq!(scene.warnings.len(), MAX_OBJ_WARNINGS + 1);
@@ -659,7 +708,7 @@ mod tests {
     #[test]
     fn distinct_mtllib_names_past_the_cap_are_refused() {
         let mut reads = 0;
-        let mut read = |_: &str| {
+        let mut read = |_: &str, _: usize| {
             reads += 1;
             Err(AssetError::Mesh("no file".into()))
         };

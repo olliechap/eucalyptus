@@ -1,0 +1,14 @@
+# `unsafe` added to a file a changed `lib.rs` pulls in with `include!(concat!(…))`.
+expect: public_api:euc_spin unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+include!(concat!("../gen/", "table.in"));
+--- after
+include!(concat!("../gen/", "table.in"));
+fn helper() {}
+=== engine/crates/gameplay/euc_spin/gen/table.in
+--- before
+pub const N: u32 = 1;
+--- after
+pub const N: u32 = unsafe { core::mem::transmute(2i32) };
