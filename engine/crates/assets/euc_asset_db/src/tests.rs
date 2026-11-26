@@ -1217,7 +1217,10 @@ fn a_meta_is_never_written_through_a_folder_linked_out_of_the_content() {
     let mut db = AssetDb::open(&root, DbSettings::default()).unwrap();
     let mut txn = db.write();
     txn.move_to(ok, "out/moved.png");
-    assert!(matches!(txn.commit(), Err(AssetDbError::WriteRefused { .. })));
+    assert!(matches!(
+        txn.commit(),
+        Err(AssetDbError::WriteRefused { .. })
+    ));
     assert!(root.join("real/ok.png").is_file());
     assert!(root.join("real/ok.png.meta").is_file());
     assert!(!outside.join("moved.png").exists());
