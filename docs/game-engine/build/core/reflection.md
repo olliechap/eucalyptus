@@ -359,7 +359,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-02 | doing |
+| P4 | M | REFL-02 | review |
 
 **Goal.** A localisation id names one string for the life of a game, on every platform and in
 every build, and two ids that hash to one `LocKey` stop the build with both ids named. Today
@@ -416,40 +416,56 @@ impl LocKey {
 }
 impl fmt::Display for LocKey { /* loc:0123456789abcdef */ }
 pub enum LocIdError { Empty, TooLong(usize), EmptySegment, BadChar(char) }
+pub struct LocIdSite { pub id: String, pub origin: String }
+pub struct LocKeyCollision { pub key: LocKey, pub first: LocIdSite, pub second: LocIdSite }
+// Display: `loc key collision: "a" (origin) and "b" (origin) both hash to loc:...; rename one`
 
-/// Every id seen, by key; one key with two different ids is a collision.
+/// Every id seen, by key (a BTreeMap), with where each was first seen.
 #[derive(Clone, Debug, Default)]
-pub struct LocKeySet { /* BTreeMap<LocKey, (String, String)>: id and where it was first seen */ }
+pub struct LocKeySet { /* .. */ }
 impl LocKeySet {
     pub fn new() -> Self;
     pub fn insert(&mut self, id: &str, origin: &str) -> Result<LocKey, LocKeyCollision>;
     pub fn id_of(&self, key: LocKey) -> Option<&str>;
-    pub fn iter(&self) -> impl Iterator<Item = (LocKey, &str, &str)>;   // key order
+    pub fn iter(&self) -> impl Iterator<Item = (LocKey, &LocIdSite)>;   // key order
     pub fn len(&self) -> usize;
     pub fn is_empty(&self) -> bool;
 }
-pub struct LocKeyCollision { pub key: LocKey, pub first: (String, String), pub second: (String, String) }
-// Display: `loc key collision: "a" (origin) and "b" (origin) both hash to loc:...`
 
 pub mod settings {
-    pub fn setting_name_id(key: &str) -> String;           // setting.<key>.name
-    pub fn setting_help_id(key: &str) -> String;           // setting.<key>.help
+    pub fn setting_name_id(key: &str) -> String;                 // setting.<key>.name
+    pub fn setting_help_id(key: &str) -> String;                 // setting.<key>.help
     pub fn setting_option_id(key: &str, value: &str) -> String;  // setting.<key>.<value>
+    impl Setting { pub fn loc_ids(&self) -> Vec<String>; }       // name, help, options
 }
 
 // euc_knowledge::loc_ids
+pub const IGNORE_MARKER: &str = "loc-ids: ignore";
+#[derive(Clone, Debug, Default)]
 pub struct LocIdScan { pub keys: LocKeySet, pub collisions: Vec<LocKeyCollision>,
-    pub bad_ids: Vec<(String, String, LocIdError)>, pub dynamic_sites: Vec<String>,
-    pub tables: usize, pub sources: usize }
-pub fn scan_rust(set: &mut LocIdScan, root: &Path) -> io::Result<()>;
-pub fn scan_tables(set: &mut LocIdScan, root: &Path) -> io::Result<()>;
-pub fn scan_catalogue(set: &mut LocIdScan, catalogue: &Catalogue);
-pub fn scan_project(engine: &Path) -> io::Result<LocIdScan>;   // the engine's sources
+    pub bad_ids: Vec<(LocIdSite, LocIdError)>, pub bad_tables: Vec<String>,
+    pub dynamic_sites: Vec<String>, pub sites: usize, pub rust_files: usize,
+    pub tables: usize, pub settings: usize }
+impl LocIdScan {
+    pub fn add(&mut self, id: &str, origin: &str);
+    pub fn scan_rust(&mut self, root: &Path, base: &Path) -> io::Result<()>;
+    pub fn scan_rust_text(&mut self, text: &str, path: &str);
+    pub fn scan_tables(&mut self, root: &Path, base: &Path) -> io::Result<()>;
+    pub fn scan_table_text(&mut self, text: &str, origin: &str);
+    pub fn scan_catalogue(&mut self, catalogue: &Catalogue);
+    pub fn is_ok(&self) -> bool;
+    pub fn problems(&self) -> Vec<String>;
+}
+pub fn scan_engine(engine: &Path) -> io::Result<LocIdScan>;   // the engine's sources
+
+// xtask
+// cargo run -p xtask -- loc-keys [--list] [--rust <dir>]... [--strings <dir>]...
+// check-deps runs the same check over the engine as "loc key check".
 ```
 
 **What the scan reads.** (1) Rust sources under `crates/`: every string literal passed straight
-to `from_id(` or `TextSource::key(`; any other `from_id(` call is counted as a dynamic site and
-listed by `--list`, not hashed. (2) String tables: every `*.ron` file under a `strings/` folder,
+to `LocKey::from_id(` or `TextSource::key(`; any other argument is counted as a dynamic site and
+listed by `--list`, not hashed. Comment lines and lines marked `loc-ids: ignore` are skipped. (2) String tables: every `*.ron` file under a `strings/` folder,
 read as a map from id to anything (the current `{"id": "text"}` form and a later richer entry
 both parse); each key is an id. (3) The settings catalogue: for each setting with a player
 row, its name, help and choice option ids, built by the same functions `euc_settings` uses.
@@ -466,16 +482,17 @@ bad id; either fails the check.
    from literal ids; a test that `source_strings` and the menu agree.
 4. `euc_knowledge/src/loc_ids.rs`: the three scans and `scan_project`; tests on a temp tree,
    including a collision and a bad id.
-5. `xtask loc-keys [--list] [--strings <dir>]...`, and the same check in `check-deps`.
+5. `xtask loc-keys [--list] [--rust <dir>]... [--strings <dir>]...`, and the same check in
+   `check-deps`.
 6. Docs: spec Implementation status, the sketch's signature, `progress.md`.
 
 **Tests.** `euc_reflect/src/loc.rs`: `the_hash_is_fnv1a_64_with_the_documented_constants`,
 `ids_follow_the_grammar`, `a_set_reports_both_ids_of_a_collision`,
 `the_same_id_twice_is_not_a_collision`. `euc_reflect/tests/loc_key_goldens.rs`:
-`fnv_reference_vectors`, `engine_ids_keep_their_keys`, `a_known_colliding_pair_is_caught`,
-`keys_are_const`. `euc_knowledge/src/loc_ids.rs`: `the_scan_finds_literal_ids_and_counts_dynamic_ones`,
+`fnv_reference_vectors`, `engine_ids_keep_their_keys`, `a_key_is_stored_as_its_number`, `a_known_colliding_pair_is_caught`, `keys_are_const`. `euc_knowledge/src/loc_ids.rs`: `the_scan_finds_literal_ids_and_counts_dynamic_ones`,
 `tables_are_read_as_maps_of_ids`, `a_collision_across_a_table_and_code_names_both`,
-`catalogue_ids_match_the_menu_builders`. `euc_settings`: `page_titles_match_source_strings`.
+`bad_ids_are_reported_with_where_they_were_seen`, `catalogue_ids_match_the_menu_builders`,
+`literals_are_read_only_when_whole`. `euc_settings`: `page_titles_match_source_strings`.
 xtask: the check passes on the engine tree.
 
 **Settings.** None. The check is a build step, not a setting.
@@ -488,6 +505,56 @@ xtask: the check passes on the engine tree.
 computed before it). The contract in `loc.rs` names algorithm, seed, prime, width and input
 bytes. A collision names both ids and where each came from. No `HashMap` in the scan; output
 in key order.
+
+**Built (review).** As above. `cargo run -p xtask -- loc-keys` on the engine: 384 ids from 409
+sites (1,828 Rust files, no string tables, 120 player settings), no collision, no bad id, 26
+dynamic sites. Provisional on: nothing; REFL-02 is `done`.
+
+Choices and why:
+- **The hash is the one already in use.** FNV-1a 64 is what `main` computed and what saves (the
+  narrative journal, settings locks) already store, so writing it down changes no saved or
+  cooked byte and needs no version bump or migration. The goldens were computed before any code
+  changed. At 64 bits the chance of any collision among 100,000 ids is about 3 in 10^10, and the
+  check catches the rest; a stronger or wider hash would buy nothing a rename does not, at the
+  cost of a key-format change. No seed is mixed in: a per-build seed would make keys differ
+  between builds, which is exactly what must not happen.
+- **A real colliding pair in the goldens.** `c.8d3411ac41b40c8c` and `c.521763bcf76ced5a` both
+  hash to `0x9c0894ac7e86d3f4`; found with a distinguished-point (parallel rho) search over ids
+  of the form `c.<16 hex>`, about 25 s on four cores. Tests of the set, the scan and the error
+  text use it, so the collision path is exercised with the real hash, not a test hook.
+- **The check is `xtask loc-keys`, run inside `check-deps`, not `xtask schema`.** The spec's
+  step 11 named `xtask schema`, which runs codegen; the key check needs no build and fits the
+  source checks `check-deps` already runs in `ci` (content, bench guards), so no CI pipeline
+  file changed. `xtask schema` is unchanged.
+- **The scan lives in `euc_knowledge`** (a tool crate that already reads the settings catalogue),
+  with the hash and `LocKeySet` in `euc_reflect`, so a game's own tools or cook can run the same
+  check over its tables and code (`--rust`, `--strings`, or the library), in one key space with
+  the engine's ids. No new crate edge.
+- **What is an id in code.** Only a literal passed straight to `LocKey::from_id(` or
+  `TextSource::key(`. Ids reached through a variable or `format!` are counted as dynamic sites,
+  not guessed at. The settings menu's `format!` ids now come from one set of builders in
+  `euc_reflect::settings` that the scan also uses, and `Page::title` names its seven ids
+  literally, so the settings ids, the bulk of the engine's, are all checked.
+- **An id grammar** (`a-z0-9_-` segments joined by `.`, at most 128 bytes) is checked for the
+  engine's ids; the hash does not depend on it, so a game table that breaks it still loads.
+
+Still open:
+- Ids the code reaches through variables (26 sites today: the session browser's match arms, UI
+  templates, a settings lock reason from an agent call) are checked only once a string table
+  names them. The engine ships no string table yet; when it does (UI's cooked `.mloc`, ui-runtime
+  item 17), the string-table processor should run `LocKeySet` over every table it cooks, so the
+  cook stops on a collision too.
+- The spec says a `LocKey` reflects as its id string in text formats; it is still a number in
+  RON and JSON (it has no `Reflect` impl), which is what saves hold. Changing that needs a
+  reverse table at save time and is not part of this package.
+- A literal that starts on the line after `from_id(` counts as dynamic.
+
+Person check:
+- The hash contract in `euc_reflect/src/loc.rs` (FNV-1a 64, offset basis `0xcbf29ce484222325`,
+  prime `0x100000001b3`, UTF-8 bytes as given, no seed): confirm it as the permanent key format.
+  No saved or cooked bytes changed.
+- The id grammar, and that `check-deps` now fails on a bad engine id.
+- The scan in `euc_knowledge` (an ai-tooling crate) rather than a crate of its own or `xtask`.
 
 ### REFL-07 `#[script_api]` and function reflection
 
