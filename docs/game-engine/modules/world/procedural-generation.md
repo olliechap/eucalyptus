@@ -124,6 +124,18 @@ stands further than the output's `drift_m` from where it was made, is reported w
 element as a suggestion and not applied. A lock keeps its element even when generation no longer
 makes it.
 
+Bake writers into terrain (PROC-21, review): a bake file's output may name a `TerrainTarget`
+(`Heights`, `Layer(id)`, `Foliage { templates }`), and `BakeResult::write_terrain` writes it from the
+bake's own files: a height field's samples into source tile heights and a mask, rounded onto 0 to 255,
+into one layer's weights, through terrain's `TerrainSourceWriter` (the interface request below, built
+in `euc_terrain_cook`), and placements into `FoliagePlacement`s, the rotation from `up` and `yaw`
+through `euc_terrain::foliage_rotation`. The bake lattice must land on terrain's (a whole number of
+bake samples per terrain sample; no resampling). The writer writes whole cells and replaces a tile's
+heights or a layer only when its record (`bake.terrain.ron`) says the bake wrote it and it is unchanged
+since, so hand sculpting and painting survive a re-bake and are reported. The crate edges run from
+`euc_procgen_bake` to `euc_terrain`, `euc_terrain_cook` and `euc_world`; terrain depends on no procgen
+crate.
+
 **Differs from the sketch below.** Parameters are `Params`, not a `ReflectValue`; the context carries
 a lattice `GridRect` (`region`) in place of `bounds: DAabb`, names the node being run (`rng()` takes
 no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `halo_samples` beside
@@ -131,16 +143,17 @@ no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `ha
 requested pins. Proc DDC keys name inputs by the keys of the nodes that made them, not by their
 content hashes, and entries are a small binary format rather than `euc_reflect` binary (PROC-04).
 Generated roads are `GenSpline`s in a `SplineSet`, not `SplineRoad` assets; the bake converts them
-(PROC-09, PROC-20). Baked outputs are procgen's own `.procset.ron` and `.procfield` files for now (terrain's
-formats are PROC-20 and PROC-21); the override file is `<bake>.procoverrides.ron` and patches
+(PROC-09, PROC-20). Baked outputs are procgen's own `.procset.ron` and `.procfield` files; an output can also be
+written into terrain's source tiles (heights, layer weights) and foliage placements (PROC-21), and
+roads into terrain's formats are PROC-20; the override file is `<bake>.procoverrides.ron` and patches
 record the place they were made; `Origin::Procedural` is still `{ graph, seed }`, with the rest
 of the provenance in the bake's manifest (PROC-22). `GlobalThenTiled` nodes are refused for now. An element's stable id is a hash of its
 node and the cell of the node's lattice it came from, not `(node, tile, local index)`. Hydraulic erosion is the grid (pipe)
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
-**Still to do.** The rest of the node library (GPU erosion, rivers as splines, streets), generated splines into terrain roads (PROC-20), the bake's
-terrain writers (PROC-21), bake provenance in the asset database (PROC-22), source inputs and
+**Still to do.** The rest of the node library (GPU erosion, rivers as splines, streets), generated splines into terrain roads (PROC-20), holes and
+resampled lattices in the terrain writers, bake provenance in the asset database (PROC-22), source inputs and
 field overrides (PROC-23), runtime generation and the agent surface: the rest of this module, as specified below.
 
 ## Purpose and scope

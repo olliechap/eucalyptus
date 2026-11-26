@@ -17,6 +17,12 @@
 //! reported ([`OverrideReport`]) with the nearest element as a suggestion, never applied to a
 //! guess.
 //!
+//! An output can also be written into terrain's source data (PROC-21): a height field into
+//! source tiles' heights, a mask into a layer's weights, placements into foliage placements
+//! ([`TerrainTarget`], [`BakeResult::write_terrain`]). Terrain's writer replaces only what the
+//! bake wrote before and nobody has changed since, so hand sculpting and painting survive a
+//! re-bake.
+//!
 //! Tools and the cook farm link this crate; a game never does.
 
 #![forbid(unsafe_code)]
@@ -27,6 +33,7 @@ mod manifest;
 mod overrides;
 mod sets;
 mod spec;
+mod terrain;
 
 pub use bake::{BakeResult, BakedFile, Baker, BAKE_STEP, BAKE_STEP_VERSION, MANIFEST_FILE};
 pub use error::BakeError;
@@ -38,4 +45,5 @@ pub use sets::{
     BakedElements, BakedField, BakedPlacement, BakedPoint, BakedSet, BakedSpline, BakedVertex,
     ElementId, FieldKind, FIELD_EXTENSION, SET_EXTENSION,
 };
-pub use spec::{BakeOutput, BakeSpec, DEFAULT_DRIFT_M};
+pub use spec::{BakeOutput, BakeSpec, TerrainTarget, DEFAULT_DRIFT_M};
+pub use terrain::{FoliageIssue, TerrainBake, TerrainWrite, TERRAIN_RECORD_FILE};

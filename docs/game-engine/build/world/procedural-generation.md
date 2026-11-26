@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes), `euc_procgen_bake` (tool side, the bake) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review), the bake with provenance and overrides (PROC-10, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review), the bake with provenance and overrides (PROC-10, review), bake writers into terrain (PROC-21, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1628,16 +1628,241 @@ networks, step 4 Output).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-10, TERR-08 | todo |
+| P4 | M | PROC-10, TERR-08 | review |
 
-**Scope.** Split from PROC-10. Bake outputs written as terrain's source assets instead of
-procgen's own formats: height fields into terrain source tiles through the source-tile write API
-the module spec asks terrain for (`TerrainSourceWriter`), biome masks into layer weights, and
-placements into `FoliagePlacement`s (a placement's `up` and `yaw` into a rotation through
-`det::soft`), chosen per output in the bake file. Needs the crate edge from `euc_procgen_bake`
-to `euc_terrain` in `engine/layers.ron` (protected; shared with PROC-20). Gate: a baked height
-field cooks through `euc_terrain_cook` to the same tile bytes as the same samples written by
-hand; foliage from a bake cooks with TERR-08's scatter.
+**Goal.** Split from PROC-10. A bake's outputs become terrain's source data, chosen per output
+in the bake file: a height field becomes the heights of terrain source tiles, a mask becomes one
+terrain layer's weights, and placements become `FoliagePlacement`s for TERR-08's scatter. The
+writes go through a source-tile write API of terrain's own (`TerrainSourceWriter`, the module
+spec's interface request), so terrain never depends on procgen. The result is the same bytes
+for the same inputs, and nothing a person made is lost: PROC-10's overrides are already applied
+to the baked sets, a writer replaces only parts of a tile that it wrote itself and that are
+unchanged since then, and a part a person has edited (or that some other tool wrote) is kept
+and reported. Gate: a baked height field cooks through `euc_terrain_cook` to the same tile bytes
+as the same samples written into source tiles by hand, and placements from a bake cook with
+TERR-08's scatter.
+
+**Read first.** Module spec: "Pipeline from intent to streamed content", "Overrides and stable
+IDs", "Data formats and schemas" (baked outputs), Integration points (terrain-foliage) and the
+interface request for `TerrainSourceWriter`; module rules 1 and 3. PROC-10 above (the bake file,
+`BakeResult`, `.procfield` and `.procset.ron`). Terrain module spec: "Data formats and schemas"
+(source tiles), invariant 4 (float sources, quantised only at cook), the procedural-generation
+row of Integration points. Terrain build spec: TERR-08 (`FoliagePlacement`, the cook's
+`yaw_and_tilt`, "procgen writes terrain's inputs"), TERR-20 (`SourceMeta.procgen_source`, the
+files), TERR-23 (`source_tile_hash`). `euc_terrain_cook/src/lib.rs` (`SourceSet`, `SourceTile`,
+`SourceLayer`, `check_source`, the fine lattice and shared edges); `euc_procgen` `domain.rs`
+(the lattice: sample `(x, z)` is world `(x · res, z · res)`); `euc_world` `CellId::bounds` and
+`GridDesc`.
+
+**Where each half lives.** Terrain owns its source format, so the writing is terrain's:
+`TerrainSourceWriter` in `euc_terrain_cook` (beside `SourceSet` and the source files; the
+module spec names `euc_terrain`, but the source tile types live in the cook crate) takes values
+on terrain's own sample lattice and knows nothing of graphs or bakes. Turning a placement's `up`
+and `yaw` into a rotation is terrain's too: the cook's `yaw_and_tilt` moves to `euc_terrain` as
+`foliage_rotation`, unchanged, so a bake and the cook lean an instance the same way. The bake
+crate owns the mapping from its lattice to terrain's, the per-output choice in the bake file,
+and the conversion of each baked value; it gains edges to `euc_terrain`, `euc_terrain_cook` and
+`euc_world`, all L3 peers (protected: a person approves). Terrain gains no edge.
+
+**Change.**
+- `euc_terrain`: `src/foliage_type.rs` (`foliage_rotation`, moved from the cook), `lib.rs`
+  export.
+- `euc_terrain_cook`: `src/source_writer.rs` (new: `SourceSamples`, `TerrainSourceWriter`,
+  `SourceWriteRecord`, the report), `src/foliage.rs` (calls `foliage_rotation`), `lib.rs`
+  exports, `tests/source_writer.rs` (new).
+- `euc_procgen_bake`: `src/spec.rs` (`BakeOutput::terrain`, `TerrainTarget`, checks),
+  `src/terrain.rs` (new: `TerrainWrite`, `TerrainBake`, `BakeResult::write_terrain`),
+  `src/bake.rs` (a target must fit its pin's type), `Cargo.toml` (the three edges),
+  `tests/terrain.rs` (new, the gate).
+- `engine/layers.ron` (protected): the peer edges `("euc_procgen_bake", "euc_terrain")`,
+  `("euc_procgen_bake", "euc_terrain_cook")`, `("euc_procgen_bake", "euc_world")`.
+- Both module specs (Implementation status, Crate(s) or Integration points naming the edge);
+  `progress.md`.
+
+**API.**
+
+```rust
+// euc_terrain
+/// A turn of `yaw` about up, then a lean from up towards the unit `up` by `align` (0 to 1);
+/// basic operations and det::soft only (TERR-08's yaw_and_tilt, moved).
+pub fn foliage_rotation(yaw: f64, up: [f64; 3], align: f64) -> Quat;
+
+// euc_terrain_cook::source_writer
+/// Values on the source lattice of tiles of one resolution: sample (gx, gz) is the world
+/// ground point (gx · s − half, gz · s − half), s = leaf_size_m / (resolution − 1), so cell
+/// (cx, cy)'s samples are gx in cx·(n−1) ..= cx·(n−1) + n−1 (shared edges included).
+pub struct SourceSamples<T> { pub resolution: u16, pub x: i64, pub z: i64, pub w: u32, pub h: u32, pub values: Vec<T> }
+pub enum SourcePart { Heights, Layer(TerrainLayerId) }
+pub struct WrittenCell { pub cell: CellId, pub heights: Option<String>, pub layers: Vec<(TerrainLayerId, String)> } // BLAKE3 of each plane written, 64 hex
+pub struct SourceWriteRecord { pub version: u32, pub source: String, pub cells: Vec<WrittenCell> } // RON
+pub enum KeptBecause { Edited, NotWritten, Resolution, NoTile, TooManyLayers }
+pub struct KeptPart { pub cell: CellId, pub part: SourcePart, pub because: KeptBecause }
+pub struct SourceWriteReport { pub written: Vec<CellId>, pub unchanged: Vec<CellId>, pub kept: Vec<KeptPart>, pub partly_covered: Vec<CellId> }
+pub struct SourceWrite { pub sources: SourceSet, pub meta: BTreeMap<CellId, SourceMeta>, pub record: SourceWriteRecord, pub report: SourceWriteReport }
+pub struct TerrainSourceWriter { /* grid, resolution, source name, heights, layers */ }
+impl TerrainSourceWriter {
+    pub fn new(grid: GridDesc, resolution: u16, source: &str) -> Result<Self, TerrainCookError>;
+    pub fn heights(self, samples: SourceSamples<f32>) -> Result<Self, TerrainCookError>;
+    pub fn layer(self, id: TerrainLayerId, samples: SourceSamples<u8>) -> Result<Self, TerrainCookError>;
+    pub fn covered_cells(&self) -> Vec<CellId>;
+    pub fn write(&self, sources: &SourceSet, meta: &BTreeMap<CellId, SourceMeta>,
+                 previous: Option<&SourceWriteRecord>) -> Result<SourceWrite, TerrainCookError>;
+}
+impl SourceWriteRecord { pub fn empty(source: &str) -> Self; pub fn to_ron(&self) -> String; pub fn from_ron(&str) -> Result<Self, TerrainCookError>; }
+
+// euc_procgen_bake::spec
+pub struct BakeOutput { /* PROC-10's fields */ pub terrain: Option<TerrainTarget> } // left out when None
+pub enum TerrainTarget {
+    Heights,                                            // a height field into tile heights
+    Layer(u16),                                         // a mask into one layer's weights
+    Foliage { templates: Vec<(String, String)> },       // template → foliage type name; unlisted = same name
+}
+
+// euc_procgen_bake::terrain
+pub const TERRAIN_RECORD_FILE: &str = "bake.terrain.ron";
+pub struct TerrainWrite<'a> {
+    pub grid: GridDesc, pub tile_resolution: u16,
+    pub sources: &'a SourceSet, pub meta: &'a BTreeMap<CellId, SourceMeta>,
+    pub foliage_types: &'a [FoliageType],
+    pub previous: Option<&'a SourceWriteRecord>,
+}
+pub enum FoliageIssue { UnknownTemplate { element: ElementId, template: String }, Scale { element: ElementId, scale: f32 } }
+pub struct TerrainBake { pub sources: SourceSet, pub meta: BTreeMap<CellId, SourceMeta>,
+    pub record: SourceWriteRecord, pub foliage: Vec<FoliagePlacement>,
+    pub report: SourceWriteReport, pub foliage_issues: Vec<FoliageIssue> }
+impl BakeResult { pub fn write_terrain(&self, spec: &BakeSpec, write: &TerrainWrite<'_>) -> Result<TerrainBake, BakeError>; }
+```
+
+**Steps.**
+1. **The bake file.** A `BakeOutput` may name a `TerrainTarget`; left out, the bake file's text
+   is what PROC-10 wrote, so existing bakes keep their step key. `check` refuses two `Heights`
+   outputs, two outputs on one layer and the unused layer id; `bakeable` refuses `Heights` on a
+   pin that is not a height field, `Layer` on one that is not a mask, `Foliage` on one that is
+   not placements.
+2. **The lattices.** Terrain's sample spacing `s` must be a whole multiple `m` of the bake's
+   resolution and the world's half extent a whole number of bake samples; then terrain sample
+   `gx` is bake sample `gx · m − half / res`, exactly, and every m-th bake sample is taken. A
+   bake whose lattice does not land on terrain's is refused with the two spacings named; no
+   resampling, so no interpolation choice changes a height.
+3. **The writer.** `TerrainSourceWriter` takes heights and layer weights on its lattice and
+   writes whole cells only: a cell whose `n × n` samples are not all covered is reported
+   `partly_covered` and left alone. Per covered cell, heights first, then layers in id order:
+   - no tile: heights make a new tile (no layers, no holes); a layer with no tile and no heights
+     is `NoTile`;
+   - a tile of another resolution: `Resolution`;
+   - a part the writer wrote last time (`previous` holds its hash) and that still hashes the
+     same is replaced; one that hashes otherwise is `Edited` and kept; a part the record does
+     not name is `NotWritten` and kept, except a layer the tile does not have, which is added
+     (nothing is lost);
+   - a layer whose new weights are all zero is removed from the tile, or not added, so a biome
+     absent from a cell takes none of its eight layer slots; adding a ninth layer with weight is
+     `TooManyLayers`;
+   - a cell whose heights the writer wrote gets `procgen_source = Some(source)` in its meta; its
+     stroke hash is kept.
+   The new record names every part written (its hash after the write), so the next write knows
+   them; a written value equal to the old one is `unchanged`, not `written`. Only `BTreeMap`s and
+   sorted lists: the bytes are a function of the inputs.
+4. **The bake side.** `BakeResult::write_terrain` reads its own baked files (so a cache hit
+   writes too): a `Heights` field's samples as they are, a `Layer` mask's as
+   `round(clamp(v, 0, 1) · 255)` (`NaN` is 0), into one writer named after the bake; placements
+   into `FoliagePlacement`s in their set's canonical order, the type found by name (the
+   output's `templates` first, then the template's own name), the rotation
+   `foliage_rotation(yaw, up, 1.0)`, the position as it is. A template with no type, or a scale
+   outside 1/16 to 16, is a `FoliageIssue` and left out; PROC-10's overrides are already in the
+   set, so a moved, deleted, replaced or locked placement comes through as the person left it.
+   The caller adds the result to its hand placements (`FoliageScatter::with_placements`) and
+   keeps the record as `bake.terrain.ron` beside the manifest.
+
+**Tests.** `euc_terrain_cook/tests/source_writer.rs`:
+`written_heights_cook_to_the_same_bytes_as_tiles_made_by_hand`,
+`a_writer_replaces_only_what_it_wrote_and_keeps_hand_edits` (a sculpted tile's heights and a
+painted layer survive a second write; untouched cells are replaced),
+`parts_the_record_does_not_name_are_kept_but_new_layers_are_added`,
+`partly_covered_cells_and_other_resolutions_are_left_alone`,
+`zero_layers_take_no_slot_and_a_ninth_layer_is_refused`,
+`a_write_is_the_same_bytes_twice_and_a_second_write_is_unchanged`,
+`the_record_round_trips_and_bad_records_and_samples_are_refused`;
+`euc_terrain`: the moved `yaw_and_tilt` test as `foliage_rotation_is_unit_and_leans_to_up`.
+`euc_procgen_bake/tests/terrain.rs` (the gate): `a_baked_height_field_cooks_like_the_same_samples_by_hand`,
+`a_baked_mask_writes_one_layer_and_keeps_the_others`,
+`baked_placements_cook_with_the_terrain_scatter` (with an override moved and one deleted;
+upright and leaning placements; a TERR-08 scatter with the baked placements cooks and holds
+them), `a_rebake_after_a_seed_change_keeps_a_sculpted_cell`,
+`a_lattice_that_misses_terrain_s_is_refused`, `targets_that_do_not_fit_their_pin_are_refused`,
+`the_terrain_write_is_the_same_bytes_for_any_worker_count`. `spec.rs` unit tests: a target round
+trips; a bake file without targets has PROC-10's text.
+
+**Settings.** None. The tile resolution is the caller's (as the cook's `SourceSet` takes it);
+the layer and template mapping is per output in the bake file.
+
+**Done when.** `cargo test -p euc_terrain -p euc_terrain_cook -p euc_procgen_bake`,
+`cargo run -p xtask -- check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** Terrain gains no dependency on procgen; the writer never replaces a part it did not
+write or that changed since it did; the cook's foliage bytes are unchanged by the move of
+`yaw_and_tilt` (`forest_dense` and the TERR-08 tests hold); the writes use no clock, hashed
+container or platform transcendental.
+
+**Built (review).** As above. In `euc_procgen_bake` (`src/terrain.rs`, `spec.rs`, `bake.rs`,
+`tests/terrain.rs`), `euc_terrain_cook` (`src/source_writer.rs`, `tests/source_writer.rs`) and
+`euc_terrain` (`foliage_rotation`). The TERR-08 cook tests, `forest_dense` included, are unchanged,
+so the move of `yaw_and_tilt` changed no cooked byte. Provisional on: PROC-10 (review), whose
+`BakeResult` and files this writes from, and TERR-08 and TERR-20 (review), whose
+`FoliagePlacement`, `SourceTile` and `SourceMeta` it writes. Choices made here, for a person to
+confirm:
+- **The writer is terrain's, in `euc_terrain_cook`.** The module spec's interface request names
+  `euc_terrain`, but `SourceSet`, `SourceTile` and the source files live in the cook crate, and
+  the writer is cook-time only. It takes values on terrain's own lattice and knows nothing of
+  graphs, so any generator or importer can use it; terrain gains no dependency.
+- **Ownership by hash, kept in a record, not in `meta.ron`.** A part (a tile's heights, or one
+  layer's weights) is replaced only when the writer's `SourceWriteRecord` names it and it still
+  hashes as the writer left it. A sculpt or repaint since is `Edited` and kept (and stays kept on
+  later writes: the record keeps the old hash); a part the record does not name is `NotWritten`
+  and kept, except a layer the tile lacks, which is added. Per part, not per tile, so painting a
+  layer by hand does not stop the bake updating the heights. The record is a file of the bake's
+  (`bake.terrain.ron`, by hand-written RON like `meta.ron`), so TERR-20's format is unchanged; a
+  lost record makes the writer keep everything (it never guesses). Deleting a cell's tile hands
+  the cell back to the writer; taking a generated layer out of a tile counts as an edit.
+- **Whole cells, exact lattices.** A cell is written only when every one of its samples is
+  given (`partly_covered` otherwise; a cell touched only on its shared edge is not reported), and
+  the bake's lattice must land on terrain's: terrain's spacing a whole number of bake samples
+  and the world's edge on the bake lattice. No resampling, so no interpolation rule changes a
+  height; a 1 m bake writes 129² tiles of 128 m cells, a 0.25 m bake hero tiles. A bake region
+  must reach one sample past a cell's far edge to cover it.
+- **Layers.** A mask's 0 to 1 is `round(clamp(v) · 255)`, `NaN` 0. An all-zero layer is not
+  added, and the writer takes its own layer out when it goes to zero, so a biome absent from a
+  cell takes none of its eight slots; a ninth weighted layer is `TooManyLayers`. A cell whose
+  heights the writer wrote gets its name as `procgen_source`; its stroke hash is kept.
+- **Foliage is a list, not a file.** Terrain has no foliage placement file yet (types and rules
+  are plain data, TERR-08), so `write_terrain` returns `FoliagePlacement`s for the caller to
+  add to its hand placements. A placement's template names the type through the output's
+  `templates`, else by its own name; no type, or a scale outside what `MTFL` stores, is a
+  `FoliageIssue`. Hand edits to generated trees are PROC-10's overrides, already in the set; the
+  writer never thins baked placements against hand ones (TERR-08 keeps placements as given).
+- **Outside the cook step.** The terrain write depends on the world's current sources and the
+  record, which are not the bake's inputs, so it runs after the step, from the bake's own files
+  (a cache hit writes too). It is a pure function of its inputs (`BTreeMap`s and sorted lists).
+  A bake file without targets has PROC-10's text, so existing bakes keep their step key and no
+  version moved.
+- **The `.procfield` stays.** The bake still makes the field file the writer reads; whether a
+  project keeps it in version control beside the source tiles is the caller's (PROC-22).
+
+Still open:
+- Holes are not written (no hole output in the node library yet), nor road splines (PROC-20).
+- A bake at a lattice that does not land on terrain's (2 m into 1 m tiles) is refused rather
+  than resampled.
+- A foliage placement file of terrain's own, and the bake writing it, once terrain's foliage
+  inputs are assets.
+- The studio's side: showing `Edited` and `NotWritten` parts and offering to hand a cell back.
+
+Person check:
+- `engine/layers.ron` (protected): the peer edges `("euc_procgen_bake", "euc_terrain")`,
+  `("euc_procgen_bake", "euc_terrain_cook")` and `("euc_procgen_bake", "euc_world")`.
+- The ownership rule (per part, by hash, kept on edit, adding absent layers) and the record file
+  `bake.terrain.ron` (`SOURCE_WRITE_RECORD_VERSION = 1`), a new format.
+- `TerrainSourceWriter` in `euc_terrain_cook`, not `euc_terrain` as the interface request says.
+- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+  connect, so the task board was not updated.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Data formats:
 baked outputs; Integration points: terrain-foliage).
