@@ -51,10 +51,11 @@
   `euc.lighting.capture_bake` (`MRCP`), placed through `LightingHandle`, kept resident in a
   cube-array slot pool, blended per view and parallax-corrected in the resolve, SSR's fallback
   and the forward contract (LGT-17, review); stored and kept resident as BC6H by default,
-  encoded by the texture cook's encoder, an eighth of the GPU memory (LGT-25, review).
+  encoded by the texture cook's encoder, an eighth of the GPU memory (LGT-25, review); read at
+  a roughness corrected for the distance to the box wall (LGT-28, review).
 - **Missing:** VSM and RT shadows, SDF and HWRT GI, ReSTIR,
   the path-traced reference, run-time and clustered reflection captures (LGT-24, LGT-26), captures from
-  cooked cells (LGT-27), the captures' roughness correction (LGT-28) and traced reflections, IES and tube lights, night-city
+  cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
@@ -1264,18 +1265,157 @@ fallback").
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-17 | todo |
+| P4 | S | LGT-17 | review |
 
-**Scope (outline).** A capture is prefiltered for a lobe seen from its position; a rough lobe
-read for a point near the box wall subtends a wider cone of that wall from the capture than
-from the point (or a narrower one when the point is farther away). Scale the mip by the ratio
-of the distance from the point to where the ray leaves the box to the distance from the
-capture to it (the usual distance-based correction, clamped), in `CAPTURE_WGSL` and its CPU
+**Scope (outline, as filed).** A capture is prefiltered for a lobe seen from its position; a
+rough lobe read for a point near the box wall subtends a wider cone of that wall from the
+capture than from the point (or a narrower one when the point is farther away). Scale the mip by
+the ratio of the distance from the point to where the ray leaves the box to the distance from
+the capture to it (the usual distance-based correction, clamped), in `CAPTURE_WGSL` and its CPU
 twin. A WGSL change: the materials whose modules include `FORWARD_LIGHT_WGSL` get new hashes,
 listed in the PR; LGT-17's goldens are measured again. Filed by LGT-25 (the outline's third
 part).
 
+**Goal.** A rough surface reading a reflection capture gets a lobe as wide, on the box wall it
+reflects, as its own lobe would be there: the roughness a capture is read at is corrected by the
+ratio of the point's distance to the wall to the capture's, in the resolve, SSR's fallback and
+the forward contract, with the CPU twin term for term; a live toggle turns it off. Mirrors and
+points as far from the wall as the capture are unchanged.
+
+**Read first.** Module spec: "Reflections", invariant 1. LGT-17's work package and Built
+paragraph (the blend, the lookup, the twin and the goldens), LGT-25's (BC6H). Code:
+`euc_renderer/src/captures.rs` (`GpuCapture::lookup_dir`, `CaptureBlock::specular`, the twin),
+`euc_renderer/src/shaders.rs` (`CAPTURE_WGSL`, `fwd_specular_radiance`),
+`euc_lighting/src/shaders.rs` (`ambient_specular`), `euc_lighting/src/captures.rs`
+(`Prefilter`: mip `m` is GGX for roughness `m / (mips − 1)`, `α = roughness²`;
+`capture_specular`), `src/feature.rs` (`view_captures`), `tests/captures.rs`.
+
+**Change.**
+- `euc_renderer`: `src/captures.rs`: `CaptureBlock::roughness_correction` (a flag, packed in
+  `counts.y`, a word LGT-17 left 0, so the block stays 1,552 bytes); `GpuCapture::lookup`
+  (the direction and the corrected mip in one); `capture_roughness` (the correction alone);
+  `CaptureBlock::specular` uses them. `src/shaders.rs`: `CAPTURE_WGSL` gains `refl_capture_hit`
+  (where the ray leaves the box, and how far along it), `refl_capture_lod`, and the flag
+  `REFL_ROUGHNESS_CORRECTION`; `refl_capture_dir` is written on `refl_capture_hit` with the same
+  terms; `fwd_specular_radiance` reads the mip from `refl_capture_lod`.
+- `euc_lighting`: `src/shaders.rs`: `ambient_specular` reads the mip from `refl_capture_lod`.
+  `src/settings.rs`: `r.gi.capture_roughness_correction`. `src/feature.rs`: the view's block
+  carries the setting. `src/captures.rs`: `capture_specular` takes the flag.
+- No binding, layout or block size change. **WGSL text changes**: `CAPTURE_WGSL` and so
+  `FORWARD_LIGHT_WGSL`, so every pipeline whose module includes them gets a new shader (PSO
+  cache keys change) and every material module that includes `FORWARD_LIGHT_WGSL` (the
+  translucent and lit particle domains) gets a new hash; listed in the PR.
+
+**API.**
+
+```rust
+// euc_renderer::captures
+pub struct CaptureBlock { pub captures: Vec<GpuCapture>, pub roughness_correction: bool }
+impl GpuCapture {
+    /// The direction to read the capture in and the mip to read it at.
+    pub fn lookup(&self, p: Vec3, d: Vec3, roughness: f32, correct: bool) -> (Vec3, f32);
+}
+/// `roughness` read from a capture `from_capture` metres from where the ray leaves its box,
+/// for a point `from_point` metres from it: `roughness × √(from_point / from_capture)`,
+/// clamped to 1.
+pub fn capture_roughness(roughness: f32, from_point: f32, from_capture: f32) -> f32;
+// euc_lighting::captures
+pub fn capture_specular(captures: &[&ReflectionCapture], p: WorldPos, d: Vec3,
+    roughness: f32, fallback: [f32; 3], roughness_correction: bool) -> [f32; 3];
+```
+
+**Steps.**
+1. The correction. The prefilter's lobe at mip `m` is GGX of `α = r²`, `r = m / (mips − 1)`;
+   a narrow GGX lobe's width is proportional to `α`. The footprint of the point's lobe on the
+   wall is `α · t` wide, `t` the distance from the point to where the ray leaves the box; seen
+   from the capture, `‖x − c‖` away, it is a lobe of `α · t / ‖x − c‖`. So the capture is read at
+   `r' = min(r · √(t / ‖x − c‖), 1)`, `‖x − c‖` floored at 1 mm. `r = 0` stays 0 (a mirror
+   reads mip 0 exactly); a point as far from the wall as the capture reads `r`.
+2. WGSL and twin. `refl_capture_hit` returns `x − c` and `t`; `refl_capture_dir` is
+   `x − c` (or `d` where it vanishes) as before; `refl_capture_lod` is `r · max_lod` when the
+   flag is off (LGT-17's term exactly) and `r' · max_lod` when on. The Rust twin follows term
+   for term.
+3. Setting. `r.gi.capture_roughness_correction` (toggle, on; live) sets the block's flag.
+
+**Tests.**
+- `euc_renderer` unit: `roughness_correction_follows_the_distance_ratio` (the ratio at a
+  quarter, one and four; clamped to 1; mirrors unchanged); `correction_off_is_lgt17s_lookup`
+  (the flag off gives LGT-17's mip and direction); `block_packs_the_correction_flag`.
+- `euc_lighting` GPU (`tests/captures.rs`): `captures_match_the_cpu_twin` and
+  `bc6h_captures_match_the_cpu_twin` with the correction on (the twin's tolerances unchanged)
+  and `captures_match_the_cpu_twin_uncorrected` with it off; the golden
+  `ssr_falls_back_to_the_capture_offscreen` measured again (bound 0.093 kept); a new golden
+  `rough_floor_reads_the_capture_corrected`: LGT-17's off-screen scene with a rough floor and
+  the capture seen from near panel B, against the path-traced reference of that scene, FLIP
+  with the correction on and off over the image and over the reflected panel's region (the
+  correction no worse over the image and better over the region, by measured amounts stated);
+  `translucent_surfaces_read_captures` (forward and resolve agree with the correction on).
+- `euc_lighting` unit: settings parse and toggle the key.
+
+**Settings.** Live: `r.gi.capture_roughness_correction` (toggle, on; scope Game, cost Gpu,
+phase 4).
+
+**Done when.** `cargo test -p euc_renderer -p euc_lighting -p euc_lighting_bake -p
+euc_materials -p euc_vfx -p euc_env_render` and `cargo run -p xtask -- ci` pass.
+
+**Review.** The WGSL change (shader and material hashes above) is listed in the PR. The bake is
+unchanged (no bake bytes change; the correction is applied at read). With the setting off the
+lookup is LGT-17's term for term.
+
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections").
+
+**Built (review).** As above, with these results and choices:
+- **The correction scales GGX's α, not the roughness.** The capture's mips are GGX lobes of
+  `α = r²` (`Prefilter`), and a narrow lobe's width is about `α`, so the lobe the capture
+  must be read at is `α · t / ‖x − c‖` and the roughness `r · √(t / ‖x − c‖)`. Scaling `r`
+  linearly (a common shortcut) would over-correct; the measured golden is the check. Clamped
+  to 1 (the roughest mip) and with `‖x − c‖` at least 1 mm, so a capture on its own wall reads
+  its roughest mip there. No lower clamp: a point on the wall it reflects reads mip 0, which is
+  right for the box's wall and limited by the capture's texels.
+- **A toggle, not always on.** `r.gi.capture_roughness_correction` (on, every tier; scope Game,
+  cost Gpu) lets a game or a person compare, and goes in a word of the block LGT-17 left 0
+  (`counts.y`), so no binding, layout or block size changes; the cost is one more box exit and
+  a square root per capture read. Off, `refl_capture_lod` is LGT-17's `roughness × max_lod`
+  and the direction is the same terms, so the image is LGT-17's.
+- **One exit, both uses.** `refl_capture_hit` returns where the ray leaves the box and how far
+  along it, and both `refl_capture_dir` and `refl_capture_lod` are written on it; the twin
+  (`GpuCapture::hit`, `lookup`, `capture_roughness`) follows term for term.
+- **PSO and material hash changes (listed loudly).** `CAPTURE_WGSL` changes text, so
+  `FORWARD_LIGHT_WGSL` does: every pipeline whose module includes either compiles a new module
+  (the resolve, SSGI's and SSR's passes, translucency's default pipelines, materials'
+  translucent and particle modules, VFX's lit particles, the environment's fog light pass, and
+  anything built on the forward contract), and every material in the translucent and lit
+  particle domains gets a new shader hash. No layout, binding, or block size change.
+  `capture_specular` gains a `roughness_correction` argument and `CaptureBlock` a
+  `roughness_correction` field (API changes inside the engine).
+- **Results (lavapipe).** Twin, painted capture on a 0.35-rough floor (14,080 pixels): with the
+  correction mean 0.14% and worst 4.1% (bound 6% kept), off 0.12% and 3.8% (LGT-17's), BC6H
+  0.24% and 7.1% (LGT-25's bound 9% kept). LGT-17's golden
+  (`ssr_falls_back_to_the_capture_offscreen`, a 0.05-rough floor) measures the same: FLIP
+  0.0715, ROI 0.1052, bound 0.093 kept. New golden `rough_floor_reads_the_capture_corrected`:
+  LGT-17's off-screen scene with a 0.3-rough metal floor, panel B narrowed to a 0.5 m strip and
+  the capture (BC6H) seen from 3.5 m up, through the probes path, against the path-traced
+  reference of that scene: full FLIP 0.1114 against 0.1393 uncorrected, over the strip's
+  reflection and its blur (776 pixels) 0.0841 against 0.3522, the region's luminance error
+  15.9% against 62.6%; noise floor 0.0451; bounds 0.145 and 0.110 by POST-03's rule.
+- **Bake unchanged.** The correction is applied at read; no bake, format or cook-step version
+  changes, and the bake bytes are LGT-25's.
+
+Provisional on: LGT-17 (review) and LGT-25 (review), whose lookup, slots, twin and goldens this
+builds on.
+
+Still open:
+- The correction assumes the reflected surface lies on the capture's box; a room whose walls
+  are far from its box (or objects inside it) gets the ratio of the proxy's distances, as the
+  parallax lookup does.
+- The ratio uses the mirror direction's exit; a wide lobe spans exits at other distances (a
+  corner), which one ratio does not follow.
+- Person check: the PSO and material hash changes above, with the renderer owner.
+- Person check: the new golden's bounds (0.145 full, 0.110 over the reflection) and the twin's
+  measurements, on lavapipe only; a run on real GPU hardware.
+- Person check: `r.gi.capture_roughness_correction` on at every tier (its cost is one box exit
+  and a square root per capture read).
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### LGT-18 Disc lights near their own plane
 

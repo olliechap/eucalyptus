@@ -541,8 +541,9 @@ fn probe_specular(p: vec3<f32>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
 }
 
 // Reflected radiance along unit `d` from `p` for a GGX lobe of `roughness`: the view's
-// reflection captures in order (LGT-17), each adding its share of what the ones before it
-// left, then what remains from `probe_specular`. Without captures it is `probe_specular`.
+// reflection captures in order (LGT-17), each read at the mip `refl_capture_lod` gives
+// (LGT-28) and adding its share of what the ones before it left, then what remains from
+// `probe_specular`. Without captures it is `probe_specular`.
 // The renderer's `CaptureBlock::specular` is the CPU twin of the blend.
 fn ambient_specular(p: vec3<f32>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
     if ((lighting.counts.w & FLAG_CAPTURES) == 0u) {
@@ -558,7 +559,7 @@ fn ambient_specular(p: vec3<f32>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
         let c = lighting_captures.captures[i];
         let w = refl_capture_weight(c, p);
         if (w > 0.0) {
-            let lod = clamp(roughness, 0.0, 1.0) * c.position.w;
+            let lod = refl_capture_lod(c, p, d, roughness, lighting_captures.counts.y);
             let s = capture_at(refl_capture_dir(c, p, d), c.slot.x, lod);
             let share = (1.0 - acc) * w;
             color = color + s * share;

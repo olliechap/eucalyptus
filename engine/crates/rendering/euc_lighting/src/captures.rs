@@ -795,13 +795,16 @@ impl ReflectionCapture {
 
 /// The reflected radiance along unit `d` from `p` on a surface of `roughness`, as shading
 /// blends `captures` (in their order) over `fallback` (the probes' or the sky's radiance along
-/// `d`): the CPU twin of the resolve's and the forward contract's capture blend.
+/// `d`), with or without the `roughness_correction` for the distance to each box wall
+/// (LGT-28, `r.gi.capture_roughness_correction`): the CPU twin of the resolve's and the
+/// forward contract's capture blend.
 pub fn capture_specular(
     captures: &[&ReflectionCapture],
     p: WorldPos,
     d: Vec3,
     roughness: f32,
     fallback: [f32; 3],
+    roughness_correction: bool,
 ) -> [f32; 3] {
     let block = CaptureBlock {
         captures: captures
@@ -809,6 +812,7 @@ pub fn capture_specular(
             .enumerate()
             .map(|(i, c)| c.desc.gpu(p, i as u32))
             .collect(),
+        roughness_correction,
     };
     block.specular(Vec3::ZERO, d, roughness, fallback, |g, dir, lod| {
         captures[g.slot as usize].sample(dir, lod)
@@ -1210,14 +1214,14 @@ mod tests {
         let fallback = [0.5; 3];
         // Half the margin in from the +x face: weight smoothstep(0.5) = 0.5.
         let p = WorldPos::ORIGIN.offset(Vec3::new(1.75, 0.0, 0.0));
-        let out = capture_specular(&[&lit], p, Vec3::Y, 0.3, fallback);
+        let out = capture_specular(&[&lit], p, Vec3::Y, 0.3, fallback, true);
         for c in out {
             assert!((c - 1.25).abs() < 1e-5, "{out:?}");
         }
         // Outside: the fallback exactly.
         let outside = WorldPos::ORIGIN.offset(Vec3::new(5.0, 0.0, 0.0));
         assert_eq!(
-            capture_specular(&[&lit], outside, Vec3::Y, 0.3, fallback),
+            capture_specular(&[&lit], outside, Vec3::Y, 0.3, fallback, true),
             fallback
         );
     }

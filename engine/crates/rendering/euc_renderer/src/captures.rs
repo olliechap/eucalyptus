@@ -64,10 +64,10 @@ impl GpuCapture {
         t * t * (3.0 - 2.0 * t)
     }
 
-    /// The direction to read the capture in for a ray from `p` along unit `d`: from the
-    /// capture's position to where the ray leaves its box. `d` itself where the ray leaves at
-    /// the position. `refl_capture_dir` in `CAPTURE_WGSL`, term for term.
-    pub fn lookup_dir(&self, p: Vec3, d: Vec3) -> Vec3 {
+    /// Where the ray from `p` along unit `d` leaves the box, relative to the capture's
+    /// position, and how far along the ray that is (0 for a point outside the box).
+    /// `refl_capture_hit` in `CAPTURE_WGSL`, term for term.
+    fn hit(&self, p: Vec3, d: Vec3) -> (Vec3, f32) {
         let l = self.local(p);
         let dl = Vec3::new(
             d.dot(self.axes[0]),
@@ -86,12 +86,57 @@ impl GpuCapture {
             .min(exit(l.y, dl.y, h.y))
             .min(exit(l.z, dl.z, h.z))
             .max(0.0);
-        let out = p + d * t - self.position;
+        (p + d * t - self.position, t)
+    }
+
+    /// The direction to read the capture in for a ray from `p` along unit `d`: from the
+    /// capture's position to where the ray leaves its box. `d` itself where the ray leaves at
+    /// the position. `refl_capture_dir` in `CAPTURE_WGSL`, term for term.
+    pub fn lookup_dir(&self, p: Vec3, d: Vec3) -> Vec3 {
+        let (out, _) = self.hit(p, d);
         if out.dot(out) < PARALLEL * PARALLEL {
             return d;
         }
         out
     }
+
+    /// The direction to read the capture in for a ray from `p` along unit `d` on a surface of
+    /// `roughness`, and the mip to read it at: `roughness × max_lod`, or with `correct` the
+    /// roughness [`capture_roughness`] gives for the point's and the capture's distances to
+    /// where the ray leaves the box (LGT-28). `refl_capture_dir` and `refl_capture_lod` in
+    /// `CAPTURE_WGSL`, term for term.
+    pub fn lookup(&self, p: Vec3, d: Vec3, roughness: f32, correct: bool) -> (Vec3, f32) {
+        let (out, t) = self.hit(p, d);
+        let r = roughness.clamp(0.0, 1.0);
+        let lod = if correct && r > 0.0 {
+            capture_roughness(r, t, out.length()) * self.max_lod
+        } else {
+            r * self.max_lod
+        };
+        let dir = if out.dot(out) < PARALLEL * PARALLEL {
+            d
+        } else {
+            out
+        };
+        (dir, lod)
+    }
+}
+
+/// The nearest a capture is taken to be to the wall it reads, in metres.
+const MIN_CAPTURE_DISTANCE: f32 = 1e-3;
+
+/// The roughness to read a capture at for a surface of `roughness` (0 to 1) whose reflected
+/// ray leaves the capture's box `from_point` metres from the point, `from_capture` metres from
+/// the capture's position (LGT-28). The capture's mip for roughness `r` is a GGX lobe of
+/// `α = r²` seen from its position; a narrow GGX lobe is about `α` wide, so the point's lobe
+/// covers `α · from_point` of the wall, which the capture sees as a lobe of
+/// `α · from_point / from_capture`: the roughness is `r · √(from_point / from_capture)`,
+/// clamped to 1, with `from_capture` at least 1 mm. A mirror stays a mirror, and a point as far
+/// from the wall as the capture reads `roughness`. `refl_capture_lod` in `CAPTURE_WGSL`, term
+/// for term.
+pub fn capture_roughness(roughness: f32, from_point: f32, from_capture: f32) -> f32 {
+    let ratio = from_point.max(0.0) / from_capture.max(MIN_CAPTURE_DISTANCE);
+    (roughness * ratio.sqrt()).min(1.0)
 }
 
 /// A view's captures, in the order shading blends them (each adds its share of what the ones
@@ -99,7 +144,14 @@ impl GpuCapture {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CaptureBlock {
     pub captures: Vec<GpuCapture>,
+    /// Read each capture at the roughness [`capture_roughness`] corrects for the distance to
+    /// the box wall (LGT-28, `r.gi.capture_roughness_correction`); packed in `counts.y`.
+    pub roughness_correction: bool,
 }
+
+/// `counts.y` of the block: the roughness correction is on (`REFL_ROUGHNESS_CORRECTION` in
+/// `CAPTURE_WGSL`).
+pub const CAPTURE_FLAG_ROUGHNESS_CORRECTION: u32 = 1;
 
 impl CaptureBlock {
     /// `counts` (16 bytes) and [`MAX_VIEW_CAPTURES`] captures.
@@ -111,6 +163,9 @@ impl CaptureBlock {
         let count = self.captures.len().min(MAX_VIEW_CAPTURES);
         let mut words = vec![0u32; Self::BYTES as usize / 4];
         words[0] = count as u32;
+        if self.roughness_correction {
+            words[1] |= CAPTURE_FLAG_ROUGHNESS_CORRECTION;
+        }
         let f = |v: f32| v.to_bits();
         for (i, c) in self.captures.iter().take(count).enumerate() {
             let at = 4 + i * 24;
@@ -128,8 +183,8 @@ impl CaptureBlock {
     }
 
     /// The radiance shading reads for a ray from `p` along unit `d` on a surface of
-    /// `roughness`: each capture's share of `read(capture, direction, lod)` in order, and what
-    /// remains of `fallback`. `fwd_specular_radiance` in `FORWARD_LIGHT_WGSL`, term for term.
+    /// `roughness`: each capture's share of `read(capture, direction, lod)` in order (the mip
+    /// from [`GpuCapture::lookup`]), and what remains of `fallback`. `fwd_specular_radiance` in `FORWARD_LIGHT_WGSL`, term for term.
     pub fn specular(
         &self,
         p: Vec3,
@@ -146,8 +201,8 @@ impl CaptureBlock {
             }
             let w = c.weight(p);
             if w > 0.0 {
-                let lod = roughness.clamp(0.0, 1.0) * c.max_lod;
-                let s = read(c, c.lookup_dir(p, d), lod);
+                let (dir, lod) = c.lookup(p, d, roughness, self.roughness_correction);
+                let s = read(c, dir, lod);
                 let share = (1.0 - acc) * w;
                 for k in 0..3 {
                     color[k] += s[k] * share;
@@ -205,10 +260,12 @@ mod tests {
     fn block_packs_its_captures() {
         let block = CaptureBlock {
             captures: vec![unit_box(); 20],
+            roughness_correction: false,
         };
         let bytes = block.to_bytes();
         assert_eq!(bytes.len() as u64, CaptureBlock::BYTES);
         assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 16);
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 0);
         // Capture 0's slot.
         let slot = 16 + 80;
         assert_eq!(
@@ -223,5 +280,63 @@ mod tests {
         let f = [0.1, 0.2, 0.3];
         let out = block.specular(Vec3::ZERO, Vec3::Y, 0.5, f, |_, _, _| [9.0; 3]);
         assert_eq!(out, f);
+    }
+
+    #[test]
+    fn block_packs_the_correction_flag() {
+        let block = CaptureBlock {
+            captures: vec![unit_box()],
+            roughness_correction: true,
+        };
+        let bytes = block.to_bytes();
+        assert_eq!(bytes.len() as u64, CaptureBlock::BYTES);
+        assert_eq!(
+            u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+            CAPTURE_FLAG_ROUGHNESS_CORRECTION
+        );
+    }
+
+    #[test]
+    fn roughness_correction_follows_the_distance_ratio() {
+        // As far from the wall as the capture: unchanged.
+        assert_eq!(capture_roughness(0.4, 2.0, 2.0), 0.4);
+        // A quarter of the distance: α a quarter, so roughness halved.
+        assert!((capture_roughness(0.4, 0.5, 2.0) - 0.2).abs() < 1e-6);
+        // Four times: roughness doubled.
+        assert!((capture_roughness(0.4, 8.0, 2.0) - 0.8).abs() < 1e-6);
+        // Clamped to 1, and a capture on the wall reads its roughest mip.
+        assert_eq!(capture_roughness(0.4, 100.0, 2.0), 1.0);
+        assert_eq!(capture_roughness(0.4, 1.0, 0.0), 1.0);
+        // A mirror stays a mirror, and a point on the wall reads it sharp.
+        assert_eq!(capture_roughness(0.0, 8.0, 2.0), 0.0);
+        assert_eq!(capture_roughness(0.4, 0.0, 2.0), 0.0);
+    }
+
+    #[test]
+    fn lookup_corrects_the_mip_by_the_distances() {
+        let c = unit_box();
+        // From (0.5, -0.5, 0) straight up: the ceiling at y = 1 is 1.5 m away; the capture at
+        // (0.5, 0, 0) is 1 m from it. Roughness 0.4 × √1.5.
+        let p = Vec3::new(0.5, -0.5, 0.0);
+        let (dir, lod) = c.lookup(p, Vec3::Y, 0.4, true);
+        assert!((dir - Vec3::Y).length() < 1e-6, "{dir:?}");
+        let want = 0.4 * 1.5f32.sqrt() * c.max_lod;
+        assert!((lod - want).abs() < 1e-5, "{lod} {want}");
+        // A mirror reads mip 0 either way.
+        assert_eq!(c.lookup(p, Vec3::Y, 0.0, true).1, 0.0);
+    }
+
+    #[test]
+    fn correction_off_is_lgt17s_lookup() {
+        let c = unit_box();
+        for (p, d, r) in [
+            (Vec3::ZERO, Vec3::Y, 0.35),
+            (Vec3::new(1.2, -0.3, 2.0), Vec3::new(0.6, 0.0, -0.8), 0.8),
+            (Vec3::new(-1.9, 0.9, -2.9), Vec3::new(-0.48, 0.6, 0.64), 1.3),
+        ] {
+            let (dir, lod) = c.lookup(p, d, r, false);
+            assert_eq!(dir, c.lookup_dir(p, d));
+            assert_eq!(lod, r.clamp(0.0, 1.0) * c.max_lod);
+        }
     }
 }
