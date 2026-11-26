@@ -5,16 +5,19 @@
 //! points of the texel with the same tracer as the probe bake (`Tracer::radiance`: every bounce,
 //! the sky, emitters; the direct sun and point lights are never seen, as in a probe), seeded by
 //! the texel and the sample. The radiance is then prefiltered into the GGX mip chain by
-//! `euc_lighting::captures::Prefilter`, which uses only `+ − × ÷ √`. Texels are traced and
+//! `euc_lighting::captures::Prefilter`, which uses only `+ − × ÷ √`, and, by default, encoded
+//! as BC6H by the texture cook's encoder (`euc_asset_pipeline::bc6h_encode_block`, LGT-25), as
+//! LGT-20's lightmaps are. Texels are traced and
 //! prefiltered through [`CookCtx::par_map`] and joined in order, so the bytes never depend on
 //! the machine or the worker count. [`CaptureBakeStep`] takes `scene` ([`BakeScene::encode`])
 //! and `capture` ([`CaptureBakeSettings::encode`]) and gives `ReflectionCapture::to_bytes`
 //! (`MRCP`), which the run time loads with `ReflectionCapture::from_bytes` and places with
 //! `LightingHandle::set_reflection_capture`.
 
+use euc_asset_pipeline::bc6h_encode_block;
 use euc_ddc::{CacheKey, CookCtx, CookStep, StepInputs, StepRunner};
-use euc_lighting::captures::{cube_face_dir, CaptureBox, CaptureDesc, Prefilter};
-use euc_lighting::ReflectionCapture;
+use euc_lighting::captures::{block_texels, cube_face_dir, CaptureBox, CaptureDesc, Prefilter};
+use euc_lighting::{CaptureEncoding, ReflectionCapture};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 
 use crate::scene::{Reader, Writer};
@@ -24,12 +27,12 @@ use crate::{BakeError, BakeScene};
 /// The name of the capture bake step in cache keys and cook reports.
 pub const CAPTURE_BAKE_STEP: &str = "euc.lighting.capture_bake";
 /// The step's version: bump it whenever the same inputs would bake different bytes.
-pub const CAPTURE_BAKE_STEP_VERSION: u32 = 1;
+pub const CAPTURE_BAKE_STEP_VERSION: u32 = 2;
 /// Most paths a texel may trace.
 pub const MAX_SAMPLES_PER_CAPTURE_TEXEL: u32 = 1 << 16;
 
 const SETTINGS_MAGIC: [u8; 4] = *b"MBKC";
-const SETTINGS_VERSION: u16 = 1;
+const SETTINGS_VERSION: u16 = 2;
 
 /// A capture to bake: where and what it covers ([`CaptureDesc`]), and how hard to trace it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,17 +45,25 @@ pub struct CaptureBakeSettings {
     pub max_bounces: u32,
     /// Picks the random numbers; the same seed bakes the same bytes.
     pub seed: u32,
+    /// How the mips are stored: BC6H (the default, an eighth of the GPU memory) or halves.
+    pub encoding: CaptureEncoding,
 }
 
 impl CaptureBakeSettings {
-    /// 64 paths a texel, 64 bounces, seed 0.
+    /// 64 paths a texel, 64 bounces, seed 0, BC6H.
     pub fn new(desc: CaptureDesc) -> Self {
         Self {
             desc,
             samples_per_texel: 64,
             max_bounces: 64,
             seed: 0,
+            encoding: CaptureEncoding::Bc6h,
         }
+    }
+
+    pub fn with_encoding(mut self, encoding: CaptureEncoding) -> Self {
+        self.encoding = encoding;
+        self
     }
 
     pub fn with_samples(mut self, samples_per_texel: u32) -> Self {
@@ -80,10 +91,10 @@ impl CaptureBakeSettings {
 
     /// The step input: `magic "MBKC", version u16`, the position and the box's centre (3 × f64
     /// each), half extents (3 × f32), rotation (x, y, z, w f32), blend f32, face size u32,
-    /// samples u32, max bounces u32, seed u32; little-endian.
+    /// samples u32, max bounces u32, seed u32, encoding u8 (0 halves, 1 BC6H); little-endian.
     pub fn encode(&self) -> Vec<u8> {
         let d = &self.desc;
-        let mut w = Writer(Vec::with_capacity(98));
+        let mut w = Writer(Vec::with_capacity(99));
         w.0.extend_from_slice(&SETTINGS_MAGIC);
         w.0.extend_from_slice(&SETTINGS_VERSION.to_le_bytes());
         for p in [d.position, d.bounds.centre] {
@@ -103,6 +114,10 @@ impl CaptureBakeSettings {
         ] {
             w.u32(v);
         }
+        w.0.push(match self.encoding {
+            CaptureEncoding::Half => 0,
+            CaptureEncoding::Bc6h => 1,
+        });
         w.0
     }
 
@@ -138,6 +153,11 @@ impl CaptureBakeSettings {
                 samples_per_texel: r.u32()?,
                 max_bounces: r.u32()?,
                 seed: r.u32()?,
+                encoding: match r.take(1)?[0] {
+                    0 => CaptureEncoding::Half,
+                    1 => CaptureEncoding::Bc6h,
+                    _ => return Err(BakeError::BadSettings(String::new())),
+                },
             };
             if r.at != bytes.len() {
                 return Err(BakeError::BadSettings(String::new()));
@@ -211,7 +231,37 @@ pub fn bake_reflection_capture(
         .collect();
     let prefilter = Prefilter::new(size, &faces_of(size, texels));
     let levels = (0..prefilter.mips()).map(|m| prefilter.level(m)).collect();
-    ReflectionCapture::from_levels(settings.desc, levels).map_err(BakeError::from)
+    finish(settings, levels, |level, size, blocks| {
+        blocks
+            .iter()
+            .map(|b| bc6h_encode_block(&block_texels(level, size, *b)))
+            .collect()
+    })
+    .map_err(BakeError::from)
+}
+
+/// The capture from its prefiltered `levels`, stored as `settings` asks: halves, or BC6H
+/// blocks that `encode` makes for a level, its size and its block numbers, in order.
+fn finish(
+    settings: &CaptureBakeSettings,
+    levels: Vec<Vec<[f32; 3]>>,
+    mut encode: impl FnMut(&[[f32; 3]], u32, &[usize]) -> Vec<[u8; 16]>,
+) -> Result<ReflectionCapture, euc_lighting::LightingError> {
+    match settings.encoding {
+        CaptureEncoding::Half => ReflectionCapture::from_levels(settings.desc, levels),
+        CaptureEncoding::Bc6h => {
+            let blocks = levels
+                .iter()
+                .enumerate()
+                .map(|(m, level)| {
+                    let size = settings.desc.face_size >> m;
+                    let numbers: Vec<usize> = (0..level.len() / 16).collect();
+                    encode(level, size, &numbers).concat()
+                })
+                .collect();
+            ReflectionCapture::from_bc6h(settings.desc, blocks)
+        }
+    }
 }
 
 /// The capture bake cook step: `scene` and `capture` in, `ReflectionCapture::to_bytes` out.
@@ -242,8 +292,12 @@ impl CookStep for CaptureBakeStep {
             let texels: Vec<usize> = (0..prefilter.texels(m)).collect();
             levels.push(ctx.par_map(&texels, |t| prefilter.texel(m, *t)));
         }
-        let capture =
-            ReflectionCapture::from_levels(settings.desc, levels).map_err(|e| e.to_string())?;
+        let capture = finish(&settings, levels, |level, size, blocks| {
+            ctx.par_map(blocks, |b| {
+                bc6h_encode_block(&block_texels(level, size, *b))
+            })
+        })
+        .map_err(|e| e.to_string())?;
         Ok(capture.to_bytes())
     }
 }

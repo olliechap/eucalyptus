@@ -1,14 +1,15 @@
 //! LGT-17: reflection captures baked by the CPU tracer as a cook step. The bytes are the
-//! in-thread bake's on any worker count and double-cook the same; what the bake sees is the
-//! scene's radiance (the sky's hemispheres and an emitter, exactly where a texel sees only
-//! one); the cooked bytes load at run time; bad settings are refused without a panic.
+//! in-thread bake's on any worker count and double-cook the same (BC6H, the default since
+//! LGT-25, and halves); what the bake sees is the scene's radiance (the sky's hemispheres and an
+//! emitter, exactly where a texel sees only one); BC6H holds the halves' bake within the
+//! encoder's error; the cooked bytes load at run time; bad settings are refused without a panic.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use euc_ddc::{DerivedDataCache, StepRunner};
 use euc_lighting::captures::{cube_face_uv, CaptureBox, CaptureDesc};
-use euc_lighting::ReflectionCapture;
+use euc_lighting::{CaptureEncoding, ReflectionCapture};
 use euc_lighting_bake::{
     bake_reflection_capture, BakeError, BakeMaterial, BakeScene, BakeSun, CaptureBakeSettings,
     CaptureBaker,
@@ -79,8 +80,10 @@ fn room(face: u32) -> (BakeScene, CaptureBakeSettings) {
 #[test]
 fn capture_bake_is_deterministic() {
     let (scene, settings) = room(16);
+    assert_eq!(settings.encoding, CaptureEncoding::Bc6h);
     let a = bake_reflection_capture(&scene, &settings).unwrap();
     let b = bake_reflection_capture(&scene, &settings).unwrap();
+    assert_eq!(a.encoding(), CaptureEncoding::Bc6h);
     assert_eq!(a.to_bytes(), b.to_bytes());
 
     // The cook step on four workers, double-cooked, and on one: the in-thread bytes.
@@ -114,6 +117,17 @@ fn capture_bake_is_deterministic() {
         CaptureBaker { runner: &one }.key(&scene, &reseeded),
         first.key
     );
+    // Halves are another bake, as deterministic.
+    let halves = settings.with_encoding(CaptureEncoding::Half);
+    let h = CaptureBaker { runner: &four }
+        .bake(&scene, &halves)
+        .unwrap();
+    assert_ne!(h.key, first.key);
+    assert_eq!(h.verified, Some(true));
+    assert_eq!(
+        h.bytes,
+        bake_reflection_capture(&scene, &halves).unwrap().to_bytes()
+    );
     let _ = std::fs::remove_dir_all(&dir_a);
     let _ = std::fs::remove_dir_all(&dir_b);
 }
@@ -121,14 +135,16 @@ fn capture_bake_is_deterministic() {
 #[test]
 fn capture_bake_matches_the_tracer() {
     let (scene, settings) = room(32);
-    let c = bake_reflection_capture(&scene, &settings).unwrap();
+    // Halves, so the radiance is what is stored, exactly.
+    let c =
+        bake_reflection_capture(&scene, &settings.with_encoding(CaptureEncoding::Half)).unwrap();
     assert_eq!(c.mips(), 4);
     let half = |v: [f32; 3]| v.map(|x| euc_rhi::f16_to_f32(euc_rhi::f32_to_f16(x)));
     let texel = |d: Vec3| {
         let (face, u, v) = cube_face_uv(d);
         let s = 32;
         let (i, j) = ((u * s as f32) as u32, (v * s as f32) as u32);
-        c.levels[0][(face as u32 * s * s + j * s + i) as usize]
+        c.texel(0, (face as u32 * s * s + j * s + i) as usize)
     };
     // Straight up the capture sees the open sky; toward the panel, the panel alone: exactly
     // their radiance, as stored.
@@ -143,6 +159,38 @@ fn capture_bake_matches_the_tracer() {
     assert!(rough[0] < PANEL[0] && rough[0] > 0.2, "{rough:?}");
 }
 
+/// Measured 0.00533 and 0.16365 (the worst in the last mips, one block a face, where the
+/// encoder's one colour line a block shifts the weakest channel); the bounds are × 1.3.
+const MEAN_BOUND: f64 = 0.007;
+const WORST_BOUND: f32 = 0.22;
+
+/// LGT-25: the same bake as BC6H and as halves, every mip: BC6H within the texture cook's
+/// encoder's error of the halves.
+#[test]
+fn half_and_bc6h_bakes_agree() {
+    let (scene, settings) = room(32);
+    let blocks = bake_reflection_capture(&scene, &settings).unwrap();
+    let halves =
+        bake_reflection_capture(&scene, &settings.with_encoding(CaptureEncoding::Half)).unwrap();
+    assert_eq!(blocks.desc, halves.desc);
+    assert!(blocks.to_bytes().len() * 5 < halves.to_bytes().len());
+    let (mut sum, mut worst, mut n) = (0.0f64, 0.0f32, 0usize);
+    for mip in 0..halves.mips() {
+        for (a, b) in halves.level(mip).iter().zip(blocks.level(mip)) {
+            for c in 0..3 {
+                let e = (a[c] - b[c]).abs() / a[c].max(0.05);
+                sum += f64::from(e);
+                worst = worst.max(e);
+                n += 1;
+            }
+        }
+    }
+    let mean = sum / n as f64;
+    eprintln!("BC6H bake against halves: mean {mean:.5}, worst {worst:.5} over {n} values");
+    assert!(mean < MEAN_BOUND, "{mean}");
+    assert!(worst < WORST_BOUND, "{worst}");
+}
+
 #[test]
 fn bad_capture_settings_are_refused() {
     let (scene, settings) = room(16);
@@ -152,6 +200,9 @@ fn bad_capture_settings_are_refused() {
         CaptureBakeSettings::decode(&bytes[..bytes.len() - 1]),
         Err(BakeError::BadSettings(_))
     ));
+    let mut encoding = bytes.clone();
+    *encoding.last_mut().unwrap() = 2;
+    assert!(CaptureBakeSettings::decode(&encoding).is_err());
     let mut odd = settings;
     odd.desc.face_size = 12;
     assert!(bake_reflection_capture(&scene, &odd).is_err());
