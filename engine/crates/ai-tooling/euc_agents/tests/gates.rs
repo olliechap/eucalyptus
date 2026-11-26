@@ -389,11 +389,29 @@ fn corpus() -> Vec<Case> {
         },
         Case {
             name: "data-file-is-not-rust",
-            about: "A data file that is not Rust, with the word unsafe in it, raises nothing.",
+            about: "A data file no include names, with the bare word unsafe in it: read as Rust, it fails closed (the ruling's trade).",
             files: vec![
                 ("engine/crates/gameplay/euc_spin/src/notes.ron", Some("(note: \"safe\")\n"), Some("(note: \"unsafe { now }\", words: [unsafe, block])\n")),
             ],
             expect: &[],
+            false_positives: &["unsafe"],
+        },
+        Case {
+            name: "trailing-tokens-payload",
+            about: "Only an included payload changes, to an unsafe expression with trailing tokens: rustc compiles it under #[allow(incomplete_include)], syn parses it as neither a file nor an expression.",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/src/payload.in", Some("0\n"), Some("unsafe { core::hint::unreachable_unchecked() };\n")),
+            ],
+            expect: &["unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "trailing-junk-payload",
+            about: "As trailing-tokens-payload, with lexable junk after the expression.",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/src/payload2.in", Some("0\n"), Some("unsafe { core::hint::unreachable_unchecked() } junk @ # (x)\n")),
+            ],
+            expect: &["unsafe"],
             false_positives: &[],
         },
     ]
@@ -540,7 +558,10 @@ fn the_labelled_corpus_misses_no_gate() {
     );
     // The listed false positives are the only ones.
     let listed: usize = cases.iter().map(|c| c.false_positives.len()).sum();
-    assert_eq!(listed, 1, "private-module is the one known false positive");
+    assert_eq!(
+        listed, 2,
+        "private-module and data-file-is-not-rust are the known false positives"
+    );
 }
 
 #[test]
@@ -765,6 +786,17 @@ fn an_oversized_unclaimed_file_in_a_crate_fails_closed() {
         in_crate.contains(&"public_api:euc_spin".to_string()),
         "{in_crate:?}"
     );
-    let asset = gates("engine/content/textures/big.png");
-    assert!(!asset.contains(&"unsafe".to_string()), "{asset:?}");
+    // Beside `Cargo.toml` (reachable through `env!("CARGO_MANIFEST_DIR")`) and outside every
+    // crate, it fails closed too: the ruling names no exception for assets.
+    for path in [
+        "engine/crates/gameplay/euc_spin/x.in",
+        "engine/content/textures/big.png",
+    ] {
+        let got = gates(path);
+        assert!(got.contains(&"unsafe".to_string()), "{path}: {got:?}");
+        assert!(got.contains(&"security".to_string()), "{path}: {got:?}");
+    }
+    // A kind the gates read another way is not read as Rust.
+    let doc = gates("docs/game-engine/notes.md");
+    assert!(!doc.contains(&"unsafe".to_string()), "{doc:?}");
 }

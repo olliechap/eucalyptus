@@ -655,16 +655,24 @@ root still reads, where the platform allows symlinks.
 **Built (review).** Batch 9. Canonicalise and check the prefix, on every platform:
 `euc_io::file_under(root, path)` refuses a path that is not plain and relative (as `join_under`
 did), canonicalises the joined path and the root, and refuses (`EscapesMount`) a file whose real
-path is not under the real root; a missing path is `None`. `DirMount::read` and `read_stored`
+path is not under the real root. A path that does not resolve for any other reason (missing, a
+file where a folder should be, a link loop, no permission) is `None`, so a `Vfs` read falls
+through to the mount below as it did before (review S7); only an escape stops the search. `DirMount::read` and `read_stored`
 (so `Vfs::read_prefix`) use it. The cook's reads (`cook.rs`, eleven sites: source hashes, the
 job's bytes, references, `.mtl` and sprite-sheet callbacks, the up-to-date check, the copy of
 loose files) go through `source_file`, which maps it to `std::io` errors (`PermissionDenied`
-for an escape). The file is then opened by the checked path; a folder swapped for a link
+for an escape). `Content::exists` on a folder and `eucalyptus-cook provenance agent`'s reads use
+`file_under` too (review S6). The file is then opened by the checked path; a folder swapped for a link
 between the check and the open is not caught (no `O_NOFOLLOW` walk). Tests (Unix, where tests can
 make links): `euc_io` `loose_reads_refuse_links_out_of_the_mount` (a file link and a folder link
 out of the mount are refused by `read`, `read_prefix`, `read_stored` and `file_under`; a link to
-a file inside reads; a missing path and a folder are `None`) and `cook`
-`the_cook_refuses_a_link_out_of_the_content_root`.
+a file inside reads; a missing path and a folder are `None`),
+`unresolvable_loose_paths_fall_through_to_the_mount_below` (`a.png/x` and a link loop fall through
+to a lower mount; an escape does not), `cook` `the_cook_refuses_a_link_out_of_the_content_root`,
+`a_cook_never_reads_through_a_link_out_of_the_content` (a whole cook over a linked source, a
+linked `.mtl` and a linked texture: no outside bytes in any artifact, the output, the DDC or the
+database, and `Content::exists` refuses the links; it fails with the pre-IO-14 cook) and
+`record_links` (`provenance agent` refuses a link and a `..` path; it fails with the old binary).
 
 ## Module rules for implementers
 

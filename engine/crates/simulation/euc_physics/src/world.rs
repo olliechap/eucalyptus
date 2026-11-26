@@ -163,11 +163,12 @@ impl PhysicsWorldDesc {
     }
 
     /// The worker count of the simulation's default jobs: `sim_workers`, or for 0 one fewer than
-    /// the machine's cores, at most 8 (none on one core, or where the count is unknown).
+    /// the machine's cores, at most 8 (none on one core, or where the count is unknown). One fewer,
+    /// because the thread that starts a batch helps run it.
     pub fn sim_job_workers(&self) -> usize {
         match self.sim_workers {
             0 => std::thread::available_parallelism()
-                .map_or(0, std::num::NonZeroUsize::get)
+                .map_or(0, |n| n.get() - 1)
                 .min(8),
             n => n.min(64) as usize,
         }

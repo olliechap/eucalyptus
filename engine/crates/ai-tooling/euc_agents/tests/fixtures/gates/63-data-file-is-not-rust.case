@@ -1,6 +1,6 @@
-# A data file that is not Rust, with the word unsafe in it, raises nothing.
+# A data file no include names, with the bare word unsafe in it: read as Rust, it fails closed (the ruling's trade).
 expect: 
-false_positives: 
+false_positives: unsafe
 === engine/crates/gameplay/euc_spin/src/notes.ron
 --- before
 (note: "safe")

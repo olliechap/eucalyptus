@@ -1191,7 +1191,7 @@ impl SceneQuery {
     /// Each projectile's result is its own sweep's, so `out` equals the serial batch's at any
     /// worker count. The order and the results in that order are kept per thread and each job
     /// writes its own part of them, so a warm batch allocates nothing for its data beyond
-    /// `out`'s own growth: only the jobs themselves, one each (PHYS-43).
+    /// `out`'s own growth: only the pool's two allocations a job and one a scope (PHYS-43).
     pub fn sweep_projectiles_on(
         &self,
         jobs: &JobSystem,
@@ -1201,32 +1201,44 @@ impl SceneQuery {
     ) {
         out.clear();
         out.resize(batch.len(), None);
-        PROJECTILE_ORDER.with(|order| {
-            PROJECTILE_SORTED.with(|sorted| {
-                let mut order = order.borrow_mut();
-                let mut sorted = sorted.borrow_mut();
-                order.clear();
-                for (i, p) in batch.iter().enumerate() {
-                    order.push((projectile_cell(p.from.relative_to(self.origin)), i as u32));
+        // The buffers are taken out of the thread-locals for the batch and put back after, so no
+        // borrow is held across the scope's wait: the wait helps run any queued job of the pool on
+        // this thread, which may sweep another batch here (PHYS-43 review, S3). Warm, the take and
+        // the return move the vectors and allocate nothing.
+        let mut order = PROJECTILE_ORDER.with(|o| std::mem::take(&mut *o.borrow_mut()));
+        let mut sorted = PROJECTILE_SORTED.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        order.clear();
+        for (i, p) in batch.iter().enumerate() {
+            order.push((projectile_cell(p.from.relative_to(self.origin)), i as u32));
+        }
+        order.sort_unstable();
+        sorted.clear();
+        sorted.resize(batch.len(), None);
+        {
+            let order = &order;
+            jobs.parallel_chunks_mut(&mut sorted[..], self.batch_bucket.max(1), |offset, part| {
+                for (k, slot) in part.iter_mut().enumerate() {
+                    let i = order[offset + k].1 as usize;
+                    *slot = self.sweep_projectile(&batch[i], filter);
                 }
-                order.sort_unstable();
-                sorted.clear();
-                sorted.resize(batch.len(), None);
-                let order = &*order;
-                jobs.parallel_chunks_mut(
-                    &mut sorted[..],
-                    self.batch_bucket.max(1),
-                    |offset, part| {
-                        for (k, slot) in part.iter_mut().enumerate() {
-                            let i = order[offset + k].1 as usize;
-                            *slot = self.sweep_projectile(&batch[i], filter);
-                        }
-                    },
-                );
-                for (&(_, i), hit) in order.iter().zip(sorted.iter()) {
-                    out[i as usize] = *hit;
-                }
-            })
+            });
+        }
+        for (&(_, i), hit) in order.iter().zip(sorted.iter()) {
+            out[i as usize] = *hit;
+        }
+        // A nested batch on this thread may have put its own buffers back meanwhile: keep the
+        // larger, so the next warm batch still finds its capacity.
+        PROJECTILE_ORDER.with(|o| {
+            let mut o = o.borrow_mut();
+            if o.capacity() < order.capacity() {
+                *o = order;
+            }
+        });
+        PROJECTILE_SORTED.with(|s| {
+            let mut s = s.borrow_mut();
+            if s.capacity() < sorted.capacity() {
+                *s = sorted;
+            }
         });
     }
 

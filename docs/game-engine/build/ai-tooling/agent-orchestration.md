@@ -582,20 +582,37 @@ file that gains `unsafe`, raise `unsafe` and the crate's API gate.
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md).
 
 **Built (review).** Batch 9. The structural design, not a workspace scan: `required_gates` sends a
-changed file that is not `.rs` and that no parsed include names to `unclaimed_file`, which reads
-it as Rust whenever it could be Rust. A side that parses as a Rust file or expression (`syn`) is
-scanned for `unsafe` and security as an included file is; if a side holds items, the file's crate
-(`crate_of`, or the path itself outside any crate) gets its API gate. A side nested deeper than
-`NEST_MAX` raises the API and `unsafe` gates unread, and an oversized file that is not `.rs` in a
-crate's folder now raises its gates unread too (`unread`); one outside every crate, such as a
-content asset, does not. Text that is not Rust (docs, RON, JSON, TOML, binaries) parses as neither
-and raises nothing new, so the corpus's one listed false positive is unchanged. The unchanged
-workspace is not read: whichever unchanged file includes the changed one, its content is scanned
-the same way. Tests: corpus cases `included-file-alone` (only `src/inner.txt` changes),
-`path-in-inline-mod` (rustc reads it from `src/outer/`, where the parser looked in `src/`),
-`renamed-include`, `raw-include` (each raises `unsafe` and `public_api:euc_spin`; all eight gates
-are missed at the AGENT-20 head) and `data-file-is-not-rust` (a RON file with the word `unsafe`
-raises nothing), and `an_oversized_unclaimed_file_in_a_crate_fails_closed`.
+changed file that is not `.rs` and that no parsed include names to `unclaimed_file`, which fails
+closed as the ruling says:
+- **Known kinds.** Only manifests (`Cargo.toml`, `Cargo.lock`, `deny.toml`,
+  `rust-toolchain.toml`) and Markdown docs, which the gates read another way, are not read as
+  Rust (`known_kind`).
+- **Every other file is scanned.** Each side with text goes through the `unsafe` and security
+  scan as an included file does, whether or not it parses: a payload with trailing tokens
+  (`unsafe { … };` then anything, which rustc compiles under `#[allow(incomplete_include)]`)
+  parses as neither a Rust file nor an expression, so a parse result may not decide the scan
+  (review B1). Source that does not tokenise is line scanned.
+- **The parser only narrows.** A side that parses as a Rust file with items raises the file's
+  crate's API gate (`crate_of`, or the path itself outside any crate). A side nested deeper than
+  `NEST_MAX` raises the API and `unsafe` gates unread.
+- **Oversized files.** One that is not `.rs` and not a known kind raises the API, `unsafe` and
+  security gates unread wherever it is: under `src/`, beside `Cargo.toml` or outside every crate
+  (review S9).
+- **Cost.** Data that says `unsafe` as a bare word now raises the `unsafe` gate: the corpus lists
+  `data-file-is-not-rust` as its second known false positive. Every tracked non-`.rs` file under
+  `engine/crates/` added whole as a one-file change: 126 of 289 raise a code gate, against 101 at
+  fedfe929; the 25 new are 17 of the gate corpus's own `.case` fixtures (which hold Rust) and 8
+  `euc_online` and `euc_online_svc` protocol and cluster files raising security
+  (`ci-logs/p4m/agent21-unclaimed-measure.log`).
+
+The unchanged workspace is not read: whichever unchanged file includes the changed one, its
+content is scanned the same way. Tests: corpus cases `included-file-alone` (only `src/inner.txt`
+changes), `path-in-inline-mod` (rustc reads it from `src/outer/`, where the parser looked in
+`src/`), `renamed-include`, `raw-include` (each raises `unsafe` and `public_api:euc_spin`; all eight
+gates are missed at the AGENT-20 head), `trailing-tokens-payload` and `trailing-junk-payload`
+(each raises `unsafe`; both missed at fedfe929) and `data-file-is-not-rust` (a listed false
+positive), and `an_oversized_unclaimed_file_in_a_crate_fails_closed` (in a crate, beside
+`Cargo.toml` and outside every crate; a doc does not).
 
 ## Module rules for implementers
 

@@ -220,9 +220,10 @@ fn unread(gates: &mut Gates, file: &FileChange, included_by: Option<&String>) {
         "over {} MiB, so not read: review it by hand",
         SCAN_MAX_BYTES >> 20
     );
-    // A file that is not `.rs` in a crate's folder may be Rust some include names, in a shape
-    // the parser does not see (AGENT-21).
-    if path.ends_with(".rs") || included_by.is_some() || crate_root(path).is_some() {
+    // A file that is not `.rs`, in a crate's folder (beside `Cargo.toml` too) or in none, may be
+    // Rust some include names in a shape the parser does not see, so it fails closed unless the
+    // gates read its kind another way (AGENT-21).
+    if path.ends_with(".rs") || included_by.is_some() || !known_kind(path) {
         let owner = included_by.map_or(path, String::as_str);
         let krate = crate_of(owner).unwrap_or_else(|| owner.to_string());
         gates.raise(
@@ -521,14 +522,20 @@ fn included_file(gates: &mut Gates, file: &FileChange, by: &str) {
 
 /// A changed file that is not `.rs` and that no include the parser read names (AGENT-21). Any
 /// include shape the parser does not follow (`#[path]` in an inline `mod`, a renamed `include!`,
-/// `r#include!`, an include in an unchanged file) can compile it as Rust, so it is read as Rust
-/// whenever it could be: a side that parses as a Rust file or expression is scanned for `unsafe`
-/// and security, and one that holds items raises its crate's API gate (the path's own, when it
-/// is in no crate). A side too deeply nested to parse fails closed. Text that is not Rust (docs,
-/// data, manifests, binaries) parses as neither and raises nothing here, so the parser only
-/// narrows which crate a file's gates name; it no longer decides whether it is scanned.
+/// `r#include!`, an include in an unchanged file) can compile it as Rust, so it fails closed: unless
+/// it is a kind the gates read another way ([`known_kind`]: manifests and docs), every side with
+/// text is scanned for `unsafe` and security as an included file is, whether or not it parses. A
+/// trailing-token payload (`unsafe { … }; junk`, which rustc compiles under
+/// `#[allow(incomplete_include)]`) parses as neither a file nor an expression, so a parse result
+/// may not decide the scan; source that does not tokenise is line scanned (`unsafe_spans`). The
+/// parser only narrows: a side that parses as a Rust file holding items raises its crate's API gate
+/// (the path's own, when it is in no crate). A side too deeply nested to parse fails closed. Data
+/// that says `unsafe` therefore raises the `unsafe` gate: that is the trade the ruling chose.
 fn unclaimed_file(gates: &mut Gates, file: &FileChange) {
     let path = file.path.as_str();
+    if known_kind(path) {
+        return;
+    }
     let krate = crate_of(path).unwrap_or_else(|| path.to_string());
     let (before, after) = (file.before_text(), file.after_text());
     if nesting(before) > NEST_MAX || nesting(after) > NEST_MAX {
@@ -544,29 +551,7 @@ fn unclaimed_file(gates: &mut Gates, file: &FileChange) {
         gates.raise(GateKind::Unsafe, None, &[], path, [why]);
         return;
     }
-    let file_items = |src: &str| syn::parse_file(src).ok().map(|f| !f.items.is_empty());
-    let rust = |src: &str| {
-        !src.trim().is_empty()
-            && (file_items(src).is_some() || syn::parse_str::<syn::Expr>(src).is_ok())
-    };
-    let (old, new) = (rust(before), rust(after));
-    if !old && !new {
-        return;
-    }
-    let side = |src: &str, is: bool| {
-        if is {
-            src.as_bytes().to_vec()
-        } else {
-            Vec::new()
-        }
-    };
-    let rust_change = FileChange {
-        path: file.path.clone(),
-        before: Some(side(before, old)),
-        after: Some(side(after, new)),
-        oversized: false,
-    };
-    let items = |src: &str| file_items(src).unwrap_or(false);
+    let items = |src: &str| syn::parse_file(src).is_ok_and(|f| !f.items.is_empty());
     if before != after && (items(before) || items(after)) {
         gates.raise(
             GateKind::PublicApi,
@@ -579,7 +564,19 @@ fn unclaimed_file(gates: &mut Gates, file: &FileChange) {
             )],
         );
     }
-    unsafe_and_security(gates, &rust_change);
+    unsafe_and_security(gates, file);
+}
+
+/// A file that is not `.rs` whose kind the gates read another way, so an unclaimed change to it is
+/// not read as Rust (AGENT-21): crate and licence manifests ([`manifest`]) and Markdown docs
+/// ([`docs`]).
+fn known_kind(path: &str) -> bool {
+    let name = file_name(path);
+    path.ends_with(".md")
+        || matches!(
+            name,
+            "Cargo.toml" | "Cargo.lock" | "deny.toml" | "rust-toolchain.toml"
+        )
 }
 
 /// Source the engine may parse: within [`SCAN_MAX_BYTES`] and [`NEST_MAX`], tokenised.

@@ -62,6 +62,7 @@
             cost: [Cpu],
             phase: 4,
             live: true,
+            restart: true,
             spec: "Scene queries and hitscan",
         ),
         (

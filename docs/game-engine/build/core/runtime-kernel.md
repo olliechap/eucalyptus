@@ -1253,6 +1253,27 @@ Still open:
 - A texture used by both an alpha-cut and an opaque material gets the options of whichever the
   load meets last.
 
+
+### KERN-31 Scoped spawns without allocation
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | | todo |
+
+**Goal.** Filed by the PHYS-43 review (`reviews/p4m-b9-pr731-review.md`, S4).
+`JobSystem::scope` and `parallel_chunks_mut` allocate two per job (the job's `Box` and its
+`Arc<Completion>`) and one per scope, so a warm batch of 32 jobs makes 65 allocations. That breaks
+PHYS-03's rule that a warm batch allocates nothing beyond `out` (PHYS-43), and it is why BEH-23's
+perception rays cannot go on jobs without breaking `perceive_alloc`'s zero-allocation rule. Keep
+scoped jobs and their completions in a slab the pool reuses, so a warm scope of a size it has
+seen allocates nothing, without changing the deterministic and shuffle modes' order.
+
+**Tests.** `euc_physics` `tests/batch_jobs_alloc.rs` reports 0 allocations for a warm batch at 0
+and 3 workers; a scope test with a counting allocator in `euc_kernel`; Miri on the slab (it is in
+`MIRI_PATHS`); the determinism double run unchanged.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists
