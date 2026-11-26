@@ -516,8 +516,10 @@ fn ambient_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 
 /// The captures, the sky and the probes in reflections, for the resolve and SSR. Shaders that
 /// include it also include [`AMBIENT_WGSL`] and the renderer's `CAPTURE_WGSL`, declare
-/// `lighting_captures` (the view's `ReflectionCaptures`) and define `sky_cube_at(d, lod)`, a
-/// read of the sky cubemap, and `capture_at(d, slot, lod)`, a read of the capture array.
+/// `lighting_captures` (the view's `ReflectionCaptures`) and `froxel_lights` (the froxel
+/// light-index buffer, whose tail holds the capture masks, LGT-26), and define
+/// `sky_cube_at(d, lod)`, a read of the sky cubemap, and `capture_at(d, slot, lod)`, a read of
+/// the capture array.
 pub const SPECULAR_AMBIENT_WGSL: &str = r#"
 // The sky in direction `d` for a GGX lobe of `roughness`: the sky cubemap's mip for that
 // roughness where one is set, else the sky's SH or hemispheres.
@@ -540,11 +542,27 @@ fn probe_specular(p: vec3<f32>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
     return sky_specular(d, roughness);
 }
 
+// The captures that may cover `p` (LGT-26): its froxel's mask when the view's block has the
+// lists, else every capture.
+fn capture_mask(p: vec3<f32>) -> vec2<u32> {
+    if ((lighting_captures.counts.y & REFL_FROXEL_LISTS) == 0u) {
+        return vec2<u32>(0xffffffffu);
+    }
+    let q = (u_view.view_m * vec4<f32>(p, 1.0)).xyz;
+    let f = refl_froxel(q, vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]), u_view.viewport.xy,
+        lighting_captures.froxels, lighting_captures.froxel_maths);
+    let at = lighting_captures.counts.z + 2u * f;
+    if (at + 1u >= arrayLength(&froxel_lights)) {
+        return vec2<u32>(0xffffffffu);
+    }
+    return vec2<u32>(froxel_lights[at], froxel_lights[at + 1u]);
+}
+
 // Reflected radiance along unit `d` from `p` for a GGX lobe of `roughness`: the view's
-// reflection captures in order (LGT-17), each read at the mip `refl_capture_lod` gives
-// (LGT-28) and adding its share of what the ones before it left, then what remains from
-// `probe_specular`. Without captures it is `probe_specular`.
-// The renderer's `CaptureBlock::specular` is the CPU twin of the blend.
+// reflection captures in order (LGT-17), with the lists only those marked in `p`'s froxel
+// (LGT-26), each read at the mip `refl_capture_lod` gives (LGT-28) and adding its share of
+// what the ones before it left, then what remains from `probe_specular`. Without captures it
+// is `probe_specular`. The renderer's `CaptureBlock::specular_masked` is the CPU twin.
 fn ambient_specular(p: vec3<f32>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
     if ((lighting.counts.w & FLAG_CAPTURES) == 0u) {
         return probe_specular(p, d, roughness);
@@ -552,18 +570,27 @@ fn ambient_specular(p: vec3<f32>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
     var color = vec3<f32>(0.0);
     var acc = 0.0;
     let count = min(lighting_captures.counts.x, REFL_MAX_CAPTURES);
-    for (var i = 0u; i < count; i = i + 1u) {
-        if (acc >= REFL_ACCUMULATED) {
-            break;
-        }
-        let c = lighting_captures.captures[i];
-        let w = refl_capture_weight(c, p);
-        if (w > 0.0) {
-            let lod = refl_capture_lod(c, p, d, roughness, lighting_captures.counts.y);
-            let s = capture_at(refl_capture_dir(c, p, d), c.slot.x, lod);
-            let share = (1.0 - acc) * w;
-            color = color + s * share;
-            acc = acc + share;
+    let mask = capture_mask(p);
+    for (var word = 0u; word < 2u; word = word + 1u) {
+        var bits = mask[word];
+        loop {
+            if (bits == 0u || acc >= REFL_ACCUMULATED) {
+                break;
+            }
+            let i = word * 32u + countTrailingZeros(bits);
+            bits = bits & (bits - 1u);
+            if (i >= count) {
+                break;
+            }
+            let c = lighting_captures.captures[i];
+            let w = refl_capture_weight(c, p);
+            if (w > 0.0) {
+                let lod = refl_capture_lod(c, p, d, roughness, lighting_captures.counts.y);
+                let s = capture_at(refl_capture_dir(c, p, d), c.slot.x, lod);
+                let share = (1.0 - acc) * w;
+                color = color + s * share;
+                acc = acc + share;
+            }
         }
     }
     if (acc < 1.0) {
@@ -957,6 +984,9 @@ pub const CLUSTER_WGSL: &str = r#"
 @group(1) @binding(2) var<storage, read_write> froxels: array<vec2<u32>>;
 @group(1) @binding(3) var<storage, read_write> froxel_lights: array<u32>;
 @group(1) @binding(4) var<storage, read_write> counter: array<atomic<u32>, 2>;
+// The view's reflection captures (LGT-26): with REFL_FROXEL_LISTS each froxel's mask of them
+// goes after the light indices, at counts.z + 2 × froxel.
+@group(1) @binding(5) var<uniform> view_captures: ReflectionCaptures;
 
 fn slice_range(k: u32) -> vec2<f32> {
     let near = lighting.cluster.x;
@@ -1094,6 +1124,80 @@ fn build_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     froxels[f] = vec2<u32>(offset, kept);
+    write_capture_mask(f, x0, x1, y0, y1, depth);
+}
+
+// The separating-axis test of crate::cluster::obb_touches_box: the oriented box (centre c,
+// unit axes a, half extents h) against the aligned box lo..hi, on the aligned box's axes and
+// the oriented box's; conservative.
+fn obb_touches_box(c: vec3<f32>, a: mat3x3<f32>, h: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    let bc = (lo + hi) * 0.5;
+    let be = (hi - lo) * 0.5;
+    let t = c - bc;
+    for (var k = 0u; k < 3u; k = k + 1u) {
+        let reach = h.x * abs(a[0][k]) + h.y * abs(a[1][k]) + h.z * abs(a[2][k]);
+        if (abs(t[k]) > be[k] + reach) {
+            return false;
+        }
+    }
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        let r = dot(be, abs(a[i]));
+        if (abs(dot(t, a[i])) > h[i] + r) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Froxel f's capture mask (LGT-26): its box padded by a pixel across and 0.1% of its depth
+// range at each end (crate::cluster::ClusterView::capture_froxel_box), against each of the
+// view's captures in view space.
+fn write_capture_mask(f: u32, x0: f32, x1: f32, y0: f32, y1: f32, depth: vec2<f32>) {
+    if ((view_captures.counts.y & REFL_FROXEL_LISTS) == 0u) {
+        return;
+    }
+    let at = view_captures.counts.z + 2u * f;
+    if (at + 1u >= arrayLength(&froxel_lights)) {
+        return;
+    }
+    let size = u_view.viewport.xy;
+    let pad = 2.0 / size;
+    let span = min(depth.y - depth.x, max(depth.x, 1.0));
+    let dn = max(depth.x - span * 1e-3, 0.0);
+    let df = depth.y + span * 1e-3;
+    let nx = vec2<f32>(x0 - pad.x, x1 + pad.x);
+    let ny = vec2<f32>(y0 - pad.y, y1 + pad.y);
+    var lo = vec3<f32>(1e30, 1e30, -df);
+    var hi = vec3<f32>(-1e30, -1e30, -dn);
+    for (var i = 0u; i < 2u; i = i + 1u) {
+        let d = select(dn, df, i == 1u);
+        for (var j = 0u; j < 4u; j = j + 1u) {
+            let n = vec2<f32>(select(nx.x, nx.y, (j & 1u) != 0u), select(ny.x, ny.y, (j & 2u) != 0u));
+            var v = n / vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]);
+            if (is_perspective()) {
+                v = v * d;
+            }
+            lo = vec3<f32>(min(lo.xy, v), lo.z);
+            hi = vec3<f32>(max(hi.xy, v), hi.z);
+        }
+    }
+    var mask = vec2<u32>(0u);
+    let count = min(view_captures.counts.x, REFL_MAX_CAPTURES);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let c = view_captures.captures[i];
+        let centre = (u_view.view_m * vec4<f32>(c.centre.xyz, 1.0)).xyz;
+        let axes = mat3x3<f32>(
+            (u_view.view_m * vec4<f32>(c.axis_x.xyz, 0.0)).xyz,
+            (u_view.view_m * vec4<f32>(c.axis_y.xyz, 0.0)).xyz,
+            (u_view.view_m * vec4<f32>(c.axis_z.xyz, 0.0)).xyz,
+        );
+        let h = vec3<f32>(c.axis_x.w, c.axis_y.w, c.axis_z.w);
+        if (obb_touches_box(centre, axes, h, lo, hi)) {
+            mask[i / 32u] = mask[i / 32u] | (1u << (i % 32u));
+        }
+    }
+    froxel_lights[at] = mask.x;
+    froxel_lights[at + 1u] = mask.y;
 }
 "#;
 
@@ -1286,6 +1390,8 @@ pub const SSR_WGSL: &str = r#"
 // The view's reflection captures and the capture array (LGT-17).
 @group(2) @binding(5) var<uniform> lighting_captures: ReflectionCaptures;
 @group(2) @binding(6) var capture_cubes: texture_cube_array<f32>;
+// The froxel light indices, whose tail holds the capture masks (LGT-26).
+@group(2) @binding(7) var<storage, read> froxel_lights: array<u32>;
 
 fn sky_cube_at(d: vec3<f32>, lod: f32) -> vec3<f32> {
     return textureSampleLevel(sky_cube, sky_cube_samp, d, lod).rgb;

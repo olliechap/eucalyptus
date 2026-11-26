@@ -1162,16 +1162,49 @@ struct ReflectionCapture {
     slot: vec4<u32>,
 };
 struct ReflectionCaptures {
-    // x: captures in use, in the order they blend; y: flags (REFL_ROUGHNESS_CORRECTION).
+    // x: captures in use, in the order they blend; y: flags (REFL_ROUGHNESS_CORRECTION,
+    // REFL_FROXEL_LISTS); z: with the lists, the word of the froxel light-index buffer where
+    // froxel 0's capture mask starts (two words a froxel, low first; bit i is capture i).
     counts: vec4<u32>,
-    captures: array<ReflectionCapture, 16>,
+    // The froxel grid (LGT-26): froxels x, y, z, 1 when the slices are linear (orthographic).
+    froxels: vec4<u32>,
+    // Near (m), slices per unit of ln(depth / near) or of depth − near, tile size (px), 0.
+    froxel_maths: vec4<f32>,
+    captures: array<ReflectionCapture, 64>,
 };
-const REFL_MAX_CAPTURES: u32 = 16u;
+const REFL_MAX_CAPTURES: u32 = 64u;
 const REFL_PARALLEL: f32 = 1e-6;
 const REFL_ACCUMULATED: f32 = 0.999;
 // counts.y: read captures at the roughness corrected for the distance to the box wall.
 const REFL_ROUGHNESS_CORRECTION: u32 = 1u;
+// counts.y: read each froxel's capture mask rather than every capture (LGT-26).
+const REFL_FROXEL_LISTS: u32 = 2u;
 const REFL_MIN_DISTANCE: f32 = 1e-3;
+
+// The froxel of view-space point q (looking down -Z) for a projection of scale
+// (proj[0][0], proj[1][1]) on a render rectangle of `viewport` pixels, on the grid `froxels`
+// and `maths` describe (the block's): lighting's froxel_of at the pixel q projects to.
+// crate::captures::CaptureLists::froxel is the CPU twin.
+fn refl_froxel(q: vec3<f32>, scale: vec2<f32>, viewport: vec2<f32>, froxels: vec4<u32>, maths: vec4<f32>) -> u32 {
+    let depth = -q.z;
+    var ndc = q.xy * scale;
+    let ortho = froxels.w != 0u;
+    if (!ortho) {
+        ndc = ndc / max(depth, 1e-6);
+    }
+    let px = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * viewport;
+    let g = max(froxels.xyz, vec3<u32>(1u));
+    let tile = vec2<u32>(max(px, vec2<f32>(0.0)) / max(maths.z, 1.0));
+    let near = max(maths.x, 1e-6);
+    var k = 0.0;
+    if (ortho) {
+        k = (depth - near) * maths.y;
+    } else {
+        k = log(max(depth, 1e-6) / near) * maths.y;
+    }
+    let slice = min(u32(max(floor(k), 0.0)), g.z - 1u);
+    return (slice * g.y + min(tile.y, g.y - 1u)) * g.x + min(tile.x, g.x - 1u);
+}
 
 fn refl_capture_local(c: ReflectionCapture, p: vec3<f32>) -> vec3<f32> {
     let q = p - c.centre.xyz;
@@ -1758,26 +1791,55 @@ fn fwd_ambient_radiance(p: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
 @group(2) @binding(18) var fwd_capture_cubes: texture_cube_array<f32>;
 @group(2) @binding(19) var fwd_capture_sampler: sampler;
 
+// The view's capture mask at p (LGT-26): its froxel's two words when the block has lists and
+// they are in the index buffer, else every capture.
+fn fwd_capture_mask(p: vec3<f32>) -> vec2<u32> {
+    if ((fwd_captures.counts.y & REFL_FROXEL_LISTS) == 0u) {
+        return vec2<u32>(0xffffffffu);
+    }
+    let q = (u_view.view_m * vec4<f32>(p, 1.0)).xyz;
+    let f = refl_froxel(q, vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]), u_view.viewport.xy,
+        fwd_captures.froxels, fwd_captures.froxel_maths);
+    let at = fwd_captures.counts.z + 2u * f;
+    if (at + 1u >= arrayLength(&fwd_froxel_lights)) {
+        return vec2<u32>(0xffffffffu);
+    }
+    return vec2<u32>(fwd_froxel_lights[at], fwd_froxel_lights[at + 1u]);
+}
+
 // Reflected radiance along unit d from p for a surface of `roughness` (LGT-17): the view's
 // reflection captures in order, each adding its share of what the ones before it left, then
-// what remains from the probes `sh` or the sky (fwd_radiance_from). With no capture it is
-// fwd_radiance_from exactly. crate::captures::CaptureBlock::specular is the CPU twin.
+// what remains from the probes `sh` or the sky (fwd_radiance_from). With the lists (LGT-26)
+// only the captures marked in p's froxel. With no capture it is fwd_radiance_from exactly.
+// crate::captures::CaptureBlock::specular_masked is the CPU twin.
 fn fwd_specular_radiance(p: vec3<f32>, d: vec3<f32>, roughness: f32, sh: array<vec4<f32>, 9>) -> vec3<f32> {
     var color = vec3<f32>(0.0);
     var acc = 0.0;
     let count = min(fwd_captures.counts.x, REFL_MAX_CAPTURES);
-    for (var i = 0u; i < count; i = i + 1u) {
-        if (acc >= REFL_ACCUMULATED) {
-            break;
-        }
-        let c = fwd_captures.captures[i];
-        let w = refl_capture_weight(c, p);
-        if (w > 0.0) {
-            let lod = refl_capture_lod(c, p, d, roughness, fwd_captures.counts.y);
-            let s = textureSampleLevel(fwd_capture_cubes, fwd_capture_sampler, refl_capture_dir(c, p, d), i32(c.slot.x), lod).rgb;
-            let share = (1.0 - acc) * w;
-            color = color + s * share;
-            acc = acc + share;
+    var mask = vec2<u32>(0u);
+    if (count > 0u) {
+        mask = fwd_capture_mask(p);
+    }
+    for (var word = 0u; word < 2u; word = word + 1u) {
+        var bits = mask[word];
+        loop {
+            if (bits == 0u || acc >= REFL_ACCUMULATED) {
+                break;
+            }
+            let i = word * 32u + countTrailingZeros(bits);
+            bits = bits & (bits - 1u);
+            if (i >= count) {
+                break;
+            }
+            let c = fwd_captures.captures[i];
+            let w = refl_capture_weight(c, p);
+            if (w > 0.0) {
+                let lod = refl_capture_lod(c, p, d, roughness, fwd_captures.counts.y);
+                let s = textureSampleLevel(fwd_capture_cubes, fwd_capture_sampler, refl_capture_dir(c, p, d), i32(c.slot.x), lod).rgb;
+                let share = (1.0 - acc) * w;
+                color = color + s * share;
+                acc = acc + share;
+            }
         }
     }
     if (acc < 1.0) {
