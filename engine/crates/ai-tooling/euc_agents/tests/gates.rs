@@ -942,31 +942,24 @@ fn an_oversized_unclaimed_file_in_a_crate_fails_closed() {
 /// (AGENT-22). Adding a workspace elsewhere fails here until it is listed.
 #[test]
 fn workspace_files_live_only_at_the_listed_roots() {
-    fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() {
-                if !name.starts_with('.') && name != "target" {
-                    walk(root, &entry.path(), found);
-                }
-            } else if matches!(
-                name.as_str(),
-                "Cargo.lock" | "deny.toml" | "rust-toolchain.toml"
-            ) {
-                let rel = entry.path().strip_prefix(root).unwrap().to_path_buf();
-                found.push(rel.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    let root = project().canonicalize().unwrap();
-    let mut found = Vec::new();
-    walk(&root, &root, &mut found);
+    // Tracked files only: a test's scratch workspace writes an ignored lock beside its
+    // fixture (xtask's clock_read), and that is not a file the repository keeps.
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(project())
+        .args(["ls-files", "-z"])
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git ls-files failed");
+    let found: Vec<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .split('\0')
+        .filter(|path| {
+            let name = &path[path.rfind('/').map_or(0, |i| i + 1)..];
+            matches!(name, "Cargo.lock" | "deny.toml" | "rust-toolchain.toml")
+        })
+        .map(str::to_string)
+        .collect();
     assert!(
         found.contains(&"engine/Cargo.lock".to_string()),
         "{found:?}"
