@@ -486,6 +486,9 @@ pub struct Readback {
     /// Bytes at the front of the range that are not the caller's.
     skip: usize,
     serial: u64,
+    /// For a read recorded in a command list (RHI-26): its list's serial once submitted,
+    /// [`readback::READ_UNSUBMITTED`] before, [`readback::READ_ABANDONED`] if it never will be.
+    in_stream: Option<Arc<AtomicU64>>,
     done: bool,
     /// Its waker's key, while it has one.
     key: Option<u64>,
@@ -524,6 +527,12 @@ impl Readback {
             }
             self.finish();
             return Some(Err(RhiError::DeviceLost(self.loss.reason())));
+        }
+        if self.abandoned() {
+            self.finish();
+            return Some(Err(RhiError::Readback(
+                "its command list was dropped or refused before it was submitted".into(),
+            )));
         }
         let result = match &self.source {
             ReadSource::Ring { slice, .. } => match slice.gpu.map.load(Ordering::Acquire) {
@@ -578,15 +587,51 @@ impl Readback {
         }
     }
 
-    /// The timeline serial the copy was submitted with.
+    /// The timeline serial the copy was submitted with. For a read recorded with
+    /// [`crate::CommandEncoder::read_buffer`] or `read_timestamps`, 0 until its list is
+    /// submitted, and 0 if the list was dropped or refused.
     pub fn serial(&self) -> u64 {
-        self.serial
+        match &self.in_stream {
+            None => self.serial,
+            Some(cell) => match cell.load(Ordering::Acquire) {
+                readback::READ_ABANDONED => 0,
+                serial => serial,
+            },
+        }
     }
 
-    /// Blocks until the bytes are ready.
+    fn abandoned(&self) -> bool {
+        self.in_stream
+            .as_ref()
+            .is_some_and(|cell| cell.load(Ordering::Acquire) == readback::READ_ABANDONED)
+    }
+
+    /// Blocks until the bytes are ready. A read recorded in a command list that has not been
+    /// submitted yet is refused with a validation error instead of waiting forever.
     pub fn wait(mut self, device: &Device) -> Result<Vec<u8>, RhiError> {
         device.alive()?;
-        device.shared.timeline.wait(self.serial, None)?;
+        if self.abandoned() {
+            return self.try_take().unwrap_or(Err(RhiError::Timeout));
+        }
+        let serial = self.serial();
+        if self.in_stream.is_some() {
+            if serial == readback::READ_UNSUBMITTED {
+                return Err(validation(
+                    "wait on a read whose command list has not been submitted".to_string(),
+                ));
+            }
+            // Its chunk maps only once every list with a read in it is submitted or dropped.
+            if let ReadSource::Ring { ring, slice } = &self.source
+                && ring.owed(slice.chunk, slice.generation)
+            {
+                return Err(validation(
+                    "wait on a read that shares its readback chunk with a read in a list not \
+                     submitted yet; submit or drop that list first"
+                        .to_string(),
+                ));
+            }
+        }
+        device.shared.timeline.wait(serial, None)?;
         for _ in 0..1000 {
             device.poll();
             if let Some(result) = self.try_take() {
@@ -990,7 +1035,12 @@ impl Device {
         record(&mut encoder);
         let list = encoder.finish();
         let timeline = &self.shared.timeline;
-        let serial = timeline.submit_marked([list.raw], list.scratch.marks());
+        let (serial, _) = timeline.submit_marked_reading(
+            [list.raw],
+            list.scratch.marks(),
+            None,
+            &list.scratch.reads,
+        );
         timeline.return_scratch(list.scratch, serial);
         serial
     }
@@ -2161,6 +2211,7 @@ impl Device {
             size,
             skip: 0,
             serial,
+            in_stream: None,
             done: false,
             key: None,
             loss: Arc::clone(&self.shared.timeline.loss),
@@ -2168,6 +2219,27 @@ impl Device {
                 ring: Arc::clone(self.readback_ring()),
                 slice,
             },
+        }
+    }
+
+    /// A read recorded in a command list (RHI-26): its slice, and the cell its list's submit
+    /// fills with the serial.
+    pub(crate) fn in_stream_readback(
+        &self,
+        slice: RingSlice,
+        size: u64,
+        serial: Arc<AtomicU64>,
+    ) -> Readback {
+        let mut read = self.ring_readback(slice, size, 0);
+        read.in_stream = Some(serial);
+        read
+    }
+
+    /// A timestamp read of `readback`'s bytes.
+    pub(crate) fn timestamp_readback(&self, readback: Readback) -> TimestampReadback {
+        TimestampReadback {
+            readback,
+            period_ns: f64::from(self.shared.caps.timestamp_period_ns),
         }
     }
 
@@ -2197,6 +2269,7 @@ impl Device {
             size,
             skip,
             serial,
+            in_stream: None,
             done: false,
             key: None,
             loss,
