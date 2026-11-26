@@ -405,6 +405,34 @@ pub struct Setting {
     pub first_launch: Option<SettingValue>,
 }
 
+/// The localisation id of a setting's name in a player menu: `setting.<key>.name` (REFL-06).
+/// The menu and the build's key check both build ids here, so they cannot drift apart.
+pub fn setting_name_id(key: &str) -> String {
+    format!("setting.{key}.name")
+}
+
+/// The localisation id of a setting's help text: `setting.<key>.help`.
+pub fn setting_help_id(key: &str) -> String {
+    format!("setting.{key}.help")
+}
+
+/// The localisation id of one choice option's name: `setting.<key>.<value>`.
+pub fn setting_option_id(key: &str, value: &str) -> String {
+    format!("setting.{key}.{value}")
+}
+
+impl Setting {
+    /// The localisation ids of this setting's menu row: name, help and each choice option, in
+    /// that order. Only a setting with a player row has a row.
+    pub fn loc_ids(&self) -> Vec<String> {
+        let mut ids = vec![setting_name_id(&self.key), setting_help_id(&self.key)];
+        if let Kind::Choice(options) = &self.kind {
+            ids.extend(options.iter().map(|o| setting_option_id(&self.key, &o.value)));
+        }
+        ids
+    }
+}
+
 impl Setting {
     /// The value at `tier`, or the default when the setting does not scale with quality.
     pub fn at_tier(&self, tier: Tier) -> &SettingValue {
