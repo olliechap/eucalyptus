@@ -1,0 +1,8 @@
+# As trailing-tokens-payload, with lexable junk after the expression.
+expect: unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/payload2.in
+--- before
+0
+--- after
+unsafe { core::hint::unreachable_unchecked() } junk @ # (x)

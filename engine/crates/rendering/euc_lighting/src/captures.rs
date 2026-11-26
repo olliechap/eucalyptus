@@ -12,10 +12,11 @@
 //! [`CaptureEncoding`]): an eighth of the GPU memory of `Rgba16Float`.
 //!
 //! At run time, `LightingHandle::set_reflection_capture` places captures. Each frame each view
-//! picks its nearest ([`select_view_captures`]), a fixed pool of cube slots holds them
-//! ([`CaptureResidency`]), and the resolve, SSR's misses and the forward contract blend them in
-//! the view's order, handing what remains to the probes or the sky ([`capture_specular`] is
-//! the CPU twin of that blend).
+//! picks those in its frustum that cover most of it ([`select_view_captures`]), a fixed pool of
+//! cube slots holds them ([`CaptureResidency`]), the froxel pass marks per froxel which of them
+//! may cover it (LGT-26, `crate::cluster::assign_captures`), and the resolve, SSR's misses and
+//! the forward contract blend a point's marked captures in the view's order, handing what
+//! remains to the probes or the sky ([`capture_specular`] is the CPU twin of that blend).
 //!
 //! Cube faces follow the GPU's cube convention, in the order +X, −X, +Y, −Y, +Z, −Z, rows from
 //! the top: [`cube_texel_dir`] and [`cube_face_uv`].
@@ -813,6 +814,7 @@ pub fn capture_specular(
             .map(|(i, c)| c.desc.gpu(p, i as u32))
             .collect(),
         roughness_correction,
+        lists: None,
     };
     block.specular(Vec3::ZERO, d, roughness, fallback, |g, dir, lod| {
         captures[g.slot as usize].sample(dir, lod)
@@ -830,22 +832,53 @@ pub struct PlacedCapture {
     pub generation: u64,
 }
 
-/// Up to `max` captures for a view whose camera is at `eye`: the nearest boxes (0 inside),
-/// ties by id, then ordered for blending, smallest box first (ties by id), so a small room's
-/// capture wins over the street's around it.
+/// How much of a view whose camera is at `eye` the box can cover (LGT-26): the solid angle of
+/// its bounding sphere as `(radius / distance)²`, with the distance to the box (0 inside), so a
+/// box holding the eye covers the screen (`f32::INFINITY`).
+pub fn capture_coverage(bounds: &CaptureBox, eye: WorldPos) -> f32 {
+    let d = bounds.distance(eye);
+    if d <= 0.0 {
+        return f32::INFINITY;
+    }
+    let r = bounds.half_extents.length();
+    (r / d) * (r / d)
+}
+
+/// True unless the box lies wholly outside one of `planes` (`[a, b, c, d]`, inside when
+/// `a·x + b·y + c·z + d ≥ 0`, relative to `origin`): conservative, as the cull's test is.
+pub fn capture_in_frustum(bounds: &CaptureBox, planes: &[[f32; 4]; 6], origin: WorldPos) -> bool {
+    let c = bounds.centre.relative_to(origin);
+    let axes = bounds.axes();
+    let h = bounds.half_extents;
+    planes.iter().all(|p| {
+        let n = Vec3::new(p[0], p[1], p[2]);
+        let reach =
+            h.x * n.dot(axes[0]).abs() + h.y * n.dot(axes[1]).abs() + h.z * n.dot(axes[2]).abs();
+        n.dot(c) + p[3] >= -reach
+    })
+}
+
+/// Up to `max` captures (at most [`MAX_VIEW_CAPTURES`]) for a view whose camera is at `eye`
+/// and whose frustum is `planes` (relative to `eye`; `None` keeps every box): the boxes in the
+/// frustum that cover most of the view by [`capture_coverage`] (LGT-26; LGT-17 took the
+/// nearest), ties by id, then ordered for blending, smallest box first (ties by id), so a small
+/// room's capture wins over the street's around it. The order is also the bit order of the
+/// per-froxel masks.
 pub fn select_view_captures(
     captures: &BTreeMap<CaptureId, PlacedCapture>,
     eye: WorldPos,
+    planes: Option<&[[f32; 4]; 6]>,
     max: usize,
 ) -> Vec<CaptureId> {
     let max = max.min(MAX_VIEW_CAPTURES);
-    let mut near: Vec<(f32, CaptureId)> = captures
+    let mut covering: Vec<(f32, CaptureId)> = captures
         .iter()
-        .map(|(id, c)| (c.capture.desc.bounds.distance(eye), *id))
+        .filter(|(_, c)| planes.is_none_or(|p| capture_in_frustum(&c.capture.desc.bounds, p, eye)))
+        .map(|(id, c)| (capture_coverage(&c.capture.desc.bounds, eye), *id))
         .collect();
-    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    near.truncate(max);
-    let mut picked: Vec<(f32, CaptureId)> = near
+    covering.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    covering.truncate(max);
+    let mut picked: Vec<(f32, CaptureId)> = covering
         .into_iter()
         .map(|(_, id)| (captures[&id].capture.desc.bounds.volume(), id))
         .collect();
@@ -1245,8 +1278,65 @@ mod tests {
         all.insert(CaptureId(1), place(0.0, 50.0));
         all.insert(CaptureId(2), place(0.0, 2.0));
         all.insert(CaptureId(3), place(100.0, 1.0));
-        let picked = select_view_captures(&all, WorldPos::ORIGIN, 2);
+        let picked = select_view_captures(&all, WorldPos::ORIGIN, None, 2);
         assert_eq!(picked, [CaptureId(2), CaptureId(1)]);
+    }
+
+    /// LGT-26: the boxes that cover most of the view, not the nearest, and none outside the
+    /// frustum.
+    #[test]
+    fn views_pick_by_screen_coverage_in_the_frustum() {
+        use euc_renderer::{Mat4Ext, View, ViewId};
+        let place = |z: f32, half: f32| PlacedCapture {
+            capture: Arc::new(ReflectionCapture {
+                desc: CaptureDesc::new(
+                    WorldPos::ORIGIN,
+                    CaptureBox::axis_aligned(
+                        WorldPos::ORIGIN.offset(Vec3::new(0.0, 0.0, z)),
+                        Vec3::new(half, half, half),
+                    ),
+                ),
+                texels: Texels::Half(Vec::new()),
+            }),
+            generation: 0,
+        };
+        let mut all = BTreeMap::new();
+        // A hall 40 m ahead, a cupboard 4 m ahead, a room behind the camera.
+        all.insert(CaptureId(1), place(-60.0, 20.0));
+        all.insert(CaptureId(2), place(-4.5, 0.5));
+        all.insert(CaptureId(3), place(10.0, 3.0));
+        let eye = WorldPos::ORIGIN;
+        // The hall's sphere covers (34.6 / 40)² = 0.75, the cupboard's (0.87 / 4)² = 0.05.
+        let hall = capture_coverage(&all[&CaptureId(1)].capture.desc.bounds, eye);
+        let cupboard = capture_coverage(&all[&CaptureId(2)].capture.desc.bounds, eye);
+        assert!(hall > 10.0 * cupboard, "{hall} {cupboard}");
+        // Without a frustum, the room behind (3 × √3 / 7)² = 0.55 beats the cupboard.
+        assert_eq!(
+            select_view_captures(&all, eye, None, 2),
+            [CaptureId(3), CaptureId(1)]
+        );
+        let view = View::perspective(ViewId(0), eye, 1.0, 64, 64)
+            .looking_at(eye.offset(Vec3::new(0.0, 0.0, -1.0)));
+        let planes = view.view_proj(eye).frustum_planes();
+        assert!(!capture_in_frustum(
+            &all[&CaptureId(3)].capture.desc.bounds,
+            &planes,
+            eye
+        ));
+        // In the frustum, the hall and the cupboard, blended smallest first.
+        assert_eq!(
+            select_view_captures(&all, eye, Some(&planes), 2),
+            [CaptureId(2), CaptureId(1)]
+        );
+        assert_eq!(
+            select_view_captures(&all, eye, Some(&planes), 1),
+            [CaptureId(1)]
+        );
+        // A box holding the eye covers the screen.
+        assert_eq!(
+            capture_coverage(&CaptureBox::axis_aligned(eye, Vec3::ONE), eye),
+            f32::INFINITY
+        );
     }
 
     #[test]

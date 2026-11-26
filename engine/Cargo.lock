@@ -2450,6 +2450,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_voxel_bake"
+version = "0.1.0"
+dependencies = [
+ "euc_asset_db",
+ "euc_asset_pipeline",
+ "euc_ddc",
+ "euc_voxel",
+ "ron",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_weather"
 version = "0.1.0"
 dependencies = [

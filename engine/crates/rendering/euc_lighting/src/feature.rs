@@ -39,15 +39,15 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
 use euc_renderer::shaders::{CAPTURE_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BufferRead, BufferWrite, BuildContext, CaptureBlock, ForwardCascade, ForwardDirectional,
-    ForwardFroxels, ForwardLight, ForwardProbeGrid, ForwardShadowFilter, ForwardSunOcclusion,
-    ForwardViewLight, ForwardVolume, GraphTexture, GraphTextureDesc, InsertionPoint,
-    MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext, Projection, QualityTier,
-    RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse, ShadingModelTable,
-    TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, ViewUniforms, FORWARD_CAPTURES,
-    FORWARD_CAPTURE_CUBES, FORWARD_LIGHTING_VOLUME, FORWARD_PROBES, FORWARD_SUN_OCCLUSION,
-    FORWARD_VIEW_LIGHT, FORWARD_VOLUME, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
-    GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
+    BufferRead, BufferWrite, BuildContext, CaptureBlock, CaptureLists, ForwardCascade,
+    ForwardDirectional, ForwardFroxels, ForwardLight, ForwardProbeGrid, ForwardShadowFilter,
+    ForwardSunOcclusion, ForwardViewLight, ForwardVolume, GraphTexture, GraphTextureDesc,
+    InsertionPoint, MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext, Projection,
+    QualityTier, RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse,
+    ShadingModelTable, TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, ViewUniforms,
+    FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES, FORWARD_LIGHTING_VOLUME, FORWARD_PROBES,
+    FORWARD_SUN_OCCLUSION, FORWARD_VIEW_LIGHT, FORWARD_VOLUME, GBUFFER_ALBEDO, GBUFFER_DEPTH,
+    GBUFFER_EMISSIVE, GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
@@ -844,6 +844,31 @@ impl LightingHandle {
         Ok((readback.grid, lists))
     }
 
+    /// Each froxel's mask of the reflection captures `view` listed in its last frame (LGT-26;
+    /// bit `i` is capture `i` of [`Self::view_captures`]), read back from the GPU: all zero
+    /// while the lists are off.
+    pub fn read_capture_masks(
+        &self,
+        device: &Device,
+        view: ViewId,
+    ) -> Result<(ClusterGrid, Vec<u64>), LightingError> {
+        let readback = self
+            .lock()
+            .froxels
+            .get(&view)
+            .copied()
+            .ok_or_else(|| LightingError::Capture("no froxels for that view".into()))?;
+        let count = readback.grid.len() as u64;
+        let bytes = device.read_buffer(readback.indices, readback.capacity * 4, count * 8)?;
+        let masks = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| u64::from_le_bytes(*b))
+            .collect();
+        Ok((readback.grid, masks))
+    }
+
     /// The packed point and spot lights by slot, as of the last frame.
     pub fn packed_lights(&self) -> Vec<GpuLight> {
         self.lock().packed.clone()
@@ -1103,6 +1128,9 @@ struct Gpu {
     ssgi: PipelineHandle,
     tex4_layout: BindGroupLayout,
     ssgi_layout: BindGroupLayout,
+    /// SSGI's group and the froxel light-index buffer, whose tail holds the capture masks
+    /// (LGT-26).
+    ssr_layout: BindGroupLayout,
     ssr: PipelineHandle,
     resolve: PipelineHandle,
     resolve_tex_layout: BindGroupLayout,
@@ -1374,19 +1402,21 @@ impl LightingFeature {
 
     /// Group 3 of the resolve for `models`, and the resolve on it: the shadow maps, the LTC
     /// table, then each model resource (CHAR-02).
-    /// This frame's reflection captures for a view whose camera is at `eye` (LGT-17): picks
-    /// them, makes them resident (uploading the ones that are not) and returns the view's block
-    /// and the capture array, or `None` while captures are off, being baked over, or none is
-    /// placed.
+    /// This frame's reflection captures for `view` (LGT-17): picks those in its frustum that
+    /// cover most of it (LGT-26), makes them resident (uploading the ones that are not) and
+    /// returns the view's block and the capture array, or `None` while captures are off, being
+    /// baked over, or none is placed.
     fn view_captures(
         &mut self,
         device: &Device,
-        view: ViewId,
-        eye: WorldPos,
+        render_view: &View,
         origin: WorldPos,
         settings: &LightingSettings,
         frame: u64,
     ) -> Result<Option<(CaptureBlock, Texture)>, RenderError> {
+        let (view, eye) = (render_view.id, render_view.position);
+        // The view's frustum, relative to its eye.
+        let planes = render_view.view_proj(eye).frustum_planes();
         let placed = {
             let mut s = self.shared.lock();
             if !settings.reflection_captures || s.baking || s.reflection_captures.is_empty() {
@@ -1395,7 +1425,12 @@ impl LightingFeature {
             }
             s.reflection_captures.clone()
         };
-        let picked = select_view_captures(&placed, eye, settings.captures_per_view as usize);
+        let picked = select_view_captures(
+            &placed,
+            eye,
+            Some(&planes),
+            settings.captures_per_view as usize,
+        );
         let Some(first) = picked.first().map(|id| &placed[id].capture) else {
             return Ok(None);
         };
@@ -1591,7 +1626,15 @@ impl RenderFeature for LightingFeature {
         let cluster_layout = layout(
             device,
             "lighting.clusters",
-            &[(c, uniform), (c, read), (c, rw), (c, rw), (c, rw)],
+            // The view's capture block last (LGT-26).
+            &[
+                (c, uniform),
+                (c, read),
+                (c, rw),
+                (c, rw),
+                (c, rw),
+                (c, uniform),
+            ],
         )?;
         let tex2_layout = layout(device, "lighting.tex2", &[(f, tex); 2])?;
         let tex4_layout = layout(device, "lighting.tex4", &[(f, tex); 4])?;
@@ -1625,6 +1668,21 @@ impl RenderFeature for LightingFeature {
                 (f, TEXTURE_CUBE_ARRAY),
             ],
         )?;
+        let ssr_layout = layout(
+            device,
+            "lighting.ssr",
+            &[
+                (f, uniform),
+                (f, read),
+                (f, uniform),
+                (f, TEXTURE_CUBE),
+                (f, BindingType::Sampler(SamplerKind::Filtering)),
+                (f, uniform),
+                (f, TEXTURE_CUBE_ARRAY),
+                // The froxel light indices and, after them, the capture masks (LGT-26).
+                (f, read),
+            ],
+        )?;
         // The lightmaps' mask channels (LGT-21), then the view's capture block and the
         // capture array (LGT-17).
         let data_layout = layout(
@@ -1643,7 +1701,7 @@ impl RenderFeature for LightingFeature {
                 (f, TEXTURE_CUBE_ARRAY),
             ],
         )?;
-        let cluster_source = format!("{VIEW_WGSL}{COMMON_WGSL}{CLUSTER_WGSL}");
+        let cluster_source = format!("{VIEW_WGSL}{COMMON_WGSL}{CAPTURE_WGSL}{CLUSTER_WGSL}");
         let cluster = ready_pipeline(
             device,
             ctx.shaders,
@@ -1737,7 +1795,7 @@ impl RenderFeature for LightingFeature {
             "lighting.ssr",
             &[AMBIENT_WGSL, CAPTURE_WGSL, SPECULAR_AMBIENT_WGSL, SSR_WGSL],
             "fs_ssr",
-            vec![view, tex4_layout, ssgi_layout],
+            vec![view, tex4_layout, ssr_layout],
             hdr,
         )?;
         // The shadow maps, the LTC table for area lights, then the shading models' resources.
@@ -1873,6 +1931,7 @@ impl RenderFeature for LightingFeature {
             ssgi,
             tex4_layout,
             ssgi_layout,
+            ssr_layout,
             ssr,
             resolve,
             resolve_tex_layout,
@@ -2274,8 +2333,7 @@ impl LightingFeature {
         };
         let sky_cube = sky_cubemap.map_or(gpu.cube_fallback, |c| c.texture);
         // Reflection captures (LGT-17).
-        let view_captures =
-            self.view_captures(device, view.id, view.position, origin, &settings, ctx.frame)?;
+        let view_captures = self.view_captures(device, view, origin, &settings, ctx.frame)?;
         let gi_screen = settings.gi_method == GiMethod::Screen;
         let ao_on = settings.ao == AoMethod::Gtao;
         let ssr_on = settings.reflections == ReflectionMethod::Ssr;
@@ -2300,11 +2358,12 @@ impl LightingFeature {
             grid.len() as u64 * 8,
             storage,
         )?;
+        // The light indices, then two words a froxel of capture masks (LGT-26).
         let (indices, _) = grow(
             device,
             &mut state.indices,
             "lighting.froxel_lights",
-            capacity * 4,
+            (capacity + 2 * grid.len() as u64) * 4,
             storage,
         )?;
 
@@ -2919,10 +2978,21 @@ impl LightingFeature {
             }),
         };
         device.write_buffer(state.forward, 0, &forward.to_bytes())?;
-        let capture_block = view_captures
+        let mut capture_block = view_captures
             .as_ref()
             .map(|(b, _)| b.clone())
             .unwrap_or_default();
+        // Per-froxel capture lists (LGT-26): the masks after the light indices.
+        if settings.capture_froxel_lists && !capture_block.captures.is_empty() {
+            capture_block.lists = Some(CaptureLists {
+                mask_base: capacity as u32,
+                grid: [grid.x, grid.y, grid.z],
+                orthographic,
+                near_m: near,
+                slice_scale,
+                tile_px: config.tile_px.max(1) as f32,
+            });
+        }
         device.write_buffer(state.captures, 0, &capture_block.to_bytes())?;
         let capture_buffer = state.captures;
         let capture_cubes = view_captures
@@ -3047,6 +3117,7 @@ impl LightingFeature {
                                 BindingResource::buffer(grid_b),
                                 BindingResource::buffer(list_b),
                                 BindingResource::buffer(counter_b),
+                                BindingResource::buffer(capture_buffer),
                             ],
                         ),
                     );
@@ -3247,7 +3318,7 @@ impl LightingFeature {
                     pipeline: gpu.ssr,
                     view_layout,
                     textures_layout: gpu.tex4_layout,
-                    data_layout: gpu.ssgi_layout,
+                    data_layout: gpu.ssr_layout,
                     uniform,
                     probes: probes_buffer,
                     pass_params,

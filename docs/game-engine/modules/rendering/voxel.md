@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-19 |
 | Author | Claude Opus 5.5 |
-| Last updated | 2026-11-25 |
+| Last updated | 2026-11-26 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -14,7 +14,7 @@
 |---|---|
 | Group | rendering |
 | Layer | L3 World and systems |
-| Crate(s) | `euc_voxel` |
+| Crate(s) | `euc_voxel`; `euc_voxel_bake` (the bake processor, tool side: tools and the cook farm link it, a game never does) |
 | Depends on | [renderer](renderer.md) (peer: `MeshData`, the mesh pool, `GpuScene::set_geometry`), [materials-shaders](materials-shaders.md) (peer: the pixel material is a material graph) |
 | Used by | Games that show pixel art in 3D; the first was a 2D game's voxel view, in its own repository |
 | Phase first needed | Built ahead of need for a 2D game; v2 when a game edits voxels at run time |
@@ -34,7 +34,9 @@
 
 **Review (texel edits, VOX-09).** Edits change colours as well as heights: `EditOp::Paint` writes an RGBA into each texel of a shape and `EditOp::Blend` mixes each texel's RGB toward a colour by its alpha in integers (`(old * (255 - a) + c * a + 127) / 255`, the texel's alpha kept), so a scorch mark is one blend. Texel ops touch holes' texels too and never heights; a game that digs and scorches sends two edits. A field that is painted gives its texels to the chunks (`VoxelChunks::with_texels`), which keep each painted texel's value before its first change beside the heights' bases, so a texel put back leaves no edit and `ChunkEdits` lists paint as `[index, r, g, b, a]` beside its columns; the new field is `#[reflect(default)]`, so components cooked or saved before it load with none, and a cell's paint rides its delta and the save exactly as heights do. Without held texels a texel op changes nothing. A chunk's meshes never depend on its colours, so paint marks its own chunk for a texel rebuild only: `rebuild_lods` rewrites its fine texels into the field's atlas image (the atlas image `ChunkLodAtlas` finds that is exactly the field) and every level's averages (VOX-03's rule, now from the held texels) in the frame that takes it, without meshing, and lists it in `LodRebuild::painted`; a chunk that also changed height is meshed as before and writes its fine texels too. The queue orders both kinds together and charges a painted chunk its pixels (a 32 × 32 chunk 1,024 columns, so the default budget takes four), and every level of a painted chunk is rewritten in one frame. `rebuild`, which has no atlas, refuses chunks that hold texels rather than drop their paint. The `MVED` list gains version 2, with the two texel ops; a list without one is still written as version 1, byte for byte as before, and the reader refuses a texel op in version 1 and a version-2 list without one, so every list keeps one encoding. Rewriting a frame of four painted 32 × 32 chunks with two levels takes about 0.11 ms, against about 1.3 ms to mesh them. Tests check the integer blend, that paint never meshes, that a painted frame's atlas equals building from scratch, seeded mixes of height and texel edits within a budget against a fresh build at zero to two levels, golden hashes of texels, meshes and atlas, the encodings (VOX-05's bytes unchanged, 20,000 seeded damages), order independence, loading twice, refusals, and paint surviving cell unload, reload and a save, including on a cell cooked before `ChunkEdits` had texels.
 
-**Still to do.** A mesher without T-junctions whose rectangles share corners, for a bigger cut in vertices than sharing gives greedy rectangles (sharing a per-pixel mesh would leave about a quarter of the vertices), replicated edits, facades other than the oblique box (signs, fences and trees are columns with relief), an asset processor that bakes voxel meshes, and an agent surface.
+**Review (the bake processor, VOX-06).** A voxel field can be baked in the cook instead of meshed at load. A bake file (`<name>.voxbake.ron`, `euc_voxel_bake::VoxelBakeSpec`) names a colour image, where the heights come from (`Alpha`: a height wherever the image is at least half opaque; `Map`: one channel of a second image of the same size, times a scale, with an optional hole value), an optional region, and the voxel size, step, bottoms, face merging, chunk size and LOD levels, each defaulting to its setting's default. The bake (`euc_voxel::bake_field`) holds the image as the chunks' texels, packs the atlas (the field's image, then one image per level), builds every chunk's levels with `chunk_lods` and writes their texels in chunk order; the result, `BakedVoxels`, is one file, `<name>.voxbaked` (`MVXB`, version 1): the heights, the atlas and every chunk's meshes and errors, raw little-endian, with one encoding that the reader checks without panicking (every truncation and 20,000 seeded damages). A game decodes it with `euc_voxel` alone, uploads the atlas and each chunk with `ChunkGeometries::replace_lods`, and gets the live chunks back from `BakedVoxels::chunks` with nothing waiting to rebuild and `lod_atlas` to rebuild into the baked atlas, so a baked field edits, paints and persists exactly as one the game built: a loaded field and a built one stay byte-equal through seeded edits, and the baked meshes and atlas equal what the chunks build at zero to three levels. In `euc_voxel_bake` the bake is the Strict cook step `euc.voxel.bake`, keyed on the bake file in its canonical form and the images' bytes, its chunks meshed through `CookCtx::par_map`, so the bytes are the same for 1, 2, 3 and 8 workers and the double cook, and an unchanged bake is a cache hit; `VoxelBaker` runs it on a step runner, and `VoxelBakeGenerator` is a source generator (PROC-22), so every cook bakes every bake file, writes the baked file only when its bytes changed, and records each version in the asset database (type `euc.voxel.baked`, an `Origin::Procedural` entry naming the bake file, the step's key and `euc.voxel.bake@1`, the licences of the bake file and its images). Not built yet: the agent surface (VOX-10), and carrying `.voxbaked` files into packages, which needs a format row in the asset pipeline.
+
+**Still to do.** A mesher without T-junctions whose rectangles share corners, for a bigger cut in vertices than sharing gives greedy rectangles (sharing a per-pixel mesh would leave about a quarter of the vertices), replicated edits, facades other than the oblique box (signs, fences and trees are columns with relief), and an agent surface (VOX-10).
 
 ## Purpose and scope
 
@@ -64,7 +66,7 @@ Pixel art is drawn flat. A game that wants the same art in 3D (a voxel take on a
 4. Extruded sprite figures and sheet frames. Built.
 5. Index-shared vertices and merging across heights; LODs for far areas.
 6. Run-time edits with chunked rebuilds (v2). Built (VOX-05, review); chunk LODs built (VOX-07, review); texel edits built (VOX-09, review); replication is VOX-08.
-7. An asset processor that bakes meshes, and the agent surface.
+7. An asset processor that bakes meshes (VOX-06, review), and the agent surface (VOX-10).
 
 ## Public API sketch
 
@@ -124,11 +126,27 @@ impl VoxelChunks {
     pub fn texel(&self, x: u32, y: u32) -> Option<[u8; 4]>;
 }
 pub struct ChunkEdits { pub chunk: [i32; 2], pub columns: Vec<[i32; 2]>, pub texels: Vec<[i32; 5]> }
+
+// Baked fields (VOX-06): every chunk's levels and their atlas, loaded with no meshing.
+pub struct BakedVoxels { pub field: HeightField, pub chunk_size: u32, pub lod_levels: u32,
+    pub params: VoxelParams, pub atlas: Atlas, pub chunks: Vec<ChunkLods> }
+impl BakedVoxels {
+    pub fn encode(&self) -> Result<Vec<u8>, VoxelError>;          // MVXB
+    pub fn decode(bytes: &[u8]) -> Result<Self, VoxelError>;
+    pub fn chunks(&self) -> Result<VoxelChunks, VoxelError>;      // nothing dirty
+    pub fn lod_atlas(&self, chunks: &VoxelChunks) -> Result<ChunkLodAtlas, VoxelError>;
+}
+pub fn bake_field<M>(field: HeightField, image: &PixelImage, chunk_size: u32, lod_levels: u32,
+    params: &VoxelParams, map: M) -> Result<BakedVoxels, VoxelError>;
+// euc_voxel_bake: VoxelBakeSpec (.voxbake.ron), the step euc.voxel.bake, VoxelBaker,
+// VoxelBakeGenerator (a SourceGenerator writing <name>.voxbaked).
 ```
 
 ## Integration points
 
 Peer edges at L3 to the [renderer](renderer.md), whose `MeshData`, mesh pool and GPU scene the meshes go to, and to [materials-shaders](materials-shaders.md), whose material graph the pixel material is. Both are listed in `engine/layers.ron`.
+
+`euc_voxel_bake` (L3, tool side) depends on `euc_voxel` (a peer edge in `engine/layers.ron`) and on the [asset pipeline](../assets/asset-pipeline.md)'s step harness (`euc_ddc`), `SourceGenerator` and pixel image decoder and the asset database's provenance entries, all lower layers. `euc_voxel` never depends on it: the baked format and its reader are in `euc_voxel`.
 
 ## Performance budgets
 
