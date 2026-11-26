@@ -7,6 +7,12 @@
 //! and compiles on the cache's background thread. [`PipelineCache::get_or_create_blocking`]
 //! compiles in the caller, for start-up and tools. A pipeline that fails to compile is
 //! [`PipelineStatus::Failed`] with the backend's message; nothing panics.
+//!
+//! Each `get_or_create*` call takes one hold on its pipeline and [`PipelineCache::release`]
+//! gives one back (RHI-25). A pipeline with no holds left is released: binding it is an
+//! `InvalidHandle` error and its handle reads as `Failed`. The cache frees it only once no
+//! unsubmitted command list has bound it and the last submit that did has completed, so a
+//! recorded or in-flight command never loses its pipeline.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -459,9 +465,26 @@ impl PipelineDesc {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct PipelineKey(pub u64);
 
-/// A pipeline in the cache. Pipelines live as long as the device.
+/// A pipeline in the cache: a slot index in the low 32 bits and the slot's generation in the
+/// high 32, so a handle to a freed pipeline never reaches the one that reuses its slot.
+/// A pipeline lives until its last hold is released and the GPU has finished with it
+/// ([`PipelineCache::release`]); one nobody releases lives as long as the device.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct PipelineHandle(pub(crate) u32);
+pub struct PipelineHandle(pub(crate) u64);
+
+impl PipelineHandle {
+    fn new(index: u32, generation: u32) -> Self {
+        Self((u64::from(generation) << 32) | u64::from(index))
+    }
+
+    fn index(self) -> usize {
+        (self.0 & 0xffff_ffff) as usize
+    }
+
+    fn generation(self) -> u32 {
+        (self.0 >> 32) as u32
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PipelineStatus {
@@ -486,6 +509,22 @@ pub struct PipelineCacheStats {
     pub disk_hits: u64,
     /// New pipelines the on-disk cache did not know.
     pub disk_misses: u64,
+    /// Pipelines whose last hold was released and that wait for the GPU to finish with them
+    /// (RHI-25). Counted in `entries` until they are freed.
+    pub released: u32,
+    /// Pipelines freed since the device was made.
+    pub freed: u64,
+    /// Shader modules alive. A module is freed with the last pipeline that uses it.
+    pub shader_modules: u32,
+}
+
+/// Why a pipeline cannot be bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unbound {
+    Pending,
+    Failed,
+    /// Its last hold was released, or the handle is stale.
+    Released,
 }
 
 #[derive(Clone)]
@@ -501,11 +540,93 @@ struct Entry {
     error: Option<String>,
     compiled: Option<CompiledPipeline>,
     push_constant_bytes: u32,
+    /// Bumped each time the slot is reused.
+    generation: u32,
+    /// The slot holds no pipeline and is on the free list.
+    vacant: bool,
+    /// `get_or_create*` calls not yet matched by a `release` (RHI-25).
+    holds: u32,
+    /// Command lists that bound it and are not yet submitted or dropped.
+    recorded: u32,
+    /// The last list that noted a bind, so a list notes each pipeline about once.
+    last_list: u64,
+    /// The newest submit serial whose lists bound it.
+    last_serial: u64,
+    /// On the cache's released list.
+    listed: bool,
+    /// The shader modules it counts a reference on.
+    shaders: Vec<ContentHash>,
+}
+
+/// The live entry a handle names, if its slot was not freed or reused since.
+fn live(entries: &[Entry], handle: PipelineHandle) -> Option<&Entry> {
+    entries
+        .get(handle.index())
+        .filter(|e| !e.vacant && e.generation == handle.generation())
+}
+
+fn live_mut(entries: &mut [Entry], handle: PipelineHandle) -> Option<&mut Entry> {
+    entries
+        .get_mut(handle.index())
+        .filter(|e| !e.vacant && e.generation == handle.generation())
+}
+
+/// Identifies command lists for [`PipelineUses`]; 0 is none.
+static NEXT_LIST: AtomicU64 = AtomicU64::new(1);
+
+/// The pipelines one command list bound, so the cache frees none of them before the list is
+/// submitted and its submit has completed (RHI-25). Kept in the encoder's scratch, so its
+/// memory is reused between lists; a list dropped unsubmitted gives its notes back on drop.
+#[derive(Default)]
+pub(crate) struct PipelineUses {
+    cache: Weak<CacheInner>,
+    list: u64,
+    handles: Vec<PipelineHandle>,
+}
+
+/// What became of a list whose uses are settled.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ListEnd {
+    /// Never reached the GPU.
+    Dropped,
+    /// Submitted as this serial.
+    Submitted(u64),
+    /// Handed to the caller as a `wgpu` command buffer, to be submitted later.
+    Handed,
+}
+
+impl PipelineUses {
+    /// Starts a new list on `cache`.
+    pub(crate) fn begin(&mut self, cache: &PipelineCache) {
+        self.settle(ListEnd::Dropped);
+        if self.cache.as_ptr() != Arc::as_ptr(&cache.inner) {
+            self.cache = Arc::downgrade(&cache.inner);
+        }
+        self.list = NEXT_LIST.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Gives the list's notes back: each pipeline it bound is no longer held by an unsubmitted
+    /// list, and a submitted one waits for `end`'s serial.
+    pub(crate) fn settle(&mut self, end: ListEnd) {
+        if self.handles.is_empty() {
+            return;
+        }
+        if let Some(inner) = self.cache.upgrade() {
+            inner.settle(&self.handles, end);
+        }
+        self.handles.clear();
+    }
+}
+
+impl Drop for PipelineUses {
+    fn drop(&mut self) {
+        self.settle(ListEnd::Dropped);
+    }
 }
 
 /// Everything a compile needs, gathered on the calling thread.
 struct Job {
-    index: u32,
+    handle: PipelineHandle,
     desc: PipelineDesc,
     sources: Vec<(ContentHash, Arc<[u8]>)>,
     layouts: Vec<wgpu::BindGroupLayout>,
@@ -517,8 +638,15 @@ pub(crate) struct CacheInner {
     layouts: Arc<LayoutStore>,
     errors: Arc<ErrorLog>,
     entries: Mutex<Vec<Entry>>,
-    by_key: Mutex<HashMap<PipelineKey, u32>>,
-    modules: Mutex<HashMap<ContentHash, wgpu::ShaderModule>>,
+    /// Freed slots, reused before the list grows.
+    vacant: Mutex<Vec<u32>>,
+    by_key: Mutex<HashMap<PipelineKey, PipelineHandle>>,
+    /// Shader modules by bytecode, each with the number of live pipelines that use it. The
+    /// module is made by the first compile that needs it.
+    modules: Mutex<HashMap<ContentHash, (Option<wgpu::ShaderModule>, u32)>>,
+    /// Pipelines whose last hold was released, until they are freed (RHI-25).
+    released: Mutex<Vec<PipelineHandle>>,
+    freed: AtomicU64,
     changed: Condvar,
     /// `wgpu`'s driver-level cache, when the backend has one and a cache path is set.
     driver: Option<wgpu::PipelineCache>,
@@ -719,8 +847,11 @@ impl PipelineCache {
                 layouts,
                 errors,
                 entries: Mutex::new(Vec::new()),
+                vacant: Mutex::new(Vec::new()),
                 by_key: Mutex::new(HashMap::new()),
                 modules: Mutex::new(HashMap::new()),
+                released: Mutex::new(Vec::new()),
+                freed: AtomicU64::new(0),
                 changed: Condvar::new(),
                 driver,
                 disk: Mutex::new(Disk {
@@ -750,14 +881,14 @@ impl PipelineCache {
         desc: &PipelineDesc,
         bytecode: &dyn BytecodeSource,
     ) -> PipelineHandle {
-        let (index, job) = self.lookup_or_insert(desc, bytecode);
+        let (handle, job) = self.lookup_or_insert(desc, bytecode);
         if let Some(job) = job
             && let Err(job) = self.send(Box::new(job))
         {
             // No worker thread: compile here rather than leave the pipeline pending.
             self.inner.compile(*job, false);
         }
-        PipelineHandle(index)
+        handle
     }
 
     /// Like [`Self::get_or_create`] but compiles in the caller and waits for a pipeline another
@@ -767,14 +898,61 @@ impl PipelineCache {
         desc: &PipelineDesc,
         bytecode: &dyn BytecodeSource,
     ) -> PipelineHandle {
-        let (index, job) = self.lookup_or_insert(desc, bytecode);
+        let (handle, job) = self.lookup_or_insert(desc, bytecode);
         match job {
             Some(job) => self.inner.compile(job, true),
             None => {
-                self.wait(PipelineHandle(index), Duration::from_secs(120));
+                self.wait(handle, Duration::from_secs(120));
             }
         }
-        PipelineHandle(index)
+        handle
+    }
+
+    /// Gives back one hold that a `get_or_create*` call (or [`Self::prewarm`]) took. When the
+    /// last hold goes, the pipeline is released: binding it is an `InvalidHandle` error that
+    /// skips the following draws, its status reads `Failed`, and a `get_or_create*` for the
+    /// same description takes it back until it is freed. It is freed, with its shader modules
+    /// when no other pipeline uses them, once no unsubmitted command list has bound it and the
+    /// GPU has finished the last submit that did; [`crate::Device::collect_garbage`] (run by
+    /// `end_frame` and `wait_idle`) frees it. The on-disk key index keeps its key.
+    ///
+    /// Releasing a stale handle, or one with no holds left, logs one `InvalidHandle` and is
+    /// otherwise ignored, in every build and whatever `rhi.validate` says.
+    pub fn release(&self, handle: PipelineHandle) {
+        let listed = {
+            let Ok(mut entries) = self.inner.entries.lock() else {
+                return;
+            };
+            match live_mut(&mut entries, handle).filter(|e| e.holds > 0) {
+                Some(entry) => {
+                    entry.holds -= 1;
+                    let list = entry.holds == 0 && !entry.listed;
+                    if list {
+                        entry.listed = true;
+                    }
+                    Some(list)
+                }
+                None => None,
+            }
+        };
+        match listed {
+            Some(true) => {
+                if let Ok(mut released) = self.inner.released.lock() {
+                    released.push(handle);
+                }
+            }
+            Some(false) => {}
+            None => self.inner.errors.report(
+                ValidationKind::InvalidHandle,
+                format!("release on stale pipeline handle {handle:?}"),
+            ),
+        }
+    }
+
+    /// Frees released pipelines the GPU has finished with, given the newest completed serial.
+    /// Returns how many were freed.
+    pub(crate) fn collect(&self, completed: u64) -> usize {
+        self.inner.collect(completed)
     }
 
     /// Waits until the pipeline leaves `Pending` or `timeout` passes.
@@ -784,8 +962,8 @@ impl PipelineCache {
             return PipelineStatus::Failed;
         };
         loop {
-            let status = entries
-                .get(handle.0 as usize)
+            let status = live(&entries, handle)
+                .filter(|entry| entry.holds > 0)
                 .map_or(PipelineStatus::Failed, |entry| entry.status);
             if status != PipelineStatus::Pending {
                 return status;
@@ -801,41 +979,51 @@ impl PipelineCache {
         }
     }
 
+    /// A released or stale handle is `Failed`.
     pub fn status(&self, handle: PipelineHandle) -> PipelineStatus {
         self.inner
             .entries
             .lock()
             .ok()
-            .and_then(|entries| entries.get(handle.0 as usize).map(|e| e.status))
+            .and_then(|entries| {
+                live(&entries, handle)
+                    .filter(|e| e.holds > 0)
+                    .map(|e| e.status)
+            })
             .unwrap_or(PipelineStatus::Failed)
     }
 
-    /// The backend's message for a failed pipeline.
+    /// The backend's message for a failed pipeline; for a released one, that it was released.
     pub fn error(&self, handle: PipelineHandle) -> Option<String> {
-        self.inner
-            .entries
-            .lock()
-            .ok()
-            .and_then(|entries| entries.get(handle.0 as usize).and_then(|e| e.error.clone()))
+        let entries = self.inner.entries.lock().ok()?;
+        match live(&entries, handle) {
+            Some(e) if e.holds == 0 => Some("pipeline released".into()),
+            Some(e) => e.error.clone(),
+            None => Some("pipeline released".into()),
+        }
     }
 
+    /// The key, until the pipeline is freed.
     pub fn key(&self, handle: PipelineHandle) -> Option<PipelineKey> {
         self.inner
             .entries
             .lock()
             .ok()
-            .and_then(|entries| entries.get(handle.0 as usize).map(|e| e.key))
+            .and_then(|entries| live(&entries, handle).map(|e| e.key))
     }
 
+    /// The label, until the pipeline is freed (a device-lost report names in-flight passes'
+    /// pipelines with it).
     pub fn label(&self, handle: PipelineHandle) -> Option<String> {
         self.inner
             .entries
             .lock()
             .ok()
-            .and_then(|entries| entries.get(handle.0 as usize).map(|e| e.label.clone()))
+            .and_then(|entries| live(&entries, handle).map(|e| e.label.clone()))
     }
 
-    /// Compiles every description, waiting for all of them. Returns how many are ready.
+    /// Compiles every description, waiting for all of them. Returns how many are ready. Each
+    /// takes a hold, as `get_or_create_blocking` does.
     pub fn prewarm(&self, descs: &[PipelineDesc], bytecode: &dyn BytecodeSource) -> usize {
         descs
             .iter()
@@ -853,11 +1041,18 @@ impl PipelineCache {
             compile_micros: self.inner.compile_micros.load(Ordering::Relaxed),
             disk_hits: self.inner.disk_hits.load(Ordering::Relaxed),
             disk_misses: self.inner.disk_misses.load(Ordering::Relaxed),
+            freed: self.inner.freed.load(Ordering::Relaxed),
             ..PipelineCacheStats::default()
         };
+        if let Ok(modules) = self.inner.modules.lock() {
+            stats.shader_modules = modules.values().filter(|(m, _)| m.is_some()).count() as u32;
+        }
         if let Ok(entries) = self.inner.entries.lock() {
-            stats.entries = entries.len() as u32;
-            for entry in entries.iter() {
+            for entry in entries.iter().filter(|e| !e.vacant) {
+                stats.entries += 1;
+                if entry.holds == 0 {
+                    stats.released += 1;
+                }
                 match entry.status {
                     PipelineStatus::Pending => stats.pending += 1,
                     PipelineStatus::Ready => stats.ready += 1,
@@ -924,23 +1119,28 @@ impl PipelineCache {
         self.inner.save()
     }
 
+    /// The pipeline to bind, noted in `uses` so it is not freed before the list's submit
+    /// completes. A released or stale handle is `Unbound::Released`.
     pub(crate) fn compiled(
         &self,
         handle: PipelineHandle,
-    ) -> Result<(CompiledPipeline, u32), PipelineStatus> {
-        let entries = self
-            .inner
-            .entries
-            .lock()
-            .map_err(|_| PipelineStatus::Failed)?;
-        let entry = entries
-            .get(handle.0 as usize)
-            .ok_or(PipelineStatus::Failed)?;
+        uses: &mut PipelineUses,
+    ) -> Result<(CompiledPipeline, u32), Unbound> {
+        let mut entries = self.inner.entries.lock().map_err(|_| Unbound::Failed)?;
+        let entry = live_mut(&mut entries, handle)
+            .filter(|e| e.holds > 0)
+            .ok_or(Unbound::Released)?;
         match (&entry.compiled, entry.status) {
             (Some(compiled), PipelineStatus::Ready) => {
+                if entry.last_list != uses.list || uses.list == 0 {
+                    entry.last_list = uses.list;
+                    entry.recorded += 1;
+                    uses.handles.push(handle);
+                }
                 Ok((compiled.clone(), entry.push_constant_bytes))
             }
-            (_, status) => Err(status),
+            (_, PipelineStatus::Pending) => Err(Unbound::Pending),
+            _ => Err(Unbound::Failed),
         }
     }
 
@@ -948,14 +1148,21 @@ impl PipelineCache {
         &self,
         desc: &PipelineDesc,
         bytecode: &dyn BytecodeSource,
-    ) -> (u32, Option<Job>) {
+    ) -> (PipelineHandle, Option<Job>) {
+        const NONE: PipelineHandle = PipelineHandle(u64::MAX);
         let key = desc.key();
         let Ok(mut by_key) = self.inner.by_key.lock() else {
-            return (u32::MAX, None);
+            return (NONE, None);
         };
-        if let Some(index) = by_key.get(&key) {
+        if let Some(handle) = by_key.get(&key).copied() {
             self.inner.hits.fetch_add(1, Ordering::Relaxed);
-            return (*index, None);
+            // `by_key` names only live entries: `collect` removes a key under this lock.
+            if let Ok(mut entries) = self.inner.entries.lock()
+                && let Some(entry) = live_mut(&mut entries, handle)
+            {
+                entry.holds = entry.holds.saturating_add(1);
+            }
+            return (handle, None);
         }
         self.inner.misses.fetch_add(1, Ordering::Relaxed);
         if let Ok(disk) = self.inner.disk.lock()
@@ -968,10 +1175,21 @@ impl PipelineCache {
             };
             counter.fetch_add(1, Ordering::Relaxed);
         }
+        let shaders: Vec<ContentHash> = desc.stages().iter().map(|s| s.bytecode).collect();
+        if let Ok(mut modules) = self.inner.modules.lock() {
+            for hash in &shaders {
+                modules.entry(*hash).or_insert((None, 0)).1 += 1;
+            }
+        }
         let Ok(mut entries) = self.inner.entries.lock() else {
-            return (u32::MAX, None);
+            return (NONE, None);
         };
-        let index = entries.len() as u32;
+        let reused = self.inner.vacant.lock().ok().and_then(|mut v| v.pop());
+        let (index, generation) = match reused {
+            Some(index) => (index, entries[index as usize].generation.wrapping_add(1)),
+            None => (entries.len() as u32, 0),
+        };
+        let handle = PipelineHandle::new(index, generation);
         let mut entry = Entry {
             key,
             label: desc.label().to_string(),
@@ -979,8 +1197,16 @@ impl PipelineCache {
             error: None,
             compiled: None,
             push_constant_bytes: desc.push_constant_bytes(),
+            generation,
+            vacant: false,
+            holds: 1,
+            recorded: 0,
+            last_list: 0,
+            last_serial: 0,
+            listed: false,
+            shaders,
         };
-        let job = match self.gather(index, desc, bytecode) {
+        let job = match self.gather(handle, desc, bytecode) {
             Ok(job) => Some(job),
             Err(message) => {
                 entry.status = PipelineStatus::Failed;
@@ -992,14 +1218,17 @@ impl PipelineCache {
                 None
             }
         };
-        entries.push(entry);
-        by_key.insert(key, index);
-        (index, job)
+        match reused {
+            Some(index) => entries[index as usize] = entry,
+            None => entries.push(entry),
+        }
+        by_key.insert(key, handle);
+        (handle, job)
     }
 
     fn gather(
         &self,
-        index: u32,
+        handle: PipelineHandle,
         desc: &PipelineDesc,
         bytecode: &dyn BytecodeSource,
     ) -> Result<Job, String> {
@@ -1046,7 +1275,7 @@ impl PipelineCache {
             );
         }
         Ok(Job {
-            index,
+            handle,
             desc: desc.clone(),
             sources,
             layouts,
@@ -1126,7 +1355,7 @@ impl CacheInner {
             keys.extend(
                 entries
                     .iter()
-                    .filter(|entry| entry.status == PipelineStatus::Ready)
+                    .filter(|entry| !entry.vacant && entry.status == PipelineStatus::Ready)
                     .map(|entry| entry.key),
             );
         }
@@ -1143,9 +1372,11 @@ impl CacheInner {
         Ok(bytes.len())
     }
 
+    /// The shader module for `hash`, made on first use. It is kept while a live pipeline
+    /// counts a reference on it; a module whose pipelines were all freed is not kept.
     fn module(&self, hash: ContentHash, source: &[u8]) -> wgpu::ShaderModule {
         if let Ok(modules) = self.modules.lock()
-            && let Some(module) = modules.get(&hash)
+            && let Some((Some(module), _)) = modules.get(&hash)
         {
             return module.clone();
         }
@@ -1156,10 +1387,114 @@ impl CacheInner {
                 label: Some(&format!("shader {:016x}", hash.0)),
                 source: wgpu::ShaderSource::Wgsl(text),
             });
-        if let Ok(mut modules) = self.modules.lock() {
-            modules.insert(hash, module.clone());
+        if let Ok(mut modules) = self.modules.lock()
+            && let Some((slot, _)) = modules.get_mut(&hash)
+        {
+            *slot = Some(module.clone());
         }
         module
+    }
+
+    /// Settles a command list's notes (see [`PipelineUses`]).
+    fn settle(&self, handles: &[PipelineHandle], end: ListEnd) {
+        let serial = match end {
+            ListEnd::Dropped | ListEnd::Submitted(0) => None,
+            ListEnd::Submitted(serial) => Some(serial),
+            // The caller submits it later, through `submit_wgpu`; assume the next serial.
+            // `wgpu`'s command buffer holds its own reference, so on `wgpu` a later submit
+            // still finds its pipeline.
+            ListEnd::Handed => Some(
+                self.timeline
+                    .get()
+                    .map_or(u64::MAX, |t| t.submitted().saturating_add(1)),
+            ),
+        };
+        let mut entries = match self.entries.lock() {
+            Ok(entries) => entries,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for handle in handles {
+            // A noted entry cannot be freed while `recorded` counts the note, so it is live.
+            if let Some(entry) = live_mut(&mut entries, *handle) {
+                entry.recorded = entry.recorded.saturating_sub(1);
+                if let Some(serial) = serial {
+                    entry.last_serial = entry.last_serial.max(serial);
+                }
+            }
+        }
+    }
+
+    /// Frees released pipelines with no unsubmitted list noting them and whose last submit
+    /// has completed. A pipeline taken back by `get_or_create` since leaves the list.
+    fn collect(&self, completed: u64) -> usize {
+        let Ok(mut released) = self.released.lock() else {
+            return 0;
+        };
+        if released.is_empty() {
+            return 0;
+        }
+        let Ok(mut by_key) = self.by_key.lock() else {
+            return 0;
+        };
+        let Ok(mut entries) = self.entries.lock() else {
+            return 0;
+        };
+        let mut freed = 0;
+        let mut ready_keys = Vec::new();
+        let mut shaders = Vec::new();
+        let mut vacated = Vec::new();
+        released.retain(|handle| {
+            let Some(entry) = live_mut(&mut entries, *handle) else {
+                return false;
+            };
+            if entry.holds > 0 {
+                entry.listed = false;
+                return false;
+            }
+            if entry.recorded > 0 || entry.last_serial > completed {
+                return true;
+            }
+            if by_key.get(&entry.key) == Some(handle) {
+                by_key.remove(&entry.key);
+            }
+            if entry.status == PipelineStatus::Ready {
+                ready_keys.push(entry.key);
+            }
+            shaders.append(&mut entry.shaders);
+            entry.vacant = true;
+            entry.listed = false;
+            entry.compiled = None;
+            entry.error = None;
+            entry.label = String::new();
+            vacated.push(handle.index() as u32);
+            freed += 1;
+            false
+        });
+        drop(entries);
+        drop(by_key);
+        drop(released);
+        if let Ok(mut vacant) = self.vacant.lock() {
+            vacant.extend(vacated);
+        }
+        if let Ok(mut modules) = self.modules.lock() {
+            for hash in shaders {
+                if let Some((_, refs)) = modules.get_mut(&hash) {
+                    *refs = refs.saturating_sub(1);
+                    if *refs == 0 {
+                        modules.remove(&hash);
+                    }
+                }
+            }
+        }
+        // The key index is unaffected by a release: a pipeline that compiled here stays known.
+        if !ready_keys.is_empty()
+            && let Ok(mut disk) = self.disk.lock()
+            && disk.report.is_some()
+        {
+            disk.known.extend(ready_keys);
+        }
+        self.freed.fetch_add(freed as u64, Ordering::Relaxed);
+        freed
     }
 
     fn compile(&self, job: Job, blocking: bool) {
@@ -1211,8 +1546,9 @@ impl CacheInner {
                 format!("pipeline {}: {error}", job.desc.label()),
             );
         }
+        // A pipeline released and freed while it compiled is gone: its result is dropped.
         if let Ok(mut entries) = self.entries.lock()
-            && let Some(entry) = entries.get_mut(job.index as usize)
+            && let Some(entry) = live_mut(&mut entries, job.handle)
         {
             match error {
                 None => {
@@ -1486,6 +1822,70 @@ mod tests {
             "the last handle's drop joined the thread"
         );
         other.join().unwrap();
+    }
+
+    /// RHI-25: a released pipeline is freed only once no unsubmitted list notes it and the
+    /// last submit that bound it has completed, whatever the serials say about other work.
+    #[test]
+    fn released_pipelines_wait_for_their_last_submit() {
+        let Some(device) = device() else {
+            return;
+        };
+        let cache = device.pipeline_cache().clone();
+        let library = ShaderLibrary::new();
+        let desc = &computes(&library, 1)[0];
+        let handle = cache.get_or_create_blocking(desc, &library);
+        assert_eq!(cache.status(handle), PipelineStatus::Ready);
+        let entries = cache.stats().entries;
+        let mut first = PipelineUses::default();
+        let mut second = PipelineUses::default();
+        first.begin(&cache);
+        second.begin(&cache);
+        assert!(cache.compiled(handle, &mut first).is_ok());
+        assert!(cache.compiled(handle, &mut first).is_ok());
+        assert_eq!(first.handles.len(), 1, "one note per list");
+        assert!(cache.compiled(handle, &mut second).is_ok());
+        cache.release(handle);
+        assert_eq!(
+            cache.compiled(handle, &mut first).err(),
+            Some(Unbound::Released)
+        );
+        // Two lists hold it, unsubmitted: nothing completes far enough to free it.
+        assert_eq!(cache.collect(u64::MAX), 0);
+        first.settle(ListEnd::Submitted(1_000));
+        assert_eq!(cache.collect(u64::MAX), 0, "the second list still notes it");
+        second.settle(ListEnd::Submitted(1_001));
+        assert_eq!(cache.collect(999), 0);
+        assert_eq!(cache.collect(1_000), 0);
+        assert_eq!(cache.stats().entries, entries);
+        assert_eq!(cache.collect(1_001), 1);
+        assert_eq!(cache.stats().entries, entries - 1);
+        assert_eq!(cache.stats().freed, 1);
+        // Freed: the key is gone from the cache, and asking again compiles anew in a reused
+        // slot under a new generation.
+        let again = cache.get_or_create_blocking(desc, &library);
+        assert_eq!(again.index(), handle.index());
+        assert_ne!(again.generation(), handle.generation());
+        assert_eq!(cache.status(again), PipelineStatus::Ready);
+        assert_eq!(cache.status(handle), PipelineStatus::Failed);
+    }
+
+    /// A list dropped before submit gives its notes back without a serial.
+    #[test]
+    fn dropped_uses_free_without_a_serial() {
+        let Some(device) = device() else {
+            return;
+        };
+        let cache = device.pipeline_cache().clone();
+        let library = ShaderLibrary::new();
+        let handle = cache.get_or_create_blocking(&computes(&library, 2)[1], &library);
+        let mut uses = PipelineUses::default();
+        uses.begin(&cache);
+        assert!(cache.compiled(handle, &mut uses).is_ok());
+        cache.release(handle);
+        assert_eq!(cache.collect(0), 0);
+        drop(uses);
+        assert_eq!(cache.collect(0), 1);
     }
 
     #[test]

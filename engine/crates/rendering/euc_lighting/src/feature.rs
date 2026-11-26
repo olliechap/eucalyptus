@@ -60,7 +60,8 @@ use euc_rhi::{
 };
 
 use crate::captures::{
-    select_view_captures, CaptureId, CaptureResidency, PlacedCapture, ReflectionCapture,
+    select_view_captures, CaptureEncoding, CaptureId, CaptureResidency, PlacedCapture,
+    ReflectionCapture,
 };
 use crate::cluster::{ClusterConfig, ClusterGrid};
 use crate::components::{
@@ -475,7 +476,9 @@ impl LightingHandle {
     /// `r.gi.captures_per_view`, blended smallest box first, before the probes and the sky:
     /// the resolve's indirect specular, SSR where its ray finds nothing, and translucent
     /// surfaces through the forward contract. Every capture in a handle has the same face size;
-    /// one of another size is [`LightingError::BadCapture`], as is a bad description.
+    /// one of another size is [`LightingError::BadCapture`], as is a bad description. So is
+    /// one of another [`crate::CaptureEncoding`] (LGT-25): the slots are one texture of one
+    /// format.
     pub fn set_reflection_capture(
         &self,
         id: CaptureId,
@@ -488,7 +491,8 @@ impl LightingHandle {
         };
         capture.desc.check()?;
         let face = capture.desc.face_size;
-        if capture.levels.len() as u32 != capture.desc.mips() {
+        let encoding = capture.encoding();
+        if capture.mips() != capture.desc.mips() {
             return Err(LightingError::BadCapture(
                 "the capture's mips do not match its face size".into(),
             ));
@@ -501,6 +505,18 @@ impl LightingHandle {
             return Err(LightingError::BadCapture(format!(
                 "capture {} has another face size than {face}",
                 other.0
+            )));
+        }
+        if let Some((other, c)) = s
+            .reflection_captures
+            .iter()
+            .find(|(k, c)| **k != id && c.capture.encoding() != encoding)
+        {
+            return Err(LightingError::BadCapture(format!(
+                "capture {} is {}, not {}",
+                other.0,
+                c.capture.encoding().as_str(),
+                encoding.as_str()
             )));
         }
         s.next_capture_generation += 1;
@@ -1288,13 +1304,15 @@ pub struct LightingFeature {
 }
 
 /// The resident reflection captures: a cube array of `slots` cubes, `face` texels across with
-/// `mips` mips (LGT-17).
+/// `mips` mips (LGT-17), in `format`: `Bc6hRgbUfloat` for BC6H captures on a GPU with BC,
+/// else `Rgba16Float` (LGT-25).
 #[derive(Clone, Copy, Debug)]
 struct CaptureArray {
     texture: Texture,
     face: u32,
     mips: u32,
     slots: u32,
+    format: Format,
 }
 
 impl Default for LightingFeature {
@@ -1381,10 +1399,21 @@ impl LightingFeature {
         let Some(first) = picked.first().map(|id| &placed[id].capture) else {
             return Ok(None);
         };
-        let (face, mips) = (first.desc.face_size, first.mips());
+        let (face, mips, encoding) = (first.desc.face_size, first.mips(), first.encoding());
         let slots = settings.capture_slots.clamp(2, 256);
+        // BC6H blocks go up as they are where the GPU samples BC; elsewhere, decoded (LGT-25).
+        let blocks = encoding == CaptureEncoding::Bc6h && device.caps().texture_compression_bc;
+        let format = if blocks {
+            Format::Bc6hRgbUfloat
+        } else {
+            Format::Rgba16Float
+        };
         let array = match self.capture_array {
-            Some(a) if a.face == face && a.mips == mips && a.slots == slots => a,
+            Some(a)
+                if a.face == face && a.mips == mips && a.slots == slots && a.format == format =>
+            {
+                a
+            }
             old => {
                 if let Some(a) = old {
                     device.destroy_texture(a.texture);
@@ -1393,7 +1422,7 @@ impl LightingFeature {
                     "lighting.reflection_captures",
                     face,
                     face,
-                    Format::Rgba16Float,
+                    format,
                     TextureUsage::SAMPLED | TextureUsage::COPY_DST,
                 )
                 .with_mips(mips as u16);
@@ -1404,6 +1433,7 @@ impl LightingFeature {
                     face,
                     mips,
                     slots,
+                    format,
                 };
                 self.capture_array = Some(array);
                 self.residency = CaptureResidency::new(slots);
@@ -1416,7 +1446,7 @@ impl LightingFeature {
         let mut ids = Vec::with_capacity(picked.len());
         for id in picked {
             let c = &placed[&id];
-            if c.capture.desc.face_size != face {
+            if c.capture.desc.face_size != face || c.capture.encoding() != encoding {
                 continue;
             }
             let Some((slot, upload)) = self.residency.request(id, c.generation, frame) else {
@@ -1425,17 +1455,21 @@ impl LightingFeature {
             if upload {
                 for mip in 0..mips {
                     let size = (face >> mip).max(1);
-                    device.write_texture(
-                        array.texture,
-                        &TextureRegion {
-                            mip,
-                            origin: [0, 0, 6 * slot],
-                            extent: [size, size, 6],
-                            ..TextureRegion::full(size, size)
-                        },
-                        &c.capture.rgba16f(mip),
-                        None,
-                    )?;
+                    let region = TextureRegion {
+                        mip,
+                        origin: [0, 0, 6 * slot],
+                        extent: [size, size, 6],
+                        ..TextureRegion::full(size, size)
+                    };
+                    match c.capture.bc6h(mip).filter(|_| blocks) {
+                        Some(bytes) => device.write_texture(array.texture, &region, bytes, None)?,
+                        None => device.write_texture(
+                            array.texture,
+                            &region,
+                            &c.capture.rgba16f(mip),
+                            None,
+                        )?,
+                    }
                 }
             }
             block.captures.push(c.capture.desc.gpu(origin, slot));
