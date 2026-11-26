@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-19 |
 | Author | Claude Opus 5.5 |
-| Last updated | 2026-11-24 |
+| Last updated | 2026-11-26 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -14,7 +14,7 @@
 |---|---|
 | Group | world |
 | Layer | L3 World and systems |
-| Crate(s) | `euc_tilemap` |
+| Crate(s) | `euc_tilemap`; `euc_tilemap_cook` (its cook side: Tiled and LDtk import) |
 | Depends on | `euc_math` |
 | Used by | 2D games, through the [renderer](../rendering/renderer.md)'s pixel canvas (data, not a crate edge); the [gameplay framework](../gameplay/gameplay-framework.md)'s `euc_gameplay_topdown` (a crate edge: its collision grid); the [iso](../rendering/iso.md) module's `euc_iso` (a crate edge, peer: it draws `ExploreMask`); the first was a 2D game in its own repository |
 | Phase first needed | P1 (v1: 2D games), v2 when a 2D game needs streamed maps |
@@ -36,7 +36,9 @@
 
 **Built (object layers, TILE-02, review).** `TileMap::objects` holds `ObjectLayer`s (named, ordered like tile layers) of `MapObject`s: an id unique across the map, a name, the game's kind, an anchor in map pixels, a rotation (radians from +x toward +y about the anchor) and an `ObjectShape` (`Point`, `Rect`, `Polygon`; non-exhaustive), with `properties` of `PropertyValue`s (bool, int, float, text, another object's id). Placement follows Tiled: a rectangle extends right and down from its anchor, a polygon's points are offsets from it. Lookups by id, name and kind; `next_object_id`; `contains` (even-odd, edges inside, in the object's own frame), `outline` and `bounds`; `ObjectLayer::objects_at`. `TileMap::validate` checks every object (finite values, simple polygons of non-zero area, no solid points or flat solid rectangles) and that ids are unique. Objects marked `solid` become blockers through `TileMap::add_solids(world, ObjectPlacement)`, all or nothing: a rectangle as one oriented box, a polygon as convex pieces (`convex_pieces`: ear clipping and Hertel–Mehlhorn merging, pieces of at most 8 points, polygons of at most 256), returned as `ObjectBlockers` by object id so one object's blockers can be removed together. `CollisionWorld` takes convex polygons (`ConvexBlocker`, `add_convex`, `move_convex`) beside its boxes, in the same slots, index and tie rules; a world of boxes only gives the same results as before. `blocks_rays` false makes a solid that sight passes through. Maps saved without objects read back.
 
-**Still to do.** Tiled (`.tmx`/`.tmj`) and LDtk import in the asset pipeline, autotiling rules, collision shapes per tile beyond cell classes and blockers, a chunked layer for drawing maps larger than memory (v2), an agent surface (`tilemap_*` tools to read and paint layers), and a tile painting tool in the world editor.
+**Built (Tiled and LDtk import, TILE-03, review).** `euc_tilemap_cook` (L3, the module's cook side; peer edge to `euc_tilemap`) imports a Tiled map (`.tmx` or `.tmj`, with `.tsx` or `.tsj` tile sets) or one level of an LDtk project (`.ldtk`, with its `.ldtkl` file) into a `TileMapAsset`, the cooked map `euc_tilemap` reads alone: its grid, `TileSet`s, `TileMap`, `ValueLayer`s (LDtk IntGrid, with `to_cell_grid`) and properties, as versioned RON. `MapCooker` runs the import as the cook step `euc.tilemap.import` through `euc_ddc`, keyed on the map, its other files, the level and the options, so it is cached and double-cooked like terrain's steps; the asset pipeline (L1) cannot see these types. To hold what the formats carry, `euc_tilemap` gained an empty cell (`EMPTY_TILE`), per-cell flips (`FLIP_X`, `FLIP_Y`, `FLIP_DIAGONAL`, reported on `TileDraw::flip`), a tile set's margin and spacing, several tile sets per map (`MapLayer::tileset`, `TileMap::visible_sets`, `TileDraw::set`), layer offsets, hidden layers, layer properties, and ellipse, polyline and tile objects; each has a serde default, so maps and tile sets saved before read back and draw the same. The engine names no class and reads no property: the game's `ImportOptions` say which marks (a class, an LDtk identifier, tag or enum tag, a layer name, or a bool property set true) give tile flags, make objects solid or see-through and put layers above sprites, and the tick rate animation durations become. A layer using several tile sets becomes one layer per set; LDtk cells stacking several tiles become one layer per depth; Tiled groups flatten (names joined by `/`, offsets added, parallax multiplied); endless Tiled maps keep their chunk bounds as layer offsets; tile data reads as CSV, XML, base64, zlib, gzip (inflate through `miniz_oxide`) or zstd (through `euc_compress`). Files are parsed by hand (a small XML reader; JSON through `serde_json`), sizes are checked before allocation, and seeded mutation runs check no input panics.
+
+**Still to do.** Autotiling rules (LDtk's computed auto-layer tiles import; its rules and Tiled's Wang sets do not), Tiled object templates and image-collection tile sets, collision shapes per tile beyond cell classes and blockers, a chunked layer for drawing maps larger than memory (v2), an agent surface (`tilemap_*` tools to read and paint layers), and a tile painting tool in the world editor.
 
 ## Purpose and scope
 
@@ -56,7 +58,7 @@ Tilemaps are the world format of 2D games: a grid of small images from one sheet
 - Drawing: the [renderer](../rendering/renderer.md)'s pixel canvas draws the quads a game builds from `TileDraw`s.
 - Grid movement and collision response (speeds, facing, what a pawn does on contact): the [gameplay framework](../gameplay/gameplay-framework.md)'s genre crates.
 - Rigid-body 2D physics: not in scope; a rigid-body 2D module would be a separate decision that consumes these grids.
-- Importing third-party map formats: the [asset pipeline](../assets/asset-pipeline.md).
+- The asset pipeline's own importers and cache: [asset pipeline](../assets/asset-pipeline.md). Tiled and LDtk maps are imported by this module's cook crate, `euc_tilemap_cook`, as a step through its derived-data cache, because the pipeline (L1) cannot see these types.
 - Streaming large worlds: [world partition](world-partition.md), for 3D worlds; a chunked tile layer is v2 here.
 
 ## What to build
@@ -65,7 +67,7 @@ Tilemaps are the world format of 2D games: a grid of small images from one sheet
 2. `Metatiles` and `TileLayer::from_metatiles`. Built.
 3. `TileLayer` and `TilePattern` visibility queries. Built.
 4. Multi-layer maps with draw order and parallax; object layers, solid ones fed to the collision world as blockers. Built (TILE-01, done; TILE-02, review).
-5. Tiled and LDtk import into these types, in the asset pipeline.
+5. Tiled and LDtk import into these types, as this module's cook step (`euc_tilemap_cook`). Built (TILE-03, review).
 6. A chunked layer for streamed maps (v2).
 7. The agent surface and a world-editor paint tool.
 8. Collision grids and kinematic queries: `CellClasses`, `CellGrid`, `CollisionWorld` with chunks and blockers, `move_circle`, `raycast`, `line_of_sight`, `class_at` and `path_cost`. Built (TILE-06, done).
@@ -119,6 +121,27 @@ impl TileMap {
         -> Result<ObjectBlockers, TilemapError>;
 }
 pub struct ConvexBlocker { /* up to MAX_CONVEX_POINTS (8) points */ pub blocks_rays: bool }
+
+// Imported maps (TILE-03).
+pub const EMPTY_TILE: TileId = TileId::MAX;
+pub const FLIP_X: u8 = 1; pub const FLIP_Y: u8 = 2; pub const FLIP_DIAGONAL: u8 = 4;
+pub struct TileMapAsset { pub version: u16, pub tile_width: u32, pub tile_height: u32,
+    pub width: u32, pub height: u32, pub tilesets: Vec<TileSet>, pub map: TileMap,
+    pub values: Vec<ValueLayer>, pub properties: BTreeMap<String, PropertyValue> }
+impl TileMap {
+    pub fn visible_sets(&self, sets: &[TileSet], view: PixelRect, origin: (i32, i32), tick: u64,
+                        pass: DrawPass, above_flag: Option<u32>) -> Vec<TileDraw>;
+}
+
+// euc_tilemap_cook
+pub fn import_tiled(path: &str, bytes: &[u8], files: &BTreeMap<String, Vec<u8>>,
+                    options: &ImportOptions) -> Result<Imported, ImportError>;
+pub fn import_ldtk(path: &str, bytes: &[u8], level: &str, files: &BTreeMap<String, Vec<u8>>,
+                   options: &ImportOptions) -> Result<Imported, ImportError>;
+impl MapCooker<'_> {
+    pub fn cook(&self, path: &str, level: Option<&str>, options: &ImportOptions,
+                read: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<CookedMap, ImportError>;
+}
 impl CollisionWorld { pub fn add_convex(&mut self, blocker: ConvexBlocker) -> BlockerId; }
 pub fn convex_pieces(points: &[Vec2]) -> Result<Vec<Vec<Vec2>>, TilemapError>;
 ```

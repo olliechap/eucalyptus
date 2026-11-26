@@ -44,6 +44,7 @@ members = [
     "crates/world/euc_world_cook",
     "crates/world/euc_terrain",
     "crates/world/euc_terrain_cook",
+    "crates/world/euc_tilemap_cook",
     "crates/rendering/euc_terrain_render",
     "crates/rendering/euc_world_render",
     "crates/simulation/euc_physics",
@@ -150,6 +151,7 @@ euc_env_water = { path = "crates/rendering/euc_env_water" }
 euc_voxel = { path = "crates/rendering/euc_voxel" }
 euc_weather = { path = "crates/world/euc_weather" }
 euc_tilemap = { path = "crates/world/euc_tilemap" }
+euc_tilemap_cook = { path = "crates/world/euc_tilemap_cook" }
 euc_procgen = { path = "crates/world/euc_procgen" }
 euc_procgen_nodes_offline = { path = "crates/world/euc_procgen_nodes_offline" }
 euc_world = { path = "crates/world/euc_world" }
@@ -247,6 +249,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # KTX2 containers: BCn and uncompressed levels (Apache-2.0).
 ktx2 = "0.4"
 serde_json = "1"
+# Inflate for zlib and gzip tile data in Tiled maps (TILE-03). Already in the lock through png.
+miniz_oxide = "0.8"
 # parry3d (Apache-2.0; its V-HACD files carry Khaled Mamou's BSD-3-Clause notice), the line rapier3d
 # 0.36 uses. Pinned exactly because cooked colliders depend on it (PHYS-04 decision): bump it only
 # together with rapier3d, and expect the convex cook goldens to change. Only euc_physics_cook
