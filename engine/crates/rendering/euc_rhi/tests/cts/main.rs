@@ -16,6 +16,7 @@ mod pso_disk;
 mod queues;
 mod raster;
 mod readback;
+mod release;
 mod settings;
 mod sprites;
 mod staging;
