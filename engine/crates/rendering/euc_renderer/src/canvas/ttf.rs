@@ -499,7 +499,7 @@ fn glyph(state: &mut State, canvas: &Canvas2d, id: u16, size: f32) -> Option<Gly
 /// every glyph forgotten.
 fn pack(state: &mut State, canvas: &Canvas2d, w: u32, h: u32) -> Option<[u32; 2]> {
     // A glyph no empty page can hold never clears the pages for nothing.
-    if w + 2 * PAD > FONT_PAGE_SIZE || h + 2 * PAD > FONT_PAGE_SIZE {
+    if w.saturating_add(2 * PAD) > FONT_PAGE_SIZE || h.saturating_add(2 * PAD) > FONT_PAGE_SIZE {
         return None;
     }
     if let Some(at) = state
@@ -664,8 +664,9 @@ mod tests {
         let canvas = Canvas2d::default();
         let font = canvas.add_font(font_bytes()).unwrap();
         let style = TextStyle::new([1.0; 4]);
-        // Every glyph at 256 px is about 15 a page; this needs several times the 8 pages.
-        let text: String = ('!'..='~').cycle().take(400).collect();
+        // Over 400 different glyphs at 256 px (Latin, Latin-1, Latin Extended-A and Cyrillic):
+        // several times what the 8 pages hold, so even the second layout crosses a clear.
+        let text: String = ('!'..='~').chain('¡'..='ž').chain('А'..='я').collect();
         let quads = font.styled_quads(&text, [0.0; 2], 256.0, &style);
         let state = font.lock();
         assert!(state.clears >= 2, "{} clears", state.clears);
