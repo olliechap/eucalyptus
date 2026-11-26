@@ -763,6 +763,7 @@ fn bench_replay_append_heavy() {
 
 fn run_replay_append(name: &str, heavy: bool) {
     println!("{name}: {}", euc_verify_harness::bench::host_header());
+    let steal = euc_verify_harness::bench::StealMeter::start();
     let samples_wanted = euc_verify_harness::bench::sample_count();
     let ticks = (samples_wanted as u64 * 60).max(1800) + 120;
     let (took, keyframes, bytes, manifest, registry) = replay_fixture(ticks, heavy);
@@ -774,11 +775,18 @@ fn run_replay_append(name: &str, heavy: bool) {
     // three runs: a tick the machine's scheduler interrupted reads slow in one run only. The
     // mean and the samples are the first run's, as measured.
     let mut least = took.to_vec();
-    // Each run's worst tick and how many of its ticks were over the hard limit, as measured.
+    // Each run's worst tick and which of its ticks were over the hard limit, as measured, by
+    // session tick (VER-17): a tick over in every run is the code's, one over in one run only
+    // is the host's.
     let over = |run: &[f64]| {
         let worst = run.iter().copied().fold(0.0, f64::max);
-        let count = run.iter().filter(|t| **t > 0.0003).count();
-        format!("{:.3} ms ({count} over 0.3 ms)", worst * 1e3)
+        let ticks: Vec<usize> = (0..run.len()).filter(|&i| run[i] > 0.0003).collect();
+        format!(
+            "{:.3} ms ({} over 0.3 ms{})",
+            worst * 1e3,
+            ticks.len(),
+            over_ticks(&ticks, 120)
+        )
     };
     let mut runs = vec![over(took)];
     for _ in 0..2 {
@@ -789,6 +797,7 @@ fn run_replay_append(name: &str, heavy: bool) {
         }
     }
     let worst_least = least.iter().copied().fold(0.0, f64::max);
+    println!("{name}: {} over the three runs", steal.report());
     // Reported: the mean with each tick at its least over the three runs, which leaves out
     // what the machine's scheduler added. The gate is on the first run's mean, as measured.
     let mean_least = least.iter().sum::<f64>() / least.len() as f64;
@@ -859,6 +868,36 @@ fn run_replay_append(name: &str, heavy: bool) {
         "s",
         &worst,
     );
+}
+
+/// The ticks over a hard limit, as `: ticks 130, 731` (indices into the measured ticks plus
+/// `skipped`, the warm-up left out), at most 32 of them and then how many more; empty when
+/// there are none.
+fn over_ticks(ticks: &[usize], skipped: usize) -> String {
+    const SHOWN: usize = 32;
+    if ticks.is_empty() {
+        return String::new();
+    }
+    let listed: Vec<String> = ticks
+        .iter()
+        .take(SHOWN)
+        .map(|t| (t + skipped).to_string())
+        .collect();
+    let more = ticks.len().saturating_sub(SHOWN);
+    let tail = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    format!(": ticks {}{tail}", listed.join(", "))
+}
+
+#[test]
+fn over_ticks_lists_session_ticks() {
+    assert_eq!(over_ticks(&[], 120), "");
+    assert_eq!(over_ticks(&[10, 611], 120), ": ticks 130, 731");
+    let many: Vec<usize> = (0..40).collect();
+    assert!(over_ticks(&many, 0).ends_with("31 and 8 more"));
 }
 
 /// Reported for REPL-09's Built note: the file a recording of the 16-client soak scene makes
