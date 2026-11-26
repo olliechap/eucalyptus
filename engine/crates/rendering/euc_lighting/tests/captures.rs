@@ -5,7 +5,9 @@
 //! (encoded by the texture cook's encoder, as the bake encodes them) are held to the same twin,
 //! the same golden, and the same image on a GPU without BC, where they are decoded at upload.
 //! LGT-28's roughness correction is held to the twin with it on and off, and to a golden of
-//! its own (a rough floor reflecting a strip, against the path-traced reference). Each scene is one
+//! its own (a rough floor reflecting a strip, against the path-traced reference). LGT-26's
+//! per-froxel lists are on in all of these (the default), and are held to their CPU oracle and
+//! to a scene of more rooms than LGT-17's most a view, each reading its own capture. Each scene is one
 //! list of boxes in the shared rig (`common`); its captures are made on the CPU by casting
 //! rays at the same boxes, which is what a bake of these scenes gives (they have no light but
 //! their emitters, a black sky and no lit diffuse surface). Every test returns early when
@@ -18,16 +20,17 @@ use std::sync::Arc;
 
 use euc_asset_pipeline::bc6h_encode_block;
 use euc_lighting::captures::{block_texels, capture_specular, cube_texel_dir};
+use euc_lighting::cluster::assign_captures;
 use euc_lighting::settings::{
-    CAPTURES_PER_VIEW, CAPTURE_ROUGHNESS_CORRECTION, CAPTURE_SLOTS, REFLECTION_CAPTURES,
-    REFLECTION_METHOD,
+    CAPTURES_PER_VIEW, CAPTURE_FROXEL_LISTS, CAPTURE_ROUGHNESS_CORRECTION, CAPTURE_SLOTS,
+    REFLECTION_CAPTURES, REFLECTION_METHOD,
 };
 use euc_lighting::units::luminance;
 use euc_lighting::{
-    CaptureBox, CaptureDesc, CaptureEncoding, CaptureId, LightingDebug, LightingSettings,
-    ReflectionCapture, LIT_HDR,
+    CaptureBox, CaptureDesc, CaptureEncoding, CaptureId, ClusterView, LightingDebug,
+    LightingSettings, ReflectionCapture, LIT_HDR,
 };
-use euc_math::Vec3;
+use euc_math::{Quat, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{InstanceDesc, MaterialParams, MeshData, MATERIAL_FLAG_TRANSLUCENT};
 use euc_verify::image::{flip, DEFAULT_PPD};
@@ -287,13 +290,23 @@ fn captures_off_change_nothing() {
     let (shot, read) = shoot(off, room_desc(16));
     assert!(read.is_empty());
     assert!(same_bits(&plain, &shot), "captures off");
-    // A capture whose box covers nothing in view is read and gives nothing.
+    // A capture outside the view's frustum is not picked (LGT-26).
     let far = CaptureDesc::new(
         at(Vec3::new(0.0, 50.0, 0.0)),
         CaptureBox::axis_aligned(at(Vec3::new(0.0, 50.0, 0.0)), Vec3::new(1.0, 1.0, 1.0)),
     )
     .with_face_size(16);
     let (shot, read) = shoot(probes_only(), far);
+    assert!(read.is_empty());
+    assert!(same_bits(&plain, &shot), "a capture out of view");
+    // A capture in view whose box holds no surface is read (its froxels are marked) and gives
+    // nothing.
+    let floating = CaptureDesc::new(
+        at(Vec3::new(0.0, 1.2, 0.0)),
+        CaptureBox::axis_aligned(at(Vec3::new(0.0, 1.2, 0.0)), Vec3::new(0.5, 0.3, 0.5)),
+    )
+    .with_face_size(16);
+    let (shot, read) = shoot(probes_only(), floating);
     assert_eq!(read, [CaptureId(7)]);
     assert!(same_bits(&plain, &shot), "a capture that covers nothing");
     // And one that covers the floor changes it.
@@ -793,4 +806,183 @@ fn residency_is_bounded_by_the_slots() {
     let read = rig.lighting.view_captures(rig.view.id);
     assert_eq!(read.len(), 2, "{read:?}");
     assert!(rig.r.device().take_validation_errors().is_empty());
+}
+
+/// LGT-26's scene: a floor of 24 rooms, 6 across and 4 deep, each a 4 m box over the floor
+/// with its own capture of one colour, seen from above; more rooms than LGT-17 let a view read
+/// (16). Every other room is turned a little about the vertical, so boxes overlap and blend.
+fn rooms_scene() -> (Setup, Vec<Arc<ReflectionCapture>>) {
+    let mut setup = floor_scene(0.35);
+    setup.eye = Vec3::new(0.0, 16.0, 8.0);
+    setup.target = Vec3::new(0.0, 0.0, -9.0);
+    setup.fov = 1.1;
+    let rooms = (0..24)
+        .map(|i| {
+            let (col, row) = ((i % 6) as f32, (i / 6) as f32);
+            let centre = Vec3::new(-10.0 + 4.0 * col, 1.5, -2.0 - 4.0 * row);
+            let mut bounds = CaptureBox::axis_aligned(at(centre), Vec3::new(2.0, 2.0, 2.0));
+            if i % 2 == 1 {
+                bounds.rotation = Quat::from_axis_angle(Vec3::Y, 0.3);
+            }
+            let desc = CaptureDesc::new(at(centre + Vec3::new(0.0, 0.5, 0.0)), bounds)
+                .with_face_size(16)
+                .with_blend(0.3);
+            let k = i as f32;
+            let colour = [
+                0.2 + 0.8 * (k * 0.37).fract(),
+                0.2 + 0.8 * (k * 0.61).fract(),
+                0.2 + 0.8 * (k * 0.83).fract(),
+            ];
+            Arc::new(capture_of(desc, move |_| colour))
+        })
+        .collect();
+    (setup, rooms)
+}
+
+/// The rooms scene's reflections under `settings`, with the captures the view read.
+fn shoot_rooms(
+    setup: &Setup,
+    rooms: &[Arc<ReflectionCapture>],
+    settings: LightingSettings,
+    size: u32,
+) -> Option<(Shot, Vec<CaptureId>, Rig)> {
+    let mut rig = Rig::new(setup, settings, size, None)?;
+    for (i, c) in rooms.iter().enumerate() {
+        rig.lighting
+            .set_reflection_capture(CaptureId(i as u64), Some(c.clone()))
+            .unwrap();
+    }
+    rig.lighting.set_debug(LightingDebug::Reflections);
+    let shot = rig.shoot(2, 1);
+    assert!(rig.r.device().take_validation_errors().is_empty());
+    let read = rig.lighting.view_captures(rig.view.id);
+    Some((shot, read, rig))
+}
+
+/// LGT-26: with more rooms than LGT-17's most a view, every room's floor reads its own capture
+/// (the twin over all 24, which is what each pixel should see), and with the lists off and
+/// LGT-17's 16 a view the rooms past the 16 fall back to the probes (black here).
+#[test]
+fn many_rooms_read_their_own_captures() {
+    const SIZE: u32 = 160;
+    let (setup, rooms) = rooms_scene();
+    let lists = with(probes_only(), &[(CAPTURES_PER_VIEW, SettingValue::Int(32))]);
+    let Some((shot, read, _)) = shoot_rooms(&setup, &rooms, lists, SIZE) else {
+        return;
+    };
+    assert_eq!(read.len(), 24, "{read:?}");
+    let all: Vec<&ReflectionCapture> = rooms.iter().map(|c| c.as_ref()).collect();
+    let pixels = floor_pixels(&setup, &shot.depth, SIZE);
+    // The room that alone holds `p`, deep in its box.
+    let only = |p: Vec3| {
+        let mut holding = rooms
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.weight(at(p)) > 0.0);
+        match (holding.next(), holding.next()) {
+            (Some((i, c)), None) if c.weight(at(p)) >= 1.0 => Some(i),
+            _ => None,
+        }
+    };
+    // Each room's pixels: those deep in its box, where it alone holds the point.
+    let mut per_room = [0usize; 24];
+    let (mut sum, mut worst, mut counted) = (0.0f32, 0.0f32, 0usize);
+    for &(x, y, p, r) in &pixels {
+        let want = capture_specular(&all, at(p), r, 0.35, [0.0; 3], true);
+        let got = shot.hdr[shot.at(x, y)];
+        let e = (0..3)
+            .map(|c| (got[c] - want[c]).abs() / want[c].abs().max(0.05))
+            .fold(0.0f32, f32::max);
+        sum += e;
+        worst = worst.max(e);
+        counted += 1;
+        if let Some(i) = only(p) {
+            per_room[i] += 1;
+        }
+    }
+    let mean = sum / counted.max(1) as f32;
+    eprintln!(
+        "rooms: {counted} floor pixels, mean error {mean:.5}, worst {worst:.5}; pixels a room: \
+         {per_room:?}"
+    );
+    assert!(per_room.iter().all(|n| *n >= 20), "{per_room:?}");
+    // Constant captures: only filtering at the blend changes a pixel.
+    assert!(mean <= 0.002, "{mean}");
+    assert!(worst <= 0.02, "{worst}");
+
+    // LGT-17's limit: the lists off and 16 a view. Rooms past the 16 show nothing.
+    let lgt17 = with(
+        probes_only(),
+        &[
+            (CAPTURES_PER_VIEW, SettingValue::Int(16)),
+            (CAPTURE_FROXEL_LISTS, SettingValue::Bool(false)),
+        ],
+    );
+    let (old, old_read, _) = shoot_rooms(&setup, &rooms, lgt17, SIZE).unwrap();
+    assert_eq!(old_read.len(), 16);
+    let mut dark_rooms = 0;
+    for i in 0..rooms.len() {
+        let inside: Vec<_> = pixels
+            .iter()
+            .filter(|(_, _, p, _)| only(*p) == Some(i))
+            .collect();
+        let dark = inside
+            .iter()
+            .filter(|&&&(x, y, _, _)| luminance(old.hdr[old.at(x, y)]) < 1e-3)
+            .count();
+        let lit = inside
+            .iter()
+            .filter(|&&&(x, y, _, _)| luminance(shot.hdr[shot.at(x, y)]) > 0.1)
+            .count();
+        assert_eq!(lit, inside.len(), "room {i} with the lists");
+        if old_read.contains(&CaptureId(i as u64)) {
+            assert_eq!(dark, 0, "room {i} was read");
+        } else {
+            assert_eq!(dark, inside.len(), "room {i} was not read");
+            dark_rooms += 1;
+        }
+    }
+    eprintln!("without the lists, 16 a view: {dark_rooms} rooms fall back");
+    assert_eq!(dark_rooms, 8);
+}
+
+/// LGT-26: the masks the cluster pass writes are the CPU oracle's (`assign_captures` over the
+/// view's block), and turning the lists off (every pixel walks every capture) changes no pixel.
+#[test]
+fn capture_masks_match_the_cpu_oracle() {
+    const SIZE: u32 = 256;
+    let (setup, rooms) = rooms_scene();
+    let on = with(probes_only(), &[(CAPTURES_PER_VIEW, SettingValue::Int(32))]);
+    let Some((shot, read, rig)) = shoot_rooms(&setup, &rooms, on, SIZE) else {
+        return;
+    };
+    let (grid, masks) = rig
+        .lighting
+        .read_capture_masks(rig.r.device(), rig.view.id)
+        .unwrap();
+    let block: Vec<_> = read
+        .iter()
+        .map(|id| rooms[id.0 as usize].desc.gpu(WorldPos::ORIGIN, 0))
+        .collect();
+    let cv = ClusterView::new(&rig.view, WorldPos::ORIGIN);
+    let (cpu_grid, cpu) = assign_captures(&cv, &rig.lighting.cluster_config(), &block);
+    assert_eq!(grid, cpu_grid);
+    let differ = masks.iter().zip(&cpu).filter(|(a, b)| a != b).count();
+    let marked = cpu.iter().filter(|m| **m != 0).count();
+    let bits: u32 = cpu.iter().map(|m| m.count_ones()).sum();
+    eprintln!(
+        "masks: {} froxels, {marked} with a capture, {bits} bits; {differ} differ from the oracle",
+        cpu.len()
+    );
+    assert!(marked >= 20 && bits as usize > 2 * marked);
+    // Float rounding may flip a froxel that only grazes a box; none is seen on lavapipe.
+    assert!(differ * 1000 <= cpu.len(), "{differ} froxels differ");
+
+    let off = with(on, &[(CAPTURE_FROXEL_LISTS, SettingValue::Bool(false))]);
+    let (walked, _, _) = shoot_rooms(&setup, &rooms, off, SIZE).unwrap();
+    let changed = (0..shot.hdr.len())
+        .filter(|&i| shot.hdr[i] != walked.hdr[i])
+        .count();
+    eprintln!("lists off against on: {changed} pixels differ");
+    assert_eq!(changed, 0);
 }
