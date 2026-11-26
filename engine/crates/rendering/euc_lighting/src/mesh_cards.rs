@@ -200,7 +200,10 @@ impl MeshCards {
                 return Err(bad("the cards' axes are out of order or repeated"));
             }
             let resolution_log2 = [head[1], head[2]];
-            if resolution_log2.iter().any(|l| *l > MAX_CARD_RESOLUTION_LOG2) {
+            if resolution_log2
+                .iter()
+                .any(|l| *l > MAX_CARD_RESOLUTION_LOG2)
+            {
                 return Err(bad("a card's resolution is over the cap"));
             }
             let mut b = [0.0f32; 6];

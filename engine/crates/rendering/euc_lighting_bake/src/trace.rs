@@ -7,7 +7,8 @@
 //! rejection from a square or a cube rather than through `sin` and `cos`, whose results differ
 //! between C libraries.
 
-use crate::scene::{BakeScene, V3};
+use crate::scene::{BakeScene, MAX_TRIANGLES, V3};
+use crate::BakeError;
 
 /// Ray offset off a surface, in metres.
 pub(crate) const EPSILON: f32 = 1e-4;
@@ -468,6 +469,35 @@ impl Emitters {
         let i = self.cdf.partition_point(|c| *c <= u);
         self.triangles[i.min(self.triangles.len() - 1)]
     }
+}
+
+/// The triangles of an indexed triangle list, checked: at least one triangle, at most
+/// [`MAX_TRIANGLES`], finite positions and indices in range (LGT-08, LGT-29).
+pub(crate) fn triangle_list(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+) -> Result<Vec<[V3; 3]>, BakeError> {
+    let bad = |why: String| Err(BakeError::BadMesh(why));
+    if indices.is_empty() || !indices.len().is_multiple_of(3) {
+        return bad("a triangle list with a triangle in it is needed".into());
+    }
+    if indices.len() / 3 > MAX_TRIANGLES as usize {
+        return bad(format!("at most {MAX_TRIANGLES} triangles"));
+    }
+    if positions.iter().flatten().any(|v| !v.is_finite()) {
+        return bad("a position is not finite".into());
+    }
+    let mut triangles = Vec::with_capacity(indices.len() / 3);
+    for t in indices.as_chunks::<3>().0 {
+        let mut tri = [[0.0f32; 3]; 3];
+        for (corner, i) in tri.iter_mut().zip(t) {
+            *corner = *positions
+                .get(*i as usize)
+                .ok_or_else(|| BakeError::BadMesh("an index is out of range".into()))?;
+        }
+        triangles.push(tri);
+    }
+    Ok(triangles)
 }
 
 pub(crate) fn area(tri: &[V3; 3]) -> f32 {
