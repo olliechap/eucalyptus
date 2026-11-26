@@ -7,7 +7,7 @@ use euc_reflect::{LocKey, LocKeySet};
 /// Reference vectors of 64-bit FNV-1a from the algorithm's published test suite.
 #[test]
 fn fnv_reference_vectors() {
-    assert_eq!(LocKey::from_id("").0, 0xcbf2_9ce4_8422_2325);
+    assert_eq!(LocKey::from_id("").0, 0xcbf2_9ce4_8422_2325); // loc-ids: ignore
     assert_eq!(LocKey::from_id("a").0, 0xaf63_dc4c_8601_ec8c);
     assert_eq!(LocKey::from_id("foobar").0, 0x8594_4171_f739_67e8);
 }
@@ -49,7 +49,10 @@ fn a_key_is_stored_as_its_number() {
         euc_reflect::from_ron::<LocKey>("7824059945448081382").unwrap(),
         key
     );
-    assert_eq!(key.0.to_le_bytes(), [0xe6, 0x87, 0xcb, 0x15, 0x11, 0xa5, 0x94, 0x6c]);
+    assert_eq!(
+        key.0.to_le_bytes(),
+        [0xe6, 0x87, 0xcb, 0x15, 0x11, 0xa5, 0x94, 0x6c]
+    );
 }
 
 /// Two ids that really collide under FNV-1a 64, found with a distinguished-point search over
@@ -63,7 +66,10 @@ fn a_known_colliding_pair_is_caught() {
     let mut set = LocKeySet::new();
     set.insert(a, "one").unwrap();
     let collision = set.insert(b, "two").unwrap_err();
-    assert_eq!((collision.first.id.as_str(), collision.second.id.as_str()), (a, b));
+    assert_eq!(
+        (collision.first.id.as_str(), collision.second.id.as_str()),
+        (a, b)
+    );
 }
 
 #[test]

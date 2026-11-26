@@ -427,7 +427,11 @@ impl Setting {
     pub fn loc_ids(&self) -> Vec<String> {
         let mut ids = vec![setting_name_id(&self.key), setting_help_id(&self.key)];
         if let Kind::Choice(options) = &self.kind {
-            ids.extend(options.iter().map(|o| setting_option_id(&self.key, &o.value)));
+            ids.extend(
+                options
+                    .iter()
+                    .map(|o| setting_option_id(&self.key, &o.value)),
+            );
         }
         ids
     }

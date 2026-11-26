@@ -217,7 +217,7 @@ mod tests {
         assert_eq!(PLAY, LocKey::from_id("menu.play"));
         assert_ne!(PLAY, LocKey::from_id("menu.quit"));
         // FNV-1a 64 of the empty string is the offset basis; of "a" it is a known value.
-        assert_eq!(LocKey::from_id("").0, 0xcbf2_9ce4_8422_2325);
+        assert_eq!(LocKey::from_id("").0, 0xcbf2_9ce4_8422_2325); // loc-ids: ignore
         assert_eq!(LocKey::from_id("a").0, 0xaf63_dc4c_8601_ec8c);
     }
 
@@ -231,17 +231,25 @@ mod tests {
             hash = hash.wrapping_mul(LocKey::PRIME);
         }
         assert_eq!(LocKey::from_id(id).0, hash);
-        assert_eq!(LocKey::from_id("").0, LocKey::OFFSET_BASIS);
+        assert_eq!(LocKey::from_id("").0, LocKey::OFFSET_BASIS); // loc-ids: ignore
         assert_eq!(LocKey(0xab).to_string(), "loc:00000000000000ab");
     }
 
     #[test]
     fn ids_follow_the_grammar() {
-        for good in ["menu", "menu.play", "setting.r.post.flash_limiter", "a-b.c_9"] {
+        for good in [
+            "menu",
+            "menu.play",
+            "setting.r.post.flash_limiter",
+            "a-b.c_9",
+        ] {
             assert_eq!(LocKey::check_id(good), Ok(()), "{good}");
         }
         assert_eq!(LocKey::check_id(""), Err(LocIdError::Empty));
-        assert_eq!(LocKey::check_id("menu..play"), Err(LocIdError::EmptySegment));
+        assert_eq!(
+            LocKey::check_id("menu..play"),
+            Err(LocIdError::EmptySegment)
+        );
         assert_eq!(LocKey::check_id(".menu"), Err(LocIdError::EmptySegment));
         assert_eq!(LocKey::check_id("menu."), Err(LocIdError::EmptySegment));
         assert_eq!(LocKey::check_id("Menu.play"), Err(LocIdError::BadChar('M')));
@@ -269,15 +277,28 @@ mod tests {
     fn a_set_reports_both_ids_of_a_collision() {
         // A real FNV-1a 64 collision, found offline (see tests/loc_key_goldens.rs).
         let mut set = LocKeySet::new();
-        set.insert("c.8d3411ac41b40c8c", "strings/menu.ron").unwrap();
-        let err = set.insert("c.521763bcf76ced5a", "src/hud.rs:7").unwrap_err();
+        set.insert("c.8d3411ac41b40c8c", "strings/menu.ron")
+            .unwrap();
+        let err = set
+            .insert("c.521763bcf76ced5a", "src/hud.rs:7")
+            .unwrap_err();
         assert_eq!(err.key, LocKey(0x9c08_94ac_7e86_d3f4));
         assert_eq!(err.first.id, "c.8d3411ac41b40c8c");
         assert_eq!(err.second.origin, "src/hud.rs:7");
         let text = err.to_string();
-        assert!(text.contains("\"c.8d3411ac41b40c8c\" (strings/menu.ron)"), "{text}");
-        assert!(text.contains("\"c.521763bcf76ced5a\" (src/hud.rs:7)"), "{text}");
+        assert!(
+            text.contains("\"c.8d3411ac41b40c8c\" (strings/menu.ron)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\"c.521763bcf76ced5a\" (src/hud.rs:7)"),
+            "{text}"
+        );
         assert!(text.contains("loc:9c0894ac7e86d3f4"), "{text}");
-        assert_eq!(set.id_of(err.key), Some("c.8d3411ac41b40c8c"), "the first is kept");
+        assert_eq!(
+            set.id_of(err.key),
+            Some("c.8d3411ac41b40c8c"),
+            "the first is kept"
+        );
     }
 }
