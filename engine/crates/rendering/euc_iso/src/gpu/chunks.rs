@@ -7,10 +7,12 @@
 //! view evicted while over the byte budget, rasters composed in key order with the nearer
 //! surface winning and the earlier chunk winning a tie.
 //!
-//! ISO-24 follows the CPU cache on the rest of its options but decals and baked shadows
-//! (ISO-25): chunks baked into layered frames (ISO-23) whose under and ground layers compose into
-//! a layered frame, the ground pass baked with each chunk and its water repainted, and swaying
-//! draws baked apart and composed moved by [`sway_offset`] at the flutter step.
+//! ISO-24 follows the CPU cache on most of its options: chunks baked into layered frames
+//! (ISO-23) whose under and ground layers compose into a layered frame, the ground pass baked
+//! with each chunk and its water repainted, and swaying draws baked apart and composed moved by
+//! [`sway_offset`] at the flutter step. ISO-25 adds the rest: decals painted into the rasters
+//! after the bake, and shadows of static scenery baked as a mark in every layer, which
+//! [`GpuChunkCache::seed_light`] turns into a light target's shadow flags.
 
 use std::collections::BTreeMap;
 
@@ -28,15 +30,18 @@ use euc_tilemap::ExploreMask;
 use super::ground::GroundPaints;
 use super::instances::instances_with;
 use super::layered::{built, greater, layered_targets, Objects};
+use super::marks::{DecalUpload, LayerKind, MarkPipes, SunCasters};
 use super::{
     destroy_frame_on, globals, gpu_instances, invalid, DepthRange, IsoGpu, IsoGpuFrame,
-    IsoGpuLayers, IsoGpuReport, COLOR_FORMAT, DEPTH_FORMAT, GLOBALS_BYTES, INSTANCE_BYTES,
-    SURFACE_FORMAT,
+    IsoGpuLayers, IsoGpuLight, IsoGpuReport, COLOR_FORMAT, DEPTH_FORMAT, GLOBALS_BYTES,
+    INSTANCE_BYTES, SURFACE_FORMAT,
 };
-use crate::bake::{BakeReport, ChunkCache, ChunkKey};
+use crate::bake::{decal_rect, BakeReport, ChunkCache, ChunkKey, Decal};
 use crate::frame::{screen_bounds, sway_offset, Draw, Paint, Rgba8, Sway};
 use crate::ground::{GroundPaint, GroundSample};
+use crate::passes::ShadowReceivers;
 use crate::projection::IsoProjection;
+use crate::shade::Sun;
 
 /// The compose and mask shaders.
 pub const CHUNKS_SHADER: &str = include_str!("chunks.wgsl");
@@ -209,11 +214,12 @@ struct Part<'a> {
 ///
 /// Off by default, as on the CPU: layered rasters ([`GpuChunkCache::with_layers`]), baked ground
 /// ([`GpuChunkCache::update_with_ground`]) and swaying draws ([`Draw::with_sway`]) (ISO-24).
-/// Decals and baked shadows are CPU only for now (ISO-25).
+/// Decals ([`GpuChunkCache::add_decal`]) and baked shadows
+/// ([`GpuChunkCache::with_baked_shadows`]) as on the CPU (ISO-25).
 pub struct GpuChunkCache {
     device: Device,
-    /// The chunk layout, the flutter step and the CPU cache's rules for which chunks are near
-    /// the view.
+    /// The chunk layout, the flutter step, the baked shadows' sun and reach, the kept decals,
+    /// and the CPU cache's rules for which chunks are near the view.
     layout: ChunkCache,
     projection: IsoProjection,
     budget_bytes: usize,
@@ -226,6 +232,8 @@ pub struct GpuChunkCache {
     mask: PipelineHandle,
     mask_layout: BindGroupLayout,
     layered: Option<LayeredCompose>,
+    /// The mark, decal and seed passes (ISO-25), built the first time one is needed.
+    marks: Option<MarkPipes>,
 }
 
 impl Drop for GpuChunkCache {
@@ -339,7 +347,119 @@ impl GpuChunkCache {
             mask,
             mask_layout,
             layered: None,
+            marks: None,
         })
+    }
+
+    /// Bakes each chunk's shadows from `sun` with it (ISO-25), as
+    /// [`ChunkCache::with_baked_shadows`] does: the chunk's own still and swaying draws and
+    /// those of the chunks within [`GpuChunkCache::shadow_reach`] cast on the texels `receivers`
+    /// names, as a mark in every layer, which composed frames carry through the layer passes.
+    /// Each frame, [`GpuChunkCache::seed_light`] then
+    /// [`IsoGpuPasses::shadows_with`](super::IsoGpuPasses::shadows_with) with
+    /// [`ShadowPass::keep`](crate::ShadowPass::keep) over the moving casters. Drops what is
+    /// baked.
+    pub fn with_baked_shadows(mut self, sun: Sun, receivers: ShadowReceivers) -> Self {
+        let layout = std::mem::replace(
+            &mut self.layout,
+            ChunkCache::new(self.projection, 1.0, 0.0, 0),
+        );
+        self.layout = layout.with_baked_shadows(sun, receivers);
+        self.drop_baked();
+        self
+    }
+
+    /// The sun and receivers the cache bakes shadows with, when it does.
+    pub fn baked_shadows(&self) -> Option<(&Sun, &ShadowReceivers)> {
+        self.layout.baked_shadows()
+    }
+
+    /// As [`ChunkCache::shadow_reach`]: how many chunks away a baked shadow may fall.
+    pub fn shadow_reach(&self) -> u32 {
+        self.layout.shadow_reach()
+    }
+
+    /// Frees one chunk's rasters, so the next update bakes it again; with baked shadows, the
+    /// chunks within [`GpuChunkCache::shadow_reach`] too, as [`ChunkCache::invalidate`] does.
+    pub fn invalidate(&mut self, gpu: &IsoGpu, key: ChunkKey) {
+        let r = self.shadow_reach() as i32;
+        for y in key.y - r..=key.y + r {
+            for x in key.x - r..=key.x + r {
+                if let Some(b) = self.baked.remove(&ChunkKey { x, y }) {
+                    b.destroy(gpu.device());
+                }
+            }
+        }
+    }
+
+    /// The decals kept, in the order they were added.
+    pub fn decals(&self) -> &[Decal] {
+        self.layout.decals()
+    }
+
+    /// Forgets the decals; baked rasters keep them until baked again, as on the CPU.
+    pub fn clear_decals(&mut self) {
+        self.layout.clear_decals();
+    }
+
+    /// The mark passes, built the first time they are needed.
+    fn mark_pipes(&mut self) -> Result<&MarkPipes, RhiError> {
+        if self.marks.is_none() {
+            self.marks = Some(MarkPipes::new(&self.device)?);
+        }
+        self.marks
+            .as_ref()
+            .ok_or_else(|| invalid("the mark passes are missing"))
+    }
+
+    /// Paints `decal` into every baked chunk it reaches, in every layer of its still raster, as
+    /// [`ChunkCache::add_decal`] does (ISO-25), and keeps it so a chunk baked later (or again)
+    /// gets it too. A chunk's kept ground paints take it as well, so its animated pixels under
+    /// the decal are no longer repainted. Returns the chunks painted: the texels would need a
+    /// readback.
+    pub fn add_decal(&mut self, gpu: &IsoGpu, decal: Decal) -> Result<u32, RhiError> {
+        self.mark_pipes()?;
+        let upload = DecalUpload::new(gpu.device(), &decal)?;
+        let mut painted = 0;
+        let mut result = Ok(());
+        if let (Some(upload), Some(pipes)) = (upload.as_ref(), self.marks.as_ref()) {
+            for b in self.baked.values_mut() {
+                match paint_decal(pipes, &self.projection, b, &decal, upload) {
+                    Ok(true) => painted += 1,
+                    Ok(false) => {}
+                    Err(e) => {
+                        result = Err(e);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(u) = upload {
+            u.destroy(gpu.device());
+        }
+        result?;
+        self.layout.add_decal(decal);
+        Ok(painted)
+    }
+
+    /// Writes the shadow flag of `light` from the baked marks `frame` carries (ISO-25): set on
+    /// every drawn pixel whose texel is marked, cleared on every other, the occlusion kept. Call
+    /// it after [`GpuChunkCache::compose`] and the layer passes, then add the moving casters with
+    /// a keeping [`IsoGpuPasses::shadows_with`](super::IsoGpuPasses::shadows_with): the light
+    /// then holds what [`IsoFrame::shadows_with`](crate::IsoFrame::shadows_with) leaves on a CPU
+    /// composed frame.
+    pub fn seed_light(
+        &mut self,
+        frame: &IsoGpuFrame,
+        light: &mut IsoGpuLight,
+    ) -> Result<(), RhiError> {
+        if (frame.width(), frame.height()) != (light.width(), light.height()) {
+            return Err(invalid("an iso light target must match its frame's size"));
+        }
+        let surface = frame.surface();
+        let target = light.texture();
+        self.mark_pipes()?.seed(surface, target);
+        Ok(())
     }
 
     /// Bakes every chunk into a layered frame keeping `layers` (ISO-24, from ISO-23): its
@@ -467,6 +587,13 @@ impl GpuChunkCache {
         let near = self.chunks_near(proj, view, margin);
         let mut report = BakeReport::default();
         let mut draws: Vec<Draw<'s>> = Vec::new();
+        let mut casters: Vec<Draw<'s>> = Vec::new();
+        let shadows = self.layout.baked_shadows().is_some();
+        if (shadows || !self.layout.decals().is_empty())
+            && near.iter().any(|k| !self.baked.contains_key(k))
+        {
+            self.mark_pipes()?;
+        }
         for &key in &near {
             if let Some(b) = self.baked.get_mut(&key) {
                 b.used = self.frame;
@@ -474,10 +601,24 @@ impl GpuChunkCache {
             }
             draws.clear();
             scenery(key, &mut draws);
+            casters.clear();
+            if shadows {
+                // As the CPU: the chunk's own draws, then those of the chunks within reach.
+                casters.extend_from_slice(&draws);
+                let r = self.shadow_reach() as i32;
+                for y in key.y - r..=key.y + r {
+                    for x in key.x - r..=key.x + r {
+                        if (x, y) != (key.x, key.y) {
+                            scenery(ChunkKey { x, y }, &mut casters);
+                        }
+                    }
+                }
+            }
             let baked = self.bake(
                 gpu,
                 key,
                 &draws,
+                &casters,
                 ground.as_mut().map(|g| &mut **g as GroundFn<'_>),
             )?;
             self.baked.insert(key, baked);
@@ -527,6 +668,7 @@ impl GpuChunkCache {
         gpu: &IsoGpu,
         key: ChunkKey,
         draws: &[Draw<'_>],
+        casters: &[Draw<'_>],
         ground: Option<GroundFn<'_>>,
     ) -> Result<GpuBaked, RhiError> {
         let basis = self.projection.basis();
@@ -601,6 +743,28 @@ impl GpuChunkCache {
                 let drawn = gpu.draw(&mut frame, &at_corner(&self.projection, lo), &group);
                 baked.flutter.push((sway, raster(lo, frame, group.len())));
                 drawn?;
+            }
+            // The marks (ISO-25): baked shadows on every layer, then the kept decals in order,
+            // as the CPU's bake marks then paints.
+            if let Some(pipes) = self.marks.as_ref() {
+                if let Some((sun, receivers)) = self.layout.baked_shadows() {
+                    let view =
+                        SunCasters::draw(gpu, sun, self.projection.pixels_per_metre, casters)?;
+                    let marked =
+                        mark_baked(pipes, &self.projection, &baked, view.as_ref(), receivers);
+                    if let Some(v) = view {
+                        v.destroy(gpu);
+                    }
+                    marked?;
+                }
+                for decal in self.layout.decals() {
+                    let Some(upload) = DecalUpload::new(gpu.device(), decal)? else {
+                        continue;
+                    };
+                    let painted = paint_decal(pipes, &self.projection, &mut baked, decal, &upload);
+                    upload.destroy(gpu.device());
+                    painted?;
+                }
             }
             Ok::<_, RhiError>(())
         })();
@@ -1160,6 +1324,76 @@ impl GpuChunkCache {
     fn layout_height(&self) -> f32 {
         self.layout.max_height()
     }
+}
+
+/// Marks the shadows `view` holds on every layer of a chunk's rasters (ISO-25): its still
+/// raster's top, under and ground layers and each sway's raster, at rest as the CPU marks its
+/// swaying texels.
+fn mark_baked(
+    pipes: &MarkPipes,
+    cache: &IsoProjection,
+    baked: &GpuBaked,
+    view: Option<&SunCasters>,
+    receivers: &ShadowReceivers,
+) -> Result<(), RhiError> {
+    let rasters = baked
+        .raster
+        .iter()
+        .map(|r| (r, true))
+        .chain(baked.flutter.iter().map(|(_, r)| (r, false)));
+    for (r, still) in rasters {
+        let (w, h) = (r.frame.width(), r.frame.height());
+        let proj = at_corner(cache, r.at);
+        let mut layers = vec![(r.frame.surface(), LayerKind::Surface)];
+        if let (true, Some(l)) = (still, r.frame.layered.as_deref()) {
+            layers.extend(l.under.as_ref().map(|u| (u.surface, LayerKind::Surface)));
+            layers.extend(l.ground.map(|g| (g, LayerKind::Ground)));
+        }
+        for (target, kind) in layers {
+            pipes.mark(target, kind, w, h, &proj, view, receivers)?;
+        }
+    }
+    Ok(())
+}
+
+/// Paints `decal` into a chunk's still raster, every layer, and its kept ground paints
+/// (ISO-25). True when the decal's rectangle reaches the raster.
+fn paint_decal(
+    pipes: &MarkPipes,
+    cache: &IsoProjection,
+    baked: &mut GpuBaked,
+    decal: &Decal,
+    upload: &DecalUpload,
+) -> Result<bool, RhiError> {
+    let Some(r) = baked.raster.as_ref() else {
+        return Ok(false);
+    };
+    let (w, h) = (r.frame.width(), r.frame.height());
+    let basis = cache.basis();
+    let Some(rect) = decal_rect(&basis, decal, r.at, w, h) else {
+        return Ok(false);
+    };
+    let proj = at_corner(cache, r.at);
+    let mut layers = vec![(Some(r.frame.color()), r.frame.surface(), LayerKind::Surface)];
+    if let Some(l) = r.frame.layered.as_deref() {
+        layers.extend(
+            l.under
+                .as_ref()
+                .map(|u| (Some(u.color), u.surface, LayerKind::Surface)),
+        );
+        layers.extend(l.ground.map(|g| (None, g, LayerKind::Ground)));
+    }
+    for (color, target, kind) in layers {
+        pipes.decal(color, target, kind, w, h, &proj, rect, upload)?;
+    }
+    let at = r.at;
+    if let Some(paints) = baked.ground.as_mut() {
+        paints.paint_decal(&basis, at, rect, decal);
+        if paints.animated() == 0 {
+            baked.ground = None;
+        }
+    }
+    Ok(true)
 }
 
 /// The bounds of `draws`' pixels at `basis`: the low corner and one past the high corner.
