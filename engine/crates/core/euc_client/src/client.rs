@@ -25,7 +25,7 @@ use euc_renderer::{
 };
 use euc_rhi::{
     Device, DeviceDesc, DeviceLostInfo, FallbackLatency, Instance, InstanceDesc, LatencyProvider,
-    LatencyReport, RhiSettings, Swapchain, SwapchainDesc,
+    LatencyReport, RhiSettings, StagingTelemetry, Swapchain, SwapchainDesc,
 };
 use euc_settings::{
     device_facts, renderer_tier, FrameCap, Page, PlayerSettings, PlayerSettingsDesc,
@@ -281,6 +281,9 @@ pub struct Client {
     frame_dt: Option<f32>,
     /// The process's memory frame, while this client owns it (MEM-13).
     memory_frame: Option<FrameOwner>,
+    /// The device's staging and readback rings, charged to `MemTag::GpuStaging` and published
+    /// each frame, and trimmed on memory pressure (RHI-23).
+    staging_telemetry: StagingTelemetry,
     /// Frames begun so far; the frame being drawn is this less one.
     frames: u64,
     /// Frame shots still to take, in frame order, and whether any were asked for.
@@ -589,6 +592,7 @@ impl Client {
             scenes: std::collections::HashMap::new(),
             frame_dt: None,
             memory_frame: None,
+            staging_telemetry: StagingTelemetry::new(),
             overlay: Overlay::new(&desc.overlay),
             settings_listeners: Vec::new(),
             frames: 0,
@@ -868,11 +872,16 @@ impl Client {
         }
     }
 
-    /// Ends a frame: mixes the frame's sound when there is no device. The runner calls it.
+    /// Ends a frame: mixes the frame's sound when there is no device, charges the GPU staging
+    /// the frame left and publishes its gauges (trimming it when memory pressure rose), then
+    /// ends the memory frame. The runner calls it.
     pub(crate) fn end_frame(&mut self) {
         if let (Some(dt), Some(audio)) = (self.frame_dt.take(), &mut self.audio) {
             audio.idle(dt);
         }
+        // Before the memory frame ends, so its levels count this frame's charge.
+        self.staging_telemetry
+            .end_frame(self.renderer.device(), self.overlay.metrics());
         self.end_memory_frame();
     }
 

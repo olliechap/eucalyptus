@@ -130,6 +130,9 @@ impl Overlay {
             &MEM_METRICS,
             &JOB_METRICS,
             &IO_METRICS,
+            euc_rhi::STAGING_METRICS,
+            euc_rhi::READBACK_METRICS,
+            euc_rhi::STAGING_MEMORY_METRICS,
         ] {
             registry
                 .register_all(set)
