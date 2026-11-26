@@ -46,21 +46,26 @@ use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{drawn_snaps, drawn_transform, WorldTransform};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, model_word, ready_pipeline, GBUFFER_MODEL_WGSL};
-use euc_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
+use euc_renderer::shaders::{
+    FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, GBUFFER_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL, VIEW_WGSL,
+};
 use euc_renderer::{
-    BufferRead, BuildContext, GpuScene, InsertionPoint, InstanceDesc, InstanceId,
-    InstanceOverrides, Mat4, Mat4Ext, MaterialId, MeshData, PassKind, PrepareContext, RenderError,
-    RenderFeature, RenderGraph, RenderWorld, ResourceUse, UseKind, View, ViewId, ViewKind,
+    translucent_layout_desc, BufferRead, BuildContext, ForwardFogReads, ForwardLightReads,
+    GpuScene, InsertionPoint, InstanceDesc, InstanceId, InstanceOverrides, Mat4, Mat4Ext,
+    MaterialId, MeshData, PassBuilder, PassContext, PassKind, PrepareContext, RenderError,
+    RenderFeature, RenderGraph, RenderWorld, ResourceUse, SortView, TranslucentItem,
+    TranslucentLayer, TranslucentRecorder, TranslucentSetup, UseKind, View, ViewId, ViewKind,
     FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS,
-    GBUFFER_MOTION, GBUFFER_NORMAL, SHADOW_DEPTH,
+    GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_FLAG_TWO_SIDED, SCENE_HDR, SHADOW_DEPTH,
+    TRANSLUCENT_QUEUE,
 };
 use euc_rhi::{
-    AddressMode, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
-    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, CullMode,
-    DepthState, Device, Format, GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc,
-    PipelineHandle, RasterState, Sampler, SamplerDesc, SamplerKind, ShaderStages, StoreOp, Texture,
-    TextureDesc, TextureRegion, TextureState, TextureUsage, VertexAttribute, VertexBufferLayout,
-    VertexFormat, VertexStepMode,
+    AddressMode, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc,
+    BindGroupLayoutEntry, BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage,
+    ColorTarget, CullMode, DepthState, Device, Format, GraphicsPipelineDesc, IndexFormat, LoadOp,
+    PipelineDesc, PipelineHandle, RasterState, Sampler, SamplerDesc, SamplerKind, ShaderStages,
+    StoreOp, Texture, TextureDesc, TextureRegion, TextureState, TextureUsage, VertexAttribute,
+    VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
 use crate::components::{CharacterMorphWeights, CharacterPose, CharacterSkin, SkinnedCharacter};
@@ -68,6 +73,7 @@ use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
 use crate::lut::{valid_path, LutJobs, DEFAULT_SLOT};
 use crate::normal_map::{CharacterNormalMap, NORMAL_MAP_WGSL};
+use crate::parts::{part_domain, PartCoverage, PartDomain, COVERAGE_WGSL, TRANSLUCENT_PART_WGSL};
 use crate::skin::{
     skin_param, vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT, SKIN_LUT_FAMILIES,
     SKIN_LUT_SIZE, SKIN_MODEL_ID,
@@ -82,9 +88,11 @@ pub const DEFORMED: &str = euc_geometry::SKINNED;
 /// Bytes per deformed vertex: position, normal, uv, previous position, padding, tangent.
 pub const DEFORMED_STRIDE: u64 = euc_geometry::SKINNED_STRIDE;
 const GBUFFER_PASS: &str = "char.gbuffer";
+/// The translucency queue's name for translucent parts (CHAR-20).
+const TRANSLUCENT_SOURCE: &str = "char.translucent";
 
 /// Words per draw in the visible list.
-const DRAW_WORDS: usize = 8;
+const DRAW_WORDS: usize = 9;
 /// Bit of a draw's model word that turns on the profile debug view's colours.
 const PROFILE_DEBUG_BIT: u32 = 1 << 16;
 
@@ -94,7 +102,8 @@ const PROFILE_DEBUG_BIT: u32 = 1 << 16;
 /// [`PROFILE_DEBUG_BIT`]; the offset from its vertex index to its mesh's curvature in
 /// `char_curvature`, as `i32` bits (skin); an eye's two words
 /// ([`EyeProfile::draw_words`]), 0 otherwise; and its normal map's two words
-/// ([`CharacterNormalMap::draw_words`]), 0 without one.
+/// ([`CharacterNormalMap::draw_words`]), 0 without one; and an alpha-cut part's cutoff as `f32`
+/// bits ([`crate::parts`]), 0 for every other draw.
 const DRAW_WGSL: &str = r#"
 @group(2) @binding(1) var<storage, read> char_curvature: array<f32>;
 
@@ -117,6 +126,7 @@ struct CharOut {
     @location(9) @interpolate(flat) eye: vec2<u32>,
     @location(10) tangent: vec4<f32>,
     @location(11) @interpolate(flat) normal_map: vec2<u32>,
+    @location(12) @interpolate(flat) cutoff: f32,
 };
 
 @vertex
@@ -142,7 +152,17 @@ fn vs_deformed(
     let v = finish(entry, world, prev_instance_point(slot, previous), instance_normal(slot, normal), uv);
     let eye = vec2<u32>(visible[base + 4u], visible[base + 5u]);
     let normal_map = vec2<u32>(visible[base + 6u], visible[base + 7u]);
-    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, bitcast<f32>(visible[base + 1u]), word, curvature, world, eye, instance_tangent(slot, tangent), normal_map);
+    let cutoff = bitcast<f32>(visible[base + 8u]);
+    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, bitcast<f32>(visible[base + 1u]), word, curvature, world, eye, instance_tangent(slot, tangent), normal_map, cutoff);
+}
+
+// An alpha-cut part's shadow depth (CHAR-20): pixels below the cutoff cast nothing.
+@fragment
+fn fs_char_cut_depth(in: CharOut) {
+    let coverage = textureSample(char_coverage_tex, char_normal_sampler, in.uv).a;
+    if (char_opacity(in.ids.x, coverage, 0.0) < in.cutoff) {
+        discard;
+    }
 }
 
 // Unit vector from `world` to the camera; the view's forward axis for orthographic views.
@@ -175,8 +195,13 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
     let duv2 = dpdy(in.uv);
     // The normal map is sampled before any branch too: its mip comes from the UV derivatives.
     let map_texel = textureSample(char_normal_tex, char_normal_sampler, in.uv).rgb;
+    let coverage = textureSample(char_coverage_tex, char_normal_sampler, in.uv).a;
     let map_strength = bitcast<f32>(in.normal_map.x);
     if (in.fade > 0.0 && fade_noise(in.clip.xy) < in.fade) {
+        discard;
+    }
+    // An alpha-cut part (CHAR-20) drops what is below its cutoff; every other draw has 0.
+    if (in.cutoff > 0.0 && char_opacity(in.ids.x, coverage, 0.0) < in.cutoff) {
         discard;
     }
     // A strength of 0 is no map: the interpolated normal goes on exactly as without one.
@@ -384,6 +409,8 @@ struct State {
     /// The hidden scene instances that carry the materials of a character's parts after the
     /// first ([`Characters::set_part_materials`]), by character.
     parts: BTreeMap<u32, Vec<InstanceId>>,
+    /// Each part's coverage ([`Characters::set_part_coverage`]), by character and part index.
+    coverage: BTreeMap<(u32, u32), PartCoverage>,
 }
 
 /// The handle game code uses to make and pose characters. Changes go straight into the GPU
@@ -595,6 +622,7 @@ impl Characters {
         for part in state.parts.remove(&id.0).unwrap_or_default() {
             scene.despawn(part);
         }
+        drop_coverage(&mut state, id.0);
     }
 
     /// Gives a character's parts ([`MeshData::submeshes`] of its mesh) their materials, in
@@ -603,7 +631,9 @@ impl Characters {
     /// posed and skinned once. A part past the list keeps the first part's material. Skin, eye,
     /// teeth and normal-map profiles apply to the first part only; later parts draw with the
     /// standard shading model (clothes, hair, gear). Fails for an unknown character or a list
-    /// longer than its mesh's parts.
+    /// longer than its mesh's parts. Each part draws by its material's domain
+    /// ([`crate::parts`]): a translucent material's part in the translucency pass, an alpha-cut
+    /// part ([`Self::set_part_coverage`]) with its holes in the G-buffer and the shadows.
     pub fn set_part_materials(
         &self,
         scene: &mut GpuScene,
@@ -665,6 +695,65 @@ impl Characters {
     /// The scene instances of a character's later parts, after [`Self::instance`]'s.
     pub fn part_instances(&self, id: CharacterId) -> Vec<InstanceId> {
         self.lock().parts.get(&id.0).cloned().unwrap_or_default()
+    }
+
+    /// Gives part `part` (0 is the character's own) a coverage ([`PartCoverage`]): a texture
+    /// whose alpha multiplies the part's opacity, and a cutoff that makes an opaque part
+    /// alpha-cut. `None` removes it. Refuses an unknown character, a part past its mesh's parts
+    /// and a cutoff that is not finite or outside 0..=1.
+    pub fn set_part_coverage(
+        &self,
+        id: CharacterId,
+        part: u32,
+        coverage: Option<PartCoverage>,
+    ) -> Result<(), CharacterError> {
+        if coverage.is_some_and(|c| !c.is_valid()) {
+            return Err(CharacterError::InvalidCoverage);
+        }
+        let mut state = self.lock();
+        let entry = state
+            .characters
+            .get(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        let count = state.meshes[entry.mesh.0 as usize].parts.len();
+        if part as usize >= count {
+            return Err(CharacterError::UnknownPart { part, parts: count });
+        }
+        match coverage {
+            Some(c) => state.coverage.insert((id.0, part), c),
+            None => state.coverage.remove(&(id.0, part)),
+        };
+        Ok(())
+    }
+
+    /// Part `part`'s coverage, from [`Self::set_part_coverage`].
+    pub fn part_coverage(&self, id: CharacterId, part: u32) -> Option<PartCoverage> {
+        self.lock().coverage.get(&(id.0, part)).copied()
+    }
+
+    /// How part `part` draws now: from its material's flags as the scene last uploaded them and
+    /// its coverage ([`part_domain`]). `None` for an unknown character or part.
+    pub fn part_domain(&self, scene: &GpuScene, id: CharacterId, part: u32) -> Option<PartDomain> {
+        let state = self.lock();
+        let entry = state.characters.get(&id.0)?;
+        if part as usize >= state.meshes[entry.mesh.0 as usize].parts.len() {
+            return None;
+        }
+        let instance = match part {
+            0 => entry.instance,
+            k => state
+                .parts
+                .get(&id.0)
+                .and_then(|p| p.get(k as usize - 1))
+                .copied()
+                .filter(|&p| scene.slot(p).is_some())
+                .unwrap_or(entry.instance),
+        };
+        let material = scene.slot(instance).and_then(|s| scene.slot_material(s))?;
+        Some(part_domain(
+            scene.uploaded_material_flags(material),
+            state.coverage.get(&(id.0, part)).copied(),
+        ))
     }
 
     /// Sets the joint matrices: model space, already multiplied by the inverse bind matrices,
@@ -995,6 +1084,18 @@ impl Characters {
 /// when it casts shadows), leaves the unseen out of the skinning pass, and picks the seen ones'
 /// LODs from the main view (else the first view that is not a shadow view). With no views, every
 /// character is seen. Returns how many were unseen.
+/// Drops every part coverage of character `id`.
+fn drop_coverage(state: &mut State, id: u32) {
+    let keys: Vec<(u32, u32)> = state
+        .coverage
+        .range((id, 0)..=(id, u32::MAX))
+        .map(|(k, _)| *k)
+        .collect();
+    for key in keys {
+        state.coverage.remove(&key);
+    }
+}
+
 fn classify(state: &mut State, skinning: &Skinning, scene: &GpuScene, views: &[View]) -> u32 {
     let origin = scene.origin();
     let frustums: Vec<(bool, [[f32; 4]; 6])> = views
@@ -1074,17 +1175,44 @@ struct Draw {
     owner: InstanceId,
     /// Its normal map's texture, when it has one at a strength above 0.
     normal_map: Option<Texture>,
+    /// How it draws (CHAR-20).
+    domain: PartDomain,
+    /// Its coverage texture, when it has one.
+    coverage: Option<Texture>,
+    /// A translucent part with a two-sided material: back faces, then front faces.
+    two_sided: bool,
+    /// The scene instance whose material it draws with: the queue's tie-break.
+    instance: InstanceId,
+}
+
+impl Draw {
+    /// Its group 3 maps: the normal map and the coverage, or the flat stand-ins.
+    fn maps(&self, flat_normal: Texture, white: Texture) -> (Texture, Texture) {
+        (
+            self.normal_map.unwrap_or(flat_normal),
+            self.coverage.unwrap_or(white),
+        )
+    }
 }
 
 struct Gpu {
     gbuffer: PipelineHandle,
     depth: PipelineHandle,
+    /// Alpha-cut parts' shadow depth (CHAR-20).
+    depth_cut: PipelineHandle,
+    /// Translucent parts: back faces (front culled), then front faces (back culled).
+    translucent: [PipelineHandle; 2],
     visible_layout: BindGroupLayout,
-    /// Group 3 of the G-buffer pipeline: a normal map and its sampler.
+    /// Group 2 of the translucent pipelines ([`translucent_layout_desc`]).
+    translucent_layout: BindGroupLayout,
+    /// Group 3 of every pipeline with a fragment stage: a normal map, its sampler and the
+    /// coverage texture.
     normal_layout: BindGroupLayout,
     normal_sampler: Sampler,
     /// The texture characters without a normal map bind.
     flat_normal: Texture,
+    /// The coverage texture parts without one bind: alpha 1.
+    white: Texture,
     visible: Option<(Buffer, u32)>,
     /// Every mesh's vertex curvature, in mesh order.
     curvature: Option<(Buffer, u32)>,
@@ -1334,6 +1462,94 @@ impl CharacterFeature {
     }
 }
 
+/// A draw and its index in the visible list.
+type ListedDraw = (u32, Draw);
+
+/// What a view's translucent parts draw with in the translucency queue's pass (CHAR-20).
+struct TranslucentParts {
+    /// `(index in the visible list, draw)`, by queue payload.
+    draws: Vec<ListedDraw>,
+    pipelines: [PipelineHandle; 2],
+    layout: BindGroupLayout,
+    view_layout: BindGroupLayout,
+    scene_group: euc_rhi::BindGroup,
+    normal_layout: BindGroupLayout,
+    normal_sampler: Sampler,
+    flat_normal: Texture,
+    white: Texture,
+    visible: Buffer,
+    output: Buffer,
+    indices: Buffer,
+}
+
+impl TranslucentParts {
+    /// Records one span of the queue: each payload's part, a two-sided one's back faces first.
+    /// `light` and `fog` are the view's forward-lighting entries (group 2, bindings 2 and up).
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        span: &[u32],
+        light: &[BindGroupEntry],
+        fog: &[BindGroupEntry],
+    ) {
+        let Some(view) = ctx.view_uniforms() else {
+            return;
+        };
+        for &payload in span {
+            let Some(&(k, draw)) = self.draws.get(payload as usize) else {
+                continue;
+            };
+            let (map, coverage) = draw.maps(self.flat_normal, self.white);
+            let passes: &[PipelineHandle] = if draw.two_sided {
+                &self.pipelines
+            } else {
+                &self.pipelines[1..]
+            };
+            for &pipeline in passes {
+                ctx.encoder.set_pipeline(pipeline);
+                ctx.bind_sequential(
+                    0,
+                    "renderer.view",
+                    self.view_layout,
+                    [BindingResource::buffer(view)],
+                );
+                ctx.encoder.set_bind_group(1, self.scene_group);
+                ctx.bind(
+                    2,
+                    "char.translucent",
+                    self.layout,
+                    std::iter::once(BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::buffer(self.visible),
+                    })
+                    .chain(light.iter().cloned())
+                    .chain(fog.iter().cloned()),
+                );
+                ctx.bind_sequential(
+                    3,
+                    "char.normal_map",
+                    self.normal_layout,
+                    [
+                        BindingResource::Texture(map),
+                        BindingResource::Sampler(self.normal_sampler),
+                        BindingResource::Texture(coverage),
+                    ],
+                );
+                ctx.encoder.set_vertex_buffer(0, self.output, 0);
+                ctx.encoder
+                    .set_index_buffer(self.indices, 0, IndexFormat::U32);
+                ctx.encoder.draw_indexed(
+                    draw.index_count,
+                    1,
+                    draw.first_index,
+                    draw.base_vertex,
+                    k,
+                );
+            }
+        }
+    }
+}
+
 fn deformed_layout() -> VertexBufferLayout {
     let attribute = |location, format, offset| VertexAttribute {
         location,
@@ -1442,6 +1658,13 @@ impl RenderFeature for CharacterFeature {
             SKIN_LUT,
             UseKind::Create,
         ));
+        // Translucent parts go into the translucency queue (CHAR-20), so this feature builds
+        // before the one that draws it.
+        uses.push(ResourceUse::new(
+            InsertionPoint::Translucency,
+            TRANSLUCENT_QUEUE,
+            UseKind::Modify,
+        ));
         uses
     }
 
@@ -1457,7 +1680,8 @@ impl RenderFeature for CharacterFeature {
                 })
                 .collect(),
         ))?;
-        // The normal map and its sampler, for the G-buffer pipeline's fragments (CHAR-16).
+        // The normal map and its sampler (CHAR-16), and a part's coverage (CHAR-20), for the
+        // fragments of every pipeline that has them.
         let normal_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
             "char.normal_map",
             vec![
@@ -1467,8 +1691,10 @@ impl RenderFeature for CharacterFeature {
                     ShaderStages::FRAGMENT,
                     BindingType::Sampler(SamplerKind::Filtering),
                 ),
+                BindGroupLayoutEntry::new(2, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
             ],
         ))?;
+        let translucent_layout = device.create_bind_group_layout(&translucent_layout_desc())?;
         let normal_sampler = device.create_sampler(&SamplerDesc {
             address: AddressMode::Repeat,
             ..SamplerDesc::linear("char.normal_map")
@@ -1484,9 +1710,20 @@ impl RenderFeature for CharacterFeature {
             ),
             &[&[128, 128, 255, 255]],
         )?;
+        // What parts without a coverage texture bind: alpha 1, so the opacity is the material's.
+        let white = device.create_texture_with_levels(
+            &TextureDesc::d2(
+                "char.white_coverage",
+                1,
+                1,
+                Format::Rgba8Unorm,
+                TextureUsage::SAMPLED,
+            ),
+            &[&[255, 255, 255, 255]],
+        )?;
         let scene_layout = ctx.scene.layout();
         let draw_source = format!(
-            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{GBUFFER_MODEL_WGSL}{NORMAL_MAP_WGSL}{}{EYE_SURFACE_WGSL}",
+            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{GBUFFER_MODEL_WGSL}{NORMAL_MAP_WGSL}{COVERAGE_WGSL}{}{EYE_SURFACE_WGSL}",
             draw_wgsl()
         );
         let make = |label: &str, fragment: bool| {
@@ -1495,7 +1732,15 @@ impl RenderFeature for CharacterFeature {
             desc.vertex_buffers = vec![deformed_layout()];
             desc.layouts = vec![ctx.view_layout, scene_layout, visible_layout];
             desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
-            if fragment {
+            if label == "char.depth_cut" {
+                // Shadow depth with the cut: both faces, as `char.depth` draws them.
+                desc.layouts.push(normal_layout);
+                desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_char_cut_depth"));
+                desc.raster = RasterState {
+                    cull: CullMode::None,
+                    ..RasterState::default()
+                };
+            } else if fragment {
                 desc.layouts.push(normal_layout);
                 desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_character"));
                 desc.color_targets = vec![
@@ -1519,14 +1764,58 @@ impl RenderFeature for CharacterFeature {
         };
         let gbuffer = make("char.gbuffer", true)?;
         let depth = make("char.depth", false)?;
+        let depth_cut = make("char.depth_cut", false)?;
+        // Translucent parts (CHAR-20): the translucency pass's contract, as the renderer's own
+        // translucent pipelines take it: one premultiplied `Rgba16Float` target, depth tested
+        // without writes, group 2 the translucent layout.
+        let translucent_source = format!(
+            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_FOG_WGSL}{TRANSLUCENT_WGSL}{NORMAL_MAP_WGSL}{COVERAGE_WGSL}{}",
+            TRANSLUCENT_PART_WGSL.replace("{DRAW_WORDS}", &DRAW_WORDS.to_string())
+        );
+        let make_translucent = |label: &str, cull: CullMode| {
+            let mut desc = GraphicsPipelineDesc::new(
+                label,
+                ctx.shaders
+                    .stage(&translucent_source, "vs_char_translucent"),
+            );
+            desc.fragment = Some(
+                ctx.shaders
+                    .stage(&translucent_source, "fs_char_translucent"),
+            );
+            desc.vertex_buffers = vec![deformed_layout()];
+            desc.layouts = vec![
+                ctx.view_layout,
+                scene_layout,
+                translucent_layout,
+                normal_layout,
+            ];
+            desc.raster = RasterState {
+                cull,
+                ..RasterState::default()
+            };
+            desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, false));
+            desc.color_targets = vec![ColorTarget::blended(
+                Format::Rgba16Float,
+                BlendMode::Premultiplied,
+            )];
+            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
+        };
+        let translucent = [
+            make_translucent("char.translucent.back", CullMode::Front)?,
+            make_translucent("char.translucent", CullMode::Back)?,
+        ];
         self.timings.create(device, &[GBUFFER_PASS]);
         self.gpu = Some(Gpu {
             gbuffer,
             depth,
+            depth_cut,
+            translucent,
             visible_layout,
+            translucent_layout,
             normal_layout,
             normal_sampler,
             flat_normal,
+            white,
             visible: None,
             curvature: None,
             lut: None,
@@ -1632,6 +1921,7 @@ impl RenderFeature for CharacterFeature {
             }
             // `update_scene` despawned its part instances.
             state.parts.remove(&id);
+            drop_coverage(&mut state, id);
         }
         state.drawn.clear();
         let unseen = classify(&mut state, &skinning, scene, ctx.views);
@@ -1686,13 +1976,23 @@ impl RenderFeature for CharacterFeature {
                 } else {
                     extra.get(k - 1).copied()
                 };
-                let found = part.and_then(|p| scene.slot(p));
+                let found = part.and_then(|p| scene.slot(p).map(|s| (p, s)));
                 let first_part = found.is_none();
-                let slot = found.unwrap_or(slot);
+                let (instance, slot) = found.unwrap_or((entry.instance, slot));
                 let (word, eye, words) = if first_part {
                     (word, eye, normal_map.map_or([0; 2], |m| m.draw_words()))
                 } else {
                     (0, [0; 2], [0; 2])
+                };
+                // The part's domain, from its material as uploaded and its coverage (CHAR-20).
+                let flags = scene
+                    .slot_material(slot)
+                    .map_or(0, |m| scene.uploaded_material_flags(m));
+                let coverage = state.coverage.get(&(*id, k as u32)).copied();
+                let domain = part_domain(flags, coverage);
+                let cutoff = match (domain, coverage) {
+                    (PartDomain::AlphaCut, Some(c)) => c.cutoff,
+                    _ => 0.0,
                 };
                 visible.extend(slot.to_le_bytes());
                 visible.extend(entry.fade.to_bits().to_le_bytes());
@@ -1702,6 +2002,7 @@ impl RenderFeature for CharacterFeature {
                 visible.extend(eye[1].to_le_bytes());
                 visible.extend(words[0].to_le_bytes());
                 visible.extend(words[1].to_le_bytes());
+                visible.extend(cutoff.to_bits().to_le_bytes());
                 self.draws.push(Draw {
                     first_index,
                     index_count,
@@ -1713,6 +2014,10 @@ impl RenderFeature for CharacterFeature {
                     } else {
                         None
                     },
+                    domain,
+                    coverage: coverage.and_then(|c| c.texture),
+                    two_sided: flags & MATERIAL_FLAG_TWO_SIDED != 0,
+                    instance,
                 });
             }
             drawn_characters += 1;
@@ -1800,14 +2105,15 @@ impl RenderFeature for CharacterFeature {
         if let (false, true, Some(lut)) = (shadow, complete, gpu.lut) {
             graph.import_texture(SKIN_LUT, lut, TextureState::ShaderRead);
         }
-        // Cull to the view's frustum, with the jitter its uniforms carry.
+        // Cull to the view's frustum, with the jitter its uniforms carry. Translucent parts
+        // cast no shadows (as translucent materials do not) and go to the translucency queue.
         let skinning = self.shared.skinning();
         let planes = (view.jitter_matrix() * view.view_proj(ctx.scene.origin())).frustum_planes();
-        let draws: Vec<(u32, Draw)> = self
+        let (translucent, draws): (Vec<ListedDraw>, Vec<ListedDraw>) = self
             .draws
             .iter()
             .enumerate()
-            .filter(|(_, d)| !shadow || d.cast_shadow)
+            .filter(|(_, d)| !shadow || (d.cast_shadow && d.domain != PartDomain::Translucent))
             .filter(|(_, d)| skinning.skinned(d.owner))
             .filter(|(_, d)| {
                 skinning
@@ -1815,17 +2121,76 @@ impl RenderFeature for CharacterFeature {
                     .is_none_or(|s| sphere_in_frustum(&planes, s))
             })
             .map(|(k, d)| (k as u32, *d))
-            .collect();
-        self.shared.lock().drawn.insert(view.id, draws.len() as u32);
-        if draws.is_empty() {
-            return;
-        }
+            .partition(|(_, d)| d.domain == PartDomain::Translucent);
+        self.shared
+            .lock()
+            .drawn
+            .insert(view.id, (draws.len() + translucent.len()) as u32);
         let indices = ctx.scene.meshes().indices();
         let view_layout = ctx.view_layout;
         let visible_layout = gpu.visible_layout;
-        let (normal_layout, normal_sampler, flat_normal) =
-            (gpu.normal_layout, gpu.normal_sampler, gpu.flat_normal);
+        let (normal_layout, normal_sampler, flat_normal, white) = (
+            gpu.normal_layout,
+            gpu.normal_sampler,
+            gpu.flat_normal,
+            gpu.white,
+        );
+        if !translucent.is_empty() && graph.texture(SCENE_HDR).is_some() {
+            let sort = SortView::new(view, ctx.scene);
+            let items = translucent
+                .iter()
+                .enumerate()
+                .map(|(i, (_, d))| {
+                    let centre = skinning
+                        .bounds(ctx.scene, d.owner)
+                        .map_or(Vec3::ZERO, |(c, _)| c);
+                    TranslucentItem {
+                        layer: TranslucentLayer::Sorted,
+                        depth: sort.depth(centre),
+                        tie: d.instance.to_bits(),
+                        batch: None,
+                        payload: i as u32,
+                    }
+                })
+                .collect();
+            let parts = TranslucentParts {
+                draws: translucent,
+                pipelines: gpu.translucent,
+                layout: gpu.translucent_layout,
+                view_layout,
+                scene_group,
+                normal_layout,
+                normal_sampler,
+                flat_normal,
+                white,
+                visible,
+                output,
+                indices,
+            };
+            let bindings = ctx.scene.forward_bindings();
+            let setup: TranslucentSetup = Box::new(move |pass: &mut PassBuilder<'_>| {
+                if let Some(b) = pass.buffer(DEFORMED) {
+                    pass.read_buffer(b, BufferRead::Vertex);
+                }
+                let light = ForwardLightReads::declare(pass);
+                let fog = ForwardFogReads::declare(pass);
+                let recorder: TranslucentRecorder =
+                    Box::new(move |ctx: &mut PassContext<'_>, span: &[u32]| {
+                        let entries = (
+                            light.bind_entries(ctx, &bindings),
+                            fog.bind_entries(ctx, &bindings),
+                        );
+                        parts.record(ctx, span, &entries.0, &entries.1);
+                    });
+                recorder
+            });
+            ctx.translucent.submit(TRANSLUCENT_SOURCE, setup, items);
+        }
+        if draws.is_empty() {
+            return;
+        }
         let pipeline = if shadow { gpu.depth } else { gpu.gbuffer };
+        let depth_cut = gpu.depth_cut;
         let timed = !shadow && self.timed_frame != Some(ctx.frame);
         if timed {
             self.timed_frame = Some(ctx.frame);
@@ -1870,47 +2235,62 @@ impl RenderFeature for CharacterFeature {
                 if !ctx.begin_render_pass() {
                     return;
                 }
-                ctx.encoder.set_pipeline(pipeline);
-                ctx.encoder.bind_transient(
-                    0,
-                    &BindGroupDesc::sequential(
-                        "renderer.view",
-                        view_layout,
-                        vec![BindingResource::buffer(view)],
-                    ),
-                );
-                ctx.encoder.set_bind_group(1, scene_group);
-                ctx.encoder.bind_transient(
-                    2,
-                    &BindGroupDesc::sequential(
-                        "char.visible",
-                        visible_layout,
-                        vec![
-                            BindingResource::buffer(visible),
-                            BindingResource::buffer(curvature),
-                        ],
-                    ),
-                );
-                ctx.encoder.set_vertex_buffer(0, output, 0);
-                ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
-                // Group 3 is the G-buffer pipeline's: each draw's normal map, bound when it
-                // changes.
-                let mut bound: Option<Texture> = None;
+                let mut current: Option<PipelineHandle> = None;
+                // Group 3 (the G-buffer pipeline's and the cut shadow's): each draw's normal
+                // map and coverage, bound when they change.
+                let mut bound: Option<(Texture, Texture)> = None;
                 for (k, draw) in &draws {
-                    let map = draw.normal_map.unwrap_or(flat_normal);
-                    if !shadow && bound != Some(map) {
+                    // In a shadow view an alpha-cut part needs the cut's fragments; every other
+                    // draw keeps the depth-only pipeline.
+                    let wanted = if shadow && draw.domain == PartDomain::AlphaCut {
+                        depth_cut
+                    } else {
+                        pipeline
+                    };
+                    if current != Some(wanted) {
+                        ctx.encoder.set_pipeline(wanted);
+                        if current.is_none() {
+                            ctx.encoder.bind_transient(
+                                0,
+                                &BindGroupDesc::sequential(
+                                    "renderer.view",
+                                    view_layout,
+                                    vec![BindingResource::buffer(view)],
+                                ),
+                            );
+                            ctx.encoder.set_bind_group(1, scene_group);
+                            ctx.encoder.bind_transient(
+                                2,
+                                &BindGroupDesc::sequential(
+                                    "char.visible",
+                                    visible_layout,
+                                    vec![
+                                        BindingResource::buffer(visible),
+                                        BindingResource::buffer(curvature),
+                                    ],
+                                ),
+                            );
+                            ctx.encoder.set_vertex_buffer(0, output, 0);
+                            ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
+                        }
+                        current = Some(wanted);
+                    }
+                    let maps = draw.maps(flat_normal, white);
+                    let needs_maps = !shadow || wanted == depth_cut;
+                    if needs_maps && bound != Some(maps) {
                         ctx.encoder.bind_transient(
                             3,
                             &BindGroupDesc::sequential(
                                 "char.normal_map",
                                 normal_layout,
                                 vec![
-                                    BindingResource::Texture(map),
+                                    BindingResource::Texture(maps.0),
                                     BindingResource::Sampler(normal_sampler),
+                                    BindingResource::Texture(maps.1),
                                 ],
                             ),
                         );
-                        bound = Some(map);
+                        bound = Some(maps);
                     }
                     ctx.encoder.draw_indexed(
                         draw.index_count,

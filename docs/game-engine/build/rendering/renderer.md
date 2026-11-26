@@ -3035,7 +3035,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-37 | todo |
+| P4 | M | REND-37 | review |
 
 **Goal.** Filed from PR #721's review. A multi-material model (REND-37) is one GPU-scene
 instance per part, so each part is its own slot, culling test and transform upload, and moving
@@ -3051,6 +3051,75 @@ parts cull as one; a bench of many three-part props against the same props as on
 
 **Read first.** REND-37 (`spawn_parts`, `GpuScene::pose`); the GPU scene's slots, transform
 upload and culling; KERN-30's `SceneInstance::set_transform`, which would use it.
+
+**Built (review).** A full-layout entry (`scene_full`: transform, previous transform, bounding
+sphere, tint, emission; and the joint palette) can now be drawn from by several slots. A slot's
+`SlotKind::Full` holds a `Part` (the entry's index, and the part's own geometry, material and
+flags), and an entry lists the slots drawn from it. `GpuScene::spawn_parts` spawns the first
+part and adds the rest with the new `GpuScene::spawn_part(model, geometry, material, flags)`,
+which any instance can take (a compact static one moves to the full layout, and the part joins
+its static cell, so `remove_static_cell` takes it too). `GpuScene::model_parts(id)` lists a
+model's parts. `set_transform`, `teleport`, `set_skin` and `set_overrides` on any part act on the
+shared entry: a move writes the entry and one record (every part's record only when a mirroring
+scale flips `FLAG_MIRRORED`), a teleport is no motion for every part and copies the shared
+palette, and `end_frame` catches the model up once. The entry's sphere is the union of its parts'
+geometry spheres (`sphere_union`; a one-part entry keeps its geometry's sphere bit for bit), so
+the parts cull, pick LODs and cull shadows as one. Parts despawn one by one; the entry goes with
+its last part, and a move made through a part despawned in the same frame is still caught up.
+`SceneStats::uploaded_transforms` counts entries written. In `euc_client`, `SceneInstance`'s
+`set_transform` makes one call per node, and `SceneInstance::teleport` is new.
+
+Tests: `euc_renderer` `scene::tests::a_models_parts_move_with_one_call_and_upload_one_transform`
+(one entry for three parts; a move through any part writes one entry and one record; on the GPU
+every part reads one transform, previous transform and sphere covering all three, each with its
+own geometry and material; an ordinary instance's sphere is unchanged),
+`a_teleport_or_a_snap_moves_every_part_with_no_motion` (a teleport after a move: previous equals
+current for every part on the CPU and the GPU, one shared palette; the next move's previous is
+the snap's place), `a_mirroring_move_flags_every_part`,
+`parts_despawn_one_by_one_and_the_model_goes_with_the_last` (bounds shrink, a move made through a
+despawned part is caught up, GPU and CPU agree after slots and entries move),
+`a_part_of_a_static_instance_joins_its_cell`, `spheres_union_to_the_smallest_around_both`;
+`tests/bench_model_parts.rs` `shared_parts_upload_one_transform_a_prop` and the ignored
+`bench_model_parts_{shared,separate,single}`; `euc_client` `tests/scene_spawn.rs`
+`overrides_replace_a_material_by_name_and_the_scene_moves_as_one` (now also: a node's parts are
+one model, and `SceneInstance::teleport` moves them with no motion).
+
+Measured (`bench_model_parts`, release, 4-vCPU cloud container, lavapipe): moving 4,096 three-part
+props every frame costs 0.70 ms of CPU and 983 KB a frame shared, against 4.6 ms and 2.16 MB as
+three separate instances each and 0.58 ms and 721 KB as one part each. The shared row writes 32
+bytes for each part between moved records because the upload coalesces records closer than 8
+slots.
+
+Provisional on: REND-37 (review) and REND-34 (review), whose record and full-layout split this
+uses.
+
+Choices:
+- **Share the entry, not a parent slot.** A part's record already named its full-layout entry by
+  index, so pointing several records at one entry needs no shader, binding, pipeline or material
+  change: no PSO or material hash changed, the visibility-buffer cull binds the storage buffers
+  it did, and `bench_frame_steady_state` is unaffected (no new per-frame work or allocation on an
+  unchanged scene). A parent-transform slot would have added a level of indirection to every
+  instance read.
+- **`InstanceDesc` unchanged**; parts are still `InstanceId`s, so per-part material, geometry,
+  flags (such as `FLAG_HIDDEN`) and despawn keep working, and the model is any of its parts.
+- **Overrides and the palette are shared** with the transform, since they live in the same entry:
+  a tint or hit flash applies to the whole model, and a skinned model's parts share one skeleton.
+- **Each part keeps its slot and record.** Each draws with its own material, so each needs a
+  visible-list entry; the cull tests each slot against the shared sphere, so all parts get one
+  answer, but the per-slot GPU work is the same as before.
+- **`spawn_parts` changed behaviour** rather than adding a second call: every caller (the client's
+  scene spawn) wanted the parts to move together, and moving each part one by one still works.
+
+Still open:
+- Characters' parts (CHAR-19's `set_part_materials`) still spawn as separate instances that
+  `Characters::set_transform` and `teleport` move one by one; they could use `spawn_part`, but the
+  shared palette and overrides need checking against the character features (CHAR-20, now on
+  main, gives parts their own coverage and keeps them separate).
+- A part cannot have its own tint or emission: overrides are per model.
+- One slot and one 32-byte record per part remain; a model with many materials still uses many
+  slots.
+- Person check: the change on real GPU hardware, and whether per-model overrides are the wanted
+  default.
 
 ## Module rules for implementers
 

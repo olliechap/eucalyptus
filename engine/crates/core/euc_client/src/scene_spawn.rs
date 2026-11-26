@@ -101,7 +101,8 @@ impl SceneInstance {
         self.nodes.iter().flat_map(|n| n.instances.iter().copied())
     }
 
-    /// Moves the whole scene: each node keeps its place in it.
+    /// Moves the whole scene: each node keeps its place in it. A node's parts share one
+    /// transform (REND-38), so each node is one move.
     pub fn set_transform(
         &mut self,
         scene: &mut GpuScene,
@@ -109,11 +110,38 @@ impl SceneInstance {
         rotation: Quat,
         scale: Vec3,
     ) -> Result<(), RenderError> {
-        self.root = (position, rotation, scale);
+        self.place_nodes(scene, (position, rotation, scale), GpuScene::set_transform)
+    }
+
+    /// Moves the whole scene with no motion, as [`GpuScene::teleport`] does: a respawn or a
+    /// snap, which motion vectors do not smear.
+    pub fn teleport(
+        &mut self,
+        scene: &mut GpuScene,
+        position: WorldPos,
+        rotation: Quat,
+        scale: Vec3,
+    ) -> Result<(), RenderError> {
+        self.place_nodes(scene, (position, rotation, scale), GpuScene::teleport)
+    }
+
+    fn place_nodes(
+        &mut self,
+        scene: &mut GpuScene,
+        root: (WorldPos, Quat, Vec3),
+        mut apply: impl FnMut(
+            &mut GpuScene,
+            InstanceId,
+            WorldPos,
+            Quat,
+            Vec3,
+        ) -> Result<(), RenderError>,
+    ) -> Result<(), RenderError> {
+        self.root = root;
         for node in &self.nodes {
             let (p, r, s) = place(self.root, node.local);
-            for &id in &node.instances {
-                scene.set_transform(id, p, r, s)?;
+            if let Some(&id) = node.instances.first() {
+                apply(scene, id, p, r, s)?;
             }
         }
         Ok(())
