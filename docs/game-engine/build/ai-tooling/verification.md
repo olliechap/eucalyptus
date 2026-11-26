@@ -739,7 +739,7 @@ a protected area: the plan goes to review first.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** `euc_verify_harness::bench::host_header()` adds the CPU family, model and stepping from
 `/proc/cpuinfo` (a cloud model line such as "Intel(R) Xeon(R) Processor @ 2.10GHz" does not name
@@ -753,6 +753,34 @@ busy loop parses and is between 0 and 100%.
 
 **Done when.** `cargo test -p euc_verify_harness`; `cargo run -p xtask -- ci`; replication's
 budget benches print the new fields.
+
+**Built (review).** `euc_verify_harness/src/bench.rs`: `cpu_signature()` reads `cpu family`,
+`model` and `stepping` from the first processor block of `/proc/cpuinfo` (`unknown` when any
+is missing or the file cannot be read), and `host_header()` prints it in brackets after the
+model line. `StealMeter::start()` reads the first line of `/proc/stat`; `percent()` is steal
+jiffies over all jiffies of its first eight fields since then (guest time is already inside
+user and nice), `None` where the file cannot be read or no time passed, and `report()` says
+`steal 0.4%` or `steal n/a`. `bench_replay_append*` prints the steal over its three runs
+(replication's `bench_repl_16x60*` print the header, so the new fields, unchanged otherwise).
+Tests: `the_header_names_family_model_and_stepping_on_linux`, `steal_over_a_busy_loop_is_a_share`.
+A release run here printed `cpu Intel(R) Xeon(R) Processor @ 2.30GHz (family 6 model 173
+stepping 1)` and `steal 2.2% over the three runs`.
+
+Provisional on: nothing; no dependency.
+
+Choices made here, and why:
+- **Steal is a meter a bench holds, not part of the header**, because the header is taken
+  before the bench and steal is a property of the bench's own interval.
+- **Only the first processor block is read**: a host's cores share one signature, and a
+  hybrid host's blocks would need a list the header has no room for.
+
+Still open:
+- The perf gate still does not read the header or the steal; TRAN-23's validity rule is
+  applied by a person reading the log.
+
+Person check:
+- None beyond the review. The `eucalyptus` MCP server did not connect in this container, so
+  the board was not updated.
 
 ### VER-16 An instruction-count report for hot-path benches
 
@@ -777,7 +805,7 @@ cut out of a bench's warm-up.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** A bench that judges a hard limit on each tick's least over several runs (REPL-09's
 `bench_replay_append`, 0.3 ms) prints, for each run, the tick indices over the limit, so a
@@ -786,6 +814,27 @@ does not is host preemption. Filed by TRAN-23's plan ruling (ruling 4 and T23).
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`; the indices print in
 `bench_replay_append`'s output without changing what it asserts.
+
+**Built (review).** `euc_replication/tests/bench.rs`: each run's summary in
+`bench_replay_append*` now lists the ticks over 0.3 ms by session tick (warm-up included in
+the numbering, so the same tick has the same number in every run), at most 32 and then
+`and N more` (`over_ticks`, tested by `over_ticks_lists_session_ticks`). Nothing it asserts
+or records changed. A release run here printed `5 over 0.3 ms: ticks 369, 705, 1067, 1289,
+1355`, then `ticks 286, 750, …` and `ticks 1187`: no tick in two runs, so host preemption.
+
+Provisional on: nothing; no dependency.
+
+Choices made here, and why:
+- **A list per run rather than a cross-run tally**, so a reader sees the raw evidence the
+  ruling asks for; the cap keeps a badly preempted run's line readable.
+
+Still open:
+- Other benches that judge a least-of-runs hard limit can use the same helper when they
+  appear; it lives in the bench file, not the harness, until a second one needs it.
+
+Person check:
+- `euc_replication` is networking; this change is to its bench test file only. The
+  `eucalyptus` MCP server did not connect, so the board was not updated.
 
 ### VER-18 The net soaks on the gate host: the host-rule values and the tick-time verdict
 

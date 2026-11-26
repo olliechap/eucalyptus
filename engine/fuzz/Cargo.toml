@@ -28,6 +28,8 @@ euc_asset_db = { path = "../crates/assets/euc_asset_db" }
 # trailer hash with blake3).
 euc_audio_codec = { path = "../crates/audio/euc_audio_codec" }
 blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
+# MEM-13 (memory_profile): the budget profile reader.
+euc_diagnostics = { path = "../crates/core/euc_diagnostics" }
 
 [lib]
 path = "src/lib.rs"
@@ -51,6 +53,13 @@ bench = false
 [[bin]]
 name = "world_manifest"
 path = "fuzz_targets/world_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "memory_profile"
+path = "fuzz_targets/memory_profile.rs"
 test = false
 doc = false
 bench = false
