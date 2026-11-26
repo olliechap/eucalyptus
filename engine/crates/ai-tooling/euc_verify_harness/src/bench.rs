@@ -179,16 +179,103 @@ pub fn cpu_model() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// The header a bench log that backs a budget claim starts with: the CPU model line, the core
-/// count and the calibration loop's result, measured now, just before the bench. A budget
-/// figure without it is not evidence (TRAN-23's measurement ruling).
+/// The CPU's family, model and stepping from `/proc/cpuinfo`, as `family 6 model 85 stepping
+/// 7`, else `unknown`. A cloud host's model line ("Intel(R) Xeon(R) Processor @ 2.10GHz") does
+/// not name the microarchitecture; these numbers do (VER-15).
+pub fn cpu_signature() -> String {
+    std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|info| signature_of(&info))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// The first processor's family, model and stepping in `/proc/cpuinfo` text.
+fn signature_of(info: &str) -> Option<String> {
+    let field = |key: &str| {
+        info.lines()
+            .take_while(|l| !l.trim().is_empty())
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    Some(format!(
+        "family {} model {} stepping {}",
+        field("cpu family")?,
+        field("model")?,
+        field("stepping")?
+    ))
+}
+
+/// The share of CPU time the hypervisor gave other guests while a bench ran, read from the
+/// first line of `/proc/stat` when it starts and when it ends (VER-15). A run whose steal is
+/// high measured the host, not the code (TRAN-23's measurement ruling).
+#[derive(Clone, Copy, Debug)]
+pub struct StealMeter {
+    start: Option<(u64, u64)>,
+}
+
+impl StealMeter {
+    /// Reads the counters now.
+    pub fn start() -> Self {
+        Self {
+            start: read_cpu_times(),
+        }
+    }
+
+    /// Steal since [`start`](Self::start) as a percentage of all CPU time, or `None` where
+    /// `/proc/stat` cannot be read or no time passed.
+    pub fn percent(&self) -> Option<f64> {
+        steal_between(self.start?, read_cpu_times()?)
+    }
+
+    /// `steal 0.4%`, or `steal n/a`.
+    pub fn report(&self) -> String {
+        match self.percent() {
+            Some(p) => format!("steal {p:.1}%"),
+            None => "steal n/a".into(),
+        }
+    }
+}
+
+/// (total, steal) jiffies from `/proc/stat`'s first line.
+fn read_cpu_times() -> Option<(u64, u64)> {
+    let stat = std::fs::read_to_string("/proc/stat").ok()?;
+    cpu_times_of(stat.lines().next()?)
+}
+
+/// (total, steal) from a `cpu  user nice system idle iowait irq softirq steal …` line. Guest
+/// time is already counted in user and nice, so the total is the first eight fields.
+fn cpu_times_of(line: &str) -> Option<(u64, u64)> {
+    let mut fields = line.split_whitespace();
+    if fields.next()? != "cpu" {
+        return None;
+    }
+    let values: Vec<u64> = fields
+        .take(8)
+        .map(|f| f.parse().ok())
+        .collect::<Option<_>>()?;
+    (values.len() == 8).then(|| (values.iter().sum(), values[7]))
+}
+
+fn steal_between(start: (u64, u64), end: (u64, u64)) -> Option<f64> {
+    let total = end.0.checked_sub(start.0)?;
+    let steal = end.1.checked_sub(start.1)?;
+    (total > 0).then(|| (steal as f64 / total as f64 * 100.0).min(100.0))
+}
+
+/// The header a bench log that backs a budget claim starts with: the CPU model line, its
+/// family, model and stepping, the core count and the calibration loop's result, measured now,
+/// just before the bench. A budget figure without it is not evidence (TRAN-23's measurement
+/// ruling). Steal over the bench comes from a [`StealMeter`].
 pub fn host_header() -> String {
     let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
     let (fastest, median) = calibrate();
     format!(
-        "host: cpu {}; {cores} cores; calibration {fastest:.1} ms fastest, {median:.1} ms median \
-         of {CALIBRATION_RUNS} runs ({CALIBRATION_ROUNDS} rounds)",
-        cpu_model()
+        "host: cpu {} ({}); {cores} cores; calibration {fastest:.1} ms fastest, {median:.1} ms \
+         median of {CALIBRATION_RUNS} runs ({CALIBRATION_ROUNDS} rounds)",
+        cpu_model(),
+        cpu_signature()
     )
 }
 
@@ -217,5 +304,43 @@ mod tests {
             .map(|(v, _)| v.parse().unwrap())
             .collect();
         assert!(ms.len() == 2 && ms[0] > 0.0 && ms[0] <= ms[1], "{header}");
+    }
+
+    #[test]
+    fn the_header_names_family_model_and_stepping_on_linux() {
+        let header = host_header();
+        if cfg!(target_os = "linux") && cpu_signature() != "unknown" {
+            assert!(
+                header.contains("family ") && header.contains(" stepping "),
+                "{header}"
+            );
+        } else {
+            assert!(header.contains("(unknown)"), "{header}");
+        }
+        let info = "processor\t: 0\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 85\n\
+                    model name\t: Intel(R) Xeon(R) Processor @ 2.10GHz\nstepping\t: 7\n\n\
+                    processor\t: 1\ncpu family\t: 9\n";
+        assert_eq!(signature_of(info).unwrap(), "family 6 model 85 stepping 7");
+        assert_eq!(signature_of("model name\t: x\n"), None);
+    }
+
+    #[test]
+    fn steal_over_a_busy_loop_is_a_share() {
+        assert_eq!(cpu_times_of("cpu  10 0 5 80 1 0 0 4 0 0"), Some((100, 4)));
+        assert_eq!(cpu_times_of("cpu0 1 2 3 4 5 6 7 8"), None);
+        assert_eq!(cpu_times_of("cpu  1 2 3"), None);
+        assert_eq!(steal_between((100, 4), (200, 9)), Some(5.0));
+        assert_eq!(steal_between((100, 4), (100, 4)), None);
+        let meter = StealMeter::start();
+        let mut x = std::hint::black_box(1u64);
+        let started = Instant::now();
+        while started.elapsed().as_millis() < 50 {
+            x = std::hint::black_box(x.wrapping_mul(3).wrapping_add(1));
+        }
+        let report = meter.report();
+        match meter.percent() {
+            Some(p) => assert!((0.0..=100.0).contains(&p), "{report}"),
+            None => assert_eq!(report, "steal n/a"),
+        }
     }
 }
