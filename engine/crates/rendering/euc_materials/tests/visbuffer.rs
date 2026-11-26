@@ -591,9 +591,9 @@ fn slot_of(rig: &Rig, instance: InstanceId) -> u32 {
     rig.r.scene().slot(instance).expect("slot")
 }
 
-/// With mip chains (MAT-22) the resolve's analytic per-pixel gradients and the raster's 2 × 2
-/// quad differences pick slightly different levels, so the two part by a few steps where the
-/// level changes, and no more.
+/// With mip chains (MAT-22) the resolve's analytic gradients and the raster's implicit ones
+/// pick nearly the same levels: both take a quad's coarse differences (MAT-23), and what is
+/// left is how each turns them into a LOD.
 #[test]
 fn mipmapped_resolve_stays_near_the_raster() {
     let Some(mut rig) = Rig::new(settings()) else {
@@ -605,33 +605,76 @@ fn mipmapped_resolve_stays_near_the_raster() {
     let c = compare(&a, &b);
     println!("{c:?}");
     assert!(c.ids_differ() <= 1e-3, "{c:?}");
-    // Measured on lavapipe: albedo max 5 steps, normal max 4.4e-2.
-    assert!(c.albedo_max <= 8.0 && c.occlusion_max <= 8.0, "{c:?}");
-    assert!(c.normal_max <= 6e-2, "{c:?}");
+    // Measured on lavapipe: albedo max 3 steps, occlusion 2, normal max 1.71e-2 (per-pixel
+    // forward differences measured 5, 5 and 4.35e-2).
+    assert!(c.albedo_max <= bound(3.0, 255.0), "{c:?}");
+    assert!(c.occlusion_max <= bound(2.0, 255.0), "{c:?}");
+    assert!(c.normal_max <= bound(1.71e-2, 2.0), "{c:?}");
 }
 
-/// The shipped default, mips with `r.mat.anisotropy` 8, measured, ABOVE the design's ceilings
-/// (albedo 4, normal 1e-2): on lavapipe the resolve's `textureSampleGrad` and the raster's
-/// implicit samples filter anisotropically differently. Bounds are the lavapipe measurement
-/// (albedo max 27, occlusion 10, normal max 0.55) × 1.3, so a change either way shows. MAT-23
-/// is the work to bring it within the ceilings; MAT-22's Still open holds the hardware check.
-#[test]
-fn default_anisotropy_resolve_gap_is_pinned() {
-    let Some(mut rig) = Rig::new(MaterialSettings {
-        anisotropy: 8,
+/// True on lavapipe, whose `nir_lower_tex` runs with `lower_txd` (Mesa
+/// `src/gallium/frontends/lavapipe/lvp_pipeline.c`): `textureSampleGrad` becomes an
+/// explicit-LOD sample, which llvmpipe never filters anisotropically.
+fn grad_samples_are_isotropic(rig: &Rig) -> bool {
+    rig.r.device().info().name.contains("llvmpipe")
+}
+
+/// The resolve of the shared scene, mips on, under `anisotropy`.
+fn mipmapped_frames(anisotropy: u8) -> Option<(Frame, Frame, bool)> {
+    let mut rig = Rig::new(MaterialSettings {
+        anisotropy,
         ..settings()
-    }) else {
-        return;
-    };
+    })?;
     let shared = build_scene_with(&mut rig, &SceneRole::ALL, false, TextureOptions::default());
     let a = run_raster(&mut rig, &shared);
     let b = run_resolve(&mut rig, &shared);
+    Some((a, b, grad_samples_are_isotropic(&rig)))
+}
+
+/// The shipped default, mips with `r.mat.anisotropy` 8. A device that filters gradient samples
+/// anisotropically, as every hardware Vulkan, D3D12 and Metal driver does, holds the resolve
+/// to the design's ceilings (MAT-23). Lavapipe lowers them to explicit-LOD samples, so its
+/// resolve is filtered isotropically while its raster is not: there the gap is pinned at its
+/// measurement (albedo max 27, occlusion 9, normal max 0.541) × 1.3, and
+/// `lavapipe_resolves_gradient_samples_isotropically` shows the cause.
+#[test]
+fn default_anisotropy_resolve_gap_is_pinned() {
+    let Some((a, b, isotropic)) = mipmapped_frames(8) else {
+        return;
+    };
     let c = compare(&a, &b);
     println!("{c:?}");
     assert!(c.ids_differ() <= 1e-3, "{c:?}");
+    if !isotropic {
+        assert_within_ceilings(&c);
+        return;
+    }
     assert!(c.albedo_max <= bound(27.0, 255.0), "{c:?}");
-    assert!(c.occlusion_max <= bound(10.0, 255.0), "{c:?}");
-    assert!(c.normal_max <= bound(0.55, 2.0), "{c:?}");
+    assert!(c.occlusion_max <= bound(9.0, 255.0), "{c:?}");
+    assert!(c.normal_max <= bound(0.541, 2.0), "{c:?}");
+}
+
+/// On lavapipe the resolve under anisotropy 8 is the resolve under anisotropy 1, pixel for
+/// pixel, while the raster changes: the anisotropic gap there is the driver's lowering of
+/// gradient samples, not the resolve's gradients. If a Mesa update filters them
+/// anisotropically, this fails and `default_anisotropy_resolve_gap_is_pinned` comes down to
+/// the ceilings on lavapipe too.
+#[test]
+fn lavapipe_resolves_gradient_samples_isotropically() {
+    let Some((raster8, resolve8, isotropic)) = mipmapped_frames(8) else {
+        return;
+    };
+    if !isotropic {
+        return;
+    }
+    let (raster1, resolve1, _) = mipmapped_frames(1).expect("the same adapter");
+    let same = compare(&resolve1, &resolve8);
+    println!("resolve 1 vs 8: {same:?}");
+    assert!(same.albedo_max == 0.0 && same.occlusion_max == 0.0, "{same:?}");
+    assert!(same.normal_max == 0.0, "{same:?}");
+    let raster = compare(&raster1, &raster8);
+    println!("raster 1 vs 8: {raster:?}");
+    assert!(raster.albedo_max >= 10.0, "{raster:?}");
 }
 
 #[test]
@@ -963,9 +1006,10 @@ fn resolve_derivatives_track_hardware_derivatives() {
         let all_p99 = quantile(&mut all, 0.99);
         // The reference samples with implicit LOD, whose derivatives every API lets an
         // implementation take once per 2 × 2 quad; how is implementation-defined. The
-        // resolve's are the exact forward difference at every pixel. At a quad's top-left
-        // pixel coarse and fine derivatives are both that forward difference, so the two agree
-        // term for term there, and the ceilings are checked there.
+        // resolve's are the coarse ones (MAT-23): the forward differences at the quad's
+        // top-left pixel, on the triangle's plane, for the whole quad. At that pixel coarse and
+        // fine derivatives agree, so the two agree term for term there, and the ceilings are
+        // checked there.
         let quad: Vec<usize> = pixels
             .iter()
             .copied()
@@ -974,16 +1018,16 @@ fn resolve_derivatives_track_hardware_derivatives() {
         let mut diffs: Vec<f64> = quad.iter().map(|&i| delta(i)).collect();
         let mean = diffs.iter().sum::<f64>() / diffs.len().max(1) as f64;
         let p99 = quantile(&mut diffs, 0.99);
-        // Every pixel: the reference's LOD lies within the resolve's LOD range over the
-        // pixel's 2 × 2 quad, up to the same ceilings. Only quads wholly compared count.
+        // Every wholly compared quad: the resolve's LOD spread over its four pixels. Linear
+        // chains (tiles 0 to 2) take one LOD per quad, as a coarse raster does; the others
+        // scale the quad's differences by the chain's slope at each pixel.
         let set: BTreeSet<usize> = pixels.iter().copied().collect();
-        let mut envelope = Vec::new();
-        for &i in &pixels {
+        let mut spreads = Vec::new();
+        for &i in &quad {
             let (x, y) = (i as u32 % w, i as u32 / w);
-            let (qx, qy) = (x & !1, y & !1);
             let members: Vec<usize> = [(0, 0), (1, 0), (0, 1), (1, 1)]
                 .iter()
-                .map(|(dx, dy)| ((qy + dy) * w + qx + dx) as usize)
+                .map(|(dx, dy)| ((y + dy) * w + x + dx) as usize)
                 .collect();
             if !members.iter().all(|m| set.contains(m)) {
                 continue;
@@ -991,14 +1035,12 @@ fn resolve_derivatives_track_hardware_derivatives() {
             let lods = members.iter().map(|&m| lod(&b, m));
             let lo = lods.clone().fold(f64::INFINITY, f64::min);
             let hi = lods.fold(f64::NEG_INFINITY, f64::max);
-            let r = lod(&a, i);
-            envelope.push((lo - r).max(r - hi).max(0.0));
+            spreads.push(hi - lo);
         }
-        let envelope_mean = envelope.iter().sum::<f64>() / envelope.len().max(1) as f64;
-        let envelope_p99 = quantile(&mut envelope, 0.99);
+        let quad_spread = max(&spreads);
         println!(
-            "tile {tile}: {} envelope pixels, mean {envelope_mean:.4}, p99 {envelope_p99:.4}",
-            envelope.len()
+            "tile {tile}: {} whole quads, resolve LOD spread max {quad_spread:.4}",
+            spreads.len()
         );
         let mut raster: Vec<f64> = pixels.iter().map(|&i| lod(&a, i)).collect();
         let spread = quantile(&mut raster, 0.95) - quantile(&mut raster, 0.05);
@@ -1024,20 +1066,21 @@ fn resolve_derivatives_track_hardware_derivatives() {
         // Measured at most 0.221 (ceiling 0.6).
         assert!(p99 <= bound(0.221, 0.6), "tile {tile}: p99 {p99}");
         assert!(
-            envelope.len() >= 20,
-            "tile {tile} has {} envelope pixels",
-            envelope.len()
+            spreads.len() >= 5,
+            "tile {tile} has {} whole quads",
+            spreads.len()
         );
-        // Measured at most 0.0099 (ceiling 0.15).
+        // Measured 0 on tiles 0 to 2 (one LOD per quad); tiles 3 and 4 at most 0.547.
+        if tile <= 2 {
+            assert!(quad_spread == 0.0, "tile {tile}: quad LOD spread {quad_spread}");
+        }
+        // Every pixel, not only top-left ones: measured at most 0.0539 mean and 0.2501 p99
+        // (ceilings 0.15 and 0.6). Per-pixel forward differences measured 0.196 and 0.541.
         assert!(
-            envelope_mean <= bound(0.0099, 0.15),
-            "tile {tile}: envelope mean {envelope_mean}"
+            all_mean <= bound(0.0539, 0.15),
+            "tile {tile}: all mean {all_mean}"
         );
-        // Measured at most 0.0855 (ceiling 0.6).
-        assert!(
-            envelope_p99 <= bound(0.0855, 0.6),
-            "tile {tile}: envelope p99 {envelope_p99}"
-        );
+        assert!(all_p99 <= bound(0.2501, 0.6), "tile {tile}: all p99 {all_p99}");
         assert!(spread >= 1.5, "tile {tile}: raster LOD spread {spread}");
         assert!(far_mean >= 1.0, "tile {tile}: resolve far LOD {far_mean}");
     }
@@ -1370,3 +1413,4 @@ fn decals_apply_after_the_resolve() {
     assert!(glow >= 20, "{glow} glow pixels");
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }
+

@@ -402,12 +402,22 @@ fn mat_resolve(pos: vec4<f32>) -> MatResolved {
     s.uv = vis_interp2(b, v0.uv, v1.uv, v2.uv);
     s.uv1 = vis_interp2(b, v0.uv1, v1.uv1, v2.uv1);
     // The weights' differences sum to zero, so an attribute's difference is theirs times it.
-    s.world_dx = vis_interp3(bary.dx, v0.world, v1.world, v2.world);
-    s.world_dy = vis_interp3(bary.dy, v0.world, v1.world, v2.world);
-    s.uv_dx = vis_interp2(bary.dx, v0.uv, v1.uv, v2.uv);
-    s.uv_dy = vis_interp2(bary.dy, v0.uv, v1.uv, v2.uv);
-    s.uv1_dx = vis_interp2(bary.dx, v0.uv1, v1.uv1, v2.uv1);
-    s.uv1_dy = vis_interp2(bary.dy, v0.uv1, v1.uv1, v2.uv1);
+    // Taken at the 2 × 2 quad's top-left pixel on this triangle's plane (MAT-23): the coarse
+    // derivative a raster takes for implicit samples, its helper lanes extrapolating the same
+    // plane, so the LOD and the anisotropic footprint are the raster's for the whole quad.
+    let quad = vis_barycentrics(c0, c1, c2, floor(pos.xy * 0.5) * 2.0 + vec2<f32>(0.5));
+    var gx = bary.dx;
+    var gy = bary.dy;
+    if (quad.ok) {
+        gx = quad.dx;
+        gy = quad.dy;
+    }
+    s.world_dx = vis_interp3(gx, v0.world, v1.world, v2.world);
+    s.world_dy = vis_interp3(gy, v0.world, v1.world, v2.world);
+    s.uv_dx = vis_interp2(gx, v0.uv, v1.uv, v2.uv);
+    s.uv_dy = vis_interp2(gy, v0.uv, v1.uv, v2.uv);
+    s.uv1_dx = vis_interp2(gx, v0.uv1, v1.uv1, v2.uv1);
+    s.uv1_dy = vis_interp2(gy, v0.uv1, v1.uv1, v2.uv1);
     var n = normalize(vis_interp3(b, v0.normal, v1.normal, v2.normal));
     if (!front) {
         n = -n;
