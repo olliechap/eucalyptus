@@ -273,9 +273,35 @@ fn city_batches_match_on_jobs() {
     }
 }
 
+/// A batch swept from inside a job of the same pool, several at once: a scope's wait helps run
+/// any queued job on its thread, so one thread may start a batch while its own is waiting. Each
+/// result still equals the serial batch's, and nothing panics on the per-thread buffers (PHYS-43
+/// review, S3).
+#[test]
+fn nested_batches_on_one_pool() {
+    let world = city();
+    let q = world.query();
+    let batch = city_volley(400);
+    let mut serial = Vec::new();
+    q.sweep_projectiles(&batch, &QueryFilter::default(), &mut serial);
+    for workers in [0, 1, 3] {
+        let jobs = euc_kernel::JobSystem::new(workers);
+        let mut outs: Vec<Vec<Option<SweepHit>>> = vec![Vec::new(); 8];
+        jobs.parallel_chunks_mut(&mut outs[..], 1, |_, part| {
+            for out in part {
+                q.sweep_projectiles_on(&jobs, &batch, &QueryFilter::default(), out);
+            }
+        });
+        for (k, out) in outs.iter().enumerate() {
+            assert_eq!(out, &serial, "{workers} workers, batch {k}");
+        }
+    }
+}
+
 /// The spec's `sweep_projectiles` budget row: 2,000 projectiles, ball and point, against city
-/// statics and dynamics, on kernel jobs with a worker per core. The serial batch's median is
-/// printed too.
+/// statics and dynamics, on the path a default game takes: the jobs `PhysicsPlugin` gives the
+/// simulation by default (`physics.sim_workers` 0, one fewer than the cores; PHYS-43). The serial
+/// batch's median is printed too.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_projectile_sweeps() {
@@ -284,7 +310,7 @@ fn bench_projectile_sweeps() {
     let world = city();
     let q = world.query();
     let batch = city_volley(2_000);
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let workers = euc_physics::PhysicsWorldDesc::default().sim_job_workers();
     let jobs = euc_kernel::JobSystem::new(workers);
     let mut out = Vec::with_capacity(batch.len());
     // Wall time for the serial reference only; it never steers the simulation.

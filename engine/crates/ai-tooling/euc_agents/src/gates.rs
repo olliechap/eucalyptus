@@ -204,6 +204,8 @@ pub fn required_gates(change: &ChangeSet, protected: &ProtectedAreas) -> Vec<App
             rust_file(&mut gates, file);
         } else if let Some(by) = included.get(path) {
             included_file(&mut gates, file, by);
+        } else {
+            unclaimed_file(&mut gates, file);
         }
         manifest(&mut gates, file);
         docs(&mut gates, file);
@@ -218,7 +220,10 @@ fn unread(gates: &mut Gates, file: &FileChange, included_by: Option<&String>) {
         "over {} MiB, so not read: review it by hand",
         SCAN_MAX_BYTES >> 20
     );
-    if path.ends_with(".rs") || included_by.is_some() {
+    // A file that is not `.rs`, in a crate's folder (beside `Cargo.toml` too) or in none, may be
+    // Rust some include names in a shape the parser does not see, so it fails closed unless the
+    // gates read its kind another way (AGENT-21).
+    if path.ends_with(".rs") || included_by.is_some() || !known_kind(path) {
         let owner = included_by.map_or(path, String::as_str);
         let krate = crate_of(owner).unwrap_or_else(|| owner.to_string());
         gates.raise(
@@ -513,6 +518,65 @@ fn included_file(gates: &mut Gates, file: &FileChange, by: &str) {
         )],
     );
     unsafe_and_security(gates, file);
+}
+
+/// A changed file that is not `.rs` and that no include the parser read names (AGENT-21). Any
+/// include shape the parser does not follow (`#[path]` in an inline `mod`, a renamed `include!`,
+/// `r#include!`, an include in an unchanged file) can compile it as Rust, so it fails closed: unless
+/// it is a kind the gates read another way ([`known_kind`]: manifests and docs), every side with
+/// text is scanned for `unsafe` and security as an included file is, whether or not it parses. A
+/// trailing-token payload (`unsafe { … }; junk`, which rustc compiles under
+/// `#[allow(incomplete_include)]`) parses as neither a file nor an expression, so a parse result
+/// may not decide the scan; source that does not tokenise is line scanned (`unsafe_spans`). The
+/// parser only narrows: a side that parses as a Rust file holding items raises its crate's API gate
+/// (the path's own, when it is in no crate). A side too deeply nested to parse fails closed. Data
+/// that says `unsafe` therefore raises the `unsafe` gate: that is the trade the ruling chose.
+fn unclaimed_file(gates: &mut Gates, file: &FileChange) {
+    let path = file.path.as_str();
+    if known_kind(path) {
+        return;
+    }
+    let krate = crate_of(path).unwrap_or_else(|| path.to_string());
+    let (before, after) = (file.before_text(), file.after_text());
+    if nesting(before) > NEST_MAX || nesting(after) > NEST_MAX {
+        let why =
+            format!("{path} is too deeply nested to read; if Rust includes it, review it by hand");
+        gates.raise(
+            GateKind::PublicApi,
+            Some(&krate),
+            &["architect"],
+            path,
+            [why.clone()],
+        );
+        gates.raise(GateKind::Unsafe, None, &[], path, [why]);
+        return;
+    }
+    let items = |src: &str| syn::parse_file(src).is_ok_and(|f| !f.items.is_empty());
+    if before != after && (items(before) || items(after)) {
+        gates.raise(
+            GateKind::PublicApi,
+            Some(&krate),
+            &["architect"],
+            path,
+            [format!(
+                "{path} reads as Rust items that no include the gates parsed names; if {krate} \
+                 includes it, they are API"
+            )],
+        );
+    }
+    unsafe_and_security(gates, file);
+}
+
+/// A file that is not `.rs` whose kind the gates read another way, so an unclaimed change to it is
+/// not read as Rust (AGENT-21): crate and licence manifests ([`manifest`]) and Markdown docs
+/// ([`docs`]).
+fn known_kind(path: &str) -> bool {
+    let name = file_name(path);
+    path.ends_with(".md")
+        || matches!(
+            name,
+            "Cargo.toml" | "Cargo.lock" | "deny.toml" | "rust-toolchain.toml"
+        )
 }
 
 /// Source the engine may parse: within [`SCAN_MAX_BYTES`] and [`NEST_MAX`], tokenised.

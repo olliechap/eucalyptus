@@ -276,11 +276,13 @@ impl Content {
         &self.io
     }
 
-    /// True when `path` is in the content.
+    /// True when `path` is in the content: for a folder, a file under it that no link along the
+    /// path leads out of (IO-14).
     pub fn exists(&self, path: &str) -> bool {
         match &self.source {
+            // A link out of the folder is not in the content (IO-14).
             Some(ContentSource::Folder(dir)) => {
-                !path.split(['/', '\\']).any(|part| part == "..") && dir.join(path).is_file()
+                euc_io::file_under(dir, path).is_ok_and(|f| f.is_some())
             }
             Some(ContentSource::Package(_)) => self.paths.contains_key(path),
             None => false,

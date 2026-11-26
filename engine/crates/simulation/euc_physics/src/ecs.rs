@@ -306,7 +306,8 @@ pub struct Joint {
 
 impl Component for Joint {}
 
-/// The job system simulation systems share. Defaults to running inline.
+/// The job system simulation systems share. [`PhysicsPlugin::install`] inserts one with
+/// `physics.sim_workers` workers when a game supplies none (PHYS-43).
 #[derive(Clone)]
 pub struct SimJobs(pub Arc<JobSystem>);
 
@@ -376,7 +377,9 @@ impl PhysicsPlugin {
         self
     }
 
-    /// Inserts the [`PhysicsWorld`] resource (and an inline [`SimJobs`] if none is present),
+    /// Inserts the [`PhysicsWorld`] resource (and, if none is present, a [`SimJobs`] with
+    /// [`PhysicsWorldDesc::sim_job_workers`] workers, so the simulation's batches run in
+    /// parallel by default; PHYS-43),
     /// registers the reflected components and adds the three systems, with the
     /// [`POSE_COLLIDERS`] marker before them.
     pub fn install(&self, world: &mut World) -> Result<(), PhysicsError> {
@@ -384,7 +387,7 @@ impl PhysicsPlugin {
         physics.set_step_mode(self.step_mode);
         world.insert_resource(physics);
         if world.resource::<SimJobs>().is_none() {
-            world.insert_resource(SimJobs::new(0));
+            world.insert_resource(SimJobs::new(self.desc.sim_job_workers()));
         }
         world.register_reflected::<WorldTransform>("euc_physics::WorldTransform");
         world.register_reflected::<Velocity>("euc_physics::Velocity");

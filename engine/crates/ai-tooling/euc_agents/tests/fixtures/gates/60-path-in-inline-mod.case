@@ -1,0 +1,22 @@
+# `unsafe` added to a file named by `#[path]` inside an inline `mod`, which rustc reads from `src/outer/`.
+expect: public_api:euc_spin unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+mod outer {
+    #[path = "payload.in"]
+    mod payload;
+}
+--- after
+mod outer {
+    #[path = "payload.in"]
+    mod payload;
+}
+fn helper() {}
+=== engine/crates/gameplay/euc_spin/src/outer/payload.in
+--- before
+pub fn a() {}
+--- after
+pub fn a() {
+    unsafe { core::hint::unreachable_unchecked() }
+}

@@ -235,12 +235,11 @@ impl MountSource for DirMount {
     }
 
     fn read(&self, path: &str) -> Option<Result<Vec<u8>, IoError>> {
-        let Some(full) = join_under(&self.root, path) else {
-            return Some(Err(IoError::EscapesMount(path.to_string())));
+        let full = match file_under(&self.root, path) {
+            Ok(Some(full)) => full,
+            Ok(None) => return None,
+            Err(err) => return Some(Err(err)),
         };
-        if !full.is_file() {
-            return None;
-        }
         Some(std::fs::read(&full).map_err(|err| IoError::Read {
             path: path.to_string(),
             message: err.to_string(),
@@ -258,12 +257,11 @@ impl MountSource for DirMount {
                 .read(path)
                 .map(|read| read.map(|bytes| StoredRead::Ready(cut_path(bytes, *offset, None))));
         };
-        let Some(full) = join_under(&self.root, path) else {
-            return Some(Err(IoError::EscapesMount(path.to_string())));
+        let full = match file_under(&self.root, path) {
+            Ok(Some(full)) => full,
+            Ok(None) => return None,
+            Err(err) => return Some(Err(err)),
         };
-        if !full.is_file() {
-            return None;
-        }
         Some(
             read_file_range(&full, *offset, *len)
                 .map(StoredRead::Ready)
@@ -827,6 +825,26 @@ impl Residency {
     }
 }
 
+/// The file at `path` under `root`, with every link in it followed: `Ok(None)` when no file is
+/// there, and [`IoError::EscapesMount`] when `path` is not a plain relative path or when it, or a
+/// link along it, leads outside `root` (IO-14). A path that does not resolve for any other reason
+/// (missing, a file where a folder should be, a link loop, a folder it may not list) is not in
+/// this mount either: `Ok(None)`, so a [`Vfs`] read falls through to the mounts below it, as it
+/// did before IO-14 when `is_file` was false. Only an escape stops the search. The file is opened
+/// by the returned path, whose every part was a real folder when it was checked; a folder swapped
+/// for a link between the check and the open is not caught.
+pub fn file_under(root: &Path, path: &str) -> Result<Option<PathBuf>, IoError> {
+    let escapes = || IoError::EscapesMount(path.to_string());
+    let full = join_under(root, path).ok_or_else(escapes)?;
+    let (Ok(file), Ok(root)) = (full.canonicalize(), root.canonicalize()) else {
+        return Ok(None);
+    };
+    if !file.starts_with(&root) {
+        return Err(escapes());
+    }
+    Ok(file.is_file().then_some(file))
+}
+
 fn join_under(root: &Path, path: &str) -> Option<PathBuf> {
     if path.is_empty() || path.starts_with('/') || path.starts_with('\\') {
         return None;
@@ -921,6 +939,85 @@ mod tests {
             vfs.read_prefix("../huge.mtl", 8),
             Err(IoError::EscapesMount(_))
         ));
+    }
+
+    /// IO-14: a link inside a loose mount to a file or folder outside it is refused by every
+    /// read; a link to a file inside it still reads.
+    #[cfg(unix)]
+    #[test]
+    fn loose_reads_refuse_links_out_of_the_mount() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("euc-io-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, outside) = (base.join("mount"), base.join("outside"));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        std::fs::write(root.join("sub/real.txt"), b"real").unwrap();
+        symlink(outside.join("secret.txt"), root.join("leak.txt")).unwrap();
+        symlink(&outside, root.join("away")).unwrap();
+        symlink(root.join("sub/real.txt"), root.join("alias.txt")).unwrap();
+        let vfs = Vfs::new();
+        vfs.mount(Box::new(DirMount::new(&root)), 1);
+        for path in ["leak.txt", "away/secret.txt"] {
+            let escapes = |r: Result<Vec<u8>, IoError>| matches!(r, Err(IoError::EscapesMount(_)));
+            assert!(escapes(vfs.read(path)), "{path}");
+            assert!(escapes(vfs.read_prefix(path, 3)), "{path}");
+            let stored = vfs.read_stored(&IoSource::Path {
+                path: path.into(),
+                offset: 0,
+                len: None,
+            });
+            assert!(matches!(stored, Err(IoError::EscapesMount(_))), "{path}");
+            assert!(matches!(
+                file_under(&root, path),
+                Err(IoError::EscapesMount(_))
+            ));
+        }
+        assert_eq!(vfs.read("alias.txt").unwrap(), b"real");
+        assert_eq!(vfs.read_prefix("alias.txt", 2).unwrap(), b"re");
+        assert_eq!(file_under(&root, "missing.txt").unwrap(), None);
+        assert_eq!(
+            file_under(&root, "sub").unwrap(),
+            None,
+            "a folder is not a file"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// IO-14 review, S7: a path a loose mount cannot resolve, other than by escaping it (a file
+    /// where a folder should be, a link loop), is not in that mount, so the read falls through to
+    /// the mount below; an escape still stops the search.
+    #[cfg(unix)]
+    #[test]
+    fn unresolvable_loose_paths_fall_through_to_the_mount_below() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("euc-io-fall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, outside) = (base.join("mount"), base.join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("leak.txt"), b"secret").unwrap();
+        std::fs::write(root.join("a.png"), b"png").unwrap();
+        symlink(root.join("loop"), root.join("loop")).unwrap();
+        symlink(outside.join("leak.txt"), root.join("leak.txt")).unwrap();
+        let below = MemoryMount::new("below");
+        below.insert("a.png/x", b"below x");
+        below.insert("loop", b"below loop");
+        below.insert("leak.txt", b"below leak");
+        let vfs = Vfs::new();
+        vfs.mount(Box::new(below), 0);
+        vfs.mount(Box::new(DirMount::new(&root)), 10);
+        assert_eq!(file_under(&root, "a.png/x").unwrap(), None);
+        assert_eq!(file_under(&root, "loop").unwrap(), None);
+        assert_eq!(vfs.read("a.png/x").unwrap(), b"below x");
+        assert_eq!(vfs.read("loop").unwrap(), b"below loop");
+        assert_eq!(vfs.read("a.png").unwrap(), b"png");
+        assert!(matches!(
+            vfs.read("leak.txt"),
+            Err(IoError::EscapesMount(_))
+        ));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

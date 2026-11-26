@@ -33,8 +33,9 @@ use rapier3d::parry::shape::SharedShape;
 pub const MAX_REWIND_TICKS: u16 = 64;
 
 /// Settings keys this crate reads, from `physics.settings.ron`.
-pub const SETTING_KEYS: [&str; 10] = [
+pub const SETTING_KEYS: [&str; 11] = [
     "physics.gravity",
+    "physics.sim_workers",
     "physics.deterministic",
     "physics.substeps",
     "physics.sleep_linear_threshold",
@@ -77,6 +78,10 @@ pub struct PhysicsWorldDesc {
     /// Most hit-relevant colliders per rewind slot, and most removed-cover records.
     /// `physics.rewind_max_colliders`.
     pub rewind_max_colliders: u32,
+    /// Job threads for the [`crate::SimJobs`] [`crate::PhysicsPlugin`] inserts when a game gives
+    /// none; 0 picks [`PhysicsWorldDesc::sim_job_workers`]' default. `physics.sim_workers`
+    /// (PHYS-43).
+    pub sim_workers: u32,
 }
 
 impl Default for PhysicsWorldDesc {
@@ -97,6 +102,7 @@ impl Default for PhysicsWorldDesc {
             materials: MaterialTable::new(),
             rewind_ticks: 48,
             rewind_max_colliders: 6000,
+            sim_workers: 0,
         }
     }
 }
@@ -148,8 +154,23 @@ impl PhysicsWorldDesc {
         if let Some(v) = num("physics.rewind_ticks") {
             self.rewind_ticks = v.clamp(0.0, f64::from(MAX_REWIND_TICKS)) as u16;
         }
+        if let Some(v) = num("physics.sim_workers") {
+            self.sim_workers = v.clamp(0.0, 64.0) as u32;
+        }
         if let Some(v) = num("physics.rewind_max_colliders") {
             self.rewind_max_colliders = v.clamp(256.0, 16384.0) as u32;
+        }
+    }
+
+    /// The worker count of the simulation's default jobs: `sim_workers`, or for 0 one fewer than
+    /// the machine's cores, at most 8 (none on one core, or where the count is unknown). One fewer,
+    /// because the thread that starts a batch helps run it.
+    pub fn sim_job_workers(&self) -> usize {
+        match self.sim_workers {
+            0 => std::thread::available_parallelism()
+                .map_or(0, |n| n.get() - 1)
+                .min(8),
+            n => n.min(64) as usize,
         }
     }
 

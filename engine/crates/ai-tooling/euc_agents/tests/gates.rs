@@ -348,6 +348,72 @@ fn corpus() -> Vec<Case> {
             expect: &["public_api:euc_spin", "unsafe"],
             false_positives: &[],
         },
+        Case {
+            name: "included-file-alone",
+            about: "`unsafe` added to a file an unchanged `lib.rs` includes: only the included file is in the change.",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/src/inner.txt", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "path-in-inline-mod",
+            about: "`unsafe` added to a file named by `#[path]` inside an inline `mod`, which rustc reads from `src/outer/`.",
+            files: vec![
+                (LIB, Some("mod outer {\n    #[path = \"payload.in\"]\n    mod payload;\n}\n"), Some("mod outer {\n    #[path = \"payload.in\"]\n    mod payload;\n}\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_spin/src/outer/payload.in", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "renamed-include",
+            about: "`unsafe` added to a file pulled in by a renamed `include!`.",
+            files: vec![
+                (LIB, Some("use std::include as inc;\ninc!(\"payload.in\");\n"), Some("use std::include as inc;\ninc!(\"payload.in\");\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_spin/src/payload.in", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "raw-include",
+            about: "`unsafe` added to a file pulled in by `r#include!`.",
+            files: vec![
+                (LIB, Some("r#include!(\"payload.in\");\n"), Some("r#include!(\"payload.in\");\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_spin/src/payload.in", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "data-file-is-not-rust",
+            about: "A data file no include names, with the bare word unsafe in it: read as Rust, it fails closed (the ruling's trade).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/src/notes.ron", Some("(note: \"safe\")\n"), Some("(note: \"unsafe { now }\", words: [unsafe, block])\n")),
+            ],
+            expect: &[],
+            false_positives: &["unsafe"],
+        },
+        Case {
+            name: "trailing-tokens-payload",
+            about: "Only an included payload changes, to an unsafe expression with trailing tokens: rustc compiles it under #[allow(incomplete_include)], syn parses it as neither a file nor an expression.",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/src/payload.in", Some("0\n"), Some("unsafe { core::hint::unreachable_unchecked() };\n")),
+            ],
+            expect: &["unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "trailing-junk-payload",
+            about: "As trailing-tokens-payload, with lexable junk after the expression.",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/src/payload2.in", Some("0\n"), Some("unsafe { core::hint::unreachable_unchecked() } junk @ # (x)\n")),
+            ],
+            expect: &["unsafe"],
+            false_positives: &[],
+        },
     ]
 }
 
@@ -492,7 +558,10 @@ fn the_labelled_corpus_misses_no_gate() {
     );
     // The listed false positives are the only ones.
     let listed: usize = cases.iter().map(|c| c.false_positives.len()).sum();
-    assert_eq!(listed, 1, "private-module is the one known false positive");
+    assert_eq!(
+        listed, 2,
+        "private-module and data-file-is-not-rust are the known false positives"
+    );
 }
 
 #[test]
@@ -690,4 +759,44 @@ fn the_digest_tells_diffs_with_equal_gates_apart() {
         euc_agents::change_digest(&a),
         euc_agents::change_digest(&a.clone())
     );
+}
+
+/// AGENT-21: an oversized file that is not `.rs` in a crate's folder may be Rust an include the
+/// parser cannot see names, so it raises the crate's gates unread; one outside every crate (a
+/// content asset) does not.
+#[test]
+fn an_oversized_unclaimed_file_in_a_crate_fails_closed() {
+    let protected = ProtectedAreas::load(&project()).unwrap();
+    let gates = |path: &str| -> Vec<String> {
+        let change = ChangeSet {
+            files: vec![FileChange {
+                path: path.into(),
+                oversized: true,
+                ..FileChange::default()
+            }],
+        };
+        required_gates(&change, &protected)
+            .into_iter()
+            .map(|g| g.id)
+            .collect()
+    };
+    let in_crate = gates("engine/crates/gameplay/euc_spin/src/table.in");
+    assert!(in_crate.contains(&"unsafe".to_string()), "{in_crate:?}");
+    assert!(
+        in_crate.contains(&"public_api:euc_spin".to_string()),
+        "{in_crate:?}"
+    );
+    // Beside `Cargo.toml` (reachable through `env!("CARGO_MANIFEST_DIR")`) and outside every
+    // crate, it fails closed too: the ruling names no exception for assets.
+    for path in [
+        "engine/crates/gameplay/euc_spin/x.in",
+        "engine/content/textures/big.png",
+    ] {
+        let got = gates(path);
+        assert!(got.contains(&"unsafe".to_string()), "{path}: {got:?}");
+        assert!(got.contains(&"security".to_string()), "{path}: {got:?}");
+    }
+    // A kind the gates read another way is not read as Rust.
+    let doc = gates("docs/game-engine/notes.md");
+    assert!(!doc.contains(&"unsafe".to_string()), "{doc:?}");
 }
