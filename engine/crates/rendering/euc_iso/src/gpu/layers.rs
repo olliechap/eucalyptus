@@ -489,13 +489,15 @@ impl IsoGpuLayerPasses {
         mode: u32,
         seen: &[u32],
     ) -> Result<(), RhiError> {
-        let Some(layered) = frame.layered.as_deref() else {
+        let (w, h, range) = (frame.width, frame.height, frame.range);
+        let Some(layered) = frame.layered.as_deref_mut() else {
             return Err(invalid("choosing between layers needs a layered frame"));
         };
-        let Some(range) = frame.range else {
+        let Some(range) = range else {
             return Ok(());
         };
-        let (w, h) = (frame.width, frame.height);
+        let copies = layered.copies(&self.device, w, h)?;
+        let layered = &*layered;
         let mut has = 0;
         if layered.under.is_some() {
             has |= HAS_UNDER;
@@ -507,8 +509,8 @@ impl IsoGpuLayerPasses {
         params.vec4f(7, [range.lo, range.scale, 0.0, 0.0]);
         let region = TextureRegion::full(w, h);
         let (surface, object) = (frame.surface, layered.object);
-        let (copy_surface, copy_object) = (layered.copy_surface, layered.copy_object);
-        let under = layered.under.as_ref().zip(layered.copy_under);
+        let (copy_surface, copy_object) = (copies.surface, copies.object);
+        let under = layered.under.as_ref().zip(copies.under);
         self.device.submit_with("iso.gpu.layers.copy", |enc| {
             enc.copy_texture(surface, &region, copy_surface, &region);
             enc.copy_texture(object, &region, copy_object, &region);

@@ -128,6 +128,12 @@ impl GroundPaints {
         count
     }
 
+    /// Bytes it keeps: its texels and its animated pixels' samples.
+    pub(super) fn kept_bytes(&self) -> usize {
+        self.texels.len() * std::mem::size_of::<[u32; 4]>()
+            + self.animated.len() * std::mem::size_of::<(usize, GroundSample)>()
+    }
+
     pub(super) fn bytes(&self) -> Vec<u8> {
         self.texels
             .iter()

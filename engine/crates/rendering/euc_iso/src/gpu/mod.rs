@@ -27,7 +27,7 @@ use euc_rhi::{
 };
 
 pub use canvas::IsoGpuCanvas;
-pub use chunks::{GpuChunkCache, CHUNKS_SHADER, GPU_BAKED_TEXEL_BYTES};
+pub use chunks::{gpu_baked_texel_bytes, GpuChunkCache, CHUNKS_SHADER, GPU_BAKED_TEXEL_BYTES};
 pub use ground::{GroundPaints, GROUND_SHADER};
 pub use instances::{
     gpu_instances, IsoInstance, IsoInstances, SpriteAtlas, INSTANCE_BYTES, MAX_ATLAS_SIDE,
@@ -267,15 +267,7 @@ impl IsoGpu {
 
     /// Frees a frame's targets.
     pub fn destroy_frame(&self, frame: IsoGpuFrame) {
-        self.device.destroy_texture(frame.color);
-        self.device.destroy_texture(frame.surface);
-        self.device.destroy_texture(frame.depth);
-        if let Some(l) = &frame.layered {
-            self.destroy_layered(l);
-        }
-        if let Some(s) = frame.scratch {
-            self.destroy_frame(*s);
-        }
+        destroy_frame_on(&self.device, frame);
     }
 
     /// Clears `frame` and draws `draws` in order into it, as a fresh
@@ -433,6 +425,19 @@ impl IsoGpu {
     }
 }
 
+/// Frees a frame's targets on `device`, which made them.
+pub(crate) fn destroy_frame_on(device: &Device, frame: IsoGpuFrame) {
+    device.destroy_texture(frame.color);
+    device.destroy_texture(frame.surface);
+    device.destroy_texture(frame.depth);
+    if let Some(l) = &frame.layered {
+        layered::destroy_layered_on(device, l);
+    }
+    if let Some(s) = frame.scratch {
+        destroy_frame_on(device, *s);
+    }
+}
+
 fn invalid(message: &str) -> RhiError {
     RhiError::Validation(RhiValidationError::new(ValidationKind::Backend, message))
 }
@@ -527,6 +532,8 @@ fn globals(basis: &IsoBasis, width: u32, height: u32, range: DepthRange) -> Vec<
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod chunk_layers_tests;
 #[cfg(test)]
 mod chunks_tests;
 #[cfg(test)]
