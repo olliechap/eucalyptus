@@ -36,6 +36,7 @@ fn main() {
         Some("determinism-net") => check_determinism_net(),
         Some("miri") => miri(args.collect()),
         Some("check-plan") => check_plan(),
+        Some("loc-keys") => loc_keys(args.collect()),
         Some("check-hot-reload") => check_hot_reload(args.collect()),
         Some("codegen") => codegen(false),
         Some("hot-build") => hot_build(args.collect()),
@@ -66,6 +67,9 @@ fn main() {
             eprintln!("       cargo run -p xtask -- determinism-net");
             eprintln!("       cargo run -p xtask -- miri [--base <ref>]");
             eprintln!("       cargo run -p xtask -- check-plan");
+            eprintln!(
+                "       cargo run -p xtask -- loc-keys [--list] [--rust <dir>]... [--strings <dir>]..."
+            );
             eprintln!("       cargo run -p xtask -- check-hot-reload [-p <crate>]...");
             eprintln!("       cargo run -p xtask -- codegen");
             eprintln!(
@@ -175,6 +179,8 @@ fn check_deps() {
             "content check",
             content::check_content(&root.join("..")).map(|_| ()),
         ),
+        // Two localisation ids with one key, or a bad id, fails the build (REFL-06).
+        ("loc key check", loc_key_scan(&root, &[], &[]).map(|_| ())),
     ];
     let mut failed = false;
     for (name, result) in checks {
@@ -188,6 +194,74 @@ fn check_deps() {
     }
     if failed {
         std::process::exit(1);
+    }
+}
+
+/// The engine's localisation ids, plus those under `rust` and `strings` folders a caller adds
+/// (a game's), checked as one key space (REFL-06). The error names every collision and bad id.
+fn loc_key_scan(
+    root: &std::path::Path,
+    rust: &[std::path::PathBuf],
+    strings: &[std::path::PathBuf],
+) -> Result<euc_knowledge::loc_ids::LocIdScan, String> {
+    let read = |what: &std::path::Path, err: std::io::Error| {
+        format!("loc key check: could not read {}: {err}", what.display())
+    };
+    let mut scan = euc_knowledge::loc_ids::scan_engine(root).map_err(|e| read(root, e))?;
+    for dir in rust {
+        scan.scan_rust(dir, dir).map_err(|e| read(dir, e))?;
+    }
+    for dir in strings {
+        scan.scan_tables(dir, dir).map_err(|e| read(dir, e))?;
+    }
+    if scan.is_ok() {
+        return Ok(scan);
+    }
+    let mut lines = scan.problems();
+    lines.push(format!("loc key check failed: {scan}"));
+    Err(lines.join("\n"))
+}
+
+/// `xtask loc-keys`: runs the localisation key check and, with `--list`, prints every id with
+/// its key and first origin in key order, then the dynamic sites the check could not hash.
+fn loc_keys(args: Vec<String>) {
+    let mut list = false;
+    let mut rust = Vec::new();
+    let mut strings = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match (arg.as_str(), args.next()) {
+            ("--list", next) => {
+                list = true;
+                if let Some(next) = next {
+                    eprintln!("loc-keys: unknown argument {next}");
+                    std::process::exit(2);
+                }
+            }
+            ("--rust", Some(dir)) => rust.push(std::path::PathBuf::from(dir)),
+            ("--strings", Some(dir)) => strings.push(std::path::PathBuf::from(dir)),
+            (other, _) => {
+                eprintln!("loc-keys: unknown argument {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    match loc_key_scan(&workspace_root(), &rust, &strings) {
+        Ok(scan) => {
+            if list {
+                for (key, site) in scan.keys.iter() {
+                    println!("{key} {} {}", site.id, site.origin);
+                }
+                for site in &scan.dynamic_sites {
+                    println!("dynamic {site}");
+                }
+            }
+            println!("loc key check ok: {scan}");
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
     }
 }
 

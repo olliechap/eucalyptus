@@ -456,6 +456,13 @@ impl VoxelChunks {
         self.dirty.len() + self.painted.len()
     }
 
+    /// Forgets every waiting rebuild: the caller already has every chunk's meshes and texels
+    /// (a baked field, VOX-06).
+    pub(crate) fn clear_dirty(&mut self) {
+        self.dirty.clear();
+        self.painted.clear();
+    }
+
     /// Asks for `chunk` to be meshed again, as after the device lost its meshes. Ignored past
     /// the field.
     pub fn mark_dirty(&mut self, chunk: ChunkCoord) {

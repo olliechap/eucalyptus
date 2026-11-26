@@ -26,6 +26,11 @@
 //! and [`EditOp::Blend`] change; a painted chunk rewrites its texels and its levels' averages
 //! without meshing again, and its paint persists in its [`ChunkEdits`] as its heights do.
 //!
+//! [`bake_field`] builds every chunk's levels and the atlas ahead of time, and
+//! [`BakedVoxels`] holds them with one byte encoding (`MVXB`): the cook bakes a field
+//! (`euc_voxel_bake`) and a game loads it with no meshing, getting back live chunks with
+//! nothing waiting to rebuild ([`BakedVoxels::chunks`]).
+//!
 //! Space: one pixel is [`VoxelParams::voxel_size`] metres across, +X is to the right of the
 //! image, +Z is down the image, +Y is up. A height field's pixel (0, 0) starts at the origin.
 
@@ -33,6 +38,7 @@
 
 mod animate;
 mod atlas;
+mod baked;
 mod chunk;
 mod chunk_lod;
 mod edit;
@@ -43,6 +49,7 @@ mod mesh;
 
 pub use animate::{TileAnimation, TileAnimator};
 pub use atlas::{Atlas, ATLAS_PADDING, DEFAULT_MAX_ATLAS_SIDE};
+pub use baked::{bake_field, BakedVoxels, BAKED_MAGIC, BAKED_VERSION};
 pub use chunk::{
     ChunkCoord, ChunkEdits, ChunkGeometries, ChunkParams, ChunkSwap, VoxelChunks, CHUNK_LODS,
     CHUNK_SIZE, MAX_CHUNK_LODS, REBUILD_COLUMNS,
