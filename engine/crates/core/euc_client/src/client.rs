@@ -14,6 +14,7 @@ use euc_kernel::{
     AppDesc, FramePacer, JobMode, JobSystem, LatencyLog, LatencyMarkers, LatencyPoint, Pacing,
 };
 use euc_math::{Quat, WorldPos};
+use euc_memory::{FrameOwner, MemorySystem};
 use euc_platform::{
     known_dir, monitors, now_ns, window_attributes, DisplaySettings, KnownDir, MonitorInfo,
     RawInputEvent, Side, WindowDesc, WindowMode,
@@ -131,6 +132,12 @@ pub struct ClientDesc {
     /// folder and Play's session values. The job pool takes its workers (`kernel.workers`)
     /// and job mode from it. The default is `kernel.workers` 0, the core count minus 2.
     pub kernel: AppDesc,
+    /// The game's memory budget profiles (MEM-13): each a profile's name, such as `pc_high`,
+    /// and the RON text of its `budgets/<name>.ron`, usually by `include_str!`. The one
+    /// `mem.budget_profile` picks replaces the engine's built-in profile of that name; with
+    /// none, the built-in one applies. A game that registers memory tags does so before it
+    /// opens the client.
+    pub budget_profiles: Vec<(String, String)>,
 }
 
 impl ClientDesc {
@@ -166,6 +173,7 @@ impl ClientDesc {
                 workers: None,
                 ..AppDesc::default()
             },
+            budget_profiles: Vec::new(),
         }
     }
 
@@ -271,6 +279,8 @@ pub struct Client {
     play: Option<WindowPlay>,
     /// The frame time [`Client::begin_frame`] took this frame, for the sound's idle mix.
     frame_dt: Option<f32>,
+    /// The process's memory frame, while this client owns it (MEM-13).
+    memory_frame: Option<FrameOwner>,
     /// Frames begun so far; the frame being drawn is this less one.
     frames: u64,
     /// Frame shots still to take, in frame order, and whether any were asked for.
@@ -303,6 +313,30 @@ pub struct Client {
 
 /// A listener [`Client::on_settings_applied`] keeps: it reads the player's settings by key.
 pub type SettingsListener = Box<dyn FnMut(&dyn Fn(&str) -> Option<SettingValue>) + Send>;
+
+/// Applies the memory budget profile and pressure settings once per process, before anything
+/// reserves (MEM-13). A second client in the process (multi-client Play) keeps the first's. A
+/// profile or setting that cannot be read is reported and leaves the budgets as they were, so
+/// the game still starts.
+fn configure_memory(
+    program: &str,
+    files: &[(String, String)],
+    lookup: &dyn Fn(&str) -> Option<SettingValue>,
+) {
+    static CONFIGURED: std::sync::Once = std::sync::Once::new();
+    CONFIGURED.call_once(|| {
+        let physical = euc_memory::physical_memory_bytes();
+        match euc_diagnostics::memory_config(lookup, false, physical, files)
+            .map_err(|e| e.to_string())
+            .and_then(|config| {
+                MemorySystem::configure(&config).map_err(|e| e.to_string())?;
+                Ok(config.profile.name)
+            }) {
+            Ok(name) => report!("{program}: memory: {name} budgets"),
+            Err(e) => report!("{program}: memory: {e}"),
+        }
+    });
+}
 
 /// The client's job pool from the game's kernel settings: `kernel.workers` workers (`None`,
 /// from 0, is the core count minus 2) in the job mode `kernel.deterministic` picks. A shuffle
@@ -445,6 +479,7 @@ impl Client {
         };
         // `math.strict` needs a restart, so it is applied once, here, before any simulation.
         euc_math::apply_settings(desc.strict_math);
+        configure_memory(&program, &desc.budget_profiles, &|k| settings.value(k));
         euc_math::assert_fp_environment();
         let mut renderer = Renderer::new(
             device,
@@ -553,6 +588,7 @@ impl Client {
             #[cfg(feature = "world")]
             scenes: std::collections::HashMap::new(),
             frame_dt: None,
+            memory_frame: None,
             overlay: Overlay::new(&desc.overlay),
             settings_listeners: Vec::new(),
             frames: 0,
@@ -837,6 +873,24 @@ impl Client {
         if let (Some(dt), Some(audio)) = (self.frame_dt.take(), &mut self.audio) {
             audio.idle(dt);
         }
+        self.end_memory_frame();
+    }
+
+    /// Ends the process's memory frame when this client owns it, claiming it first when no
+    /// one does: in multi-client Play the first client to end a frame owns it, and another
+    /// takes over once that client closes, so the frame advances once however many run.
+    fn end_memory_frame(&mut self) {
+        if self.memory_frame.is_none() {
+            self.memory_frame = MemorySystem::claim_frame();
+        }
+        if let Some(owner) = &self.memory_frame {
+            owner.end_frame();
+        }
+    }
+
+    /// Whether this client ends the process's memory frame.
+    pub fn owns_memory_frame(&self) -> bool {
+        self.memory_frame.is_some()
     }
 
     /// Applies the player's settings: the preset's quality tier and every row the renderer's
