@@ -1610,16 +1610,180 @@ nothing. Still open: the board was not updated (no MCP server here).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-09, PROC-10, TERR-07 | todo |
+| P4 | S | PROC-09, PROC-21, TERR-07 | in_progress |
 
-**Scope.** Split from PROC-09. Turn each `GenSpline` into an `euc_terrain::SplineRoad`: kind
-from the class, control points one for one, lanes from `lanes_each_way` and a road style chosen
-by tag (lane width, profile, surface and shoulder layers, falloff, priority), world spline ids
-assigned by the bake, and a bank from curvature and speed through terrain's `det::soft` maths.
-Needs a crate edge from the bake crate (`euc_procgen_bake`, PROC-10) to `euc_terrain` in
-`engine/layers.ron` (protected: a person approves it; shared with PROC-21) and both module specs naming it. Gate: every generated highway passes
-`SplineRoad::validate` and cooks through `RoadCurve` and `find_junctions`; terrain's spline
-data and the road data payload do not change.
+**Goal.** Split from PROC-09. A bake's generated splines become terrain's `SplineRoad`s: kind
+from the class, control points one for one, lanes from `lanes_each_way`, a road style chosen by
+tag in the bake file (lane width, sidewalks, profile, surface and shoulder layers, falloff,
+priority) and a bank from curvature and speed through `det::soft`. The writing is terrain's
+(`TerrainSplineWriter` in `euc_terrain_cook`, beside PROC-21's `TerrainSourceWriter`), so
+terrain never depends on procgen. It follows PROC-21's ownership rule: a spline is replaced or
+removed only when the writer wrote it and it still hashes as the writer left it; a spline a
+person edited or deleted since is kept as the person left it and reported, and hand splines are
+never touched. World spline ids are assigned by the writer and kept in PROC-21's record
+(`bake.terrain.ron`), so a road keeps its id, and navigation's lane records their spline id,
+across re-bakes. Gate: every generated highway passes `SplineRoad::validate`, cooks through
+`RoadCurve`, `apply_roads` and `find_junctions` (highways that share a town meet at a junction),
+and the write is the same bytes for the same inputs; terrain's spline data and the road data
+payload do not change.
+
+**Read first.** Module spec: "Road networks" (step 4, output), "Overrides and stable IDs",
+Integration points (terrain-foliage, `SplineRoad` creation), module rules 1 and 3. PROC-09
+above (`GenSpline`, `road.highway@1`, why bank was left here), PROC-21 above (the writer, the
+record, the ownership rule), PROC-10 (`BakedSpline` in `.procset.ron`, `ElementId`). Terrain
+module spec "Splines" and invariant 4; terrain build spec TERR-07 (`SplineRoad`, `LaneDesc`,
+`RoadProfile`, `validate`, `RoadCurve`, the bank sign: positive lowers the right edge) and
+TERR-12 (`TerrainDocument` holds the world's splines; `encode_edits`). `euc_math::det::soft`
+(`atan64`).
+
+**Where each half lives.** As PROC-21: the writer is terrain's and knows nothing of graphs; it
+takes `SplineRoad`s under string keys a caller chooses. The bake owns the conversion from a
+baked spline (class, tag, lanes, speed, points) to a `SplineRoad` through the style its tag
+names, and the keys (`<output>/<element id>`). No new crate, dependency or layer edge: the bake
+already depends on `euc_terrain` and `euc_terrain_cook` (PROC-21). The gate test runs the real
+`road.highway@1` through a dev-dependency of `euc_procgen_bake` on `euc_procgen_nodes_offline`,
+which is not a layer edge.
+
+**Change.**
+- `euc_terrain_cook`: `src/spline_writer.rs` (new: `TerrainSplineWriter`, `SplineWrite`,
+  `SplineWriteReport`, `KeptSpline`, `spline_hash`), `src/source_writer.rs`
+  (`SourceWriteRecord::splines`, written only when not empty; the tile writer carries the
+  previous record's splines over), `lib.rs` exports, `tests/spline_writer.rs` (new).
+- `euc_procgen_bake`: `src/spec.rs` (`TerrainTarget::Splines`, `RoadStyle`, `StyleProfilePoint`,
+  checks), `src/bake.rs` (a `Splines` target needs a spline set pin), `src/terrain.rs` (the
+  conversion, `superelevation`, `SplineIssue`, `TerrainWrite::splines`, `TerrainBake::splines`,
+  `spline_report` and `spline_issues`), `lib.rs` exports, `Cargo.toml` (dev-dependency on
+  `euc_procgen_nodes_offline`), `tests/roads.rs` (new, the gate), `tests/terrain.rs` (the new
+  `TerrainWrite` field).
+- Both module specs (Implementation status), `progress.md`.
+
+**API.**
+
+```rust
+// euc_terrain_cook::spline_writer
+/// BLAKE3 of the spline's `PlaceSpline` edit-log bytes (TERR-12), 64 hex digits.
+pub fn spline_hash(spline: &SplineRoad) -> String;
+pub struct WrittenSpline { pub key: String, pub id: u32, pub hash: String }
+// SourceWriteRecord gains `pub splines: Vec<WrittenSpline>` (ascending by key), left out of the
+// text when empty, so PROC-21's records read and write as before.
+pub enum KeptSplineBecause { Edited, Deleted }
+pub struct KeptSpline { pub key: String, pub id: u32, pub because: KeptSplineBecause }
+pub struct SplineWriteReport {          // ids ascending
+    pub added: Vec<u32>, pub replaced: Vec<u32>, pub unchanged: Vec<u32>, pub removed: Vec<u32>,
+    pub kept: Vec<KeptSpline>,          // ascending by key
+}
+pub struct SplineWrite { pub splines: Vec<SplineRoad>, pub record: SourceWriteRecord, pub report: SplineWriteReport }
+pub struct TerrainSplineWriter { /* source name, splines by key */ }
+impl TerrainSplineWriter {
+    pub fn new(source: &str) -> Result<Self, TerrainCookError>;
+    /// The spline's own id is ignored: the writer assigns one. Refuses a bad or repeated key
+    /// and a spline `SplineRoad::validate` refuses.
+    pub fn spline(self, key: &str, spline: SplineRoad) -> Result<Self, TerrainCookError>;
+    pub fn len(&self) -> usize;
+    pub fn write(&self, splines: &[SplineRoad], previous: Option<&SourceWriteRecord>)
+        -> Result<SplineWrite, TerrainCookError>;
+}
+
+// euc_procgen_bake::spec
+pub enum TerrainTarget { /* PROC-21's, */ Splines { styles: Vec<RoadStyle> } }
+pub struct RoadStyle {
+    pub tag: String,
+    pub lane_width_m: f32,
+    pub sidewalk_width_m: f32,            // 0: none
+    pub surface_layer: u16,
+    pub shoulder_layer: Option<u16>,      // left out when None
+    pub flatten_falloff_m: f32,
+    pub priority: i16,
+    pub lift_m: f32,                      // a flat profile this far above the surface,
+    pub profile: Vec<StyleProfilePoint>,  // unless profile points are given (left out when empty)
+    pub v_length_m: f32,
+    pub max_superelevation: f32,          // rise over run; 0 keeps the baked bank
+}
+pub struct StyleProfilePoint { pub edge: f32, pub offset_m: f32, pub height_m: f32, pub u: f32 }
+
+// euc_procgen_bake::terrain
+pub const GRAVITY_MPS2: f64 = 9.80665;
+/// The bank at each control point from the turn through it and the speed; ends are 0.
+pub fn superelevation(points: &[[f64; 3]], speed_mps: f32, max_superelevation: f32) -> Vec<f32>;
+pub enum SplineIssue {
+    UnknownTag { element: ElementId, tag: String },
+    Invalid { element: ElementId, reason: String },
+}
+// TerrainWrite gains `pub splines: &'a [SplineRoad]` (the world's splines as they are now);
+// TerrainBake gains `pub splines: Vec<SplineRoad>`, `pub spline_report: SplineWriteReport`,
+// `pub spline_issues: Vec<SplineIssue>`.
+```
+
+**Steps.**
+1. **The bake file.** A `Splines` target lists road styles, one per tag. `check` refuses an
+   empty or repeated tag, the unused layer id, and values out of range (lane width 0 to 256 m,
+   sidewalk 0 to 256 m, falloff 0 to 256 m, a positive texture length, superelevation 0 to 0.5,
+   profile points with `edge` in −1..1 and at least two of them when given); `bakeable` refuses
+   a `Splines` target on a pin that is not a spline set. A bake file without one has PROC-21's
+   text.
+2. **The conversion.** Per baked spline, in its set's canonical order: the style by tag (none:
+   `UnknownTag`, left out); kind from class; points one for one; lanes, left to right:
+   sidewalk, `lanes_each_way` lanes running `Backward`, `lanes_each_way` running `Forward`,
+   sidewalk, each lane `lane_width_m` wide and centred on the spline, at the spline's speed
+   (sidewalks `Both`, speed 0); lane kind `Car` for a road, `Rail` for rail, `Sidewalk` for a
+   path, none for a river. The profile is the style's points, or `RoadProfile::flat(lift_m)`
+   with the style's `v_length_m`. A spline `validate` or `RoadCurve::new` refuses is `Invalid`
+   and left out. Keys are `<output>/<element id>`.
+3. **The bank.** With `max_superelevation` above 0, each interior control point's bank is
+   `atan(min(v² / (g · r), e_max))` (`det::soft::atan64`), `r` the radius of the circle through
+   it and its neighbours (`2·|cross| / (|ab|·|bc|·|ca|)` is `1/r`, so a straight line is 0), its
+   sign lowering the inside of the turn (positive for a right turn, TERR-07's sign); the ends
+   are 0. With 0 the baked bank is kept (a node may set its own). Basic operations and
+   `det::soft` only.
+4. **The writer.** `TerrainSplineWriter::write` takes the world's splines (unique ids) and its
+   record, and visits keys in ascending order:
+   - a key the record names (id, hash) whose spline is in the world with that hash: replaced by
+     the new spline under the same id (`unchanged` when equal), or removed when the bake no
+     longer makes it;
+   - the same, but the world's spline hashes otherwise: `Edited`, kept, and the record keeps the
+     old hash so it stays kept;
+   - the record names it but the world has no spline of that id: `Deleted`, kept deleted (the
+     record keeps the entry); when the bake no longer makes it either, the entry is dropped;
+   - a key the record does not name: added under the lowest id above every id in the world
+     and the record, in key order.
+   Splines the record does not name are never touched. The result is ascending by id; the new
+   record is the previous one with its spline entries replaced.
+5. **The bake side.** `BakeResult::write_terrain` converts every `Splines` output from its own
+   `.procset.ron` (so a cache hit writes too) into one spline writer named after the bake, and
+   writes it after the tiles, into the same record; with no `Splines` target the world's
+   splines and the record's spline entries come through unchanged. The caller keeps the
+   splines in its world (`TerrainDocument::new`) and the record as `bake.terrain.ron`.
+
+**Tests.** `euc_terrain_cook/tests/spline_writer.rs`:
+`a_first_write_adds_every_spline_under_new_ids`,
+`a_rewrite_replaces_only_what_it_wrote_and_keeps_hand_edits` (a moved generated road is
+`Edited` and kept across two writes; an untouched one is replaced under its id; a hand spline is
+never touched), `a_deleted_spline_stays_deleted_and_a_gone_one_is_removed`,
+`ids_skip_every_id_in_use_and_survive_a_rewrite`,
+`a_write_is_the_same_twice_and_a_second_write_is_unchanged`,
+`splines_and_cells_share_one_record_and_old_records_read_as_before`,
+`bad_keys_splines_and_records_are_refused`. `euc_procgen_bake/tests/roads.rs` (the gate):
+`baked_highways_become_terrain_roads_that_cook_and_meet` (four towns, three highways through
+`road.highway@1`: each validates, cooks through `RoadCurve` and `apply_roads` with the ground
+under its centre on its surface, `find_junctions` finds a junction at the shared town, and the
+road data cooks), `lanes_and_style_come_from_the_tag_and_unknown_tags_are_reported`,
+`banks_lean_into_turns_within_the_style_s_limit`,
+`a_rebake_keeps_a_hand_moved_road_and_its_ids` (the record round trips through its text),
+`the_spline_write_is_the_same_bytes_for_any_worker_count`,
+`a_splines_target_on_another_pin_is_refused`. Unit tests: `spec.rs` (a `Splines` target round
+trips, bad styles are refused), `terrain.rs` (`superelevation` on a straight line, a left and a
+right turn, the clamp and the ends).
+
+**Settings.** None. Styles are per output in the bake file, as PROC-21's layer and template
+mappings are.
+
+**Done when.** `cargo test -p euc_terrain_cook -p euc_procgen_bake`,
+`cargo run -p xtask -- check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** Terrain gains no dependency on procgen; the writer never replaces or removes a
+spline it did not write or that changed since it did; no spline id moves on a re-bake; the
+conversion uses no platform transcendental (the bank goes through `det::soft::atan64`), no
+clock and no hashed container; `SplineRoad`, the edit log and `MTRD` are unchanged.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Road
 networks, step 4 Output).
