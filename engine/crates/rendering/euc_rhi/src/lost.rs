@@ -268,7 +268,7 @@ mod tests {
             name: name.into(),
             pipelines: pipelines
                 .iter()
-                .map(|p| PipelineHandle(NAMES.iter().position(|n| n == p).unwrap() as u32))
+                .map(|p| PipelineHandle(NAMES.iter().position(|n| n == p).unwrap() as u64))
                 .collect(),
             dropped: 0,
         }
@@ -408,9 +408,9 @@ mod tests {
         };
         let cap = MAX_MARK_PIPELINES as u32;
         for p in 0..cap + 4 {
-            pass.note(PipelineHandle(p));
+            pass.note(PipelineHandle(u64::from(p)));
         }
-        let kept: Vec<u32> = pass.pipelines.iter().map(|p| p.0).collect();
+        let kept: Vec<u32> = pass.pipelines.iter().map(|p| p.0 as u32).collect();
         assert_eq!(
             kept,
             (4..cap + 4).collect::<Vec<_>>(),

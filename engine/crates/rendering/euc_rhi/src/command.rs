@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::binding::{BindGroup, BindGroupDesc};
-use crate::pipeline::{CompiledPipeline, PipelineHandle, PipelineStatus};
+use crate::pipeline::{CompiledPipeline, ListEnd, PipelineHandle, PipelineUses, Unbound};
 use crate::query::GpuTimestamp;
 use crate::staging::{self, StagingSlice, StagingTextureSlice};
 use crate::types::{IndexFormat, LoadOp, StoreOp, TextureAspect, TextureUsage};
@@ -423,6 +423,9 @@ pub(crate) struct EncoderScratch {
     /// Readback buffers (`MAP_READ`) it writes, which `Queue::submit` checks against the
     /// in-place reads outstanding then (RHI-27).
     pub(crate) mapped_writes: Vec<wgpu::Buffer>,
+    /// The pipelines it bound, which the pipeline cache keeps until its submit completes
+    /// (RHI-25).
+    pub(crate) pipelines: PipelineUses,
 }
 
 impl EncoderScratch {
@@ -470,8 +473,10 @@ pub struct CommandList {
 
 impl CommandList {
     /// The `wgpu` command buffer, for [`crate::Device::submit_wgpu`] beside a `wgpu` painter's
-    /// own buffers.
-    pub fn into_wgpu(self) -> wgpu::CommandBuffer {
+    /// own buffers. Submit it next: a pipeline it binds that is released meanwhile is kept
+    /// only until the device's next submit completes (RHI-25).
+    pub fn into_wgpu(mut self) -> wgpu::CommandBuffer {
+        self.scratch.pipelines.settle(ListEnd::Handed);
         self.raw
     }
 
@@ -494,7 +499,8 @@ impl CommandEncoder {
         let raw = device
             .raw()
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
-        let scratch = device.take_encoder_scratch();
+        let mut scratch = device.take_encoder_scratch();
+        scratch.pipelines.begin(device.pipeline_cache());
         Self {
             device,
             queue,
@@ -1050,7 +1056,10 @@ impl CommandEncoder {
         {
             mark.note(pipeline);
         }
-        let result = self.device.pipeline_cache().compiled(pipeline);
+        let result = self
+            .device
+            .pipeline_cache()
+            .compiled(pipeline, &mut self.scratch.pipelines);
         match (&mut self.pass, result) {
             (Pass::Render(pass), Ok((CompiledPipeline::Render(raw), push))) => {
                 pass.set_pipeline(&raw);
@@ -1071,8 +1080,15 @@ impl CommandEncoder {
                     "pipeline kind does not match the open pass",
                 );
             }
-            (_, Err(PipelineStatus::Pending)) => self.bound = Bound::Skip,
-            (_, Err(_)) => {
+            (_, Err(Unbound::Pending)) => self.bound = Bound::Skip,
+            (_, Err(Unbound::Released)) => {
+                self.bound = Bound::Skip;
+                self.report(
+                    ValidationKind::InvalidHandle,
+                    format!("set_pipeline on released pipeline {pipeline:?}"),
+                );
+            }
+            (_, Err(Unbound::Failed)) => {
                 self.bound = Bound::Skip;
                 let label = self
                     .device
