@@ -293,11 +293,21 @@ struct CellSlot {
     cell: Option<StaticCell>,
 }
 
-/// What a slot holds: a compact static instance, or the index of a full one in `full`.
+/// What a slot holds: a compact static instance, or a part drawn from an entry of `full`.
 #[derive(Clone, Copy, Debug)]
 enum SlotKind {
-    Full(u32),
+    Full(Part),
     Compact(StaticInstance),
+}
+
+/// A slot drawn from entry `at` of the full layout with its own geometry, material and flags.
+/// An entry has one part, or one per part of a model that shares its transform (REND-38).
+#[derive(Clone, Copy, Debug)]
+struct Part {
+    at: u32,
+    geometry: GeometryId,
+    material: MaterialId,
+    flags: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -310,32 +320,56 @@ struct Slot {
 #[derive(Clone, Copy)]
 struct Unpacked {
     current: Pose,
-    geometry: GeometryId,
+    /// The model-space bounding sphere: its geometry's, or for a model's part the union of
+    /// every part's (REND-38), so a model's parts cull as one.
+    sphere: (Vec3, f32),
 }
 
-impl Unpacked {
-    fn of(i: &Instance) -> Self {
-        Self {
-            current: i.current,
-            geometry: i.geometry,
-        }
-    }
-}
-
+/// An entry of the full layout: what the GPU keeps per full instance (transforms, bounds,
+/// overrides) and the joint palette, shared by every slot drawn from it. An ordinary instance is
+/// one slot; a model spawned with [`GpuScene::spawn_parts`] or [`GpuScene::spawn_part`] is one
+/// slot per part (REND-38).
 #[derive(Clone, Debug)]
 struct Instance {
-    /// The slot this instance is in.
+    /// A slot drawn from this entry: the one marked when only the entry's data changed.
     slot: u32,
+    /// The other slots drawn from it; empty unless the entry is a model of several parts.
+    more: Vec<u32>,
     /// Index of the static cell it was spawned into, or `NO_CELL`.
     cell: u32,
     current: Pose,
     previous: Pose,
-    geometry: GeometryId,
-    material: MaterialId,
-    flags: u32,
     /// `(palette offset, joints)`.
     skin: Option<(u32, u32)>,
     overrides: InstanceOverrides,
+}
+
+impl Instance {
+    fn new(slot: u32, cell: u32, pose: Pose) -> Self {
+        Self {
+            slot,
+            more: Vec::new(),
+            cell,
+            current: pose,
+            previous: pose,
+            skin: None,
+            overrides: InstanceOverrides::default(),
+        }
+    }
+
+    /// Every slot drawn from the entry, `slot` first.
+    fn members(&self) -> impl Iterator<Item = u32> + '_ {
+        std::iter::once(self.slot).chain(self.more.iter().copied())
+    }
+
+    /// Records that the slot `from` moved to `to`.
+    fn reslot(&mut self, from: u32, to: u32) {
+        if self.slot == from {
+            self.slot = to;
+        } else if let Some(s) = self.more.iter_mut().find(|s| **s == from) {
+            *s = to;
+        }
+    }
 }
 
 /// Upload counters, for tests and the stats overlay.
@@ -345,6 +379,9 @@ pub struct SceneStats {
     pub capacity: u32,
     /// Instance slots written by the last upload.
     pub uploaded_slots: u32,
+    /// Full-layout entries (transforms, bounds and overrides) written by the last upload: one
+    /// per moved instance, and one per moved model however many parts it has (REND-38).
+    pub uploaded_transforms: u32,
     /// Separate ranges the last upload wrote.
     pub upload_ranges: u32,
     pub uploaded_bytes: u64,
@@ -676,23 +713,31 @@ impl GpuScene {
         self.spawn_in(desc, None)
     }
 
-    /// Spawns one instance per part of a model at `desc`'s place, each with its geometry and
-    /// material, such as the geometries [`crate::MeshPool::upload_parts`] made from a mesh's
-    /// submeshes; `desc.geometry` and `desc.material` are unused. They are ordinary instances:
-    /// move or despawn each (the client's `SceneInstance` does it for all). On an error none
-    /// stays spawned.
+    /// Spawns a model of several parts at `desc`'s place, one instance per part with its
+    /// geometry and material, such as the geometries [`crate::MeshPool::upload_parts`] made
+    /// from a mesh's submeshes; `desc.geometry` and `desc.material` are unused and every part
+    /// takes `desc.flags`. The parts share one model transform (REND-38): moving, teleporting,
+    /// skinning or overriding any of them does it to all, which uploads one transform, and they
+    /// cull as one, against a sphere around every part. Each keeps its own geometry, material
+    /// and flags, and is despawned on its own (the model goes with its last part). On an error
+    /// none stays spawned.
     pub fn spawn_parts(
         &mut self,
         desc: InstanceDesc,
         parts: &[(GeometryId, MaterialId)],
     ) -> Result<Vec<InstanceId>, RenderError> {
+        let Some((&(geometry, material), rest)) = parts.split_first() else {
+            return Ok(Vec::new());
+        };
+        let first = self.spawn(InstanceDesc {
+            geometry,
+            material,
+            ..desc
+        })?;
         let mut out = Vec::with_capacity(parts.len());
-        for &(geometry, material) in parts {
-            match self.spawn(InstanceDesc {
-                geometry,
-                material,
-                ..desc
-            }) {
+        out.push(first);
+        for &(geometry, material) in rest {
+            match self.spawn_part(first, geometry, material, desc.flags) {
                 Ok(id) => out.push(id),
                 Err(e) => {
                     for id in out {
@@ -703,6 +748,67 @@ impl GpuScene {
             }
         }
         Ok(out)
+    }
+
+    /// Adds a part to `model`'s instance: a new instance with its own geometry, material and
+    /// flags that shares `model`'s transform, previous transform, overrides and joint palette,
+    /// and so moves with it (REND-38). Every part of a model can name it. A compact static
+    /// instance moves to the full layout first; the part joins its static cell. Fails with
+    /// [`RenderError::SceneFull`] at `r.max_instances`.
+    pub fn spawn_part(
+        &mut self,
+        model: InstanceId,
+        geometry: GeometryId,
+        material: MaterialId,
+        flags: u32,
+    ) -> Result<InstanceId, RenderError> {
+        let owner = self.slot_or_err(model)?;
+        self.check_spawn(geometry, material)?;
+        let at = self.full_index(owner);
+        let (index, slot) = self.new_slot();
+        self.slots.push(Slot {
+            id: index,
+            kind: SlotKind::Full(Part {
+                at: at as u32,
+                geometry,
+                material,
+                flags: flags & !FLAG_MIRRORED,
+            }),
+        });
+        self.dirty.push(false);
+        let entry = &mut self.full[at];
+        entry.more.push(slot);
+        let cell = entry.cell;
+        // The new slot's record, and the entry's bounds, which now cover the part.
+        self.mark(slot);
+        self.draw_revision += 1;
+        let id = InstanceId {
+            index,
+            generation: self.ids[index as usize].1,
+        };
+        if let Some(c) = self
+            .cells
+            .get_mut(cell as usize)
+            .and_then(|c| c.cell.as_mut())
+        {
+            c.members.push(id);
+        }
+        Ok(id)
+    }
+
+    /// Every instance drawn with `id`'s transform: `id`'s model's parts
+    /// ([`Self::spawn_parts`]), or `id` alone.
+    pub fn model_parts(&self, id: InstanceId) -> Vec<InstanceId> {
+        let Some(slot) = self.slot(id) else {
+            return Vec::new();
+        };
+        match self.full_at(slot) {
+            Some(entry) => entry
+                .members()
+                .filter_map(|s| self.slot_instance(s))
+                .collect(),
+            None => vec![id],
+        }
     }
 
     /// Adds a static cell: a frame static instances are placed in, such as a streaming cell of
@@ -829,21 +935,18 @@ impl GpuScene {
             .as_ref()
     }
 
-    fn spawn_in(
-        &mut self,
-        desc: InstanceDesc,
-        cell: Option<u32>,
-    ) -> Result<InstanceId, RenderError> {
-        if self.meshes.geometry(desc.geometry).is_none() {
+    /// Fails when a spawn of `geometry` with `material` could not be made.
+    fn check_spawn(&self, geometry: GeometryId, material: MaterialId) -> Result<(), RenderError> {
+        if self.meshes.geometry(geometry).is_none() {
             return Err(RenderError::UnknownHandle(format!(
                 "geometry {}",
-                desc.geometry.0
+                geometry.0
             )));
         }
-        if self.materials.get(desc.material.0 as usize).is_none() {
+        if self.materials.get(material.0 as usize).is_none() {
             return Err(RenderError::UnknownHandle(format!(
                 "material {}",
-                desc.material.0
+                material.0
             )));
         }
         if self.slots.len() as u32 >= self.max_instances {
@@ -851,6 +954,11 @@ impl GpuScene {
                 capacity: self.max_instances,
             });
         }
+        Ok(())
+    }
+
+    /// An id for the slot about to be pushed: `(id index, slot)`.
+    fn new_slot(&mut self) -> (u32, u32) {
         let index = match self.free_ids.pop() {
             Some(index) => index,
             None => {
@@ -860,6 +968,16 @@ impl GpuScene {
         };
         let slot = self.slots.len() as u32;
         self.ids[index as usize].0 = slot;
+        (index, slot)
+    }
+
+    fn spawn_in(
+        &mut self,
+        desc: InstanceDesc,
+        cell: Option<u32>,
+    ) -> Result<InstanceId, RenderError> {
+        self.check_spawn(desc.geometry, desc.material)?;
+        let (index, slot) = self.new_slot();
         let flags = desc.flags & !FLAG_MIRRORED;
         let record = cell.filter(|_| self.compact_static).and_then(|cell| {
             let frame = self.cells[cell as usize].cell.as_ref()?.frame;
@@ -880,18 +998,14 @@ impl GpuScene {
                     rotation: desc.rotation,
                     scale: desc.scale,
                 };
-                self.full.push(Instance {
-                    slot,
-                    cell: cell.unwrap_or(NO_CELL),
-                    current: pose,
-                    previous: pose,
+                self.full
+                    .push(Instance::new(slot, cell.unwrap_or(NO_CELL), pose));
+                SlotKind::Full(Part {
+                    at: self.full.len() as u32 - 1,
                     geometry: desc.geometry,
                     material: desc.material,
                     flags,
-                    skin: None,
-                    overrides: InstanceOverrides::default(),
-                });
-                SlotKind::Full(self.full.len() as u32 - 1)
+                })
             }
         };
         self.slots.push(Slot { id: index, kind });
@@ -912,15 +1026,45 @@ impl GpuScene {
                 self.compact_count -= 1;
                 record.cell()
             }
-            SlotKind::Full(index) => {
+            SlotKind::Full(part) if !self.full[part.at as usize].more.is_empty() => {
+                // A part of a model that keeps others: the entry stays for them.
+                let entry = &mut self.full[part.at as usize];
+                if entry.slot == slot {
+                    entry.slot = entry.more.swap_remove(0);
+                } else if let Some(k) = entry.more.iter().position(|&s| s == slot) {
+                    entry.more.swap_remove(k);
+                }
+                let (anchor, cell) = (entry.slot, entry.cell);
+                let moving = entry.previous != entry.current;
+                // Its bounds no longer cover the part.
+                self.mark(anchor);
+                // A move this frame may have been made through the part going: `end_frame`
+                // still catches the model's previous transform up.
+                if moving {
+                    self.moved_now.push(self.slots[anchor as usize].id);
+                }
+                cell
+            }
+            SlotKind::Full(part) => {
+                let index = part.at;
                 let instance = self.full.swap_remove(index as usize);
                 if let Some((offset, joints)) = instance.skin {
                     self.palette_alloc.free(offset, joints);
                 }
-                // The last full instance takes the index: its record and its data move.
-                if let Some(moved) = self.full.get(index as usize).map(|m| m.slot) {
-                    self.slots[moved as usize].kind = SlotKind::Full(index);
-                    self.mark(moved);
+                // The last entry takes the index: its parts' records and its data move.
+                if index < self.full.len() as u32 {
+                    for k in 0..=self.full[index as usize].more.len() {
+                        let entry = &self.full[index as usize];
+                        let moved = if k == 0 {
+                            entry.slot
+                        } else {
+                            entry.more[k - 1]
+                        };
+                        if let SlotKind::Full(p) = &mut self.slots[moved as usize].kind {
+                            p.at = index;
+                        }
+                        self.mark(moved);
+                    }
                 }
                 instance.cell
             }
@@ -940,8 +1084,8 @@ impl GpuScene {
         if slot != last {
             let moved = self.slots[slot as usize];
             self.ids[moved.id as usize].0 = slot;
-            if let SlotKind::Full(index) = moved.kind {
-                self.full[index as usize].slot = slot;
+            if let SlotKind::Full(part) = moved.kind {
+                self.full[part.at as usize].reslot(last, slot);
             }
             self.mark(slot);
         }
@@ -959,7 +1103,8 @@ impl GpuScene {
         (generation == id.generation && slot != NO_SLOT).then_some(slot)
     }
 
-    /// Moves an instance. Its previous transform stays at last frame's end.
+    /// Moves an instance, and every part of its model with it ([`Self::spawn_parts`]). Its
+    /// previous transform stays at last frame's end.
     pub fn set_transform(
         &mut self,
         id: InstanceId,
@@ -968,17 +1113,27 @@ impl GpuScene {
         scale: Vec3,
     ) -> Result<(), RenderError> {
         let slot = self.slot_or_err(id)?;
-        self.full_mut(slot).current = Pose {
+        let at = self.full_index(slot);
+        let pose = Pose {
             position,
             rotation,
             scale,
         };
+        let entry = &mut self.full[at];
+        let flipped = mirrored_flag(&entry.current) != mirrored_flag(&pose);
+        entry.current = pose;
         self.moved_now.push(id.index);
-        self.mark(slot);
+        if flipped {
+            // Every part's record carries `FLAG_MIRRORED`.
+            self.mark_entry(at);
+        } else {
+            self.mark(slot);
+        }
         Ok(())
     }
 
-    /// Moves an instance with no motion: previous and current transforms both change. A
+    /// Moves an instance with no motion: previous and current transforms both change, for
+    /// every part of its model ([`Self::spawn_parts`]). A
     /// skinned instance's previous joint palette becomes its current one too, so a teleport
     /// made after this frame's [`set_skin`](Self::set_skin) is no motion for the joints either
     /// (a respawn that resets the animation, REND-28).
@@ -1014,7 +1169,7 @@ impl GpuScene {
         }
         match &mut self.slots[slot as usize].kind {
             SlotKind::Compact(record) => record.set_material(material),
-            SlotKind::Full(index) => self.full[*index as usize].material = material,
+            SlotKind::Full(part) => part.material = material,
         }
         self.mark(slot);
         Ok(())
@@ -1036,8 +1191,9 @@ impl GpuScene {
         let skinned = entry.skinned;
         match &mut self.slots[slot as usize].kind {
             SlotKind::Compact(record) if !skinned => record.set_geometry(geometry),
-            _ => self.full_mut(slot).geometry = geometry,
+            _ => self.part_mut(slot).geometry = geometry,
         }
+        // The record, and the entry's bounds, which a model's other parts share.
         self.mark(slot);
         self.draw_revision += 1;
         Ok(())
@@ -1047,7 +1203,7 @@ impl GpuScene {
     pub fn flags(&self, id: InstanceId) -> Option<u32> {
         Some(match self.slots[self.slot(id)? as usize].kind {
             SlotKind::Compact(record) => record.flags(),
-            SlotKind::Full(index) => self.full[index as usize].flags,
+            SlotKind::Full(part) => part.flags,
         })
     }
 
@@ -1058,14 +1214,15 @@ impl GpuScene {
             SlotKind::Compact(record) if flags & !crate::static_instance::STATIC_FLAG_MASK == 0 => {
                 record.set_flags(flags)
             }
-            _ => self.full_mut(slot).flags = flags,
+            _ => self.part_mut(slot).flags = flags,
         }
         self.mark(slot);
         Ok(())
     }
 
     /// Sets a skinned instance's joint matrices (model space, already multiplied by the inverse
-    /// bind matrices). The first call allocates its palette range.
+    /// bind matrices). The first call allocates its palette range. A model's parts share one
+    /// palette ([`Self::spawn_parts`]).
     pub fn set_skin(&mut self, id: InstanceId, joints: &[Mat4]) -> Result<(), RenderError> {
         let slot = self.slot_or_err(id)?;
         let at = self.full_index(slot);
@@ -1089,7 +1246,8 @@ impl GpuScene {
                 for (i, m) in joints.iter().enumerate() {
                     self.prev_palette[offset as usize + i] = m.to_affine_rows();
                 }
-                self.mark(slot);
+                // Every part's record names the palette.
+                self.mark_entry(at);
                 offset
             }
         };
@@ -1110,10 +1268,10 @@ impl GpuScene {
                 continue;
             }
             // Only a full instance moves: `set_transform` leaves none compact.
-            let SlotKind::Full(at) = self.slots[slot as usize].kind else {
+            let SlotKind::Full(part) = self.slots[slot as usize].kind else {
                 continue;
             };
-            let instance = &mut self.full[at as usize];
+            let instance = &mut self.full[part.at as usize];
             if instance.previous != instance.current {
                 instance.previous = instance.current;
                 self.mark(slot);
@@ -1198,9 +1356,9 @@ impl GpuScene {
             let (geometry, flags) = match s.kind {
                 // A compact instance has one positive scale: never mirrored.
                 SlotKind::Compact(record) => (record.geometry(), record.flags()),
-                SlotKind::Full(at) => {
-                    let i = &self.full[at as usize];
-                    (i.geometry, i.flags | mirrored_flag(&i.current))
+                SlotKind::Full(part) => {
+                    let i = &self.full[part.at as usize];
+                    (part.geometry, part.flags | mirrored_flag(&i.current))
                 }
             };
             (slot as u32, geometry, flags)
@@ -1442,11 +1600,13 @@ impl GpuScene {
         let mut full: Vec<u32> = slots
             .iter()
             .filter_map(|&slot| match self.slots[slot as usize].kind {
-                SlotKind::Full(at) => Some(at),
+                SlotKind::Full(part) => Some(part.at),
                 SlotKind::Compact(_) => None,
             })
             .collect();
         full.sort_unstable();
+        // A model's parts share one entry.
+        full.dedup();
         for (start, end) in coalesce(&slots) {
             self.write_records(device, start, end, &mut stats)?;
         }
@@ -1524,7 +1684,7 @@ impl GpuScene {
             for (slot, row) in slots.iter().zip(rows) {
                 let record = match slot.kind {
                     SlotKind::Compact(record) => record,
-                    SlotKind::Full(at) => full_record(at, &self.full[at as usize]),
+                    SlotKind::Full(part) => full_record(&part, &self.full[part.at as usize]),
                 };
                 record.write(row);
             }
@@ -1553,7 +1713,7 @@ impl GpuScene {
                 let mut values = [0.0f32; (FULL_INSTANCE_BYTES / 4) as usize];
                 values[0..12].copy_from_slice(&self.matrix(&instance.current).to_affine_rows());
                 values[12..24].copy_from_slice(&self.matrix(&instance.previous).to_affine_rows());
-                let (c, r) = self.sphere(&Unpacked::of(instance));
+                let (c, r) = self.sphere(&self.unpack_entry(instance));
                 values[24..28].copy_from_slice(&[c.x, c.y, c.z, r]);
                 values[28..32].copy_from_slice(&instance.overrides.tint);
                 values[32..35].copy_from_slice(&instance.overrides.emissive);
@@ -1564,13 +1724,14 @@ impl GpuScene {
         })?;
         stats.upload_ranges += 1;
         stats.uploaded_bytes += bytes;
+        stats.uploaded_transforms += end - start;
         Ok(())
     }
 
     /// The full instance in `slot`, if the slot holds one.
     fn full_at(&self, slot: u32) -> Option<&Instance> {
         match self.slots.get(slot as usize)?.kind {
-            SlotKind::Full(at) => self.full.get(at as usize),
+            SlotKind::Full(part) => self.full.get(part.at as usize),
             SlotKind::Compact(_) => None,
         }
     }
@@ -1580,7 +1741,7 @@ impl GpuScene {
     fn full_index(&mut self, slot: u32) -> usize {
         let entry = self.slots[slot as usize];
         match entry.kind {
-            SlotKind::Full(at) => at as usize,
+            SlotKind::Full(part) => part.at as usize,
             SlotKind::Compact(record) => {
                 let cell = record.cell();
                 let desc = self.cells[cell as usize]
@@ -1593,19 +1754,14 @@ impl GpuScene {
                     rotation: desc.rotation,
                     scale: desc.scale,
                 };
-                self.full.push(Instance {
-                    slot,
-                    cell,
-                    current: pose,
-                    previous: pose,
+                self.full.push(Instance::new(slot, cell, pose));
+                let at = self.full.len() - 1;
+                self.slots[slot as usize].kind = SlotKind::Full(Part {
+                    at: at as u32,
                     geometry: desc.geometry,
                     material: desc.material,
                     flags: desc.flags,
-                    skin: None,
-                    overrides: InstanceOverrides::default(),
                 });
-                let at = self.full.len() - 1;
-                self.slots[slot as usize].kind = SlotKind::Full(at as u32);
                 self.compact_count -= 1;
                 self.mark(slot);
                 at
@@ -1618,10 +1774,53 @@ impl GpuScene {
         &mut self.full[at]
     }
 
+    /// The part in `slot`, moving a compact instance to the full layout first.
+    fn part_mut(&mut self, slot: u32) -> &mut Part {
+        self.full_index(slot);
+        match &mut self.slots[slot as usize].kind {
+            SlotKind::Full(part) => part,
+            SlotKind::Compact(_) => unreachable!("full_index leaves the slot full"),
+        }
+    }
+
+    /// Marks every slot drawn from entry `at`: what a change to their records needs.
+    fn mark_entry(&mut self, at: usize) {
+        for k in 0..=self.full[at].more.len() {
+            let entry = &self.full[at];
+            let slot = if k == 0 {
+                entry.slot
+            } else {
+                entry.more[k - 1]
+            };
+            self.mark(slot);
+        }
+    }
+
     fn kind_material(&self, kind: &SlotKind) -> MaterialId {
         match kind {
             SlotKind::Compact(record) => record.material(),
-            SlotKind::Full(at) => self.full[*at as usize].material,
+            SlotKind::Full(part) => part.material,
+        }
+    }
+
+    fn geometry_sphere(&self, geometry: GeometryId) -> (Vec3, f32) {
+        self.meshes
+            .geometry(geometry)
+            .map_or((Vec3::ZERO, 0.0), |g| g.sphere)
+    }
+
+    /// An entry with nothing packed: its pose, and a sphere around every slot drawn from it.
+    fn unpack_entry(&self, entry: &Instance) -> Unpacked {
+        let part_sphere = |slot: u32| match self.slots[slot as usize].kind {
+            SlotKind::Full(part) => self.geometry_sphere(part.geometry),
+            SlotKind::Compact(record) => self.geometry_sphere(record.geometry()),
+        };
+        let sphere = entry.more.iter().fold(part_sphere(entry.slot), |s, &m| {
+            sphere_union(s, part_sphere(m))
+        });
+        Unpacked {
+            current: entry.current,
+            sphere,
         }
     }
 
@@ -1629,7 +1828,7 @@ impl GpuScene {
     /// its record and its cell's frame in `f64`.
     fn unpacked(&self, slot: u32) -> Option<Unpacked> {
         Some(match self.slots.get(slot as usize)?.kind {
-            SlotKind::Full(at) => Unpacked::of(&self.full[at as usize]),
+            SlotKind::Full(part) => self.unpack_entry(&self.full[part.at as usize]),
             SlotKind::Compact(record) => {
                 let frame = self.cells[record.cell() as usize].cell.as_ref()?.frame;
                 let pose = Pose {
@@ -1639,7 +1838,7 @@ impl GpuScene {
                 };
                 Unpacked {
                     current: pose,
-                    geometry: record.geometry(),
+                    sphere: self.geometry_sphere(record.geometry()),
                 }
             }
         })
@@ -1715,10 +1914,7 @@ impl GpuScene {
     }
 
     fn sphere(&self, instance: &Unpacked) -> (Vec3, f32) {
-        let (center, radius) = self
-            .meshes
-            .geometry(instance.geometry)
-            .map_or((Vec3::ZERO, 0.0), |g| g.sphere);
+        let (center, radius) = instance.sphere;
         let m = self.matrix(&instance.current);
         let s = instance.current.scale;
         let scale = s.x.abs().max(s.y.abs()).max(s.z.abs());
@@ -1726,20 +1922,35 @@ impl GpuScene {
     }
 }
 
-/// The record of a slot that holds instance `at` of the full layout: its index in `full`, its
-/// palette offset, all its flags (with [`FLAG_MIRRORED`]), and its geometry and material where a
-/// compact record keeps them; [`NO_CELL`] in the cell bits says it is not compact.
-fn full_record(at: u32, i: &Instance) -> StaticInstance {
+/// The record of a slot that holds `part`, drawn from entry `i` of the full layout: the entry's
+/// index in `full` and palette offset, the part's flags (with the entry's [`FLAG_MIRRORED`]),
+/// and its geometry and material where a compact record keeps them; [`NO_CELL`] in the cell bits
+/// says it is not compact. A model's parts name the same entry (REND-38).
+fn full_record(part: &Part, i: &Instance) -> StaticInstance {
     StaticInstance([
-        at,
+        part.at,
         i.skin.map_or(NO_SKIN, |(offset, _)| offset),
-        i.flags | mirrored_flag(&i.current),
+        part.flags | mirrored_flag(&i.current),
         0,
-        i.geometry.0,
-        i.material.0,
+        part.geometry.0,
+        part.material.0,
         NO_CELL,
         0,
     ])
+}
+
+/// The smallest sphere around spheres `a` and `b`. Either one when it holds the other, so a
+/// single part's sphere is its geometry's, bit for bit.
+fn sphere_union(a: (Vec3, f32), b: (Vec3, f32)) -> (Vec3, f32) {
+    let d = (b.0 - a.0).length();
+    if d + b.1 <= a.1 {
+        return a;
+    }
+    if d + a.1 <= b.1 {
+        return b;
+    }
+    let r = (d + a.1 + b.1) * 0.5;
+    (a.0 + (b.0 - a.0) * ((r - a.1) / d), r)
 }
 
 /// Sorted, deduplicated values as half-open ranges, joining values closer than
@@ -2209,5 +2420,252 @@ mod tests {
         let sphere = gpu[10].sphere;
         assert_eq!(sphere[0], 10.0);
         assert!((sphere[3] - 3f32.sqrt()).abs() < 1e-5);
+    }
+
+    /// A scene with a model of three parts: a cube at the origin and two cubes 3 m to either
+    /// side, each its own geometry and material, after one upload and frame.
+    fn model() -> Option<(Device, GpuScene, Vec<InstanceId>)> {
+        let (device, mut scene, centre) = scene()?;
+        let mut side = |dx: f32| {
+            let mut mesh = MeshData::cube(0.5);
+            for p in &mut mesh.positions {
+                p[0] += dx;
+            }
+            let handle = scene.meshes_mut().upload(&device, &mesh).unwrap();
+            scene.meshes_mut().single(handle).unwrap()
+        };
+        let (left, right) = (side(-3.0), side(3.0));
+        let materials: Vec<MaterialId> = (0..3)
+            .map(|_| scene.add_material(MaterialParams::default()))
+            .collect();
+        let parts = [
+            (centre, materials[0]),
+            (left, materials[1]),
+            (right, materials[2]),
+        ];
+        let ids = scene
+            .spawn_parts(InstanceDesc::new(centre, at(10.0)), &parts)
+            .unwrap();
+        scene.upload(&device).unwrap();
+        scene.end_frame();
+        Some((device, scene, ids))
+    }
+
+    #[test]
+    fn a_models_parts_move_with_one_call_and_upload_one_transform() {
+        let Some((device, mut scene, parts)) = model() else {
+            return;
+        };
+        // Something else in the scene, spawned after the model.
+        let geometry = scene.draw_items().next().unwrap().1;
+        let other = scene.spawn(InstanceDesc::new(geometry, at(-50.0))).unwrap();
+        assert_eq!(scene.full.len(), 2, "one entry for the model's three parts");
+        assert_eq!(scene.model_parts(parts[2]), parts);
+        assert_eq!(scene.model_parts(other), vec![other]);
+        let stats = scene.upload(&device).unwrap();
+        assert_eq!(stats.uploaded_transforms, 1);
+        scene.end_frame();
+        // One call, through any part, moves all three.
+        scene
+            .set_transform(parts[1], at(20.0), Quat::IDENTITY, Vec3::ONE)
+            .unwrap();
+        for &p in &parts {
+            assert_eq!(scene.pose(p).unwrap().0, at(20.0));
+            assert_eq!(scene.previous_transform(p).unwrap().cols[3].x, 10.0);
+        }
+        assert_eq!(scene.pose(other).unwrap().0, at(-50.0));
+        let stats = scene.upload(&device).unwrap();
+        assert_eq!(
+            (stats.uploaded_transforms, stats.uploaded_slots),
+            (1, 1),
+            "a move writes the model's one entry and one record"
+        );
+        // The GPU reads the one transform for every part, each with its own geometry and
+        // material, and one sphere around the three, so they cull as one.
+        let gpu = scene.read_instances(&device).unwrap();
+        let slot = |id| scene.slot(id).unwrap() as usize;
+        let first = gpu[slot(parts[0])];
+        assert_eq!((first.transform[3], first.previous[3]), (20.0, 10.0));
+        assert!(
+            first.sphere[3] >= 3.5,
+            "the model's sphere covers its side parts: {:?}",
+            first.sphere
+        );
+        for &p in &parts {
+            let g = gpu[slot(p)];
+            assert_eq!(g.transform, first.transform);
+            assert_eq!(g.previous, first.previous);
+            assert_eq!(g.sphere, first.sphere);
+            assert_eq!(g.info[1], scene.material_of(p).unwrap().0);
+            assert_eq!(scene.bounds(p), scene.bounds(parts[0]));
+        }
+        let geometries: Vec<u32> = parts.iter().map(|&p| gpu[slot(p)].info[0]).collect();
+        assert_eq!(geometries.len(), 3);
+        assert!(geometries[0] != geometries[1] && geometries[1] != geometries[2]);
+        // An ordinary instance keeps its own geometry's sphere, bit for bit.
+        let (centre, radius) = scene.geometry_sphere(GeometryId(gpu[slot(other)].info[0]));
+        assert_eq!(gpu[slot(other)].sphere[3], radius);
+        assert_eq!(gpu[slot(other)].sphere[0], -50.0 + centre.x);
+        scene.end_frame();
+        let stats = scene.upload(&device).unwrap();
+        assert_eq!(
+            stats.uploaded_transforms, 1,
+            "the end of the move catches up"
+        );
+        assert_eq!(
+            scene.previous_transform(parts[2]),
+            scene.transform(parts[2])
+        );
+    }
+
+    #[test]
+    fn a_teleport_or_a_snap_moves_every_part_with_no_motion() {
+        let Some((device, mut scene, parts)) = model() else {
+            return;
+        };
+        let joints = [Mat4::from_translation(Vec3::new(0.25, 0.0, 0.0)); 2];
+        scene.set_skin(parts[0], &joints).unwrap();
+        scene
+            .set_transform(parts[0], at(11.0), Quat::IDENTITY, Vec3::ONE)
+            .unwrap();
+        // A snap after this frame's move: every part, through any part.
+        scene
+            .teleport(parts[2], at(500.0), Quat::IDENTITY, Vec3::ONE)
+            .unwrap();
+        scene.upload(&device).unwrap();
+        let gpu = scene.read_instances(&device).unwrap();
+        let palette = gpu[scene.slot(parts[0]).unwrap() as usize].info[3];
+        assert_ne!(palette, NO_SKIN);
+        for &p in &parts {
+            assert_eq!(scene.previous_transform(p), scene.transform(p));
+            let g = gpu[scene.slot(p).unwrap() as usize];
+            assert_eq!((g.transform[3], g.previous[3]), (500.0, 500.0));
+            assert_eq!(g.info[3], palette, "the parts share one joint palette");
+        }
+        scene.end_frame();
+        // The next move has the snap's place as every part's previous one.
+        scene
+            .set_transform(parts[1], at(501.0), Quat::IDENTITY, Vec3::ONE)
+            .unwrap();
+        scene.upload(&device).unwrap();
+        let gpu = scene.read_instances(&device).unwrap();
+        for &p in &parts {
+            let g = gpu[scene.slot(p).unwrap() as usize];
+            assert_eq!((g.transform[3], g.previous[3]), (501.0, 500.0));
+        }
+    }
+
+    #[test]
+    fn a_mirroring_move_flags_every_part() {
+        let Some((device, mut scene, parts)) = model() else {
+            return;
+        };
+        scene
+            .set_transform(
+                parts[0],
+                at(10.0),
+                Quat::IDENTITY,
+                Vec3::new(-1.0, 1.0, 1.0),
+            )
+            .unwrap();
+        let stats = scene.upload(&device).unwrap();
+        assert_eq!((stats.uploaded_transforms, stats.uploaded_slots), (1, 3));
+        let gpu = scene.read_instances(&device).unwrap();
+        for &p in &parts {
+            assert_eq!(scene.is_mirrored(p), Some(true));
+            let slot = scene.slot(p).unwrap();
+            assert_ne!(gpu[slot as usize].info[2] & FLAG_MIRRORED, 0);
+            let (_, _, flags) = scene.draw_items().nth(slot as usize).unwrap();
+            assert_ne!(flags & FLAG_MIRRORED, 0);
+        }
+    }
+
+    #[test]
+    fn parts_despawn_one_by_one_and_the_model_goes_with_the_last() {
+        let Some((device, mut scene, parts)) = model() else {
+            return;
+        };
+        let geometry = scene.draw_items().next().unwrap().1;
+        let before = scene.spawn(InstanceDesc::new(geometry, at(-20.0))).unwrap();
+        let wide = scene.bounds(parts[0]).unwrap().1;
+        // Moved through the part about to go: the model still catches up at the frame's end.
+        scene
+            .set_transform(parts[2], at(12.0), Quat::IDENTITY, Vec3::ONE)
+            .unwrap();
+        scene.despawn(parts[2]);
+        assert_eq!(scene.model_parts(parts[0]), vec![parts[0], parts[1]]);
+        assert!(
+            scene.bounds(parts[1]).unwrap().1 < wide,
+            "the bounds shrink"
+        );
+        scene.upload(&device).unwrap();
+        scene.end_frame();
+        assert_eq!(
+            scene.previous_transform(parts[1]),
+            scene.transform(parts[1])
+        );
+        // The first part goes: the second keeps the model, and the GPU agrees with the CPU.
+        scene.despawn(parts[0]);
+        assert_eq!(scene.model_parts(parts[1]), vec![parts[1]]);
+        let after = scene.spawn(InstanceDesc::new(geometry, at(30.0))).unwrap();
+        scene.upload(&device).unwrap();
+        let gpu = scene.read_instances(&device).unwrap();
+        for id in [before, parts[1], after] {
+            let g = gpu[scene.slot(id).unwrap() as usize];
+            assert_eq!(g.transform[3], scene.transform(id).unwrap().cols[3].x);
+            let (c, r) = scene.bounds(id).unwrap();
+            assert_eq!(g.sphere, [c.x, c.y, c.z, r]);
+        }
+        scene.despawn(parts[1]);
+        assert_eq!(
+            scene.full.len(),
+            2,
+            "the model's entry went with its last part"
+        );
+        assert_eq!(scene.len(), 2);
+        assert!(scene.model_parts(parts[1]).is_empty());
+        scene.upload(&device).unwrap();
+        let gpu = scene.read_instances(&device).unwrap();
+        for id in [before, after] {
+            let g = gpu[scene.slot(id).unwrap() as usize];
+            assert_eq!(g.transform[3], scene.transform(id).unwrap().cols[3].x);
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_static_instance_joins_its_cell() {
+        let Some((device, mut scene, geometry)) = scene() else {
+            return;
+        };
+        let cell = scene
+            .add_static_cell(CellFrame::new(at(0.0), 64.0).unwrap())
+            .unwrap();
+        let base = scene
+            .spawn_static(cell, InstanceDesc::new(geometry, at(4.0)))
+            .unwrap();
+        assert_eq!(scene.is_compact(base), Some(true));
+        let part = scene
+            .spawn_part(base, geometry, MaterialId::DEFAULT, FLAG_CAST_SHADOW)
+            .unwrap();
+        assert_eq!(scene.is_compact(base), Some(false));
+        assert_eq!(scene.pose(part), scene.pose(base));
+        assert_eq!(scene.static_cell_len(cell), Some(2));
+        scene.upload(&device).unwrap();
+        assert_eq!(scene.remove_static_cell(cell), 2);
+        assert!(scene.is_empty() && scene.full.is_empty());
+        // A part of nothing is refused.
+        assert!(scene
+            .spawn_part(base, geometry, MaterialId::DEFAULT, 0)
+            .is_err());
+    }
+
+    #[test]
+    fn spheres_union_to_the_smallest_around_both() {
+        let a = (Vec3::new(0.0, 0.0, 0.0), 1.0);
+        let b = (Vec3::new(4.0, 0.0, 0.0), 1.0);
+        let (c, r) = sphere_union(a, b);
+        assert_eq!((c.x, r), (2.0, 3.0));
+        assert_eq!(sphere_union(a, (Vec3::new(0.5, 0.0, 0.0), 0.25)), a);
+        assert_eq!(sphere_union((Vec3::ZERO, 0.1), a), a);
     }
 }
