@@ -1,5 +1,6 @@
 //! The look features a game's art relies on, drawn by the client's standard world features on a
-//! headless GPU device: alpha-cut (masked) materials and their shadows, double-sided cards.
+//! headless GPU device: alpha-cut (masked) materials and their shadows, double-sided cards,
+//! blended cards and full-resolution offscreen shots.
 
 #![cfg(feature = "world")]
 
@@ -256,4 +257,71 @@ fn offscreen_shots_draw_at_full_resolution() {
     let post = client.features.world().unwrap().post.clone();
     post.update(|stack| stack.upscale.scale = 0.75);
     assert_eq!(post.render_scale(), 0.75);
+}
+
+/// A blended (translucent) card draws: the ground shows through it, tinted toward its colour.
+#[test]
+fn translucent_cards_blend_over_the_ground() {
+    let mut client = client();
+    let ground = material(
+        &mut client,
+        &PbrMaterialData {
+            name: "look.ground".into(),
+            base_color: [0.5, 0.5, 0.5, 1.0],
+            metallic: 0.0,
+            roughness: 0.9,
+            ..PbrMaterialData::default()
+        },
+    );
+    let glass = material(
+        &mut client,
+        &PbrMaterialData {
+            name: "look.glass".into(),
+            base_color: [0.9, 0.05, 0.05, 0.5],
+            metallic: 0.0,
+            roughness: 0.5,
+            alpha_mode: PbrAlphaMode::Blend,
+            ..PbrMaterialData::default()
+        },
+    );
+    let cube = geometry(&mut client, &MeshData::cube(0.5));
+    let plane = geometry(&mut client, &MeshData::plane(1.0, 1.0));
+    spawn(
+        &mut client,
+        cube,
+        ground,
+        Vec3::new(0.0, -0.5, 0.0),
+        Vec3::new(200.0, 1.0, 200.0),
+    );
+    spawn(
+        &mut client,
+        plane,
+        glass,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::ONE,
+    );
+    let down = Vec3::new(0.3, -1.0, 0.2).normalize_or_zero();
+    client
+        .features
+        .world()
+        .unwrap()
+        .lighting
+        .set_light(1, LightDesc::directional(down, 80_000.0));
+    let camera = Camera::looking_at(
+        WorldPos(DVec3::new(0.0, 3.5, 0.001)),
+        WorldPos(DVec3::new(0.0, 0.0, 0.0)),
+        50f32.to_radians(),
+    );
+    let rgba = settle(&mut client, &camera, 12);
+    let centre = pixel(&rgba, W / 2, H / 2);
+    let open = pixel(&rgba, 4, 4);
+    // Redder than the grey ground, but not the opaque card's saturated red.
+    assert!(
+        centre[0] > centre[1] * 1.3 && centre[0] > centre[2] * 1.3,
+        "the card tints: {centre:?}"
+    );
+    assert!(
+        centre[1] > 0.15 * open[1],
+        "the ground shows through: {centre:?} vs open {open:?}"
+    );
 }

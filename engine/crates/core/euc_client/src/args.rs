@@ -19,7 +19,8 @@ pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--shot PATH[@FRAME]]...
 ///   the same every run (KERN-20). `--shot` may repeat, each with its own `@N`, and the run
 ///   ends after the last.
 /// - `--shot-scale S` draws an offscreen client's world at render scale `S` (0.33 to 1) instead
-///   of the full resolution it uses by default, as a slow GPU's player would see it.
+///   of the full resolution it uses by default, as a slow GPU's player would see it. The
+///   active upscaler's own limits still apply, so a scale it cannot reach is clamped to them.
 /// - `--replay FILE` feeds a recorded input session (`.mrec`) into the game from frame 0, one
 ///   recorded sample a frame, so it reaches the state a player left before a shot.
 /// - `--record FILE` saves this run's input as one, when the game stops.

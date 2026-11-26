@@ -3479,13 +3479,14 @@ in the WGSL alike, with `None` unchanged.
 the old shape written out), `a_gradient_draws_a_sunset_band_toward_the_sun` (sun 5° up: the
 band toward the sun has `r/b` over 3 times the zenith's, the horizon away from it has the
 `horizon` hue, hemisphere brightness still matches its targets, fog in-scatter is warmer toward
-the sun, broken values stay finite); GPU `a_gradient_sky_matches_the_cpu_model` (worst 1%) and
+the sun, broken values stay finite, and the band and glow exponents are kept at 1e-3 or more); GPU `a_gradient_sky_matches_the_cpu_model` (worst 1%) and
 the golden `sky_sunset_gradient` in `sunset_and_haze_goldens`.
 
 **Spec.** [environment.md](../../modules/rendering/environment.md) (Implementation status).
 
 **Built (review).** `SkyGradient { zenith, horizon, horizon_sun, sun_side_power, falloff, glow,
-glow_power }` (`Default` is a golden-hour sky) and `AnalyticSky::gradient: Option<SkyGradient>`,
+glow_power }` (`Default` is a plain clear-day ramp; the tests and golden use their own dusk
+colours, and a game sets its own) and `AnalyticSky::gradient: Option<SkyGradient>`,
 default `None`. With it the shape is `mix(zenith, mix(horizon, horizon_sun, side), weight)`,
 `side = ((dot(flat_dir, flat_sun) + 1) / 2)^sun_side_power`, `weight = (1 - max(d.y, 0))^falloff`;
 the ground below the horizon is that horizon colour times `ground_albedo`. One change from the
@@ -3509,23 +3510,32 @@ starts at a distance, both in the analytic fog on the CPU and the GPU (the analy
 atmosphere sky passes share `fog_depth`).
 
 **Tests.** Unit `camera_fog_is_the_same_at_every_eye_height` (and `World` unchanged against
-`fog_amount_ray`), `distance_fog_starts_at_its_distance`; GPU
+`fog_amount_ray`), `distance_fog_starts_at_its_distance`, `distance_haze_fades_out_up_the_sky`
+(the zenith under default haze equals the clear sky); GPU
 `camera_fog_and_distance_haze_match_the_cpu_model` (within 0.01 of `FogSettings::amount`, the far
-wall alike from 5 m and 120 m) and the goldens `fog_haze_eye2` and `fog_haze_eye60`.
+wall alike from 5 m and 120 m), `distance_haze_over_the_sky_spares_the_zenith` (the sky within 2%
+of `composite`, the zenith within 3% of the clear sky) and the goldens `fog_haze_eye2` and
+`fog_haze_eye60`.
 
 **Spec.** [environment.md](../../modules/rendering/environment.md) (Implementation status).
 
 **Built (review).** `FogSettings::reference: FogReference` (`World`, default, or `Camera`: the
 layer is at `eye_y + height_fog.height`) and `FogSettings::distance: Option<DistanceFog
-{ start_m, density }>`, whose optical depth `density * max(d - start_m, 0)` adds to the height
-fog's and takes the same in-scatter colour, so it follows the sky's horizon (and ENV-27's
-gradient). `FogSettings::height_fog_at`, `optical_depth` and `amount` are the CPU references;
+{ start_m, density, sky_fade_deg }>` (`Default`: from 200 m at 0.0005 per metre, fading over the
+sky by 15°), whose optical depth `density * max(d - start_m, 0)` adds to the height fog's and
+takes the same in-scatter colour, so it follows the sky's horizon (and ENV-27's gradient). The
+haze is not limited by `r.env.fog_far_m`. Over the sky it is the haze at `sky_distance_m` faded
+by elevation with a smoothstep to none at `sky_fade_deg`, so it pales the horizon and leaves the
+zenith alone (`DistanceFog::sky_optical_depth`, `FogSettings::sky_optical_depth`). `FogSettings::height_fog_at`, `optical_depth` and `amount` are the CPU references;
 `composite` uses them. The competitive cap applies to the haze's density too. A change from the
 request: no `color_from_sky` flag, since all analytic fog already takes the horizon sky's colour,
 and the camera offset is the layer's `height` (negative puts it below the eye) rather than a
-second field. The froxel fog (`FogMedia`) is unchanged.
+second field. The froxel fog (`FogMedia`) is unchanged and does not draw the distance haze.
 
 Still open:
+- The analytic fog and the haze run before translucent surfaces are drawn, so they do not fog a
+  translucent surface or what is seen through one (as before this WP).
+- The froxel fog drops the distance haze; a game using volumetric fog gets none.
 - Person check: the haze goldens' look, and a run on real GPU hardware.
 
 ## Module rules for implementers

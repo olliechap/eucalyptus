@@ -315,11 +315,13 @@ fn fs_env(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let w = u_view.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
         distance = length(w.xyz / w.w - u_view.camera_pos.xyz);
     }
-    // Fog stops accumulating at the far distance.
+    // The distance haze reaches as far as the surface (or the sky distance) does; the height
+    // fog stops accumulating at the far distance.
+    let haze = haze_depth(distance, dir.y, sky_px);
     distance = min(distance, params.extra.x);
     var f = 0.0;
     if (fog_on) {
-        f = 1.0 - exp(-fog_depth(eye_y, dir.y, distance));
+        f = 1.0 - exp(-(fog_depth(eye_y, dir.y, distance) + haze));
     }
     if (params.extra.y > 1.5) {
         return vec4<f32>(inscatter(dir), 1.0);
@@ -3507,15 +3509,15 @@ impl RenderFeature for EnvironmentFeature {
             gradient.map_or((sky.glow.max(0.0), 32.0), |g| (g.glow, g.glow_power));
         let gradient_on = if gradient.is_some() { 1.0 } else { 0.0 };
         let g = gradient.unwrap_or_default();
-        let haze = fog.distance.unwrap_or(DistanceFog {
-            start_m: 0.0,
-            density: 0.0,
-        });
-        let haze_density = if haze.density.is_finite() {
-            haze.density.max(0.0)
-        } else {
-            0.0
-        };
+        let haze = fog.distance.map_or(
+            DistanceFog {
+                start_m: 0.0,
+                density: 0.0,
+                sky_fade_deg: 90.0,
+            },
+            |d| d.cleaned(),
+        );
+        let haze_density = haze.density;
         let values: [f32; ENV_PARAMS_BYTES as usize / 4] = [
             glow,
             sky.ground_albedo.max(0.0),
@@ -3563,8 +3565,8 @@ impl RenderFeature for EnvironmentFeature {
                 0.0
             },
             haze_density,
-            haze.start_m.max(0.0),
-            0.0,
+            haze.start_m,
+            haze.sky_fade_deg.to_radians().sin(),
         ];
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         ctx.device.write_buffer(params_buffer, 0, &bytes)?;

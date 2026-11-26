@@ -1161,7 +1161,8 @@ standard domain the deferred pipeline draws.
 (a red `Mask(0.5)` card with a checkerboard alpha over a grey ground under a near-overhead sun:
 about half the card is cut, and the ground seen through the holes is as bright as the open
 ground, so the shadow is cut too) and `double_sided_masked_cards_draw_their_back_faces` (from
-below, a double-sided card draws, a one-sided one does not).
+below, a double-sided card draws, a one-sided one does not), and
+`translucent_cards_blend_over_the_ground` (a `Blend` card tints the ground seen through it).
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client).
 
@@ -1171,6 +1172,8 @@ lighting from the runtime's `MaskedShadowDraw`s. `MeshData::plane(half_x, half_z
 `euc_renderer` for a card or tile. `EUC_LOOK_DUMP=dir` saves the test images.
 
 Still open:
+- Translucent surfaces are drawn after the environment's analytic fog and distance haze, so
+  those do not reach them (ENV-28).
 - Person check: a run on real GPU hardware.
 
 ### KERN-29 Offscreen shots at full resolution

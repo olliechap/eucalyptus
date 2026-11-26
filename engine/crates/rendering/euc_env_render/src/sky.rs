@@ -120,22 +120,24 @@ pub struct SkyGradient {
 }
 
 impl Default for SkyGradient {
-    /// A golden-hour sky: a soft blue zenith, a pink horizon and an orange band toward the sun.
+    /// A plain clear-day ramp: a blue zenith, a pale horizon a little warmer toward the sun,
+    /// and the plain sky's tight glow. A game sets its own colours for a sunset or a dusk.
     fn default() -> Self {
         Self {
-            zenith: [0.45, 0.5, 0.8],
-            horizon: [1.0, 0.62, 0.55],
-            horizon_sun: [1.0, 0.45, 0.15],
+            zenith: [0.3, 0.45, 0.85],
+            horizon: [0.75, 0.82, 0.95],
+            horizon_sun: [0.9, 0.86, 0.8],
             sun_side_power: 2.0,
-            falloff: 5.0,
-            glow: 3.0,
-            glow_power: 6.0,
+            falloff: 3.0,
+            glow: 2.0,
+            glow_power: 32.0,
         }
     }
 }
 
 impl SkyGradient {
-    /// The values with every factor finite and non-negative, as the GPU pass gets them.
+    /// The values with every factor finite and non-negative, as the GPU pass gets them; the
+    /// exponents are kept at 1e-3 or more so a zero never turns `0 ^ 0` into a full band.
     pub(crate) fn cleaned(&self) -> Self {
         let c = |v: [f32; 3]| non_negative3(v);
         let f = |v: f32, fallback: f32| if v.is_finite() { v.max(0.0) } else { fallback };
@@ -143,8 +145,8 @@ impl SkyGradient {
             zenith: c(self.zenith),
             horizon: c(self.horizon),
             horizon_sun: c(self.horizon_sun),
-            sun_side_power: f(self.sun_side_power, 2.0),
-            falloff: f(self.falloff, 5.0),
+            sun_side_power: f(self.sun_side_power, 2.0).max(1e-3),
+            falloff: f(self.falloff, 3.0).max(1e-3),
             glow: f(self.glow, 0.0),
             glow_power: f(self.glow_power, 32.0).max(1.0),
         }
@@ -392,32 +394,58 @@ pub enum FogReference {
 /// Haze that depends only on distance: none nearer than `start_m`, then extinction `density`
 /// per metre. The classic open-world haze that makes far ridges pale. It takes the same colour
 /// as the height fog (the horizon sky in the view's azimuth, times
-/// [`FogSettings::inscatter`]) and adds to its optical depth.
+/// [`FogSettings::inscatter`]) and adds to its optical depth. Unlike the height fog it is not
+/// limited by the fog's far distance (`r.env.fog_far_m`).
+///
+/// Over the sky it is the haze at [`FogSettings::sky_distance_m`], faded by the view's
+/// elevation: all of it at the horizon, none from `sky_fade_deg` up, so the zenith keeps its
+/// colour and only the horizon pales.
+///
+/// The analytic and atmosphere composites draw it; the froxel (volumetric) fog does not, and
+/// neither are drawn over translucent surfaces, which the composite runs before.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DistanceFog {
     pub start_m: f32,
     pub density: f32,
+    /// Elevation in degrees above which the sky has no haze.
+    pub sky_fade_deg: f32,
 }
 
 impl Default for DistanceFog {
-    /// Haze from 150 m, half the light gone by about 850 m.
+    /// Light haze from 200 m, half the light gone by about 1.6 km; over the sky it fades out
+    /// by 15 degrees above the horizon.
     fn default() -> Self {
         Self {
-            start_m: 150.0,
-            density: 0.001,
+            start_m: 200.0,
+            density: 0.0005,
+            sky_fade_deg: 15.0,
         }
     }
 }
 
 impl DistanceFog {
-    /// Optical depth over `distance` metres.
+    /// This haze with non-finite or negative values made harmless.
+    pub(crate) fn cleaned(&self) -> Self {
+        let finite = |v: f32, or: f32| if v.is_finite() { v } else { or };
+        Self {
+            start_m: finite(self.start_m, 0.0).max(0.0),
+            density: finite(self.density, 0.0).max(0.0),
+            sky_fade_deg: finite(self.sky_fade_deg, 15.0).clamp(0.1, 90.0),
+        }
+    }
+
+    /// Optical depth over `distance` metres toward a surface.
     pub fn optical_depth(&self, distance: f32) -> f32 {
-        let density = if self.density.is_finite() {
-            self.density.max(0.0)
-        } else {
-            0.0
-        };
-        density * (distance.max(0.0) - self.start_m.max(0.0)).max(0.0)
+        let c = self.cleaned();
+        c.density * (distance.max(0.0) - c.start_m).max(0.0)
+    }
+
+    /// Optical depth toward the sky at `sky_distance` metres along a ray with unit direction
+    /// y-component `dir_y`: the haze at that distance faded out by elevation.
+    pub fn sky_optical_depth(&self, sky_distance: f32, dir_y: f32) -> f32 {
+        let fade = self.cleaned().sky_fade_deg.to_radians().sin();
+        let t = (dir_y / fade).clamp(0.0, 1.0);
+        self.optical_depth(sky_distance) * (1.0 - t * t * (3.0 - 2.0 * t))
     }
 }
 
@@ -492,6 +520,17 @@ impl FogSettings {
     pub fn amount(&self, eye_y: f32, dir_y: f32, distance: f32) -> f32 {
         1.0 - (-self.optical_depth(eye_y, dir_y, distance)).exp()
     }
+
+    /// Optical depth of all the fog along a ray from `eye_y` that reaches the sky: the height
+    /// fog over [`Self::sky_distance_m`] and the distance haze faded by elevation.
+    pub fn sky_optical_depth(&self, eye_y: f32, dir_y: f32) -> f32 {
+        let distance = self.sky_distance_m;
+        let height = fog_optical_depth(self.height_fog_at(eye_y), eye_y, dir_y, distance);
+        height
+            + self
+                .distance
+                .map_or(0.0, |d| d.sky_optical_depth(distance, dir_y))
+    }
 }
 
 /// Share of the light replaced by fog along a ray. For a level ray it is [`crate::fog_amount`].
@@ -525,11 +564,15 @@ pub fn composite(
     hit: Option<([f32; 3], f32)>,
 ) -> [f32; 3] {
     let d = dir.normalize_or_zero();
-    let (lit, distance) = hit.unwrap_or((sky_radiance(sky, sun, d), fog.sky_distance_m));
+    let lit = hit.map_or_else(|| sky_radiance(sky, sun, d), |(lit, _)| lit);
     if !fog.enabled {
         return lit;
     }
-    let amount = fog.amount(eye_y, d.y, distance);
+    let depth = match hit {
+        Some((_, distance)) => fog.optical_depth(eye_y, d.y, distance),
+        None => fog.sky_optical_depth(eye_y, d.y),
+    };
+    let amount = 1.0 - (-depth).exp();
     let color = fog_inscatter(sky, sun, fog, d);
     [0, 1, 2].map(|i| lit[i] * (1.0 - amount) + color[i] * amount)
 }
@@ -735,10 +778,23 @@ mod tests {
         }
     }
 
+    /// A dusk ramp for the tests: a deep blue zenith, a lavender horizon, an orange band.
+    pub(crate) fn dusk() -> SkyGradient {
+        SkyGradient {
+            zenith: [0.3, 0.38, 0.9],
+            horizon: [0.9, 0.7, 0.85],
+            horizon_sun: [1.0, 0.5, 0.2],
+            sun_side_power: 3.0,
+            falloff: 4.0,
+            glow: 2.5,
+            glow_power: 8.0,
+        }
+    }
+
     #[test]
     fn a_gradient_draws_a_sunset_band_toward_the_sun() {
         let sky = AnalyticSky {
-            gradient: Some(SkyGradient::default()),
+            gradient: Some(dusk()),
             ..AnalyticSky::default()
         };
         let sun = sunset_sun();
@@ -750,8 +806,8 @@ mod tests {
             warmth(toward) > 3.0 * warmth(zenith),
             "toward {toward:?} zenith {zenith:?}"
         );
-        // Away from the sun the horizon is the `horizon` colour's hue (pink, not orange).
-        let g = SkyGradient::default();
+        // Away from the sun the horizon is the `horizon` colour's hue (lavender, not orange).
+        let g = dusk();
         let hue = |c: [f32; 3]| [c[1] / c[0], c[2] / c[0]];
         let (want, got) = (hue(g.horizon), hue(away));
         assert!(
@@ -863,6 +919,7 @@ mod tests {
         let haze = DistanceFog {
             start_m: 150.0,
             density: 0.002,
+            sky_fade_deg: 15.0,
         };
         let fog = FogSettings {
             height_fog: HeightFog {
@@ -897,8 +954,54 @@ mod tests {
         let broken = DistanceFog {
             start_m: f32::NAN,
             density: f32::NAN,
+            sky_fade_deg: f32::NAN,
         };
         assert_eq!(broken.optical_depth(1000.0), 0.0);
+        assert_eq!(broken.sky_optical_depth(2000.0, 0.0), 0.0);
+    }
+
+    /// Haze pales the horizon but leaves the zenith its gradient colour, whatever the fog's far
+    /// distance.
+    #[test]
+    fn distance_haze_fades_out_up_the_sky() {
+        let sky = AnalyticSky {
+            gradient: Some(dusk()),
+            ..AnalyticSky::default()
+        };
+        let sun = sunset_sun();
+        let fog = FogSettings {
+            height_fog: HeightFog {
+                density: 0.0,
+                height: 0.0,
+            },
+            distance: Some(DistanceFog::default()),
+            ..FogSettings::default()
+        };
+        let clear = FogSettings {
+            enabled: false,
+            ..fog
+        };
+        let zenith = composite(&sky, &sun, &fog, 2.0, Vec3::Y, None);
+        let bare = composite(&sky, &sun, &clear, 2.0, Vec3::Y, None);
+        for i in 0..3 {
+            assert!(
+                (zenith[i] - bare[i]).abs() <= 1e-4 * bare[i].max(1e-3),
+                "{zenith:?} {bare:?}"
+            );
+        }
+        // 30 degrees up is past the fade: no haze either.
+        let up = Vec3::new(30f32.to_radians().cos(), 30f32.to_radians().sin(), 0.0);
+        assert_eq!(fog.sky_optical_depth(2.0, up.y), 0.0);
+        // At the horizon the sky gets the haze at the sky distance.
+        let haze = DistanceFog::default();
+        let want = haze.optical_depth(fog.sky_distance_m);
+        assert!(want > 0.5);
+        assert!((fog.sky_optical_depth(2.0, 0.0) - want).abs() < 1e-6);
+        // Halfway up the fade, some but not all of it.
+        let mid = fog.sky_optical_depth(2.0, 7.5f32.to_radians().sin());
+        assert!(mid > 0.2 * want && mid < 0.8 * want, "{mid} {want}");
+        // Below the horizon the sky counts as horizon.
+        assert!((fog.sky_optical_depth(2.0, -0.2) - want).abs() < 1e-6);
     }
 
     #[test]

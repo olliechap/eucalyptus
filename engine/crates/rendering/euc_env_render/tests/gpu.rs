@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use euc_env_render::{
-    fog_amount_ray, fog_inscatter, sky_ambient, sky_radiance, AnalyticSky, DistanceFog,
+    composite, fog_amount_ray, fog_inscatter, sky_ambient, sky_radiance, AnalyticSky, DistanceFog,
     EnvironmentFeature, EnvironmentHandle, FogReference, FogSettings, HeightFog, SkyBrightness,
     SkyGradient, Sun, SKY_FOG_PASS,
 };
@@ -280,6 +280,84 @@ fn sky_matches_the_cpu_model_at_sample_directions() {
     assert!(low[0] / low[2] > up[0] / up[2]);
 }
 
+/// A dusk ramp for the tests: a deep blue zenith, a lavender horizon, an orange band.
+fn dusk() -> SkyGradient {
+    SkyGradient {
+        zenith: [0.3, 0.38, 0.9],
+        horizon: [0.9, 0.7, 0.85],
+        horizon_sun: [1.0, 0.5, 0.2],
+        sun_side_power: 3.0,
+        falloff: 4.0,
+        glow: 2.5,
+        glow_power: 8.0,
+    }
+}
+
+/// Distance haze over the sky on the GPU agrees with the CPU's `composite`: it pales the
+/// horizon and leaves the zenith its gradient colour.
+#[test]
+fn distance_haze_over_the_sky_spares_the_zenith() {
+    let Some(mut rig) = Rig::new(true, None) else {
+        return;
+    };
+    let sky = AnalyticSky {
+        gradient: Some(dusk()),
+        sun_disc: false,
+        ..AnalyticSky::default()
+    };
+    let e = 5f32.to_radians();
+    let sun = Sun {
+        to_sun: Vec3::new(0.0, e.sin(), -e.cos()),
+        ..Sun::default()
+    };
+    let fog = FogSettings {
+        height_fog: HeightFog {
+            density: 0.0,
+            height: 0.0,
+        },
+        distance: Some(DistanceFog::default()),
+        ..FogSettings::default()
+    };
+    rig.env.set_sky(sky);
+    rig.env.set_sun(sun);
+    rig.env.set_fog(fog);
+    let mut worst = 0.0f32;
+    let mut checked = 0;
+    for target in [at(0.0, 2.05, 1.0), at(0.0, 3.0, -0.3)] {
+        let view = camera(at(0.0, 2.0, 0.0), target);
+        let image = rig.render(&view);
+        for y in (2..SIZE).step_by(6) {
+            for x in (2..SIZE).step_by(6) {
+                let dir = pixel_dir(&view, x, y);
+                let want = composite(&sky, &sun, &fog, 2.0, dir, None);
+                let got = image[(y * SIZE + x) as usize];
+                for c in 0..3 {
+                    worst = worst.max(rel(got[c], want[c]));
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(
+        checked > 150 && worst < 0.02,
+        "worst {worst} over {checked}"
+    );
+    // Straight up the sky is as it is without haze, within a few percent.
+    let view = camera(at(0.0, 2.0, 0.0), at(0.0, 3.0, -0.001));
+    let hazy = rig.render(&view)[(32 * SIZE + 32) as usize];
+    rig.env.set_fog(FogSettings {
+        enabled: false,
+        ..fog
+    });
+    let clear = rig.render(&view)[(32 * SIZE + 32) as usize];
+    for c in 0..3 {
+        assert!(
+            rel(hazy[c], clear[c]) < 0.03,
+            "zenith {hazy:?} vs {clear:?}"
+        );
+    }
+}
+
 /// A sunset gradient sky on the GPU agrees with the CPU reference, and is warmer toward the
 /// sun's horizon than overhead.
 #[test]
@@ -288,7 +366,7 @@ fn a_gradient_sky_matches_the_cpu_model() {
         return;
     };
     let sky = AnalyticSky {
-        gradient: Some(SkyGradient::default()),
+        gradient: Some(dusk()),
         sun_disc: false,
         ..AnalyticSky::default()
     };
@@ -356,6 +434,7 @@ fn camera_fog_and_distance_haze_match_the_cpu_model() {
         distance: Some(DistanceFog {
             start_m: 60.0,
             density: 0.003,
+            sky_fade_deg: 15.0,
         }),
         ..FogSettings::default()
     };
@@ -985,7 +1064,7 @@ fn sunset_and_haze_goldens() {
         ..Sun::default()
     };
     let sky = AnalyticSky {
-        gradient: Some(SkyGradient::default()),
+        gradient: Some(dusk()),
         ..AnalyticSky::default()
     };
     rig.env.set_sky(sky);
@@ -1009,6 +1088,7 @@ fn sunset_and_haze_goldens() {
         distance: Some(DistanceFog {
             start_m: 80.0,
             density: 0.004,
+            sky_fade_deg: 15.0,
         }),
         ..FogSettings::default()
     });
