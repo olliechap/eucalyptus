@@ -53,7 +53,9 @@
   and the forward contract (LGT-17, review); stored and kept resident as BC6H by default,
   encoded by the texture cook's encoder, an eighth of the GPU memory (LGT-25, review); read at
   a roughness corrected for the distance to the box wall (LGT-28, review).
-- **Missing:** VSM and RT shadows, SDF and HWRT GI, surface cards and fields for every cooked mesh (LGT-29, LGT-30), ReSTIR,
+- Mesh distance fields (`MSDF`, `euc.lighting.mesh_sdf`; LGT-08, review) and surface cards
+  (`MCRD`, `euc.lighting.surface_cards`, with a coverage validator; LGT-29, review) as cook steps.
+- **Missing:** VSM and RT shadows, SDF and HWRT GI, cards and fields for every cooked mesh (LGT-30), the card atlas, ReSTIR,
   the path-traced reference, run-time and clustered reflection captures (LGT-24, LGT-26), captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
@@ -2781,7 +2783,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-08 | doing |
+| P4 | M | LGT-08 | review |
 
 **Goal.** The surface cache of LGT-09 and later (module spec, "Global illumination" item 3)
 stores material attributes and radiance on cards: axis-aligned boxes around a mesh, each
@@ -2919,6 +2921,67 @@ no map with a default hasher; the step reads nothing but its inputs. `from_bytes
 truncated, damaged and trailing bytes, an axis out of order or repeated, a box that is not
 finite or inside out, a resolution over the cap and more than six cards, without panicking.
 The validator is not tuned per test: goldens are checked against analytic shares.
+
+**Built (review).** As above: `euc_lighting::mesh_cards` (`MeshCards`, `MeshCard`, `CardAxis`,
+`MCRD` v1, `LightingError::BadMeshCards`) and `euc_lighting_bake`'s `euc.lighting.surface_cards`
+step (`SurfaceCardSettings` as `MCDS` v1, `place_surface_cards`, `SurfaceCardStep`,
+`SurfaceCardBaker`). The checked triangle list LGT-08's step built inline is now
+`trace::triangle_list`, shared by both steps; its refusals and the field's bytes are unchanged
+(the field's pin holds). **No shader, PSO, material hash, binding or storage buffer changes**
+(the visbuffer cull keeps its 17); no new crate, dependency or layer edge. Provisional on:
+LGT-08 (review). Choices made here (the owner delegated design decisions; no Open section is
+marked Decided):
+- **One card a signed axis, from the nearest axis of each triangle's normal.** The spec's "up to
+  6 axis-aligned cards", in the simplest placement that is exact for convex meshes (every point
+  of a convex surface is seen by the card of its normal's nearest axis, tested on a box and a
+  sphere). Concave meshes lose the surfaces that face each other (a cup's inner walls, the faces
+  between stacked slabs); the validator measures that rather than hiding it. Lumen-style card
+  clustering (more cards a mesh, placed by surface clusters) would raise coverage, at a format
+  and atlas cost; it is a later WP if LGT-30's corpus shows too many meshes flagged.
+- **Cards for the mesh, not for each cluster LOD.** A `ClusterMesh` has continuous LODs, and a
+  coarser cut stays within its cluster error of the source surface, so one card set captured from
+  level 0 serves every cut. Discrete LOD meshes, if a game cooks any, are each an `MSH2` and get
+  their own cards through LGT-30.
+- **The box is in mesh space; "obb" is the instance's transform of it.** The cooked box is
+  axis-aligned in the mesh's space (the spec's `obb` once an instance places it), so the format
+  needs no rotation and a card's capture direction is its axis.
+- **A resolution a side.** `resolution_log2` is two powers of two (along `uv_axes`), not one, so
+  a long, thin card (a plank, a kerb) does not take a square slot. 16 texels a metre in 4..128 by
+  default; the atlas and its texel budget (`r.gi.surface_cache_budget`) come with LGT-09.
+- **Coverage by samples and rays, conservative.** 4,096 stratified, area-weighted samples; a
+  sample is seen when its face looks toward a card (cosine over 0.25), it lies in the card's box
+  and a ray along the card's axis leaves the box unhit. Every triangle occludes, front or back,
+  so an open mesh's coverage is never overstated. Goldens are analytic: two stacked slabs at
+  1 − 2/5.6 and a cup at 1 − 2.88/8.88, each within 1%.
+- **Flag, warn, do not refuse.** The spec's risk says the validator "rejects" meshes under 80%;
+  here a mesh under `min_coverage` still cooks, with `sdf_fallback` set and a cook warning, so
+  the runtime lights its hits from the distance field. Refusing would fail the asset cook on odd
+  generated topology, which is exactly the content the fallback is for.
+- **Slivers get no card.** An axis holding under 0.5% of the surface gets none (its area counts
+  as unseen), so a stray face does not cost an atlas slot.
+- **Determinism as LGT-07 and LGT-08:** correctly rounded `f32` arithmetic, `ceil` and integer
+  doubling for resolutions (no `log2`), samples in chunks of 256 through `CookCtx::par_map`
+  counted as integers. `the_card_bytes_are_pinned` passed in debug and release builds here.
+- **No settings.** Placement quality is the step's input and part of its key; per-project
+  defaults come with LGT-30.
+
+Measured here: a card set is a 36-byte header and 27 bytes a card, at most 198 bytes; 0.73% of
+a cooked 1,280-triangle sphere, but more than 2% of one under about 450 triangles (2.9% of a
+320-triangle sphere). At the
+defaults a 2 m sphere's six cards are 6,144 texels.
+
+Still open:
+- Running the step for every static mesh, with per-asset settings and per-project defaults
+  (LGT-30), and the card atlas, its capture and the hit lighting that reads it (LGT-09).
+- Coverage of real content: how many meshes the one-card-an-axis placement flags. If too many,
+  a placement with more cards a mesh (a new step version and `MCRD` version).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: run `the_card_bytes_are_pinned` on another platform (Windows or macOS, another
+  CPU) to confirm the cards' bytes are the same there.
+- Person check: the spec's Risks entry says the validator rejects meshes under 80%; this WP flags
+  them for the SDF fallback instead and cooks them (see above). Whether that reading stands is a
+  person's call.
+- Person check: carried from LGT-08, run its `the_field_bytes_are_pinned` on another platform.
 
 **Spec.** Task slicing step 8; "Global illumination" item 3; "Data formats and schemas"; Risks
 (card coverage on odd topology). LGT-08's Built paragraph.
