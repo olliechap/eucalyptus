@@ -1593,12 +1593,14 @@ dependencies = [
 name = "euc_lighting_bake"
 version = "0.1.0"
 dependencies = [
+ "euc_asset_db",
  "euc_asset_format",
  "euc_asset_pipeline",
  "euc_ddc",
  "euc_geometry",
  "euc_lighting",
  "euc_math",
+ "euc_reflect",
  "euc_renderer",
  "euc_rhi",
  "thiserror 2.0.21",

@@ -2011,7 +2011,13 @@ fn process_mesh(
                 mesh.name
             ))
         };
-        for out in processor.process(&pctx, &input).map_err(fail)? {
+        let made = processor.process(&pctx, &input);
+        warnings.extend(
+            pctx.take_warnings()
+                .into_iter()
+                .map(|w| format!("{} on mesh {}: {w}", processor.name(), mesh.name)),
+        );
+        for out in made.map_err(fail)? {
             crate::mesh_processor::check_kind(out.kind).map_err(fail)?;
             if !kinds.insert(out.kind) {
                 return Err(fail(format!("output kind {:?} written twice", out.kind)));
@@ -2019,11 +2025,6 @@ fn process_mesh(
             if out.type_id.is_empty() {
                 return Err(fail(format!("output kind {:?} has no type", out.kind)));
             }
-            warnings.extend(
-                out.warnings
-                    .into_iter()
-                    .map(|w| format!("{} {}: {w}", out.kind, mesh.name)),
-            );
             let sub_path = sub_paths(ctx.policy, out.kind, &names).swap_remove(i);
             outputs.push(Output {
                 id: AssetId::derive(source, &sub_path),

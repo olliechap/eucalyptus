@@ -3404,6 +3404,7 @@ impl crate::MeshProcessor for Probe {
             mesh.mesh.indices.len()
         );
         let _ = ctx.runner();
+        ctx.warn(format!("{} probed", mesh.mesh.name));
         Ok(self
             .kinds
             .iter()
@@ -3418,7 +3419,6 @@ impl crate::MeshProcessor for Probe {
                     mesh.importer.name
                 )
                 .into_bytes(),
-                warnings: vec![format!("{kind} made")],
             })
             .collect())
     }
@@ -3462,10 +3462,10 @@ fn mesh_processors_write_sub_assets_beside_each_mesh() {
             String::from_utf8(out.bytes.clone()).unwrap(),
             format!("{mesh_name} false {} gltf", mesh.bytes.len())
         );
-        assert!(crate_cook
-            .warnings
-            .contains(&format!("{kind} {mesh_name}: {kind} made")));
     }
+    assert!(crate_cook.warnings.contains(&format!(
+        "test.probe on mesh {mesh_name}: {mesh_name} probed"
+    )));
     // A skinned mesh reaches the processor with its joints: the processor decides.
     let rig = report
         .sources

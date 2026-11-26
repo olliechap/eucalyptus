@@ -12,6 +12,8 @@ side = "tool"
 ships = false
 
 [dependencies]
+# The importer settings a scene's meshes read (`gi_mesh`, LGT-30).
+euc_asset_db = { workspace = true }
 # Lightmap atlases are cooked textures (`MTEX`), BC6H and BC7, encoded by the texture cook's
 # block encoders (LGT-20); both crates are lower layers.
 euc_asset_format = { workspace = true }
@@ -23,6 +25,8 @@ euc_ddc = { workspace = true }
 # The probe volume format the runtime reads (`ProbeVolume`, `ShL2`); lighting spec, Crate(s).
 euc_lighting = { workspace = true }
 euc_math = { workspace = true }
+# The project's `r.gi.mesh_*` values (`config/lighting-gi.ron`, LGT-30).
+euc_reflect = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

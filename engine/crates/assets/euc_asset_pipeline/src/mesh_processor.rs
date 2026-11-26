@@ -8,6 +8,8 @@
 //! after the mesh cook, for steps whose outputs are sub-assets of a mesh. The pipeline never
 //! names a processor's types; it checks only that outputs do not collide.
 
+use std::cell::RefCell;
+
 use euc_asset_db::ImporterMeta;
 
 use crate::ddc::StepRunner;
@@ -44,15 +46,31 @@ pub trait MeshProcessor: Send + Sync {
     ) -> Result<Vec<MeshProcessorOutput>, String>;
 }
 
-/// What a mesh processor can see besides its mesh: the cook's step runner.
+/// What a mesh processor can see besides its mesh: the cook's step runner, and where its
+/// warnings go.
 pub struct MeshProcessorCtx<'a> {
     runner: &'a StepRunner,
     fresh: bool,
+    warnings: RefCell<Vec<String>>,
 }
 
 impl<'a> MeshProcessorCtx<'a> {
     pub fn new(runner: &'a StepRunner, fresh: bool) -> Self {
-        Self { runner, fresh }
+        Self {
+            runner,
+            fresh,
+            warnings: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// A warning, joined to the scene's with the processor's and the mesh's names.
+    pub fn warn(&self, message: impl Into<String>) {
+        self.warnings.borrow_mut().push(message.into());
+    }
+
+    /// The warnings given so far, emptied.
+    pub fn take_warnings(&self) -> Vec<String> {
+        std::mem::take(&mut self.warnings.borrow_mut())
     }
 
     /// The cook's step runner: its cache, local and shared, its workers, its double-cook
@@ -87,8 +105,6 @@ pub struct MeshProcessorOutput {
     /// Its asset type, such as `euc.mesh_sdf`.
     pub type_id: &'static str,
     pub bytes: Vec<u8>,
-    /// Joined to the scene's warnings.
-    pub warnings: Vec<String>,
 }
 
 /// Why a kind may not be written, if it may not.
