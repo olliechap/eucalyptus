@@ -17,7 +17,9 @@
 //! [`read_source_dir`], [`write_source_dir`] and the document's `open` and `save`. The cook
 //! through the derived-data cache (TERR-23): [`TerrainCooker`] cooks each cell's tile, far
 //! tile and foliage list as a cached step keyed by what it reads, from a [`TerrainSources`]
-//! (a [`SourceSet`] in memory or a [`SourceDir`] on disk).
+//! (a [`SourceSet`] in memory or a [`SourceDir`] on disk). Writes from generators (PROC-21):
+//! [`TerrainSourceWriter`] writes heights and layer weights into whole cells and replaces only
+//! the parts its [`SourceWriteRecord`] says it wrote and that nobody has changed since.
 //!
 //! # Shared edges
 //!
@@ -56,6 +58,7 @@ mod preview;
 mod road_mesh;
 mod roads;
 mod source_files;
+mod source_writer;
 
 use std::collections::BTreeMap;
 
@@ -101,6 +104,10 @@ pub use source_files::{
     decode_source_tile, encode_source_tile, read_source_dir, source_cell_dir, write_source_dir,
     SaveReport, SourceMeta, SourceTileFiles, HEIGHT_FILE, HOLES_FILE, MAX_SOURCE_FILE_LAYERS,
     META_FILE, SOURCE_FILE_VERSION, SOURCE_ZSTD_LEVEL, WEIGHTS_FILE,
+};
+pub use source_writer::{
+    KeptBecause, KeptPart, SourcePart, SourceSamples, SourceWrite, SourceWriteRecord,
+    SourceWriteReport, TerrainSourceWriter, WrittenCell, SOURCE_WRITE_RECORD_VERSION,
 };
 
 /// Greatest source height, up or down, the cook accepts: the grid's vertical half extent.

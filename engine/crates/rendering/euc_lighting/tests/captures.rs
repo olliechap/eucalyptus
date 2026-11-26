@@ -3,7 +3,9 @@
 //! golden), translucent surfaces through the forward contract against the opaque resolve,
 //! nothing changed without captures, and residency bounded by the slots. LGT-25's BC6H captures
 //! (encoded by the texture cook's encoder, as the bake encodes them) are held to the same twin,
-//! the same golden, and the same image on a GPU without BC, where they are decoded at upload. Each scene is one
+//! the same golden, and the same image on a GPU without BC, where they are decoded at upload.
+//! LGT-28's roughness correction is held to the twin with it on and off, and to a golden of
+//! its own (a rough floor reflecting a strip, against the path-traced reference). Each scene is one
 //! list of boxes in the shared rig (`common`); its captures are made on the CPU by casting
 //! rays at the same boxes, which is what a bake of these scenes gives (they have no light but
 //! their emitters, a black sky and no lit diffuse surface). Every test returns early when
@@ -17,7 +19,8 @@ use std::sync::Arc;
 use euc_asset_pipeline::bc6h_encode_block;
 use euc_lighting::captures::{block_texels, capture_specular, cube_texel_dir};
 use euc_lighting::settings::{
-    CAPTURES_PER_VIEW, CAPTURE_SLOTS, REFLECTION_CAPTURES, REFLECTION_METHOD,
+    CAPTURES_PER_VIEW, CAPTURE_ROUGHNESS_CORRECTION, CAPTURE_SLOTS, REFLECTION_CAPTURES,
+    REFLECTION_METHOD,
 };
 use euc_lighting::units::luminance;
 use euc_lighting::{
@@ -137,13 +140,15 @@ fn floor_pixels(setup: &Setup, depth: &[f32], size: u32) -> Vec<(u32, u32, Vec3,
     out
 }
 
-/// The resolve's reflections of `capture` on the floor scene against the CPU twin, on `rig`:
-/// the image, after the twin's tolerances are checked (`worst_bound` for the worst pixel).
+/// The resolve's reflections of `capture` on the floor scene against the CPU twin, on `rig`
+/// (whose settings have the roughness correction `correct`, LGT-28): the image, after the
+/// twin's tolerances are checked (`worst_bound` for the worst pixel).
 fn check_twin(
     mut rig: Rig,
     setup: &Setup,
     capture: Arc<ReflectionCapture>,
     roughness: f32,
+    correct: bool,
     worst_bound: f32,
 ) -> Shot {
     const SIZE: u32 = 128;
@@ -159,7 +164,7 @@ fn check_twin(
     let (mut sum, mut worst, mut within) = (0.0f32, 0.0f32, 0usize);
     let mut blended = 0;
     for &(x, y, p, r) in &pixels {
-        let want = capture_specular(&[capture.as_ref()], at(p), r, roughness, [0.0; 3]);
+        let want = capture_specular(&[capture.as_ref()], at(p), r, roughness, [0.0; 3], correct);
         let got = shot.hdr[shot.at(x, y)];
         let e = (0..3)
             .map(|c| (got[c] - want[c]).abs() / want[c].abs().max(0.05))
@@ -175,7 +180,7 @@ fn check_twin(
     }
     let mean = sum / pixels.len() as f32;
     eprintln!(
-        "twin ({}, BC on the device: {}): {} pixels ({blended} in the blend margin or outside), \
+        "twin ({}, BC on the device: {}, corrected: {correct}): {} pixels ({blended} in the blend margin or outside), \
          mean error {mean:.4}, worst {worst:.4}, {within} within 3%",
         capture.encoding().as_str(),
         rig.r.device().caps().texture_compression_bc,
@@ -197,8 +202,27 @@ fn captures_match_the_cpu_twin() {
         return;
     };
     let capture = Arc::new(capture_of(room_desc(32), painted));
-    // Measured on lavapipe: mean 0.0012, worst 0.0378 (filtering across cube-face edges).
-    check_twin(rig, &setup, capture, roughness, 0.06);
+    // Measured on lavapipe with LGT-28's correction: mean 0.0014, worst 0.0409 (filtering
+    // across cube-face edges; LGT-17's uncorrected lookup measured 0.0012 and 0.0378).
+    check_twin(rig, &setup, capture, roughness, true, 0.06);
+}
+
+/// LGT-28: with `r.gi.capture_roughness_correction` off, LGT-17's lookup against its twin.
+#[test]
+fn captures_match_the_cpu_twin_uncorrected() {
+    const SIZE: u32 = 128;
+    let roughness = 0.35;
+    let setup = floor_scene(roughness);
+    let off = with(
+        probes_only(),
+        &[(CAPTURE_ROUGHNESS_CORRECTION, SettingValue::Bool(false))],
+    );
+    let Some(rig) = Rig::new(&setup, off, SIZE, None) else {
+        return;
+    };
+    let capture = Arc::new(capture_of(room_desc(32), painted));
+    // Measured on lavapipe: mean 0.0012, worst 0.0378 (LGT-17).
+    check_twin(rig, &setup, capture, roughness, false, 0.06);
 }
 
 /// LGT-25: a BC6H capture against the twin, which reads the decoded blocks; and on a device
@@ -215,11 +239,12 @@ fn bc6h_captures_match_the_cpu_twin() {
     };
     let capture = Arc::new(bc6h(&capture_of(room_desc(32), painted)));
     assert_eq!(capture.encoding(), CaptureEncoding::Bc6h);
-    // Measured on lavapipe: mean 0.0020, worst 0.0685, at cube-face edges as for halves: the
-    // blocks either side of an edge are encoded apart, so the step the GPU filters across and
-    // the twin clamps at is larger. The worst bound is that × 1.3.
+    // Measured on lavapipe: mean 0.0020, worst 0.0685 (with LGT-28's correction 0.0024 and
+    // 0.0712), at cube-face edges as for halves: the blocks either side of an edge are encoded
+    // apart, so the step the GPU filters across and the twin clamps at is larger. The worst
+    // bound is LGT-25's × 1.3.
     const WORST: f32 = 0.09;
-    let with_bc = check_twin(rig, &setup, capture.clone(), roughness, WORST);
+    let with_bc = check_twin(rig, &setup, capture.clone(), roughness, true, WORST);
     let plain = Device::for_test(Device::headless_with(&DeviceDesc {
         compressed_textures: false,
         ..DeviceDesc::default()
@@ -227,7 +252,7 @@ fn bc6h_captures_match_the_cpu_twin() {
     .expect("a device without BC");
     assert!(!plain.caps().texture_compression_bc);
     let rig = Rig::on(plain, &setup, probes_only(), SIZE, None);
-    let without_bc = check_twin(rig, &setup, capture, roughness, WORST);
+    let without_bc = check_twin(rig, &setup, capture, roughness, true, WORST);
     let worst = with_bc
         .hdr
         .iter()
@@ -320,7 +345,11 @@ fn offscreen_scene() -> Setup {
 /// The capture a bake of the off-screen scene gives: seen from 1 m above the floor, its box
 /// from under the floor to B's lower face, so the parallax correction puts B where it is.
 fn offscreen_capture(setup: &Setup) -> ReflectionCapture {
-    let position = Vec3::new(0.0, 1.0, -1.0);
+    offscreen_capture_from(setup, Vec3::new(0.0, 1.0, -1.0))
+}
+
+/// [`offscreen_capture`] seen from `position`.
+fn offscreen_capture_from(setup: &Setup, position: Vec3) -> ReflectionCapture {
     let b = setup.blocks[2];
     let top = b.min().y;
     let desc = CaptureDesc::new(
@@ -416,6 +445,7 @@ fn ssr_falls_back_to_the_capture_offscreen() {
             r,
             0.0,
             [0.0; 3],
+            true,
         ));
         got += luminance(with_capture.hdr[with_capture.at(x, y)]);
     }
@@ -483,6 +513,95 @@ fn ssr_falls_back_to_the_capture_offscreen() {
     assert!(
         (bc_roi - roi).abs() <= 0.02,
         "BC6H ROI {bc_roi} halves {roi}"
+    );
+}
+
+/// LGT-28's golden: LGT-17's off-screen scene with a rough metal floor (roughness 0.3), panel
+/// B narrowed to a 0.5 m strip so the width of its reflection shows the lobe's, and the capture
+/// seen from 3.5 m up, near B, so a floor point is about three times as far from B as the
+/// capture is and its lobe covers that much more of B. Reflections come from the probes path
+/// (no SSR), so the floor's reflection of B is the capture's alone. FLIP against the
+/// path-traced reference of this scene, with the correction on and off, over the image and
+/// over the floor pixels whose mirror ray passes within 1.5 m of the strip (its reflection and
+/// the blur around it).
+#[test]
+fn rough_floor_reads_the_capture_corrected() {
+    let mut setup = offscreen_scene();
+    setup.blocks[0].surface = Surface::new(0.9, 0.3, 1.0);
+    setup.blocks[2].size.x = 0.5;
+    let exposure = 1.0 / 4.0;
+    let Some(first) = reference(&setup, 1) else {
+        return;
+    };
+    let reference_image = to_image(&first, GOLDEN, exposure);
+    let floor = noise_floor(&setup, exposure, &first).unwrap();
+    let capture = Arc::new(bc6h(&offscreen_capture_from(
+        &setup,
+        Vec3::new(0.0, 3.5, -1.0),
+    )));
+    let shoot = |correct: bool| {
+        let settings = with(
+            probes_only(),
+            &[(CAPTURE_ROUGHNESS_CORRECTION, SettingValue::Bool(correct))],
+        );
+        let mut rig = Rig::new(&setup, settings, RENDER, None).unwrap();
+        rig.lighting
+            .set_reflection_capture(CaptureId(1), Some(capture.clone()))
+            .unwrap();
+        rig.shoot(FRAMES, AVERAGED)
+    };
+    let corrected = shoot(true);
+    let plain = shoot(false);
+    assert!(
+        corrected.hdr != plain.hdr,
+        "the correction changes the floor"
+    );
+
+    let a = setup.blocks[1];
+    let mut near_b = setup.blocks[2];
+    near_b.size.x += 3.0;
+    let golden_depth: Vec<f32> = (0..GOLDEN * GOLDEN)
+        .map(|i| {
+            let (x, y) = (i % GOLDEN, i / GOLDEN);
+            corrected.depth[(2 * y * RENDER + 2 * x) as usize]
+        })
+        .collect();
+    let region = mirror_hits(&setup, &golden_depth, GOLDEN, &[near_b], &[a]);
+    assert!(region.len() >= 200, "region has {}", region.len());
+    let reference_lum: Vec<f32> = first.iter().map(|&c| luminance(c)).collect();
+    let flip_with = |shot: &Shot| {
+        let half = shot.half();
+        let test = to_image(&half, GOLDEN, exposure);
+        let result = flip(&reference_image, &test, DEFAULT_PPD, &[]).expect("flip");
+        let (mut roi, mut err, mut sum) = (0.0f32, 0.0f32, 0.0f32);
+        for &(x, y) in &region {
+            let i = (y * GOLDEN + x) as usize;
+            roi += result.error[i];
+            err += (luminance(half[i]) - reference_lum[i]).abs();
+            sum += reference_lum[i];
+        }
+        (result.mean, roi / region.len() as f32, err / sum.max(1e-6))
+    };
+    let (full, roi, rel) = flip_with(&corrected);
+    let (plain_full, plain_roi, plain_rel) = flip_with(&plain);
+    eprintln!(
+        "rough floor: full {full:.4} (uncorrected {plain_full:.4}), ROI {roi:.4} (uncorrected \
+         {plain_roi:.4}), ROI luminance error {rel:.4} (uncorrected {plain_rel:.4}) over {} \
+         pixels, noise floor {floor:.4}",
+        region.len()
+    );
+    // Measured on lavapipe: full 0.1114 (uncorrected 0.1393), ROI 0.0841 (uncorrected
+    // 0.3522), ROI luminance error 0.1592 (uncorrected 0.6260) over 776 pixels, noise floor
+    // 0.0451. POST-03's rule: 0.1114 × 1.3 and 0.0841 × 1.3, rounded up.
+    let (bound, roi_bound) = (0.145, 0.110);
+    assert!(floor < bound / 2.0, "noise floor {floor}");
+    assert!(full <= bound, "{full}");
+    assert!(roi <= roi_bound, "ROI {roi}");
+    assert!(full <= plain_full, "{full} uncorrected {plain_full}");
+    assert!(roi <= 0.5 * plain_roi, "ROI {roi} uncorrected {plain_roi}");
+    assert!(
+        rel <= 0.5 * plain_rel,
+        "ROI luminance {rel} uncorrected {plain_rel}"
     );
 }
 

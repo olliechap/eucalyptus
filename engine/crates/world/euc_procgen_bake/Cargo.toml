@@ -20,6 +20,14 @@ euc_ddc = { workspace = true }
 # The job system a bake evaluates on; L0.
 euc_kernel = { workspace = true }
 euc_procgen = { workspace = true }
+# Writing baked outputs into terrain's source data (PROC-21): the source-tile writer and
+# source types (euc_terrain_cook), foliage types, placements and their rotation (euc_terrain),
+# the world's grid (euc_world), and world positions (euc_math, L0). Terrain never depends on
+# this crate.
+euc_math = { workspace = true }
+euc_terrain = { workspace = true }
+euc_terrain_cook = { workspace = true }
+euc_world = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

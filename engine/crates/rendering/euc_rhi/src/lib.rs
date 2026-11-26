@@ -63,6 +63,7 @@ pub mod fuzzing {
 }
 mod sprites;
 mod staging;
+mod staging_memory;
 mod swapchain;
 mod timed_pass;
 mod types;
@@ -119,6 +120,7 @@ pub use staging::{
     StagingStats, StagingTextureSlice, STAGING_CHUNK_BYTES, STAGING_DEFAULT_CAP_BYTES,
     STAGING_METRICS, STAGING_MIN_ALIGN, STAGING_TEXTURE_ALIGN, STAGING_TRIM_FRAMES,
 };
+pub use staging_memory::{StagingTelemetry, StagingTelemetryStats, STAGING_MEMORY_METRICS};
 pub use swapchain::{PresentMode, Surface, Swapchain, SwapchainDesc, SwapchainImage};
 pub use timed_pass::{
     run_timed_pass, run_timed_pass_headless, PassClock, TimedPass, TimedPassDesc,

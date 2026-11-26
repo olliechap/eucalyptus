@@ -15,6 +15,9 @@ pub enum BakeError {
     /// The graph did not compile or evaluate.
     #[error(transparent)]
     Proc(#[from] ProcError),
+    /// A baked output could not be written into terrain's sources (PROC-21).
+    #[error("terrain: {0}")]
+    Terrain(String),
     /// The cook step failed: a content error with its reason, a cache error, or two cooks
     /// that did not agree.
     #[error("bake step: {0}")]
