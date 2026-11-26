@@ -195,10 +195,11 @@ impl Device {
             raw.copy_buffer_to_buffer(&resolve, 0, dst, at, bytes);
         };
         let (serial, slice) = self.shared.timeline.submit_marked_reading(
-            vec![list.raw],
-            list.passes,
+            [list.raw],
+            list.scratch.marks(),
             Some((bytes, &mut copy)),
         );
+        self.shared.timeline.return_scratch(list.scratch);
         match slice {
             Some(slice) if serial != 0 => {
                 let readback = self.ring_readback(slice, bytes, serial);

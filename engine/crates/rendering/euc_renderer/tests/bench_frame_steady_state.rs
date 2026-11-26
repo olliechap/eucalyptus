@@ -14,11 +14,14 @@
 //!   staging and submitted work, so they are printed as a range.)
 //! - No bind group is made during them: every executor binds groups kept across frames
 //!   ([`euc_renderer::BindGroupCache`]), and none falls back to a transient group.
-//! - `euc.render.record`, every pass executor's body, stays within [`RECORD_LIMIT`]. The
-//!   renderer's own code in the executors allocates nothing; what is left is the RHI's work
-//!   inside them (a texture view per render pass attachment, descriptor clones in its checks, the
-//!   backend's command lists), measured at 171 a frame on lavapipe and traced call by call when
-//!   REND-30 was built. The RHI's follow-up (RHI-32) takes the limit to 0.
+//! - `euc.render.record`, every pass executor's body, stays within [`RECORD_LIMIT`]. Neither the
+//!   renderer's code in the executors nor the RHI's allocates (RHI-32: attachment views kept
+//!   per texture, descriptions checked in place, attachment lists on the stack, breadcrumbs and
+//!   encoder lists reused). What is left is `wgpu` 30's own work for each render pass: its
+//!   attachment lists, the pass label's copy, the boxed pass and the growth of the pass's
+//!   fresh command list, 33 a frame on lavapipe in debug and release, traced call by call
+//!   when RHI-32 was built. Removing them needs `wgpu` to keep a pass's lists across passes,
+//!   or the native backends.
 //!
 //! The other zones are printed, not limited: build and compile hold the render graph's
 //! per-frame structure (pass boxes, resource names, the dump's frame number; the schedule
@@ -53,8 +56,9 @@ const ZONES: [&str; 6] = [
 ];
 const BUILD: usize = 1;
 const RECORD: usize = 4;
-/// The RHI's allocations inside pass executors a frame, with headroom over the 171 measured.
-const RECORD_LIMIT: u64 = 192;
+/// Allocations inside pass executors a frame: all `wgpu`'s, as measured (RHI-32; 171 before).
+/// A `wgpu` upgrade that changes it moves this figure with a new trace.
+const RECORD_LIMIT: u64 = 33;
 
 fn allocations() -> u64 {
     GLOBAL.report().allocations
