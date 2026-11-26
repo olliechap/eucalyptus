@@ -1886,7 +1886,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ISO-24, ISO-09, ISO-16 | in_progress |
+| P4 | M | ISO-24, ISO-09, ISO-16 | doing |
 
 **Goal.** A game on the GPU path gets the rest of the CPU cache's options: decals painted into
 the baked rasters after the bake (a stain on the ground, kept for chunks baked later), and
