@@ -21,6 +21,7 @@
 //! | `scatter.merge@1` | `a`, `b` | `points` | Two sets as one |
 //! | `scatter.place@1` | `points`, optional `height` | `placements` | Points as named things on the ground |
 //! | `points.anchors@1` | — | `points` | Points a designer places by hand, such as the towns highways join |
+//! | `source.height@1`, `source.mask@1` | — | height, mask | An authored raster (a painted mask, a stamp) read from the run's sources by content path and hash |
 //! | `mask.splines@1` | `splines` | mask | 1 under roads, rivers or rail, with a falloff beside them |
 
 pub mod climate;
@@ -29,6 +30,7 @@ mod masks;
 mod noise;
 pub mod roads;
 pub mod scatter;
+mod source;
 
 use std::sync::Arc;
 
@@ -64,6 +66,8 @@ pub fn register(registry: &mut NodeRegistry) -> Result<(), ProcError> {
         Box::new(scatter::Place),
         Box::new(roads::Anchors),
         Box::new(roads::SplineMask),
+        Box::new(source::Source { mask: false }),
+        Box::new(source::Source { mask: true }),
     ];
     for node in nodes {
         registry.register(node)?;

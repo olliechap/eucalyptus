@@ -520,6 +520,7 @@ fn one_octave_of_noise_is_the_math_crates_noise_at_the_world_position() {
         tile: None,
         resolution_m: 1.0,
         mode: EvalMode::Offline,
+        sources: None,
     };
     let noise = euc_math::Noise::new(ctx.node_seed());
     for (basis, direct) in [

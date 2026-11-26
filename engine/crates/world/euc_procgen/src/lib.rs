@@ -39,6 +39,7 @@ pub mod nodes;
 mod params;
 mod points;
 mod registry;
+mod sources;
 mod splines;
 mod value;
 
@@ -65,4 +66,8 @@ pub use points::{
     Located, OutputElementId, Placement, PlacementSet, PointSet, ScatterPoint, SpatialSet,
 };
 pub use registry::NodeRegistry;
+pub use sources::{
+    hash_hex, is_source_node, source_assets, SourceInputs, SourceRaster, SOURCE_ASSET_PARAM,
+    SOURCE_HASH_PARAM, SOURCE_NODE_NAMES,
+};
 pub use splines::{GenSpline, SplineClass, SplineSet, SplineVertex};
