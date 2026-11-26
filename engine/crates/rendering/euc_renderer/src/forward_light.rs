@@ -16,6 +16,11 @@
 //! and a forward pass that declares [`ForwardVolumeReads`] and calls `fwd_volume_irradiance`
 //! ([`crate::shaders::FORWARD_VOLUME_WGSL`]) is lit in O(1) a point, whatever the number of
 //! lights.
+//!
+//! The captures part (LGT-17) sits at bindings 17..=19 of the lighting part: a lighting feature
+//! publishes a view's reflection captures under [`FORWARD_CAPTURES`] and
+//! [`FORWARD_CAPTURE_CUBES`], and `fwd_specular_radiance` reads them before the probes or the
+//! sky. Unpublished, it binds a block with no captures and reads as before.
 
 use euc_math::{Mat4, Vec3};
 use euc_rhi::{
@@ -25,6 +30,7 @@ use euc_rhi::{
     TextureUsage, TextureView, TextureViewDesc, ViewDimension,
 };
 
+use crate::captures::{CaptureBlock, FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES};
 use crate::graph::{BufferRead, GraphBuffer, GraphTexture, PassBuilder, PassContext, TextureRead};
 use crate::RenderError;
 
@@ -507,11 +513,13 @@ const DEPTH_2D_ARRAY: BindingType = BindingType::SampledTexture {
 /// Group 2 bindings 2..=9 of every forward pipeline, visible to `visibility`:
 /// 2 ForwardLight (uniform), 3 ForwardViewLight (uniform), 4 lights, 5 froxel grid,
 /// 6 froxel lights, 7 probes (storage, read), 8 cascades (depth, 2D array),
-/// 9 shadow sampler (comparison), and 16 the sun occlusion map (ENV-26; float, not filterable,
-/// 2D, read with `textureLoad`). Bindings 0 and 1 are the pipeline's own (the translucent
-/// list; materials' scene depth); 10..=12 are the fog ([`forward_fog_layout_entries`]),
-/// 13..=15 the lighting volume ([`forward_volume_layout_entries`]); 17 and up are reserved
-/// (local shadows or VSM, captures).
+/// 9 shadow sampler (comparison), 16 the sun occlusion map (ENV-26; float, not filterable,
+/// 2D, read with `textureLoad`), and the reflection captures (LGT-17): 17 the view's
+/// [`CaptureBlock`] (uniform), 18 the capture cubes (float, filterable, cube array), 19 a
+/// linear, mip-linear, clamping sampler (the renderer's). Bindings 0 and 1 are the pipeline's
+/// own (the translucent list; materials' scene depth); 10..=12 are the fog
+/// ([`forward_fog_layout_entries`]), 13..=15 the lighting volume
+/// ([`forward_volume_layout_entries`]); 20 and up are reserved (local shadows or VSM).
 pub fn forward_light_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLayoutEntry> {
     let entry = |binding, ty| BindGroupLayoutEntry::new(binding, visibility, ty);
     vec![
@@ -524,8 +532,18 @@ pub fn forward_light_layout_entries(visibility: ShaderStages) -> Vec<BindGroupLa
         entry(8, DEPTH_2D_ARRAY),
         entry(9, BindingType::Sampler(SamplerKind::Comparison)),
         entry(16, BindingType::TEXTURE_2D_UNFILTERED),
+        entry(17, BindingType::UniformBuffer),
+        entry(18, FLOAT_CUBE_ARRAY),
+        entry(19, BindingType::Sampler(SamplerKind::Filtering)),
     ]
 }
+
+/// The capture binding's type: a filterable float cube array.
+const FLOAT_CUBE_ARRAY: BindingType = BindingType::SampledTexture {
+    sample: SampleKind::Float { filterable: true },
+    dimension: ViewDimension::CubeArray,
+    multisampled: false,
+};
 
 /// The volume binding's type: a filterable float 3D texture.
 const FLOAT_3D: BindingType = BindingType::SampledTexture {
@@ -599,6 +617,12 @@ pub struct ForwardBindings {
     pub volume_texture: TextureView,
     /// Fallback for 16 (ENV-26): a 1×1 `R32Float` texture of 1 (nothing occluded).
     pub sun_occlusion: Texture,
+    /// Fallbacks for 17 and 18 (LGT-17): a [`CaptureBlock`] with no captures and one black
+    /// 1×1 `Rgba16Float` cube as an explicit cube-array view.
+    pub captures: Buffer,
+    pub capture_cubes: TextureView,
+    /// Binding 19, always the renderer's: linear, mip-linear, clamped to the edge.
+    pub capture_sampler: Sampler,
 }
 
 impl ForwardBindings {
@@ -687,6 +711,41 @@ impl ForwardBindings {
             &1.0f32.to_le_bytes(),
             None,
         )?;
+        let mut cube = TextureDesc::d2(
+            "renderer.forward.capture_cubes",
+            1,
+            1,
+            Format::Rgba16Float,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        );
+        cube.dimension = TextureDimension::Cube;
+        cube.array_layers = 6;
+        let cube = device.create_texture(&cube)?;
+        device.write_texture(
+            cube,
+            &TextureRegion {
+                extent: [1, 1, 6],
+                ..TextureRegion::full(1, 1)
+            },
+            &[0u8; 48],
+            None,
+        )?;
+        let capture_cubes = device.create_texture_view(
+            cube,
+            &TextureViewDesc {
+                dimension: Some(ViewDimension::CubeArray),
+                ..TextureViewDesc::default()
+            },
+        )?;
+        let capture_sampler = device.create_sampler(&SamplerDesc {
+            label: "renderer.forward.captures".into(),
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mip_filter: FilterMode::Linear,
+            address: AddressMode::ClampToEdge,
+            anisotropy: 1,
+            compare: None,
+        })?;
         let fog_sampler = device.create_sampler(&SamplerDesc {
             label: "renderer.forward.fog".into(),
             mag_filter: FilterMode::Linear,
@@ -723,6 +782,13 @@ impl ForwardBindings {
             )?,
             volume_texture,
             sun_occlusion,
+            captures: zeros(
+                "renderer.forward.captures",
+                CaptureBlock::BYTES,
+                BufferUsage::UNIFORM,
+            )?,
+            capture_cubes,
+            capture_sampler,
         })
     }
 }
@@ -738,6 +804,8 @@ pub struct ForwardLightReads {
     probes: Option<GraphBuffer>,
     cascades: Option<GraphTexture>,
     sun_occlusion: Option<GraphTexture>,
+    captures: Option<GraphBuffer>,
+    capture_cubes: Option<GraphTexture>,
 }
 
 impl ForwardLightReads {
@@ -758,6 +826,12 @@ impl ForwardLightReads {
         let sun_occlusion = pass
             .texture(FORWARD_SUN_OCCLUSION)
             .map(|t| pass.read_texture(t, TextureRead::Sampled));
+        let captures = pass
+            .buffer(FORWARD_CAPTURES)
+            .map(|b| pass.read_buffer(b, BufferRead::Uniform));
+        let capture_cubes = pass
+            .texture(FORWARD_CAPTURE_CUBES)
+            .map(|t| pass.read_texture(t, TextureRead::Sampled));
         Self {
             view_light,
             lights,
@@ -766,6 +840,8 @@ impl ForwardLightReads {
             probes,
             cascades,
             sun_occlusion,
+            captures,
+            capture_cubes,
         }
     }
 
@@ -774,8 +850,8 @@ impl ForwardLightReads {
         self.view_light.is_some()
     }
 
-    /// Entries for bindings 2..=9 and 16 in binding order: each published resource, else its
-    /// fallback. A published `forward.cascades` whose texture has fewer than two array layers
+    /// Entries for bindings 2..=9 and 16..=19 in binding order: each published resource, else
+    /// its fallback. The captures (17, 18) bind together or not at all. A published `forward.cascades` whose texture has fewer than two array layers
     /// binds the fallback.
     pub fn entries(
         &self,
@@ -790,7 +866,7 @@ impl ForwardLightReads {
         &self,
         ctx: &PassContext<'_>,
         bindings: &ForwardBindings,
-    ) -> [BindGroupEntry; 9] {
+    ) -> [BindGroupEntry; 12] {
         let buffer = |read: Option<GraphBuffer>, fallback: Buffer| {
             BindingResource::buffer(read.and_then(|b| ctx.buffer(b)).unwrap_or(fallback))
         };
@@ -832,7 +908,33 @@ impl ForwardLightReads {
             binding: 16,
             resource: BindingResource::Texture(sun_occlusion),
         };
-        [a, b, c, d, e, f, g, h, sun_occlusion]
+        // Lighting publishes the block and the cubes it lists together.
+        let (captures, cubes) = match (
+            self.captures.and_then(|b| ctx.buffer(b)),
+            self.capture_cubes.and_then(|t| ctx.texture(t)),
+        ) {
+            (Some(block), Some(cubes)) => (block, BindingResource::Texture(cubes)),
+            _ => (
+                bindings.captures,
+                BindingResource::View(bindings.capture_cubes),
+            ),
+        };
+        let captures = [
+            BindGroupEntry {
+                binding: 17,
+                resource: BindingResource::buffer(captures),
+            },
+            BindGroupEntry {
+                binding: 18,
+                resource: cubes,
+            },
+            BindGroupEntry {
+                binding: 19,
+                resource: BindingResource::Sampler(bindings.capture_sampler),
+            },
+        ];
+        let [cb, cc, cs] = captures;
+        [a, b, c, d, e, f, g, h, sun_occlusion, cb, cc, cs]
     }
 }
 
@@ -1835,10 +1937,10 @@ mod tests {
     }
 
     #[test]
-    fn forward_layout_is_bindings_2_to_9_and_16_and_the_fog_10_to_12() {
+    fn forward_layout_is_bindings_2_to_9_and_16_to_19_and_the_fog_10_to_12() {
         let entries = forward_light_layout_entries(ShaderStages::FRAGMENT);
         let bindings: Vec<u32> = entries.iter().map(|e| e.binding).collect();
-        assert_eq!(bindings, [2, 3, 4, 5, 6, 7, 8, 9, 16]);
+        assert_eq!(bindings, [2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18, 19]);
         let types: Vec<BindingType> = entries.iter().map(|e| e.ty).collect();
         assert_eq!(
             types,
@@ -1852,13 +1954,20 @@ mod tests {
                 DEPTH_2D_ARRAY,
                 BindingType::Sampler(SamplerKind::Comparison),
                 BindingType::TEXTURE_2D_UNFILTERED,
+                BindingType::UniformBuffer,
+                FLOAT_CUBE_ARRAY,
+                BindingType::Sampler(SamplerKind::Filtering),
             ]
         );
         let desc = crate::translucent_layout_desc();
         let mut bindings: Vec<u32> = desc.entries.iter().map(|e| e.binding).collect();
         bindings.sort_unstable();
-        // The fog part (ENV-19) follows at 10..=12; the sun occlusion map (ENV-26) is at 16.
-        assert_eq!(bindings, [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16]);
+        // The fog part (ENV-19) follows at 10..=12; the sun occlusion map (ENV-26) is at 16,
+        // the reflection captures (LGT-17) at 17..=19.
+        assert_eq!(
+            bindings,
+            [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19]
+        );
         let fog: Vec<(u32, BindingType)> = forward_fog_layout_entries(ShaderStages::FRAGMENT)
             .iter()
             .map(|e| (e.binding, e.ty))
@@ -1879,11 +1988,13 @@ mod tests {
             .collect();
         let count = |ty: BindingType| fragment.iter().filter(|t| **t == ty).count();
         assert_eq!(count(BindingType::STORAGE_READ), 4);
-        assert_eq!(count(BindingType::UniformBuffer), 3);
+        // The captures (LGT-17) add a uniform, a cube array and a filtering sampler.
+        assert_eq!(count(BindingType::UniformBuffer), 4);
         assert_eq!(count(DEPTH_2D_ARRAY), 1);
         assert_eq!(count(BindingType::Sampler(SamplerKind::Comparison)), 1);
         assert_eq!(count(FLOAT_3D), 1);
-        assert_eq!(count(BindingType::Sampler(SamplerKind::Filtering)), 1);
+        assert_eq!(count(FLOAT_CUBE_ARRAY), 1);
+        assert_eq!(count(BindingType::Sampler(SamplerKind::Filtering)), 2);
     }
 
     #[test]

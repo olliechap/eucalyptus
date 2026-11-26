@@ -11,6 +11,7 @@
 mod agent_surface;
 pub mod bind_cache;
 pub mod canvas;
+pub mod captures;
 pub mod deferred;
 pub mod feature;
 pub mod forward_light;
@@ -48,6 +49,9 @@ pub use canvas::{
     TextBackground, TextEffect, TextStyle, TickAlphaHold, TickPose2d, TickRecorder2d,
     MAX_BOUNDS_COVERAGE, MAX_GRID_FRAMES, MAX_INK_LAYERS, MAX_SHEET_ANCHOR, PAINTED_FORMAT,
     PALETTE_ENTRIES, SOFT_DISC_SIZE,
+};
+pub use captures::{
+    CaptureBlock, GpuCapture, FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES, MAX_VIEW_CAPTURES,
 };
 pub use deferred::{
     any_winding, bin_cull, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_is_two_sided,

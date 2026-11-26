@@ -2072,8 +2072,12 @@ mod tests {
         assert_eq!(*group, particle_lit_inputs_layout_desc());
         let mut bindings: Vec<u32> = group.entries.iter().map(|e| e.binding).collect();
         bindings.sort_unstable();
-        // The forward lighting includes the sun occlusion map at 16 (ENV-26).
-        assert_eq!(bindings, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16]);
+        // The forward lighting includes the sun occlusion map at 16 (ENV-26) and the
+        // reflection captures at 17..=19 (LGT-17).
+        assert_eq!(
+            bindings,
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19]
+        );
         assert!(group
             .entries
             .iter()
@@ -2118,8 +2122,7 @@ mod tests {
         // The scene depth, the forward lighting, the fog, then the lighting volume (LGT-16).
         let mut bindings: Vec<u32> = group.entries.iter().map(|e| e.binding).collect();
         bindings.sort_unstable();
-        let mut want: Vec<u32> = (1..=15).collect();
-        want.push(16);
+        let want: Vec<u32> = (1..=19).collect();
         assert_eq!(bindings, want);
         assert!(group
             .entries

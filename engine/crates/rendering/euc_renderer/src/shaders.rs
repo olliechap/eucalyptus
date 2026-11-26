@@ -1135,15 +1135,92 @@ fn fs_gpu_timings(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// The text of [`CAPTURE_WGSL`], for `concat!` into [`FORWARD_LIGHT_WGSL`].
+macro_rules! capture_wgsl {
+    () => {
+        r#"
+// Reflection captures (LGT-17): a view's resident captures as `crate::captures::CaptureBlock`
+// packs them, a capture's weight at a point and its parallax-corrected lookup direction.
+// `crate::captures::GpuCapture` is the CPU twin.
+struct ReflectionCapture {
+    // Where its faces were seen from (relative to the scene origin), its last mip.
+    position: vec4<f32>,
+    // Its box's centre, the blend margin in metres.
+    centre: vec4<f32>,
+    // The box's unit axes, each with its half extent.
+    axis_x: vec4<f32>,
+    axis_y: vec4<f32>,
+    axis_z: vec4<f32>,
+    // The cube in the capture array, 0, 0, 0.
+    slot: vec4<u32>,
+};
+struct ReflectionCaptures {
+    // x: captures in use, in the order they blend.
+    counts: vec4<u32>,
+    captures: array<ReflectionCapture, 16>,
+};
+const REFL_MAX_CAPTURES: u32 = 16u;
+const REFL_PARALLEL: f32 = 1e-6;
+const REFL_ACCUMULATED: f32 = 0.999;
+
+fn refl_capture_local(c: ReflectionCapture, p: vec3<f32>) -> vec3<f32> {
+    let q = p - c.centre.xyz;
+    return vec3<f32>(dot(q, c.axis_x.xyz), dot(q, c.axis_y.xyz), dot(q, c.axis_z.xyz));
+}
+
+// 0 outside the box, rising by smoothstep to 1 at the blend margin inside every face.
+fn refl_capture_weight(c: ReflectionCapture, p: vec3<f32>) -> f32 {
+    let l = refl_capture_local(c, p);
+    let h = vec3<f32>(c.axis_x.w, c.axis_y.w, c.axis_z.w);
+    let d = min(min(h.x - abs(l.x), h.y - abs(l.y)), h.z - abs(l.z));
+    if (d <= 0.0) {
+        return 0.0;
+    }
+    if (c.centre.w <= 0.0) {
+        return 1.0;
+    }
+    let t = min(d / c.centre.w, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+fn refl_exit(q: f32, v: f32, half: f32) -> f32 {
+    if (abs(v) < REFL_PARALLEL) {
+        return 3.0e38;
+    }
+    return (select(-half, half, v > 0.0) - q) / v;
+}
+
+// From the capture's position to where the ray from p along unit d leaves its box.
+fn refl_capture_dir(c: ReflectionCapture, p: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
+    let l = refl_capture_local(c, p);
+    let dl = vec3<f32>(dot(d, c.axis_x.xyz), dot(d, c.axis_y.xyz), dot(d, c.axis_z.xyz));
+    let t = max(min(min(refl_exit(l.x, dl.x, c.axis_x.w), refl_exit(l.y, dl.y, c.axis_y.w)),
+        refl_exit(l.z, dl.z, c.axis_z.w)), 0.0);
+    let out = p + d * t - c.position.xyz;
+    if (dot(out, out) < REFL_PARALLEL * REFL_PARALLEL) {
+        return d;
+    }
+    return out;
+}
+"#
+    };
+}
+
+/// Reflection captures (LGT-17): the `ReflectionCaptures` block and `refl_capture_weight` and
+/// `refl_capture_dir`. Part of [`FORWARD_LIGHT_WGSL`]; lighting's passes include it on its own.
+pub const CAPTURE_WGSL: &str = capture_wgsl!();
+
 /// Forward lighting (REND-07 v1, LGT-14 v2), after [`VIEW_WGSL`]: the frame's
 /// [`crate::ForwardLight`] at group 2 binding 2 and the view's [`crate::ForwardViewLight`] and
-/// published inputs at bindings 3..=9 and 16 ([`crate::forward_light_layout_entries`]).
+/// published inputs at bindings 3..=9, 16 and 17..=19 ([`crate::forward_light_layout_entries`]).
 /// `fwd_direct` lights a point by the directional lights (the first through the sun's cascades
 /// and its occlusion map) and the
 /// local lights in its froxel; `fwd_ambient_irradiance` and `fwd_ambient_radiance` by the
-/// probes or the sky. Forward passes (translucent surfaces; later particles and water) prepend
+/// probes or the sky; `fwd_specular_radiance` by the reflection captures, then the probes or
+/// the sky (LGT-17, [`CAPTURE_WGSL`]). Forward passes (translucent surfaces; later particles and water) prepend
 /// it to their shading. [`crate::forward_light::twin`] is its CPU copy.
-pub const FORWARD_LIGHT_WGSL: &str = r#"
+pub const FORWARD_LIGHT_WGSL: &str = concat!(
+    r#"
 struct ForwardDirectional {
     // The direction the light travels (unit), 0.
     dir: vec4<f32>,
@@ -1642,7 +1719,42 @@ fn fwd_ambient_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 fn fwd_ambient_radiance(p: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
     return fwd_radiance_from(fwd_probe_sh(p), d);
 }
-"#;
+"#,
+    capture_wgsl!(),
+    r#"
+@group(2) @binding(17) var<uniform> fwd_captures: ReflectionCaptures;
+@group(2) @binding(18) var fwd_capture_cubes: texture_cube_array<f32>;
+@group(2) @binding(19) var fwd_capture_sampler: sampler;
+
+// Reflected radiance along unit d from p for a surface of `roughness` (LGT-17): the view's
+// reflection captures in order, each adding its share of what the ones before it left, then
+// what remains from the probes `sh` or the sky (fwd_radiance_from). With no capture it is
+// fwd_radiance_from exactly. crate::captures::CaptureBlock::specular is the CPU twin.
+fn fwd_specular_radiance(p: vec3<f32>, d: vec3<f32>, roughness: f32, sh: array<vec4<f32>, 9>) -> vec3<f32> {
+    var color = vec3<f32>(0.0);
+    var acc = 0.0;
+    let count = min(fwd_captures.counts.x, REFL_MAX_CAPTURES);
+    for (var i = 0u; i < count; i = i + 1u) {
+        if (acc >= REFL_ACCUMULATED) {
+            break;
+        }
+        let c = fwd_captures.captures[i];
+        let w = refl_capture_weight(c, p);
+        if (w > 0.0) {
+            let lod = clamp(roughness, 0.0, 1.0) * c.position.w;
+            let s = textureSampleLevel(fwd_capture_cubes, fwd_capture_sampler, refl_capture_dir(c, p, d), i32(c.slot.x), lod).rgb;
+            let share = (1.0 - acc) * w;
+            color = color + s * share;
+            acc = acc + share;
+        }
+    }
+    if (acc < 1.0) {
+        color = color + (1.0 - acc) * fwd_radiance_from(sh, d);
+    }
+    return color;
+}
+"#
+);
 
 /// The participating-media contract (ENV-18), after [`VIEW_WGSL`]: the grid a view's media
 /// target is laid on and the fog's sample point in each froxel, for a writer
@@ -1921,7 +2033,7 @@ fn tl_view_dir(world: vec3<f32>) -> vec3<f32> {
 // Premultiplied colour for the pass's blend (src + dst * (1 - src.a)).
 // Lit: D = direct diffuse (directional lights, light 0 shadowed; local lights)
 //          + ambient irradiance (probes or sky) * base * (1 - metallic) / pi,
-//      S = direct specular + ambient radiance(reflect) * env_brdf,
+//      S = direct specular + reflected radiance (captures, then probes or sky) * env_brdf,
 //      F = mean of env_brdf, the share of light the surface reflects.
 // Unlit: D = base, S = 0, F = 0.
 // Alpha with preserve specular: (a D + S + E, a + (1 - a) F): reflection and emission do not
@@ -1947,7 +2059,7 @@ fn translucent_shade(s: TranslucentSurface, options: u32) -> vec4<f32> {
         let env = fwd_env_brdf(f0, roughness, nv);
         let sh = fwd_probe_sh(s.position);
         diffuse = diffuse + fwd_irradiance_from(sh, n) * base * (1.0 - metallic) / TRANSLUCENT_PI;
-        specular = specular + fwd_radiance_from(sh, reflect(-v, n)) * env;
+        specular = specular + fwd_specular_radiance(s.position, reflect(-v, n), roughness, sh) * env;
         reflectance = clamp((env.x + env.y + env.z) / 3.0, 0.0, 1.0);
     }
     let blend = (options >> TRANSLUCENT_BLEND_SHIFT) & 3u;
