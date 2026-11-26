@@ -395,6 +395,25 @@ impl BakedField {
         })
     }
 
+    /// The samples in `rect`, as a field of the same kind and resolution; `None` unless
+    /// `rect` is a non-empty part of this field. What a lock region on a field holds.
+    pub fn crop(&self, rect: GridRect) -> Option<Self> {
+        let sane = crate::layers::sane_rect;
+        if rect.is_empty()
+            || !sane(rect)
+            || !sane(self.field.rect())
+            || !self.field.rect().contains_rect(rect)
+        {
+            return None;
+        }
+        let field = Field::from_fn(rect, |x, z| self.field.get(x, z).expect("inside"));
+        Some(Self {
+            kind: self.kind,
+            resolution_m: self.resolution_m,
+            field,
+        })
+    }
+
     pub fn to_pin(&self) -> PinData {
         let field = Arc::new(self.field.clone());
         match self.kind {

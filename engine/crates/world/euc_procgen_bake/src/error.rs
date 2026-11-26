@@ -18,6 +18,10 @@ pub enum BakeError {
     /// A baked output could not be written into terrain's sources (PROC-21).
     #[error("terrain: {0}")]
     Terrain(String),
+    /// A file the bake reads (a source raster, a delta or a held field) is missing or does not
+    /// read (PROC-23).
+    #[error("input file: {0}")]
+    Input(String),
     /// The cook step failed: a content error with its reason, a cache error, or two cooks
     /// that did not agree.
     #[error("bake step: {0}")]
