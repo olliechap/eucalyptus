@@ -255,7 +255,7 @@ pub mod settings;
 /// }
 /// ```
 pub use euc_reflect_macros::Reflect;
-pub use loc::LocKey;
+pub use loc::{LocIdError, LocIdSite, LocKey, LocKeyCollision, LocKeySet};
 pub use migrate::{
     decode_versioned, encode_versioned, FieldWrites, Migration, MigrationSet, VERSIONED_FORMAT,
     VERSIONED_MAGIC,
