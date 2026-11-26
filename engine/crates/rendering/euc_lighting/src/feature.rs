@@ -40,15 +40,14 @@ use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
 use euc_renderer::shaders::{CAPTURE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, CaptureBlock, CaptureLists, ForwardCascade,
-    ForwardDirectional,
-    ForwardFroxels, ForwardLight, ForwardProbeGrid, ForwardShadowFilter, ForwardSunOcclusion,
-    ForwardViewLight, ForwardVolume, GraphTexture, GraphTextureDesc, InsertionPoint,
-    MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext, Projection, QualityTier,
-    RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse, ShadingModelTable,
-    TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, ViewUniforms, FORWARD_CAPTURES,
-    FORWARD_CAPTURE_CUBES, FORWARD_LIGHTING_VOLUME, FORWARD_PROBES, FORWARD_SUN_OCCLUSION,
-    FORWARD_VIEW_LIGHT, FORWARD_VOLUME, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
-    GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
+    ForwardDirectional, ForwardFroxels, ForwardLight, ForwardProbeGrid, ForwardShadowFilter,
+    ForwardSunOcclusion, ForwardViewLight, ForwardVolume, GraphTexture, GraphTextureDesc,
+    InsertionPoint, MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext, Projection,
+    QualityTier, RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse,
+    ShadingModelTable, TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, ViewUniforms,
+    FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES, FORWARD_LIGHTING_VOLUME, FORWARD_PROBES,
+    FORWARD_SUN_OCCLUSION, FORWARD_VIEW_LIGHT, FORWARD_VOLUME, GBUFFER_ALBEDO, GBUFFER_DEPTH,
+    GBUFFER_EMISSIVE, GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
@@ -1403,20 +1402,21 @@ impl LightingFeature {
 
     /// Group 3 of the resolve for `models`, and the resolve on it: the shadow maps, the LTC
     /// table, then each model resource (CHAR-02).
-    /// This frame's reflection captures for a view whose camera is at `eye` and whose frustum
-    /// is `planes` (relative to `eye`) (LGT-17; by screen coverage, LGT-26): picks them, makes them resident (uploading the ones that are not) and returns the view's block
-    /// and the capture array, or `None` while captures are off, being baked over, or none is
-    /// placed.
+    /// This frame's reflection captures for `view` (LGT-17): picks those in its frustum that
+    /// cover most of it (LGT-26), makes them resident (uploading the ones that are not) and
+    /// returns the view's block and the capture array, or `None` while captures are off, being
+    /// baked over, or none is placed.
     fn view_captures(
         &mut self,
         device: &Device,
-        view: ViewId,
-        eye: WorldPos,
-        planes: &[[f32; 4]; 6],
+        render_view: &View,
         origin: WorldPos,
         settings: &LightingSettings,
         frame: u64,
     ) -> Result<Option<(CaptureBlock, Texture)>, RenderError> {
+        let (view, eye) = (render_view.id, render_view.position);
+        // The view's frustum, relative to its eye.
+        let planes = render_view.view_proj(eye).frustum_planes();
         let placed = {
             let mut s = self.shared.lock();
             if !settings.reflection_captures || s.baking || s.reflection_captures.is_empty() {
@@ -1428,7 +1428,7 @@ impl LightingFeature {
         let picked = select_view_captures(
             &placed,
             eye,
-            Some(planes),
+            Some(&planes),
             settings.captures_per_view as usize,
         );
         let Some(first) = picked.first().map(|id| &placed[id].capture) else {
@@ -1627,7 +1627,14 @@ impl RenderFeature for LightingFeature {
             device,
             "lighting.clusters",
             // The view's capture block last (LGT-26).
-            &[(c, uniform), (c, read), (c, rw), (c, rw), (c, rw), (c, uniform)],
+            &[
+                (c, uniform),
+                (c, read),
+                (c, rw),
+                (c, rw),
+                (c, rw),
+                (c, uniform),
+            ],
         )?;
         let tex2_layout = layout(device, "lighting.tex2", &[(f, tex); 2])?;
         let tex4_layout = layout(device, "lighting.tex4", &[(f, tex); 4])?;
@@ -2326,17 +2333,7 @@ impl LightingFeature {
         };
         let sky_cube = sky_cubemap.map_or(gpu.cube_fallback, |c| c.texture);
         // Reflection captures (LGT-17).
-        // The view's frustum, relative to its eye, for the captures it may see (LGT-26).
-        let planes = view.view_proj(view.position).frustum_planes();
-        let view_captures = self.view_captures(
-            device,
-            view.id,
-            view.position,
-            &planes,
-            origin,
-            &settings,
-            ctx.frame,
-        )?;
+        let view_captures = self.view_captures(device, view, origin, &settings, ctx.frame)?;
         let gi_screen = settings.gi_method == GiMethod::Screen;
         let ao_on = settings.ao == AoMethod::Gtao;
         let ssr_on = settings.reflections == ReflectionMethod::Ssr;

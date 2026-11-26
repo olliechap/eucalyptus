@@ -875,7 +875,10 @@ fn many_rooms_read_their_own_captures() {
     let pixels = floor_pixels(&setup, &shot.depth, SIZE);
     // The room that alone holds `p`, deep in its box.
     let only = |p: Vec3| {
-        let mut holding = rooms.iter().enumerate().filter(|(_, c)| c.weight(at(p)) > 0.0);
+        let mut holding = rooms
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.weight(at(p)) > 0.0);
         match (holding.next(), holding.next()) {
             (Some((i, c)), None) if c.weight(at(p)) >= 1.0 => Some(i),
             _ => None,
@@ -950,7 +953,7 @@ fn capture_masks_match_the_cpu_oracle() {
     const SIZE: u32 = 256;
     let (setup, rooms) = rooms_scene();
     let on = with(probes_only(), &[(CAPTURES_PER_VIEW, SettingValue::Int(32))]);
-    let Some((shot, read, rig)) = shoot_rooms(&setup, &rooms, on.clone(), SIZE) else {
+    let Some((shot, read, rig)) = shoot_rooms(&setup, &rooms, on, SIZE) else {
         return;
     };
     let (grid, masks) = rig

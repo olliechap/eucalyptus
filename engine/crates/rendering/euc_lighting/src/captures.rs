@@ -852,7 +852,8 @@ pub fn capture_in_frustum(bounds: &CaptureBox, planes: &[[f32; 4]; 6], origin: W
     let h = bounds.half_extents;
     planes.iter().all(|p| {
         let n = Vec3::new(p[0], p[1], p[2]);
-        let reach = h.x * n.dot(axes[0]).abs() + h.y * n.dot(axes[1]).abs() + h.z * n.dot(axes[2]).abs();
+        let reach =
+            h.x * n.dot(axes[0]).abs() + h.y * n.dot(axes[1]).abs() + h.z * n.dot(axes[2]).abs();
         n.dot(c) + p[3] >= -reach
     })
 }
@@ -1317,7 +1318,11 @@ mod tests {
         let view = View::perspective(ViewId(0), eye, 1.0, 64, 64)
             .looking_at(eye.offset(Vec3::new(0.0, 0.0, -1.0)));
         let planes = view.view_proj(eye).frustum_planes();
-        assert!(!capture_in_frustum(&all[&CaptureId(3)].capture.desc.bounds, &planes, eye));
+        assert!(!capture_in_frustum(
+            &all[&CaptureId(3)].capture.desc.bounds,
+            &planes,
+            eye
+        ));
         // In the frustum, the hall and the cupboard, blended smallest first.
         assert_eq!(
             select_view_captures(&all, eye, Some(&planes), 2),

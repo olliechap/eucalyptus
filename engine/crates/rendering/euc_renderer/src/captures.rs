@@ -453,14 +453,29 @@ mod tests {
         let (scale, viewport) = ([1.0, 1.0], [64.0, 48.0]);
         // Straight ahead at 1 m: the middle of the screen, (32, 24) px, tile (2, 1).
         let k = ((1.0f32 / 0.1).ln() * l.slice_scale).floor() as u32;
-        assert_eq!(l.froxel(Vec3::new(0.0, 0.0, -1.0), scale, viewport), (k * 3 + 1) * 4 + 2);
+        assert_eq!(
+            l.froxel(Vec3::new(0.0, 0.0, -1.0), scale, viewport),
+            (k * 3 + 1) * 4 + 2
+        );
         // The top-left corner at 2 m, and past the screen: clamped onto the grid.
         let k2 = ((2.0f32 / 0.1).ln() * l.slice_scale).floor() as u32;
-        assert_eq!(l.froxel(Vec3::new(-1.99, 1.99, -2.0), scale, viewport), k2 * 12);
-        assert_eq!(l.froxel(Vec3::new(9.0, -9.0, -2.0), scale, viewport), (k2 * 3 + 2) * 4 + 3);
+        assert_eq!(
+            l.froxel(Vec3::new(-1.99, 1.99, -2.0), scale, viewport),
+            k2 * 12
+        );
+        assert_eq!(
+            l.froxel(Vec3::new(9.0, -9.0, -2.0), scale, viewport),
+            (k2 * 3 + 2) * 4 + 3
+        );
         // Behind the near plane and far past the last slice.
-        assert_eq!(l.froxel(Vec3::new(0.0, 0.0, -0.01), scale, viewport) / 12, 0);
-        assert_eq!(l.froxel(Vec3::new(0.0, 0.0, -1.0e6), scale, viewport) / 12, 7);
+        assert_eq!(
+            l.froxel(Vec3::new(0.0, 0.0, -0.01), scale, viewport) / 12,
+            0
+        );
+        assert_eq!(
+            l.froxel(Vec3::new(0.0, 0.0, -1.0e6), scale, viewport) / 12,
+            7
+        );
     }
 
     #[test]

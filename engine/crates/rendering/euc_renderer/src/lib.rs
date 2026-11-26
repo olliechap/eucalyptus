@@ -53,8 +53,7 @@ pub use canvas::{
 };
 pub use captures::{
     capture_roughness, CaptureBlock, CaptureLists, GpuCapture, CAPTURE_FLAG_FROXEL_LISTS,
-    CAPTURE_FLAG_ROUGHNESS_CORRECTION,
-    FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES, MAX_VIEW_CAPTURES,
+    CAPTURE_FLAG_ROUGHNESS_CORRECTION, FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES, MAX_VIEW_CAPTURES,
 };
 pub use deferred::{
     any_winding, bin_cull, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_is_two_sided,

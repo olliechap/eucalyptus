@@ -140,11 +140,24 @@ impl ClusterView {
     /// ends, so a point a shader finds in the froxel (through a jittered projection, or a
     /// rounded slice) is inside the box. `capture_froxel_box` in `build_clusters`, term for
     /// term.
-    pub fn capture_froxel_box(&self, config: &ClusterConfig, x: u32, y: u32, z: u32) -> (Vec3, Vec3) {
+    pub fn capture_froxel_box(
+        &self,
+        config: &ClusterConfig,
+        x: u32,
+        y: u32,
+        z: u32,
+    ) -> (Vec3, Vec3) {
         self.padded_box(config, x, y, z, true)
     }
 
-    fn padded_box(&self, config: &ClusterConfig, x: u32, y: u32, z: u32, pad: bool) -> (Vec3, Vec3) {
+    fn padded_box(
+        &self,
+        config: &ClusterConfig,
+        x: u32,
+        y: u32,
+        z: u32,
+        pad: bool,
+    ) -> (Vec3, Vec3) {
         let tile = config.tile_px.max(1) as f32;
         let (w, h) = (self.width as f32, self.height as f32);
         let mut x0 = (x as f32 * tile).min(w) / w * 2.0 - 1.0;
@@ -156,7 +169,10 @@ impl ClusterView {
             let (px, py) = (CAPTURE_PAD_PX * 2.0 / w, CAPTURE_PAD_PX * 2.0 / h);
             (x0, x1, y0, y1) = (x0 - px, x1 + px, y0 - py, y1 + py);
             let span = (df - dn).min(dn.max(1.0));
-            (dn, df) = ((dn - span * CAPTURE_PAD_DEPTH).max(0.0), df + span * CAPTURE_PAD_DEPTH);
+            (dn, df) = (
+                (dn - span * CAPTURE_PAD_DEPTH).max(0.0),
+                df + span * CAPTURE_PAD_DEPTH,
+            );
         }
         let mut lo = Vec3::new(f32::MAX, f32::MAX, -df);
         let mut hi = Vec3::new(f32::MIN, f32::MIN, -dn);
@@ -641,7 +657,11 @@ mod tests {
         let (grid, masks) = assign_captures(&cv, &config, &[cube]);
         let marked = masks.iter().filter(|m| **m != 0).count();
         // It covers about 3 × 3 tiles in the middle and two or three slices.
-        assert!(marked > 0 && marked <= 4 * 4 * 3, "{marked} of {}", grid.len());
+        assert!(
+            marked > 0 && marked <= 4 * 4 * 3,
+            "{marked} of {}",
+            grid.len()
+        );
         let lists = cv.capture_lists(&config, 0);
         let near_slice = lists.froxel(Vec3::new(0.0, 0.0, -2.0), cv.scale, [64.0, 48.0]);
         assert_eq!(masks[near_slice as usize], 0);
@@ -651,11 +671,29 @@ mod tests {
         let (lo, hi) = (Vec3::ZERO, Vec3::ONE);
         let r = euc_math::Quat::from_axis_angle(Vec3::Y, std::f32::consts::FRAC_PI_4);
         let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| r.rotate(a));
-        assert!(!obb_touches_box(Vec3::new(3.0, 0.5, 0.5), axes, Vec3::new(0.5, 0.5, 0.5), lo, hi));
-        assert!(obb_touches_box(Vec3::new(1.6, 0.5, 0.5), axes, Vec3::new(0.5, 0.5, 0.5), lo, hi));
+        assert!(!obb_touches_box(
+            Vec3::new(3.0, 0.5, 0.5),
+            axes,
+            Vec3::new(0.5, 0.5, 0.5),
+            lo,
+            hi
+        ));
+        assert!(obb_touches_box(
+            Vec3::new(1.6, 0.5, 0.5),
+            axes,
+            Vec3::new(0.5, 0.5, 0.5),
+            lo,
+            hi
+        ));
         // Diagonal: apart along the rotated box's axis only.
         let c = Vec3::new(1.0, 0.5, 1.0) + (Vec3::new(1.0, 0.0, 1.0).normalize_or_zero() * 0.75);
-        assert!(!obb_touches_box(c, axes, Vec3::new(0.05, 0.5, 0.05), lo, hi));
+        assert!(!obb_touches_box(
+            c,
+            axes,
+            Vec3::new(0.05, 0.5, 0.05),
+            lo,
+            hi
+        ));
     }
 
     #[test]
