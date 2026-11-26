@@ -94,7 +94,7 @@ fn a_first_write_adds_every_spline_under_new_ids() {
 fn a_rewrite_replaces_only_what_it_wrote_and_keeps_hand_edits() {
     let hand = road(1, -60.0, 30.0);
     let first = writer(&[("a", road(0, 0.0, 50.0)), ("b", road(0, 20.0, 50.0))])
-        .write(&[hand.clone()], None)
+        .write(std::slice::from_ref(&hand), None)
         .expect("writes");
     assert_eq!(ids(&first.splines), vec![1, 2, 3]);
 

@@ -1936,6 +1936,7 @@ dependencies = [
  "euc_kernel",
  "euc_math",
  "euc_procgen",
+ "euc_procgen_nodes_offline",
  "euc_terrain",
  "euc_terrain_cook",
  "euc_world",
