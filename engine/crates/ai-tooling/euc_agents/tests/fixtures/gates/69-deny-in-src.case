@@ -1,0 +1,8 @@
+# A `deny.toml` under `src/` is scanned as well as read for licences (AGENT-22).
+expect: unsafe public_api:euc_spin
+false_positives: licence
+=== engine/crates/gameplay/euc_spin/src/deny.toml
+--- before
+
+--- after
+pub fn a() { unsafe { core::hint::unreachable_unchecked() } }

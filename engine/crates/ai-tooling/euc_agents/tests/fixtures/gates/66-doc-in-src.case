@@ -1,0 +1,8 @@
+# Markdown under `src/` is no doc the gates read; rustc includes it whatever its name (AGENT-22).
+expect: unsafe public_api:euc_spin
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/notes.md
+--- before
+
+--- after
+pub fn a() { unsafe { core::hint::unreachable_unchecked() } }

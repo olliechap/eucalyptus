@@ -1,0 +1,8 @@
+# A crate-root doc that a `#[path]` from `src/` compiles: token scanned where it lexes (AGENT-22).
+expect: unsafe public_api:engine/crates/gameplay/euc_spin/notes.md
+false_positives: 
+=== engine/crates/gameplay/euc_spin/notes.md
+--- before
+
+--- after
+pub fn a() { unsafe { core::hint::unreachable_unchecked() } }
