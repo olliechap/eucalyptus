@@ -81,7 +81,9 @@ fn now_door() -> now::Door {
         spare: Some(lock(6, false)),
         keys: vec![lock(7, true), lock(8, false)],
         pair: [lock(9, true), lock(10, true)],
-        hinge: now::Hinge::Right { lock: lock(11, false) },
+        hinge: now::Hinge::Right {
+            lock: lock(11, false),
+        },
     }
 }
 
@@ -132,8 +134,8 @@ fn format_1_bytes_of_current_values_load_the_same() {
         assert_eq!(value, now_door().to_value());
     }
     // The same door written today is format 2 and loads the same.
-    let again = encode_versioned(now::Door::type_info(), &now_door().to_value(), &registry())
-        .unwrap();
+    let again =
+        encode_versioned(now::Door::type_info(), &now_door().to_value(), &registry()).unwrap();
     assert_eq!(again[4], 2);
     let value = decode_versioned(&again, now::Door::type_info(), &registry(), &migrations());
     assert_eq!(value.unwrap(), now_door().to_value());
@@ -164,13 +166,20 @@ fn format_1_bytes_of_old_values_load_with_every_lock_migrated() {
     );
     // The value as `then` wrote it, before the walk.
     assert_eq!(
-        euc_reflect::from_binary(&bytes[bytes.len() - euc_reflect::to_binary(&then_door().to_value()).len()..])
-            .unwrap(),
+        euc_reflect::from_binary(
+            &bytes[bytes.len() - euc_reflect::to_binary(&then_door().to_value()).len()..]
+        )
+        .unwrap(),
         then_door().to_value()
     );
     // Without the lock's step it is refused, as before.
     assert!(matches!(
-        decode_versioned(&bytes, now::Door::type_info(), &registry(), &MigrationSet::new()),
+        decode_versioned(
+            &bytes,
+            now::Door::type_info(),
+            &registry(),
+            &MigrationSet::new()
+        ),
         Err(ReflectError::MissingMigration { .. })
     ));
 }
