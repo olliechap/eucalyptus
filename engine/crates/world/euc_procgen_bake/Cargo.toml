@@ -1,0 +1,36 @@
+[package]
+name = "euc_procgen_bake"
+description = "The procedural generation bake: graph outputs written as files with provenance, and hand overrides that survive a re-bake. Tools and the cook farm link it, a game never does."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "tool"
+ships = false
+
+[dependencies]
+# Provenance entries for baked files (Origin::Procedural); L1.
+euc_asset_db = { workspace = true }
+blake3 = { workspace = true }
+# The bake is a Strict cook step (APIPE-09); L0.
+euc_ddc = { workspace = true }
+# The job system a bake evaluates on; L0.
+euc_kernel = { workspace = true }
+euc_procgen = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Bakes give the same bytes on every machine, so the determinism lints apply here as they do
+# in a shared crate.
+disallowed_methods = "deny"
+disallowed_types = "deny"

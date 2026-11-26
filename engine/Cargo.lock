@@ -1923,6 +1923,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_procgen_bake"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "euc_asset_db",
+ "euc_ddc",
+ "euc_kernel",
+ "euc_procgen",
+ "ron",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_procgen_nodes_offline"
 version = "0.1.0"
 dependencies = [
