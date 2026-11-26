@@ -216,6 +216,8 @@ impl WorldFeatures {
         // Skinned characters draw into the G-buffer after the deferred feature clears it.
         let character_feature = CharacterFeature::new();
         let characters = character_feature.characters();
+        // Characters cast into lighting's own shadow maps (CHAR-21).
+        let character_casters = character_feature.casters();
         renderer
             .add_feature(Box::new(character_feature))
             .map_err(err)?;
@@ -244,7 +246,7 @@ impl WorldFeatures {
         renderer
             .add_feature(Box::new(MaterialFeature::new(runtime.clone())))
             .map_err(err)?;
-        let lighting_feature = LightingFeature::new();
+        let lighting_feature = LightingFeature::new().with_casters(character_casters);
         let lighting = lighting_feature.handle();
         // The analytic sky and height fog go on the lit image, so they come after lighting.
         let environment_feature = EnvironmentFeature::new().with_lighting(lighting.clone());
