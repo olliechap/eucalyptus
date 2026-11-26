@@ -709,3 +709,24 @@ fn two_sided_default_materials_draw_their_back_faces() {
     assert!(counters.contains(&("draws.two_sided", 1)), "{counters:?}");
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
+
+/// What `upload_parts` takes, `release_geometry` gives back: the rollback a failed scene load
+/// (`euc_client::Client::spawn_scene`) uses for the geometry it added.
+#[test]
+fn released_parts_give_their_pool_space_back() {
+    let Some(mut r) = renderer() else { return };
+    let device = r.device().clone();
+    let mut cube = MeshData::cube(0.5);
+    let half = (cube.indices.len() / 2) as u32;
+    cube.submeshes = vec![0..half, half..cube.indices.len() as u32];
+    let meshes = r.scene_mut().meshes_mut();
+    let before = meshes.usage();
+    let parts = meshes.upload_parts(&device, &cube).unwrap();
+    assert_eq!(parts.len(), 2);
+    assert!(meshes.usage()[0].0 > before[0].0 && meshes.usage()[2].0 > before[2].0);
+    for &part in &parts {
+        meshes.release_geometry(part);
+        assert!(meshes.geometry(part).is_none());
+    }
+    assert_eq!(meshes.usage(), before);
+}

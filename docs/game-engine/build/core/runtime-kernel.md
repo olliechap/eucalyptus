@@ -1218,8 +1218,9 @@ no new geometry), `overrides_replace_a_material_by_name_and_the_scene_moves_as_o
 by material name draws green; `set_transform` turns the whole scene),
 `scenes_that_share_material_names_load_side_by_side` (two files whose materials share names
 each draw their own colours), `a_failed_load_leaves_nothing_behind_and_can_be_retried` (a load
-that fails on its second material leaves no material or geometry behind, a retry fails the same
-way, and the fixed file loads) and `a_missing_scene_is_an_error_naming_it`; and the unit test of
+that fails on its second material takes the first back out, so a retry fails the same way, and
+the fixed file loads; `euc_renderer`'s `released_parts_give_their_pool_space_back` covers the
+geometry release the rollback uses) and `a_missing_scene_is_an_error_naming_it`; and the unit test of
 the node placement.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client).
@@ -1228,8 +1229,8 @@ the node placement.
 Result<SceneInstance, String>` imports the scene through `Content::scene`, uploads each static
 mesh's parts (`upload_parts`), its textures with mips (normal maps as normal maps, alpha-cut base
 colours keeping their coverage, MAT-22) under `{path}/texture{i}`, and its materials as standard
-PBR instances named `{path}/{name}` (`{path}/material{i}` for an unnamed one or a name the
-file repeats), so scenes sharing material names load side by side (`pbr_from_ir`, also public,
+PBR instances named `{path}/{name}` (`{path}#{i}` for an unnamed one or a name the file
+repeats, which cannot meet a named one), so scenes sharing material names load side by side (`pbr_from_ir`, also public,
 as is `mesh_data_from_ir`), then spawns every mesh
 node at its world transform under `SceneOptions`' position, rotation and scale. `overrides` swap
 a scene material by name; `cast_shadows` sets the shadow flag. The upload happens once per path
