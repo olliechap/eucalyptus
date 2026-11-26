@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod loc_ids;
 mod modules;
 pub mod new_game;
 pub mod settings;

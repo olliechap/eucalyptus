@@ -36,11 +36,13 @@
 
 **Done (the versioned walk reaches containers and enum payloads, REFL-14, review).** `TypeInfo` names a list's or an option's element type (`TypeInfo::element`, `with_element`, `element_type`): `Vec<T>`, `[T; N]` and `Option<T>` each describe themselves per `T`. Both versioned walks follow every field of a struct, tuple struct or enum variant and the elements of lists and options to any depth; structs, tuple structs and enums are listed and migrated wherever they sit, and an enum's payload is walked against the variant the value holds. The header is format 2: each listed type also records how many values of it the body holds. On load, the values of a type listed below the build's version that the file held are counted, and a shortfall fails the load unless a step that ran names the type in `drops`, so drops are judged per value; a type with no values needs no drop. A step names the fields it wrote whole with `Migration::writes_fields` (field, then the versions of the types inside it), which covers a value replaced in place under an existing name; in a format 2 file a value no step names, of a type the file does not list and above version 1, fails the load. Format 1 files, everything written before, still load under REFL-05's rules, now with their container and variant values migrated too. `TypeRegistry::register_nested::<T>()` registers `T` and every struct, tuple struct and enum reachable from it. `MigrationSet::check` also reports `writes` naming unregistered types or versions a type has not reached. Maps are not walked: no `Reflect` impl for a map exists yet.
 
+**Done (`LocKey` hashes and the collision check, REFL-06, review).** `LocKey::from_id` is a written contract: 64-bit FNV-1a over the id's UTF-8 bytes as given, offset basis `0xcbf29ce484222325` (`LocKey::OFFSET_BASIS`), prime `0x100000001b3` (`LocKey::PRIME`), no seed, the same on every target and in `const` items; goldens pin the FNV reference vectors, the engine's own ids, a key's stored form and a real colliding pair (`c.8d3411ac41b40c8c` and `c.521763bcf76ced5a`). The hash is the one saves already held, so no bytes changed. `LocKey::check_id` is the id grammar (`a-z0-9_-` segments joined by `.`, at most 128 bytes); `LocKeySet` holds ids by key and returns a `LocKeyCollision` naming both ids and where each was seen. `settings::setting_name_id`, `setting_help_id`, `setting_option_id` and `Setting::loc_ids` build the settings menu's ids for the menu and the check alike. `euc_knowledge::loc_ids` scans Rust sources (literals passed to `LocKey::from_id` and `TextSource::key`), string tables under `strings/` folders and the settings catalogue; `xtask loc-keys` runs it (and lists ids with `--list`, or adds a game's folders with `--rust` and `--strings`), and `check-deps`, which `ci` runs, fails on a collision or a bad id. Ids reached only through variables are checked once a string table names them; a `LocKey` is still a number, not its id, in text formats.
+
 **Done (bounded binary reads, REFL-13, done).** `from_binary` caps what a list or struct reserves before it reads its items at 1,024, so the reservations of all open levels stay a small multiple of the input, however many items a damaged input declares.
 
 **Done (duplicate reflected names, REFL-12, review).** The derive refuses two fields, or two variants, that reflect under the same name, so a rename can no longer make one shadow another in `to_value` and `from_value`.
 
-**Still to do.** Map `TypeInfo` names neither key nor value type (there is no map impl yet). The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `LocKey`'s `const` hash and collision check, `#[script_api]` and function reflection, and the rest of this spec.
+**Still to do.** Map `TypeInfo` names neither key nor value type (there is no map impl yet). The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `#[script_api]` and function reflection, and the rest of this spec.
 
 
 ## Purpose and scope
@@ -110,7 +112,7 @@ for math, their cvars written in this crate. Memory's cvars are mirrored by
 14. **Registry dump**: `registry.json` emitted by `xtask schema` and served to agents. One file per crate plus a merged file.
 15. **Opaque handles**: `Entity`, `AssetId`, `AssetRef<T>` reflect as strings or `u128` newtypes with an `x-euc-hint` of `entity` or `asset`, not as the pointed-to object.
 16. **Agent commands**: list types, export one schema, diff two values, validate a patch. Listed in Agent surface.
-17. **`LocKey`**: `LocKey(u64)` with `const fn from_id(&'static str)`, a 64-bit FNV-1a hash of the namespaced string id (`"hud.ammo.count"`). Reflects as the id string in text formats. `xtask schema` lists every key seen, and the build fails on a collision. [ui-runtime](../gameplay/ui-runtime.md) re-exports it and owns tables and lookup.
+17. **`LocKey`**: `LocKey(u64)` with `const fn from_id(&str)`, a 64-bit FNV-1a hash of the namespaced string id (`"hud.ammo.count"`); the contract (offset basis, prime, input bytes, no seed) is in `euc_reflect/src/loc.rs`. Reflects as the id string in text formats. `xtask loc-keys` lists every key seen, and the build fails on a collision. [ui-runtime](../gameplay/ui-runtime.md) re-exports it and owns tables and lookup.
 18. **`#[script_api]` and function reflection**: the attribute (in `euc_reflect_macros`) marks types, functions, resources and events with `stability` and `since`, stored as `Attr`s. Free functions get an `FnInfo` (name, parameter and return `TypeInfo`s, attrs) registered like types. [scripting](../gameplay/scripting.md)'s bindgen reads both; this crate does not generate bindings.
 
 ## How it works
@@ -357,7 +359,7 @@ impl MerfBinary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LocKey(pub u64);
 impl LocKey {
-    pub const fn from_id(id: &'static str) -> LocKey;   // FNV-1a 64; build step checks collisions
+    pub const fn from_id(id: &str) -> LocKey;           // FNV-1a 64; build step checks collisions
 }
 
 // ---------- Functions (for #[script_api]) ----------
@@ -580,7 +582,7 @@ v2 (P4) adds the in-house text codecs, patch inverse used by the editor undo sta
 8. **`Patch`**. Gate: property test.
 9. **Math `Reflect` impls**. Context: math doc's text forms and layouts. Gate: size asserts and RON golden for `WorldPos`.
 10. **Hot-reload re-seal** (with scripting, P2+). Gate: reload a dylib that adds a defaulted field.
-11. **`LocKey`**: newtype, `const` hash, collision check in `xtask schema`. Gate: known-id hash golden; a duplicate id fails the build.
+11. **`LocKey`**: newtype, `const` hash, collision check in `xtask loc-keys` (run by `check-deps`). Gate: known-id hash golden; a duplicate id fails the build.
 12. **`#[script_api]` and `FnInfo`** (P2, with scripting bindgen). Gate: a test crate's annotated function appears in `functions()` with its attrs.
 
 ### Context to give agents
