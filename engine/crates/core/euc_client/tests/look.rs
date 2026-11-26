@@ -83,6 +83,36 @@ fn settle(client: &mut Client, camera: &Camera, frames: usize) -> Vec<u8> {
     rgba
 }
 
+/// Compares a settled image with `tests/goldens/{name}.png` by FLIP on a software driver;
+/// `EUC_LOOK_BLESS=1` rewrites the golden after a deliberate change to the look.
+fn against_golden(client: &Client, name: &str, rgba: &[u8]) {
+    use euc_verify::image::{flip, Image, DEFAULT_PPD};
+    if !client.renderer.device().info().is_software() {
+        eprintln!("{name}: not a software driver, golden skipped");
+        return;
+    }
+    let image = Image::new(W, H, rgba.to_vec()).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/goldens")
+        .join(format!("{name}.png"));
+    if std::env::var_os("EUC_LOOK_BLESS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image.save_png(&path).unwrap();
+        eprintln!("{name}: wrote {}", path.display());
+        return;
+    }
+    let golden = Image::load_png(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}; bless it with EUC_LOOK_BLESS=1", path.display()));
+    let result = flip(&golden, &image, DEFAULT_PPD, &[]).expect("flip");
+    assert!(
+        result.mean <= 0.01,
+        "{name}: FLIP mean {} against the golden (p99 {}, max {})",
+        result.mean,
+        result.p99,
+        result.max
+    );
+}
+
 fn pixel(rgba: &[u8], x: u32, y: u32) -> [f32; 3] {
     let i = ((y * W + x) * 4) as usize;
     [rgba[i], rgba[i + 1], rgba[i + 2]].map(f32::from)
@@ -184,6 +214,7 @@ fn masked_cards_cut_holes_in_themselves_and_their_shadows() {
         card > total / 4 && hole > total / 4,
         "card {card}, hole {hole} of {total}: a checkerboard is about half and half"
     );
+    against_golden(&client, "masked_card", &rgba);
     let hole_luma = hole_luma / hole as f32;
     // Open ground in the corners, well outside the card and its shadow.
     let open = [(4, 4), (W - 5, 4), (4, H - 5), (W - 5, H - 5)]

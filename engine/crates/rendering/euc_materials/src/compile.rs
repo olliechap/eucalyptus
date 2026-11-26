@@ -2262,8 +2262,9 @@ mod tests {
     /// per-instance data is read through accessors that decode compact records in place, so
     /// cooked PSO payloads are cooked again. POST-18 changed it again, and every module's: the
     /// view block (`VIEW_WGSL`) gained the allocation and last frame's render size, and the
-    /// render-rectangle helpers.
-    const STANDARD_OPAQUE_HASH: &str = "ContentHash(17464896303935854771)";
+    /// render-rectangle helpers. REND-35 changed it again, and every static mesh module's: the
+    /// vertex gained an RGBA colour (location 5) carried to the pixel stage.
+    const STANDARD_OPAQUE_HASH: &str = "ContentHash(11155015131173919928)";
 
     fn options(variant: ShaderVariant) -> CompileOptions {
         CompileOptions {
