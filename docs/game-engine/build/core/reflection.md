@@ -359,12 +359,135 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-02 | todo |
+| P4 | M | REFL-02 | doing |
 
-**Scope.** `LocKey` as a `const`-hashed newtype, a collision check over every key in the workspace in
-`xtask`, golden hashes for known ids.
+**Goal.** A localisation id names one string for the life of a game, on every platform and in
+every build, and two ids that hash to one `LocKey` stop the build with both ids named. Today
+`LocKey::from_id` is FNV-1a 64 over the id's bytes with no written contract, and the only
+collision check is `StringTable::insert`, which runs when a game loads one locale's table: two
+ids that collide where one is only named in code, or in two tables, are never seen, and a
+lookup then shows the other id's text instead of the missing-key marker. This package writes
+the hash down as a contract (algorithm, seed, width, input bytes), pins it with goldens,
+gives the id a grammar, and adds a check over every id the engine's sources, string tables and
+settings catalogue name that runs in `xtask ci` and that a game's own tooling can call over its
+tables.
 
-**Spec.** Task slicing step 11.
+**Read first.** Module spec [reflection.md](../../modules/core/reflection.md): What to build
+item 17 (`LocKey`), the `LocKey` sketch under Interfaces, Interface requests (`LocKey`), Task
+slicing step 11. [ui-runtime.md](../../modules/gameplay/ui-runtime.md): Localisation, item 17,
+and String tables under Data formats (source `strings/<feature>.ron`, cooked `.mloc` sorted by
+key). `euc_reflect/src/loc.rs`; `euc_ui_core/src/loc.rs` (`StringTable::from_ron`, `insert`);
+`euc_settings/src/menu.rs` (`Page::title`, `row_keys`, `source_strings`, the option keys);
+`euc_knowledge` (settings catalogue loading); `xtask/src/main.rs` (`check_deps`).
+
+**Change.** `euc_reflect`: `src/loc.rs` (the contract in docs, constants, `Display`, the id
+grammar, `LocKeySet` and `LocKeyCollision`), `src/settings.rs` (the three settings-row id
+builders), exports in `src/lib.rs`, `tests/loc_key_goldens.rs`. `euc_settings`: `src/menu.rs`
+builds its ids with the shared builders, and page titles from literal ids. `euc_knowledge`: new
+`src/loc_ids.rs` (the scan) and its export. `xtask`: a `loc-keys` command and a "loc key check"
+in `check-deps`, which `ci` already runs. No saved or cooked byte changes: the hash is the one
+already in use, so no version bump or migration.
+
+**The contract.** `LocKey::from_id(id)` is 64-bit FNV-1a over the UTF-8 bytes of `id`, as
+given: offset basis (the seed) `0xcbf29ce484222325`, prime `0x100000001b3`, wrapping
+multiplication, no length prefix, no terminator, no case folding or Unicode normalisation, no
+per-build or per-process seed. The result is the same on every target, endianness and build
+profile, and in `const` items. A `LocKey` is stored as that `u64` (little-endian in the binary
+codec, a number in RON and JSON), which is what saves already hold. Changing any part of this
+changes every saved and cooked key, so it would take a key-format version and a migration, and
+is a Person check. A collision is fixed by renaming one of the two ids, never by changing the
+hash.
+
+**The id grammar.** One or more segments joined by `.`; a segment is one or more of `a-z`,
+`0-9`, `_` and `-`; at most 128 bytes. `LocKey::check_id` says which rule an id breaks. The
+hash does not depend on it (any string hashes), so a game's table that breaks it still loads;
+the scan reports such ids as problems so the engine's own stay clean.
+
+**API.**
+
+```rust
+// euc_reflect
+impl LocKey {
+    pub const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    pub const PRIME: u64 = 0x0000_0100_0000_01b3;
+    pub const MAX_ID_LEN: usize = 128;
+    pub const fn from_id(id: &str) -> LocKey;              // unchanged
+    pub fn check_id(id: &str) -> Result<(), LocIdError>;
+}
+impl fmt::Display for LocKey { /* loc:0123456789abcdef */ }
+pub enum LocIdError { Empty, TooLong(usize), EmptySegment, BadChar(char) }
+
+/// Every id seen, by key; one key with two different ids is a collision.
+#[derive(Clone, Debug, Default)]
+pub struct LocKeySet { /* BTreeMap<LocKey, (String, String)>: id and where it was first seen */ }
+impl LocKeySet {
+    pub fn new() -> Self;
+    pub fn insert(&mut self, id: &str, origin: &str) -> Result<LocKey, LocKeyCollision>;
+    pub fn id_of(&self, key: LocKey) -> Option<&str>;
+    pub fn iter(&self) -> impl Iterator<Item = (LocKey, &str, &str)>;   // key order
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+}
+pub struct LocKeyCollision { pub key: LocKey, pub first: (String, String), pub second: (String, String) }
+// Display: `loc key collision: "a" (origin) and "b" (origin) both hash to loc:...`
+
+pub mod settings {
+    pub fn setting_name_id(key: &str) -> String;           // setting.<key>.name
+    pub fn setting_help_id(key: &str) -> String;           // setting.<key>.help
+    pub fn setting_option_id(key: &str, value: &str) -> String;  // setting.<key>.<value>
+}
+
+// euc_knowledge::loc_ids
+pub struct LocIdScan { pub keys: LocKeySet, pub collisions: Vec<LocKeyCollision>,
+    pub bad_ids: Vec<(String, String, LocIdError)>, pub dynamic_sites: Vec<String>,
+    pub tables: usize, pub sources: usize }
+pub fn scan_rust(set: &mut LocIdScan, root: &Path) -> io::Result<()>;
+pub fn scan_tables(set: &mut LocIdScan, root: &Path) -> io::Result<()>;
+pub fn scan_catalogue(set: &mut LocIdScan, catalogue: &Catalogue);
+pub fn scan_project(engine: &Path) -> io::Result<LocIdScan>;   // the engine's sources
+```
+
+**What the scan reads.** (1) Rust sources under `crates/`: every string literal passed straight
+to `from_id(` or `TextSource::key(`; any other `from_id(` call is counted as a dynamic site and
+listed by `--list`, not hashed. (2) String tables: every `*.ron` file under a `strings/` folder,
+read as a map from id to anything (the current `{"id": "text"}` form and a later richer entry
+both parse); each key is an id. (3) The settings catalogue: for each setting with a player
+row, its name, help and choice option ids, built by the same functions `euc_settings` uses.
+Origins are `path:line` for sources, `path` for tables and `settings:<key>` for the catalogue.
+The same id seen twice is fine; two different ids with one key are a collision, and so is a
+bad id; either fails the check.
+
+**Steps.**
+1. `loc.rs`: the contract as the type's docs, the constants (and `from_id` written with them),
+   `Display`, `check_id`, `LocKeySet` and `LocKeyCollision`; unit tests.
+2. `tests/loc_key_goldens.rs`: the FNV reference vectors, the engine's own ids, a real
+   colliding pair found offline, and `const` evaluation.
+3. `settings.rs`: the three id builders; `euc_settings/src/menu.rs` uses them; `Page::title`
+   from literal ids; a test that `source_strings` and the menu agree.
+4. `euc_knowledge/src/loc_ids.rs`: the three scans and `scan_project`; tests on a temp tree,
+   including a collision and a bad id.
+5. `xtask loc-keys [--list] [--strings <dir>]...`, and the same check in `check-deps`.
+6. Docs: spec Implementation status, the sketch's signature, `progress.md`.
+
+**Tests.** `euc_reflect/src/loc.rs`: `the_hash_is_fnv1a_64_with_the_documented_constants`,
+`ids_follow_the_grammar`, `a_set_reports_both_ids_of_a_collision`,
+`the_same_id_twice_is_not_a_collision`. `euc_reflect/tests/loc_key_goldens.rs`:
+`fnv_reference_vectors`, `engine_ids_keep_their_keys`, `a_known_colliding_pair_is_caught`,
+`keys_are_const`. `euc_knowledge/src/loc_ids.rs`: `the_scan_finds_literal_ids_and_counts_dynamic_ones`,
+`tables_are_read_as_maps_of_ids`, `a_collision_across_a_table_and_code_names_both`,
+`catalogue_ids_match_the_menu_builders`. `euc_settings`: `page_titles_match_source_strings`.
+xtask: the check passes on the engine tree.
+
+**Settings.** None. The check is a build step, not a setting.
+
+**Done when.** `cargo test -p euc_reflect -p euc_knowledge -p euc_settings -p xtask`,
+`cargo run -p xtask -- loc-keys`, `check-deps`, `check-plan`, `check-settings` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** The hash's bytes are unchanged (the goldens in this package match what `main`
+computed before it). The contract in `loc.rs` names algorithm, seed, prime, width and input
+bytes. A collision names both ids and where each came from. No `HashMap` in the scan; output
+in key order.
 
 ### REFL-07 `#[script_api]` and function reflection
 
