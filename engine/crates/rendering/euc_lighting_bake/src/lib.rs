@@ -36,6 +36,7 @@ mod capture;
 mod lightmap;
 mod mesh;
 mod scene;
+mod sdf;
 mod trace;
 mod uv;
 
@@ -62,6 +63,10 @@ pub use lightmap::{
 pub use mesh::{
     lightmap_cooked_mesh, LightmapMeshCook, LightmapMeshStep, LIGHTMAP_MESH_STEP,
     LIGHTMAP_MESH_STEP_VERSION,
+};
+pub use sdf::{
+    bake_mesh_sdf, MeshSdfBaker, MeshSdfCook, MeshSdfSettings, MeshSdfStep,
+    MAX_MESH_SDF_RESOLUTION, MESH_SDF_STEP, MESH_SDF_STEP_VERSION, SIGN_RAYS,
 };
 pub use uv::{
     generate_lightmap_uvs, LightmapMesh, LightmapUvs, UvSettings, MAX_LIGHTMAP_SIZE,
