@@ -95,6 +95,8 @@ The per-asset importer settings are `directions`, `direction_first` (radians, de
 
 **Done (mtl read cap, APIPE-32, review).** One OBJ import reads at most `MAX_OBJ_MTL_BYTES` of `.mtl` files in all, however many spellings name them.
 
+**Done (each mtl read bounded, APIPE-36, review).** The `.mtl` read callback (`MtlRead`) is given the bytes left under the cap and reads at most one more, so a single huge `.mtl` is refused without being read whole: the cook reads a prefix of the file, `load_mesh` uses `Vfs::read_prefix` (and its hashed `extra` stays within the cap), and `Content` sends a path request with a length.
+
 **Done (validate reports problems, APIPE-28, review).** `asset_validate` reports sidecars it could not index, and its read-only test watches the whole project tree.
 
 **Done (usage strictness and pinned keys, APIPE-35, review).** An unknown texture `usage` is refused, cache keys are pinned for a PNG, a scene and a sound, and the 2D top-down template cooks its pixel art exactly.

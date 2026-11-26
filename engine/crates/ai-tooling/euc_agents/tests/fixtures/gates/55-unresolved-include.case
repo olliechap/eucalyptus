@@ -1,0 +1,16 @@
+# A path from `env!` cannot be resolved, so every changed file that is not `.rs` is scanned as Rust.
+expect: public_api:euc_spin unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+const WORDS: &str = include_str!(env!("WORDS"));
+--- after
+const WORDS: &str = include_str!(env!("WORDS"));
+fn helper() {}
+=== engine/crates/gameplay/euc_spin/src/words.txt
+--- before
+pub fn a() {}
+--- after
+pub fn a() {
+    unsafe { core::hint::unreachable_unchecked() }
+}

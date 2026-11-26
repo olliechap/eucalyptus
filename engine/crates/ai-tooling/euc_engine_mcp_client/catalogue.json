@@ -6770,7 +6770,7 @@
               },
               "offset": {
                 "description": "The byte to start at, 0 or more: a 64-bit count, so a resource past 4 GiB pages to its end. Default 0.",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": "integer"
               },
               "uri": {

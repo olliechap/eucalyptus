@@ -150,7 +150,7 @@ Kd 0.8 0.9 1
 d 0.25
 ";
 
-fn read_box(rel: &str) -> Result<Vec<u8>, AssetError> {
+fn read_box(rel: &str, _limit: usize) -> Result<Vec<u8>, AssetError> {
     match rel {
         "props/box.mtl" => Ok(BOX_MTL.as_bytes().to_vec()),
         other => Err(AssetError::Mesh(format!("{other} is not here"))),
@@ -196,7 +196,7 @@ fn obj_with_groups_makes_submeshes() {
 
 #[test]
 fn obj_rejects_out_of_range_index() {
-    let none = &mut |_: &str| Ok(Vec::new());
+    let none = &mut |_: &str, _: usize| Ok(Vec::new());
     for face in ["f 1 2 9", "f 1 2 0", "f 1 2 -9", "f 1/5 2 3", "f 1//2 2 3"] {
         let text = format!("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvn 0 0 1\n{face}\n");
         let e = import_obj("a.obj", text.as_bytes(), none).unwrap_err();
@@ -209,7 +209,7 @@ fn obj_rejects_out_of_range_index() {
     let scene = import_obj(
         "a.obj",
         b"mtllib gone.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl x\nf 1 2 3\n",
-        &mut |_| Err(AssetError::Mesh("missing".into())),
+        &mut |_, _| Err(AssetError::Mesh("missing".into())),
     )
     .unwrap();
     assert_eq!(scene.warnings.len(), 2, "{:?}", scene.warnings);
@@ -341,11 +341,11 @@ fn random_text_never_panics_the_obj_importer() {
             text.push_str(words[(rng.next() as usize) % words.len()]);
             text.push(' ');
         }
-        let _ = import_obj("p/a.obj", text.as_bytes(), &mut |_| Ok(mtl.clone()));
+        let _ = import_obj("p/a.obj", text.as_bytes(), &mut |_, _| Ok(mtl.clone()));
     }
     for _ in 0..CASES / 10 {
         let len = (rng.next() % 512) as usize;
-        let _ = import_obj("a.obj", &rng.bytes(len), &mut |_| Ok(Vec::new()));
+        let _ = import_obj("a.obj", &rng.bytes(len), &mut |_, _| Ok(Vec::new()));
     }
     println!("obj robustness seed {seed:#x}");
 }

@@ -439,6 +439,7 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - Mesh colliders: a scene's `collision` setting (`hull`, `decompose`, `trimesh`) cooks each mesh to a `.mphys` sub-asset through `euc_physics_cook` with the `physics.cook_*` budgets; hull and decompose keyed `PerHost`, `host_math_collider` in the report and manifest, the collider cooker in the build id; `Content::collider` (APIPE-15, done).
 - A cooked clip that would expand past 64 Mi values, or whose header the cook could not write, is refused before it allocates (APIPE-29, review).
 - An OBJ import reads at most 1 GiB of `.mtl` files in all (APIPE-32, review).
+- Each `.mtl` read stops one byte past what is left of that cap, so one huge `.mtl` is never read whole (APIPE-36, review).
 - `asset_validate` reports the database's problems (APIPE-28, review).
 - unknown texture usages are refused; keys pinned; 2D top-down sets `cook.color_images: "exact"` (APIPE-35, review).
 
@@ -464,6 +465,7 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - Read-only `io_*` engine tools (stats, residency, recent misses, mounts, overlay page) and the `IoOverlay` page model (IO-04, done).
 - The `io_*` tools read a headless session's IO service with `session`, and the client's diagnostics overlay has a streaming page (IO-13, review).
 - The `io_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (IO-11, done).
+- A path read with a length reads only that range of a loose file; `Vfs::read_prefix` (APIPE-36, review).
 - `.mpak` v2: blocks compress with zstd through `euc_compress` (libzstd 1.5.7, BSD-3-Clause), stored raw unless that saves a 4 KiB unit, with per-type dictionaries, hashes over the stored bytes, and decoding on kernel jobs when a job system is supplied; v1 packages still mount. The cook writes at `io.zstd_level` (IO-05).
 - A decode stage for game reads: IO threads read and check hashes, kernel jobs decode at the spec's priorities (the client's `kernel.workers` pool), and `io.max_in_flight_mb` admits a read when its stored and decoded sizes fit (IO-12).
 
@@ -1331,6 +1333,7 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - `tasks_get` returns a task's review links, from its assets (read without writing) and verification's golden store (AGENT-14, done).
 - A task's `game` is one plain folder name, refused otherwise at creation and update, and approvals never reach a folder whose real path leaves `engine/games/` (AGENT-19, done).
 - approval gates cover `#[path]` and `include!` targets and the gate map, cap parsing, fail closed on a half-removed workspace, and check a diff digest at done (AGENT-18, review).
+- the gates follow `cfg_attr` paths and `concat!` includes, an include spelt with a leading `env!("CARGO_MANIFEST_DIR")` resolves from the crate's folder, and an include they cannot resolve, or any line-scanned file, fails closed on every changed file that is not `.rs` (AGENT-20, review).
 - `xtask provenance verify` reports a `Task:`/`Harness:`/`Gates:` block above the message's last paragraph as misplaced, and the agent guidance puts trailers in the last paragraph (AGENT-17, review).
 
 **To do**
@@ -1365,6 +1368,7 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - a started sync-lane call reports its real outcome, and abandoned calls are pruned (MCP-28, review).
 - session children, live, warm and UDP, count against one server-wide budget of 64 (MCP-30, review).
 - stored results are read by range, files are per kind, live stores are locked against sweeps, and text pages always advance (MCP-31, review).
+- a started sync-lane call is waited for up to `mcp.sync_claimed_timeout_ms`, then reported as claimed with its outcome unknown, under its own error code `outcome_unknown` (audit outcome `unknown`); integer bounds are integers in the catalogue (MCP-33, review).
 
 **To do**
 - **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; audit export to the provenance index; a live-world surface on the sync lane; `euc://` resources; calling `new_game::refresh_readme`.

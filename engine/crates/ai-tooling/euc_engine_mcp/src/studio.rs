@@ -168,7 +168,9 @@ impl ErrorFile {
                 hint: hint.clone(),
                 ..Self::default()
             },
-            ToolError::Failed(message) | ToolError::Unauthorized(message) => Self {
+            ToolError::Failed(message)
+            | ToolError::Unauthorized(message)
+            | ToolError::OutcomeUnknown(message) => Self {
                 code: error.code().into(),
                 message: message.clone(),
                 ..Self::default()
@@ -197,6 +199,7 @@ impl ErrorFile {
             },
             "not_found" => ToolError::not_found(self.message, self.hint),
             "unauthorized" => ToolError::Unauthorized(self.message),
+            "outcome_unknown" => ToolError::OutcomeUnknown(self.message),
             _ => ToolError::Failed(self.message),
         }
     }
@@ -256,6 +259,9 @@ pub struct LinkSettings {
     pub sync_budget_us: u64,
     /// `mcp.sync_call_warn_us`: a single call slower than this is logged and marked slow.
     pub sync_call_warn_us: u64,
+    /// `mcp.sync_claimed_timeout_ms`: how long a caller waits for a sync-lane call a frame has
+    /// started before it is told "claimed, outcome unknown" (MCP-33).
+    pub sync_claimed_timeout_ms: u64,
 }
 
 impl Default for LinkSettings {
@@ -264,6 +270,7 @@ impl Default for LinkSettings {
             call_timeout_ms: 30_000,
             sync_budget_us: 1_000,
             sync_call_warn_us: 2_000,
+            sync_claimed_timeout_ms: 300_000,
         }
     }
 }
@@ -289,6 +296,9 @@ impl LinkSettings {
         }
         if let Some(us) = int("mcp.sync_call_warn_us") {
             out.sync_call_warn_us = us.clamp(100, 1_000_000);
+        }
+        if let Some(ms) = int("mcp.sync_claimed_timeout_ms") {
+            out.sync_claimed_timeout_ms = ms.clamp(1_000, 3_600_000);
         }
         out
     }
@@ -1463,12 +1473,13 @@ mod tests {
     #[test]
     fn settings_come_from_the_project() {
         let values = Values::from_ron(
-            r#"{"mcp.studio_call_timeout_ms": 5000, "mcp.sync_budget_us": 4000, "mcp.sync_call_warn_us": 9}"#,
+            r#"{"mcp.studio_call_timeout_ms": 5000, "mcp.sync_budget_us": 4000, "mcp.sync_call_warn_us": 9, "mcp.sync_claimed_timeout_ms": 20000}"#,
         )
         .unwrap();
         let settings = LinkSettings::from_values(&values);
         assert_eq!(settings.call_timeout(), Duration::from_secs(5));
         assert_eq!(settings.sync_budget_us, 4000);
+        assert_eq!(settings.sync_claimed_timeout_ms, 20_000);
         assert_eq!(
             settings.sync_call_warn_us, 100,
             "clamped to the declared range"
