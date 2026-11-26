@@ -908,6 +908,80 @@ Still open:
 - The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
   are not installed here.
 
+### CHAR-22 Character parts share one model transform
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-38, CHAR-20, CHAR-21 | todo |
+
+**Goal.** Filed after REND-38 (#745), which left this crate alone. A character with several
+materials (CHAR-19) is one hidden GPU-scene instance per part, each with its own full-layout
+entry, so every part is its own transform upload, culling sphere and joint palette slot, and
+`Characters::set_transform` and `teleport` make one scene call per part. A 3-material hero
+moving every frame uploads three transforms, and the feature copies the character's overrides
+to each part every frame. Give a character's parts one shared model transform, overrides and
+skin palette through REND-38's `GpuScene::spawn_part`, so a character moves with one call and
+one upload whatever its part count, with no change to what is drawn.
+
+**Read first.** The character-rendering module spec (Implementation status: part materials,
+part domains, shadow casting) and the renderer module spec (GPU scene: models of several
+parts). REND-38 (#745) in the renderer build spec (`spawn_parts`, `spawn_part`, `model_parts`,
+`SceneStats::uploaded_transforms`, what a teleport does to a model). CHAR-16, CHAR-18,
+CHAR-19, CHAR-20 (#744) and CHAR-21 (#750) above (the hidden part instances, `Draw::owner`
+and `Draw::instance`, the per-part draw words, the shadow-map hook).
+
+**Change.**
+- `euc_char_render/src/feature.rs`: `set_part_materials` adds each later part with
+  `GpuScene::spawn_part(character_instance, geometry, material, FLAG_HIDDEN)` instead of
+  `GpuScene::spawn`; `Characters::set_transform` and `teleport` make one scene call, on the
+  character's own instance; `update_scene` drops the per-frame copy of the character's
+  overrides to its parts (the model shares them).
+- `euc_char_render/tests/parts.rs`: the tests below.
+- Module spec (Implementation status), `progress.md`.
+
+**API.** No public signature changes. `Characters::part_instances` still lists the part
+instances; they are now `GpuScene::model_parts` of the character's instance. A game that moved
+a part instance directly now moves the whole character (documented on `part_instances`).
+
+**Steps.**
+1. Spawn parts with `spawn_part`. A character's instance is already a full-layout skinned
+   instance (it has a palette), so its parts join its entry: one transform, previous transform,
+   overrides and palette. The entry's sphere is the union of the parts' geometry spheres; every
+   part names the character's whole-mesh geometry, so the sphere is the mesh's bit for bit.
+2. Move once. `set_transform` and `teleport` call the scene once on the character's instance.
+   A teleport after the frame's pose is no motion for every part's transform and the shared
+   palette (REND-28's snap through CHAR-18's ECS path keeps working).
+3. Drop the overrides copy. A game's tint and emission and `r.char.debug_view`'s colours are
+   set on the character's instance and so reach every part.
+4. Despawning. The character's despawn removes its own instance and its parts; a character
+   whose own instance is despawned behind the handle's back still takes its parts with it
+   (REND-38 keeps the entry for the remaining parts, so the orphan sweep stays).
+5. Measure before and after: transforms uploaded and CPU time to move N three-part characters
+   a frame.
+
+**Tests** (`euc_char_render/tests/parts.rs`, early return without an adapter).
+- `a_multi_part_character_moves_with_one_upload`: a three-part character moves; the scene
+  uploads one transform (`SceneStats::uploaded_transforms`), its parts are one model
+  (`model_parts`), and on the GPU every part reads the same transform and previous transform.
+- `a_snap_gives_every_part_zero_motion`: after a move with motion, a teleport after the pose
+  gives every part's GPU transform equal to its previous one and one shared palette.
+- The CHAR-16 golden (`character_normal_mapped.png`) and CHAR-20 golden
+  (`character_parts.png`) are unchanged; `tests/map_shadows.rs` (CHAR-21) and every other
+  character test pass unchanged.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_char_render`; `cargo run -p xtask -- check-deps`,
+`check-server`, `check-plan`, `check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** No shader, pipeline or material hash changes (the draw words and bindings are
+unchanged); any that does is named loudly in the Built paragraph. No storage buffer is added
+to the visibility-buffer cull. No new crate edge. Before and after numbers are in the Built
+paragraph.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md)
+(Implementation status).
+
 ## Module rules for implementers
 
 1. Characters go through the standard material and lighting paths; no private lighting.
