@@ -1931,6 +1931,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "euc_asset_db",
+ "euc_asset_pipeline",
  "euc_ddc",
  "euc_kernel",
  "euc_math",

@@ -513,3 +513,310 @@ fn a_second_in_place_read_is_refused_and_the_first_lands() {
     // Taken, the buffer reads again.
     assert_eq!(read_words(&device, readback, 2), [1, 2]);
 }
+
+// ---------- In-stream reads from command encoders (RHI-26) ----------
+
+#[test]
+fn an_in_stream_read_sees_work_recorded_before_it_and_not_after() {
+    let Some(device) = device() else { return };
+    let buffer = storage(&device, 16);
+    let a = init(&device, RW, &[1; 16]);
+    let b = init(&device, RW, &[2; 16]);
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    encoder.copy_buffer(a, 0, buffer, 0, 16);
+    let mut first = encoder.read_buffer(buffer, 0, 16).unwrap();
+    encoder.copy_buffer(b, 0, buffer, 0, 16);
+    let mut second = encoder.read_buffer(buffer, 4, 8).unwrap();
+    assert!(
+        first.try_take().is_none(),
+        "nothing lands before the submit"
+    );
+    // Another list's submit and a frame's end close the reads' chunk before their own list
+    // is submitted: neither may map it under the copies.
+    submit(&device, |_| {});
+    device.end_frame(0);
+    device.wait_idle().unwrap();
+    assert!(
+        first.try_take().is_none(),
+        "nothing lands before its own submit"
+    );
+    device
+        .queue(QueueKind::Graphics)
+        .submit(vec![encoder.finish()], &[], &[])
+        .unwrap();
+    assert_eq!(take(&device, &mut first), vec![1; 16]);
+    assert_eq!(take(&device, &mut second), vec![2; 8]);
+    no_errors(&device);
+}
+
+#[test]
+fn an_in_stream_read_adds_no_submit() {
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &u32_bytes(&[7, 8, 9, 10]));
+    let before = device.submitted_serial();
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    let mut reads: Vec<Readback> = (0..3)
+        .map(|k| encoder.read_buffer(buffer, k * 4, 4).unwrap())
+        .collect();
+    assert_eq!(
+        device.submitted_serial(),
+        before,
+        "recording a read submits nothing"
+    );
+    assert!(reads.iter().all(|r| r.serial() == 0));
+    let serial = device
+        .queue(QueueKind::Graphics)
+        .submit(vec![encoder.finish()], &[], &[])
+        .unwrap();
+    assert_eq!(
+        serial,
+        before + 1,
+        "one submit carries the list and its reads"
+    );
+    assert!(reads.iter().all(|r| r.serial() == serial));
+    let got: Vec<u32> = reads
+        .iter_mut()
+        .flat_map(|r| words(&take(&device, r)))
+        .collect();
+    assert_eq!(got, [7, 8, 9]);
+    // Waiting blocks only on the read's own submit, and a later read waits as well.
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    let read = encoder.read_buffer(buffer, 12, 4).unwrap();
+    device
+        .queue(QueueKind::Graphics)
+        .submit(vec![encoder.finish()], &[], &[])
+        .unwrap();
+    assert_eq!(words(&read.wait(&device).unwrap()), [10]);
+    no_errors(&device);
+}
+
+#[test]
+fn a_read_in_a_dropped_or_refused_list_fails_without_waiting() {
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &[3; 64]);
+    let queue = device.queue(QueueKind::Graphics);
+    let is_abandoned = |result: Option<Result<Vec<u8>, RhiError>>| {
+        matches!(result, Some(Err(RhiError::Readback(_))))
+    };
+    // An encoder dropped before `finish`.
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    let mut dropped_encoder = encoder.read_buffer(buffer, 0, 16).unwrap();
+    drop(encoder);
+    assert!(is_abandoned(dropped_encoder.try_take()));
+    // A list dropped after `finish`; waiting on it returns at once.
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    let dropped_list = encoder.read_buffer(buffer, 0, 16).unwrap();
+    let unsubmitted = encoder.read_buffer(buffer, 16, 16).unwrap();
+    let list = encoder.finish();
+    assert!(
+        matches!(unsubmitted.wait(&device), Err(RhiError::Validation(_))),
+        "a wait before the submit is refused, not a hang"
+    );
+    drop(list);
+    assert!(matches!(
+        dropped_list.wait(&device),
+        Err(RhiError::Readback(_))
+    ));
+    // A whole submit refused: the list copied a staging slice from a frame that has ended.
+    let slice = device.staging().write(&[9; 64], 4).unwrap();
+    let target = storage(&device, 64);
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    encoder.copy_from_staging(&slice, target, 0);
+    let mut refused = encoder.read_buffer(buffer, 0, 16).unwrap();
+    let list = encoder.finish();
+    device.end_frame(0);
+    assert!(queue.submit(vec![list], &[], &[]).is_err());
+    assert!(is_abandoned(refused.try_take()));
+    assert_eq!(refused.serial(), 0);
+    let _ = device.take_validation_errors();
+    // Their chunk is mapped by the frame's end and freed: nothing stays in flight.
+    device.end_frame(1);
+    device.wait_idle().unwrap();
+    device.poll();
+    device.collect_garbage();
+    assert_eq!(device.readback_stats().in_flight_bytes, 0);
+    // The ring still serves reads.
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    let mut read = encoder.read_buffer(buffer, 0, 4).unwrap();
+    queue.submit(vec![encoder.finish()], &[], &[]).unwrap();
+    assert_eq!(take(&device, &mut read), vec![3; 4]);
+    no_errors(&device);
+}
+
+#[test]
+fn a_dropped_list_wakes_its_waiting_future() {
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &[3; 16]);
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    let mut read = encoder.read_buffer(buffer, 0, 16).unwrap();
+    let woken = std::sync::Arc::new(Counter::default());
+    let waker = std::task::Waker::from(std::sync::Arc::clone(&woken));
+    let mut cx = std::task::Context::from_waker(&waker);
+    use std::future::Future;
+    assert!(std::pin::Pin::new(&mut read).poll(&mut cx).is_pending());
+    drop(encoder);
+    assert!(woken.0.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    assert!(matches!(
+        std::pin::Pin::new(&mut read).poll(&mut cx),
+        std::task::Poll::Ready(Err(RhiError::Readback(_)))
+    ));
+}
+
+#[derive(Default)]
+struct Counter(std::sync::atomic::AtomicU32);
+
+impl std::task::Wake for Counter {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn in_stream_reads_reuse_chunks() {
+    let Some(device) = device() else { return };
+    let values: Vec<u32> = (0..1024).collect();
+    let buffer = init(&device, RW, &u32_bytes(&values));
+    let queue = device.queue(QueueKind::Graphics);
+    let buffers = device.memory_report().buffers;
+    let mut held: Vec<(u64, Readback)> = Vec::new();
+    let mut grows_at_10 = None;
+    for frame in 0..1_000u64 {
+        for (offset, mut read) in held.drain(..) {
+            let want: Vec<u32> = (offset as u32 / 4..offset as u32 / 4 + 64).collect();
+            assert_eq!(words(&take(&device, &mut read)), want, "frame {frame}");
+        }
+        // Two lists of two reads each, submitted in the reverse of their recording order.
+        let mut lists = Vec::new();
+        for list in 0..2u64 {
+            let mut encoder = device.encoder(QueueKind::Graphics);
+            for k in 0..2u64 {
+                let offset = ((frame * 4 + list * 2 + k) * 256) % (4096 - 256);
+                held.push((offset, encoder.read_buffer(buffer, offset, 256).unwrap()));
+            }
+            lists.push(encoder.finish());
+        }
+        while let Some(list) = lists.pop() {
+            queue.submit(vec![list], &[], &[]).unwrap();
+        }
+        device.end_frame(frame);
+        device.collect_garbage();
+        if frame == 10 {
+            grows_at_10 = Some(device.readback_stats().grows);
+        }
+        if frame > 10 {
+            assert_eq!(
+                Some(device.readback_stats().grows),
+                grows_at_10,
+                "frame {frame}"
+            );
+        }
+        assert_eq!(device.memory_report().buffers, buffers, "frame {frame}");
+    }
+    no_errors(&device);
+}
+
+#[test]
+fn in_stream_reads_validate() {
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &[4; 64]);
+    let uniform = buffer_without_copy_src(&device);
+    let gone = storage(&device, 16);
+    device.destroy_buffer(gone);
+    let target = target(&device, 4, 4, Format::Rgba8Unorm);
+    let queue = device.queue(QueueKind::Graphics);
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    let refused = |r: Result<Readback, RhiError>| matches!(r, Err(RhiError::Validation(_)));
+    assert!(
+        refused(encoder.read_buffer(buffer, 2, 4)),
+        "misaligned offset"
+    );
+    assert!(
+        refused(encoder.read_buffer(buffer, 0, 6)),
+        "misaligned size"
+    );
+    assert!(refused(encoder.read_buffer(buffer, 0, 0)), "empty");
+    assert!(refused(encoder.read_buffer(buffer, 60, 8)), "past the end");
+    assert!(
+        refused(encoder.read_buffer(buffer, u64::MAX - 3, 8)),
+        "an overflowing range"
+    );
+    assert!(refused(encoder.read_buffer(uniform, 0, 4)), "no COPY_SRC");
+    assert!(matches!(
+        encoder.read_buffer(gone, 0, 4),
+        Err(RhiError::InvalidHandle(_))
+    ));
+    encoder.begin_render_pass(&RenderPassDesc {
+        label: "cts.read_in_pass".into(),
+        color: vec![ColorAttachment::clear(target, [0.0; 4])],
+        depth: None,
+        timestamps: None,
+    });
+    assert!(refused(encoder.read_buffer(buffer, 0, 4)), "inside a pass");
+    encoder.end_render_pass();
+    if device.caps().timestamps {
+        let pool = device.create_timestamp_pool(2).unwrap();
+        for (first, count) in [(1, 2), (0, 0), (u32::MAX, 2)] {
+            assert!(
+                matches!(
+                    encoder.read_timestamps(pool, first, count),
+                    Err(RhiError::Validation(_))
+                ),
+                "slots {first} + {count}"
+            );
+        }
+    }
+    let kinds = error_kinds(&device);
+    assert!(!kinds.is_empty());
+    assert!(kinds.iter().all(|k| matches!(
+        k,
+        ValidationKind::EncoderState | ValidationKind::InvalidHandle
+    )));
+    // The list still submits, and a good read in it lands.
+    let mut good = encoder.read_buffer(buffer, 0, 4).unwrap();
+    queue.submit(vec![encoder.finish()], &[], &[]).unwrap();
+    assert_eq!(take(&device, &mut good), vec![4; 4]);
+    no_errors(&device);
+}
+
+/// A uniform buffer: no `COPY_SRC`.
+fn buffer_without_copy_src(device: &Device) -> Buffer {
+    device
+        .create_buffer(&BufferDesc::new(
+            "cts.uniform",
+            16,
+            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+        ))
+        .unwrap()
+}
+
+#[test]
+fn a_list_handed_to_wgpu_settles_its_reads_at_the_next_submit() {
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &[6; 16]);
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    let mut read = encoder.read_buffer(buffer, 0, 16).unwrap();
+    let raw = encoder.finish().into_wgpu();
+    // A frame's end before the submit must not map the chunk under the copy.
+    device.end_frame(0);
+    let serial = device.submit_wgpu(vec![raw]);
+    assert_eq!(read.serial(), serial);
+    assert_eq!(take(&device, &mut read), vec![6; 16]);
+    no_errors(&device);
+}
+
+#[test]
+fn a_read_sharing_a_chunk_with_an_unsubmitted_list_lands_after_it() {
+    let Some(device) = device() else { return };
+    let buffer = init(&device, RW, &[8; 16]);
+    let queue = device.queue(QueueKind::Graphics);
+    let mut a = device.encoder(QueueKind::Graphics);
+    let mut b = device.encoder(QueueKind::Graphics);
+    let read_a = a.read_buffer(buffer, 0, 8).unwrap();
+    let mut read_b = b.read_buffer(buffer, 8, 8).unwrap();
+    queue.submit(vec![a.finish()], &[], &[]).unwrap();
+    // `b`'s copy into the shared chunk is still owed: a wait is refused, not a hang.
+    assert!(matches!(read_a.wait(&device), Err(RhiError::Validation(_))));
+    queue.submit(vec![b.finish()], &[], &[]).unwrap();
+    assert_eq!(take(&device, &mut read_b), vec![8; 8]);
+    no_errors(&device);
+}

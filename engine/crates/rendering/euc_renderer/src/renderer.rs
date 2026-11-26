@@ -527,9 +527,14 @@ impl Renderer {
         }
     }
 
-    /// One command list that writes `slot` of the frame timer's pool, and resolves both slots
-    /// after the end stamp.
-    fn frame_stamp(&self, pool: euc_rhi::TimestampPool, slot: u32) -> euc_rhi::CommandList {
+    /// One command list that writes `slot` of the frame timer's pool; after the end stamp it
+    /// resolves both slots and reads them in the same list, so the frame time rides in the
+    /// frame's own submit (RHI-26).
+    fn frame_stamp(
+        &self,
+        pool: euc_rhi::TimestampPool,
+        slot: u32,
+    ) -> (euc_rhi::CommandList, Option<euc_rhi::TimestampReadback>) {
         let mut encoder = self.device.encoder_labeled(
             QueueKind::Graphics,
             &format!(
@@ -539,10 +544,13 @@ impl Renderer {
             ),
         );
         encoder.write_timestamp(euc_rhi::GpuTimestamp { pool, index: slot });
-        if slot == 1 {
-            encoder.resolve_timestamps(pool, 0, 2);
-        }
-        encoder.finish()
+        let read = (slot == 1)
+            .then(|| {
+                encoder.resolve_timestamps(pool, 0, 2);
+                encoder.read_timestamps(pool, 0, 2).ok()
+            })
+            .flatten();
+        (encoder.finish(), read)
     }
 
     /// The renderer's timestamp pool with room for `passes` passes, and its slot count. It is
@@ -913,7 +921,7 @@ impl Renderer {
                     &frame_ctx,
                     timer.as_mut(),
                 )?;
-                if let Some(timer) = &timer {
+                if let Some(timer) = &mut timer {
                     timer.resolve(&mut encoder);
                 }
                 (executed, vec![encoder.finish()])
@@ -931,20 +939,19 @@ impl Renderer {
         } else {
             None
         };
-        let lists = match frame_pool {
+        let (lists, frame_read) = match frame_pool {
             Some(pool) => {
                 let mut stamped = Vec::with_capacity(lists.len() + 2);
-                stamped.push(self.frame_stamp(pool, 0));
+                stamped.push(self.frame_stamp(pool, 0).0);
                 stamped.extend(lists);
-                stamped.push(self.frame_stamp(pool, 1));
-                stamped
+                let (end, read) = self.frame_stamp(pool, 1);
+                stamped.push(end);
+                (stamped, read)
             }
-            None => lists,
+            None => (lists, None),
         };
         report.serial = device.queue(QueueKind::Graphics).submit(lists, &[], &[])?;
-        if let Some(pool) = frame_pool
-            && let Ok(read) = device.read_timestamps_async(pool, 0, 2)
-        {
+        if let Some(read) = frame_read {
             if self.frame_timings_pending.len() >= TIMINGS_IN_FLIGHT {
                 self.frame_timings_pending.pop_front();
             }

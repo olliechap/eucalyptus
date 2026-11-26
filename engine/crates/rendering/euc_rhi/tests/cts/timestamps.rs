@@ -123,6 +123,36 @@ fn encoder_timestamps_bracket_passes() {
     no_errors(&device);
 }
 
+/// RHI-26: the slots are resolved and read in the encoder that wrote them, in one submit.
+#[test]
+fn in_stream_timestamps_land() {
+    let Some(device) = timestamp_device() else {
+        return;
+    };
+    if !device.caps().timestamps_in_encoders {
+        return;
+    }
+    let texture = target(&device, 16, 16, Format::Rgba8Unorm);
+    let pool = device.create_timestamp_pool(2).unwrap();
+    let before = device.submitted_serial();
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    encoder.write_timestamp(pool.at(0));
+    clear_in(&mut encoder, texture);
+    encoder.write_timestamp(pool.at(1));
+    encoder.resolve_timestamps(pool, 0, 2);
+    let mut read = encoder.read_timestamps(pool, 0, 2).unwrap();
+    let serial = device
+        .queue(QueueKind::Graphics)
+        .submit(vec![encoder.finish()], &[], &[])
+        .unwrap();
+    assert_eq!(serial, before + 1);
+    assert_eq!(read.serial(), serial);
+    let times = until_landed(&device, "the in-stream timestamps", || read.try_take()).unwrap();
+    assert_eq!(times.len(), 2);
+    assert!(times[0] <= times[1], "{times:?}");
+    no_errors(&device);
+}
+
 fn clear_in(encoder: &mut CommandEncoder, texture: Texture) {
     encoder.begin_render_pass(&RenderPassDesc {
         label: "cts.clear".into(),
