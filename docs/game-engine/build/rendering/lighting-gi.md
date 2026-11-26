@@ -53,7 +53,7 @@
   and the forward contract (LGT-17, review); stored and kept resident as BC6H by default,
   encoded by the texture cook's encoder, an eighth of the GPU memory (LGT-25, review); read at
   a roughness corrected for the distance to the box wall (LGT-28, review).
-- **Missing:** VSM and RT shadows, SDF and HWRT GI, ReSTIR,
+- **Missing:** VSM and RT shadows, SDF and HWRT GI, surface cards and fields for every cooked mesh (LGT-29, LGT-30), ReSTIR,
   the path-traced reference, run-time and clustered reflection captures (LGT-24, LGT-26), captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
@@ -355,7 +355,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-07 | doing |
+| P4 | L | LGT-07 | review |
 
 **Goal.** The software-traced GI of LGT-09 needs two things cooked per mesh: a signed distance
 field to trace against, and surface cards to cache lighting on. This WP builds the first and
@@ -490,6 +490,68 @@ allocating for a damaged count. The sign vote is not tuned per test.
 - LGT-30: the mesh SDF and card steps run for every static mesh in the asset cook, with the mesh
   importer's settings and a budget row for their size over a real corpus; far-field mips if
   LGT-09's tracer needs them.
+
+**Built (review).** The mesh distance field part, as above: `euc_lighting::mesh_sdf` (`MeshSdf`,
+`MSDF` v1, `sample` as the CPU twin, `LightingError::BadMeshSdf`) and `euc_lighting_bake`'s
+`euc.lighting.mesh_sdf` step (`MeshSdfSettings` as `MSDS` v1, `bake_mesh_sdf`, `MeshSdfStep`,
+`MeshSdfBaker`), with a closest-point walk and Ericson's point–triangle distance added to the
+bake's BVH (its ray query is unchanged, so no other bake's bytes change). No shader, PSO,
+material hash, binding or storage buffer changes; no new crate or dependency. Provisional on:
+LGT-07 (review). Choices made here (the owner delegated design decisions; no Open section is
+marked Decided):
+- **The SDF first, cards second.** LGT-09's Medium tier traces the distance field before it
+  reads any card, and the global clipmap is composed from these fields; cards need the cluster
+  LODs' cook and a coverage validator, a piece of their own (LGT-29).
+- **The format lives with the runtime.** As `ProbeVolume`, `Lightmap` and `ReflectionCapture`
+  do, so a game reads fields without the bake crate.
+- **Bricks of 8³ samples spanning 7 cells.** Neighbours repeat their shared face, so a
+  trilinear read is one brick (one atlas slot and one fetch on the GPU) at the cost of
+  (8/7)³ ≈ 1.49 times the samples. The spec's 8³ `R8_SNORM` bricks are kept; the band is
+  `band_voxels` (default 4) voxels, so a snorm step is 1/32 of a voxel.
+- **Empty bricks carry a bound.** An empty brick's entry holds its side and a conservative
+  lower bound of the distance anywhere in it, in whole voxels (from its centre's exact distance
+  less its half diagonal, or the band less half a cell diagonal when its samples rule it out),
+  so a tracer steps over it without a far-field mip. Mips stay with LGT-30 if LGT-09 needs them.
+- **Sign by a vote of 32 fixed rays, back faces against `inside_fraction` (0.25).** The
+  pseudo-normal of the nearest feature needs a watertight, consistently wound mesh; the vote
+  gives the open box its inside (tested) and degrades gracefully on stray faces, the spec's risk
+  for generated meshes. The directions come from the tracer's PCG and rejection sampling with a
+  fixed seed that is part of the step's version, not an input. `two_sided` meshes get an
+  unsigned field and cast no rays.
+- **Resolution from size, clamped.** `ceil(longest side × voxels_per_m)` (8 a metre) in
+  `[min_resolution, max_resolution]` (8 to 64; at most 256), so small props stay cheap and large
+  ones are capped. The field is in the mesh's own space; instance scale is the tracer's.
+- **Inputs are the cooked mesh's positions and triangles only.** Normals, UVs and meshlets do not
+  change the bytes (tested), though they change the key, since the step's input is the `MSH2`.
+- **Determinism as LGT-07:** only correctly rounded `f32` operations, `round` and `floor`, bricks
+  through `CookCtx::par_map` joined in order. `the_field_bytes_are_pinned` passed in debug and
+  release builds here.
+- **No settings.** Field quality is the step's input and part of its key; per-project defaults
+  come with LGT-30, where the mesh cook runs the step.
+
+Measured here (4 vCPU container, release, one thread): a signed field at 64 cells for a
+1,280-triangle unit sphere takes 5.4 s (364k samples, 32 rays each) and is 369 KB, 711 of 1,331
+bricks stored. A field is a shell of bricks around the surface: its size grows with the surface
+area in voxels, not with the triangle count. So the spec's "≤ 2% of mesh cooked size on average"
+holds only for dense meshes (millions of triangles at a 64-cell cap); a low-poly prop's field is
+larger than the prop. `fields_stay_within_the_size_budget` checks the shell bound, not the 2%.
+
+Still open:
+- Surface card placement (LGT-29) and the steps run for every static mesh in the asset cook,
+  with a size budget row over a real corpus (LGT-30), both P4 outline. LGT-09 now also depends
+  on LGT-29.
+- The spec's 2% size target against real content: LGT-30 measures it; if it fails, the default
+  density or brick format changes there (an R8 field cannot be smaller than its shell).
+- Generation time: about 15 µs a sample on one thread, dominated by the sign vote; a cook farm
+  spreads bricks over workers. If LGT-30's corpus finds it too slow, the vote can be shared by a
+  flood fill from voted seeds (the bytes would change, with the step's version).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- Run `the_field_bytes_are_pinned` on another platform (Windows or macOS, another CPU) to confirm
+  the field's bytes are the same there.
+- The size budget: whether the spec's 2% stands as an average over content or should be restated
+  per surface area (an Open-section question for a person, not decided here).
 
 ### LGT-09 SDF real-time GI
 
