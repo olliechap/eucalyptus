@@ -597,4 +597,22 @@ mod tests {
         assert!(BakedField::decode(&damaged).is_err());
         assert!(BakedField::decode(&[]).is_err());
     }
+
+    #[test]
+    fn a_field_crops_to_a_part_of_itself() {
+        let rect = GridRect::new(-4, 2, 8, 6);
+        let field = BakedField {
+            kind: FieldKind::Mask,
+            resolution_m: 0.5,
+            field: Field::from_fn(rect, |x, z| (x * 10 + z) as f32),
+        };
+        let part = field.crop(GridRect::new(-2, 3, 3, 2)).expect("inside");
+        assert_eq!(part.kind, FieldKind::Mask);
+        assert_eq!(part.resolution_m, 0.5);
+        assert_eq!(part.field.data(), [-17.0, -7.0, 3.0, -16.0, -6.0, 4.0]);
+        assert_eq!(field.crop(rect), Some(field.clone()));
+        assert!(field.crop(GridRect::new(-5, 2, 2, 2)).is_none());
+        assert!(field.crop(GridRect::new(0, 3, 0, 2)).is_none());
+        assert!(field.crop(GridRect::new(i64::MAX - 1, 0, 4, 4)).is_none());
+    }
 }
