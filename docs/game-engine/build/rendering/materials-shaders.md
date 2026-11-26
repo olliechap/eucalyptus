@@ -1139,6 +1139,74 @@ order are those of the old search, which the unit test keeps as its reference.
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (masked shadows).
 
+### MAT-22 Mipmaps and anisotropic filtering for material textures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | review |
+
+**Goal.** Filed from a game's engine request. `MaterialRuntime::upload_texture` wrote one mip
+level and the default sampler had no anisotropy, so any repeating texture on far ground or
+foliage shimmered into moiré. Build the full mip chain on upload, correctly for colour, normal
+maps and alpha-cut cards, and filter anisotropically by a setting.
+
+**Tests.** `euc_materials` unit tests in `mips` (chain sizes down to 1 × 1, sRGB averaged in
+linear light, normals renormalised, alpha coverage kept for a cutoff); `euc_client`
+`tests/look.rs` `mipmapped_textures_stay_smooth_into_the_distance` (a fine checker ground seen at
+a grazing angle: the far rows' neighbour-to-neighbour roughness falls well below the unmipped
+texture's); `euc_materials` `tests/visbuffer.rs` `mipmapped_resolve_stays_near_the_raster` (with
+mips the visibility-buffer resolve stays within 8 steps of albedo and 6e-2 of normal of the
+raster G-buffer; measured 5 and 4.4e-2) and `default_anisotropy_resolve_gap_is_pinned` (the
+shipped default, mips with anisotropy 8, pinned at its lavapipe measurement × 1.3, above the
+MAT-03 ceilings; MAT-23). The texel-exact parity tests there upload one level and set anisotropy
+1, as MAT-03 defines them.
+
+**Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (Implementation
+status).
+
+**Built (review).** `euc_materials::mips`: `TextureOptions { mips, normal_map, alpha_cutoff }`
+(`Default` builds mips; `no_mips()`, `normal_map()`, `masked(cutoff)`), `mip_count` and
+`mip_chain(rgba8, w, h, srgb, options)`: a 2 × 2 box filter in linear light for sRGB, normals
+decoded, averaged and renormalised, and for a cutoff each level's alpha scaled so the share of
+texels over the cutoff matches level 0 (cards keep their density in the distance).
+`upload_texture` builds mips by default; `upload_texture_with(.., TextureOptions)` chooses.
+Builtin 1 × 1 textures have none. The setting `r.mat.anisotropy` (1 to 16, default 8, live) sets
+the default sampler's anisotropy; changing it rebuilds the material bind groups. A change from
+the request: the chain is built on the CPU at upload (no GPU blit pass), so it is the same on
+every backend and needs no extra pipeline; cooked textures with their own mips are unchanged.
+
+Still open:
+- On lavapipe, anisotropic filtering differs between `textureSampleGrad` (the visibility-buffer
+  resolve) and implicit samples (the raster path), by up to about 30 steps of albedo on a
+  grazing textured floor; check on real hardware whether resolved and raster materials agree
+  under `r.mat.anisotropy` 8 (MAT-23). MAT-22 is not done until that check runs.
+- An alpha-cut texture keeps its coverage only when uploaded with `TextureOptions::masked`;
+  `upload_texture`'s defaults build plain mips, which thin a `Mask` card out with distance.
+- Cooked PSO payloads made before the 60-byte vertex (REND-35) are not misread but miss: those
+  pipelines compile on first use, a hitch until the payload is cooked again (`pso.misses`).
+- GPU mip generation for textures written at run time, if a caller needs it.
+- Person check: a run on real GPU hardware.
+
+### MAT-23 Visibility-buffer resolve within the parity ceilings under anisotropy
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | MAT-22 | todo |
+
+**Goal.** Filed from MAT-22's review. With mips and `r.mat.anisotropy` 8, the shipped default, the
+resolve's `textureSampleGrad` and the raster's implicit samples part on lavapipe by albedo max 27,
+occlusion 10 and normal max 0.55: far over the MAT-03 ceilings (albedo 4, normal 1e-2).
+`default_anisotropy_resolve_gap_is_pinned` holds those measurements. First run MAT-22's hardware
+check: if real GPUs agree, the gap is lavapipe's and the pinned bounds come down to the ceilings
+there. If not, give the resolve anisotropic analytic gradients (the footprint's major and minor
+axes from the chain-rule derivatives), or a person chooses anisotropy 1 for resolved bins or
+ceilings for the anisotropic case.
+
+**Tests.** `default_anisotropy_resolve_gap_is_pinned` within the MAT-03 ceilings on the devices
+the hardware check covers.
+
+**Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md).
+
 ## Module rules for implementers
 
 1. A failed compile keeps the last good pipeline; no panic, no black frame.

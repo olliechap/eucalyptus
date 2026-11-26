@@ -37,6 +37,8 @@ euc_reflect = { workspace = true }
 serde = { workspace = true }
 euc_rhi = { workspace = true }
 font8x8 = { workspace = true }
+# TrueType and OpenType canvas text: shaping and glyph rasterisation (REND-36).
+swash = { workspace = true }
 serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 

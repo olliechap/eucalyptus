@@ -12,6 +12,7 @@
 #[cfg(feature = "tools")]
 mod agent_surface;
 pub mod bench;
+pub mod captures;
 pub mod cluster;
 pub mod components;
 pub mod denoise;
@@ -38,6 +39,7 @@ pub mod volume;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::LightSurface;
+pub use captures::{CaptureBox, CaptureDesc, CaptureId, ReflectionCapture};
 pub use cluster::{assign_lights, ClusterConfig, ClusterGrid, ClusterView};
 pub use components::{
     AreaLight, AreaShape, CelestialBody, DirectionalLight, EmissiveMeshLight, LightCommon,
@@ -110,6 +112,9 @@ pub enum LightingError {
     /// Bytes or an atlas that are not a sound cooked lightmap (LGT-21).
     #[error("bad lightmap: {0}")]
     BadLightmap(String),
+    /// A reflection capture's description or bytes (LGT-17).
+    #[error("bad reflection capture: {0}")]
+    BadCapture(String),
     #[error(transparent)]
     Render(#[from] euc_renderer::RenderError),
     #[error(transparent)]

@@ -907,3 +907,106 @@ fn full_weight_draws_like_the_baked_mesh() {
     assert!(worst <= 2, "largest channel difference {worst}");
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
+
+/// A two-part skinned box (its +Z face one part, the rest the other) draws each part with its
+/// own material from one skinned copy: one character, its vertices skinned once.
+#[test]
+fn a_two_material_character_is_skinned_once_and_draws_both() {
+    let Some((mut r, characters, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let mut cube = MeshData::cube(0.5);
+    cube.joints = vec![[0, 0, 0, 0]; cube.positions.len()];
+    cube.weights = vec![[1.0, 0.0, 0.0, 0.0]; cube.positions.len()];
+    let (mut front, mut rest) = (Vec::new(), Vec::new());
+    for tri in cube.indices.chunks(3) {
+        let on_front = tri.iter().all(|&i| cube.positions[i as usize][2] > 0.49);
+        if on_front { &mut front } else { &mut rest }.extend_from_slice(tri);
+    }
+    let split = rest.len() as u32;
+    cube.indices = [rest, front].concat();
+    cube.submeshes = vec![0..split, split..cube.indices.len() as u32];
+    let mesh = characters.add_mesh(&device, r.scene_mut(), &cube).unwrap();
+    let red = r.scene_mut().add_material(euc_renderer::MaterialParams {
+        base_color: [0.8, 0.05, 0.05, 1.0],
+        ..euc_renderer::MaterialParams::default()
+    });
+    let blue = r.scene_mut().add_material(euc_renderer::MaterialParams {
+        base_color: [0.05, 0.05, 0.8, 1.0],
+        ..euc_renderer::MaterialParams::default()
+    });
+    let id = characters
+        .spawn_parts(
+            r.scene_mut(),
+            CharacterDesc::new(mesh, red, WorldPos::ORIGIN),
+            &[red, blue],
+        )
+        .unwrap();
+    assert_eq!(characters.part_instances(id).len(), 1);
+    assert!(characters
+        .set_part_materials(r.scene_mut(), id, &[red, blue, red])
+        .is_err());
+    r.set_debug_view(DebugView::Albedo);
+    let view = View::perspective(ViewId(0), at(2.5, 2.0, 3.5), 1.0, SIZE, SIZE)
+        .looking_at(WorldPos::ORIGIN);
+    let image = r
+        .render_and_capture(std::slice::from_ref(&view), ViewId(0))
+        .unwrap()
+        .to_rgba8()
+        .unwrap();
+    let (mut reds, mut blues) = (0, 0);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let p = pixel(&image, x, y);
+            reds += u32::from(p[0] > 150 && p[2] < 90);
+            blues += u32::from(p[2] > 150 && p[0] < 90);
+        }
+    }
+    assert!(reds > 100 && blues > 100, "red {reds}, blue {blues}");
+    let counters = r.feature_counters(CharacterFeature::NAME);
+    assert!(counters.contains(&("characters", 1)), "{counters:?}");
+    assert!(counters.contains(&("skinned_vertices", 24)), "{counters:?}");
+    // Moving the character moves its part; despawning removes both instances.
+    characters
+        .set_transform(
+            r.scene_mut(),
+            id,
+            at(5.0, 0.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::ONE,
+        )
+        .unwrap();
+    let part = characters.part_instances(id)[0];
+    assert_eq!(r.scene().pose(part).unwrap().0, at(5.0, 0.0, 0.0));
+    // A tint set on the character's own instance reaches its part at the next frame.
+    let own = characters.instance(id).unwrap();
+    let tinted = euc_renderer::InstanceOverrides {
+        tint: [0.2, 1.0, 0.2, 1.0],
+        ..r.scene().overrides(own).unwrap()
+    };
+    r.scene_mut().set_overrides(own, tinted).unwrap();
+    r.render_and_capture(std::slice::from_ref(&view), ViewId(0))
+        .unwrap();
+    assert_eq!(r.scene().overrides(part), Some(tinted));
+    characters.despawn(r.scene_mut(), id);
+    assert!(r.scene().is_empty());
+    // A character whose own instance is despawned directly takes its parts with it.
+    let id = characters
+        .spawn_parts(
+            r.scene_mut(),
+            CharacterDesc::new(mesh, red, WorldPos::ORIGIN),
+            &[red, blue],
+        )
+        .unwrap();
+    let own = characters.instance(id).unwrap();
+    r.scene_mut().despawn(own);
+    r.render_and_capture(std::slice::from_ref(&view), ViewId(0))
+        .unwrap();
+    assert!(
+        r.scene().is_empty(),
+        "the hidden part instance was despawned"
+    );
+    assert!(characters.part_instances(id).is_empty());
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}

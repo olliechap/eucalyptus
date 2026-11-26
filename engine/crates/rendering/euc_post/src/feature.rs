@@ -168,6 +168,9 @@ struct Shared {
     upscalers: Vec<(&'static str, Option<UpscaleCaps>)>,
     /// The upscaler the last camera view drawn under render scale used.
     active_upscaler: &'static str,
+    /// A render scale that wins over `r.post.scale` and dynamic resolution while set
+    /// ([`PostHandle::force_render_scale`]).
+    forced_scale: Option<f32>,
 }
 
 impl Shared {
@@ -180,6 +183,28 @@ impl Shared {
     /// The caps of the selected upscaler.
     fn selected_caps(&self) -> UpscaleCaps {
         self.selected().map_or(TAAU_CAPS, |(_, caps)| caps)
+    }
+
+    /// The scale main and editor views draw at: the forced one, dynamic resolution's while it
+    /// is on, else `r.post.scale`; within what the selected upscaler takes, and at most 1.
+    fn scale(&self) -> f32 {
+        let scale = match self.forced_scale {
+            Some(forced) => forced,
+            None if self.stack.drs.enabled => self.drs.scale(),
+            None => self.stack.upscale.scale,
+        };
+        let caps = self.selected_caps();
+        if self.forced_scale == Some(1.0) {
+            return 1.0;
+        }
+        scale
+            .clamp(caps.min_scale, caps.max_scale.max(caps.min_scale))
+            .min(1.0)
+    }
+
+    /// Whether dynamic resolution steers the scale: on, and no scale forced.
+    fn drs_steers(&self) -> bool {
+        self.stack.drs.enabled && self.forced_scale.is_none()
     }
 }
 
@@ -248,6 +273,20 @@ impl PostHandle {
         }
         self.lock().dirt = Some((width, height, mask));
         Ok(())
+    }
+
+    /// Draws main and editor views at `scale` (a share of the output on each axis, within what
+    /// the selected upscaler takes), ignoring `r.post.scale` and dynamic resolution, until it
+    /// is cleared with `None`. An offscreen client forces 1 so its screenshots are drawn at
+    /// full resolution whatever the player's settings and the GPU's speed.
+    pub fn force_render_scale(&self, scale: Option<f32>) {
+        self.lock().forced_scale = scale.filter(|s| s.is_finite() && *s > 0.0);
+    }
+
+    /// The scale main and editor views draw at from the next frame: the forced one, dynamic
+    /// resolution's current one while it is on, else `r.post.scale`.
+    pub fn render_scale(&self) -> f32 {
+        self.lock().scale()
     }
 
     /// A camera cut: next frame every view drops its TAA history and snaps exposure, and
@@ -1352,7 +1391,7 @@ impl RenderFeature for PostFeature {
             // Never below what the selected upscaler is made for.
             drs.min_scale = drs.min_scale.max(s.selected_caps().min_scale);
             s.drs.configure(drs, start);
-            if drs.enabled {
+            if s.drs_steers() {
                 let hint = if reset {
                     FrameCostHint::CameraCut
                 } else {
@@ -1399,14 +1438,7 @@ impl RenderFeature for PostFeature {
     /// below native. Capture and shadow views stay native. With TAA off a scaled view is
     /// upscaled bilinearly.
     fn render_scale(&mut self, view: &View, _frame: u64) -> Option<f32> {
-        let s = self.shared.lock();
-        let scale = if s.stack.drs.enabled {
-            s.drs.scale()
-        } else {
-            s.stack.upscale.scale
-        };
-        let caps = s.selected_caps();
-        let scale = scale.clamp(caps.min_scale, caps.max_scale.max(caps.min_scale));
+        let scale = self.shared.lock().scale();
         (scale < 1.0 && matches!(view.kind, ViewKind::Main | ViewKind::Editor)).then_some(scale)
     }
 
@@ -1415,7 +1447,7 @@ impl RenderFeature for PostFeature {
     /// A fixed `r.post.scale` allocates at its own size, as without this.
     fn max_render_scale(&mut self, view: &View, _frame: u64) -> Option<f32> {
         let s = self.shared.lock();
-        if !s.stack.drs.enabled || !matches!(view.kind, ViewKind::Main | ViewKind::Editor) {
+        if !s.drs_steers() || !matches!(view.kind, ViewKind::Main | ViewKind::Editor) {
             return None;
         }
         let caps = s.selected_caps();
@@ -1428,7 +1460,7 @@ impl RenderFeature for PostFeature {
 
     /// Dynamic resolution reads the renderer's whole-frame GPU time while it is on.
     fn wants_gpu_frame_time(&self) -> bool {
-        self.shared.lock().stack.drs.enabled
+        self.shared.lock().drs_steers()
     }
 
     fn jitter(&mut self, view: &View, frame: u64) -> Option<[f32; 2]> {

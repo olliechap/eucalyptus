@@ -1146,6 +1146,112 @@ is still alive) and `a_recording_left_by_a_panic_is_finished_by_the_drop`, and
 `the_shutdown_hook_waits_at_least_the_floor_and_at_most_the_limit`. Not built: draining
 jobs against the limit and logging jobs still running (the pool drains when the app drops).
 
+### KERN-28 Every standard material domain in the game client
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | — | review |
+
+**Goal.** Filed from a game's engine request. The client's material runtime registered only the
+opaque standard material, so `PbrMaterialData` with `PbrAlphaMode::Mask` failed with `unknown
+material or instance standard.masked` (and `Blend` with `standard.translucent`). Register every
+standard domain the deferred pipeline draws.
+
+**Tests.** `euc_client` `tests/look.rs`: `masked_cards_cut_holes_in_themselves_and_their_shadows`
+(a red `Mask(0.5)` card with a checkerboard alpha over a grey ground under a near-overhead sun:
+about half the card is cut, and the ground seen through the holes is as bright as the open
+ground, so the shadow is cut too; the image is the golden `tests/goldens/masked_card.png`, FLIP
+on a software driver, rewritten with `EUC_LOOK_BLESS=1`) and `double_sided_masked_cards_draw_their_back_faces` (from
+below, a double-sided card draws, a one-sided one does not), and
+`translucent_cards_blend_over_the_ground` (a `Blend` card tints the ground seen through it).
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client).
+
+**Built (review).** `WorldFeatures::add` registers the standard Surface, Masked and Translucent
+materials; Foliage's registers itself with its first stage. Masked shadows were already drawn by
+lighting from the runtime's `MaskedShadowDraw`s. `MeshData::plane(half_x, half_z)` was added to
+`euc_renderer` for a card or tile. `EUC_LOOK_DUMP=dir` saves the test images.
+
+Still open:
+- Translucent surfaces are drawn after the environment's analytic fog and distance haze, so
+  those do not reach them (ENV-28).
+- Person check: a run on real GPU hardware.
+
+### KERN-29 Offscreen shots at full resolution
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | POST-05 | review |
+
+**Goal.** Filed from a game's engine request. `r.post.scale` defaults to 0.67 and dynamic
+resolution drops further on a slow GPU, so shots on lavapipe were drawn at about a third of
+their size. An offscreen client draws its world at render scale 1 unless asked otherwise.
+
+**Tests.** `euc_client` `offscreen_shots_draw_at_full_resolution` (scale 0.5 and DRS on still
+draw at 1; `--shot-scale 0.5` draws at 0.5; `shot_scale: None` keeps the settings) and
+`args::tests::shot_scale_parses_within_its_range`.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client),
+[post-upscaling.md](../../modules/rendering/post-upscaling.md).
+
+**Built (review).** `PostHandle::force_render_scale(Option<f32>)` wins over `r.post.scale` and
+dynamic resolution while set (DRS stops steering and reading GPU time), and
+`PostHandle::render_scale()` says the scale the next frame draws at. `ClientDesc::shot_scale`
+(default `Some(1.0)`) is forced on every offscreen client; `--shot-scale S` (0.33 to 1) sets it
+and `None` keeps the game's and player's settings. The `shot …` line prints `render scale`.
+A change from the request: it does not try to tell whether the game set `r.post.scale` itself;
+a game that wants its own scale in shots sets `shot_scale` to `None`.
+
+### KERN-30 Spawn a scene file with its materials in one call
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-37, MAT-22 | review |
+
+**Goal.** Filed from a game's engine request. Getting a glTF, OBJ or FBX model on screen took the
+game's own code to import it, upload its meshes and textures, build its materials and spawn each
+node. One call does it, with the scene's own materials or ones the game names.
+
+**Tests.** `euc_client` `tests/scene_spawn.rs`: `one_call_spawns_every_part_with_its_own_material`
+(an OBJ with a `.mtl` of two materials draws red and blue from one call; a second spawn uploads
+no new geometry), `overrides_replace_a_material_by_name_and_the_scene_moves_as_one` (an override
+by material name draws green; `set_transform` turns the whole scene),
+`scenes_that_share_material_names_load_side_by_side` (two files whose materials share names
+each draw their own colours), `a_failed_load_leaves_nothing_behind_and_can_be_retried` (a load
+that fails on its second material leaves no material or geometry behind, a retry fails the same
+way, and the fixed file loads) and `a_missing_scene_is_an_error_naming_it`; and the unit test of
+the node placement.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client).
+
+**Built (review).** With the `world` feature, `Client::spawn_scene(path, &SceneOptions) ->
+Result<SceneInstance, String>` imports the scene through `Content::scene`, uploads each static
+mesh's parts (`upload_parts`), its textures with mips (normal maps as normal maps, alpha-cut base
+colours keeping their coverage, MAT-22) under `{path}/texture{i}`, and its materials as standard
+PBR instances named `{path}/{name}` (`{path}/material{i}` for an unnamed one or a name the
+file repeats), so scenes sharing material names load side by side (`pbr_from_ir`, also public,
+as is `mesh_data_from_ir`), then spawns every mesh
+node at its world transform under `SceneOptions`' position, rotation and scale. `overrides` swap
+a scene material by name; `cast_shadows` sets the shadow flag. The upload happens once per path
+and later spawns reuse it. `SceneInstance` lists its nodes and their instances, moves as one
+(`set_transform`) and `despawn`s. A load that fails part way removes the materials and
+geometry it added (`MeshPool::release_geometry`; `upload_parts` also rolls back its own
+uploads), so a retry starts clean; its textures are named by path and replaced by the retry.
+Changes from the request: the call is on the client, which
+owns the renderer and material runtime, rather than on `Content`; skinned meshes are left out and
+listed in `skipped` (they are characters: `Characters::spawn_parts`, CHAR-19), as are textures
+that fail to load.
+
+Still open:
+- Unloading a scene's meshes, textures and materials (they stay until the client closes).
+- Cameras, lights and animation in the scene file.
+- Cooked scenes from a package take the same path; only the folder path is tested.
+- `SceneInstance` has no teleport, so a large move smears motion vectors for a frame.
+- Node placement composes position, rotation and scale; a non-uniform scale under a rotated
+  child is approximated.
+- A texture used by both an alpha-cut and an opaque material gets the options of whichever the
+  load meets last.
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists

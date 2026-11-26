@@ -12,6 +12,7 @@
 //!                  lighting.ssr             screen-space reflections into `lighting.ssr_trace`
 //!                  lighting.reflections.*   the denoiser's temporal pass and copy for SSR
 //!                  lighting.resolve         every light over the G-buffer into `scene.hdr`,
+//!                                           reflections from the view's captures (LGT-17),
 //!                                           with contact shadows traced inline, and the same
 //!                                           without drawn emitters into `lighting.gi_source`
 //!                  lighting.hdr_history     `lighting.gi_source` kept for next frame's SSGI
@@ -36,14 +37,15 @@ use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::drawn_transform;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
-use euc_renderer::shaders::VIEW_WGSL;
+use euc_renderer::shaders::{CAPTURE_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BufferRead, BufferWrite, BuildContext, ForwardCascade, ForwardDirectional, ForwardFroxels,
-    ForwardLight, ForwardProbeGrid, ForwardShadowFilter, ForwardSunOcclusion, ForwardViewLight,
-    ForwardVolume, GraphTexture, GraphTextureDesc, InsertionPoint, MaskedShadowDraw, Mat4, Mat4Ext,
-    PassKind, PrepareContext, Projection, QualityTier, RenderError, RenderFeature, RenderGraph,
-    RenderWorld, ResourceUse, ShadingModelTable, TextureRead, TextureWrite, UseKind, View, ViewId,
-    ViewKind, ViewUniforms, FORWARD_LIGHTING_VOLUME, FORWARD_PROBES, FORWARD_SUN_OCCLUSION,
+    BufferRead, BufferWrite, BuildContext, CaptureBlock, ForwardCascade, ForwardDirectional,
+    ForwardFroxels, ForwardLight, ForwardProbeGrid, ForwardShadowFilter, ForwardSunOcclusion,
+    ForwardViewLight, ForwardVolume, GraphTexture, GraphTextureDesc, InsertionPoint,
+    MaskedShadowDraw, Mat4, Mat4Ext, PassKind, PrepareContext, Projection, QualityTier,
+    RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse, ShadingModelTable,
+    TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind, ViewUniforms, FORWARD_CAPTURES,
+    FORWARD_CAPTURE_CUBES, FORWARD_LIGHTING_VOLUME, FORWARD_PROBES, FORWARD_SUN_OCCLUSION,
     FORWARD_VIEW_LIGHT, FORWARD_VOLUME, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE,
     GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
 };
@@ -57,6 +59,9 @@ use euc_rhi::{
     ViewRef,
 };
 
+use crate::captures::{
+    select_view_captures, CaptureId, CaptureResidency, PlacedCapture, ReflectionCapture,
+};
 use crate::cluster::{ClusterConfig, ClusterGrid};
 use crate::components::{
     AreaLight, DirectionalLight, EmissiveMeshLight, LightCommon, LightDesc, LightKind, PointLight,
@@ -93,6 +98,13 @@ use crate::{
     LightingError, AO, CASCADE_SHADOWS, DEPTH_HISTORY, DIFFUSE_INDIRECT, FROXEL_GRID,
     FROXEL_LIGHTS, GI_SOURCE, HDR_HISTORY, LIGHTMAP_TARGET, LIGHT_BUFFER, LINEAR_DEPTH,
     LOCAL_SHADOWS, REFLECTIONS, SSR_TRACE, SUN,
+};
+
+/// A filterable float cube array (the reflection captures, LGT-17).
+const TEXTURE_CUBE_ARRAY: BindingType = BindingType::SampledTexture {
+    sample: SampleKind::Float { filterable: true },
+    dimension: ViewDimension::CubeArray,
+    multisampled: false,
 };
 
 /// A filterable float cube texture (the sky cubemap).
@@ -310,6 +322,11 @@ struct Shared {
     model_error: Option<String>,
     /// Lightmaps and their receivers (LGT-21).
     lightmaps: LightmapStore,
+    /// Placed reflection captures (LGT-17).
+    reflection_captures: BTreeMap<CaptureId, PlacedCapture>,
+    next_capture_generation: u64,
+    /// The captures each view's block listed in its last build, in blend order.
+    view_captures: BTreeMap<ViewId, Vec<CaptureId>>,
 }
 
 impl Default for Shared {
@@ -343,6 +360,9 @@ impl Default for Shared {
             sun_occlusion: None,
             sky_sh: None,
             sky_cubemap: None,
+            reflection_captures: BTreeMap::new(),
+            next_capture_generation: 0,
+            view_captures: BTreeMap::new(),
             lightmaps: LightmapStore::default(),
         }
     }
@@ -448,6 +468,66 @@ impl LightingHandle {
     /// See [`Self::set_sky_cubemap`].
     pub fn sky_cubemap(&self) -> Option<SkyCubemap> {
         self.lock().sky_cubemap
+    }
+
+    /// Places, replaces (`Some`) or removes (`None`) the reflection capture `id` (LGT-17).
+    /// Reflections read the captures nearest each view's camera, at most
+    /// `r.gi.captures_per_view`, blended smallest box first, before the probes and the sky:
+    /// the resolve's indirect specular, SSR where its ray finds nothing, and translucent
+    /// surfaces through the forward contract. Every capture in a handle has the same face size;
+    /// one of another size is [`LightingError::BadCapture`], as is a bad description.
+    pub fn set_reflection_capture(
+        &self,
+        id: CaptureId,
+        capture: Option<Arc<ReflectionCapture>>,
+    ) -> Result<(), LightingError> {
+        let mut s = self.lock();
+        let Some(capture) = capture else {
+            s.reflection_captures.remove(&id);
+            return Ok(());
+        };
+        capture.desc.check()?;
+        let face = capture.desc.face_size;
+        if capture.levels.len() as u32 != capture.desc.mips() {
+            return Err(LightingError::BadCapture(
+                "the capture's mips do not match its face size".into(),
+            ));
+        }
+        if let Some((other, _)) = s
+            .reflection_captures
+            .iter()
+            .find(|(k, c)| **k != id && c.capture.desc.face_size != face)
+        {
+            return Err(LightingError::BadCapture(format!(
+                "capture {} has another face size than {face}",
+                other.0
+            )));
+        }
+        s.next_capture_generation += 1;
+        let generation = s.next_capture_generation;
+        s.reflection_captures.insert(
+            id,
+            PlacedCapture {
+                capture,
+                generation,
+            },
+        );
+        Ok(())
+    }
+
+    /// The placed reflection captures, by id.
+    pub fn reflection_captures(&self) -> Vec<CaptureId> {
+        self.lock().reflection_captures.keys().copied().collect()
+    }
+
+    /// The captures `view` read in its last frame, in the order it blended them (resident in
+    /// the capture slots); empty while captures are off or none is placed.
+    pub fn view_captures(&self, view: ViewId) -> Vec<CaptureId> {
+        self.lock()
+            .view_captures
+            .get(&view)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Multiplies the shadowed directional light by `occlusion` (see [`SunOcclusion`]); `None`
@@ -847,6 +927,8 @@ struct ViewState {
     forward: Buffer,
     /// The view's `forward.volume` and the volume pass's cell counts (LGT-16).
     volume: Buffer,
+    /// The view's capture block, `forward.captures` (LGT-17).
+    captures: Buffer,
     volume_dims: Buffer,
     pass_params: Buffer,
     counter: Buffer,
@@ -883,6 +965,7 @@ impl ViewState {
             sun: uniform("lighting.sun", 32)?,
             forward: uniform("lighting.forward_view_light", ForwardViewLight::BYTES)?,
             volume: uniform("lighting.forward_volume", ForwardVolume::BYTES)?,
+            captures: uniform("lighting.captures", CaptureBlock::BYTES)?,
             volume_dims: uniform("lighting.volume_dims", 16)?,
             // SSGI's slot at 0, SSR's at 256.
             pass_params: uniform("lighting.pass_params", 512)?,
@@ -912,6 +995,7 @@ impl ViewState {
             self.sun,
             self.forward,
             self.volume,
+            self.captures,
             self.volume_dims,
             self.pass_params,
             self.counter,
@@ -1020,6 +1104,8 @@ struct Gpu {
     occlusion_fallback: Texture,
     /// A black cube, bound in place of a sky cubemap.
     cube_fallback: Texture,
+    /// Two black cubes, bound in place of the capture array (LGT-17).
+    capture_fallback: Texture,
     /// The lightmap pass (LGT-21).
     lightmap: LightmapGpu,
 }
@@ -1196,6 +1282,19 @@ pub struct LightingFeature {
     /// the graph names of the resources of the table the resolve was built with, in binding
     /// order.
     models: (u64, Vec<String>),
+    /// The reflection captures' cube array and what each slot holds (LGT-17).
+    capture_array: Option<CaptureArray>,
+    residency: CaptureResidency,
+}
+
+/// The resident reflection captures: a cube array of `slots` cubes, `face` texels across with
+/// `mips` mips (LGT-17).
+#[derive(Clone, Copy, Debug)]
+struct CaptureArray {
+    texture: Texture,
+    face: u32,
+    mips: u32,
+    slots: u32,
 }
 
 impl Default for LightingFeature {
@@ -1250,11 +1349,102 @@ impl LightingFeature {
             timer: GpuTimer::default(),
             lightmap_frame: LightmapFrame::default(),
             models: (0, Vec::new()),
+            capture_array: None,
+            residency: CaptureResidency::default(),
         }
     }
 
     /// Group 3 of the resolve for `models`, and the resolve on it: the shadow maps, the LTC
     /// table, then each model resource (CHAR-02).
+    /// This frame's reflection captures for a view whose camera is at `eye` (LGT-17): picks
+    /// them, makes them resident (uploading the ones that are not) and returns the view's block
+    /// and the capture array, or `None` while captures are off, being baked over, or none is
+    /// placed.
+    fn view_captures(
+        &mut self,
+        device: &Device,
+        view: ViewId,
+        eye: WorldPos,
+        origin: WorldPos,
+        settings: &LightingSettings,
+        frame: u64,
+    ) -> Result<Option<(CaptureBlock, Texture)>, RenderError> {
+        let placed = {
+            let mut s = self.shared.lock();
+            if !settings.reflection_captures || s.baking || s.reflection_captures.is_empty() {
+                s.view_captures.remove(&view);
+                return Ok(None);
+            }
+            s.reflection_captures.clone()
+        };
+        let picked = select_view_captures(&placed, eye, settings.captures_per_view as usize);
+        let Some(first) = picked.first().map(|id| &placed[id].capture) else {
+            return Ok(None);
+        };
+        let (face, mips) = (first.desc.face_size, first.mips());
+        let slots = settings.capture_slots.clamp(2, 256);
+        let array = match self.capture_array {
+            Some(a) if a.face == face && a.mips == mips && a.slots == slots => a,
+            old => {
+                if let Some(a) = old {
+                    device.destroy_texture(a.texture);
+                }
+                let mut desc = TextureDesc::d2(
+                    "lighting.reflection_captures",
+                    face,
+                    face,
+                    Format::Rgba16Float,
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+                )
+                .with_mips(mips as u16);
+                desc.dimension = TextureDimension::Cube;
+                desc.array_layers = (6 * slots) as u16;
+                let array = CaptureArray {
+                    texture: device.create_texture(&desc)?,
+                    face,
+                    mips,
+                    slots,
+                };
+                self.capture_array = Some(array);
+                self.residency = CaptureResidency::new(slots);
+                array
+            }
+        };
+        self.residency
+            .retain(|id, g| placed.get(&id).is_some_and(|c| c.generation == g));
+        let mut block = CaptureBlock::default();
+        let mut ids = Vec::with_capacity(picked.len());
+        for id in picked {
+            let c = &placed[&id];
+            if c.capture.desc.face_size != face {
+                continue;
+            }
+            let Some((slot, upload)) = self.residency.request(id, c.generation, frame) else {
+                continue;
+            };
+            if upload {
+                for mip in 0..mips {
+                    let size = (face >> mip).max(1);
+                    device.write_texture(
+                        array.texture,
+                        &TextureRegion {
+                            mip,
+                            origin: [0, 0, 6 * slot],
+                            extent: [size, size, 6],
+                            ..TextureRegion::full(size, size)
+                        },
+                        &c.capture.rgba16f(mip),
+                        None,
+                    )?;
+                }
+            }
+            block.captures.push(c.capture.desc.gpu(origin, slot));
+            ids.push(id);
+        }
+        self.shared.lock().view_captures.insert(view, ids);
+        Ok(Some((block, array.texture)))
+    }
+
     fn resolve_pipeline(
         device: &Device,
         shaders: &ShaderLibrary,
@@ -1292,6 +1482,7 @@ impl LightingFeature {
             "lighting.resolve",
             &[
                 AMBIENT_WGSL,
+                CAPTURE_WGSL,
                 SPECULAR_AMBIENT_WGSL,
                 LTC_WGSL,
                 GBUFFER_MODEL_WGSL,
@@ -1392,9 +1583,13 @@ impl RenderFeature for LightingFeature {
                 (f, uniform),
                 (f, TEXTURE_CUBE),
                 (f, BindingType::Sampler(SamplerKind::Filtering)),
+                // The view's capture block and the capture array (LGT-17).
+                (f, uniform),
+                (f, TEXTURE_CUBE_ARRAY),
             ],
         )?;
-        // The last entry is the lightmaps' mask channels (LGT-21).
+        // The lightmaps' mask channels (LGT-21), then the view's capture block and the
+        // capture array (LGT-17).
         let data_layout = layout(
             device,
             "lighting.data",
@@ -1407,6 +1602,8 @@ impl RenderFeature for LightingFeature {
                 (f, read),
                 (f, read),
                 (f, read),
+                (f, uniform),
+                (f, TEXTURE_CUBE_ARRAY),
             ],
         )?;
         let cluster_source = format!("{VIEW_WGSL}{COMMON_WGSL}{CLUSTER_WGSL}");
@@ -1501,7 +1698,7 @@ impl RenderFeature for LightingFeature {
             device,
             ctx.shaders,
             "lighting.ssr",
-            &[AMBIENT_WGSL, SPECULAR_AMBIENT_WGSL, SSR_WGSL],
+            &[AMBIENT_WGSL, CAPTURE_WGSL, SPECULAR_AMBIENT_WGSL, SSR_WGSL],
             "fs_ssr",
             vec![view, tex4_layout, ssgi_layout],
             hdr,
@@ -1605,6 +1802,21 @@ impl RenderFeature for LightingFeature {
         cube.dimension = TextureDimension::Cube;
         cube.array_layers = 6;
         let cube_fallback = device.create_texture(&cube)?;
+        // Twelve layers: the default view of a cube texture with more than six is a cube array.
+        let mut cubes = cube.clone();
+        cubes.label = "lighting.no_captures".into();
+        cubes.array_layers = 12;
+        cubes.usage = TextureUsage::SAMPLED | TextureUsage::COPY_DST;
+        let capture_fallback = device.create_texture(&cubes)?;
+        device.write_texture(
+            capture_fallback,
+            &TextureRegion {
+                extent: [1, 1, 12],
+                ..TextureRegion::full(1, 1)
+            },
+            &[0u8; 96],
+            None,
+        )?;
         let lightmap = LightmapGpu::new(device, ctx.shaders, view, ctx.scene.layout())?;
         self.denoiser.register(ctx)?;
         self.timer = GpuTimer::new(device);
@@ -1638,6 +1850,7 @@ impl RenderFeature for LightingFeature {
             model_fallback,
             occlusion_fallback,
             cube_fallback,
+            capture_fallback,
             lightmap,
         });
         Ok(())
@@ -1873,6 +2086,7 @@ impl RenderFeature for LightingFeature {
             }
             s.froxels.remove(&id);
             s.forward_views.remove(&id);
+            s.view_captures.remove(&id);
         }
         self.denoiser.retain_since(ctx, keep_after);
         s.sun = self.directional.first().map(SunState::from_light);
@@ -2022,6 +2236,9 @@ impl LightingFeature {
             (s.sky_sh, s.sky_cubemap)
         };
         let sky_cube = sky_cubemap.map_or(gpu.cube_fallback, |c| c.texture);
+        // Reflection captures (LGT-17).
+        let view_captures =
+            self.view_captures(device, view.id, view.position, origin, &settings, ctx.frame)?;
         let gi_screen = settings.gi_method == GiMethod::Screen;
         let ao_on = settings.ao == AoMethod::Gtao;
         let ssr_on = settings.reflections == ReflectionMethod::Ssr;
@@ -2488,6 +2705,10 @@ impl LightingFeature {
         if probe_shadow {
             flags |= 32768;
         }
+        let capture_count = view_captures.as_ref().map_or(0, |(b, _)| b.captures.len());
+        if capture_count > 0 {
+            flags |= 65536;
+        }
         let mut u = Uniform(Vec::with_capacity(UNIFORM_SIZE as usize));
         u.u([
             self.directional.len() as u32,
@@ -2661,6 +2882,15 @@ impl LightingFeature {
             }),
         };
         device.write_buffer(state.forward, 0, &forward.to_bytes())?;
+        let capture_block = view_captures
+            .as_ref()
+            .map(|(b, _)| b.clone())
+            .unwrap_or_default();
+        device.write_buffer(state.captures, 0, &capture_block.to_bytes())?;
+        let capture_buffer = state.captures;
+        let capture_cubes = view_captures
+            .as_ref()
+            .map_or(gpu.capture_fallback, |(_, t)| *t);
 
         {
             let mut s = self.shared.lock();
@@ -2704,6 +2934,15 @@ impl LightingFeature {
         graph.import_buffer(SUN, state.sun, AccessScope::UNIFORM);
         graph.import_buffer(FORWARD_VIEW_LIGHT, state.forward, AccessScope::UNIFORM);
         graph.import_buffer(FORWARD_PROBES, probes_buffer, AccessScope::SHADER_READ);
+        if capture_count > 0 {
+            // Filled by queue writes before the frame's graph (LGT-17).
+            graph.import_buffer(FORWARD_CAPTURES, capture_buffer, AccessScope::UNIFORM);
+            graph.import_texture(
+                FORWARD_CAPTURE_CUBES,
+                capture_cubes,
+                TextureState::ShaderRead,
+            );
+        }
         if let Some(o) = sun_occlusion {
             // Its owner filled it before the frame's graph (ENV-26).
             graph.import_texture(FORWARD_SUN_OCCLUSION, o.texture, TextureState::ShaderRead);
@@ -2937,6 +3176,8 @@ impl LightingFeature {
                                         },
                                         BindingResource::Texture(sky_cube),
                                         BindingResource::Sampler(gpu.ltc_sampler),
+                                        BindingResource::buffer(capture_buffer),
+                                        BindingResource::Texture(capture_cubes),
                                     ],
                                 ),
                             ],
@@ -2975,6 +3216,8 @@ impl LightingFeature {
                     pass_params,
                     sky_cube,
                     sampler: gpu.ltc_sampler,
+                    captures: capture_buffer,
+                    capture_cubes,
                 },
                 hdr_history,
                 self.timer.clone(),
@@ -3118,6 +3361,8 @@ impl LightingFeature {
                                     BindingResource::buffer(slot_buffer),
                                     BindingResource::buffer(probes_buffer),
                                     BindingResource::buffer(channels_buffer),
+                                    BindingResource::buffer(capture_buffer),
+                                    BindingResource::Texture(capture_cubes),
                                 ],
                             ),
                             (3, gpu.shadow_layout, group3),

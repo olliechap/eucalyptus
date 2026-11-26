@@ -173,6 +173,8 @@ struct MatPixel {
     prev_clip: vec4<f32>,
     tangent: vec4<f32>,
     front: bool,
+    // The mesh's vertex colour: rgb multiplies the base colour, alpha the occlusion.
+    color: vec4<f32>,
 };
 
 struct MatGBufferOut {
@@ -188,7 +190,7 @@ fn mat_gbuffer(px: MatPixel, m: MaterialOutput, n: vec3<f32>) -> MatGBufferOut {
     // The instance's overrides: a tint on the base colour and added emission.
     let tint = instance_tint(px.ids.x).rgb;
     let glow = instance_emission(px.ids.x);
-    var base = clamp(m.base_color * tint, vec3<f32>(0.0), vec3<f32>(1.0));
+    var base = clamp(m.base_color * tint * px.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     var emissive = max(m.emissive + glow, vec3<f32>(0.0));
     // r.mat.debug_bins: colour by material bin.
     if ((u_mat.header.y & 1u) != 0u) {
@@ -196,7 +198,8 @@ fn mat_gbuffer(px: MatPixel, m: MaterialOutput, n: vec3<f32>) -> MatGBufferOut {
         emissive = base;
     }
     var out: MatGBufferOut;
-    var occlusion = clamp(m.occlusion, 0.0, 1.0);
+    // Vertex alpha is baked ambient occlusion: like the material's, it darkens ambient light.
+    var occlusion = clamp(m.occlusion * px.color.a, 0.0, 1.0);
     if ((u_mat.header.y & 1u) != 0u) {
         occlusion = 1.0;
     }
@@ -230,9 +233,11 @@ struct MatVsOut {
     @location(6) tangent: vec4<f32>,
     // The second UV set.
     @location(7) uv1: vec2<f32>,
+    // The vertex colour; white on skinned meshes.
+    @location(8) color: vec4<f32>,
 };
 
-fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, uv1: vec2<f32>, tangent: vec4<f32>) -> MatVsOut {
+fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, uv1: vec2<f32>, tangent: vec4<f32>, color: vec4<f32>) -> MatVsOut {
     let slot = draw_slot(entry);
     var out: MatVsOut;
     out.clip = u_view.view_proj * vec4<f32>(world, 1.0);
@@ -242,6 +247,7 @@ fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<
     out.uv = uv;
     out.uv1 = uv1;
     out.tangent = tangent;
+    out.color = color;
     out.world = world;
     // The LOD, and the impostor's share of a fading instance above it (GEOM-25).
     out.ids = vec2<u32>(slot, draw_lod(entry) | (draw_fade(entry) << 8u));
@@ -260,10 +266,11 @@ fn vs_material_static(
     @location(2) uv: vec2<f32>,
     @location(3) tangent: vec4<f32>,
     @location(4) uv1: vec2<f32>,
+    @location(5) color: vec4<f32>,
 ) -> MatVsOut {
     let entry = visible[instance];
     let slot = draw_slot(entry);
-    return mat_finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv, uv1, instance_tangent(slot, tangent));
+    return mat_finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv, uv1, instance_tangent(slot, tangent), color);
 }
 
 @vertex
@@ -290,7 +297,7 @@ fn vs_material_skinned(
         local_normal = skin_normal(base, joints, weights, normal);
         local_tangent = skin_tangent(base, joints, weights, tangent);
     }
-    return mat_finish(entry, instance_point(slot, local), prev_instance_point(slot, prev_local), instance_normal(slot, local_normal), uv, uv1, instance_tangent(slot, local_tangent));
+    return mat_finish(entry, instance_point(slot, local), prev_instance_point(slot, prev_local), instance_normal(slot, local_normal), uv, uv1, instance_tangent(slot, local_tangent), vec4<f32>(1.0));
 }
 
 fn mat_surface(in: MatVsOut, front: bool) -> SurfaceContext {
@@ -304,7 +311,7 @@ fn mat_surface(in: MatVsOut, front: bool) -> SurfaceContext {
     s.world_position = in.world;
     s.normal = n;
     s.view_dir = mat_view_dir(in.world);
-    s.color = vec4<f32>(1.0);
+    s.color = in.color;
     s.particle = vec4<f32>(0.0);
     s.frame_size = vec2<f32>(1.0);
     s.time = u_view.params.z;
@@ -328,6 +335,7 @@ fn mat_pixel(in: MatVsOut, front: bool) -> MatPixel {
     px.prev_clip = in.prev_clip;
     px.tangent = in.tangent;
     px.front = front;
+    px.color = in.color;
     return px;
 }
 "#;
@@ -388,6 +396,7 @@ fn mat_resolve(pos: vec4<f32>) -> MatResolved {
     );
     r.px.tangent = vis_interp4(b, v0.tangent, v1.tangent, v2.tangent);
     r.px.front = front;
+    r.px.color = vis_interp4(b, v0.color, v1.color, v2.color);
     var s: SurfaceContext;
     s.world_position = vis_interp3(b, v0.world, v1.world, v2.world);
     s.uv = vis_interp2(b, v0.uv, v1.uv, v2.uv);
@@ -405,7 +414,7 @@ fn mat_resolve(pos: vec4<f32>) -> MatResolved {
     }
     s.normal = n;
     s.view_dir = mat_view_dir(s.world_position);
-    s.color = vec4<f32>(1.0);
+    s.color = r.px.color;
     s.particle = vec4<f32>(0.0);
     s.frame_size = vec2<f32>(1.0);
     s.time = u_view.params.z;
@@ -642,7 +651,7 @@ pub const MATERIAL_FORWARD_WGSL: &str = r#"
 fn mat_forward(px: MatPixel, s: SurfaceContext, m: MaterialOutput, n: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
     let tint = instance_tint(px.ids.x);
     var t: TranslucentSurface;
-    t.base_color = m.base_color * tint.rgb;
+    t.base_color = m.base_color * tint.rgb * px.color.rgb;
     t.opacity = m.opacity * tint.a;
     t.emissive = m.emissive + instance_emission(px.ids.x);
     t.roughness = m.roughness;
@@ -1473,6 +1482,13 @@ pub fn vertex_layout(path: VertexPath) -> VertexBufferLayout {
             euc_renderer::mesh::SKINNED_UV1_OFFSET,
         ),
     });
+    if path == VertexPath::Static {
+        attributes.push(attr(
+            5,
+            VertexFormat::Unorm8x4,
+            euc_renderer::mesh::STATIC_COLOR_OFFSET,
+        ));
+    }
     if path == VertexPath::Skinned {
         attributes.push(attr(
             6,
@@ -2072,8 +2088,12 @@ mod tests {
         assert_eq!(*group, particle_lit_inputs_layout_desc());
         let mut bindings: Vec<u32> = group.entries.iter().map(|e| e.binding).collect();
         bindings.sort_unstable();
-        // The forward lighting includes the sun occlusion map at 16 (ENV-26).
-        assert_eq!(bindings, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16]);
+        // The forward lighting includes the sun occlusion map at 16 (ENV-26) and the
+        // reflection captures at 17..=19 (LGT-17).
+        assert_eq!(
+            bindings,
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19]
+        );
         assert!(group
             .entries
             .iter()
@@ -2118,8 +2138,7 @@ mod tests {
         // The scene depth, the forward lighting, the fog, then the lighting volume (LGT-16).
         let mut bindings: Vec<u32> = group.entries.iter().map(|e| e.binding).collect();
         bindings.sort_unstable();
-        let mut want: Vec<u32> = (1..=15).collect();
-        want.push(16);
+        let want: Vec<u32> = (1..=19).collect();
         assert_eq!(bindings, want);
         assert!(group
             .entries

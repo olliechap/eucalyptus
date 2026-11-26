@@ -68,6 +68,7 @@ pub mod foliage;
 pub mod graph;
 pub mod library;
 pub mod material;
+pub mod mips;
 pub mod params;
 pub mod particle;
 pub mod post;
@@ -116,6 +117,7 @@ pub use material::{
     STANDARD_OPAQUE, STANDARD_PARTICLE, STANDARD_PARTICLE_FLIPBOOK, STANDARD_POST,
     STANDARD_TERRAIN, STANDARD_TRANSLUCENT, STANDARD_UI, STANDARD_VOLUME,
 };
+pub use mips::{mip_chain, mip_count, TextureOptions};
 pub use params::{
     BuiltinTexture, ParamType, ParameterBlock, ParameterDecl, ParameterLayout, ParameterValue,
     SamplerAddress, SamplerFilter, SamplerValue, TextureRef,

@@ -29,6 +29,9 @@ pub const AREA_SHADING: &str = "r.light.area_shading";
 pub const EMISSIVE_MESHES: &str = "r.light.emissive_meshes";
 pub const VOLUME: &str = "r.light.volume";
 pub const VOLUME_DETAIL: &str = "r.light.volume_detail";
+pub const REFLECTION_CAPTURES: &str = "r.gi.reflection_captures";
+pub const CAPTURE_SLOTS: &str = "r.gi.capture_slots";
+pub const CAPTURES_PER_VIEW: &str = "r.gi.captures_per_view";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -58,6 +61,9 @@ pub const KEYS: &[&str] = &[
     EMISSIVE_MESHES,
     VOLUME,
     VOLUME_DETAIL,
+    REFLECTION_CAPTURES,
+    CAPTURE_SLOTS,
+    CAPTURES_PER_VIEW,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -201,6 +207,12 @@ pub struct LightingSettings {
     pub volume: bool,
     /// The volume's cells per froxel of the light grid along each axis, 1 to 4.
     pub volume_detail: u32,
+    /// Reflections read the placed reflection captures (LGT-17).
+    pub reflection_captures: bool,
+    /// Cubes kept resident for captures, 2 to 256.
+    pub capture_slots: u32,
+    /// Most captures a view reads, 1 to 16.
+    pub captures_per_view: u32,
 }
 
 impl Default for LightingSettings {
@@ -255,6 +267,9 @@ impl LightingSettings {
             emissive_meshes: true,
             volume: true,
             volume_detail: pick([1, 1, 2, 2]),
+            reflection_captures: true,
+            capture_slots: pick([8, 16, 32, 64]),
+            captures_per_view: pick([4, 8, 16, 16]),
         }
     }
 
@@ -331,6 +346,12 @@ impl LightingSettings {
                 .is_some(),
             VOLUME => value.as_bool().map(|on| self.volume = on).is_some(),
             VOLUME_DETAIL => set(&mut self.volume_detail, int(1, 4)),
+            REFLECTION_CAPTURES => value
+                .as_bool()
+                .map(|on| self.reflection_captures = on)
+                .is_some(),
+            CAPTURE_SLOTS => set(&mut self.capture_slots, int(2, 256)),
+            CAPTURES_PER_VIEW => set(&mut self.captures_per_view, int(1, 16)),
             _ => false,
         }
     }

@@ -9,8 +9,10 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+pub mod bake;
 pub mod bind_cache;
 pub mod canvas;
+pub mod captures;
 pub mod deferred;
 pub mod feature;
 pub mod forward_light;
@@ -42,12 +44,15 @@ pub use agent_surface::{
 pub use bind_cache::{BindCacheStats, BindGroupCache, BIND_GROUP_KEEP_FRAMES, MAX_CACHED_ENTRIES};
 pub use canvas::{
     canvas_to_window, canvas_viewport, cycle_palette, light_at, soft_disc_rgba, window_to_canvas,
-    BitmapFont, Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFrame, CanvasGrade, CanvasLayout,
-    CanvasLight, CanvasLighting, CanvasPaint, CanvasPalette, CanvasQuad, CanvasScale,
-    CanvasTexture, DirectionOrder, InkLayer, Pose2d, SheetClip, SheetFrame, SpriteSheet,
-    TextBackground, TextEffect, TextStyle, TickAlphaHold, TickPose2d, TickRecorder2d,
-    MAX_BOUNDS_COVERAGE, MAX_GRID_FRAMES, MAX_INK_LAYERS, MAX_SHEET_ANCHOR, PAINTED_FORMAT,
-    PALETTE_ENTRIES, SOFT_DISC_SIZE,
+    BitmapFont, Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFont, CanvasFrame, CanvasGrade,
+    CanvasLayout, CanvasLight, CanvasLighting, CanvasPaint, CanvasPalette, CanvasQuad, CanvasScale,
+    CanvasTexture, DirectionOrder, FontMetrics, InkLayer, Pose2d, SheetClip, SheetFrame,
+    SpriteSheet, TextBackground, TextEffect, TextStyle, TickAlphaHold, TickPose2d, TickRecorder2d,
+    MAX_BOUNDS_COVERAGE, MAX_FONT_PAGES, MAX_GRID_FRAMES, MAX_INK_LAYERS, MAX_SHEET_ANCHOR,
+    PAINTED_FORMAT, PALETTE_ENTRIES, SOFT_DISC_SIZE,
+};
+pub use captures::{
+    CaptureBlock, GpuCapture, FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES, MAX_VIEW_CAPTURES,
 };
 pub use deferred::{
     any_winding, bin_cull, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_is_two_sided,
