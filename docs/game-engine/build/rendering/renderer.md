@@ -2957,8 +2957,10 @@ frame and batches as the canvas's sprites.
 **Tests.** `euc_renderer` `canvas::ttf` unit tests `text_is_shaped_packed_and_measured`,
 `outlines_and_shadows_scale_with_the_size_and_boxes_cover_the_text`,
 `huge_glyphs_are_refused_before_their_mask_is_made`,
-`sizes_round_to_whole_pixels_and_reach_is_capped` and
-`the_atlas_stops_at_its_page_cap_and_still_draws`, and `tests/canvas.rs`
+`sizes_round_to_whole_pixels_and_reach_is_capped`,
+`the_atlas_stops_at_its_page_cap_and_still_draws`,
+`an_oversize_mask_never_churns_the_atlas` and
+`text_bigger_than_every_page_leaves_out_what_it_cannot_keep`, and `tests/canvas.rs`
 `truetype_text_draws_with_an_outline` (golden `tests/goldens/canvas_ttf_text.png`: "Hello" at 24
 and 48 px in `content/fonts/Ubuntu-Light.ttf`, outlined, over the clear colour).
 
@@ -2977,7 +2979,9 @@ vertex, so text batches with sprites; the outline and shadow reach `round(size /
 to 4 (an outline is at most 68 copies of each glyph). A glyph's outline bounds are checked
 against the page before its mask is allocated, so a malformed font's huge glyph is skipped. A
 font keeps at most `MAX_FONT_PAGES` (8) pages; when they are full it forgets every glyph and
-packs again from the first page (text laid out across the clear is laid out again). A page that
+packs again from the first page (text laid out across the clear is laid out again; text
+that needs more than every page leaves out the glyphs packed before the last clear rather than
+drawing other glyphs' texels, and a mask no empty page could hold never clears them). A page that
 could not be made is not remembered against the glyph, so a later draw retries it. Changes from the request: wrapping to a
 width and right-to-left text are the game's, and the 8x8 bitmap font is unchanged.
 

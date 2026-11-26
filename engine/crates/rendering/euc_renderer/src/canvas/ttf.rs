@@ -175,12 +175,14 @@ impl Canvas2d {
     }
 }
 
-/// One placed glyph: its page and rectangle, and its top-left on the canvas.
+/// One placed glyph: its page and rectangle, its top-left on the canvas, and how many clears
+/// the pages had seen when it was packed.
 #[derive(Clone, Copy, Debug)]
 struct Placed {
     texture: CanvasTexture,
     rect: [u32; 4],
     at: [i32; 2],
+    clears: u32,
 }
 
 impl CanvasFont {
@@ -248,6 +250,7 @@ impl CanvasFont {
                         texture: state.pages[glyph.page].texture,
                         rect: glyph.rect,
                         at: [gx, gy],
+                        clears: state.clears,
                     });
                 }
             }
@@ -255,6 +258,11 @@ impl CanvasFont {
                 break;
             }
         }
+        // Text that needs more than every page clears them again on the second pass: the
+        // glyphs packed before the last clear are gone from the pages, so they are left out
+        // rather than drawn from someone else's texels.
+        let last = state.clears;
+        out.retain(|p| p.clears == last);
         for page in state.pages.iter_mut().filter(|p| p.dirty) {
             page.dirty = false;
             let _ = self.canvas.update_texture(
@@ -490,6 +498,10 @@ fn glyph(state: &mut State, canvas: &Canvas2d, id: u16, size: f32) -> Option<Gly
 /// fewer than [`MAX_FONT_PAGES`], or else in the first page after every page is cleared and
 /// every glyph forgotten.
 fn pack(state: &mut State, canvas: &Canvas2d, w: u32, h: u32) -> Option<[u32; 2]> {
+    // A glyph no empty page can hold never clears the pages for nothing.
+    if w + 2 * PAD > FONT_PAGE_SIZE || h + 2 * PAD > FONT_PAGE_SIZE {
+        return None;
+    }
     if let Some(at) = state
         .pages
         .get_mut(state.current)
@@ -628,5 +640,40 @@ mod tests {
         assert!(font.lock().clears > 0, "the pages were reused");
         // After the clears, small text draws whole again.
         assert_eq!(font.styled_quads("Hello", [0.0; 2], 24.0, &style).len(), 5);
+    }
+
+    #[test]
+    fn an_oversize_mask_never_churns_the_atlas() {
+        let canvas = Canvas2d::default();
+        let font = canvas.add_font(font_bytes()).unwrap();
+        let style = TextStyle::new([1.0; 4]);
+        font.styled_quads("Hello", [0.0; 2], 24.0, &style);
+        let mut state = font.lock();
+        let (pages, glyphs) = (state.pages.len(), state.glyphs.len());
+        // A mask wider or taller than a page, as a malformed font's glyph would rasterise to.
+        assert!(pack(&mut state, &canvas, FONT_PAGE_SIZE, 8).is_none());
+        assert!(pack(&mut state, &canvas, 8, 1_000_000).is_none());
+        assert_eq!(
+            (state.pages.len(), state.glyphs.len(), state.clears),
+            (pages, glyphs, 0)
+        );
+    }
+
+    #[test]
+    fn text_bigger_than_every_page_leaves_out_what_it_cannot_keep() {
+        let canvas = Canvas2d::default();
+        let font = canvas.add_font(font_bytes()).unwrap();
+        let style = TextStyle::new([1.0; 4]);
+        // Every glyph at 256 px is about 15 a page; this needs several times the 8 pages.
+        let text: String = ('!'..='~').cycle().take(400).collect();
+        let quads = font.styled_quads(&text, [0.0; 2], 256.0, &style);
+        let state = font.lock();
+        assert!(state.clears >= 2, "{} clears", state.clears);
+        // What is drawn is only glyphs still in the pages: each quad's texels are the glyph
+        // the cache holds for it now.
+        let held: std::collections::HashSet<[u32; 4]> =
+            state.glyphs.values().flatten().map(|g| g.rect).collect();
+        assert!(!quads.is_empty());
+        assert!(quads.iter().all(|q| held.contains(&q.src)));
     }
 }
