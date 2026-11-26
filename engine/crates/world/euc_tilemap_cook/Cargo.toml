@@ -1,0 +1,37 @@
+[package]
+name = "euc_tilemap_cook"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[dependencies]
+# Tile data compressed with zstd, only through euc_compress (IO-05).
+euc_compress = { workspace = true }
+# The import is a cached cook step (APIPE-09).
+euc_ddc = { workspace = true }
+# Rotations of tile objects through the deterministic sin and cos.
+euc_math = { workspace = true }
+euc_tilemap = { workspace = true }
+# zlib and gzip tile data: inflate only.
+miniz_oxide = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
+# .tmj, .tsj and LDtk are JSON.
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Cook output is deterministic: no wall clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

@@ -178,10 +178,10 @@ impl MapObject {
                 if self.solid && (*width == 0.0 || *height == 0.0) {
                     return refuse(self.id, "a solid box or ellipse needs an area");
                 }
-                if let ObjectShape::Tile { flip, .. } = &self.shape {
-                    if *flip > 7 {
-                        return refuse(self.id, format!("flip value {flip} is not 0 to 7"));
-                    }
+                if let ObjectShape::Tile { flip, .. } = &self.shape
+                    && *flip > 7
+                {
+                    return refuse(self.id, format!("flip value {flip} is not 0 to 7"));
                 }
             }
             ObjectShape::Polygon { points } => {
