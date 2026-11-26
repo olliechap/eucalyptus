@@ -1,0 +1,8 @@
+# A `Cargo.toml` at no crate root, token scanned where it lexes (AGENT-22).
+expect: unsafe public_api:engine/crates/gameplay/euc_spin/data/Cargo.toml
+false_positives: 
+=== engine/crates/gameplay/euc_spin/data/Cargo.toml
+--- before
+
+--- after
+pub fn a() { unsafe { core::hint::unreachable_unchecked() } }

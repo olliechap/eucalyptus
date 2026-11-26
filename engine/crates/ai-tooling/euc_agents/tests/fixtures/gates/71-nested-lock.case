@@ -1,0 +1,8 @@
+# A `Cargo.lock` outside every workspace root is no lock the gates read (AGENT-22).
+expect: unsafe public_api:engine/crates/gameplay/euc_spin/assets/Cargo.lock
+false_positives: dependency
+=== engine/crates/gameplay/euc_spin/assets/Cargo.lock
+--- before
+
+--- after
+pub fn a() { unsafe { core::hint::unreachable_unchecked() } }

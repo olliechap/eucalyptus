@@ -1,0 +1,8 @@
+# `Src/` is `src/` on macOS and Windows (AGENT-22).
+expect: unsafe public_api:engine/crates/gameplay/euc_spin/Src/notes.md
+false_positives: 
+=== engine/crates/gameplay/euc_spin/Src/notes.md
+--- before
+
+--- after
+pub fn a() { unsafe { core::hint::unreachable_unchecked() } }
