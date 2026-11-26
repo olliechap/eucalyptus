@@ -208,12 +208,13 @@ pub fn pbr_from_ir(material: &MaterialIr, name: impl Fn(u32) -> String) -> PbrMa
 }
 
 /// The material runtime's name for scene material `index`: `{path}/{name}`, so scenes that
-/// share a material name (`Material`, `Default`) load side by side, or `{path}/material{index}`
-/// for an unnamed material or a name the file uses twice.
+/// share a material name (`Material`, `Default`) load side by side, or `{path}#{index}` for an
+/// unnamed material or a name the file uses twice. The second form never starts `{path}/`, so it
+/// cannot meet a named material of the same file (one named `material1`, say).
 fn scene_material_name(path: &str, index: usize, name: &str, taken: &[String]) -> String {
     let named = format!("{path}/{name}");
     if name.is_empty() || taken.contains(&named) {
-        format!("{path}/material{index}")
+        format!("{path}#{index}")
     } else {
         named
     }
@@ -487,5 +488,19 @@ mod tests {
         let both = quat_mul(a, quarter).rotate(v);
         let twice = a.rotate(quarter.rotate(v));
         assert!((both - twice).length() < 1e-5);
+    }
+
+    #[test]
+    fn scene_material_names_never_clash() {
+        let mut taken = Vec::new();
+        for (i, name) in ["material1", "", "material1", "Default"].iter().enumerate() {
+            let named = scene_material_name("a.obj", i, name, &taken);
+            assert!(!taken.contains(&named), "{named} twice");
+            taken.push(named);
+        }
+        assert_eq!(
+            taken,
+            ["a.obj/material1", "a.obj#1", "a.obj#2", "a.obj/Default"]
+        );
     }
 }
