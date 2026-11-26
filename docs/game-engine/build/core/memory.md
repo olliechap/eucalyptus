@@ -25,11 +25,15 @@
 - `src/cells.rs`: `CellArena` and `CellArenas`, an arena per streamed world cell released in one
   call, with a report by cell. `budget.rs`: a level per scope (`PressureScope`),
   `MemorySystem::end_frame`, refusals that decay, `on_frame_pressure` (MEM-06, review).
-- **Missing:** budget profiles and the rest of the fixed tags (MEM-13), arena overrun canaries
-  (MEM-14), a caller of `end_frame`,
+- `src/tags.rs`, `src/profile.rs`: the fixed tags and the dynamic tag registry, budgets over a
+  tag's subtree, `BudgetProfile` with four built-in profiles, `MemoryConfig` and
+  `MemorySystem::configure`, and the `FrameOwner` the game client holds to call `end_frame`
+  (MEM-13, review). Diagnostics reads the profile files and settings (`memory_config`).
+- **Missing:** a server-side caller of `end_frame` (the kernel's tick loop),
   naming leak sites, `no_alloc_scope!`, the staging ledger, pressure history,
-  `mem.simulate_pressure`. Settings: 13 keys, none live (`mem.leak_sample_rate` is read through
-  the cvar and the tool, but it is session scope).
+  `mem.simulate_pressure`. Settings: 13 keys, 8 live (the profile, the limit, the three
+  thresholds, the refusal hold and the two cell arena keys); `mem.leak_sample_rate` is read
+  through the cvar and the tool, but it is session scope.
 - `euc_memory` is a protected area (`agents/protected-areas.ron`): changes need the `architect` role's
   approval, so every WP here needs a person's review as well as Claude's. Under Ollie's delegation, a
   delegated reviewer's protected-area review can give that approval. Each WP records whether it has
@@ -576,7 +580,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MEM-06 | doing |
+| P4 | M | MEM-06 | review |
 
 **Goal.** A game boots with a memory budget for every subsystem that fits the machine it runs
 on, without writing a line of configuration, and a game that needs more of one subsystem
@@ -770,6 +774,86 @@ When `MemTag::Audio` exists, `euc_audio`'s `euc.audio.stream_decode` job takes i
 kernel charges a job's allocations to `JobDesc::tag` (today `submit` drops it)
 (`reviews/done-sweep/conformance-ruling-2.md` C2). The first half is step 9; the kernel's half
 is not in this WP.
+
+**Built (review).** As scoped, except the kernel's half (below). Provisional on: MEM-06
+(`review`), whose scopes, `end_frame` and refusal hold this builds on.
+
+- *Tags.* The spec's list, in its order, after the ids 0 to 9 that reports already use, so no
+  id moved. `Renderer.Textures` and `Renderer.Geometry` are fixed tags under `Renderer`, so the
+  spec's example profile reads as written. Dynamic tags are 64 to 255, as the spec's 64 fixed
+  and 192 dynamic. A name is `<parent>.<leaf>` (one dot level under its parent, none at the top),
+  so names are the tree and a report needs no second column to show it. `register` of the same
+  name and parent returns the same tag, so a plugin that reloads keeps its id; a different parent
+  is `NameTaken`. The registry is a `OnceLock` per id: `name` and `parent` are a load, which
+  matters because `name` is called under the budget lock and `parent` on every reservation.
+  The spec's `register` returns `MemoryError`; this returns `TagError`, and profile rules return
+  `ProfileError`, so no variant is added to `MemoryError`, which other crates match on.
+- *A parent covers its children.* A reservation counts toward its tag and each ancestor, and the
+  first budgeted tag that would go past its hard budget refuses, latches and is named in the
+  error. A child's own budget refuses first when it is the tighter. Success or release clears a
+  refusal up the chain, MEM-09's rule extended. The platform total still sums each tag's own
+  bytes, so nothing counts twice.
+- *Built-in profiles, game files on top.* As ADB-06's budget classes: the engine's profiles are
+  data, and a game's file of the same name replaces one. A game that needs more of one subsystem
+  writes `base: "pc_high"` and the one line, instead of copying twenty. A small game writes
+  nothing: its numbers never come near these. `hard_mb: 0` removes a budget, since a hard budget
+  of 0 would refuse every reservation. Values: `pc_min` for the README's 16 GB PC (12 GiB limit,
+  1 GiB headroom), `pc_high` for 32 GB and up, `console` the spec's 24 GB with 2 GB headroom
+  (the same budgets as `pc_high` for now), `server` a 32 GB VM (28 GiB, 4 GiB) with no renderer,
+  sound or UI budgets and larger ECS, physics, AI and network ones. Each profile's top-level hard
+  budgets fit its limit less its headroom (the spec's 22-of-24 GB rule, so Critical comes first),
+  and `Untagged` keeps the spec's 256 MB hard budget everywhere.
+- *The limit follows the machine.* `auto` picks by role and physical memory, and a limit of 0
+  takes the profile's, held to three quarters of physical memory, so an 8 GB laptop running
+  `pc_min` sees pressure at 6 GB, not 12. The budgets themselves are not scaled: scaled budgets
+  would refuse a small game's assets on a small machine that has room for them. A limit set in
+  `mem.platform_limit_gb` is the operator's and is not held down. Physical memory is
+  `sysconf` on Unix and `GlobalMemoryStatusEx` on Windows (a feature already enabled), and
+  unknown in a browser and under Miri, where `auto` picks `pc_min`.
+- *The reader is in diagnostics.* Memory depends on nothing; diagnostics already mirrors
+  memory's cvars, depends on reflection's `SettingValue`, and every client and tool links it. It
+  gains `ron`, which reflection already brings into the lock. The setting keys are constants in
+  `euc_memory`, so the live check finds them in memory's crate.
+- *Who owns the frame.* One `FrameOwner` per process (`MemorySystem::claim_frame`, an atomic
+  claim released on drop). The game client claims it at the end of a frame when it holds none,
+  so the first client to end a frame owns it and, in multi-client Play, another takes over once
+  that client closes; the frame advances once per process frame however many clients run. On a
+  dedicated server the owner is the kernel's tick loop (`run_server`), so the hold is in ticks
+  there; that call is the kernel's and is not made here (the kernel is out of this WP's reach).
+  `end_frame` stays public, so tests and tools that own their loop still call it directly.
+- *Applied once.* The client calls `MemorySystem::configure` once per process at open, before
+  the renderer and content reserve. An unreadable profile or setting is reported on stderr and
+  the budgets stay as they were: a typo in a budget file should not stop a game from starting.
+  A game registers its own tags before it opens the client.
+- *Gauges.* One per fixed tag (23); `euc.mem.hard_bytes` sums top-level tags only, since a
+  parent's budget already holds its children's. A tag's JSON row has `parent` and `subtree`.
+- *Audio.* `euc.audio.stream_decode` is tagged `MemTag::Audio`; it is charged once the kernel
+  charges a job's allocations to `JobDesc::tag`.
+- No performance budget row changed, so `budgets-sync` has nothing new.
+
+Checks: `cargo test -p euc_memory -p euc_diagnostics`, `cargo test -p euc_client --test
+memory_frame`, `cargo check` of the fuzz target on its nightly, `xtask check-settings`,
+`check-deps`, `check-server`, `xtask ci --allow-missing deny`. Miri was not run: its pinned
+nightly is not installed here, so the ci step records it as skipped or failed (see the PR).
+
+Still open:
+- Person check: the budget values in the four built-in profiles (spec, Human review required),
+  in particular `console` using `pc_high`'s numbers and the server's split.
+- Person check: protected-area review of `euc_memory` by the `architect` role or a delegated
+  reviewer: the registry's statics and its lock (never held with the state lock), the
+  `sysconf` and `GlobalMemoryStatusEx` calls (`GlobalMemoryStatusEx` has only been type-checked
+  on this Linux machine), and the budget walk up a tag's ancestors.
+- Person check: `euc_client` now depends on `euc_memory` directly (L0 under the client; no
+  layer rule changed), and `euc_diagnostics` on `ron`.
+- Person check: `cargo deny check` and `xtask miri` were not run here.
+- The kernel's half: `run_server` claiming the `FrameOwner` and ending a frame each tick, and
+  `JobSystem::submit` charging a job's allocations to `JobDesc::tag`. Neither is in this WP (the
+  kernel belongs to other open work); until then a server's refusals clear only by MEM-09's
+  rule. A kernel WP should be filed for both.
+- The spec's `MemorySystem::init(MemoryConfig) -> Result` is `configure`, beside the built
+  `init(Vec<MemoryBudget>)`; which name the spec takes is the open docs question of the
+  protected review.
+- Studio: the Memory panel's tag tree can now be drawn from `parent`.
 
 ### MEM-07 v2 in-house allocators
 
