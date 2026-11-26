@@ -1442,7 +1442,10 @@ impl LightingFeature {
         };
         self.residency
             .retain(|id, g| placed.get(&id).is_some_and(|c| c.generation == g));
-        let mut block = CaptureBlock::default();
+        let mut block = CaptureBlock {
+            roughness_correction: settings.capture_roughness_correction,
+            ..CaptureBlock::default()
+        };
         let mut ids = Vec::with_capacity(picked.len());
         for id in picked {
             let c = &placed[&id];

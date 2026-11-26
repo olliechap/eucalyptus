@@ -937,14 +937,173 @@ Provisional on: RHI-06 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | RHI-06 | todo |
+| P4 | S | RHI-06 | review |
 
-**Scope.** The client calls `publish_staging` and `publish_readback` (RHI-22) each frame, and the
-`rhi.memory_report` agent command gains the staging and readback rows. GPU memory pressure calls `StagingRing::trim()`; how the pressure signal
-reaches the client is decided with the memory module's owner, and `euc_memory` changes only with
-that owner's approval.
+**Goal.** A running client shows what the upload staging ring and the readback ring hold, as the
+`euc.rhi.staging.*` and `euc.rhi.readback.*` gauges, every frame; it charges those bytes to
+`MemTag::GpuStaging`, so they count in the process's budgets and pressure levels as the memory
+spec's "GPU staging accounting" asks; and when memory pressure rises to Soft or above, it gives
+back the ring's idle chunks at once (`StagingRing::trim`) instead of waiting out their
+300-frame idle timer.
 
-**Tests.** `staging_gauges_follow_the_ring`, `pressure_trims_idle_chunks`.
+**Read first.** RHI module spec: Implementation status (the staging ring, RHI-06; the readback
+ring, RHI-22), "Budgets" under Resource model; the memory spec: "GPU staging accounting",
+"Pressure" and Implementation status (MEM-13: tags, budgets, scopes, `FrameOwner`). In
+`euc_rhi`: `src/staging.rs` (`StagingStats`, `STAGING_METRICS`, `publish_staging`,
+`StagingRing::trim`), `src/readback.rs` (`ReadbackStats`, `READBACK_METRICS`,
+`publish_readback`), `Device::end_frame`, `staging`, `readback_stats`. In `euc_memory`:
+`MemorySystem::try_reserve`, `release`, `scope_pressure`, `PressureScope`. In `euc_client`:
+`Client::end_frame`, `end_memory_frame`, `src/overlay.rs` (the metric registry).
+
+**Change.** `euc_rhi`: new `src/staging_memory.rs` and `tests/staging_memory.rs` (its own test
+binary: the memory budgets are process-wide); `euc_memory` moves from a dev-dependency to a
+dependency (`euc_memory` is core, L0; a downward edge, so `layers.ron` does not change); exports
+in `src/lib.rs`. `euc_client`: the client owns a `StagingTelemetry` and runs it in `end_frame`
+before the memory frame ends; the overlay registers the staging, readback and telemetry gauges;
+new `tests/staging_telemetry.rs` (its own binary, for the same reason). `euc_memory` is not
+changed. Not in scope: the `rhi.memory_report` agent command's rows (that command lives in the
+MCP crate, which other work is changing), an overlay page for the gauges, charging the rings
+from anything but the client (a tool or the studio holding a device charges nothing yet), and a
+trim for the readback ring (it has no public trim; its idle chunks still go after 300 frames).
+
+**API.**
+
+```rust
+// euc_rhi::staging_memory
+pub const STAGING_MEMORY_METRICS: &[euc_diagnostics::MetricDesc]; // charged_bytes, pressure_trims_total,
+                                                                  // charge_refusals_total
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StagingTelemetryStats {
+    pub charged_bytes: u64,      // held on MemTag::GpuStaging now
+    pub charge_refusals: u32,    // reserves refused (the old charge kept)
+    pub pressure_trims: u32,     // trims pressure started
+    pub chunks_trimmed: u32,     // chunks those trims destroyed
+    pub level: PressureLevel,    // the level the last frame read
+}
+pub struct StagingTelemetry { /* … */ }
+impl StagingTelemetry {
+    pub fn new() -> Self;
+    /// Once a frame, after `Device::end_frame`: charge, read pressure, trim on a rise, publish.
+    pub fn end_frame(&mut self, device: &Device, metrics: &euc_diagnostics::Metrics);
+    pub fn stats(&self) -> StagingTelemetryStats;
+}
+impl Default for StagingTelemetry;
+impl Drop for StagingTelemetry; // releases what it charged
+```
+
+**Steps.**
+1. The charge is what the two rings hold alive: `pooled_bytes + dedicated_bytes` of the staging
+   ring (CPU-visible upload chunks, or the write-through backing's CPU arenas) plus the same of
+   the readback ring (`MAP_READ` chunks). Each frame the telemetry reserves the growth on
+   `MemTag::GpuStaging` with `MemorySystem::try_reserve`, or releases the shrink. A refused
+   reserve keeps the old charge (the tag is never charged more than was allowed), is counted,
+   and reads as Hard this frame; the memory system latches the refusal on the tag's own scope
+   as well, unless the growth alone is more than the whole budget.
+2. The level is the worse of the global scope's and `GpuStaging`'s
+   (`MemorySystem::scope_pressure`), and Hard after a refusal. Another tag's pressure does not
+   trim staging: the global scope already reads the process's total, and a tag over its own
+   budget is that system's to shed.
+3. When the level rises and is Soft or above, `StagingRing::trim` destroys every free pooled
+   chunk; a rise again (Soft to Hard) trims again; a level that stays does not, so a client held
+   at Soft does not destroy and regrow chunks every frame. A refused charge also trims: the ring
+   has outgrown its budget, and the Hard a refusal holds would otherwise never rise again to give
+   back chunks that go idle later. In-flight and pinned chunks are not
+   touched: they free through retire as before. The charge is then released down to what is left.
+4. Publish `publish_staging`, `publish_readback` and the three telemetry gauges into the
+   client's `Metrics`, every frame.
+5. The client calls it in `end_frame` after the game's frame (the renderer has ended the device's
+   frame), before `end_memory_frame`, so the memory frame evaluates this frame's charge. Each
+   client charges its own device; in multi-client Play the charges add up on the one tag.
+6. Drop releases the charge, so a closed client leaves nothing on the tag.
+
+**Tests.**
+- `tests/staging_memory.rs` (on whatever adapter is present; returns early without one):
+  - `staging_gauges_follow_the_ring`: uploads that grow the ring past one chunk and a
+    readback; after each `end_frame` the gauges equal the rings' stats and the tag's reserved
+    bytes equal both rings' live bytes; dropping the telemetry releases them.
+  - `pressure_trims_idle_chunks`: grow the ring, let it retire, then give `GpuStaging` a soft
+    budget below the charge: the next frame trims every free chunk (pooled bytes 0, trims
+    counted, charge down); a frame that stays at Soft trims nothing more; a hard budget that
+    refuses growth keeps the old charge, counts the refusal and trims.
+- `euc_client` `tests/staging_telemetry.rs`: `staging_gauges_are_published_each_frame`: a
+  headless client's frames publish every staging and readback gauge, the capacity gauge
+  equals the device's ring, and `GpuStaging`'s reserved bytes follow it.
+- Each test is shown to fail under a mutation of the code it covers (listed in the Built note).
+
+**Settings.** None. The trim level is fixed at Soft; a setting for it waits for a game that
+needs another.
+
+**Done when.** The tests above pass; `cargo run -p xtask -- check-deps`, `check-server`,
+`check-settings` and `check-plan` pass; `cargo run -p xtask -- ci` passes.
+
+**Review.** The charge never exceeds what was reserved; a refusal leaves the tag unchanged;
+trim runs only on a rise or a refusal; nothing in the frame allocates per frame beyond the rings'
+own work; the telemetry releases its charge on drop.
+
+**Built (review).** `euc_rhi::StagingTelemetry` (`src/staging_memory.rs`) with
+`StagingTelemetryStats` and `STAGING_MEMORY_METRICS`; `euc_memory` is now a normal dependency of
+`euc_rhi` (it was a dev-dependency), a downward edge from L2 to L0, so `layers.ron` is unchanged
+(`check-deps` passes) and `Cargo.lock` does not change. The client owns one, runs it in
+`Client::end_frame` before `end_memory_frame`, and the overlay registers the three gauge sets.
+`euc_memory` is not changed.
+
+Choices:
+- *What is charged.* Pooled plus dedicated bytes of both rings: CPU-visible upload chunks (or the
+  write-through backing's CPU arenas, the same size) and `MAP_READ` readback chunks. Readback is
+  CPU-visible staging too and has no cap of its own, so leaving it out would hide the less
+  bounded of the two. The charge is a diff each frame (reserve growth, release shrink), not a
+  per-chunk ledger, so the RHI's hot paths do not touch the memory system's lock.
+- *A refusal.* The old charge is kept, so the tag never holds more than its hard budget
+  allowed; the uncharged growth is retried next frame. It reads as Hard in the telemetry even
+  when the memory system does not latch it (growth larger than the whole budget).
+- *Which pressure.* The worse of the global scope's and `GpuStaging`'s. Another tag over its own
+  budget is that system's to shed; staging trims only for the process's total or its own tag.
+- *When to trim.* On a rise to Soft or above, and on a refusal; never while a level only holds.
+  A trim in a frame whose charge was refused releases only, never reserves, so one frame counts
+  one refusal (the mutation that re-charged after the trim was caught by the test).
+- *Order in the frame.* After the game's frame (the renderer has ended the device frame) and
+  before the memory frame ends, so `end_frame`'s levels and `on_frame_pressure` subscribers see
+  this frame's charge.
+
+Tests: `tests/staging_memory.rs` (its own binary; both backings on lavapipe; returns early
+without an adapter): `staging_gauges_follow_the_ring`, `pressure_trims_idle_chunks` (a soft
+budget's rise trims every free chunk; a level held at Soft trims nothing; a refused growth keeps
+the old charge with every chunk busy; the next refusal trims what went idle; growth larger than
+the whole budget, which the memory system does not latch, still reads Hard and trims).
+`euc_client` `tests/staging_telemetry.rs`: `staging_gauges_are_published_each_frame` (every
+gauge registered and absent before the first frame, published each of three frames, the
+capacity and charge gauges equal to the device's rings, the tag's reserved bytes equal to the
+charge, zero after the client drops).
+
+Mutations, each run against the tests above:
+
+| Mutation | Fails |
+|---|---|
+| No trim | `pressure_trims_idle_chunks` |
+| Trim only on a rise | `pressure_trims_idle_chunks` |
+| Trim every frame at Soft | `pressure_trims_idle_chunks` |
+| Refused growth charged anyway | `pressure_trims_idle_chunks` |
+| Refusal not read as Hard | `pressure_trims_idle_chunks` |
+| Readback ring not charged | both `staging_memory` tests |
+| Drop keeps the charge | both `staging_memory` tests |
+| Re-charge after a trim reserves | `pressure_trims_idle_chunks` |
+| Client never runs the telemetry | `staging_gauges_are_published_each_frame` |
+
+Provisional on: RHI-06 (review), RHI-22 (review), MEM-13 (review).
+
+Still open:
+- The staging and readback rows of the `rhi.memory_report` agent command (the MCP crate was
+  off-limits to this change; the rows are already in `Device::memory_report`).
+- A trim for the readback ring: it has no public trim, so pressure frees only staging; readback's
+  idle chunks still go after `READBACK_TRIM_FRAMES`.
+- Charging from tools or the studio, which hold devices without a client.
+- An overlay page for the gauges; they are registered and readable, not shown on a page.
+- Person check: `euc_rhi` gains `euc_memory` as a normal dependency (it was a dev-dependency). It
+  is a downward edge and `layers.ron` is unchanged, but the memory spec's interface table names
+  a `StagingLedger` in `euc_memory` with per-fence charges; this charges by diff from the RHI
+  instead and leaves `euc_memory` untouched. Confirm that reading of "GPU staging accounting".
+- Person check: the trim level is fixed at Soft and the trim also runs on every refused charge;
+  confirm no setting is wanted for either.
 
 ### RHI-24 Consistent double-destroy reports
 
