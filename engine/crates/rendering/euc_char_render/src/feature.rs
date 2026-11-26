@@ -1573,8 +1573,42 @@ impl RenderFeature for CharacterFeature {
             .map_or(&[][..], |x| &x.characters[..]);
         self.sync_ecs(scene, extracted);
         let shared = self.shared.clone();
-        let state = shared.lock();
+        let mut state = shared.lock();
+        // A character whose own instance was despawned behind the handle's back takes its
+        // part instances with it.
+        let orphaned: Vec<u32> = state
+            .parts
+            .keys()
+            .filter(|id| {
+                state
+                    .characters
+                    .get(id)
+                    .is_none_or(|e| scene.slot(e.instance).is_none())
+            })
+            .copied()
+            .collect();
+        for id in orphaned {
+            for part in state.parts.remove(&id).unwrap_or_default() {
+                scene.despawn(part);
+            }
+        }
         self.apply_debug_view(scene, &state);
+        // Parts draw with the character's own overrides (a game's tint and emission, the debug
+        // view's colours), whichever way they were set.
+        for (id, parts) in &state.parts {
+            let Some(own) = state
+                .characters
+                .get(id)
+                .and_then(|e| scene.overrides(e.instance))
+            else {
+                continue;
+            };
+            for &part in parts {
+                if scene.overrides(part).is_some_and(|o| o != own) {
+                    let _ = scene.set_overrides(part, own);
+                }
+            }
+        }
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -1596,7 +1630,7 @@ impl RenderFeature for CharacterFeature {
             if let Some(entry) = state.characters.remove(&id) {
                 skinning.remove(entry.instance);
             }
-            // Its part instances stay hidden in the scene until it is cleared.
+            // `update_scene` despawned its part instances.
             state.parts.remove(&id);
         }
         state.drawn.clear();

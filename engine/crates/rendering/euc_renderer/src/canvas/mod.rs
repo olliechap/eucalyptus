@@ -59,7 +59,7 @@ pub use sheet::{
     DirectionOrder, SheetClip, SheetFrame, SpriteSheet, MAX_BOUNDS_COVERAGE, MAX_GRID_FRAMES,
     MAX_SHEET_ANCHOR,
 };
-pub use ttf::{CanvasFont, FontMetrics, FONT_PAGE_SIZE};
+pub use ttf::{CanvasFont, FontMetrics, FONT_PAGE_SIZE, MAX_FONT_PAGES};
 use vertices::*;
 
 /// Where every canvas pass goes in the graph: after post and before the UI, whatever order the

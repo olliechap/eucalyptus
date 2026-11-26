@@ -207,6 +207,18 @@ pub fn pbr_from_ir(material: &MaterialIr, name: impl Fn(u32) -> String) -> PbrMa
     }
 }
 
+/// The material runtime's name for scene material `index`: `{path}/{name}`, so scenes that
+/// share a material name (`Material`, `Default`) load side by side, or `{path}/material{index}`
+/// for an unnamed material or a name the file uses twice.
+fn scene_material_name(path: &str, index: usize, name: &str, taken: &[String]) -> String {
+    let named = format!("{path}/{name}");
+    if name.is_empty() || taken.contains(&named) {
+        format!("{path}/material{index}")
+    } else {
+        named
+    }
+}
+
 /// 8-bit RGBA of a texture; float texels are clamped to 0..1.
 fn rgba8(texture: &TextureIr) -> Vec<u8> {
     match &texture.pixels {
@@ -349,52 +361,75 @@ impl Client {
                     .push(format!("texture {}: {e}", texture.name));
             }
         }
-        let scene = self.renderer.scene_mut();
-        let mut materials = Vec::with_capacity(ir.materials.len());
-        for material in &ir.materials {
-            let data = pbr_from_ir(material, texture_name);
-            let instance = data.to_instance().map_err(|e| format!("{path}: {e}"))?;
-            let id = runtime
-                .add_instance(scene, instance)
-                .map_err(|e| format!("{path}: material {}: {e}", material.name))?;
-            materials.push((id, material.name.clone()));
-        }
-        let fallback = (MaterialId::DEFAULT, String::new());
+        // Everything the load adds, taken back out if a later step fails, so a retry starts
+        // clean. Textures are named by path and replaced by the next upload of the same name.
+        let mut added_materials: Vec<String> = Vec::new();
+        let mut added_geometry: Vec<GeometryId> = Vec::new();
         let device = self.renderer.device().clone();
         let scene = self.renderer.scene_mut();
-        for mesh in &ir.meshes {
-            if !mesh.joints.is_empty() {
-                loaded.meshes.push(None);
-                loaded.skipped.push(format!(
-                    "mesh {}: skinned; spawn it with Characters::spawn_parts",
-                    mesh.name
-                ));
-                continue;
-            }
-            let data = mesh_data_from_ir(mesh);
-            let geometries = scene
-                .meshes_mut()
-                .upload_parts(&device, &data)
-                .map_err(|e| format!("{path}: mesh {}: {e}", mesh.name))?;
-            let parts = geometries
-                .into_iter()
-                .enumerate()
-                .map(|(k, geometry)| {
-                    let (material, material_name) = mesh
-                        .submeshes
-                        .get(k)
-                        .and_then(|s| s.material)
-                        .and_then(|m| materials.get(m as usize))
-                        .unwrap_or(&fallback)
-                        .clone();
-                    LoadedPart {
-                        geometry,
-                        material,
-                        material_name,
+        let outcome: Result<(), String> = 'load: {
+            let mut materials = Vec::with_capacity(ir.materials.len());
+            for (i, material) in ir.materials.iter().enumerate() {
+                let mut data = pbr_from_ir(material, texture_name);
+                data.name = scene_material_name(path, i, &material.name, &added_materials);
+                let instance = match data.to_instance() {
+                    Ok(instance) => instance,
+                    Err(e) => break 'load Err(format!("{path}: material {}: {e}", material.name)),
+                };
+                match runtime.add_instance(scene, instance) {
+                    Ok(id) => {
+                        added_materials.push(data.name.clone());
+                        materials.push((id, material.name.clone()));
                     }
-                })
-                .collect();
-            loaded.meshes.push(Some(parts));
+                    Err(e) => break 'load Err(format!("{path}: material {}: {e}", material.name)),
+                }
+            }
+            let fallback = (MaterialId::DEFAULT, String::new());
+            for mesh in &ir.meshes {
+                if !mesh.joints.is_empty() {
+                    loaded.meshes.push(None);
+                    loaded.skipped.push(format!(
+                        "mesh {}: skinned; spawn it with Characters::spawn_parts",
+                        mesh.name
+                    ));
+                    continue;
+                }
+                let data = mesh_data_from_ir(mesh);
+                let geometries = match scene.meshes_mut().upload_parts(&device, &data) {
+                    Ok(geometries) => geometries,
+                    Err(e) => break 'load Err(format!("{path}: mesh {}: {e}", mesh.name)),
+                };
+                added_geometry.extend(&geometries);
+                let parts = geometries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(k, geometry)| {
+                        let (material, material_name) = mesh
+                            .submeshes
+                            .get(k)
+                            .and_then(|s| s.material)
+                            .and_then(|m| materials.get(m as usize))
+                            .unwrap_or(&fallback)
+                            .clone();
+                        LoadedPart {
+                            geometry,
+                            material,
+                            material_name,
+                        }
+                    })
+                    .collect();
+                loaded.meshes.push(Some(parts));
+            }
+            Ok(())
+        };
+        if let Err(e) = outcome {
+            for geometry in added_geometry {
+                scene.meshes_mut().release_geometry(geometry);
+            }
+            for name in added_materials.iter().rev() {
+                let _ = runtime.remove_instance(scene, name);
+            }
+            return Err(e);
         }
         for (i, node) in ir.nodes.iter().enumerate() {
             let Some(mesh) = node.mesh else {

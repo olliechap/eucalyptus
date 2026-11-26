@@ -979,7 +979,34 @@ fn a_two_material_character_is_skinned_once_and_draws_both() {
         .unwrap();
     let part = characters.part_instances(id)[0];
     assert_eq!(r.scene().pose(part).unwrap().0, at(5.0, 0.0, 0.0));
+    // A tint set on the character's own instance reaches its part at the next frame.
+    let own = characters.instance(id).unwrap();
+    let tinted = euc_renderer::InstanceOverrides {
+        tint: [0.2, 1.0, 0.2, 1.0],
+        ..r.scene().overrides(own).unwrap()
+    };
+    r.scene_mut().set_overrides(own, tinted).unwrap();
+    r.render_and_capture(std::slice::from_ref(&view), ViewId(0))
+        .unwrap();
+    assert_eq!(r.scene().overrides(part), Some(tinted));
     characters.despawn(r.scene_mut(), id);
     assert!(r.scene().is_empty());
+    // A character whose own instance is despawned directly takes its parts with it.
+    let id = characters
+        .spawn_parts(
+            r.scene_mut(),
+            CharacterDesc::new(mesh, red, WorldPos::ORIGIN),
+            &[red, blue],
+        )
+        .unwrap();
+    let own = characters.instance(id).unwrap();
+    r.scene_mut().despawn(own);
+    r.render_and_capture(std::slice::from_ref(&view), ViewId(0))
+        .unwrap();
+    assert!(
+        r.scene().is_empty(),
+        "the hidden part instance was despawned"
+    );
+    assert!(characters.part_instances(id).is_empty());
     assert_eq!(device.take_validation_errors(), Vec::new());
 }

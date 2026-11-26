@@ -37,7 +37,8 @@ newmtl blue
 Kd 0.04 0.04 0.8
 ";
 
-fn client() -> Client {
+/// A content folder of its own for each test.
+fn content_dir() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "euc-scene-spawn-{}-{:?}",
         std::process::id(),
@@ -46,6 +47,11 @@ fn client() -> Client {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("parts.obj"), OBJ).unwrap();
     std::fs::write(dir.join("parts.mtl"), MTL).unwrap();
+    dir
+}
+
+fn client() -> Client {
+    let dir = content_dir();
     let mut desc = ClientDesc::new("Scene spawn", "scene-spawn");
     desc.width = W;
     desc.height = H;
@@ -171,4 +177,84 @@ fn a_missing_scene_is_an_error_naming_it() {
     if let Some(err) = err {
         assert!(err.contains("nothing-here.gltf"), "{err}");
     }
+}
+
+/// Two files whose materials share names (`red`, `blue`, as exported models share `Material`)
+/// load side by side, each with its own colours.
+#[test]
+fn scenes_that_share_material_names_load_side_by_side() {
+    let mut client = client();
+    let dir = content_dir();
+    // The same names, the colours swapped.
+    std::fs::write(dir.join("other.obj"), OBJ.replace("parts.mtl", "other.mtl")).unwrap();
+    std::fs::write(
+        dir.join("other.mtl"),
+        "newmtl red\nKd 0.04 0.04 0.8\nnewmtl blue\nKd 0.8 0.04 0.04\n",
+    )
+    .unwrap();
+    let mut options = SceneOptions::at(WorldPos(DVec3::new(0.0, 0.6, 0.0)));
+    options.cast_shadows = false;
+    let first = client.spawn_scene("parts.obj", &options).unwrap();
+    options.position = WorldPos(DVec3::new(0.0, -0.6, 0.0));
+    let second = client.spawn_scene("other.obj", &options).unwrap();
+    assert_eq!(first.instances().count() + second.instances().count(), 4);
+    let rgba = settle(&mut client);
+    // Top row: red then blue; bottom row: blue then red.
+    let (x0, x1) = (W / 2 - 12, W / 2 + 12);
+    let (top, bottom) = (H / 2 - 12, H / 2 + 12);
+    assert_eq!(
+        hue(pixel(&rgba, x0, top)),
+        Some(0),
+        "{:?}",
+        pixel(&rgba, x0, top)
+    );
+    assert_eq!(
+        hue(pixel(&rgba, x1, top)),
+        Some(2),
+        "{:?}",
+        pixel(&rgba, x1, top)
+    );
+    assert_eq!(
+        hue(pixel(&rgba, x0, bottom)),
+        Some(2),
+        "{:?}",
+        pixel(&rgba, x0, bottom)
+    );
+    assert_eq!(
+        hue(pixel(&rgba, x1, bottom)),
+        Some(0),
+        "{:?}",
+        pixel(&rgba, x1, bottom)
+    );
+}
+
+/// A load that fails part way takes back what it added, so the same path loads once the file
+/// is fixed.
+#[test]
+fn a_failed_load_leaves_nothing_behind_and_can_be_retried() {
+    let mut client = client();
+    let dir = content_dir();
+    let geometries = client.renderer.scene().meshes().geometry_count();
+    // The first material adds; the second has a colour no material takes.
+    std::fs::write(
+        dir.join("parts.mtl"),
+        "newmtl red\nKd 0.8 0.04 0.04\nnewmtl blue\nKd nan 0 0\n",
+    )
+    .unwrap();
+    let options = SceneOptions::at(WorldPos::ORIGIN);
+    let first = client.spawn_scene("parts.obj", &options).err();
+    let second = client.spawn_scene("parts.obj", &options).err();
+    let (Some(first), Some(second)) = (first, second) else {
+        panic!("a non-finite colour should fail the load");
+    };
+    // The retry fails the same way, not on a leftover of the first attempt.
+    assert_eq!(first, second);
+    assert!(!second.contains("uplicate"), "{second}");
+    assert_eq!(
+        client.renderer.scene().meshes().geometry_count(),
+        geometries
+    );
+    std::fs::write(dir.join("parts.mtl"), MTL).unwrap();
+    let spawned = client.spawn_scene("parts.obj", &options).unwrap();
+    assert_eq!(spawned.instances().count(), 2);
 }

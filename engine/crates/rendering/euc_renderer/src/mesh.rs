@@ -645,7 +645,7 @@ impl MeshPool {
 
     /// Uploads each part of `mesh` ([`MeshData::submeshes`]) as a mesh of its own and returns a
     /// one-LOD geometry for each, in part order, for [`crate::GpuScene::spawn_parts`]. A mesh
-    /// without submeshes gives one.
+    /// without submeshes gives one. On an error nothing it uploaded is left behind.
     pub fn upload_parts(
         &mut self,
         device: &Device,
@@ -654,10 +654,33 @@ impl MeshPool {
         mesh.validate()?;
         let mut out = Vec::new();
         for part in mesh.split_parts() {
-            let handle = self.upload(device, &part)?;
-            out.push(self.single(handle)?);
+            let uploaded = self
+                .upload(device, &part)
+                .and_then(|handle| self.single(handle).inspect_err(|_| self.remove(handle)));
+            match uploaded {
+                Ok(geometry) => out.push(geometry),
+                Err(e) => {
+                    for geometry in out {
+                        self.release_geometry(geometry);
+                    }
+                    return Err(e);
+                }
+            }
         }
         Ok(out)
+    }
+
+    /// Removes a geometry and frees the meshes of its LODs, as for one [`Self::upload_parts`]
+    /// made: for a geometry whose meshes nothing else uses.
+    pub fn release_geometry(&mut self, id: GeometryId) {
+        let lods = self
+            .geometry(id)
+            .map(|g| g.lods.iter().map(|&(mesh, _)| mesh).collect::<Vec<_>>())
+            .unwrap_or_default();
+        self.remove_geometry(id);
+        for mesh in lods {
+            self.remove(mesh);
+        }
     }
 
     /// A one-LOD geometry for `mesh`.

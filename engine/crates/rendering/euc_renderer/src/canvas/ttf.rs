@@ -16,9 +16,16 @@ use super::{Canvas2d, CanvasFrame, CanvasQuad, CanvasTexture, TextEffect, TextSt
 pub const FONT_PAGE_SIZE: u32 = 1024;
 /// Empty texels around each glyph in its page.
 const PAD: u32 = 1;
-/// Smallest and largest size a glyph is drawn at, in pixels.
+/// Smallest and largest size a glyph is drawn at, in pixels. Sizes round to whole pixels, so
+/// text whose size animates reuses a glyph per pixel size rather than one per frame.
 const MIN_PX: f32 = 4.0;
 const MAX_PX: f32 = 256.0;
+/// The most glyph pages one font keeps (4 MiB each on the CPU and the GPU). When they are full
+/// the font forgets every glyph and packs again from the first page.
+pub const MAX_FONT_PAGES: usize = 8;
+/// The farthest an outline or shadow reaches, in pixels: an outline draws each glyph once per
+/// offset within this radius (at most 68 copies).
+const MAX_REACH: i32 = 4;
 
 /// A glyph in a page: where, and how it sits on the pen.
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +61,17 @@ impl Page {
         })
     }
 
+    /// Empties the page but for its top-left texel, solid white for boxes.
+    fn clear(&mut self) {
+        self.rgba.fill(0);
+        self.rgba[..4].copy_from_slice(&[255; 4]);
+        // The solid texel and its padding.
+        self.x = 1 + PAD;
+        self.shelf_y = 0;
+        self.shelf_h = 1 + PAD;
+        self.dirty = true;
+    }
+
     /// Room for a `w` by `h` glyph (with padding), or `None` when the page is full.
     fn place(&mut self, w: u32, h: u32) -> Option<[u32; 2]> {
         let (pw, ph) = (w + 2 * PAD, h + 2 * PAD);
@@ -82,7 +100,13 @@ struct State {
     scale: ScaleContext,
     shape: ShapeContext,
     pages: Vec<Page>,
-    /// By glyph id and size in 1/64 px; `None` is a glyph with no ink (a space).
+    /// The page being packed.
+    current: usize,
+    /// How many times the pages have been cleared for reuse: a layout made across a clear is
+    /// made again.
+    clears: u32,
+    /// By glyph id and whole-pixel size; `None` is a glyph with no ink (a space) or one too
+    /// big for a page.
     glyphs: HashMap<(u16, u32), Option<Glyph>>,
 }
 
@@ -143,6 +167,8 @@ impl Canvas2d {
                 scale: ScaleContext::new(),
                 shape: ShapeContext::new(),
                 pages: Vec::new(),
+                current: 0,
+                clears: 0,
                 glyphs: HashMap::new(),
             })),
         })
@@ -204,20 +230,29 @@ impl CanvasFont {
         let m = self.metrics(size);
         let mut state = self.lock();
         let mut out = Vec::new();
-        for (row, line) in text.split('\n').enumerate() {
-            let baseline = top_left[1] + m.ascent + m.line_height * row as f32;
-            let (pen, _) = shape(&mut state, line, size);
-            for (id, x, y) in pen {
-                let Some(glyph) = glyph(&mut state, &self.canvas, id, size) else {
-                    continue;
-                };
-                let gx = (top_left[0] + x).round() as i32 + glyph.left;
-                let gy = (baseline + y).round() as i32 - glyph.top;
-                out.push(Placed {
-                    texture: state.pages[glyph.page].texture,
-                    rect: glyph.rect,
-                    at: [gx, gy],
-                });
+        // A clear part way through drops the glyphs placed before it, so the text is laid out
+        // once more on the cleared pages; text that cannot fit in them all draws what fits.
+        for _ in 0..2 {
+            out.clear();
+            let clears = state.clears;
+            for (row, line) in text.split('\n').enumerate() {
+                let baseline = top_left[1] + m.ascent + m.line_height * row as f32;
+                let (pen, _) = shape(&mut state, line, size);
+                for (id, x, y) in pen {
+                    let Some(glyph) = glyph(&mut state, &self.canvas, id, size) else {
+                        continue;
+                    };
+                    let gx = (top_left[0] + x).round() as i32 + glyph.left;
+                    let gy = (baseline + y).round() as i32 - glyph.top;
+                    out.push(Placed {
+                        texture: state.pages[glyph.page].texture,
+                        rect: glyph.rect,
+                        at: [gx, gy],
+                    });
+                }
+            }
+            if state.clears == clears {
+                break;
             }
         }
         for page in state.pages.iter_mut().filter(|p| p.dirty) {
@@ -234,7 +269,7 @@ impl CanvasFont {
 
     /// Quads for `text` in `style` with its first line's top-left at `top_left`, at
     /// `size_px`: the box, then the outline or shadow, then the glyphs. The outline and shadow
-    /// reach `max(1, round(size_px / 16))` pixels.
+    /// reach `round(size_px / 16)` pixels, from 1 to 4.
     pub fn styled_quads(
         &self,
         text: &str,
@@ -247,7 +282,7 @@ impl CanvasFont {
             .iter()
             .map(|p| CanvasQuad::new(p.texture, p.rect, p.at).tinted(style.tint))
             .collect();
-        let reach = (size_px / 16.0).round().max(1.0) as i32;
+        let reach = reach(size_px);
         let mut offsets = Vec::new();
         match style.effect {
             TextEffect::None => {}
@@ -328,9 +363,22 @@ impl CanvasFrame {
     }
 }
 
+/// How far an outline or shadow reaches at `size_px`.
+fn reach(size_px: f32) -> i32 {
+    ((clamp_size(size_px) / 16.0).round() as i32).clamp(1, MAX_REACH)
+}
+
+/// Whether a glyph whose outline spans `width` by `height` pixels fits a page with its padding
+/// (and a pixel of rounding each way): checked before its mask is allocated, so a malformed
+/// font's huge glyph is skipped rather than rasterised.
+fn glyph_fits(width: f32, height: f32) -> bool {
+    let limit = (FONT_PAGE_SIZE - 2 * PAD - 2) as f32;
+    width.is_finite() && height.is_finite() && width <= limit && height <= limit
+}
+
 fn clamp_size(size_px: f32) -> f32 {
     if size_px.is_finite() {
-        size_px.clamp(MIN_PX, MAX_PX)
+        size_px.clamp(MIN_PX, MAX_PX).round()
     } else {
         16.0
     }
@@ -367,18 +415,14 @@ fn shape(state: &mut State, line: &str, size: f32) -> (Vec<(u16, f32, f32)>, f32
 /// A new page, with its top-left texel solid white for boxes.
 fn new_page<'a>(state: &'a mut State, canvas: &Canvas2d) -> Option<&'a mut Page> {
     let mut page = Page::new(canvas).ok()?;
-    page.rgba[..4].copy_from_slice(&[255; 4]);
-    // The solid texel and its padding.
-    page.x = 1 + PAD;
-    page.shelf_h = 1 + PAD;
-    page.dirty = true;
+    page.clear();
     state.pages.push(page);
     state.pages.last_mut()
 }
 
 /// The glyph `id` at `size`, rasterised and packed the first time.
 fn glyph(state: &mut State, canvas: &Canvas2d, id: u16, size: f32) -> Option<Glyph> {
-    let key = (id, (size * 64.0).round() as u32);
+    let key = (id, size as u32);
     if let Some(known) = state.glyphs.get(&key) {
         return *known;
     }
@@ -396,39 +440,77 @@ fn glyph(state: &mut State, canvas: &Canvas2d, id: u16, size: f32) -> Option<Gly
             key: *cache,
         };
         let mut scaler = scale.builder(font).size(size).hint(true).build();
-        Render::new(&[Source::Outline])
-            .format(Format::Alpha)
-            .render(&mut scaler, id)
+        // The outline's bounds first: its mask is only made when it fits a page.
+        let fits = scaler.scale_outline(id).is_some_and(|outline| {
+            let bounds = outline.bounds();
+            glyph_fits(bounds.width(), bounds.height())
+        });
+        if fits {
+            Render::new(&[Source::Outline])
+                .format(Format::Alpha)
+                .render(&mut scaler, id)
+        } else {
+            None
+        }
     };
-    let placed = image.and_then(|image| {
-        let (w, h) = (image.placement.width, image.placement.height);
-        if w == 0 || h == 0 || image.data.len() < (w * h) as usize {
-            return None;
+    let Some(image) = image else {
+        // No ink, or too big: the same next time.
+        state.glyphs.insert(key, None);
+        return None;
+    };
+    let (w, h) = (image.placement.width, image.placement.height);
+    if w == 0 || h == 0 || image.data.len() < (w * h) as usize {
+        state.glyphs.insert(key, None);
+        return None;
+    }
+    // A page that could not be made is not remembered against the glyph: a later draw tries
+    // again.
+    let [x, y] = pack(state, canvas, w, h)?;
+    let index = state.current;
+    let page = &mut state.pages[index];
+    for row in 0..h {
+        for col in 0..w {
+            let coverage = image.data[(row * w + col) as usize];
+            let o = (((y + row) * FONT_PAGE_SIZE + x + col) * 4) as usize;
+            page.rgba[o..o + 4].copy_from_slice(&[255, 255, 255, coverage]);
         }
-        let mut at = state.pages.last_mut().and_then(|p| p.place(w, h));
-        if at.is_none() {
-            at = new_page(state, canvas)?.place(w, h);
+    }
+    page.dirty = true;
+    let placed = Glyph {
+        page: index,
+        rect: [x, y, w, h],
+        left: image.placement.left,
+        top: image.placement.top,
+    };
+    state.glyphs.insert(key, Some(placed));
+    Some(placed)
+}
+
+/// Room for a `w` by `h` glyph in the current page, the next one, a new one while there are
+/// fewer than [`MAX_FONT_PAGES`], or else in the first page after every page is cleared and
+/// every glyph forgotten.
+fn pack(state: &mut State, canvas: &Canvas2d, w: u32, h: u32) -> Option<[u32; 2]> {
+    if let Some(at) = state
+        .pages
+        .get_mut(state.current)
+        .and_then(|p| p.place(w, h))
+    {
+        return Some(at);
+    }
+    if state.current + 1 < state.pages.len() {
+        state.current += 1;
+    } else if state.pages.len() < MAX_FONT_PAGES {
+        new_page(state, canvas)?;
+        state.current = state.pages.len() - 1;
+    } else {
+        for page in &mut state.pages {
+            page.clear();
         }
-        let [x, y] = at?;
-        let index = state.pages.len() - 1;
-        let page = &mut state.pages[index];
-        for row in 0..h {
-            for col in 0..w {
-                let coverage = image.data[(row * w + col) as usize];
-                let o = (((y + row) * FONT_PAGE_SIZE + x + col) * 4) as usize;
-                page.rgba[o..o + 4].copy_from_slice(&[255, 255, 255, coverage]);
-            }
-        }
-        page.dirty = true;
-        Some(Glyph {
-            page: index,
-            rect: [x, y, w, h],
-            left: image.placement.left,
-            top: image.placement.top,
-        })
-    });
-    state.glyphs.insert(key, placed);
-    placed
+        state.glyphs.clear();
+        state.current = 0;
+        state.clears += 1;
+    }
+    state.pages[state.current].place(w, h)
 }
 
 #[cfg(test)]
@@ -493,5 +575,58 @@ mod tests {
                     && q.dst[0] + q.size[0] as i32 <= bg.dst[0] + bg.size[0] as i32
             );
         }
+    }
+
+    #[test]
+    fn huge_glyphs_are_refused_before_their_mask_is_made() {
+        assert!(glyph_fits(200.0, 300.0));
+        let limit = (FONT_PAGE_SIZE - 2 * PAD - 2) as f32;
+        assert!(glyph_fits(limit, limit));
+        assert!(!glyph_fits(limit + 1.0, 10.0));
+        assert!(!glyph_fits(10.0, 1.0e6));
+        assert!(!glyph_fits(f32::NAN, 10.0));
+        assert!(!glyph_fits(f32::INFINITY, 10.0));
+    }
+
+    #[test]
+    fn sizes_round_to_whole_pixels_and_reach_is_capped() {
+        let canvas = Canvas2d::default();
+        let font = canvas.add_font(font_bytes()).unwrap();
+        let style = TextStyle::new([1.0; 4]);
+        font.styled_quads("Hello", [0.0; 2], 20.0, &style);
+        let glyphs = font.lock().glyphs.len();
+        // An animated size between 19.5 and 20.5 reuses the 20 px glyphs.
+        for size in [19.6, 19.9, 20.2, 20.4] {
+            font.styled_quads("Hello", [0.0; 2], size, &style);
+        }
+        assert_eq!(font.lock().glyphs.len(), glyphs);
+        assert_eq!(reach(4.0), 1);
+        assert_eq!(reach(48.0), 3);
+        assert_eq!(reach(128.0), MAX_REACH);
+        assert_eq!(reach(1.0e9), MAX_REACH);
+        let outlined = TextStyle::new([1.0; 4]).outlined([0.0, 0.0, 0.0, 1.0]);
+        let at128 = font.styled_quads("Hi", [0.0; 2], 128.0, &outlined).len();
+        let at256 = font.styled_quads("Hi", [0.0; 2], 256.0, &outlined).len();
+        assert_eq!(at128, at256, "the outline stops growing at its reach cap");
+        assert!(at256 <= 2 * 69, "{at256}");
+    }
+
+    #[test]
+    fn the_atlas_stops_at_its_page_cap_and_still_draws() {
+        let canvas = Canvas2d::default();
+        let font = canvas.add_font(font_bytes()).unwrap();
+        let style = TextStyle::new([1.0; 4]);
+        let text = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        // Every size from 64 to 256 px in steps of 8: far more than eight pages of glyphs.
+        for size in (64..=256).step_by(8) {
+            let quads = font.styled_quads(text, [0.0; 2], size as f32, &style);
+            assert!(font.pages() <= MAX_FONT_PAGES, "{} pages", font.pages());
+            // Each drawn text still has every glyph.
+            assert_eq!(quads.len(), text.len(), "at {size} px");
+        }
+        assert_eq!(font.pages(), MAX_FONT_PAGES);
+        assert!(font.lock().clears > 0, "the pages were reused");
+        // After the clears, small text draws whole again.
+        assert_eq!(font.styled_quads("Hello", [0.0; 2], 24.0, &style).len(), 5);
     }
 }

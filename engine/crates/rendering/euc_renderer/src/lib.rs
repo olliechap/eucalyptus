@@ -48,8 +48,8 @@ pub use canvas::{
     CanvasLayout, CanvasLight, CanvasLighting, CanvasPaint, CanvasPalette, CanvasQuad, CanvasScale,
     CanvasTexture, DirectionOrder, FontMetrics, InkLayer, Pose2d, SheetClip, SheetFrame,
     SpriteSheet, TextBackground, TextEffect, TextStyle, TickAlphaHold, TickPose2d, TickRecorder2d,
-    MAX_BOUNDS_COVERAGE, MAX_GRID_FRAMES, MAX_INK_LAYERS, MAX_SHEET_ANCHOR, PAINTED_FORMAT,
-    PALETTE_ENTRIES, SOFT_DISC_SIZE,
+    MAX_BOUNDS_COVERAGE, MAX_FONT_PAGES, MAX_GRID_FRAMES, MAX_INK_LAYERS, MAX_SHEET_ANCHOR,
+    PAINTED_FORMAT, PALETTE_ENTRIES, SOFT_DISC_SIZE,
 };
 pub use captures::{
     CaptureBlock, GpuCapture, FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES, MAX_VIEW_CAPTURES,

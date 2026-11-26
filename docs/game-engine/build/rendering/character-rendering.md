@@ -601,7 +601,9 @@ material, skinned once.
 
 **Tests.** `euc_char_render` `tests/characters.rs`
 `a_two_material_character_is_skinned_once_and_draws_both` (a red and a blue part both draw; the
-stats count one character and 24 skinned vertices, not 48), and the existing character tests.
+stats count one character and 24 skinned vertices, not 48; a tint on the character reaches its
+part; despawning the character's own instance directly despawns its part), and the existing
+character tests.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md)
 (Implementation status).
@@ -613,12 +615,42 @@ whose mesh's submeshes (REND-37) each draw with their own material, and
 parts are hidden GPU-scene instances that only hold their material and pose. The mesh is skinned
 once, and the prepare step emits one draw per part from the same skinned vertices (a draw names
 its owning character, which the skinning and bounds checks use). Despawn, `set_transform` and
-teleports carry the parts. Changes from the request: `CharacterDesc` is unchanged (parts are a
+teleports carry the parts; each frame the parts take the character's own instance overrides
+(a game's tint and emission, and `r.char.debug_view`'s colours), and a character whose own
+instance is despawned directly has its part instances despawned with it. Changes from the request: `CharacterDesc` is unchanged (parts are a
 separate call), and the skin, eye, teeth and normal-map profiles apply to the first part only.
 
 Still open:
+- Every part draws through the character's opaque G-buffer and shadow path, whatever its
+  material's domain: a translucent part (glasses, a visor) or an alpha-cut part (hair cards)
+  draws opaque. CHAR-20.
 - Profiles (skin, eye, teeth) per part.
 - ECS characters (`SkinnedCharacter`) with part materials.
+
+### CHAR-20 Translucent and alpha-cut part materials on characters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | CHAR-19 | todo |
+
+**Goal.** Filed from PR #721's review. A character's parts (CHAR-19) all draw through the
+character's opaque G-buffer and shadow path, whatever their material's domain, so a translucent
+part (glasses, a visor) or an alpha-cut part (hair cards) draws opaque. Draw each part through
+the path its material's domain needs: alpha-cut parts with the masked test in the G-buffer and
+shadow draws, translucent parts from the skinned vertices in the translucency pass, sorted with
+the scene's other translucent surfaces.
+
+**Tests.** A character with an opaque body, an alpha-cut part with a checker texture and a
+translucent part draws the body opaque, holes in the cut part and its shadow, and the scene
+behind the translucent part tinted; the skinned vertex count is unchanged (skinned once).
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md)
+(Implementation status, part materials), the materials spec (domains).
+
+**Read first.** CHAR-19 (`spawn_parts`, the hidden part instances, `Draw::owner`); the
+materials runtime's masked and translucent draws; the renderer's translucency pass.
+
+Until it is built, a game gives characters opaque part materials only.
 
 ## Module rules for implementers
 
