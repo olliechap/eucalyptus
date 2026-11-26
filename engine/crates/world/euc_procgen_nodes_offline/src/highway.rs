@@ -481,6 +481,14 @@ pub fn anchor_heights(ground: &[f64], links: &[(usize, usize, f64)], grade: f64)
     heights
 }
 
+/// One routed link of the spanning tree: its anchors, control points and the gaps between them.
+struct Route {
+    a: usize,
+    b: usize,
+    line: Vec<[f64; 2]>,
+    gaps: Vec<f64>,
+}
+
 /// A union-find over anchor indices, for the spanning tree.
 fn find(parent: &mut [usize], mut a: usize) -> usize {
     while parent[a] != a {
@@ -621,7 +629,7 @@ impl ProcNode for Highway {
         let mut parent: Vec<usize> = (0..points.len()).collect();
         // Every link of the tree with its route length, and the routes that are roads.
         let mut tree: Vec<(usize, usize, f64)> = Vec::new();
-        let mut routes: Vec<(usize, usize, Vec<[f64; 2]>, Vec<f64>)> = Vec::new();
+        let mut routes: Vec<Route> = Vec::new();
         for (_, a, b) in links {
             let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
             if ra == rb {
@@ -668,7 +676,7 @@ impl ProcNode for Highway {
             }
             let gaps: Vec<f64> = line.windows(2).map(|w| distance(w[0], w[1])).collect();
             tree.push((a, b, gaps.iter().sum()));
-            routes.push((a, b, line, gaps));
+            routes.push(Route { a, b, line, gaps });
         }
 
         // One height per anchor, then each route's profile pinned to its two anchors.
@@ -678,7 +686,7 @@ impl ProcNode for Highway {
             .collect();
         let anchor_y = anchor_heights(&ground_at, &tree, s.max_grade);
         let mut splines = Vec::with_capacity(routes.len());
-        for (a, b, line, gaps) in routes {
+        for Route { a, b, line, gaps } in routes {
             let (pa, pb) = (&points[a], &points[b]);
             let ground: Vec<f64> = line
                 .iter()
