@@ -423,12 +423,27 @@ pub mod twin {
         shade_with(light, &ForwardInputs::none(), s, options)
     }
 
-    /// `translucent_shade`, lit by `light` and the view's published `inputs`.
+    /// `translucent_shade`, lit by `light` and the view's published `inputs`, with no
+    /// reflection capture.
     pub fn shade_with(
         light: &ForwardLight,
         inputs: &ForwardInputs<'_>,
         s: &Surface,
         options: u32,
+    ) -> [f32; 4] {
+        shade_with_reflection(light, inputs, s, options, &|_, _, fallback| fallback)
+    }
+
+    /// [`shade_with`] where the reflected radiance is `reflection(r, roughness, fallback)`:
+    /// `fwd_specular_radiance`, given the probes' or the sky's radiance along `r` as
+    /// `fallback`. With the view's reflection captures it is
+    /// `crate::captures::CaptureBlock::specular` at the surface's position (LGT-17).
+    pub fn shade_with_reflection(
+        light: &ForwardLight,
+        inputs: &ForwardInputs<'_>,
+        s: &Surface,
+        options: u32,
+        reflection: &dyn Fn(Vec3, f32, [f32; 3]) -> [f32; 3],
     ) -> [f32; 4] {
         let a = s.opacity.clamp(0.0, 1.0);
         let base = s.base_color.map(|c| c.clamp(0.0, 1.0));
@@ -454,7 +469,8 @@ pub mod twin {
             );
             // reflect(-v, n)
             let r = n * (2.0 * n.dot(v)) - v;
-            specular = add(specular, mul(radiance_from(light, probe, r), env));
+            let fallback = radiance_from(light, probe, r);
+            specular = add(specular, mul(reflection(r, roughness, fallback), env));
             reflectance = ((env[0] + env[1] + env[2]) / 3.0).clamp(0.0, 1.0);
         }
         let all = add(add(diffuse, specular), emissive);
@@ -745,7 +761,7 @@ impl TranslucencyFeature {
                 forward_lit.fetch_add(1, Ordering::Relaxed);
             }
             // The list and the view's forward entries, resolved at the first span.
-            let mut entries: Option<(BindGroupEntry, [BindGroupEntry; 9], [BindGroupEntry; 3])> =
+            let mut entries: Option<(BindGroupEntry, [BindGroupEntry; 12], [BindGroupEntry; 3])> =
                 None;
             // The draws go back to the feature when the recorder drops, after the pass.
             let draws = Returned::new(draws, spares);

@@ -58,6 +58,7 @@ use crate::material::{
     standard_volume_material, DecalReceiver, Material, MaterialInstance, ParticleLighting,
     MAX_INSTANCE_DEPTH,
 };
+use crate::mips::TextureOptions;
 use crate::params::{
     BuiltinTexture, ParameterBlock, ParameterValue, SamplerAddress, SamplerFilter, SamplerValue,
     TextureRef,
@@ -825,6 +826,7 @@ impl MaterialRuntime {
                 1,
                 &texel,
                 false,
+                TextureOptions::no_mips(),
             )?;
             runtime.builtin.insert(builtin, texture);
         }
@@ -854,6 +856,10 @@ impl MaterialRuntime {
             for instance in self.instances.values_mut() {
                 instance.dirty = true;
             }
+        }
+        if before.anisotropy != self.settings.anisotropy {
+            // Rebinds every instance with the new default sampler.
+            self.refresh_textures();
         }
         true
     }
@@ -1852,7 +1858,10 @@ impl MaterialRuntime {
         self.refresh_textures();
     }
 
-    /// Uploads RGBA8 texels and registers the texture. `srgb` for colour data.
+    /// Uploads RGBA8 texels and registers the texture. `srgb` for colour data. It builds a
+    /// plain mip chain: upload an alpha-cut (`PbrAlphaMode::Mask`) card's texture with
+    /// [`Self::upload_texture_with`] and `TextureOptions::masked(cutoff)` so it keeps its
+    /// coverage in the distance, and a normal map with `TextureOptions::normal_map()`.
     pub fn upload_texture(
         &mut self,
         name: impl Into<String>,
@@ -1861,9 +1870,30 @@ impl MaterialRuntime {
         rgba8: &[u8],
         srgb: bool,
     ) -> Result<Texture, MaterialError> {
+        self.upload_texture_with(name, width, height, rgba8, srgb, TextureOptions::default())
+    }
+
+    /// [`Self::upload_texture`] with options: no mip chain for UI or pixel art, a
+    /// renormalised chain for a normal map, or a chain that keeps an alpha-tested texture's
+    /// coverage at its cutoff.
+    pub fn upload_texture_with(
+        &mut self,
+        name: impl Into<String>,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+        srgb: bool,
+        options: TextureOptions,
+    ) -> Result<Texture, MaterialError> {
         let name = name.into();
-        let texture =
-            self.create_texture(&format!("materials.{name}"), width, height, rgba8, srgb)?;
+        let texture = self.create_texture(
+            &format!("materials.{name}"),
+            width,
+            height,
+            rgba8,
+            srgb,
+            options,
+        )?;
         if let Some(old) = self.textures.insert(name, texture) {
             self.device.destroy_texture(old);
         }
@@ -1885,6 +1915,7 @@ impl MaterialRuntime {
         height: u32,
         rgba8: &[u8],
         srgb: bool,
+        options: TextureOptions,
     ) -> Result<Texture, MaterialError> {
         if width == 0
             || height == 0
@@ -1900,19 +1931,29 @@ impl MaterialRuntime {
         } else {
             Format::Rgba8Unorm
         };
-        let texture = self.device.create_texture(&TextureDesc::d2(
-            label,
-            width,
-            height,
-            format,
-            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
-        ))?;
-        self.device.write_texture(
-            texture,
-            &TextureRegion::full(width, height),
-            rgba8,
-            Some(width * 4),
+        let levels = crate::mips::mip_chain(rgba8, width, height, srgb, options);
+        let texture = self.device.create_texture(
+            &TextureDesc::d2(
+                label,
+                width,
+                height,
+                format,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+            )
+            .with_mips(levels.len() as u16),
         )?;
+        for (mip, level) in levels.iter().enumerate() {
+            let (w, h) = ((width >> mip).max(1), (height >> mip).max(1));
+            self.device.write_texture(
+                texture,
+                &TextureRegion {
+                    mip: mip as u32,
+                    ..TextureRegion::full(w, h)
+                },
+                level,
+                Some(w * 4),
+            )?;
+        }
         Ok(texture)
     }
 
@@ -3645,7 +3686,12 @@ impl MaterialRuntime {
         compiled: &CompiledGraph,
         values: &ParameterBlock,
     ) -> Result<BindGroup, MaterialError> {
-        let default_sampler = self.sampler(SamplerValue::default())?;
+        // Texture parameters without a sampler of their own: trilinear, with the anisotropy
+        // `r.mat.anisotropy` sets.
+        let default_sampler = self.sampler(SamplerValue {
+            anisotropy: self.settings.anisotropy,
+            ..SamplerValue::default()
+        })?;
         let mut entries = vec![
             BindGroupEntry {
                 binding: 0,

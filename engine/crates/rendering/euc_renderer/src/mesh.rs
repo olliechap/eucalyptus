@@ -3,7 +3,8 @@
 //! The vertex and index pools are also storage buffers, so the visibility buffer's fetch
 //! ([`crate::shaders::VIS_FETCH_WGSL`]) reads them.
 //!
-//! Static vertices are 56 bytes (position, normal, uv, tangent, then the second UV set). Skinned
+//! Static vertices are 60 bytes (position, normal, uv, tangent, the second UV set, then the
+//! vertex colour as four unorm bytes). Skinned
 //! vertices are 80 bytes (position, normal, uv, four `u16` joint indices and four `f32` weights,
 //! the second UV set, then the tangent, which skins with the normal; REND-05). Indices are `u32`. Buffers grow by doubling with a GPU copy, so mesh handles stay valid.
 //!
@@ -18,13 +19,16 @@ use crate::RenderError;
 
 /// Most discrete LODs one geometry can have.
 pub const MAX_LODS: usize = 4;
-/// Bytes per static vertex: position, normal and uv (`f32`), the tangent (`f32x4`), then the
-/// second UV set (`f32x2`).
-pub const STATIC_STRIDE: u64 = 56;
+/// Bytes per static vertex: position, normal and uv (`f32`), the tangent (`f32x4`), the second
+/// UV set (`f32x2`), then the vertex colour (`unorm8x4`).
+pub const STATIC_STRIDE: u64 = 60;
 /// Byte offset of the tangent in a static vertex.
 pub const STATIC_TANGENT_OFFSET: u64 = 32;
 /// Byte offset of the second UV set in a static vertex.
 pub const STATIC_UV1_OFFSET: u64 = 48;
+/// Byte offset of the vertex colour (`unorm8x4`, linear RGB and ambient occlusion in alpha) in
+/// a static vertex.
+pub const STATIC_COLOR_OFFSET: u64 = 56;
 /// Bytes per skinned vertex.
 pub const SKINNED_STRIDE: u64 = 80;
 /// Byte offset of the second UV set in a skinned vertex.
@@ -58,6 +62,18 @@ pub struct MeshData {
     /// Up to four joint indices per vertex, into the instance's joint palette.
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
+    /// Per-vertex colours for static meshes, linear RGBA from 0 to 1, stored as four unorm
+    /// bytes. Empty is white. The standard materials multiply RGB into the base colour, and
+    /// alpha into the material occlusion, which darkens only ambient (sky and GI) light: write
+    /// a bake from [`crate::bake::ambient_occlusion`] into it. Skinned meshes take none. Every
+    /// surface material gets the multiply, so a material graph that also wires the vertex
+    /// colour into its base colour gets it twice.
+    pub colors: Vec<[f32; 4]>,
+    /// Ranges of `indices`, one per material: a glTF mesh's primitives. Empty is one part, the
+    /// whole mesh. [`MeshPool::upload_parts`] makes a geometry of each for
+    /// [`crate::GpuScene::spawn_parts`], and characters draw each with its own material. A
+    /// plain [`MeshPool::upload`] draws them all as one.
+    pub submeshes: Vec<std::ops::Range<u32>>,
 }
 
 impl MeshData {
@@ -98,6 +114,72 @@ impl MeshData {
         mesh
     }
 
+    /// A flat rectangle in the XZ plane, centred on the origin and facing +Y, `half_x` by
+    /// `half_z` either side, with UVs from 0 to 1 (U along +X, V along +Z) and tangents: a
+    /// ground tile, a card or a billboard leaf to rotate into place.
+    pub fn plane(half_x: f32, half_z: f32) -> Self {
+        let mut mesh = Self::default();
+        for (su, sv) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            mesh.positions.push([su * half_x, 0.0, sv * half_z]);
+            mesh.normals.push([0.0, 1.0, 0.0]);
+            mesh.uvs.push([(su + 1.0) * 0.5, (sv + 1.0) * 0.5]);
+            // V runs along +Z, which is `cross(+Y, +X) * -1`, so the bitangent sign is +1.
+            mesh.tangents.push([1.0, 0.0, 0.0, 1.0]);
+        }
+        // Counter-clockwise seen from above.
+        mesh.indices.extend([0, 2, 1, 0, 3, 2]);
+        mesh
+    }
+
+    /// The index ranges of its parts: [`Self::submeshes`], or the whole mesh when empty.
+    pub fn parts(&self) -> Vec<std::ops::Range<u32>> {
+        if self.submeshes.is_empty() {
+            std::iter::once(0..self.indices.len() as u32).collect()
+        } else {
+            self.submeshes.clone()
+        }
+    }
+
+    /// Each part as a mesh of its own, holding only the vertices its triangles use (in their
+    /// first-use order), without submeshes.
+    pub fn split_parts(&self) -> Vec<MeshData> {
+        fn take<T: Copy>(v: &[T], keep: &[u32]) -> Vec<T> {
+            if v.is_empty() {
+                Vec::new()
+            } else {
+                keep.iter().map(|&i| v[i as usize]).collect()
+            }
+        }
+        self.parts()
+            .into_iter()
+            .map(|part| {
+                let mut map = std::collections::HashMap::new();
+                let mut keep = Vec::new();
+                let indices = self.indices[part.start as usize..part.end as usize]
+                    .iter()
+                    .map(|&i| {
+                        *map.entry(i).or_insert_with(|| {
+                            keep.push(i);
+                            keep.len() as u32 - 1
+                        })
+                    })
+                    .collect();
+                MeshData {
+                    positions: take(&self.positions, &keep),
+                    normals: take(&self.normals, &keep),
+                    uvs: take(&self.uvs, &keep),
+                    uv1: take(&self.uv1, &keep),
+                    tangents: take(&self.tangents, &keep),
+                    indices,
+                    joints: take(&self.joints, &keep),
+                    weights: take(&self.weights, &keep),
+                    colors: take(&self.colors, &keep),
+                    submeshes: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
     pub fn is_skinned(&self) -> bool {
         !self.joints.is_empty()
     }
@@ -112,6 +194,15 @@ impl MeshData {
         if !self.indices.len().is_multiple_of(3) {
             return bad("index count is not a multiple of 3");
         }
+        for part in &self.submeshes {
+            if part.start >= part.end
+                || part.end as usize > self.indices.len()
+                || !part.start.is_multiple_of(3)
+                || !part.end.is_multiple_of(3)
+            {
+                return bad("a submesh is not a non-empty range of whole triangles in the indices");
+            }
+        }
         if !self.normals.is_empty() && self.normals.len() != n {
             return bad("normal count differs from position count");
         }
@@ -123,6 +214,15 @@ impl MeshData {
         }
         if self.tangents.iter().flatten().any(|v| !v.is_finite()) {
             return bad("a tangent is not finite");
+        }
+        if !self.colors.is_empty() && self.colors.len() != n {
+            return bad("colour count differs from position count");
+        }
+        if self.colors.iter().flatten().any(|v| !v.is_finite()) {
+            return bad("a colour is not finite");
+        }
+        if self.is_skinned() && !self.colors.is_empty() {
+            return bad("vertex colours are for static meshes; a skinned mesh takes none");
         }
         if self.is_skinned() && (self.joints.len() != n || self.weights.len() != n) {
             return bad("joint or weight count differs from position count");
@@ -218,6 +318,10 @@ impl MeshData {
             let uv1 = self.uv1.get(i).copied().unwrap_or(uv);
             for f in uv1 {
                 out.extend(f.to_le_bytes());
+            }
+            if !self.is_skinned() {
+                let color = self.colors.get(i).copied().unwrap_or([1.0; 4]);
+                out.extend(color.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
             }
             if self.is_skinned() {
                 let tangent = self.tangents.get(i).copied().unwrap_or([0.0; 4]);
@@ -539,6 +643,46 @@ impl MeshPool {
         Ok(GeometryId(slot as u32))
     }
 
+    /// Uploads each part of `mesh` ([`MeshData::submeshes`]) as a mesh of its own and returns a
+    /// one-LOD geometry for each, in part order, for [`crate::GpuScene::spawn_parts`]. A mesh
+    /// without submeshes gives one. On an error nothing it uploaded is left behind.
+    pub fn upload_parts(
+        &mut self,
+        device: &Device,
+        mesh: &MeshData,
+    ) -> Result<Vec<GeometryId>, RenderError> {
+        mesh.validate()?;
+        let mut out = Vec::new();
+        for part in mesh.split_parts() {
+            let uploaded = self
+                .upload(device, &part)
+                .and_then(|handle| self.single(handle).inspect_err(|_| self.remove(handle)));
+            match uploaded {
+                Ok(geometry) => out.push(geometry),
+                Err(e) => {
+                    for geometry in out {
+                        self.release_geometry(geometry);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Removes a geometry and frees the meshes of its LODs, as for one [`Self::upload_parts`]
+    /// made: for a geometry whose meshes nothing else uses.
+    pub fn release_geometry(&mut self, id: GeometryId) {
+        let lods = self
+            .geometry(id)
+            .map(|g| g.lods.iter().map(|&(mesh, _)| mesh).collect::<Vec<_>>())
+            .unwrap_or_default();
+        self.remove_geometry(id);
+        for mesh in lods {
+            self.remove(mesh);
+        }
+    }
+
     /// A one-LOD geometry for `mesh`.
     pub fn single(&mut self, mesh: MeshHandle) -> Result<GeometryId, RenderError> {
         self.add_geometry(&[(mesh, 0.0)])
@@ -776,6 +920,57 @@ mod tests {
 
     fn v3(a: [f32; 3]) -> Vec3 {
         Vec3::new(a[0], a[1], a[2])
+    }
+
+    #[test]
+    fn submeshes_split_into_parts_with_their_own_vertices() {
+        let mut cube = MeshData::cube(0.5);
+        cube.colors = vec![[1.0, 0.0, 0.0, 1.0]; cube.positions.len()];
+        assert_eq!(cube.parts(), vec![0..36]);
+        // The top and bottom faces' 12 indices first in a second part.
+        cube.submeshes = vec![0..12, 12..36];
+        cube.validate().unwrap();
+        let parts = cube.split_parts();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].indices.len(), 12);
+        assert_eq!(parts[1].indices.len(), 24);
+        for (part, range) in parts.iter().zip(cube.parts()) {
+            part.validate().unwrap();
+            assert!(part.submeshes.is_empty());
+            assert_eq!(part.colors.len(), part.positions.len());
+            // The same triangles, through the part's own vertices.
+            for (k, &i) in part.indices.iter().enumerate() {
+                let original = cube.indices[range.start as usize + k] as usize;
+                assert_eq!(part.positions[i as usize], cube.positions[original]);
+            }
+        }
+        assert_eq!(
+            parts.iter().map(|p| p.positions.len()).sum::<usize>(),
+            cube.positions.len()
+        );
+        for (start, end) in [(0, 13), (3, 3), (0, 39)] {
+            cube.submeshes = std::iter::once(start..end).collect();
+            assert!(cube.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn static_vertices_carry_colours_and_default_to_white() {
+        let mut cube = MeshData::cube(0.5);
+        let at = |bytes: &[u8], v: usize| {
+            let o = v * STATIC_STRIDE as usize + STATIC_COLOR_OFFSET as usize;
+            [bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]
+        };
+        assert_eq!(at(&cube.vertex_bytes(), 3), [255; 4]);
+        cube.colors = vec![[0.5, 0.0, 1.0, 0.25]; cube.positions.len()];
+        cube.validate().unwrap();
+        let bytes = cube.vertex_bytes();
+        assert_eq!(bytes.len(), cube.positions.len() * STATIC_STRIDE as usize);
+        assert_eq!(at(&bytes, 7), [128, 0, 255, 64]);
+        cube.colors.pop();
+        assert!(cube.validate().is_err());
+        cube.colors = vec![[f32::NAN; 4]; cube.positions.len()];
+        assert!(cube.validate().is_err());
     }
 
     #[test]

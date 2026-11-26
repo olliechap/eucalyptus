@@ -68,8 +68,8 @@ pub use noise_set::{
 pub use settings::{CloudMode, EnvDebugView, EnvSettings};
 pub use sky::{
     composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_radiance,
-    sky_radiance_scaled, sky_scale, AnalyticSky, FogSettings, SkyBrightness, SkyScale, Sun,
-    DEFAULT_NITS_PER_LUX, SUN_DISC_MAX_NITS,
+    sky_radiance_scaled, sky_scale, AnalyticSky, DistanceFog, FogReference, FogSettings,
+    SkyBrightness, SkyGradient, SkyScale, Sun, DEFAULT_NITS_PER_LUX, SUN_DISC_MAX_NITS,
 };
 pub use stars::{
     star_basis, star_color, star_direction, star_illuminance_lux, Star, StarCatalogue, StarError,

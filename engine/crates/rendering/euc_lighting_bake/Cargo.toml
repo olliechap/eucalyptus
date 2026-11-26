@@ -1,6 +1,6 @@
 [package]
 name = "euc_lighting_bake"
-description = "The lighting module's bake side: a deterministic CPU path tracer that bakes L2 SH probe volumes as a cached cook step (LGT-07), and lightmap UVs and atlases (LGT-20). Tools and the cook farm link it; a game never does."
+description = "The lighting module's bake side: a deterministic CPU path tracer that bakes L2 SH probe volumes as a cached cook step (LGT-07), lightmap UVs and atlases (LGT-20), and reflection captures (LGT-17). Tools and the cook farm link it; a game never does."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

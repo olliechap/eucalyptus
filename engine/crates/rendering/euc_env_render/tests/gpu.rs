@@ -1,12 +1,17 @@
 //! GPU tests of the sky and fog pass on whatever adapter is present (lavapipe in CI). Each test
 //! renders offscreen, copies `scene.hdr` out after the pass and compares pixels with the CPU
 //! references in `euc_env_render::sky`. They return early without an adapter.
+//!
+//! The sunset and haze goldens in `tests/goldens/` are checked on a software driver; after a
+//! deliberate change to the look, rewrite them with
+//! `EUC_ENV_BLESS=1 cargo test -p euc_env_render --test gpu goldens` and review the PNGs.
 
 use std::sync::{Arc, Mutex};
 
 use euc_env_render::{
-    fog_amount_ray, fog_inscatter, sky_ambient, sky_radiance, AnalyticSky, EnvironmentFeature,
-    EnvironmentHandle, FogSettings, HeightFog, SkyBrightness, Sun, SKY_FOG_PASS,
+    composite, fog_amount_ray, fog_inscatter, sky_ambient, sky_radiance, AnalyticSky, DistanceFog,
+    EnvironmentFeature, EnvironmentHandle, FogReference, FogSettings, HeightFog, SkyBrightness,
+    SkyGradient, Sun, SKY_FOG_PASS,
 };
 use euc_lighting::{LightDesc, LightingFeature, SkyLight};
 use euc_math::{DVec3, Vec3, WorldPos};
@@ -16,6 +21,7 @@ use euc_renderer::{
     TextureRead, TextureWrite, View, ViewId, SCENE_HDR,
 };
 use euc_rhi::{Device, Format, Texture, TextureDesc, TextureRegion, TextureUsage};
+use euc_verify::image::{flip, Image, DEFAULT_PPD};
 
 const SIZE: u32 = 64;
 
@@ -272,6 +278,192 @@ fn sky_matches_the_cpu_model_at_sample_directions() {
     let up = sky_radiance(&sky, &sun, Vec3::new(0.0, 1.0, 0.3));
     let low = sky_radiance(&sky, &sun, Vec3::new(0.0, 0.05, 1.0));
     assert!(low[0] / low[2] > up[0] / up[2]);
+}
+
+/// A dusk ramp for the tests: a deep blue zenith, a lavender horizon, an orange band.
+fn dusk() -> SkyGradient {
+    SkyGradient {
+        zenith: [0.3, 0.38, 0.9],
+        horizon: [0.9, 0.7, 0.85],
+        horizon_sun: [1.0, 0.5, 0.2],
+        sun_side_power: 3.0,
+        falloff: 4.0,
+        glow: 2.5,
+        glow_power: 8.0,
+    }
+}
+
+/// Distance haze over the sky on the GPU agrees with the CPU's `composite`: it pales the
+/// horizon and leaves the zenith its gradient colour.
+#[test]
+fn distance_haze_over_the_sky_spares_the_zenith() {
+    let Some(mut rig) = Rig::new(true, None) else {
+        return;
+    };
+    let sky = AnalyticSky {
+        gradient: Some(dusk()),
+        sun_disc: false,
+        ..AnalyticSky::default()
+    };
+    let e = 5f32.to_radians();
+    let sun = Sun {
+        to_sun: Vec3::new(0.0, e.sin(), -e.cos()),
+        ..Sun::default()
+    };
+    let fog = FogSettings {
+        height_fog: HeightFog {
+            density: 0.0,
+            height: 0.0,
+        },
+        distance: Some(DistanceFog::default()),
+        ..FogSettings::default()
+    };
+    rig.env.set_sky(sky);
+    rig.env.set_sun(sun);
+    rig.env.set_fog(fog);
+    let mut worst = 0.0f32;
+    let mut checked = 0;
+    for target in [at(0.0, 2.05, 1.0), at(0.0, 3.0, -0.3)] {
+        let view = camera(at(0.0, 2.0, 0.0), target);
+        let image = rig.render(&view);
+        for y in (2..SIZE).step_by(6) {
+            for x in (2..SIZE).step_by(6) {
+                let dir = pixel_dir(&view, x, y);
+                let want = composite(&sky, &sun, &fog, 2.0, dir, None);
+                let got = image[(y * SIZE + x) as usize];
+                for c in 0..3 {
+                    worst = worst.max(rel(got[c], want[c]));
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(
+        checked > 150 && worst < 0.02,
+        "worst {worst} over {checked}"
+    );
+    // Straight up the sky is as it is without haze, within a few percent.
+    let view = camera(at(0.0, 2.0, 0.0), at(0.0, 3.0, -0.001));
+    let hazy = rig.render(&view)[(32 * SIZE + 32) as usize];
+    rig.env.set_fog(FogSettings {
+        enabled: false,
+        ..fog
+    });
+    let clear = rig.render(&view)[(32 * SIZE + 32) as usize];
+    for c in 0..3 {
+        assert!(
+            rel(hazy[c], clear[c]) < 0.03,
+            "zenith {hazy:?} vs {clear:?}"
+        );
+    }
+}
+
+/// A sunset gradient sky on the GPU agrees with the CPU reference, and is warmer toward the
+/// sun's horizon than overhead.
+#[test]
+fn a_gradient_sky_matches_the_cpu_model() {
+    let Some(mut rig) = Rig::new(false, None) else {
+        return;
+    };
+    let sky = AnalyticSky {
+        gradient: Some(dusk()),
+        sun_disc: false,
+        ..AnalyticSky::default()
+    };
+    let e = 5f32.to_radians();
+    let sun = Sun {
+        to_sun: Vec3::new(0.0, e.sin(), -e.cos()),
+        ..Sun::default()
+    };
+    rig.env.set_sky(sky);
+    rig.env.set_sun(sun);
+    rig.env.set_fog(no_fog());
+    let mut worst = 0.0f32;
+    let mut checked = 0;
+    for target in [
+        at(0.0, 0.05, -1.0),
+        at(0.0, 1.0, -0.3),
+        at(0.0, 0.1, 1.0),
+        at(1.0, -0.2, 0.0),
+    ] {
+        let view = camera(at(0.0, 0.0, 0.0), target);
+        let image = rig.render(&view);
+        for y in (2..SIZE).step_by(6) {
+            for x in (2..SIZE).step_by(6) {
+                let dir = pixel_dir(&view, x, y);
+                let want = sky_radiance(&sky, &sun, dir);
+                let got = image[(y * SIZE + x) as usize];
+                for c in 0..3 {
+                    worst = worst.max(rel(got[c], want[c]));
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(
+        checked > 300 && worst < 0.01,
+        "worst {worst} over {checked}"
+    );
+    let view = camera(at(0.0, 0.0, 0.0), at(0.0, 0.05, -1.0));
+    let image = rig.render(&view);
+    let band = image[(34 * SIZE + 32) as usize];
+    let view = camera(at(0.0, 0.0, 0.0), at(0.0, 1.0, -0.001));
+    let image = rig.render(&view);
+    let zenith = image[(32 * SIZE + 32) as usize];
+    assert!(
+        band[0] / band[2] > 3.0 * zenith[0] / zenith[2],
+        "band {band:?} zenith {zenith:?}"
+    );
+}
+
+/// Camera-relative height fog and distance haze on the GPU agree with the CPU's
+/// `FogSettings::amount`, and fog a far wall the same from two camera heights.
+#[test]
+fn camera_fog_and_distance_haze_match_the_cpu_model() {
+    let Some(mut rig) = Rig::new(true, None) else {
+        return;
+    };
+    let sky = AnalyticSky::default();
+    let sun = Sun::default();
+    let fog = FogSettings {
+        height_fog: HeightFog {
+            density: 0.004,
+            height: -20.0,
+        },
+        reference: FogReference::Camera,
+        distance: Some(DistanceFog {
+            start_m: 60.0,
+            density: 0.003,
+            sky_fade_deg: 15.0,
+        }),
+        ..FogSettings::default()
+    };
+    rig.env.set_sun(sun);
+    rig.env.set_fog(fog);
+    // A tall wall 300 m ahead.
+    rig.add_box(Vec3::new(0.0, 150.0, -300.5), Vec3::new(2000.0, 600.0, 1.0));
+    let mut centre = Vec::new();
+    for eye in [5.0f32, 120.0] {
+        let view = camera(at(0.0, eye as f64, 0.0), at(0.0, eye as f64, -1.0));
+        let image = rig.render(&view);
+        for y in (4..SIZE).step_by(8) {
+            let x = 32;
+            let dir = pixel_dir(&view, x, y);
+            let distance = 300.0 / -dir.z;
+            let want = fog.amount(eye, dir.y, distance);
+            let inscatter = fog_inscatter(&sky, &sun, &fog, dir);
+            let got = image[(y * SIZE + x) as usize][1] / inscatter[1];
+            assert!(
+                (got - want).abs() < 0.01,
+                "eye {eye}: {got} vs {want} at {distance} m"
+            );
+        }
+        centre.push(image[(32 * SIZE + 32) as usize][1]);
+    }
+    assert!(
+        rel(centre[0], centre[1]) < 0.01 && centre[0] > 0.0,
+        "the far wall is fogged alike from 5 m and 120 m: {centre:?}"
+    );
 }
 
 #[test]
@@ -808,4 +1000,110 @@ fn the_gpu_wind_matches_the_cpu_volume() {
     // A steady field years in.
     let steady = WindField::default();
     check(&mut rig, &steady, 3.0 * 365.0 * 86_400.0 + 1_234.5);
+}
+
+// ----- goldens -----
+
+const BLESS_ENV: &str = "EUC_ENV_BLESS";
+
+/// Nits to display at `exposure`: a soft shoulder, then the sRGB curve.
+fn tonemap(radiance: &[[f32; 4]], exposure: f32) -> Image {
+    let mut rgba = Vec::with_capacity(radiance.len() * 4);
+    for px in radiance {
+        for c in &px[..3] {
+            let v = 1.0 - (-c.max(0.0) * exposure * 1.5).exp();
+            let srgb = if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            rgba.push((srgb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        }
+        rgba.push(255);
+    }
+    Image::new(SIZE, SIZE, rgba).expect("image")
+}
+
+/// On a software driver, compares `image` with golden `name`, or writes it when blessing.
+fn against_golden(device: &Device, name: &str, image: &Image) {
+    if !device.info().is_software() {
+        eprintln!("{name}: not a software driver, golden skipped");
+        return;
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/goldens")
+        .join(format!("{name}.png"));
+    if std::env::var_os(BLESS_ENV).is_some() {
+        image.save_png(&path).unwrap();
+        eprintln!("{name}: wrote {}", path.display());
+        return;
+    }
+    let golden = Image::load_png(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}; bless it with {BLESS_ENV}=1", path.display()));
+    let result = flip(&golden, image, DEFAULT_PPD, &[]).expect("flip");
+    assert!(
+        result.mean <= 0.01,
+        "{name}: FLIP mean {} against the golden (p99 {}, max {})",
+        result.mean,
+        result.p99,
+        result.max
+    );
+}
+
+/// A golden-hour gradient sky toward the setting sun, and hazy far walls (camera-relative fog
+/// with distance haze) seen from two heights.
+#[test]
+fn sunset_and_haze_goldens() {
+    let Some(mut rig) = Rig::new(true, None) else {
+        return;
+    };
+    let e = 4f32.to_radians();
+    let sun = Sun {
+        to_sun: Vec3::new(0.0, e.sin(), -e.cos()),
+        color: [1.0, 0.7, 0.45],
+        ..Sun::default()
+    };
+    let sky = AnalyticSky {
+        gradient: Some(dusk()),
+        ..AnalyticSky::default()
+    };
+    rig.env.set_sky(sky);
+    rig.env.set_sun(sun);
+    rig.env.set_fog(no_fog());
+    let view = camera(at(0.0, 2.0, 0.0), at(0.0, 2.25, -1.0));
+    let image = rig.render(&view);
+    let exposure = 0.18 / 3_000.0;
+    against_golden(
+        rig.r.device(),
+        "sky_sunset_gradient",
+        &tonemap(&image, exposure),
+    );
+
+    rig.env.set_fog(FogSettings {
+        height_fog: HeightFog {
+            density: 0.003,
+            height: -10.0,
+        },
+        reference: FogReference::Camera,
+        distance: Some(DistanceFog {
+            start_m: 80.0,
+            density: 0.004,
+            sky_fade_deg: 15.0,
+        }),
+        ..FogSettings::default()
+    });
+    // Ridges at 100, 200 and 400 m, each taller than the last.
+    for (z, h) in [(100.0, 20.0), (200.0, 50.0), (400.0, 120.0)] {
+        rig.add_box(Vec3::new(0.0, h * 0.5, -z), Vec3::new(4000.0, h, 1.0));
+    }
+    rig.add_box(Vec3::new(0.0, -0.5, -100.0), Vec3::new(4000.0, 1.0, 4000.0));
+    for eye in [2.0, 60.0] {
+        let view = camera(at(0.0, eye, 0.0), at(0.0, eye - 0.1, -1.0));
+        let image = rig.render(&view);
+        against_golden(
+            rig.r.device(),
+            &format!("fog_haze_eye{}", eye as u32),
+            &tonemap(&image, exposure),
+        );
+    }
 }

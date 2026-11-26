@@ -676,6 +676,35 @@ impl GpuScene {
         self.spawn_in(desc, None)
     }
 
+    /// Spawns one instance per part of a model at `desc`'s place, each with its geometry and
+    /// material, such as the geometries [`crate::MeshPool::upload_parts`] made from a mesh's
+    /// submeshes; `desc.geometry` and `desc.material` are unused. They are ordinary instances:
+    /// move or despawn each (the client's `SceneInstance` does it for all). On an error none
+    /// stays spawned.
+    pub fn spawn_parts(
+        &mut self,
+        desc: InstanceDesc,
+        parts: &[(GeometryId, MaterialId)],
+    ) -> Result<Vec<InstanceId>, RenderError> {
+        let mut out = Vec::with_capacity(parts.len());
+        for &(geometry, material) in parts {
+            match self.spawn(InstanceDesc {
+                geometry,
+                material,
+                ..desc
+            }) {
+                Ok(id) => out.push(id),
+                Err(e) => {
+                    for id in out {
+                        self.despawn(id);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Adds a static cell: a frame static instances are placed in, such as a streaming cell of
     /// world partition. Fails with [`RenderError::SceneFull`] past [`MAX_STATIC_CELLS`].
     pub fn add_static_cell(&mut self, frame: CellFrame) -> Result<StaticCellId, RenderError> {
@@ -1280,6 +1309,13 @@ impl GpuScene {
     /// relative to the origin. Lighting culls shadow casters per shadow map with it.
     pub fn slot_bounds(&self, slot: u32) -> Option<(Vec3, f32)> {
         self.unpacked(slot).map(|i| self.sphere(&i))
+    }
+
+    /// An instance's place this frame: its position, rotation and scale.
+    pub fn pose(&self, id: InstanceId) -> Option<(WorldPos, Quat, Vec3)> {
+        let slot = self.slot(id)?;
+        let pose = self.unpacked(slot)?.current;
+        Some((pose.position, pose.rotation, pose.scale))
     }
 
     /// World-from-model matrix of an instance this frame, relative to the origin.

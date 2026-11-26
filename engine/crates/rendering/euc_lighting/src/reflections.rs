@@ -28,6 +28,9 @@ pub(crate) struct SsrPass {
     /// The sky cubemap (or a black stand-in) and its sampler.
     pub sky_cube: Texture,
     pub sampler: Sampler,
+    /// The view's capture block and the capture array (LGT-17).
+    pub captures: Buffer,
+    pub capture_cubes: Texture,
 }
 
 /// Adds `lighting.ssr`, which writes [`SSR_TRACE`] (already created by the caller) from the
@@ -80,6 +83,8 @@ pub(crate) fn add_ssr_pass(
                                 },
                                 BindingResource::Texture(ssr.sky_cube),
                                 BindingResource::Sampler(ssr.sampler),
+                                BindingResource::buffer(ssr.captures),
+                                BindingResource::Texture(ssr.capture_cubes),
                             ],
                         ),
                     ],

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::client::{ClientDesc, FrameShot};
 
 /// What `--help` says about the flags [`ClientArgs::take`] reads.
-pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--shot PATH[@FRAME]]... [--shot-at FRAME] [--replay FILE.mrec] [--record FILE.mrec]";
+pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--shot PATH[@FRAME]]... [--shot-at FRAME] [--shot-scale S] [--replay FILE.mrec] [--record FILE.mrec]";
 
 /// The window's flags:
 ///
@@ -18,10 +18,13 @@ pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--shot PATH[@FRAME]]...
 ///   offscreen run instead: the game plays on a fixed 1/60 s step until then, so the shot is
 ///   the same every run (KERN-20). `--shot` may repeat, each with its own `@N`, and the run
 ///   ends after the last.
+/// - `--shot-scale S` draws an offscreen client's world at render scale `S` (0.33 to 1) instead
+///   of the full resolution it uses by default, as a slow GPU's player would see it. The
+///   active upscaler's own limits still apply, so a scale it cannot reach is clamped to them.
 /// - `--replay FILE` feeds a recorded input session (`.mrec`) into the game from frame 0, one
 ///   recorded sample a frame, so it reaches the state a player left before a shot.
 /// - `--record FILE` saves this run's input as one, when the game stops.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClientArgs {
     pub size: Option<(u32, u32)>,
     pub silent: bool,
@@ -29,6 +32,8 @@ pub struct ClientArgs {
     pub shot: Option<PathBuf>,
     /// Shots the client takes at given frames, in frame order.
     pub shots: Vec<FrameShot>,
+    /// `--shot-scale`: the render scale of an offscreen client, in place of 1.
+    pub shot_scale: Option<f32>,
     pub replay: Option<PathBuf>,
     pub record: Option<PathBuf>,
 }
@@ -47,6 +52,7 @@ impl ClientArgs {
                 "--silent" => out.silent = true,
                 "--shot" => shots.push(parse_shot(&value("--shot")?)?),
                 "--shot-at" => shot_at = Some(parse_frame(&value("--shot-at")?)?),
+                "--shot-scale" => out.shot_scale = Some(parse_scale(&value("--shot-scale")?)?),
                 "--size" => out.size = Some(parse_size(&value("--size")?)?),
                 "--replay" => out.replay = Some(PathBuf::from(value("--replay")?)),
                 "--record" => out.record = Some(PathBuf::from(value("--record")?)),
@@ -100,6 +106,9 @@ impl ClientArgs {
             desc.display = false;
         }
         desc.shots = self.shots.clone();
+        if let Some(scale) = self.shot_scale {
+            desc.shot_scale = Some(scale);
+        }
         desc.replay = self.replay.clone();
         desc.record = self.record.clone();
     }
@@ -118,6 +127,16 @@ fn parse_shot(text: &str) -> Result<(PathBuf, Option<u64>), String> {
         return Ok((PathBuf::from(path), Some(parse_frame(frame)?)));
     }
     Ok((PathBuf::from(text), None))
+}
+
+fn parse_scale(text: &str) -> Result<f32, String> {
+    let scale: f32 = text
+        .parse()
+        .map_err(|e| format!("--shot-scale is a number from 0.33 to 1, not {text:?}: {e}"))?;
+    if !(0.33..=1.0).contains(&scale) {
+        return Err(format!("--shot-scale {scale} is outside 0.33 to 1"));
+    }
+    Ok(scale)
 }
 
 fn parse_frame(text: &str) -> Result<u64, String> {
@@ -238,5 +257,17 @@ mod tests {
         assert!(parse_size("0x10").is_err());
         assert!(parse_size("axb").is_err());
         assert_eq!(parse_size("1920x1080"), Ok((1920, 1080)));
+    }
+
+    #[test]
+    fn shot_scale_parses_within_its_range() {
+        let (args, rest) = ClientArgs::take(strings(&["--shot-scale", "0.67", "x"])).unwrap();
+        assert_eq!((args.shot_scale, rest), (Some(0.67), strings(&["x"])));
+        assert!(ClientArgs::take(strings(&["--shot-scale", "2"])).is_err());
+        assert!(ClientArgs::take(strings(&["--shot-scale", "half"])).is_err());
+        let mut desc = ClientDesc::new("t", "t");
+        assert_eq!(desc.shot_scale, Some(1.0));
+        args.apply(&mut desc);
+        assert_eq!(desc.shot_scale, Some(0.67));
     }
 }

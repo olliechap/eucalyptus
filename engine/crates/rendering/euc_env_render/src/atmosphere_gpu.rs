@@ -534,6 +534,14 @@ struct EnvParams {
     // Fog far distance in metres, debug view (0 off, 1 fog media, 2 fog in-scatter,
     // 3 atmosphere LUTs), unused.
     extra: vec4<f32>,
+    // The analytic sky's gradient (`SkyGradient`): zenith rgb and 1 when on; horizon rgb and
+    // the sun-side power; the sun-side horizon rgb and the falloff.
+    grad_zenith: vec4<f32>,
+    grad_horizon: vec4<f32>,
+    grad_sun: vec4<f32>,
+    // Height fog measured from the camera (1) or the world (0), distance haze density,
+    // distance haze start in metres, the sine of the elevation where haze over the sky ends.
+    fog2: vec4<f32>,
 };
 "#;
 
@@ -544,13 +552,26 @@ fn log_profile(u: f32) -> f32 {
 
 fn fog_depth(eye_y: f32, dir_y: f32, distance: f32) -> f32 {
     let density = max(params.fog.x, 0.0);
-    let u0 = eye_y - params.fog.y;
+    // Measured from the camera, the layer is at the eye plus the height.
+    let u0 = eye_y - (params.fog.y + params.fog2.x * eye_y);
     let rise = dir_y * distance;
     if (abs(rise) < 1e-3) {
         let mid = u0 + rise * 0.5;
         return density / (1.0 + abs(mid)) * distance;
     }
     return density * (log_profile(u0 + rise) - log_profile(u0)) / dir_y;
+}
+
+// Distance haze (`DistanceFog`), not limited by the fog's far distance. Over the sky it is the
+// haze at the sky distance, faded by elevation from all of it at the horizon to none at
+// `fog2.w` (a sine) and above, mirroring `DistanceFog::sky_optical_depth`.
+fn haze_depth(distance: f32, dir_y: f32, sky: bool) -> f32 {
+    var d = params.fog2.y * max(distance - params.fog2.z, 0.0);
+    if (sky) {
+        let t = clamp(dir_y / max(params.fog2.w, 1e-4), 0.0, 1.0);
+        d = d * (1.0 - t * t * (3.0 - 2.0 * t));
+    }
+    return d;
 }
 "#;
 
@@ -706,7 +727,8 @@ fn fs_env_atmo(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // Fog stops accumulating at the far distance.
     var f = 0.0;
     if (fog_on) {
-        f = 1.0 - exp(-fog_depth(eye_y, dir.y, min(surface_m, params.extra.x)));
+        f = 1.0 - exp(-(fog_depth(eye_y, dir.y, min(surface_m, params.extra.x))
+            + haze_depth(surface_m, dir.y, sky_px)));
     }
     if (params.extra.y > 3.5) {
         // The cloud density view (ENV-25) draws over black.
@@ -993,7 +1015,8 @@ fn vs_star(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         * (2.0 * u_view.viewport.w / u_view.proj[1][1]) * cos_v * cos_v * cos_v;
     var f = 0.0;
     if (params.flags.y > 0.5) {
-        f = 1.0 - exp(-fog_depth(env_view.eye.x, d.y, min(params.fog.w, params.extra.x)));
+        f = 1.0 - exp(-(fog_depth(env_view.eye.x, d.y, min(params.fog.w, params.extra.x))
+            + haze_depth(params.fog.w, d.y, true)));
     }
     out.color = s.lux.rgb * atmo.misc.z * atmo_transmittance(r, d.y) * (1.0 - f) / pixel_sr;
     return out;
