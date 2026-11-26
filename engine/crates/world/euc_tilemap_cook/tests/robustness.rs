@@ -176,8 +176,14 @@ fn sizes_past_the_limits_are_refused_before_allocating() {
          "gridTiles": [{}]}}]}}]}}"#,
         vec![r#"{"px": [0, 0], "src": [0, 0], "t": 0}"#; 5].join(", ")
     );
-    let err = import_ldtk("m.ldtk", stacked.as_bytes(), "L", &BTreeMap::new(), &options())
-        .unwrap_err();
+    let err = import_ldtk(
+        "m.ldtk",
+        stacked.as_bytes(),
+        "L",
+        &BTreeMap::new(),
+        &options(),
+    )
+    .unwrap_err();
     assert!(err.message.contains("more than"), "{err}");
     let deep = format!("{}{}", "{\"a\":[".repeat(200), "]}".repeat(200));
     let _ = import_ldtk("m.ldtk", deep.as_bytes(), "L", &BTreeMap::new(), &options());
