@@ -114,10 +114,18 @@ works on a composed frame; `update_with_ground` bakes the ground pass with each 
 `repaint_animated` recolours its water; swaying draws are baked one raster a sway and composed
 moved by the flutter step (`iso.flutter_fps` through `apply_setting`).
 
+On the GPU path, the chunk cache's decals and baked shadows (ISO-25, review), matching the CPU
+cache per pixel on lavapipe: `GpuChunkCache::with_baked_shadows` bakes each chunk's shadows from
+its own and its neighbours' casters as a mark (bit 16 of a texel's fourth word) in every layer,
+which compose, the layer passes and the repaint carry, and `seed_light` turns into a light
+target's shadow flags before a keeping `shadows_with` adds the moving casters; `add_decal`
+paints the baked rasters in every layer and keeps the decal for chunks baked later, its
+animated ground leaving the repaint; `invalidate` drops the chunks a shadow reaches. Readback
+fills `Texel::shadowed` from the mark.
+
 **Still to do.** Recording the iso draw itself inside the canvas pass (today it is submitted just
-before the frame and only the copy is in the pass). On the GPU: decals and baked shadows in
-`GpuChunkCache`, and shadow marks on the under and ground layers (ISO-25, P4); `shade_with`'s
-per-call offset and `light_rgba` stay CPU only.
+before the frame and only the copy is in the pass). On the GPU, `shade_with`'s per-call offset
+and `light_rgba` stay CPU only.
 
 ## Purpose and scope
 

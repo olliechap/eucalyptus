@@ -88,7 +88,7 @@ impl Decal {
     }
 
     /// Half its extent on the ground, metres.
-    fn half_extent(&self) -> Vec2 {
+    pub(crate) fn half_extent(&self) -> Vec2 {
         match &self.shape {
             DecalShape::Disc { radius, .. } => Vec2::new(radius.abs(), radius.abs()),
             DecalShape::Image {
@@ -101,7 +101,7 @@ impl Decal {
     }
 
     /// What it paints at ground point `p`: a colour and a paint code.
-    fn paint_at(&self, p: Vec2) -> Option<(Rgba8, u16)> {
+    pub(crate) fn paint_at(&self, p: Vec2) -> Option<(Rgba8, u16)> {
         match &self.shape {
             DecalShape::Disc { radius, paint } => {
                 ((p - self.center).length() <= radius.abs()).then(|| (paint.color(), paint.code()))
@@ -125,6 +125,40 @@ impl Decal {
             }
         }
     }
+}
+
+/// The pixels of a `width` by `height` raster whose corner is unshifted screen pixel `at` that a
+/// decal may paint, as `[x0, y0, x1, y1)` in the raster's pixels: its ground square from below
+/// the ground up to its highest z, widened a pixel. `None` when it reaches none. The GPU cache
+/// paints the same rectangle (ISO-25).
+pub(crate) fn decal_rect(
+    basis: &IsoBasis,
+    decal: &Decal,
+    at: [i32; 2],
+    width: u32,
+    height: u32,
+) -> Option<[i32; 4]> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let half = decal.half_extent();
+    let (mut lo, mut hi) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
+    for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        for z in [decal.max_height.min(0.0) - 1.0, decal.max_height] {
+            let c = decal.center + Vec2::new(half.x * sx, half.y * sy);
+            let s = basis.world_to_screen(Vec3::new(c.x, c.y, z));
+            lo = lo.min(s);
+            hi = hi.max(s);
+        }
+    }
+    if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
+        return None;
+    }
+    let x0 = (lo.x.floor() as i32 - at[0]).max(0);
+    let y0 = (lo.y.floor() as i32 - at[1]).max(0);
+    let x1 = (hi.x.ceil() as i32 + 1 - at[0]).min(width as i32);
+    let y1 = (hi.y.ceil() as i32 + 1 - at[1]).min(height as i32);
+    (x0 < x1 && y0 < y1).then_some([x0, y0, x1, y1])
 }
 
 /// A texel of a swaying primitive, kept apart from the static raster (ISO-09).
@@ -229,27 +263,10 @@ impl Baked {
 
     /// Paints `decal` into the raster's texels. Returns the texels painted.
     fn apply_decal(&mut self, basis: &IsoBasis, decal: &Decal) -> u32 {
-        if self.width == 0 || self.height == 0 {
+        let Some([x0, y0, x1, y1]) = decal_rect(basis, decal, self.at, self.width, self.height)
+        else {
             return 0;
-        }
-        // The decal's screen bounds: its ground square from the ground up to its max height.
-        let half = decal.half_extent();
-        let (mut lo, mut hi) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
-        for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-            for z in [decal.max_height.min(0.0) - 1.0, decal.max_height] {
-                let c = decal.center + Vec2::new(half.x * sx, half.y * sy);
-                let s = basis.world_to_screen(Vec3::new(c.x, c.y, z));
-                lo = lo.min(s);
-                hi = hi.max(s);
-            }
-        }
-        if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
-            return 0;
-        }
-        let x0 = (lo.x.floor() as i32 - self.at[0]).max(0);
-        let y0 = (lo.y.floor() as i32 - self.at[1]).max(0);
-        let x1 = (hi.x.ceil() as i32 + 1 - self.at[0]).min(self.width as i32);
-        let y1 = (hi.y.ceil() as i32 + 1 - self.at[1]).min(self.height as i32);
+        };
         let w = self.width as usize;
         let at = self.at;
         let mut painted = 0;

@@ -201,7 +201,8 @@ fn fs_top(@builtin(position) pos: vec4<f32>) -> TopOut {
     }
     let g = textureLoad(ground_layer, q, 0);
     let flags = g.z >> 16u;
-    let s = vec4<u32>(g.x, UP, g.z & 0xffffu, DRAWN | (flags << FLAGS_SHIFT));
+    // The ground texel's baked shadow mark (ISO-25) rides along in bit 16 of the fourth word.
+    let s = vec4<u32>(g.x, UP, g.z & 0xffffu, DRAWN | (flags << FLAGS_SHIFT) | (g.w & 0x10000u));
     return TopOut(unpack4x8unorm(g.y), s, GROUND_OBJECT, mapped(bitcast<f32>(g.x)));
 }
 

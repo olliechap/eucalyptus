@@ -24,7 +24,7 @@ use super::ground::{ground_uniform, GroundPaints, GROUND_SHADER};
 use super::instances::instances_with;
 use super::{
     attribute, globals, invalid, DepthRange, IsoGpu, IsoGpuFrame, IsoGpuReport, COLOR_FORMAT,
-    DEPTH_FORMAT, DRAWN, FLAGS_SHIFT, GLOBALS_BYTES, INSTANCE_BYTES, SURFACE_FORMAT,
+    DEPTH_FORMAT, DRAWN, FLAGS_SHIFT, GLOBALS_BYTES, INSTANCE_BYTES, MARK, SURFACE_FORMAT,
 };
 use crate::frame::{Draw, Texel};
 use crate::projection::IsoProjection;
@@ -179,6 +179,8 @@ pub(crate) struct LayeredPipes {
     ground_top: PipelineHandle,
     ground_under: PipelineHandle,
     ground_under_layout: BindGroupLayout,
+    /// The ground layer's repaint, keeping each texel's fourth word (ISO-25).
+    pub(crate) ground_layer: PipelineHandle,
 }
 
 pub(crate) fn built(
@@ -282,6 +284,18 @@ impl LayeredPipes {
             ground_top: ground("iso.gpu.ground.layered", "fs_layered", gpu.ground.layout)?,
             ground_under: ground("iso.gpu.ground.under", "fs_under", ground_under_layout)?,
             ground_under_layout,
+            ground_layer: {
+                let mut desc = GraphicsPipelineDesc::new(
+                    "iso.gpu.ground.layer_repaint",
+                    library.stage(GROUND_SHADER, "vs"),
+                );
+                desc.fragment = Some(library.stage(GROUND_SHADER, "fs_layer_repaint"));
+                let mut target = ColorTarget::new(SURFACE_FORMAT);
+                target.write_mask = 0b0111;
+                desc.color_targets = vec![target];
+                desc.layouts = vec![gpu.ground.layout];
+                built(device, desc, &library)?
+            },
         })
     }
 }
@@ -363,6 +377,7 @@ pub(crate) fn texel(color: [u8; 4], s: [u32; 4], anchor: Option<Vec2>) -> Texel 
         normal: [nx as i8, ny as i8, nz as i8],
         paint: u16::try_from(s[2]).unwrap_or(u16::MAX),
         flags: (s[3] >> FLAGS_SHIFT) as u8,
+        shadowed: s[3] & MARK != 0,
         anchor,
         ..Texel::EMPTY
     }
@@ -722,6 +737,7 @@ impl IsoGpu {
                             normal: [0, 0, 127],
                             paint: (t[2] & 0xffff) as u16,
                             flags: (t[2] >> 16) as u8,
+                            shadowed: t[3] & MARK != 0,
                             ..Texel::EMPTY
                         }
                     })

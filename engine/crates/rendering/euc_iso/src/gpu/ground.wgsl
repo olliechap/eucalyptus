@@ -87,3 +87,16 @@ fn fs_under(@builtin(position) pos: vec4<f32>) -> LayeredOut {
     let f = ground_texel(pos);
     return LayeredOut(f.color, f.surface, GROUND_OBJECT, f.depth);
 }
+
+// ---- Baked marks (ISO-25) ----
+
+// A layered frame's ground layer repainted: the animated pixels' depth, colour, and code with
+// flags. The fourth word (drawn, and a baked shadow mark) is kept by the target's write mask.
+@fragment
+fn fs_layer_repaint(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
+    let t = textureLoad(paints, vec2<i32>(floor(pos.xy)), 0);
+    if (t.w == 0u || ((t.z >> 16u) & ANIMATED) == 0u) {
+        discard;
+    }
+    return t;
+}

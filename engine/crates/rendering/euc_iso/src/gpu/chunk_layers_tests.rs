@@ -17,20 +17,20 @@ use crate::{
     IsoGpuTexels, IsoProjection, Paint, Prim, Sway, Texel, FLUTTER_FPS,
 };
 
-const WATER: [u8; 4] = [30, 90, 200, 255];
+pub(super) const WATER: [u8; 4] = [30, 90, 200, 255];
 const SAND: [u8; 4] = [200, 180, 120, 255];
 
-fn iso() -> IsoProjection {
+pub(super) fn iso() -> IsoProjection {
     IsoProjection::dimetric_2to1(12.0)
 }
 
-fn view(at: Vec2) -> IsoProjection {
+pub(super) fn view(at: Vec2) -> IsoProjection {
     let mut cam = IsoCamera::new(iso(), Vec2::new(VIEW[0] as f32, VIEW[1] as f32));
     cam.look_at_px(at);
     cam.view_projection()
 }
 
-const VIEWS: [Vec2; 3] = [
+pub(super) const VIEWS: [Vec2; 3] = [
     Vec2::new(0.0, 0.0),
     Vec2::new(37.0, 11.0),
     Vec2::new(-50.0, 63.0),
@@ -43,7 +43,7 @@ fn block(center: Vec3, half: Vec3, yaw: f32, color: [u8; 4]) -> Draw<'static> {
 /// Per chunk: a house anchored at its middle (a body and a roof), a loose post, a fence whose
 /// two halves chunks (0, 0) and (1, 0) share one anchor, and with `sway` a tree of swaying
 /// leaves anchored to its trunk; with `tile`, the chunk's floor as an unanchored box.
-fn town(key: ChunkKey, out: &mut Vec<Draw<'static>>, tile: bool, sway: bool) {
+pub(super) fn town(key: ChunkKey, out: &mut Vec<Draw<'static>>, tile: bool, sway: bool) {
     let base = Vec2::new(key.x as f32 * CHUNK, key.y as f32 * CHUNK);
     let c = base + Vec2::new(CHUNK * 0.5, CHUNK * 0.5);
     if tile {
@@ -131,7 +131,7 @@ fn town(key: ChunkKey, out: &mut Vec<Draw<'static>>, tile: bool, sway: bool) {
 
 /// Dynamic draws: a door anchored to chunk (0, 0)'s house, so a dynamic draw and a baked one
 /// are one object, a loose ball and a capsule.
-fn dynamic() -> Vec<Draw<'static>> {
+pub(super) fn dynamic() -> Vec<Draw<'static>> {
     let house = Vec2::new(CHUNK * 0.5 - 0.5, CHUNK * 0.5 - 0.4);
     vec![
         block(
@@ -160,7 +160,7 @@ fn dynamic() -> Vec<Draw<'static>> {
 }
 
 /// Sand, with water (animated) west of x = -2 and a checker of grey on the sand.
-fn shore(g: GroundSample) -> Option<GroundPaint> {
+pub(super) fn shore(g: GroundSample) -> Option<GroundPaint> {
     Some(if g.world.x < -2.0 {
         GroundPaint::animated(Paint::Flat(WATER))
     } else if (g.pixel[0].div_euclid(6) + g.pixel[1].div_euclid(6)) % 2 == 0 {
@@ -171,14 +171,14 @@ fn shore(g: GroundSample) -> Option<GroundPaint> {
 }
 
 /// Water at time `t`: bands across the world that move with `t`.
-fn ripple(t: u32) -> impl FnMut(GroundSample) -> Option<Paint> {
+pub(super) fn ripple(t: u32) -> impl FnMut(GroundSample) -> Option<Paint> {
     move |g| {
         let band = ((g.world.y * 2.0).floor() as i32 + t as i32).rem_euclid(3);
         Some(Paint::Flat([30, 90 + 40 * band as u8, 200, 255]))
     }
 }
 
-fn cpu_cache(layers: Option<IsoGpuLayers>) -> ChunkCache {
+pub(super) fn cpu_cache(layers: Option<IsoGpuLayers>) -> ChunkCache {
     let mut c = ChunkCache::new(iso(), CHUNK, 3.0, usize::MAX);
     if let Some(l) = layers {
         if l.under {
@@ -191,7 +191,7 @@ fn cpu_cache(layers: Option<IsoGpuLayers>) -> ChunkCache {
     c
 }
 
-fn gpu_cache(g: &Gpu, layers: Option<IsoGpuLayers>) -> GpuChunkCache {
+pub(super) fn gpu_cache(g: &Gpu, layers: Option<IsoGpuLayers>) -> GpuChunkCache {
     let c = GpuChunkCache::new(&g.draw, iso(), CHUNK, 3.0, usize::MAX).expect("cache");
     match layers {
         Some(l) => c.with_layers(l),
@@ -199,7 +199,7 @@ fn gpu_cache(g: &Gpu, layers: Option<IsoGpuLayers>) -> GpuChunkCache {
     }
 }
 
-fn cpu_frame(layers: Option<IsoGpuLayers>) -> IsoFrame {
+pub(super) fn cpu_frame(layers: Option<IsoGpuLayers>) -> IsoFrame {
     let l = layers.unwrap_or(IsoGpuLayers::ANCHORS);
     let f = if l.under {
         IsoFrame::with_under_layer(VIEW[0], VIEW[1])
@@ -213,7 +213,7 @@ fn cpu_frame(layers: Option<IsoGpuLayers>) -> IsoFrame {
     }
 }
 
-fn gpu_frame(g: &Gpu, layers: Option<IsoGpuLayers>) -> IsoGpuFrame {
+pub(super) fn gpu_frame(g: &Gpu, layers: Option<IsoGpuLayers>) -> IsoGpuFrame {
     match layers {
         Some(l) => g
             .draw
@@ -237,7 +237,7 @@ fn without_anchors(cpu: &IsoFrame) -> IsoFrame {
     f
 }
 
-fn check(what: &str, layers: Option<IsoGpuLayers>, cpu: &IsoFrame, gpu: &IsoGpuTexels) {
+pub(super) fn check(what: &str, layers: Option<IsoGpuLayers>, cpu: &IsoFrame, gpu: &IsoGpuTexels) {
     match layers {
         Some(_) => assert_layers(what, cpu, gpu, MAX_DRAW),
         None => assert_layers(what, &without_anchors(cpu), gpu, MAX_DRAW),
@@ -399,7 +399,7 @@ fn baked_ground_matches_the_cpu_and_water_repaints() {
     }
 }
 
-fn seen_disc() -> ExploreMask {
+pub(super) fn seen_disc() -> ExploreMask {
     let mut mask = ExploreMask::new(0.5, 64).expect("mask");
     mask.reveal_circle(Vec2::new(3.0, 1.0), 3.5, 1.0);
     mask

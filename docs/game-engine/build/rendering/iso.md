@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third, ISO-20 to ISO-22 from the fourth); GPU path in review (ISO-07a to ISO-07e, ISO-13 for the third round on one layer, ISO-23 for the layers, ISO-24 for the chunk cache's layers, ground and flutter) |
+| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third, ISO-20 to ISO-22 from the fourth); GPU path in review (ISO-07a to ISO-07e, ISO-13 for the third round on one layer, ISO-23 for the layers, ISO-24 for the chunk cache's layers, ground and flutter, ISO-25 for its decals and baked shadows) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `f19fc89` |
 
@@ -38,8 +38,9 @@
   fall-through, the anchor-aware mask, cut-away and x-ray (ISO-23).
 - **Built (review):** on the GPU, the chunk cache's layers, baked ground with its water
   repainted, and swaying scenery (ISO-24).
-- **Missing:** nothing in P3c. On the GPU, the chunk cache's decals and baked shadows, with
-  shadow marks on the under and ground layers (ISO-25, P4).
+- **Built (review):** on the GPU, the chunk cache's decals and baked shadows, with shadow marks
+  on every layer (ISO-25).
+- **Missing:** nothing in P3c or P4.
 
 ## Work packages
 
@@ -1886,20 +1887,198 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ISO-24, ISO-09, ISO-16 | todo |
+| P4 | M | ISO-24, ISO-09, ISO-16 | review |
 
-**Scope.** The rest of ISO-24's outline. Decals painted into the baked rasters in every layer
-(`add_decal`, kept for chunks baked later), by a pass that reads a baked surface and writes it
-again (a disc in the uniforms, an image as a texture; the decal clears `ANIMATED`). Shadows
-baked with each chunk from its own and its neighbours' casters within `shadow_reach`, with
-`invalidate` dropping the chunks a shadow reaches: marks on every layer, held in a bit of the
-surface word (and the ground layer's) so that the under and ground layers carry them through
-`reveal_anchors` and `cut_away`, and a pass that seeds a frame's light target from that bit
-before a keeping `shadows_with` adds the moving casters. Tests: the composed frame's marks and
-colours against the CPU cache's, as ISO-24's tests do, skipping without an adapter. `add_decal`
-returns the chunks painted, not texels, which would need a readback.
+**Goal.** A game on the GPU path gets the rest of the CPU cache's options: decals painted into
+the baked rasters after the bake (a stain on the ground, kept for chunks baked later), and
+shadows of static scenery baked with each chunk, so only moving casters are drawn from the sun
+each frame. The marks ride in every baked layer, so a texel that falls through by
+`reveal_anchors` or `cut_away` brings its own shadow, as on the CPU. Each composed layer's
+colours, flags and shadow marks match the CPU cache's composed layer within ISO-07a's and
+ISO-07d's tolerances, the CPU cache stays the reference and the fallback, and a cache without
+decals or baked shadows composes exactly what it composed before.
 
-**Spec.** ISO-09, ISO-15, ISO-16 and ISO-24 above.
+**Read first.** The module spec's design ("One reference, two paths"); ISO-09, ISO-15, ISO-16,
+ISO-23 and ISO-24 above; on the CPU `bake.rs` (`Decal`, `Baked::apply_decal`,
+`ChunkCache::bake`, `invalidate`, `shadow_reach`), `passes.rs` (`mark_shadows`, `SunView`,
+`caster_projection`); on the GPU `gpu/chunks.rs`, `gpu/passes.rs` and `gpu/passes.wgsl`
+(`shadows_with`, `blocked`, `receives`), `gpu/ground.rs` and `gpu/ground.wgsl` (the repaint),
+`gpu/layers.wgsl` (`fs_top`, which turns a ground-layer texel into a top one).
+
+**Change.** `euc_iso` only: new `gpu/marks.rs` and `gpu/marks.wgsl` (the mark, decal and seed
+passes; the shader is `passes.wgsl` with `marks.wgsl` appended, as ISO-23's layered shader is),
+`gpu/chunks.rs` (the options, baking the marks, `add_decal`, `invalidate`, `seed_light`),
+`gpu/mod.rs` and `gpu/layered.rs` (the mark decoded into `Texel::shadowed` on readback),
+`gpu/ground.rs` and `gpu/ground.wgsl` (a repaint keeps marks; the ground layer's repaint is a
+pass), `gpu/layers.wgsl` (a ground texel that falls through keeps its mark), `gpu/passes.rs`
+(the parameter block shared with the new passes), `bake.rs` (the decal's pixel rectangle shared),
+new tests `gpu/chunk_marks_tests.rs`. No other crate, no setting, no new dependency, no edge in
+`layers.ron`.
+
+**API.**
+
+```rust
+impl GpuChunkCache {
+    // As ChunkCache's; each option drops what is baked.
+    pub fn with_baked_shadows(self, sun: Sun, receivers: ShadowReceivers) -> Self;
+    pub fn baked_shadows(&self) -> Option<(&Sun, &ShadowReceivers)>;
+    pub fn shadow_reach(&self) -> u32;
+    pub fn invalidate(&mut self, gpu: &IsoGpu, key: ChunkKey);    // and the chunks in reach
+    pub fn add_decal(&mut self, gpu: &IsoGpu, decal: Decal) -> Result<u32, RhiError>; // chunks
+    pub fn decals(&self) -> &[Decal];
+    pub fn clear_decals(&mut self);
+    // Seeds a light target's shadow flag from the marks a composed frame carries.
+    pub fn seed_light(&mut self, frame: &IsoGpuFrame, light: &mut IsoGpuLight)
+        -> Result<(), RhiError>;
+}
+// IsoGpu::read_texels and read_layers now fill Texel::shadowed from the mark.
+```
+
+**Steps.**
+1. The mark. A shadow mark is bit 16 of a texel's fourth surface word (the bit above the
+   flags) and of a ground-layer texel's fourth word, which held only "drawn". Every pass that
+   moves a texel moves the whole word, so compose, the layered compose, the under peeling and
+   `reveal_anchors`/`cut_away` carry it; `fs_top` carries it when a ground texel becomes the top.
+   The draw and ground passes write it 0, so a frame with no baked shadows is unchanged.
+   Readback fills `Texel::shadowed` from it.
+2. Baking the marks. With baked shadows, a chunk's casters are its own draws (swaying ones at
+   rest) and those of every chunk within `shadow_reach`, asked of the scenery callback as on the
+   CPU. They are drawn from the sun framed on their bounds (`caster_projection`, as
+   `shadows_with` frames them), and a mark pass over each baked layer (top, under, ground, and
+   each sway's raster) sets the bit where a receiver is blocked and clears it elsewhere: the
+   CPU's `mark_shadows` with a pass that does not keep. It reads a copy of the layer and writes
+   only the fourth word (write mask), so one storage buffer (the receivers' paint codes).
+3. Decals. `add_decal` paints the still rasters of every baked chunk the decal's pixel
+   rectangle reaches (the CPU's `apply_decal` rectangle, shared), top, under and ground layers,
+   and keeps the decal; a chunk baked later gets every kept decal after its marks, in order. The
+   pass reads a copy of the layer, rebuilds each pixel's world point from its depth and paints
+   where the point is no higher than `max_height` and inside the disc or on an opaque image texel:
+   the colour and paint code, `ANIMATED` and `SHADED` cleared, the mark kept. A disc rides in the
+   uniforms, an image as a texture (at most 8192 a side; larger is refused). Swaying rasters are
+   not painted, as on the CPU.
+4. Decals on animated ground. A chunk that keeps its `GroundPaints` (ISO-24) gets the decal in
+   them too, worked out on the CPU with the CPU's rule, so the painted pixels leave the animated
+   list and `repaint_animated` no longer writes water over the decal.
+5. Repaint keeps marks. `IsoGpu::repaint_animated` writes the surface's first three words only,
+   so a mark under water stays; a layered frame's ground layer is repainted by a pass that writes
+   the animated pixels' first three words, where it uploaded the whole texture before.
+6. Seeding. `seed_light` writes the light target's shadow flag (red) from the mark of every
+   drawn pixel of the frame, as it stands after the layer passes. Then
+   `IsoGpuPasses::shadows_with(.., ShadowPass::new(r).keeping())` over the moving casters adds
+   to it, as `IsoFrame::shadows_with` adds to the marks a CPU composed frame carries.
+7. `invalidate` drops the chunk and the chunks within `shadow_reach`, freeing their rasters.
+8. Pipelines and buffers. The mark, two decal and seed pipelines are built the first time the
+   cache bakes a shadow, paints a decal or seeds a light; the ground layer's repaint with the
+   layered pipelines. The mark pass reads one storage buffer, the rest none. The decal pass
+   writes colour and surface (20 bytes a sample); no layered compose target is added.
+
+**Tests.** `gpu/chunk_marks_tests.rs`, each skipping with a message when there is no adapter,
+every comparison against the CPU cache's composed frame with the same options (texels:
+coverage, colour, paint, flags, anchor and shadow mark; at most ISO-07a's 0.2% of pixels per
+layer for colours and ISO-07d's 0.5% for marks, whose sun-view edges may differ):
+`baked_shadows_match_the_cpu_cache_in_every_layer` (plain and `ALL`, over the ground pass, a
+post whose shadow falls into the next chunk, `Ground` and `All` receivers);
+`baked_marks_survive_reveal_and_cut` (an unseen house falls through onto shadowed ground);
+`a_moving_caster_adds_to_the_seeded_light` (the light target against the CPU's marks after a
+keeping pass); `decals_match_the_cpu_cache_and_reach_chunks_baked_later` (a disc and an image,
+in every layer, a chunk evicted and baked again); `a_decal_on_water_is_not_repainted`;
+`invalidating_drops_the_chunks_a_shadow_reaches`; `a_cache_without_marks_is_unchanged`.
+ISO-07e's and ISO-24's tests unchanged.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso` passes here on lavapipe with the GPU tests run, every
+earlier GPU parity test unchanged; `cargo clippy -p euc_iso --all-targets -- -D warnings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** That the mark bit is carried by every pass that moves a texel and written 0 by every
+draw; that a repaint keeps it; the decal's agreement with the CPU at disc edges (float rounding
+of the world point). PSOs: new `iso.gpu.marks.shadow`, `iso.gpu.marks.decal`,
+`iso.gpu.marks.decal_ground`, `iso.gpu.marks.seed` and `iso.gpu.ground.layer_repaint`; changed
+`iso.gpu.ground.repaint` (surface write mask), and the text of `ground.wgsl` and `layers.wgsl`,
+so the ground and layer-pass pipelines are rebuilt.
+
+**Built (review).** As above, in `euc_iso` only: new `gpu/marks.rs` and `gpu/marks.wgsl`
+(`MarkPipes`: the mark, decal and seed passes; `SunCasters`, `DecalUpload`), `gpu/chunks.rs`
+(`with_baked_shadows`, `baked_shadows`, `shadow_reach`, `invalidate`, `add_decal`, `decals`,
+`clear_decals`, `seed_light`; marks and kept decals at bake), `gpu/ground.rs` and
+`gpu/ground.wgsl` (the repaint keeps the fourth word; `fs_layer_repaint`;
+`GroundPaints::paint_decal`), `gpu/layered.rs` (the ground layer's repaint pipeline; the mark
+read back), `gpu/mod.rs` (`MARK`, the mark read back), `gpu/layers.wgsl` (`fs_top` carries a
+ground texel's mark), `gpu/passes.rs` (its parameter block shared), `bake.rs` (`decal_rect`
+shared, `Decal::paint_at` and `half_extent` crate-visible; the CPU's results unchanged). Tests as
+listed, in `gpu/chunk_marks_tests.rs`; ISO-24's scene helpers are shared with them. No other
+crate, no setting, no dependency; `layers.ron` untouched.
+
+Measured on lavapipe (llvmpipe, Mesa 25.2), 160 × 96, ISO-24's town over the shore's ground with
+a low sun whose shadows reach the next chunk: in every comparison no pixel of any layer differs
+from the CPU cache's composed frame in coverage, colour, paint, flags, anchor or shadow mark, for
+plain and `ALL` caches, `Ground` and `All` receivers, at two views, after `reveal_anchors` and a
+cut, with disc and image decals before and after a chunk is baked again, and over water
+repainted at two times with decals on it. The seeded light target equals the CPU's marks, and
+after a keeping `shadows_with` over a moving figure the light equals the CPU's marks. Depth within
+8.6e-6 m. Every
+earlier GPU test is unchanged.
+
+Choices, and why:
+- **The mark is a bit in the fourth word, not a target.** Every pass that moves a texel (the
+  plain and layered compose, the peeling, the choosing passes) copies the whole surface word, so
+  a bit there travels with its texel for free, and no colour target is added to the layered
+  passes at 28 of 32 bytes. Bit 16 is the one above the flags, in the surface and in the ground
+  layer's fourth word (which held only "drawn"), so the one place a ground texel becomes a
+  surface one (`fs_top`) carries it with a mask.
+- **A light seeded from the marks.** The GPU's shade reads the light target, not the surface, so
+  `seed_light` writes the light's shadow flag from the marks after the layer passes have chosen
+  the top; a keeping `shadows_with` then adds the moving casters, which is the CPU's
+  `shadows_with(.., keeping())` on a composed frame.
+- **Passes that read a copy and write through a write mask.** A pass cannot read the target it
+  writes; the mark and decal passes copy the layer aside and write only the words they change
+  (the mark: the fourth; a decal: colour, code and flags), so depth, normal and the other words
+  stay bit for bit. The copies are made and freed per call, at bake or `add_decal` only.
+- **The sun view as `shadows_with` frames it.** A chunk's casters are drawn from the sun framed
+  on their bounds (`caster_projection`), the CPU bake's `SunView::of`, and the mark pass reuses
+  `passes.wgsl`'s `blocked` and `receives`; the shader is `passes.wgsl` with `marks.wgsl`
+  appended.
+- **Decals on animated ground on the CPU too.** The repaint writes from the chunk's kept
+  `GroundPaints`, so a decal on water is applied to them with the CPU's rule as well; its pixels
+  leave the animated list and the repaint leaves them. A repaint writes only the first three
+  surface words, so a mark under water stays, and the ground layer is repainted by a pass rather
+  than a whole-texture upload for the same reason.
+- **The decal's rectangle shared.** `decal_rect` is the CPU's `apply_decal` rectangle, now one
+  function both paths call, so the GPU paints exactly the pixels the CPU may.
+- **Lazy pipelines.** The mark, decal and seed pipelines are built the first time a cache bakes a
+  shadow, paints a decal or seeds a light, and the ground layer's repaint with the layered
+  pipelines, so a game that uses none compiles nothing new.
+
+Differences from the outline:
+- `seed_light` takes no `IsoGpu`: it needs only the cache's device.
+- `add_decal` returns the chunks painted and an error when an image decal passes 8192 texels a
+  side or its pixels are short; the CPU paints any size.
+
+Provisional on: ISO-24, ISO-23 and ISO-13 (review), whose cache, layered frames, ground pass and
+`shadows_with` these extend.
+
+Still open:
+- A decal's world point is rebuilt on the GPU in `f32` with the CPU's formula; at a disc's edge
+  the two may round differently, and on animated ground the CPU's answer decides whether the
+  repaint leaves the pixel. None differed here; ISO-07a's tolerance covers it.
+- Each kept decal is uploaded again for every chunk baked; a game with many image decals could
+  keep them on the device, a follow-up when one measures it.
+- The CPU's `shade_baked` (ISO-22) still has no GPU twin (ISO-24).
+
+Person check:
+- **PSOs added.** `iso.gpu.marks.shadow`, `iso.gpu.marks.decal`, `iso.gpu.marks.decal_ground`
+  and `iso.gpu.marks.seed` (built on first use by a cache), and `iso.gpu.ground.layer_repaint`
+  (built with the layered pipelines).
+- **PSOs changed.** `iso.gpu.ground.repaint` writes the surface through a write mask of its first
+  three words (was all four), so a mark under animated ground stays; its results on frames
+  without marks are unchanged. `ground.wgsl` gained `fs_layer_repaint`, so `iso.gpu.ground`,
+  `iso.gpu.ground.repaint`, `iso.gpu.ground.layered` and `iso.gpu.ground.under` are rebuilt
+  from new text; `layers.wgsl`'s `fs_top` carries the ground's mark, so the layer passes
+  (`iso.gpu.layers.*`) are rebuilt. No material, renderer shader or material hash changed.
+- A layered frame's ground-layer repaint is now a render pass (was a texture upload).
+- `IsoGpu::read_texels` and `read_layers` now fill `Texel::shadowed` from the mark; it is false
+  wherever no baked shadow was marked, as before.
 
 ## Module rules for implementers
 
