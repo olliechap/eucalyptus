@@ -2016,6 +2016,7 @@ version = "0.1.0"
 dependencies = [
  "euc_diagnostics",
  "euc_kernel",
+ "euc_memory",
  "euc_platform",
  "euc_reflect",
  "pollster",
