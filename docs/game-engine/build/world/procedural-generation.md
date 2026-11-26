@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
-| Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review) |
+| Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes), `euc_procgen_bake` (tool side, the bake) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review), the bake with provenance and overrides (PROC-10, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -20,9 +20,9 @@ The node library has its first batch, noise and masks (`euc_procgen::nodes`), an
 a public function (`euc_procgen::gate`). Climate and biome nodes are in `nodes::climate`, scatter
 nodes in `nodes::scatter`, with point sets and placements in `points.rs`; spline sets are in
 `splines.rs` and the anchor and spline-mask nodes in `nodes::roads`.
-`euc_procgen_nodes_offline` holds thermal and hydraulic erosion, the CPU reference, hydrology and highway routing. The graph editor UI is a graph-tools concern
+`euc_procgen_nodes_offline` holds thermal and hydraulic erosion, the CPU reference, hydrology and highway routing. `euc_procgen_bake` holds the bake (`Baker`, `BakeSpec`), the baked formats, the manifest and the overrides. The graph editor UI is a graph-tools concern
 (`euc_editor_graph` already exists and has domains); this module owns the graph runtime, the node
-library and the bake. WPs from PROC-10 on are outlines until the session that builds each expands
+library and the bake. WPs from PROC-11 on (PROC-18 and PROC-19 aside) are outlines until the session that builds each expands
 it. Settings: 6 keys, `procgen.tile_size_m` live.
 
 ## Work packages
@@ -1214,15 +1214,248 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PROC-04, ADB-06 | todo |
+| P4 | L | PROC-04, ADB-06 | review |
 
-**Scope.** Baking graph output to assets with provenance, hand overrides that survive re-bakes, and
-orphan reports. Gate: the override survival test. Patches are keyed by the bake (graph instance and
-region) and the element's `OutputElementId`: ids are unique only within one node's output over one
-world lattice (PROC-08), and they survive a reseed while the element moves within its cell, so a
-patch records the element's position and the orphan report flags one that moved beyond its cell.
+**Goal.** A bake runs a graph over a region with a seed and writes chosen output pins as files:
+the bytes are the same on any machine, worker count and tile size, a bake whose inputs did not
+change is a cache hit, and a manifest beside the files records which graph (path and content
+hash), seed, resolution, region, exposed parameters, node types, node keys and override file
+produced each one. A person's edits to generated elements (move, delete, replace, lock) are
+patches keyed by the output pin and the element's `OutputElementId`, which a re-bake cannot
+renumber; a re-bake applies them again, and a patch whose element is gone, or whose id now
+names an element far from where the patch was made, is reported with the nearest element as a
+suggestion and is not applied. Gate: the override survival test.
 
-**Spec.** Task slicing step 6.
+**Split.** The outline is L. This WP is the bake itself, in procgen's own baked formats, with
+the manifest, the overrides and the orphan report. Writing outputs as other modules' source
+assets (terrain heights and layer weights, foliage placements; PROC-20's roads) needs a crate
+edge to `euc_terrain` and is **PROC-21**. Recording baked files in the asset database (the
+`Origin::Procedural` fields the spec asks for, registration and approval) and running a bake
+as an asset-pipeline processor are **PROC-22**. Source assets as graph inputs (painted masks,
+stamps) and field overrides (hand sculpts on a generated height field) and lock regions are
+**PROC-23**. All three are outlines below.
+
+**Read first.** Module spec: "Pipeline from intent to streamed content", "Overrides and stable
+IDs", "Data formats and schemas" (override patches, baked outputs), invariants 1, 5 and 7,
+module rules 1 to 4 above. PROC-04 (the proc DDC; why it is not a `CookStep`) and PROC-08
+(the stable-id rule) above. `euc_ddc` `step.rs` (`CookStep`, `StepRunner::run`,
+`double_cook`; APIPE-09's Strict contract) and a cook step built on it
+(`euc_tilemap_cook/src/cook.rs`). `euc_asset_db` `provenance.rs` (`Origin::Procedural`,
+`ProvenanceEntry`). TERR-08's note that procgen writes terrain's inputs (the edge runs from
+the bake to terrain, never back).
+
+**Change.**
+- New crate `engine/crates/world/euc_procgen_bake` (L3, side `tool`, ships no: tools and the
+  cook farm link it, a game never does): `src/spec.rs` (the bake file), `src/sets.rs` (baked
+  element values and the `.procset.ron` and `.procfield` formats), `src/overrides.rs` (patches,
+  applying them, the report), `src/manifest.rs` (provenance), `src/bake.rs` (the cook step and
+  `Baker`), `tests/bake.rs`, `tests/overrides.rs`.
+- `engine/layers.ron`: the crate at L3 and the peer edge `("euc_procgen_bake", "euc_procgen")`
+  (protected: a person approves). Its other dependencies (`euc_ddc`, `euc_kernel`,
+  `euc_asset_db`) are lower layers.
+- `engine/Cargo.toml`: the member and the workspace dependency. No new third-party crate.
+
+**API.**
+
+```rust
+// spec.rs: `<name>.procbake.ron`
+pub struct BakeSpec {
+    pub version: u32, pub name: String,
+    pub graph: String,                 // content path of the .procgraph.ron
+    pub seed: u64, pub resolution_m: f32, pub region: GridRect,
+    pub exposed: Params,               // values for the graph's exposed parameters
+    pub outputs: Vec<BakeOutput>,
+}
+pub struct BakeOutput { pub name: String, pub pin: PinRef, pub drift_m: f64 /* default 16 */ }
+impl BakeSpec { pub fn from_ron(&str) -> Result<Self, BakeError>; pub fn to_ron(&self) -> String; pub fn check(&self) -> Result<(), BakeError>; }
+
+// sets.rs
+pub struct ElementId(pub u64);                         // OutputElementId, written as 16 hex digits
+pub struct BakedPoint { id, x, z, yaw, scale, variant }
+pub struct BakedPlacement { id, template, pos, yaw, scale, up }
+pub struct BakedSpline { id, class, tag, lanes_each_way, speed_limit_mps, points }
+pub enum BakedElements { Points(Vec<BakedPoint>), Placements(Vec<BakedPlacement>), Splines(Vec<BakedSpline>) }
+pub struct BakedSet { pub version: u32, pub rect: GridRect, pub resolution_m: f32, pub elements: BakedElements }
+impl BakedSet { pub fn from_pin(&PinData) -> Option<Self>; pub fn to_pin(&self) -> Result<PinData, BakeError>; to_ron, from_ron }
+pub struct BakedField { pub kind: FieldKind, pub resolution_m: f32, pub field: Field }
+impl BakedField { pub fn encode(&self) -> Vec<u8>; pub fn decode(&[u8]) -> Result<Self, BakeError>; }
+
+// overrides.rs: `<name>.procoverrides.ron`, beside the bake file
+pub struct OverrideSet { pub version: u32, pub bake: String, pub patches: Vec<Patch> }
+pub struct Patch { pub pin: PinRef, pub element: ElementId, pub at: [f64; 3], pub op: PatchOp }
+pub enum PatchOp {
+    Move { pos: [f64; 3], yaw: Option<f32>, scale: Option<f32> },
+    Delete,
+    Replace { template: String },
+    Lock(LockedElement),               // the element's whole value, kept as it is
+}
+pub struct OverrideReport { pub applied: u32, pub issues: Vec<PatchIssue> }
+pub struct PatchIssue { pub pin: PinRef, pub element: ElementId, pub issue: Issue }
+pub enum Issue {
+    Orphan { nearest: Option<Nearest> },             // the id is gone
+    Drifted { generated_at: [f64; 3], distance_m: f64, nearest: Option<Nearest> },
+    OutsideRegion, WrongKind, NoSuchOutput,
+    LockedOrphan,                                    // a lock keeps what generation no longer makes
+}
+pub struct Nearest { pub element: ElementId, pub at: [f64; 3], pub distance_m: f64 }
+
+// manifest.rs: `bake.manifest.ron`
+pub struct BakeManifest {
+    pub version: u32, pub bake: String, pub step: String, pub step_version: u32,
+    pub graph: String, pub graph_hash: String, pub seed: u64, pub resolution_m: f32,
+    pub region: GridRect, pub exposed: Params, pub overrides_hash: String,
+    pub nodes: Vec<ManifestNode>,          // every node an output reads: id, type@version, key
+    pub outputs: Vec<ManifestOutput>,      // name, file, pin, node type, node key, file hash, elements, patched
+    pub overrides: OverrideReport,
+}
+
+// bake.rs
+pub const BAKE_STEP: &str = "euc.procgen.bake";
+pub const BAKE_STEP_VERSION: u32 = 1;
+pub const MANIFEST_FILE: &str = "bake.manifest.ron";
+pub struct Baker<'a> { /* runner, registry, proc DDC, eval config */ }
+impl<'a> Baker<'a> {
+    pub fn new(runner: &'a StepRunner, registry: &'a NodeRegistry) -> Self;
+    pub fn with_proc_ddc(self, ddc: Arc<ProcDdc>) -> Self;
+    pub fn with_config(self, config: EvalConfig) -> Self;
+    pub fn bake(&self, spec: &BakeSpec, graph: &ProcGraph, overrides: &OverrideSet) -> Result<BakeResult, BakeError>;
+    pub fn double_cook(&self, spec: &BakeSpec, graph: &ProcGraph, overrides: &OverrideSet) -> Result<bool, BakeError>;
+}
+pub struct BakeResult { pub files: Vec<BakedFile>, pub manifest: BakeManifest, pub cache_hit: bool }
+pub struct BakedFile { pub path: String, pub bytes: Vec<u8>, pub hash: [u8; 32] }
+impl BakeResult { pub fn file(&self, path: &str) -> Option<&BakedFile>; pub fn provenance(&self, licence: &str) -> Vec<(String, ProvenanceEntry)>; }
+```
+
+**Steps.**
+1. **The bake file.** A `BakeSpec` names one bake: the graph by content path, the seed, the
+   lattice resolution and region, the exposed parameter values, and the outputs, each an output
+   pin and the file name it is written to. `check` refuses an empty name, a bad file name, two
+   outputs with one name or one pin, an empty region and a resolution that is not positive.
+2. **A cook step.** `euc.procgen.bake@1` is a Strict `CookStep` whose inputs are the graph
+   without its editor layout (RON), the bake file, the override file, and the `name@version`
+   of every node type the graph uses (the code the bytes come from). Inside the step the graph
+   is compiled with the bake's resolution and exposed values, evaluated offline on a job system
+   of `ctx.workers()` threads with a fresh memory cache and, if given, the proc DDC behind it;
+   the requested pins come back stitched over the region. The proc DDC changes no output
+   (PROC-04), so it is not an input. The tile size is not an input either: output does not
+   depend on it (PROC-03's gate), and a test holds that.
+3. **Overrides.** Patches are refused at load when two name one element or the file names
+   another bake. For each element-set output, in patch order (sorted by pin then id): a patch
+   for a pin the bake does not write is `NoSuchOutput`; `Move` and `Replace` on splines and
+   `Replace` on points are `WrongKind`; a `Lock` always holds (its value replaces the generated
+   element, or is put back when generation no longer makes it, reported as `LockedOrphan`).
+   Any other patch whose id is missing is an `Orphan`, and one whose generated element is more
+   than the output's `drift_m` from the patch's `at` is `Drifted` (the id survives but now names
+   another place: a spacing change re-lays the lattice); neither is applied, and both carry the
+   nearest element of the same output to `at` as the suggestion (ties by id). A `Move` outside
+   the region is `OutsideRegion`. The patched set goes through `SpatialSet::new` or
+   `SplineSet::new`, so its order is canonical and its ids unique.
+4. **Formats.** Element sets are `.procset.ron`: the rectangle, the resolution and every element
+   with its id as 16 hex digits, in canonical order, every float written so it reads back to
+   the bit. Height fields and masks are `.procfield`: a 40-byte little-endian header (`EPFD`,
+   version, kind, resolution, rectangle) and the samples as `f32`. Scalars and seeds are not
+   bakeable outputs. These are procgen's own source formats; other modules' formats are PROC-21.
+5. **Manifest.** `bake.manifest.ron` holds the provenance: the bake, the step and its version,
+   the graph path and content hash, the seed, resolution, region and exposed values, the
+   override file's hash, every node an output reads (stable id, type and version, node key), and
+   per output the file, its pin, the node type and key that made it, the file's BLAKE3, the
+   element count and how many patches touched it; then the override report. No clock, path on
+   disk or machine name. `BakeResult::provenance` gives an `Origin::Procedural { graph, seed }`
+   `ProvenanceEntry` for every baked file (graph id from its content path); the date in it is
+   the asset database's, not part of the bake.
+6. **Results.** The step's output is one bundle (the files, in a fixed order); `Baker` splits it
+   and returns the files, the manifest and whether the bake was a cache hit. Patch issues are
+   also the step's warnings. `double_cook` bakes twice past every cache (no proc DDC), on one
+   worker and on the runner's, and says whether the bytes matched.
+
+**Tests.** `tests/overrides.rs` (the gate), on a graph of built-in nodes (noise height, a
+poisson scatter, placements on the ground, a spline from anchors):
+`overrides_survive_a_rebake` (move, delete, replace and lock patches hold through a reseed and
+through a density change; a deleted element stays deleted), `a_patch_whose_element_is_gone_is_an_orphan_with_the_nearest_suggestion`,
+`a_spacing_change_that_keeps_an_id_in_another_place_is_drifted_not_applied`,
+`a_lock_keeps_an_element_generation_no_longer_makes`,
+`patches_of_the_wrong_kind_or_for_another_output_are_reported`,
+`a_bad_override_file_is_refused` (two patches on one element, another bake's file).
+`tests/bake.rs`: `a_bake_is_the_same_bytes_for_any_worker_count_and_tile_size` (with and without
+overrides; the double cook agrees), `a_second_bake_is_a_cache_hit_and_any_input_change_misses`
+(the seed, an exposed value, the region, the outputs, a node parameter; moving a node on the
+editor canvas is a hit; a re-bake after an override edit reads every graph piece from the proc
+DDC),
+`the_manifest_records_what_made_each_file`, `baked_files_read_back_to_the_pins_they_came_from`,
+`the_provenance_entries_name_the_graph_and_seed`, `a_bad_bake_file_is_refused`. Unit tests:
+`spec.rs` (RON round trip, checks), `sets.rs` (every element kind and the field round-trip to
+the bit; a damaged field file is refused), `overrides.rs` (nearest-element ties).
+
+**Settings.** None. The drift tolerance is per output in the bake file, because it follows the
+scatter's spacing, which differs per graph; the tile size is `procgen.tile_size_m`, read by the
+caller into `EvalConfig` as before.
+
+**Done when.** `cargo test -p euc_procgen_bake`, `cargo run -p xtask -- check-deps`,
+`check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** A bake reads nothing but its declared inputs: no clock, environment, file system or
+hashed-container order, and the same bytes come out for any worker count and tile size. A patch
+is never applied to an element other than the one it was made on: a missing or moved id is
+reported, not guessed. Every baked file is named in the manifest with what made it.
+
+**Built (review).** As above, in the new crate `euc_procgen_bake`, with one fix in
+`euc_procgen` the bake's cache test found (below). Provisional on: PROC-04 (review), whose proc
+DDC the bake reads node results from, and ADB-06 (review); `Origin::Procedural` is used as it
+is. Choices made here, for a person to confirm:
+- **A crate of its own, tool side.** The bake writes source files, reads the asset database's
+  provenance types and will hold the writers into terrain's formats (PROC-20, PROC-21); a game
+  links `euc_procgen` for runtime generation and should not carry any of that. It sits at L3
+  with one peer edge, to `euc_procgen`; its other dependencies are lower layers. The edge to
+  `euc_terrain` comes with PROC-20 or PROC-21, from this crate, never from terrain to procgen.
+- **The bake is a Strict `CookStep`; the proc DDC sits under it.** The step's inputs are the
+  graph without its layout, the bake file and the override file, so a bake whose inputs did not
+  change is one cache read, and the runner's double cook checks the bytes across worker counts.
+  PROC-04 decided node pieces are not a step (pruned inputs); the bake is the level where whole
+  inputs are known. Code is not an input: a node that changes its output must bump its
+  `@version` (the module's known trap), which changes the graph text. Re-baking after an
+  override edit misses the step but reads every graph piece from the proc DDC (tested).
+- **Patches are keyed by output pin and element id, and checked against where they were made.**
+  Ids come from a node's lattice cell (PROC-08), so a spacing change can keep an id and move it
+  to another place; every patch records `at`, and a patch whose id now stands further than the
+  output's `drift_m` is reported `Drifted`, not applied. Distances are along the ground, so a
+  height change is never drift. A spline's place is its first control point.
+- **A lock holds the whole value** and is applied even when generation no longer makes the
+  element (reported `LockedOrphan`), which is how a person keeps something through a large
+  upstream edit. Move, replace and delete on a missing element are orphans with the nearest
+  element of the same output as the suggestion; nothing is re-attached automatically.
+- **procgen's own formats first.** `.procset.ron` (one element per line, ids as hex, floats
+  that read back to the bit, diff-friendly) and `.procfield` (a 40-byte header and raw `f32`).
+  Terrain source tiles, foliage placements and road splines are other modules' formats and
+  need the terrain edge (PROC-20, PROC-21). The override file is `<bake>.procoverrides.ron`,
+  not the spec's `overrides.ron`, so that several bakes can share a folder.
+- **Provenance is a manifest, plus `Origin::Procedural` entries.** The manifest is part of the
+  bake (deterministic, in version control) and holds what the asset database's
+  `Origin::Procedural { graph, seed }` cannot yet: the graph hash, each output's node and key,
+  the override hash and the step version. Extending `Origin::Procedural` (the spec's interface
+  request) and recording the entries in the database are PROC-22. No engine version is
+  recorded: the step version and the node versions are what change the bytes, and an engine
+  version would churn golden hashes on every release.
+- **Drift is a bake-file field, not a setting:** it follows a graph's scatter spacing.
+- **Fixed in `euc_procgen` (PROC-04's entry format):** a point-set entry asked 40 bytes per
+  point when a point takes 36, so a point set that was most of its entry was refused on read
+  and recomputed every time (output was never wrong; the cache just missed).
+  `a_set_of_the_smallest_elements_round_trips_alone` fails without the fix. The format is
+  unchanged, so `PROC_DDC_VERSION` stays 2.
+
+Still open:
+- PROC-21, PROC-22 and PROC-23 (outlines below); PROC-20 now names this crate for its edge.
+- `procgen.explain` and `procgen.orphans` (PROC-12) can read the manifest and the report.
+- Overrides on fields, and patches made in the studio (the editor writes `OverrideSet` with
+  `upsert`; the studio is another repository).
+
+Person check:
+- `engine/layers.ron` (protected): the `euc_procgen_bake` row at L3 and the peer edge
+  `("euc_procgen_bake", "euc_procgen")`.
+- The file formats (`.procset.ron`, `.procfield`, `.procoverrides.ron`, `bake.manifest.ron`)
+  and `BAKE_STEP_VERSION = 1`: changing any of them changes every baked file.
+- The drift rule (`drift_m`, default 16 m, ground distance) and that locks re-insert.
+- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+  connect, so the task board was not updated.
 
 ### PROC-11 P4 reference world graph
 
@@ -1383,13 +1616,65 @@ nothing. Still open: the board was not updated (no MCP server here).
 from the class, control points one for one, lanes from `lanes_each_way` and a road style chosen
 by tag (lane width, profile, surface and shoulder layers, falloff, priority), world spline ids
 assigned by the bake, and a bank from curvature and speed through terrain's `det::soft` maths.
-Needs a crate edge from procgen's bake to `euc_terrain` in `engine/layers.ron` (protected: a
-person approves it) and both module specs naming it. Gate: every generated highway passes
+Needs a crate edge from the bake crate (`euc_procgen_bake`, PROC-10) to `euc_terrain` in
+`engine/layers.ron` (protected: a person approves it; shared with PROC-21) and both module specs naming it. Gate: every generated highway passes
 `SplineRoad::validate` and cooks through `RoadCurve` and `find_junctions`; terrain's spline
 data and the road data payload do not change.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Road
 networks, step 4 Output).
+
+### PROC-21 Bake writers into terrain
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PROC-10, TERR-08 | todo |
+
+**Scope.** Split from PROC-10. Bake outputs written as terrain's source assets instead of
+procgen's own formats: height fields into terrain source tiles through the source-tile write API
+the module spec asks terrain for (`TerrainSourceWriter`), biome masks into layer weights, and
+placements into `FoliagePlacement`s (a placement's `up` and `yaw` into a rotation through
+`det::soft`), chosen per output in the bake file. Needs the crate edge from `euc_procgen_bake`
+to `euc_terrain` in `engine/layers.ron` (protected; shared with PROC-20). Gate: a baked height
+field cooks through `euc_terrain_cook` to the same tile bytes as the same samples written by
+hand; foliage from a bake cooks with TERR-08's scatter.
+
+**Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Data formats:
+baked outputs; Integration points: terrain-foliage).
+
+### PROC-22 Bake provenance in the asset database
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PROC-10, ADB-06 | todo |
+
+**Scope.** Split from PROC-10. Extend `euc_asset_db`'s `Origin::Procedural { graph, seed }`
+with `graph_hash`, `node` and the bake step version (the module spec's interface request; old
+entries read with defaults), record `BakeResult::provenance` entries when a bake's files are
+written, and run a `.procbake.ron` as an asset-pipeline processor so a changed graph or override
+file re-bakes in the ordinary cook. Generated files go through the database's approval like any
+other (module rule 4). Gate: a bake's files carry entries naming the graph, hash, seed and node;
+an edited override file re-bakes in the cook and the old bytes' entries stay.
+
+**Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Integration
+points: asset-database, asset-pipeline).
+
+### PROC-23 Source inputs, field overrides and lock regions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PROC-10 | todo |
+
+**Scope.** Split from PROC-10. Source assets as graph inputs (a painted mask or a stamp, read
+through a node whose parameters carry the asset's content hash so it reaches the node key, the
+proc DDC and the bake's manifest), hand edits on a generated height field or mask that survive a
+re-bake (a delta field per output in the override file, applied after generation), and lock
+regions (every element of an output inside a rectangle held as it is). Gate: a re-bake after an
+upstream edit keeps a sculpted delta and the locked region bit for bit; a changed input asset
+misses exactly the nodes that read it.
+
+**Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Overrides and
+stable IDs; Pipeline: authored intent).
 
 ## Module rules for implementers
 

@@ -137,6 +137,10 @@
         // Cook-only generation nodes (erosion, city layout); tools and the cook farm link it, a
         // game never does (procedural-generation spec, Crate(s); PROC-01).
         "euc_procgen_nodes_offline": 3,
+        // The procgen bake: graph outputs written as files with provenance, and hand overrides
+        // re-applied on every bake; tools and the cook farm link it, a game never does
+        // (procedural-generation spec, Crate(s); PROC-10).
+        "euc_procgen_bake": 3,
         // World partition: the cell grid, and later streaming, HLOD and origin rebasing (world
         // partition spec, Crate(s); WPART-01).
         "euc_world": 3,
@@ -313,6 +317,9 @@
         // The offline nodes implement euc_procgen's ProcNode and register into its NodeRegistry
         // (procedural-generation spec, Crate(s); PROC-01). euc_procgen never depends on them.
         ("euc_procgen_nodes_offline", "euc_procgen"),
+        // The bake compiles and evaluates graphs (procedural-generation spec, Crate(s); PROC-10).
+        // euc_procgen never depends on it.
+        ("euc_procgen_bake", "euc_procgen"),
         ("euc_asset_pipeline", "euc_asset_db"),
         ("euc_asset_pipeline", "euc_io"),
         ("euc_io", "euc_asset_db"),

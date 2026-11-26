@@ -300,7 +300,23 @@ impl Rig {
         size: u32,
         jitter: Option<[f32; 2]>,
     ) -> Option<Self> {
-        let device = Device::headless_for_test()?;
+        Some(Self::on(
+            Device::headless_for_test()?,
+            setup,
+            settings,
+            size,
+            jitter,
+        ))
+    }
+
+    /// [`Rig::new`] on a device the test made.
+    pub fn on(
+        device: Device,
+        setup: &Setup,
+        settings: LightingSettings,
+        size: u32,
+        jitter: Option<[f32; 2]>,
+    ) -> Self {
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         if let Some(j) = jitter {
             r.add_feature(Box::new(FixedJitter(j))).expect("jitter");
@@ -386,13 +402,13 @@ impl Rig {
             let light = EmissiveMeshLight::new(emitter.expect("emitter"), instances[i], 200.0);
             lighting.set_emissive_mesh(sign_key(i), light);
         }
-        Some(Self {
+        Self {
             r,
             lighting,
             view: setup.view(size),
             instances,
             emitter,
-        })
+        }
     }
 
     pub fn render(&mut self) {

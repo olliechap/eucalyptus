@@ -1,7 +1,9 @@
 //! LGT-17's reflection captures on the GPU: the resolve's reflections against the CPU twin of
 //! the capture blend, SSR's off-screen fallback against the path-traced reference (the
 //! golden), translucent surfaces through the forward contract against the opaque resolve,
-//! nothing changed without captures, and residency bounded by the slots. Each scene is one
+//! nothing changed without captures, and residency bounded by the slots. LGT-25's BC6H captures
+//! (encoded by the texture cook's encoder, as the bake encodes them) are held to the same twin,
+//! the same golden, and the same image on a GPU without BC, where they are decoded at upload. Each scene is one
 //! list of boxes in the shared rig (`common`); its captures are made on the CPU by casting
 //! rays at the same boxes, which is what a bake of these scenes gives (they have no light but
 //! their emitters, a black sky and no lit diffuse surface). Every test returns early when
@@ -12,13 +14,15 @@
 
 use std::sync::Arc;
 
-use euc_lighting::captures::{capture_specular, cube_texel_dir};
+use euc_asset_pipeline::bc6h_encode_block;
+use euc_lighting::captures::{block_texels, capture_specular, cube_texel_dir};
 use euc_lighting::settings::{
     CAPTURES_PER_VIEW, CAPTURE_SLOTS, REFLECTION_CAPTURES, REFLECTION_METHOD,
 };
 use euc_lighting::units::luminance;
 use euc_lighting::{
-    CaptureBox, CaptureDesc, CaptureId, LightingDebug, LightingSettings, ReflectionCapture, LIT_HDR,
+    CaptureBox, CaptureDesc, CaptureEncoding, CaptureId, LightingDebug, LightingSettings,
+    ReflectionCapture, LIT_HDR,
 };
 use euc_math::Vec3;
 use euc_reflect::settings::SettingValue;
@@ -52,6 +56,20 @@ fn capture_of(desc: CaptureDesc, radiance: impl Fn(Vec3) -> [f32; 3]) -> Reflect
             .collect()
     });
     ReflectionCapture::from_faces(desc, faces).expect("capture")
+}
+
+/// `c` stored as BC6H, encoded block by block by the texture cook's encoder, as the capture bake
+/// encodes it (LGT-25).
+fn bc6h(c: &ReflectionCapture) -> ReflectionCapture {
+    let blocks = (0..c.mips())
+        .map(|m| {
+            let level = c.level(m);
+            (0..level.len() / 16)
+                .flat_map(|b| bc6h_encode_block(&block_texels(&level, c.desc.face_size >> m, b)))
+                .collect()
+        })
+        .collect();
+    ReflectionCapture::from_bc6h(c.desc, blocks).expect("BC6H capture")
 }
 
 /// A smooth, coloured environment: every direction a different radiance.
@@ -119,22 +137,24 @@ fn floor_pixels(setup: &Setup, depth: &[f32], size: u32) -> Vec<(u32, u32, Vec3,
     out
 }
 
-#[test]
-fn captures_match_the_cpu_twin() {
+/// The resolve's reflections of `capture` on the floor scene against the CPU twin, on `rig`:
+/// the image, after the twin's tolerances are checked (`worst_bound` for the worst pixel).
+fn check_twin(
+    mut rig: Rig,
+    setup: &Setup,
+    capture: Arc<ReflectionCapture>,
+    roughness: f32,
+    worst_bound: f32,
+) -> Shot {
     const SIZE: u32 = 128;
-    let roughness = 0.35;
-    let setup = floor_scene(roughness);
-    let Some(mut rig) = Rig::new(&setup, probes_only(), SIZE, None) else {
-        return;
-    };
-    let capture = Arc::new(capture_of(room_desc(32), painted));
     rig.lighting
         .set_reflection_capture(CaptureId(1), Some(capture.clone()))
         .unwrap();
     rig.lighting.set_debug(LightingDebug::Reflections);
     let shot = rig.shoot(2, 1);
     assert_eq!(rig.lighting.view_captures(rig.view.id), [CaptureId(1)]);
-    let pixels = floor_pixels(&setup, &shot.depth, SIZE);
+    assert!(rig.r.device().take_validation_errors().is_empty());
+    let pixels = floor_pixels(setup, &shot.depth, SIZE);
     assert!(pixels.len() > 4000, "{} floor pixels", pixels.len());
     let (mut sum, mut worst, mut within) = (0.0f32, 0.0f32, 0usize);
     let mut blended = 0;
@@ -155,15 +175,70 @@ fn captures_match_the_cpu_twin() {
     }
     let mean = sum / pixels.len() as f32;
     eprintln!(
-        "twin: {} pixels ({blended} in the blend margin or outside), mean error {mean:.4}, \
-         worst {worst:.4}, {within} within 3%",
+        "twin ({}, BC on the device: {}): {} pixels ({blended} in the blend margin or outside), \
+         mean error {mean:.4}, worst {worst:.4}, {within} within 3%",
+        capture.encoding().as_str(),
+        rig.r.device().caps().texture_compression_bc,
         pixels.len()
     );
     assert!(blended > 100, "{blended} pixels test the blend");
     assert!(mean <= 0.01, "{mean}");
     assert!(within * 100 >= pixels.len() * 98, "{within}");
+    assert!(worst <= worst_bound, "{worst}");
+    shot
+}
+
+#[test]
+fn captures_match_the_cpu_twin() {
+    const SIZE: u32 = 128;
+    let roughness = 0.35;
+    let setup = floor_scene(roughness);
+    let Some(rig) = Rig::new(&setup, probes_only(), SIZE, None) else {
+        return;
+    };
+    let capture = Arc::new(capture_of(room_desc(32), painted));
     // Measured on lavapipe: mean 0.0012, worst 0.0378 (filtering across cube-face edges).
-    assert!(worst <= 0.06, "{worst}");
+    check_twin(rig, &setup, capture, roughness, 0.06);
+}
+
+/// LGT-25: a BC6H capture against the twin, which reads the decoded blocks; and on a device
+/// made without BC, where the blocks are decoded at upload, the same image.
+#[test]
+fn bc6h_captures_match_the_cpu_twin() {
+    use euc_rhi::{Device, DeviceDesc};
+
+    const SIZE: u32 = 128;
+    let roughness = 0.35;
+    let setup = floor_scene(roughness);
+    let Some(rig) = Rig::new(&setup, probes_only(), SIZE, None) else {
+        return;
+    };
+    let capture = Arc::new(bc6h(&capture_of(room_desc(32), painted)));
+    assert_eq!(capture.encoding(), CaptureEncoding::Bc6h);
+    // Measured on lavapipe: mean 0.0020, worst 0.0685, at cube-face edges as for halves: the
+    // blocks either side of an edge are encoded apart, so the step the GPU filters across and
+    // the twin clamps at is larger. The worst bound is that × 1.3.
+    const WORST: f32 = 0.09;
+    let with_bc = check_twin(rig, &setup, capture.clone(), roughness, WORST);
+    let plain = Device::for_test(Device::headless_with(&DeviceDesc {
+        compressed_textures: false,
+        ..DeviceDesc::default()
+    }))
+    .expect("a device without BC");
+    assert!(!plain.caps().texture_compression_bc);
+    let rig = Rig::on(plain, &setup, probes_only(), SIZE, None);
+    let without_bc = check_twin(rig, &setup, capture, roughness, WORST);
+    let worst = with_bc
+        .hdr
+        .iter()
+        .zip(&without_bc.hdr)
+        .flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs() / a[c].abs().max(0.05)))
+        .fold(0.0f32, f32::max);
+    eprintln!("BC6H sampled against decoded at upload: worst {worst:.6}");
+    // The decoder is the format's own (bit exact on every GPU): only filtering precision can
+    // differ between a BC6H and an `Rgba16Float` texture of the same halves (measured 0 on
+    // lavapipe).
+    assert!(worst <= 2e-3, "{worst}");
 }
 
 #[test]
@@ -295,17 +370,19 @@ fn ssr_falls_back_to_the_capture_offscreen() {
     let floor = noise_floor(&setup, exposure, &first).unwrap();
     let capture = Arc::new(offscreen_capture(&setup));
     let ssr = with(base_settings(), &[(REFLECTION_METHOD, text("ssr"))]);
-    let shoot = |with_capture: bool| {
+    let shoot = |capture: Option<Arc<ReflectionCapture>>| {
         let mut rig = Rig::new(&setup, ssr, RENDER, None).unwrap();
-        if with_capture {
+        if capture.is_some() {
             rig.lighting
-                .set_reflection_capture(CaptureId(1), Some(capture.clone()))
+                .set_reflection_capture(CaptureId(1), capture)
                 .unwrap();
         }
         rig.shoot(FRAMES, AVERAGED)
     };
-    let with_capture = shoot(true);
-    let without = shoot(false);
+    let with_capture = shoot(Some(capture.clone()));
+    let without = shoot(None);
+    // LGT-25: the same capture as BC6H, as the bake stores it by default.
+    let encoded = shoot(Some(Arc::new(bc6h(&capture))));
 
     // R_off at render size: floor pixels whose mirror ray reaches B (off screen) and not A.
     let (a, b) = (setup.blocks[1], setup.blocks[2]);
@@ -380,9 +457,11 @@ fn ssr_falls_back_to_the_capture_offscreen() {
     };
     let (full, roi) = flip_with(&with_capture);
     let (plain_full, plain_roi) = flip_with(&without);
+    let (bc_full, bc_roi) = flip_with(&encoded);
     eprintln!(
-        "golden: full {full:.4} (without the capture {plain_full:.4}), ROI {roi:.4} (without \
-         {plain_roi:.4}) over {} pixels, noise floor {floor:.4}",
+        "golden: full {full:.4} (without the capture {plain_full:.4}, BC6H {bc_full:.4}), ROI \
+         {roi:.4} (without {plain_roi:.4}, BC6H {bc_roi:.4}) over {} pixels, noise floor \
+         {floor:.4}",
         region.len()
     );
     // Measured on lavapipe 0.0715 (0.0887 without the capture; the rest of the image is
@@ -394,6 +473,16 @@ fn ssr_falls_back_to_the_capture_offscreen() {
     assert!(
         roi <= 0.5 * plain_roi,
         "ROI {roi} without the capture {plain_roi}"
+    );
+    // LGT-25: the BC6H capture is held to the same bound, and to the halves within 0.005.
+    assert!(bc_full <= bound, "BC6H {bc_full}");
+    assert!(
+        (bc_full - full).abs() <= 0.005,
+        "BC6H {bc_full} halves {full}"
+    );
+    assert!(
+        (bc_roi - roi).abs() <= 0.02,
+        "BC6H ROI {bc_roi} halves {roi}"
     );
 }
 
@@ -567,6 +656,19 @@ fn residency_is_bounded_by_the_slots() {
     assert!(rig
         .lighting
         .set_reflection_capture(CaptureId(99), Some(Arc::new(capture_of(odd, painted))))
+        .is_err());
+    // So is another encoding (LGT-25): the slots are one texture of one format.
+    let same_size = CaptureDesc::new(
+        at(Vec3::ZERO),
+        CaptureBox::axis_aligned(at(Vec3::ZERO), Vec3::ONE),
+    )
+    .with_face_size(8);
+    assert!(rig
+        .lighting
+        .set_reflection_capture(
+            CaptureId(98),
+            Some(Arc::new(bc6h(&capture_of(same_size, painted))))
+        )
         .is_err());
     rig.shoot(2, 1);
     let read = rig.lighting.view_captures(rig.view.id);

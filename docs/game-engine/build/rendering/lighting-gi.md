@@ -50,9 +50,11 @@
 - Reflection captures: baked by the CPU tracer and GGX-prefiltered as the cook step
   `euc.lighting.capture_bake` (`MRCP`), placed through `LightingHandle`, kept resident in a
   cube-array slot pool, blended per view and parallax-corrected in the resolve, SSR's fallback
-  and the forward contract (LGT-17, review).
+  and the forward contract (LGT-17, review); stored and kept resident as BC6H by default,
+  encoded by the texture cook's encoder, an eighth of the GPU memory (LGT-25, review).
 - **Missing:** VSM and RT shadows, SDF and HWRT GI, ReSTIR,
-  the path-traced reference, run-time and clustered reflection captures (LGT-24, LGT-25) and traced reflections, IES and tube lights, night-city
+  the path-traced reference, run-time and clustered reflection captures (LGT-24, LGT-26), captures from
+  cooked cells (LGT-27), the captures' roughness correction (LGT-28) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
@@ -1005,10 +1007,11 @@ Still open:
 - Captures hold the light of their bake: a time of day or a changed scene needs captures
   rendered at run time (LGT-24), or relit.
 - A pixel reads at most `r.gi.captures_per_view` captures, the nearest to the camera: a far
-  room's capture past that limit falls back to the probes. Per-froxel capture lists (LGT-25)
-  remove the limit.
+  room's capture past that limit falls back to the probes. Per-froxel capture lists (LGT-26,
+  filed by LGT-25) remove the limit.
 - The bake sees Lambertian surfaces: a glossy floor in a capture shows its diffuse light only.
-- Rough lobes read at a box wall far from the capture are not widened for the distance.
+- Rough lobes read at a box wall far from the capture are not widened for the distance
+  (LGT-28).
 - Person check: the PSO and material hash changes above, and binding numbers 17..=19 in the
   forward contract (and 8, 9 and 5, 6 in lighting's own groups), with the renderer owner.
 - Person check: the golden's bound (0.093) and the twin's tolerances, measured on lavapipe only;
@@ -1034,18 +1037,243 @@ the same slots and blend as LGT-17, so nothing else changes. Filed by LGT-17.
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
 fallback").
 
-### LGT-25 Reflection captures at scale
+### LGT-25 BC6H reflection captures
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-17 | todo |
+| P4 | M | LGT-17 | review |
 
-**Scope (outline).** Lift LGT-17's limits for large worlds: per-froxel capture lists built in
-the light-assignment pass, so a pixel reads the captures over it rather than the view's nearest
-16; BC6H capture mips through the texture cook's encoder (a quarter of the memory); a
+**Scope (outline, as filed).** Lift LGT-17's limits for large worlds: per-froxel capture lists
+built in the light-assignment pass, so a pixel reads the captures over it rather than the view's
+nearest 16; BC6H capture mips through the texture cook's encoder (a quarter of the memory); a
 distance-based roughness correction for rough lobes read at a far box wall; capture placement
 and baking from cooked world-partition cells (with LGT-22's bake scenes) so a cell streams its
 captures in with its content. Filed by LGT-17.
+
+**Split, by value.** The outline holds four independent parts. In order of value:
+1. **BC6H capture mips (this WP).** It changes the cooked format, so it goes first, before
+   captures are cooked in volume and every one of them must be cooked again. It is the part every
+   game and tier gets: a resident 128² capture falls from 1.05 MB (`Rgba16Float`) to 128 KiB
+   on the GPU, and its cooked bytes and the CPU copy the handle keeps from 768 KiB to 128 KiB,
+   so a low tier keeps the same captures in an eighth of the memory, or eight times the
+   captures in the same memory, and a large world's placed captures cost a sixth of the RAM.
+2. **Per-froxel capture lists (LGT-26).** Correctness at scale: a far room past the view's
+   nearest `r.gi.captures_per_view` captures falls back to the probes today. It touches the
+   light-assignment pass, the resolve and the forward contract, and its cost has to be
+   measured on a real GPU.
+3. **Captures placed and streamed from cooked cells (LGT-27).** Needs LGT-22's bake scenes
+   from cooked content (todo) to bake from a real cell; it uses world partition's public API
+   (a `CellPayloadKind`) to place a cell's captures as it activates.
+4. **Roughness correction at the box wall (LGT-28).** A quality refinement of rough lobes
+   read far from the capture; small, and it changes LGT-17's goldens, so it is measured on its
+   own.
+
+**Goal.** A baked reflection capture is stored, kept in memory and kept resident on the GPU as
+BC6H, encoded at bake time by the texture cook's encoder (`euc_asset_pipeline::
+bc6h_encode_block`, as LGT-20's lightmaps are) and uploaded as it is, so a capture slot costs an
+eighth of LGT-17's `Rgba16Float` slot; a GPU without BC support decodes on the CPU at upload, as
+`euc_renderer::upload_cooked_texture` does. The CPU twin reads the decoded blocks, so it matches
+the GPU's read as closely as it matched the halves.
+
+**Read first.** Module spec: "Reflections", "Baked fallback", "Data formats and schemas" (baked
+GI), invariant 1 (bakes are deterministic). LGT-17's work package and Built paragraph (above),
+LGT-20's (BC6H lightmaps through the texture cook's encoder). Code: `euc_lighting/src/
+captures.rs` (`ReflectionCapture`, `MRCP`), `feature.rs` (`view_captures`, `CaptureArray`),
+`tests/captures.rs`; `euc_lighting_bake/src/capture.rs` and `src/lightmap.rs` (how LGT-20
+encodes its blocks); `euc_asset_pipeline/src/texture.rs` (`bc6h_encode_block`, mode 11, the same
+texels always the same bytes); `euc_asset_format/src/bc.rs` (`bc6h_decode_block`);
+`euc_renderer/src/texture.rs` (the BC fallback); `euc_rhi` `DeviceCaps::texture_compression_bc`
+and `DeviceDesc::compressed_textures`.
+
+**Change.**
+- `euc_lighting`: `src/captures.rs`: `CaptureEncoding` (`Half`, `Bc6h`); `ReflectionCapture`
+  keeps its texels private and compact (RGB halves, or BC6H blocks) behind accessors
+  (`encoding`, `texel`, `level`, `rgba16f`, `bc6h`); `ReflectionCapture::from_bc6h`;
+  `block_texels` (a 4×4 block of a level, as the encoder takes it); `MRCP` v2 (an encoding
+  byte, then halves or blocks); `capture_slot_bytes`. `src/feature.rs`: one encoding per handle
+  as there is one face size; the cube array is `Bc6hRgbUfloat` when the captures are BC6H and
+  the device has BC, else `Rgba16Float` with the blocks decoded at upload; the array is made
+  again when the format changes. `Cargo.toml`: dev-dependency `euc_asset_pipeline` without
+  default features (the GPU tests encode as the bake does; dev-dependencies are not layered).
+- `euc_lighting_bake`: `src/capture.rs`: `CaptureBakeSettings::encoding` (default `Bc6h`),
+  `MBKC` v2 (one more byte), the step's version 2; the blocks are encoded in the cook step
+  through `CookCtx::par_map` and joined in order.
+- No renderer, material or shader change: the binding (filterable float cube array, 18) and
+  WGSL are unchanged, so **no PSO and no material hash changes**. The capture array texture's
+  format changes, which is a resource, not a pipeline.
+
+**API.**
+
+```rust
+// euc_lighting::captures
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CaptureEncoding { Half, Bc6h }
+impl ReflectionCapture {
+    pub fn from_levels(desc: CaptureDesc, levels: Vec<Vec<[f32; 3]>>) -> Result<Self, LightingError>; // Half
+    pub fn from_bc6h(desc: CaptureDesc, blocks: Vec<Vec<u8>>) -> Result<Self, LightingError>;
+    pub fn encoding(&self) -> CaptureEncoding;
+    pub fn texel(&self, mip: u32, index: usize) -> [f32; 3];      // as the GPU reads it
+    pub fn level(&self, mip: u32) -> Vec<[f32; 3]>;
+    pub fn rgba16f(&self, mip: u32) -> Vec<u8>;                     // decoded for BC6H
+    pub fn bc6h(&self, mip: u32) -> Option<&[u8]>;
+    pub fn to_bytes(&self) -> Vec<u8>;                              // `MRCP` v2
+}
+pub fn block_texels(level: &[[f32; 3]], size: u32, block: usize) -> [[f32; 3]; 16];
+pub fn capture_slot_bytes(face_size: u32, encoding: CaptureEncoding) -> u64;
+// euc_lighting_bake
+pub struct CaptureBakeSettings { /* as LGT-17's */ pub encoding: CaptureEncoding }
+```
+
+**Steps.**
+1. Format. `MRCP` v2: v1's header, an encoding byte (0 halves, 1 BC6H), then every mip:
+   RGB halves texel by texel, or BC6H blocks face by face, blocks row-major in each face (the
+   last mip, 4 texels across, is one block a face). v1 is refused (it was never cooked outside
+   review, and the step version changes every cache key).
+2. Bake. The prefilter's mips, at full precision, go to `bc6h_encode_block` four by four through
+   `CookCtx::par_map`; the in-thread bake does the same in order, so the bytes are the cook's.
+3. Run time. `set_reflection_capture` refuses a capture whose encoding differs from the placed
+   ones. `view_captures` picks the array format from the first picked capture and the device's
+   caps, makes the array again (and empties the residency) when it changes, and uploads blocks
+   as they are, or `rgba16f` decoded.
+
+**Tests.**
+- `euc_lighting` unit: `bc6h_capture_round_trips_through_bytes`;
+  `bc6h_texels_are_the_decoded_blocks` (`texel`, `level` and `rgba16f` agree with
+  `bc6h_decode_block`); `bc6h_capture_is_close_to_the_halves` (a painted environment: mean and
+  worst relative error over every mip, stated); `bad_blocks_are_refused`; `slot_bytes`.
+- `euc_lighting` GPU (`tests/captures.rs`): `bc6h_captures_match_the_cpu_twin` (LGT-17's twin
+  test with the capture encoded: the same tolerances); `bc6h_captures_decode_without_bc` (a
+  device made without compressed textures: the same image as with BC within the twin's
+  tolerance); the golden `bc6h_ssr_falls_back_to_the_capture_offscreen` (LGT-17's off-screen
+  scene with the capture encoded: FLIP against the path-traced reference within LGT-17's bound
+  0.093, and within 0.005 of the half capture's); `mixed_encodings_are_refused`.
+- `euc_lighting_bake`: `capture_bake_is_deterministic` and the cache test cover BC6H (the
+  default); `half_and_bc6h_bakes_agree` (the same bake both ways: blocks within the encoder's
+  error of the halves).
+
+**Settings.** None. The encoding is a bake setting (`CaptureBakeSettings::encoding`), not a
+run-time key; `r.gi.capture_slots`' defaults are not changed here (a Person check).
+
+**Done when.** `cargo test -p euc_lighting -p euc_lighting_bake` and `cargo run -p xtask -- ci`
+pass.
+
+**Review.** The `MRCP` and `MBKC` versions and the step version change: every capture cooked
+before is cooked again (none is outside tests). No PSO, layout, WGSL or material hash change.
+The bake stays deterministic.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
+fallback").
+
+**Built (review).** As above, with these results and choices:
+- **Split by value.** The outline's four parts are independent; this WP builds the first (BC6H)
+  and files the others as P4 outlines: per-froxel capture lists (LGT-26), captures placed and
+  streamed from cooked cells through world partition's public API (LGT-27, after LGT-22), and
+  the roughness correction at the box wall (LGT-28). BC6H goes first because it changes the
+  cooked format (better before captures are cooked in volume), every tier gets it, and it needs
+  no new binding or shader change.
+- **BC6H through the texture cook's encoder.** The bake encodes each mip's 4×4 blocks with
+  `euc_asset_pipeline::bc6h_encode_block` from the prefilter's full-precision texels, through
+  `CookCtx::par_map` joined in order (the in-thread bake encodes in the same order), so the bytes
+  are the same on one or four workers and under the double-cook
+  (`capture_bake_is_deterministic`). Faces are encoded apart; every mip is whole blocks (the
+  last is 4 texels across, one block a face). `CaptureBakeSettings::encoding` keeps halves
+  available (`MBKC` v2); the step is version 2.
+- **Memory.** A 128² capture slot is 131,040 bytes on the GPU (was 1,048,320 as
+  `Rgba16Float`), `capture_slot_bytes`; the cooked `MRCP` v2 bytes and the copy a handle keeps
+  are about 128 KiB (were 768 KiB of halves, and LGT-17 kept them as f32 in memory, 1.5 MiB).
+  `ReflectionCapture` now keeps its texels compact and private, behind `texel`, `level`,
+  `rgba16f` and `bc6h`; the CPU twin decodes blocks as it reads.
+- **Run time.** One encoding per handle, as there is one face size (another is
+  `LightingError::BadCapture`). The slot array is `Bc6hRgbUfloat` when the captures are BC6H
+  and the device has BC (`DeviceCaps::texture_compression_bc`), and the blocks go up as they
+  are; otherwise `Rgba16Float`, decoded at upload, as `upload_cooked_texture` does. The array
+  is made again (residency emptied) when its format changes.
+- **No PSO or material hash change.** Binding 18 stays a filterable float cube array, which
+  BC6H unsigned is; no layout, WGSL or forward-contract change; only the texture's format.
+- **Encoder error.** The cook's encoder writes mode 11 only (one colour line a block). Against
+  the halves: a baked room, mean 0.53% and worst 16.4% of a channel
+  (`half_and_bc6h_bakes_agree`); a strongly coloured painted environment, mean 1.6% and worst
+  34% (`bc6h_capture_is_close_to_the_halves`). The worst are in the last mips, where one block
+  covers a face and a saturated face loses some of its weakest channel. Bounds are the measured
+  values × 1.3.
+- **GPU tests (lavapipe, which has BC).** `bc6h_captures_match_the_cpu_twin`: 14,080 floor
+  pixels, mean 0.20% and worst 6.85% at cube-face edges (halves: 0.12% and 3.8%), bound 0.09;
+  on a device made without compressed textures the image is the same, bit for bit as measured
+  (bound 2e-3 for other GPUs' filtering). The golden (`ssr_falls_back_to_the_capture_offscreen`,
+  LGT-17's scene and reference, the capture as BC6H beside the halves): full FLIP 0.0715 and ROI
+  0.1052, the same as the halves to four places, within LGT-17's bound 0.093.
+  `residency_is_bounded_by_the_slots` also checks mixed encodings are refused.
+- **Settings.** None. The encoding is a bake setting, not a run-time key.
+
+Provisional on: LGT-17 (review), whose format, slots and goldens this builds on; LGT-20
+(review), whose use of the texture cook's encoders this follows; APIPE-21 (done), the encoder.
+
+Still open:
+- The encoder's mode 11 shifts hue in strongly coloured blocks (above). A two-region BC6H
+  encoder (modes 1 to 10) in the texture cook would help lightmaps too; it is the asset
+  pipeline's, and would change LGT-20's bytes.
+- Run-time captures (LGT-24) write slots on the GPU: with BC6H slots they need a GPU BC6H
+  encode into the slot, or a handle of halves.
+- LGT-26, LGT-27 and LGT-28 are filed as outlines above.
+- Person check: `r.gi.capture_slots`' defaults (8/16/32/64) are unchanged; at an eighth of the
+  memory a tier could keep more. Raising them is a budget decision.
+- Person check: the twin's worst bound for BC6H (0.09, at cube-face edges) and the encoder
+  error bounds, measured on lavapipe and the CPU; a run on real GPU hardware.
+- Person check: `euc_lighting` gains `euc_asset_pipeline` (no default features) as a
+  dev-dependency for its GPU tests; dev-dependencies are not layered, and no normal edge changes.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+### LGT-26 Per-froxel reflection capture lists
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-25 | todo |
+
+**Scope (outline).** A pixel reads the captures whose boxes cover it, not the view's nearest
+`r.gi.captures_per_view`: the light-assignment pass bins capture boxes into the froxel grid
+beside the lights (a capture index range per froxel, a fixed per-froxel cap, smallest box
+first), the resolve, SSR's fallback and the forward contract walk the froxel's list, and the
+per-view block becomes the resident set the lists index. Residency picks by screen coverage
+rather than distance to the camera. Constraints: the visbuffer cull already uses storage
+binding 17, so no new storage buffer goes there; any forward-contract binding change is a PSO
+change listed in the PR; goldens against LGT-17's reference, and a scene with more rooms than
+`r.gi.captures_per_view` whose far rooms read their own capture. Cost measured on the reference
+GPU. Filed by LGT-25 (the outline's first part).
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections").
+
+### LGT-27 Reflection captures placed and streamed from cooked cells
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-25, LGT-22 | todo |
+
+**Scope (outline).** A level's captures are authored as cell content: the world cook bakes
+each with `euc.lighting.capture_bake` over LGT-22's bake scene of its cell (and the neighbours
+its box reaches), stores the `MRCP` bytes as a cell payload, and world partition's public API
+places them (a `CellPayloadKind` that calls `LightingHandle::set_reflection_capture` as the
+cell activates and removes them as it deactivates, keyed by a `CaptureId` from the cell and
+the capture's index). A rebake after an edit cooks only the captures whose scene changed.
+Gate: cook determinism over a generated cell; a streamed walk keeps residency within
+`r.gi.capture_slots`. Filed by LGT-25 (the outline's fourth part).
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
+fallback").
+
+### LGT-28 Roughness correction for captures read at the box wall
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | LGT-17 | todo |
+
+**Scope (outline).** A capture is prefiltered for a lobe seen from its position; a rough lobe
+read for a point near the box wall subtends a wider cone of that wall from the capture than
+from the point (or a narrower one when the point is farther away). Scale the mip by the ratio
+of the distance from the point to where the ray leaves the box to the distance from the
+capture to it (the usual distance-based correction, clamped), in `CAPTURE_WGSL` and its CPU
+twin. A WGSL change: the materials whose modules include `FORWARD_LIGHT_WGSL` get new hashes,
+listed in the PR; LGT-17's goldens are measured again. Filed by LGT-25 (the outline's third
+part).
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections").
 
