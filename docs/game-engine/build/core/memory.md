@@ -833,8 +833,8 @@ is not in this WP.
 
 Checks: `cargo test -p euc_memory -p euc_diagnostics`, `cargo test -p euc_client --test
 memory_frame`, `cargo check` of the fuzz target on its nightly, `xtask check-settings`,
-`check-deps`, `check-server`, `xtask ci --allow-missing deny`. Miri was not run: its pinned
-nightly is not installed here, so the ci step records it as skipped or failed (see the PR).
+`check-deps`, `check-server`, and a clean `xtask ci --allow-missing deny`, whose Miri step ran
+`euc_memory` on its pinned nightly and passed.
 
 Still open:
 - Person check: the budget values in the four built-in profiles (spec, Human review required),
@@ -845,7 +845,8 @@ Still open:
   on this Linux machine), and the budget walk up a tag's ancestors.
 - Person check: `euc_client` now depends on `euc_memory` directly (L0 under the client; no
   layer rule changed), and `euc_diagnostics` on `ron`.
-- Person check: `cargo deny check` and `xtask miri` were not run here.
+- Person check: `cargo deny check` was not run here (not installed); `ron` was already a
+  workspace dependency.
 - The kernel's half: `run_server` claiming the `FrameOwner` and ending a frame each tick, and
   `JobSystem::submit` charging a job's allocations to `JobDesc::tag`. Neither is in this WP (the
   kernel belongs to other open work); until then a server's refusals clear only by MEM-09's
