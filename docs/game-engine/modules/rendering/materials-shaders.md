@@ -139,6 +139,8 @@ Tests: the Foliage cases in `compile.rs` (`the_standard_foliage_material_compile
 - UV set 1 for maps other than occlusion in the standard material, and for characters' deformed vertices.
 - The session commands of the agent surface (`mat.pipelines`, `mat.prewarm`, `mat.uber_frames`) and the editor's graph view.
 
+**Mipmaps and anisotropy (MAT-22, review).** `upload_texture` builds the full mip chain on the CPU (`euc_materials::mips::mip_chain`): sRGB levels averaged in linear light, normal maps renormalised (`TextureOptions::normal_map()`), alpha-cut textures keeping their coverage at the cutoff (`TextureOptions::masked(c)`); `upload_texture_with` takes the options and `TextureOptions::no_mips()` keeps one level. The default material sampler is anisotropic by `r.mat.anisotropy` (1 to 16, default 8, live).
+
 ## Purpose and scope
 
 This module owns everything between "an artist, designer or agent describes a surface" and "the

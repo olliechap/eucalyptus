@@ -1139,6 +1139,41 @@ order are those of the old search, which the unit test keeps as its reference.
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (masked shadows).
 
+### MAT-22 Mipmaps and anisotropic filtering for material textures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | review |
+
+**Goal.** Filed from a game's engine request. `MaterialRuntime::upload_texture` wrote one mip
+level and the default sampler had no anisotropy, so any repeating texture on far ground or
+foliage shimmered into moiré. Build the full mip chain on upload, correctly for colour, normal
+maps and alpha-cut cards, and filter anisotropically by a setting.
+
+**Tests.** `euc_materials` unit tests in `mips` (chain sizes down to 1 × 1, sRGB averaged in
+linear light, normals renormalised, alpha coverage kept for a cutoff); `euc_client`
+`tests/look.rs` `mipmapped_textures_stay_smooth_into_the_distance` (a fine checker ground seen at
+a grazing angle: the far rows' neighbour-to-neighbour roughness falls well below the unmipped
+texture's).
+
+**Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (Implementation
+status).
+
+**Built (review).** `euc_materials::mips`: `TextureOptions { mips, normal_map, alpha_cutoff }`
+(`Default` builds mips; `no_mips()`, `normal_map()`, `masked(cutoff)`), `mip_count` and
+`mip_chain(rgba8, w, h, srgb, options)`: a 2 × 2 box filter in linear light for sRGB, normals
+decoded, averaged and renormalised, and for a cutoff each level's alpha scaled so the share of
+texels over the cutoff matches level 0 (cards keep their density in the distance).
+`upload_texture` builds mips by default; `upload_texture_with(.., TextureOptions)` chooses.
+Builtin 1 × 1 textures have none. The setting `r.mat.anisotropy` (1 to 16, default 8, live) sets
+the default sampler's anisotropy; changing it rebuilds the material bind groups. A change from
+the request: the chain is built on the CPU at upload (no GPU blit pass), so it is the same on
+every backend and needs no extra pipeline; cooked textures with their own mips are unchanged.
+
+Still open:
+- GPU mip generation for textures written at run time, if a caller needs it.
+- Person check: a run on real GPU hardware.
+
 ## Module rules for implementers
 
 1. A failed compile keeps the last good pipeline; no panic, no black frame.

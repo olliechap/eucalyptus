@@ -33,7 +33,7 @@ use euc_rhi::{
 
 use crate::decal::{decal_layout_desc, decal_merge_layout_desc, Decals};
 use crate::runtime::{DecalRun, MaterialDraw, SharedRuntime};
-use crate::settings::{DEBUG_BINS, HOT_RELOAD, UBER_FALLBACK};
+use crate::settings::{ANISOTROPY, DEBUG_BINS, HOT_RELOAD, UBER_FALLBACK};
 use crate::shader::{scene_layout_desc, view_layout_desc, visible_layout_desc, DECAL_MERGE_WGSL};
 
 /// The material G-buffer pass, at `InsertionPoint::MaterialResolve`.
@@ -268,7 +268,7 @@ impl RenderFeature for MaterialFeature {
     }
 
     fn settings(&self) -> &'static [&'static str] {
-        &[DEBUG_BINS, UBER_FALLBACK, HOT_RELOAD]
+        &[DEBUG_BINS, UBER_FALLBACK, HOT_RELOAD, ANISOTROPY]
     }
 
     fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {

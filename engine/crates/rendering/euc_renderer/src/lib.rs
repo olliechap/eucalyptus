@@ -9,6 +9,7 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+pub mod bake;
 pub mod bind_cache;
 pub mod canvas;
 pub mod captures;
