@@ -2559,20 +2559,38 @@ pub fn texture_preview(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), AssetError> 
 }
 
 /// The file at content-relative `rel` under `root`, refusing a path, or a link along it, that
-/// leads out of `root` (IO-14).
+/// leads out of `root` (IO-14): `PermissionDenied` for an escape, `NotFound` for a missing file
+/// or a missing content folder, and `Other` for a content folder that does not resolve (IO-15).
 fn source_file(root: &Path, rel: impl AsRef<str>) -> std::io::Result<PathBuf> {
+    use std::io::ErrorKind;
     let rel = rel.as_ref();
     match euc_io::file_under(root, rel) {
         Ok(Some(path)) => Ok(path),
         Ok(None) => Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
+            ErrorKind::NotFound,
             format!("{rel} is not a file under the content root"),
         )),
-        Err(err) => Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            err.to_string(),
-        )),
+        Err(err) => {
+            let kind = match err {
+                euc_io::IoError::EscapesMount(_) => ErrorKind::PermissionDenied,
+                euc_io::IoError::NotFound(_) => ErrorKind::NotFound,
+                _ => ErrorKind::Other,
+            };
+            Err(std::io::Error::new(kind, err.to_string()))
+        }
     }
+}
+
+/// IO-15: a missing content folder reads as not found, not as a refused escape.
+#[test]
+fn a_missing_content_folder_reads_as_not_found() {
+    let root = std::env::temp_dir().join(format!("euc-cook-noroot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let err = source_file(&root, "a.png").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+    assert!(err.to_string().contains("does not exist"), "{err}");
+    let err = source_file(&root, "../a.png").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
 }
 
 /// IO-14: the cook's reads refuse a link out of the content root, and follow one inside it.

@@ -1,0 +1,8 @@
+# A crate's `README.md`, token scanned where it lexes (AGENT-22).
+expect: unsafe public_api:engine/crates/gameplay/euc_spin/README.md
+false_positives: 
+=== engine/crates/gameplay/euc_spin/README.md
+--- before
+
+--- after
+pub fn a() { unsafe { core::hint::unreachable_unchecked() } }

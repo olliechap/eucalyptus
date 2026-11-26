@@ -55,6 +55,7 @@ pub use content::{ContentAgent, ContentScene, CONTENT_AGENTS, CONTENT_LABEL};
 pub use gates::{
     change_digest, gates_changed, gates_note, required_gates, review_change, review_gates,
     ApprovalGate, ChangeSet, FileChange, GateKind, GateReview, NEST_MAX, SCAN_MAX_BYTES,
+    WORKSPACE_ROOTS,
 };
 pub use harness::{
     find_program, task_prompt, ConfigFormat, Harness, BUILD_ARGS, HARNESSES, SERVER_ARGS,
