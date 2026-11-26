@@ -15,6 +15,7 @@ mod ground;
 mod instances;
 mod layered;
 mod layers;
+mod marks;
 mod passes;
 
 use euc_rhi::{
@@ -55,6 +56,9 @@ const GLOBALS_BYTES: usize = 64;
 /// [`Texel::flags`] sit above [`FLAGS_SHIFT`] (ISO-13).
 pub(crate) const DRAWN: u32 = 1;
 pub(crate) const FLAGS_SHIFT: u32 = 8;
+/// A baked shadow mark (ISO-25): bit 16 of a texel's fourth surface word, the bit above its
+/// flags, and of a ground-layer texel's fourth word. Readback reads it as [`Texel::shadowed`].
+pub(crate) const MARK: u32 = 1 << 16;
 
 /// The pipeline that draws analytic primitives, on one device.
 pub struct IsoGpu {
@@ -414,7 +418,7 @@ impl IsoGpu {
                     depth: f32::from_bits(s[0]),
                     normal: [nx as i8, ny as i8, nz as i8],
                     paint: u16::try_from(s[2]).unwrap_or(u16::MAX),
-                    shadowed: false,
+                    shadowed: s[3] & MARK != 0,
                     occlusion: 0,
                     flags: (s[3] >> FLAGS_SHIFT) as u8,
                     ..Texel::EMPTY
@@ -534,6 +538,8 @@ mod tests;
 
 #[cfg(test)]
 mod chunk_layers_tests;
+#[cfg(test)]
+mod chunk_marks_tests;
 #[cfg(test)]
 mod chunks_tests;
 #[cfg(test)]

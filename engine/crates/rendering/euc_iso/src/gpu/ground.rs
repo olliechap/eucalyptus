@@ -20,8 +20,10 @@ use super::{
     gpu_instances, invalid, DepthRange, IsoGpu, IsoGpuFrame, IsoGpuReport, COLOR_FORMAT,
     DEPTH_FORMAT, SURFACE_FORMAT,
 };
-use crate::frame::{Draw, Paint, Texel};
+use crate::bake::Decal;
+use crate::frame::{world_point_at, Draw, Paint, Texel};
 use crate::ground::{GroundPaint, GroundSample};
+use crate::projection::IsoBasis;
 use crate::projection::IsoProjection;
 
 /// The shader: one vertex entry (`vs`) and one fragment entry (`fs`).
@@ -128,6 +130,52 @@ impl GroundPaints {
         count
     }
 
+    /// Paints `decal` into the pixels of the rectangle `rect` (the raster's pixels) it covers,
+    /// as the CPU's `Baked::apply_decal` paints a ground texel there (ISO-25): `basis` is the
+    /// cache's projection with a zero origin and `at` the raster's corner. A painted pixel is no
+    /// longer animated, so [`GroundPaints::repaint`] and the repaint leave it. Returns the
+    /// pixels painted.
+    pub(super) fn paint_decal(
+        &mut self,
+        basis: &IsoBasis,
+        at: [i32; 2],
+        rect: [i32; 4],
+        decal: &Decal,
+    ) -> u32 {
+        let [x0, y0, x1, y1] = rect;
+        let w = self.width as usize;
+        let mut painted = 0;
+        for y in y0.max(0)..y1.min(self.height as i32) {
+            for x in x0.max(0)..x1.min(self.width as i32) {
+                let t = &mut self.texels[y as usize * w + x as usize];
+                if t[3] == 0 {
+                    continue;
+                }
+                let p = world_point_at(
+                    basis,
+                    (at[0] + x) as f32 + 0.5,
+                    (at[1] + y) as f32 + 0.5,
+                    f32::from_bits(t[0]),
+                );
+                if p.z > decal.max_height {
+                    continue;
+                }
+                if let Some((color, code)) = decal.paint_at(Vec2::new(p.x, p.y)) {
+                    let flags = (t[2] >> 16) & !u32::from(Texel::ANIMATED | Texel::SHADED);
+                    t[1] = u32::from_le_bytes(color);
+                    t[2] = u32::from(code) | (flags << 16);
+                    painted += 1;
+                }
+            }
+        }
+        if painted > 0 {
+            let texels = &self.texels;
+            self.animated
+                .retain(|(i, _)| (texels[*i][2] >> 16) & u32::from(Texel::ANIMATED) != 0);
+        }
+        painted
+    }
+
     /// Bytes it keeps: its texels and its animated pixels' samples.
     pub(super) fn kept_bytes(&self) -> usize {
         self.texels.len() * std::mem::size_of::<[u32; 4]>()
@@ -175,13 +223,16 @@ impl GroundPipes {
             ],
         ))?;
         let library = ShaderLibrary::new();
-        let pipe = |label: &str, compare, write| {
+        let pipe = |label: &str, compare, write: bool| {
             let mut desc = GraphicsPipelineDesc::new(label, library.stage(GROUND_SHADER, "vs"));
             desc.fragment = Some(library.stage(GROUND_SHADER, "fs"));
-            desc.color_targets = vec![
-                ColorTarget::new(COLOR_FORMAT),
-                ColorTarget::new(SURFACE_FORMAT),
-            ];
+            // A repaint keeps the surface's fourth word, so a baked shadow mark under animated
+            // ground stays (ISO-25); the ground pass writes all four.
+            let mut surface = ColorTarget::new(SURFACE_FORMAT);
+            if !write {
+                surface.write_mask = 0b0111;
+            }
+            desc.color_targets = vec![ColorTarget::new(COLOR_FORMAT), surface];
             desc.depth = Some(DepthState {
                 format: DEPTH_FORMAT,
                 write,
@@ -207,6 +258,28 @@ impl GroundPipes {
             layout,
         })
     }
+}
+
+/// `ground` uploaded as a texture the ground shader reads.
+fn paints_texture(device: &Device, ground: &GroundPaints) -> Result<Texture, RhiError> {
+    let paints: Texture = device.create_texture(&TextureDesc::d2(
+        "iso.gpu.ground.paints",
+        ground.width,
+        ground.height,
+        Format::Rgba32Uint,
+        TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+    ))?;
+    let written = device.write_texture(
+        paints,
+        &TextureRegion::full(ground.width, ground.height),
+        &ground.bytes(),
+        None,
+    );
+    if let Err(e) = written {
+        device.destroy_texture(paints);
+        return Err(e);
+    }
+    Ok(paints)
 }
 
 fn check_size(frame: &IsoGpuFrame, ground: &GroundPaints) -> Result<(), RhiError> {
@@ -273,13 +346,60 @@ impl IsoGpu {
             self.write_ground(frame, targets, ground, range, true)?;
         }
         if let Some(g) = layer {
-            self.device.write_texture(
-                g,
-                &TextureRegion::full(ground.width, ground.height),
-                &ground.bytes(),
-                None,
-            )?;
+            self.repaint_layer(g, ground)?;
         }
+        Ok(())
+    }
+
+    /// Writes the animated pixels of `ground` into a layered frame's ground layer `target`,
+    /// keeping each texel's fourth word (drawn, and a baked shadow mark) (ISO-25).
+    fn repaint_layer(&self, target: Texture, ground: &GroundPaints) -> Result<(), RhiError> {
+        let pipeline = self.layered_pipes()?.ground_layer;
+        let device = &self.device;
+        let paints = paints_texture(device, ground)?;
+        let bytes = ground_uniform(ground.width, ground.height, true, DepthRange::new(0.0, 0.0));
+        let uniform = match device.create_buffer_init(
+            &BufferDesc::new(
+                "iso.gpu.ground.layer_repaint",
+                bytes.len() as u64,
+                BufferUsage::UNIFORM,
+            ),
+            &bytes,
+        ) {
+            Ok(u) => u,
+            Err(e) => {
+                device.destroy_texture(paints);
+                return Err(e);
+            }
+        };
+        device.submit_with("iso.gpu.ground.layer_repaint", |enc| {
+            enc.begin_render_pass(&RenderPassDesc {
+                label: "iso.gpu.ground.layer_repaint".into(),
+                color: vec![ColorAttachment::load(target)],
+                depth: None,
+                timestamps: None,
+            });
+            enc.set_pipeline(pipeline);
+            enc.bind_transient(
+                0,
+                &BindGroupDesc::sequential(
+                    "iso.gpu.ground.layer_repaint",
+                    self.ground.layout,
+                    vec![
+                        BindingResource::Buffer {
+                            buffer: uniform,
+                            offset: 0,
+                            size: None,
+                        },
+                        BindingResource::Texture(paints),
+                    ],
+                ),
+            );
+            enc.draw(3, 1, 0, 0);
+            enc.end_render_pass();
+        });
+        device.destroy_buffer(uniform);
+        device.destroy_texture(paints);
         Ok(())
     }
 
@@ -295,23 +415,7 @@ impl IsoGpu {
         repaint: bool,
     ) -> Result<(), RhiError> {
         let device = &self.device;
-        let paints: Texture = device.create_texture(&TextureDesc::d2(
-            "iso.gpu.ground.paints",
-            ground.width,
-            ground.height,
-            Format::Rgba32Uint,
-            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
-        ))?;
-        let written = device.write_texture(
-            paints,
-            &TextureRegion::full(ground.width, ground.height),
-            &ground.bytes(),
-            None,
-        );
-        if let Err(e) = written {
-            device.destroy_texture(paints);
-            return Err(e);
-        }
+        let paints = paints_texture(device, ground)?;
         let bytes = ground_uniform(frame.width(), frame.height(), repaint, range);
         let uniform = match device.create_buffer_init(
             &BufferDesc::new("iso.gpu.ground", bytes.len() as u64, BufferUsage::UNIFORM),

@@ -39,9 +39,9 @@ const PARAM_WORDS: usize = 56;
 const RAMP_WORDS: usize = 1 + MAX_RAMP_STEPS + 6;
 /// Per point light (ISO-13): the position, the radius, the inner share and the colour.
 const LIGHT_WORDS: usize = 8;
-const RECEIVE_ALL: u32 = 0;
-const RECEIVE_GROUND: u32 = 1;
-const RECEIVE_PAINTS: u32 = 2;
+pub(super) const RECEIVE_ALL: u32 = 0;
+pub(super) const RECEIVE_GROUND: u32 = 1;
+pub(super) const RECEIVE_PAINTS: u32 = 2;
 const FLAG_DITHER: u32 = 1;
 
 /// What the shadow and occlusion passes leave for [`IsoGpuPasses::shade`]: per pixel the
@@ -646,7 +646,7 @@ fn pass(
 }
 
 /// The sun view's slots of the pass parameters.
-fn sun_params(params: &mut Params, v: &IsoGpuSunView) {
+pub(super) fn sun_params(params: &mut Params, v: &IsoGpuSunView) {
     let sb = v.projection.basis();
     params.vec4f(4, [sb.cos_yaw, sb.sin_yaw, sb.cos_pitch, sb.sin_pitch]);
     // Two sun texels of slack, so a surface does not shadow itself.
@@ -688,13 +688,13 @@ pub(super) fn canvas_volume(
 }
 
 /// The shader's uniforms (`Params` in `passes.wgsl`): eleven vec4s.
-struct Params {
+pub(super) struct Params {
     words: [u32; PARAM_WORDS],
 }
 
 impl Params {
     /// The view and canvas every pass reads.
-    fn new(basis: &IsoBasis, w: u32, h: u32) -> Self {
+    pub(super) fn new(basis: &IsoBasis, w: u32, h: u32) -> Self {
         // As IsoBasis::screen_to_plane clamps it.
         let sin_pitch = if basis.sin_pitch.abs() < MIN_PITCH {
             MIN_PITCH.copysign(basis.sin_pitch)
@@ -726,7 +726,7 @@ impl Params {
     }
 
     /// Only the canvas size, for a pass that reads no view.
-    fn sized(w: u32, h: u32) -> Self {
+    pub(super) fn sized(w: u32, h: u32) -> Self {
         let mut p = Self {
             words: [0; PARAM_WORDS],
         };
@@ -734,19 +734,19 @@ impl Params {
         p
     }
 
-    fn vec4u(&mut self, slot: usize, v: [u32; 4]) {
+    pub(super) fn vec4u(&mut self, slot: usize, v: [u32; 4]) {
         self.words[slot * 4..slot * 4 + 4].copy_from_slice(&v);
     }
 
-    fn vec4f(&mut self, slot: usize, v: [f32; 4]) {
+    pub(super) fn vec4f(&mut self, slot: usize, v: [f32; 4]) {
         self.vec4u(slot, v.map(f32::to_bits));
     }
 
-    fn vec4i(&mut self, slot: usize, v: [i32; 4]) {
+    pub(super) fn vec4i(&mut self, slot: usize, v: [i32; 4]) {
         self.vec4u(slot, v.map(|i| i as u32));
     }
 
-    fn bytes(&self) -> Vec<u8> {
+    pub(super) fn bytes(&self) -> Vec<u8> {
         self.words.iter().flat_map(|w| w.to_le_bytes()).collect()
     }
 }
