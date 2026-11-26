@@ -105,8 +105,18 @@ whole and in id order; any node reading them sees every spline that reaches its 
 each link by A* over a `step_m` lattice costed by grade and an avoid mask, simplifies, resamples
 and relaxes the route to a minimum turning radius, and sets heights to a balanced cut-and-fill
 profile no steeper than `max_grade`. `points.anchors@1` places a designer's anchor list;
-`mask.splines@1` draws splines into a mask with a falloff. Converting generated splines into
-terrain `SplineRoad`s is PROC-20.
+`mask.splines@1` draws splines into a mask with a falloff.
+
+Generated splines into terrain roads (PROC-20, review): a bake output's `TerrainTarget::Splines`
+lists road styles by tag (lane width, sidewalks, profile, surface and shoulder layers, falloff,
+priority, the steepest superelevation), and `BakeResult::write_terrain` turns each baked spline
+into an `euc_terrain::SplineRoad`: kind from class, control points one for one, lanes left to
+right from `lanes_each_way` (a river has none), and a bank from the turn through each control
+point and the speed (`atan(min(v²/(g·r), e))` through `det::soft`). Terrain's
+`TerrainSplineWriter` (in `euc_terrain_cook`) writes them by PROC-21's rule: it assigns world ids,
+keeps them in the same `bake.terrain.ron`, replaces or removes a road only while it hashes as the
+writer left it, and keeps and reports one a person edited or deleted; hand splines are never
+touched. A spline with no style for its tag, or one terrain cannot use, is reported and left out.
 
 The bake (PROC-10, review) is `euc_procgen_bake`, a tool-side crate. A `.procbake.ron` names a
 graph by content path, a seed, a resolution, a region, exposed parameter values and the output
@@ -159,7 +169,7 @@ content hashes, and entries are a small binary format rather than `euc_reflect` 
 Generated roads are `GenSpline`s in a `SplineSet`, not `SplineRoad` assets; the bake converts them
 (PROC-09, PROC-20). Baked outputs are procgen's own `.procset.ron` and `.procfield` files; an output can also be
 written into terrain's source tiles (heights, layer weights) and foliage placements (PROC-21), and
-roads into terrain's formats are PROC-20; the override file is `<bake>.procoverrides.ron` and patches
+splines into terrain's `SplineRoad`s, styled by tag in the bake file (PROC-20); the override file is `<bake>.procoverrides.ron` and patches
 record the place they were made, and its field deltas and held fields are `.procfield` files beside it;
 authored rasters reach nodes through `GenContext::sources` and a hashed `hash` parameter, not an asset handle (PROC-23); bakes run in the ordinary cook as the asset pipeline's
 `SourceGenerator` (`BakeGenerator`, not a `Processor` registry, which the pipeline does not have yet), writing only changed files, and each version is recorded as
@@ -168,7 +178,7 @@ node and the cell of the node's lattice it came from, not `(node, tile, local in
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
-**Still to do.** The rest of the node library (GPU erosion, rivers as splines, streets), generated splines into terrain roads (PROC-20), holes and
+**Still to do.** The rest of the node library (GPU erosion, rivers as splines, streets), one height per highway anchor for every link (PROC-09's profile can leave highways that share a town at different heights there), holes and
 resampled lattices in the terrain writers, terrain writes and hot reload from the cook's bake generator, graph → output edges in the asset database, runtime generation and the agent surface: the rest of this module, as specified below.
 
 ## Purpose and scope

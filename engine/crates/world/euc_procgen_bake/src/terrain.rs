@@ -1,27 +1,38 @@
 //! Baked outputs written into terrain's source data (PROC-21): height fields into source
-//! tiles' heights, masks into layer weights, placements into `FoliagePlacement`s.
+//! tiles' heights, masks into layer weights, placements into `FoliagePlacement`s; and
+//! splines into terrain's `SplineRoad`s (PROC-20), styled by tag.
 //!
 //! The writing is terrain's ([`TerrainSourceWriter`]): it replaces only the parts of a tile
 //! it wrote itself and that nobody has changed since, so a person's sculpting and painting
-//! survive a re-bake. PROC-10's overrides are already applied to the baked sets, so a moved,
+//! survive a re-bake; its spline writer ([`TerrainSplineWriter`]) does the same for roads,
+//! and keeps each road's world id across re-bakes. PROC-10's overrides are already applied to the baked sets, so a moved,
 //! deleted, replaced or locked placement comes through as the person left it. Terrain never
 //! depends on this crate.
 
 use std::collections::BTreeMap;
 
+use euc_math::det::soft;
 use euc_math::{DVec3, WorldPos};
 use euc_procgen::Field;
 use euc_terrain::{
-    foliage_rotation, FoliagePlacement, FoliageType, TerrainLayerId, MAX_FOLIAGE_SCALE,
-    MIN_FOLIAGE_SCALE,
+    foliage_rotation, FoliagePlacement, FoliageType, LaneDesc, LaneDirection, LaneKind,
+    ProfilePoint, RoadProfile, SplineKind, SplinePoint, SplineRoad, TerrainLayerId,
+    MAX_FOLIAGE_SCALE, MAX_SPLINE_BANK_RAD, MIN_FOLIAGE_SCALE,
 };
 use euc_terrain_cook::{
-    SourceMeta, SourceSamples, SourceSet, SourceWriteRecord, SourceWriteReport, TerrainSourceWriter,
+    RoadCurve, SourceMeta, SourceSamples, SourceSet, SourceWriteRecord, SourceWriteReport,
+    SplineWriteReport, TerrainSourceWriter, TerrainSplineWriter,
 };
 use euc_world::{CellId, GridDesc};
 
-use crate::sets::{BakedElements, BakedField, BakedSet, FieldKind, FIELD_EXTENSION, SET_EXTENSION};
-use crate::{BakeError, BakeResult, BakeSpec, ElementId, TerrainTarget};
+use crate::sets::{
+    BakedElements, BakedField, BakedSet, BakedSpline, BakedSplineClass, FieldKind, FIELD_EXTENSION,
+    SET_EXTENSION,
+};
+use crate::{BakeError, BakeResult, BakeSpec, ElementId, RoadStyle, TerrainTarget};
+
+/// Standard gravity, for the bank a turn needs at speed.
+pub const GRAVITY_MPS2: f64 = 9.80665;
 
 /// The file a project keeps a bake's terrain write record in, beside the manifest: the parts
 /// of source tiles the bake wrote, so the next bake can tell them from a person's edits.
@@ -39,6 +50,9 @@ pub struct TerrainWrite<'a> {
     pub meta: &'a BTreeMap<CellId, SourceMeta>,
     /// The world's foliage types, which placements name by template.
     pub foliage_types: &'a [FoliageType],
+    /// The world's splines as they are now, hand ones and the bake's own as people left them
+    /// (PROC-20).
+    pub splines: &'a [SplineRoad],
     /// The record the last write of this bake left ([`TERRAIN_RECORD_FILE`]); `None` the
     /// first time, when the bake owns nothing and only adds.
     pub previous: Option<&'a SourceWriteRecord>,
@@ -56,6 +70,15 @@ pub enum FoliageIssue {
     Scale { element: ElementId, scale: f32 },
 }
 
+/// Why a baked spline did not become a terrain road (PROC-20).
+#[derive(Clone, PartialEq, Debug)]
+pub enum SplineIssue {
+    /// No road style in the output is for the spline's tag.
+    UnknownTag { element: ElementId, tag: String },
+    /// Terrain cannot use the road it makes (`SplineRoad::validate` or `RoadCurve::new`).
+    Invalid { element: ElementId, reason: String },
+}
+
 /// What writing a bake into terrain made.
 #[derive(Clone, Debug)]
 pub struct TerrainBake {
@@ -69,6 +92,137 @@ pub struct TerrainBake {
     pub foliage: Vec<FoliagePlacement>,
     pub report: SourceWriteReport,
     pub foliage_issues: Vec<FoliageIssue>,
+    /// The world's splines after the write, ascending by id: the given ones when the bake has
+    /// no `Splines` target. The caller keeps them in its world.
+    pub splines: Vec<SplineRoad>,
+    pub spline_report: SplineWriteReport,
+    pub spline_issues: Vec<SplineIssue>,
+}
+
+/// The bank at each control point for a turn taken at `speed_mps`: `atan(min(v²/(g·r), e))`
+/// with `r` the radius of the circle through the point and its neighbours on the ground
+/// plane and `e` the `max_superelevation`, lowering the inside of the turn (positive for a
+/// right turn, which lowers the right edge, as terrain's bank does). A straight run and the
+/// two ends are 0. Basic operations, square roots and `det::soft::atan64` only, so the banks
+/// are the same on every machine.
+pub fn superelevation(points: &[[f64; 3]], speed_mps: f32, max_superelevation: f32) -> Vec<f32> {
+    let mut banks = vec![0.0f32; points.len()];
+    let speed = if speed_mps.is_finite() {
+        f64::from(speed_mps.max(0.0))
+    } else {
+        0.0
+    };
+    let cap = f64::from(max_superelevation.max(0.0));
+    for k in 1..points.len().saturating_sub(1) {
+        let (a, b, c) = (points[k - 1], points[k], points[k + 1]);
+        let (abx, abz) = (b[0] - a[0], b[2] - a[2]);
+        let (bcx, bcz) = (c[0] - b[0], c[2] - b[2]);
+        let (cax, caz) = (a[0] - c[0], a[2] - c[2]);
+        // The second leg against the first's right, (-dz, dx): above 0 the road turns right.
+        let cross = abx * bcz - abz * bcx;
+        let lengths = (abx * abx + abz * abz).sqrt()
+            * (bcx * bcx + bcz * bcz).sqrt()
+            * (cax * cax + caz * caz).sqrt();
+        if cross == 0.0 || lengths.is_nan() || lengths <= 0.0 || !cross.is_finite() {
+            continue;
+        }
+        // 1/r = 2·|cross| / (|ab|·|bc|·|ca|).
+        let rise = (speed * speed * 2.0 * cross.abs() / (lengths * GRAVITY_MPS2)).min(cap);
+        if rise > 0.0 {
+            let bank = soft::atan64(rise).min(f64::from(MAX_SPLINE_BANK_RAD)) as f32;
+            banks[k] = if cross > 0.0 { bank } else { -bank };
+        }
+    }
+    banks
+}
+
+/// The terrain road a baked spline makes in `style`, its id 0 (the writer assigns ids).
+fn road_of(spline: &BakedSpline, style: &RoadStyle) -> SplineRoad {
+    let (kind, lane_kind) = match spline.class {
+        BakedSplineClass::Road => (SplineKind::Road, Some(LaneKind::Car)),
+        BakedSplineClass::Rail => (SplineKind::Rail, Some(LaneKind::Rail)),
+        BakedSplineClass::Path => (SplineKind::Path, Some(LaneKind::Sidewalk)),
+        BakedSplineClass::River => (SplineKind::River, None),
+    };
+    let speed = if spline.speed_limit_mps.is_finite() {
+        spline.speed_limit_mps.max(0.0)
+    } else {
+        0.0
+    };
+    let mut lanes = Vec::new();
+    if let Some(lane_kind) = lane_kind {
+        let (w, sw) = (style.lane_width_m, style.sidewalk_width_m);
+        let n = spline.lanes_each_way;
+        let half = f32::from(n) * w;
+        let lane = |offset_m: f32, width_m: f32, direction, speed_limit_mps, kind| LaneDesc {
+            offset_m,
+            width_m,
+            direction,
+            speed_limit_mps,
+            kind,
+        };
+        let sidewalk = |offset_m| lane(offset_m, sw, LaneDirection::Both, 0.0, LaneKind::Sidewalk);
+        if sw > 0.0 {
+            lanes.push(sidewalk(-(half + sw * 0.5)));
+        }
+        for i in (0..n).rev() {
+            let offset = -(f32::from(i) + 0.5) * w;
+            lanes.push(lane(offset, w, LaneDirection::Backward, speed, lane_kind));
+        }
+        for i in 0..n {
+            let offset = (f32::from(i) + 0.5) * w;
+            lanes.push(lane(offset, w, LaneDirection::Forward, speed, lane_kind));
+        }
+        if sw > 0.0 {
+            lanes.push(sidewalk(half + sw * 0.5));
+        }
+    }
+    let banks = if style.max_superelevation > 0.0 {
+        let points: Vec<[f64; 3]> = spline.points.iter().map(|p| p.pos).collect();
+        superelevation(&points, speed, style.max_superelevation)
+    } else {
+        spline.points.iter().map(|p| p.bank_rad).collect()
+    };
+    let profile = if style.profile.is_empty() {
+        RoadProfile {
+            v_length_m: style.v_length_m,
+            ..RoadProfile::flat(style.lift_m)
+        }
+    } else {
+        RoadProfile {
+            points: style
+                .profile
+                .iter()
+                .map(|p| ProfilePoint {
+                    edge: p.edge,
+                    offset_m: p.offset_m,
+                    height_m: p.height_m,
+                    u: p.u,
+                })
+                .collect(),
+            v_length_m: style.v_length_m,
+        }
+    };
+    SplineRoad {
+        id: 0,
+        kind,
+        points: spline
+            .points
+            .iter()
+            .zip(banks)
+            .map(|(p, bank_rad)| SplinePoint {
+                pos: WorldPos(DVec3::new(p.pos[0], p.pos[1], p.pos[2])),
+                width_m: p.width_m,
+                bank_rad,
+            })
+            .collect(),
+        profile,
+        lanes,
+        surface_layer: TerrainLayerId(style.surface_layer),
+        shoulder_layer: style.shoulder_layer.map(TerrainLayerId),
+        flatten_falloff_m: style.flatten_falloff_m,
+        priority: style.priority,
+    }
 }
 
 /// How bake samples land on terrain's source lattice.
@@ -178,12 +332,14 @@ impl BakeResult {
         let mut lattice: Option<Lattice> = None;
         let mut foliage = Vec::new();
         let mut foliage_issues = Vec::new();
+        let mut spline_writer: Option<TerrainSplineWriter> = None;
+        let mut spline_issues = Vec::new();
         for output in &spec.outputs {
             let Some(target) = &output.terrain else {
                 continue;
             };
             let extension = match target {
-                TerrainTarget::Foliage { .. } => SET_EXTENSION,
+                TerrainTarget::Foliage { .. } | TerrainTarget::Splines { .. } => SET_EXTENSION,
                 _ => FIELD_EXTENSION,
             };
             let path = format!("{}.{extension}", output.name);
@@ -227,8 +383,48 @@ impl BakeResult {
                             Some(s) => w.layer(TerrainLayerId(*id), s).map_err(terrain_err)?,
                             None => w,
                         },
-                        TerrainTarget::Foliage { .. } => unreachable!("fields only"),
+                        TerrainTarget::Foliage { .. } | TerrainTarget::Splines { .. } => {
+                            unreachable!("fields only")
+                        }
                     });
+                }
+                TerrainTarget::Splines { styles } => {
+                    let text = std::str::from_utf8(&file.bytes)
+                        .map_err(|_| BakeError::Format(format!("`{path}` is not UTF-8")))?;
+                    let BakedElements::Splines(splines) = BakedSet::from_ron(text)?.elements else {
+                        return Err(BakeError::Terrain(format!(
+                            "`{path}` does not hold splines"
+                        )));
+                    };
+                    let mut w = match spline_writer.take() {
+                        Some(w) => w,
+                        None => TerrainSplineWriter::new(&spec.name).map_err(terrain_err)?,
+                    };
+                    for spline in &splines {
+                        let Some(style) = styles.iter().find(|s| s.tag == spline.tag) else {
+                            spline_issues.push(SplineIssue::UnknownTag {
+                                element: spline.id,
+                                tag: spline.tag.clone(),
+                            });
+                            continue;
+                        };
+                        let road = road_of(spline, style);
+                        let usable = road.validate().map_err(|e| e.to_string()).and_then(|()| {
+                            RoadCurve::new(road.clone())
+                                .map(|_| ())
+                                .map_err(|e| e.to_string())
+                        });
+                        if let Err(reason) = usable {
+                            spline_issues.push(SplineIssue::Invalid {
+                                element: spline.id,
+                                reason,
+                            });
+                            continue;
+                        }
+                        let key = format!("{}/{}", output.name, spline.id);
+                        w = w.spline(&key, road).map_err(terrain_err)?;
+                    }
+                    spline_writer = Some(w);
                 }
                 TerrainTarget::Foliage { templates } => {
                     let text = std::str::from_utf8(&file.bytes)
@@ -293,6 +489,14 @@ impl BakeResult {
                 SourceWriteReport::default(),
             ),
         };
+        // The splines after the tiles, into the same record.
+        let (splines, record, spline_report) = match spline_writer {
+            Some(w) => {
+                let out = w.write(write.splines, Some(&record)).map_err(terrain_err)?;
+                (out.splines, out.record, out.report)
+            }
+            None => (write.splines.to_vec(), record, SplineWriteReport::default()),
+        };
         Ok(TerrainBake {
             sources,
             meta,
@@ -300,6 +504,9 @@ impl BakeResult {
             foliage,
             report,
             foliage_issues,
+            splines,
+            spline_report,
+            spline_issues,
         })
     }
 }
@@ -334,6 +541,38 @@ mod tests {
         // Outside the world: nothing.
         let outside = Field::from_fn(GridRect::new(-5000, 0, 10, 1), |_, _| 0.0);
         assert!(one.samples(&outside, |v| v).is_none());
+    }
+
+    #[test]
+    fn banks_lean_into_turns_up_to_the_limit_and_the_ends_are_level() {
+        // Straight: no bank.
+        let straight = [[0.0, 0.0, 0.0], [0.0, 1.0, 50.0], [0.0, 2.0, 100.0]];
+        assert_eq!(superelevation(&straight, 30.0, 0.08), vec![0.0; 3]);
+        // A gentle turn on a 1000 m circle at 20 m/s: v²/(g·r) = 400 / 9806.65.
+        let r: f64 = 1000.0;
+        let on_circle = |deg: f64| {
+            let (s, c) = (deg.to_radians().sin(), deg.to_radians().cos());
+            [r - r * c, 0.0, r * s]
+        };
+        // Drawn along +z bending towards +x: right is (-dz, dx) = (-1, 0) at the start, so
+        // bending towards +x is a left turn: the bank is negative (the left edge lowered).
+        let left = [on_circle(0.0), on_circle(3.0), on_circle(6.0)];
+        let banks = superelevation(&left, 20.0, 0.08);
+        let want = (400.0 / (GRAVITY_MPS2 * r)).atan() as f32;
+        assert_eq!((banks[0], banks[2]), (0.0, 0.0));
+        assert!((banks[1] + want).abs() < 1e-5, "{banks:?} {want}");
+        // The same turn mirrored is a right turn.
+        let right: Vec<[f64; 3]> = left.iter().map(|p| [-p[0], p[1], p[2]]).collect();
+        let banks = superelevation(&right, 20.0, 0.08);
+        assert!((banks[1] - want).abs() < 1e-5, "{banks:?}");
+        // Fast enough, it is held at the limit; no speed, no bank.
+        let fast = superelevation(&right, 60.0, 0.08)[1];
+        assert!((fast - 0.08f64.atan() as f32).abs() < 1e-6, "{fast}");
+        assert_eq!(superelevation(&right, 0.0, 0.08)[1], 0.0);
+        assert_eq!(superelevation(&right, f32::NAN, 0.08)[1], 0.0);
+        // Too short to turn: two points, or one.
+        assert_eq!(superelevation(&left[..2], 20.0, 0.08), vec![0.0; 2]);
+        assert!(superelevation(&[], 20.0, 0.08).is_empty());
     }
 
     #[test]

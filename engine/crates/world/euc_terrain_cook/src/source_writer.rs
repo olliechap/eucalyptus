@@ -18,6 +18,7 @@ use euc_terrain::{TerrainLayerId, HERO_TILE_RESOLUTION, MAX_TILE_LAYERS, TILE_RE
 use euc_world::{CellId, GridDesc};
 use serde::Deserialize;
 
+use crate::spline_writer::{good_key, WrittenSpline};
 use crate::{
     SourceLayer, SourceMeta, SourceSet, SourceTile, TerrainCookError, MAX_SOURCE_HEIGHT_M,
 };
@@ -165,6 +166,10 @@ pub struct SourceWriteRecord {
     pub source: String,
     /// Ascending by cell.
     pub cells: Vec<WrittenCell>,
+    /// The splines the writer's [`TerrainSplineWriter`](crate::TerrainSplineWriter) owns
+    /// (PROC-20), ascending by key. Left out of the text when empty, so a record without
+    /// splines reads and writes as before.
+    pub splines: Vec<WrittenSpline>,
 }
 
 /// What a write did. Every list is ascending by cell, then part.
@@ -199,14 +204,14 @@ pub struct TerrainSourceWriter {
     layers: BTreeMap<TerrainLayerId, SourceSamples<u8>>,
 }
 
-fn bad(what: &'static str, reason: &str) -> TerrainCookError {
+pub(crate) fn bad(what: &'static str, reason: &str) -> TerrainCookError {
     TerrainCookError::SourceFile {
         path: what.to_string(),
         reason: reason.to_string(),
     }
 }
 
-fn good_source(source: &str) -> bool {
+pub(crate) fn good_source(source: &str) -> bool {
     !source.is_empty()
         && source.len() <= MAX_SOURCE_NAME
         && source
@@ -214,7 +219,7 @@ fn good_source(source: &str) -> bool {
             .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
 }
 
-fn hex(hash: &blake3::Hash) -> String {
+pub(crate) fn hex(hash: &blake3::Hash) -> String {
     hash.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -499,6 +504,8 @@ impl TerrainSourceWriter {
                 .into_values()
                 .filter(|c| c.heights.is_some() || !c.layers.is_empty())
                 .collect(),
+            // The tiles' writer leaves the splines to the spline writer.
+            splines: previous.map(|r| r.splines.clone()).unwrap_or_default(),
         };
         let sources = SourceSet::new(self.grid, tiles.into_values().collect())?;
         Ok(SourceWrite {
@@ -524,6 +531,16 @@ struct RecordFile {
     version: u32,
     source: String,
     cells: Vec<CellFile>,
+    #[serde(default)]
+    splines: Vec<SplineFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SplineFile {
+    key: String,
+    id: u32,
+    hash: String,
 }
 
 #[derive(Deserialize)]
@@ -534,7 +551,7 @@ struct CellFile {
     layers: Vec<(u16, String)>,
 }
 
-fn good_hash(hash: &str) -> bool {
+pub(crate) fn good_hash(hash: &str) -> bool {
     hash.len() == 64
         && hash
             .bytes()
@@ -548,6 +565,7 @@ impl SourceWriteRecord {
             version: SOURCE_WRITE_RECORD_VERSION,
             source: source.to_string(),
             cells: Vec::new(),
+            splines: Vec::new(),
         }
     }
 
@@ -575,13 +593,25 @@ impl SourceWriteRecord {
                 layers.join(", ")
             ));
         }
-        text.push_str("    ],\n)\n");
+        text.push_str("    ],\n");
+        if !self.splines.is_empty() {
+            text.push_str("    splines: [\n");
+            for spline in &self.splines {
+                text.push_str(&format!(
+                    "        (key: \"{}\", id: {}, hash: \"{}\"),\n",
+                    spline.key, spline.id, spline.hash
+                ));
+            }
+            text.push_str("    ],\n");
+        }
+        text.push_str(")\n");
         text
     }
 
     /// Reads a record. Refuses a newer format, a bad source name, a cell that is not a
     /// level-0 cell or is listed twice or out of order, a hash that is not 64 lowercase hex
-    /// digits, and layers out of order or the unused marker.
+    /// digits, and layers out of order or the unused marker; and splines whose keys are bad,
+    /// repeated or out of order, or whose ids repeat.
     pub fn from_ron(text: &str) -> Result<Self, TerrainCookError> {
         let refuse = |reason: &str| Err(bad("record", reason));
         if text.len() > MAX_RECORD_BYTES {
@@ -622,10 +652,32 @@ impl SourceWriteRecord {
                 layers,
             });
         }
+        let mut splines: Vec<WrittenSpline> = Vec::with_capacity(file.splines.len());
+        let mut ids = BTreeSet::new();
+        for s in file.splines {
+            if !good_key(&s.key) {
+                return refuse("a spline key is empty, too long or not printable ASCII");
+            }
+            if splines.last().is_some_and(|last| last.key >= s.key) {
+                return refuse("the spline keys are not ascending");
+            }
+            if !ids.insert(s.id) {
+                return refuse("two splines have the same id");
+            }
+            if !good_hash(&s.hash) {
+                return refuse("a hash is not 64 lowercase hex digits");
+            }
+            splines.push(WrittenSpline {
+                key: s.key,
+                id: s.id,
+                hash: s.hash,
+            });
+        }
         Ok(Self {
             version: file.version,
             source: file.source,
             cells,
+            splines,
         })
     }
 }
