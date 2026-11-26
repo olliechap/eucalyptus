@@ -576,25 +576,200 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MEM-06 | todo |
+| P4 | M | MEM-06 | doing |
 
-**Scope.** Split from MEM-06. The spec's fixed tag list and `MemTag::register` for dynamic
-tags with names and parents; `BudgetProfile` (platform limit, headroom, soft and hard bytes per
-tag) and `MemoryConfig`, applied in one call at boot; the profile files per hardware tier and a
-reader above this crate (diagnostics' adapter or the settings crate, since memory depends on
-nothing) that also reads `mem.platform_limit_gb`, the three `mem.pressure_*_pct` keys and
-MEM-06's three keys, which then become live; hierarchical budgets (`Renderer` over
-`Renderer.Textures`); a fuzz target for the profile parser. The engine's frame owner calls
-`MemorySystem::end_frame` once per process frame: decide who that is when several kernels run
-in one process (multi-client Play) and for a server that only steps ticks. Diagnostics gets
-gauges for the new tags. A person approves the budget values.
+**Goal.** A game boots with a memory budget for every subsystem that fits the machine it runs
+on, without writing a line of configuration, and a game that needs more of one subsystem
+changes only that line. The engine names every subsystem it budgets (the spec's fixed tags), a
+game or plugin adds its own tags under a parent, a parent's budget covers its children, and one
+call at boot applies a profile, the platform limit and the pressure thresholds. Someone owns the
+process frame, so a refused tag stops reading as Hard after the hold even when nothing else
+happens.
 
-**Spec.** Module spec What to build 9, Data formats and schemas (budget profiles), the
-definition of done's profile line; `reviews/mem01-04-protected-review.md`'s open docs questions.
+Split from MEM-06. It holds the fixed tag list, `MemTag::register`, `BudgetProfile` and
+`MemoryConfig`, the profiles per hardware tier, the reader above this crate, hierarchical
+budgets, the profile parser's fuzz target, the frame owner and the gauges for the new tags.
 
-When `MemTag::Audio` exists, `euc_audio`'s `euc.audio.stream_decode` job (`engine.rs`:1618) takes it,
-and the kernel charges a job's allocations to `JobDesc::tag` (today `submit` drops it)
-(`reviews/done-sweep/conformance-ruling-2.md` C2).
+**Read first.** Module spec: What to build 3 and 9, [Budgets and pressure](../../modules/core/memory.md#budgets-and-pressure),
+the Public API sketch (`MemTag`, `MemorySystem::init`, `seal`, `MemoryConfig`), [Data formats
+and schemas](../../modules/core/memory.md#data-formats-and-schemas) (budget profiles, the cvar
+table), Performance budgets' last paragraph (hard budgets sum to the limit less the headroom),
+the definition of done's profile line, Human review required (budget profiles). MEM-06's
+`Built` paragraph (scopes, `end_frame`, the open frame owner). `src/budget.rs`, `src/lib.rs`.
+`euc_diagnostics/src/adapters.rs` (memory's gauges and cvar mirror). `euc_client/src/client.rs`
+(`ClientDesc`, `finish`, `end_frame`) and `run.rs` (`frame`). The asset database's budget classes
+(ADB-06, `builtin_budget_profiles`): built-in data a project file of the same name replaces.
+README §2.1 (hardware tiers) and §2.3 (24 GB console budget, 2 GB headroom).
+`docs/game-engine/settings.md` §6 (live).
+
+**Change.** `euc_memory`: new `src/tags.rs` (fixed tags, names, parents, the registry, `seal`),
+new `src/profile.rs` (`BudgetProfile`, `ProfileError`, `MemoryConfig`, the built-in profiles,
+`auto_profile`, `physical_memory_bytes`, `FrameOwner`, the setting keys), `src/budget.rs`
+(budgets over a tag's subtree, `configure`, `TagReport::{parent, subtree_bytes}`), `src/lib.rs`
+(the `MemTag` consts move to `tags.rs`; exports). `euc_diagnostics`: new `src/memory_config.rs`
+(the RON profile reader and the settings reader), `src/adapters.rs` (a gauge per fixed tag, the
+hard total counts top-level tags only, a tag's JSON row gains its parent and subtree), a `ron`
+dependency (already in the lock through reflection). `euc_client`: `ClientDesc::budget_profiles`,
+the profile applied once in `finish`, the frame owner in `end_frame`, a direct `euc_memory` edge
+(L0 under L6; no layer rule changes). `euc_audio`: the stream-decode job's tag. `engine/fuzz`:
+`memory_profile` target and seeds. `memory.settings.ron`: six keys live, the console option live.
+
+**API.**
+
+```rust
+// ---------- tags (tags.rs) ----------
+impl MemTag {
+    // 0..=9 as today; new fixed tags keep ids stable after them:
+    pub const Assets: MemTag;           // 10
+    pub const Renderer: MemTag;         // 11
+    pub const RendererTextures: MemTag; // 12, "Renderer.Textures", parent Renderer
+    pub const RendererGeometry: MemTag; // 13, "Renderer.Geometry", parent Renderer
+    pub const GpuStaging: MemTag;       // 14
+    pub const Physics: MemTag; pub const Animation: MemTag; pub const Audio: MemTag;
+    pub const Ai: MemTag; pub const Network: MemTag; pub const Gameplay: MemTag;
+    pub const Script: MemTag; pub const Ui: MemTag;   // 15..=22
+    pub const FIXED: [MemTag; 23];
+    pub const FIRST_DYNAMIC: u8 = 64;   // 192 dynamic tags, 64..=255
+    pub fn id(self) -> u8;
+    pub fn name(self) -> &'static str;  // a registered name, or "Dynamic"
+    pub fn parent(self) -> Option<MemTag>;
+    pub fn by_name(name: &str) -> Option<MemTag>;
+    /// Before `MemorySystem::seal`. The same name and parent again returns the same tag.
+    pub fn register(name: &'static str, parent: Option<MemTag>) -> Result<MemTag, TagError>;
+}
+pub enum TagError { Sealed, Full, BadName(&'static str), NameTaken(&'static str) }
+impl MemorySystem { pub fn seal(); pub fn is_sealed() -> bool; }
+
+// ---------- profiles (profile.rs) ----------
+pub struct BudgetProfile {
+    pub name: String,
+    pub platform_limit_bytes: u64,   // 0: no limit
+    pub headroom_bytes: u64,
+    pub budgets: Vec<MemoryBudget>,  // ascending by tag id
+}
+impl BudgetProfile {
+    pub fn builtin(name: &str) -> Option<BudgetProfile>;
+    pub fn budget(&self, tag: MemTag) -> Option<&MemoryBudget>;
+    pub fn set(&mut self, budget: MemoryBudget);
+    pub fn validate(&self) -> Result<(), ProfileError>;
+}
+pub const BUILTIN_PROFILES: [&str; 4] = ["pc_min", "pc_high", "console", "server"];
+pub enum ProfileError { SoftOverHard(MemTag), ListedTwice(MemTag), OverParent { tag: MemTag, parent: MemTag },
+    OverLimit { hard_bytes: u64, available_bytes: u64 }, HeadroomOverLimit, BadThresholds }
+pub fn auto_profile(server: bool, physical_bytes: Option<u64>) -> &'static str;
+pub fn physical_memory_bytes() -> Option<u64>;
+
+pub struct MemoryConfig {
+    pub profile: BudgetProfile,
+    pub platform_limit_bytes: u64,   // 0: the profile's
+    pub soft_pct: u8, pub hard_pct: u8, pub critical_pct: u8,
+    pub refusal_hold_frames: u32,
+}
+impl MemoryConfig { pub fn new(profile: BudgetProfile) -> Self; pub fn pressure(&self) -> PressureConfig; }
+impl MemorySystem { pub fn configure(config: &MemoryConfig) -> Result<(), ProfileError>; }
+
+pub struct FrameOwner { /* one per process; released on drop */ }
+impl MemorySystem { pub fn claim_frame() -> Option<FrameOwner>; }
+impl FrameOwner { pub fn end_frame(&self) -> PressureLevel; }
+
+pub const BUDGET_PROFILE_SETTING: &str = "mem.budget_profile";  // and the five other keys
+pub struct TagReport { /* ... */ pub parent: Option<MemTag>, pub subtree_bytes: u64 }
+
+// ---------- euc_diagnostics::memory_config ----------
+pub fn parse_budget_profile(name: &str, text: &str) -> Result<BudgetProfile, MemoryConfigError>;
+pub fn memory_config(
+    lookup: &dyn Fn(&str) -> Option<SettingValue>,
+    server: bool,
+    physical_bytes: Option<u64>,
+    files: &[(String, String)],          // a game's profiles: (name, RON text)
+) -> Result<MemoryConfig, MemoryConfigError>;
+pub enum MemoryConfigError { Parse { name, message }, UnknownTag { name, tag }, UnknownBase { name, base },
+    BadSetting { key, value }, Profile { name, error: ProfileError } }
+
+// ---------- euc_client ----------
+pub struct ClientDesc { /* ... */ pub budget_profiles: Vec<(String, String)> }
+```
+
+**Steps.**
+
+1. *Tags.* The fixed tags keep the ids 0 to 9 and take 10 to 22 in the spec's order, with
+   `Renderer.Textures` and `Renderer.Geometry` under `Renderer` so the spec's example profile
+   reads as written. Dynamic tags are 64 to 255. The registry is one `OnceLock` per dynamic id,
+   so `name` and `parent` are a load with no lock and no allocation; registering takes a mutex.
+   A name is ASCII letters, digits, `_` and `.`; with a parent it starts with the parent's
+   name and a dot, without one it has no dot, so a report's names are its tree. A tag's parent
+   is registered before it, so the tree has no cycles. `seal` closes the registry.
+2. *Hierarchical budgets.* A budget covers its tag's subtree: the tag's own reservations and
+   every descendant's. `MemoryState` keeps a subtree total per tag beside the reserved bytes, and
+   a reservation adds to the tag and each ancestor. `try_reserve` checks each budgeted tag from
+   the tag up; the first one the request would take past its hard budget refuses it, latches
+   (that tag's scope reads Hard) and is the tag the error names. A tag's scope level, `over_hard`
+   and `over_by_bytes` read its subtree. The global total is still the sum of every tag's own
+   bytes, so nothing counts twice. A success or release clears a refusal on the tag and its
+   ancestors (MEM-09's rule, up the chain).
+3. *Profiles.* `BudgetProfile::builtin` holds four profiles as data in this crate, so a game
+   with no files has budgets: `pc_min` (12 GiB limit, 1 GiB headroom), `pc_high` and
+   `console` (24 GiB, 2 GiB, the spec's console figure), and `server` (28 GiB, 4 GiB, no
+   renderer, sound or UI tags). Every top-level hard budget sums to at most the limit less the
+   headroom (the spec's rule, so Critical comes before the platform limit), a child's hard
+   budget is no more than its parent's, and soft is at most hard. `Editor` and `Tools` have no
+   budget. A small game never comes near these; a large one replaces lines.
+4. *One call.* `MemorySystem::configure` validates the profile and the thresholds, then sets
+   the budgets, the platform limit (the config's, else the profile's), the thresholds and the
+   refusal hold under one lock, and settles. `init` and `configure_pressure` keep working.
+5. *The reader.* `euc_diagnostics::memory_config` reads `mem.budget_profile` (`auto` picks
+   `server` on a server, else `pc_high` with 24 GiB or more of physical memory, else `pc_min`),
+   `mem.platform_limit_gb` (0 uses the profile's limit, held to three quarters of physical
+   memory when that is known, so a small machine still sees pressure), the three
+   `mem.pressure_*_pct` keys and `mem.pressure_refusal_hold_frames`. A game's file for a profile
+   name (RON, the spec's format: `platform_limit_gb`, `reserve_headroom_gb`, `tags`, and an
+   optional `base`) replaces the built-in one; with `base` it starts from that built-in profile
+   and changes only the tags and numbers it lists. A tag name the registry does not know is an
+   error, as is a profile that does not validate. Memory depends on nothing, so the parser is
+   in diagnostics, which already mirrors memory's cvars.
+6. *Frame owner.* `MemorySystem::claim_frame` hands out one `FrameOwner` per process; it frees
+   the claim on drop. Whoever holds it calls `end_frame` once per process frame. The game client
+   claims it when it ends a frame without it, so in multi-client Play the first client to end a
+   frame owns it and another takes over when that client closes; the process frame advances
+   once, however many clients run. A dedicated server's tick loop is the kernel's
+   (`run_server`): it claims the owner and ends a frame each tick, so the hold is in ticks there;
+   that call is the kernel's, filed below, since the kernel is out of this WP.
+7. *The client.* `finish` applies the config once per process (`MemorySystem::configure`), from
+   the player's settings lookup and `ClientDesc::budget_profiles`, and reports an error on
+   stderr and keeps the previous budgets rather than refusing to start.
+8. *Gauges.* A reserved-bytes gauge per fixed tag; `euc.mem.hard_bytes` sums top-level tags.
+9. *Audio.* The `euc.audio.stream_decode` job is tagged `MemTag::Audio`.
+
+**Tests.** `euc_memory`: `fixed_tags_have_names_parents_and_stable_ids`,
+`a_registered_tag_has_its_name_and_parent`, `registering_again_returns_the_same_tag`,
+`a_child_name_starts_with_its_parent`, `a_sealed_registry_refuses`,
+`a_parent_budget_covers_its_children` (a child within its own budget is refused at the parent's,
+the error names the parent, the parent's scope is Hard and the child's is not),
+`releasing_a_child_clears_the_parents_refusal`, `the_report_gives_parents_and_subtrees`,
+`every_builtin_profile_validates`, `builtin_hard_budgets_fit_the_limit_less_headroom`,
+`a_profile_that_breaks_a_rule_is_refused`, `configure_applies_budgets_limit_thresholds_and_hold`,
+`auto_picks_by_role_and_memory`, `only_one_frame_owner_at_a_time`. `euc_diagnostics`:
+`a_profile_file_reads_in_the_specs_format`, `a_file_with_a_base_changes_only_its_lines`,
+`unknown_tags_and_bad_numbers_are_errors`, `the_settings_pick_the_profile_limit_and_thresholds`,
+`a_small_machine_holds_the_limit_down`, `every_fixed_tag_has_a_gauge`. `euc_client`: the frame
+owner is claimed by the first client to end a frame. Fuzz: `memory_profile` never panics.
+
+**Settings.** Live: `mem.budget_profile` (and its `console` option), `mem.platform_limit_gb`,
+`mem.pressure_soft_pct`, `mem.pressure_hard_pct`, `mem.pressure_critical_pct`,
+`mem.pressure_refusal_hold_frames`. No new keys.
+
+**Done when.** `cargo test -p euc_memory -p euc_diagnostics -p euc_client -p euc_audio`;
+`cargo run -p xtask -- miri`; `cargo run -p xtask -- check-settings`; `check-deps`;
+`check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** Claude reads the registry's statics and the lock order (the registry mutex is never
+held with the state lock). The architect approves (protected area). A person approves the
+budget values in the built-in profiles (spec, Human review required).
+
+When `MemTag::Audio` exists, `euc_audio`'s `euc.audio.stream_decode` job takes it, and the
+kernel charges a job's allocations to `JobDesc::tag` (today `submit` drops it)
+(`reviews/done-sweep/conformance-ruling-2.md` C2). The first half is step 9; the kernel's half
+is not in this WP.
 
 ### MEM-07 v2 in-house allocators
 
