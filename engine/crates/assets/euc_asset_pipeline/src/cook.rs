@@ -35,6 +35,7 @@ use crate::collider_cook::{
     ColliderCookSettings, CollisionMode,
 };
 use crate::ddc::{open_shared, CacheKey, DdcStats, DerivedDataCache, StepRunner};
+use crate::generate::{GenerateReport, SourceGenerator};
 use crate::ir::{AlphaMode, MaterialIr, NodeIr, SkeletonIr, TextureRef, TextureUsage};
 #[cfg(feature = "mesh")]
 use crate::ir::{SceneIr, TextureSource};
@@ -269,6 +270,8 @@ pub struct CookReport {
     /// The host maths fingerprint the hull and decompose collider steps were keyed on
     /// (APIPE-15), in hex.
     pub host_math_collider: String,
+    /// What the source generators wrote before the cook read its sources (PROC-22).
+    pub generated: GenerateReport,
 }
 
 /// What [`Cooker::double_cook`] found.
@@ -328,6 +331,7 @@ impl CookReport {
             self.ddc.hits,
             self.ddc.misses
         )];
+        out.extend(self.generated.lines());
         if let Some((address, write)) = &self.shared_cache {
             out.push(format!(
                 "shared cache {address} ({}): {} hits, {} misses, {} uploads, {} bytes down, \
@@ -506,6 +510,8 @@ pub struct Cooker {
     /// The `physics.cook_*` settings the collider steps read.
     #[cfg(feature = "mesh")]
     colliders: ColliderCookSettings,
+    /// Steps that write sources before each cook reads them (PROC-22).
+    generators: Vec<Box<dyn SourceGenerator>>,
 }
 
 /// What one cook step can see.
@@ -679,7 +685,25 @@ impl Cooker {
             opus: OpusCookSettings::default(),
             #[cfg(feature = "mesh")]
             colliders: ColliderCookSettings::default(),
+            generators: Vec::new(),
         })
+    }
+
+    /// Adds a step that writes source files before each cook reads them: a procedural bake
+    /// writes its outputs from its `.procbake.ron`. Generators run in the order added.
+    pub fn add_generator(&mut self, generator: Box<dyn SourceGenerator>) {
+        self.generators.push(generator);
+    }
+
+    /// Runs every source generator over the content folder and writes what they made: only
+    /// files whose bytes changed, each version recorded in `db` through
+    /// [`AssetDb::record_write`] (never approved). Nothing is written when a generator fails or
+    /// names a path it may not write (outside the content folder, a `.meta`, a generator's
+    /// source, a path another source makes, or a file a person changed and recorded since);
+    /// the report's errors say why. [`Cooker::cook`] runs this first.
+    pub fn generate_sources(&self, db: &mut AssetDb) -> Result<GenerateReport, AssetError> {
+        let runner = self.step_runner();
+        crate::generate::run(&self.generators, &self.content_root, &runner, &self.ddc, db)
     }
 
     /// The zstd level release packages are written at (`io.zstd_level`, 0 to 19); 0 stores
@@ -835,6 +859,10 @@ impl Cooker {
         out: Option<&Path>,
     ) -> Result<CookReport, AssetError> {
         self.load_budget_profiles(db)?;
+        let generated = self.generate_sources(db)?;
+        if mode.packages() && !generated.errors.is_empty() {
+            return Err(AssetError::Blocked(generated.errors));
+        }
         let ids = self.register_sources(db)?;
         let before = self.ddc.stats();
         let mut sources = self.cook_sources(db, &ids, target)?;
@@ -899,6 +927,7 @@ impl Cooker {
             notices: Vec::new(),
             host_math: host_math_hex().into(),
             host_math_collider: host_math_collider(),
+            generated,
         };
         if mode.packages() {
             let errors = report.errors();
@@ -2368,7 +2397,19 @@ fn write_licence_report(
                 ),
                 Some(source_url.clone()),
             ),
-            Origin::Procedural { graph, seed } => (format!("procedural {graph} seed {seed}"), None),
+            Origin::Procedural {
+                graph, seed, node, ..
+            } => (
+                format!(
+                    "procedural {graph} seed {seed}{}",
+                    if node.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({node})")
+                    }
+                ),
+                None,
+            ),
         };
         rows.push(LicenceRow {
             asset: path,

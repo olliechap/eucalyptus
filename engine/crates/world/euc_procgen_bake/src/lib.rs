@@ -23,12 +23,18 @@
 //! bake wrote before and nobody has changed since, so hand sculpting and painting survive a
 //! re-bake.
 //!
+//! A bake runs in the ordinary cook: [`BakeGenerator`] is one of the asset pipeline's source
+//! generators, so every cook runs every bake file first, writes only the files whose bytes
+//! changed, and records each version in the asset database with an `Origin::Procedural` entry
+//! naming the graph, its hash, the seed, the node and the step (PROC-22).
+//!
 //! Tools and the cook farm link this crate; a game never does.
 
 #![forbid(unsafe_code)]
 
 mod bake;
 mod error;
+mod generator;
 mod inputs;
 mod layers;
 mod manifest;
@@ -39,6 +45,7 @@ mod terrain;
 
 pub use bake::{BakeResult, BakedFile, Baker, BAKE_STEP, BAKE_STEP_VERSION, MANIFEST_FILE};
 pub use error::BakeError;
+pub use generator::{BakeGenerator, BAKE_EXTENSION, FIELD_TYPE, GENERATOR_NAME, NO_LICENCE};
 pub use inputs::BakeFiles;
 pub use layers::{FieldDelta, Held, Layer, LayerIssue, LayerProblem, LockRegion};
 pub use manifest::{BakeManifest, ManifestInput, ManifestNode, ManifestOutput, MANIFEST_VERSION};

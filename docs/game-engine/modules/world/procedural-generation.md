@@ -161,14 +161,15 @@ Generated roads are `GenSpline`s in a `SplineSet`, not `SplineRoad` assets; the 
 written into terrain's source tiles (heights, layer weights) and foliage placements (PROC-21), and
 roads into terrain's formats are PROC-20; the override file is `<bake>.procoverrides.ron` and patches
 record the place they were made, and its field deltas and held fields are `.procfield` files beside it;
-authored rasters reach nodes through `GenContext::sources` and a hashed `hash` parameter, not an asset handle (PROC-23); `Origin::Procedural` is still `{ graph, seed }`, with the rest
-of the provenance in the bake's manifest (PROC-22). `GlobalThenTiled` nodes are refused for now. An element's stable id is a hash of its
+authored rasters reach nodes through `GenContext::sources` and a hashed `hash` parameter, not an asset handle (PROC-23); bakes run in the ordinary cook as the asset pipeline's
+`SourceGenerator` (`BakeGenerator`, not a `Processor` registry, which the pipeline does not have yet), writing only changed files, and each version is recorded as
+`Origin::Procedural { graph, seed, graph_hash, node, step }`, `step` (`euc.procgen.bake@1`) in place of `engine_version` (PROC-22); the rest of the provenance is in the bake's manifest. `GlobalThenTiled` nodes are refused for now. An element's stable id is a hash of its
 node and the cell of the node's lattice it came from, not `(node, tile, local index)`. Hydraulic erosion is the grid (pipe)
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
 **Still to do.** The rest of the node library (GPU erosion, rivers as splines, streets), generated splines into terrain roads (PROC-20), holes and
-resampled lattices in the terrain writers, bake provenance in the asset database (PROC-22), runtime generation and the agent surface: the rest of this module, as specified below.
+resampled lattices in the terrain writers, terrain writes and hot reload from the cook's bake generator, graph → output edges in the asset database, runtime generation and the agent surface: the rest of this module, as specified below.
 
 ## Purpose and scope
 

@@ -311,14 +311,33 @@ fn the_provenance_entries_name_the_graph_and_seed() {
         assert_eq!(path, &file.path);
         assert_eq!(entry.produced, ContentHash(file.hash));
         assert_eq!(entry.licence, "LicenseRef-Studio-Internal");
+        let node = match result.manifest.output(&file.path) {
+            Some(output) => format!("{} {}", output.pin, output.node_type),
+            None => {
+                assert_eq!(file.path, MANIFEST_FILE, "only the manifest has no node");
+                String::new()
+            }
+        };
         assert_eq!(
             entry.origin,
             Origin::Procedural {
                 graph: AssetId::from_path("world/test_zone.procgraph.ron"),
                 seed: spec().seed,
+                graph_hash: result.manifest.graph_hash.clone(),
+                node,
+                step: format!("{BAKE_STEP}@{BAKE_STEP_VERSION}"),
             }
         );
     }
+    let trees = &entries
+        .iter()
+        .find(|(path, _)| path == "trees.procset.ron")
+        .expect("the trees")
+        .1;
+    let Origin::Procedural { node, .. } = &trees.origin else {
+        panic!("procedural");
+    };
+    assert_eq!(node, &format!("{PLACE}.placements scatter.place@1"));
 }
 
 #[test]
