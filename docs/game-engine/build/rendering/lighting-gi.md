@@ -1228,7 +1228,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-25 | doing |
+| P4 | M | LGT-25 | review |
 
 **Scope (outline, as filed).** A pixel reads the captures whose boxes cover it, not the view's
 nearest `r.gi.captures_per_view`: the light-assignment pass bins capture boxes into the froxel
@@ -1278,7 +1278,7 @@ the SSR and resolve groups), `src/feature.rs` (the froxel buffers and their size
   `lists: Option<CaptureLists>` (the mask base and the froxel maths), packed into a 48-byte
   header (`counts`, `froxels`, `froxel_maths`), so the block is 48 + 64 × 96 = 6,192 bytes (was
   1,552); flag `CAPTURE_FLAG_FROXEL_LISTS`; `CaptureBlock::specular_masked` (the walk over a
-  mask; `specular` is it with every bit); `froxel_of_view_point` (a view-space point's froxel,
+  mask; `specular` is it with every bit); `CaptureLists::froxel` (a view-space point's froxel,
   the twin of `refl_froxel`). `src/shaders.rs`: `CAPTURE_WGSL`: the header, the 64-capture
   array, `REFL_FROXEL_LISTS`, `refl_froxel` (a view-space point's froxel from the block's
   maths); `fwd_specular_radiance` reads its mask from `fwd_froxel_lights` when the flag is set
@@ -1288,7 +1288,7 @@ the SSR and resolve groups), `src/feature.rs` (the froxel buffers and their size
   by a pixel and 0.1% of depth, so a jittered or rounded point never lands in a froxel whose
   box misses its capture), `obb_touches_box` (separating axes: the box's three and the
   capture's three, conservative), `assign_captures` (the CPU oracle of the masks),
-  `ClusterView::view_point`. `src/shaders.rs`: `build_clusters` reads the view's capture block
+  `ClusterView::capture_lists`. `src/shaders.rs`: `build_clusters` reads the view's capture block
   (a uniform at binding 5 of its group) and writes each froxel's mask; `ambient_specular` walks
   the froxel's mask (`froxel_lights` declared in SSR's group 2 at binding 7).
   `src/captures.rs`: `select_view_captures` ranks by screen coverage (`(radius / distance)²`
@@ -1356,9 +1356,10 @@ pub fn select_view_captures(captures: &BTreeMap<CaptureId, PlacedCapture>, view:
 
 **Tests.**
 - `euc_renderer` unit: the header packs; `specular_masked` with every bit is `specular`, with
-  none is the fallback; `froxel_of_view_point` matches lighting's slice maths.
+  none is the fallback; `CaptureLists::froxel` matches lighting's slice maths.
 - `euc_lighting` unit: `captures_in_a_froxel_never_miss_a_point` (the lights test's shape, for
-  rotated capture boxes); `froxel_far_from_a_box_is_not_marked`; `obb_touches_box` cases;
+  rotated capture boxes); `froxels_far_from_a_box_are_not_marked` (with `obb_touches_box`
+  cases);
   selection: coverage order, the eye's box first, a box behind the camera left out, the
   setting's range.
 - `euc_lighting` GPU (`tests/captures.rs`): `capture_masks_match_the_cpu_oracle` (the masks
@@ -1370,8 +1371,9 @@ pub fn select_view_captures(captures: &BTreeMap<CaptureId, PlacedCapture>, view:
   (`captures_match_the_cpu_twin`, `bc6h_…`, `…_uncorrected`,
   `ssr_falls_back_to_the_capture_offscreen` against LGT-17's path-traced reference,
   `rough_floor_reads_the_capture_corrected`, `translucent_surfaces_read_captures`,
-  `captures_off_change_nothing`) measured again with the lists on, with their bounds;
-  `froxel_lists_off_match_on` (the same image either way where every capture fits the block).
+  `captures_off_change_nothing`) measured again with the lists on, with their bounds; and in
+  `capture_masks_match_the_cpu_oracle`, the same image with the lists off and on where every
+  capture fits the block.
 
 **Settings.** Live: `r.gi.capture_froxel_lists` (toggle, on; scope Game, cost Gpu, phase 4).
 Changed: `r.gi.captures_per_view` range 1..=64, defaults 8/16/32/64; it is now the resident set
@@ -1384,6 +1386,78 @@ euc_env_render` and `cargo run -p xtask -- ci` pass.
 the cooked bytes are unchanged. With the lists off the walk is LGT-17's over the bigger block.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections").
+
+**Built (review).** As above, with these results and choices:
+- **Masks after the light indices, not a list.** The outline asked for a capture index range per
+  froxel with a cap. A 64-bit mask a froxel does the same job with less: it is 8 bytes a froxel
+  whatever the scene, cannot overflow (no counter, no capacity, nothing dropped), needs no
+  per-froxel sort (the block is smallest box first, so bit order is blend order) and no cap (a
+  pixel's walk is bounded by the captures over its froxel, and stops once they hold it). The
+  masks go in the light-index buffer after its light capacity (`forward.froxel_lights`, which
+  grows by two words a froxel), so no buffer is added anywhere: the forward contract and the
+  resolve already bind it; light readers never read past their counts. The capture block's
+  header says where the masks start and carries the froxel maths, so a reader needs nothing
+  else. The resident set is capped at 64 captures a view (two mask words): a view that sees
+  more keeps the 64 that cover most of it; the rest fall back to the probes (still open).
+- **The point's froxel from its position.** `ambient_specular(p, d, r)` and
+  `fwd_specular_radiance(p, d, r, sh)` keep their signatures: each projects `p` with the view
+  matrix and `proj[0][0]`, `proj[1][1]` (no jitter) to its pixel and slice (`refl_froxel`), the
+  same maths the cluster pass builds froxel boxes with. A froxel's box is grown by a pixel across
+  and 0.1% of its depth range for the capture test, so TAA's jitter and float rounding cannot put
+  a point in a froxel whose mask misses its capture (`captures_in_a_froxel_never_miss_a_point`,
+  random views and rotated boxes, perspective and orthographic). No caller changes, so no
+  material source changes.
+- **The box test.** Separating axes on the froxel box's three and the capture box's three, in
+  view space, conservative (the nine edge-pair axes are left out: a few boxes that miss near an
+  edge are marked; a mark only costs a weight test). `obb_touches_box` is the CPU twin;
+  `assign_captures` the oracle.
+- **Residency by screen coverage.** `select_view_captures` keeps the boxes in the view's frustum
+  (conservative plane test) with the largest `(radius / distance)²` of their bounding sphere, a
+  box holding the eye first, then orders them smallest box first. A box out of view is no longer
+  kept (LGT-17 kept the nearest, in view or not): `captures_off_change_nothing` now places one in
+  view that holds no surface.
+- **Settings.** `r.gi.capture_froxel_lists` (toggle, on, live). `r.gi.captures_per_view` is now
+  the resident set, 1 to 64, defaults 8/16/32/64 (the slots; were 4/8/16/16 a pixel's walk).
+- **PSO, layout and material hash changes.** `CAPTURE_WGSL` changes text and its
+  `ReflectionCaptures` block grows from 1,552 to 6,192 bytes (a 48-byte header, 64 captures);
+  `FORWARD_LIGHT_WGSL` includes it and `fwd_specular_radiance` changes. Every pipeline whose
+  module includes either compiles a new module: lighting's resolve, SSR, SSGI and the cluster
+  build, translucency's default pipelines, materials' translucent and particle modules, VFX's
+  lit particles, the environment's fog light pass, anything on the forward contract; every
+  material in the translucent and lit particle domains gets a new shader hash. Layouts: the
+  cluster build's group 1 gains binding 5 (the capture block, uniform); SSR gets a layout of its
+  own (`lighting.ssr`: SSGI's seven plus binding 7, the light-index buffer, read-only storage;
+  three storage buffers a stage in that pass). The forward contract's bindings and layouts are
+  unchanged. The visbuffer cull is not touched.
+- **Results (lavapipe).** Masks read back against the oracle: 0 of 512 froxels differ (36
+  marked, 158 bits). `many_rooms_read_their_own_captures`: 24 rooms (6 × 4, every other one
+  turned 0.3 rad), 17,760 floor pixels against the twin over all 24: mean 0.006%, worst 0.1%;
+  every room's own pixels (161 to 533 a room) show its capture; with the lists off and 16 a view
+  (LGT-17's limit) the 8 rooms not kept show the probes (black). Lists off against on: 0 pixels
+  differ. LGT-17's, LGT-25's and LGT-28's tests with the lists on: the twin 0.14% mean and 4.1%
+  worst (BC6H 0.24% and 7.1%, uncorrected 0.12% and 3.8%), the golden
+  `ssr_falls_back_to_the_capture_offscreen` FLIP 0.0715 and ROI 0.1052 (unchanged, bound 0.093),
+  `rough_floor_reads_the_capture_corrected` 0.1114 and 0.0841 (unchanged), translucent 2,542 of
+  2,542 pixels match the resolve.
+
+Provisional on: LGT-17, LGT-25 and LGT-28 (review), whose block, slots, lookup and goldens this
+builds on.
+
+Still open:
+- At most 64 captures a view. A view over more (a city block of rooms seen from above) keeps the
+  64 covering most of it. Four mask words (128) would fit the uniform block (12 KiB) if a game
+  needs it.
+- A froxel's box bounds its frustum piece: far slices are long and wide, so they mark captures
+  their piece only nears. The cost is a weight test a mark.
+- Cost not measured on the reference GPU: the cluster pass now tests up to 64 boxes a froxel
+  (the lights' loop runs beside it), and each shaded point projects itself once more.
+- Person check: the PSO, layout and material hash changes above, with the renderer owner, and
+  the bigger capture block (6,192 bytes) in the forward contract.
+- Person check: `r.gi.captures_per_view`'s new meaning, range and defaults (8/16/32/64, equal to
+  the slots, so one view can take every slot; a second view in the same frame gets what is
+  left, as before).
+- Person check: the cost of the cluster pass and the walk on real GPU hardware.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### LGT-27 Reflection captures placed and streamed from cooked cells
 

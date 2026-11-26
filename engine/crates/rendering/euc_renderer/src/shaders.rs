@@ -1821,26 +1821,26 @@ fn fwd_specular_radiance(p: vec3<f32>, d: vec3<f32>, roughness: f32, sh: array<v
         mask = fwd_capture_mask(p);
     }
     for (var word = 0u; word < 2u; word = word + 1u) {
-      var bits = mask[word];
-      loop {
-        if (bits == 0u || acc >= REFL_ACCUMULATED) {
-            break;
+        var bits = mask[word];
+        loop {
+            if (bits == 0u || acc >= REFL_ACCUMULATED) {
+                break;
+            }
+            let i = word * 32u + countTrailingZeros(bits);
+            bits = bits & (bits - 1u);
+            if (i >= count) {
+                break;
+            }
+            let c = fwd_captures.captures[i];
+            let w = refl_capture_weight(c, p);
+            if (w > 0.0) {
+                let lod = refl_capture_lod(c, p, d, roughness, fwd_captures.counts.y);
+                let s = textureSampleLevel(fwd_capture_cubes, fwd_capture_sampler, refl_capture_dir(c, p, d), i32(c.slot.x), lod).rgb;
+                let share = (1.0 - acc) * w;
+                color = color + s * share;
+                acc = acc + share;
+            }
         }
-        let i = word * 32u + countTrailingZeros(bits);
-        bits = bits & (bits - 1u);
-        if (i >= count) {
-            break;
-        }
-        let c = fwd_captures.captures[i];
-        let w = refl_capture_weight(c, p);
-        if (w > 0.0) {
-            let lod = refl_capture_lod(c, p, d, roughness, fwd_captures.counts.y);
-            let s = textureSampleLevel(fwd_capture_cubes, fwd_capture_sampler, refl_capture_dir(c, p, d), i32(c.slot.x), lod).rgb;
-            let share = (1.0 - acc) * w;
-            color = color + s * share;
-            acc = acc + share;
-        }
-      }
     }
     if (acc < 1.0) {
         color = color + (1.0 - acc) * fwd_radiance_from(sh, d);
