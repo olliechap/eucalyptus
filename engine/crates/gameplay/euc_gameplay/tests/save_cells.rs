@@ -580,3 +580,51 @@ fn without_a_store_cells_are_written_empty() {
         .stored_deltas()
         .is_empty());
 }
+
+
+/// Hex, possibly over several lines, as bytes.
+fn unhex(text: &str) -> Vec<u8> {
+    let digits: Vec<u8> = text.bytes().filter(u8::is_ascii_hexdigit).collect();
+    digits
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+/// REFL-14 golden: the save `play()` takes, as `main` wrote it before REFL-14 (its cells'
+/// deltas in header format 1), not regenerated. It decodes to the same save, its cells to the
+/// same deltas, and it loads into the same world.
+#[test]
+fn a_save_written_before_refl14_loads_the_same() {
+    let [a, b] = cells();
+    let golden = unhex(include_str!("goldens/save_cells_pre_refl14.hex"));
+    let old = SaveCodec::default().decode(&golden).unwrap();
+    let game = play();
+    game.save().unwrap();
+    let now = game.saved();
+    assert_eq!(old.header, now.header);
+    assert_eq!(old.global, now.global);
+    assert_eq!(old.subsystems, now.subsystems);
+    assert_eq!(old.cells.len(), 2);
+    assert_eq!(old.cells.len(), now.cells.len());
+    for (was, is) in old.cells.iter().zip(&now.cells) {
+        assert_eq!(was.cell, is.cell);
+        assert_eq!(was.data[4], 1, "header format 1");
+        let was = euc_world::CellDelta::decode(&was.data).unwrap();
+        assert!(!was.is_empty());
+        assert_eq!(was, euc_world::CellDelta::decode(&is.data).unwrap());
+    }
+
+    let mut back = Game::load(&golden);
+    back.run(60);
+    assert_eq!(back.state(b), CellState::Active);
+    assert_eq!(back.prop(guid(b, 3)).serial, 300);
+    assert!(back.entity(guid(b, 4)).is_none());
+    assert_eq!(back.prop(guid(b, 5)), authored(5));
+    assert!(back.entity(LEVEL_GUID).is_none(), "the level's tombstone");
+    back.walk_to(here());
+    assert_eq!(back.state(a), CellState::Active);
+    assert_eq!(back.prop(guid(a, 1)).serial, 100);
+    assert!(back.entity(guid(a, 2)).is_none());
+    assert_eq!(back.prop(guid(a, 0)), authored(0));
+}
