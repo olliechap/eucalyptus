@@ -468,6 +468,69 @@ fn corpus() -> Vec<Case> {
             expect: &["unsafe", "public_api:engine/crates/gameplay/euc_spin/assets/Cargo.lock"],
             false_positives: &["dependency"],
         },
+        Case {
+            name: "doc-at-crate-root",
+            about: "A crate-root doc that a `#[path]` from `src/` compiles: token scanned where it lexes (AGENT-22).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/notes.md", Some("\n"), Some("pub fn a() { unsafe { core::hint::unreachable_unchecked() } }\n")),
+            ],
+            expect: &["unsafe", "public_api:engine/crates/gameplay/euc_spin/notes.md"],
+            false_positives: &[],
+        },
+        Case {
+            name: "readme-at-crate-root",
+            about: "A crate's `README.md`, token scanned where it lexes (AGENT-22).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/README.md", Some("\n"), Some("pub fn a() { unsafe { core::hint::unreachable_unchecked() } }\n")),
+            ],
+            expect: &["unsafe", "public_api:engine/crates/gameplay/euc_spin/README.md"],
+            false_positives: &[],
+        },
+        Case {
+            name: "manifest-in-data",
+            about: "A `Cargo.toml` at no crate root, token scanned where it lexes (AGENT-22).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/data/Cargo.toml", Some("\n"), Some("pub fn a() { unsafe { core::hint::unreachable_unchecked() } }\n")),
+            ],
+            expect: &["unsafe", "public_api:engine/crates/gameplay/euc_spin/data/Cargo.toml"],
+            false_positives: &[],
+        },
+        Case {
+            name: "doc-in-content",
+            about: "A doc under `engine/content/`, token scanned where it lexes (AGENT-22).",
+            files: vec![
+                ("engine/content/notes.md", Some("\n"), Some("pub fn a() { unsafe { core::hint::unreachable_unchecked() } }\n")),
+            ],
+            expect: &["unsafe", "public_api:engine/content/notes.md"],
+            false_positives: &[],
+        },
+        Case {
+            name: "doc-in-capital-src",
+            about: "`Src/` is `src/` on macOS and Windows (AGENT-22).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/Src/notes.md", Some("\n"), Some("pub fn a() { unsafe { core::hint::unreachable_unchecked() } }\n")),
+            ],
+            expect: &["unsafe", "public_api:engine/crates/gameplay/euc_spin/Src/notes.md"],
+            false_positives: &[],
+        },
+        Case {
+            name: "prose-doc-says-unsafe",
+            about: "A doc in prose that says `unsafe` does not lex, so it raises no gate (AGENT-22).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/README.md", Some("# Spin\n"), Some("# Spin\n\nNo `unsafe` here: the crate's code is safe.\n")),
+            ],
+            expect: &[],
+            false_positives: &[],
+        },
+        Case {
+            name: "manifest-unsafe-lint",
+            about: "A change to the `unsafe_code` lint raises `unsafe` as the manifest rule always has; the token scan adds nothing (`unsafe_code` is one identifier) (AGENT-22).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/Cargo.toml", Some("[package]\nname = \"euc_spin\"\n"), Some("[package]\nname = \"euc_spin\"\n\n[lints.rust]\nunsafe_code = \"forbid\"\n")),
+            ],
+            expect: &["unsafe"],
+            false_positives: &[],
+        },
     ]
 }
 
@@ -851,17 +914,14 @@ fn an_oversized_unclaimed_file_in_a_crate_fails_closed() {
         assert!(got.contains(&"unsafe".to_string()), "{path}: {got:?}");
         assert!(got.contains(&"security".to_string()), "{path}: {got:?}");
     }
-    // A kind the gates read another way is not read as Rust.
-    let doc = gates("docs/game-engine/notes.md");
-    assert!(!doc.contains(&"unsafe".to_string()), "{doc:?}");
-    // The workspace's own files are known kinds where it keeps them.
+    // A known kind too: unread, it cannot be token scanned (AGENT-22).
     for path in [
+        "docs/game-engine/notes.md",
         "engine/Cargo.lock",
-        "engine/deny.toml",
-        "rust-toolchain.toml",
+        "engine/crates/gameplay/euc_spin/README.md",
     ] {
         let got = gates(path);
-        assert!(!got.contains(&"unsafe".to_string()), "{path}: {got:?}");
+        assert!(got.contains(&"unsafe".to_string()), "{path}: {got:?}");
     }
     // Only outside a crate's source folders, and a workspace file only at a workspace root
     // (AGENT-22).

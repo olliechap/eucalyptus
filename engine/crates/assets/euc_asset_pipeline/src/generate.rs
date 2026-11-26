@@ -697,6 +697,34 @@ mod tests {
         assert!(report.sources.is_empty());
     }
 
+    /// IO-15 (#741 review B1): a link planted at the name the write's temporary file once had
+    /// (`<path>.tmp<pid>`) is not written through; the temporary name is now unpredictable and
+    /// created new.
+    #[cfg(unix)]
+    #[test]
+    fn generation_never_writes_through_a_link_at_a_temporary_name() {
+        let project = Project::new("link-tmp");
+        let victim = project.0.join("victim.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+        std::fs::create_dir_all(project.content().join("gen")).unwrap();
+        std::os::unix::fs::symlink(
+            &victim,
+            project
+                .content()
+                .join(format!("gen/x.bin.tmp{}", std::process::id())),
+        )
+        .unwrap();
+        project.write("a.toy", b"gen/x.bin=PWNED");
+        let mut db = project.db();
+        let report = project
+            .cooker(Toy::default())
+            .generate_sources(&mut db)
+            .unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert_eq!(project.read("gen/x.bin").unwrap(), b"PWNED");
+    }
+
     #[test]
     fn a_file_a_person_changed_is_not_overwritten() {
         let project = Project::new("hand");

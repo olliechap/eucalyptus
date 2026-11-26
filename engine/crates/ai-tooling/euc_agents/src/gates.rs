@@ -220,10 +220,10 @@ fn unread(gates: &mut Gates, file: &FileChange, included_by: Option<&String>) {
         "over {} MiB, so not read: review it by hand",
         SCAN_MAX_BYTES >> 20
     );
-    // A file that is not `.rs`, in a crate's folder (beside `Cargo.toml` too) or in none, may be
-    // Rust some include names in a shape the parser does not see, so it fails closed unless the
-    // gates read its kind another way (AGENT-21).
-    if path.ends_with(".rs") || included_by.is_some() || !known_kind(path) {
+    // Any file, in a crate's folder (beside `Cargo.toml` too) or in none, may be Rust some
+    // include names in a shape the parser does not see, so it fails closed, a known kind too: an
+    // unread doc or manifest cannot be token scanned (AGENT-21, AGENT-22).
+    {
         let owner = included_by.map_or(path, String::as_str);
         let krate = crate_of(owner).unwrap_or_else(|| owner.to_string());
         gates.raise(
@@ -534,6 +534,7 @@ fn included_file(gates: &mut Gates, file: &FileChange, by: &str) {
 fn unclaimed_file(gates: &mut Gates, file: &FileChange) {
     let path = file.path.as_str();
     if known_kind(path) {
+        known_file(gates, file);
         return;
     }
     let krate = crate_of(path).unwrap_or_else(|| path.to_string());
@@ -568,12 +569,13 @@ fn unclaimed_file(gates: &mut Gates, file: &FileChange) {
 }
 
 /// A file that is not `.rs` whose kind the gates read another way, so an unclaimed change to it is
-/// not read as Rust (AGENT-21): crate manifests and Markdown docs outside a crate's source folders,
-/// and the workspace files (the lock, `deny.toml`, `rust-toolchain.toml`) only in a folder in
-/// [`WORKSPACE_ROOTS`]. rustc includes a file whatever its name, and the gates read no manifest or
-/// doc under `src/`, `tests/`, `benches/` or `examples/` and no workspace file anywhere else, so
-/// `src/notes.md`, `src/x/Cargo.toml` or a nested `Cargo.lock` is scanned like any other unclaimed
-/// file (AGENT-22).
+/// not line scanned (AGENT-21), only token scanned ([`known_file`]): crate manifests and Markdown
+/// docs outside a crate's source folders, and the workspace files (the lock, `deny.toml`,
+/// `rust-toolchain.toml`) only in a folder in [`WORKSPACE_ROOTS`]. rustc includes a file whatever
+/// its name, and the gates read no manifest or doc under `src/`, `tests/`, `benches/` or
+/// `examples/` (in any letter case, which is one folder on macOS and Windows) and no workspace
+/// file anywhere else, so `src/notes.md`, `Src/notes.md`, `src/x/Cargo.toml` or a nested
+/// `Cargo.lock` is scanned like any other unclaimed file (AGENT-22).
 fn known_kind(path: &str) -> bool {
     let name = file_name(path);
     if matches!(name, "Cargo.lock" | "deny.toml" | "rust-toolchain.toml") {
@@ -588,11 +590,82 @@ fn known_kind(path: &str) -> bool {
 /// workspace. A test checks every tracked one is in a folder listed here (AGENT-22).
 pub const WORKSPACE_ROOTS: &[&str] = &["", "engine/", "engine/fuzz/"];
 
-/// Whether a path has a `src`, `tests`, `benches` or `examples` folder in it, at any depth.
+/// Whether a path has a `src`, `tests`, `benches` or `examples` folder in it, at any depth and
+/// in any letter case.
 fn in_source_folder(path: &str) -> bool {
     let mut folders = path.split('/');
     folders.next_back();
-    folders.any(|f| matches!(f, "src" | "tests" | "benches" | "examples"))
+    folders.any(|f| {
+        ["src", "tests", "benches", "examples"]
+            .iter()
+            .any(|dir| f.eq_ignore_ascii_case(dir))
+    })
+}
+
+/// An unclaimed change to a known kind ([`known_kind`]), read as Rust whenever it lexes
+/// (AGENT-22). Any include can compile a doc or manifest as Rust, from an unchanged file too,
+/// wherever it is (a crate-root `README.md`, `data/Cargo.toml`); a payload that compiles lexes,
+/// so each side that tokenises is scanned for new `unsafe` tokens, and one that parses as a Rust
+/// file with items raises its crate's API gate, as for any unclaimed file. Markdown with a
+/// backtick or a lone quote, and prose, do not lex, and TOML and locks lex but hold no `unsafe`
+/// token (`unsafe_code` is one identifier), so only the line scan is dropped: a known kind is not
+/// read line by line for `unsafe` or for the security words, which every lock bump naming
+/// `rustls` would raise. A side too deeply nested to tokenise fails closed.
+fn known_file(gates: &mut Gates, file: &FileChange) {
+    let path = file.path.as_str();
+    let krate = crate_of(path).unwrap_or_else(|| path.to_string());
+    let (before, after) = (file.before_text(), file.after_text());
+    if before == after {
+        return;
+    }
+    if nesting(before) > NEST_MAX || nesting(after) > NEST_MAX {
+        let why =
+            format!("{path} is too deeply nested to read; if Rust includes it, review it by hand");
+        gates.raise(
+            GateKind::PublicApi,
+            Some(&krate),
+            &["architect"],
+            path,
+            [why.clone()],
+        );
+        gates.raise(GateKind::Unsafe, None, &[], path, [why]);
+        return;
+    }
+    let items = |src: &str| syn::parse_file(src).is_ok_and(|f| !f.items.is_empty());
+    if items(before) || items(after) {
+        gates.raise(
+            GateKind::PublicApi,
+            Some(&krate),
+            &["architect"],
+            path,
+            [format!(
+                "{path} reads as Rust items that no include the gates parsed names; if {krate} \
+                 includes it, they are API"
+            )],
+        );
+    }
+    let spans = |src: &str| {
+        let mut out = Vec::new();
+        if let Some(stream) = tokens_of(src) {
+            walk_unsafe(stream, &mut out);
+        }
+        out
+    };
+    let mut old = count(spans(before));
+    let mut fresh = Vec::new();
+    for span in spans(after) {
+        match old.get_mut(&span) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => fresh.push(span),
+        }
+    }
+    if !fresh.is_empty() {
+        let mut evidence: Vec<String> = fresh.iter().map(|u| format!("+ {}", clip(u))).collect();
+        evidence.push(format!(
+            "{path} lexes as Rust; if an include compiles it, attach Miri or loom evidence"
+        ));
+        gates.raise(GateKind::Unsafe, None, &[], path, evidence);
+    }
 }
 
 /// Source the engine may parse: within [`SCAN_MAX_BYTES`] and [`NEST_MAX`], tokenised.

@@ -698,10 +698,13 @@ through a folder link and a write over a file link.
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (mounts).
 
 **Built (review).** `file_under` canonicalises the root first and maps a failure to
-`IoError::Read` ("mount root … does not resolve"); a path that is not plain and relative is still
-`EscapesMount` before the root is looked at. `Content::exists` treats the error as absent, and the
-cook's `source_file` maps it to `PermissionDenied`, as for an escape. Test:
-`an_unresolvable_mount_root_is_an_error_not_a_missing_file` (no `cfg(unix)`). Generation:
+`IoError::NotFound` ("mount root … does not exist") when the folder is missing and to
+`IoError::Read` ("does not resolve") for any other failure; either stops the search. A path that
+is not plain and relative is still `EscapesMount` before the root is looked at. `Content::exists`
+treats the error as absent, and the cook's `source_file` maps an escape to `PermissionDenied`, a
+missing file or content folder to `NotFound` and anything else to `Other` (#741 review S3). Tests:
+`an_unresolvable_mount_root_is_an_error_not_a_missing_file` (no `cfg(unix)`) and
+`a_missing_content_folder_reads_as_not_found`. Generation:
 `GenerateCtx::read` and `exists`, the hand-edit check and the unchanged-bytes check read through
 `file_under`; each generated file's target passes `write_target` in the check pass, before
 anything is written, and again at the write: the nearest folder on its way that exists must
@@ -713,6 +716,18 @@ refused and not seen to exist; a link inside reads),
 `generation_never_writes_through_a_folder_link_out_of_the_content` (also into folders still to
 make under it) and `generation_never_writes_over_a_file_link_out_of_the_content`; all three fail
 with the generation pass at a1671d2b.
+
+The #741 review (`reviews/p4m-b10-pr741-review.md`, B1) wrote outside the folder through the
+write's temporary file: `euc_asset_db::write_atomic` wrote `<path>.tmp<pid>` with `fs::write`,
+which follows a link planted there. `write_atomic` now creates its temporary file new
+(`create_new`, so `O_EXCL`, and `O_NOFOLLOW` on Unix, through `libc`) under an unpredictable name
+(a UUID v7), and takes another name, up to 16 tries, when one is taken; the rename replaces a link
+at the target itself, never what it points at. Every `write_atomic` user (`.meta` sidecars, the
+database) gains it. Tests: `a_link_at_the_temporary_name_is_never_written_through` (a link and a
+dangling link planted at the first two names: neither is followed, the third name is used, and
+an error when every name is taken; it fails with a following open) and
+`generation_never_writes_through_a_link_at_a_temporary_name` (the review's repro at
+`<path>.tmp<pid>`; it fails with the old `write_atomic`).
 
 ## Module rules for implementers
 

@@ -649,8 +649,19 @@ and `doc-in-tests` each raise `unsafe` and `public_api:euc_spin`, and `nested-lo
 `src/x/Cargo.toml` and a crate's `Cargo.lock` fail closed and the workspace's own files do not.
 A manifest's own gates (`dependency`, `licence`) still come from `manifest`, which reads by name:
 `deny-in-src` (`licence`) and `nested-lock` (`dependency`) list them as known false positives,
-four in all with `private-module` and `data-file-is-not-rust`. A known kind that an unchanged
-file includes as Rust is the residual written into the module spec's risks, with AGENT-21's.
+four in all with `private-module` and `data-file-is-not-rust`. The #741 review (`reviews/p4m-b10-pr741-review.md`, S1) found the location rules still left
+includable kinds unread (a crate-root `notes.md` or `README.md`, `data/Cargo.toml`,
+`engine/content/notes.md`, `Src/notes.md` on a case-insensitive file system), so a known kind is
+now token scanned wherever it is (`known_file`): each side that tokenises is scanned for new
+`unsafe` tokens, and one that parses as a Rust file with items raises the API gate, since a
+payload that compiles lexes; only the line scan and the security words are dropped for known
+kinds. Source folders match in any letter case. An oversized file fails closed whatever its kind.
+Corpus cases `doc-at-crate-root`, `readme-at-crate-root`, `manifest-in-data`, `doc-in-content`
+and `doc-in-capital-src` each raise `unsafe` and the path's API gate (all missed at d4eb48ea);
+`prose-doc-says-unsafe` (a doc that says `unsafe` in prose does not lex) raises nothing, and
+`manifest-unsafe-lint` raises only the manifest rule's `unsafe`. Cost: every tracked known kind
+(250) added whole as a one-file change raises the same gates as at 42efa7f6, 104 files, all crate
+`Cargo.toml` files whose `[lints]` say `unsafe_code` (`ci-logs/p4m/agent22-known-kinds-measure.log`).
 
 ## Module rules for implementers
 

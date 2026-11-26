@@ -1,0 +1,10 @@
+# A doc in prose that says `unsafe` does not lex, so it raises no gate (AGENT-22).
+expect: 
+false_positives: 
+=== engine/crates/gameplay/euc_spin/README.md
+--- before
+# Spin
+--- after
+# Spin
+
+No `unsafe` here: the crate's code is safe.
