@@ -322,13 +322,15 @@ fn crate_root(path: &str) -> Option<&str> {
 const MANIFEST_DIR: &str = "\0CARGO_MANIFEST_DIR";
 
 /// `name` relative to the folder of the `.rs` file at `from` (or to its crate's folder, for a
-/// name that starts with [`MANIFEST_DIR`]), with `.` and `..` resolved; `None` for an absolute
-/// name, one that climbs out of the project, or a crate folder that cannot be found.
+/// name that starts with [`MANIFEST_DIR`] then `/`), with `.` and `..` resolved; `None` for an
+/// absolute name, one that climbs out of the project, a crate folder that cannot be found, or a
+/// [`MANIFEST_DIR`] not followed by `/`.
 fn resolve(from: &str, name: &str) -> Option<String> {
     let (from, name) = match name.strip_prefix(MANIFEST_DIR) {
+        // Only a `/` ends the crate's folder: `"_evil/…"` names a sibling folder (AGENT-20).
         Some(rest) => (
             format!("{}Cargo.toml", crate_root(from)?),
-            rest.trim_start_matches('/'),
+            rest.strip_prefix('/')?,
         ),
         None => (from.to_string(), name),
     };

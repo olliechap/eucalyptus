@@ -338,6 +338,16 @@ fn corpus() -> Vec<Case> {
             expect: &["public_api:euc_spin", "unsafe"],
             false_positives: &[],
         },
+        Case {
+            name: "manifest-dir-sibling",
+            about: "`env!(\"CARGO_MANIFEST_DIR\")` then `_evil/…` names a sibling folder, not one in the crate, so it fails closed.",
+            files: vec![
+                (LIB, Some("include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"_evil/src/payload.in\"));\n"), Some("include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"_evil/src/payload.in\"));\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_spin_evil/src/payload.in", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
     ]
 }
 
