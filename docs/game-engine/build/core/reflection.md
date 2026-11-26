@@ -548,6 +548,9 @@ Still open:
   RON and JSON (it has no `Reflect` impl), which is what saves hold. Changing that needs a
   reverse table at save time and is not part of this package.
 - A literal that starts on the line after `from_id(` counts as dynamic.
+- The same id meaning two things is not a hash collision and is not caught: a choice option
+  whose value is `name` or `help` would share `setting.<key>.name` with the row's name. No
+  setting has one today; the settings check could refuse those values.
 
 Person check:
 - The hash contract in `euc_reflect/src/loc.rs` (FNV-1a 64, offset basis `0xcbf29ce484222325`,
