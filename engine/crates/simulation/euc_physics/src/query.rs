@@ -931,6 +931,9 @@ thread_local! {
     /// Morton keys and input indices, reused between batches so a warm batch does not allocate.
     static PROJECTILE_ORDER: std::cell::RefCell<Vec<(u64, u32)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The jobs batch's results in Morton order, reused between batches (PHYS-43).
+    static PROJECTILE_SORTED: std::cell::RefCell<Vec<Option<SweepHit>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Interleaves the low 21 bits of each coordinate, so nearby points get nearby keys.
@@ -1145,21 +1148,15 @@ impl SceneQuery {
         filter: &QueryFilter,
         out: &mut [Option<RayHit>],
     ) {
-        let view = Arc::new(self.clone());
-        let filter = *filter;
-        let items: Vec<Ray> = rays.iter().copied().take(out.len()).collect();
-        let results = jobs.for_each_chunk(items, self.batch_bucket.max(1), false, move |chunk| {
-            chunk
-                .iter()
-                .map(|ray| view.raycast(ray, &filter))
-                .collect::<Vec<_>>()
+        let n = rays.len().min(out.len());
+        out[n..].fill(None);
+        // Each job writes its own part of `out` in place, so the batch allocates nothing for its
+        // data; only the jobs themselves (BEH-23).
+        jobs.parallel_chunks_mut(&mut out[..n], self.batch_bucket.max(1), |offset, part| {
+            for (k, slot) in part.iter_mut().enumerate() {
+                *slot = self.raycast(&rays[offset + k], filter);
+            }
         });
-        for (slot, value) in out
-            .iter_mut()
-            .zip(results.into_iter().map(Some).chain(std::iter::repeat(None)))
-        {
-            *slot = value.flatten();
-        }
     }
 
     /// Sweeps every projectile along its whole move this tick and reports its first hit, or
@@ -1192,7 +1189,9 @@ impl SceneQuery {
     /// [`Self::sweep_projectiles`] on kernel jobs, as [`Self::batch_raycast`] runs rays (PHYS-36):
     /// the batch in Morton order, cut into chunks of the world's batch bucket, one job each.
     /// Each projectile's result is its own sweep's, so `out` equals the serial batch's at any
-    /// worker count. Unlike the serial batch this allocates (the chunks and their results).
+    /// worker count. The order and the results in that order are kept per thread and each job
+    /// writes its own part of them, so a warm batch allocates nothing for its data beyond
+    /// `out`'s own growth: only the jobs themselves, one each (PHYS-43).
     pub fn sweep_projectiles_on(
         &self,
         jobs: &JobSystem,
@@ -1202,25 +1201,33 @@ impl SceneQuery {
     ) {
         out.clear();
         out.resize(batch.len(), None);
-        let mut order: Vec<(u64, u32)> = batch
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (projectile_cell(p.from.relative_to(self.origin)), i as u32))
-            .collect();
-        order.sort_unstable();
-        let items: Vec<(u32, Projectile)> =
-            order.iter().map(|&(_, i)| (i, batch[i as usize])).collect();
-        let view = Arc::new(self.clone());
-        let filter = *filter;
-        let results = jobs.for_each_chunk(items, self.batch_bucket.max(1), false, move |chunk| {
-            chunk
-                .iter()
-                .map(|(i, p)| (*i, view.sweep_projectile(p, &filter)))
-                .collect::<Vec<_>>()
+        PROJECTILE_ORDER.with(|order| {
+            PROJECTILE_SORTED.with(|sorted| {
+                let mut order = order.borrow_mut();
+                let mut sorted = sorted.borrow_mut();
+                order.clear();
+                for (i, p) in batch.iter().enumerate() {
+                    order.push((projectile_cell(p.from.relative_to(self.origin)), i as u32));
+                }
+                order.sort_unstable();
+                sorted.clear();
+                sorted.resize(batch.len(), None);
+                let order = &*order;
+                jobs.parallel_chunks_mut(
+                    &mut sorted[..],
+                    self.batch_bucket.max(1),
+                    |offset, part| {
+                        for (k, slot) in part.iter_mut().enumerate() {
+                            let i = order[offset + k].1 as usize;
+                            *slot = self.sweep_projectile(&batch[i], filter);
+                        }
+                    },
+                );
+                for (&(_, i), hit) in order.iter().zip(sorted.iter()) {
+                    out[i as usize] = *hit;
+                }
+            })
         });
-        for (i, hit) in results {
-            out[i as usize] = hit;
-        }
     }
 
     /// One projectile of [`Self::sweep_projectiles`].

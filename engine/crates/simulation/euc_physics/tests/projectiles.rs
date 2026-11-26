@@ -274,8 +274,9 @@ fn city_batches_match_on_jobs() {
 }
 
 /// The spec's `sweep_projectiles` budget row: 2,000 projectiles, ball and point, against city
-/// statics and dynamics, on kernel jobs with a worker per core. The serial batch's median is
-/// printed too.
+/// statics and dynamics, on the path a default game takes: the jobs `PhysicsPlugin` gives the
+/// simulation by default (`physics.sim_workers` 0, one fewer than the cores; PHYS-43). The serial
+/// batch's median is printed too.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_projectile_sweeps() {
@@ -284,7 +285,7 @@ fn bench_projectile_sweeps() {
     let world = city();
     let q = world.query();
     let batch = city_volley(2_000);
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let workers = euc_physics::PhysicsWorldDesc::default().sim_job_workers();
     let jobs = euc_kernel::JobSystem::new(workers);
     let mut out = Vec::with_capacity(batch.len());
     // Wall time for the serial reference only; it never steers the simulation.
