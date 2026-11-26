@@ -88,6 +88,8 @@
 
 **TrueType canvas text and multi-material meshes (REND-36, REND-37, review).** `Canvas2d::add_font` loads a TTF or OTF (through `swash`) as a `CanvasFont`, and `CanvasFrame::text(&font, text, top_left, size_px, &TextStyle)` draws shaped text at any size from 4 to 256 px, with the bitmap font's tint, outline or shadow and background box, from glyphs rasterised once into 1024² atlas pages (at most 8 a font, reused from the first when full; sizes round to whole pixels; oversize glyphs are skipped before rasterising); `CanvasFont::measure` and `metrics` lay it out. `MeshData::submeshes` holds a mesh's material ranges; `MeshPool::upload_parts` uploads one geometry per range and `GpuScene::spawn_parts` spawns one instance per part at one pose, each with its own material.
 
+**One transform for a model's parts (REND-38, review).** `GpuScene::spawn_parts` now spawns a model whose parts share one full-layout entry: one transform, previous transform, bounding sphere (the union of the parts' spheres, so the parts cull as one), overrides and joint palette, while each part keeps its own slot and record (geometry, material, flags). `GpuScene::spawn_part(model, geometry, material, flags)` adds a part to any instance (a compact static one moves to the full layout and the part joins its cell), and `model_parts(id)` lists a model's parts. `set_transform`, `teleport`, `set_skin` and `set_overrides` on any part act on the model, so a move is one call and uploads one 144-byte entry and one record (`SceneStats::uploaded_transforms`), a teleport is no motion for every part, and a mirroring scale flags every part's record. Parts despawn one by one; the entry goes with the last. Shaders, bindings and pipelines are unchanged: a part's record already named its entry by index. `euc_client`'s `SceneInstance::set_transform` moves a node with one call, and `SceneInstance::teleport` is new. `bench_model_parts` (4,096 three-part props moved every frame, release, 4-vCPU container): 0.70 ms and 983 KB a frame shared, against 4.6 ms and 2.16 MB as three instances each and 0.58 ms and 721 KB as one part each. Characters' parts (CHAR-19) still spawn as separate instances moved together by `Characters`.
+
 ## Purpose and scope
 
 The renderer turns the simulated world into frames. It owns the per-frame **render graph** (the DAG
@@ -330,6 +332,9 @@ Delta upload: per frame, list of (slot, column, value) -> scatter compute pass.
 - **Scale**: up to 16M resident instances on console baseline (≈ 2.2 GB at full columns would be too
   much; static instances use a compact 32 B layout with transforms derived from cell-local
   quantised positions, see Data formats).
+- **Models (REND-38)**: the parts of a multi-material model are one slot each (each draws with
+  its own material) drawn from one shared full-layout entry, so a model moves, snaps and uploads
+  as one instance and its parts cull against one sphere.
 
 ### Views
 
