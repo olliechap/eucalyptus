@@ -27,9 +27,9 @@ pub mod ddc {
 pub mod cluster_cook;
 #[cfg(feature = "mesh")]
 mod fbx_import;
+pub mod generate;
 #[cfg(feature = "mesh")]
 mod gltf_import;
-pub mod generate;
 pub mod hot_reload;
 mod image_import;
 #[cfg(feature = "mesh")]
@@ -69,9 +69,9 @@ pub use fbx_import::{
     import_fbx, import_fbx_within, run_fbx_worker, FbxWorker, MAX_FBX_BYTES, MAX_FBX_WORKER_OUTPUT,
     WORKER_PROGRAM,
 };
+pub use generate::{GenerateCtx, GenerateReport, GeneratedFile, GeneratedSource, SourceGenerator};
 #[cfg(feature = "mesh")]
 pub use gltf_import::{encode_base64, import_gltf_scene, import_gltf_scene_within, make_glb};
-pub use generate::{GenerateCtx, GenerateReport, GeneratedFile, GeneratedSource, SourceGenerator};
 pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
 pub use image_import::{
     decode_data_texture, decode_jpeg_texture, decode_ktx2, decode_pixel_texture, decode_texture,

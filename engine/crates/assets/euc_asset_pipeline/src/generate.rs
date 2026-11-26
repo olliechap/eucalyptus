@@ -362,7 +362,11 @@ mod tests {
         fn reads(&self, path: &str) -> bool {
             path.ends_with(".toy")
         }
-        fn generate(&self, ctx: &GenerateCtx<'_>, path: &str) -> Result<Vec<GeneratedFile>, String> {
+        fn generate(
+            &self,
+            ctx: &GenerateCtx<'_>,
+            path: &str,
+        ) -> Result<Vec<GeneratedFile>, String> {
             *self.calls.lock().unwrap() += 1;
             let text = String::from_utf8(ctx.read(path)?).map_err(|e| e.to_string())?;
             text.lines()
@@ -423,7 +427,9 @@ mod tests {
         assert_eq!(two.provenance.entries[0].produced, ContentHash::of(b"2"));
         // The records survive a reopen from the `.meta` files.
         let reopened = project.db();
-        let two = reopened.get(reopened.by_path("gen/two.bin").unwrap()).unwrap();
+        let two = reopened
+            .get(reopened.by_path("gen/two.bin").unwrap())
+            .unwrap();
         assert_eq!(two.provenance.entries.len(), 2);
     }
 
@@ -456,11 +462,21 @@ mod tests {
             let mut db = project.db();
             let report = cooker.generate_sources(&mut db).unwrap();
             assert_eq!(report.errors.len(), 1, "{case}: {:?}", report.errors);
-            assert!(report.errors[0].starts_with("z.toy: "), "{case}: {:?}", report.errors);
+            assert!(
+                report.errors[0].starts_with("z.toy: "),
+                "{case}: {:?}",
+                report.errors
+            );
             assert!(report.sources.is_empty(), "{case}");
-            assert!(project.read("gen/fine.bin").is_none(), "{case}: the good source too");
+            assert!(
+                project.read("gen/fine.bin").is_none(),
+                "{case}: the good source too"
+            );
             assert!(project.read("gen/ok.bin").is_none(), "{case}");
-            assert!(db.by_path("gen/fine.bin").is_none(), "{case}: nothing recorded");
+            assert!(
+                db.by_path("gen/fine.bin").is_none(),
+                "{case}: nothing recorded"
+            );
         }
         // Two sources naming one path.
         let project = Project::new("twice");
@@ -472,7 +488,11 @@ mod tests {
             .generate_sources(&mut db)
             .unwrap();
         assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
-        assert!(report.errors[0].contains("also made by a.toy"), "{:?}", report.errors);
+        assert!(
+            report.errors[0].contains("also made by a.toy"),
+            "{:?}",
+            report.errors
+        );
         assert!(project.read("gen/same.bin").is_none());
     }
 
@@ -501,7 +521,11 @@ mod tests {
         txn.commit().unwrap();
         let report = cooker.generate_sources(&mut db).unwrap();
         assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
-        assert!(report.errors[0].contains("changed by hand"), "{:?}", report.errors);
+        assert!(
+            report.errors[0].contains("changed by hand"),
+            "{:?}",
+            report.errors
+        );
         assert_eq!(project.read("gen/one.bin").unwrap(), b"mine");
         // An edit nobody recorded is the generator's to replace: the file is its output.
         project.write("gen/one.bin", b"1");
@@ -517,16 +541,29 @@ mod tests {
         let cooker = project.cooker(Toy::default());
         let mut db = project.db();
         let report = cooker
-            .cook(&mut db, &crate::CookTarget::editor(), crate::CookMode::Development, None)
+            .cook(
+                &mut db,
+                &crate::CookTarget::editor(),
+                crate::CookMode::Development,
+                None,
+            )
             .unwrap();
         assert_eq!(report.generated.written(), 1);
         assert!(
-            report.sources.iter().any(|s| s.path == "gen/data.ron" && s.error.is_none()),
+            report
+                .sources
+                .iter()
+                .any(|s| s.path == "gen/data.ron" && s.error.is_none()),
             "the generated file is cooked in the same cook"
         );
         project.write("a.toy", b"gen/data.ron=FAIL");
         let dev = cooker
-            .cook(&mut db, &crate::CookTarget::editor(), crate::CookMode::Development, None)
+            .cook(
+                &mut db,
+                &crate::CookTarget::editor(),
+                crate::CookMode::Development,
+                None,
+            )
             .unwrap();
         assert_eq!(dev.generated.errors.len(), 1, "a development cook goes on");
         let out = project.0.join("out");

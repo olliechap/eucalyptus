@@ -331,6 +331,7 @@ impl CookReport {
             self.ddc.hits,
             self.ddc.misses
         )];
+        out.extend(self.generated.lines());
         if let Some((address, write)) = &self.shared_cache {
             out.push(format!(
                 "shared cache {address} ({}): {} hits, {} misses, {} uploads, {} bytes down, \
@@ -347,7 +348,6 @@ impl CookReport {
                 self.ddc.bytes_up,
                 self.ddc.shared_errors + self.ddc.shared_corrupt
             ));
-        out.extend(self.generated.lines());
         }
         if let Some(warning) = &self.shared_cache_warning {
             out.push(format!("warning shared cache: {warning}"));
@@ -703,13 +703,7 @@ impl Cooker {
     /// the report's errors say why. [`Cooker::cook`] runs this first.
     pub fn generate_sources(&self, db: &mut AssetDb) -> Result<GenerateReport, AssetError> {
         let runner = self.step_runner();
-        crate::generate::run(
-            &self.generators,
-            &self.content_root,
-            &runner,
-            &self.ddc,
-            db,
-        )
+        crate::generate::run(&self.generators, &self.content_root, &runner, &self.ddc, db)
     }
 
     /// The zstd level release packages are written at (`io.zstd_level`, 0 to 19); 0 stores

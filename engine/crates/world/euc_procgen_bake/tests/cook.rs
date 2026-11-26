@@ -111,7 +111,10 @@ fn a_cook_bakes_and_records_every_file() {
         let entry = &record.provenance.entries[0];
         assert_eq!(entry.produced, ContentHash::of(&bytes), "{path}");
         assert!(entry.approved_by.is_none(), "{path}: never approved here");
-        assert_eq!(entry.licence, NO_LICENCE, "{path}: nobody recorded a licence");
+        assert_eq!(
+            entry.licence, NO_LICENCE,
+            "{path}: nobody recorded a licence"
+        );
         let Origin::Procedural {
             graph,
             seed,
@@ -186,7 +189,9 @@ fn the_licence_follows_the_bake_file_and_the_graph() {
         .expect("records");
     }
     cook(&cooker, &mut db);
-    let record = db.get(db.by_path(&baked("trees.procset.ron")).expect("a record")).expect("there");
+    let record = db
+        .get(db.by_path(&baked("trees.procset.ron")).expect("a record"))
+        .expect("there");
     assert_eq!(
         record.provenance.entries[0].licence,
         "(CC0-1.0) AND (LicenseRef-Studio-Internal)"
@@ -220,7 +225,9 @@ fn an_edited_override_file_rebakes_and_the_old_entries_stay() {
     assert_eq!(bake.recorded, bake.written);
     let after = project.read(&trees_path).expect("baked");
     assert_ne!(before, after);
-    let record = db.get(db.by_path(&trees_path).expect("a record")).expect("there");
+    let record = db
+        .get(db.by_path(&trees_path).expect("a record"))
+        .expect("there");
     let produced: Vec<ContentHash> = record
         .provenance
         .entries
@@ -233,9 +240,17 @@ fn an_edited_override_file_rebakes_and_the_old_entries_stay() {
         "the old bytes' entry stays, oldest first"
     );
     // Outputs the patch did not touch keep their one entry.
-    for untouched in ["height.procfield", "points.procset.ron", "roads.procset.ron"] {
+    for untouched in [
+        "height.procfield",
+        "points.procset.ron",
+        "roads.procset.ron",
+    ] {
         let id = db.by_path(&baked(untouched)).expect("a record");
-        assert_eq!(db.get(id).expect("there").provenance.entries.len(), 1, "{untouched}");
+        assert_eq!(
+            db.get(id).expect("there").provenance.entries.len(),
+            1,
+            "{untouched}"
+        );
     }
     assert_eq!(manifest(&project).overrides.applied, 1);
 }
@@ -260,7 +275,12 @@ fn a_failed_bake_writes_nothing() {
     let cooker = project.cooker();
     let mut db = project.db();
     let report = cook(&cooker, &mut db);
-    assert_eq!(report.generated.errors.len(), 1, "{:?}", report.generated.errors);
+    assert_eq!(
+        report.generated.errors.len(),
+        1,
+        "{:?}",
+        report.generated.errors
+    );
     assert!(
         report.generated.errors[0].starts_with("other/lost.procbake.ron: procgen.bake failed"),
         "{:?}",
@@ -268,17 +288,28 @@ fn a_failed_bake_writes_nothing() {
     );
     assert_nothing_baked(&project, "world");
     assert_nothing_baked(&project, "other");
-    assert!(db.by_path(&baked(MANIFEST_FILE)).is_none(), "nothing recorded");
+    assert!(
+        db.by_path(&baked(MANIFEST_FILE)).is_none(),
+        "nothing recorded"
+    );
 
     // A packaging cook is refused while a bake fails.
     let out = project.0.join("out");
-    match cooker.cook(&mut db, &CookTarget::pc_client(), CookMode::Playtest, Some(&out)) {
+    match cooker.cook(
+        &mut db,
+        &CookTarget::pc_client(),
+        CookMode::Playtest,
+        Some(&out),
+    ) {
         Err(AssetError::Blocked(lines)) => {
             assert!(lines[0].contains("lost.procbake.ron"), "{lines:?}")
         }
         other => panic!("refused, got {other:?}"),
     }
-    assert!(!Path::new(&out).join("pc-client").join("content.mpak").exists());
+    assert!(!Path::new(&out)
+        .join("pc-client")
+        .join("content.mpak")
+        .exists());
 }
 
 #[test]
