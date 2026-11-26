@@ -2959,7 +2959,9 @@ frame and batches as the canvas's sprites.
 `huge_glyphs_are_refused_before_their_mask_is_made`,
 `sizes_round_to_whole_pixels_and_reach_is_capped`,
 `the_atlas_stops_at_its_page_cap_and_still_draws`,
-`an_oversize_mask_never_churns_the_atlas` and
+`an_oversize_mask_never_churns_the_atlas`,
+`a_mask_too_big_for_an_empty_page_is_refused_without_churn`,
+`the_empty_page_check_agrees_with_placing_on_a_cleared_page` and
 `text_bigger_than_every_page_leaves_out_what_it_cannot_keep`, and `tests/canvas.rs`
 `truetype_text_draws_with_an_outline` (golden `tests/goldens/canvas_ttf_text.png`: "Hello" at 24
 and 48 px in `content/fonts/Ubuntu-Light.ttf`, outlined, over the clear colour).

@@ -66,9 +66,9 @@ impl Page {
         self.rgba.fill(0);
         self.rgba[..4].copy_from_slice(&[255; 4]);
         // The solid texel and its padding.
-        self.x = 1 + PAD;
+        self.x = SOLID;
         self.shelf_y = 0;
-        self.shelf_h = 1 + PAD;
+        self.shelf_h = SOLID;
         self.dirty = true;
     }
 
@@ -91,6 +91,18 @@ impl Page {
         self.shelf_h = self.shelf_h.max(ph);
         Some(at)
     }
+}
+
+/// The solid texel and its padding, which a cleared page keeps in its first shelf.
+const SOLID: u32 = 1 + PAD;
+
+/// Whether a `w` by `h` glyph fits a cleared page ([`Page::clear`]): beside the solid texel on
+/// the first shelf, or on the shelf below it. [`Page::place`] gives the same answer on such a
+/// page, which a test checks at the edges.
+fn fits_empty_page(w: u32, h: u32) -> bool {
+    let (pw, ph) = (w.saturating_add(2 * PAD), h.saturating_add(2 * PAD));
+    (SOLID.saturating_add(pw) <= FONT_PAGE_SIZE && ph <= FONT_PAGE_SIZE)
+        || (pw <= FONT_PAGE_SIZE && SOLID.saturating_add(ph) <= FONT_PAGE_SIZE)
 }
 
 struct State {
@@ -499,7 +511,7 @@ fn glyph(state: &mut State, canvas: &Canvas2d, id: u16, size: f32) -> Option<Gly
 /// every glyph forgotten.
 fn pack(state: &mut State, canvas: &Canvas2d, w: u32, h: u32) -> Option<[u32; 2]> {
     // A glyph no empty page can hold never clears the pages for nothing.
-    if w.saturating_add(2 * PAD) > FONT_PAGE_SIZE || h.saturating_add(2 * PAD) > FONT_PAGE_SIZE {
+    if !fits_empty_page(w, h) {
         return None;
     }
     if let Some(at) = state
@@ -657,6 +669,41 @@ mod tests {
             (state.pages.len(), state.glyphs.len(), state.clears),
             (pages, glyphs, 0)
         );
+    }
+
+    #[test]
+    fn a_mask_too_big_for_an_empty_page_is_refused_without_churn() {
+        let canvas = Canvas2d::default();
+        let font = canvas.add_font(font_bytes()).unwrap();
+        let style = TextStyle::new([1.0; 4]);
+        font.styled_quads("Hello", [0.0; 2], 24.0, &style);
+        let mut state = font.lock();
+        let (pages, glyphs) = (state.pages.len(), state.glyphs.len());
+        // Under the page size, but too big beside the solid texel or below its shelf.
+        for (w, h) in [(1021, 1021), (1022, 1022), (1022, 1021), (1021, 1022)] {
+            for _ in 0..10 {
+                assert!(pack(&mut state, &canvas, w, h).is_none(), "{w}x{h}");
+            }
+        }
+        assert_eq!(
+            (state.pages.len(), state.glyphs.len(), state.clears),
+            (pages, glyphs, 0)
+        );
+    }
+
+    #[test]
+    fn the_empty_page_check_agrees_with_placing_on_a_cleared_page() {
+        let canvas = Canvas2d::default();
+        let edge = FONT_PAGE_SIZE - 2 * PAD;
+        let sizes = [1, 2, edge - 3, edge - 2, edge - 1, edge, edge + 1];
+        for w in sizes {
+            for h in sizes {
+                let mut page = Page::new(&canvas).unwrap();
+                page.clear();
+                assert_eq!(fits_empty_page(w, h), page.place(w, h).is_some(), "{w}x{h}");
+            }
+        }
+        assert!(!fits_empty_page(u32::MAX, 1));
     }
 
     #[test]
