@@ -98,6 +98,7 @@ impl IndexCache {
     /// left out; the next open reads every sidecar.
     pub fn save(content_root: &Path, entries: &BTreeMap<String, Entry>) {
         save_with(
+            content_root,
             &content_root.join(CACHE_PATH),
             MAGIC,
             CACHE_VERSION,
@@ -158,6 +159,7 @@ impl SourceHashCache {
 
     pub fn save(content_root: &Path, entries: &BTreeMap<String, SourceEntry>) {
         save_with(
+            content_root,
             &content_root.join(SOURCE_HASH_CACHE_PATH),
             SOURCE_MAGIC,
             SOURCE_HASH_CACHE_VERSION,
@@ -166,7 +168,13 @@ impl SourceHashCache {
     }
 }
 
-fn save_with<T: Serialize>(path: &Path, magic: &[u8; 8], version: u32, value: &T) {
+/// Writes a cache at `path` in the content folder `root`. A cache that would land outside the
+/// folder, through a linked folder, or over a link is left out (ADB-10), like any cache that
+/// cannot be written.
+fn save_with<T: Serialize>(root: &Path, path: &Path, magic: &[u8; 8], version: u32, value: &T) {
+    if crate::content_write_target(root, path).is_err() {
+        return;
+    }
     let Ok(body) = ron::to_string(value) else {
         return;
     };

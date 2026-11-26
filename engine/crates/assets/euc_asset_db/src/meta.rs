@@ -139,6 +139,66 @@ pub fn meta_path_for(source: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Checks that a file at `full` may be written for the content folder `root`: the nearest
+/// folder on its way that exists resolves inside `root`, so no link to a folder outside is
+/// written through and the folders still to make are made inside, and `full` is not itself a
+/// link, live or dangling (ADB-10, IO-15). `root` and `full` are as callers join them, `full`
+/// under `root`; a refusal is [`AssetDbError::WriteRefused`].
+///
+/// What it does not catch: the check and the write are separate steps, so a folder on the way
+/// swapped for a link between them (a race by someone who can already write in the content
+/// folder) is written through. Closing that needs the write to open each folder relative to
+/// the last without following links (`openat` with `O_NOFOLLOW`), which the standard library
+/// does not offer portably.
+///
+/// Source generation (`euc_asset_pipeline`) and every `.meta` write check through here.
+pub fn content_write_target(root: &Path, full: &Path) -> Result<(), AssetDbError> {
+    let shown = full
+        .strip_prefix(root)
+        .unwrap_or(full)
+        .display()
+        .to_string();
+    let refuse = |reason: String| AssetDbError::WriteRefused {
+        path: shown.clone(),
+        reason,
+    };
+    let real_root = root
+        .canonicalize()
+        .map_err(|e| refuse(format!("content folder {}: {e}", root.display())))?;
+    let outside = || refuse("leads out of the content folder".to_string());
+    if !full.starts_with(root) {
+        return Err(outside());
+    }
+    let folder = full
+        .parent()
+        .and_then(|parent| {
+            parent
+                .ancestors()
+                .find(|dir| std::fs::symlink_metadata(dir).is_ok())
+        })
+        .ok_or_else(outside)?;
+    let real = folder.canonicalize().map_err(|_| outside())?;
+    if !real.starts_with(&real_root) {
+        return Err(outside());
+    }
+    // `symlink_metadata` does not follow the link, so a dangling one is refused too.
+    if std::fs::symlink_metadata(full).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(refuse("is a link; a write replaces no link".to_string()));
+    }
+    Ok(())
+}
+
+/// [`MetaFile::write`] for the sidecar at `meta_path` in the content folder `root`, refused by
+/// [`content_write_target`] when it would land outside `root` or replace a link (ADB-10).
+pub(crate) fn write_meta_under(
+    meta: &MetaFile,
+    root: &Path,
+    meta_path: &Path,
+) -> Result<(), AssetDbError> {
+    content_write_target(root, meta_path)?;
+    meta.write(meta_path)
+}
+
 /// Writes `bytes` to `path` through a temporary file and a rename, so readers never see a
 /// half-written file. The temporary file beside `path` has an unpredictable name and is created
 /// new: `create_new` refuses any existing entry at that name, a link included and never

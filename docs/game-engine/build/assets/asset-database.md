@@ -334,7 +334,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | IO-15 | todo |
+| P4m | S | IO-15 | review |
 
 **Goal.** Filed by the #741 re-review (`reviews/p4m-b10-pr741-review.md`, N2; not a
 regression). `write_atomic` no longer follows a link at its temporary name (IO-15), but a `.meta`
@@ -347,6 +347,16 @@ before every sidecar write, or move the check into a shared helper both use.
 **Tests.** A source under a folder linked out of the content: saving its `.meta` is refused
 and nothing is written outside; a source under a folder linked inside still saves. Unix, where
 tests can make links.
+
+**Built (review).** `content_write_target(root, full)` in `euc_asset_db` (`meta.rs`), refusing
+with `AssetDbError::WriteRefused`: the nearest existing folder on the way must resolve inside the
+content root, and the target may not be a link, live or dangling. It guards the scan's `.meta`
+rewrite, every path a commit moves, writes or removes (all checked before any is touched), and the
+two index caches (left out when refused); generation's `write_target` calls it. Tests:
+`content_write_target_keeps_writes_in_the_content_folder` (every platform: `..`, a path not under
+the root, a missing root), `a_meta_is_never_written_through_a_folder_linked_out_of_the_content`
+(and a move out through the link refused with nothing moved) and `a_meta_never_replaces_a_link`
+(unix). The window between the check and the write stays open (see the spec).
 
 **Spec.** [asset-database.md](../../modules/assets/asset-database.md) (sidecar `.meta` files).
 
