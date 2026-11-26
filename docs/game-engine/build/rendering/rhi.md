@@ -1384,14 +1384,150 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | RHI-22 | todo |
+| P4 | S | RHI-22 | doing |
 
-**Scope.** `CommandEncoder::read_buffer(buffer, offset, size)` and
-`CommandEncoder::read_timestamps(pool, first, count)` record the copy at that point in the
-encoder's stream into a pinned slice of the readback ring (RHI-22's in-stream path), returning a
-`Readback` or `TimestampReadback` that lands after the frame ends, so per-frame reads add no
-submits. The renderer graph's per-frame `read_timestamps_async` moves to it. Tests: an in-stream
-read sees the work recorded before it and not after; a frame's GPU timings add no submit.
+**Goal.** A read recorded in a command list costs no submit of its own. Today every
+`Device::read_buffer_async` and `read_timestamps_async` submits to carry its copy, and the
+renderer makes two such submits a frame while it times passes or frames. Afterwards
+`CommandEncoder::read_buffer` and `CommandEncoder::read_timestamps` record the copy at that point
+in the encoder's stream into an in-stream slice of the readback ring (RHI-22), and return a
+`Readback` or `TimestampReadback` that lands once the list's submit has finished. The renderer
+graph's pass timer and the renderer's frame stamps read this way, so a timed frame is one submit.
+
+**Read first.** Module spec: What to build item 11; Upload staging ring (the readback ring's
+rules 1 to 7, rule 3 on in-stream slices); Command recording and threading; invariant 6
+(recording allocates nothing). RHI-22's Steps 3 and 8 and its **Built** paragraph (the in-stream
+slice and `Timeline::submit_marked_reading`), RHI-32's (`EncoderScratch`, the scratch handed back
+by the submit, `mapped_writes`), RHI-25's (`CommandList::into_wgpu` settles at the next submit),
+RHI-27's (the in-place read guards) and RHI-23's (`StagingTelemetry` charges what the readback
+ring keeps alive: nothing to change). Code: `euc_rhi/src/readback.rs` (`ReadbackCore::alloc`,
+`begin_submit`, `end_submit`, `end_frame`, `ReadbackRing::alloc`, `alloc_in_stream`),
+`src/queue.rs` (`submit_marked_reading`, `Queue::submit`, `return_scratch`), `src/command.rs`
+(`EncoderScratch`, `check_buffer_range`, `resolve_timestamps`, `finish`, `into_wgpu`),
+`src/device.rs` (`Readback`, `TimestampReadback`, `ring_readback`, `read_timestamps_async`),
+`src/pass_timer.rs`; `euc_renderer/src/graph.rs` (`PassTimer`) and `src/renderer.rs`
+(`frame_stamp`, the reads after the frame's submit); `euc_renderer/tests/deferred.rs` (the timing
+tests) and `tests/bench_frame_steady_state.rs` (`RECORD_LIMIT` 33).
+
+**Change.**
+- `euc_rhi/src/readback.rs`: each chunk counts its in-stream copies not yet submitted. An
+  in-stream chunk is mapped by the submit that leaves it closed with none unsubmitted, at that
+  submit's serial, not held to `end_frame`; `end_frame` maps one whose last copy was dropped
+  unsubmitted. `PendingRead`, the encoder's handle on a copy until its list is submitted.
+- `src/command.rs`: `CommandEncoder::read_buffer` and `read_timestamps`; `EncoderScratch` keeps
+  the list's pending reads; `into_wgpu` hands them to the timeline.
+- `src/queue.rs`: `submit_marked_reading` settles the submitted lists' reads, the pass timer's
+  slice and any handed reads with the submit's serial, inside the submit lock and before the
+  ring's `after_submit`.
+- `src/device.rs`: a `Readback` from an encoder learns its serial at the submit; a read whose
+  list was dropped or refused gives an error.
+- `euc_renderer`: `PassTimer::resolve` also starts the read in the same encoder, and the frame's
+  end stamp list reads its two slots in-stream. Their `start_read`, `read` and
+  `PendingPassTimings` are unchanged for callers.
+
+**API.**
+
+```rust
+impl CommandEncoder {
+    /// Copies `size` bytes of `buffer` from `offset` to the CPU at this point in the stream: the
+    /// read sees every command recorded before it in this encoder (and earlier submits) and
+    /// none after. No submit of its own; the bytes land once the list's submit has finished.
+    /// `offset` and `size` 4-byte aligned, the range inside a `COPY_SRC` buffer, no pass open;
+    /// misuse is logged as `EncoderState` and returned as `RhiError::Validation`.
+    pub fn read_buffer(&mut self, buffer: Buffer, offset: u64, size: u64)
+        -> Result<Readback, RhiError>;
+    /// The same for `count` resolved slots from `first` (resolve them earlier in the stream).
+    pub fn read_timestamps(&mut self, pool: TimestampPool, first: u32, count: u32)
+        -> Result<TimestampReadback, RhiError>;
+}
+// `Readback::serial()` of such a read is 0 until its list is submitted. A read whose list is
+// dropped, refused by `Queue::submit` or never submitted gives
+// `Err(RhiError::Readback(..))` from `try_take`, `wait` and `poll`, without waiting.
+```
+
+`euc_renderer::PassTimer::resolve` takes `&mut self` (it keeps the read it starts).
+
+**Steps.**
+1. `ReadbackCore`: a chunk's `unsubmitted` count rises with each in-stream `alloc` and falls when
+   that copy's list is submitted or dropped (`settle(chunk, generation)`; a stale generation is
+   ignored). `end_submit(serial)` maps the pinned chunks it closed, and the pinned chunks closed
+   earlier, whose count is 0, at `serial`; the rest wait in `pinned`. `end_frame` maps the pinned
+   chunks whose count is 0 (their last copy was dropped) at the newest serial. So no chunk is
+   mapped while a copy into it is unsubmitted, and a chunk is mapped at the first submit that
+   allows it.
+2. `ReadbackRing::alloc` with an encoder places the slice and records the copy under the ring
+   lock, as now; the count rises in the same lock, so a submit on another thread either sees the
+   count or closed the chunk first (then the slice goes to a new chunk).
+3. `CommandEncoder::read_buffer`: no open pass, a live handle, `check_buffer_range` with
+   `COPY_SRC` (a `MemoryLocation::Readback` buffer has no `COPY_SRC` and is refused; read it with
+   `Device::read_buffer_async`), then a ring slice whose copy goes into `self.raw`. The list's
+   `EncoderScratch` keeps a `PendingRead` (chunk, generation, the read's serial cell, the ring).
+   `read_timestamps` checks the range as `Device::read_timestamps_async` does and reads the
+   pool's resolve buffer.
+4. `Queue::submit` passes its lists' pending reads to `submit_marked_reading`, which, after
+   `queue.submit` and before the ring's `after_submit`, stores the serial in each read's cell and
+   settles its count; the pass timer's in-stream slice is settled the same way. A list refused
+   by `Queue::submit`, a whole submit refused, a lost device, and an encoder or list dropped
+   unsubmitted drop their `PendingRead`s, which settle the count and mark the read abandoned.
+   `into_wgpu` hands them to the timeline; its next submit settles them ("Submit it next", as
+   RHI-25).
+5. `Readback` keeps its serial as a known value (device-path, pass timer, in place) or as the
+   cell. `try_take` and `poll` give `Err(RhiError::Readback(..))` at once for an abandoned
+   read; `wait` refuses an unsubmitted one with `RhiError::Validation` instead of timing out.
+6. Renderer: `PassTimer::resolve` resolves and calls `encoder.read_timestamps(pool, 0, next)`,
+   keeping the read; `start_read` hands it on (the device-path read stays the fallback when
+   `resolve` was not called), and `read` waits on it. `frame_stamp(pool, 1)` resolves and reads
+   in its own list, and the read is queued after the frame's submit.
+7. Spec and docs: the readback ring's rule 3, Implementation status, Still to do, this Built
+   paragraph, `progress.md`.
+
+**Tests.**
+- `src/readback.rs` (CPU model): `in_stream_chunks_map_once_every_copy_is_submitted` (two
+  copies in one chunk, a submit between them that carries neither, then each list's submit: the
+  chunk maps at the second list's serial and not before); `a_dropped_in_stream_copy_frees_its_chunk`
+  (settled by drop: mapped at the next frame end, retired after); the invariant test gains
+  in-stream copies submitted late or dropped, and checks no chunk is mapped with an unsubmitted
+  copy. `pinned_readback_chunks_wait_for_the_frame_end` is replaced (its rule changed: Step 1).
+- `tests/cts/readback.rs`:
+  - `an_in_stream_read_sees_work_recorded_before_it_and_not_after`: in one encoder, copy A into
+    the buffer, read it, copy B over it, read again: the reads give A and B.
+  - `an_in_stream_read_adds_no_submit`: `submitted_serial` rises by one for a list with three
+    reads; each read's `serial()` is 0 before and the list's serial after.
+  - `a_read_in_a_dropped_or_refused_list_fails_without_waiting`: an encoder dropped, a list
+    dropped after `finish`, and a list `Queue::submit` refuses: `try_take` gives
+    `Some(Err(RhiError::Readback(_)))`, `wait` returns without timing out, and
+    `readback_stats().in_flight_bytes` returns to 0 after `end_frame`, `wait_idle` and
+    `collect_garbage`.
+  - `in_stream_reads_reuse_chunks`: 1,000 frames of two lists each with two reads, submitted in
+    reverse order of recording; bytes match; `grows` flat after frame 10.
+  - `in_stream_reads_validate`: an open pass, a misaligned or overflowing range, a buffer without
+    `COPY_SRC`, a destroyed buffer, a timestamp range outside the pool: each an
+    `RhiError::Validation`, and the list still submits.
+- `tests/cts/timestamps.rs`: `in_stream_timestamps_land` (where the adapter has timestamps in
+  encoders): write two slots, resolve, read in the same encoder, submit once; the times are
+  ordered.
+- `euc_renderer/tests/deferred.rs`: `a_timed_frame_is_one_submit` (pass and frame timing on:
+  `submitted_serial` rises by the same amount a frame as with timing off, and timings still land).
+- Unchanged and passing: every other test in those files, `tests/record_alloc.rs`, and
+  `bench_frame_steady_state` at `RECORD_LIMIT` 33.
+
+**Settings.** None.
+
+**Done when.** From `engine/`: `cargo test -p euc_rhi`, `cargo test -p euc_renderer`,
+`cargo run -p xtask -- ci`. Module spec: Implementation status gains the in-stream reads; Still
+to do drops RHI-26; the readback ring's rule 3 says when an in-stream chunk maps. `progress.md`'s
+RHI row; status `review`.
+
+**Review.**
+- Protected area (`engine/crates/*/euc_rhi*/**`): the architect signs off before merge. No chunk
+  is mapped while a copy into it is recorded and unsubmitted, whatever order lists are submitted
+  or dropped in, and across threads; the count is raised and placed under one ring-lock hold.
+- Every path that does not submit a list (drop, refusal, loss, `into_wgpu` without a submit)
+  settles its reads; none leaves a chunk pinned forever.
+- No new blocking call; the ring's lock is not held across `queue.submit`, `map_async` or
+  `unmap`; recording a frame without reads allocates nothing new (RHI-32's test and bench).
+- What device-path reads see, their serials and the existing tests are unchanged, except the one
+  replaced model test.
 
 **Spec.** What to build item 11; Upload staging ring (in-stream slices).
 
