@@ -25,6 +25,9 @@
 
 #![forbid(unsafe_code)]
 
+mod asset;
+#[cfg(test)]
+mod asset_tests;
 mod collision;
 mod convex;
 mod explore;
@@ -39,6 +42,7 @@ mod stream;
 #[cfg(test)]
 mod stream_tests;
 
+pub use asset::{TileMapAsset, ValueLayer, MAP_ASSET_VERSION};
 pub use collision::{
     Blocker, BlockerId, CellClass, CellClasses, CellGrid, CollisionWorld, Moved, RayHit,
 };
@@ -54,6 +58,8 @@ pub use polygon::{convex_pieces, MAX_POLYGON_POINTS};
 pub use query::{overlap_arc, overlap_circle, Body, BodyHit, Sector};
 pub use stream::{StreamChanges, StreamedGrid, MAX_STREAM_SPAN};
 
+use std::collections::BTreeMap;
+
 use euc_reflect::settings::SettingValue;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -66,6 +72,19 @@ pub type TileId = u16;
 
 /// The tile format this build reads.
 pub const TILESET_VERSION: u16 = 1;
+
+/// A cell holding this draws nothing (an empty cell of an imported map). A tile set holds at
+/// most `EMPTY_TILE` tiles, so it is never a real tile.
+pub const EMPTY_TILE: TileId = TileId::MAX;
+
+/// A tile drawn mirrored left to right.
+pub const FLIP_X: u8 = 1;
+/// A tile drawn mirrored top to bottom.
+pub const FLIP_Y: u8 = 2;
+/// A tile drawn mirrored across its top-left to bottom-right diagonal (x and y swapped),
+/// applied before [`FLIP_X`] and [`FLIP_Y`], as Tiled does: with them it gives the quarter
+/// turns.
+pub const FLIP_DIAGONAL: u8 = 4;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum TilemapError {
@@ -85,6 +104,8 @@ pub enum TilemapError {
     Stream(String),
     #[error("objects: {0}")]
     Object(String),
+    #[error("map: {0}")]
+    Map(String),
 }
 
 /// A rectangle in pixels.
@@ -103,8 +124,9 @@ impl PixelRect {
 }
 
 /// One tile a view sees: its column and row in the layer (or pattern), the tile shown there
-/// (animation already applied), and the pixel position of its top-left corner relative to the
-/// view's top-left corner.
+/// (animation already applied), the pixel position of its top-left corner relative to the
+/// view's top-left corner, the index of the tile set it comes from (0 unless drawn by
+/// [`TileMap::visible_sets`]) and its flips ([`FLIP_X`], [`FLIP_Y`], [`FLIP_DIAGONAL`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TileDraw {
     pub col: i32,
@@ -112,6 +134,8 @@ pub struct TileDraw {
     pub tile: TileId,
     pub x: i32,
     pub y: i32,
+    pub set: u16,
+    pub flip: u8,
 }
 
 /// A tile shown as a cycle of frames: every `ticks_per_frame` ticks the next tile of `frames`
@@ -138,6 +162,12 @@ pub struct TileSet {
     pub columns: u32,
     /// Tiles in the image.
     pub count: u32,
+    /// Pixels around the tiles at the image's edges.
+    #[serde(default)]
+    pub margin: u32,
+    /// Pixels between neighbouring tiles.
+    #[serde(default)]
+    pub spacing: u32,
     /// Flags per tile, as the game defines them. A tile past the end has none.
     #[serde(default)]
     pub flags: Vec<u32>,
@@ -168,6 +198,8 @@ impl TileSet {
             tile_height,
             columns,
             count,
+            margin: 0,
+            spacing: 0,
             flags: Vec::new(),
             animations: Vec::new(),
         }
@@ -186,9 +218,9 @@ impl TileSet {
         if self.tile_width == 0 || self.tile_height == 0 || self.columns == 0 {
             return Err(err("tile size and columns must be above 0".into()));
         }
-        if self.count > u32::from(TileId::MAX) + 1 {
+        if self.count > u32::from(EMPTY_TILE) {
             return Err(err(format!(
-                "{} tiles is more than a TileId holds",
+                "{} tiles is more than a TileId holds (the last id is the empty tile)",
                 self.count
             )));
         }
@@ -244,8 +276,8 @@ impl TileSet {
         let t = u32::from(tile);
         (t < self.count).then(|| {
             [
-                (t % self.columns) * self.tile_width,
-                (t / self.columns) * self.tile_height,
+                self.margin + (t % self.columns) * (self.tile_width + self.spacing),
+                self.margin + (t / self.columns) * (self.tile_height + self.spacing),
                 self.tile_width,
                 self.tile_height,
             ]
@@ -325,12 +357,16 @@ impl Metatiles {
     }
 }
 
-/// A rectangle of tiles, row by row.
+/// A rectangle of tiles, row by row. A cell holding [`EMPTY_TILE`] draws nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TileLayer {
     pub width: u32,
     pub height: u32,
     pub tiles: Vec<TileId>,
+    /// Empty when no tile is flipped, or one byte of [`FLIP_X`], [`FLIP_Y`] and
+    /// [`FLIP_DIAGONAL`] per tile.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flips: Vec<u8>,
 }
 
 impl TileLayer {
@@ -340,6 +376,7 @@ impl TileLayer {
             width,
             height,
             tiles: vec![fill; (width * height) as usize],
+            flips: Vec::new(),
         }
     }
 
@@ -355,7 +392,35 @@ impl TileLayer {
             width,
             height,
             tiles,
+            flips: Vec::new(),
         })
+    }
+
+    /// Checks the tiles and flips fill the rectangle.
+    pub fn validate(&self) -> Result<(), TilemapError> {
+        let cells = u64::from(self.width) * u64::from(self.height);
+        if self.tiles.len() as u64 != cells {
+            return Err(TilemapError::Layer(format!(
+                "{}x{} needs {cells} tiles, got {}",
+                self.width,
+                self.height,
+                self.tiles.len()
+            )));
+        }
+        if !self.flips.is_empty() && self.flips.len() as u64 != cells {
+            return Err(TilemapError::Layer(format!(
+                "{}x{} needs no flips or {cells}, got {}",
+                self.width,
+                self.height,
+                self.flips.len()
+            )));
+        }
+        if let Some(bad) = self.flips.iter().find(|&&f| f > 7) {
+            return Err(TilemapError::Layer(format!(
+                "flip value {bad} is not 0 to 7"
+            )));
+        }
+        Ok(())
     }
 
     /// Expands a grid of `blocks_wide` by `blocks_high` metatile ids into tiles.
@@ -412,6 +477,33 @@ impl TileLayer {
         true
     }
 
+    /// The flips of the tile at `col`, `row`; 0 outside the layer or when none is flipped.
+    pub fn flip(&self, col: i32, row: i32) -> u8 {
+        if col < 0 || row < 0 || col as u32 >= self.width || row as u32 >= self.height {
+            return 0;
+        }
+        self.flips
+            .get((row as u32 * self.width + col as u32) as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Sets the flips of the tile at `col`, `row` (only the low three bits count). Returns
+    /// false outside the layer.
+    pub fn set_flip(&mut self, col: i32, row: i32, flip: u8) -> bool {
+        if col < 0 || row < 0 || col as u32 >= self.width || row as u32 >= self.height {
+            return false;
+        }
+        if self.flips.len() != self.tiles.len() {
+            if flip & 7 == 0 {
+                return true;
+            }
+            self.flips = vec![0; self.tiles.len()];
+        }
+        self.flips[(row as u32 * self.width + col as u32) as usize] = flip & 7;
+        true
+    }
+
     /// The tiles of this layer that `view` sees, when the layer's top-left corner is at
     /// `origin` in the same pixel space, with `set`'s tile size and animations at `tick`.
     pub fn visible(
@@ -428,13 +520,15 @@ impl TileLayer {
         let mut out = Vec::new();
         for row in r0..r1 {
             for col in c0..c1 {
-                if let Some(tile) = self.get(col, row) {
+                if let Some(tile) = self.get(col, row).filter(|&t| t != EMPTY_TILE) {
                     out.push(TileDraw {
                         col,
                         row,
                         tile: set.frame(tile, tick),
                         x: origin.0 + col * tw - view.x,
                         y: origin.1 + row * th - view.y,
+                        set: 0,
+                        flip: self.flip(col, row),
                     });
                 }
             }
@@ -454,6 +548,31 @@ pub struct MapLayer {
     /// How far this layer moves with the view, per axis: 1 moves with it, 0.5 half as far.
     #[serde(default = "no_parallax")]
     pub parallax: (f32, f32),
+    /// The tile set this layer draws with, as an index into the map's sets
+    /// ([`TileMap::visible_sets`]).
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub tileset: u16,
+    /// Where the layer's top-left corner is, in pixels from the ground layer's.
+    #[serde(default, skip_serializing_if = "is_origin")]
+    pub offset: (i32, i32),
+    /// A hidden layer draws nothing; its tiles are still data.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+    /// The layer's properties, as the game names them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, PropertyValue>,
+}
+
+fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
+}
+
+pub(crate) fn is_origin(v: &(i32, i32)) -> bool {
+    *v == (0, 0)
+}
+
+pub(crate) fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 fn no_parallax() -> (f32, f32) {
@@ -468,6 +587,10 @@ impl MapLayer {
             tiles,
             order,
             parallax: no_parallax(),
+            tileset: 0,
+            offset: (0, 0),
+            hidden: false,
+            properties: BTreeMap::new(),
         }
     }
 }
@@ -608,11 +731,12 @@ impl TileMap {
         }
     }
 
-    /// The tiles one pass draws, layer by layer in draw order. Layers with order below 0 and
-    /// tiles without `above_flag` go [`DrawPass::Below`]; layers with order above 0, and tiles
-    /// with `above_flag` on any layer, go [`DrawPass::Above`]. The flag is the game's, tested on
-    /// the tile the layer holds (before animation). `origin` is where the ground layer's top-left
-    /// corner is; each layer's parallax scales it.
+    /// The tiles one pass draws, layer by layer in draw order, every layer with `set`. Layers
+    /// with order below 0 and tiles without `above_flag` go [`DrawPass::Below`]; layers with
+    /// order above 0, and tiles with `above_flag` on any layer, go [`DrawPass::Above`]. The flag
+    /// is the game's, tested on the tile the layer holds (before animation). `origin` is where
+    /// the ground layer's top-left corner is; each layer's parallax scales it and its offset
+    /// moves it. Hidden layers draw nothing.
     pub fn visible(
         &self,
         set: &TileSet,
@@ -622,11 +746,55 @@ impl TileMap {
         pass: DrawPass,
         above_flag: Option<u32>,
     ) -> Vec<TileDraw> {
+        self.draw_layers(|_| Some((0, set)), view, origin, tick, pass, above_flag)
+    }
+
+    /// As [`visible`](Self::visible), each layer drawn with `sets[layer.tileset]`, and each
+    /// draw's `set` that index. A layer whose set is missing draws nothing.
+    pub fn visible_sets(
+        &self,
+        sets: &[TileSet],
+        view: PixelRect,
+        origin: (i32, i32),
+        tick: u64,
+        pass: DrawPass,
+        above_flag: Option<u32>,
+    ) -> Vec<TileDraw> {
+        self.draw_layers(
+            |layer| {
+                sets.get(usize::from(layer.tileset))
+                    .map(|set| (layer.tileset, set))
+            },
+            view,
+            origin,
+            tick,
+            pass,
+            above_flag,
+        )
+    }
+
+    fn draw_layers<'s>(
+        &self,
+        set_of: impl Fn(&MapLayer) -> Option<(u16, &'s TileSet)>,
+        view: PixelRect,
+        origin: (i32, i32),
+        tick: u64,
+        pass: DrawPass,
+        above_flag: Option<u32>,
+    ) -> Vec<TileDraw> {
         let tick = if self.animate { tick } else { 0 };
         let mut out = Vec::new();
-        for layer in &self.layers {
-            let at = parallax_origin(origin, view, layer.parallax);
-            for draw in layer.tiles.visible(set, view, at, tick) {
+        for layer in self.layers.iter().filter(|l| !l.hidden) {
+            let Some((index, set)) = set_of(layer) else {
+                continue;
+            };
+            let base = parallax_origin(origin, view, layer.parallax);
+            let at = (
+                base.0.saturating_add(layer.offset.0),
+                base.1.saturating_add(layer.offset.1),
+            );
+            for mut draw in layer.tiles.visible(set, view, at, tick) {
+                draw.set = index;
                 let flagged = above_flag.is_some_and(|flag| {
                     layer
                         .tiles
@@ -692,13 +860,15 @@ impl TilePattern {
         let mut out = Vec::new();
         for row in r0..r1 {
             for col in c0..c1 {
-                if let Some(tile) = self.get(col, row) {
+                if let Some(tile) = self.get(col, row).filter(|&t| t != EMPTY_TILE) {
                     out.push(TileDraw {
                         col,
                         row,
                         tile: set.frame(tile, tick),
                         x: origin.0 + col * tw - view.x,
                         y: origin.1 + row * th - view.y,
+                        set: 0,
+                        flip: 0,
                     });
                 }
             }
@@ -796,14 +966,18 @@ mod tests {
                     row: 0,
                     tile: 0,
                     x: -4,
-                    y: 0
+                    y: 0,
+                    set: 0,
+                    flip: 0,
                 },
                 TileDraw {
                     col: 1,
                     row: 0,
                     tile: 1,
                     x: 4,
-                    y: 0
+                    y: 0,
+                    set: 0,
+                    flip: 0,
                 },
             ]
         );
