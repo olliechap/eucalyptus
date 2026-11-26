@@ -48,6 +48,8 @@
 
 **Still to do.** The hero screen-space subsurface blur (CHAR-09) and skin transmission, occlusion culling of characters, per-LOD meshes (the near mesh, animation-texture crowds and impostors), `CrowdRenderBatch` with animation textures, hair, sparse shared blendshape deltas and wrinkle maps, cloth rendering, the `r.char.*` settings other than `r.char.debug_view`, `r.char.lod_distances_m` and `r.char.hero_cap` (each waits for the LOD, strand or subsurface work it controls), and the `char.*` surface.
 
+**Part materials (CHAR-19, review).** `Characters::spawn_parts` and `set_part_materials` give a character one material per submesh of its mesh (REND-37): the mesh is skinned once and each part draws from the skinned vertices with its own material; the skin, eye, teeth and normal-map profiles apply to the first part.
+
 ## Purpose and scope
 
 Characters are the pixels players judge the engine by: skin, eyes, teeth, hair, cloth and a city

@@ -1202,6 +1202,42 @@ and `None` keeps the game's and player's settings. The `shot …` line prints `r
 A change from the request: it does not try to tell whether the game set `r.post.scale` itself;
 a game that wants its own scale in shots sets `shot_scale` to `None`.
 
+### KERN-30 Spawn a scene file with its materials in one call
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-37, MAT-22 | review |
+
+**Goal.** Filed from a game's engine request. Getting a glTF, OBJ or FBX model on screen took the
+game's own code to import it, upload its meshes and textures, build its materials and spawn each
+node. One call does it, with the scene's own materials or ones the game names.
+
+**Tests.** `euc_client` `tests/scene_spawn.rs`: `one_call_spawns_every_part_with_its_own_material`
+(an OBJ with a `.mtl` of two materials draws red and blue from one call; a second spawn uploads
+no new geometry), `overrides_replace_a_material_by_name_and_the_scene_moves_as_one` (an override
+by material name draws green; `set_transform` turns the whole scene) and
+`a_missing_scene_is_an_error_naming_it`; and the unit test of the node placement.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client).
+
+**Built (review).** With the `world` feature, `Client::spawn_scene(path, &SceneOptions) ->
+Result<SceneInstance, String>` imports the scene through `Content::scene`, uploads each static
+mesh's parts (`upload_parts`), its textures with mips (normal maps as normal maps, alpha-cut base
+colours keeping their coverage, MAT-22) under `{path}/texture{i}`, and its materials as standard
+PBR instances (`pbr_from_ir`, also public, as is `mesh_data_from_ir`), then spawns every mesh
+node at its world transform under `SceneOptions`' position, rotation and scale. `overrides` swap
+a scene material by name; `cast_shadows` sets the shadow flag. The upload happens once per path
+and later spawns reuse it. `SceneInstance` lists its nodes and their instances, moves as one
+(`set_transform`) and `despawn`s. Changes from the request: the call is on the client, which
+owns the renderer and material runtime, rather than on `Content`; skinned meshes are left out and
+listed in `skipped` (they are characters: `Characters::spawn_parts`, CHAR-19), as are textures
+that fail to load.
+
+Still open:
+- Unloading a scene's meshes, textures and materials (they stay until the client closes).
+- Cameras, lights and animation in the scene file.
+- Cooked scenes from a package take the same path; only the folder path is tested.
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists

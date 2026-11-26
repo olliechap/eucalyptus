@@ -1972,6 +1972,7 @@ dependencies = [
  "font8x8",
  "serde",
  "serde_json",
+ "swash",
  "thiserror 2.0.21",
 ]
 

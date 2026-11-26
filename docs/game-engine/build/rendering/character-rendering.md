@@ -589,6 +589,37 @@ Still open:
 - The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
   are not installed here.
 
+### CHAR-19 Characters with several materials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-37 | review |
+
+**Goal.** Filed from a game's engine request. A character drew with one material, so skin,
+clothes and hair could not each have their own. Let a character's mesh draw one part per
+material, skinned once.
+
+**Tests.** `euc_char_render` `tests/characters.rs`
+`a_two_material_character_is_skinned_once_and_draws_both` (a red and a blue part both draw; the
+stats count one character and 24 skinned vertices, not 48), and the existing character tests.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md)
+(Implementation status).
+
+**Built (review).** `Characters::spawn_parts(scene, desc, &[MaterialId])` spawns a character
+whose mesh's submeshes (REND-37) each draw with their own material, and
+`set_part_materials(scene, id, &[MaterialId])` gives an existing one its part materials;
+`part_instances(id)` lists the instances. The first part is the character's own instance; later
+parts are hidden GPU-scene instances that only hold their material and pose. The mesh is skinned
+once, and the prepare step emits one draw per part from the same skinned vertices (a draw names
+its owning character, which the skinning and bounds checks use). Despawn, `set_transform` and
+teleports carry the parts. Changes from the request: `CharacterDesc` is unchanged (parts are a
+separate call), and the skin, eye, teeth and normal-map profiles apply to the first part only.
+
+Still open:
+- Profiles (skin, eye, teeth) per part.
+- ECS characters (`SkinnedCharacter`) with part materials.
+
 ## Module rules for implementers
 
 1. Characters go through the standard material and lighting paths; no private lighting.

@@ -316,8 +316,9 @@ struct MeshEntry {
     source: SkinSource,
     /// Blendshapes every character of the mesh gets (CHAR-04).
     morphs: Option<Arc<MorphTargets>>,
-    first_index: u32,
-    index_count: u32,
+    /// Each part's `(first_index, index_count)` in the pool ([`MeshData::submeshes`]); one
+    /// part, the whole mesh, without submeshes.
+    parts: Vec<(u32, u32)>,
     geometry: euc_renderer::GeometryId,
     /// The mesh's skinning method; `None` follows `geo.skinning_method`.
     method: Option<SkinningMethod>,
@@ -380,6 +381,9 @@ struct State {
     lut: LutJobs,
     /// A mesh was added since the curvature buffer was last written.
     curvature_dirty: bool,
+    /// The hidden scene instances that carry the materials of a character's parts after the
+    /// first ([`Characters::set_part_materials`]), by character.
+    parts: BTreeMap<u32, Vec<InstanceId>>,
 }
 
 /// The handle game code uses to make and pose characters. Changes go straight into the GPU
@@ -427,10 +431,14 @@ impl Characters {
             .ok_or_else(|| RenderError::UnknownHandle("character mesh".into()))?;
         let source = SkinSource::new(scene, handle, mesh)?;
         let mut state = self.lock();
+        let parts = mesh
+            .parts()
+            .into_iter()
+            .map(|p| (range.first_index + p.start, p.end - p.start))
+            .collect();
         state.meshes.push(MeshEntry {
             source,
-            first_index: range.first_index,
-            index_count: range.index_count,
+            parts,
             geometry,
             method: None,
             morphs: None,
@@ -584,6 +592,79 @@ impl Characters {
             scene.despawn(entry.instance);
             state.skinning.remove(entry.instance);
         }
+        for part in state.parts.remove(&id.0).unwrap_or_default() {
+            scene.despawn(part);
+        }
+    }
+
+    /// Gives a character's parts ([`MeshData::submeshes`] of its mesh) their materials, in
+    /// part order: the first is the character's own ([`CharacterDesc::material`]); each later
+    /// part draws with its own, from the same skinned vertices, so the character is still
+    /// posed and skinned once. A part past the list keeps the first part's material. Skin, eye,
+    /// teeth and normal-map profiles apply to the first part only; later parts draw with the
+    /// standard shading model (clothes, hair, gear). Fails for an unknown character or a list
+    /// longer than its mesh's parts.
+    pub fn set_part_materials(
+        &self,
+        scene: &mut GpuScene,
+        id: CharacterId,
+        materials: &[MaterialId],
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let entry = *state
+            .characters
+            .get(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        let count = state.meshes[entry.mesh.0 as usize].parts.len();
+        if materials.len() > count {
+            return Err(CharacterError::Render(RenderError::BadMesh(format!(
+                "{} materials for a mesh of {count} parts",
+                materials.len()
+            ))));
+        }
+        let Some((&first, rest)) = materials.split_first() else {
+            return Ok(());
+        };
+        scene.set_material(entry.instance, first)?;
+        let (position, rotation, scale) = scene
+            .pose(entry.instance)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        let geometry = state.meshes[entry.mesh.0 as usize].geometry;
+        let parts = state.parts.entry(id.0).or_default();
+        for (k, &material) in rest.iter().enumerate() {
+            match parts.get(k) {
+                Some(&part) => scene.set_material(part, material)?,
+                None => parts.push(scene.spawn(InstanceDesc {
+                    position,
+                    rotation,
+                    scale,
+                    geometry,
+                    material,
+                    flags: FLAG_HIDDEN,
+                })?),
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::spawn`], then [`Self::set_part_materials`].
+    pub fn spawn_parts(
+        &self,
+        scene: &mut GpuScene,
+        desc: CharacterDesc,
+        materials: &[MaterialId],
+    ) -> Result<CharacterId, CharacterError> {
+        let id = self.spawn(scene, desc)?;
+        if let Err(e) = self.set_part_materials(scene, id, materials) {
+            self.despawn(scene, id);
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    /// The scene instances of a character's later parts, after [`Self::instance`]'s.
+    pub fn part_instances(&self, id: CharacterId) -> Vec<InstanceId> {
+        self.lock().parts.get(&id.0).cloned().unwrap_or_default()
     }
 
     /// Sets the joint matrices: model space, already multiplied by the inverse bind matrices,
@@ -628,6 +709,9 @@ impl Characters {
             .instance(id)
             .ok_or(CharacterError::UnknownCharacter(id))?;
         scene.set_transform(instance, position, rotation, scale)?;
+        for part in self.part_instances(id) {
+            scene.set_transform(part, position, rotation, scale)?;
+        }
         Ok(())
     }
 
@@ -646,6 +730,9 @@ impl Characters {
             .instance(id)
             .ok_or(CharacterError::UnknownCharacter(id))?;
         scene.teleport(instance, position, rotation, scale)?;
+        for part in self.part_instances(id) {
+            scene.teleport(part, position, rotation, scale)?;
+        }
         Ok(())
     }
 
@@ -983,7 +1070,8 @@ struct Draw {
     index_count: u32,
     base_vertex: i32,
     cast_shadow: bool,
-    instance: InstanceId,
+    /// The character's own instance, which skinning and bounds know it by.
+    owner: InstanceId,
     /// Its normal map's texture, when it has one at a strength above 0.
     normal_map: Option<Texture>,
 }
@@ -1508,6 +1596,8 @@ impl RenderFeature for CharacterFeature {
             if let Some(entry) = state.characters.remove(&id) {
                 skinning.remove(entry.instance);
             }
+            // Its part instances stay hidden in the scene until it is cleared.
+            state.parts.remove(&id);
         }
         state.drawn.clear();
         let unseen = classify(&mut state, &skinning, scene, ctx.views);
@@ -1524,7 +1614,8 @@ impl RenderFeature for CharacterFeature {
         }
         let profile_debug = self.debug_view == CharacterDebugView::Profile;
         let mut any_skin = false;
-        for entry in state.characters.values() {
+        let mut drawn_characters = 0u32;
+        for (id, entry) in &state.characters {
             if !entry.seen {
                 continue;
             }
@@ -1550,29 +1641,52 @@ impl RenderFeature for CharacterFeature {
             };
             let word = word | if profile_debug { PROFILE_DEBUG_BIT } else { 0 };
             let delta = offsets[entry.mesh.0 as usize] as i32 - first as i32;
-            visible.extend(slot.to_le_bytes());
-            visible.extend(entry.fade.to_bits().to_le_bytes());
-            visible.extend(word.to_le_bytes());
-            visible.extend(delta.to_le_bytes());
-            visible.extend(eye[0].to_le_bytes());
-            visible.extend(eye[1].to_le_bytes());
             let normal_map = entry.normal_map.filter(|m| m.strength > 0.0);
-            let words = normal_map.map_or([0; 2], |m| m.draw_words());
-            visible.extend(words[0].to_le_bytes());
-            visible.extend(words[1].to_le_bytes());
-            self.draws.push(Draw {
-                first_index: mesh.first_index,
-                index_count: mesh.index_count,
-                base_vertex: first as i32,
-                cast_shadow: entry.cast_shadow,
-                instance: entry.instance,
-                normal_map: normal_map.map(|m| m.texture),
-            });
+            let extra = state.parts.get(id).map_or(&[][..], Vec::as_slice);
+            // One draw per part, all from the one skinned copy: the first part with the
+            // character's instance and profiles, later ones with their part instance's
+            // material and the standard model (a part without one, the first's material).
+            for (k, &(first_index, index_count)) in mesh.parts.iter().enumerate() {
+                let part = if k == 0 {
+                    None
+                } else {
+                    extra.get(k - 1).copied()
+                };
+                let found = part.and_then(|p| scene.slot(p));
+                let first_part = found.is_none();
+                let slot = found.unwrap_or(slot);
+                let (word, eye, words) = if first_part {
+                    (word, eye, normal_map.map_or([0; 2], |m| m.draw_words()))
+                } else {
+                    (0, [0; 2], [0; 2])
+                };
+                visible.extend(slot.to_le_bytes());
+                visible.extend(entry.fade.to_bits().to_le_bytes());
+                visible.extend(word.to_le_bytes());
+                visible.extend(delta.to_le_bytes());
+                visible.extend(eye[0].to_le_bytes());
+                visible.extend(eye[1].to_le_bytes());
+                visible.extend(words[0].to_le_bytes());
+                visible.extend(words[1].to_le_bytes());
+                self.draws.push(Draw {
+                    first_index,
+                    index_count,
+                    base_vertex: first as i32,
+                    cast_shadow: entry.cast_shadow,
+                    owner: entry.instance,
+                    normal_map: if first_part {
+                        normal_map.map(|m| m.texture)
+                    } else {
+                        None
+                    },
+                });
+            }
+            drawn_characters += 1;
             vertices += mesh.source.vertex_count;
         }
         self.total_vertices = vertices;
         state.stats = CharacterStats {
-            characters: self.draws.len() as u32,
+            characters: drawn_characters,
             skinned_vertices: vertices,
             unseen,
             lods,
@@ -1660,10 +1774,10 @@ impl RenderFeature for CharacterFeature {
             .iter()
             .enumerate()
             .filter(|(_, d)| !shadow || d.cast_shadow)
-            .filter(|(_, d)| skinning.skinned(d.instance))
+            .filter(|(_, d)| skinning.skinned(d.owner))
             .filter(|(_, d)| {
                 skinning
-                    .bounds(ctx.scene, d.instance)
+                    .bounds(ctx.scene, d.owner)
                     .is_none_or(|s| sphere_in_frustum(&planes, s))
             })
             .map(|(k, d)| (k as u32, *d))
@@ -1814,12 +1928,15 @@ impl RenderFeature for CharacterFeature {
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
-        let drawn: u32 = self.shared.lock().drawn.values().sum();
+        let (drawn, stats) = {
+            let state = self.shared.lock();
+            (state.drawn.values().sum::<u32>(), state.stats)
+        };
         vec![
-            ("characters", self.draws.len() as u64),
+            ("characters", stats.characters as u64),
             ("skinned_vertices", self.total_vertices as u64),
             ("drawn", drawn as u64),
-            ("unseen", self.shared.lock().stats.unseen as u64),
+            ("unseen", stats.unseen as u64),
         ]
     }
 }

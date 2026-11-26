@@ -2943,6 +2943,72 @@ Still open:
 - A cook-time option for the bake in the asset pipeline.
 - Person check: a run on real GPU hardware.
 
+### REND-36 TrueType text on the pixel canvas
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | review |
+
+**Goal.** Filed from a game's engine request. The canvas drew text only in the 8x8 bitmap font,
+so a game's titles, dialogue and HUD could not use its own typeface. Draw TrueType and OpenType
+text on the canvas at any size, with an outline, a shadow and a box behind it, in the same
+frame and batches as the canvas's sprites.
+
+**Tests.** `euc_renderer` `canvas::ttf` unit tests `text_is_shaped_packed_and_measured` and
+`outlines_and_shadows_scale_with_the_size_and_boxes_cover_the_text`, and `tests/canvas.rs`
+`truetype_text_draws_with_an_outline` (golden `tests/goldens/canvas_ttf_text.png`: "Hello" at 24
+and 48 px in `content/fonts/Ubuntu-Light.ttf`, outlined, over a box).
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (Pixel canvas, Implementation
+status).
+
+**Built (review).** `Canvas2d::add_font(bytes) -> Result<CanvasFont, String>` loads a TTF or
+OTF through `swash` (MIT OR Apache-2.0). `CanvasFont` is cheap to clone and shareable;
+`metrics(size)` gives ascent, descent and line height, `measure(text, size)` the drawn size, and
+`CanvasFrame::text(&font, text, top_left, size_px, &TextStyle)` draws it with the bitmap font's
+`TextStyle`: its tint, its effect (outline or shadow) and its background box; `\n` starts a
+line. Glyphs are shaped, rasterised once per font, glyph and size
+(sizes clamp to 4..256 px, keyed in 1/64 px) into 1024x1024 atlas pages with a shelf packer, and
+drawn as white-with-coverage quads tinted per vertex, so text batches with sprites; the outline
+and shadow reach `max(1, round(size / 16))` px. Changes from the request: wrapping to a
+width and right-to-left text are the game's, and the 8x8 bitmap font is unchanged.
+
+Still open:
+- Atlas pages are never evicted; a game drawing many sizes of many fonts grows them.
+- Wrapping to a width, and bidirectional text.
+- Person check: the golden's look on a real GPU.
+
+### REND-37 Meshes with several materials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | review |
+
+**Goal.** Filed from a game's engine request. A mesh drew with one material, so a model with a
+painted body and glass windows had to be split by hand. Let one mesh carry its material ranges
+and spawn with a material per range.
+
+**Tests.** `euc_renderer` `mesh::tests::submeshes_split_into_parts_with_their_own_vertices`
+(ranges validated: non-empty, whole triangles, in range; each part keeps only its own
+vertices) and the `euc_client` `tests/scene_spawn.rs` tests (KERN-30), which draw one mesh's
+two parts in two colours.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (GPU scene, Implementation status).
+
+**Built (review).** `MeshData::submeshes: Vec<Range<u32>>` (index ranges; empty is one part),
+`MeshData::parts()` and `split_parts()`, `MeshPool::upload_parts(device, &mesh) -> Vec<GeometryId>`
+(one geometry per part, its vertices compacted), and
+`GpuScene::spawn_parts(InstanceDesc, &[(GeometryId, MaterialId)]) -> Vec<InstanceId>`, which
+spawns one instance per part at the same pose and despawns what it spawned on an error.
+`GpuScene::pose(id)` reads an instance's pose. A change from the request: `InstanceDesc` keeps one
+geometry and one material (it stays `Copy` and every existing caller is unchanged), so a model is
+one instance per part rather than one instance with a material list; each part culls and sorts
+on its own.
+
+Still open:
+- Parts share vertices only by copy: a vertex on a material seam is uploaded once per part.
+- One instance per part costs a GPU-scene slot each; a model with many materials uses many.
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.

@@ -292,6 +292,10 @@ pub struct Client {
     warmup: Option<euc_package::prewarm::LaunchWarmup>,
     #[cfg(feature = "world")]
     warmup_bar: Option<euc_package::prewarm::WarmupBar>,
+    /// Scenes [`Client::spawn_scene`] has loaded, by path (KERN-30).
+    #[cfg(feature = "world")]
+    pub(crate) scenes:
+        std::collections::HashMap<String, std::sync::Arc<crate::scene_spawn::LoadedScene>>,
     overlay: Overlay,
     /// Called at the end of each [`Client::apply_settings`] (GAME-52).
     settings_listeners: Vec<SettingsListener>,
@@ -546,6 +550,8 @@ impl Client {
             warmup: None,
             #[cfg(feature = "world")]
             warmup_bar: None,
+            #[cfg(feature = "world")]
+            scenes: std::collections::HashMap::new(),
             frame_dt: None,
             overlay: Overlay::new(&desc.overlay),
             settings_listeners: Vec::new(),

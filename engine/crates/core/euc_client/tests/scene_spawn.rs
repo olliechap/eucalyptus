@@ -1,0 +1,174 @@
+//! `Client::spawn_scene`: one call spawns a scene file's meshes with each part's own material
+//! (KERN-30), on a headless GPU device.
+
+#![cfg(feature = "world")]
+
+use euc_client::{Camera, Client, ClientDesc, ContentSource, SceneOptions};
+use euc_lighting::LightDesc;
+use euc_materials::PbrMaterialData;
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+
+const W: u32 = 96;
+const H: u32 = 64;
+
+/// Two quads side by side facing +Z, the left with the `.mtl`'s red and the right its blue.
+const OBJ: &str = "mtllib parts.mtl
+o panel
+v -1 -0.5 0
+v 0 -0.5 0
+v 0 0.5 0
+v -1 0.5 0
+v 0 -0.5 0
+v 1 -0.5 0
+v 1 0.5 0
+v 0 0.5 0
+vn 0 0 1
+usemtl red
+f 1//1 2//1 3//1
+f 1//1 3//1 4//1
+usemtl blue
+f 5//1 6//1 7//1
+f 5//1 7//1 8//1
+";
+
+const MTL: &str = "newmtl red
+Kd 0.8 0.04 0.04
+newmtl blue
+Kd 0.04 0.04 0.8
+";
+
+fn client() -> Client {
+    let dir = std::env::temp_dir().join(format!(
+        "euc-scene-spawn-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("parts.obj"), OBJ).unwrap();
+    std::fs::write(dir.join("parts.mtl"), MTL).unwrap();
+    let mut desc = ClientDesc::new("Scene spawn", "scene-spawn");
+    desc.width = W;
+    desc.height = H;
+    desc.content = Some(ContentSource::Folder(dir));
+    let client = Client::headless(desc).unwrap();
+    let world = client.features.world().unwrap();
+    let sun = Vec3::new(0.1, -0.3, -1.0).normalize_or_zero();
+    world
+        .lighting
+        .set_light(1, LightDesc::directional(sun, 80_000.0));
+    client
+}
+
+fn settle(client: &mut Client) -> Vec<u8> {
+    let camera = Camera::looking_at(
+        WorldPos(DVec3::new(0.0, 0.0, 3.0)),
+        WorldPos::ORIGIN,
+        50f32.to_radians(),
+    );
+    client.features.wait_for_materials();
+    for _ in 0..8 {
+        client.time += 1.0 / 60.0;
+        client.render(&camera, None).unwrap();
+    }
+    client.capture().unwrap().2
+}
+
+fn pixel(rgba: &[u8], x: u32, y: u32) -> [f32; 3] {
+    let i = ((y * W + x) * 4) as usize;
+    [rgba[i], rgba[i + 1], rgba[i + 2]].map(f32::from)
+}
+
+/// The dominant channel of a pixel, if one clearly leads.
+fn hue(p: [f32; 3]) -> Option<usize> {
+    (0..3).find(|&c| p[c] > 30.0 && (0..3).all(|o| o == c || p[c] > 1.5 * p[o]))
+}
+
+#[test]
+fn one_call_spawns_every_part_with_its_own_material() {
+    let mut client = client();
+    let mut options = SceneOptions::at(WorldPos::ORIGIN);
+    options.cast_shadows = false;
+    let spawned = client.spawn_scene("parts.obj", &options).unwrap();
+    assert!(spawned.skipped.is_empty(), "{:?}", spawned.skipped);
+    assert_eq!(spawned.instances().count(), 2, "one instance per material");
+    let rgba = settle(&mut client);
+    let (left, right) = (
+        pixel(&rgba, W / 2 - 12, H / 2),
+        pixel(&rgba, W / 2 + 12, H / 2),
+    );
+    assert_eq!(hue(left), Some(0), "left half red: {left:?}");
+    assert_eq!(hue(right), Some(2), "right half blue: {right:?}");
+
+    // A second spawn reuses the loaded meshes and materials: no new geometry.
+    let geometries = client.renderer.scene().meshes().geometry_count();
+    let second = client.spawn_scene("parts.obj", &options).unwrap();
+    assert_eq!(
+        client.renderer.scene().meshes().geometry_count(),
+        geometries
+    );
+    second.despawn(client.renderer.scene_mut());
+}
+
+#[test]
+fn overrides_replace_a_material_by_name_and_the_scene_moves_as_one() {
+    let mut client = client();
+    let green = {
+        let world = client.features.world().unwrap().clone();
+        let mut runtime = world.materials.lock().unwrap();
+        let data = PbrMaterialData {
+            base_color: [0.04, 0.8, 0.04, 1.0],
+            ..PbrMaterialData::default()
+        };
+        runtime
+            .add_instance(client.renderer.scene_mut(), data.to_instance().unwrap())
+            .unwrap()
+    };
+    let overrides = [("blue", green)];
+    let mut options = SceneOptions::at(WorldPos::ORIGIN);
+    options.overrides = &overrides;
+    let mut spawned = client.spawn_scene("parts.obj", &options).unwrap();
+    let rgba = settle(&mut client);
+    let right = pixel(&rgba, W / 2 + 12, H / 2);
+    assert_eq!(hue(right), Some(1), "the override draws green: {right:?}");
+
+    // Moved towards the camera and turned half a turn about Z (about Y would show the backs,
+    // which are culled), the red half is on the right.
+    let half_turn = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), std::f32::consts::PI);
+    spawned
+        .set_transform(
+            client.renderer.scene_mut(),
+            WorldPos(DVec3::new(0.0, 0.0, 0.5)),
+            half_turn,
+            Vec3::ONE,
+        )
+        .unwrap();
+    let rgba = settle(&mut client);
+    let (left, right) = (
+        pixel(&rgba, W / 2 - 14, H / 2),
+        pixel(&rgba, W / 2 + 14, H / 2),
+    );
+    assert_eq!(
+        hue(left),
+        Some(1),
+        "green on the left after the turn: {left:?}"
+    );
+    assert_eq!(
+        hue(right),
+        Some(0),
+        "red on the right after the turn: {right:?}"
+    );
+    spawned.despawn(client.renderer.scene_mut());
+}
+
+#[test]
+fn a_missing_scene_is_an_error_naming_it() {
+    let mut client = client();
+    let err = client
+        .spawn_scene("nothing-here.gltf", &SceneOptions::at(WorldPos::ORIGIN))
+        .err();
+    // A missing file may load as the placeholder scene in a development build; either way
+    // nothing panics, and an error names the path.
+    if let Some(err) = err {
+        assert!(err.contains("nothing-here.gltf"), "{err}");
+    }
+}

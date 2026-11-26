@@ -1175,3 +1175,66 @@ fn the_canvas_draws_under_the_ui_whatever_order_they_are_added() {
         }
     }
 }
+
+/// "Hello" in the engine's TrueType UI font at 24 and 48 pixels, white with a dark outline over
+/// a mid blue, against `tests/goldens/canvas_ttf_text.png` (FLIP on a software driver;
+/// `EUC_CANVAS_BLESS=1` rewrites it). The text is smooth: its edges have in-between greys.
+#[test]
+fn truetype_text_draws_with_an_outline() {
+    use euc_renderer::TextStyle;
+    use euc_verify::image::{flip, Image, DEFAULT_PPD};
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let (w, h) = (160u32, 96u32);
+    let (mut r, canvas, view) = canvas_2d(&device, w, h);
+    let bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../content/fonts/Ubuntu-Light.ttf"),
+    )
+    .unwrap();
+    let font = canvas.add_font(bytes).unwrap();
+    let mut frame = CanvasFrame::new(w, h);
+    frame.clear = [0.05, 0.1, 0.3, 1.0];
+    let style = TextStyle::new([1.0; 4]).outlined([0.0, 0.0, 0.0, 1.0]);
+    frame.text(&font, "Hello", [6.0, 4.0], 24.0, &style);
+    frame.text(&font, "Hello", [6.0, 34.0], 48.0, &style);
+    canvas.submit(frame);
+    let image = r
+        .render_and_capture(std::slice::from_ref(&view), ViewId(0))
+        .unwrap()
+        .to_rgba8()
+        .unwrap();
+    // White ink, black outline and in-between edge greys are all present.
+    let (mut white, mut black, mut edge) = (0, 0, 0);
+    for y in 0..h {
+        for x in 0..w {
+            let p = rgb(&image, w, x, y);
+            let neutral = p[0].abs_diff(p[1]) < 8 && p[1].abs_diff(p[2]) < 8;
+            match (neutral, p[0]) {
+                (true, 230..) => white += 1,
+                (true, ..12) => black += 1,
+                (true, 60..200) => edge += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        white > 300 && black > 300 && edge > 40,
+        "{white} {black} {edge}"
+    );
+    if !device.info().is_software() {
+        return;
+    }
+    let image = Image::new(w, h, image).unwrap();
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/canvas_ttf_text.png");
+    if std::env::var_os("EUC_CANVAS_BLESS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image.save_png(&path).unwrap();
+        return;
+    }
+    let golden = Image::load_png(&path).expect("bless with EUC_CANVAS_BLESS=1");
+    let result = flip(&golden, &image, DEFAULT_PPD, &[]).unwrap();
+    assert!(result.mean <= 0.01, "FLIP {result:?}");
+}
