@@ -41,8 +41,26 @@ pub enum Origin {
         source_url: String,
         vendor: Option<String>,
     },
-    /// Output of a procedural graph.
-    Procedural { graph: AssetId, seed: u64 },
+    /// Output of a procedural graph: a bake's file (procedural-generation).
+    Procedural {
+        /// The graph's id, from its content path.
+        graph: AssetId,
+        seed: u64,
+        /// The graph's content hash as the bake keyed it (64 hex digits): its nodes and
+        /// parameters without the editor layout, with every source raster's hash bound in.
+        /// Empty in an entry an older tool wrote.
+        #[serde(default)]
+        graph_hash: String,
+        /// The output pin that wrote the file and its node's type and version:
+        /// `<node>.<pin> <type>@<version>`. Empty for a file no single node wrote (the bake's
+        /// manifest) and in an entry an older tool wrote.
+        #[serde(default)]
+        node: String,
+        /// The cook step and its version that baked the bytes: `euc.procgen.bake@1`. Empty in an
+        /// entry an older tool wrote.
+        #[serde(default)]
+        step: String,
+    },
 }
 
 impl Origin {
@@ -249,6 +267,32 @@ mod tests {
             "CC0-1.0",
         ));
         assert!(provenance.generated_approval_gap(v2).is_none());
+    }
+
+    #[test]
+    fn a_procedural_entry_from_before_the_bake_fields_still_reads() {
+        let graph = AssetId::from_path("world/zone.procgraph.ron");
+        let old = format!("Procedural(graph: \"{graph}\", seed: 7)");
+        let origin: Origin = ron::from_str(&old).expect("an old entry reads");
+        assert_eq!(
+            origin,
+            Origin::Procedural {
+                graph,
+                seed: 7,
+                graph_hash: String::new(),
+                node: String::new(),
+                step: String::new(),
+            }
+        );
+        let new = Origin::Procedural {
+            graph,
+            seed: 7,
+            graph_hash: "ab".repeat(32),
+            node: "3.placements scatter.place@1".into(),
+            step: "euc.procgen.bake@1".into(),
+        };
+        let text = ron::to_string(&new).expect("writes");
+        assert_eq!(ron::from_str::<Origin>(&text).expect("reads"), new);
     }
 
     #[test]
