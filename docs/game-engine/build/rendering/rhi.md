@@ -937,7 +937,7 @@ Provisional on: RHI-06 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | RHI-06 | doing |
+| P4 | S | RHI-06 | review |
 
 **Goal.** A running client shows what the upload staging ring and the readback ring hold, as the
 `euc.rhi.staging.*` and `euc.rhi.readback.*` gauges, every frame; it charges those bytes to
@@ -1005,7 +1005,9 @@ impl Drop for StagingTelemetry; // releases what it charged
    budget is that system's to shed.
 3. When the level rises and is Soft or above, `StagingRing::trim` destroys every free pooled
    chunk; a rise again (Soft to Hard) trims again; a level that stays does not, so a client held
-   at Soft does not destroy and regrow chunks every frame. In-flight and pinned chunks are not
+   at Soft does not destroy and regrow chunks every frame. A refused charge also trims: the ring
+   has outgrown its budget, and the Hard a refusal holds would otherwise never rise again to give
+   back chunks that go idle later. In-flight and pinned chunks are not
    touched: they free through retire as before. The charge is then released down to what is left.
 4. Publish `publish_staging`, `publish_readback` and the three telemetry gauges into the
    client's `Metrics`, every frame.
@@ -1035,8 +1037,73 @@ needs another.
 `check-settings` and `check-plan` pass; `cargo run -p xtask -- ci` passes.
 
 **Review.** The charge never exceeds what was reserved; a refusal leaves the tag unchanged;
-trim runs only on a rise; nothing in the frame allocates per frame beyond the rings' own work;
-the telemetry releases its charge on drop.
+trim runs only on a rise or a refusal; nothing in the frame allocates per frame beyond the rings'
+own work; the telemetry releases its charge on drop.
+
+**Built (review).** `euc_rhi::StagingTelemetry` (`src/staging_memory.rs`) with
+`StagingTelemetryStats` and `STAGING_MEMORY_METRICS`; `euc_memory` is now a normal dependency of
+`euc_rhi` (it was a dev-dependency), a downward edge from L2 to L0, so `layers.ron` is unchanged
+(`check-deps` passes) and `Cargo.lock` does not change. The client owns one, runs it in
+`Client::end_frame` before `end_memory_frame`, and the overlay registers the three gauge sets.
+`euc_memory` is not changed.
+
+Choices:
+- *What is charged.* Pooled plus dedicated bytes of both rings: CPU-visible upload chunks (or the
+  write-through backing's CPU arenas, the same size) and `MAP_READ` readback chunks. Readback is
+  CPU-visible staging too and has no cap of its own, so leaving it out would hide the less
+  bounded of the two. The charge is a diff each frame (reserve growth, release shrink), not a
+  per-chunk ledger, so the RHI's hot paths do not touch the memory system's lock.
+- *A refusal.* The old charge is kept, so the tag never holds more than its hard budget
+  allowed; the uncharged growth is retried next frame. It reads as Hard in the telemetry even
+  when the memory system does not latch it (growth larger than the whole budget).
+- *Which pressure.* The worse of the global scope's and `GpuStaging`'s. Another tag over its own
+  budget is that system's to shed; staging trims only for the process's total or its own tag.
+- *When to trim.* On a rise to Soft or above, and on a refusal; never while a level only holds.
+  A trim in a frame whose charge was refused releases only, never reserves, so one frame counts
+  one refusal (the mutation that re-charged after the trim was caught by the test).
+- *Order in the frame.* After the game's frame (the renderer has ended the device frame) and
+  before the memory frame ends, so `end_frame`'s levels and `on_frame_pressure` subscribers see
+  this frame's charge.
+
+Tests: `tests/staging_memory.rs` (its own binary; both backings on lavapipe; returns early
+without an adapter): `staging_gauges_follow_the_ring`, `pressure_trims_idle_chunks` (a soft
+budget's rise trims every free chunk; a level held at Soft trims nothing; a refused growth keeps
+the old charge with every chunk busy; the next refusal trims what went idle; growth larger than
+the whole budget, which the memory system does not latch, still reads Hard and trims).
+`euc_client` `tests/staging_telemetry.rs`: `staging_gauges_are_published_each_frame` (every
+gauge registered and absent before the first frame, published each of three frames, the
+capacity and charge gauges equal to the device's rings, the tag's reserved bytes equal to the
+charge, zero after the client drops).
+
+Mutations, each run against the tests above:
+
+| Mutation | Fails |
+|---|---|
+| No trim | `pressure_trims_idle_chunks` |
+| Trim only on a rise | `pressure_trims_idle_chunks` |
+| Trim every frame at Soft | `pressure_trims_idle_chunks` |
+| Refused growth charged anyway | `pressure_trims_idle_chunks` |
+| Refusal not read as Hard | `pressure_trims_idle_chunks` |
+| Readback ring not charged | both `staging_memory` tests |
+| Drop keeps the charge | both `staging_memory` tests |
+| Re-charge after a trim reserves | `pressure_trims_idle_chunks` |
+| Client never runs the telemetry | `staging_gauges_are_published_each_frame` |
+
+Provisional on: RHI-06 (review), RHI-22 (review), MEM-13 (review).
+
+Still open:
+- The staging and readback rows of the `rhi.memory_report` agent command (the MCP crate was
+  off-limits to this change; the rows are already in `Device::memory_report`).
+- A trim for the readback ring: it has no public trim, so pressure frees only staging; readback's
+  idle chunks still go after `READBACK_TRIM_FRAMES`.
+- Charging from tools or the studio, which hold devices without a client.
+- An overlay page for the gauges; they are registered and readable, not shown on a page.
+- Person check: `euc_rhi` gains `euc_memory` as a normal dependency (it was a dev-dependency). It
+  is a downward edge and `layers.ron` is unchanged, but the memory spec's interface table names
+  a `StagingLedger` in `euc_memory` with per-fence charges; this charges by diff from the RHI
+  instead and leaves `euc_memory` untouched. Confirm that reading of "GPU staging accounting".
+- Person check: the trim level is fixed at Soft and the trim also runs on every refused charge;
+  confirm no setting is wanted for either.
 
 ### RHI-24 Consistent double-destroy reports
 
