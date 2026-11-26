@@ -77,8 +77,12 @@ use crate::fog_gpu::{
 use crate::noise_set::CloudNoiseSet;
 use crate::settings::{self, CloudMode, EnvDebugView, EnvSettings};
 use crate::sky::{
-    sky_ambient, sky_scale, AnalyticSky, FogSettings, SkyBrightness, Sun, SUN_DISC_MAX_NITS,
+    sky_ambient, sky_scale, AnalyticSky, DistanceFog, FogReference, FogSettings, SkyBrightness,
+    Sun, SUN_DISC_MAX_NITS,
 };
+
+/// Bytes of the `EnvParams` uniform: ten `vec4<f32>`.
+const ENV_PARAMS_BYTES: u64 = 160;
 use crate::stars::StarCatalogue;
 use crate::wind::WindTexture;
 use crate::wind_gpu::WindGpu;
@@ -238,22 +242,43 @@ fn sun_dir() -> vec3<f32> {
     return normalize(d);
 }
 
+fn flat_unit(v: vec3<f32>) -> vec3<f32> {
+    let f = vec3<f32>(v.x, 0.0, v.z);
+    if (length(f) < 1e-6) {
+        return vec3<f32>(0.0);
+    }
+    return normalize(f);
+}
+
 fn sky_radiance(d: vec3<f32>, disc: bool) -> vec3<f32> {
     let s = sun_dir();
-    let base = sky_rgb(s.y);
-    let top = max(base.x, max(base.y, base.z));
-    let horizon = mix(base, vec3<f32>(top * 1.3, top * 1.3, top * 1.35), 0.5);
-    let up = 1.0 - max(d.y, 0.0);
-    let w = up * up * up * up;
-    var c = mix(base, horizon, w);
     let cs = clamp(dot(d, s), -1.0, 1.0);
-    let h = (cs + 1.0) * 0.5;
-    let h2 = h * h;
-    let h4 = h2 * h2;
-    let h8 = h4 * h4;
-    let h16 = h8 * h8;
-    let g = params.sky.x * h16 * h16;
-    c = c + g * luma(base) * sun.color.rgb;
+    var c: vec3<f32>;
+    var horizon: vec3<f32>;
+    if (params.grad_zenith.w > 0.5) {
+        // The gradient (`SkyGradient`), mirroring `gradient_shape`.
+        let side = pow(clamp((dot(flat_unit(d), flat_unit(s)) + 1.0) * 0.5, 0.0, 1.0),
+            params.grad_horizon.w);
+        horizon = mix(params.grad_horizon.rgb, params.grad_sun.rgb, side);
+        let w = pow(clamp(1.0 - max(d.y, 0.0), 0.0, 1.0), params.grad_sun.w);
+        c = mix(params.grad_zenith.rgb, horizon, w);
+        let g = params.sky.x * pow((cs + 1.0) * 0.5, params.sky.z);
+        c = c + g * params.grad_sun.rgb * sun.color.rgb;
+    } else {
+        let base = sky_rgb(s.y);
+        let top = max(base.x, max(base.y, base.z));
+        horizon = mix(base, vec3<f32>(top * 1.3, top * 1.3, top * 1.35), 0.5);
+        let up = 1.0 - max(d.y, 0.0);
+        let w = up * up * up * up;
+        c = mix(base, horizon, w);
+        let h = (cs + 1.0) * 0.5;
+        let h2 = h * h;
+        let h4 = h2 * h2;
+        let h8 = h4 * h4;
+        let h16 = h8 * h8;
+        let g = params.sky.x * h16 * h16;
+        c = c + g * luma(base) * sun.color.rgb;
+    }
     let ground = horizon * params.sky.y;
     let below = smoothstep(0.0, 0.1, -d.y);
     c = mix(c, ground, below);
@@ -3271,7 +3296,7 @@ impl RenderFeature for EnvironmentFeature {
         self.gpu = Some(Gpu {
             pipeline,
             layout,
-            params: uniform("env.params", 96)?,
+            params: uniform("env.params", ENV_PARAMS_BYTES)?,
             sun: uniform("env.sun", 32)?,
         });
         if ctx.device.caps().timestamps_in_encoders {
@@ -3385,6 +3410,9 @@ impl RenderFeature for EnvironmentFeature {
         if competitive {
             let cap = settings.competitive_max_extinction;
             fog.height_fog.density = fog.height_fog.density.min(cap);
+            if let Some(haze) = fog.distance.as_mut() {
+                haze.density = haze.density.min(cap);
+            }
         }
         let (fog_media, fog_volumes) = {
             let s = self.shared.lock();
@@ -3474,10 +3502,24 @@ impl RenderFeature for EnvironmentFeature {
             _ => sky,
         };
         let scale = sky_scale(&sky, &sun);
-        let values: [f32; 24] = [
-            sky.glow.max(0.0),
+        let gradient = sky.gradient.map(|g| g.cleaned());
+        let (glow, glow_power) =
+            gradient.map_or((sky.glow.max(0.0), 32.0), |g| (g.glow, g.glow_power));
+        let gradient_on = if gradient.is_some() { 1.0 } else { 0.0 };
+        let g = gradient.unwrap_or_default();
+        let haze = fog.distance.unwrap_or(DistanceFog {
+            start_m: 0.0,
+            density: 0.0,
+        });
+        let haze_density = if haze.density.is_finite() {
+            haze.density.max(0.0)
+        } else {
+            0.0
+        };
+        let values: [f32; ENV_PARAMS_BYTES as usize / 4] = [
+            glow,
             sky.ground_albedo.max(0.0),
-            0.0,
+            glow_power,
             0.0,
             fog.height_fog.density.max(0.0),
             fog.height_fog.height,
@@ -3502,6 +3544,26 @@ impl RenderFeature for EnvironmentFeature {
             settings.fog_far_m,
             debug_view.code(),
             0.0,
+            0.0,
+            g.zenith[0],
+            g.zenith[1],
+            g.zenith[2],
+            gradient_on,
+            g.horizon[0],
+            g.horizon[1],
+            g.horizon[2],
+            g.sun_side_power,
+            g.horizon_sun[0],
+            g.horizon_sun[1],
+            g.horizon_sun[2],
+            g.falloff,
+            if fog.reference == FogReference::Camera {
+                1.0
+            } else {
+                0.0
+            },
+            haze_density,
+            haze.start_m.max(0.0),
             0.0,
         ];
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();

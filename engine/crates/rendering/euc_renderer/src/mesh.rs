@@ -98,6 +98,23 @@ impl MeshData {
         mesh
     }
 
+    /// A flat rectangle in the XZ plane, centred on the origin and facing +Y, `half_x` by
+    /// `half_z` either side, with UVs from 0 to 1 (U along +X, V along +Z) and tangents: a
+    /// ground tile, a card or a billboard leaf to rotate into place.
+    pub fn plane(half_x: f32, half_z: f32) -> Self {
+        let mut mesh = Self::default();
+        for (su, sv) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            mesh.positions.push([su * half_x, 0.0, sv * half_z]);
+            mesh.normals.push([0.0, 1.0, 0.0]);
+            mesh.uvs.push([(su + 1.0) * 0.5, (sv + 1.0) * 0.5]);
+            // V runs along +Z, which is `cross(+Y, +X) * -1`, so the bitangent sign is +1.
+            mesh.tangents.push([1.0, 0.0, 0.0, 1.0]);
+        }
+        // Counter-clockwise seen from above.
+        mesh.indices.extend([0, 2, 1, 0, 3, 2]);
+        mesh
+    }
+
     pub fn is_skinned(&self) -> bool {
         !self.joints.is_empty()
     }

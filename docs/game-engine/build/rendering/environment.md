@@ -3462,6 +3462,72 @@ Still open:
   measured: lavapipe only). The CPU frame cost is now `frame` plus three small buffer writes.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
+### ENV-27 A gradient for the analytic sky
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | review |
+
+**Goal.** Filed from a game's engine request (a golden-hour look). The analytic sky's shape was
+fixed: the `sky_rgb` ramp, whiter toward the horizon, a tight glow (`((cos + 1) / 2)^32`). A
+game could tint it by `SkyBrightness::Hemispheres` but not draw a sunset band. Add an optional
+art-directed gradient: zenith, horizon away from the sun, horizon toward the sun blended by
+azimuth, a falloff for the band's height, and a glow of chosen width, on the CPU reference and
+in the WGSL alike, with `None` unchanged.
+
+**Tests.** `euc_env_render` unit tests `without_a_gradient_the_sky_is_unchanged` (bit-equal with
+the old shape written out), `a_gradient_draws_a_sunset_band_toward_the_sun` (sun 5° up: the
+band toward the sun has `r/b` over 3 times the zenith's, the horizon away from it has the
+`horizon` hue, hemisphere brightness still matches its targets, fog in-scatter is warmer toward
+the sun, broken values stay finite); GPU `a_gradient_sky_matches_the_cpu_model` (worst 1%) and
+the golden `sky_sunset_gradient` in `sunset_and_haze_goldens`.
+
+**Spec.** [environment.md](../../modules/rendering/environment.md) (Implementation status).
+
+**Built (review).** `SkyGradient { zenith, horizon, horizon_sun, sun_side_power, falloff, glow,
+glow_power }` (`Default` is a golden-hour sky) and `AnalyticSky::gradient: Option<SkyGradient>`,
+default `None`. With it the shape is `mix(zenith, mix(horizon, horizon_sun, side), weight)`,
+`side = ((dot(flat_dir, flat_sun) + 1) / 2)^sun_side_power`, `weight = (1 - max(d.y, 0))^falloff`;
+the ground below the horizon is that horizon colour times `ground_albedo`. One change from the
+request: the glow takes the `horizon_sun` colour (times the sun's) rather than the zenith's
+luma, so a strong glow reads as warm haze, not a white blob. `EnvParams` grows from 96 to 160
+bytes (the gradient and ENV-28's fog terms); the atmosphere sky ignores the gradient.
+
+Still open:
+- Person check: the sunset golden's look, and a run on real GPU hardware (lavapipe only).
+
+### ENV-28 Camera-relative height fog and distance haze
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | review |
+
+**Goal.** Filed from a game's engine request. `HeightFog`'s height is a world altitude, so haze
+tuned for a plain thins over ranges and thickens in basins. Add a reference (`World` as today,
+or `Camera`: the layer's height measured from the eye) and a distance-only haze term that
+starts at a distance, both in the analytic fog on the CPU and the GPU (the analytic and the
+atmosphere sky passes share `fog_depth`).
+
+**Tests.** Unit `camera_fog_is_the_same_at_every_eye_height` (and `World` unchanged against
+`fog_amount_ray`), `distance_fog_starts_at_its_distance`; GPU
+`camera_fog_and_distance_haze_match_the_cpu_model` (within 0.01 of `FogSettings::amount`, the far
+wall alike from 5 m and 120 m) and the goldens `fog_haze_eye2` and `fog_haze_eye60`.
+
+**Spec.** [environment.md](../../modules/rendering/environment.md) (Implementation status).
+
+**Built (review).** `FogSettings::reference: FogReference` (`World`, default, or `Camera`: the
+layer is at `eye_y + height_fog.height`) and `FogSettings::distance: Option<DistanceFog
+{ start_m, density }>`, whose optical depth `density * max(d - start_m, 0)` adds to the height
+fog's and takes the same in-scatter colour, so it follows the sky's horizon (and ENV-27's
+gradient). `FogSettings::height_fog_at`, `optical_depth` and `amount` are the CPU references;
+`composite` uses them. The competitive cap applies to the haze's density too. A change from the
+request: no `color_from_sky` flag, since all analytic fog already takes the horizon sky's colour,
+and the camera offset is the layer's `height` (negative puts it below the eye) rather than a
+second field. The froxel fog (`FogMedia`) is unchanged.
+
+Still open:
+- Person check: the haze goldens' look, and a run on real GPU hardware.
+
 ## Module rules for implementers
 
 1. `euc_env_water` builds for servers: no renderer or GPU dependency.

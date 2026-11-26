@@ -76,6 +76,8 @@
 
 **Done (the client in a browser, PLAT-24, review).** In a `wasm32-unknown-unknown` build `euc_client::run` takes the page's `<canvas id="euc-canvas">` (or appends one), hands the game to the page's event loop with winit's `spawn_app` and returns at once; frames come from the browser's animation frames, the window keeps the page's size instead of the player's display mode, and the client's warnings, a game's error and a panic go to the browser's console. Offscreen runs and frame shots are native only. The kernel's `Stopwatch` and the diagnostics clocks read `web-time`, which works there.
 
+**Look features in the game client (KERN-28, KERN-29, review).** The client's material runtime registers the standard Surface, Masked and Translucent materials, so `PbrMaterialData` of any alpha mode adds (masked cards cut themselves and their shadows, double-sided ones draw their backs). An offscreen client forces post's render scale to `ClientDesc::shot_scale` (default 1, full resolution, over `r.post.scale` and dynamic resolution; `--shot-scale S` sets it, `None` keeps the settings), and the `shot` line prints the render scale.
+
 ## Purpose and scope
 
 The kernel is the heartbeat of Eucalyptus. It owns every worker thread, turns all parallel work

@@ -89,8 +89,87 @@ impl Default for SkyBrightness {
     }
 }
 
-/// The analytic sky: the crate's `sky_rgb` colour at the zenith, whiter toward the horizon, a
-/// glow around the sun, dimmer ground below the horizon, and the sun disc.
+/// An art-directed colour ramp for [`AnalyticSky`], in place of the `sky_rgb` ramp: a sunset's
+/// orange band toward the sun, a pink or lavender horizon away from it, and the zenith colour
+/// overhead, with a glow around the sun of chosen width.
+///
+/// The colours are relative linear RGB about 0.2 to 1, like `sky_rgb`'s: the sky's brightness
+/// still comes from [`AnalyticSky::brightness`], so [`SkyBrightness::Hemispheres`] and
+/// [`sky_ambient`] keep working with the new shape, and fog's in-scatter, which is the horizon
+/// sky in the view's azimuth, picks up the horizon colours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkyGradient {
+    /// Colour straight up.
+    pub zenith: [f32; 3],
+    /// Colour at the horizon away from the sun.
+    pub horizon: [f32; 3],
+    /// Colour at the horizon toward the sun (the sunset band). It blends with `horizon` by
+    /// azimuth: `((dot(flat_dir, flat_sun) + 1) / 2) ^ sun_side_power`.
+    pub horizon_sun: [f32; 3],
+    /// How tightly the band hugs the sun's side of the sky: larger is narrower.
+    pub sun_side_power: f32,
+    /// How fast the horizon colour gives way to the zenith going up: the horizon's weight is
+    /// `(1 - max(d.y, 0)) ^ falloff`. Larger keeps the band thin.
+    pub falloff: f32,
+    /// Strength of the glow around the sun, in the `horizon_sun` colour; replaces
+    /// [`AnalyticSky::glow`].
+    pub glow: f32,
+    /// Exponent of the glow's falloff, `((cos + 1) / 2) ^ glow_power`: 32 is the plain sky's
+    /// tight glow, about 6 to 8 a wide warm one.
+    pub glow_power: f32,
+}
+
+impl Default for SkyGradient {
+    /// A golden-hour sky: a soft blue zenith, a pink horizon and an orange band toward the sun.
+    fn default() -> Self {
+        Self {
+            zenith: [0.45, 0.5, 0.8],
+            horizon: [1.0, 0.62, 0.55],
+            horizon_sun: [1.0, 0.45, 0.15],
+            sun_side_power: 2.0,
+            falloff: 5.0,
+            glow: 3.0,
+            glow_power: 6.0,
+        }
+    }
+}
+
+impl SkyGradient {
+    /// The values with every factor finite and non-negative, as the GPU pass gets them.
+    pub(crate) fn cleaned(&self) -> Self {
+        let c = |v: [f32; 3]| non_negative3(v);
+        let f = |v: f32, fallback: f32| if v.is_finite() { v.max(0.0) } else { fallback };
+        Self {
+            zenith: c(self.zenith),
+            horizon: c(self.horizon),
+            horizon_sun: c(self.horizon_sun),
+            sun_side_power: f(self.sun_side_power, 2.0),
+            falloff: f(self.falloff, 5.0),
+            glow: f(self.glow, 0.0),
+            glow_power: f(self.glow_power, 32.0).max(1.0),
+        }
+    }
+
+    /// The horizon colour along the flat azimuth of `d`, with the sun at `s`.
+    fn horizon_at(&self, s: Vec3, d: Vec3) -> [f32; 3] {
+        let flat = |v: Vec3| {
+            let f = Vec3::new(v.x, 0.0, v.z);
+            if f.length() < 1e-6 {
+                Vec3::ZERO
+            } else {
+                f.normalize_or_zero()
+            }
+        };
+        let side = ((flat(d).dot(flat(s)) + 1.0) * 0.5)
+            .clamp(0.0, 1.0)
+            .powf(self.sun_side_power);
+        mix3(self.horizon, self.horizon_sun, side)
+    }
+}
+
+/// The analytic sky: the crate's `sky_rgb` colour at the zenith, whiter toward the horizon (or
+/// a [`SkyGradient`]'s colours), a glow around the sun, dimmer ground below the horizon, and
+/// the sun disc.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AnalyticSky {
     /// How bright the sky is, and its tint.
@@ -108,6 +187,9 @@ pub struct AnalyticSky {
     /// Ground brightness below the horizon, as a share of the horizon.
     pub ground_albedo: f32,
     pub sun_disc: bool,
+    /// An art-directed colour ramp in place of the `sky_rgb` one. `None`, the default, is the
+    /// plain sky.
+    pub gradient: Option<SkyGradient>,
 }
 
 impl Default for AnalyticSky {
@@ -119,6 +201,7 @@ impl Default for AnalyticSky {
             glow: 2.0,
             ground_albedo: 0.25,
             sun_disc: true,
+            gradient: None,
         }
     }
 }
@@ -147,6 +230,9 @@ fn luma(c: [f32; 3]) -> f32 {
 
 /// The sky's shape along unit `d`, before [`SkyScale`]: unitless, about 0.2 to 1 overhead.
 fn sky_shape(sky: &AnalyticSky, s: Vec3, sun_color: [f32; 3], d: Vec3) -> [f32; 3] {
+    if let Some(gradient) = sky.gradient {
+        return gradient_shape(sky, &gradient.cleaned(), s, sun_color, d);
+    }
     let base = sky_rgb(s.y);
     let top = base[0].max(base[1]).max(base[2]);
     let horizon = mix3(base, [top * 1.3, top * 1.3, top * 1.35], 0.5);
@@ -156,6 +242,26 @@ fn sky_shape(sky: &AnalyticSky, s: Vec3, sun_color: [f32; 3], d: Vec3) -> [f32; 
     let g = sky.glow.max(0.0) * ((cos + 1.0) * 0.5).powi(32);
     let l = luma(base);
     c = [0, 1, 2].map(|i| c[i] + g * l * sun_color[i]);
+    let ground = horizon.map(|h| h * sky.ground_albedo.max(0.0));
+    mix3(c, ground, smoothstep(0.0, 0.1, -d.y))
+}
+
+/// [`sky_shape`] with a [`SkyGradient`] (already cleaned).
+fn gradient_shape(
+    sky: &AnalyticSky,
+    gradient: &SkyGradient,
+    s: Vec3,
+    sun_color: [f32; 3],
+    d: Vec3,
+) -> [f32; 3] {
+    let horizon = gradient.horizon_at(s, d);
+    let w = (1.0 - d.y.max(0.0)).clamp(0.0, 1.0).powf(gradient.falloff);
+    let mut c = mix3(gradient.zenith, horizon, w);
+    let cos = d.dot(s).clamp(-1.0, 1.0);
+    // The glow takes the sun-side horizon colour, so a strong one reads as a warm haze around
+    // the sun rather than a white blob.
+    let g = gradient.glow * ((cos + 1.0) * 0.5).powf(gradient.glow_power);
+    c = [0, 1, 2].map(|i| c[i] + g * gradient.horizon_sun[i] * sun_color[i]);
     let ground = horizon.map(|h| h * sky.ground_albedo.max(0.0));
     mix3(c, ground, smoothstep(0.0, 0.1, -d.y))
 }
@@ -271,12 +377,60 @@ fn hemisphere_averages(f: impl Fn(Vec3) -> [f32; 3]) -> ([f32; 3], [f32; 3]) {
     (up.map(|v| v / weight), down.map(|v| v / weight))
 }
 
+/// What the height fog's [`HeightFog::height`] is measured from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FogReference {
+    /// World height: a layer that sits at one altitude, thinning over hills and pooling in
+    /// valleys.
+    #[default]
+    World,
+    /// Height relative to the camera: the layer is at `eye_y + height`, so the haze a view sees
+    /// is the same at every camera altitude (a negative height puts the layer below the eye).
+    Camera,
+}
+
+/// Haze that depends only on distance: none nearer than `start_m`, then extinction `density`
+/// per metre. The classic open-world haze that makes far ridges pale. It takes the same colour
+/// as the height fog (the horizon sky in the view's azimuth, times
+/// [`FogSettings::inscatter`]) and adds to its optical depth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DistanceFog {
+    pub start_m: f32,
+    pub density: f32,
+}
+
+impl Default for DistanceFog {
+    /// Haze from 150 m, half the light gone by about 850 m.
+    fn default() -> Self {
+        Self {
+            start_m: 150.0,
+            density: 0.001,
+        }
+    }
+}
+
+impl DistanceFog {
+    /// Optical depth over `distance` metres.
+    pub fn optical_depth(&self, distance: f32) -> f32 {
+        let density = if self.density.is_finite() {
+            self.density.max(0.0)
+        } else {
+            0.0
+        };
+        density * (distance.max(0.0) - self.start_m.max(0.0)).max(0.0)
+    }
+}
+
 /// Height fog for the GPU pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FogSettings {
     pub enabled: bool,
     /// The crate's height fog: extinction `density / (1 + |y - height|)` per metre.
     pub height_fog: HeightFog,
+    /// What `height_fog.height` is measured from.
+    pub reference: FogReference,
+    /// Distance haze on top of the height fog; `None`, the default, has none.
+    pub distance: Option<DistanceFog>,
     /// Fog colour as a share of the horizon sky radiance in the view's direction.
     pub inscatter: f32,
     /// Distance the sky counts as, for fog over the sky.
@@ -291,6 +445,8 @@ impl Default for FogSettings {
                 density: 0.002,
                 height: 0.0,
             },
+            reference: FogReference::World,
+            distance: None,
             inscatter: 1.0,
             sky_distance_m: 2_000.0,
         }
@@ -311,6 +467,31 @@ pub fn fog_optical_depth(fog: HeightFog, eye_y: f32, dir_y: f32, distance: f32) 
     // d/du of sign(u) ln(1 + |u|) is 1 / (1 + |u|).
     let f = |u: f32| u.signum() * u.abs().ln_1p();
     density * (f(u0 + rise) - f(u0)) / dir_y
+}
+
+impl FogSettings {
+    /// The height fog with its height in world metres for an eye at `eye_y`.
+    pub fn height_fog_at(&self, eye_y: f32) -> HeightFog {
+        match self.reference {
+            FogReference::World => self.height_fog,
+            FogReference::Camera => HeightFog {
+                height: eye_y + self.height_fog.height,
+                ..self.height_fog
+            },
+        }
+    }
+
+    /// Optical depth of all the fog (height and distance) along a ray from `eye_y` with unit
+    /// direction y-component `dir_y`, over `distance` metres.
+    pub fn optical_depth(&self, eye_y: f32, dir_y: f32, distance: f32) -> f32 {
+        let height = fog_optical_depth(self.height_fog_at(eye_y), eye_y, dir_y, distance);
+        height + self.distance.map_or(0.0, |d| d.optical_depth(distance))
+    }
+
+    /// Share of the light replaced by all the fog along a ray.
+    pub fn amount(&self, eye_y: f32, dir_y: f32, distance: f32) -> f32 {
+        1.0 - (-self.optical_depth(eye_y, dir_y, distance)).exp()
+    }
 }
 
 /// Share of the light replaced by fog along a ray. For a level ray it is [`crate::fog_amount`].
@@ -348,7 +529,7 @@ pub fn composite(
     if !fog.enabled {
         return lit;
     }
-    let amount = fog_amount_ray(fog.height_fog, eye_y, d.y, distance);
+    let amount = fog.amount(eye_y, d.y, distance);
     let color = fog_inscatter(sky, sun, fog, d);
     [0, 1, 2].map(|i| lit[i] * (1.0 - amount) + color[i] * amount)
 }
@@ -513,6 +694,211 @@ mod tests {
             })
             .sum();
         assert!((fog_optical_depth(fog, eye, dy, dist) - tau).abs() < 1e-3 * tau);
+    }
+
+    /// The plain sky's shape as it was before gradients, written out: `None` must match it.
+    fn plain_shape(sky: &AnalyticSky, s: Vec3, sun_color: [f32; 3], d: Vec3) -> [f32; 3] {
+        let base = sky_rgb(s.y);
+        let top = base[0].max(base[1]).max(base[2]);
+        let horizon = mix3(base, [top * 1.3, top * 1.3, top * 1.35], 0.5);
+        let w = (1.0 - d.y.max(0.0)).powi(4);
+        let mut c = mix3(base, horizon, w);
+        let cos = d.dot(s).clamp(-1.0, 1.0);
+        let g = sky.glow.max(0.0) * ((cos + 1.0) * 0.5).powi(32);
+        let l = luma(base);
+        c = [0, 1, 2].map(|i| c[i] + g * l * sun_color[i]);
+        let ground = horizon.map(|h| h * sky.ground_albedo.max(0.0));
+        mix3(c, ground, smoothstep(0.0, 0.1, -d.y))
+    }
+
+    fn sunset_sun() -> Sun {
+        let e = 5f32.to_radians();
+        Sun {
+            to_sun: Vec3::new(e.cos(), e.sin(), 0.0),
+            ..Sun::default()
+        }
+    }
+
+    #[test]
+    fn without_a_gradient_the_sky_is_unchanged() {
+        let sky = AnalyticSky::default();
+        for sun in [Sun::default(), sunset_sun()] {
+            let s = sun_direction(sun.to_sun);
+            for i in 0..64 {
+                let t = i as f32 * 0.7;
+                let d = Vec3::new(t.cos(), (t * 0.37).sin(), t.sin() * 0.8).normalize_or_zero();
+                assert_eq!(
+                    sky_shape(&sky, s, sun.color, d),
+                    plain_shape(&sky, s, sun.color, d)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_gradient_draws_a_sunset_band_toward_the_sun() {
+        let sky = AnalyticSky {
+            gradient: Some(SkyGradient::default()),
+            ..AnalyticSky::default()
+        };
+        let sun = sunset_sun();
+        let zenith = sky_radiance(&sky, &sun, Vec3::Y);
+        let toward = sky_radiance(&sky, &sun, Vec3::new(1.0, 0.02, 0.3));
+        let away = sky_radiance(&sky, &sun, Vec3::new(-1.0, 0.02, 0.0));
+        let warmth = |c: [f32; 3]| c[0] / c[2];
+        assert!(
+            warmth(toward) > 3.0 * warmth(zenith),
+            "toward {toward:?} zenith {zenith:?}"
+        );
+        // Away from the sun the horizon is the `horizon` colour's hue (pink, not orange).
+        let g = SkyGradient::default();
+        let hue = |c: [f32; 3]| [c[1] / c[0], c[2] / c[0]];
+        let (want, got) = (hue(g.horizon), hue(away));
+        assert!(
+            (want[0] - got[0]).abs() < 0.08 && (want[1] - got[1]).abs() < 0.08,
+            "away {away:?}"
+        );
+        // Overhead it stays the zenith's blue, warmed a little by the wide glow.
+        assert!(
+            zenith[2] > 1.4 * zenith[0] && zenith[2] > 1.4 * zenith[1],
+            "zenith {zenith:?}"
+        );
+        // A wider glow: brighter 30 degrees from the sun than the plain sky's tight one.
+        let near =
+            Vec3::new(30f32.to_radians().cos(), 0.3, 30f32.to_radians().sin()).normalize_or_zero();
+        let plain = AnalyticSky {
+            glow: 3.0,
+            ..AnalyticSky::default()
+        };
+        let ratio = |sky: &AnalyticSky| {
+            let s = sun_direction(sun.to_sun);
+            let with = sky_shape(sky, s, sun.color, near);
+            let without = sky_shape(
+                &AnalyticSky {
+                    glow: 0.0,
+                    gradient: sky.gradient.map(|g| SkyGradient { glow: 0.0, ..g }),
+                    ..*sky
+                },
+                s,
+                sun.color,
+                near,
+            );
+            luma(with) / luma(without)
+        };
+        assert!(
+            ratio(&sky) > ratio(&plain),
+            "{} {}",
+            ratio(&sky),
+            ratio(&plain)
+        );
+        // Hemisphere brightness still matches its targets with the gradient's shape.
+        let upper = [900.0, 700.0, 600.0];
+        let lower = [150.0, 120.0, 100.0];
+        let tinted = AnalyticSky {
+            brightness: SkyBrightness::Hemispheres { upper, lower },
+            ..sky
+        };
+        let (up, down) = sky_ambient(&tinted, &sun);
+        for i in 0..3 {
+            assert!((up[i] - upper[i]).abs() < 1e-3 * upper[i], "{up:?}");
+            assert!((down[i] - lower[i]).abs() < 1e-3 * lower[i], "{down:?}");
+        }
+        // The fog takes the horizon colour: warmer toward the sun.
+        let fog = FogSettings::default();
+        let fog_toward = fog_inscatter(&sky, &sun, &fog, Vec3::new(1.0, 0.0, 0.0));
+        let fog_away = fog_inscatter(&sky, &sun, &fog, Vec3::new(-1.0, 0.0, 0.0));
+        assert!(warmth(fog_toward) > warmth(fog_away));
+        // Broken values draw finite, non-negative light.
+        let broken = AnalyticSky {
+            gradient: Some(SkyGradient {
+                zenith: [f32::NAN, -1.0, 1.0],
+                falloff: f32::INFINITY,
+                glow_power: -3.0,
+                ..SkyGradient::default()
+            }),
+            ..sky
+        };
+        for d in [Vec3::Y, Vec3::X, Vec3::new(0.3, -0.5, 0.1)] {
+            assert!(sky_radiance(&broken, &sun, d)
+                .iter()
+                .all(|v| v.is_finite() && *v >= 0.0));
+        }
+    }
+
+    #[test]
+    fn camera_fog_is_the_same_at_every_eye_height() {
+        let fog = FogSettings {
+            height_fog: HeightFog {
+                density: 0.01,
+                height: -30.0,
+            },
+            reference: FogReference::Camera,
+            ..FogSettings::default()
+        };
+        for (dir_y, d) in [(0.0, 500.0), (-0.05, 900.0), (0.1, 300.0)] {
+            let low = fog.amount(10.0, dir_y, d);
+            let high = fog.amount(210.0, dir_y, d);
+            assert!((low - high).abs() < 1e-6, "{low} {high}");
+            assert!(low > 0.0);
+        }
+        // Measured from the world, the higher eye sees thinner fog.
+        let world = FogSettings {
+            reference: FogReference::World,
+            height_fog: HeightFog {
+                density: 0.01,
+                height: 0.0,
+            },
+            ..fog
+        };
+        assert!(world.amount(210.0, 0.0, 500.0) < world.amount(10.0, 0.0, 500.0));
+        // World reference is the height fog alone, as before.
+        assert_eq!(
+            world.amount(10.0, 0.1, 300.0),
+            fog_amount_ray(world.height_fog, 10.0, 0.1, 300.0)
+        );
+    }
+
+    #[test]
+    fn distance_fog_starts_at_its_distance() {
+        let haze = DistanceFog {
+            start_m: 150.0,
+            density: 0.002,
+        };
+        let fog = FogSettings {
+            height_fog: HeightFog {
+                density: 0.0,
+                height: 0.0,
+            },
+            distance: Some(haze),
+            ..FogSettings::default()
+        };
+        assert_eq!(fog.amount(2.0, 0.0, 100.0), 0.0);
+        assert_eq!(fog.amount(2.0, 0.0, 150.0), 0.0);
+        let far = fog.amount(2.0, 0.0, 650.0);
+        assert!((far - (1.0 - (-1.0f32).exp())).abs() < 1e-5, "{far}");
+        // It is the same looking up or down, and adds to the height fog.
+        assert_eq!(fog.amount(2.0, 0.5, 650.0), far);
+        let both = FogSettings {
+            height_fog: HeightFog {
+                density: 0.01,
+                height: 0.0,
+            },
+            ..fog
+        };
+        assert!(both.amount(2.0, 0.0, 650.0) > far);
+        // Composite blends the far ground toward the in-scatter colour.
+        let sky = AnalyticSky::default();
+        let sun = Sun::default();
+        let lit = [0.0; 3];
+        let out = composite(&sky, &sun, &fog, 2.0, Vec3::X, Some((lit, 650.0)));
+        let colour = fog_inscatter(&sky, &sun, &fog, Vec3::X);
+        assert!((out[1] - colour[1] * far).abs() < 1e-2 * colour[1]);
+        // Broken values add nothing.
+        let broken = DistanceFog {
+            start_m: f32::NAN,
+            density: f32::NAN,
+        };
+        assert_eq!(broken.optical_depth(1000.0), 0.0);
     }
 
     #[test]

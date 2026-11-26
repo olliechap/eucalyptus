@@ -534,6 +534,14 @@ struct EnvParams {
     // Fog far distance in metres, debug view (0 off, 1 fog media, 2 fog in-scatter,
     // 3 atmosphere LUTs), unused.
     extra: vec4<f32>,
+    // The analytic sky's gradient (`SkyGradient`): zenith rgb and 1 when on; horizon rgb and
+    // the sun-side power; the sun-side horizon rgb and the falloff.
+    grad_zenith: vec4<f32>,
+    grad_horizon: vec4<f32>,
+    grad_sun: vec4<f32>,
+    // Height fog measured from the camera (1) or the world (0), distance fog density,
+    // distance fog start in metres, unused.
+    fog2: vec4<f32>,
 };
 "#;
 
@@ -544,13 +552,15 @@ fn log_profile(u: f32) -> f32 {
 
 fn fog_depth(eye_y: f32, dir_y: f32, distance: f32) -> f32 {
     let density = max(params.fog.x, 0.0);
-    let u0 = eye_y - params.fog.y;
+    // Measured from the camera, the layer is at the eye plus the height.
+    let u0 = eye_y - (params.fog.y + params.fog2.x * eye_y);
+    let haze = params.fog2.y * max(distance - params.fog2.z, 0.0);
     let rise = dir_y * distance;
     if (abs(rise) < 1e-3) {
         let mid = u0 + rise * 0.5;
-        return density / (1.0 + abs(mid)) * distance;
+        return density / (1.0 + abs(mid)) * distance + haze;
     }
-    return density * (log_profile(u0 + rise) - log_profile(u0)) / dir_y;
+    return density * (log_profile(u0 + rise) - log_profile(u0)) / dir_y + haze;
 }
 "#;
 
