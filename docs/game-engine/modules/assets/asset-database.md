@@ -40,6 +40,8 @@ Built-in placeholders are made in code (`euc_asset_pipeline::placeholder`): a ma
 
 **Done (`AssetId` reflected, REPL-01, done).** `AssetId` implements `Reflect` by hand as its UUID text (`Value::Str`), the form `.meta` files write, so a reflected component can hold one (replication's `NetReplicate::template`). Text that is not an id is refused.
 
+**Done (procedural provenance, PROC-22, review).** `Origin::Procedural` names the graph hash a bake was keyed on, the output pin and node type that wrote the file, and the bake step and its version, each defaulting to empty so older `.meta` files read. The asset pipeline's source generators record each baked file's bytes through `record_write`; like human and agent entries, procedural entries need no approval (their inputs, the graph and the bake and override files, carry their own).
+
 **Still to do.** Placeholders looked up through the database (by asset id rather than by content path), a placeholder plane and bark, semantic search, and the agent surface's `asset.create`, `asset.move`, `asset.set_tags`, `asset.merge`, `asset.fix_redirects`, `asset.closure`, `asset.licence_report` and `asset.schema`. No third-party batch in the repository waits for approval now.
 
 ## Purpose and scope
@@ -373,7 +375,9 @@ pub enum Origin {
     /// A harness made the file outside the engine; asset-pipeline records this on import.
     Generated { model: String, model_version: String, prompt_hash: ContentHash, backend: String, task: Option<String> },
     ThirdParty { source_url: String, vendor: Option<String> },
-    Procedural { graph: AssetId, seed: u64 },
+    /// A bake's file: the graph hash it was keyed on, `<node>.<pin> <type>@<version>` and the
+    /// bake step (`euc.procgen.bake@1`); the three are empty in entries written before them.
+    Procedural { graph: AssetId, seed: u64, graph_hash: String, node: String, step: String },
 }
 
 // ---------- Database ----------

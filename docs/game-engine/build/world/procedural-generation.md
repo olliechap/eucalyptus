@@ -1871,7 +1871,7 @@ baked outputs; Integration points: terrain-foliage).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-10, ADB-06 | doing |
+| P4 | S | PROC-10, ADB-06 | review |
 
 **Goal.** Split from PROC-10. Every file a bake writes has an asset-database record whose
 provenance names what made those exact bytes: the graph (its id and content hash), the seed, the
@@ -1994,14 +1994,19 @@ impl BakeResult { pub fn provenance(&self, licence: &str) -> Vec<(String, Proven
 
 **Tests.** `euc_procgen_bake/tests/cook.rs` (the gate, through a real `Cooker` on a scratch
 project): `a_cook_bakes_and_records_every_file` (every file on disk, each record names the graph
-id, hash, seed, node and step; a second cook writes nothing and records nothing),
-`an_edited_override_file_rebakes_and_the_old_entries_stay` (the patched file's record has two
-entries, oldest first; untouched outputs keep one), `a_failed_bake_writes_nothing` (a bake whose
-graph is missing, beside a good one: no file of either is written; the error names the bake),
-`a_packaging_cook_is_refused_while_a_bake_fails`. `euc_asset_pipeline` `generate.rs` unit tests,
-on a toy generator: `only_changed_bytes_are_written`, `a_bad_path_writes_nothing` (`..`, an
-absolute path, a generating source, one path from two sources), `old_meta_files_read_with_empty_provenance_fields`
-in `euc_asset_db` (a `.meta` in the old shape reads; a new entry round-trips).
+id, hash, seed, node and step, the field is not cooked or packed; a second cook writes nothing and
+records nothing), `an_edited_override_file_rebakes_and_the_old_entries_stay` (the patched file's
+record has two entries, oldest first; untouched outputs keep one), `a_failed_bake_writes_nothing`
+(a bake whose graph is missing, beside a good one: no file of either is written, the error names
+the bake, and a playtest cook is refused), `two_bakes_in_one_folder_are_refused`,
+`the_licence_follows_the_bake_file_and_the_graph`. `euc_asset_pipeline` `generate.rs` unit tests,
+on a toy generator: `only_changed_bytes_are_written_and_each_version_is_recorded_once`,
+`a_path_an_importer_reads_gets_that_importers_record`, `a_bad_path_or_a_failure_writes_nothing`
+(`..`, an absolute path, a backslash, a `.meta`, a generating source, a failure, one path from two
+sources), `a_file_a_person_changed_is_not_overwritten`,
+`a_cook_generates_first_and_a_packaging_cook_is_refused_while_generation_fails`. `euc_asset_db`:
+`a_procedural_entry_from_before_the_bake_fields_still_reads`. PROC-10's
+`the_provenance_entries_name_the_graph_and_seed` checks the new fields.
 
 **Settings.** None. A generator is code a tool registers; whether a cook runs bakes is whether
 the tool added the generator. No licence setting: the licence follows the bake's own inputs.
@@ -2012,6 +2017,68 @@ the tool added the generator. No licence setting: the licence follows the bake's
 **Review.** Nothing is written unless every generator succeeded; no file is rewritten with the
 bytes it already has; provenance is only appended and never approved here; old `.meta` files
 read; no bake bytes or keys moved.
+
+**Built (review).** As above, in `euc_asset_db` (`provenance.rs`), `euc_asset_pipeline`
+(`generate.rs`, `cook.rs`, `lib.rs`) and `euc_procgen_bake` (`generator.rs`, `bake.rs`,
+`tests/cook.rs`). No bake bytes, step keys, file formats or versions changed. Provisional on:
+PROC-10, PROC-21 and PROC-23 (review), whose bake, files and inputs the generator runs, and
+ADB-06 (review), whose `record_write` records the entries. Choices made here, for a person to
+confirm:
+- **`step` instead of the spec's `engine_version`.** For PROC-10's reason: the bake step's
+  version and each node's `@version` are what change bytes; an engine version would mark every
+  file as changed on every release. The node's type and version are in `node`.
+- **The graph hash is the manifest's**: the graph without its layout, with every source
+  raster's hash bound in, so the entry names exactly the graph that was evaluated.
+- **A narrow source generator, not the spec's `Processor` registry.** The pipeline has no
+  processor registry yet (APIPE-09 left the built-in steps in `Cooker`), and a bake's outputs are
+  sources, not cooked artifacts: they belong in version control, are hand-patched through the
+  override file, and are imported like any source. One hook before import (`SourceGenerator`)
+  is all a bake needs; a processor registry, when built, can sit beside it. The bake crate gains
+  the edge to `euc_asset_pipeline` (L1, below L3, without default features); `layers.ron` needs
+  no change (`check-deps` passes).
+- **All or nothing, changed bytes only.** Every generator runs and every path is checked before
+  anything is written, so a failed bake never leaves half a bake on disk. A path must be
+  content-relative, not a `.meta`, not a generator's source (no generator feeds another, so a
+  cook never loops), made by one source only (so two bakes in one folder, which both write
+  `bake.manifest.ron`, are refused), and not a file whose current bytes a person recorded (a hand
+  edit belongs in the override file; an unrecorded edit is the bake's to replace, as PROC-10's
+  files always were). A development cook goes on with the files on disk and reports the error; a
+  playtest or release cook is refused.
+- **Procedural entries need no approval**, like human and agent entries: the inputs that made the
+  bytes (the graph, the bake file, the override file, source rasters) are each recorded and, when a
+  harness made one, approved on their own. Module rule 4 holds in that a baked file goes through
+  the same rules (licence, budget, duplicates, release checks) as any other.
+- **Records.** A baked `.procset.ron` and the manifest are RON, so they get the data importer's
+  record, as any RON source would, and are cooked as data. A `.procfield` is
+  `euc.procgen.field`, which no importer reads and no package carries (a large field would
+  otherwise be packed raw). The licence is the bake file's, the graph's, or both joined by `AND`
+  when they differ; `NOASSERTION` when neither has one, which the licence rule reports.
+- **The proc DDC runs on the cook's cache**, so a re-bake after an override edit computes only
+  what the change reaches.
+
+Still open:
+- Hot reload does not run generators: a changed graph re-bakes on the next cook.
+- The generator does not run the terrain write (PROC-21's `write_terrain`): it depends on the
+  world's current sources and the write record, which are not the bake's inputs; a tool runs it
+  after the cook.
+- Graph → output edges in the asset database (the module's integration table): the cook resets a
+  data source's edges from its references, so a build edge from a baked file to its graph needs
+  the database to keep declared edges beside extracted ones.
+- Bake files whose node types a tool did not register fail the cook (the generator knows only the
+  registry it was given); `eucalyptus-cook` does not add the generator yet, since the bake crate
+  is tool side and the cook binary does not link procgen.
+- No licence setting: a project that wants one licence on every baked file records it on the
+  bake file.
+
+Person check:
+- `Origin::Procedural`'s new fields (`graph_hash`, `node`, `step`) and the `node` format
+  `<id>.<pin> <type>@<version>`: they are written into every baked file's `.meta`.
+- The new crate edge `euc_procgen_bake` → `euc_asset_pipeline` (no `layers.ron` change).
+- The asset type `euc.procgen.field`, and that baked `.procset.ron` files and manifests are still
+  packed as data like every RON source.
+- That procedural entries need no approval.
+- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+  connect, so the task board was not updated.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Integration
 points: asset-database, asset-pipeline).
