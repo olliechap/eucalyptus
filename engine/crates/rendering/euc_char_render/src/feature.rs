@@ -1462,10 +1462,13 @@ impl CharacterFeature {
     }
 }
 
+/// A draw and its index in the visible list.
+type ListedDraw = (u32, Draw);
+
 /// What a view's translucent parts draw with in the translucency queue's pass (CHAR-20).
 struct TranslucentParts {
     /// `(index in the visible list, draw)`, by queue payload.
-    draws: Vec<(u32, Draw)>,
+    draws: Vec<ListedDraw>,
     pipelines: [PipelineHandle; 2],
     layout: BindGroupLayout,
     view_layout: BindGroupLayout,
@@ -2106,7 +2109,7 @@ impl RenderFeature for CharacterFeature {
         // cast no shadows (as translucent materials do not) and go to the translucency queue.
         let skinning = self.shared.skinning();
         let planes = (view.jitter_matrix() * view.view_proj(ctx.scene.origin())).frustum_planes();
-        let (translucent, draws): (Vec<(u32, Draw)>, Vec<(u32, Draw)>) = self
+        let (translucent, draws): (Vec<ListedDraw>, Vec<ListedDraw>) = self
             .draws
             .iter()
             .enumerate()
