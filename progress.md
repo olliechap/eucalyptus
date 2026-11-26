@@ -466,6 +466,7 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - The `io_*` tools read a headless session's IO service with `session`, and the client's diagnostics overlay has a streaming page (IO-13, review).
 - The `io_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (IO-11, done).
 - A path read with a length reads only that range of a loose file; `Vfs::read_prefix` (APIPE-36, review).
+- Loose reads and the cook's source reads refuse a path or link that leads out of their root (`euc_io::file_under`, IO-14, review).
 - `.mpak` v2: blocks compress with zstd through `euc_compress` (libzstd 1.5.7, BSD-3-Clause), stored raw unless that saves a 4 KiB unit, with per-type dictionaries, hashes over the stored bytes, and decoding on kernel jobs when a job system is supplied; v1 packages still mount. The cook writes at `io.zstd_level` (IO-05).
 - A decode stage for game reads: IO threads read and check hashes, kernel jobs decode at the spec's priorities (the client's `kernel.workers` pool), and `io.max_in_flight_mb` admits a read when its stored and decoded sizes fit (IO-12).
 

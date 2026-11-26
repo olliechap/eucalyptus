@@ -778,7 +778,7 @@ impl Cooker {
             })
             .collect();
         for (id, path) in plain {
-            if let Ok(bytes) = std::fs::read(self.content_root.join(&path)) {
+            if let Ok(bytes) = source_file(&self.content_root, &path).and_then(std::fs::read) {
                 db.set_source_hash(id, ContentHash::of(&bytes));
             }
         }
@@ -803,7 +803,8 @@ impl Cooker {
                 ..ImporterMeta::default()
             },
         )?;
-        let bytes = std::fs::read(self.content_root.join(path))
+        let bytes = source_file(&self.content_root, path)
+            .and_then(std::fs::read)
             .map_err(|e| AssetError::Cook(format!("{path}: {e}")))?;
         db.set_source_hash(id, ContentHash::of(&bytes));
         Ok(Some(id))
@@ -850,7 +851,7 @@ impl Cooker {
         for source in &mut sources {
             for path in &source.references {
                 let there = !path.split(['/', '\\']).any(|part| part == "..")
-                    && self.content_root.join(path).is_file();
+                    && source_file(&self.content_root, path).is_ok();
                 if !there {
                     missing.push(format!("{}: {path} is missing", source.path));
                     source.warnings.push(format!(
@@ -955,7 +956,9 @@ impl Cooker {
             path: path.into(),
             type_id: record.type_id.clone(),
             importer: record.importer.clone().expect("an importer"),
-            bytes: std::fs::read(self.content_root.join(path)).expect("the source"),
+            bytes: source_file(&self.content_root, path)
+                .and_then(std::fs::read)
+                .expect("the source"),
         };
         source_key(&self.context(db, target), &job).to_hex()
     }
@@ -971,7 +974,7 @@ impl Cooker {
             .filter(|(path, _)| {
                 importer_for(path).is_none()
                     && !read.contains(*path)
-                    && self.content_root.join(path).is_file()
+                    && source_file(&self.content_root, path).is_ok()
             })
             .collect();
         plain.sort();
@@ -989,7 +992,8 @@ impl Cooker {
             if importer_for(path).is_none() && record.type_id != types::FILE {
                 continue;
             }
-            let bytes = std::fs::read(self.content_root.join(path))
+            let bytes = source_file(&self.content_root, path)
+                .and_then(std::fs::read)
                 .map_err(|e| AssetError::Cook(format!("{path}: {e}")))?;
             jobs.push(Job {
                 id: *id,
@@ -1153,7 +1157,7 @@ impl Cooker {
             for path in &result.references {
                 let id = match db.by_path(path) {
                     Some(id) => id,
-                    None if self.content_root.join(path).is_file() => db.ensure_source(
+                    None if source_file(&self.content_root, path).is_ok() => db.ensure_source(
                         path,
                         types::FILE,
                         ImporterMeta {
@@ -1393,7 +1397,8 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
     let cached = if ctx.fresh { None } else { ctx.ddc.get(&key) };
     if let Some(record) = cached.and_then(|b| Record::decode(&b).ok()) {
         let unchanged = record.references.iter().all(|(path, hash)| {
-            std::fs::read(ctx.content_root.join(path))
+            source_file(&ctx.content_root, path)
+                .and_then(std::fs::read)
                 .map(|b| ContentHash::of(&b) == *hash)
                 .unwrap_or(false)
         });
@@ -1453,7 +1458,8 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                     crate::import_obj(&job.path, &job.bytes, &mut read_mtl)?
                 } else {
                     let mut read = |rel: &str| -> Result<Vec<u8>, AssetError> {
-                        let bytes = std::fs::read(ctx.content_root.join(rel))
+                        let bytes = source_file(&ctx.content_root, rel)
+                            .and_then(std::fs::read)
                             .map_err(|e| AssetError::Gltf(format!("{rel}: {e}")))?;
                         read_files.push((rel.to_string(), ContentHash::of(&bytes)));
                         Ok(bytes)
@@ -1464,7 +1470,8 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             out.warnings.extend(scene.warnings.iter().cloned());
             for path in &scene.references {
                 if !read_files.iter().any(|(p, _)| p == path) {
-                    let hash = std::fs::read(ctx.content_root.join(path))
+                    let hash = source_file(&ctx.content_root, path)
+                        .and_then(std::fs::read)
                         .map(|b| ContentHash::of(&b))
                         .unwrap_or_default();
                     read_files.push((path.clone(), hash));
@@ -1595,7 +1602,8 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
         // never block-compressed: pixel art keeps its exact texels.
         types::SPRITE_SHEET => {
             let mut read = |rel: &str| -> Result<Vec<u8>, AssetError> {
-                let bytes = std::fs::read(ctx.content_root.join(rel))
+                let bytes = source_file(&ctx.content_root, rel)
+                    .and_then(std::fs::read)
                     .map_err(|e| AssetError::Format(format!("{rel}: {e}")))?;
                 read_files.push((rel.to_string(), ContentHash::of(&bytes)));
                 Ok(bytes)
@@ -2495,7 +2503,9 @@ fn copy_notices(content_root: &Path, dir: &Path) -> Result<Vec<String>, AssetErr
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| fail(parent, e))?;
         }
-        std::fs::copy(content_root.join(rel), &target).map_err(|e| fail(&target, e))?;
+        source_file(content_root, rel)
+            .and_then(|source| std::fs::copy(source, &target))
+            .map_err(|e| fail(&target, e))?;
     }
     Ok(found)
 }
@@ -2505,6 +2515,50 @@ pub fn texture_preview(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), AssetError> 
     let cooked = crate::texture::CookedTexture::decode(bytes)?;
     let rgba = cooked.level_rgba8(0)?;
     Ok((cooked.width, cooked.height, rgba))
+}
+
+/// The file at content-relative `rel` under `root`, refusing a path, or a link along it, that
+/// leads out of `root` (IO-14).
+fn source_file(root: &Path, rel: impl AsRef<str>) -> std::io::Result<PathBuf> {
+    let rel = rel.as_ref();
+    match euc_io::file_under(root, rel) {
+        Ok(Some(path)) => Ok(path),
+        Ok(None) => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{rel} is not a file under the content root"),
+        )),
+        Err(err) => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            err.to_string(),
+        )),
+    }
+}
+
+/// IO-14: the cook's reads refuse a link out of the content root, and follow one inside it.
+#[cfg(all(test, unix))]
+#[test]
+fn the_cook_refuses_a_link_out_of_the_content_root() {
+    use std::os::unix::fs::symlink;
+    let base = std::env::temp_dir().join(format!("euc-cook-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (root, outside) = (base.join("content"), base.join("outside"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.bin"), b"secret").unwrap();
+    std::fs::write(root.join("mesh.bin"), b"mesh").unwrap();
+    symlink(outside.join("secret.bin"), root.join("leak.bin")).unwrap();
+    symlink(root.join("mesh.bin"), root.join("alias.bin")).unwrap();
+    let refused = source_file(&root, "leak.bin").unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        source_file(&root, "missing.bin").unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        std::fs::read(source_file(&root, "alias.bin").unwrap()).unwrap(),
+        b"mesh"
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// At most `max` bytes from the start of the file at `path`: a bounded read of a huge file reads
@@ -2527,7 +2581,8 @@ fn mtl_reader<'a>(
     read_files: &'a mut Vec<(String, ContentHash)>,
 ) -> impl FnMut(&str, usize) -> Result<Vec<u8>, AssetError> + 'a {
     move |rel: &str, limit: usize| {
-        let bytes = read_prefix(&root.join(rel), limit as u64 + 1)
+        let bytes = source_file(root, rel)
+            .and_then(|path| read_prefix(&path, limit as u64 + 1))
             .map_err(|e| AssetError::Gltf(format!("{rel}: {e}")))?;
         read_files.push((rel.to_string(), ContentHash::of(&bytes)));
         Ok(bytes)
