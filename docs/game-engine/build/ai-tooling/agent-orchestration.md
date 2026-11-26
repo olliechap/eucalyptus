@@ -516,7 +516,7 @@ use that join. Refuse a `game` that is not a single plain segment, at `TaskMeta`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | AGENT-18 | todo |
+| P4m | S | AGENT-18 | review |
 
 **Goal.** Filed by the #608 review (`reviews/p4m-b4a-pr608-review.md`, N2). `inclusions` misses
 `#[cfg_attr(cond, path = "x.txt")]`, and a non-`.rs` file named only through `concat!` is not
@@ -525,6 +525,59 @@ when a target cannot be resolved.
 
 **Tests.** Fixtures for a `cfg_attr` path and a `concat!` include, each raising the gates of what it
 names.
+
+**Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md).
+
+**Built (review).** Batch 8. Both, and failing closed for the rest. `inclusions` reads the
+`path = …` attributes inside `cfg_attr(condition, …)`, nested too, and a path given as
+`concat!` of string literals, for `#[path]` and the three `include` macros alike; a leading
+`env!("CARGO_MANIFEST_DIR")` in the `concat!` is read as the crate's folder, so a path into another
+crate resolves; the next part must start with `/`, or the name fails closed (`"_evil/…"` names a
+sibling folder, `euc_spin_evil`, not one inside the crate). A name that still cannot be resolved (another `env!`, another macro, a path out of
+the project) no longer drops out: every changed file in the change that is not `.rs`, in any crate
+or none, counts as included, so it is scanned as Rust and raises the naming crate's API gate. The
+line scan (a source too deep to tokenise) is a degraded mode and fails closed the same way
+unconditionally, whatever its lines say, so an `env!` path, a `cfg_attr` split over lines and a
+path into another crate are all covered. Tests: corpus cases `cfg-attr-path`, `concat-include`,
+`unresolved-include`, `manifest-dir-include` (a path into `euc_other`) and
+`unresolved-include-outside` (an `env!("OUT_DIR")` path, with the changed file outside any crate)
+and `manifest-dir-sibling` (`env!("CARGO_MANIFEST_DIR")` then `"_evil/src/payload.in"`)
+(each `unsafe` in the named file raises `unsafe` and `public_api:euc_spin`; every one of these
+gates is missed on main), and `a_line_scanned_include_it_cannot_resolve_fails_closed` for the
+line scan: `concat!`, one-line `cfg_attr`, `include!(env!(…))`, `cfg_attr` over two and over three
+lines (rustfmt's layout), and paths into another crate and outside any crate. The line-scan
+shapes are in that test, not the corpus, since each needs a 400 KB body to be line scanned.
+
+Round 1 of the #715 review (`reviews/p4m-b8-pr715-review.md`) filed AGENT-21 (S4); its re-review
+folded B4 to B6 into AGENT-21.
+
+### AGENT-21 Gates follow includes from unchanged files
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | AGENT-20 | todo |
+
+**Goal.** Filed by the #715 review (`reviews/p4m-b8-pr715-review.md`, S4). The gates follow
+includes only from `.rs` files that are in the change, so a change to an included file alone
+(`src/inner.txt` gaining `unsafe`) raises nothing, and an innocent `include!("x.in")` landed first
+lets a later change to `x.in` alone pass with no gate. For each changed file that is not `.rs`,
+scan the workspace's unchanged `.rs` sources of its crate (and those that name a path outside any
+crate) for inclusions that name it, and raise its gates as for a changed includer. Nothing in the
+engine uses a non-`.rs` include today, so there is no exposure yet.
+
+The #715 re-review found three more parser holes, there since AGENT-18: `#[path]` inside an
+inline `mod m { … }`, a renamed macro (`use std::include as inc; inc!(…)`) and a raw identifier
+(`r#include!`). Chasing include shapes one at a time does not converge, so the design is
+structural: a changed file that is not `.rs` and that no known mapping claims (a `.rs` include the
+parser resolved, or a known non-Rust kind such as a manifest, a doc or an asset the gates read
+another way) fails closed to the broadest gate set, the unsafe and security scan and the API gate
+of its crate (or of every crate when it is in none). That covers every include shape whatever the
+parser sees, and the parser becomes an optimisation that only narrows the gates.
+
+**Tests.** A corpus case where only `src/inner.txt` changes, gaining `unsafe`, named by an
+unchanged `lib.rs`, raises `unsafe` and the crate's API gate. Corpus cases for `#[path]` inside an
+inline `mod m { … }`, `use std::include as inc; inc!(…)` and `r#include!(…)`, each naming a changed
+file that gains `unsafe`, raise `unsafe` and the crate's API gate.
 
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md).
 

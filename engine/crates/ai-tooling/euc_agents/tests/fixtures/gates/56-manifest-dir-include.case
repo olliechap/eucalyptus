@@ -1,0 +1,16 @@
+# `unsafe` added to another crate's file that a changed `lib.rs` pulls in through `env!("CARGO_MANIFEST_DIR")`.
+expect: public_api:euc_spin unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../euc_other/src/payload.in"));
+--- after
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../euc_other/src/payload.in"));
+fn helper() {}
+=== engine/crates/gameplay/euc_other/src/payload.in
+--- before
+pub fn a() {}
+--- after
+pub fn a() {
+    unsafe { core::hint::unreachable_unchecked() }
+}

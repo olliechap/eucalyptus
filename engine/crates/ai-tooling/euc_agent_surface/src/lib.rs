@@ -518,6 +518,11 @@ pub enum ToolError {
     NotFound { what: String, hint: String },
     #[error("{0}")]
     Failed(String),
+    /// The call started and may still apply, but its result did not arrive in time. Unlike
+    /// [`ToolError::Failed`], it must not be retried: read the state to see whether it applied
+    /// (MCP-33).
+    #[error("{0}")]
+    OutcomeUnknown(String),
 }
 
 fn retry(after: &Option<u64>) -> String {
@@ -565,6 +570,7 @@ impl ToolError {
             ToolError::QuotaExceeded { .. } => "quota_exceeded",
             ToolError::NotFound { .. } => "not_found",
             ToolError::Failed(_) => "failed",
+            ToolError::OutcomeUnknown(_) => "outcome_unknown",
         }
     }
 }

@@ -298,6 +298,7 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ determinism, quantisation · P4 v2 `f6
 - `Spline`: centripetal Catmull-Rom and cubic Bézier, a Gauss-Legendre arc-length table, `t_at_distance` and rotation-minimising frames, anchored at a `WorldPos` (MATH-04).
 - `math.strict` applied at boot by the client; a debug check that the sim thread's FP environment (FTZ, DAZ, rounding) was not changed.
 - `SightVolume`: a sight-blocking sphere or oriented box with a core optical depth, and `optical_depth` along a segment using only + − × ÷ and sqrt, shared by gameplay line of sight, bots and VFX's occluding smoke (VFX-11, done).
+- `MAX_LIVE_SIGHT_BLOCKERS` (64): the one cap on live sight-blocking volumes, shared by gameplay's refusal and VFX's occluder bound (VFX-25, review).
 - `DAabb` world bounds (with WPART-01); `QuantizedWorldPos`: a world position as 54 or 78 bits inside a `CellFrame` (a cell's corner and size), half a step of error at most, never leaving its cell, with bit-stream helpers and rows in `error_bounds()`; the precision soak flies a 100 km world and holds 0.1 mm per axis in the local `f32` frame (measured 0.061 mm) (MATH-06, done).
 - `Plane`, `Sphere`, `Containment` and `Frustum` (from a reverse-Z view-projection matrix, with plane masks for hierarchical culling), `Aabb::transformed`, the 8-wide SoA types `Vec3x8` and `Aabbx8`, and batch kernels for frustum culling, sphere overlap, union and transform of bounds and packing world `DAabb`s into a local frame; safe Rust the compiler vectorises, each kernel bit-identical to its scalar reference; `bench_frustum_batch` (MATH-12, done).
 
@@ -356,6 +357,7 @@ Roadmap: P1 **v1** desktop · P2 ↑ gamepads · P3 ↑ raw high-poll input · P
 - SDL3 gamepads (PLAT-10, review): SDL's joystick, HIDAPI and sensor subsystems on their own thread, `euc-pad-input`, through a lock-free ring; gyro and accelerometer samples as `PadMotion` with device times mapped onto `now_ns`, pad motion dropped before any press on overflow, trigger rumble, Steam Deck handheld detection, one SDL owner per process, gilrs as the fallback. Linux built and tested headless; Windows reviewed by reading; macOS is PLAT-13.
 - gilrs off Linux and Windows (PLAT-11, review): a macOS-only dependency until PLAT-13, no fallback elsewhere, the five gyro rows live. The manual pad check did not run; Ollie decided on 2026-11-13 to assume it is fine.
 - `load_or_quarantine` sets aside a save over 16 MiB unread (PLAT-23, review).
+- losing window focus releases every key and mouse button still down (UI-17, review).
 
 **To do**
 - **P1 debt:** Windows crash handler, crash hooks for the log tail, clipboard, file dialogs, power events.
@@ -437,6 +439,7 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - Mesh colliders: a scene's `collision` setting (`hull`, `decompose`, `trimesh`) cooks each mesh to a `.mphys` sub-asset through `euc_physics_cook` with the `physics.cook_*` budgets; hull and decompose keyed `PerHost`, `host_math_collider` in the report and manifest, the collider cooker in the build id; `Content::collider` (APIPE-15, done).
 - A cooked clip that would expand past 64 Mi values, or whose header the cook could not write, is refused before it allocates (APIPE-29, review).
 - An OBJ import reads at most 1 GiB of `.mtl` files in all (APIPE-32, review).
+- Each `.mtl` read stops one byte past what is left of that cap, so one huge `.mtl` is never read whole (APIPE-36, review).
 - `asset_validate` reports the database's problems (APIPE-28, review).
 - unknown texture usages are refused; keys pinned; 2D top-down sets `cook.color_images: "exact"` (APIPE-35, review).
 
@@ -462,6 +465,7 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - Read-only `io_*` engine tools (stats, residency, recent misses, mounts, overlay page) and the `IoOverlay` page model (IO-04, done).
 - The `io_*` tools read a headless session's IO service with `session`, and the client's diagnostics overlay has a streaming page (IO-13, review).
 - The `io_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (IO-11, done).
+- A path read with a length reads only that range of a loose file; `Vfs::read_prefix` (APIPE-36, review).
 - `.mpak` v2: blocks compress with zstd through `euc_compress` (libzstd 1.5.7, BSD-3-Clause), stored raw unless that saves a 4 KiB unit, with per-type dictionaries, hashes over the stored bytes, and decoding on kernel jobs when a job system is supplied; v1 packages still mount. The cook writes at `io.zstd_level` (IO-05).
 - A decode stage for game reads: IO threads read and check hashes, kernel jobs decode at the spec's priorities (the client's `kernel.workers` pool), and `io.max_in_flight_mb` admits a read when its stored and decoded sizes fit (IO-12).
 
@@ -817,6 +821,7 @@ Roadmap: P1 S 2D particles · P2 **v1** · P3 ↑ impacts, tracers · P4 ↑ dus
 - Weather particles: the `Wind` module (particles pulled toward the frame's wind, one velocity or the environment's wind volume) and the `WrapVolume` module (a box that travels with the effect), a spawn scale on running effects, and `WeatherVfx`, which runs rain, snow and dust effects around the camera from a `WeatherDrive`; three neutral example effects (VFX-12, done).
 - Impact tables over 65,534 entries are refused; a zero-scale hit leaves no mark (VFX-24, review).
 - Occluders are validated with GAME-47's rule, occluding paint is capped, the composite loop is bounded at 64, and dropped views free their smoke buffers (VFX-22, review).
+- One smoke cap of 64 owned by gameplay: the server refuses a spawn past it, sight and drawing count the same smokes, and an ended volume frees its occluding slot that frame (VFX-25, review).
 - Particles in the renderer's translucency queue: one item per visible emitter, sorted with glass; each of VFX's spans is one run, the smoke composite and debug overlay are `After` items (VFX-26, review).
 - Lit particle materials may read lighting's volume (`Volume`, `VolumeIsotropic`): four reads a vertex whatever the lights, local shadows, probes and the sky's SH; the volume pass runs only while a volume run is live (VFX-27, review).
 - The world walks only live instance slots, so an idle frame costs the same with 8,000 reserved as with 64, and a reservation holds the live list too (VFX-21, review).
@@ -1085,6 +1090,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - `gameplay_*` reads only gameplay assets of at most 1 MiB and skips linked folders (GAME-50, review).
 - a mission retry checks the checkpoint save before loading it (GAME-49, review).
 - smoke spawns share `SightVolume::is_valid`; blocking depth through `det::ln` (GAME-47, review).
+- every sight blocker goes through `spawn_sight_blocker`, which refuses smoke past 64 live, logged and counted; sight and drawing count the same 64 (VFX-25, review).
 - A streamed world's cell deltas in save files: a `CellStore` on `Saves`, `save_world::PartitionCells` over world partition behind the `world` feature; cell content's tombstones and pawns saved in its cell; schema 4 (GAME-45, review).
 
 **To do**
@@ -1140,6 +1146,7 @@ Roadmap: P1 S text, buttons · P2 **v1** menus, HUD · P3 ↑ mission HUD · P4 
 - `.mui` templates (`UiTemplate`, RON, a `.mui` asset format) with widget types, ids, classes, properties and bindings, typed at load against reflected components and resources and built through a `WidgetFactory`; a binding table whose extract reads a component field only when its change tick moved and writes it into a signal (UI-07, done).
 - A session browser and lobby: a model (rows, filter, sort, selection, party, ready check) and a menu screen with a golden; `euc_ui` makes no online call and `euc_client` converts online services' sessions and parties for it (UI-09, done).
 - AltGr characters type into text fields (UI-15, review).
+- keys and buttons clear when the window loses focus, so Alt-Tab does not leave Alt stuck in text fields (UI-17, review).
 - the session browser's party row has a text cue and the leader keeps its label (UI-16, review).
 - Distance-field glyphs: an MTSDF per glyph made once at a 48 px em from its swash outline (edge colouring, pseudo-distances, the outline of the fill where contours overlap, clash correction; no new crate), RGBA8 atlas pages beside the coverage pages, `DrawCmd::FieldGlyph` read bilinearly with the same `f32` order on the canvas and the GPU; text at `ui.msdf.min_px` (live) and up, or with `text-rendering: geometricPrecision`, stays sharp under `transform` scale and any UI scale; field text shadows read the true distance under a Gaussian edge (UI-10, review).
 
@@ -1326,6 +1333,7 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - `tasks_get` returns a task's review links, from its assets (read without writing) and verification's golden store (AGENT-14, done).
 - A task's `game` is one plain folder name, refused otherwise at creation and update, and approvals never reach a folder whose real path leaves `engine/games/` (AGENT-19, done).
 - approval gates cover `#[path]` and `include!` targets and the gate map, cap parsing, fail closed on a half-removed workspace, and check a diff digest at done (AGENT-18, review).
+- the gates follow `cfg_attr` paths and `concat!` includes, an include spelt with a leading `env!("CARGO_MANIFEST_DIR")` resolves from the crate's folder, and an include they cannot resolve, or any line-scanned file, fails closed on every changed file that is not `.rs` (AGENT-20, review).
 - `xtask provenance verify` reports a `Task:`/`Harness:`/`Gates:` block above the message's last paragraph as misplaced, and the agent guidance puts trailers in the last paragraph (AGENT-17, review).
 
 **To do**
@@ -1360,6 +1368,7 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - a started sync-lane call reports its real outcome, and abandoned calls are pruned (MCP-28, review).
 - session children, live, warm and UDP, count against one server-wide budget of 64 (MCP-30, review).
 - stored results are read by range, files are per kind, live stores are locked against sweeps, and text pages always advance (MCP-31, review).
+- a started sync-lane call is waited for up to `mcp.sync_claimed_timeout_ms`, then reported as claimed with its outcome unknown, under its own error code `outcome_unknown` (audit outcome `unknown`); integer bounds are integers in the catalogue (MCP-33, review).
 
 **To do**
 - **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; audit export to the provenance index; a live-world surface on the sync lane; `euc://` resources; calling `new_game::refresh_readme`.
@@ -1465,6 +1474,7 @@ Roadmap: P1 S reads local crash reports · P2 ↑ · P3 **v1** uploads · P4 ↑
 - Crash reports before the player chooses (TELE-14, done): `Consent::Unasked`, written only by a true first launch and never offered, so a lost, reset or roamed value reads as `none`; a minimal crash (no message, no session) goes only while the signed config lists the account's region, and ingest stores it only under the region's signed `crashes_without_consent`; choosing Nothing removes what is spooled.
 - Network and session events (TELE-04, done): `net.stats`, `net.connect`, `net.disconnect`, `net.prediction`, `net.server`, `online.session` and `online.error`, every code-like prop a closed list checked at build and at ingest; a client reports its own link at `telemetry.perf_hz` under consent and a server reports all links together at 1 Hz with bots apart; the reporters take plain numbers, so telemetry links no networking crate without its `net` feature.
 - refused telemetry batches are dropped and counted, not spooled (TELE-21, review).
+- at most one refused batch a flush: after a refusal the rest waits, so a wrong 400 cannot drain the spool (TELE-22, review).
 
 **To do**
 - **P1 debt:** a crash-free figure across closed playtests that return their reports (needed for the P1 and P2 exit criteria).

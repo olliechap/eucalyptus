@@ -246,3 +246,64 @@ fn altgr_characters_are_text_not_shortcuts() {
         [TextEdit::Insert("@".into())]
     );
 }
+
+/// UI-17: Alt pressed, then the window loses focus before Alt comes up (Alt-Tab): the release
+/// goes to the other app. Back in the window, Ctrl+A still selects all, because losing focus
+/// released the modifiers. Without the focus loss the stuck Alt makes Ctrl+A AltGr text.
+#[test]
+fn modifiers_clear_when_focus_is_lost() {
+    let k = |key, pressed| RawInputEvent {
+        device: DeviceId::KEYBOARD,
+        t_ns: euc_platform::now_ns(),
+        kind: RawInputKind::Key {
+            key,
+            pressed,
+            repeat: false,
+        },
+    };
+    let ctrl_a = |raw: &mut RawInput| {
+        raw.push(k(KeyCode::ControlLeft, true));
+        raw.push(k(KeyCode::A, true));
+        raw.push(k(KeyCode::A, false));
+        raw.push(k(KeyCode::ControlLeft, false));
+    };
+    let select_all = |edits: &[TextEdit]| {
+        edits.iter().any(|e| {
+            matches!(
+                e,
+                TextEdit::Key {
+                    key: EditKey::SelectAll,
+                    ..
+                }
+            )
+        })
+    };
+    for lose_focus in [false, true] {
+        let (mut ui, mut cx, field, _) = setup();
+        edit(&mut ui, &mut cx, vec![TextEdit::Insert("hello".into())]);
+        let mut raw = RawInput::headless();
+        let mut input = TextInput::new();
+        let mut events = Vec::new();
+        raw.push(k(KeyCode::AltLeft, true));
+        raw.drain_until(u64::MAX, &mut events);
+        assert!(input.edits(&events, &raw).is_empty());
+        if lose_focus {
+            raw.set_window_focused(false);
+            raw.set_window_focused(true);
+        }
+        ctrl_a(&mut raw);
+        events.clear();
+        raw.drain_until(u64::MAX, &mut events);
+        let edits = input.edits(&events, &raw);
+        assert_eq!(
+            select_all(&edits),
+            lose_focus,
+            "lose focus {lose_focus}: {edits:?}"
+        );
+        if lose_focus {
+            edit(&mut ui, &mut cx, edits);
+            edit(&mut ui, &mut cx, vec![TextEdit::Insert("x".into())]);
+            assert_eq!(text_of(&ui, field), "x", "the selection was replaced");
+        }
+    }
+}

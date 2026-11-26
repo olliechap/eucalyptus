@@ -184,20 +184,94 @@ fn a_batch_ingest_refuses_is_dropped_not_spooled() {
     start(&c, 0.0);
     let r = c.tick(0.0, ok).upload.unwrap();
     assert_eq!(r.rejected, 1, "{r:?}");
-    assert_eq!((r.spool_sent, r.events_sent, r.spooled), (0, 1, 0), "{r:?}");
-    assert!(
-        spool.pending().is_empty(),
-        "the refused batch left the spool"
-    );
+    // After a refusal nothing more goes in that flush (TELE-22): the good batch is spooled.
+    assert_eq!((r.spool_sent, r.events_sent, r.spooled), (0, 0, 1), "{r:?}");
+    assert_eq!(spool.pending().len(), 1, "the refused batch left the spool");
+    let r = c.tick(60.0, ok).upload.unwrap();
+    assert_eq!((r.rejected, r.spool_sent), (0, 1), "{r:?}");
+    assert!(spool.pending().is_empty());
     assert_eq!(server.store().events().len(), 1);
     // A transport failure still spools, and the spooled batch goes next time.
     server.fail_next(1);
-    start(&c, 1.0);
-    let r = c.tick(60.0, ok).upload.unwrap();
-    assert_eq!((r.rejected, r.spooled), (0, 1), "{r:?}");
+    start(&c, 61.0);
     let r = c.tick(120.0, ok).upload.unwrap();
+    assert_eq!((r.rejected, r.spooled), (0, 1), "{r:?}");
+    let r = c.tick(180.0, ok).upload.unwrap();
     assert_eq!((r.rejected, r.spool_sent), (0, 1), "{r:?}");
     assert_eq!(server.store().events().len(), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Answers 400 to every request while `refuse` is set, and passes requests to `inner` otherwise:
+/// a proxy, or an ingest in the middle of a deploy, that wrongly refuses everything.
+struct Refusing {
+    inner: HttpTransport,
+    refuse: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Transport for Refusing {
+    fn send(&mut self, request: &Request) -> Result<Response, TelemetryError> {
+        if self.refuse.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(Response {
+                status: 400,
+                body: Vec::new(),
+            });
+        }
+        self.inner.send(request)
+    }
+}
+
+/// TELE-22: an ingest that wrongly answers 400 to everything costs at most one batch a flush.
+/// The first refusal drops that batch and nothing more is sent; the spool and the new batch
+/// wait, and go once ingest accepts again.
+#[test]
+fn a_wrong_400_does_not_drain_the_spool() {
+    let server = IngestServer::start(
+        Arc::new(EventRegistry::engine().unwrap()),
+        SymbolIndex::new(),
+    )
+    .unwrap();
+    let dir = temp("wrong-400");
+    let spool = Spool::open(&dir, 64).unwrap();
+    for i in 0..10 {
+        let batch = format!(
+            r#"{{"events":[{{"name":"session.start","time_s":{i},"session":1,"build":"1","props":{{"mode":"mission"}}}}]}}"#
+        );
+        spool.push(SpoolKind::Events, batch.as_bytes()).unwrap();
+    }
+    let refuse = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut c = TelemetryClient::new(
+        EventRegistry::engine().unwrap(),
+        settings(Consent::Full),
+        BuildId(0xb1),
+        SessionId(1),
+    );
+    let transport = Refusing {
+        inner: HttpTransport::loopback(server.addr()).unwrap(),
+        refuse: refuse.clone(),
+    };
+    c.set_uploader(Uploader::new(Box::new(transport), Some(spool.clone())));
+    start(&c, 0.0);
+    // Three flushes against the refusing ingest: one batch dropped each, the rest kept.
+    for (k, t) in [0.0, 60.0, 120.0].into_iter().enumerate() {
+        let r = c.tick(t, ok).upload.unwrap();
+        assert_eq!(
+            (r.rejected, r.spool_sent, r.events_sent),
+            (1, 0, 0),
+            "{r:?}"
+        );
+        let spooled = if k == 0 { 1 } else { 0 };
+        assert_eq!(r.spooled, spooled, "{r:?}");
+        // 10 spooled and the new batch, less one a flush.
+        assert_eq!(spool.pending().len(), 11 - (k + 1), "flush {k}");
+    }
+    assert!(server.store().events().is_empty());
+    // Ingest accepts again: everything left goes.
+    refuse.store(false, std::sync::atomic::Ordering::Relaxed);
+    let r = c.tick(180.0, ok).upload.unwrap();
+    assert_eq!((r.rejected, r.spool_sent), (0, 8), "{r:?}");
+    assert!(spool.pending().is_empty());
+    assert_eq!(server.store().events().len(), 8);
     let _ = std::fs::remove_dir_all(dir);
 }
 

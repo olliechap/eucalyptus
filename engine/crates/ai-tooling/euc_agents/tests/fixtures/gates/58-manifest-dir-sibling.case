@@ -1,0 +1,16 @@
+# `env!("CARGO_MANIFEST_DIR")` then `_evil/…` names a sibling folder, not one in the crate, so it fails closed.
+expect: public_api:euc_spin unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "_evil/src/payload.in"));
+--- after
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "_evil/src/payload.in"));
+fn helper() {}
+=== engine/crates/gameplay/euc_spin_evil/src/payload.in
+--- before
+pub fn a() {}
+--- after
+pub fn a() {
+    unsafe { core::hint::unreachable_unchecked() }
+}

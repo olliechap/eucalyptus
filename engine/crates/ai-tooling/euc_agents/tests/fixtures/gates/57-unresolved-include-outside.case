@@ -1,0 +1,16 @@
+# A path from `env!` cannot be resolved, so a changed file that is not `.rs` outside any crate is scanned as Rust too.
+expect: public_api:euc_spin unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+include!(concat!(env!("OUT_DIR"), "/payload.in"));
+--- after
+include!(concat!(env!("OUT_DIR"), "/payload.in"));
+fn helper() {}
+=== engine/content/payload.in
+--- before
+pub fn a() {}
+--- after
+pub fn a() {
+    unsafe { core::hint::unreachable_unchecked() }
+}

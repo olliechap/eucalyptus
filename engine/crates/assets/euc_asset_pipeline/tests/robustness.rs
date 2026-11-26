@@ -301,7 +301,7 @@ fn every_importer(scale: usize, fbx: usize) {
         let _ = decode_texture(b);
     });
     run("obj", 0x4f42_4a22, scale, OBJ_FIXTURE.as_bytes(), |b| {
-        let _ = import_obj("props/box.obj", b, &mut read_mtl);
+        let _ = import_obj("props/box.obj", b, &mut |p, _| read_mtl(p));
     });
     // The sprite sheet importer: its description mutated over a valid image, its image mutated
     // under a valid description, and its cooked record.
@@ -592,7 +592,12 @@ fn the_fixtures_import() {
     assert_eq!((wav.channels, wav.samples.len()), (2, 64));
     assert!(decode_jpeg_texture(&jpeg_fixture()).is_ok());
     assert!(decode_ktx2(&ktx2_fixture()).is_ok());
-    assert!(import_obj("props/box.obj", OBJ_FIXTURE.as_bytes(), &mut read_mtl).is_ok());
+    assert!(
+        import_obj("props/box.obj", OBJ_FIXTURE.as_bytes(), &mut |p, _| {
+            read_mtl(p)
+        })
+        .is_ok()
+    );
     let (sheet, warnings) = import_sprite_sheet(
         "chars/hero.sheet.json",
         SHEET_FIXTURE.as_bytes(),

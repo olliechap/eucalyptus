@@ -81,6 +81,16 @@ pub fn unsupported_fields(info: &TypeInfo) -> Vec<&'static str> {
         .collect()
 }
 
+/// A range bound as JSON: a whole number for an integer field (`0`, not `0.0`), so the bound
+/// reads as the field's own type (MCP-33).
+fn bound(value: f64, integer: bool) -> Value {
+    if integer && value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+        json!(value as i64)
+    } else {
+        value.into()
+    }
+}
+
 /// The input schema of a tool whose arguments are the struct `info`: an object with a property
 /// per field, `required` when any field is, and no other properties.
 pub fn input_schema(info: &TypeInfo) -> Value {
@@ -91,11 +101,12 @@ pub fn input_schema(info: &TypeInfo) -> Value {
         for hint in field.hints() {
             match hint {
                 EditorHint::Range { min, max } => {
+                    let integer = schema["type"] == "integer";
                     if min.is_finite() {
-                        schema["minimum"] = min.into();
+                        schema["minimum"] = bound(min, integer);
                     }
                     if max.is_finite() {
-                        schema["maximum"] = max.into();
+                        schema["maximum"] = bound(max, integer);
                     }
                 }
                 EditorHint::Tooltip(text) => schema["description"] = text.into(),
@@ -254,6 +265,33 @@ mod tests {
             })
         );
         assert!(unsupported_fields(Probe::type_info()).is_empty());
+    }
+
+    #[derive(Debug, PartialEq, euc_reflect::Reflect)]
+    struct Paged {
+        #[reflect(hint(range(min = 0, max = 4096)))]
+        offset: Option<i64>,
+        #[reflect(hint(range(min = 0.5, max = 2)))]
+        scale: f32,
+    }
+
+    /// MCP-33: an integer field's range bounds are whole numbers in the schema, not `0.0`.
+    #[test]
+    fn integer_bounds_are_integers() {
+        let schema = input_schema(Paged::type_info());
+        let text = schema.to_string();
+        assert!(
+            text.contains(r#""minimum":0,"#) || text.contains(r#""minimum":0}"#),
+            "{text}"
+        );
+        assert_eq!(schema["properties"]["offset"]["minimum"], json!(0));
+        assert!(schema["properties"]["offset"]["minimum"].is_i64());
+        assert!(schema["properties"]["offset"]["maximum"].is_i64());
+        assert_eq!(schema["properties"]["scale"]["minimum"], json!(0.5));
+        assert!(
+            schema["properties"]["scale"]["maximum"].is_f64(),
+            "a number field keeps 2.0"
+        );
     }
 
     #[test]
