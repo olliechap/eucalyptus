@@ -674,6 +674,46 @@ linked `.mtl` and a linked texture: no outside bytes in any artifact, the output
 database, and `Content::exists` refuses the links; it fails with the pre-IO-14 cook) and
 `record_links` (`provenance agent` refuses a link and a `..` path; it fails with the old binary).
 
+### IO-15 A loose mount whose root does not resolve is an error
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | IO-14 | review |
+
+**Goal.** Filed by the #731 re-review (`reviews/p4m-b9-pr731-review.md`, S7 on Windows). After
+IO-14, any `canonicalize` failure is `None`, the root's too. On a file system where
+`GetFinalPathNameByHandle` fails (some RAM disks, virtual or WebDAV file systems on Windows), or
+when the root folder is missing, every loose read then silently falls through or reads as not
+found. A root that does not resolve is a broken mount: report an error. A path under a root that
+resolves still falls through when it does not resolve. The re-review added one item: the source
+generation pass of #737 (`generate.rs`) read and wrote `content_root.join(path)` with only a
+lexical check, which leaves the symlink escape IO-14 closed in the cook. Route its reads through
+`file_under`, and refuse a write whose folder resolves outside the content folder.
+
+**Tests.** A test that runs on every platform, not Unix only: a read through a mount whose root
+does not resolve is an error and does not fall through to the mount below; once the root exists,
+a missing file falls through again. For generation, a symlink test each for a read, a write
+through a folder link and a write over a file link.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (mounts).
+
+**Built (review).** `file_under` canonicalises the root first and maps a failure to
+`IoError::Read` ("mount root … does not resolve"); a path that is not plain and relative is still
+`EscapesMount` before the root is looked at. `Content::exists` treats the error as absent, and the
+cook's `source_file` maps it to `PermissionDenied`, as for an escape. Test:
+`an_unresolvable_mount_root_is_an_error_not_a_missing_file` (no `cfg(unix)`). Generation:
+`GenerateCtx::read` and `exists`, the hand-edit check and the unchanged-bytes check read through
+`file_under`; each generated file's target passes `write_target` in the check pass, before
+anything is written, and again at the write: the nearest folder on its way that exists must
+resolve inside the content folder (so no write goes through a link to a folder outside, and the
+folders still to make are made inside), and the target may not itself be a link. A folder swapped
+for a link between the check and the write is not caught, as for reads. Tests (Unix):
+`generation_never_reads_through_a_link_out_of_the_content` (an input linked from outside is
+refused and not seen to exist; a link inside reads),
+`generation_never_writes_through_a_folder_link_out_of_the_content` (also into folders still to
+make under it) and `generation_never_writes_over_a_file_link_out_of_the_content`; all three fail
+with the generation pass at a1671d2b.
+
 ## Module rules for implementers
 
 1. Hostile package headers error before anything is allocated.

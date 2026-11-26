@@ -614,6 +614,44 @@ gates are missed at the AGENT-20 head), `trailing-tokens-payload` and `trailing-
 positive), and `an_oversized_unclaimed_file_in_a_crate_fails_closed` (in a crate, beside
 `Cargo.toml` and outside every crate; a doc does not).
 
+### AGENT-22 Manifests and docs are known kinds only outside source folders
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | AGENT-21 | review |
+
+**Goal.** Filed by the #731 re-review (`reviews/p4m-b9-pr731-review.md`, S10), applying the
+AGENT-21 ruling. `known_kind` exempted every `*.md`, `Cargo.toml`, `Cargo.lock`, `deny.toml` and
+`rust-toolchain.toml` by file name at any depth, but rustc includes a file whatever its name
+(`include!("notes.md")` and `#[path = "x/Cargo.toml"] pub mod m;` both compile with 1.99), and
+the gates read no manifest or doc under a crate's source folders. An unclaimed `src/notes.md`,
+`src/x/Cargo.toml` or `src/rust-toolchain.toml` holding `unsafe` raised no gate, and
+`src/deny.toml` only `licence`. Exempt `Cargo.toml` and Markdown only outside `src/`, `tests/`,
+`benches/` and `examples/`, and the workspace files (the lock, `deny.toml`,
+`rust-toolchain.toml`) only at a workspace root; scan everything else.
+
+**Tests.** A corpus case for each bypass the review gave, each raising `unsafe` and the crate's
+API gate, one for a nested `Cargo.lock`, and the oversized check for a doc and a manifest under
+`src/`.
+
+**Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md).
+
+**Built (review).** `known_kind` holds for `Cargo.toml` and Markdown only when no folder in the
+path is `src`, `tests`, `benches` or `examples` (`in_source_folder`), and for `Cargo.lock`,
+`deny.toml` and `rust-toolchain.toml` only in a folder `WORKSPACE_ROOTS` lists (the repository
+root, `engine/` and `engine/fuzz/`, where the repository keeps them), so a `rustls` bump in
+`engine/Cargo.lock` still raises no `security`. `workspace_files_live_only_at_the_listed_roots`
+walks the checkout and fails when a tracked workspace file is anywhere else, so the list follows
+the repository. Corpus cases `doc-in-src`, `manifest-in-src`, `toolchain-in-src`, `deny-in-src`
+and `doc-in-tests` each raise `unsafe` and `public_api:euc_spin`, and `nested-lock` (a
+`Cargo.lock` in a crate's `assets/`) raises `unsafe` and its path's API gate; each is missed at
+42efa7f6. `an_oversized_unclaimed_file_in_a_crate_fails_closed` now checks `src/notes.md`,
+`src/x/Cargo.toml` and a crate's `Cargo.lock` fail closed and the workspace's own files do not.
+A manifest's own gates (`dependency`, `licence`) still come from `manifest`, which reads by name:
+`deny-in-src` (`licence`) and `nested-lock` (`dependency`) list them as known false positives,
+four in all with `private-module` and `data-file-is-not-rust`. A known kind that an unchanged
+file includes as Rust is the residual written into the module spec's risks, with AGENT-21's.
+
 ## Module rules for implementers
 
 1. No engine or tooling crate calls, routes or hosts a model, and no provider credential is in the

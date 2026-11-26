@@ -12,7 +12,7 @@
 //! [`Cooker::generate_sources`]: crate::Cooker::generate_sources
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use euc_asset_db::{
@@ -53,16 +53,21 @@ pub struct GenerateCtx<'a> {
 }
 
 impl GenerateCtx<'_> {
-    /// The bytes of the content file at `path`. A path that leaves the content folder is
-    /// refused.
+    /// The bytes of the content file at `path`. A path, or a link along it, that leaves the
+    /// content folder is refused (`euc_io::file_under`, IO-15).
     pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         check_path(path)?;
-        std::fs::read(self.content_root.join(path)).map_err(|e| format!("{path}: {e}"))
+        match euc_io::file_under(self.content_root, path) {
+            Ok(Some(file)) => std::fs::read(file).map_err(|e| format!("{path}: {e}")),
+            Ok(None) => Err(format!("{path}: not a file under the content folder")),
+            Err(e) => Err(format!("{path}: {e}")),
+        }
     }
 
-    /// True when the content file at `path` exists.
+    /// True when the content file at `path` exists inside the content folder.
     pub fn exists(&self, path: &str) -> bool {
-        check_path(path).is_ok() && self.content_root.join(path).is_file()
+        check_path(path).is_ok()
+            && euc_io::file_under(self.content_root, path).is_ok_and(|f| f.is_some())
     }
 
     /// The cook's step runner: its cache, local and shared, its workers and its verify
@@ -162,6 +167,47 @@ fn check_path(path: &str) -> Result<(), String> {
     }
 }
 
+/// Where the generated file at `path` is written: under `root`, with the nearest folder on its
+/// way that exists resolving inside `root` (so no link to a folder outside is written through,
+/// and the folders still to make are made inside), and not itself a link (IO-15). A folder
+/// swapped for a link between this check and the write is not caught.
+fn write_target(root: &Path, path: &str) -> Result<PathBuf, String> {
+    check_path(path)?;
+    let full = root.join(path);
+    let real_root = root
+        .canonicalize()
+        .map_err(|e| format!("content folder {}: {e}", root.display()))?;
+    let outside = || format!("`{path}` leads out of the content folder");
+    let folder = full
+        .parent()
+        .and_then(|parent| {
+            parent
+                .ancestors()
+                .find(|dir| std::fs::symlink_metadata(dir).is_ok())
+        })
+        .ok_or_else(outside)?;
+    let real = folder.canonicalize().map_err(|_| outside())?;
+    if !real.starts_with(&real_root) {
+        return Err(outside());
+    }
+    if std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!(
+            "`{path}` is a link; a generated file replaces no link"
+        ));
+    }
+    Ok(full)
+}
+
+/// The bytes on disk at content-relative `path`, read only inside `root`: `None` when no file
+/// is there, an error when the path, or a link along it, leaves `root`.
+fn on_disk(root: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
+    match euc_io::file_under(root, path) {
+        Ok(Some(file)) => Ok(std::fs::read(file).ok()),
+        Ok(None) => Ok(None),
+        Err(e) => Err(format!("`{path}`: {e}")),
+    }
+}
+
 /// Every file under `dir`, content-relative, in path order (hidden and build folders
 /// skipped, as the asset scan skips them).
 fn content_files(dir: &Path) -> Vec<String> {
@@ -226,6 +272,8 @@ pub(crate) fn run(
                 ))
             } else if let Some(other) = owner.insert(&file.path, source) {
                 Some(format!("`{}` is also made by {other}", file.path))
+            } else if let Err(e) = write_target(content_root, &file.path) {
+                Some(e)
             } else {
                 hand_edited(db, content_root, file)
             };
@@ -244,8 +292,9 @@ pub(crate) fn run(
             ..GeneratedSource::default()
         };
         for file in files {
-            let full = content_root.join(&file.path);
-            if std::fs::read(&full).ok().as_deref() != Some(file.bytes.as_slice()) {
+            let full = write_target(content_root, &file.path).map_err(AssetError::Cook)?;
+            let current = on_disk(content_root, &file.path).map_err(AssetError::Cook)?;
+            if current.as_deref() != Some(file.bytes.as_slice()) {
                 write_atomic(&full, &file.bytes)?;
                 done.written.push(file.path.clone());
             }
@@ -287,7 +336,10 @@ pub(crate) fn run(
 /// recorded them (its newest provenance entry for those bytes, or its newest entry, is not
 /// procedural). A hand edit belongs in the generator's own inputs (a bake's override file).
 fn hand_edited(db: &AssetDb, content_root: &Path, file: &GeneratedFile) -> Option<String> {
-    let on_disk = std::fs::read(content_root.join(&file.path)).ok()?;
+    let on_disk = match on_disk(content_root, &file.path) {
+        Ok(bytes) => bytes?,
+        Err(e) => return Some(e),
+    };
     if on_disk == file.bytes {
         return None;
     }
@@ -349,7 +401,8 @@ mod tests {
         }
     }
 
-    /// Reads `*.toy` (lines of `path=text`) and writes each line's file.
+    /// Reads `*.toy` (lines of `path=text`) and writes each line's file; a text `<input` is
+    /// the bytes of the content file `input`, and `?input` is whether it exists.
     #[derive(Default)]
     struct Toy {
         calls: Arc<Mutex<u32>>,
@@ -375,9 +428,16 @@ mod tests {
                     if body == "FAIL" {
                         return Err("asked to fail".to_string());
                     }
+                    let bytes = if let Some(input) = body.strip_prefix('<') {
+                        ctx.read(input)?
+                    } else if let Some(input) = body.strip_prefix('?') {
+                        ctx.exists(input).to_string().into_bytes()
+                    } else {
+                        body.as_bytes().to_vec()
+                    };
                     Ok(GeneratedFile {
                         path: out.to_string(),
-                        bytes: body.as_bytes().to_vec(),
+                        bytes,
                         origin: Origin::Procedural {
                             graph: AssetId::from_path(path),
                             seed: 1,
@@ -494,6 +554,147 @@ mod tests {
             report.errors
         );
         assert!(project.read("gen/same.bin").is_none());
+    }
+
+    /// IO-15: a generator reads nothing through a link out of the content folder, and does not see
+    /// it exist; a link inside still reads.
+    #[cfg(unix)]
+    #[test]
+    fn generation_never_reads_through_a_link_out_of_the_content() {
+        use std::os::unix::fs::symlink;
+        let outside = |project: &Project| {
+            let dir = project.0.join("outside");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("evil.toy"), b"gen/leak.bin=secret").unwrap();
+            std::fs::write(dir.join("target.bin"), b"keep").unwrap();
+            dir
+        };
+        let run = |project: &Project| {
+            let mut db = project.db();
+            project
+                .cooker(Toy::default())
+                .generate_sources(&mut db)
+                .unwrap()
+        };
+
+        // An input linked from outside is not read, nor seen to exist.
+        let project = Project::new("link-read");
+        let out = outside(&project);
+        symlink(out.join("target.bin"), project.content().join("in.txt")).unwrap();
+        project.write("a.toy", b"gen/leak.bin=<in.txt");
+        project.write("b.toy", b"gen/seen.bin=?in.txt");
+        let report = run(&project);
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert!(
+            report.errors[0].starts_with("a.toy: ") && report.errors[0].contains("escapes"),
+            "{:?}",
+            report.errors
+        );
+        assert!(project.read("gen/leak.bin").is_none());
+        // A link to a file inside the content folder still reads.
+        let project = Project::new("link-inside");
+        project.write("real/a.txt", b"inside");
+        symlink(
+            project.content().join("real/a.txt"),
+            project.content().join("in.txt"),
+        )
+        .unwrap();
+        project.write("a.toy", b"gen/in.bin=<in.txt\ngen/seen.bin=?in.txt");
+        let report = run(&project);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(project.read("gen/in.bin").unwrap(), b"inside");
+        assert_eq!(project.read("gen/seen.bin").unwrap(), b"true");
+        // The outside link is not seen (checked here, where nothing else fails).
+        let project = Project::new("link-exists");
+        let out = outside(&project);
+        symlink(out.join("target.bin"), project.content().join("in.txt")).unwrap();
+        project.write("b.toy", b"gen/seen.bin=?in.txt");
+        let report = run(&project);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(project.read("gen/seen.bin").unwrap(), b"false");
+    }
+
+    /// IO-15: the pass writes nothing through a folder linked out of the content folder, nor into
+    /// folders it would make under one.
+    #[cfg(unix)]
+    #[test]
+    fn generation_never_writes_through_a_folder_link_out_of_the_content() {
+        use std::os::unix::fs::symlink;
+        let outside = |project: &Project| {
+            let dir = project.0.join("outside");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("evil.toy"), b"gen/leak.bin=secret").unwrap();
+            std::fs::write(dir.join("target.bin"), b"keep").unwrap();
+            dir
+        };
+        let run = |project: &Project| {
+            let mut db = project.db();
+            project
+                .cooker(Toy::default())
+                .generate_sources(&mut db)
+                .unwrap()
+        };
+
+        // No write through a folder linked out of the content folder.
+        let project = Project::new("link-dir");
+        let out = outside(&project);
+        symlink(&out, project.content().join("gen")).unwrap();
+        project.write("a.toy", b"gen/x.bin=1");
+        let report = run(&project);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("leads out of the content folder")),
+            "{:?}",
+            report.errors
+        );
+        assert!(!out.join("x.bin").exists());
+        // Nor through a deeper folder still to be made under that link.
+        let project = Project::new("link-deep");
+        let out = outside(&project);
+        symlink(&out, project.content().join("gen")).unwrap();
+        project.write("a.toy", b"gen/new/deeper/x.bin=1");
+        let report = run(&project);
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert!(!out.join("new").exists());
+    }
+
+    /// IO-15: the pass writes nothing over a file linked from outside, nor reads it for the hand-edit
+    /// check.
+    #[cfg(unix)]
+    #[test]
+    fn generation_never_writes_over_a_file_link_out_of_the_content() {
+        use std::os::unix::fs::symlink;
+        let outside = |project: &Project| {
+            let dir = project.0.join("outside");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("evil.toy"), b"gen/leak.bin=secret").unwrap();
+            std::fs::write(dir.join("target.bin"), b"keep").unwrap();
+            dir
+        };
+        let run = |project: &Project| {
+            let mut db = project.db();
+            project
+                .cooker(Toy::default())
+                .generate_sources(&mut db)
+                .unwrap()
+        };
+
+        // No write over a file linked from outside, and its bytes are not read for the
+        // hand-edit check.
+        let project = Project::new("link-file");
+        let out = outside(&project);
+        symlink(out.join("target.bin"), project.content().join("out.bin")).unwrap();
+        project.write("a.toy", b"out.bin=changed");
+        let report = run(&project);
+        assert!(
+            report.errors.iter().any(|e| e.contains("out.bin")),
+            "{:?}",
+            report.errors
+        );
+        assert_eq!(std::fs::read(out.join("target.bin")).unwrap(), b"keep");
+        assert!(report.sources.is_empty());
     }
 
     #[test]

@@ -414,6 +414,60 @@ fn corpus() -> Vec<Case> {
             expect: &["unsafe"],
             false_positives: &[],
         },
+        Case {
+            name: "doc-in-src",
+            about: "Markdown under `src/` is no doc the gates read; rustc includes it whatever its name (AGENT-22).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/src/notes.md", Some("\n"), Some("pub fn a() { unsafe { core::hint::unreachable_unchecked() } }\n")),
+            ],
+            expect: &["unsafe", "public_api:euc_spin"],
+            false_positives: &[],
+        },
+        Case {
+            name: "manifest-in-src",
+            about: "A `Cargo.toml` under `src/` is not a crate's manifest; `#[path]` compiles it (AGENT-22).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/src/x/Cargo.toml", Some("\n"), Some("pub fn a() { unsafe { core::hint::unreachable_unchecked() } }\n")),
+            ],
+            expect: &["unsafe", "public_api:euc_spin"],
+            false_positives: &[],
+        },
+        Case {
+            name: "toolchain-in-src",
+            about: "A `rust-toolchain.toml` under `src/` is no toolchain file (AGENT-22).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/src/rust-toolchain.toml", Some("\n"), Some("pub fn a() { unsafe { core::hint::unreachable_unchecked() } }\n")),
+            ],
+            expect: &["unsafe", "public_api:euc_spin"],
+            false_positives: &[],
+        },
+        Case {
+            name: "deny-in-src",
+            about: "A `deny.toml` under `src/` is scanned as well as read for licences (AGENT-22).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/src/deny.toml", Some("\n"), Some("pub fn a() { unsafe { core::hint::unreachable_unchecked() } }\n")),
+            ],
+            expect: &["unsafe", "public_api:euc_spin"],
+            false_positives: &["licence"],
+        },
+        Case {
+            name: "doc-in-tests",
+            about: "Markdown under `tests/` is scanned too (AGENT-22).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/tests/notes.md", Some("\n"), Some("pub fn a() { unsafe { core::hint::unreachable_unchecked() } }\n")),
+            ],
+            expect: &["unsafe", "public_api:euc_spin"],
+            false_positives: &[],
+        },
+        Case {
+            name: "nested-lock",
+            about: "A `Cargo.lock` outside every workspace root is no lock the gates read (AGENT-22).",
+            files: vec![
+                ("engine/crates/gameplay/euc_spin/assets/Cargo.lock", Some("\n"), Some("pub fn a() { unsafe { core::hint::unreachable_unchecked() } }\n")),
+            ],
+            expect: &["unsafe", "public_api:engine/crates/gameplay/euc_spin/assets/Cargo.lock"],
+            false_positives: &["dependency"],
+        },
     ]
 }
 
@@ -559,8 +613,9 @@ fn the_labelled_corpus_misses_no_gate() {
     // The listed false positives are the only ones.
     let listed: usize = cases.iter().map(|c| c.false_positives.len()).sum();
     assert_eq!(
-        listed, 2,
-        "private-module and data-file-is-not-rust are the known false positives"
+        listed, 4,
+        "private-module, data-file-is-not-rust, deny-in-src and nested-lock are the known false \
+         positives"
     );
 }
 
@@ -799,4 +854,68 @@ fn an_oversized_unclaimed_file_in_a_crate_fails_closed() {
     // A kind the gates read another way is not read as Rust.
     let doc = gates("docs/game-engine/notes.md");
     assert!(!doc.contains(&"unsafe".to_string()), "{doc:?}");
+    // The workspace's own files are known kinds where it keeps them.
+    for path in [
+        "engine/Cargo.lock",
+        "engine/deny.toml",
+        "rust-toolchain.toml",
+    ] {
+        let got = gates(path);
+        assert!(!got.contains(&"unsafe".to_string()), "{path}: {got:?}");
+    }
+    // Only outside a crate's source folders, and a workspace file only at a workspace root
+    // (AGENT-22).
+    let nested = gates("engine/crates/gameplay/euc_spin/Cargo.lock");
+    assert!(nested.contains(&"unsafe".to_string()), "{nested:?}");
+    for path in [
+        "engine/crates/gameplay/euc_spin/src/notes.md",
+        "engine/crates/gameplay/euc_spin/src/x/Cargo.toml",
+    ] {
+        let got = gates(path);
+        assert!(got.contains(&"unsafe".to_string()), "{path}: {got:?}");
+        assert!(got.contains(&"security".to_string()), "{path}: {got:?}");
+    }
+}
+
+/// Every tracked workspace file (a lock, `deny.toml`, `rust-toolchain.toml`) is in a folder
+/// `WORKSPACE_ROOTS` lists, so the list the gates exempt is the list the repository keeps
+/// (AGENT-22). Adding a workspace elsewhere fails here until it is listed.
+#[test]
+fn workspace_files_live_only_at_the_listed_roots() {
+    fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if !name.starts_with('.') && name != "target" {
+                    walk(root, &entry.path(), found);
+                }
+            } else if matches!(
+                name.as_str(),
+                "Cargo.lock" | "deny.toml" | "rust-toolchain.toml"
+            ) {
+                let rel = entry.path().strip_prefix(root).unwrap().to_path_buf();
+                found.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let root = project().canonicalize().unwrap();
+    let mut found = Vec::new();
+    walk(&root, &root, &mut found);
+    assert!(
+        found.contains(&"engine/Cargo.lock".to_string()),
+        "{found:?}"
+    );
+    for path in &found {
+        let folder = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+        assert!(
+            euc_agents::WORKSPACE_ROOTS.contains(&folder),
+            "{path} is not at a listed workspace root"
+        );
+    }
 }

@@ -830,13 +830,20 @@ impl Residency {
 /// link along it, leads outside `root` (IO-14). A path that does not resolve for any other reason
 /// (missing, a file where a folder should be, a link loop, a folder it may not list) is not in
 /// this mount either: `Ok(None)`, so a [`Vfs`] read falls through to the mounts below it, as it
-/// did before IO-14 when `is_file` was false. Only an escape stops the search. The file is opened
+/// did before IO-14 when `is_file` was false. A `root` that does not resolve (missing, or on a
+/// file system that cannot name its final path, as some virtual and network ones on Windows
+/// cannot) is a broken mount, not a missing file: [`IoError::Read`] (IO-15). Only an escape or a
+/// broken root stops the search. The file is opened
 /// by the returned path, whose every part was a real folder when it was checked; a folder swapped
 /// for a link between the check and the open is not caught.
 pub fn file_under(root: &Path, path: &str) -> Result<Option<PathBuf>, IoError> {
     let escapes = || IoError::EscapesMount(path.to_string());
     let full = join_under(root, path).ok_or_else(escapes)?;
-    let (Ok(file), Ok(root)) = (full.canonicalize(), root.canonicalize()) else {
+    let root = root.canonicalize().map_err(|err| IoError::Read {
+        path: path.to_string(),
+        message: format!("mount root {} does not resolve: {err}", root.display()),
+    })?;
+    let Ok(file) = full.canonicalize() else {
         return Ok(None);
     };
     if !file.starts_with(&root) {
@@ -1018,6 +1025,34 @@ mod tests {
             Err(IoError::EscapesMount(_))
         ));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// IO-15: a loose mount whose root does not resolve is broken, so a read through it is an
+    /// error and does not fall through to the mount below. Runs on every platform.
+    #[test]
+    fn an_unresolvable_mount_root_is_an_error_not_a_missing_file() {
+        let root = std::env::temp_dir().join(format!("euc-io-noroot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(matches!(
+            file_under(&root, "a.txt"),
+            Err(IoError::Read { message, .. }) if message.contains("mount root")
+        ));
+        let below = MemoryMount::new("below");
+        below.insert("a.txt", b"below a");
+        let vfs = Vfs::new();
+        vfs.mount(Box::new(below), 0);
+        vfs.mount(Box::new(DirMount::new(&root)), 10);
+        assert!(matches!(vfs.read("a.txt"), Err(IoError::Read { .. })));
+        // An escape is still refused before the root is looked at.
+        assert!(matches!(
+            file_under(&root, "../a.txt"),
+            Err(IoError::EscapesMount(_))
+        ));
+        // Once the root exists, a missing file falls through again.
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(file_under(&root, "a.txt").unwrap(), None);
+        assert_eq!(vfs.read("a.txt").unwrap(), b"below a");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -568,15 +568,31 @@ fn unclaimed_file(gates: &mut Gates, file: &FileChange) {
 }
 
 /// A file that is not `.rs` whose kind the gates read another way, so an unclaimed change to it is
-/// not read as Rust (AGENT-21): crate and licence manifests ([`manifest`]) and Markdown docs
-/// ([`docs`]).
+/// not read as Rust (AGENT-21): crate manifests and Markdown docs outside a crate's source folders,
+/// and the workspace files (the lock, `deny.toml`, `rust-toolchain.toml`) only in a folder in
+/// [`WORKSPACE_ROOTS`]. rustc includes a file whatever its name, and the gates read no manifest or
+/// doc under `src/`, `tests/`, `benches/` or `examples/` and no workspace file anywhere else, so
+/// `src/notes.md`, `src/x/Cargo.toml` or a nested `Cargo.lock` is scanned like any other unclaimed
+/// file (AGENT-22).
 fn known_kind(path: &str) -> bool {
     let name = file_name(path);
-    path.ends_with(".md")
-        || matches!(
-            name,
-            "Cargo.toml" | "Cargo.lock" | "deny.toml" | "rust-toolchain.toml"
-        )
+    if matches!(name, "Cargo.lock" | "deny.toml" | "rust-toolchain.toml") {
+        let folder = &path[..path.len() - name.len()];
+        return WORKSPACE_ROOTS.contains(&folder);
+    }
+    (path.ends_with(".md") || name == "Cargo.toml") && !in_source_folder(path)
+}
+
+/// The folders, with their trailing `/`, where the repository keeps a workspace's lock,
+/// `deny.toml` or `rust-toolchain.toml`: the repository root, the engine's workspace and the fuzz
+/// workspace. A test checks every tracked one is in a folder listed here (AGENT-22).
+pub const WORKSPACE_ROOTS: &[&str] = &["", "engine/", "engine/fuzz/"];
+
+/// Whether a path has a `src`, `tests`, `benches` or `examples` folder in it, at any depth.
+fn in_source_folder(path: &str) -> bool {
+    let mut folders = path.split('/');
+    folders.next_back();
+    folders.any(|f| matches!(f, "src" | "tests" | "benches" | "examples"))
 }
 
 /// Source the engine may parse: within [`SCAN_MAX_BYTES`] and [`NEST_MAX`], tokenised.

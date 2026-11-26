@@ -58,6 +58,8 @@
 
 **Done (unclaimed files fail closed, AGENT-21, review).** A changed file that is not `.rs` and that no include the parser read names fails closed: unless it is a kind the gates read another way (manifests and Markdown docs), every side is scanned for `unsafe` and security as an included file is, whether or not it parses, since rustc compiles shapes `syn` rejects (an expression with trailing tokens under `#[allow(incomplete_include)]`). A side that parses as a Rust file with items raises its crate's API gate (the path's own when it is in no crate); a side too deeply nested to parse, or an oversized file anywhere, fails closed unread. So every include shape (`#[path]` in an inline `mod`, a renamed `include!`, `r#include!`, an include in an unchanged file) is scanned whatever the parser sees; the parser only narrows the API gate. Data that says `unsafe` as a bare word raises the `unsafe` gate, a listed false positive.
 
+**Done (the known kinds only where they belong, AGENT-22, review).** A `Cargo.toml` or a Markdown file is a kind the gates read another way only outside a crate's source folders (`src/`, `tests/`, `benches/`, `examples/`), and a `Cargo.lock`, `deny.toml` or `rust-toolchain.toml` only at a workspace root the gates list (the repository root, `engine/`, `engine/fuzz/`; a test keeps the list equal to where the repository keeps them). rustc includes a file whatever its name, so `src/notes.md`, `src/x/Cargo.toml` or a nested `Cargo.lock` is scanned and fails closed like any other unclaimed file.
+
 **Done (misplaced provenance trailers, AGENT-17, review).** `read_trailers` reports a block of `Task:`, `Harness:` and `Gates:` lines in a paragraph before the message's last (at least two of the keys, every line a trailer) as misplaced, so `xtask provenance verify` fails it instead of reporting "no provenance". The agent guidance puts the trailers in the last paragraph with `Co-Authored-By`.
 
 **Still to do.** The merge queue, post-merge rollback, and the orchestrator writing provenance trailers itself (they are read and checked, not written). A rule that every commit carries trailers waits for a person. Links to a task from collaboration (studio) changelist review, in the studio's repository. Content agents for terrain, foliage, splines and procgen, when the world editor has those tools. This crate does not call a model or use the network; a harness it starts does, in the person's own terminal (README D13).
@@ -689,6 +691,12 @@ people can approve a protected change in under two minutes with confidence.
   Miri logs, spec section) shown on the task in one view; owner rotation.
 - **Spec quality.** Vague specs produce churn. Mitigation: a low first-pass rate per crate opens a
   `SpecChange` task; verification's `DocFreshness` gate.
+- **Gates and unchanged includers (AGENT-21 residual).** An unchanged includer can supply the
+  `unsafe` block itself (`unsafe { include!("p.in") }`); a later change to the payload alone then
+  holds no `unsafe` token and raises no `unsafe` gate. The payload's API and security scans still
+  run. A known-kind file where it belongs (a crate-root `README.md`, a `Cargo.toml`, a workspace
+  lock) that an unchanged file includes as Rust is not scanned either (AGENT-22). Closing
+  both needs the workspace scan of unchanged includers that AGENT-21 did not build.
 - **Supply-chain attack via agent-written `build.rs` or proc macros.** Mitigation: `cargo-vet`,
   new build scripts are a gated pattern, untrusted gameplay intake goes through the WASM trial path.
 - **Interface conflict**: telemetry-liveops (L5) feeds this module. Resolved by an HTTP data
