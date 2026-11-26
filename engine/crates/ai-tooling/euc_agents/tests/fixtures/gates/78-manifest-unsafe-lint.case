@@ -1,0 +1,13 @@
+# A change to the `unsafe_code` lint raises `unsafe` as the manifest rule always has; the token scan adds nothing (`unsafe_code` is one identifier) (AGENT-22).
+expect: unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/Cargo.toml
+--- before
+[package]
+name = "euc_spin"
+--- after
+[package]
+name = "euc_spin"
+
+[lints.rust]
+unsafe_code = "forbid"

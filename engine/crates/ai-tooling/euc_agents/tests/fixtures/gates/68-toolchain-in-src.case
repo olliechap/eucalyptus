@@ -1,0 +1,8 @@
+# A `rust-toolchain.toml` under `src/` is no toolchain file (AGENT-22).
+expect: unsafe public_api:euc_spin
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/rust-toolchain.toml
+--- before
+
+--- after
+pub fn a() { unsafe { core::hint::unreachable_unchecked() } }

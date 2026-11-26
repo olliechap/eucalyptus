@@ -35,7 +35,7 @@ pub struct BakeOutput {
 }
 
 /// A terrain source an output is written into ([`BakeResult::write_terrain`](crate::BakeResult::write_terrain)).
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum TerrainTarget {
     /// A height field into the heights of terrain source tiles.
     Heights,
@@ -47,6 +47,107 @@ pub enum TerrainTarget {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         templates: Vec<(String, String)>,
     },
+    /// Splines into terrain `SplineRoad`s (PROC-20), each styled by the style its tag names.
+    Splines { styles: Vec<RoadStyle> },
+}
+
+/// How a generated spline with this tag becomes a terrain road (PROC-20).
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadStyle {
+    /// The tag of the splines this style is for (`"highway"`).
+    pub tag: String,
+    /// Width of each traffic lane, metres. Lanes are laid side by side, centred on the spline.
+    pub lane_width_m: f32,
+    /// Width of a sidewalk outside the lanes on each side, metres; 0 for none.
+    pub sidewalk_width_m: f32,
+    /// The terrain layer painted under the road.
+    pub surface_layer: u16,
+    /// The terrain layer painted beside it, fading out over the falloff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shoulder_layer: Option<u16>,
+    /// Metres beside the road over which the ground blends back to its own height.
+    pub flatten_falloff_m: f32,
+    /// Where roads overlap the greater priority wins.
+    pub priority: i16,
+    /// A flat road surface this far above the ground, when `profile` is empty.
+    pub lift_m: f32,
+    /// The road's cross-section, left to right; empty for a flat one at `lift_m`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile: Vec<StyleProfilePoint>,
+    /// Metres of road one repeat of the texture covers.
+    pub v_length_m: f32,
+    /// The steepest bank, as rise over run, a turn is given for its speed; 0 keeps the bank
+    /// the graph gave each control point.
+    pub max_superelevation: f32,
+}
+
+/// One point of a road style's cross-section: terrain's `ProfilePoint`.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StyleProfilePoint {
+    /// −1 is the left edge, 0 the centre, 1 the right edge.
+    pub edge: f32,
+    /// Metres added to that, to the right.
+    pub offset_m: f32,
+    /// Metres above the road surface.
+    pub height_m: f32,
+    /// Texture coordinate across the road.
+    pub u: f32,
+}
+
+/// The widest a lane, sidewalk or falloff may be, metres: terrain's `MAX_SPLINE_WIDTH_M`.
+const MAX_STYLE_M: f32 = 256.0;
+/// The steepest superelevation a style may ask for.
+pub const MAX_SUPERELEVATION: f32 = 0.5;
+
+impl RoadStyle {
+    fn check(&self) -> Result<(), String> {
+        let within = |v: f32, lo: f32, hi: f32| v.is_finite() && v >= lo && v <= hi;
+        if self.tag.is_empty() {
+            return Err("a style's tag is empty".into());
+        }
+        let tag = &self.tag;
+        if !(self.lane_width_m > 0.0 && within(self.lane_width_m, 0.0, MAX_STYLE_M)) {
+            return Err(format!(
+                "style `{tag}`: the lane width is not above 0 and up to 256 m"
+            ));
+        }
+        if !within(self.sidewalk_width_m, 0.0, MAX_STYLE_M) {
+            return Err(format!(
+                "style `{tag}`: the sidewalk width is not 0 to 256 m"
+            ));
+        }
+        if !within(self.flatten_falloff_m, 0.0, MAX_STYLE_M) {
+            return Err(format!("style `{tag}`: the falloff is not 0 to 256 m"));
+        }
+        if self.surface_layer == NO_LAYER || self.shoulder_layer == Some(NO_LAYER) {
+            return Err(format!("style `{tag}`: a layer is the unused marker"));
+        }
+        if !self.lift_m.is_finite() {
+            return Err(format!("style `{tag}`: the lift is not a number"));
+        }
+        if !(self.v_length_m > 0.0 && self.v_length_m.is_finite()) {
+            return Err(format!("style `{tag}`: the texture length is not positive"));
+        }
+        if !within(self.max_superelevation, 0.0, MAX_SUPERELEVATION) {
+            return Err(format!("style `{tag}`: the superelevation is not 0 to 0.5"));
+        }
+        if self.profile.len() == 1 {
+            return Err(format!(
+                "style `{tag}`: a profile needs at least two points"
+            ));
+        }
+        if self.profile.iter().any(|p| {
+            !(within(p.edge, -1.0, 1.0)
+                && p.offset_m.is_finite()
+                && p.height_m.is_finite()
+                && p.u.is_finite())
+        }) {
+            return Err(format!("style `{tag}`: a profile point is out of range"));
+        }
+        Ok(())
+    }
 }
 
 /// The unused layer marker (`euc_terrain::TerrainLayerId::NONE`), never a layer.
@@ -102,7 +203,8 @@ impl BakeSpec {
     /// Refuses a newer format, a bad name, a resolution that is not a positive number, an
     /// empty region, no outputs, two outputs with one name or one pin, a drift tolerance
     /// that is not a number of at least 0, and terrain targets that clash: two written as
-    /// heights, two on one layer, the unused layer id, or a template mapped twice.
+    /// heights, two on one layer, the unused layer id, a template mapped twice, or road styles
+    /// with a repeated tag or values out of range.
     pub fn check(&self) -> Result<(), BakeError> {
         let bad = |reason: String| Err(BakeError::Spec(reason));
         if self.version > Self::FORMAT_VERSION {
@@ -172,6 +274,20 @@ impl BakeSpec {
                     }
                     if !layers.insert(*id) {
                         return bad(format!("two outputs are written into terrain layer {id}"));
+                    }
+                }
+                Some(TerrainTarget::Splines { styles }) => {
+                    let mut tags = BTreeSet::new();
+                    for style in styles {
+                        if let Err(reason) = style.check() {
+                            return bad(format!("output `{}`: {reason}", output.name));
+                        }
+                        if !tags.insert(style.tag.as_str()) {
+                            return bad(format!(
+                                "output `{}`: two styles are for the tag `{}`",
+                                output.name, style.tag
+                            ));
+                        }
                     }
                 }
                 Some(TerrainTarget::Foliage { templates }) => {
@@ -256,9 +372,100 @@ mod tests {
             5,
             TerrainTarget::Foliage { templates: vec![] },
         ));
+        spec.outputs.push(output(
+            "roads",
+            6,
+            TerrainTarget::Splines {
+                styles: vec![
+                    style("highway"),
+                    RoadStyle {
+                        shoulder_layer: None,
+                        profile: vec![
+                            StyleProfilePoint {
+                                edge: -1.0,
+                                offset_m: 0.0,
+                                height_m: 0.1,
+                                u: 0.0,
+                            },
+                            StyleProfilePoint {
+                                edge: 1.0,
+                                offset_m: 0.3,
+                                height_m: 0.1,
+                                u: 1.0,
+                            },
+                        ],
+                        ..style("street")
+                    },
+                ],
+            },
+        ));
         let text = spec.to_ron();
         assert_eq!(BakeSpec::from_ron(&text).expect("reads"), spec);
         assert_eq!(BakeSpec::from_ron(&text).expect("reads").to_ron(), text);
+    }
+
+    fn style(tag: &str) -> RoadStyle {
+        RoadStyle {
+            tag: tag.into(),
+            lane_width_m: 3.5,
+            sidewalk_width_m: 0.0,
+            surface_layer: 1,
+            shoulder_layer: Some(2),
+            flatten_falloff_m: 8.0,
+            priority: 2,
+            lift_m: 0.02,
+            profile: vec![],
+            v_length_m: 8.0,
+            max_superelevation: 0.08,
+        }
+    }
+
+    #[test]
+    fn bad_road_styles_are_refused() {
+        let refused = |styles: Vec<RoadStyle>| {
+            let mut spec = spec();
+            spec.outputs
+                .push(output("roads", 6, TerrainTarget::Splines { styles }));
+            spec.check().is_err()
+        };
+        assert!(!refused(vec![style("a"), style("b")]));
+        assert!(!refused(vec![]));
+        assert!(refused(vec![style("a"), style("a")]));
+        assert!(refused(vec![style("")]));
+        let bad: [&dyn Fn(&mut RoadStyle); 12] = [
+            &|s| s.lane_width_m = 0.0,
+            &|s| s.lane_width_m = 300.0,
+            &|s| s.sidewalk_width_m = -1.0,
+            &|s| s.flatten_falloff_m = f32::NAN,
+            &|s| s.surface_layer = u16::MAX,
+            &|s| s.shoulder_layer = Some(u16::MAX),
+            &|s| s.lift_m = f32::INFINITY,
+            &|s| s.v_length_m = 0.0,
+            &|s| s.max_superelevation = 0.6,
+            &|s| s.max_superelevation = -0.1,
+            &|s| {
+                s.profile = vec![StyleProfilePoint {
+                    edge: 0.0,
+                    offset_m: 0.0,
+                    height_m: 0.0,
+                    u: 0.0,
+                }]
+            },
+            &|s| {
+                let p = StyleProfilePoint {
+                    edge: 1.5,
+                    offset_m: 0.0,
+                    height_m: 0.0,
+                    u: 0.0,
+                };
+                s.profile = vec![p, p]
+            },
+        ];
+        for change in bad {
+            let mut s = style("a");
+            change(&mut s);
+            assert!(refused(vec![s]));
+        }
     }
 
     #[test]

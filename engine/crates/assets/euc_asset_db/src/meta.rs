@@ -140,26 +140,106 @@ pub fn meta_path_for(source: &Path) -> PathBuf {
 }
 
 /// Writes `bytes` to `path` through a temporary file and a rename, so readers never see a
-/// half-written file.
+/// half-written file. The temporary file beside `path` has an unpredictable name and is created
+/// new: `create_new` refuses any existing entry at that name, a link included and never
+/// followed, dangling or not (`O_CREAT | O_EXCL` on POSIX, `CREATE_NEW` on Windows, which
+/// refuses a reparse point too), so a link planted at a temporary name is never written through
+/// and the write takes another name instead (IO-15). The rename replaces a link at `path` itself,
+/// never what it points at.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AssetDbError> {
+    write_atomic_named(path, bytes, |_| uuid::Uuid::now_v7().simple().to_string())
+}
+
+/// How many temporary names [`write_atomic`] tries before it gives up.
+const TEMP_TRIES: u32 = 16;
+
+/// [`write_atomic`] with the random part of each temporary name from `name(try)`.
+fn write_atomic_named(
+    path: &Path,
+    bytes: &[u8],
+    mut name: impl FnMut(u32) -> String,
+) -> Result<(), AssetDbError> {
+    use std::io::Write;
     let shown = path.display().to_string();
+    let fail = |err: std::io::Error| AssetDbError::Io(format!("{shown}: {err}"));
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| AssetDbError::Io(format!("{shown}: {err}")))?;
+        std::fs::create_dir_all(parent).map_err(fail)?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".tmp{}", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes).map_err(|err| AssetDbError::Io(format!("{shown}: {err}")))?;
-    std::fs::rename(&tmp, path).map_err(|err| {
-        let _ = std::fs::remove_file(&tmp);
-        AssetDbError::Io(format!("{shown}: {err}"))
-    })
+    for attempt in 0..TEMP_TRIES {
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".tmp{}", name(attempt)));
+        let tmp = PathBuf::from(tmp);
+        // The file closes at the end of this block, before the rename (Windows refuses to
+        // rename an open file).
+        let written = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(mut file) => file.write_all(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(fail(err)),
+        };
+        if let Err(err) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(fail(err));
+        }
+        return Ok(());
+    }
+    Err(AssetDbError::Io(format!(
+        "{shown}: no free temporary name after {TEMP_TRIES} tries"
+    )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IO-15: a link planted at the temporary name is not followed; the write takes another
+    /// name, and the file outside keeps its bytes.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_temporary_name_is_never_written_through() {
+        let dir = std::env::temp_dir().join(format!("euc-adb-tmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("content")).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+        let target = dir.join("content/x.bin");
+        std::os::unix::fs::symlink(&victim, dir.join("content/x.bin.tmpplanted")).unwrap();
+        // A dangling link is refused too.
+        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("content/x.bin.tmpdangling"))
+            .unwrap();
+        let names = ["planted", "dangling", "fresh"];
+        write_atomic_named(&target, b"PWNED", |i| names[i as usize].to_string()).unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert!(!dir.join("nowhere").exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"PWNED");
+        assert!(std::fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_file());
+        assert!(!dir.join("content/x.bin.tmpfresh").exists());
+        // Every name taken: an error, and still nothing written through.
+        let target = dir.join("content/y.bin");
+        std::os::unix::fs::symlink(&victim, dir.join("content/y.bin.tmpplanted")).unwrap();
+        assert!(write_atomic_named(&target, b"PWNED", |_| "planted".to_string()).is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_writes_and_replaces() {
+        let dir = std::env::temp_dir().join(format!("euc-adb-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("a/b.txt");
+        write_atomic(&path, b"one").unwrap();
+        write_atomic(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        let left: Vec<_> = std::fs::read_dir(dir.join("a")).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temporary file is left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use crate::id::{ContentHash, UserId};
     use crate::provenance::{Origin, ProvenanceEntry};
     use euc_reflect::settings::SettingValue;

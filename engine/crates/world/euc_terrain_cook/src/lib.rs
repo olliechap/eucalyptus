@@ -59,6 +59,7 @@ mod road_mesh;
 mod roads;
 mod source_files;
 mod source_writer;
+mod spline_writer;
 
 use std::collections::BTreeMap;
 
@@ -108,6 +109,10 @@ pub use source_files::{
 pub use source_writer::{
     KeptBecause, KeptPart, SourcePart, SourceSamples, SourceWrite, SourceWriteRecord,
     SourceWriteReport, TerrainSourceWriter, WrittenCell, SOURCE_WRITE_RECORD_VERSION,
+};
+pub use spline_writer::{
+    spline_hash, KeptSpline, KeptSplineBecause, SplineWrite, SplineWriteReport,
+    TerrainSplineWriter, WrittenSpline,
 };
 
 /// Greatest source height, up or down, the cook accepts: the grid's vertical half extent.

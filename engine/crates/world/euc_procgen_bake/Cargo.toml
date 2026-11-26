@@ -36,6 +36,9 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# The roads gate (PROC-20) bakes real highways (road.highway@1). A dev-dependency is not a
+# layer edge.
+euc_procgen_nodes_offline = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -1,0 +1,8 @@
+# A `Cargo.toml` under `src/` is not a crate's manifest; `#[path]` compiles it (AGENT-22).
+expect: unsafe public_api:euc_spin
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/x/Cargo.toml
+--- before
+
+--- after
+pub fn a() { unsafe { core::hint::unreachable_unchecked() } }

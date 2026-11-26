@@ -115,6 +115,7 @@ fn write(
             sources,
             meta,
             foliage_types: types,
+            splines: &[],
             previous,
         },
     )
