@@ -912,7 +912,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-38, CHAR-20, CHAR-21 | todo |
+| P4 | M | REND-38, CHAR-20, CHAR-21 | doing |
 
 **Goal.** Filed after REND-38 (#745), which left this crate alone. A character with several
 materials (CHAR-19) is one hidden GPU-scene instance per part, each with its own full-layout
