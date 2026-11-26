@@ -277,9 +277,10 @@ fn crate_of(path: &str) -> Option<String> {
 
 /// Changed files that are not `.rs` but that a changed `.rs` file names through `#[path]`
 /// (also under `cfg_attr`), `include!`, `include_str!` or `include_bytes!`, on either side, each
-/// with the first `.rs` file naming it. A name that cannot be resolved (`env!`, a macro, a path
-/// out of the project) fails closed: every changed file that is not `.rs` in the naming file's
-/// crate counts as named (AGENT-20).
+/// with the first `.rs` file naming it. A name that cannot be resolved (`env!` other than a
+/// leading `env!("CARGO_MANIFEST_DIR")`, a macro, a path out of the project), and every file that
+/// is line scanned, fails closed: every changed file in the change that is not `.rs`, in any
+/// crate or none, counts as named (AGENT-20).
 fn included_files(change: &ChangeSet) -> BTreeMap<String, String> {
     let changed: BTreeSet<&str> = change.files.iter().map(|f| f.path.as_str()).collect();
     let mut out = BTreeMap::new();
@@ -293,9 +294,8 @@ fn included_files(change: &ChangeSet) -> BTreeMap<String, String> {
                         }
                     }
                     None => {
-                        let root = crate_root(&file.path).unwrap_or("");
                         for other in &changed {
-                            if !other.ends_with(".rs") && other.starts_with(root) {
+                            if !other.ends_with(".rs") {
                                 out.entry(other.to_string())
                                     .or_insert_with(|| file.path.clone());
                             }
@@ -317,10 +317,22 @@ fn crate_root(path: &str) -> Option<&str> {
         .min_by_key(|root| root.len())
 }
 
-/// `name` relative to the folder of the `.rs` file at `from`, with `.` and `..` resolved; `None`
-/// for an absolute name or one that climbs out of the project.
+/// What [`path_tokens`] puts first for a leading `env!("CARGO_MANIFEST_DIR")`: a NUL, which a
+/// string literal the scan reads never holds.
+const MANIFEST_DIR: &str = "\0CARGO_MANIFEST_DIR";
+
+/// `name` relative to the folder of the `.rs` file at `from` (or to its crate's folder, for a
+/// name that starts with [`MANIFEST_DIR`]), with `.` and `..` resolved; `None` for an absolute
+/// name, one that climbs out of the project, or a crate folder that cannot be found.
 fn resolve(from: &str, name: &str) -> Option<String> {
-    if name.starts_with('/') || name.contains('\\') || name.contains(':') {
+    let (from, name) = match name.strip_prefix(MANIFEST_DIR) {
+        Some(rest) => (
+            format!("{}Cargo.toml", crate_root(from)?),
+            rest.trim_start_matches('/'),
+        ),
+        None => (from.to_string(), name),
+    };
+    if name.starts_with('/') || name.contains('\\') || name.contains(':') || name.contains('\0') {
         return None;
     }
     let mut parts: Vec<&str> = from.split('/').collect();
@@ -339,20 +351,23 @@ fn resolve(from: &str, name: &str) -> Option<String> {
 
 /// Every `#[path = "…"]` (also inside `#[cfg_attr(…, path = "…")]`), `include!`,
 /// `include_str!` and `include_bytes!` in `src`: the form and the path, from one string literal
-/// or a `concat!` of string literals, or `None` for a path that is neither (`env!`, a macro).
-/// Read from tokens, or from lines when the source does not tokenise or is too deep; a line that
-/// names its path any other way than one literal gives `None`.
+/// or a `concat!` of string literals (the first part may be `env!("CARGO_MANIFEST_DIR")`), or
+/// `None` for a path that is neither (`env!`, a macro). Read from tokens, or from lines when the
+/// source does not tokenise or is too deep. The line scan is a degraded mode: it always adds one
+/// `None`, so a line-scanned file fails closed whatever its lines say (AGENT-20).
 fn inclusions(src: &str) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
     match tokens_of(src) {
         Some(stream) => walk_inclusions(stream, &mut out, 0),
         None => {
+            out.push(("line scan".to_string(), None));
             for line in src.lines() {
                 let code = line.split("//").next().unwrap_or("");
                 for form in ["include!", "include_str!", "include_bytes!", "#[path"] {
                     if code.contains(form) {
                         let name = code.split('"').nth(1).map(str::to_string);
-                        let plain = code.matches('"').count() == 2 && !code.contains("concat!");
+                        let plain = code.matches('"').count() == 2
+                            && code.matches('!').count() <= usize::from(form != "#[path");
                         out.push((
                             form.trim_start_matches("#[").to_string(),
                             name.filter(|_| plain),
@@ -375,14 +390,15 @@ fn string_literal(t: Option<&TokenTree>) -> Option<String> {
             let text = l.to_string();
             text.strip_prefix('"')
                 .and_then(|t| t.strip_suffix('"'))
-                .filter(|t| !t.contains('\\'))
+                .filter(|t| !t.contains('\\') && !t.contains('\0'))
                 .map(str::to_string)
         }
         _ => None,
     }
 }
 
-/// The path that `tokens` spell: one string literal, or `concat!(…)` of string literals (AGENT-20).
+/// The path that `tokens` spell: one string literal, or `concat!(…)` of string literals whose first
+/// part may be `env!("CARGO_MANIFEST_DIR")`, spelt with [`MANIFEST_DIR`] (AGENT-20).
 fn path_tokens(tokens: &[TokenTree]) -> Option<String> {
     match tokens {
         [one] => string_literal(Some(one)),
@@ -391,10 +407,22 @@ fn path_tokens(tokens: &[TokenTree]) -> Option<String> {
         {
             let parts: Vec<TokenTree> = g.stream().into_iter().collect();
             let mut path = String::new();
-            for part in parts.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) {
+            let split = parts.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','));
+            for (i, part) in split.enumerate() {
                 match part {
                     [] => {}
                     [one] => path.push_str(&string_literal(Some(one))?),
+                    [TokenTree::Ident(env), TokenTree::Punct(bang), TokenTree::Group(arg)]
+                        if i == 0
+                            && env == "env"
+                            && bang.as_char() == '!'
+                            && arg.delimiter() == Delimiter::Parenthesis
+                            && string_literal(arg.stream().into_iter().next().as_ref())
+                                .is_some_and(|v| v == "CARGO_MANIFEST_DIR")
+                            && arg.stream().into_iter().count() == 1 =>
+                    {
+                        path.push_str(MANIFEST_DIR)
+                    }
                     _ => return None,
                 }
             }
@@ -664,7 +692,10 @@ fn rust_file(gates: &mut Gates, file: &FileChange) {
     let names = |src: &str| -> Vec<String> {
         inclusions(src)
             .into_iter()
-            .map(|(form, name)| format!("{form}({})", name.as_deref().unwrap_or("not a literal")))
+            .map(|(form, name)| {
+                let name = name.map(|n| n.replace(MANIFEST_DIR, "$CARGO_MANIFEST_DIR"));
+                format!("{form}({})", name.as_deref().unwrap_or("not a literal"))
+            })
             .collect()
     };
     let (old, new) = (names(before), names(after));

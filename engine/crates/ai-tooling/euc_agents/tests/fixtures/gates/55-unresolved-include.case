@@ -1,4 +1,4 @@
-# A path from `env!` cannot be resolved, so the crate's changed files are scanned as Rust.
+# A path from `env!` cannot be resolved, so every changed file that is not `.rs` is scanned as Rust.
 expect: public_api:euc_spin unsafe
 false_positives: 
 === engine/crates/gameplay/euc_spin/src/lib.rs

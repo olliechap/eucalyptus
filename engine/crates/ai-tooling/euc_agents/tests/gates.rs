@@ -310,10 +310,30 @@ fn corpus() -> Vec<Case> {
         },
         Case {
             name: "unresolved-include",
-            about: "A path from `env!` cannot be resolved, so the crate's changed files are scanned as Rust.",
+            about: "A path from `env!` cannot be resolved, so every changed file that is not `.rs` is scanned as Rust.",
             files: vec![
                 (LIB, Some("const WORDS: &str = include_str!(env!(\"WORDS\"));\n"), Some("const WORDS: &str = include_str!(env!(\"WORDS\"));\nfn helper() {}\n")),
                 ("engine/crates/gameplay/euc_spin/src/words.txt", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "manifest-dir-include",
+            about: "`unsafe` added to another crate's file that a changed `lib.rs` pulls in through `env!(\"CARGO_MANIFEST_DIR\")`.",
+            files: vec![
+                (LIB, Some("include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../euc_other/src/payload.in\"));\n"), Some("include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../euc_other/src/payload.in\"));\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_other/src/payload.in", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "unresolved-include-outside",
+            about: "A path from `env!` cannot be resolved, so a changed file that is not `.rs` outside any crate is scanned as Rust too.",
+            files: vec![
+                (LIB, Some("include!(concat!(env!(\"OUT_DIR\"), \"/payload.in\"));\n"), Some("include!(concat!(env!(\"OUT_DIR\"), \"/payload.in\"));\nfn helper() {}\n")),
+                ("engine/content/payload.in", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
             ],
             expect: &["public_api:euc_spin", "unsafe"],
             false_positives: &[],
@@ -531,9 +551,9 @@ fn deep_nesting_is_line_scanned_not_parsed() {
     assert!(ids.contains(&"unsafe".to_string()), "{ids:?}");
 }
 
-/// AGENT-20: the line scan of a source too deep to parse fails closed on a path it cannot read
-/// as one literal (`concat!`, `cfg_attr`): the crate's changed files that are not `.rs` are
-/// scanned as Rust.
+/// AGENT-20: a source too deep to parse is line scanned, and the line scan fails closed whatever
+/// its lines say (`concat!`, `env!`, a `cfg_attr` over several lines, a path into another crate):
+/// every changed file in the change that is not `.rs` is scanned as Rust.
 #[test]
 fn a_line_scanned_include_it_cannot_resolve_fails_closed() {
     let protected = ProtectedAreas::load(&project()).unwrap();
@@ -543,9 +563,35 @@ fn a_line_scanned_include_it_cannot_resolve_fails_closed() {
         ")".repeat(200_000)
     );
     let unsafe_txt = "pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n";
-    for line in [
-        "include!(concat!(\"../gen/\", \"table.in\"));\n",
-        "#[cfg_attr(unix, path = \"../gen/table.in\")]\nmod table;\n",
+    for (line, target) in [
+        (
+            "include!(concat!(\"../gen/\", \"table.in\"));\n",
+            "engine/crates/gameplay/euc_spin/gen/table.in",
+        ),
+        (
+            "#[cfg_attr(unix, path = \"../gen/table.in\")]\nmod table;\n",
+            "engine/crates/gameplay/euc_spin/gen/table.in",
+        ),
+        (
+            "include!(env!(\"PAYLOAD\"));\n",
+            "engine/crates/gameplay/euc_spin/src/payload.in",
+        ),
+        (
+            "#[cfg_attr(\n    unix, path = \"payload.in\")]\nmod payload;\n",
+            "engine/crates/gameplay/euc_spin/src/payload.in",
+        ),
+        (
+            "#[cfg_attr(\n    unix,\n    path = \"payload.in\"\n)]\nmod payload;\n",
+            "engine/crates/gameplay/euc_spin/src/payload.in",
+        ),
+        (
+            "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../euc_other/src/payload.in\"));\n",
+            "engine/crates/gameplay/euc_other/src/payload.in",
+        ),
+        (
+            "include!(env!(\"PAYLOAD\"));\n",
+            "engine/content/payload.in",
+        ),
     ] {
         let lib = format!("{line}{deep}");
         let change = ChangeSet {
@@ -557,7 +603,7 @@ fn a_line_scanned_include_it_cannot_resolve_fails_closed() {
                     oversized: false,
                 },
                 FileChange {
-                    path: "engine/crates/gameplay/euc_spin/gen/table.in".into(),
+                    path: target.into(),
                     before: Some(b"pub fn a() {}\n".to_vec()),
                     after: Some(unsafe_txt.as_bytes().to_vec()),
                     oversized: false,
