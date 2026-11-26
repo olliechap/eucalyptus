@@ -63,6 +63,14 @@ pub const VERSIONED_FORMAT: u8 = 2;
 /// The header format written before REFL-14: no `count` per type.
 const FORMAT_1: u8 = 1;
 
+/// A struct's or a variant's field values, by name.
+type FieldValues = Vec<(String, Value)>;
+/// Versions by type path.
+type Versions = BTreeMap<&'static str, u16>;
+/// The version a nested value is read at, the versions under it (`None`: the file's), and
+/// whether the file held the value.
+type ReadAt<'n> = (u16, Option<&'n Versions>, bool);
+
 /// The versions of the types inside one field a step wrote, as `(type path, version)`.
 pub type FieldWrites = &'static [(&'static str, u16)];
 
@@ -113,7 +121,9 @@ pub struct Migration {
     /// same field, the later one wins: it wrote the field last.
     ///
     /// A field a step only moves (renames, or puts into a list) is not named anywhere: it
-    /// holds a value the file held, at the file's version.
+    /// holds a value the file held, at the file's version. A field a step replaces in place
+    /// removed the value the file held there, so the step names that value's type in
+    /// [`Self::drops`] as well.
     pub writes_fields: &'static [(&'static str, FieldWrites)],
     /// The types of nested values this step removes, by path. Loading refuses a file whose
     /// values of a type at an older version were not all found to migrate, because a value
@@ -176,7 +186,7 @@ impl std::fmt::Debug for Migration {
 #[derive(Default)]
 struct ChainNotes {
     /// `writes`: the first step to name a type wins.
-    written: BTreeMap<&'static str, u16>,
+    written: Versions,
     /// `writes_fields`: the last step to name a field wins.
     fields: BTreeMap<&'static str, FieldWrites>,
 }
@@ -452,7 +462,7 @@ fn all_fields(info: &'static TypeInfo) -> impl Iterator<Item = &'static FieldInf
 fn node_fields<'v>(
     info: &'static TypeInfo,
     value: &'v Value,
-) -> Option<(&'static [FieldInfo], &'v [(String, Value)])> {
+) -> Option<(&'static [FieldInfo], &'v FieldValues)> {
     match (info.kind, value) {
         // A tuple struct's value is a struct too, with its fields named `0`, `1`, ...
         (TypeKind::Struct | TypeKind::TupleStruct, Value::Struct { fields, .. }) => {
@@ -473,7 +483,7 @@ fn node_fields<'v>(
 fn node_fields_mut<'v>(
     info: &'static TypeInfo,
     value: &'v mut Value,
-) -> Option<(&'static [FieldInfo], &'v mut Vec<(String, Value)>)> {
+) -> Option<(&'static [FieldInfo], &'v mut FieldValues)> {
     match (info.kind, value) {
         (TypeKind::Struct | TypeKind::TupleStruct, Value::Struct { fields, .. }) => {
             Some((info.fields, fields))
@@ -533,7 +543,7 @@ const MAX_VALUE_DEPTH: u32 = 256;
 fn collect_versions(
     info: &'static TypeInfo,
     registry: &TypeRegistry,
-    out: &mut BTreeMap<&'static str, u16>,
+    out: &mut Versions,
     depth: u32,
 ) -> Result<(), ReflectError> {
     if depth > MAX_TYPE_DEPTH {
@@ -559,7 +569,7 @@ fn collect_slot(
     field: Option<&FieldInfo>,
     info: &'static TypeInfo,
     registry: &TypeRegistry,
-    out: &mut BTreeMap<&'static str, u16>,
+    out: &mut Versions,
     depth: u32,
 ) -> Result<(), ReflectError> {
     if depth > MAX_TYPE_DEPTH {
@@ -740,12 +750,12 @@ struct FieldVersions<'n> {
     /// The holder's chain created the field (its name is new after the chain).
     created: bool,
     /// The holder's chain's `writes`.
-    written: &'n BTreeMap<&'static str, u16>,
+    written: &'n Versions,
     /// The holder's chain's `writes_fields` entry for this field, if any.
-    entry: Option<&'n BTreeMap<&'static str, u16>>,
+    entry: Option<&'n Versions>,
     /// `None` for a value the file held; for a value a step created, that step's chain's
     /// versions, since nothing under such a value was in the file.
-    by_step: Option<&'n BTreeMap<&'static str, u16>>,
+    by_step: Option<&'n Versions>,
 }
 
 /// One load's walk over the value tree.
@@ -775,7 +785,7 @@ impl Walk<'_> {
         info: &'static TypeInfo,
         from: u16,
         value: &mut Value,
-        by_step: Option<&BTreeMap<&'static str, u16>>,
+        by_step: Option<&Versions>,
         in_file: bool,
         depth: u32,
     ) -> Result<(), ReflectError> {
@@ -806,7 +816,7 @@ impl Walk<'_> {
         if in_file {
             *self.from_file.entry(info.path).or_default() += 1;
         }
-        let entries: BTreeMap<&'static str, BTreeMap<&'static str, u16>> = notes
+        let entries: BTreeMap<&'static str, Versions> = notes
             .fields
             .iter()
             .map(|(field, types)| (*field, types.iter().copied().collect()))
@@ -888,7 +898,7 @@ impl Walk<'_> {
         field: Option<&FieldInfo>,
         info: &'static TypeInfo,
         around: &FieldVersions<'n>,
-    ) -> Result<(u16, Option<&'n BTreeMap<&'static str, u16>>, bool), ReflectError> {
+    ) -> Result<ReadAt<'n>, ReflectError> {
         let field_name = field.map_or("", |field| field.name);
         // A field the holder's chain wrote whole is at the versions the step gave, and so is
         // everything under it.
