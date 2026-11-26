@@ -168,7 +168,9 @@ impl ErrorFile {
                 hint: hint.clone(),
                 ..Self::default()
             },
-            ToolError::Failed(message) | ToolError::Unauthorized(message) => Self {
+            ToolError::Failed(message)
+            | ToolError::Unauthorized(message)
+            | ToolError::OutcomeUnknown(message) => Self {
                 code: error.code().into(),
                 message: message.clone(),
                 ..Self::default()
@@ -197,6 +199,7 @@ impl ErrorFile {
             },
             "not_found" => ToolError::not_found(self.message, self.hint),
             "unauthorized" => ToolError::Unauthorized(self.message),
+            "outcome_unknown" => ToolError::OutcomeUnknown(self.message),
             _ => ToolError::Failed(self.message),
         }
     }

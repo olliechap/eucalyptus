@@ -74,7 +74,7 @@
         (
             key: "mcp.sync_claimed_timeout_ms",
             name: "Started call timeout",
-            help: "How long an agent waits for a world call that a frame has already started. Past it the agent is told the call was claimed and its outcome is unknown, and not to retry it, so a world hung in a call does not hang the agent and a call never applies twice.",
+            help: "How long an agent waits for a world call that a frame has already started. Past it the agent is told the call was claimed and its outcome is unknown, and not to retry it (error code outcome_unknown), so a world hung in a call does not hang the agent. The lane never runs a call twice; do not retry it.",
             section: "Calls",
             kind: Int(min: 1000, max: 3600000),
             default: 300000,

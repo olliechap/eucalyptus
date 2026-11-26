@@ -81,7 +81,7 @@ This server has no TLS. On an address other than loopback, the client's token an
 
 **Done (session ids outside the closure, MCP-26, review).** `SessionAccess::ids` fails fast inside `with_session` instead of deadlocking, and a read-only part says so when written.
 
-**Done (sync lane claims, MCP-28, review).** A call the sync lane has started always reports its real outcome, so a timed-out retry cannot apply a call twice, and calls whose callers gave up no longer pile up while no frame runs.
+**Done (sync lane claims, MCP-28, review).** A call the sync lane has started reports its real outcome (up to `mcp.sync_claimed_timeout_ms` since MCP-33, past which it is `outcome_unknown`), so a timed-out retry cannot apply a call twice, and calls whose callers gave up no longer pile up while no frame runs.
 
 **Done (server-wide child budget, MCP-30, review).** Session children count against one server-wide budget of 64 shared by every HTTP session's registry, with warm children kept out of the places live and UDP sessions need; the 8-session cap is per registry, and the docs say so.
 
@@ -89,7 +89,7 @@ This server has no TLS. On an address other than loopback, the client's token an
 
 **Done (resource reads by range, MCP-31, review).** Stored results are read by range, two kinds never share a file, a live store survives another server's sweep, offsets are 64-bit, and a text page always advances.
 
-**Done (batch 4a review follow-ups, MCP-33, review).** A caller waits for a sync-lane call a frame has started only up to `mcp.sync_claimed_timeout_ms` (default 5 minutes); past it the call is reported as "claimed, outcome unknown" with a word not to retry it, so a world hung in a call no longer hangs its caller and a call still never applies twice. An integer argument's range bounds are whole numbers in the schema and the catalogue (`resource_read`'s `offset` minimum is `0`, not `0.0`).
+**Done (batch 4a review follow-ups, MCP-33, review).** A caller waits for a sync-lane call a frame has started only up to `mcp.sync_claimed_timeout_ms` (default 5 minutes); past it the call is reported as "claimed, outcome unknown" with a word not to retry it, under its own error code, `outcome_unknown` (audit outcome `unknown`), not the retryable `failed`, so a world hung in a call no longer hangs its caller. The lane never runs a call twice; a caller that retries anyway may apply it twice. An integer argument's range bounds are whole numbers in the schema and the catalogue (`resource_read`'s `offset` minimum is `0`, not `0.0`).
 
 **Still to do.** The typed client sending capability tokens. Token renewal and binding to a workspace and sessions; exporting dropped audit segments to the provenance index, the segment index file, and result hashes in entries. Paused sessions run on the server's thread; no live-world surface uses the sync lane yet. `ProcessGpu` and `Networked` sessions, and a session's config file. Session-scoped resource URIs (`euc://session/<id>/<kind>/<id>`) with a TTL per session, WebP thumbnails sent only to clients that declare image support, `euc://schema/*` and `euc://catalogue/*`, tool profiles, porting the remaining surfaces to `#[agent_tool]`, versioned schemas sent to clients, and server-sent events over HTTP. The studio runs agents' calls on its own frame within `mcp.sync_budget_us` and has yet to move to the sync lane at `AgentSync`, and PIE worlds are not served as sessions. Spec, symbol and decision search tools. Module surfaces outside these namespaces. No tool or studio page calls `new_game::refresh_readme` yet.
 

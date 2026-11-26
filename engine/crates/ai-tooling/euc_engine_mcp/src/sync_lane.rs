@@ -11,8 +11,10 @@
 //! waiting (timed out or dropped its [`SyncTicket`]) before the drain claimed it is skipped,
 //! never run late; a call the drain claimed first runs, and its caller waits for that outcome
 //! (MCP-28) up to a second, longer timeout, `mcp.sync_claimed_timeout_ms`: past it the caller
-//! gets "claimed, outcome unknown", which says not to retry, so a world hung inside a call does
-//! not hang its caller and a call still never applies twice (MCP-33). One state word per call
+//! gets "claimed, outcome unknown" ([`ToolError::OutcomeUnknown`], code `outcome_unknown`, not the
+//! retryable `failed`), which says not to retry, so a world hung inside a call does not hang its
+//! caller. The lane never runs a call twice; a caller that retries anyway may apply it twice
+//! (MCP-33). One state word per call
 //! decides which side won, by compare-exchange.
 //!
 //! In-process headless sessions do not use the lane: they are paused between steps, and a
@@ -251,7 +253,8 @@ impl SyncTicket {
     /// this waits for its real outcome (MCP-28) up to the lane's claimed timeout
     /// (`mcp.sync_claimed_timeout_ms`). Past that the error says the call was claimed and its
     /// outcome is unknown, and not to retry it, so a world hung in a call does not hang its
-    /// caller and a call never applies twice (MCP-33).
+    /// caller. The error is [`ToolError::OutcomeUnknown`], not `Failed`: the lane never runs a call
+    /// twice, and a caller must not retry one (MCP-33).
     pub fn wait(self, timeout: Duration) -> CallResult {
         match self.result.recv_timeout(timeout) {
             Ok(result) => result,
@@ -263,7 +266,7 @@ impl SyncTicket {
             Err(RecvTimeoutError::Timeout) => {
                 match self.result.recv_timeout(self.claimed_timeout) {
                     Ok(result) => result,
-                    Err(RecvTimeoutError::Timeout) => Err(ToolError::failed(format!(
+                    Err(RecvTimeoutError::Timeout) => Err(ToolError::OutcomeUnknown(format!(
                         "claimed, outcome unknown: the world started the call but it has not \
                      finished within {} ms (mcp.sync_claimed_timeout_ms). Do not retry it: it may \
                      still apply. Read the world's state to see whether it did.",
@@ -477,6 +480,8 @@ mod tests {
             "{err}"
         );
         assert!(err.to_string().contains("Do not retry"), "{err}");
+        // Its own code: a client cannot take it for the retryable `failed` (MCP-33).
+        assert_eq!(err.code(), "outcome_unknown");
         // The call finishes later and its result has nowhere to go; it ran once.
         release.send(()).unwrap();
         let (report, world) = drainer.join().unwrap();

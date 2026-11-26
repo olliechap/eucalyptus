@@ -35,6 +35,8 @@ pub enum Outcome {
     Ok,
     Error,
     Denied,
+    /// The call started but its result did not arrive in time; it may still apply (MCP-33).
+    Unknown,
 }
 
 /// One line of the audit log.

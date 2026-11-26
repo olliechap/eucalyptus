@@ -1333,7 +1333,7 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - `tasks_get` returns a task's review links, from its assets (read without writing) and verification's golden store (AGENT-14, done).
 - A task's `game` is one plain folder name, refused otherwise at creation and update, and approvals never reach a folder whose real path leaves `engine/games/` (AGENT-19, done).
 - approval gates cover `#[path]` and `include!` targets and the gate map, cap parsing, fail closed on a half-removed workspace, and check a diff digest at done (AGENT-18, review).
-- the gates follow `cfg_attr` paths and `concat!` includes, and an include they cannot resolve fails closed on the crate's other changed files (AGENT-20, review).
+- the gates follow `cfg_attr` paths and `concat!` includes, an include spelt with a leading `env!("CARGO_MANIFEST_DIR")` resolves from the crate's folder, and an include they cannot resolve, or any line-scanned file, fails closed on every changed file that is not `.rs` (AGENT-20, review).
 - `xtask provenance verify` reports a `Task:`/`Harness:`/`Gates:` block above the message's last paragraph as misplaced, and the agent guidance puts trailers in the last paragraph (AGENT-17, review).
 
 **To do**
@@ -1368,7 +1368,7 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - a started sync-lane call reports its real outcome, and abandoned calls are pruned (MCP-28, review).
 - session children, live, warm and UDP, count against one server-wide budget of 64 (MCP-30, review).
 - stored results are read by range, files are per kind, live stores are locked against sweeps, and text pages always advance (MCP-31, review).
-- a started sync-lane call is waited for up to `mcp.sync_claimed_timeout_ms`, then reported as claimed with its outcome unknown; integer bounds are integers in the catalogue (MCP-33, review).
+- a started sync-lane call is waited for up to `mcp.sync_claimed_timeout_ms`, then reported as claimed with its outcome unknown, under its own error code `outcome_unknown` (audit outcome `unknown`); integer bounds are integers in the catalogue (MCP-33, review).
 
 **To do**
 - **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; audit export to the provenance index; a live-world surface on the sync lane; `euc://` resources; calling `new_game::refresh_readme`.

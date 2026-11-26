@@ -340,6 +340,7 @@ impl Registry {
                     ToolError::PermissionDenied { .. }
                     | ToolError::Unauthorized(_)
                     | ToolError::QuotaExceeded { .. } => Outcome::Denied,
+                    ToolError::OutcomeUnknown(_) => Outcome::Unknown,
                     _ => Outcome::Error,
                 };
                 entry.error = Some(error.to_string());
@@ -639,6 +640,37 @@ mod tests {
         }
     }
 
+    /// A surface whose one call starts and never reports back.
+    struct Lost;
+
+    impl AgentSurface for Lost {
+        fn namespace(&self) -> &'static str {
+            "lost"
+        }
+
+        fn summary(&self) -> &'static str {
+            "Starts calls it cannot finish."
+        }
+
+        fn tools(&self) -> Vec<ToolDesc> {
+            vec![ToolDesc::new(
+                "lost_call",
+                "Lost",
+                "Starts and never reports back.",
+                Permission::CatalogueRead,
+            )]
+        }
+
+        fn call(
+            &mut self,
+            _tool: &str,
+            _args: Args<'_>,
+            _ctx: &CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            Err(ToolError::OutcomeUnknown("claimed, outcome unknown".into()))
+        }
+    }
+
     struct Named(&'static str, &'static str);
 
     impl AgentSurface for Named {
@@ -832,15 +864,26 @@ mod tests {
         let audit = AuditLog::for_project(&dir);
         let mut registry = Registry::new(Grants::read_only()).with_audit(audit.clone());
         registry.register(Echo { calls: 0 }).unwrap();
+        registry.register(Lost).unwrap();
         let ctx = CallContext::new("claude-code");
         registry
             .call("echo_say", &json!({ "text": "a" }), &ctx)
             .unwrap();
         let _ = registry.call("echo_note", &json!({}), &ctx);
         let _ = registry.call("nope_x", &json!({}), &ctx);
+        let _ = registry.call("lost_call", &json!({}), &ctx);
         let tail = audit.tail(10);
         let outcomes: Vec<Outcome> = tail.iter().map(|entry| entry.outcome).collect();
-        assert_eq!(outcomes, [Outcome::Ok, Outcome::Denied, Outcome::Error]);
+        // A call whose outcome is unknown is not recorded as a plain error (MCP-33).
+        assert_eq!(
+            outcomes,
+            [
+                Outcome::Ok,
+                Outcome::Denied,
+                Outcome::Error,
+                Outcome::Unknown
+            ]
+        );
         assert_eq!(tail[0].client, "claude-code");
         std::fs::remove_dir_all(&dir).unwrap();
     }

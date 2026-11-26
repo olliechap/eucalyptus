@@ -1313,6 +1313,12 @@ the second timeout; the catalogue's `offset` minimum is `0`.
   `LinkSettings` and `SyncLane::for_project`; `SyncLane::with_claimed_timeout` sets it). Past
   it the caller gets "claimed, outcome unknown ... Do not retry it: it may still apply. Read the
   world's state to see whether it did." The call still runs once; its late result is dropped.
+  Round 1 of the #715 review (S5): the error is its own variant, `ToolError::OutcomeUnknown`,
+  code `outcome_unknown`, not the retryable `failed`, and the audit log records it as outcome
+  `unknown`, not `error`; `studio.rs`'s error file round-trips it. The docs and the setting's help
+  say the lane never runs a call twice, not that a call never applies twice: a caller that
+  retries anyway may apply it twice. Tests: the hung-call test checks the code, and
+  `registry::every_call_is_audited` records `unknown` for such a call.
   Test: `sync_lane::a_hung_call_reports_claimed_outcome_unknown_after_the_second_timeout`
   (a call hung past a 40 ms claimed timeout: the error after at least 40 ms, and the drain ran
   it once). MCP-28's test still gets the real outcome within the default.
