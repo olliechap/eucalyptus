@@ -371,7 +371,8 @@ fn decode_raw(raw: &[u8]) -> Result<NodeOutputs, ProcError> {
             TAG_MASK => PinData::Mask(Arc::new(r.field()?)),
             TAG_POINTS => {
                 let (rect, resolution_m) = (r.rect()?, r.f32()?);
-                let count = r.count(40)?;
+                // id, x, z, yaw, scale, variant: 36 bytes.
+                let count = r.count(36)?;
                 let mut items = Vec::with_capacity(count);
                 for _ in 0..count {
                     items.push(ScatterPoint {
@@ -585,6 +586,80 @@ mod tests {
         // An empty result is a valid entry too.
         let empty = encode(&NodeOutputs::new()).expect("encodes");
         assert!(decode(&empty).expect("decodes").iter().next().is_none());
+    }
+
+    /// Each set kind alone in an entry, its elements as small as they come: the count check
+    /// must allow exactly the bytes an element takes (it once asked 40 bytes of a 36-byte
+    /// point, so a point set that was most of its entry never hit).
+    #[test]
+    fn a_set_of_the_smallest_elements_round_trips_alone() {
+        let rect = GridRect::new(0, 0, 64, 64);
+        let id = |i: u64| OutputElementId(i + 1);
+        let points = PointSet::new(
+            rect,
+            1.0,
+            (0..200)
+                .map(|i| ScatterPoint {
+                    id: id(i),
+                    x: (i % 64) as f64,
+                    z: (i / 64) as f64,
+                    yaw: 0.0,
+                    scale: 1.0,
+                    variant: 0,
+                })
+                .collect(),
+        )
+        .expect("points");
+        let placements = PlacementSet::new(
+            rect,
+            1.0,
+            (0..200)
+                .map(|i| Placement {
+                    id: id(i),
+                    template: String::new(),
+                    pos: [(i % 64) as f64, 0.0, (i / 64) as f64],
+                    yaw: 0.0,
+                    scale: 1.0,
+                    up: Placement::UPRIGHT,
+                })
+                .collect(),
+        )
+        .expect("placements");
+        let splines = SplineSet::new(
+            rect,
+            1.0,
+            (0..50)
+                .map(|i| GenSpline {
+                    id: id(i),
+                    class: SplineClass::Road,
+                    tag: String::new(),
+                    lanes_each_way: 0,
+                    speed_limit_mps: 0.0,
+                    points: vec![
+                        SplineVertex {
+                            pos: [1.0, 0.0, i as f64],
+                            width_m: 1.0,
+                            bank_rad: 0.0,
+                        },
+                        SplineVertex {
+                            pos: [9.0, 0.0, i as f64],
+                            width_m: 1.0,
+                            bank_rad: 0.0,
+                        },
+                    ],
+                })
+                .collect(),
+        )
+        .expect("splines");
+        for data in [
+            PinData::PointSet(Arc::new(points)),
+            PinData::Placements(Arc::new(placements)),
+            PinData::SplineSet(Arc::new(splines)),
+        ] {
+            let outputs = NodeOutputs::new().with("set", data);
+            let entry = encode(&outputs).expect("encodes");
+            assert!(same(&decode(&entry).expect("decodes"), &outputs));
+        }
     }
 
     #[test]

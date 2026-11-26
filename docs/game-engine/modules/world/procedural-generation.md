@@ -14,7 +14,7 @@
 |---|---|
 | Group | world |
 | Layer | L3 World and systems |
-| Crate(s) | `euc_procgen` (graph runtime and node library), `euc_procgen_nodes_offline` (heavy cook-only nodes: erosion, city layout, feature `tools`) |
+| Crate(s) | `euc_procgen` (graph runtime and node library), `euc_procgen_nodes_offline` (heavy cook-only nodes: erosion, city layout, feature `tools`), `euc_procgen_bake` (the bake, provenance and overrides; tools and the cook farm only) |
 | Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md), [world-partition](world-partition.md), [terrain-foliage](terrain-foliage.md), [rhi](../rendering/rhi.md) (GPU nodes, `tools` builds only) |
 | Used by | world-editor (studio), graph-tools (studio) (graph model), game plugins (runtime generators and extra nodes). Cooked outputs (no crate edge) feed [population](../game-ai/population.md), [navigation](../game-ai/navigation.md) and [world-partition](world-partition.md) |
 | Phase first needed | P4 (v1: terrain, biomes, scatter, roads), v2 by P5 (cities, buildings, interiors), v3 by P7 |
@@ -108,6 +108,22 @@ profile no steeper than `max_grade`. `points.anchors@1` places a designer's anch
 `mask.splines@1` draws splines into a mask with a falloff. Converting generated splines into
 terrain `SplineRoad`s is PROC-20.
 
+The bake (PROC-10, review) is `euc_procgen_bake`, a tool-side crate. A `.procbake.ron` names a
+graph by content path, a seed, a resolution, a region, exposed parameter values and the output
+pins to write; `Baker` runs it as a Strict cook step (`euc.procgen.bake@1`) keyed on the graph
+without its layout, the bake file and the override file, so an unchanged bake is one cache read
+and the bytes are the same on any worker count and tile size; node results come from the proc
+DDC. Element sets are written as `.procset.ron` (ids as hex, floats that read back to the bit)
+and fields as `.procfield`. `bake.manifest.ron` records the graph path and content hash, seed,
+resolution, region, exposed values, every node an output reads with its type, version and key,
+each file's hash, the override file's hash and what the overrides did; `BakeResult::provenance`
+gives an `Origin::Procedural` entry per file. Overrides (`<bake>.procoverrides.ron`) are move,
+delete, replace and lock patches keyed by output pin and element id, each recording where its
+element stood; every bake applies them again, and a patch whose element is gone, or whose id now
+stands further than the output's `drift_m` from where it was made, is reported with the nearest
+element as a suggestion and not applied. A lock keeps its element even when generation no longer
+makes it.
+
 **Differs from the sketch below.** Parameters are `Params`, not a `ReflectValue`; the context carries
 a lattice `GridRect` (`region`) in place of `bounds: DAabb`, names the node being run (`rng()` takes
 no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `halo_samples` beside
@@ -115,13 +131,17 @@ no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `ha
 requested pins. Proc DDC keys name inputs by the keys of the nodes that made them, not by their
 content hashes, and entries are a small binary format rather than `euc_reflect` binary (PROC-04).
 Generated roads are `GenSpline`s in a `SplineSet`, not `SplineRoad` assets; the bake converts them
-(PROC-09, PROC-20). `GlobalThenTiled` nodes are refused for now. An element's stable id is a hash of its
+(PROC-09, PROC-20). Baked outputs are procgen's own `.procset.ron` and `.procfield` files for now (terrain's
+formats are PROC-20 and PROC-21); the override file is `<bake>.procoverrides.ron` and patches
+record the place they were made; `Origin::Procedural` is still `{ graph, seed }`, with the rest
+of the provenance in the bake's manifest (PROC-22). `GlobalThenTiled` nodes are refused for now. An element's stable id is a hash of its
 node and the cell of the node's lattice it came from, not `(node, tile, local index)`. Hydraulic erosion is the grid (pipe)
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
-**Still to do.** The rest of the node library (GPU erosion, rivers as splines, streets), generated splines into terrain roads (PROC-20), the bake,
-overrides, runtime generation and the agent surface: the rest of this module, as specified below.
+**Still to do.** The rest of the node library (GPU erosion, rivers as splines, streets), generated splines into terrain roads (PROC-20), the bake's
+terrain writers (PROC-21), bake provenance in the asset database (PROC-22), source inputs and
+field overrides (PROC-23), runtime generation and the agent surface: the rest of this module, as specified below.
 
 ## Purpose and scope
 

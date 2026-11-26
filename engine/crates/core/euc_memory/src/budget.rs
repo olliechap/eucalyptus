@@ -34,12 +34,16 @@ pub struct MemoryBudget {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TagReport {
     pub tag: MemTag,
-    /// Reserved on [`MemorySystem`]; budgets and pressure count these bytes.
+    /// The tag whose budget also covers this one's ([`MemTag::parent`]).
+    pub parent: Option<MemTag>,
+    /// Reserved on [`MemorySystem`] for this tag itself; the platform total counts these bytes.
     pub reserved_bytes: u64,
+    /// This tag's reserved bytes and every descendant's: what its budget and level count.
+    pub subtree_bytes: u64,
     pub soft_bytes: u64,
     pub hard_bytes: u64,
-    /// At or over the hard budget, or refused a reservation since it last reserved or
-    /// released: the rule that puts the tag at [`PressureLevel::Hard`].
+    /// Its subtree at or over the hard budget, or refused a reservation since it, or a tag
+    /// under it, last reserved or released: the rule that puts the tag at [`PressureLevel::Hard`].
     pub over_hard: bool,
     /// The level of the tag's own scope ([`PressureScope::Tag`]); `Ok` without a budget.
     pub level: PressureLevel,
@@ -134,10 +138,13 @@ struct Refusal {
     short_by: u64,
 }
 
-struct MemoryState {
+pub(crate) struct MemoryState {
     /// At most one budget per tag: [`MemorySystem::init`] keeps the first.
     budgets: Vec<MemoryBudget>,
+    /// Each tag's own reservations.
     reserved: Vec<u64>,
+    /// Each tag's own reservations and every descendant's, which its budget covers.
+    subtree: Vec<u64>,
     /// Tags refused a reservation since they last reserved or released, and not yet decayed.
     refused: Vec<Option<Refusal>>,
     pressure: PressureConfig,
@@ -237,7 +244,7 @@ impl MemoryState {
                 (b.tag, b.soft_bytes, b.hard_bytes)
             };
             let id = usize::from(tag.0);
-            let used = self.reserved[id];
+            let used = self.subtree[id];
             let (mut up, mut down) = (PressureLevel::Ok, PressureLevel::Ok);
             step(used, soft, PressureLevel::Soft, &mut up, &mut down);
             step(used, hard, PressureLevel::Hard, &mut up, &mut down);
@@ -272,7 +279,7 @@ impl MemoryState {
     /// decayed.
     fn over_hard(&self, tag: MemTag, hard_bytes: u64) -> bool {
         let id = usize::from(tag.0);
-        (hard_bytes > 0 && self.reserved[id] >= hard_bytes) || self.refused[id].is_some()
+        (hard_bytes > 0 && self.subtree[id] >= hard_bytes) || self.refused[id].is_some()
     }
 
     /// One scope as it stands. Levels are settled by every call that changes usage.
@@ -300,7 +307,7 @@ impl MemoryState {
                 let short_by = self.refused[id].map_or(0, |r| r.short_by);
                 (
                     self.tag_levels[id],
-                    self.reserved[id].saturating_sub(threshold).max(short_by),
+                    self.subtree[id].saturating_sub(threshold).max(short_by),
                 )
             }
         };
@@ -312,17 +319,24 @@ impl MemoryState {
     }
 }
 
+/// The tag and each of its ancestors, nearest first. A parent is registered before its child,
+/// so the chain ends; the bound is for a registry that is somehow not a tree.
+fn ancestry(tag: MemTag) -> impl Iterator<Item = MemTag> {
+    std::iter::successors(Some(tag), |t| t.parent()).take(256)
+}
+
 /// Process-wide reservations per tag. Works before [`MemorySystem::init`]: with no budgets
 /// set, every reservation succeeds and is still counted.
 pub struct MemorySystem;
 
 impl MemorySystem {
-    fn state() -> MutexGuard<'static, MemoryState> {
+    pub(crate) fn state() -> MutexGuard<'static, MemoryState> {
         MEMORY
             .get_or_init(|| {
                 Mutex::new(MemoryState {
                     budgets: Vec::new(),
                     reserved: vec![0; 256],
+                    subtree: vec![0; 256],
                     refused: vec![None; 256],
                     pressure: PressureConfig::default(),
                     level: PressureLevel::Ok,
@@ -400,11 +414,29 @@ impl MemorySystem {
 
     /// Replace the budgets. Live reservations are kept, so a new hard budget counts what is
     /// already reserved; refusals are forgotten with the old budgets. A tag listed twice keeps
-    /// its first budget.
-    pub fn init(mut budgets: Vec<MemoryBudget>) {
+    /// its first budget. A tag's budget covers its subtree: its own reservations and those of
+    /// every tag under it ([`MemTag::parent`]).
+    pub fn init(budgets: Vec<MemoryBudget>) {
+        let state = Self::state();
+        Self::set_budgets(state, budgets, None, None);
+    }
+
+    /// Replaces the budgets, and the pressure thresholds and refusal hold when given, under one
+    /// lock, then settles: [`init`](Self::init) and [`configure`](Self::configure).
+    pub(crate) fn set_budgets(
+        mut state: MutexGuard<'static, MemoryState>,
+        mut budgets: Vec<MemoryBudget>,
+        pressure: Option<PressureConfig>,
+        hold_frames: Option<u32>,
+    ) {
         let mut listed = [false; 256];
         budgets.retain(|b| !std::mem::replace(&mut listed[usize::from(b.tag.0)], true));
-        let mut state = Self::state();
+        if let Some(pressure) = pressure {
+            state.pressure = pressure;
+        }
+        if let Some(frames) = hold_frames {
+            state.hold_frames = frames.max(1);
+        }
         state.budgets = budgets;
         state.refused.fill(None);
         // A tag that lost its budget has no scope of its own any more.
@@ -440,40 +472,57 @@ impl MemorySystem {
 
     fn reserve_inner(tag: MemTag, bytes: u64, latch: bool) -> Result<(), MemoryError> {
         let mut state = Self::state();
-        let hard = state
-            .budgets
-            .iter()
-            .find(|b| b.tag == tag)
-            .map_or(u64::MAX, |b| b.hard_bytes);
-        let used = state.reserved[usize::from(tag.0)];
-        let wanted = used.saturating_add(bytes);
-        if wanted > hard {
-            // The refusal is a hard breach of the tag's own scope: the tag reads Hard until it
-            // next reserves or releases, or the hold runs out, and subscribers hear it.
-            if latch && bytes <= hard {
-                state.refused[usize::from(tag.0)] = Some(Refusal {
-                    frame: state.frame,
-                    short_by: wanted - hard,
+        // The tag's own budget first, then each ancestor's: each covers its whole subtree.
+        for at in ancestry(tag) {
+            let Some(hard) = state
+                .budgets
+                .iter()
+                .find(|b| b.tag == at)
+                .map(|b| b.hard_bytes)
+            else {
+                continue;
+            };
+            let wanted = state.subtree[usize::from(at.0)].saturating_add(bytes);
+            if wanted > hard {
+                // The refusal is a hard breach of that tag's own scope: it reads Hard until it,
+                // or a tag under it, next reserves or releases, or the hold runs out, and
+                // subscribers hear it.
+                if latch && bytes <= hard {
+                    state.refused[usize::from(at.0)] = Some(Refusal {
+                        frame: state.frame,
+                        short_by: wanted - hard,
+                    });
+                    Self::settle(state);
+                }
+                return Err(MemoryError::OutOfMemory {
+                    tag: at.name(),
+                    needed: usize::try_from(wanted).unwrap_or(usize::MAX),
+                    available: usize::try_from(hard).unwrap_or(usize::MAX),
                 });
-                Self::settle(state);
             }
-            return Err(MemoryError::OutOfMemory {
-                tag: tag.name(),
-                needed: usize::try_from(wanted).unwrap_or(usize::MAX),
-                available: usize::try_from(hard).unwrap_or(usize::MAX),
-            });
         }
-        state.reserved[usize::from(tag.0)] = wanted;
-        state.refused[usize::from(tag.0)] = None;
+        let id = usize::from(tag.0);
+        state.reserved[id] = state.reserved[id].saturating_add(bytes);
+        for at in ancestry(tag) {
+            let at = usize::from(at.0);
+            state.subtree[at] = state.subtree[at].saturating_add(bytes);
+            state.refused[at] = None;
+        }
         Self::settle(state);
         Ok(())
     }
 
     pub fn release(tag: MemTag, bytes: u64) {
         let mut state = Self::state();
-        let used = &mut state.reserved[usize::from(tag.0)];
-        *used = used.saturating_sub(bytes);
-        state.refused[usize::from(tag.0)] = None;
+        let id = usize::from(tag.0);
+        // Never more than the tag holds, so its ancestors' subtrees stay their children's sum.
+        let bytes = bytes.min(state.reserved[id]);
+        state.reserved[id] -= bytes;
+        for at in ancestry(tag) {
+            let at = usize::from(at.0);
+            state.subtree[at] = state.subtree[at].saturating_sub(bytes);
+            state.refused[at] = None;
+        }
         Self::settle(state);
     }
 
@@ -489,15 +538,18 @@ impl MemorySystem {
         for id in 0..=u8::MAX {
             let tag = MemTag(id);
             let reserved_bytes = state.reserved[usize::from(id)];
+            let subtree_bytes = state.subtree[usize::from(id)];
             let budget = state.budgets.iter().find(|b| b.tag == tag);
             let allocated_bytes = tag_stats(tag).live_bytes;
-            if reserved_bytes == 0 && budget.is_none() && allocated_bytes == 0 {
+            if subtree_bytes == 0 && budget.is_none() && allocated_bytes == 0 {
                 continue;
             }
             let (soft_bytes, hard_bytes) = budget.map_or((0, 0), |b| (b.soft_bytes, b.hard_bytes));
             tags.push(TagReport {
                 tag,
+                parent: tag.parent(),
                 reserved_bytes,
+                subtree_bytes,
                 soft_bytes,
                 hard_bytes,
                 over_hard: budget.is_some_and(|b| state.over_hard(tag, b.hard_bytes)),

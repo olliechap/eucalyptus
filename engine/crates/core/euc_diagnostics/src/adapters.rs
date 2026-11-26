@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 
 use crate::{MetricDesc, Metrics};
 
-/// Each named tag's reserved-bytes gauge.
-const TAG_GAUGES: [(MemTag, &str); 8] = [
+/// Each fixed tag's reserved-bytes gauge, by tag id (MEM-13 added the tags after `Tools`).
+const TAG_GAUGES: [(MemTag, &str); 23] = [
     (MemTag::Untagged, "euc.mem.untagged.reserved_bytes"),
     (MemTag::Kernel, "euc.mem.kernel.reserved_bytes"),
     (MemTag::Ecs, "euc.mem.ecs.reserved_bytes"),
@@ -17,11 +17,32 @@ const TAG_GAUGES: [(MemTag, &str); 8] = [
     (MemTag::Diagnostics, "euc.mem.diagnostics.reserved_bytes"),
     (MemTag::Editor, "euc.mem.editor.reserved_bytes"),
     (MemTag::Tools, "euc.mem.tools.reserved_bytes"),
+    (MemTag::World, "euc.mem.world.reserved_bytes"),
+    (MemTag::Streaming, "euc.mem.streaming.reserved_bytes"),
+    (MemTag::Assets, "euc.mem.assets.reserved_bytes"),
+    (MemTag::Renderer, "euc.mem.renderer.reserved_bytes"),
+    (
+        MemTag::RendererTextures,
+        "euc.mem.renderer_textures.reserved_bytes",
+    ),
+    (
+        MemTag::RendererGeometry,
+        "euc.mem.renderer_geometry.reserved_bytes",
+    ),
+    (MemTag::GpuStaging, "euc.mem.gpu_staging.reserved_bytes"),
+    (MemTag::Physics, "euc.mem.physics.reserved_bytes"),
+    (MemTag::Animation, "euc.mem.animation.reserved_bytes"),
+    (MemTag::Audio, "euc.mem.audio.reserved_bytes"),
+    (MemTag::Ai, "euc.mem.ai.reserved_bytes"),
+    (MemTag::Network, "euc.mem.network.reserved_bytes"),
+    (MemTag::Gameplay, "euc.mem.gameplay.reserved_bytes"),
+    (MemTag::Script, "euc.mem.script.reserved_bytes"),
+    (MemTag::Ui, "euc.mem.ui.reserved_bytes"),
 ];
 
-/// The `euc.mem.*` gauges: totals over every budgeted tag, each named tag's reserved bytes,
+/// The `euc.mem.*` gauges: totals over every budgeted tag, each fixed tag's reserved bytes,
 /// and the counting allocator's figures.
-pub const MEM_METRICS: [MetricDesc; 14] = [
+pub const MEM_METRICS: [MetricDesc; 29] = [
     MetricDesc::gauge(
         "euc.mem.reserved_bytes",
         "bytes",
@@ -30,7 +51,7 @@ pub const MEM_METRICS: [MetricDesc; 14] = [
     MetricDesc::gauge(
         "euc.mem.hard_bytes",
         "bytes",
-        "Hard budgets, every budgeted tag",
+        "Hard budgets, every top-level tag",
     ),
     MetricDesc::gauge(
         "euc.mem.tags_over_hard",
@@ -45,6 +66,25 @@ pub const MEM_METRICS: [MetricDesc; 14] = [
     MetricDesc::gauge(TAG_GAUGES[5].1, "bytes", "Reserved, diagnostics"),
     MetricDesc::gauge(TAG_GAUGES[6].1, "bytes", "Reserved, editor"),
     MetricDesc::gauge(TAG_GAUGES[7].1, "bytes", "Reserved, tools"),
+    MetricDesc::gauge(TAG_GAUGES[8].1, "bytes", "Reserved, world partition"),
+    MetricDesc::gauge(TAG_GAUGES[9].1, "bytes", "Reserved, streaming"),
+    MetricDesc::gauge(TAG_GAUGES[10].1, "bytes", "Reserved, assets"),
+    MetricDesc::gauge(
+        TAG_GAUGES[11].1,
+        "bytes",
+        "Reserved, renderer and its children",
+    ),
+    MetricDesc::gauge(TAG_GAUGES[12].1, "bytes", "Reserved, renderer textures"),
+    MetricDesc::gauge(TAG_GAUGES[13].1, "bytes", "Reserved, renderer geometry"),
+    MetricDesc::gauge(TAG_GAUGES[14].1, "bytes", "Reserved, GPU staging"),
+    MetricDesc::gauge(TAG_GAUGES[15].1, "bytes", "Reserved, physics"),
+    MetricDesc::gauge(TAG_GAUGES[16].1, "bytes", "Reserved, animation"),
+    MetricDesc::gauge(TAG_GAUGES[17].1, "bytes", "Reserved, audio"),
+    MetricDesc::gauge(TAG_GAUGES[18].1, "bytes", "Reserved, AI"),
+    MetricDesc::gauge(TAG_GAUGES[19].1, "bytes", "Reserved, network"),
+    MetricDesc::gauge(TAG_GAUGES[20].1, "bytes", "Reserved, gameplay"),
+    MetricDesc::gauge(TAG_GAUGES[21].1, "bytes", "Reserved, script"),
+    MetricDesc::gauge(TAG_GAUGES[22].1, "bytes", "Reserved, UI"),
     MetricDesc::gauge(
         "euc.mem.alloc.live_bytes",
         "bytes",
@@ -79,10 +119,16 @@ pub fn publish_memory(metrics: &Metrics, report: &BudgetReport) {
         "euc.mem.reserved_bytes",
         report.tags.iter().map(|t| t.reserved_bytes).sum(),
     );
+    // A parent's budget covers its children's, so only top-level tags add up.
     gauge(
         metrics,
         "euc.mem.hard_bytes",
-        report.tags.iter().map(|t| t.hard_bytes).sum(),
+        report
+            .tags
+            .iter()
+            .filter(|t| t.parent.is_none())
+            .map(|t| t.hard_bytes)
+            .sum(),
     );
     gauge(
         metrics,
@@ -140,7 +186,9 @@ impl MemorySetters {
 fn tag_json(row: &TagReport) -> Value {
     json!({
         "name": row.tag.name(),
+        "parent": row.parent.map(|p| p.name()),
         "reserved": row.reserved_bytes,
+        "subtree": row.subtree_bytes,
         "allocated": row.allocated_bytes,
         "soft": row.soft_bytes,
         "hard": row.hard_bytes,
@@ -333,6 +381,55 @@ mod tests {
         assert!(rows
             .iter()
             .all(|row| row.name.starts_with("euc.mem.") || row.name.starts_with("euc.math.")));
+    }
+
+    #[test]
+    fn every_fixed_tag_has_a_gauge() {
+        assert_eq!(TAG_GAUGES.len(), MemTag::FIXED.len());
+        for (at, (tag, name)) in TAG_GAUGES.iter().enumerate() {
+            assert_eq!(*tag, MemTag::FIXED[at]);
+            // `Renderer.Textures` is `renderer_textures`, `GpuStaging` is `gpu_staging`.
+            let mut leaf = String::new();
+            for (i, c) in tag.name().replace('.', "").chars().enumerate() {
+                if c.is_ascii_uppercase() && i > 0 {
+                    leaf.push('_');
+                }
+                leaf.push(c.to_ascii_lowercase());
+            }
+            assert_eq!(*name, format!("euc.mem.{leaf}.reserved_bytes"));
+            assert!(MEM_METRICS.iter().any(|m| m.name == *name), "{name}");
+        }
+        // A child's hard budget is inside its parent's, so the total counts the parent's only.
+        let report = BudgetReport {
+            tags: vec![
+                TagReport {
+                    tag: MemTag::Renderer,
+                    hard_bytes: 1_000,
+                    ..TagReport::default()
+                },
+                TagReport {
+                    tag: MemTag::RendererTextures,
+                    parent: Some(MemTag::Renderer),
+                    hard_bytes: 600,
+                    ..TagReport::default()
+                },
+            ],
+            ..BudgetReport::default()
+        };
+        let registry = MetricRegistry::new();
+        registry.register_all(&MEM_METRICS).unwrap();
+        let metrics = Metrics::new();
+        publish_memory(&metrics, &report);
+        let rows = registry.snapshot(&metrics, "euc.mem.");
+        let hard = rows
+            .iter()
+            .find(|r| r.name == "euc.mem.hard_bytes")
+            .unwrap();
+        assert_eq!(hard.value, 1_000.0);
+        assert_eq!(
+            memory_report_json(&report, None)["tags"][1]["parent"],
+            "Renderer"
+        );
     }
 
     #[test]

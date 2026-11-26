@@ -40,6 +40,7 @@ members = [
     "crates/world/euc_tilemap",
     "crates/world/euc_procgen",
     "crates/world/euc_procgen_nodes_offline",
+    "crates/world/euc_procgen_bake",
     "crates/world/euc_world",
     "crates/world/euc_world_cook",
     "crates/world/euc_terrain",
@@ -154,6 +155,7 @@ euc_tilemap = { path = "crates/world/euc_tilemap" }
 euc_tilemap_cook = { path = "crates/world/euc_tilemap_cook" }
 euc_procgen = { path = "crates/world/euc_procgen" }
 euc_procgen_nodes_offline = { path = "crates/world/euc_procgen_nodes_offline" }
+euc_procgen_bake = { path = "crates/world/euc_procgen_bake" }
 euc_world = { path = "crates/world/euc_world" }
 euc_world_cook = { path = "crates/world/euc_world_cook" }
 euc_terrain = { path = "crates/world/euc_terrain" }

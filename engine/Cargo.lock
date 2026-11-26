@@ -1166,6 +1166,7 @@ dependencies = [
  "euc_lighting",
  "euc_materials",
  "euc_math",
+ "euc_memory",
  "euc_online",
  "euc_package",
  "euc_physics",
@@ -1215,6 +1216,7 @@ dependencies = [
  "euc_memory",
  "euc_reflect",
  "euc_verify_harness",
+ "ron",
  "serde",
  "serde_json",
  "tracing",
@@ -1918,6 +1920,20 @@ dependencies = [
  "euc_math",
  "euc_reflect",
  "euc_verify_harness",
+ "ron",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_procgen_bake"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "euc_asset_db",
+ "euc_ddc",
+ "euc_kernel",
+ "euc_procgen",
  "ron",
  "serde",
  "thiserror 2.0.21",

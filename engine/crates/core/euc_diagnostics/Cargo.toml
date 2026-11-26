@@ -24,6 +24,8 @@ euc_memory = { workspace = true }
 # The `mem.*` and `math.*` cvars, read on memory's and math's behalf (DIAG-03).
 euc_reflect = { workspace = true }
 euc_math = { workspace = true }
+# Memory's budget profile files are RON (MEM-13).
+ron = { workspace = true }
 # The crash report is JSON (DIAG-02).
 serde = { workspace = true }
 serde_json = { workspace = true }
