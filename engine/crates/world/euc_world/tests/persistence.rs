@@ -1691,7 +1691,6 @@ fn a_player_who_leaves_and_comes_back_finds_the_changes() {
     assert_eq!(partition.capture_deltas(&world), deltas);
 }
 
-
 /// Hex, possibly over several lines, as bytes.
 fn unhex(text: &str) -> Vec<u8> {
     let digits: Vec<u8> = text.bytes().filter(u8::is_ascii_hexdigit).collect();

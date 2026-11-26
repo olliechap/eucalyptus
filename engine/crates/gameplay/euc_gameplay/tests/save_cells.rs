@@ -581,7 +581,6 @@ fn without_a_store_cells_are_written_empty() {
         .is_empty());
 }
 
-
 /// Hex, possibly over several lines, as bytes.
 fn unhex(text: &str) -> Vec<u8> {
     let digits: Vec<u8> = text.bytes().filter(u8::is_ascii_hexdigit).collect();
