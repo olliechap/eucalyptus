@@ -206,3 +206,58 @@ pub fn ddc(dir: &std::path::Path) -> Arc<DerivedDataCache> {
 pub fn runner(name: &str, workers: usize) -> StepRunner {
     StepRunner::new(ddc(&scratch(name))).with_workers(workers)
 }
+
+pub const PAINT_NODE: u64 = 6;
+pub const PAINTED_DENSITY: u64 = 7;
+pub const PAINT: &str = "world/test_zone.paint.procfield";
+
+/// A `.procfield` of `kind` over `rect` at `resolution_m`, sample `(x, z)` being `f(x, z)`.
+pub fn field_file(
+    kind: euc_procgen_bake::FieldKind,
+    resolution_m: f32,
+    rect: GridRect,
+    f: impl FnMut(i64, i64) -> f32,
+) -> Vec<u8> {
+    euc_procgen_bake::BakedField {
+        kind,
+        resolution_m,
+        field: euc_procgen::Field::from_fn(rect, f),
+    }
+    .encode()
+}
+
+/// A painted density mask at 2 m a sample over the region, brighter towards `+x`, shifted by
+/// `salt`.
+pub fn paint(salt: f32) -> Vec<u8> {
+    field_file(
+        euc_procgen_bake::FieldKind::Mask,
+        2.0,
+        GridRect::new(-16, -16, 48, 32),
+        |x, z| ((x + 16) as f32 / 48.0 + (z & 3) as f32 * 0.05 + salt).min(1.0),
+    )
+}
+
+/// The world graph with the scatter's density the noise mask times a painted mask, read by a
+/// source node.
+pub fn painted_graph() -> ProcGraph {
+    let mut graph = graph();
+    graph.nodes.push(node(
+        PAINT_NODE,
+        "source.mask@1",
+        &[("asset", ParamValue::Text(PAINT.into()))],
+    ));
+    graph.nodes.push(node(
+        PAINTED_DENSITY,
+        "mask.blend@1",
+        &[("mode", ParamValue::Text("multiply".into()))],
+    ));
+    graph
+        .edges
+        .retain(|e| !(e.from == pin(DENSITY, "mask") && e.to == pin(SCATTER, "density")));
+    graph.edges.extend([
+        edge((DENSITY, "mask"), (PAINTED_DENSITY, "a")),
+        edge((PAINT_NODE, "mask"), (PAINTED_DENSITY, "b")),
+        edge((PAINTED_DENSITY, "mask"), (SCATTER, "density")),
+    ]);
+    graph
+}

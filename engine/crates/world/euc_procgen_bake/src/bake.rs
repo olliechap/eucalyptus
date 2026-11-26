@@ -7,15 +7,21 @@ use euc_asset_db::{AssetId, ContentHash, Origin, ProvenanceEntry};
 use euc_ddc::{CookCtx, CookStep, StepInputs, StepRunner};
 use euc_kernel::JobSystem;
 use euc_procgen::{
-    compile, CompileOptions, CompiledGraph, EvalConfig, EvalMode, EvalRequest, Evaluator,
-    NodeRegistry, PinRef, PinType, ProcCache, ProcDdc, ProcGraph,
+    compile, source_assets, CompileOptions, CompiledGraph, EvalConfig, EvalMode, EvalRequest,
+    Evaluator, NodeRegistry, PinRef, PinType, ProcCache, ProcDdc, ProcGraph, SourceInputs,
+    SourceRaster,
 };
 
-use crate::manifest::{hex, ManifestNode, ManifestOutput};
+use crate::layers::{
+    apply_delta, apply_held_field, apply_locks, inside, FieldDelta, Held, Layer, LayerIssue,
+    LayerProblem, LockRegion,
+};
+use crate::manifest::{hex, ManifestInput, ManifestNode, ManifestOutput};
 use crate::overrides::{apply, Issue, Patch};
 use crate::sets::{BakedField, BakedSet, FIELD_EXTENSION, SET_EXTENSION};
 use crate::{
-    BakeError, BakeManifest, BakeSpec, OverrideReport, OverrideSet, TerrainTarget, MANIFEST_VERSION,
+    BakeError, BakeFiles, BakeManifest, BakeSpec, OverrideReport, OverrideSet, TerrainTarget,
+    MANIFEST_VERSION,
 };
 
 /// The step's name in the derived-data cache.
@@ -29,6 +35,8 @@ pub const MANIFEST_FILE: &str = "bake.manifest.ron";
 const GRAPH: &str = "graph";
 const SPEC: &str = "bake";
 const OVERRIDES: &str = "overrides";
+/// Every other file a bake reads is the step input `file:<path>`.
+const FILE_PREFIX: &str = "file:";
 
 /// One baked file.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -119,14 +127,28 @@ impl<'a> Baker<'a> {
         self
     }
 
-    /// Bakes `spec` from `graph` with `overrides` applied.
+    /// Bakes `spec` from `graph` with `overrides` applied: a graph with no source nodes and
+    /// overrides with no layers.
     pub fn bake(
         &self,
         spec: &BakeSpec,
         graph: &ProcGraph,
         overrides: &OverrideSet,
     ) -> Result<BakeResult, BakeError> {
-        let inputs = Inputs::new(self.registry, spec, graph, overrides)?;
+        self.bake_with(spec, graph, overrides, &BakeFiles::new())
+    }
+
+    /// Bakes `spec` from `graph` with `overrides` applied, reading the source rasters the
+    /// graph's source nodes name and the override layers' fields from `files` (PROC-23). The
+    /// graph is bound to the sources first, so each source's hash is in its node's key.
+    pub fn bake_with(
+        &self,
+        spec: &BakeSpec,
+        graph: &ProcGraph,
+        overrides: &OverrideSet,
+        files: &BakeFiles,
+    ) -> Result<BakeResult, BakeError> {
+        let inputs = Inputs::new(self.registry, spec, graph, overrides, files)?;
         let step = BakeStep {
             registry: self.registry,
             proc_ddc: self.proc_ddc.clone(),
@@ -159,7 +181,18 @@ impl<'a> Baker<'a> {
         graph: &ProcGraph,
         overrides: &OverrideSet,
     ) -> Result<bool, BakeError> {
-        let inputs = Inputs::new(self.registry, spec, graph, overrides)?;
+        self.double_cook_with(spec, graph, overrides, &BakeFiles::new())
+    }
+
+    /// [`Baker::double_cook`] with the files of [`Baker::bake_with`].
+    pub fn double_cook_with(
+        &self,
+        spec: &BakeSpec,
+        graph: &ProcGraph,
+        overrides: &OverrideSet,
+        files: &BakeFiles,
+    ) -> Result<bool, BakeError> {
+        let inputs = Inputs::new(self.registry, spec, graph, overrides, files)?;
         let step = BakeStep {
             registry: self.registry,
             proc_ddc: None,
@@ -177,6 +210,9 @@ struct Inputs {
     graph: String,
     spec: String,
     overrides: String,
+    /// `file:<path>` and the bytes, in path order; empty for a bake with no sources or layers,
+    /// which keeps PROC-10's key.
+    files: Vec<(String, Vec<u8>)>,
 }
 
 impl Inputs {
@@ -187,28 +223,86 @@ impl Inputs {
         spec: &BakeSpec,
         graph: &ProcGraph,
         overrides: &OverrideSet,
+        files: &BakeFiles,
     ) -> Result<Self, BakeError> {
         spec.check()?;
         overrides.check_for(&spec.name)?;
         graph.check()?;
-        let compiled = compile(graph, registry, &options(spec))?;
-        bakeable(&compiled, spec)?;
-        // The editor layout changes nothing the bake writes.
         let mut graph = graph.clone();
+        let (sources, paths) = load_sources(&graph, files)?;
+        sources.bind(&mut graph)?;
+        let compiled = compile(&graph, registry, &options(spec))?;
+        bakeable(&compiled, spec)?;
+        load_layers(overrides, files)?;
+        let mut used: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        for path in paths.iter().map(String::as_str).chain(overrides.files()) {
+            let bytes = files.get(path).expect("loaded above");
+            used.insert(format!("{FILE_PREFIX}{path}"), bytes.to_vec());
+        }
+        // The editor layout changes nothing the bake writes.
         graph.layout.clear();
         Ok(Self {
             graph: graph.to_ron()?,
             spec: spec.to_ron(),
             overrides: overrides.to_ron(),
+            files: used.into_iter().collect(),
         })
     }
 
     fn step(&self) -> StepInputs<'_> {
-        StepInputs::new()
+        let mut inputs = StepInputs::new()
             .with(GRAPH, self.graph.as_bytes())
             .with(SPEC, self.spec.as_bytes())
-            .with(OVERRIDES, self.overrides.as_bytes())
+            .with(OVERRIDES, self.overrides.as_bytes());
+        for (name, bytes) in &self.files {
+            inputs = inputs.with(name, bytes);
+        }
+        inputs
     }
+}
+
+/// The rasters `graph`'s source nodes read, from `files`, and their paths in node order.
+fn load_sources(
+    graph: &ProcGraph,
+    files: &BakeFiles,
+) -> Result<(SourceInputs, Vec<String>), BakeError> {
+    let mut sources = SourceInputs::new();
+    let mut paths = Vec::new();
+    for (node, asset) in source_assets(graph)? {
+        let bytes = files.get(&asset).ok_or_else(|| {
+            BakeError::Input(format!(
+                "node {node} reads `{asset}`, which was not supplied"
+            ))
+        })?;
+        let field =
+            BakedField::decode(bytes).map_err(|e| BakeError::Input(format!("`{asset}`: {e}")))?;
+        let raster = SourceRaster {
+            resolution_m: field.resolution_m,
+            field: field.field,
+        };
+        sources.insert(&asset, *blake3::hash(bytes).as_bytes(), raster)?;
+        paths.push(asset);
+    }
+    Ok((sources, paths))
+}
+
+/// The override layers' fields, by file name, from `files`.
+fn load_layers(
+    overrides: &OverrideSet,
+    files: &BakeFiles,
+) -> Result<BTreeMap<String, BakedField>, BakeError> {
+    overrides
+        .files()
+        .into_iter()
+        .map(|name| {
+            let bytes = files.get(name).ok_or_else(|| {
+                BakeError::Input(format!("the override layer `{name}` was not supplied"))
+            })?;
+            let field = BakedField::decode(bytes)
+                .map_err(|e| BakeError::Input(format!("`{name}`: {e}")))?;
+            Ok((name.to_string(), field))
+        })
+        .collect()
 }
 
 fn options(spec: &BakeSpec) -> CompileOptions {
@@ -281,13 +375,25 @@ impl CookStep for BakeStep<'_> {
         let graph = ProcGraph::from_ron(text(GRAPH)?).map_err(|e| e.to_string())?;
         let spec = BakeSpec::from_ron(text(SPEC)?).map_err(|e| e.to_string())?;
         let overrides = OverrideSet::from_ron(text(OVERRIDES)?).map_err(|e| e.to_string())?;
+        let mut inputs = BakeFiles::new();
+        for name in ctx.input_names() {
+            if let Some(path) = name.strip_prefix(FILE_PREFIX) {
+                inputs.insert(path, ctx.input(name)?.to_vec());
+            }
+        }
         let (files, report) = self
-            .bake(&graph, &spec, &overrides, ctx.workers())
+            .bake(&graph, &spec, &overrides, &inputs, ctx.workers())
             .map_err(|e| e.to_string())?;
         for issue in &report.issues {
             ctx.warn(format!(
                 "{} patch on {} element {}: {:?}",
                 issue.op, issue.pin, issue.element, issue.issue
+            ));
+        }
+        for issue in &report.layers {
+            ctx.warn(format!(
+                "{:?} on {}: {:?}",
+                issue.layer, issue.pin, issue.issue
             ));
         }
         Ok(encode_bundle(&files))
@@ -300,9 +406,14 @@ impl BakeStep<'_> {
         graph: &ProcGraph,
         spec: &BakeSpec,
         overrides: &OverrideSet,
+        inputs: &BakeFiles,
         workers: usize,
     ) -> Result<(Vec<BakedFile>, OverrideReport), BakeError> {
         overrides.check_for(&spec.name)?;
+        // The graph was bound before it became this step's input; the source nodes check each
+        // raster is the file their hash names.
+        let (sources, _) = load_sources(graph, inputs)?;
+        let layer_fields = load_layers(overrides, inputs)?;
         let compiled = compile(graph, self.registry, &options(spec))?;
         bakeable(&compiled, spec)?;
         let pins: Vec<PinRef> = spec.outputs.iter().map(|o| o.pin.clone()).collect();
@@ -312,6 +423,9 @@ impl BakeStep<'_> {
         let mut evaluator = Evaluator::new(self.registry, ProcCache::new(), self.config);
         if let Some(ddc) = &self.proc_ddc {
             evaluator = evaluator.with_ddc(ddc.clone());
+        }
+        if !sources.is_empty() {
+            evaluator = evaluator.with_sources(Arc::new(sources));
         }
         let request = EvalRequest {
             outputs: pins.clone(),
@@ -324,11 +438,43 @@ impl BakeStep<'_> {
         let mut by_pin: BTreeMap<&PinRef, Vec<&Patch>> = BTreeMap::new();
         let mut report = OverrideReport::default();
         let canonical = overrides.canonical();
-        for patch in &canonical.patches {
-            if spec.output_for(&patch.pin).is_some() {
-                by_pin.entry(&patch.pin).or_default().push(patch);
+        let mut deltas: BTreeMap<&PinRef, &FieldDelta> = BTreeMap::new();
+        let mut locks: BTreeMap<&PinRef, Vec<&LockRegion>> = BTreeMap::new();
+        for delta in &canonical.deltas {
+            if spec.output_for(&delta.pin).is_some() {
+                deltas.insert(&delta.pin, delta);
             } else {
+                report.layers.push(LayerIssue {
+                    pin: delta.pin.clone(),
+                    layer: Layer::Delta {
+                        file: delta.file.clone(),
+                    },
+                    issue: LayerProblem::NoSuchOutput,
+                });
+            }
+        }
+        for lock in &canonical.locks {
+            if spec.output_for(&lock.pin).is_some() {
+                locks.entry(&lock.pin).or_default().push(lock);
+            } else {
+                report.layers.push(LayerIssue {
+                    pin: lock.pin.clone(),
+                    layer: Layer::Lock { rect: lock.rect },
+                    issue: LayerProblem::NoSuchOutput,
+                });
+            }
+        }
+        for patch in &canonical.patches {
+            if spec.output_for(&patch.pin).is_none() {
                 report.push(patch, Issue::NoSuchOutput);
+            } else if locks.get(&patch.pin).is_some_and(|locks| {
+                locks
+                    .iter()
+                    .any(|lock| inside(lock.rect, spec.resolution_m, patch.at))
+            }) {
+                report.push(patch, Issue::InsideLock);
+            } else {
+                by_pin.entry(&patch.pin).or_default().push(patch);
             }
         }
 
@@ -339,9 +485,22 @@ impl BakeStep<'_> {
                 .get(&output.pin)
                 .ok_or_else(|| BakeError::Step(format!("the run did not return {}", output.pin)))?;
             let patches = by_pin.remove(&output.pin).unwrap_or_default();
+            let delta = deltas.remove(&output.pin);
+            let regions = locks.remove(&output.pin).unwrap_or_default();
+            let mut layers = 0;
             let (file, elements, patched) = if let Some(set) = BakedSet::from_pin(data) {
-                let (patched_set, applied) = apply(&set, &patches, output.drift_m, &mut report);
+                let (mut patched_set, applied) = apply(&set, &patches, output.drift_m, &mut report);
                 report.applied += applied;
+                if let Some(delta) = delta {
+                    report.layers.push(LayerIssue {
+                        pin: delta.pin.clone(),
+                        layer: Layer::Delta {
+                            file: delta.file.clone(),
+                        },
+                        issue: LayerProblem::WrongKind,
+                    });
+                }
+                layers += apply_locks(&mut patched_set, &regions, &mut report);
                 // Back through the pin value: the set's own checks, and canonical order.
                 let checked = BakedSet::from_pin(&patched_set.to_pin()?)
                     .expect("an element set reads back as one");
@@ -352,9 +511,38 @@ impl BakeStep<'_> {
                     Some(elements),
                     applied,
                 )
-            } else if let Some(field) = BakedField::from_pin(data, spec.resolution_m) {
+            } else if let Some(mut field) = BakedField::from_pin(data, spec.resolution_m) {
                 for patch in &patches {
                     report.push(patch, Issue::WrongKind);
+                }
+                let layer_field = |name: &str| layer_fields.get(name).expect("loaded above");
+                if let Some(delta) = delta {
+                    match apply_delta(&mut field, layer_field(&delta.file)) {
+                        Ok(()) => layers += 1,
+                        Err(issue) => report.layers.push(LayerIssue {
+                            pin: delta.pin.clone(),
+                            layer: Layer::Delta {
+                                file: delta.file.clone(),
+                            },
+                            issue,
+                        }),
+                    }
+                }
+                for lock in regions {
+                    let result = match &lock.held {
+                        Held::Field(name) => {
+                            apply_held_field(&mut field, lock.rect, layer_field(name))
+                        }
+                        Held::Elements(_) => Err(LayerProblem::WrongKind),
+                    };
+                    match result {
+                        Ok(()) => layers += 1,
+                        Err(issue) => report.layers.push(LayerIssue {
+                            pin: lock.pin.clone(),
+                            layer: Layer::Lock { rect: lock.rect },
+                            issue,
+                        }),
+                    }
                 }
                 let path = format!("{}.{FIELD_EXTENSION}", output.name);
                 (BakedFile::new(path, field.encode()), None, 0)
@@ -374,12 +562,16 @@ impl BakeStep<'_> {
                 hash: hex(&file.hash),
                 elements,
                 patched,
+                layers,
             });
+            report.layers_applied += layers;
             files.push(file);
         }
         report
             .issues
             .sort_by(|a, b| (&a.pin, a.element).cmp(&(&b.pin, b.element)));
+        // Stable: within a pin, layers keep the order they were applied in.
+        report.layers.sort_by(|a, b| a.pin.cmp(&b.pin));
 
         let margins = compiled.margins(&pins)?;
         let nodes = compiled
@@ -408,6 +600,13 @@ impl BakeStep<'_> {
             nodes,
             outputs,
             overrides: report.clone(),
+            inputs: inputs
+                .iter()
+                .map(|(path, bytes)| ManifestInput {
+                    path: path.to_string(),
+                    hash: hex(blake3::hash(bytes).as_bytes()),
+                })
+                .collect(),
         };
         files.push(BakedFile::new(
             MANIFEST_FILE.to_string(),

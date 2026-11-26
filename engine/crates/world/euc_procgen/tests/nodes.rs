@@ -271,6 +271,8 @@ fn the_built_in_nodes_register_once_with_documented_parameters() {
             "scatter.merge@1",
             "scatter.place@1",
             "scatter.poisson@1",
+            "source.height@1",
+            "source.mask@1",
             "terrain.blend@1",
             "terrain.constant@1",
             "terrain.from_mask@1",
@@ -313,6 +315,11 @@ fn every_built_in_node_passes_the_tiling_gate() {
     let registry = registry();
     let jobs = JobSystem::new(3);
     for desc in library.schemas() {
+        // Source nodes read rasters supplied with the run; tests/sources.rs holds them to the
+        // gate.
+        if euc_procgen::is_source_node(&desc.name) {
+            continue;
+        }
         let mut nodes = vec![];
         let mut edges = vec![];
         for (index, input) in desc.inputs.iter().enumerate() {
@@ -520,6 +527,7 @@ fn one_octave_of_noise_is_the_math_crates_noise_at_the_world_position() {
         tile: None,
         resolution_m: 1.0,
         mode: EvalMode::Offline,
+        sources: None,
     };
     let noise = euc_math::Noise::new(ctx.node_seed());
     for (basis, direct) in [

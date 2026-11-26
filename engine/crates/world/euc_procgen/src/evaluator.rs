@@ -30,7 +30,7 @@ use crate::field::MAX_FIELD_SAMPLES;
 use crate::{
     CompiledGraph, CompiledNode, EvalMode, Field, GenContext, GridRect, InputSource, NodeInputs,
     NodeOutputs, NodeRegistry, NodeScope, NodeStableId, PinData, PinRef, PinType, ProcError,
-    ProcNode, TileKey,
+    ProcNode, SourceInputs, TileKey,
 };
 
 /// `procgen.tile_size_m`: the edge of the tiles evaluation splits a domain into. Output does
@@ -344,6 +344,7 @@ pub struct Evaluator<'r> {
     cache: ProcCache,
     config: EvalConfig,
     ddc: Option<Arc<ProcDdc>>,
+    sources: Option<Arc<SourceInputs>>,
 }
 
 impl<'r> Evaluator<'r> {
@@ -353,7 +354,19 @@ impl<'r> Evaluator<'r> {
             cache,
             config,
             ddc: None,
+            sources: None,
         }
+    }
+
+    /// The authored rasters source nodes read (PROC-23). Bind the graph to the same set
+    /// ([`SourceInputs::bind`]) before compiling it, so each source's hash is in its node key.
+    pub fn with_sources(mut self, sources: Arc<SourceInputs>) -> Self {
+        self.sources = Some(sources);
+        self
+    }
+
+    pub fn sources(&self) -> Option<&Arc<SourceInputs>> {
+        self.sources.as_ref()
     }
 
     /// The evaluator with a derived-data cache behind its memory cache. Offline runs read a
@@ -667,6 +680,7 @@ impl<'r> Evaluator<'r> {
             tile: piece.tile,
             resolution_m: graph.resolution_m(),
             mode: request.mode,
+            sources: self.sources.clone(),
         };
         let failed = |reason: String| ProcError::NodeFailed {
             node: node.node_type.clone(),

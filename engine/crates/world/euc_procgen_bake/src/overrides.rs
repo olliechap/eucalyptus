@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use euc_procgen::{GridRect, PinRef};
 use serde::{Deserialize, Serialize};
 
-use crate::sets::{pretty, BakedElements, BakedPlacement, BakedPoint, BakedSet, BakedSpline};
+use crate::layers::{sane_rect, FieldDelta, Held, LayerIssue, LockRegion};
+use crate::sets::{
+    pretty, BakedElements, BakedPlacement, BakedPoint, BakedSet, BakedSpline, FIELD_EXTENSION,
+};
 use crate::spec::good_name;
 use crate::{BakeError, ElementId};
 
@@ -51,7 +54,7 @@ pub enum LockedElement {
 }
 
 impl LockedElement {
-    fn id(&self) -> ElementId {
+    pub fn id(&self) -> ElementId {
         match self {
             LockedElement::Point(p) => p.id,
             LockedElement::Placement(p) => p.id,
@@ -84,18 +87,41 @@ pub struct OverrideSet {
     pub bake: String,
     #[serde(default)]
     pub patches: Vec<Patch>,
+    /// Hand edits on generated fields, one per field output (PROC-23).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deltas: Vec<FieldDelta>,
+    /// Regions held as they were (PROC-23). Regions on one output do not overlap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locks: Vec<LockRegion>,
+}
+
+/// Whether `name` can name a layer's file beside the override file: lower-case letters,
+/// digits, `_`, `-` and `.`, ending `.procfield`, no folder.
+fn good_file(name: &str) -> bool {
+    name.len() <= 128
+        && name.len() > FIELD_EXTENSION.len() + 1
+        && name.ends_with(&format!(".{FIELD_EXTENSION}"))
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-' || b == b'.'
+        })
 }
 
 impl OverrideSet {
-    pub const FORMAT_VERSION: u32 = 1;
+    /// The newest format this engine reads: 2 adds `deltas` and `locks`. A file without
+    /// either is written as format 1, as before.
+    pub const FORMAT_VERSION: u32 = 2;
     pub const EXTENSION: &'static str = "procoverrides.ron";
 
     /// No overrides for the bake `bake`.
     pub fn empty(bake: &str) -> Self {
         Self {
-            version: Self::FORMAT_VERSION,
+            version: 1,
             bake: bake.to_string(),
             patches: Vec::new(),
+            deltas: Vec::new(),
+            locks: Vec::new(),
         }
     }
 
@@ -112,12 +138,52 @@ impl OverrideSet {
         pretty(&self.canonical())
     }
 
-    /// The set with its patches by pin and then element.
+    /// The set with its patches by pin and then element, its deltas by pin, its regions by
+    /// pin and then corner, held elements by id, and the oldest format that holds it.
     pub fn canonical(&self) -> Self {
         let mut set = self.clone();
         set.patches
             .sort_by(|a, b| (&a.pin, a.element).cmp(&(&b.pin, b.element)));
+        set.deltas.sort_by(|a, b| a.pin.cmp(&b.pin));
+        set.locks.sort_by(|a, b| {
+            let key = |l: &LockRegion| (l.rect.z, l.rect.x, l.rect.h, l.rect.w);
+            a.pin.cmp(&b.pin).then_with(|| key(a).cmp(&key(b)))
+        });
+        for lock in &mut set.locks {
+            if let Held::Elements(held) = &mut lock.held {
+                held.sort_by_key(LockedElement::id);
+            }
+        }
+        set.version = if set.deltas.is_empty() && set.locks.is_empty() {
+            1
+        } else {
+            2
+        };
         set
+    }
+
+    /// The layer files the set names (deltas and held fields), in name order, once each.
+    pub fn files(&self) -> Vec<&str> {
+        let deltas = self.deltas.iter().map(|d| d.file.as_str());
+        let held = self.locks.iter().filter_map(|l| match &l.held {
+            Held::Field(file) => Some(file.as_str()),
+            Held::Elements(_) => None,
+        });
+        let files: BTreeSet<&str> = deltas.chain(held).collect();
+        files.into_iter().collect()
+    }
+
+    /// Adds a delta for `delta.pin`, in place of one already there.
+    pub fn set_delta(&mut self, delta: FieldDelta) {
+        self.deltas.retain(|d| d.pin != delta.pin);
+        self.deltas.push(delta);
+    }
+
+    /// Adds a lock region, in place of any region on its pin that it overlaps.
+    pub fn lock(&mut self, region: LockRegion) {
+        self.locks
+            .retain(|l| l.pin != region.pin || l.rect.intersect(region.rect).is_empty());
+        self.locks.push(region);
     }
 
     /// Adds `patch`, in place of any patch already on its element.
@@ -168,6 +234,42 @@ impl OverrideSet {
                     ));
                 }
                 _ => {}
+            }
+        }
+        let mut delta_pins = BTreeSet::new();
+        for delta in &self.deltas {
+            if !delta_pins.insert(&delta.pin) {
+                return bad(format!("{} has two deltas", delta.pin));
+            }
+            if !good_file(&delta.file) {
+                return bad(format!(
+                    "{}: `{}` is not a layer file name (a .{FIELD_EXTENSION} beside the override file)",
+                    delta.pin, delta.file
+                ));
+            }
+        }
+        for (i, lock) in self.locks.iter().enumerate() {
+            let what = format!("{} lock {:?}", lock.pin, lock.rect);
+            if lock.rect.is_empty() || !sane_rect(lock.rect) {
+                return bad(format!("{what}: the region is empty or out of range"));
+            }
+            match &lock.held {
+                Held::Field(file) if !good_file(file) => {
+                    return bad(format!("{what}: `{file}` is not a layer file name"));
+                }
+                Held::Elements(held) => {
+                    let mut ids = BTreeSet::new();
+                    if !held.iter().all(|value| ids.insert(value.id())) {
+                        return bad(format!("{what}: two held elements share an id"));
+                    }
+                }
+                Held::Field(_) => {}
+            }
+            let overlaps = self.locks[i + 1..]
+                .iter()
+                .any(|other| other.pin == lock.pin && !other.rect.intersect(lock.rect).is_empty());
+            if overlaps {
+                return bad(format!("{what} overlaps another region on its output"));
             }
         }
         Ok(())
@@ -221,6 +323,9 @@ pub enum Issue {
     NoSuchOutput,
     /// A lock holds an element generation no longer makes. Applied: the element is kept.
     LockedOrphan,
+    /// The patch was made inside a lock region of its output, which holds that place as it
+    /// is (PROC-23). Not applied.
+    InsideLock,
 }
 
 /// One patch that did not apply as written.
@@ -241,6 +346,16 @@ pub struct OverrideReport {
     pub applied: u32,
     /// Patches that did not apply as written, by pin and then element.
     pub issues: Vec<PatchIssue>,
+    /// Deltas and lock regions applied (PROC-23).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub layers_applied: u32,
+    /// Deltas and lock regions that did not apply as written, and elements a region dropped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LayerIssue>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl OverrideReport {
@@ -263,7 +378,7 @@ impl OverrideReport {
 }
 
 /// Something with an id and a place.
-trait Element: Clone {
+pub(crate) trait Element: Clone {
     fn id(&self) -> ElementId;
     fn at(&self) -> [f64; 3];
 }

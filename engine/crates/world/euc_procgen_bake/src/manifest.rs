@@ -39,6 +39,24 @@ pub struct ManifestOutput {
     pub elements: Option<u64>,
     /// Patches applied to it.
     pub patched: u32,
+    /// Deltas and lock regions applied to it (PROC-23).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub layers: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// A file the bake read besides the graph, the bake file and the override file: a source
+/// raster or an override layer (PROC-23).
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestInput {
+    /// The content path (a source) or the name beside the override file (a layer).
+    pub path: String,
+    /// BLAKE3 of the file, as 64 hex digits.
+    pub hash: String,
 }
 
 /// `bake.manifest.ron`: the provenance of one bake. It holds nothing that differs between two
@@ -69,6 +87,9 @@ pub struct BakeManifest {
     pub outputs: Vec<ManifestOutput>,
     /// What the overrides did.
     pub overrides: OverrideReport,
+    /// Every other file the bake read, by path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<ManifestInput>,
 }
 
 impl BakeManifest {
