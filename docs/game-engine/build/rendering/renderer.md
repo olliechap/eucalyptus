@@ -2925,15 +2925,17 @@ vertex against the mesh and optional occluding triangles through a BVH (`rays` 6
 1 m, `bias`, `seed`, `strength`; `with_ground(y, half)` adds a ground quad), and
 `MeshData::set_occlusion` writes it into the colours' alpha. The bake validates the mesh (a
 `Result`), uses its own `sin` and `cos` from basic arithmetic so it is the same bits on every
-platform, reuses one traversal stack per thread and splits the vertices over threads (each
-vertex depends only on its index and seed, so the result does not depend on the thread count).
-Measured in release in a 4-vCPU cloud container: 5,000 triangles (2,601 vertices, 64 rays) in
-44 ms on 4 threads, 85 ms on one; the request's 10 ms is not met. A change from the request: the bake
+platform, and reuses one traversal stack per job. `ambient_occlusion` runs on the caller's
+thread; `ambient_occlusion_on(&JobSystem, ..)` splits the vertices into jobs of 64 on the
+kernel's pool (no threads of its own, README §8.2), and since each vertex depends only on its
+index and seed the result has the same bits (the timing test checks it). Measured in release in
+a 4-vCPU cloud container: 5,000 triangles (2,601 vertices, 64 rays) in about 85 ms on one
+thread and about 25 ms on 4 workers; the request's 10 ms is not met. A change from the request: the bake
 is a library call for tools and games to run at build or load time, not a cook step, since the
 engine has no mesh cook option for it yet.
 
 Still open:
-- The bake's 10 ms for 5,000 triangles (measured 44 ms on 4 threads): a faster traversal or
+- The bake's 10 ms for 5,000 triangles (measured about 25 ms on 4 workers): a faster traversal or
   fewer rays near open ground, if a game bakes at load time.
 - Every surface material multiplies by the vertex colour, so a graph that also wires the vertex
   colour into its base colour gets it twice.

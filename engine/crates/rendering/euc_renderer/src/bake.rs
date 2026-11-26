@@ -354,12 +354,31 @@ fn sin_cos_turns(turns: f32) -> (f32, f32) {
 
 /// Per-vertex ambient occlusion of a static mesh: for each vertex, the share of its cosine-
 /// weighted hemisphere that is open within `max_distance`, 0 fully occluded to 1 open. Write it
-/// into the mesh with [`MeshData::set_occlusion`]. The bake is single-threaded and uses only
-/// basic float arithmetic and square roots (no `sin` or `cos`), so a mesh and options bake to
-/// the same bits on every platform. Fails for a mesh [`MeshData::validate`] refuses.
+/// into the mesh with [`MeshData::set_occlusion`]. The bake runs on this thread
+/// ([`ambient_occlusion_on`] spreads it over the job pool) and uses only basic float arithmetic
+/// and square roots (no `sin` or `cos`), so a mesh and options bake to the same bits on every
+/// platform. Fails for a mesh [`MeshData::validate`] refuses.
 pub fn ambient_occlusion(
     mesh: &MeshData,
     options: &AoBakeOptions,
+) -> Result<Vec<f32>, crate::RenderError> {
+    bake_occlusion(mesh, options, None)
+}
+
+/// [`ambient_occlusion`] with its vertices split into jobs on `jobs`. Each vertex depends only
+/// on its own index and the seed, so the result has the same bits as the one-thread bake.
+pub fn ambient_occlusion_on(
+    jobs: &euc_kernel::JobSystem,
+    mesh: &MeshData,
+    options: &AoBakeOptions,
+) -> Result<Vec<f32>, crate::RenderError> {
+    bake_occlusion(mesh, options, Some(jobs))
+}
+
+fn bake_occlusion(
+    mesh: &MeshData,
+    options: &AoBakeOptions,
+    jobs: Option<&euc_kernel::JobSystem>,
 ) -> Result<Vec<f32>, crate::RenderError> {
     mesh.validate()?;
     let v = |p: [f32; 3]| Vec3::new(p[0], p[1], p[2]);
@@ -420,24 +439,18 @@ pub fn ambient_occlusion(
         let ao = open as f32 / rays as f32;
         1.0 - strength * (1.0 - ao)
     };
-    // Each vertex depends only on its own index and seed, so splitting the vertices over threads
-    // gives the same bits as one thread.
     let mut out = vec![1.0f32; mesh.positions.len()];
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(16);
-    let chunk = out.len().div_ceil(threads).max(64);
-    std::thread::scope(|scope| {
-        for (c, slice) in out.chunks_mut(chunk).enumerate() {
-            let bake_vertex = &bake_vertex;
-            scope.spawn(move || {
-                let mut stack = Vec::with_capacity(64);
-                for (k, ao) in slice.iter_mut().enumerate() {
-                    *ao = bake_vertex(c * chunk + k, &mut stack);
-                }
-            });
+    let bake_part = |offset: usize, part: &mut [f32]| {
+        let mut stack = Vec::with_capacity(64);
+        for (k, ao) in part.iter_mut().enumerate() {
+            *ao = bake_vertex(offset + k, &mut stack);
         }
-    });
+    };
+    match jobs {
+        // Jobs of 64 vertices: enough rays each to outweigh a job's cost.
+        Some(jobs) => jobs.parallel_chunks_mut(&mut out, 64, bake_part),
+        None => bake_part(0, &mut out),
+    }
     Ok(out)
 }
 
@@ -606,12 +619,24 @@ mod tests {
         }
         let start = std::time::Instant::now();
         let ao = ambient_occlusion(&mesh, &AoBakeOptions::default()).unwrap();
+        let one = start.elapsed();
+        let jobs = euc_kernel::JobSystem::new(4);
+        let start = std::time::Instant::now();
+        let pooled = ambient_occlusion_on(&jobs, &mesh, &AoBakeOptions::default()).unwrap();
+        let four = start.elapsed();
         // Measured in REND-35's terms: `cargo test --release -p euc_renderer --lib
         // five_thousand -- --nocapture` prints it.
         println!(
-            "5,000 triangles, {} vertices, 64 rays: {:.1} ms",
+            "5,000 triangles, {} vertices, 64 rays: {:.1} ms on this thread, {:.1} ms on 4 workers",
             mesh.positions.len(),
-            start.elapsed().as_secs_f64() * 1e3
+            one.as_secs_f64() * 1e3,
+            four.as_secs_f64() * 1e3
+        );
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(
+            bits(&ao),
+            bits(&pooled),
+            "the job bake matches the one-thread bake"
         );
         assert_eq!(ao.len(), mesh.positions.len());
         // Hollows are darker than crests.
