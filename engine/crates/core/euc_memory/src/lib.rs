@@ -8,6 +8,8 @@
 //! cell's data in a [`CellArena`] and gives it back in one call when the cell unloads
 //! ([`CellArenas`]). [`LeakTracker`] samples live
 //! allocations by call site and diffs them between marks when the `leak-sampling` feature is on.
+//! A [`BudgetProfile`] gives every subsystem's tag a budget, a parent's covering its children,
+//! and [`MemorySystem::configure`] applies one at boot with the platform limit and thresholds.
 
 mod arena;
 mod budget;
@@ -16,6 +18,8 @@ mod global;
 #[cfg_attr(not(feature = "leak-sampling"), path = "leak_stub.rs")]
 mod leak;
 mod pool;
+mod profile;
+mod tags;
 mod r#virtual;
 
 pub use arena::{AlignedBlock, Arena, FrameArena, CANARY_BYTES};
@@ -33,43 +37,20 @@ pub use global::{
 };
 pub use leak::{LeakSite, LeakStats, LeakTracker, LEAK_CAPACITY, LEAK_LIMIT, MAX_FRAMES};
 pub use pool::{Pool, PoolHandle};
+pub use profile::{
+    auto_profile, physical_memory_bytes, BudgetProfile, FrameOwner, MemoryConfig, ProfileError,
+    BUDGET_PROFILE_SETTING, BUILTIN_PROFILES, PLATFORM_LIMIT_SETTING, PRESSURE_CRITICAL_SETTING,
+    PRESSURE_HARD_SETTING, PRESSURE_SOFT_SETTING, REFUSAL_HOLD_SETTING,
+};
 pub use r#virtual::VirtualRange;
+pub use tags::TagError;
 
+/// Memory accounting tag: one byte, a fixed engine tag (`MemTag::Ecs`) or a dynamic tag a
+/// plugin or game registers ([`MemTag::register`]). Names, parents and the registry are in
+/// `tags.rs`.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 #[repr(transparent)]
 pub struct MemTag(u8);
-
-#[allow(non_upper_case_globals)]
-impl MemTag {
-    pub const Untagged: Self = Self(0);
-    pub const Kernel: Self = Self(1);
-    pub const Ecs: Self = Self(2);
-    pub const Reflect: Self = Self(3);
-    pub const Platform: Self = Self(4);
-    pub const Diagnostics: Self = Self(5);
-    pub const Editor: Self = Self(6);
-    pub const Tools: Self = Self(7);
-    /// World partition's manifest, spatial index and per-cell staging.
-    pub const World: Self = Self(8);
-    /// Streamed payload bytes: in flight, and resident under the IO residency budget.
-    pub const Streaming: Self = Self(9);
-
-    pub fn name(self) -> &'static str {
-        match self.0 {
-            0 => "Untagged",
-            1 => "Kernel",
-            2 => "Ecs",
-            3 => "Reflect",
-            4 => "Platform",
-            5 => "Diagnostics",
-            6 => "Editor",
-            7 => "Tools",
-            8 => "World",
-            9 => "Streaming",
-            _ => "Dynamic",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryError {

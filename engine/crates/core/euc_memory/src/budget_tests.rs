@@ -605,3 +605,118 @@ fn the_report_gives_each_tag_its_level() {
     MemorySystem::release(free, 1_000);
     heard_so_far();
 }
+
+fn budget(tag: MemTag, soft_bytes: u64, hard_bytes: u64) -> MemoryBudget {
+    MemoryBudget {
+        tag,
+        soft_bytes,
+        hard_bytes,
+    }
+}
+
+#[test]
+fn a_parent_budget_covers_its_children() {
+    let _budgets = budgets();
+    let (parent, textures, geometry) = (
+        MemTag::Renderer,
+        MemTag::RendererTextures,
+        MemTag::RendererGeometry,
+    );
+    MemorySystem::init(vec![
+        budget(parent, 80, 100),
+        budget(textures, 0, 70),
+        budget(geometry, 0, 70),
+    ]);
+    MemorySystem::try_reserve(textures, 60).unwrap();
+    // Within geometry's own budget, but the renderer's would reach 110.
+    let refused = MemorySystem::try_reserve(geometry, 50).unwrap_err();
+    assert_eq!(
+        refused,
+        MemoryError::OutOfMemory {
+            tag: "Renderer",
+            needed: 110,
+            available: 100
+        },
+        "the error names the tag whose budget refused"
+    );
+    let level = |tag| MemorySystem::scope_pressure(PressureScope::Tag(tag)).level;
+    assert_eq!(level(parent), PressureLevel::Hard);
+    assert_eq!(
+        level(geometry),
+        PressureLevel::Ok,
+        "geometry is within its own"
+    );
+    assert_eq!(
+        MemorySystem::scope_pressure(PressureScope::Tag(parent)).over_by_bytes,
+        10
+    );
+    // The child's own budget refuses first when it is the smaller.
+    assert!(matches!(
+        MemorySystem::try_reserve(textures, 20),
+        Err(MemoryError::OutOfMemory {
+            tag: "Renderer.Textures",
+            ..
+        })
+    ));
+    // Reserving on the parent itself counts against it too; the platform total counts once.
+    MemorySystem::try_reserve(geometry, 30).unwrap();
+    assert!(MemorySystem::try_reserve(parent, 20).is_err());
+    MemorySystem::try_reserve(parent, 10).unwrap();
+    let report = MemorySystem::report();
+    assert_eq!(report.total_reserved_bytes, 100);
+    MemorySystem::release(parent, 10);
+    MemorySystem::release(geometry, 30);
+    MemorySystem::release(textures, 60);
+    MemorySystem::init(Vec::new());
+    heard_so_far();
+}
+
+#[test]
+fn releasing_a_child_clears_the_parents_refusal() {
+    let _budgets = budgets();
+    let (parent, child) = (MemTag::Renderer, MemTag::RendererTextures);
+    MemorySystem::init(vec![budget(parent, 0, 100)]);
+    MemorySystem::try_reserve(child, 90).unwrap();
+    assert!(MemorySystem::try_reserve(child, 20).is_err());
+    assert!(MemorySystem::report()
+        .tags
+        .iter()
+        .any(|t| t.tag == parent && t.over_hard));
+    MemorySystem::release(child, 40);
+    let level = |tag| MemorySystem::scope_pressure(PressureScope::Tag(tag)).level;
+    assert_eq!(level(parent), PressureLevel::Ok);
+    // Releasing more than a tag holds never takes from its siblings' share of the parent.
+    MemorySystem::try_reserve(MemTag::RendererGeometry, 30).unwrap();
+    MemorySystem::release(child, 1_000);
+    assert_eq!(MemorySystem::reserved_bytes(child), 0);
+    let report = MemorySystem::report();
+    let row = report.tags.iter().find(|t| t.tag == parent).unwrap();
+    assert_eq!(row.subtree_bytes, 30);
+    MemorySystem::release(MemTag::RendererGeometry, 30);
+    MemorySystem::init(Vec::new());
+    heard_so_far();
+}
+
+#[test]
+fn the_report_gives_parents_and_subtrees() {
+    let _budgets = budgets();
+    MemorySystem::init(vec![budget(MemTag::Renderer, 0, 1_000)]);
+    MemorySystem::try_reserve(MemTag::RendererTextures, 300).unwrap();
+    MemorySystem::try_reserve(MemTag::RendererGeometry, 200).unwrap();
+    let report = MemorySystem::report();
+    let row = |tag| report.tags.iter().find(|t| t.tag == tag).unwrap().clone();
+    let renderer = row(MemTag::Renderer);
+    assert_eq!(renderer.parent, None);
+    assert_eq!(renderer.reserved_bytes, 0);
+    assert_eq!(renderer.subtree_bytes, 500);
+    assert_eq!(renderer.hard_bytes, 1_000);
+    let textures = row(MemTag::RendererTextures);
+    assert_eq!(textures.parent, Some(MemTag::Renderer));
+    assert_eq!(textures.reserved_bytes, 300);
+    assert_eq!(textures.subtree_bytes, 300);
+    assert_eq!(textures.hard_bytes, 0, "no budget of its own");
+    MemorySystem::release(MemTag::RendererTextures, 300);
+    MemorySystem::release(MemTag::RendererGeometry, 200);
+    MemorySystem::init(Vec::new());
+    heard_so_far();
+}
