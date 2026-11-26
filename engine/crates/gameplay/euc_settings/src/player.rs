@@ -33,7 +33,7 @@ use crate::SettingsError;
 
 /// The engine's settings files that hold player rows, built in so a packaged game needs no
 /// docs. A test checks the list against every `.settings.ron` with a player row.
-pub const ENGINE_SETTINGS: [&str; 17] = [
+pub const ENGINE_SETTINGS: [&str; 18] = [
     include_str!("../../../../../docs/game-engine/modules/audio/audio-engine.settings.ron"),
     include_str!(
         "../../../../../docs/game-engine/modules/build-ops/telemetry-liveops.settings.ron"
@@ -51,6 +51,9 @@ pub const ENGINE_SETTINGS: [&str; 17] = [
     include_str!("../../../../../docs/game-engine/modules/rendering/environment.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/rendering/geometry.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/rendering/lighting-gi.settings.ron"),
+    include_str!(
+        "../../../../../docs/game-engine/modules/rendering/materials-shaders.settings.ron"
+    ),
     include_str!("../../../../../docs/game-engine/modules/rendering/post-upscaling.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/rendering/rhi.settings.ron"),
     include_str!("../../../../../docs/game-engine/modules/rendering/vfx.settings.ron"),
