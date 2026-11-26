@@ -76,17 +76,28 @@ impl BakeResult {
     }
 
     /// An asset-database provenance entry for every baked file, the manifest included:
-    /// `Origin::Procedural` with the graph's id (from its content path) and the seed, under
-    /// `licence` (the project's, as an SPDX expression). The entry's date is when the database
-    /// records it; it is not part of the bake.
+    /// `Origin::Procedural` with the graph's id (from its content path), the graph hash the
+    /// bake was keyed on (its sources bound in), the seed, the output's pin and its node's type
+    /// and version (`<node>.<pin> <type>@<version>`, empty for the manifest) and the step
+    /// (`euc.procgen.bake@1`), under `licence` (an SPDX expression). The entry's date is when
+    /// the database records it; it is not part of the bake.
     pub fn provenance(&self, licence: &str) -> Vec<(String, ProvenanceEntry)> {
-        let graph = AssetId::from_path(&self.manifest.graph);
+        let manifest = &self.manifest;
+        let graph = AssetId::from_path(&manifest.graph);
+        let step = format!("{}@{}", manifest.step, manifest.step_version);
         self.files
             .iter()
             .map(|file| {
+                let node = manifest
+                    .output(&file.path)
+                    .map(|output| format!("{} {}", output.pin, output.node_type))
+                    .unwrap_or_default();
                 let origin = Origin::Procedural {
                     graph,
-                    seed: self.manifest.seed,
+                    seed: manifest.seed,
+                    graph_hash: manifest.graph_hash.clone(),
+                    node,
+                    step: step.clone(),
                 };
                 let entry = ProvenanceEntry::new(ContentHash(file.hash), origin, licence);
                 (file.path.clone(), entry)
