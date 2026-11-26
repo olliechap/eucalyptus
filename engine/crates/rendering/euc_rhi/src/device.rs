@@ -247,6 +247,9 @@ pub(crate) struct TextureEntry {
     raw: wgpu::Texture,
     desc: TextureDesc,
     view: wgpu::TextureView,
+    /// Single-mip, single-layer views made for render pass attachments, by (mip, layer), kept
+    /// with the texture so a pass that targets it again makes no view (RHI-32).
+    attachment_views: Vec<(u32, u32, wgpu::TextureView)>,
     /// Owned by a swapchain, not by this device.
     external: bool,
 }
@@ -986,9 +989,15 @@ impl Device {
         let mut encoder = self.encoder_labeled(QueueKind::Graphics, label);
         record(&mut encoder);
         let list = encoder.finish();
-        self.shared
-            .timeline
-            .submit_marked(vec![list.raw], list.passes)
+        let timeline = &self.shared.timeline;
+        let serial = timeline.submit_marked([list.raw], list.scratch.marks());
+        timeline.return_scratch(list.scratch);
+        serial
+    }
+
+    /// Lists for a new encoder, kept from a submitted one where there is one (RHI-32).
+    pub(crate) fn take_encoder_scratch(&self) -> crate::command::EncoderScratch {
+        self.shared.timeline.take_scratch()
     }
 
     pub fn pipeline_cache(&self) -> &PipelineCache {
@@ -1266,6 +1275,19 @@ impl Device {
             .map(|e| e.desc.clone())
     }
 
+    /// Runs `f` on a live buffer's description without copying it (its label is a `String`),
+    /// for checks on the recording path (RHI-32).
+    pub(crate) fn with_buffer_desc<R>(
+        &self,
+        buffer: Buffer,
+        f: impl FnOnce(&BufferDesc) -> R,
+    ) -> Option<R> {
+        self.resources()
+            .buffers
+            .get(buffer.raw())
+            .map(|e| f(&e.desc))
+    }
+
     pub(crate) fn buffer_raw(&self, buffer: Buffer) -> Option<wgpu::Buffer> {
         self.resources()
             .buffers
@@ -1339,6 +1361,7 @@ impl Device {
             raw,
             desc: desc.clone(),
             view,
+            attachment_views: Vec::new(),
             external: false,
         });
         Ok(Texture(handle))
@@ -1492,6 +1515,69 @@ impl Device {
             .map(|e| e.desc.clone())
     }
 
+    /// Runs `f` on a live texture's description without copying it, for checks on the
+    /// recording path (RHI-32).
+    pub(crate) fn with_texture_desc<R>(
+        &self,
+        texture: Texture,
+        f: impl FnOnce(&TextureDesc) -> R,
+    ) -> Option<R> {
+        self.resources()
+            .textures
+            .get(texture.raw())
+            .map(|e| f(&e.desc))
+    }
+
+    /// How many attachment views `texture` keeps (RHI-32's tests).
+    #[cfg(test)]
+    pub(crate) fn attachment_view_count(&self, texture: Texture) -> usize {
+        self.resources()
+            .textures
+            .get(texture.raw())
+            .map_or(0, |entry| entry.attachment_views.len())
+    }
+
+    /// The view of one mip and layer of `texture` that render passes draw into, made on first
+    /// use and kept until the texture is freed, so a steady frame's passes make no views
+    /// (RHI-32). Errors as [`Self::make_view`] does for that mip and layer.
+    pub(crate) fn attachment_view(
+        &self,
+        texture: Texture,
+        mip: u32,
+        layer: u32,
+    ) -> Result<wgpu::TextureView, RhiError> {
+        {
+            let resources = self.resources();
+            let entry = resources
+                .textures
+                .get(texture.raw())
+                .ok_or(RhiError::InvalidHandle(texture.raw()))?;
+            if let Some((.., view)) = entry
+                .attachment_views
+                .iter()
+                .find(|(m, l, _)| (*m, *l) == (mip, layer))
+            {
+                return Ok(view.clone());
+            }
+        }
+        let view = self.make_view(texture, &TextureViewDesc::single(mip, layer))?;
+        let mut resources = self.resources_mut();
+        let entry = resources
+            .textures
+            .get_mut(texture.raw())
+            .ok_or(RhiError::InvalidHandle(texture.raw()))?;
+        // Another thread may have made it between the locks; keep the first.
+        if let Some((.., kept)) = entry
+            .attachment_views
+            .iter()
+            .find(|(m, l, _)| (*m, *l) == (mip, layer))
+        {
+            return Ok(kept.clone());
+        }
+        entry.attachment_views.push((mip, layer, view.clone()));
+        Ok(view)
+    }
+
     pub(crate) fn texture_raw(&self, texture: Texture) -> Option<wgpu::Texture> {
         self.resources()
             .textures
@@ -1506,6 +1592,7 @@ impl Device {
             raw,
             desc,
             view,
+            attachment_views: Vec::new(),
             external: true,
         }))
     }

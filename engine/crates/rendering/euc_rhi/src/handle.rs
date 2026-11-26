@@ -104,6 +104,14 @@ impl<T> Pool<T> {
         slot.value.as_ref()
     }
 
+    pub(crate) fn get_mut(&mut self, handle: RawHandle) -> Option<&mut T> {
+        let slot = self.slots.get_mut(handle.index as usize)?;
+        if slot.generation != handle.generation || slot.retired {
+            return None;
+        }
+        slot.value.as_mut()
+    }
+
     /// Hides the slot from lookups. Returns false for a stale or already retired handle.
     pub(crate) fn retire(&mut self, handle: RawHandle) -> bool {
         match self.slots.get_mut(handle.index as usize) {

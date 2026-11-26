@@ -18,7 +18,7 @@ use crate::query::GpuTimestamp;
 use crate::staging::{self, StagingSlice, StagingTextureSlice};
 use crate::types::{IndexFormat, LoadOp, StoreOp, TextureAspect, TextureUsage};
 use crate::validation::ValidationKind;
-use crate::{Buffer, Device, QueueKind, Texture, TextureView, TextureViewDesc};
+use crate::{Buffer, Device, QueueKind, Texture, TextureView};
 
 /// Largest push-constant block, as in the spec.
 pub const MAX_PUSH_CONSTANT_BYTES: u32 = 128;
@@ -360,6 +360,15 @@ pub struct PassMark {
 }
 
 impl PassMark {
+    /// Makes this mark a copy of `other`, reusing its own name and list (RHI-32).
+    pub(crate) fn copy_from(&mut self, other: &PassMark) {
+        self.name.clear();
+        self.name.push_str(&other.name);
+        self.pipelines.clear();
+        self.pipelines.extend_from_slice(&other.pipelines);
+        self.dropped = other.dropped;
+    }
+
     /// Records a bind of `pipeline`: it becomes the newest, and the oldest goes past the cap.
     /// Allocates only the first [`MAX_MARK_PIPELINES`] times per pass.
     pub(crate) fn note(&mut self, pipeline: PipelineHandle) {
@@ -376,10 +385,13 @@ impl PassMark {
 /// A pass's query set with its begin and end slots.
 type PassQueries = Option<(wgpu::QuerySet, Option<u32>, Option<u32>)>;
 
+// Unboxed, so a pass costs no allocation of the RHI's own (RHI-32). The render variant is
+// about 1 KiB inline; there is one per encoder, moved only as a pass begins and ends.
+#[allow(clippy::large_enum_variant)]
 enum Pass {
     None,
-    Render(Box<wgpu::RenderPass<'static>>),
-    Compute(Box<wgpu::ComputePass<'static>>),
+    Render(wgpu::RenderPass<'static>),
+    Compute(wgpu::ComputePass<'static>),
     /// A pass whose begin failed validation; its commands are skipped.
     Skipped {
         render: bool,
@@ -393,6 +405,42 @@ enum Bound {
     Skip,
 }
 
+/// Most colour attachments a render pass takes: WebGPU's and every backend's limit. A pass
+/// with more is a validation error and is skipped.
+pub const MAX_COLOR_ATTACHMENTS: usize = 8;
+
+/// An encoder's lists, kept by the device between command lists so recording reuses their
+/// memory instead of growing new ones each frame (RHI-32). A list hands its scratch back when
+/// it is submitted; one dropped unsubmitted takes its scratch with it.
+#[derive(Default)]
+pub(crate) struct EncoderScratch {
+    /// Breadcrumbs: the first `marks` are this list's passes, the rest are kept from an
+    /// earlier list for their names' and pipeline lists' memory.
+    passes: Vec<PassMark>,
+    marks: usize,
+    texture_states: HashMap<(Texture, u32), TextureState>,
+    open_splits: HashSet<(Texture, SubresourceRange)>,
+    /// Readback buffers (`MAP_READ`) it writes, which `Queue::submit` checks against the
+    /// in-place reads outstanding then (RHI-27).
+    pub(crate) mapped_writes: Vec<wgpu::Buffer>,
+}
+
+impl EncoderScratch {
+    /// The passes recorded into it, in order.
+    pub(crate) fn marks(&self) -> &[PassMark] {
+        &self.passes[..self.marks]
+    }
+
+    /// Empties it for the next encoder, keeping its memory. The marks stay as spares, and the
+    /// readback buffers are let go so the pool keeps no buffer alive.
+    pub(crate) fn reset(&mut self) {
+        self.marks = 0;
+        self.texture_states.clear();
+        self.open_splits.clear();
+        self.mapped_writes.clear();
+    }
+}
+
 /// Records GPU commands. Not `Sync`; one per recording thread.
 pub struct CommandEncoder {
     device: Device,
@@ -403,15 +451,10 @@ pub struct CommandEncoder {
     bound: Bound,
     markers: u32,
     pass_markers: u32,
-    texture_states: HashMap<(Texture, u32), TextureState>,
-    open_splits: HashSet<(Texture, SubresourceRange)>,
     stats: EncoderStats,
     /// The staging ring's frame at the first `copy_from_staging`.
     staging_frame: Option<u64>,
-    passes: Vec<PassMark>,
-    /// Readback buffers (`MAP_READ`) it writes, which `Queue::submit` checks against the
-    /// in-place reads outstanding then (RHI-27).
-    mapped_writes: Vec<wgpu::Buffer>,
+    scratch: EncoderScratch,
 }
 
 /// A closed list of commands, ready for [`crate::Queue::submit`].
@@ -421,9 +464,8 @@ pub struct CommandList {
     stats: EncoderStats,
     /// The staging frame its copies read; `Queue::submit` refuses it in a later frame.
     pub(crate) staging_frame: Option<u64>,
-    pub(crate) passes: Vec<PassMark>,
-    /// Readback buffers it writes (RHI-27).
-    pub(crate) mapped_writes: Vec<wgpu::Buffer>,
+    /// Its breadcrumbs and readback writes, returned to the device's pool on submit.
+    pub(crate) scratch: EncoderScratch,
 }
 
 impl CommandList {
@@ -443,7 +485,7 @@ impl CommandList {
 
     /// The passes it recorded, in order.
     pub fn passes(&self) -> &[PassMark] {
-        &self.passes
+        self.scratch.marks()
     }
 }
 
@@ -452,6 +494,7 @@ impl CommandEncoder {
         let raw = device
             .raw()
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
+        let scratch = device.take_encoder_scratch();
         Self {
             device,
             queue,
@@ -460,12 +503,9 @@ impl CommandEncoder {
             bound: Bound::None,
             markers: 0,
             pass_markers: 0,
-            texture_states: HashMap::new(),
-            open_splits: HashSet::new(),
             stats: EncoderStats::default(),
             staging_frame: None,
-            passes: Vec::new(),
-            mapped_writes: Vec::new(),
+            scratch,
         }
     }
 
@@ -483,8 +523,8 @@ impl CommandEncoder {
             );
             return false;
         }
-        if !self.mapped_writes.contains(raw) {
-            self.mapped_writes.push(raw.clone());
+        if !self.scratch.mapped_writes.contains(raw) {
+            self.scratch.mapped_writes.push(raw.clone());
         }
         true
     }
@@ -533,7 +573,7 @@ impl CommandEncoder {
             match *barrier {
                 Barrier::Global { .. } => {}
                 Barrier::Buffer { buffer, .. } => {
-                    if self.device.buffer_desc(buffer).is_none() {
+                    if self.device.with_buffer_desc(buffer, |_| ()).is_none() {
                         self.report(
                             ValidationKind::InvalidHandle,
                             format!("barrier on destroyed buffer {buffer:?}"),
@@ -542,7 +582,7 @@ impl CommandEncoder {
                 }
                 Barrier::Aliasing { before, after } => {
                     for texture in before.into_iter().chain([after]) {
-                        if self.device.texture_desc(texture).is_none() {
+                        if self.device.with_texture_desc(texture, |_| ()).is_none() {
                             self.report(
                                 ValidationKind::InvalidHandle,
                                 format!("aliasing barrier on destroyed texture {texture:?}"),
@@ -550,7 +590,7 @@ impl CommandEncoder {
                         }
                     }
                     for mip in 0..16 {
-                        self.texture_states.remove(&(after, mip));
+                        self.scratch.texture_states.remove(&(after, mip));
                     }
                 }
                 Barrier::Texture {
@@ -573,15 +613,21 @@ impl CommandEncoder {
         after: TextureState,
         split: SplitPhase,
     ) {
-        let Some(desc) = self.device.texture_desc(texture) else {
+        // What the checks read, without copying the description (its label is a `String`);
+        // the label is looked up only for a message.
+        let Some((mips, layers, usage)) = self.device.with_texture_desc(texture, |desc| {
+            (
+                u32::from(desc.mip_levels.max(1)),
+                u32::from(desc.array_layers.max(1)) * desc.extent[2].max(1),
+                desc.usage,
+            )
+        }) else {
             self.report(
                 ValidationKind::InvalidHandle,
                 format!("barrier on destroyed texture {texture:?}"),
             );
             return;
         };
-        let mips = u32::from(desc.mip_levels.max(1));
-        let layers = u32::from(desc.array_layers.max(1)) * desc.extent[2].max(1);
         let mip_end = range.base_mip + range.mip_count.unwrap_or(mips - range.base_mip.min(mips));
         let layer_end = range.base_layer
             + range
@@ -592,11 +638,11 @@ impl CommandEncoder {
             || range.base_layer >= layers
             || layer_end > layers
         {
+            let label = self.texture_label(texture);
             self.report(
                 ValidationKind::BarrierMismatch,
                 format!(
-                    "barrier range {range:?} is outside {} ({mips} mips, {layers} layers)",
-                    desc.label
+                    "barrier range {range:?} is outside {label} ({mips} mips, {layers} layers)"
                 ),
             );
             return;
@@ -610,32 +656,32 @@ impl CommandEncoder {
             TextureState::CopyDst => Some(TextureUsage::COPY_DST),
             TextureState::Undefined | TextureState::Present => None,
         };
-        if let Some(usage) = needs
-            && !desc.usage.contains(usage)
+        if let Some(needed) = needs
+            && !usage.contains(needed)
         {
+            let label = self.texture_label(texture);
             self.report(
                 ValidationKind::BarrierMismatch,
-                format!(
-                    "barrier moves {} to {after:?}, but it lacks {usage:?}",
-                    desc.label
-                ),
+                format!("barrier moves {label} to {after:?}, but it lacks {needed:?}"),
             );
         }
         let key = (texture, range);
         match split {
             SplitPhase::Begin => {
-                if !self.open_splits.insert(key) {
+                if !self.scratch.open_splits.insert(key) {
+                    let label = self.texture_label(texture);
                     self.report(
                         ValidationKind::BarrierMismatch,
-                        format!("split barrier on {} begun twice", desc.label),
+                        format!("split barrier on {label} begun twice"),
                     );
                 }
             }
             SplitPhase::End => {
-                if !self.open_splits.remove(&key) {
+                if !self.scratch.open_splits.remove(&key) {
+                    let label = self.texture_label(texture);
                     self.report(
                         ValidationKind::BarrierMismatch,
-                        format!("split barrier on {} ended without a begin", desc.label),
+                        format!("split barrier on {label} ended without a begin"),
                     );
                 }
             }
@@ -646,31 +692,42 @@ impl CommandEncoder {
             return;
         }
         for mip in range.base_mip..mip_end {
-            if let Some(current) = self.texture_states.get(&(texture, mip))
+            if let Some(current) = self.scratch.texture_states.get(&(texture, mip))
                 && before != TextureState::Undefined
                 && *current != before
             {
                 let current = *current;
+                let label = self.texture_label(texture);
                 self.report(
                     ValidationKind::BarrierMismatch,
                     format!(
-                        "barrier on {} mip {mip} expects {before:?} but it is {current:?}",
-                        desc.label
+                        "barrier on {label} mip {mip} expects {before:?} but it is {current:?}"
                     ),
                 );
             }
-            self.texture_states.insert((texture, mip), after);
+            self.scratch.texture_states.insert((texture, mip), after);
         }
+    }
+
+    /// A texture's label for a validation message; only error paths pay for the copy.
+    fn texture_label(&self, texture: Texture) -> String {
+        self.device
+            .with_texture_desc(texture, |desc| desc.label.clone())
+            .unwrap_or_else(|| format!("{texture:?}"))
     }
 
     /// The state the last barrier in this encoder left a mip in.
     pub fn tracked_state(&self, texture: Texture, mip: u32) -> Option<TextureState> {
-        self.texture_states.get(&(texture, mip)).copied()
+        self.scratch.texture_states.get(&(texture, mip)).copied()
     }
 
     // ----- passes -----
 
     /// Starts a render pass. Draw commands go into it until [`Self::end_render_pass`].
+    ///
+    /// Records without allocating in the RHI (RHI-32): each attachment's view is the one kept
+    /// with its texture ([`crate::Device`] makes it the first time a pass targets that mip and
+    /// layer), and the attachment lists live on the stack, up to [`MAX_COLOR_ATTACHMENTS`].
     pub fn begin_render_pass(&mut self, desc: &RenderPassDesc) {
         if !self.require_no_pass("begin_render_pass") {
             return;
@@ -678,8 +735,26 @@ impl CommandEncoder {
         self.bound = Bound::None;
         self.pass_markers = 0;
         self.breadcrumb(&desc.label);
-        let mut colors = Vec::with_capacity(desc.color.len());
-        for attachment in &desc.color {
+        if desc.color.len() > MAX_COLOR_ATTACHMENTS {
+            self.report(
+                ValidationKind::EncoderState,
+                format!(
+                    "render pass {} has {} colour attachments; the limit is {MAX_COLOR_ATTACHMENTS}",
+                    desc.label,
+                    desc.color.len()
+                ),
+            );
+            self.pass = Pass::Skipped { render: true };
+            return;
+        }
+        type Color = (
+            wgpu::TextureView,
+            Option<wgpu::TextureView>,
+            LoadOp<[f64; 4]>,
+            StoreOp,
+        );
+        let mut colors: [Option<Color>; MAX_COLOR_ATTACHMENTS] = Default::default();
+        for (slot, attachment) in colors.iter_mut().zip(&desc.color) {
             let view = match self.attachment_view(attachment.target, false) {
                 Some(view) => view,
                 None => {
@@ -697,7 +772,7 @@ impl CommandEncoder {
                 },
                 None => None,
             };
-            colors.push((view, resolve, attachment.load, attachment.store));
+            *slot = Some((view, resolve, attachment.load, attachment.store));
         }
         let depth = match &desc.depth {
             Some(attachment) => match self.attachment_view(attachment.target, true) {
@@ -710,29 +785,31 @@ impl CommandEncoder {
             None => None,
         };
         let timestamps = self.pass_timestamps(desc.timestamps).unwrap_or_default();
-        let color_attachments: Vec<Option<wgpu::RenderPassColorAttachment>> = colors
-            .iter()
-            .map(|(view, resolve, load, store)| {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: resolve.as_ref(),
-                    ops: wgpu::Operations {
-                        load: match load {
-                            LoadOp::Load => wgpu::LoadOp::Load,
-                            LoadOp::Clear(c) => wgpu::LoadOp::Clear(wgpu::Color {
-                                r: c[0],
-                                g: c[1],
-                                b: c[2],
-                                a: c[3],
-                            }),
-                            LoadOp::DontCare => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        },
-                        store: store.to_wgpu(),
+        let mut color_attachments: [Option<wgpu::RenderPassColorAttachment<'_>>;
+            MAX_COLOR_ATTACHMENTS] = Default::default();
+        for (raw, color) in color_attachments.iter_mut().zip(&colors) {
+            let Some((view, resolve, load, store)) = color else {
+                break;
+            };
+            *raw = Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: resolve.as_ref(),
+                ops: wgpu::Operations {
+                    load: match load {
+                        LoadOp::Load => wgpu::LoadOp::Load,
+                        LoadOp::Clear(c) => wgpu::LoadOp::Clear(wgpu::Color {
+                            r: c[0],
+                            g: c[1],
+                            b: c[2],
+                            a: c[3],
+                        }),
+                        LoadOp::DontCare => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     },
-                })
-            })
-            .collect();
+                    store: store.to_wgpu(),
+                },
+            });
+        }
         let depth_stencil_attachment =
             depth.as_ref().map(
                 |(view, attachment)| wgpu::RenderPassDepthStencilAttachment {
@@ -767,13 +844,13 @@ impl CommandEncoder {
                 });
         let pass = self.raw.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(&desc.label),
-            color_attachments: &color_attachments,
+            color_attachments: &color_attachments[..desc.color.len()],
             depth_stencil_attachment,
             timestamp_writes,
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        self.pass = Pass::Render(Box::new(pass.forget_lifetime()));
+        self.pass = Pass::Render(pass.forget_lifetime());
         self.stats.render_passes += 1;
     }
 
@@ -819,7 +896,7 @@ impl CommandEncoder {
             label: Some(&desc.label),
             timestamp_writes,
         });
-        self.pass = Pass::Compute(Box::new(pass.forget_lifetime()));
+        self.pass = Pass::Compute(pass.forget_lifetime());
         self.stats.compute_passes += 1;
     }
 
@@ -851,16 +928,14 @@ impl CommandEncoder {
         if !self.device.caps().timestamps {
             return Ok(None);
         }
-        let pools: Vec<_> = timestamps
-            .begin
-            .iter()
-            .chain(timestamps.end.iter())
-            .map(|ts| ts.pool)
-            .collect();
-        let Some(pool) = pools.first().copied() else {
+        let Some(pool) = timestamps.begin.or(timestamps.end).map(|ts| ts.pool) else {
             return Ok(None);
         };
-        if pools.iter().any(|p| *p != pool) {
+        if [timestamps.begin, timestamps.end]
+            .iter()
+            .flatten()
+            .any(|ts| ts.pool != pool)
+        {
             self.report(
                 ValidationKind::EncoderState,
                 "pass timestamps must come from one pool",
@@ -894,13 +969,13 @@ impl CommandEncoder {
     }
 
     fn attachment_view(&mut self, target: ViewRef, depth: bool) -> Option<wgpu::TextureView> {
-        let (texture, desc) = match target {
-            ViewRef::Texture(texture) => (texture, TextureViewDesc::single(0, 0)),
+        let (texture, mip, layer) = match target {
+            ViewRef::Texture(texture) => (texture, 0, 0),
             ViewRef::Mip {
                 texture,
                 mip,
                 layer,
-            } => (texture, TextureViewDesc::single(mip, layer)),
+            } => (texture, mip, layer),
             ViewRef::View(view) => {
                 return match self.device.view_raw(view) {
                     Some(raw) => Some(raw),
@@ -914,26 +989,30 @@ impl CommandEncoder {
                 };
             }
         };
-        let Some(info) = self.device.texture_desc(texture) else {
+        let usage = if depth {
+            TextureUsage::DEPTH_STENCIL
+        } else {
+            TextureUsage::COLOR_TARGET
+        };
+        let Some(has_usage) = self
+            .device
+            .with_texture_desc(texture, |info| info.usage.contains(usage))
+        else {
             self.report(
                 ValidationKind::InvalidHandle,
                 format!("attachment texture {texture:?} was destroyed"),
             );
             return None;
         };
-        let usage = if depth {
-            TextureUsage::DEPTH_STENCIL
-        } else {
-            TextureUsage::COLOR_TARGET
-        };
-        if !info.usage.contains(usage) {
+        if !has_usage {
+            let label = self.texture_label(texture);
             self.report(
                 ValidationKind::EncoderState,
-                format!("{} is used as an attachment without {usage:?}", info.label),
+                format!("{label} is used as an attachment without {usage:?}"),
             );
             return None;
         }
-        self.device.make_view(texture, &desc).ok()
+        self.device.attachment_view(texture, mip, layer).ok()
     }
 
     // ----- state -----
@@ -941,18 +1020,32 @@ impl CommandEncoder {
     /// Records a breadcrumb named `name`: every pass records one as it begins, and a list that
     /// only copies can name its work with this. On loss the device reports the passes of the
     /// submits the GPU had not finished.
+    ///
+    /// A mark kept from an earlier list is reused, so a steady frame's breadcrumbs allocate
+    /// nothing once their names and pipeline lists have grown to fit (RHI-32).
     pub fn breadcrumb(&mut self, name: &str) {
-        self.passes.push(PassMark {
-            name: name.to_string(),
-            pipelines: Vec::new(),
-            dropped: 0,
-        });
+        let scratch = &mut self.scratch;
+        match scratch.passes.get_mut(scratch.marks) {
+            Some(mark) => {
+                mark.name.clear();
+                mark.name.push_str(name);
+                mark.pipelines.clear();
+                mark.dropped = 0;
+            }
+            None => scratch.passes.push(PassMark {
+                name: name.to_owned(),
+                pipelines: Vec::new(),
+                dropped: 0,
+            }),
+        }
+        scratch.marks += 1;
     }
 
     /// Binds a pipeline. A pending pipeline skips the following draws or dispatches; a failed
     /// one also logs an error.
     pub fn set_pipeline(&mut self, pipeline: PipelineHandle) {
-        if let Some(mark) = self.passes.last_mut()
+        let marks = self.scratch.marks;
+        if let Some(mark) = self.scratch.passes[..marks].last_mut()
             && mark.pipelines.last() != Some(&pipeline)
         {
             mark.note(pipeline);
@@ -1137,7 +1230,7 @@ impl CommandEncoder {
         }
         self.stats.draws += 1;
         match &mut self.pass {
-            Pass::Render(pass) => Some(&mut **pass),
+            Pass::Render(pass) => Some(pass),
             _ => None,
         }
     }
@@ -1247,21 +1340,22 @@ impl CommandEncoder {
     }
 
     fn indirect_buffer(&mut self, buffer: Buffer) -> Option<wgpu::Buffer> {
-        let Some(desc) = self.device.buffer_desc(buffer) else {
+        let Some(problem) = self.device.with_buffer_desc(buffer, |desc| {
+            (!desc.usage.contains(crate::BufferUsage::INDIRECT)).then(|| {
+                format!(
+                    "{} is used for indirect arguments without INDIRECT",
+                    desc.label
+                )
+            })
+        }) else {
             self.report(
                 ValidationKind::InvalidHandle,
                 format!("indirect buffer {buffer:?} was destroyed"),
             );
             return None;
         };
-        if !desc.usage.contains(crate::BufferUsage::INDIRECT) {
-            self.report(
-                ValidationKind::EncoderState,
-                format!(
-                    "{} is used for indirect arguments without INDIRECT",
-                    desc.label
-                ),
-            );
+        if let Some(message) = problem {
+            self.report(ValidationKind::EncoderState, message);
             return None;
         }
         self.device.buffer_raw(buffer)
@@ -1293,7 +1387,7 @@ impl CommandEncoder {
         }
         self.stats.dispatches += 1;
         match &mut self.pass {
-            Pass::Compute(pass) => Some(&mut **pass),
+            Pass::Compute(pass) => Some(pass),
             _ => None,
         }
     }
@@ -1329,21 +1423,26 @@ impl CommandEncoder {
         size: u64,
         usage: crate::BufferUsage,
     ) -> bool {
-        let Some(desc) = self.device.buffer_desc(buffer) else {
-            return true; // the caller reports the destroyed handle
-        };
-        let message = if !offset.is_multiple_of(4) || !size.is_multiple_of(4) {
-            format!("{what}: offset {offset} and size {size} must be multiples of 4")
-        } else if offset.checked_add(size).is_none_or(|end| end > desc.size) {
-            format!(
-                "{what}: {offset}..{} is outside {} ({} bytes)",
-                offset.saturating_add(size),
-                desc.label,
-                desc.size
-            )
-        } else if !desc.usage.contains(usage) {
-            format!("{what}: {} lacks {usage:?}", desc.label)
-        } else {
+        let problem = self.device.with_buffer_desc(buffer, |desc| {
+            if !offset.is_multiple_of(4) || !size.is_multiple_of(4) {
+                Some(format!(
+                    "{what}: offset {offset} and size {size} must be multiples of 4"
+                ))
+            } else if offset.checked_add(size).is_none_or(|end| end > desc.size) {
+                Some(format!(
+                    "{what}: {offset}..{} is outside {} ({} bytes)",
+                    offset.saturating_add(size),
+                    desc.label,
+                    desc.size
+                ))
+            } else if !desc.usage.contains(usage) {
+                Some(format!("{what}: {} lacks {usage:?}", desc.label))
+            } else {
+                None
+            }
+        });
+        // A destroyed buffer (`None`) is the caller's to report.
+        let Some(Some(message)) = problem else {
             return true;
         };
         self.report(ValidationKind::EncoderState, message);
@@ -1507,7 +1606,10 @@ impl CommandEncoder {
             );
             return;
         };
-        let capacity = self.device.buffer_desc(buffer).map_or(0, |desc| desc.size);
+        let capacity = self
+            .device
+            .with_buffer_desc(buffer, |desc| desc.size)
+            .unwrap_or(0);
         if offset > capacity {
             self.report(
                 ValidationKind::EncoderState,
@@ -1612,36 +1714,35 @@ impl CommandEncoder {
         let Some(src_raw) = self.staging_source(&src.slice()) else {
             return;
         };
-        let (Some(desc), Some(texture)) =
-            (self.device.texture_desc(dst), self.device.texture_raw(dst))
-        else {
-            self.report(
-                ValidationKind::InvalidHandle,
-                "copy_staging_to_texture into a destroyed texture",
-            );
-            return;
-        };
-        if desc.format != src.format() || region.extent != src.extent() {
-            self.report(
-                ValidationKind::EncoderState,
-                format!(
+        let checked = self.device.with_texture_desc(dst, |desc| {
+            if desc.format != src.format() || region.extent != src.extent() {
+                return Err(format!(
                     "copy_staging_to_texture of {:?} {:?} into {:?} {:?} of {}",
                     src.format(),
                     src.extent(),
                     desc.format,
                     region.extent,
                     desc.label
-                ),
-            );
-            return;
-        }
-        if let Err(err) = staging::check_texture_upload(&desc, region) {
+                ));
+            }
+            staging::check_texture_upload(desc, region)
+                .map(|()| desc.format)
+                .map_err(|err| format!("copy_staging_to_texture: {err}"))
+        });
+        let (Some(checked), Some(texture)) = (checked, self.device.texture_raw(dst)) else {
             self.report(
-                ValidationKind::EncoderState,
-                format!("copy_staging_to_texture: {err}"),
+                ValidationKind::InvalidHandle,
+                "copy_staging_to_texture into a destroyed texture",
             );
             return;
-        }
+        };
+        let format = match checked {
+            Ok(format) => format,
+            Err(message) => {
+                self.report(ValidationKind::EncoderState, message);
+                return;
+            }
+        };
         self.staging_frame.get_or_insert(src.slice().frame());
         self.stats.copies += 1;
         self.raw.copy_buffer_to_texture(
@@ -1650,7 +1751,7 @@ impl CommandEncoder {
                 layout: staging::texel_layout(src),
             },
             staging::raw_image(&texture, region),
-            staging::copy_extent(desc.format, region.extent),
+            staging::copy_extent(format, region.extent),
         );
     }
 
@@ -1787,8 +1888,8 @@ impl CommandEncoder {
             );
             self.pass = Pass::None;
         }
-        if !self.open_splits.is_empty() {
-            let open = self.open_splits.len();
+        if !self.scratch.open_splits.is_empty() {
+            let open = self.scratch.open_splits.len();
             self.report(
                 ValidationKind::BarrierMismatch,
                 format!("{open} split barriers begun but never ended"),
@@ -1804,8 +1905,7 @@ impl CommandEncoder {
             stats,
             queue,
             staging_frame,
-            passes,
-            mapped_writes,
+            scratch,
             ..
         } = self;
         CommandList {
@@ -1813,8 +1913,7 @@ impl CommandEncoder {
             queue,
             stats,
             staging_frame,
-            passes,
-            mapped_writes,
+            scratch,
         }
     }
 
@@ -1867,5 +1966,158 @@ fn raw_extent(region: &TextureRegion) -> wgpu::Extent3d {
         width: region.extent[0],
         height: region.extent[1],
         depth_or_array_layers: region.extent[2].max(1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Format, TextureDesc};
+
+    fn clear(target: ViewRef, byte: u8) -> RenderPassDesc {
+        let c = f64::from(byte) / 255.0;
+        RenderPassDesc {
+            label: "clear".into(),
+            color: vec![ColorAttachment::clear(target, [c, c, c, 1.0])],
+            ..RenderPassDesc::default()
+        }
+    }
+
+    /// RHI-32: a pass on a mip and layer it targeted before makes no view, and each kept view
+    /// still draws into its own mip and layer.
+    #[test]
+    fn attachment_views_are_kept_per_mip_and_layer() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        let texture = device
+            .create_texture(
+                &TextureDesc::d2(
+                    "target",
+                    8,
+                    8,
+                    Format::Rgba8Unorm,
+                    TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+                )
+                .with_mips(2)
+                .with_layers(2),
+            )
+            .unwrap();
+        let mip = |mip, layer| ViewRef::Mip {
+            texture,
+            mip,
+            layer,
+        };
+        // The whole texture is mip 0, layer 0: one view with `mip(0, 0)`.
+        let passes = [
+            (ViewRef::Texture(texture), 51),
+            (mip(0, 0), 102),
+            (mip(1, 1), 153),
+            (mip(1, 1), 204),
+            (mip(1, 0), 255),
+        ];
+        for (target, byte) in passes {
+            device.submit_with("clear", |encoder| {
+                encoder.begin_render_pass(&clear(target, byte));
+                encoder.end_render_pass();
+            });
+        }
+        assert_eq!(
+            device.attachment_view_count(texture),
+            3,
+            "one view each for (0, 0), (1, 1) and (1, 0)"
+        );
+        let first = |mip, layer| device.read_texture(texture, mip, layer).unwrap().bytes[0];
+        assert_eq!(first(0, 0), 102);
+        assert_eq!(first(1, 1), 204);
+        assert_eq!(first(1, 0), 255);
+        assert!(device.take_validation_errors().is_empty());
+        device.destroy_texture(texture);
+        device.wait_idle().unwrap();
+        device.collect_garbage();
+        assert_eq!(device.attachment_view_count(texture), 0);
+    }
+
+    /// RHI-32: a submitted list's breadcrumbs go back to the device, and the next encoder's
+    /// passes take their memory with their own names and no stale pipelines.
+    #[test]
+    fn reused_breadcrumbs_carry_only_their_own_pass() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        let queue = device.queue(QueueKind::Graphics);
+        let mut first = device.encoder(QueueKind::Graphics);
+        first.breadcrumb("a longer first pass");
+        // Not a pipeline the cache knows: logged, and still noted on the breadcrumb.
+        first.set_pipeline(PipelineHandle(7));
+        first.breadcrumb("second");
+        let list = first.finish();
+        let names: Vec<&str> = list.passes().iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["a longer first pass", "second"]);
+        assert_eq!(list.passes()[0].pipelines, [PipelineHandle(7)]);
+        queue.submit(vec![list], &[], &[]).unwrap();
+
+        let mut next = device.encoder(QueueKind::Graphics);
+        next.breadcrumb("b");
+        let list = next.finish();
+        assert_eq!(
+            list.passes(),
+            [PassMark {
+                name: "b".into(),
+                pipelines: Vec::new(),
+                dropped: 0,
+            }]
+        );
+        assert_eq!(
+            list.scratch.passes.len(),
+            2,
+            "the first list's marks came back, the second kept as a spare"
+        );
+        assert!(
+            list.scratch.passes[0].name.capacity() >= "a longer first pass".len(),
+            "the reused mark kept its name's memory"
+        );
+        queue.submit(vec![list], &[], &[]).unwrap();
+        device.take_validation_errors();
+    }
+
+    /// More colour attachments than any backend takes is a validation error: the pass and its
+    /// draws are skipped, nothing panics.
+    #[test]
+    fn too_many_colour_attachments_skip_the_pass() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        let texture = device
+            .create_texture(&TextureDesc::d2(
+                "target",
+                4,
+                4,
+                Format::Rgba8Unorm,
+                TextureUsage::COLOR_TARGET,
+            ))
+            .unwrap();
+        let desc = RenderPassDesc {
+            label: "wide".into(),
+            color: vec![ColorAttachment::load(texture); MAX_COLOR_ATTACHMENTS + 1],
+            ..RenderPassDesc::default()
+        };
+        let mut encoder = device.encoder(QueueKind::Graphics);
+        encoder.begin_render_pass(&desc);
+        encoder.draw(3, 1, 0, 0);
+        encoder.end_render_pass();
+        let list = encoder.finish();
+        assert_eq!(list.stats().render_passes, 0);
+        assert_eq!(list.stats().skipped, 1);
+        let errors = device.take_validation_errors();
+        assert!(
+            errors.iter().any(|e| e.kind == ValidationKind::EncoderState
+                && e.message.contains("colour attachments")),
+            "{errors:?}"
+        );
+        device
+            .queue(QueueKind::Graphics)
+            .submit(vec![list], &[], &[])
+            .unwrap();
     }
 }
