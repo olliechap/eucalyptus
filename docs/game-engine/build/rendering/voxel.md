@@ -3,9 +3,9 @@
 | | |
 |---|---|
 | Module spec | [rendering/voxel.md](../../modules/rendering/voxel.md) |
-| Crates | `euc_voxel` (L3) |
-| Level now | v1, with run-time edits and chunked rebuilds (VOX-05), chunk LODs (VOX-07) and texel edits (VOX-09) in review |
-| Next level | v2: replicated edits (VOX-08, P4m), the bake processor and agent surface (VOX-06) |
+| Crates | `euc_voxel` (L3), `euc_voxel_bake` (L3, tool side) |
+| Level now | v1, with run-time edits and chunked rebuilds (VOX-05), chunk LODs (VOX-07), texel edits (VOX-09) and the bake processor (VOX-06) in review |
+| Next level | v2: replicated edits (VOX-08, P4m), the bake processor (VOX-06), the agent surface (VOX-10) |
 | Checked against | `main` at `24aa012` |
 
 ## Where the code stands
@@ -34,10 +34,13 @@
   their base beside the heights', persisting in `ChunkEdits`; a painted chunk rewrites its fine
   texels and every level's averages without meshing, and `MVED` version 2 holds texel ops while
   height-only lists keep version 1 (VOX-09, review).
+  `euc_voxel_bake` bakes a `.voxbake.ron` (an image and its heights) in the cook into a
+  `.voxbaked` file (`BakedVoxels`, `MVXB`): every chunk's levels and their atlas, which a game
+  loads with no meshing as live chunks (VOX-06, review).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades,
-  replicated edits, a bake processor, the agent surface.
+  replicated edits, the agent surface (VOX-10).
 
-v2 has no phase. VOX-05 to VOX-07 and VOX-09 sit under P4 and VOX-08 under P4m.
+v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08 under P4m.
 
 ## Work packages
 
@@ -346,15 +349,279 @@ Person check:
 - The board was not updated: the `eucalyptus` MCP server does not connect in these
   containers.
 
-### VOX-06 Bake processor and agent surface
+### VOX-06 Bake processor
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VOX-05, APIPE-04 | todo |
+| P4 | M | VOX-05, VOX-07, VOX-09, APIPE-04, APIPE-09, PROC-22 | review |
 
-**Scope.** An asset-pipeline processor that bakes voxel meshes, and `voxel.*` tools.
+**Goal.** A voxel field is authored as a small bake file beside its image, and the ordinary cook
+turns it into one baked file that a game loads with no meshing at all: every chunk's meshes at
+every LOD level, the atlas that holds the field's texels and every level's averages, and the
+heights, so the game can still edit, paint and persist the field at run time exactly as a field
+it built itself (VOX-05, VOX-07, VOX-09). The bake is a Strict cook step: the same inputs give
+the same bytes on every machine and every worker count, an unchanged bake is one cache read,
+and the chunks are meshed in parallel on the cook's workers. The bake runs as one of the asset
+pipeline's source generators (PROC-22), so a changed image or bake file re-bakes in every cook
+and each baked version is recorded in the asset database with its provenance.
 
-**Spec.** Evolution path v2.
+The agent surface the outline also held (`voxel.*` tools) is its own package, VOX-10: it lives in
+the engine MCP crate, which is being changed elsewhere, and builds on what this package bakes.
+
+**Read first.** Module spec: Implementation status (VOX-03 to VOX-09), What to build item 7,
+Evolution path v2. This build spec: VOX-05, VOX-07 and VOX-09 (their Built paragraphs).
+`euc_voxel`'s `src/chunk.rs` (chunks, dirty set, held texels), `src/chunk_lod.rs` (`chunk_lods`,
+`ChunkLodAtlas`, `write_texels`), `src/atlas.rs` (`pack`, `write_region`), `src/edit.rs` (`MVED`,
+the one-encoding reader this format copies). The step harness: `euc_ddc`'s `CookStep`,
+`CookCtx::par_map`, `StepRunner::run` and `double_cook` (APIPE-09). The bake crates built the
+same way: `euc_tilemap_cook` (`MapCooker`, a step keyed on its source files) and
+`euc_procgen_bake` (`BakeGenerator`, the `SourceGenerator` of PROC-22, and its provenance
+entries). `euc_asset_pipeline`'s `generate.rs` (`SourceGenerator`, `GenerateCtx`,
+`GeneratedFile`) and `decode_pixel_texture`. `engine/layers.ron` (a new crate's row and peer edge).
+
+**Change.**
+- `euc_voxel` (`src/baked.rs`, new): `BakedVoxels`, the baked field, with its one byte encoding
+  (`MVXB`) and a reader that never panics; `BakedVoxels::chunks` gives a `VoxelChunks` with
+  nothing dirty, holding the baked texels, and `lod_atlas` the `ChunkLodAtlas` to edit it with;
+  `bake_field` builds a `BakedVoxels` from a field and its image, with a hook to mesh the chunks
+  in parallel. `euc_voxel` gains no dependency. `tests/baked.rs` (new).
+- `euc_voxel_bake` (new crate, L3, tool side, never shipped): `VoxelBakeSpec` (the
+  `.voxbake.ron` file), the cook step `euc.voxel.bake`, `VoxelBaker` (bake, double-cook) and
+  `VoxelBakeGenerator` (the source generator). Dependencies: `euc_voxel` (a peer edge at L3),
+  `euc_asset_pipeline` without default features, `euc_asset_db`, `euc_ddc`, `blake3`, `ron`,
+  `serde`, `thiserror`, all already in the workspace. `tests/bake.rs`, `tests/cook.rs` (new).
+- `engine/Cargo.toml` (member and workspace dependency), `engine/layers.ron` (the crate at L3 and
+  the edge to `euc_voxel`; protected, a person check).
+- The module spec's Implementation status, Crate(s) and Integration points; `progress.md`'s row.
+
+The renderer, the asset pipeline, the asset database and the engine MCP crate are not changed.
+
+**The baked file holds meshes, not just heights.** Meshing is most of what loading a voxel field
+costs (VOX-05's bench: about 0.25 ms a 32-pixel chunk, so a 1,024 by 1,024 map is a quarter of a
+second); the bake moves it to the cook, where it runs once and is cached. The heights and the
+texels come along so a baked field is still a live field: the game builds `VoxelChunks` from it
+in one copy, edits and paints it, and rebuilds only what it changes. The atlas is packed by the
+bake (the field's image first, then one image per level), so the meshes' UVs are final and the
+field is exactly one atlas image, as held texels need (VOX-09).
+
+**API.**
+
+```rust
+// euc_voxel
+pub const BAKED_MAGIC: [u8; 4] = *b"MVXB";
+pub const BAKED_VERSION: u16 = 1;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BakedVoxels {
+    pub field: HeightField,
+    pub chunk_size: u32,
+    pub lod_levels: u32,
+    pub params: VoxelParams,
+    /// Image 0 is the field's texels; images 1..=lod_levels each level's averages.
+    pub atlas: Atlas,
+    /// Every chunk, row by row: its meshes and errors (texels and fine left empty: they are in
+    /// the atlas).
+    pub chunks: Vec<ChunkLods>,
+}
+impl BakedVoxels {
+    pub fn encode(&self) -> Result<Vec<u8>, VoxelError>;
+    pub fn decode(bytes: &[u8]) -> Result<Self, VoxelError>;      // never panics
+    /// Chunks with levels and the baked texels held, nothing dirty: the meshes are these.
+    pub fn chunks(&self) -> Result<VoxelChunks, VoxelError>;
+    pub fn lod_atlas(&self, chunks: &VoxelChunks) -> Result<ChunkLodAtlas, VoxelError>;
+}
+
+/// Bakes `field` with `image` (its size) as its texels: packs the atlas, builds every chunk's
+/// levels with `map` (which must return the results in input order; a serial map or a cook
+/// step's `par_map`), and writes their texels in chunk order.
+pub fn bake_field<M>(field: HeightField, image: &PixelImage<'_>, chunk_size: u32,
+    lod_levels: u32, params: &VoxelParams, map: M) -> Result<BakedVoxels, VoxelError>
+where M: FnOnce(&[ChunkCoord], &(dyn Fn(&ChunkCoord) -> Result<ChunkLods, VoxelError> + Sync))
+    -> Vec<Result<ChunkLods, VoxelError>>;
+
+// euc_voxel_bake
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VoxelBakeSpec {
+    pub name: String,                // the baked file is `<name>.voxbaked` beside the bake file
+    pub image: String,               // content path of the colour image (PNG)
+    pub heights: HeightSource,
+    #[serde(default)] pub region: Option<[u32; 4]>,
+    #[serde(default = ..)] pub voxel_size: f32,     // 1.0
+    #[serde(default = ..)] pub step: f32,           // 1.0
+    #[serde(default = ..)] pub bottom: bool,        // true
+    #[serde(default = ..)] pub merge_faces: bool,   // true (voxel.merge_faces' default)
+    #[serde(default = ..)] pub chunk_size: u32,     // 32 (voxel.chunk_size's default)
+    #[serde(default = ..)] pub lod_levels: u32,     // 2 (voxel.chunk_lods' default)
+}
+pub enum HeightSource {
+    /// `height` where the colour image is at least half opaque, holes elsewhere.
+    Alpha { height: u16 },
+    /// Each pixel's `channel` of a second image of the same size, times `scale`; a pixel whose
+    /// value is `hole` (when given) is a hole.
+    Map { image: String, channel: Channel, scale: u16, hole: Option<u8> },
+}
+pub enum Channel { R, G, B, A }
+
+pub const BAKE_STEP: &str = "euc.voxel.bake";
+pub const BAKE_STEP_VERSION: u32 = 1;
+pub const BAKE_EXTENSION: &str = "voxbake.ron";
+pub const BAKED_EXTENSION: &str = "voxbaked";
+pub const BAKED_TYPE: &str = "euc.voxel.baked";
+pub const GENERATOR_NAME: &str = "voxel.bake";
+
+pub struct VoxelBaker<'a> { /* runner */ }
+impl<'a> VoxelBaker<'a> {
+    pub fn new(runner: &'a StepRunner) -> Self;
+    pub fn bake(&self, spec: &VoxelBakeSpec, read: &dyn Fn(&str) -> Result<Vec<u8>, String>)
+        -> Result<BakedFile, VoxelBakeError>;
+    pub fn double_cook(&self, spec: &VoxelBakeSpec,
+        read: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<bool, VoxelBakeError>;
+}
+pub struct BakedFile { pub bytes: Vec<u8>, pub key: CacheKey, pub cache_hit: bool,
+                       pub warnings: Vec<String> }
+pub struct VoxelBakeGenerator;   // impl SourceGenerator
+```
+
+**Steps.**
+1. The format. `MVXB`, version 1, little-endian: flags (`bottom`, `merge_faces`; other bits
+   zero), the field's width and height, chunk size, levels, voxel size and step (`f32` bits);
+   the heights as `u16` each with a hole bit set per pixel (a hole's height is 0); the atlas
+   (width, height, each image's rectangle, then its RGBA); then every chunk row by row: its level
+   count and per level the error and the mesh (positions, normals, UVs as `f32`, indices as
+   `u32`). The reader refuses a wrong magic or version, set reserved bits, a hole with a height,
+   sizes the bytes cannot hold, a chunk count or level count other than the field's, an index
+   past its mesh's vertices, a non-finite float, atlas rectangles outside the atlas or an image 0
+   other than the field's size, and trailing bytes; seeded damage never panics it. A mesh with
+   any other vertex stream (tangents, colours, skin) is refused by the writer: voxel meshes have
+   none.
+2. Building. `bake_field` makes `VoxelChunks::with_lods(field, size, levels).with_texels(image)`,
+   packs `[image, level images]` with `Atlas::pack` (contents of the level images filled from
+   the chunks after), builds the `ChunkLodAtlas`, maps every chunk through `chunk_lods` (which
+   reads only) with the caller's map, then writes each chunk's texels into the atlas in chunk
+   order and drops them from the chunks. Building is a pure function of the field, the image and
+   the parameters, and the map only changes where each chunk is built, so any worker count gives
+   the same bytes.
+3. Loading. `BakedVoxels::chunks` gives `VoxelChunks::with_lods` holding the texels of atlas
+   image 0, with nothing dirty: what the chunks would build is what is baked (a test proves it
+   against `rebuild_lods` on a fresh field). The game uploads the atlas, calls
+   `ChunkGeometries::replace_lods` for each baked chunk, and from then on uses the chunks and
+   `lod_atlas` as any edited field.
+4. The bake file and the step. `VoxelBakeSpec` is RON. The step's inputs are the spec in its
+   canonical RON (so formatting does not miss the cache), the colour image's bytes and, for
+   `Map`, the height image's; it decodes the PNGs (`decode_pixel_texture`, exact sRGB texels),
+   cuts the region, builds the field, and calls `bake_field` with `CookCtx::par_map`. Errors
+   name the bake: an image of another size, a region outside it, a chunk size the levels do not
+   divide, an atlas past 8,192 a side.
+5. The generator. `VoxelBakeGenerator` reads `*.voxbake.ron`, bakes on the cook's step runner,
+   and returns `<folder><name>.voxbaked` with type `euc.voxel.baked` and an
+   `Origin::Procedural` entry: the bake file's id as its graph, seed 0, the step's cache key in
+   hex as its hash (every input bound in), no node, and `euc.voxel.bake@1` as its step. The
+   licence is the images' and the bake file's, joined with `AND` when they differ, or
+   `NOASSERTION`.
+
+**Tests.** `euc_voxel/tests/baked.rs`: `baked_chunks_are_what_the_chunks_build` (a baked field's
+meshes and atlas equal a fresh `VoxelChunks` with texels drained by `rebuild_lods`, at zero to
+three levels, ragged border chunks included), `a_baked_field_loads_clean_and_edits_as_a_built_one`
+(nothing dirty; the same edits and paint on a loaded and a built field give the same meshes,
+atlas and `ChunkEdits`), `baked_bytes_round_trip`, `the_map_order_does_not_change_the_bytes` (a
+serial map against one that builds in reverse and reorders), `damaged_baked_bytes_never_panic_the_reader`
+(every truncation and 20,000 seeded damages; a damage that still decodes re-encodes to the same
+bytes), `the_reader_refuses_what_the_writer_never_writes`, `the_same_field_gives_the_same_bytes`
+(a golden hash). `euc_voxel_bake/tests/bake.rs`: `a_bake_is_the_same_on_any_worker_count`
+(runners of 1, 2, 3 and 8 workers, and `double_cook`), `an_unchanged_bake_is_a_cache_hit`,
+`a_changed_image_or_spec_misses`, `formatting_the_bake_file_does_not_miss`,
+`alpha_and_map_heights`, `a_region_cuts_the_images`, `bad_bake_files_are_errors_not_panics`.
+`euc_voxel_bake/tests/cook.rs`: `a_cook_bakes_and_records_the_file` (through
+`Cooker::generate_sources`: the file written beside the bake file, its provenance entry),
+`an_unchanged_cook_writes_nothing`, `a_changed_image_rebakes_in_the_next_cook`,
+`the_licence_follows_the_bake_file_and_its_image`, `a_broken_bake_file_writes_nothing`,
+`a_baked_file_loads_and_edits` (decoded and turned into chunks with no rebuild queued; a paint
+rebuilds into the baked atlas). `tests/bake.rs` also has `the_bake_is_bake_field`.
+
+**Settings.** None. A bake file carries its own chunk size, levels and merge flag, defaulting to
+`voxel.chunk_size`, `voxel.chunk_lods` and `voxel.merge_faces`'s defaults, because a cook step is
+keyed on its inputs and a project setting read inside it would be an input the cache did not know.
+
+**Done when.** `cargo test -p euc_voxel -p euc_voxel_bake`, `cargo run -p xtask -- check-deps`,
+`check-server` and `check-plan`, and `cargo run -p xtask -- ci` pass.
+
+**Review.** Nothing in the bake reads a clock, an unseeded RNG, the environment or a hash map's
+order; the crate denies the determinism lints. Bytes are the same for every worker count and
+for the double cook. The reader never panics and holds one encoding. `euc_voxel` gains no
+dependency; the new crate is tool side and ships in no game. The `layers.ron` rows are a person
+check.
+
+
+**Built (review).** As above: `src/baked.rs` in `euc_voxel` (`BakedVoxels`, `bake_field`, the
+`MVXB` writer and reader, and a crate-private `VoxelChunks::clear_dirty`), and the new crate
+`euc_voxel_bake` (`VoxelBakeSpec`, the step `euc.voxel.bake`, `VoxelBaker`,
+`VoxelBakeGenerator`), with its `engine/layers.ron` row and peer edge and its workspace entries.
+Every test named above passes. The golden of `the_same_field_gives_the_same_bytes` (786,841
+bytes for the 70 by 45 test field in 16-pixel chunks with two levels) was taken on x86-64 Linux.
+`check-deps`, `check-server` and `check-plan` pass.
+
+Provisional on: VOX-05, VOX-07 and VOX-09 (review), whose chunks, levels and held texels the
+bake builds, and PROC-22 (review), whose `SourceGenerator` runs it in the cook; APIPE-04 and
+APIPE-09 are done.
+
+Choices, each made here:
+- **The baked file holds meshes, the atlas and the heights.** Meshing is what loading a voxel
+  field costs, so the bake does it once in the cook; the heights and texels ride along so a
+  baked field is still live (edits, paint, `ChunkEdits`), and a test shows a loaded field and a
+  built one stay byte-equal through 240 seeded edits and paints.
+- **The format and its reader live in `euc_voxel`, the bake in a new tool-side crate.** A game
+  loads the file with the crate it already links, and no game links the cook, the image
+  decoder or the asset database through it (`euc_voxel` gains no dependency). The new crate
+  mirrors `euc_lighting_bake` and `euc_procgen_bake`: L3, tool side, never shipped, the
+  determinism lints denied.
+- **`bake_field` takes the map as a closure.** `euc_voxel` cannot name the step harness, so the
+  cook step passes `CookCtx::par_map` and a test passes a serial map; because each chunk reads
+  only the field and the image and the texels are written in chunk order after the map, the
+  bytes do not depend on the map (tests reverse it and split it over threads), and a map that
+  drops or reorders chunks is an error, not a wrong file.
+- **The bake packs its own atlas**: the field's image first, then one blank image per level,
+  filled from the chunks. The meshes' UVs are then final and the field is exactly one atlas
+  image, as held texels need. It is what a game building the field itself would pack, and a
+  test checks the baked atlas against that build at zero to three levels.
+- **No compression in `MVXB`.** Raw little-endian streams keep the reader small, panic-free and
+  one-encoding; packages compress their blocks with zstd already. The 70 by 45 test field
+  (rough ground, 5,097 quads over all chunks and levels) is 786,841 bytes, about 92% of it
+  `f32` vertex streams and the rest the 128 by 128 atlas; quantised positions would roughly
+  halve it, left for when a game's maps show the need.
+- **Every chunk is listed, with the meshes it has.** A chunk of holes is one empty mesh, as
+  `chunk_lods` gives it, so the reader checks the chunk count against the field and each chunk's
+  level count against the levels its sides divide by.
+- **The bake file carries its own chunk size, levels and merge flag**, defaulting to the
+  settings' defaults; a project setting read inside a step would be an input the cache does not
+  know. No new setting.
+- **Keyed on the canonical bake file.** The step's input is the parsed file written back in one
+  layout, so comments, order and spelled-out defaults do not miss the cache; the images are keyed
+  on their bytes, and the height image only for `Map`.
+- **Provenance as `Origin::Procedural`**, as PROC-22's bakes: the bake file's id as the graph,
+  seed 0, the step's cache key in hex as the hash (every input bound in), no node, and
+  `euc.voxel.bake@1`. A dedicated origin variant would change `euc_asset_db`, outside this
+  package. The licence joins the bake file's and its images' distinct licences with `AND`.
+- **Heights from alpha or from one channel of a second image**, times a scale (up to 257, so
+  255 times it fits a height), with an optional hole value: enough for pixel art whose height
+  is painted beside its colours, with no game's tile rules in the engine.
+
+Still open:
+- The agent surface: VOX-10, which waits for the engine MCP crate to settle.
+- Packaging: the asset pipeline has no importer for `.voxbaked`, so a cook records the baked file
+  in the asset database but does not yet carry it into a package; a game reads it from content
+  for now. Carrying it is a row in the asset pipeline's formats, outside this package.
+- The bake runs every chunk of a field in one step; a huge field re-bakes whole when one pixel
+  changes. Per-chunk steps would cache finer at the cost of more cache entries.
+- Person check: the new crate's `engine/layers.ron` row (`euc_voxel_bake` at L3) and peer edge
+  (`euc_voxel_bake` to `euc_voxel`), a protected file.
+- Person check: the golden of `the_same_field_gives_the_same_bytes` was taken on x86-64 Linux;
+  another platform must match it.
+- Person check: provenance as `Origin::Procedural` with the bake file as its graph, and the
+  asset type `euc.voxel.baked`.
+- Person check: the board was not updated; the `eucalyptus` MCP server does not connect in these
+  containers.
+
+No shader, material, PSO or setting changes. No third-party crate added.
 
 ### VOX-07 Chunk LODs
 
@@ -806,6 +1073,21 @@ new crate and its edges are a person check on `engine/layers.ron`. Late joiners 
 `ChunkEdits`.
 
 **Spec.** Replication spec (events, relevance); VOX-05.
+
+### VOX-10 Voxel agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | VOX-06 | todo |
+
+**Scope.** The `voxel.*` tools in the engine MCP server: inspect a bake file or baked field (its
+size, chunks, levels, quads per level, atlas), preview a chunk or the whole field at a level as
+an image, bake a `.voxbake.ron` on demand through the cook's step runner, and apply an `MVED`
+edit list to a baked field and report the chunks it dirtied. Split out of VOX-06, which built the
+bake processor; this waits for the engine MCP crate (`euc_engine_mcp`), being changed under
+another package, to settle, and is expanded against it then.
+
+**Spec.** Evolution path v2; engine-mcp spec (tool registration); VOX-06.
 
 ## Module rules for implementers
 

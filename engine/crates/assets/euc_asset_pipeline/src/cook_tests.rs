@@ -3252,3 +3252,109 @@ fn the_registry_is_the_same_on_a_second_cook() {
     assert!(!first.is_empty());
     assert_eq!(first, second);
 }
+
+/// IO-14 review, S6: a whole cook over content holding links out of its folder: a source that is
+/// such a link, an `.mtl` the OBJ names that is one, and a texture that `.mtl` names that is one.
+/// None of the outside bytes reach the cook's output, its DDC or the database; the inside files
+/// still cook, and `Content::exists` does not see the links.
+#[cfg(all(feature = "mesh", unix))]
+#[test]
+fn a_cook_never_reads_through_a_link_out_of_the_content() {
+    use crate::content::{Content, ContentSource};
+    use std::os::unix::fs::symlink;
+    let project = Project::new("links-out");
+    let outside = project.0.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    // Outside texels no inside texture has, and an outside material with its own name.
+    let secret: Vec<u8> = (0..8 * 8).flat_map(|_| [7u8, 77, 177, 255]).collect();
+    std::fs::write(
+        outside.join("secret.png"),
+        encode_png(8, 8, &secret).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        outside.join("secret.mtl"),
+        b"newmtl smuggled\nKd 0.1 0.2 0.3\nmap_Kd photo.png\n",
+    )
+    .unwrap();
+    let inside: Vec<u8> = (0..8 * 8).flat_map(|i| [i as u8, 128, 64, 255]).collect();
+    project.write("textures/wall.png", &encode_png(8, 8, &inside).unwrap());
+    project.write(
+        "props/crate.obj",
+        b"mtllib leak.mtl\nmtllib wood.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nusemtl wood\nf 1 2 3 4\n",
+    );
+    project.write(
+        "props/wood.mtl",
+        b"newmtl wood\nKd 0.5 0.4 0.3\nmap_Kd away.png\n",
+    );
+    let content = project.content();
+    symlink(
+        outside.join("secret.png"),
+        content.join("textures/leak.png"),
+    )
+    .unwrap();
+    symlink(outside.join("secret.mtl"), content.join("props/leak.mtl")).unwrap();
+    symlink(outside.join("secret.png"), content.join("props/away.png")).unwrap();
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let out = project.0.join("out");
+    let report = cooker
+        .cook(
+            &mut db,
+            &CookTarget::editor(),
+            CookMode::Development,
+            Some(&out),
+        )
+        .unwrap();
+    // The inside texture cooks; the linked source gives no artifact.
+    let wall = CookedTexture::decode(&artifact(&report, "textures/wall.png").bytes).unwrap();
+    assert_eq!((wall.width, wall.height), (8, 8));
+    assert!(report
+        .sources
+        .iter()
+        .filter(|s| s.path.contains("leak") || s.path.contains("away"))
+        .all(|s| s.artifacts.is_empty()));
+    // No artifact holds the outside texels or names the outside material.
+    let secret_rgba = |bytes: &[u8]| {
+        CookedTexture::decode(bytes)
+            .ok()
+            .and_then(|t| t.level_rgba8(0).ok())
+            .is_some_and(|rgba| rgba == secret)
+    };
+    for source in &report.sources {
+        for a in &source.artifacts {
+            assert!(!secret_rgba(&a.bytes), "{}: outside texels", source.path);
+            assert!(
+                !a.bytes.windows(8).any(|w| w == b"smuggled"),
+                "{}: outside material",
+                source.path
+            );
+        }
+    }
+    // Nor does any file the cook wrote: its output, its DDC or its database.
+    let mut stack = vec![project.0.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.starts_with(&outside) || path.starts_with(&content) {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                assert!(
+                    !bytes.windows(8).any(|w| w == b"smuggled"),
+                    "{}",
+                    path.display()
+                );
+            }
+        }
+    }
+    // The content's own `exists` refuses the links too, and sees the inside file.
+    let opened = Content::open(ContentSource::Folder(content.clone())).unwrap();
+    assert!(opened.exists("textures/wall.png"));
+    for link in ["textures/leak.png", "props/leak.mtl", "props/away.png"] {
+        assert!(!opened.exists(link), "{link}");
+    }
+    assert!(!opened.exists("../outside/secret.png"));
+}

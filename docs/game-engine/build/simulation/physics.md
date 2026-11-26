@@ -1809,7 +1809,7 @@ build; both goldens unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-36 | todo |
+| P4m | S | PHYS-36 | doing |
 
 **Goal.** Filed by PHYS-36 (review B1 of `reviews/p4m-b6b2-pr713-review.md`). Ballistics sweeps
 its batch on the simulation's jobs when `SimJobs` has workers, 0.76 to 0.82 ms with 4 on a
@@ -1826,6 +1826,58 @@ logged; the jobs and serial batches stay identical (`city_batches_match_on_jobs`
 `ballistics_jobs`).
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (projectile sweeps, budgets).
+
+**Built so far (doing).** Batch 9. The code is in, but the acceptance test is not met: on the
+evidence so far, the default path is not inside the 1.0 ms hard limit (review B2). It goes to
+`review` only with a quiet-host run, with the VER-15 host header showing low steal, in which the
+head is under 1.0 ms in every round, or with a person's budget decision.
+- **The setting.** `physics.sim_workers` (`physics.settings.ron`, Int 0 to 64, default 0, live,
+  restart): 0 picks one fewer than the machine's cores, since the thread that starts a batch helps
+  run it, at most 8 (none on one core, or where the count is unknown, as on wasm32); a number is
+  that many. `PhysicsWorldDesc::sim_workers` reads it and `sim_job_workers()` resolves it.
+  `PhysicsPlugin::install` inserts `SimJobs::new(desc.sim_job_workers())` when the world has no
+  `SimJobs`, so ballistics takes `sweep_projectiles_on` by default. A game or harness that
+  inserts its own (`TraversalHarness`, the animation tests) keeps it. It is read only when the
+  plugin is installed, so it takes effect at the next start.
+- **Buffers kept across ticks.** `sweep_projectiles_on` keeps the Morton order and the results in
+  that order in thread-locals beside the serial batch's. It takes them out for the batch and puts
+  them back after, so no borrow is held across the scope's wait, which may run another batch on the
+  same thread (review S3, `nested_batches_on_one_pool`, which panicked before). It runs
+  `JobSystem::parallel_chunks_mut` over the results, each job sweeping its own part;
+  `batch_raycast` runs it over `out` itself. Neither allocates for its data now. The pool
+  allocates two per job (the job's box and its completion) and one per scope, so a warm
+  2,000-item batch of 32 jobs makes 65 allocations at 0 or 3 workers
+  (`tests/batch_jobs_alloc.rs`, its own binary with a counting allocator). The Goal asks for none
+  beyond `out`: that needs KERN-31, and until then a person accepts the 65 or not.
+- **Time.** `bench_projectile_sweeps` now runs the default path (`sim_job_workers()`). Six
+  interleaved rounds against main's jobs path at 76ba3f30, measured with 4 workers on a 4-vCPU
+  host before the count became one fewer than the cores
+  (`ci-logs/p4m/phys43-benches-a9c3090.log`): head 1.022, 1.234, 0.925, 1.197, 1.095 and 1.089
+  ms, five of six over 1.0 ms; main 0.97 to 1.39 ms; serial 2.3 to 3.5 ms. That log has no VER-15
+  header, so the host's noise is not measured. **The hard limit is unmet.**
+- **Threads.** Every physics world now owns a pool of up to 8 threads, beside the client's
+  `kernel.workers` pool and IO's decode pool: PHYS-44 (after KERN-15) shares one.
+- Tests: `city_batches_match_on_jobs` and `ballistics_jobs` unchanged and passing.
+
+### PHYS-44 Physics worlds share the process's job pool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-43, KERN-15 | todo |
+
+**Goal.** Filed by the PHYS-43 review (`reviews/p4m-b9-pr731-review.md`, S5).
+`PhysicsPlugin::install` now spawns up to 8 OS threads per world (`SimJobs::new`) when the world
+has no `SimJobs`: every test world, headless MCP session and server match. That is a second pool
+beside the client's `kernel.workers` and IO's decode pool, so a client oversubscribes its cores,
+and a process with many worlds has many pools. Take the process's pool where the app has one
+(KERN-15), and give worlds without an app one shared pool rather than one each.
+
+**Tests.** A windowed client with a physics world runs `kernel.workers` worker threads in all;
+two physics worlds installed in one process without an app share one pool; results stay
+identical at any worker count (`city_batches_match_on_jobs`).
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries, budgets);
+[runtime-kernel.md](../../modules/core/runtime-kernel.md).
 
 ## Module rules for implementers
 

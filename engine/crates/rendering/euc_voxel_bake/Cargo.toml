@@ -1,0 +1,38 @@
+[package]
+name = "euc_voxel_bake"
+description = "The voxel module's bake side: a voxel field's image and heights baked into every chunk's meshes at every LOD level and their atlas, as a cached cook step and a source generator (VOX-06). Tools and the cook farm link it; a game loads the baked file with euc_voxel alone."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "tool"
+ships = false
+
+[dependencies]
+# Provenance entries for the baked file (Origin::Procedural); L1.
+euc_asset_db = { workspace = true }
+# A bake runs in the ordinary cook as a source generator (PROC-22), and its images decode with
+# the pipeline's pixel decoder; L1. Without its default features: no importers, encoders or mesh
+# tools.
+euc_asset_pipeline = { workspace = true }
+# The bake is a Strict cook step (APIPE-09); L0.
+euc_ddc = { workspace = true }
+# The chunks, their meshes and the baked format the game reads (voxel spec, Crate(s); VOX-06).
+euc_voxel = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Bakes give the same bytes on every machine and worker count: no wall clock, unseeded RNG or
+# default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

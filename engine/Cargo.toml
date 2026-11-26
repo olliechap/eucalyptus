@@ -36,6 +36,7 @@ members = [
     "crates/rendering/euc_env_render_cook",
     "crates/rendering/euc_env_water",
     "crates/rendering/euc_voxel",
+    "crates/rendering/euc_voxel_bake",
     "crates/world/euc_weather",
     "crates/world/euc_tilemap",
     "crates/world/euc_procgen",
@@ -150,6 +151,7 @@ euc_env_render = { path = "crates/rendering/euc_env_render" }
 euc_env_render_cook = { path = "crates/rendering/euc_env_render_cook" }
 euc_env_water = { path = "crates/rendering/euc_env_water" }
 euc_voxel = { path = "crates/rendering/euc_voxel" }
+euc_voxel_bake = { path = "crates/rendering/euc_voxel_bake" }
 euc_weather = { path = "crates/world/euc_weather" }
 euc_tilemap = { path = "crates/world/euc_tilemap" }
 euc_tilemap_cook = { path = "crates/world/euc_tilemap_cook" }
