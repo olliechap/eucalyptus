@@ -25,6 +25,9 @@
 //!    every frame, which temporal anti-aliasing blends into a fade.
 //! 3. `char.shadow_depth` (raster, shadow views): depth of characters that cast shadows. A fade
 //!    does not reach the shadow.
+//! 4. Lighting's own shadow maps (CHAR-21): [`CharacterFeature::casters`] is a geometry
+//!    `MapCasters` hook lighting records the same casters with, in every cascade and local map
+//!    (see the `casters` module).
 //!
 //! Each view draws only the characters whose posed bounding sphere touches its frustum (see
 //! [`Characters::drawn`]). Before the skinning pass, a character whose sphere touches no view's
@@ -41,7 +44,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::{Entity, QueryState, World};
-use euc_geometry::{MorphTargets, SkinSource, Skinning, SkinningMethod};
+use euc_geometry::{MapCasters, MorphTargets, SkinSource, Skinning, SkinningMethod};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{drawn_snaps, drawn_transform, WorldTransform};
 use euc_reflect::settings::SettingValue;
@@ -56,8 +59,8 @@ use euc_renderer::{
     RenderFeature, RenderGraph, RenderWorld, ResourceUse, SortView, TranslucentItem,
     TranslucentLayer, TranslucentRecorder, TranslucentSetup, UseKind, View, ViewId, ViewKind,
     FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS,
-    GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_FLAG_TWO_SIDED, SCENE_HDR, SHADOW_DEPTH,
-    TRANSLUCENT_QUEUE,
+    GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_FLAG_TWO_SIDED, SCENE_HDR, SHADOW_CONSTANT_BIAS,
+    SHADOW_DEPTH, SHADOW_SLOPE_BIAS, TRANSLUCENT_QUEUE,
 };
 use euc_rhi::{
     AddressMode, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc,
@@ -68,6 +71,7 @@ use euc_rhi::{
     VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
+use crate::casters::{self, CharacterCasters, MapDraw, MapFrame, MapPipelines, MapShared, Planes};
 use crate::components::{CharacterMorphWeights, CharacterPose, CharacterSkin, SkinnedCharacter};
 use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
@@ -1096,7 +1100,15 @@ fn drop_coverage(state: &mut State, id: u32) {
     }
 }
 
-fn classify(state: &mut State, skinning: &Skinning, scene: &GpuScene, views: &[View]) -> u32 {
+/// Marks which characters some view sees and picks every character's LOD. `maps` are lighting's
+/// shadow maps of the last frame (CHAR-21): a casting character in one is seen too.
+fn classify(
+    state: &mut State,
+    skinning: &Skinning,
+    scene: &GpuScene,
+    views: &[View],
+    maps: &[Planes],
+) -> u32 {
     let origin = scene.origin();
     let frustums: Vec<(bool, [[f32; 4]; 6])> = views
         .iter()
@@ -1119,7 +1131,8 @@ fn classify(state: &mut State, skinning: &Skinning, scene: &GpuScene, views: &[V
             || bounds.is_none_or(|sphere| {
                 frustums.iter().any(|(shadow, planes)| {
                     (!shadow || entry.cast_shadow) && sphere_in_frustum(planes, sphere)
-                })
+                }) || (entry.cast_shadow
+                    && maps.iter().any(|planes| sphere_in_frustum(planes, sphere)))
             });
         skinning.set_skipped(entry.instance, !entry.seen);
         let distance = match (main, bounds) {
@@ -1236,6 +1249,8 @@ pub struct CharacterFeature {
     debug_view: CharacterDebugView,
     /// Each character's own overrides while a debug view colours it.
     saved_overrides: BTreeMap<u32, (InstanceId, InstanceOverrides)>,
+    /// What the shadow map caster hook draws from (CHAR-21).
+    map: Arc<Mutex<MapShared>>,
 }
 
 /// `r.char.debug_view`: colours characters by one of their render properties.
@@ -1329,6 +1344,53 @@ impl CharacterFeature {
     /// The handle to make and pose characters with after the feature is added.
     pub fn characters(&self) -> Characters {
         self.shared.clone()
+    }
+
+    /// Publishes this frame's casting draws for the shadow map hook (CHAR-21): every part that
+    /// is not translucent of a character that casts and that geometry skinned this frame, with
+    /// its character's posed sphere.
+    fn publish_map_frame(&self, ctx: &PrepareContext<'_>, visible: Buffer) {
+        let skinning = self.shared.skinning();
+        let (Some(gpu), Some(vertices)) = (&self.gpu, skinning.buffer()) else {
+            return;
+        };
+        let Some((curvature, _)) = gpu.curvature else {
+            return;
+        };
+        let draws: Vec<MapDraw> = self
+            .draws
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.cast_shadow && d.domain != PartDomain::Translucent)
+            .filter(|(_, d)| skinning.skinned(d.owner))
+            .map(|(k, d)| MapDraw {
+                index: k as u32,
+                first_index: d.first_index,
+                index_count: d.index_count,
+                base_vertex: d.base_vertex,
+                sphere: skinning.bounds(ctx.scene, d.owner),
+                cut: (d.domain == PartDomain::AlphaCut).then(|| d.coverage.unwrap_or(gpu.white)),
+                owner: d.owner.to_bits(),
+            })
+            .collect();
+        casters::lock(&self.map).frame = Some(MapFrame {
+            frame: ctx.frame,
+            draws,
+            visible,
+            curvature,
+            vertices,
+            indices: ctx.scene.meshes().indices(),
+        });
+    }
+
+    /// Characters as casters in lighting's own shadow maps (CHAR-21), for
+    /// `LightingFeature::with_casters`: every character that casts, culled against each map by
+    /// its posed sphere, its alpha-cut parts cut as in the renderer's shadow views and its
+    /// translucent parts left out. Lighting records them in each map's depth pass with
+    /// `char.map_depth` and `char.map_depth_cut`. A character out of every view but in a map is
+    /// skinned from the next frame.
+    pub fn casters(&self) -> Arc<dyn MapCasters> {
+        Arc::new(CharacterCasters(self.map.clone()))
     }
 
     /// GPU time of the first view's `char.gbuffer`. Geometry's `geo.skin` is timed by
@@ -1732,7 +1794,16 @@ impl RenderFeature for CharacterFeature {
             desc.vertex_buffers = vec![deformed_layout()];
             desc.layouts = vec![ctx.view_layout, scene_layout, visible_layout];
             desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
-            if label == "char.depth_cut" {
+            if label.starts_with("char.map_") {
+                // Lighting's maps (CHAR-21): the renderer's shadow raster bias, as lighting's
+                // own casters draw (reverse-Z: negative pushes the caster from the light).
+                desc.depth = Some(DepthState {
+                    bias: -SHADOW_CONSTANT_BIAS,
+                    bias_slope_scale: -SHADOW_SLOPE_BIAS,
+                    ..DepthState::reverse_z(Format::Depth32Float, true)
+                });
+            }
+            if label.ends_with("depth_cut") {
                 // Shadow depth with the cut: both faces, as `char.depth` draws them.
                 desc.layouts.push(normal_layout);
                 desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_char_cut_depth"));
@@ -1765,6 +1836,9 @@ impl RenderFeature for CharacterFeature {
         let gbuffer = make("char.gbuffer", true)?;
         let depth = make("char.depth", false)?;
         let depth_cut = make("char.depth_cut", false)?;
+        // The same two into lighting's own shadow maps (CHAR-21).
+        let map_depth = make("char.map_depth", false)?;
+        let map_depth_cut = make("char.map_depth_cut", false)?;
         // Translucent parts (CHAR-20): the translucency pass's contract, as the renderer's own
         // translucent pipelines take it: one premultiplied `Rgba16Float` target, depth tested
         // without writes, group 2 the translucent layout.
@@ -1805,6 +1879,14 @@ impl RenderFeature for CharacterFeature {
             make_translucent("char.translucent", CullMode::Back)?,
         ];
         self.timings.create(device, &[GBUFFER_PASS]);
+        casters::lock(&self.map).pipelines = Some(MapPipelines {
+            depth: map_depth,
+            depth_cut: map_depth_cut,
+            visible_layout,
+            normal_layout,
+            normal_sampler,
+            flat_normal,
+        });
         self.gpu = Some(Gpu {
             gbuffer,
             depth,
@@ -1906,6 +1988,13 @@ impl RenderFeature for CharacterFeature {
         };
         let device = ctx.device;
         let skinning = self.shared.skinning();
+        // Last frame's lighting maps, and nothing for the hook until this frame's draws are
+        // made (CHAR-21).
+        let maps = {
+            let mut map = casters::lock(&self.map);
+            map.frame = None;
+            map.last_planes(ctx.frame, ctx.scene.origin())
+        };
         // Characters whose instance was despawned behind the handle's back are dropped.
         let mut state = self.shared.lock();
         let scene = &*ctx.scene;
@@ -1924,7 +2013,7 @@ impl RenderFeature for CharacterFeature {
             drop_coverage(&mut state, id);
         }
         state.drawn.clear();
-        let unseen = classify(&mut state, &skinning, scene, ctx.views);
+        let unseen = classify(&mut state, &skinning, scene, ctx.views, &maps);
         let mut lods = [0u32; 4];
         let mut visible = Vec::new();
         self.draws.clear();
@@ -2079,6 +2168,7 @@ impl RenderFeature for CharacterFeature {
             usage,
         )?;
         device.write_buffer(visible_buffer, 0, &visible)?;
+        self.publish_map_frame(ctx, visible_buffer);
         Ok(())
     }
 

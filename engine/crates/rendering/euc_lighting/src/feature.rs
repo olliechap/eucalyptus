@@ -1191,6 +1191,18 @@ struct ShadowJob {
 }
 
 impl ShadowJob {
+    /// Every graph buffer other features' casters read as vertices, once each.
+    fn feature_reads(&self) -> Vec<&'static str> {
+        let mut reads: Vec<&'static str> = self
+            .casters
+            .iter()
+            .flat_map(|(casters, _)| casters.iter().flat_map(|c| c.reads()))
+            .collect();
+        reads.sort_unstable();
+        reads.dedup();
+        reads
+    }
+
     fn record(&self, ctx: &mut euc_renderer::PassContext<'_>) {
         let stamps = self.timer.pass(ctx.pass_name());
         let last = self.layers.len().saturating_sub(1);
@@ -3141,6 +3153,13 @@ impl LightingFeature {
                 move |pass| {
                     if let Some(t) = pass.texture(name) {
                         pass.write_texture(t, TextureWrite::DepthTarget);
+                    }
+                    // Graph buffers other features' casters draw from, such as the skinned
+                    // vertices characters cast with (CHAR-21): read after their writer.
+                    for read in job.feature_reads() {
+                        if let Some(b) = pass.buffer(read) {
+                            pass.read_buffer(b, BufferRead::Vertex);
+                        }
                     }
                     Box::new(move |ctx| job.record(ctx))
                 },
