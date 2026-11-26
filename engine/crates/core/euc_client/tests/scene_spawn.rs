@@ -163,6 +163,18 @@ fn overrides_replace_a_material_by_name_and_the_scene_moves_as_one() {
         Some(0),
         "red on the right after the turn: {right:?}"
     );
+    // A node's parts share one transform (REND-38): a snap moves every part with no motion.
+    let scene = client.renderer.scene_mut();
+    let parts: Vec<_> = spawned.instances().collect();
+    assert!(parts.len() > 1);
+    assert_eq!(scene.model_parts(parts[0]), parts);
+    spawned
+        .teleport(scene, WorldPos::ORIGIN, Quat::IDENTITY, Vec3::ONE)
+        .unwrap();
+    for &id in &parts {
+        assert_eq!(scene.pose(id).unwrap().0, WorldPos::ORIGIN);
+        assert_eq!(scene.previous_transform(id), scene.transform(id));
+    }
     spawned.despawn(client.renderer.scene_mut());
 }
 
