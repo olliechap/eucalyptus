@@ -169,17 +169,17 @@ fn write_atomic_named(
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(format!(".tmp{}", name(attempt)));
         let tmp = PathBuf::from(tmp);
-        let mut file = match std::fs::OpenOptions::new()
+        // The file closes at the end of this block, before the rename (Windows refuses to
+        // rename an open file).
+        let written = match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp)
         {
-            Ok(file) => file,
+            Ok(mut file) => file.write_all(bytes),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(fail(err)),
         };
-        let written = file.write_all(bytes);
-        drop(file);
         if let Err(err) = written.and_then(|()| std::fs::rename(&tmp, path)) {
             let _ = std::fs::remove_file(&tmp);
             return Err(fail(err));
