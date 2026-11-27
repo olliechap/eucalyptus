@@ -1296,7 +1296,7 @@ every worker has started. The promise is conditional on it: once the pool is res
 batch's peak queue depth and nesting, that batch allocates nothing, from the first one on,
 however the threads are scheduled. `scope_alloc` reserves and runs no warm-up;
 `batch_jobs_alloc` reserves too. Both passed 10 of 10 runs under a busy loop on every core
-(`ci-logs/p4m/kern31-alloc-under-load-<head>.log`). The order test compares against literals
+(`ci-logs/p4m/kern31-alloc-under-load-cd40369-b.log`, load about 4.4 on 4 vCPUs). The order test compares against literals
 recorded on main (`ci-logs/p4m/kern31-shuffle-golden-main-cc21260.log`).
 
 **Still open.** `Scope::spawn` (the ECS's parallel waves, `join`) still allocates one box a
