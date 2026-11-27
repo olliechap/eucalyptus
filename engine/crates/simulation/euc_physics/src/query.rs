@@ -1154,7 +1154,11 @@ impl SceneQuery {
                         let g = (reach + b.distance + 1.0) * 4e-6;
                         let bound = (b.distance + g).min(max);
                         if entry > bound
-                            && node.aabb().loosened(g).cast_local_ray(&r, bound, true).is_none()
+                            && node
+                                .aabb()
+                                .loosened(g)
+                                .cast_local_ray(&r, bound, true)
+                                .is_none()
                         {
                             return TraversalAction::Prune;
                         }

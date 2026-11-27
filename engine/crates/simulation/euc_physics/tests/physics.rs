@@ -3085,7 +3085,10 @@ fn the_pruned_ray_walk_is_the_full_walk() {
         let walls: Vec<(Vec3, Vec3)> = (0..6)
             .map(|i| {
                 let c = Vec3::new(-6.0 + 3.1 * i as f32, range(-2.0, 4.0), range(-6.0, 8.0));
-                (c, Vec3::new(range(0.05, 1.3), range(0.3, 2.1), range(0.05, 1.7)))
+                (
+                    c,
+                    Vec3::new(range(0.05, 1.3), range(0.3, 2.1), range(0.05, 1.7)),
+                )
             })
             .collect();
         for &(c, h) in &walls {
@@ -3176,7 +3179,11 @@ fn the_pruned_ray_walk_is_the_full_walk() {
                     dir[axis] = 0.0;
                     let across = Vec3::new(dir[0], dir[1], dir[2]).length().max(1e-3);
                     dir[axis] = side * across * 10f32.powf(range(-3.0, -0.5));
-                    Ray::new(at(from[0], from[1], from[2]), Vec3::new(dir[0], dir[1], dir[2]), range(1.0, 20.0))
+                    Ray::new(
+                        at(from[0], from[1], from[2]),
+                        Vec3::new(dir[0], dir[1], dir[2]),
+                        range(1.0, 20.0),
+                    )
                 }
                 _ => {
                     let from = at(range(-12.0, 16.0), range(-6.0, 8.0), range(-12.0, 14.0));
