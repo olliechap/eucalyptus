@@ -3325,7 +3325,7 @@ folder links out of the content root is refused and nothing appears outside;
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-30 | todo |
+| P4 | M | WPART-30 | doing |
 
 **Goal.** Filed by WPART-30, which let a payload kind stage a cell's data in that cell's arena
 (`CellStaging`, `CellPayloadKind::on_loaded_staged`) and left terrain's kinds on the heap. Terrain
