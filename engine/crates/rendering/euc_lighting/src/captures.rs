@@ -828,8 +828,277 @@ pub struct CaptureId(pub u64);
 /// A placed capture and its version (a replaced capture is uploaded again).
 #[derive(Clone, Debug)]
 pub struct PlacedCapture {
-    pub capture: Arc<ReflectionCapture>,
+    pub desc: CaptureDesc,
+    /// The baked texels; `None` for a run-time capture (LGT-24), which is rendered into its
+    /// slot.
+    pub baked: Option<Arc<ReflectionCapture>>,
     pub generation: u64,
+}
+
+/// How a run-time capture is kept up to date (LGT-24).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CaptureRefresh {
+    /// Rendered when placed, when its slot was lost, when asked
+    /// (`LightingHandle::refresh_reflection_capture`) and when the sun or the sky changed past
+    /// `r.gi.capture_relight_deg` since its last render ([`CaptureLight::moved_from`]).
+    #[default]
+    OnChange,
+    /// Rendered again whenever the budget has room after the stale captures: for scenes that
+    /// move (doors, vehicles, lights switched by scripts).
+    Always,
+}
+
+/// The light a run-time capture was rendered under: the first directional light's direction
+/// and its colour times its illuminance, and the sky's upper hemisphere.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CaptureLight {
+    pub sun_direction: Option<Vec3>,
+    pub sun: [f32; 3],
+    pub sky: [f32; 3],
+}
+
+/// The share of a colour a channel may change by before a capture is rendered again.
+pub const RELIGHT_COLOUR_STEP: f32 = 1.0 / 32.0;
+
+impl CaptureLight {
+    /// True when the sun appeared or went, turned more than `step_deg`, or the sun's or the
+    /// sky's colour changed in a channel by more than [`RELIGHT_COLOUR_STEP`] of the larger
+    /// value, since `then`.
+    pub fn moved_from(&self, then: &CaptureLight, step_deg: f32) -> bool {
+        let turned = match (self.sun_direction, then.sun_direction) {
+            (Some(a), Some(b)) => {
+                let (a, b) = (a.normalize_or_zero(), b.normalize_or_zero());
+                a.dot(b).clamp(-1.0, 1.0) < step_deg.to_radians().cos()
+            }
+            (None, None) => false,
+            _ => true,
+        };
+        let changed = |a: [f32; 3], b: [f32; 3]| {
+            (0..3).any(|c| {
+                let scale = a[c].abs().max(b[c].abs());
+                (a[c] - b[c]).abs() > (scale * RELIGHT_COLOUR_STEP).max(1e-6)
+            })
+        };
+        turned || changed(self.sun, then.sun) || changed(self.sky, then.sky)
+    }
+}
+
+/// Faces of a cube, rendered one capture view each.
+pub const CAPTURE_FACES: u32 = 6;
+
+/// A face of a run-time capture to render this frame (LGT-24).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScheduledFace {
+    pub id: CaptureId,
+    pub generation: u64,
+    pub desc: CaptureDesc,
+    /// 0 to 5, in the cube order of [`cube_texel_dir`].
+    pub face: u32,
+    /// The capture's sixth face: its staging cube is prefiltered into its slot after it.
+    pub last: bool,
+    /// The light the capture is rendered under (that of the frame its first face rendered in).
+    pub light: CaptureLight,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RuntimeEntry {
+    desc: CaptureDesc,
+    refresh: CaptureRefresh,
+    generation: u64,
+    /// Asked for again since the render now in flight, if any, began.
+    dirty: bool,
+    /// The slot it was last written to, the frame its slot first held it, the frame of its
+    /// last render, and the light that render was under.
+    rendered: Option<(u32, u64, u64, CaptureLight)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct InFlight {
+    id: CaptureId,
+    generation: u64,
+    next_face: u32,
+    light: CaptureLight,
+}
+
+/// Which run-time captures render which faces each frame (LGT-24): at most one capture in
+/// flight, its faces in order under the frame's budget; the next is chosen stale ones first,
+/// then by the coverage the frame's views give it, then the oldest render, then the id. Pure
+/// state: the lighting feature reports what reached a slot ([`Self::finished`]) and what lost
+/// one ([`Self::forget_slot`]).
+#[derive(Clone, Debug, Default)]
+pub struct RuntimeCaptures {
+    entries: BTreeMap<CaptureId, RuntimeEntry>,
+    in_flight: Option<InFlight>,
+}
+
+impl RuntimeCaptures {
+    /// Places or replaces `id` at `generation`: it renders again from its first face.
+    pub fn place(
+        &mut self,
+        id: CaptureId,
+        desc: CaptureDesc,
+        refresh: CaptureRefresh,
+        generation: u64,
+    ) {
+        self.entries.insert(
+            id,
+            RuntimeEntry {
+                desc,
+                refresh,
+                generation,
+                dirty: true,
+                rendered: None,
+            },
+        );
+        if self.in_flight.is_some_and(|f| f.id == id) {
+            self.in_flight = None;
+        }
+    }
+
+    pub fn remove(&mut self, id: CaptureId) {
+        self.entries.remove(&id);
+        if self.in_flight.is_some_and(|f| f.id == id) {
+            self.in_flight = None;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn contains(&self, id: CaptureId) -> bool {
+        self.entries.contains_key(&id)
+    }
+
+    /// Renders `id` again; what it holds stays readable meanwhile.
+    pub fn refresh(&mut self, id: CaptureId) {
+        if let Some(e) = self.entries.get_mut(&id) {
+            e.dirty = true;
+        }
+    }
+
+    /// The slot `id` at `generation` was written to and the frame the slot first held it
+    /// (it is readable from the next frame on, whatever order the frame's passes run in), if
+    /// it has been.
+    pub fn rendered(&self, id: CaptureId, generation: u64) -> Option<(u32, u64)> {
+        self.entries
+            .get(&id)
+            .filter(|e| e.generation == generation)
+            .and_then(|e| e.rendered)
+            .map(|r| (r.0, r.1))
+    }
+
+    /// `id`'s slot was given to another capture: it renders again before it is read.
+    pub fn forget_slot(&mut self, id: CaptureId) {
+        if let Some(e) = self.entries.get_mut(&id) {
+            e.rendered = None;
+        }
+    }
+
+    /// The faces of `id` at `generation` reached `slot` at `frame`, rendered under `light`.
+    pub fn finished(
+        &mut self,
+        id: CaptureId,
+        generation: u64,
+        slot: u32,
+        frame: u64,
+        light: CaptureLight,
+    ) {
+        if let Some(e) = self.entries.get_mut(&id)
+            && e.generation == generation
+        {
+            let since = e.rendered.filter(|r| r.0 == slot).map_or(frame, |r| r.1);
+            e.rendered = Some((slot, since, frame, light));
+        }
+    }
+
+    fn stale(e: &RuntimeEntry, light: &CaptureLight, step_deg: f32) -> bool {
+        match e.rendered {
+            None => true,
+            Some((_, _, _, then)) => {
+                e.dirty
+                    || (e.refresh == CaptureRefresh::OnChange && light.moved_from(&then, step_deg))
+            }
+        }
+    }
+
+    /// This frame's faces, at most `budget` (at most [`CAPTURE_FACES`]): the capture in flight
+    /// continues; else the next is chosen among `wanted` (the run-time captures the frame's
+    /// views would read, with their coverage) that are stale under `light`, or are
+    /// [`CaptureRefresh::Always`].
+    pub fn plan(
+        &mut self,
+        wanted: &[(CaptureId, f32)],
+        light: CaptureLight,
+        budget: u32,
+        step_deg: f32,
+    ) -> Vec<ScheduledFace> {
+        let budget = budget.min(CAPTURE_FACES);
+        if budget == 0 {
+            return Vec::new();
+        }
+        if let Some(f) = self.in_flight
+            && self
+                .entries
+                .get(&f.id)
+                .is_none_or(|e| e.generation != f.generation)
+        {
+            self.in_flight = None;
+        }
+        if self.in_flight.is_none() {
+            // (fresh, coverage, last render, id): smallest first, coverage largest first.
+            let mut best: Option<(bool, f32, u64, CaptureId)> = None;
+            for &(id, coverage) in wanted {
+                let Some(e) = self.entries.get(&id) else {
+                    continue;
+                };
+                let stale = Self::stale(e, &light, step_deg);
+                if !stale && e.refresh != CaptureRefresh::Always {
+                    continue;
+                }
+                let key = (!stale, coverage, e.rendered.map_or(0, |r| r.2 + 1), id);
+                let before = |a: &(bool, f32, u64, CaptureId), b: &(bool, f32, u64, CaptureId)| {
+                    a.0.cmp(&b.0)
+                        .then(b.1.total_cmp(&a.1))
+                        .then(a.2.cmp(&b.2))
+                        .then(a.3.cmp(&b.3))
+                        .is_lt()
+                };
+                if best.as_ref().is_none_or(|b| before(&key, b)) {
+                    best = Some(key);
+                }
+            }
+            let Some((_, _, _, id)) = best else {
+                return Vec::new();
+            };
+            let e = self.entries.get_mut(&id).expect("chosen from the entries");
+            e.dirty = false;
+            self.in_flight = Some(InFlight {
+                id,
+                generation: e.generation,
+                next_face: 0,
+                light,
+            });
+        }
+        let f = self.in_flight.as_mut().expect("in flight");
+        let desc = self.entries[&f.id].desc;
+        let end = (f.next_face + budget).min(CAPTURE_FACES);
+        let faces = (f.next_face..end)
+            .map(|face| ScheduledFace {
+                id: f.id,
+                generation: f.generation,
+                desc,
+                face,
+                last: face + 1 == CAPTURE_FACES,
+                light: f.light,
+            })
+            .collect();
+        f.next_face = end;
+        if end == CAPTURE_FACES {
+            self.in_flight = None;
+        }
+        faces
+    }
 }
 
 /// How much of a view whose camera is at `eye` the box can cover (LGT-26): the solid angle of
@@ -873,14 +1142,14 @@ pub fn select_view_captures(
     let max = max.min(MAX_VIEW_CAPTURES);
     let mut covering: Vec<(f32, CaptureId)> = captures
         .iter()
-        .filter(|(_, c)| planes.is_none_or(|p| capture_in_frustum(&c.capture.desc.bounds, p, eye)))
-        .map(|(id, c)| (capture_coverage(&c.capture.desc.bounds, eye), *id))
+        .filter(|(_, c)| planes.is_none_or(|p| capture_in_frustum(&c.desc.bounds, p, eye)))
+        .map(|(id, c)| (capture_coverage(&c.desc.bounds, eye), *id))
         .collect();
     covering.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     covering.truncate(max);
     let mut picked: Vec<(f32, CaptureId)> = covering
         .into_iter()
-        .map(|(_, id)| (captures[&id].capture.desc.bounds.volume(), id))
+        .map(|(_, id)| (captures[&id].desc.bounds.volume(), id))
         .collect();
     picked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     picked.into_iter().map(|(_, id)| id).collect()
@@ -1262,16 +1531,14 @@ mod tests {
     #[test]
     fn views_pick_the_nearest_and_blend_the_smallest_first() {
         let place = |x: f32, half: f32| PlacedCapture {
-            capture: Arc::new(ReflectionCapture {
-                desc: CaptureDesc::new(
-                    WorldPos::ORIGIN,
-                    CaptureBox::axis_aligned(
-                        WorldPos::ORIGIN.offset(Vec3::new(x, 0.0, 0.0)),
-                        Vec3::new(half, half, half),
-                    ),
+            desc: CaptureDesc::new(
+                WorldPos::ORIGIN,
+                CaptureBox::axis_aligned(
+                    WorldPos::ORIGIN.offset(Vec3::new(x, 0.0, 0.0)),
+                    Vec3::new(half, half, half),
                 ),
-                texels: Texels::Half(Vec::new()),
-            }),
+            ),
+            baked: None,
             generation: 0,
         };
         let mut all = BTreeMap::new();
@@ -1288,16 +1555,14 @@ mod tests {
     fn views_pick_by_screen_coverage_in_the_frustum() {
         use euc_renderer::{Mat4Ext, View, ViewId};
         let place = |z: f32, half: f32| PlacedCapture {
-            capture: Arc::new(ReflectionCapture {
-                desc: CaptureDesc::new(
-                    WorldPos::ORIGIN,
-                    CaptureBox::axis_aligned(
-                        WorldPos::ORIGIN.offset(Vec3::new(0.0, 0.0, z)),
-                        Vec3::new(half, half, half),
-                    ),
+            desc: CaptureDesc::new(
+                WorldPos::ORIGIN,
+                CaptureBox::axis_aligned(
+                    WorldPos::ORIGIN.offset(Vec3::new(0.0, 0.0, z)),
+                    Vec3::new(half, half, half),
                 ),
-                texels: Texels::Half(Vec::new()),
-            }),
+            ),
+            baked: None,
             generation: 0,
         };
         let mut all = BTreeMap::new();
@@ -1307,8 +1572,8 @@ mod tests {
         all.insert(CaptureId(3), place(10.0, 3.0));
         let eye = WorldPos::ORIGIN;
         // The hall's sphere covers (34.6 / 40)² = 0.75, the cupboard's (0.87 / 4)² = 0.05.
-        let hall = capture_coverage(&all[&CaptureId(1)].capture.desc.bounds, eye);
-        let cupboard = capture_coverage(&all[&CaptureId(2)].capture.desc.bounds, eye);
+        let hall = capture_coverage(&all[&CaptureId(1)].desc.bounds, eye);
+        let cupboard = capture_coverage(&all[&CaptureId(2)].desc.bounds, eye);
         assert!(hall > 10.0 * cupboard, "{hall} {cupboard}");
         // Without a frustum, the room behind (3 × √3 / 7)² = 0.55 beats the cupboard.
         assert_eq!(
@@ -1319,7 +1584,7 @@ mod tests {
             .looking_at(eye.offset(Vec3::new(0.0, 0.0, -1.0)));
         let planes = view.view_proj(eye).frustum_planes();
         assert!(!capture_in_frustum(
-            &all[&CaptureId(3)].capture.desc.bounds,
+            &all[&CaptureId(3)].desc.bounds,
             &planes,
             eye
         ));
@@ -1353,5 +1618,130 @@ mod tests {
         assert_eq!(r.request(CaptureId(2), 1, 3), Some((1, true)));
         r.retain(|id, _| id != CaptureId(3));
         assert_eq!(r.resident(), [(1, CaptureId(2))]);
+    }
+
+    fn runtime_desc(z: f32) -> CaptureDesc {
+        CaptureDesc::new(
+            WorldPos::ORIGIN.offset(Vec3::new(0.0, 0.0, z)),
+            CaptureBox::axis_aligned(WorldPos::ORIGIN.offset(Vec3::new(0.0, 0.0, z)), Vec3::ONE),
+        )
+        .with_face_size(16)
+    }
+
+    fn faces(plan: &[ScheduledFace]) -> Vec<(u64, u32, bool)> {
+        plan.iter().map(|f| (f.id.0, f.face, f.last)).collect()
+    }
+
+    /// LGT-24: one capture in flight, its faces in order under the budget, then the next.
+    #[test]
+    fn runtime_captures_render_faces_under_the_budget() {
+        let mut rt = RuntimeCaptures::default();
+        let light = CaptureLight::default();
+        rt.place(CaptureId(1), runtime_desc(0.0), CaptureRefresh::OnChange, 1);
+        rt.place(CaptureId(2), runtime_desc(5.0), CaptureRefresh::OnChange, 2);
+        let wanted = [(CaptureId(1), 1.0), (CaptureId(2), 4.0)];
+        assert!(rt.plan(&wanted, light, 0, 2.0).is_empty());
+        // The larger coverage first, four faces then two; the budget never spans two captures.
+        let a = rt.plan(&wanted, light, 4, 2.0);
+        assert_eq!(
+            faces(&a),
+            [(2, 0, false), (2, 1, false), (2, 2, false), (2, 3, false)]
+        );
+        let b = rt.plan(&wanted, light, 4, 2.0);
+        assert_eq!(faces(&b), [(2, 4, false), (2, 5, true)]);
+        assert_eq!(rt.rendered(CaptureId(2), 2), None);
+        rt.finished(CaptureId(2), 2, 3, 10, light);
+        assert_eq!(rt.rendered(CaptureId(2), 2), Some((3, 10)));
+        assert_eq!(rt.rendered(CaptureId(2), 1), None);
+        // Then the other; a budget over six is six.
+        let c = rt.plan(&wanted, light, 9, 2.0);
+        assert_eq!(c.len(), 6);
+        assert!(c.iter().all(|f| f.id == CaptureId(1) && f.generation == 1));
+        assert!(c[5].last);
+        rt.finished(CaptureId(1), 1, 4, 11, light);
+        // Both fresh: nothing to do; a capture not wanted is never rendered.
+        assert!(rt.plan(&wanted, light, 6, 2.0).is_empty());
+        rt.forget_slot(CaptureId(1));
+        assert!(rt.plan(&[(CaptureId(2), 1.0)], light, 6, 2.0).is_empty());
+        assert_eq!(faces(&rt.plan(&wanted, light, 1, 2.0)), [(1, 0, false)]);
+    }
+
+    /// A refresh mid-flight renders again after; a replacement or removal mid-flight drops the
+    /// faces rendered so far.
+    #[test]
+    fn runtime_captures_restart_when_replaced_and_keep_refreshes() {
+        let mut rt = RuntimeCaptures::default();
+        let light = CaptureLight::default();
+        let wanted = [(CaptureId(1), 1.0)];
+        rt.place(CaptureId(1), runtime_desc(0.0), CaptureRefresh::OnChange, 1);
+        assert_eq!(rt.plan(&wanted, light, 3, 2.0).len(), 3);
+        rt.refresh(CaptureId(1));
+        let rest = rt.plan(&wanted, light, 3, 2.0);
+        assert_eq!(faces(&rest), [(1, 3, false), (1, 4, false), (1, 5, true)]);
+        rt.finished(CaptureId(1), 1, 0, 5, light);
+        // Still readable while it renders again from its first face.
+        assert_eq!(
+            faces(&rt.plan(&wanted, light, 2, 2.0)),
+            [(1, 0, false), (1, 1, false)]
+        );
+        assert_eq!(rt.rendered(CaptureId(1), 1), Some((0, 5)));
+        // Rendered again into the same slot, it stays readable since its first render.
+        rt.finished(CaptureId(1), 1, 0, 9, light);
+        assert_eq!(rt.rendered(CaptureId(1), 1), Some((0, 5)));
+        rt.finished(CaptureId(1), 1, 2, 12, light);
+        assert_eq!(rt.rendered(CaptureId(1), 1), Some((2, 12)));
+        rt.place(CaptureId(1), runtime_desc(1.0), CaptureRefresh::OnChange, 7);
+        let again = rt.plan(&wanted, light, 2, 2.0);
+        assert_eq!(faces(&again), [(1, 0, false), (1, 1, false)]);
+        assert_eq!(again[0].generation, 7);
+        assert_eq!(again[0].desc, runtime_desc(1.0));
+        rt.remove(CaptureId(1));
+        assert!(rt.plan(&wanted, light, 2, 2.0).is_empty());
+        assert!(rt.is_empty());
+    }
+
+    /// The sun turning past the step or a colour changing past 1/32 makes an `OnChange`
+    /// capture stale; `Always` captures render again after the stale ones.
+    #[test]
+    fn runtime_captures_follow_the_light() {
+        let sun = |deg: f32| {
+            let r = deg.to_radians();
+            CaptureLight {
+                sun_direction: Some(Vec3::new(r.cos(), r.sin(), 0.0)),
+                sun: [10.0, 9.0, 8.0],
+                sky: [1.0, 1.0, 2.0],
+            }
+        };
+        assert!(!sun(30.0).moved_from(&sun(31.5), 2.0));
+        assert!(sun(30.0).moved_from(&sun(32.5), 2.0));
+        let mut warmer = sun(30.0);
+        warmer.sun[0] = 10.2;
+        assert!(!warmer.moved_from(&sun(30.0), 2.0));
+        warmer.sun[0] = 10.5;
+        assert!(warmer.moved_from(&sun(30.0), 2.0));
+        let mut night = sun(30.0);
+        night.sun_direction = None;
+        assert!(night.moved_from(&sun(30.0), 2.0));
+
+        let mut rt = RuntimeCaptures::default();
+        rt.place(CaptureId(1), runtime_desc(0.0), CaptureRefresh::OnChange, 1);
+        rt.place(CaptureId(2), runtime_desc(9.0), CaptureRefresh::Always, 2);
+        let wanted = [(CaptureId(1), 1.0), (CaptureId(2), 8.0)];
+        for (id, g) in [(2, 2), (1, 1)] {
+            let plan = rt.plan(&wanted, sun(30.0), 6, 2.0);
+            assert!(plan
+                .iter()
+                .all(|f| f.id == CaptureId(id) && f.light == sun(30.0)));
+            rt.finished(CaptureId(id), g, id as u32, 1, plan[0].light);
+        }
+        // Fresh: only the `Always` capture renders again.
+        let plan = rt.plan(&wanted, sun(31.0), 6, 2.0);
+        assert!(plan.iter().all(|f| f.id == CaptureId(2)));
+        rt.finished(CaptureId(2), 2, 2, 2, sun(31.0));
+        // The sun moved 3° since capture 1's render: it is stale, and goes before the
+        // `Always` capture that covers more.
+        let plan = rt.plan(&wanted, sun(33.0), 6, 2.0);
+        assert!(plan.iter().all(|f| f.id == CaptureId(1)));
+        assert_eq!(plan[0].light, sun(33.0));
     }
 }

@@ -32,6 +32,7 @@ pub mod probes;
 #[cfg(feature = "reference")]
 pub mod reference;
 mod reflections;
+mod runtime_captures;
 pub mod settings;
 pub mod shaders;
 pub mod shadow;
@@ -41,7 +42,10 @@ pub mod volume;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::LightSurface;
-pub use captures::{CaptureBox, CaptureDesc, CaptureEncoding, CaptureId, ReflectionCapture};
+pub use captures::{
+    CaptureBox, CaptureDesc, CaptureEncoding, CaptureId, CaptureLight, CaptureRefresh,
+    ReflectionCapture,
+};
 pub use cluster::{assign_lights, ClusterConfig, ClusterGrid, ClusterView};
 pub use components::{
     AreaLight, AreaShape, CelestialBody, DirectionalLight, EmissiveMeshLight, LightCommon,
@@ -59,6 +63,7 @@ pub use lights::{GpuLight, LightKey, LightList};
 pub use mesh_cards::{CardAxis, MeshCard, MeshCards};
 pub use mesh_sdf::MeshSdf;
 pub use probes::{bake_probes, ProbeBakeDesc, ProbeVolume, ShL2};
+pub use runtime_captures::{PREFILTER_SAMPLES, RUNTIME_CAPTURE_VIEW};
 pub use settings::{
     AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod,
 };

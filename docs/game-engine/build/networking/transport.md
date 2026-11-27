@@ -2009,7 +2009,7 @@ since it counts the server's IO thread on purpose, and a measuring-thread count 
 thread's hot path; `euc_anticheat/tests/bench.rs` :649 is not a counting copy (it sums the IO
 threads' CPU time from `/proc`), so it is unchanged. `euc_anticheat/tests/alloc.rs` counts
 process-wide with no thread check and is left for its owner (security). Tests:
-`measure_counts_only_the_calling_thread` (a scoped thread's allocation inside the window is not
+`the_measure_window_counts_only_the_calling_thread` (a scoped thread's allocation inside the window is not
 counted, nesting, a panic restores the flag); with a thread allocating 200,000 times during
 `net_codec_alloc`'s window the test still passed, and an allocation in the codec loop fails it.
 `cargo test -p euc_platform -p euc_transport` passes on Linux.
