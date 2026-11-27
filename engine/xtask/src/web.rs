@@ -87,6 +87,8 @@ impl Args {
         if self.fixture {
             self.manifest_path = engine.join(FIXTURE);
             self.out = smoke.join("site");
+            // `run` writes the fixture's package here (IO-16).
+            self.content.get_or_insert_with(|| smoke.join(PACKAGE));
         }
         if let Some(shot) = &mut self.smoke
             && shot.as_os_str().is_empty()
@@ -100,6 +102,52 @@ impl Args {
 pub const FIXTURE: &str = "xtask/fixtures/web_2d/Cargo.toml";
 /// The fixture's approved screenshot, which a person adds; the smoke compares with it by FLIP.
 pub const FIXTURE_GOLDEN: &str = "xtask/fixtures/web_2d/golden.png";
+/// The content package's name beside the page, which a browser client fetches (IO-16).
+const PACKAGE: &str = "content.mpak";
+/// The fixture's texture in its package: one row of 16-pixel colour cells.
+const FIXTURE_CELLS: &str = "fixture/cells.png";
+/// The fixture's cells, left to right: the four quadrants, then the marker before and after the
+/// key, red and green, which [`check_shot`] tells apart.
+const FIXTURE_COLOURS: [[u8; 4]; 6] = [
+    [32, 64, 160, 255],
+    [224, 200, 64, 255],
+    [48, 160, 96, 255],
+    [200, 72, 160, 255],
+    [255, 0, 0, 255],
+    [0, 255, 0, 255],
+];
+const FIXTURE_CELL: u32 = 16;
+
+/// The fixture's content package (IO-16): its colour cells as one cooked RGBA8 texture, its
+/// blocks compressed, so the browser smoke passes only when the client fetched the package,
+/// mounted it from memory and decoded it. Generated here, so no content is checked in.
+pub fn fixture_package() -> Result<Vec<u8>, String> {
+    let width = FIXTURE_CELL * FIXTURE_COLOURS.len() as u32;
+    let rgba: Vec<u8> = (0..FIXTURE_CELL)
+        .flat_map(|_| (0..width).flat_map(|x| FIXTURE_COLOURS[(x / FIXTURE_CELL) as usize]))
+        .collect();
+    let texture = euc_asset_format::CookedTexture {
+        name: "cells".into(),
+        format: euc_asset_format::TextureFormat::Rgba8,
+        usage: euc_asset_format::TextureUsage::Linear,
+        width,
+        height: FIXTURE_CELL,
+        mips: vec![rgba],
+    };
+    let mut writer = euc_io::PackageWriter::new(0x1016, 0);
+    let error = |err: euc_io::IoError| format!("the fixture's package: {err}");
+    writer.set_zstd_level(9).map_err(error)?;
+    writer
+        .add(euc_io::PackageAsset {
+            id: euc_asset_db::AssetId::from_path(FIXTURE_CELLS),
+            type_name: euc_asset_db::types::TEXTURE.into(),
+            path: Some(FIXTURE_CELLS.into()),
+            locality: 0,
+            levels: vec![texture.encode()],
+        })
+        .map_err(error)?;
+    writer.finish().map_err(error)
+}
 
 /// What a build wrote, with each file's size in bytes.
 #[derive(Debug)]
@@ -163,10 +211,19 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
     let index = args.out.join("index.html");
     fs::write(&index, page(&game.name)).map_err(|err| format!("{}: {err}", index.display()))?;
     let mut names = vec!["index.html", "game.js", "game_bg.wasm"];
+    if args.fixture
+        && let Some(content) = &args.content
+    {
+        let bytes = fixture_package()?;
+        if let Some(parent) = content.parent() {
+            fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+        }
+        fs::write(content, bytes).map_err(|err| format!("{}: {err}", content.display()))?;
+    }
     if let Some(content) = &args.content {
-        let to = args.out.join("content.mpak");
+        let to = args.out.join(PACKAGE);
         fs::copy(content, &to).map_err(|err| format!("{}: {err}", content.display()))?;
-        names.push("content.mpak");
+        names.push(PACKAGE);
     }
     let files = names
         .into_iter()
@@ -300,7 +357,10 @@ pub fn check_wasm_bindgen(pinned: &str, installed: Option<&str>) -> Result<(), S
 }
 
 /// The page that plays the game: a full-page canvas the client takes (`euc-canvas`), a loading
-/// line, and the bound module. Nothing outside the folder.
+/// line, and the bound module. Nothing outside the folder. The loading line is the client's once
+/// the module runs: it shows the content package's download, goes when the game has started,
+/// and says why when it could not (IO-16); the page writes to it only when the module itself
+/// fails to load.
 pub fn page(title: &str) -> String {
     PAGE.replace("{title}", &escape(title))
 }
@@ -325,7 +385,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
 import init from "./game.js";
 const status = document.getElementById("euc-status");
 document.getElementById("euc-canvas").focus();
-init().then(() => status.remove(), (err) => {
+init().catch((err) => {
   status.textContent = "The game could not start: " + err;
   console.error(err);
 });
@@ -564,10 +624,87 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
         return Err(failure("the page logged errors", &errors));
     }
     check_shot(&png, fixture).map_err(|err| format!("{err} (screenshot: {})", shot.display()))?;
+    let warnings = page_warnings(&page.events);
+    if fixture {
+        missing_package(&mut page, dir, port)?;
+    }
     Ok(Smoke {
         shot: shot.to_path_buf(),
-        warnings: page_warnings(&page.events),
+        warnings,
     })
+}
+
+/// IO-16: the fixture's page and module served from a folder with no `content.mpak` must say so
+/// on the page's loading line and in the console, and must not panic.
+fn missing_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<(), String> {
+    let missing = dir.join("missing");
+    fs::create_dir_all(&missing).map_err(|err| format!("{}: {err}", missing.display()))?;
+    for name in ["index.html", "game.js", "game_bg.wasm"] {
+        fs::copy(dir.join(name), missing.join(name))
+            .map_err(|err| format!("{}: {err}", dir.join(name).display()))?;
+    }
+    println!("== web smoke: a page without its package");
+    let seen = page.events.len();
+    let line = page
+        .call(
+            "Page.navigate",
+            serde_json::json!({ "url": format!("http://127.0.0.1:{port}/missing/") }),
+        )
+        .and_then(|_| evaluate(page, &failure_script()));
+    let _ = fs::remove_dir_all(&missing);
+    let line =
+        line.map_err(|err| format!("web smoke failed: a page without its package: {err}"))?;
+    check_missing_package(
+        line.as_str().unwrap_or_default(),
+        &page_errors(&page.events[seen..]),
+    )
+}
+
+/// A promise that resolves with the loading line once it says the game could not start, and
+/// rejects when the game starts instead or after the start limit.
+fn failure_script() -> String {
+    format!(
+        r#"new Promise((ok, fail) => {{
+  const begun = performance.now();
+  const step = () => {{
+    const status = document.getElementById("euc-status");
+    if (!status) return fail("the game started without its package");
+    if (status.textContent.startsWith("The game could not start")) return ok(status.textContent);
+    if (performance.now() - begun > {SMOKE_START_MS}) return fail("no error within {SMOKE_START_MS} ms: " + status.textContent);
+    requestAnimationFrame(step);
+  }};
+  requestAnimationFrame(step);
+}})"#
+    )
+}
+
+/// A missing package's loading line and console errors: both name the package and the HTTP
+/// status, and nothing panicked.
+fn check_missing_package(line: &str, errors: &[String]) -> Result<(), String> {
+    let says = |text: &str| text.contains(PACKAGE) && text.contains("404");
+    if !says(line) {
+        return Err(format!(
+            "web smoke failed: without its package the page says {line:?}, not that {PACKAGE} was not found"
+        ));
+    }
+    if !errors
+        .iter()
+        .any(|error| error.starts_with("console:") && says(error))
+    {
+        return Err(failure(
+            "without its package the console did not say so",
+            errors,
+        ));
+    }
+    let panics: Vec<String> = errors
+        .iter()
+        .filter(|error| error.contains("panicked") || error.contains("RuntimeError"))
+        .cloned()
+        .collect();
+    if !panics.is_empty() {
+        return Err(failure("a missing package panicked", &panics));
+    }
+    Ok(())
 }
 
 fn failure(what: &str, errors: &[String]) -> String {
@@ -598,7 +735,7 @@ fn evaluate(page: &mut crate::cdp::Page, script: &str) -> Result<serde_json::Val
 }
 
 /// A promise that resolves after the smoke's frames. With `start`, the frames count only once
-/// the page's loading line is gone (the module started), and it rejects with the page's error
+/// the page's loading line is gone (the game started), and it rejects with the page's error
 /// line or after the start limit.
 fn wait_script(start: bool) -> String {
     format!(
@@ -753,6 +890,8 @@ mod tests {
         assert!(page.contains(r#"import init from "./game.js";"#), "{page}");
         assert!(page.contains("<title>Walker &lt;2D&gt;</title>"), "{page}");
         assert!(page.contains("Loading Walker &lt;2D&gt;..."), "{page}");
+        // The client takes the loading line down once the game has started (IO-16).
+        assert!(!page.contains("remove()"), "{page}");
         // Nothing from outside the folder.
         assert!(!page.contains("http"), "{page}");
         assert!(!page.contains("src="), "{page}");
@@ -814,11 +953,72 @@ mod tests {
             parsed.smoke,
             Some(PathBuf::from("target/web-smoke/shot.png"))
         );
+        assert_eq!(
+            parsed.content,
+            Some(Path::new("target/web-smoke").join(PACKAGE))
+        );
         let mut parsed = args("--manifest-path g/Cargo.toml --out web --smoke s.png").unwrap();
         assert!(!parsed.fixture);
         parsed.resolve(Path::new("engine"), Path::new("target"));
         assert_eq!(parsed.manifest_path, PathBuf::from("g/Cargo.toml"));
         assert_eq!(parsed.smoke, Some(PathBuf::from("s.png")));
+        assert_eq!(parsed.content, None);
+    }
+
+    /// IO-16: the fixture's package holds its colour cells as a cooked texture in compressed
+    /// blocks, at the path the fixture reads, and is the same bytes every time.
+    #[test]
+    fn the_fixture_package_holds_its_cells() {
+        use euc_io::{PackageReader, VerifyMode};
+        let bytes = fixture_package().unwrap();
+        assert_eq!(bytes, fixture_package().unwrap());
+        let fixture = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/web_2d/src/main.rs"),
+        )
+        .unwrap();
+        assert!(
+            fixture.contains(&format!("\"{FIXTURE_CELLS}\"")),
+            "the fixture reads {FIXTURE_CELLS}"
+        );
+        let reader = PackageReader::from_bytes(PACKAGE, bytes, VerifyMode::Always).unwrap();
+        assert!(reader.verify_all().unwrap().ok());
+        assert!(reader
+            .blocks()
+            .iter()
+            .all(|b| b.codec == euc_io::package::Codec::Zstd as u8));
+        let id = reader.lookup_path(FIXTURE_CELLS).unwrap();
+        let asset = reader.assets().find(|a| a.id == id).unwrap();
+        assert_eq!(
+            asset.type_code,
+            euc_io::package::type_code(euc_asset_db::types::TEXTURE)
+        );
+        let texture =
+            euc_asset_format::CookedTexture::decode(&reader.read_level(id, 0).unwrap()).unwrap();
+        assert_eq!((texture.width, texture.height), (96, 16));
+        let rgba = texture.level_rgba8(0).unwrap();
+        for (cell, colour) in FIXTURE_COLOURS.iter().enumerate() {
+            let at = (5 * 96 + cell * 16 + 7) * 4;
+            assert_eq!(&rgba[at..at + 4], colour, "cell {cell}");
+        }
+    }
+
+    #[test]
+    fn a_missing_package_must_be_said_on_the_page_and_in_the_console() {
+        let line = "The game could not start: the content package content.mpak could not be fetched (HTTP 404 Not Found): ...";
+        let console = format!("console: {}", &line[26..]);
+        let fetch =
+            "log: Failed to load resource: 404 (Not Found) http://127.0.0.1/missing/content.mpak"
+                .to_string();
+        assert!(check_missing_package(line, &[fetch.clone(), console.clone()]).is_ok());
+        let err = check_missing_package("Loading Web smoke 2D...", std::slice::from_ref(&console))
+            .unwrap_err();
+        assert!(err.contains("not that content.mpak"), "{err}");
+        // The browser's own 404 line is not the client saying so.
+        let err = check_missing_package(line, std::slice::from_ref(&fetch)).unwrap_err();
+        assert!(err.contains("console did not say so"), "{err}");
+        let panic = "console: panicked at src/web.rs:1:1: content.mpak 404".to_string();
+        let err = check_missing_package(line, &[console, panic]).unwrap_err();
+        assert!(err.contains("panicked"), "{err}");
     }
 
     fn console(kind: &str, text: &str) -> serde_json::Value {

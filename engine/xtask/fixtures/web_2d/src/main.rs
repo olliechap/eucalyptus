@@ -1,8 +1,9 @@
 //! The browser smoke's fixture (VER-31): a 2D game that draws four flat quadrants on the pixel
 //! canvas with a marker square in the middle. The marker is red until the right arrow reaches the
 //! game, then green, so a screenshot shows both that the game draws and that the page's key
-//! input arrives. Nothing moves with time, so the frame is the same on every machine. It loads
-//! no content. `xtask web --smoke` builds and plays it.
+//! input arrives. Nothing moves with time, so the frame is the same on every machine. Its colour
+//! cells are a texture in its content package (IO-16), which `xtask web --smoke` writes and serves
+//! beside the page, so the frame also shows the package was fetched, mounted and read.
 
 use std::process::ExitCode;
 
@@ -15,15 +16,9 @@ use euc_renderer::{CanvasFrame, CanvasQuad, CanvasTexture};
 const CANVAS: (u32, u32) = (320, 180);
 /// The side of one colour cell in the texture, and of the marker.
 const CELL: u32 = 16;
-/// The texture's cells, left to right: the four quadrants, then the marker before and after.
-const COLOURS: [[u8; 4]; 6] = [
-    [32, 64, 160, 255],
-    [224, 200, 64, 255],
-    [48, 160, 96, 255],
-    [200, 72, 160, 255],
-    [255, 0, 0, 255],
-    [0, 255, 0, 255],
-];
+/// The texture in the package: one row of colour cells, left to right the four quadrants, then
+/// the marker before and after (`xtask web` writes it).
+const CELLS: &str = "fixture/cells.png";
 /// The marker cell before and after the key.
 const MARKER_WAITING: u32 = 4;
 const MARKER_PRESSED: u32 = 5;
@@ -48,14 +43,21 @@ impl Fixture {
     }
 
     fn new(client: &mut Client) -> Result<Self, String> {
-        let width = CELL * COLOURS.len() as u32;
-        let mut rgba = Vec::with_capacity((width * CELL * 4) as usize);
-        for _ in 0..CELL {
-            for x in 0..width {
-                rgba.extend_from_slice(&COLOURS[(x / CELL) as usize]);
-            }
+        let cells = client
+            .content
+            .cooked_texture(CELLS)
+            .map_err(|e| format!("{CELLS}: {e}"))?;
+        let rgba = cells.level_rgba8(0).map_err(|e| format!("{CELLS}: {e}"))?;
+        if cells.width < CELL * (MARKER_PRESSED + 1) || cells.height < CELL {
+            return Err(format!(
+                "{CELLS} is {}x{}, too small for the fixture's cells",
+                cells.width, cells.height
+            ));
         }
-        let texture = client.features.canvas()?.add_texture(width, CELL, rgba)?;
+        let texture = client
+            .features
+            .canvas()?
+            .add_texture(cells.width, cells.height, rgba)?;
         Ok(Self {
             texture,
             pressed: false,
@@ -104,6 +106,10 @@ impl Game for Fixture {
 fn main() -> ExitCode {
     let mut desc = ClientDesc::new("Web smoke 2D", "web-smoke-2d").two_d();
     desc.input = Fixture::input();
+    desc.content = Some(euc_client::content_source(
+        "WEB_SMOKE_2D_CONTENT",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/content"),
+    ));
     match euc_client::run(desc, Fixture::new) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

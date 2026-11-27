@@ -65,8 +65,11 @@ pub trait Game {
 ///
 /// In a browser (wasm32) the page owns the event loop: `run` starts the game on the page's
 /// canvas (the `<canvas id="euc-canvas">` when the page has one, else a new one appended to the
-/// body) and returns at once, and the game runs from the browser's animation frames. An error,
-/// or a panic, goes to the browser's console, and the game stops.
+/// body) and returns at once, and the game runs from the browser's animation frames. A page has
+/// no files, so a game with a content package ([`crate::content_source`]) has it fetched whole
+/// first, its progress on the page's loading line (`<p id="euc-status">`), and starts on it in
+/// memory; the line goes once the game has started (IO-16). An error, or a panic, goes to the
+/// browser's console, and to the loading line before the game has started, and the game stops.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run<G, F>(desc: ClientDesc, make: F) -> Result<(), String>
 where
@@ -109,14 +112,18 @@ where
     if desc.offscreen {
         return Err("a browser build has no offscreen runs".into());
     }
-    let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
-    event_loop.set_control_flow(ControlFlow::Wait);
-    event_loop.spawn_app(Runner {
-        start: Some((desc, make)),
-        running: None,
-        error: None,
-    });
-    Ok(())
+    // A page has no files: the game's content package is fetched first (IO-16).
+    crate::web::with_content(desc, move |desc| {
+        let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
+        event_loop.set_control_flow(ControlFlow::Wait);
+        event_loop.spawn_app(Runner {
+            start: Some((desc, make)),
+            running: None,
+            error: None,
+        });
+        Ok(())
+    })
+    .inspect_err(|e| crate::web::fail(e))
 }
 
 /// Runs a game offscreen, as [`run`] does for `desc.offscreen`: no winit type is made here.
@@ -197,10 +204,14 @@ where
             return;
         };
         match Client::open(event_loop, desc).and_then(|client| start_game(client, make)) {
-            Ok(running) => self.running = Some(running),
+            Ok(running) => {
+                #[cfg(target_arch = "wasm32")]
+                crate::web::started();
+                self.running = Some(running);
+            }
             Err(e) => {
                 #[cfg(target_arch = "wasm32")]
-                crate::web::error(&e);
+                crate::web::fail(&e);
                 self.error = Some(e);
                 event_loop.exit();
             }
