@@ -370,7 +370,7 @@ pub enum StreamRoute {
     Teleports { count: u32, seed: u64, dwell_ticks: u32 },
 }
 pub struct StreamCase { name, world, route, warm_up_ticks, settle_ticks, max_ticks, lookahead_s }
-pub struct StreamReport { /* pop-ins, holes, deadlines, per-tick peaks, laps, teleport waits, leaks, timeline_hash */ }
+pub struct StreamReport { /* pop-ins, holes, deadlines, per-tick peaks, laps, teleport waits, leaks, timeline_hash, proxies_hash */ }
 pub struct StreamLimits { max_pop_ins_per_10_min, max_hole_cell_ticks, max_spawned_in_tick,
                           max_teleport_wait_ticks, max_lap_growth }
 impl StreamLimits { pub fn target(activate_slice: u32) -> Self; pub fn hard(activate_slice: u32) -> Self; }
@@ -1073,7 +1073,7 @@ Still open:
 - Person check: GEOM-14: run `bench_cluster_cook` on a 16-core node and compare with the cook throughput row (1 M source triangles a second, hard limit 0.5 M); four cores here gave 0.54 M.
 - Person check: GEOM-14: the FLIP numbers are lavapipe's; check them on a real GPU.
 - Person check: REND-10: a run on real GPU hardware (the tests ran on lavapipe only), including a backend where the expansion's nine storage buffers a stage are not available.
-- Person check: VER-06: run the full-length cases on reference hardware and read the planner's time per tick (see VER-06's measurement).
+- Person check: VER-06: run the full-length cases on reference hardware and read the planner's time per tick (see VER-06's measurement). Since VER-28 (review) `gate.streaming_full` logs the partition update's time per tick; on a 4-core container 88% of it is the HLOD runtime (WPART-32), not the planner.
 - Person check: TRAN-02: run `cargo test -p euc_platform -p euc_transport` on macOS (one IO thread, `poll(2)`); every `test result:` line ok, no `FAILED` or `panicked`.
 - Person check: KERN-24: run `server_tick_soak` (`cargo test -p euc_kernel --release --test server_soak -- --ignored --nocapture`, 60 s) on the reference machine against the fixed-step jitter row (tick start spacing at 128 Hz, ≤ 0.2 ms p99, hard limit 0.5 ms). A miss with plain sleep files the spin margin and its setting.
 - Person check: DIAG-09: run `cargo test --release -p euc_diagnostics --test bench -- --ignored bench_` on the reference machine and record the samples of `bench_counter_inc`, `bench_histogram` and `bench_aggregate` in `verify/baselines/reference/euc_diagnostics.json` (≤ 8 ns, ≤ 40 ns, ≤ 0.08 ms; hard limits 20 ns, 80 ns, 0.15 ms). A miss on the record benches points at `Metrics::record`'s per-call shard lookup.
@@ -1295,7 +1295,7 @@ whose agent-surface table names a tool not in `catalogue.json` fails `DocFreshne
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VER-06 | todo |
+| P4 | S | VER-06 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VER-06 done ruling (`reviews/done-sweep/batch23-ruling-b.md` B6), from its Person check.
 Add the ignored `the_full_length_cases_meet_the_target` to the nightly gates. That edits
@@ -1306,6 +1306,63 @@ P4 world.
 **Tests.** The nightly pipeline lists the full-length cases; the profile is logged.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (streaming gates).
+
+**Built (review).** `gate.streaming_full` in `verify/gates/engine.ron` (Soak, Nightly and
+Release, owner qa-lead, 1,800 s) runs `cargo test --release -p euc_verify_bots --test streaming
+-- --ignored the_full_length_cases_meet_the_target --exact --nocapture`. `engine/ci/nightly.ron`
+runs every Nightly gate, so the pipeline needs no new step; `xtask ci` never runs it (the test
+is `#[ignore]`d and the gate has no pre-merge trigger). Provisional on: none (VER-06 is done).
+Choices made here:
+- **All four cases, both columns.** The test now runs `circuit` too (it already ran at full
+  length in `cargo test`; here it is in the same table), and prints a line per case with `pass`
+  or `FAIL` for world partition's target and hard columns, then every broken limit under each
+  (`StreamReport::judge` → `StreamVerdict`, new).
+- **The gate fails on the target, as the ignored test did.** The counts are deterministic on the
+  generated world, so a case past its target is a regression, not noise; the failure says whether
+  the case is still inside the hard limit. Failing only past the hard limit would loosen what
+  VER-06's test asserts.
+- **The profile is wall time per tick, outside the report.** `run_case_timed` (new; `run_case`
+  calls it) also returns a `StreamTiming`: each counted tick's `WorldPartition::update` in
+  nanoseconds, whether it made a cell active, and the cells the planner examined. It is logged
+  with the bench host header and never judged; `StreamReport` stays the same on every machine.
+  `euc_world` still reads no clock. The test holds `bench::exclusive()`, so nothing shares its
+  wall time.
+- **Not `pg_valley_1km`.** PROC-11's reference world is 1 km² (64 leaf cells): a 300 km/h drive
+  crosses it in 12 s, so the ten-minute cases stay on the generated 8 km city until the P4
+  game's world exists.
+
+Run here (4-core Xeon 2.10 GHz container, release, the gate's exact command): every case passes
+both columns; the test body took 181 s, 11 min 42 s with the release build.
+
+| Case | Ticks | Update mean | p50 | p99 | max | Cells examined a tick | Activating ticks / others |
+|---|---|---|---|---|---|---|---|
+| `drive_300` | 36,000 | 2.49 ms | 2.42 ms | 5.16 ms | 24.4 ms | 1,115 | 2.57 / 2.48 ms |
+| `fly_500` | 16,922 | 3.39 ms | 3.38 ms | 6.33 ms | 19.2 ms | 4,583 | 3.56 / 3.34 ms |
+| `teleport_random` | 1,520 | 2.39 ms | 2.27 ms | 5.15 ms | 10.4 ms | 382 | 2.60 / 2.37 ms |
+| `circuit` | 8,916 | 2.93 ms | 2.75 ms | 5.73 ms | 32.3 ms | 1,113 | 2.98 / 2.92 ms |
+
+Where it goes: a tick that activates a cell costs about what one that does not costs, and
+`teleport_random` examines a third of `drive_300`'s cells for the same time, so about 2.3 ms is
+fixed per tick. callgrind over `teleports_are_ready_within_the_fade` (release, 7.7 G
+instructions) puts 97% of the run in `WorldPartition::update`, 88% in `HlodRuntime::update`,
+39% in its `live_below` (every proxy cell's descendants at every level, each tick:
+`WorldManifest::descendants`, `find`, `CellId::morton_key`), and 6.5% in the planner. Filed as
+WPART-32.
+
+Tests: `euc_verify/tests/nightly_gates.rs`
+`the_nightly_gates_run_the_full_length_streaming_cases` (the gate is a Soak gate at Nightly and
+Release and never on a change, its command names the test with `--exact`, `--ignored` and
+`--nocapture`, and the test is declared once, at the top level, with its own `#[test]` and
+`#[ignore]`; it shares a helper with the bot soak's check); `euc_verify_bots/tests/streaming.rs`
+`a_verdict_reports_both_columns` and `a_timed_run_reports_what_an_untimed_one_does`.
+
+Still open:
+- WPART-32: the HLOD runtime's per-tick walk below every proxy cell.
+- The milliseconds on reference hardware stay VER-20's.
+
+Person check:
+- `verify/gates/engine.ron` is protected: the qa-lead approves `gate.streaming_full` (its scope,
+  timeout, and failing on the target rather than the hard limit).
 
 ### VER-29 Sort the benches' wall-time assertions
 

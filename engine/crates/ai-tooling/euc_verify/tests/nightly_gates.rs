@@ -1,5 +1,6 @@
-//! The repository's nightly gates list the ten-minute combat bot soak (BEH-21), and a run of
-//! that gate records its result in the report.
+//! The repository's nightly gates list the ten-minute combat bot soak (BEH-21) and the
+//! full-length streaming cases (VER-28), and a run of the soak gate records its result in the
+//! report.
 
 use std::fs;
 use std::path::PathBuf;
@@ -11,6 +12,8 @@ use euc_verify::{
 
 const SOAK_GATE: &str = "gate.bot_soak";
 const SOAK_TEST: &str = "bot_soak_ten_minutes";
+const STREAMING_GATE: &str = "gate.streaming_full";
+const STREAMING_TEST: &str = "the_full_length_cases_meet_the_target";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..")
@@ -18,51 +21,75 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn the_nightly_gates_run_the_bot_soak() {
+    assert_nightly_gate(
+        SOAK_GATE,
+        &["--release", "euc_gameplay_weapons", "arena", "--ignored"],
+        "engine/crates/gameplay/euc_gameplay_weapons/tests/arena.rs",
+        SOAK_TEST,
+    );
+}
+
+/// VER-28: the full-length streaming cases run nightly, never on a change, and print their
+/// verdicts (`--nocapture`, so a passing run's log has them too).
+#[test]
+fn the_nightly_gates_run_the_full_length_streaming_cases() {
+    assert_nightly_gate(
+        STREAMING_GATE,
+        &[
+            "--release",
+            "euc_verify_bots",
+            "streaming",
+            "--ignored",
+            "--nocapture",
+        ],
+        "engine/crates/ai-tooling/euc_verify_bots/tests/streaming.rs",
+        STREAMING_TEST,
+    );
+}
+
+/// `gate` is a Soak gate that runs at Nightly and Release and never PreMerge, its cargo
+/// command has every one of `want` and `--exact` `test`, and `test` is an ignored top-level
+/// test declared once in `file`.
+fn assert_nightly_gate(gate_id: &str, want: &[&str], file: &str, test: &str) {
     let root = repo_root();
     let registry = GateRegistry::load(&root).unwrap();
-    let id = GateId::new(SOAK_GATE);
+    let id = GateId::new(gate_id);
     let gate = registry.get(&id).unwrap();
     assert_eq!(gate.kind, GateKind::Soak);
     assert!(gate.runs_at(Trigger::Nightly) && gate.runs_at(Trigger::Release));
-    assert!(
-        !gate.runs_at(Trigger::PreMerge),
-        "the soak is nightly, not on every change"
-    );
+    for trigger in [Trigger::SelfCheck, Trigger::PreMerge, Trigger::MergeQueue] {
+        assert!(
+            !gate.runs_at(trigger),
+            "{gate_id} is nightly, not on every change"
+        );
+    }
     let GateRun::Cargo(args) = &gate.run else {
-        panic!("{SOAK_GATE} runs cargo");
+        panic!("{gate_id} runs cargo");
     };
-    for want in [
-        "--release",
-        "euc_gameplay_weapons",
-        "arena",
-        "--ignored",
-        SOAK_TEST,
-    ] {
+    for want in want.iter().chain(&["--exact", test]) {
         assert!(
             args.iter().any(|a| a == want),
-            "{SOAK_GATE} runs {args:?}, without {want}"
+            "{gate_id} runs {args:?}, without {want}"
         );
     }
     assert!(TestSuite::all(Trigger::Nightly, &registry)
         .gates
         .contains(&id));
 
-    // The test it names is there once, at the top level of arena.rs, so `--exact` matches
+    // The test it names is there once, at the top level of its file, so `--exact` matches
     // exactly it and can never match nothing and pass; and it carries its own #[test] and
     // #[ignore], so only the gate runs it.
-    let arena =
-        fs::read_to_string(root.join("engine/crates/gameplay/euc_gameplay_weapons/tests/arena.rs"))
-            .unwrap();
-    let decl = format!("fn {SOAK_TEST}()");
-    let lines: Vec<&str> = arena.lines().collect();
+    let source = fs::read_to_string(root.join(file)).unwrap();
+    let decl = format!("fn {test}()");
+    let lines: Vec<&str> = source.lines().collect();
     let found: Vec<usize> = (0..lines.len())
         .filter(|&i| lines[i].trim_start().starts_with(&decl))
         .collect();
-    assert_eq!(found.len(), 1, "{SOAK_TEST} is declared once in arena.rs");
+    assert_eq!(found.len(), 1, "{test} is declared once in {file}");
     let at = found[0];
     assert!(
         lines[at].starts_with(&decl),
-        "{SOAK_TEST} is a top-level test, not inside a module, so --exact names it"
+        "{test} is a top-level test, not inside a module, so --exact names it"
     );
     let attributes: Vec<&str> = lines[..at]
         .iter()
@@ -72,11 +99,11 @@ fn the_nightly_gates_run_the_bot_soak() {
         .collect();
     assert!(
         attributes.contains(&"#[test]"),
-        "{SOAK_TEST} carries its own #[test], got {attributes:?}"
+        "{test} carries its own #[test], got {attributes:?}"
     );
     assert!(
         attributes.iter().any(|a| a.starts_with("#[ignore")),
-        "{SOAK_TEST} must stay #[ignore]d, got {attributes:?}"
+        "{test} must stay #[ignore]d, got {attributes:?}"
     );
 }
 

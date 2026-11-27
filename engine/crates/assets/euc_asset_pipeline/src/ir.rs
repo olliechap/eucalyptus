@@ -524,6 +524,11 @@ impl AnimChannelIr {
 }
 
 /// Spherical interpolation along the shorter arc.
+///
+/// Not `euc_math`'s `Quat::slerp` (MATH-11) yet: that one takes the angle with `det::atan2`
+/// where this takes `acos`, so resampled keys move by up to 1.8e-7, and cooked clips must then
+/// bump `ANIM_PROCESSOR_VERSION`, which is in every asset's cache key and would recook every
+/// asset of every game. It moves once that version keys only animation cooks.
 pub fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
     let b = if dot < 0.0 {

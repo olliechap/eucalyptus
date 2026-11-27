@@ -3765,6 +3765,110 @@ Person check:
   GPU hardware, with TAA and shadow filtering (the screen door is in shadow texels).
 - A run of `tests/hlod_shadows.rs` on real GPU hardware; no golden is added.
 
+### WPART-32 The HLOD runtime's walk below every proxy cell
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WPART-09 | review |
+
+**Goal.** Filed by VER-28 from its profile of the full-length streaming cases. World partition's
+update costs 2.4 to 3.4 ms a tick on a 4-core container (`gate.streaming_full`'s log), and about
+2.3 ms of that is fixed per tick: it hardly changes with cells activated or examined. callgrind
+over `teleports_are_ready_within_the_fade` (release) puts 88% of `WorldPartition::update` in
+`HlodRuntime::update` and 39% in `live_below`, which for each proxy cell walks every descendant
+at every level below it (`WorldManifest::descendants`, `find`, `CellId::morton_key`) every tick;
+the planner is 6.5%. Keep what `live_below` and `count_below` answer up to date as cells change
+state, or bound the walk, so a tick's HLOD cost follows the cells that changed and not the
+proxies in view, as module rule 6 asks of the planner.
+
+**Tests.** The streaming cases' timelines (`timeline_hash`) and reports are unchanged; a test
+counts the manifest lookups of a tick with no state change and finds none below the proxies;
+`gate.streaming_full`'s log shows the update's mean per tick before and after.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
+
+**Built (review).** `HlodRuntime` keeps what it used to walk for, and changes it only where cells
+change:
+
+1. **Live counts kept, not walked.** The runtime follows the streamer's active cells
+   (`CellStreamer::active_cells`, crate-private), each with whether it has content (read from
+   the manifest once, when it becomes active) and whether it is still wanted. When a content
+   cell becomes live (active and wanted) or stops being, it is counted in or out of every column
+   above it (`live_below`, keyed by the column's cell in slab 0, as
+   `WorldManifest::descendants` takes every slab). "Everything below this proxy is live" is the
+   kept count equal to the proxy's content count: one map lookup instead of a walk of every
+   descendant at every level.
+2. **What is below a proxy counted once.** The proxy's content count, and each child's own
+   content and content count, are counted from the manifest the first time the proxy is
+   considered for showing, and kept while the proxy is tracked. `children_take_over` reads them
+   instead of a `find` and a walk per child per tick.
+3. **Only cells new to the range are looked up.** In `find_in_range`, a cell the runtime already
+   tracks has a proxy, and a cell that was in range last tick without one still has none (a set
+   rebuilt each tick, so it holds only cells in range). The check no longer builds the payload
+   list.
+4. **`find_held` reads the kept content flags** instead of a `find` per released cell per tick.
+
+`HlodRuntime::below_lookups` counts the manifest records read for 1 and 2;
+`HlodRuntime::check_live_counts` (hidden, for tests) compares the kept counts with the old walk
+below every tracked proxy and its children.
+
+Measured (release, the same 4-core container, valgrind 3.22):
+
+| | main (b14cfb1) | this WP |
+|---|---|---|
+| `bench_partition_update`, instructions a tick (callgrind, 368 ticks) | 14,897,691 | 5,924,640 |
+| drive_300, update mean / p99 a tick | 1.748 / 3.387 ms | 0.841 / 1.108 ms |
+| fly_500 | 2.366 / 4.016 ms | 1.454 / 2.043 ms |
+| teleport_random | 1.674 / 3.721 ms | 0.870 / 2.363 ms |
+| circuit | 2.131 / 4.256 ms | 1.068 / 2.992 ms |
+
+The times are `gate.streaming_full`'s log, one run each, so they move a few percent between
+runs. Under callgrind `HlodRuntime::update` falls from 88% of the update to about 74% of a
+count 60% smaller; what is left of it is its passes over the proxies in range and the cells in
+each level's radius (map lookups, no manifest reads), and most of the remaining `find` calls are
+the planner's.
+
+Bit-identical: the four full-length cases give the same `timeline_hash` as main
+(6668617126824155933, 9437649181623761704, 8507571902093104437, 11919864629326669005), and a new
+`StreamReport::proxies_hash`, the proxies drawn on every tick with their opacity bits, is the
+same on main and here (16786666646882899065, 14140879116764592607, 11316884297359621474,
+7857620325044187874; main measured with this WP's change to the bots crate alone). Every HLOD test
+in `euc_world` now calls `check_live_counts` on every tick, and
+`a_tick_with_no_state_change_reads_nothing_below_the_proxies` finds no manifest read in 20
+ticks with nothing changing, nor once a moved source's new cells have settled. The
+`euc_world_render` HLOD tests pass unchanged.
+
+The bench: `euc_verify_bots`'s `bench_partition_update` (ignored; `cargo run -p xtask -- instr
+--bench euc_verify_bots:streaming:bench_partition_update`) runs the short teleport case and counts
+only the route's partition updates, through `run_case_metered`, which runs each counted tick's
+update through a `StreamMeter`. It holds `bench::exclusive()`. It is not added to `instr`'s
+`COVERED` list, which is a ruling's, and no budget row is added.
+
+Provisional on: VER-28 (review) and VER-16 (review); WPART-09 and VER-06 are done.
+Choices made here, for a person to confirm:
+- **Diff the active cells each tick, not hooks in the state machine.** The runtime compares the
+  streamer's active cells with last tick's, one pass over the active cells (which `find_held`
+  already made), rather than having every state transition and `set_wanted` report to it.
+  It stays correct whatever path changes a cell, and needs no change to the state machine.
+- **Counts per column, slabs together**, matching what the walk counted (`descendants` takes
+  every slab under a cell's footprint), not per slab-aware ancestor.
+- **The kept data assumes one manifest**, as the content count WPART-09 kept already did: the
+  runtime is built per world.
+- **A per-tick hash of drawn proxies in `StreamReport`** (`proxies_hash`), so that any later
+  change to HLOD selection can be checked against the streaming cases the same way.
+
+Still open:
+- The remaining per-tick HLOD cost is proportional to the proxies in range and the cells within
+  each level's radius (`select`'s sort and ancestor checks, `near` rebuilt each tick, fades
+  stepped for every proxy). Keeping `near` and the selection incremental too would make an
+  idle tick nearly free; not needed for the target here.
+- `WorldManifest::find` computes a Morton key for every probe of its binary search; it is now
+  mostly the planner's cost (VER-28 put the planner at 6.5%, now about 17% of a smaller count).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- The before and after columns of the next `gate.streaming_full` run on the nightly host.
+
 ## Module rules for implementers
 
 1. Nothing blocks the main thread on IO or decode.
