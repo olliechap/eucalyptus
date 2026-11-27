@@ -772,7 +772,7 @@ reader or the store readers here:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TELE-06, PKG-15 | doing |
+| P4 | M | TELE-06 | review |
 
 **Goal.** A symbolicated frame names a file and a line as well as a function:
 `name+0x1a at crates/game/src/combat.rs:212`. The shipping profiles keep line tables, the
@@ -912,6 +912,91 @@ put a plausible line on a frame: the build-id is checked first.
 
 **Spec.** Task slicing step 10; [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md)
 (symbols); the build system's shipping profiles.
+
+**Built (review).** As above. Provisional on: nothing (TELE-06 is done). The paths in the line
+tables rely on PKG-15's remap, which is merged at `review` in P4m; it is not a dependency,
+since a P4 package may not depend on a P4m one, and without it the paths would still be
+refused by PKG-15's pack check rather than shipped.
+
+Choices, each made here:
+- **`line-tables-only`, not full debug info.** File and line need only `.debug_line`; full
+  debug info would add types and variables to a store that keeps every build, for a debugger
+  nobody attaches to a player's crash. Measured on this 4-core container with stand-in game
+  binaries outside the workspace (a `main` calling `euc_client::run` with the empty scene, and
+  one installing `GameplayPlugin` and stepping a kernel `App`), each a clean build with the
+  profile's flags and PKG-15's remap:
+
+  | Binary | Debug | Clean build | Unstripped | Stripped (`--strip-all`) |
+  |---|---|---|---|---|
+  | client (`client-ship`) | none | 281 s | 25.9 MB | 19.58 MB |
+  | client (`client-ship`) | line tables | 320 s (+14%) | 99.2 MB | 18.99 MB (−3%) |
+  | server (`server-ship`) | none | SERVER_NONE |
+  | server (`server-ship`) | line tables | SERVER_LINES |
+
+  The unstripped file, which is what the store keeps with `--debuginfo`, is about four times
+  larger; the shipped binary is not larger (its code is not byte-identical to a build without
+  debug info: `.text` came out 585 KB smaller, which LLVM does not promise either way). A
+  build without line tables already carried std's, from the precompiled standard library.
+  PKG-15's check finds no build-machine folder in either unstripped binary.
+- **The lookup reads the stored debuginfo file at ingest, not a line table the packer writes.**
+  The packer is unchanged and the store layout is TELE-06's; the cost is reading the file per
+  crash (one pass over `.debug_line`, 10.6 MB in the stand-in client). A compact line table
+  published beside the symbol table is the cheaper production form; it is a packer change and
+  is listed below.
+- **`gimli` (`read` only), behind features.** The DWARF line program (versions 2 to 5, forms,
+  `.debug_line_str`) is the part a hand-written reader gets wrong; `gimli` is the reader
+  std's own backtraces use, MIT OR Apache-2.0, and its `read` feature has no dependencies. The
+  ELF part is twelve fields and a note, written here with every offset checked, as TELE-06's
+  reader is. Neither `euc_diagnostics/debuginfo` nor `euc_telemetry/debuginfo` is default or
+  turned on by a workspace crate, so no game links either; `gimli` is in the client's and
+  telemetry's `LEAN` rows.
+- **No `.debug_info`.** Each line program is read on its own, one header after the next. A
+  file whose directory is entry 0, or relative, is given relative: with PKG-15's remap the
+  compilation directory is the workspace, so that is the workspace-relative path a panic
+  shows. Nothing is joined to a folder the table does not name.
+- **The remap is PKG-15's, unchanged.** Cargo's `trim-paths` is still unstable on 1.99
+  (checked), and PKG-15 already remaps the home, rustup, Cargo, workspace and target folders
+  for rustc and for C build scripts, which covers debug info as well as panic strings. What a
+  report shows is shortened at display time instead (`display_source_path`, the forms
+  `trim-paths` gives), so the binary keeps absolute fixed names a debugger can map. Games set
+  the same remap: `docs/games.md` ("Shipping builds") says what their build needs, since Cargo
+  profiles are not inherited from a dependency.
+- **A line is shown only after a name.** A location without its function is dropped, so a
+  frame never reads as a plausible line with nothing to check it against; the build-id is
+  checked before any line is read.
+- **The innermost source.** A line table names the code's own source, so code inlined from
+  another function (std's included) reads as that function's file and line. Expanding
+  inlined frames needs `.debug_info` and is listed below.
+
+Tests: `euc_diagnostics/src/symbols.rs` (`source_paths_are_shown_as_cargo_trims_them`,
+`a_location_follows_a_name_and_never_stands_alone`); `euc_diagnostics/tests/debuginfo.rs`
+(`a_shipping_build_names_the_file_and_line_of_its_frames`,
+`a_file_of_another_build_a_stripped_one_and_a_compressed_one_give_no_lines`,
+`rows_read_back_exactly_on_dwarf_4_and_5_in_every_class_and_byte_order`,
+`damaged_files_never_panic_the_reader`: 10,000 rounds on two synthetic files and 300 on the
+fixture, whose every round walks its whole line table); `euc_telemetry/tests/debuginfo.rs`
+(`ingest_names_file_and_line_when_the_store_has_the_debuginfo`, through `SymbolIndex` and the
+loopback ingest, and `without_a_usable_debuginfo_file_a_frame_keeps_its_name_alone`); the
+`euc_build` plan goldens and pre-merge step names.
+
+Still open:
+- Packer hook (`euc_package`, owned elsewhere): `euc-package symbolicate` turns on
+  `euc_diagnostics/debuginfo` and calls `symbols::symbolicate_located` with
+  `LineTables::locate_return_addresses` over the store's `debuginfo`, so the command line shows
+  lines as ingest does.
+- Packer hook: a shipping pack of an ELF target stores `debuginfo` by default (today only with
+  `--debuginfo`), or publishes a compact line table beside the symbol table so ingest need not
+  read the whole file.
+- Packer hook: `euc-package`'s own `build_release` (a pack without `--binary`) runs `cargo build
+  --release` without the shipping profile or PKG-15's remap; building through
+  `euc_build::BuildProfile::plan` would give it the line tables and keep its pack check from
+  refusing it.
+- Inlined frames expanded into their callers (`DW_TAG_inlined_subroutine` from `.debug_info`,
+  which line-tables-only keeps).
+- Compressed debug sections (`SHF_COMPRESSED`, zlib or zstd) are refused, not read; the
+  toolchain does not compress them today.
+- Windows PDB and macOS dSYM: TELE-19.
+- A cache of parsed line tables in a long-running ingest (TELE-11's production ingest).
 
 ### TELE-21 A batch refused with 400 or 413 is dropped, not spooled
 
