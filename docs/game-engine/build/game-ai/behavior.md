@@ -583,11 +583,13 @@ edges, corners, 0 to 1 m, random) in scenes up to 3.9 km from the origin (the ph
 4,096 m) against `raycast_all`, and `EUC_RAY_SOAK` multiplies the count. The `Perceiver` also
 reserves the job pool again when `SimJobs` is replaced; `JobSystem::reserved` reports the largest
 reservation, so `perceive_alloc` checks the new pool was reserved and counts allocations from the
-tick it changes. Two interleaved runs
-against main 2966ea5f on a quiet 4-vCPU cloud host (steal 0.2 to 0.4%, no other process over 5% CPU;
-`ci-logs/p4m/rayp-bench-2966ea5.log`, `rayp-bench-2966ea5-b.log`): main 0.52 to 0.76 ms (medians
-0.565 and 0.566), head 0.46 to 0.78 ms (medians 0.502 and 0.497), 12 of 22 rounds under 0.5 ms. At
-the hard limit, not reliably inside it, so this WP stays open.
+tick it changes. Three interleaved runs on a quiet 4-vCPU cloud host (steal 0.2 to 0.4%, no other
+process over 5% CPU, load average about 3 even when idle): two against main 2966ea5f with this
+change uncommitted (`ci-logs/p4m/rayp-bench-2966ea5.log`, `rayp-bench-2966ea5-b.log`; main medians
+0.565 and 0.566 ms, head 0.502 and 0.497), and one at the committed head c7f7f8dc against main
+33dde015 with a clean tree (`rayp-bench-c7f7f8d.log`, 12 rounds): main 0.53 to 0.85 ms (median
+0.578), head 0.48 to 0.74 ms (median 0.503), 7 of 12 rounds under 0.5 ms. At the hard limit, not
+reliably inside it, so this WP stays open.
 
 **The floor and what further costs.** Callgrind at that head splits a tick's perception work into
 the rays (about 44%, on the jobs), the candidate selection and sort (about 20%, serial), and the
