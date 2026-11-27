@@ -90,7 +90,8 @@ pub struct PrepareContext<'a> {
     /// White for the UI and paper-white scene values, in nits, on an HDR output (a float,
     /// scRGB target): `r.post.paper_white`. `None` on an SDR output.
     pub paper_white_nits: Option<f32>,
-    /// This frame's views as the caller passed them, before render scale and jitter; empty
+    /// This frame's views as the caller passed them, after the views features added
+    /// ([`RenderFeature::extra_views`]), before render scale and jitter; empty
     /// in [`RenderFeature::register`]. For work a feature does once per frame for every view,
     /// such as skipping what no view sees.
     pub views: &'a [View],
@@ -303,6 +304,12 @@ pub trait RenderFeature: Send {
     /// Once per frame, before the GPU scene upload: changes scene instances to match the render
     /// world, such as spawning what extract found, so they draw this frame.
     fn update_scene(&mut self, _scene: &mut GpuScene, _render_world: &RenderWorld) {}
+
+    /// Once per frame, before [`Self::prepare`]: views this feature adds to the frame, such as
+    /// the faces of a cube it renders (lighting's run-time reflection captures, LGT-24).
+    /// `views` are the caller's; what is pushed to `out` renders before them in the same frame
+    /// and every feature sees it as any other view, in [`PrepareContext::views`] too.
+    fn extra_views(&mut self, _views: &[View], _frame: u64, _out: &mut Vec<View>) {}
 
     /// Once per frame, after the GPU scene upload and before any view is built.
     fn prepare(&mut self, _ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
