@@ -2372,7 +2372,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GAME-06 | todo |
+| P4 | S | GAME-06 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-06 done ruling (`reviews/done-sweep/batch9-ruling-b.md` B3). A periodic or instant
 effect on a damageable attribute sends a `DamageRequest` with `DamageSource::Effect`, not a base
@@ -2381,6 +2381,25 @@ change, so resistance, armour, `Damaged`, `Killed` and the `DamageLog` apply to 
 **Tests.** A burning effect against a fire resistance of 0.5 halves the damage and logs `Damaged`.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (damage).
+
+**Built (review).** `GameplayEffect` has an optional `damage_type` (a tag name, `#[serde(default)]`, so existing `.effect.ron` assets load unchanged), resolved by `EffectLibrary::add`, which refuses a name that is not a tag. In `effects.rs`, `execute` (an instant effect, or one period) skips an `Add` modifier that would lower the health attribute named by the target's `DamageTaker` and `send_effect_damage` queues a `DamageRequest` for its amount instead: `DamageSource::Effect`, the `EffectContext`'s instigator, `HitZone::Body`, no impulse, one request per such modifier. Untyped effect damage carries the new `TagId::NONE` (`u16::MAX`, never a registered id), which no resistance matches. Tests in `tests/damage.rs`: `a_burning_effect_is_halved_by_fire_resistance_and_logged` (the WP's test: 10 per period against 0.5 fire resistance applies 5, logs `Damaged` with the instigator, the type and `DamageSource::Effect`), `an_instant_effect_damages_through_armour_and_kills`, `an_untyped_effect_ignores_resistances`, `heals_and_targets_without_a_damage_taker_change_the_base`, `an_effect_with_an_unknown_damage_type_is_refused`; the GAME-06 test comment at `effects_and_damage_share_the_tick` now points at them.
+
+Provisional on: GAME-06's pipeline order and `DamageSource::Effect` as they are; no change to saved or replicated bytes (effects and the damage log are neither saved nor replicated, and `GameplayEffect` is an asset, not save data).
+
+Choices:
+- Only an `Add` that lowers the damage taker's health is damage. A heal, a `Multiply` or `Override` on health (a "halve health" effect), lasting modifiers (a `Duration` or `Infinite` effect's modifiers are aggregated, not dealt) and other attributes change attributes as before, so GAME-05's behaviour is kept wherever there is no damage taker.
+- The damage type lives on the effect, not on each modifier: one effect is one kind of harm, and it keeps the asset small. Untyped damage is a named sentinel (`TagId::NONE`) rather than an `Option` on `DamageRequest`, so the request, `Damaged` and the log keep their shape for the weapons and netcode crates.
+- An instant effect's damage is queued, not applied at once, so every damage takes the same ordered pass (`(target, instigator, shot)`) whoever sent it. A period's damage lands in the same tick because `gameplay.damage` runs after `gameplay.effects`.
+- Stacks and `EffectContext::scale` scale the amount before mitigation, as they scaled the base change before.
+
+Still open:
+- A dead target ignores effect damage (the pipeline drops it), but its periodic effects keep running and a heal still raises a dead target's health base; whether effects end on death is not decided.
+- Predicted effects (P4m): when effects are predicted on a client, their damage requests must stay server-side like weapon damage; nothing networked changed here.
+- A per-modifier damage type, if a game needs one effect to deal two kinds.
+
+Person check:
+- `TagId::NONE` as the untyped damage type, visible in `Damaged` and the `DamageLog`.
+- A game whose effects lowered a damage taker's health now sees resistances, armour, the `Body` zone multiplier and death events apply to them (the intended change, but it changes balance).
 
 ### GAME-47 Smoke spawns share VFX's validity rule; the blocking depth through `det::ln`
 
