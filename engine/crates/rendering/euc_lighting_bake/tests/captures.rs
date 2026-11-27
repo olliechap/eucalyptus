@@ -262,7 +262,10 @@ fn relightable_bake_keeps_the_plain_bake() {
     let one = runner_at(&scratch("relit-one"), 1, 0);
     let single = CaptureBaker { runner: &one }.bake(&scene, &relit).unwrap();
     assert_eq!(single.bytes, cooked.bytes);
-    assert_ne!(single.key, CaptureBaker { runner: &one }.key(&scene, &settings));
+    assert_ne!(
+        single.key,
+        CaptureBaker { runner: &one }.key(&scene, &settings)
+    );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(scratch("relit-one"));
 }
@@ -314,11 +317,19 @@ fn terms_rebuild_the_bake_under_another_light() {
     assert!(worst < 0.004, "{worst}");
     assert!(mean < 0.0005, "{mean}");
     // The stale capture, under its bake's light, is far from it.
-    let (stale, _) = compare(&bake_reflection_capture(&scene, &halves).unwrap(), &direct, 0.05);
+    let (stale, _) = compare(
+        &bake_reflection_capture(&scene, &halves).unwrap(),
+        &direct,
+        0.05,
+    );
     assert!(stale > 0.5, "{stale}");
     // Relit to its own light it is the plain bake within the same rounding.
     let own = c.relit(&c.terms().unwrap().bake_light).unwrap();
-    let (worst, _) = compare(&own, &bake_reflection_capture(&scene, &halves).unwrap(), 0.05);
+    let (worst, _) = compare(
+        &own,
+        &bake_reflection_capture(&scene, &halves).unwrap(),
+        0.05,
+    );
     assert!(worst < 0.004, "{worst}");
 }
 
@@ -327,7 +338,10 @@ fn bad_sun_keys_are_refused() {
     assert!(SunKeys::new(&[[0.0; 3]]).is_err());
     assert!(SunKeys::new(&[[f32::NAN, 1.0, 0.0]]).is_err());
     assert!(SunKeys::new(&[[0.0, 1.0, 0.0]; 14]).is_err());
-    assert_eq!(SunKeys::new(&[[0.0, 2.0, 0.0]]).unwrap().keys(), &[[0.0, 1.0, 0.0]]);
+    assert_eq!(
+        SunKeys::new(&[[0.0, 2.0, 0.0]]).unwrap().keys(),
+        &[[0.0, 1.0, 0.0]]
+    );
     assert!(SunKeys::none().keys().is_empty());
     let (_, settings) = room(16);
     let mut bytes = settings.with_relight(keys()).encode();
