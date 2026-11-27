@@ -648,7 +648,7 @@ budget number nor `verify/baselines` is changed here: those need a person and th
 hardware.
 
 Still open:
-- Person check: BEH-23: bench_perceive within 0.5 ms on the reference runner, sample recorded in verify/baselines/reference
+- Person check: BEH-23: `bench_perceive` on the reference runner against 0.35 / 0.5 ms; a miss there goes to a person as a budget question, with the floor split above.
 
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (perception, budgets).
 

@@ -1828,6 +1828,9 @@ build; both goldens unchanged.
   198, `phys42-try-b-vs-main.log`). Every other class measures the same or faster than main
   (`phys42-try-b-all-classes.log`, 6 rounds, medians: a 2 m cuboid 548 against 572 ns, a 40 m
   floor 622 against 648, a 10-point hull 412 against 434).
+  Re-timed at the committed change (ff3ca23e, built from a clean checkout of 180a64fb;
+  `phys42-ball-time-ff3ca23.log`, 10 rounds): ball 183 to 199 ns (median 186) against
+  pre-PHYS-34's 184 to 234 (median 186).
 - **Tried, not kept: a frame sized 3 or 8 by the shape** (the GJK made generic over the inline
   room, one copy for each; `phys42-try-c-sized-frame.log`, `phys42-try-c-vs-pre34.log`): the ball
   at median 242 ns against main's 200, slower; the two copies laid the code out worse.
