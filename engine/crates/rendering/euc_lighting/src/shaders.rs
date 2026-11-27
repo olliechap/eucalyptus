@@ -2555,6 +2555,359 @@ fn capture_prefilter(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+/// `capture_encode` (LGT-32): BC6H unsigned, mode 11, one thread a 4×4 block of one face of
+/// a half texture, written to a buffer of blocks laid out for a buffer-to-texture copy. The
+/// steps are the texture cook's `bc6h_encode_block` in its order: the half patterns, the
+/// principal axis and bounding-box candidates, two least-squares refits, endpoint nudges, the
+/// first-index swap. The steps WGSL does not pin down are done in integers so they match the CPU
+/// on every GPU: the half patterns, the 64/31 scale (a correctly rounded division), Rust's
+/// round-half-away and the 64-bit error sums. The power iteration and least squares keep the
+/// CPU's float steps (WGSL's division and `sqrt` are not correctly rounded everywhere).
+pub const CAPTURE_ENCODE_WGSL: &str = r#"
+struct CaptureEncodeParams {
+    // x: blocks across a face, y: buffer row stride in blocks, z: the mip's first block in the
+    // buffer, w: rows a face (blocks down).
+    info: vec4<u32>,
+};
+
+@group(0) @binding(0) var<uniform> enc: CaptureEncodeParams;
+@group(0) @binding(1) var enc_src: texture_2d_array<f32>;
+@group(0) @binding(2) var<storage, read_write> enc_out: array<vec4<u32>>;
+
+// The block's texels as half bit patterns, and scaled to the interpolation range.
+var<private> enc_h: array<vec3<u32>, 16>;
+var<private> enc_p: array<vec3<f32>, 16>;
+// The indices of the last fit.
+var<private> enc_fit: array<u32, 16>;
+
+fn enc_w4(k: u32) -> u32 {
+    var w = array<u32, 16>(0u, 4u, 9u, 13u, 17u, 21u, 26u, 30u, 34u, 38u, 43u, 47u, 51u, 55u, 60u, 64u);
+    return w[k];
+}
+
+// `bc6h_half` of euc_asset_pipeline: f32_to_f16, negative and NaN to 0, capped at 0x7bff.
+fn enc_half(v: f32) -> u32 {
+    let bits = bitcast<u32>(v);
+    if ((bits & 0x7fffffffu) > 0x7f800000u || (bits >> 31u) == 1u || bits == 0u) {
+        return 0u;
+    }
+    let exp = i32((bits >> 23u) & 0xffu);
+    let mant = bits & 0x007fffffu;
+    let unbiased = exp - 127;
+    if (unbiased > 15) {
+        return 0x7bffu;
+    }
+    if (unbiased >= -14) {
+        let half_mant = mant >> 13u;
+        let rest = mant & 0x1fffu;
+        var out = (u32(unbiased + 15) << 10u) | half_mant;
+        if (rest > 0x1000u || (rest == 0x1000u && (half_mant & 1u) == 1u)) {
+            out = out + 1u;
+        }
+        return min(out, 0x7bffu);
+    }
+    if (unbiased < -25) {
+        return 0u;
+    }
+    let m = mant | 0x00800000u;
+    let shift = u32(-14 - unbiased + 13);
+    let half_mant = m >> shift;
+    let rest = m & ((1u << shift) - 1u);
+    let halfway = 1u << (shift - 1u);
+    var out = half_mant;
+    if (rest > halfway || (rest == halfway && (half_mant & 1u) == 1u)) {
+        out = out + 1u;
+    }
+    return out;
+}
+
+// f32(h) * 64 / 31, correctly rounded as the CPU's f32 division is: a = 64h < 2^21, so the
+// quotient's 24-bit mantissa is an integer division of a shifted a.
+fn enc_scale(h: u32) -> f32 {
+    let a = h << 6u;
+    if (a == 0u) {
+        return 0.0;
+    }
+    var k = firstLeadingBit(a / 31u);
+    let n = a << (23u - k);
+    var m = n / 31u;
+    if (2u * (n % 31u) > 31u) {
+        m = m + 1u;
+    }
+    if (m == 0x01000000u) {
+        m = 0x00800000u;
+        k = k + 1u;
+    }
+    return bitcast<f32>(((k + 127u) << 23u) | (m & 0x007fffffu));
+}
+
+fn enc_unquantize(q: u32) -> u32 {
+    if (q == 0u) {
+        return 0u;
+    }
+    if (q == 1023u) {
+        return 0xffffu;
+    }
+    return ((q << 16u) + 0x8000u) >> 10u;
+}
+
+// Rust's f32::round (half away from zero) of x >= 0.
+fn enc_round(x: f32) -> f32 {
+    let f = floor(x);
+    return select(f, f + 1.0, x - f >= 0.5);
+}
+
+// `bc6h_quantize`: the nearest 10-bit endpoint to t (0 to 65535), the first of equals.
+fn enc_quantize1(t: f32) -> u32 {
+    let x = (t - 32.0) * 0.015625;
+    var guess = 0u;
+    if (x > 0.0) {
+        guess = u32(min(enc_round(x), 1023.0));
+    }
+    let lo = select(guess - 1u, 0u, guess == 0u);
+    let hi = min(guess + 1u, 1023u);
+    var best = lo;
+    var best_d = abs(f32(enc_unquantize(lo)) - t);
+    for (var q = lo + 1u; q <= hi; q = q + 1u) {
+        let d = abs(f32(enc_unquantize(q)) - t);
+        if (d < best_d) {
+            best = q;
+            best_d = d;
+        }
+    }
+    return best;
+}
+
+fn enc_quantize(e: vec3<f32>) -> vec3<u32> {
+    let c = clamp(e, vec3<f32>(0.0), vec3<f32>(65535.0));
+    return vec3<u32>(enc_quantize1(c.x), enc_quantize1(c.y), enc_quantize1(c.z));
+}
+
+// A 64-bit error as (high, low).
+fn enc_less(a: vec2<u32>, b: vec2<u32>) -> bool {
+    return a.x < b.x || (a.x == b.x && a.y < b.y);
+}
+
+// `bc6h_indices`: each texel's nearest palette entry (the first of equals) into `enc_fit`, and
+// the block's total squared error over the half patterns.
+fn enc_indices(a: vec3<u32>, b: vec3<u32>) -> vec2<u32> {
+    var palette: array<vec3<u32>, 16>;
+    let ua = vec3<u32>(enc_unquantize(a.x), enc_unquantize(a.y), enc_unquantize(a.z));
+    let ub = vec3<u32>(enc_unquantize(b.x), enc_unquantize(b.y), enc_unquantize(b.z));
+    for (var k = 0u; k < 16u; k = k + 1u) {
+        let w = enc_w4(k);
+        let v = ((64u - w) * ua + w * ub + vec3<u32>(32u)) >> vec3<u32>(6u);
+        palette[k] = (v * 31u) >> vec3<u32>(6u);
+    }
+    var total = vec2<u32>(0u, 0u);
+    for (var i = 0u; i < 16u; i = i + 1u) {
+        let t = vec3<i32>(enc_h[i]);
+        var best_k = 0u;
+        var best_e = 0xffffffffu;
+        for (var k = 0u; k < 16u; k = k + 1u) {
+            let d = t - vec3<i32>(palette[k]);
+            // Each square is below 2^30 and their sum below 2^32.
+            let e = u32(d.x * d.x) + u32(d.y * d.y) + u32(d.z * d.z);
+            if (e < best_e) {
+                best_e = e;
+                best_k = k;
+            }
+        }
+        enc_fit[i] = best_k;
+        let lo = total.y + best_e;
+        total = vec2<u32>(total.x + select(0u, 1u, lo < best_e), lo);
+    }
+    return total;
+}
+
+fn enc_at(mean: vec3<f32>, axis: vec3<f32>, s: f32) -> vec3<f32> {
+    return vec3<f32>(mean.x + axis.x * s, mean.y + axis.y * s, mean.z + axis.z * s);
+}
+
+fn enc_corner(low: vec3<f32>, high: vec3<f32>, mask: u32, flip: bool) -> vec3<f32> {
+    var out: vec3<f32>;
+    for (var c = 0u; c < 3u; c = c + 1u) {
+        out[c] = select(low[c], high[c], (((mask >> c) & 1u) == 1u) != flip);
+    }
+    return out;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn capture_encode(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let across = enc.info.x;
+    if (gid.x >= across || gid.y >= enc.info.w) {
+        return;
+    }
+    let layer = i32(gid.z);
+    let origin = vec2<i32>(gid.xy) * 4;
+    for (var i = 0; i < 16; i = i + 1) {
+        let c = textureLoad(enc_src, origin + vec2<i32>(i % 4, i / 4), layer, 0).rgb;
+        let h = vec3<u32>(enc_half(c.x), enc_half(c.y), enc_half(c.z));
+        enc_h[i] = h;
+        enc_p[i] = vec3<f32>(enc_scale(h.x), enc_scale(h.y), enc_scale(h.z));
+    }
+    // The mean, in the CPU's order of additions.
+    var mean = vec3<f32>(0.0);
+    for (var i = 0; i < 16; i = i + 1) {
+        mean = mean + enc_p[i];
+    }
+    mean = mean * 0.0625;
+    var cov: array<vec3<f32>, 3>;
+    for (var i = 0; i < 16; i = i + 1) {
+        let d = enc_p[i] - mean;
+        for (var r = 0; r < 3; r = r + 1) {
+            cov[r] = cov[r] + d[r] * d;
+        }
+    }
+    // The principal axis by power iteration, from the grey diagonal.
+    var axis = vec3<f32>(1.0);
+    for (var it = 0; it < 8; it = it + 1) {
+        var next: vec3<f32>;
+        for (var r = 0; r < 3; r = r + 1) {
+            next[r] = cov[r].x * axis.x + cov[r].y * axis.y + cov[r].z * axis.z;
+        }
+        let len = sqrt(next.x * next.x + next.y * next.y + next.z * next.z);
+        if (len < 1e-12) {
+            break;
+        }
+        axis = next / len;
+    }
+    var lo = 3.4028234663852886e38;
+    var hi = -3.4028234663852886e38;
+    var low = vec3<f32>(3.4028234663852886e38);
+    var high = vec3<f32>(-3.4028234663852886e38);
+    for (var i = 0; i < 16; i = i + 1) {
+        let d = enc_p[i] - mean;
+        let s = d.x * axis.x + d.y * axis.y + d.z * axis.z;
+        lo = min(lo, s);
+        hi = max(hi, s);
+        low = min(low, enc_p[i]);
+        high = max(high, enc_p[i]);
+    }
+    // The principal axis, two insets of it, and the four diagonals of the bounding box.
+    var a = vec3<u32>(0u);
+    var b = vec3<u32>(0u);
+    var best = vec2<u32>(0xffffffffu, 0xffffffffu);
+    var indices: array<u32, 16>;
+    for (var cand = 0u; cand < 7u; cand = cand + 1u) {
+        var e0: vec3<f32>;
+        var e1: vec3<f32>;
+        if (cand < 3u) {
+            let inset = select(select(0.85, 0.94, cand == 1u), 1.0, cand == 0u);
+            e0 = enc_at(mean, axis, select(lo * inset, lo, cand == 0u));
+            e1 = enc_at(mean, axis, select(hi * inset, hi, cand == 0u));
+        } else {
+            e0 = enc_corner(low, high, cand - 3u, false);
+            e1 = enc_corner(low, high, cand - 3u, true);
+        }
+        let qa = enc_quantize(e0);
+        let qb = enc_quantize(e1);
+        let error = enc_indices(qa, qb);
+        if (enc_less(error, best)) {
+            a = qa;
+            b = qb;
+            indices = enc_fit;
+            best = error;
+        }
+    }
+    // Least squares: the endpoints that best fit the chosen indices, then indices again.
+    for (var refit = 0; refit < 2; refit = refit + 1) {
+        var aa = 0.0;
+        var ab = 0.0;
+        var bb = 0.0;
+        var ax = vec3<f32>(0.0);
+        var bx = vec3<f32>(0.0);
+        for (var i = 0; i < 16; i = i + 1) {
+            let w = f32(enc_w4(indices[i])) * 0.015625;
+            let u = 1.0 - w;
+            let v = w;
+            aa = aa + u * u;
+            ab = ab + u * v;
+            bb = bb + v * v;
+            ax = ax + u * enc_p[i];
+            bx = bx + v * enc_p[i];
+        }
+        let det = aa * bb - ab * ab;
+        if (abs(det) < 1e-6) {
+            break;
+        }
+        let e0 = (ax * bb - bx * ab) / det;
+        let e1 = (bx * aa - ax * ab) / det;
+        let qa = enc_quantize(e0);
+        let qb = enc_quantize(e1);
+        let error = enc_indices(qa, qb);
+        if (!enc_less(error, best)) {
+            break;
+        }
+        a = qa;
+        b = qb;
+        indices = enc_fit;
+        best = error;
+    }
+    // Endpoint nudges: a step or two either way on each channel while the error falls.
+    for (var nudge = 0; nudge < 4; nudge = nudge + 1) {
+        var improved = false;
+        for (var side = 0u; side < 2u; side = side + 1u) {
+            for (var c = 0u; c < 3u; c = c + 1u) {
+                for (var di = 0; di < 4; di = di + 1) {
+                    let delta = select(di - 2, di - 1, di >= 2);
+                    var ta = a;
+                    var tb = b;
+                    let old = select(tb[c], ta[c], side == 0u);
+                    let moved = i32(old) + delta;
+                    if (moved < 0 || moved > 1023) {
+                        continue;
+                    }
+                    if (side == 0u) {
+                        ta[c] = u32(moved);
+                    } else {
+                        tb[c] = u32(moved);
+                    }
+                    let error = enc_indices(ta, tb);
+                    if (enc_less(error, best)) {
+                        a = ta;
+                        b = tb;
+                        indices = enc_fit;
+                        best = error;
+                        improved = true;
+                    }
+                }
+            }
+        }
+        if (!improved) {
+            break;
+        }
+    }
+    // The first texel's index has no top bit: swap the endpoints if it would need one.
+    if (indices[0] >= 8u) {
+        let t = a;
+        a = b;
+        b = t;
+        for (var i = 0; i < 16; i = i + 1) {
+            indices[i] = 15u - indices[i];
+        }
+    }
+    // Mode 00011, the endpoints' 10-bit channels, then the indices from bit 65.
+    var words = vec4<u32>(0u);
+    words.x = 3u | (a.x << 5u) | (a.y << 15u) | (a.z << 25u);
+    words.y = (a.z >> 7u) | (b.x << 3u) | (b.y << 13u) | (b.z << 23u);
+    words.z = (b.z >> 9u) | (indices[0] << 1u);
+    var bit = 68u;
+    for (var i = 1; i < 16; i = i + 1) {
+        let v = indices[i];
+        let word = bit / 32u;
+        let off = bit % 32u;
+        words[word] = words[word] | (v << off);
+        if (off > 28u) {
+            words[word + 1u] = words[word + 1u] | (v >> (32u - off));
+        }
+        bit = bit + 4u;
+    }
+    let index = enc.info.z + (u32(layer) * enc.info.w + gid.y) * enc.info.y + gid.x;
+    enc_out[index] = words;
+}
+"#;
+
 /// The lightmap pass (LGT-21), after `euc_renderer`'s `VIEW_WGSL` and `SCENE_WGSL`: each
 /// receiver drawn from the static vertex buffer (position and the second UV set), tested
 /// against the G-buffer's depth, keeping only fragments of the instance the G-buffer holds. It
