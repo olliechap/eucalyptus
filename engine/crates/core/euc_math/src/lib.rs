@@ -355,15 +355,19 @@ impl Quat {
         w: 1.0,
     };
 
+    /// The rotation of `radians` about `axis` (normalised here; a zero axis gives `w` alone).
+    /// Its sine and cosine go through [`det::sin`] and [`det::cos`], so simulation code may call
+    /// it: in strict mode it gives the same bits on every platform, and outside strict mode the
+    /// platform's own `sin` and `cos`, the bits it always gave (MATH-14).
     pub fn from_axis_angle(axis: Vec3, radians: f32) -> Self {
         let axis = axis.normalize_or_zero();
         let half = radians * 0.5;
-        let s = half.sin();
+        let s = det::sin(half);
         Self {
             x: axis.x * s,
             y: axis.y * s,
             z: axis.z * s,
-            w: half.cos(),
+            w: det::cos(half),
         }
     }
 

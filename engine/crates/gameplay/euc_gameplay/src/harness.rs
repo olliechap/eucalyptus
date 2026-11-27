@@ -5,7 +5,7 @@
 //! (physics and gameplay plugins) and feeds a [`Script`] of intents to a pawn, one per tick.
 
 use euc_ecs::{Entity, ExecutorMode, World, WorldDesc};
-use euc_math::{DVec3, Vec2, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, Vec2, Vec3, WorldPos};
 use euc_physics::{Collider, PhysicsPlugin, PhysicsWorldDesc, ShapeRef, SimJobs, WorldTransform};
 
 use crate::{
@@ -108,7 +108,7 @@ impl GreyboxBuilder {
                 } => (
                     WorldTransform {
                         position: *center,
-                        rotation: crate::movement::rotation_about(Vec3::UP, *yaw),
+                        rotation: Quat::from_axis_angle(Vec3::UP, *yaw),
                     },
                     Collider {
                         user_tag: *tag,

@@ -2579,6 +2579,71 @@ fn color_images_setting_reads() {
     }
 }
 
+#[test]
+fn bc7_quality_setting_reads() {
+    use euc_reflect::settings::Values;
+    assert_eq!(
+        PipelineSettings::default().bc7_quality,
+        crate::Bc7Quality::Balanced
+    );
+    for (text, expected) in [
+        ("fast", crate::Bc7Quality::Fast),
+        ("balanced", crate::Bc7Quality::Balanced),
+        ("thorough", crate::Bc7Quality::Thorough),
+        ("best", crate::Bc7Quality::Balanced),
+    ] {
+        let values = Values::from_ron(&format!(r#"{{"cook.bc7_quality": "{text}"}}"#)).unwrap();
+        assert_eq!(PipelineSettings::from_values(&values).bc7_quality, expected);
+    }
+}
+
+/// APIPE-14: `cook.bc7_quality` moves the keys of textures and scenes in a block-compressed
+/// cook only, and the default leaves every key as the processor version makes it.
+#[cfg(mesh)]
+#[test]
+fn bc7_quality_changes_texture_keys_only() {
+    let project = Project::new("bc7-quality-keys");
+    fill(&project);
+    let cook = |quality, target: &CookTarget| {
+        let settings = PipelineSettings {
+            local_parallelism: 2,
+            hot_reload_debounce_ms: 0,
+            ddc_local_max_gb: 1,
+            bc7_quality: quality,
+            ..PipelineSettings::default()
+        };
+        Cooker::with_settings(&project.0, &project.content(), settings)
+            .unwrap()
+            .cook(&mut project.db(), target, CookMode::Development, None)
+            .unwrap()
+    };
+    let client = CookTarget::pc_client();
+    assert!(cook(crate::Bc7Quality::Balanced, &client).ddc.misses > 0);
+    // A project with no config reads as balanced: the same keys.
+    let default = project
+        .cooker()
+        .cook(&mut project.db(), &client, CookMode::Development, None)
+        .unwrap();
+    assert_eq!(default.ddc.misses, 0);
+    // Fast moves the two textures and the two scenes; the sound and the data file keep theirs.
+    let fast = cook(crate::Bc7Quality::Fast, &client);
+    assert_eq!(fast.ddc.misses, 4);
+    assert_eq!(cook(crate::Bc7Quality::Balanced, &client).ddc.misses, 0);
+    // The editor target does not block-compress, so its keys ignore the setting.
+    assert!(
+        cook(crate::Bc7Quality::Balanced, &CookTarget::editor())
+            .ddc
+            .misses
+            > 0
+    );
+    assert_eq!(
+        cook(crate::Bc7Quality::Thorough, &CookTarget::editor())
+            .ddc
+            .misses,
+        0
+    );
+}
+
 /// A two-frame Aseprite sheet at `chars/hero.sheet.json` and its PNG.
 fn write_sheet(project: &Project, grey_scale: u32) {
     use crate::sprite_sheet::tests::{aseprite, frame};
@@ -2857,7 +2922,7 @@ fn a_png_key_is_pinned_and_sheets_key_on_their_own_input() {
     let sheet = cooker.source_key_hex(&db, &target, "chars/hero.sheet.json");
     assert_eq!(
         png,
-        "50f4fac8521fc0e7d5893a8fc6aaad12efd05305270a0d3fd63b644e8aec46ff"
+        "951b459bd2925ed6c470a80f6e87b2bf347bf262a0d3309da018a46416208dd3"
     );
     assert_ne!(
         sheet,
@@ -3165,12 +3230,12 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
     assert_eq!(
         keys,
         [
-            "32123f536d01445c8d5d333bca5123293b8521dde9ee54eb0795e40d1edfa6e7",
-            "15c131a6e9a9a67186c6d88f8c5442eacd05375446aad82343f32a8166631612",
+            "81b72cba6e341bd78ac95ab49c05ebb5a3224db36025074252a4c15e3cedf9a4",
+            "6fccb01aaae7e788c0e55f5588b246879bdae03ab3e6be3e62a2191d8aa87a6c",
             // The sound's key moved once with the codec fingerprint's PCM16 scale (APIPE-34).
             // All three moved with TEXTURE_PROCESSOR_VERSION 4 (LGT-33): every source keys on
-            // every processor's version.
-            "f2d2b040039ca91e9b7305fa9f3def8181fc874fb1c900af7242bc6b3623c585",
+            // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7).
+            "c70fc9a0541ca57a20f45ea52d4e7873e728fe4d1f30f6e9cb86663e742dc1e7",
         ]
     );
     let exact = cooker_with(&project, crate::ColorImages::Exact);

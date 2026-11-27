@@ -86,6 +86,8 @@ impl Watchdog {
         watchdog.thread = std::thread::Builder::new()
             .name("euc-watchdog".into())
             .spawn(move || {
+                // PLAT-20: an overflow on this thread is reported too.
+                let _ = crate::guard_current_thread();
                 while !inner.stop.load(Ordering::Relaxed) {
                     std::thread::sleep(period);
                     inner.poll();

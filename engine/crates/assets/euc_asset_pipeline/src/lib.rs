@@ -15,6 +15,7 @@
 mod agent_surface;
 pub mod anim;
 pub mod audio_cook;
+mod bc7;
 #[cfg(mesh)]
 pub mod collider_cook;
 pub mod content;
@@ -49,6 +50,7 @@ mod texture;
 #[cfg(feature = "tools")]
 pub use agent_surface::{AssetSurface, MeshPreview, PreviewFrame};
 pub use anim::{compress_clip, AnimSettings, CompressedClip, ANIM_PROCESSOR_VERSION};
+pub use bc7::{bc7_encode_block_with, Bc7Quality};
 pub use content::{Content, ContentSource, SoundMedia};
 pub use cook::{
     check_texture_usage, cook_memory_estimate, decode_audio, decode_material, decode_skeleton,
@@ -114,8 +116,8 @@ pub use sprite_sheet::{
 };
 pub use texture::{
     bc4_decode_block, bc4_encode_block, bc6h_decode_block, bc6h_encode_block,
-    bc6h_encode_block_mode11, bc7_decode_block, bc7_encode_block, cook_texture, psnr, Compression,
-    CookedTexture, TextureFormat, TEXTURE_PROCESSOR_VERSION,
+    bc6h_encode_block_mode11, bc7_decode_block, bc7_encode_block, cook_texture, cook_texture_with,
+    psnr, Compression, CookedTexture, TextureCookOptions, TextureFormat, TEXTURE_PROCESSOR_VERSION,
 };
 
 use std::path::{Path, PathBuf};

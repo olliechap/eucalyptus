@@ -4,7 +4,7 @@ use std::path::Path;
 
 use euc_reflect::settings::{SettingValue, Values};
 
-use crate::AssetError;
+use crate::{AssetError, Bc7Quality};
 
 /// `cook.execution`: where cook steps run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,6 +86,8 @@ pub struct PipelineSettings {
     pub ddc_local_max_gb: u64,
     /// `cook.color_images`.
     pub color_images: ColorImages,
+    /// `cook.bc7_quality`: how hard the BC7 encoder searches (APIPE-14).
+    pub bc7_quality: Bc7Quality,
     /// `ddc.shared_url`: the team's shared cache, a folder every machine can reach (a path or
     /// `file:///path`). Empty uses the local cache only.
     pub ddc_shared_url: String,
@@ -104,6 +106,7 @@ impl Default for PipelineSettings {
             hot_reload_debounce_ms: 100,
             ddc_local_max_gb: 200,
             color_images: ColorImages::Filtered,
+            bc7_quality: Bc7Quality::Balanced,
             ddc_shared_url: String::new(),
             ddc_shared_write: false,
         }
@@ -149,6 +152,12 @@ impl PipelineSettings {
             _ => None,
         }) {
             out.color_images = color_images;
+        }
+        if let Some(quality) = values.get("cook.bc7_quality").and_then(|v| match v {
+            SettingValue::Text(text) => Bc7Quality::parse(text),
+            _ => None,
+        }) {
+            out.bc7_quality = quality;
         }
         if let Some(SettingValue::Text(url)) = values.get("ddc.shared_url") {
             out.ddc_shared_url = url.trim().to_string();

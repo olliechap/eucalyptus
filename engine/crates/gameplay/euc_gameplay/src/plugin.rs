@@ -1,7 +1,7 @@
 //! ECS systems and the plugin that installs them.
 //!
 //! Order each tick: `gameplay.root_motion` → `gameplay.warped_moves` → `gameplay.controllers`
-//! → `gameplay.movement` → `gameplay.warped_starts` → physics sync, step and sync-out → `gameplay.checkpoints` → `gameplay.respawn` →
+//! → `gameplay.riders` → `gameplay.movement` → `gameplay.warped_starts` → physics sync, step and sync-out → `gameplay.checkpoints` → `gameplay.respawn` →
 //! `gameplay.loudness` → `gameplay.camera_shake` → `gameplay.camera` → `gameplay.view` → `gameplay.saves` → `gameplay.anim_params` → `anim.evaluate` (when the
 //! animation plugin is installed).
 
@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use euc_ecs::{Entity, SystemDesc, World};
 use euc_kernel::JobSystem;
-use euc_math::{Vec3, WorldPos};
+use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{
     BodyHandle, CollisionEvent, PhysicsWorld, QueryFilter, SceneQuery, SimJobs, WorldTransform,
     PHYSICS_ACCESS, POSE_COLLIDERS, TRANSFORM_ACCESS,
@@ -75,6 +75,8 @@ impl GameplayPlugin {
         world.register_reflected::<RootMotion>("euc_gameplay::RootMotion");
         world.register_reflected::<crate::TraversalMontages>("euc_gameplay::TraversalMontages");
         world.register_reflected::<crate::WarpedMove>("euc_gameplay::WarpedMove");
+        world.register_reflected::<crate::Mountable>("euc_gameplay::Mountable");
+        world.register_reflected::<crate::Riding>("euc_gameplay::Riding");
         world.register_reflected::<Checkpoint>("euc_gameplay::Checkpoint");
         world.register_reflected::<RespawnPoint>("euc_gameplay::RespawnPoint");
         world.register_reflected::<CameraRig>("euc_gameplay::CameraRig");
@@ -112,6 +114,13 @@ impl GameplayPlugin {
             POSE_COLLIDERS,
             hook(crate::WARPED_STARTS),
             crate::warped::warped_starts,
+        );
+        // Riders (ANIM-25): input to the mount after the controllers, before the step.
+        world.add_system_between(
+            CONTROLLERS,
+            MOVEMENT,
+            hook(crate::RIDERS),
+            crate::riding::riders,
         );
         world.add_system_before(RESPAWN, desc(CHECKPOINTS), checkpoints);
         world.add_system_before(CAMERA, desc(RESPAWN), respawn);
@@ -297,7 +306,7 @@ fn movement(world: &mut World) {
         if yaw != 0.0 && d.movement.mode != MovementMode::Mantling {
             d.movement.facing_yaw = crate::movement::wrap_angle(d.movement.facing_yaw + yaw);
         }
-        let rotation = crate::movement::rotation_about(Vec3::UP, d.movement.facing_yaw);
+        let rotation = Quat::from_axis_angle(Vec3::UP, d.movement.facing_yaw);
         if d.crouch_changed {
             let _ = world.insert(d.entity, pawn_capsule(&d.params, d.movement.crouched));
         }
@@ -389,7 +398,7 @@ fn respawn(world: &mut World) {
             pawn,
             WorldTransform {
                 position: point.position,
-                rotation: crate::movement::rotation_about(Vec3::UP, point.yaw),
+                rotation: Quat::from_axis_angle(Vec3::UP, point.yaw),
             },
         );
         // A respawn is a cut, not a move: nothing draws the pawn or its camera on the way

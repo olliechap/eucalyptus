@@ -65,6 +65,7 @@ mod params;
 mod player;
 mod plugin;
 mod present;
+mod riding;
 mod save;
 /// The [`CellStore`] over world partition (GAME-45): a streamed world's cell deltas in saves.
 #[cfg(feature = "world")]
@@ -137,13 +138,17 @@ pub use present::{
     camera_follow_pose, present_cameras, record_presentation, reticle, CameraPresentation,
     PresentationRecorder, PreviousAimPose, RECORD_PRESENTATION_ORDER,
 };
+pub use riding::{
+    dismount_point, request_dismount, start_mount, DismountRefusal, Dismounted, MountRefusal,
+    MountSeat, Mountable, Mounted, RidePhase, Riding, SeatLean, RIDERS,
+};
 pub use save::{
     apply_tombstones, capture_save, capture_save_with, destroy, engine_migrations, persist,
     persist_unidentified, restore_save, restore_save_with, CellDelta, CellStore, DirSaveStorage,
-    GlobalSave, MemorySaveStorage, Migration, PawnSave, Persistent, Restored, SaveCodec, SaveError,
-    SaveGame, SaveHeader, SaveKind, SaveOutcome, SaveParticipant, SaveStorage, SaveTicket,
-    SavedCells, Saves, SubsystemBlob, Tombstones, MIGRATE_ADD_TOMBSTONES, MIGRATE_CELL_TOMBSTONES,
-    MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_FORMAT, SAVE_MINTER_ID, SAVE_SCHEMA,
+    GlobalSave, MemorySaveStorage, Migration, PawnSave, Persistent, Restored, RideSave, SaveCodec,
+    SaveError, SaveGame, SaveHeader, SaveKind, SaveOutcome, SaveParticipant, SaveStorage,
+    SaveTicket, SavedCells, Saves, SubsystemBlob, Tombstones, MIGRATE_ADD_TOMBSTONES,
+    MIGRATE_CELL_TOMBSTONES, MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_FORMAT, SAVE_MINTER_ID, SAVE_SCHEMA,
 };
 pub use scenario::{
     run_scenario, validate_gameplay_assets, AssetFinding, Expect, Lane, Scenario, ScenarioReport,

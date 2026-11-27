@@ -107,6 +107,8 @@ euc_geometry_format = { workspace = true, optional = true }
 [dev-dependencies]
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
+# The `bench_bc7_4k` bench records its samples through the perf harness (APIPE-14).
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
