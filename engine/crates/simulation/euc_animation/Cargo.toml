@@ -31,7 +31,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 euc_verify_harness = { workspace = true }
-# tests/socket_alloc.rs counts allocations.
+# tests/socket_alloc.rs and tests/morph_alloc.rs (ANIM-06) count allocations.
 euc_memory = { workspace = true }
 
 [[test]]
