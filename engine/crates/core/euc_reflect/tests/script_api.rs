@@ -1,8 +1,8 @@
 //! `#[script_api]` and function reflection (REFL-07), over generic fixtures.
 
 use euc_reflect::{
-    fn_info, script_api, Attr, Deprecation, FnId, FnRegisterError, LocKey, NameError, Pass,
-    Receiver, Reflect, ScriptMethods, Stability, TypeRegistry,
+    fn_info, script_api, Attr, Deprecation, FnId, FnRegisterError, NameError, Pass, Receiver,
+    Reflect, ScriptMethods, Stability, TypeRegistry,
 };
 
 #[derive(Reflect, Clone, Debug, PartialEq)]
@@ -348,15 +348,15 @@ fn deprecation_and_docs_are_read() {
 
 #[test]
 fn ids_are_fnv1a_of_the_path_and_pinned_by_goldens() {
-    // The hash contract is `LocKey`'s: these values never change.
-    assert_eq!(
-        FnId::of_path("fixture::text::shout"),
-        FnId(LocKey::from_id("fixture::text::shout").0)
-    );
+    // FNV-1a 64 with `LocKey`'s constants: these values never change.
     assert_eq!(fn_info!(math::shout).id(), FnId(0x0162_c6df_a846_4fa2));
     assert_eq!(
+        FnId::of_path("fixture::text::shout"),
+        FnId(0x0162_c6df_a846_4fa2)
+    );
+    assert_eq!(
         Counter::SCRIPT_METHODS[0].id(),
-        FnId(LocKey::from_id("fixture::Counter::zero").0)
+        FnId::of_path("fixture::Counter::zero")
     );
     let registry = fixture_registry();
     for function in registry.functions() {

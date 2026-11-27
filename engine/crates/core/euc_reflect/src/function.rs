@@ -66,7 +66,8 @@ pub struct Deprecation {
     pub note: Option<&'static str>,
 }
 
-/// A function's stable id: FNV-1a 64 of its [`FnInfo::path`], with [`LocKey`]'s constants, so
+/// A function's stable id: FNV-1a 64 of its [`FnInfo::path`]'s UTF-8 bytes, with [`LocKey`]'s
+/// constants (offset basis and prime; no seed), so
 /// it depends on neither compile, link nor hasher order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FnId(pub u64);
@@ -74,7 +75,15 @@ pub struct FnId(pub u64);
 impl FnId {
     /// The id of a function whose path is `path`.
     pub const fn of_path(path: &str) -> FnId {
-        FnId(LocKey::from_id(path).0)
+        let bytes = path.as_bytes();
+        let mut hash = LocKey::OFFSET_BASIS;
+        let mut i = 0;
+        while i < bytes.len() {
+            hash ^= bytes[i] as u64;
+            hash = hash.wrapping_mul(LocKey::PRIME);
+            i += 1;
+        }
+        FnId(hash)
     }
 }
 
@@ -371,7 +380,11 @@ mod tests {
     #[test]
     fn the_id_is_fnv1a_64_of_the_path() {
         assert_eq!(FnId::of_path("").0, LocKey::OFFSET_BASIS);
-        assert_eq!(FnId::of_path("a::b"), FnId(LocKey::from_id("a::b").0));
+        // FNV-1a 64 of "a", one step: (basis ^ 0x61) * prime.
+        assert_eq!(
+            FnId::of_path("a").0,
+            (LocKey::OFFSET_BASIS ^ 0x61).wrapping_mul(LocKey::PRIME)
+        );
         assert_eq!(FnId(0x0123_4567_89ab_cdef).to_string(), "0123456789abcdef");
     }
 
