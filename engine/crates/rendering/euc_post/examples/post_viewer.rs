@@ -355,7 +355,7 @@ impl Viewer {
                 (gpu.instance, gpu.device)
             }
             None => {
-                let instance =
+                let mut instance =
                     Instance::new(&RhiInstanceDesc::default()).map_err(|e| e.to_string())?;
                 let surface = instance
                     .create_surface(window.clone())
