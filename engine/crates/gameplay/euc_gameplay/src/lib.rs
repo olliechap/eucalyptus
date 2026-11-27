@@ -130,7 +130,7 @@ pub use player::{
 };
 pub use plugin::{
     GameplayPlugin, CAMERA, CAMERA_SHAKE, CHECKPOINTS, CONTROLLERS, GAMEPLAY_ACCESS, LOUDNESS,
-    MOVEMENT, RESPAWN, SAVES,
+    MOVEMENT, RESPAWN, SAVES, VIEW,
 };
 pub use present::{
     camera_follow_pose, present_cameras, record_presentation, reticle, CameraPresentation,

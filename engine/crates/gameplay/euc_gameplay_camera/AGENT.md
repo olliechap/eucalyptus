@@ -13,3 +13,6 @@ Implementation status, item 25). Build spec: `docs/game-engine/build/gameplay/ga
 - Settings stay in `gameplay-framework.settings.ron`.
 - Tests: `cargo test -p euc_gameplay_camera` (goldens per mode in `tests/rig.rs`) and the camera
   tests in `euc_gameplay/tests/framework.rs`.
+- The active view (GAME-23) is `src/view.rs`: the choice on the tick is deterministic (candidates
+  and `dt` only); the blend is evaluated at the drawn time. Cuts are counts, after REND-28.
+  Tests: `tests/view.rs` here and `euc_gameplay/tests/view.rs`.
