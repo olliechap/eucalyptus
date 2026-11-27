@@ -1186,9 +1186,9 @@ P4 world.
 
 **Goal.** `cargo run -p xtask -- web --smoke <shot.png>` opens the built folder in headless
 Chromium, waits for the game's first frames, presses a key, saves a screenshot and fails on any
-console error, page error or panic message. `xtask ci` runs it on the engine's own 2D web fixture
-when a Chromium is installed and skips it, saying so on the last line, when none is (as
-cargo-deny is skipped). The first run of the starter in headless Chromium (2026-11-27, WebGL2 on
+console error, page error or panic message. `xtask ci` runs it on the engine's own 2D web fixture.
+As with cargo-deny, a missing Chromium, `wasm-bindgen-cli` or wasm32 target fails the step unless
+`--allow-missing chromium` is given, and then the last line names the skip. The first run of the starter in headless Chromium (2026-11-27, WebGL2 on
 SwiftShader) is the baseline: it drew and walked, and logged only the autoplay warning AUD-19
 removes.
 
@@ -1211,7 +1211,8 @@ text.
 **Done when.** `cargo run -p xtask -- web --smoke` passes in a cloud container; `xtask ci` runs it
 or prints the skip.
 
-**Review.** The step never downloads a browser; a skipped smoke is visible in the CI summary.
+**Review.** The step never downloads a browser; a skip happens only with `--allow-missing
+chromium` and is named on the last line.
 
 ### VER-32 The 3D slice in headless Chromium on WebGPU
 
@@ -1220,8 +1221,11 @@ or prints the skip.
 | P4w | M | RHI-35, IO-17, VER-31 | todo |
 
 **Scope.** The browser smoke runs a 3D fixture scene (lit meshes, a skinned character, post) on
-WebGPU in headless Chromium (SwiftShader's Vulkan, or lavapipe), compares a screenshot with its
-golden and reports frame time; nightly, not pre-merge.
+WebGPU in headless Chromium, compares a screenshot with its golden and reports frame time;
+nightly, not pre-merge. Headless Chromium gives no WebGPU adapter by default: it runs with
+`--enable-unsafe-webgpu` and SwiftShader's fallback adapter (`--use-webgpu-adapter=swiftshader`
+or its current equivalent), whose limits are tighter than a desktop GPU's, so its goldens are
+kept apart from the native lavapipe goldens.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
 
@@ -1229,7 +1233,7 @@ golden and reports frame time; nightly, not pre-merge.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | VER-32, KERN-32, MEM-18 | todo |
+| P4w | M | VER-32, KERN-32, MEM-18, PLAT-26, AUD-20, APIPE-38, PKG-24 | todo |
 
 **Scope.** A person's check on real hardware: the P3a phase game's web build in desktop Chrome on
 the reference machine, with frame times, memory and load time recorded against the targets in
@@ -1244,7 +1248,7 @@ the reference machine, with frame times, memory and load time recorded against t
 | P4w | M | TRAN-35, ONLN-26, VER-32 | todo |
 
 **Scope.** The net smoke runs a dedicated server, the gateway, two native clients and one headless
-Chromium client on the gameplay-net scene, checks they see the same state, and reports the
+Chromium client on `euc_gameplay_net`'s harness scene, checks they see the same state, and reports the
 browser client's round-trip and loss against the native ones.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak).

@@ -892,6 +892,36 @@ game in its own repository); `euc_client/src/run.rs` and `web.rs` (what the page
 **Review.** No network fetches from xtask; the server binds loopback only; the template has no
 inline secrets or third-party URLs.
 
+### BUILD-31 Browser builds link no TLS and pass the async-runtime check
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | BUILD-30 | todo |
+
+**Goal.** Two rulings assume the engine ships no web build: `deny.toml`'s `webpki-root-certs`
+exception ("reached only through rustls-platform-verifier on wasm32, a target the engine does not
+ship") and `check-server`'s exemption of wasm-only edges (BUILD-18 says the exemption narrows if
+the engine ever ships a web build). P4w ships one, so: a browser build links no rustls, because
+the page does TLS for `fetch` and WebTransport (as `online-services.md` already says for
+`euc_online`); `xtask web` refuses, for wasm32, the client features that link TLS (`https`) and
+says why; `xtask ci` checks a wasm32 build's `cargo tree` has no `rustls`, `ring` or
+`webpki-root-certs`; and the async-runtime check runs with `--filter-platform
+wasm32-unknown-unknown` on the browser client. Today a wasm32 client with the default `https`
+feature links `euc_tls`, `rustls-platform-verifier` and `webpki-root-certs`.
+
+**Tests.** The wasm32 tree check fails on a fixture that turns `https` on and passes on the 2D
+client; `check-server` on wasm32 refuses a fixture that links tokio there.
+
+**Done when.** `cargo test -p xtask`; `cargo run -p xtask -- ci` runs both checks.
+
+Still open:
+- Person check: record whether `wasm-bindgen-futures` counts as an async runtime for the rule
+  that no client links one (the reviewer's view: it does not, since it only drives the page's own
+  microtask queue), and re-read the `webpki-root-certs` exception now that a web build ships.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md); [web-play.md](../../web-play.md)
+("Decisions it touches").
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.

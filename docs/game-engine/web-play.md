@@ -49,7 +49,8 @@ wgpu speaks both WebGL2 and WebGPU in a browser. They differ in what the engine 
   today. The 3D renderer (GPU scene, culling, meshlets, clustered lighting, VFX, post) is built
   on compute and storage buffers and cannot run on it without a second renderer.
 - **WebGPU** has compute and storage buffers and is in Chrome on Windows, macOS and ChromeOS
-  since 113 (2023), and on Android and Linux since. It lacks some native extras the engine uses
+  since 113 (2023) and on Android since 121 (2024); on Linux it depends on the GPU and driver
+  and is partly behind a flag. It lacks some native extras the engine uses
   when present (push constants, multi-draw-indirect-count, binding arrays), which `Caps` already
   treats as optional; RHI-35 audits the 3D features for paths without them. Its adapter and
   device arrive asynchronously, and its error scopes and readbacks finish only when the browser's
@@ -89,16 +90,24 @@ keeping one cooked sound format for every platform.
 size-optimised, hashed and precompressed (PKG-24). The folder works on any static host
 (itch.io, GitHub Pages, a CDN): no server code for single-player.
 
-### Online
+### Online (proposal)
+
+This step answers two Open questions, against the current lean of one of them, so it is a
+proposal for a person to accept and TRAN-34 is `blocked: decision` until then: `transport.md`'s
+"do we need browser clients (WebTransport)… Current lean: no for runtime", and
+`online-services.md`'s "region ping from a web build", which follows the transport's web path.
+Steps 1 and 2 do not wait on it.
 
 Browsers cannot send raw UDP. **WebTransport** gives unreliable datagrams over QUIC in Chrome,
 which maps onto the transport's packets with the transport's own channels, reliability and
-encryption unchanged (TRAN-34). The dedicated server stays as it is: a separate gateway
-`service` process terminates WebTransport and relays each browser session's datagrams to the
-server over loopback UDP (TRAN-35). That keeps async runtimes out of the server, as the project's
-rule requires. Online services already speak gRPC-Web, which needs a `fetch` driver on the page
-(ONLN-26). WebSocket (TCP) and WebRTC were considered: WebSocket's head-of-line blocking hurts an
-action game, and WebRTC's data channels bring a much larger signalling stack for the same result.
+encryption unchanged (TRAN-34), with its MTU capped at the session's datagram size. The dedicated
+server stays as it is: a separate gateway `service` process terminates WebTransport and relays
+each browser session's datagrams to the server over loopback UDP, carrying the player's real
+address so the server's per-address defences still work (TRAN-35). That keeps async runtimes out
+of the server, as the project's rule requires. Online services already speak gRPC-Web, which
+needs a `fetch` driver on the page (ONLN-26). WebSocket (TCP) and WebRTC were considered:
+WebSocket's head-of-line blocking hurts an action game, and WebRTC's data channels bring a much
+larger signalling stack for the same result.
 
 ### Checking it
 
@@ -108,16 +117,33 @@ screenshot and fails on any console error (VER-31), in `xtask ci` when a Chromiu
 The 3D smoke runs nightly (VER-32). Desktop Chrome on real hardware is a person's check
 (VER-33).
 
+## Decisions it touches
+
+A person re-reads these; the plan does not edit them.
+
+- **Graphics** (above): decided by Ollie on 2026-11-27.
+- **`deny.toml`'s `webpki-root-certs` exception** (`reviews/p3b-crates-tran04-decision.md`) rests
+  on the engine shipping no web build. BUILD-31 keeps TLS out of browser builds so it stays true
+  in effect.
+- **`check-server`'s wasm32 exemption** (BUILD-18) narrows when a web build ships; BUILD-31 runs
+  the async-runtime check on wasm32 and asks a person whether `wasm-bindgen-futures` counts.
+- **`transport.md`'s Open question on browser clients** and **`online-services.md`'s on region
+  ping from a web build**: the online step is the proposal that answers them (TRAN-34 waits).
+- **Threads**: KERN-33 waits for a decision after VER-33.
+- **New crates** for the gateway (`quinn`, `h3`, a WebTransport extension): decided when added.
+
 ## Order of work
 
-1. **2D in Chrome** (first batch): BUILD-30, VER-31, IO-16, AUD-19, KERN-32, PLAT-26,
+1. **2D in Chrome** (first batch): BUILD-30, VER-31, BUILD-31, IO-16, AUD-19, KERN-32, PLAT-26,
    then APIPE-37, PKG-24, PLAT-25, PLAT-27 and MCP-34, which makes every new 2D game playable in
-   a browser from its first commit.
-2. **3D in Chrome**: RHI-33, RHI-34, RHI-35, MEM-18, IO-17, APIPE-38, AUD-20, VER-32, then the
-   person's frame-budget run (VER-33) and the threads decision (KERN-33).
-3. **Online**: TRAN-34, TRAN-35, ONLN-26, VER-34.
+   a browser from its first commit. All of it rests on PLAT-24, which is in review with its
+   person check open, so it starts with `plan --ready --allow-review` until that check is done.
+2. **3D in Chrome**: RHI-33, RHI-34, the RHI-35 audit and the per-feature fixes it files,
+   MEM-18, AUD-20, APIPE-38, IO-17, VER-32, then the person's frame-budget run (VER-33) and the
+   threads decision (KERN-33).
+3. **Online**, once the proposal above is accepted: TRAN-34, TRAN-35, ONLN-26, VER-34.
 
-Estimate: about 17 agent-days for step 1, 29 for step 2 (with threads) and 12 for step 3, before review.
+Estimate: about 18 agent-days for step 1, 27 for step 2 (with threads, before the fixes the RHI-35 audit files) and 12 for step 3, before review.
 
 ## Targets
 

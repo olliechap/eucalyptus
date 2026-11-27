@@ -1293,7 +1293,7 @@ cfg-gated unit test of the clamp function on native).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | KERN-32 | blocked: decision (nightly toolchain and cross-origin isolation for wasm threads) |
+| P4w | L | KERN-32, VER-33 | blocked: decision (nightly toolchain and cross-origin isolation for wasm threads) |
 
 **Scope.** Job workers as Web Workers sharing the module's memory (`SharedArrayBuffer`), so 3D
 games get more than one core. Rust builds wasm32 with atomics only on nightly with `-Zbuild-std`,

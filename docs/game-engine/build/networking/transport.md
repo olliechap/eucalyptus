@@ -2146,12 +2146,20 @@ and closes in time with 0, at the first round trip and at the end.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | PLAT-24 | todo |
+| P4w | L | PLAT-24 | blocked: decision (transport.md Open question on browser clients) |
 
 **Scope.** In a browser the transport's socket is a WebTransport session (`web-sys`): unreliable
 datagrams carry the same packets UDP does today, so channels, reliability, encryption and
 congestion stay the transport's own. Connection setup goes to a gateway (TRAN-35) by URL, with the
-certificate pinned by hash (`serverCertificateHashes`) for development servers.
+certificate pinned by hash (`serverCertificateHashes`) for development servers; Chrome accepts
+only ECDSA P-256 certificates valid for 14 days or less there, which shapes the `rcgen` use for
+development gateways. A WebTransport datagram is at most the session's `maxDatagramSize` (about
+1,200 bytes less QUIC overhead), so the transport caps its MTU there and path MTU discovery
+(TRAN-03) is off on the web. The packet AEAD on wasm32 needs `ring` built for
+`wasm32-unknown-unknown`, which needs clang with the wasm target: check that before the WP is
+sized, and add the line to `CONTRIBUTING.md` beside cmake. This answers the Open question in
+[transport.md](../../modules/networking/transport.md) ("do we need browser clients
+(WebTransport)…", current lean: no), against its lean, so it waits for a person's answer.
 
 **Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
 
@@ -2162,10 +2170,22 @@ certificate pinned by hash (`serverCertificateHashes`) for development servers.
 | P4w | L | TRAN-34 | todo |
 
 **Scope.** Browsers cannot send raw UDP, and no crate a dedicated server links may link an async
-runtime. A separate `service` process terminates WebTransport over HTTP/3 (QUIC through `quinn`
-and `h3`, MIT/Apache, licences checked against `deny.toml`) and relays each browser session's
-datagrams to the dedicated server over loopback UDP as if it were a native client, so the server
-does not change. TLS through `euc_tls`'s rustls with ring.
+runtime. A separate `service` process terminates WebTransport over HTTP/3 and relays each browser
+session's datagrams to the dedicated server over loopback UDP as if it were a native client, so
+the server's game code does not change.
+- **Crates.** QUIC through `quinn` and `h3`/`h3-quinn` (MIT/Apache), which need tokio, so the
+  gateway is a `service` crate with `deny.toml` wrappers for them as `euc_online_svc` has, and
+  none of them reaches a client or the dedicated server. quinn's features must pull `ring`, never
+  the banned `aws-lc-rs`. The rustls `ServerConfig` comes from `euc_tls`. WebTransport over `h3`
+  needs an extension crate that is still young: a person checks its maturity and licence before
+  this WP starts (AGENTS.md: new crates are decided when added).
+- **Addresses.** Relayed, every web player would reach the server from `127.0.0.1`, which defeats
+  the per-address defences: the handshake limiter (TRAN-14), the used-token cache's address
+  record (TRAN-13), the source-address checks before decryption (TRAN-17) and the
+  confirmed-sources fast path (TRAN-18). The gateway gives each session its own loopback source
+  port, confirmed per session, and carries the player's real address to the server in the relay
+  framing so those limits key on it; per-address flood shedding for browser traffic happens in
+  the gateway before relaying.
 
 **Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
 

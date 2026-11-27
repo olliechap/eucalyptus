@@ -1734,11 +1734,12 @@ leaves off in its browser build, and measure the `.wasm` size before and after.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | APIPE-37, IO-16 | todo |
+| P4w | M | APIPE-37, IO-16, AUD-20 | todo |
 
 **Scope.** A `web` cook target: textures in BC where the adapter has `texture-compression-bc`
-(desktop Chrome) with an uncompressed or ETC2 fallback chosen at load, package chunks sized for
-HTTP range reads (IO-17), and sounds in a format the browser build decodes (AUD-20).
+(desktop Chrome) with an uncompressed or ETC2 fallback chosen at load, and the package laid out
+in chunks sized for HTTP range reads, a layout IO-17's reader then follows. Sounds stay Opus, the
+one cooked format every platform shares; the browser decodes it through AUD-20.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets).
 

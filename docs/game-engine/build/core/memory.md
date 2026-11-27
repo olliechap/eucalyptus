@@ -961,8 +961,9 @@ unrelated file, and with git failing.
 |---|---|---|---|
 | P4w | S | PLAT-24 | todo |
 
-**Scope.** A `web` budget profile chosen automatically in a browser (today `auto` falls to
-`pc_min`): wasm32 addresses at most 4 GiB and a tab is killed well before that on many machines,
+**Scope.** A `web` budget profile, a new value of `mem.budget_profile` in
+`memory.settings.ron` with its own budget profile file, chosen by `auto` in a browser (today
+`auto` falls to `pc_min`): wasm32 addresses at most 4 GiB and a tab is killed well before that on many machines,
 so budgets for textures, meshes, audio and the heap fit about 2 GiB in all, with the overlay
 reporting the module's memory size.
 

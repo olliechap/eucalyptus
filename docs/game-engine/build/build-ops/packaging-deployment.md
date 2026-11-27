@@ -597,7 +597,8 @@ maker's two notes on #574; they are outside PKG-21's threat model, so not securi
 
 **Scope.** `euc_package` writes a game's web release: `wasm-opt -Oz` when installed, content-hashed
 file names for long caching, precompressed `.br` and `.gz` beside each file, a `_headers` example
-for hosts that read one, and a size report against `pkg.web_max_wasm_mb`. The folder works on any
+for hosts that read one, and a size report against `package.web_max_wasm_mb` (declared in
+`packaging-deployment.settings.ron`; it gains `live: true` when PKG-24 reads it). The folder works on any
 static host (itch.io, GitHub Pages, a CDN) with no server code. The starter's first release build
 was 8.7 MB of wasm before compression.
 

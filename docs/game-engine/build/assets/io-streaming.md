@@ -734,7 +734,7 @@ an error when every name is taken; it fails with a following open) and
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24 | todo |
+| P4w | M | PLAT-24, VER-31 | todo |
 
 **Goal.** A browser build loads its cooked content: the page fetches `content.mpak` (with a
 progress line) before the game starts, and the client mounts it from memory. Today the IO threads
@@ -767,12 +767,12 @@ its package.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | IO-16 | todo |
+| P4w | L | IO-16, APIPE-38 | todo |
 
 **Scope.** A 3D game's package is too big to fetch whole before play. An IO backend for the
 browser serves the scheduler's reads with HTTP range requests (`fetch` with `Range`), completing
-them on later frames, with the package's table fetched first; the IO overlay shows bytes in
-flight. A game starts once its first level's chunks are in.
+them on later frames, with the package's table fetched first, reading the chunk layout APIPE-38's web cook
+writes; the IO overlay shows bytes in flight. A game starts once its first level's chunks are in.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (backends).
 

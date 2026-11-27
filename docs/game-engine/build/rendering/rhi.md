@@ -1886,20 +1886,24 @@ makes the game; everything after creation stays synchronous. wgpu gets its `webg
 readbacks; on WebGPU those futures resolve only when the browser's task queue runs, so a blocking
 wait never returns. On the web, report creation errors from the device's uncaptured-error handler
 and finish readbacks (GPU timing, picking, screenshots) on a later frame through `map_async`.
+Frame pacing too: `SystemClock` sleeps the thread (RHI-07), and `std::thread::sleep` panics on
+wasm32. In a browser the page's animation frames pace the loop, so `kernel.pacing`'s sleep is
+off there and the pacer reads the page's clock.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (errors, readback).
 
-### RHI-35 The 3D renderer within WebGPU's features
+### RHI-35 Audit the 3D renderer against WebGPU's features and limits
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | RHI-33, RHI-34 | todo |
+| P4w | M | RHI-33, RHI-34 | todo |
 
 **Scope.** WebGPU has no immediates (push constants), multi-draw-indirect-count, binding arrays or
-polygon-mode line. The device asks for them only where they exist and `Caps` says so; audit every
-3D feature (geometry, materials, lighting, environment, post, VFX, characters) for a path that
-works without them, and for WebGPU's default limits (storage buffers per stage, bind groups,
-workgroup storage), and fix those that assume them.
+polygon-mode line. The device asks for them only where they exist and `Caps` says so. Run each 3D
+feature (geometry, materials, lighting, environment, post, VFX, characters) on a WebGPU device
+with those features off and WebGPU's default limits (storage buffers per stage, bind groups,
+workgroup storage), record what fails and why, and file one fix WP per failing feature in its own
+module's build spec at milestone P4w, sized there. VER-32 then depends on those fixes.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (caps), the 3D modules' specs.
 

@@ -525,7 +525,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | todo |
+| P4w | S | PLAT-24, VER-31 | todo |
 
 **Goal.** In a browser the mixer's output starts silently suspended and resumes on the player's
 first key press, click or touch, as Chrome's autoplay policy requires. The starter's first
@@ -547,9 +547,14 @@ after; VER-31's smoke has no autoplay warning.
 | P4w | L | AUD-19 | todo |
 
 **Scope.** libopus needs a C toolchain and libc that `wasm32-unknown-unknown` lacks. Decode the
-cooked Opus packets with the browser's WebCodecs `AudioDecoder` (Chrome has it) ahead of the
-mixer, into the same stream ring the native decoder fills, so a game keeps one sound format; a
-browser without WebCodecs plays the game silently and says so in the console.
+cooked Opus packets with the browser's WebCodecs `AudioDecoder` (Chrome has it), behind
+`euc_audio_codec`'s decode interface, since Opus is used only through that crate. The decoded
+samples go into the same stream ring the native decoder fills, so a game keeps one sound format.
+WebCodecs decodes asynchronously, so decoding runs at least the stream ring's length ahead of the
+mixer, and short sounds are decoded whole at load. An underrun plays silence for that stream and
+counts in the stream stats, as a slow native refill does. A browser without WebCodecs takes the
+path a build without Opus takes today (`NO_OPUS`): Opus sounds are refused, the rest plays, and
+the console says why.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (decoding); [web-play.md](../../web-play.md) ("Sound").
 

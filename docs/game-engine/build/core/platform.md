@@ -926,6 +926,8 @@ Still open:
 |---|---|---|---|
 | P4w | S | PLAT-24 | todo |
 
+Moved from P4 to P4w on 2026-11-27 ([web-play.md](../../web-play.md)).
+
 **Scope.** In a browser build, read pads through the page's Gamepad API
 (`navigator.getGamepads()`, polled each frame) into `RawInput` as the SDL backend does, with the
 standard mapping, connect and disconnect events and dual-motor rumble where the browser has it.
@@ -970,7 +972,7 @@ survives a full ring; `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24 | todo |
+| P4w | M | PLAT-24, VER-31 | todo |
 
 **Goal.** A browser game behaves like a window: the canvas's drawing size follows its CSS size
 times `devicePixelRatio` and the surface resizes with it; fullscreen and pointer lock (for mouse
@@ -991,7 +993,11 @@ arrow scrolling) are kept from the browser while the canvas has focus.
 
 **Scope.** Local storage holds about 5 MB a site and stores bytes as base64. Keep files in
 IndexedDB, written through on `write_atomic`, with an in-memory copy loaded before the game starts
-so reads stay synchronous; move what an earlier build left in local storage on first run.
+so reads stay synchronous; move what an earlier build left in local storage on first run. An IndexedDB transaction commits
+after `write_atomic` returns, so a browser cannot keep the native promise that a returned write
+survives a crash: state what a save promises there (it survives a reload once the transaction
+completes, which the page waits for on `pagehide` where it can), and test a reload straight
+after a save.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
 
