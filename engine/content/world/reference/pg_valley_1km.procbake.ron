@@ -1,0 +1,77 @@
+// The reference bake (PROC-11): `pg_valley` over 1 km square at 1 m, one sample past the far
+// edge so it covers 8 x 8 leaf cells of the default world grid, written into terrain's source
+// heights, five layers, roads and foliage. Its goldens are pg_valley_1km.golden.ron.
+(
+    version: 1,
+    name: "pg_valley_1km",
+    graph: "world/reference/pg_valley.procgraph.ron",
+    seed: 8099572615652074873,
+    resolution_m: 1.0,
+    region: (
+        x: -512,
+        z: -512,
+        w: 1025,
+        h: 1025,
+    ),
+    outputs: [
+        (
+            name: "height",
+            pin: (6, "height"),
+            drift_m: 8.0,
+            terrain: Some(Heights),
+        ),
+        (
+            name: "meadow",
+            pin: (12, "mask"),
+            drift_m: 8.0,
+            terrain: Some(Layer(1)),
+        ),
+        (
+            name: "forest",
+            pin: (13, "mask"),
+            drift_m: 8.0,
+            terrain: Some(Layer(2)),
+        ),
+        (
+            name: "alpine",
+            pin: (14, "mask"),
+            drift_m: 8.0,
+            terrain: Some(Layer(3)),
+        ),
+        (
+            name: "rock",
+            pin: (15, "mask"),
+            drift_m: 8.0,
+            terrain: Some(Layer(4)),
+        ),
+        (
+            name: "water",
+            pin: (16, "mask"),
+            drift_m: 8.0,
+            terrain: Some(Layer(5)),
+        ),
+        (
+            name: "towns",
+            pin: (17, "points"),
+            drift_m: 8.0,
+        ),
+        (
+            name: "highways",
+            pin: (18, "splines"),
+            drift_m: 8.0,
+            terrain: Some(Splines(styles: [(tag: "highway", lane_width_m: 3.0, sidewalk_width_m: 0.0, surface_layer: 6, shoulder_layer: Some(7), flatten_falloff_m: 8.0, priority: 2, lift_m: 0.05, v_length_m: 8.0, max_superelevation: 0.08)])),
+        ),
+        (
+            name: "trees",
+            pin: (23, "placements"),
+            drift_m: 8.0,
+            terrain: Some(Foliage()),
+        ),
+        (
+            name: "boulders",
+            pin: (24, "placements"),
+            drift_m: 8.0,
+            terrain: Some(Foliage()),
+        ),
+    ],
+)

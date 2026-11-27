@@ -36,9 +36,12 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-# The roads gate (PROC-20) bakes real highways (road.highway@2). A dev-dependency is not a
-# layer edge.
+# The roads gate (PROC-20) and the reference world (PROC-11) bake real highways, erosion and
+# hydrology. A dev-dependency is not a layer edge.
 euc_procgen_nodes_offline = { workspace = true }
+# The reference world's gate (PROC-11) streams its cooked cells through world partition.
+euc_ecs = { workspace = true }
+euc_world_cook = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
