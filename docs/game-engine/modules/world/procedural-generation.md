@@ -101,10 +101,14 @@ same for any tiling. The proc DDC's entry format carries the up axis (`PROC_DDC_
 Highways (PROC-09, review). `SplineSet` holds generated splines (`GenSpline`: control
 points with width and bank, a class matching terrain's spline kinds, a tag, lanes and speed),
 whole and in id order; any node reading them sees every spline that reaches its piece, uncut.
-`road.highway@1` (offline crate, global) joins anchor points by a minimum spanning tree, routes
+`road.highway@2` (offline crate, global) joins anchor points by a minimum spanning tree, routes
 each link by A* over a `step_m` lattice costed by grade and an avoid mask, simplifies, resamples
 and relaxes the route to a minimum turning radius, and sets heights to a balanced cut-and-fill
-profile no steeper than `max_grade`. `points.anchors@1` places a designer's anchor list;
+profile no steeper than `max_grade`. Each anchor has one height, which every highway ending at
+it ends at exactly, so highways that share a town meet there in a junction: the anchor's ground
+height wherever every link can climb between its towns' ground within the grade, otherwise
+evened out along the tree just enough that each can; each profile is pinned through its two
+anchors within the grade (PROC-24, review; `@2`, `@1` is no longer registered). `points.anchors@1` places a designer's anchor list;
 `mask.splines@1` draws splines into a mask with a falloff.
 
 Generated splines into terrain roads (PROC-20, review): a bake output's `TerrainTarget::Splines`
@@ -178,7 +182,7 @@ node and the cell of the node's lattice it came from, not `(node, tile, local in
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
-**Still to do.** The rest of the node library (GPU erosion, rivers as splines, streets), one height per highway anchor for every link (PROC-09's profile can leave highways that share a town at different heights there), holes and
+**Still to do.** The rest of the node library (GPU erosion, rivers as splines, streets), holes and
 resampled lattices in the terrain writers, terrain writes and hot reload from the cook's bake generator, graph → output edges in the asset database, runtime generation and the agent surface: the rest of this module, as specified below.
 
 ## Purpose and scope

@@ -7,7 +7,7 @@
 //! iterations, so each has an exact halo and passes the tiling gate like any other tiled node.
 //! And hydrology ([`hydrology`]): `terrain.hydrology@1`, a global node that fills lakes,
 //! accumulates flow and cuts rivers over the whole domain. And highways ([`highway`]):
-//! `road.highway@1`, a global node that routes least-cost roads between anchor points over the
+//! `road.highway@2`, a global node that routes least-cost roads between anchor points over the
 //! height field and returns them as splines.
 
 #![forbid(unsafe_code)]
