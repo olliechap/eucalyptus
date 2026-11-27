@@ -654,8 +654,7 @@ impl ViewArbitration {
         }
         let query = self.query.get_or_insert_with(|| QueryState::new(world));
         self.found.clear();
-        self.found
-            .extend(query.iter(world).map(|(e, c)| (e, *c)));
+        self.found.extend(query.iter(world).map(|(e, c)| (e, *c)));
         if let Some(arbiter) = world.resource_mut::<ViewArbiter>() {
             arbiter.choose(&self.found, dt);
         }

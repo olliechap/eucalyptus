@@ -30,9 +30,8 @@ pub use shake::{
     SHAKE_SCALE_KEY,
 };
 pub use view::{
-    mix, note_followed, resolve_views, source_view, ActiveView, BlendCurve, BlendRule,
-    SourceView, ViewArbiter, ViewArbitration, ViewBlend, ViewBlendState, ViewBlends,
-    ViewCandidate, ViewKind,
+    mix, note_followed, resolve_views, source_view, ActiveView, BlendCurve, BlendRule, SourceView,
+    ViewArbiter, ViewArbitration, ViewBlend, ViewBlendState, ViewBlends, ViewCandidate, ViewKind,
 };
 
 use euc_ecs::{Component, Entity};

@@ -286,7 +286,7 @@ Provisional on: GAME-12 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GAME-12 | doing |
+| P4 | M | GAME-12 | review |
 
 **Goal.** One active view in `euc_gameplay_camera`, chosen and blended between gameplay rigs,
 narrative's `CinematicCamera`, photo, spectator and replay cameras. A narrative → camera edge needs
@@ -295,6 +295,62 @@ its own `layers.ron` review when it is proposed.
 **Done when.** `cargo test -p euc_gameplay_camera`; `cargo run -p xtask -- ci`.
 
 **Review.** Blends are data; no game names in the engine.
+
+**Built (review).** `euc_gameplay_camera/src/view.rs`, with three one-line hooks in `euc_gameplay`
+(`gameplay.view` after `gameplay.camera`, `resolve_views` at the end of `present_rigs`,
+`note_followed` in `frame_rig`) and `ViewCandidate` registered as `euc_gameplay::ViewCandidate`.
+Types: `ViewKind`, `ViewCandidate`, `ViewBlend`, `BlendCurve`, `BlendRule`, `ViewBlends`,
+`ViewArbiter` (a resource), `ViewArbitration`, `ActiveView` (a resource), `mix`, `source_view`,
+`resolve_views`, `note_followed`, `CameraView::looking_at`; `CameraRig` gains `cuts` (serde
+default 0) and `cut()`. No settings, no new crate edges, no new dependencies.
+
+Provisional on: REND-28 (review) for `drawn_snaps`, which the rig's cut count reads.
+
+Choices:
+- **Candidates are entities.** Every camera that may be the view is an entity with a
+  `CameraView` and a `ViewCandidate`; a rig writes its own view, anything else has its owner
+  write it. One uniform input, and gameplay needs no knowledge of cinematics, photo or replay.
+- **The choice is simulation, the mix is presentation.** `choose` (on the tick, from candidates
+  and `dt` only, ties by entity id) decides which camera and when each blend starts, on the
+  arbiter's own clock; `resolve` evaluates the weight at the drawn time, so a blend moves every
+  frame and at alpha 1 is the tick's view. Blends therefore pause with the world, which is why
+  the default table cuts into and out of photo mode.
+- **Live blends.** The outgoing camera keeps moving while it blends out (a rig following a
+  running pawn); an interrupted blend starts from the mix it reached; an outgoing camera that
+  cuts or goes is held at its last view.
+- **Cuts are a count, as in REND-28.** `ActiveView::cuts` grows on a cut switch, a rig's new or
+  snapped target (`note_followed` compares `drawn_snaps`, so the cut is seen on the first frame
+  that draws it, however many ticks that frame ran), `CameraRig::cut` and `ViewCandidate::cut`. A
+  blend is never a cut. A cut of the camera being blended into drops the blend rather than
+  mixing towards a jump. The drawer turns a changed count into `renderer.reset_history()` and
+  post's `reset_history()`; `euc_client` already exposes both, so it is not changed.
+- **No transcendental in the mix.** Rotations use a normalised lerp the short way, so the view is
+  the same on every machine; with the eased curves the speed difference from a slerp is not
+  visible.
+- **No narrative edge.** `CameraView::looking_at` turns a `CinematicCamera` into a view in game
+  code, and a sequence's `cut` becomes `ViewCandidate::cut`, so `layers.ron` is unchanged.
+- **A rig's cut count does not change its lag.** `note_followed` only counts; whether the lag
+  resets stays GAME-28's rule (`started`), so the tick path's views are unchanged.
+
+Tests: `euc_gameplay_camera/tests/view.rs` (11) and `euc_gameplay/tests/view.rs` (3); see the
+spec's Implementation status.
+
+Still open:
+- The photo, spectator and replay cameras themselves (photo mode and the race replay viewer are
+  GAME-15's; spectating a race is GAME-20's). Spectating and kill-cams need a networked view:
+  a P4m follow-up, not built here.
+- One arbiter per world. Split-screen needs one per local viewer (a component on the
+  controller rather than a resource).
+- Reduced motion does not yet turn blends into cuts; a game can set a cut table.
+- `euc_client` could take the `ActiveView` and do the history reset itself once the client
+  runs the kernel's frame loop with the gameplay world (GAME-29's note).
+
+Person check:
+- Default priorities (gameplay 0, spectator 100, replay 200, cinematic 300, photo 400) and the
+  default table (0.5 s smooth step; photo cuts both ways).
+- That the first view a world draws counts as a cut (the drawer has no history then anyway).
+- `CameraRig::cuts` is serialized (serde default 0), so it is in `snapshot_ron` with the rest of
+  the rig's cosmetic state; ECS-24 would leave it out of a state hash with the rig.
 
 ### GAME-24 Per-frame camera presentation with late latch
 
