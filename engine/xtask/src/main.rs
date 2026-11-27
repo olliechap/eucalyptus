@@ -1159,7 +1159,7 @@ fn starter_check(args: Vec<String>) {
 }
 
 /// Builds a game for the browser into a folder, and with `--serve` serves it on loopback
-/// (BUILD-30).
+/// (BUILD-30); with `--package`, writes its web release and serves or smokes that (PKG-24).
 fn web(args: Vec<String>) {
     let root = workspace_root();
     let mut args = match web::Args::parse(args) {
@@ -1187,8 +1187,19 @@ fn web(args: Vec<String>) {
     for (name, len) in &built.files {
         println!("  {name:<14} {:>10.1} KiB", *len as f64 / 1024.0);
     }
+    // With --package, the web release is what is served and smoked (PKG-24).
+    let site = match &args.package {
+        Some(release) => {
+            if let Err(err) = web::package(&root, &args, &built, release) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            release.clone()
+        }
+        None => built.dir.clone(),
+    };
     if let Some(shot) = &args.smoke {
-        match web::smoke(&built.dir, shot, args.fixture) {
+        match web::smoke(&site, shot, args.fixture) {
             Ok(smoke) => {
                 for warning in &smoke.warnings {
                     println!("  page warning: {warning}");
@@ -1209,7 +1220,7 @@ fn web(args: Vec<String>) {
         }
     }
     if let Some(port) = args.serve
-        && let Err(err) = web::serve(&built.dir, port)
+        && let Err(err) = web::serve(&site, port)
     {
         eprintln!("{err}");
         std::process::exit(1);
