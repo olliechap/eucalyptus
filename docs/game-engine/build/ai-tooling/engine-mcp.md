@@ -1333,7 +1333,7 @@ the second timeout; the catalogue's `offset` minimum is `0`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-31, IO-16 | doing |
+| P4w | S | VER-31, IO-16 | review |
 
 **Scope.** `xtask starter-check 2d_top_down --web` builds the starter with `xtask web` and runs
 the browser smoke on it, and the starter's README gains a "Play it in a browser" section, so every
@@ -1490,6 +1490,59 @@ web build runs in the check's target folder with no prompt; `starter-check` with
 the same steps as before (its folder now has the template's `config/`, as a game does).
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (starters).
+
+**Built (review).**
+- **No engine change.** The starter's 404 in a browser is IO-16's design: a browser build always
+  fetches `content.mpak`, and a page without it must fail (`xtask web --smoke` requires that). An
+  empty `content/` cooks to a valid package (a release cook for `pc-client` of the empty folder:
+  0 sources, a 4 KiB `content.mpak`), which the client mounts and the game starts on. So the check,
+  and the README, cook first and pass `--content`.
+- **`xtask/src/starter.rs`.** `--web` (`Args::web`). `prepare` saves the template's live
+  `new-game.ron` settings into the check folder's `config/` through `template_config`
+  (`euc_knowledge::settings::save_value`, as the scaffold does): for `2d_top_down`,
+  `snd.cook_opus: false` and `cook.color_images: "exact"`. With `--web`, `run` first fails when
+  `web::smoke_missing` names something missing; after the lean step, `cook` runs `cargo run -q -p
+  euc_asset_pipeline --bin eucalyptus-cook -- cook --project <check> --target pc-client --release`
+  in the engine workspace and requires `COOKED_PACKAGE`; `web` runs `web::run` (the check's
+  manifest, `web/`, the cooked package) and `web::smoke(…, false)` to `web-shot.png`, printing the
+  page's warnings. The no-prompt variables and target folder are one list (`step_env`) shared by
+  the cargo steps, the cook and the web build.
+- **`xtask/src/web.rs`.** `Args::cargo_env`; `run`'s three cargo commands (two `metadata`, one
+  `build`) come from one `cargo_command` that sets them and null stdin. `xtask web` itself passes
+  none, so it behaves as before.
+- **Docs.** `docs/starters.md` ("In a browser"); the README section's text above.
+- **Tests.** `starter::tests::arguments` (with `--web`),
+  `the_template_settings_go_into_the_check_folders_config`,
+  `the_cook_is_the_engines_release_cook_of_the_check_folder`,
+  `the_web_build_uses_the_cooked_package_and_never_prompts`, and an assertion in
+  `a_starter_is_prepared_from_a_local_repository` that `config/audio-engine.ron` is written;
+  `web::tests::every_cargo_command_takes_the_callers_variables`.
+- **Run here (Windows).** `cargo test -p xtask starter`: 9 passed, and the two tests the task
+  named (`a_starter_is_prepared_from_a_local_repository`,
+  `a_starter_that_cannot_be_fetched_fails_or_is_skipped`) fail on the Windows temp path's
+  backslashes in `template_git`, as before this WP; their fix is on another branch, so the new
+  assertion in the first is not run here. `cargo test -p xtask web`: 19 passed. `cargo clippy -p
+  xtask --all-targets -- -D warnings`: clean. `cargo run -p xtask -- starter-check 2d_top_down
+  --web`: test, clippy, shot, lean, cook, web, then `starter-check 2d_top_down: ok`. The starter
+  at its pin, against this working tree, built for wasm32 in release (18m 39s cold, a 9.0 MB
+  `game_bg.wasm`, which APIPE-37 and PKG-24 shrink), played in Playwright's headless Chromium:
+  map, walker turned right by the smoke's key, and HUD drawn, no console error, only headless
+  WebGL performance warnings. `check-plan`, `check-settings`, `check-deps` and `check-server` pass.
+- **Not run here.** `cargo run -p xtask -- ci` (Windows cannot run it; the coordinator's Linux
+  gate does), and so the starter tests above on Linux.
+- Provisional on: VER-31, IO-16 (and theirs: BUILD-30, PLAT-24).
+
+**Still open:**
+- Person check: publish the "Play it in a browser" section above to the starter's README
+  (`olliechap/eucalyptus-2d-starter`, after "Checks"), then move `new-game.ron`'s `rev` (and
+  `engine`, if the starter is bumped with it) by the bump procedure in `docs/starters.md`. No
+  project process lets an engine change edit a starter, and this WP does not push to it.
+- Person check: follow that README section on a game made from the starter and play it in
+  desktop Chrome (carried from IO-16: it shows the loading line, then plays with its content).
+- Person check: whether `ci/nightly.ron`'s `starter-check 2d_top_down --skip-offline` entry gains
+  `--web` (a protected path; the nightly machine then needs Chromium, the wasm32 target, clang and
+  `wasm-bindgen-cli`).
+- Person check (carried from VER-31): the fixture's golden and the `browser smoke` step's approval.
 
 ## Module rules for implementers
 

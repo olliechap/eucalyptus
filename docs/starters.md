@@ -35,6 +35,28 @@ input, and the check folder's `.cargo/config.toml` sets `[net] git-fetch-with-cl
 fetch that needs a credential fails instead of waiting. A manual run has no overall timeout; the
 nightly pipeline gives it 60 minutes.
 
+The check folder also gets the template's settings from `new-game.ron` in `config/`, as a game
+made from the starter has them.
+
+### In a browser
+
+```bash
+cargo run -p xtask -- starter-check 2d_top_down --web
+```
+
+After the steps above, `--web` plays the starter in a browser as a game made from it would be
+played (MCP-34). A browser build always fetches the cook's `content.mpak` from beside its page
+(IO-16), even when `content/` is empty, so the check first cooks the starter's content with the
+working tree's release cook (`eucalyptus-cook cook --project <check folder> --target pc-client
+--release`, which reads the template's settings in `config/`) into
+`.eucalyptus/cooked/pc-client/content.mpak`. It then builds the starter with `xtask web
+--content` into `web/` and plays it with the browser smoke (`xtask web --smoke`): it fails on a
+console error or panic, a canvas of one colour, focus leaving the canvas, a wrong drawing size,
+or sound before a gesture. The screenshots are `web-shot.png` and the resized one beside it. It
+needs what the smoke needs: a Chromium, the `wasm32-unknown-unknown` target, `clang` and the
+pinned `wasm-bindgen-cli`; without one it fails at once and names it. A release wasm build
+takes several minutes the first time.
+
 When it fails, either change the engine so the starter still builds, or change the starter in
 its repository and bump it as below.
 
