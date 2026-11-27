@@ -30,6 +30,8 @@ euc_reflect = { workspace = true }
 # The journal's wire form and its replicated entity (NARR-07).
 euc_replication = { workspace = true }
 euc_transport = { workspace = true }
+# Sequences and challenges as streaming sources (NARR-08); a downward edge to L3.
+euc_world = { workspace = true }
 serde = { workspace = true }
 # The cooked mission's content hash and replay id.
 blake3 = { workspace = true }
