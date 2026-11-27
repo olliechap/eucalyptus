@@ -622,7 +622,9 @@ fn variant_name(variant: &syn::Variant) -> Result<String> {
     Ok(name)
 }
 
-/// The binding a variant's field takes in a pattern, with `prefix` before its name.
+/// The binding a variant's field takes in a pattern, with `prefix` before its name. Two
+/// patterns matched together use prefixes neither of which starts the other (`__m_`, `__b_`), so
+/// fields `a` and `new_a` cannot bind one name twice.
 fn binding(prefix: &str, field: &Field) -> syn::Ident {
     match &field.member {
         syn::Member::Named(ident) => format_ident!("{}{}", prefix, ident),
@@ -883,14 +885,14 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                         payload: ::std::boxed::Box::new(#payload),
                     }
                 });
-                let mine = variant_pattern(&variant.fields, &parsed, "__");
-                let theirs = variant_pattern(&variant.fields, &parsed, "__new_");
+                let mine = variant_pattern(&variant.fields, &parsed, "__m_");
+                let theirs = variant_pattern(&variant.fields, &parsed, "__b_");
                 let get = field_match(&parsed, |field| {
-                    let b = binding("__", field);
+                    let b = binding("__m_", field);
                     quote!(#b as &dyn ::euc_reflect::Reflect)
                 });
                 let get_mut = field_match(&parsed, |field| {
-                    let b = binding("__", field);
+                    let b = binding("__m_", field);
                     quote!(#b as &mut dyn ::euc_reflect::Reflect)
                 });
                 get_arms.push(quote!(Self::#v_ident #mine => #get));
@@ -898,11 +900,11 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 let assign = assign_fields(
                     &parsed,
                     |field| {
-                        let b = binding("__", field);
+                        let b = binding("__m_", field);
                         quote!(#b)
                     },
                     |field| {
-                        let b = binding("__new_", field);
+                        let b = binding("__b_", field);
                         quote!(#b)
                     },
                 );

@@ -27,6 +27,40 @@ enum Mode {
     Aim(f32, f32),
 }
 
+/// Field names that would bind one name twice if the derive's two patterns shared a prefix.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+enum Prefixed {
+    V { a: u32, b_a: u32, m_a: u32 },
+}
+
+#[test]
+fn an_enum_whose_field_names_share_a_prefix_is_written_in_place() {
+    let mut value = Prefixed::V {
+        a: 1,
+        b_a: 2,
+        m_a: 3,
+    };
+    value.set_field(&path("/b_a"), &Value::I64(5)).unwrap();
+    value
+        .set_value(
+            &Prefixed::V {
+                a: 7,
+                b_a: 8,
+                m_a: 9,
+            }
+            .to_value(),
+        )
+        .unwrap();
+    assert_eq!(
+        value,
+        Prefixed::V {
+            a: 7,
+            b_a: 8,
+            m_a: 9
+        }
+    );
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Reflect)]
 struct Cached {
     value: f32,
