@@ -84,7 +84,7 @@ impl LightmapInstance {
 
     /// The instance's triangle `t` of `mesh` in the scene, wound so its front is the mesh's
     /// front even under a mirroring transform.
-    fn corners(&self, mesh: &LightmapMesh, t: usize) -> [V3; 3] {
+    pub(crate) fn corners(&self, mesh: &LightmapMesh, t: usize) -> [V3; 3] {
         let c = mesh.corners(t).map(|p| self.apply(p));
         if self.determinant() < 0.0 {
             [c[0], c[2], c[1]]

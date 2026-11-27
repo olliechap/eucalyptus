@@ -1,6 +1,6 @@
 [package]
 name = "euc_lighting_bake"
-description = "The lighting module's bake side: a deterministic CPU path tracer that bakes L2 SH probe volumes as a cached cook step (LGT-07), lightmap UVs and atlases (LGT-20), and reflection captures (LGT-17). Tools and the cook farm link it; a game never does."
+description = "The lighting module's bake side: a deterministic CPU path tracer that bakes L2 SH probe volumes as a cached cook step (LGT-07), lightmap UVs and atlases (LGT-20), reflection captures (LGT-17), and scenes from cooked cells (LGT-22). Tools and the cook farm link it; a game never does."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -27,9 +27,15 @@ euc_lighting = { workspace = true }
 euc_math = { workspace = true }
 # The project's `r.gi.mesh_*` values (`config/lighting-gi.ron`, LGT-30).
 euc_reflect = { workspace = true }
+# A cell bake reads a cooked world: its manifest, grid and `static_meshes` payloads (LGT-22).
+euc_world = { workspace = true }
+# The bake file `eucalyptus-cook light bake` reads (LGT-22).
+serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# LGT-22's tests write the cooked worlds they bake with the world cook's manifest writer.
+euc_world_cook = { workspace = true }
 # LGT-31's golden compares rendered images by FLIP.
 euc_verify = { workspace = true }
 # LGT-30's size budget row records its sample through the perf gate's bench log.
