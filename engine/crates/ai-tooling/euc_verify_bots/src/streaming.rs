@@ -17,8 +17,15 @@
 //! The cases in this module ([`drive_300`], [`fly_500`], [`teleport_random`], [`circuit`]) are
 //! the bots world partition's spec names, on a generated world. The P4 game's own world takes
 //! the same routes once it exists.
+//!
+//! [`run_case_timed`] also returns a [`StreamTiming`]: the wall time of each counted tick's
+//! partition update, which the nightly `gate.streaming_full` logs beside the target and hard
+//! verdicts ([`StreamReport::judge`]). The times depend on the machine, so they are kept out of
+//! the report and never judged (VER-28).
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::time::Instant;
 
 use euc_asset_db::AssetId;
 use euc_ecs::{Component, Entity, World, WorldDesc};
@@ -230,6 +237,46 @@ impl StreamReport {
     }
 }
 
+/// A report judged against both columns of world partition's budget table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamVerdict {
+    pub name: String,
+    /// What breaks [`StreamLimits::target`]; empty when the case meets it.
+    pub target: Vec<String>,
+    /// What breaks [`StreamLimits::hard`]; empty when the case is inside it.
+    pub hard: Vec<String>,
+}
+
+impl StreamVerdict {
+    /// The case met the target, so it is inside the hard limit too.
+    pub fn meets_target(&self) -> bool {
+        self.target.is_empty()
+    }
+
+    /// One line for a log: the case, then `pass` or `FAIL` for each column.
+    pub fn line(&self) -> String {
+        let word = |broken: &[String]| if broken.is_empty() { "pass" } else { "FAIL" };
+        format!(
+            "{:<16} target {:<4}  hard {:<4}",
+            self.name,
+            word(&self.target),
+            word(&self.hard)
+        )
+    }
+}
+
+impl StreamReport {
+    /// The report against both columns, with `activate_slice` the partition's
+    /// `world.activate_slice_entities`.
+    pub fn judge(&self, activate_slice: u32) -> StreamVerdict {
+        StreamVerdict {
+            name: self.name.clone(),
+            target: self.check(&StreamLimits::target(activate_slice)),
+            hard: self.check(&StreamLimits::hard(activate_slice)),
+        }
+    }
+}
+
 /// What a streaming case may measure.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StreamLimits {
@@ -388,6 +435,99 @@ fn point(p: [f64; 3]) -> DVec3 {
     DVec3::new(p[0], p[1], p[2])
 }
 
+/// The wall time of world partition's update over a case's counted ticks. It depends on the
+/// machine and the build, so it is logged and never judged; the milliseconds that count are a
+/// run on reference hardware (VER-20).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StreamTiming {
+    pub name: String,
+    /// Each counted tick's `WorldPartition::update`, in nanoseconds, in order.
+    pub update_ns: Vec<u64>,
+    /// For each counted tick, whether it made a cell active.
+    pub activating: Vec<bool>,
+    /// Grid cells the planner looked up in the manifest, over the counted ticks.
+    pub cells_examined: u64,
+}
+
+impl StreamTiming {
+    pub fn ticks(&self) -> usize {
+        self.update_ns.len()
+    }
+
+    /// Every counted update together, in nanoseconds.
+    pub fn total_ns(&self) -> u64 {
+        self.update_ns.iter().sum()
+    }
+
+    /// The mean update in nanoseconds; 0 with no ticks.
+    pub fn mean_ns(&self) -> f64 {
+        mean(self.update_ns.iter().copied())
+    }
+
+    /// The update at quantile `q` (0 to 1, nearest rank), in nanoseconds; 0 with no ticks.
+    pub fn quantile_ns(&self, q: f64) -> u64 {
+        let mut sorted = self.update_ns.clone();
+        sorted.sort_unstable();
+        if sorted.is_empty() {
+            return 0;
+        }
+        let rank = (q.clamp(0.0, 1.0) * sorted.len() as f64).ceil() as usize;
+        sorted[rank.clamp(1, sorted.len()) - 1]
+    }
+
+    /// Mean updates of the ticks that made a cell active and of the rest, in nanoseconds,
+    /// with how many ticks each.
+    pub fn split_by_activation(&self) -> ((usize, f64), (usize, f64)) {
+        let pick = |want: bool| {
+            let times: Vec<u64> = self
+                .update_ns
+                .iter()
+                .zip(&self.activating)
+                .filter(|(_, a)| **a == want)
+                .map(|(t, _)| *t)
+                .collect();
+            (times.len(), mean(times.into_iter()))
+        };
+        (pick(true), pick(false))
+    }
+}
+
+fn mean(values: impl Iterator<Item = u64>) -> f64 {
+    let (sum, n) = values.fold((0u128, 0u64), |(s, n), v| (s + u128::from(v), n + 1));
+    if n == 0 {
+        0.0
+    } else {
+        sum as f64 / n as f64
+    }
+}
+
+impl fmt::Display for StreamTiming {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ms = |ns: f64| ns / 1e6;
+        let ticks = self.ticks();
+        let examined = if ticks == 0 {
+            0.0
+        } else {
+            self.cells_examined as f64 / ticks as f64
+        };
+        let ((busy, busy_ns), (quiet, quiet_ns)) = self.split_by_activation();
+        write!(
+            f,
+            "{}: {ticks} ticks, {:.1} s in the partition's update; a tick mean {:.3} ms, \
+             p50 {:.3} ms, p99 {:.3} ms, max {:.3} ms; {examined:.0} cells examined a tick; \
+             {busy} ticks activating a cell, mean {:.3} ms, the other {quiet} mean {:.3} ms",
+            self.name,
+            self.total_ns() as f64 / 1e9,
+            ms(self.mean_ns()),
+            ms(self.quantile_ns(0.5) as f64),
+            ms(self.quantile_ns(0.99) as f64),
+            ms(self.quantile_ns(1.0) as f64),
+            ms(busy_ns),
+            ms(quiet_ns),
+        )
+    }
+}
+
 /// The running state of a case.
 struct Run {
     partition: WorldPartition,
@@ -403,14 +543,18 @@ struct Run {
     before: StreamingStats,
     report: StreamReport,
     last: StreamingStats,
+    timing: StreamTiming,
 }
 
 impl Run {
     fn step(&mut self) {
         self.tick += 1;
         self.io.set_tick(self.tick);
-        self.partition
+        let started = Instant::now();
+        let plan = self
+            .partition
             .update(self.tick, &mut self.world, &mut self.io);
+        let took = started.elapsed();
         let stats = self.partition.stats();
         // The timeline keeps the newest transitions; hash the ones of this tick.
         for transition in self.partition.timeline().filter(|t| t.tick == self.tick) {
@@ -432,6 +576,12 @@ impl Run {
             report.peak_resident_cells = report.peak_resident_cells.max(stats.resident);
             report.peak_in_flight_bytes = report.peak_in_flight_bytes.max(stats.in_flight_bytes);
             report.peak_live_entities = report.peak_live_entities.max(stats.live_entities);
+            let timing = &mut self.timing;
+            timing
+                .update_ns
+                .push(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX));
+            timing.activating.push(activated > 0);
+            timing.cells_examined += u64::from(plan.examined);
         }
         self.last = stats;
     }
@@ -451,6 +601,11 @@ impl Run {
 
 /// Plays `case` and reports what it measured. An error is a case that cannot be built.
 pub fn run_case(case: &StreamCase) -> Result<StreamReport, String> {
+    run_case_timed(case).map(|(report, _)| report)
+}
+
+/// [`run_case`], with the wall time of each counted tick's partition update.
+pub fn run_case_timed(case: &StreamCase) -> Result<(StreamReport, StreamTiming), String> {
     let (manifest, io) = generate(&case.world)?;
     let mut settings = PartitionSettings::defaults(PartitionRole::Client);
     settings.planner.tick_hz = STREAM_TICK_HZ;
@@ -513,6 +668,10 @@ pub fn run_case(case: &StreamCase) -> Result<StreamReport, String> {
             timeline_hash: 0,
         },
         last: StreamingStats::default(),
+        timing: StreamTiming {
+            name: case.name.clone(),
+            ..StreamTiming::default()
+        },
     };
     for _ in 0..case.warm_up_ticks {
         run.step();
@@ -570,7 +729,7 @@ pub fn run_case(case: &StreamCase) -> Result<StreamReport, String> {
     run.report.leaked_cells = drained.cells.iter().sum();
     run.report.leaked_entities = run.world.alive_count() as u32;
     run.report.timeline_hash = run.hash ^ run.seen as u64;
-    Ok(run.report)
+    Ok((run.report, run.timing))
 }
 
 fn drive(
