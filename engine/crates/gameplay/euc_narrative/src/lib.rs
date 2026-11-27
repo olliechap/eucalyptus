@@ -4,10 +4,12 @@
 //! game ([`save`]). Sequences carry animation, sound, music, subtitle and gameplay tracks and
 //! spline camera rails ([`tracks`]). [`net`] replicates the journal to clients. [`runner`]
 //! plays a mission headless with a bot; the `tools` feature adds the `narrative_*` agent
-//! surface.
+//! surface. [`challenge`] holds races and challenges as data with their evaluator and results,
+//! and [`stream`] makes a sequence a streaming source so its cells load before its cuts.
 
 #![forbid(unsafe_code)]
 
+pub mod challenge;
 pub mod conversation;
 pub mod dialogue;
 pub mod mission;
@@ -15,6 +17,7 @@ pub mod net;
 pub mod quest;
 pub mod runner;
 pub mod save;
+pub mod stream;
 pub mod tracks;
 
 #[cfg(feature = "tools")]
