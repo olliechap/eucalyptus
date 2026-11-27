@@ -1,0 +1,1086 @@
+//! Capture sessions (DIAG-07): a stretch of frames written into one folder that tools, the
+//! studio and the gate runner can list.
+//!
+//! [`CaptureSession::start`] marks where the stretch begins in the profiler's events and the
+//! log; [`CaptureSession::sample`] adds one row of metrics a frame; [`CaptureSession::stop`]
+//! writes `<root>/<started unix ms>-<label>/` with [`CAPTURE_TRACE`], [`CAPTURE_METRICS`],
+//! [`CAPTURE_LOG`], [`CAPTURE_BREACHES`] and the manifest [`CAPTURE_MANIFEST`] last, all into a
+//! partial folder that is renamed into place, so a listing never sees half a capture. Then the
+//! root is pruned to [`CaptureSettings::keep`] captures.
+//!
+//! Every part is bounded and keeps its newest data: rows ([`CaptureSettings::max_frames`]),
+//! log lines ([`CaptureSettings::log_lines`]), breaches ([`MAX_CAPTURE_BREACHES`]) and one
+//! capture's bytes on disk ([`CaptureSettings::max_bytes`]). The manifest names files by name
+//! only; the log tail writes `<redacted>` for fields whose name says they hold a secret or
+//! personal data, and `~` for the user's home folder.
+//!
+//! With no session nothing is sampled, kept or written. One capture runs at a time per
+//! process; [`capture_active`] is the flag.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use euc_reflect::settings::SettingValue;
+use serde::{Deserialize, Serialize};
+use web_time::{SystemTime, UNIX_EPOCH};
+
+use crate::{
+    log_capture, BudgetMonitor, BudgetStatus, CapturedRecord, LogCapture, LogLevel, MetricKey,
+    MetricKind, MetricRegistry, Metrics, TracyProfiler,
+};
+
+/// Where captures go when it is set: the gate runner points it into its run folder.
+pub const CAPTURE_DIR_ENV: &str = "EUC_DIAG_CAPTURE_DIR";
+/// The manifest's schema version.
+pub const CAPTURE_SCHEMA: u32 = 1;
+pub const CAPTURE_MANIFEST: &str = "capture.json";
+pub const CAPTURE_TRACE: &str = "trace.json";
+pub const CAPTURE_METRICS: &str = "metrics.csv";
+pub const CAPTURE_LOG: &str = "log.txt";
+pub const CAPTURE_BREACHES: &str = "breaches.json";
+/// Breaches one capture keeps, newest first kept.
+pub const MAX_CAPTURE_BREACHES: usize = 1024;
+
+/// `diag.capture_keep`: captures kept in a root.
+pub const CAPTURE_KEEP_KEY: &str = "diag.capture_keep";
+/// `diag.capture_max_frames`: metric rows one capture holds.
+pub const CAPTURE_MAX_FRAMES_KEY: &str = "diag.capture_max_frames";
+/// `diag.capture_max_mb`: one capture's bytes on disk, in MiB.
+pub const CAPTURE_MAX_MB_KEY: &str = "diag.capture_max_mb";
+/// `diag.capture_log_lines`: log lines one capture keeps.
+pub const CAPTURE_LOG_LINES_KEY: &str = "diag.capture_log_lines";
+
+/// Bytes held back for the manifest when the other files share the budget.
+const MANIFEST_RESERVE: u64 = 4096;
+/// The longest label kept in a folder name.
+const MAX_LABEL: usize = 64;
+/// A partial folder older than this, in milliseconds, was left by a writer that stopped.
+const STALE_PARTIAL_MS: u64 = 60 * 60 * 1000;
+const PARTIAL_PREFIX: &str = ".partial-";
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether a capture is running in this process: one relaxed load, for hot code that would
+/// only do work for a capture.
+pub fn capture_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+/// The folder captures go in: [`CAPTURE_DIR_ENV`] when it is set and not empty, else
+/// `<base>/captures`.
+pub fn capture_root(base: &Path) -> PathBuf {
+    match std::env::var_os(CAPTURE_DIR_ENV) {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => base.join("captures"),
+    }
+}
+
+/// How much a capture keeps (`diag.capture_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureSettings {
+    /// Captures kept in a root; the oldest go after each stop.
+    pub keep: u32,
+    /// Metric rows held, the newest kept.
+    pub max_frames: u32,
+    /// One capture's bytes on disk.
+    pub max_bytes: u64,
+    /// Log lines kept, the newest.
+    pub log_lines: u32,
+}
+
+impl Default for CaptureSettings {
+    fn default() -> Self {
+        Self {
+            keep: 20,
+            max_frames: 3600,
+            max_bytes: 64 * MIB,
+            log_lines: 2000,
+        }
+    }
+}
+
+const MIB: u64 = 1024 * 1024;
+
+impl CaptureSettings {
+    /// Reads the four `diag.capture_*` keys through `lookup`. A value out of the setting's range
+    /// is clamped into it; a missing or malformed one keeps the default.
+    pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Self {
+        let read = |key: &str, min: u64, max: u64, default: u64| -> u64 {
+            lookup(key)
+                .as_ref()
+                .and_then(SettingValue::as_f64)
+                .filter(|v| v.is_finite())
+                .map_or(default, |v| (v.round().max(0.0) as u64).clamp(min, max))
+        };
+        let d = Self::default();
+        Self {
+            keep: read(CAPTURE_KEEP_KEY, 1, 1000, u64::from(d.keep)) as u32,
+            max_frames: read(CAPTURE_MAX_FRAMES_KEY, 1, 216_000, u64::from(d.max_frames)) as u32,
+            max_bytes: read(CAPTURE_MAX_MB_KEY, 1, 4096, d.max_bytes / MIB) * MIB,
+            log_lines: read(CAPTURE_LOG_LINES_KEY, 0, 20_000, u64::from(d.log_lines)) as u32,
+        }
+    }
+}
+
+/// Why a capture could not start or be written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureError {
+    /// Another capture is running in this process.
+    Busy,
+    Io(String),
+}
+
+impl fmt::Display for CaptureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CaptureError::Busy => f.write_str("capture already active"),
+            CaptureError::Io(why) => write!(f, "io: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for CaptureError {}
+
+impl From<io::Error> for CaptureError {
+    fn from(err: io::Error) -> Self {
+        CaptureError::Io(err.to_string())
+    }
+}
+
+/// One budget monitor that was over, in [`CAPTURE_BREACHES`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaptureBreach {
+    pub frame: u64,
+    pub name: String,
+    pub value: f64,
+    pub limit: f64,
+}
+
+/// A capture's manifest, [`CAPTURE_MANIFEST`]: what is in the folder and what was cut.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaptureInfo {
+    pub schema: u32,
+    /// The folder's name.
+    pub id: String,
+    pub label: String,
+    /// The crash identity's build id and session.
+    pub build_id: String,
+    pub session: String,
+    pub started_unix_ms: u64,
+    pub stopped_unix_ms: u64,
+    /// The first and last sampled frames, 0 when none was.
+    pub first_frame: u64,
+    pub last_frame: u64,
+    /// Frames sampled, including rows later dropped.
+    pub frames: u64,
+    /// Each file by name, with its bytes.
+    pub files: Vec<CaptureFile>,
+    pub trace_events: u64,
+    pub trace_dropped: u64,
+    pub metric_columns: u64,
+    pub metric_rows: u64,
+    pub rows_dropped: u64,
+    pub log_lines: u64,
+    pub log_dropped: u64,
+    pub breaches: u64,
+    pub breaches_dropped: u64,
+    /// The folder it was read from; not in the file.
+    #[serde(skip)]
+    pub dir: PathBuf,
+}
+
+/// One file of a capture.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureFile {
+    pub name: String,
+    pub bytes: u64,
+}
+
+impl CaptureInfo {
+    /// Reads the manifest in `dir`. A newer schema than this build's is refused.
+    pub fn read(dir: &Path) -> io::Result<Self> {
+        let text = std::fs::read_to_string(dir.join(CAPTURE_MANIFEST))?;
+        let mut info: Self = serde_json::from_str(&text)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if info.schema > CAPTURE_SCHEMA {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "capture schema {} is newer than {CAPTURE_SCHEMA}",
+                    info.schema
+                ),
+            ));
+        }
+        info.dir = dir.to_path_buf();
+        Ok(info)
+    }
+
+    /// The path of the file called `name` in this capture.
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+}
+
+/// The captures in `root`, newest first. Folders without a readable manifest, and partial
+/// ones, are skipped; a root that does not exist has none.
+pub fn list_captures(root: &Path) -> io::Result<Vec<CaptureInfo>> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut out = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        let hidden = entry.file_name().to_string_lossy().starts_with('.');
+        if hidden || !path.is_dir() {
+            continue;
+        }
+        if let Ok(info) = CaptureInfo::read(&path) {
+            out.push(info);
+        }
+    }
+    out.sort_by(|a, b| (b.started_unix_ms, &b.id).cmp(&(a.started_unix_ms, &a.id)));
+    Ok(out)
+}
+
+/// Removes the oldest captures in `root` past `keep` (at least one is kept), and partial
+/// folders a writer left more than an hour ago. Folders that are not captures are left alone.
+/// Returns the names removed.
+pub fn prune_captures(root: &Path, keep: u32) -> io::Result<Vec<String>> {
+    let mut removed = Vec::new();
+    let now = now_unix_ms();
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(rest) = name.strip_prefix(PARTIAL_PREFIX) else {
+                continue;
+            };
+            let stopped: Option<u64> = rest.split('-').next().and_then(|ms| ms.parse().ok());
+            if stopped.is_some_and(|ms| now.saturating_sub(ms) > STALE_PARTIAL_MS) {
+                std::fs::remove_dir_all(entry.path())?;
+                removed.push(name);
+            }
+        }
+    }
+    let captures = list_captures(root)?;
+    for old in captures.iter().skip(keep.max(1) as usize) {
+        std::fs::remove_dir_all(&old.dir)?;
+        removed.push(old.id.clone());
+    }
+    Ok(removed)
+}
+
+/// One metric column: the registry's description and its interned key.
+struct Column {
+    name: &'static str,
+    kind: MetricKind,
+    key: Option<MetricKey>,
+}
+
+/// A capture in progress. Hold it, call [`CaptureSession::sample`] once a frame, then
+/// [`CaptureSession::stop`]. Dropping it without stopping writes nothing.
+pub struct CaptureSession {
+    root: PathBuf,
+    label: String,
+    settings: CaptureSettings,
+    started_unix_ms: u64,
+    profiler: Option<(Arc<TracyProfiler>, usize)>,
+    log: Option<(&'static LogCapture, u64)>,
+    /// In the order they were first seen; written sorted by name.
+    columns: Vec<Column>,
+    /// The registry's length when the columns were last read.
+    registry_len: usize,
+    /// Each sampled frame's values, one per column seen by then; NaN is not measured.
+    rows: VecDeque<(u64, Vec<f64>)>,
+    rows_dropped: u64,
+    frames: u64,
+    first_frame: Option<u64>,
+    last_frame: u64,
+    breaches: VecDeque<CaptureBreach>,
+    breaches_dropped: u64,
+}
+
+impl CaptureSession {
+    /// Starts a capture that will be written under `root`, which is made now. The log tail is
+    /// the process-wide [`log_capture`] unless [`CaptureSession::with_log`] gives another;
+    /// there is no trace until [`CaptureSession::with_profiler`] gives one.
+    pub fn start(
+        root: &Path,
+        label: &str,
+        settings: CaptureSettings,
+    ) -> Result<Self, CaptureError> {
+        if ACTIVE
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return Err(CaptureError::Busy);
+        }
+        if let Err(err) = std::fs::create_dir_all(root) {
+            ACTIVE.store(false, Ordering::Release);
+            return Err(err.into());
+        }
+        let log = log_capture();
+        Ok(Self {
+            root: root.to_path_buf(),
+            label: clean_label(label),
+            settings,
+            started_unix_ms: now_unix_ms(),
+            profiler: None,
+            log: Some((log, log.last_seq())),
+            columns: Vec::new(),
+            registry_len: 0,
+            rows: VecDeque::new(),
+            rows_dropped: 0,
+            frames: 0,
+            first_frame: None,
+            last_frame: 0,
+            breaches: VecDeque::new(),
+            breaches_dropped: 0,
+        })
+    }
+
+    /// Takes the trace from `profiler`'s events recorded from now on.
+    pub fn with_profiler(mut self, profiler: Arc<TracyProfiler>) -> Self {
+        let mark = profiler.trace_mark();
+        self.profiler = Some((profiler, mark));
+        self
+    }
+
+    /// Takes the log tail from `log`'s records from now on.
+    pub fn with_log(mut self, log: &'static LogCapture) -> Self {
+        self.log = Some((log, log.last_seq()));
+        self
+    }
+
+    /// Adds one row: every registered metric's value now. Call it once a frame, after the
+    /// frame's metrics are merged and published.
+    pub fn sample(&mut self, frame: u64, registry: &MetricRegistry, metrics: &Metrics) {
+        if registry.len() != self.registry_len {
+            self.registry_len = registry.len();
+            for desc in registry.list("") {
+                if !self.columns.iter().any(|c| c.name == desc.name) {
+                    self.columns.push(Column {
+                        name: desc.name,
+                        kind: desc.kind,
+                        key: registry.key(desc.name),
+                    });
+                }
+            }
+        }
+        let row = self
+            .columns
+            .iter()
+            .map(|column| {
+                let recorded = column.key.map(|key| metrics.recorded(key));
+                match column.kind {
+                    MetricKind::Counter => {
+                        metrics.get(column.name) as f64
+                            + recorded.filter(|r| r.count > 0).map_or(0.0, |r| r.sum)
+                    }
+                    MetricKind::Gauge if metrics.has_gauge(column.name) => {
+                        metrics.gauge(column.name) as f64
+                    }
+                    MetricKind::Gauge => f64::NAN,
+                    MetricKind::Histogram => recorded.map_or(0.0, |r| r.count as f64),
+                }
+            })
+            .collect();
+        if self.rows.len() >= self.settings.max_frames.max(1) as usize {
+            self.rows.pop_front();
+            self.rows_dropped += 1;
+        }
+        self.rows.push_back((frame, row));
+        self.frames += 1;
+        self.first_frame.get_or_insert(frame);
+        self.last_frame = frame;
+    }
+
+    /// Notes `monitor` as a breach at `frame` when it is over its limit.
+    pub fn breach(&mut self, frame: u64, monitor: &BudgetMonitor) {
+        if monitor.status() != BudgetStatus::Over {
+            return;
+        }
+        if self.breaches.len() >= MAX_CAPTURE_BREACHES {
+            self.breaches.pop_front();
+            self.breaches_dropped += 1;
+        }
+        self.breaches.push_back(CaptureBreach {
+            frame,
+            name: monitor.name.to_string(),
+            value: monitor.value,
+            limit: monitor.limit,
+        });
+    }
+
+    /// Frames sampled so far.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// Writes the capture's folder, prunes the root to [`CaptureSettings::keep`], and returns
+    /// the manifest with the folder it is in.
+    pub fn stop(self) -> Result<CaptureInfo, CaptureError> {
+        let stopped_unix_ms = now_unix_ms();
+        let mut budget = self.settings.max_bytes.saturating_sub(MANIFEST_RESERVE);
+
+        let breaches: Vec<&CaptureBreach> = self.breaches.iter().collect();
+        let breaches_json = serde_json::to_string_pretty(&breaches).map_err(io::Error::other)?;
+        budget = budget.saturating_sub(breaches_json.len() as u64);
+
+        let (log_text, log_lines, log_dropped) = self.log_tail(budget);
+        budget = budget.saturating_sub(log_text.len() as u64);
+
+        let (csv, metric_rows, csv_dropped) = self.metrics_csv(budget / 2);
+        budget = budget.saturating_sub(csv.len() as u64);
+
+        let (trace, trace_events, trace_dropped) = match &self.profiler {
+            Some((profiler, mark)) => profiler.trace_json_since(*mark, budget),
+            None => (crate::kernel::empty_trace_json(), 0, 0),
+        };
+
+        let (build_id, session) = crate::crash::identity();
+        let base_id = format!("{}-{}", self.started_unix_ms, self.label);
+        let mut id = base_id.clone();
+        let mut n = 2;
+        while self.root.join(&id).exists() {
+            id = format!("{base_id}-{n}");
+            n += 1;
+        }
+        let parts = [
+            (CAPTURE_TRACE, trace.as_bytes()),
+            (CAPTURE_METRICS, csv.as_bytes()),
+            (CAPTURE_LOG, log_text.as_bytes()),
+            (CAPTURE_BREACHES, breaches_json.as_bytes()),
+        ];
+        let mut info = CaptureInfo {
+            schema: CAPTURE_SCHEMA,
+            id: id.clone(),
+            label: self.label.clone(),
+            build_id,
+            session,
+            started_unix_ms: self.started_unix_ms,
+            stopped_unix_ms,
+            first_frame: self.first_frame.unwrap_or(0),
+            last_frame: self.last_frame,
+            frames: self.frames,
+            files: parts
+                .iter()
+                .map(|(name, bytes)| CaptureFile {
+                    name: (*name).to_string(),
+                    bytes: bytes.len() as u64,
+                })
+                .collect(),
+            trace_events,
+            trace_dropped,
+            metric_columns: self.columns.len() as u64,
+            metric_rows,
+            rows_dropped: self.rows_dropped + csv_dropped,
+            log_lines,
+            log_dropped,
+            breaches: self.breaches.len() as u64,
+            breaches_dropped: self.breaches_dropped,
+            dir: PathBuf::new(),
+        };
+        let partial = self
+            .root
+            .join(format!("{PARTIAL_PREFIX}{stopped_unix_ms}-{id}"));
+        let written = (|| -> io::Result<()> {
+            std::fs::create_dir_all(&partial)?;
+            for (name, bytes) in parts {
+                std::fs::write(partial.join(name), bytes)?;
+            }
+            let manifest = serde_json::to_string_pretty(&info).map_err(io::Error::other)?;
+            std::fs::write(partial.join(CAPTURE_MANIFEST), manifest)?;
+            std::fs::rename(&partial, self.root.join(&id))
+        })();
+        if let Err(err) = written {
+            let _ = std::fs::remove_dir_all(&partial);
+            return Err(err.into());
+        }
+        info.dir = self.root.join(&id);
+        prune_captures(&self.root, self.settings.keep)?;
+        Ok(info)
+    }
+
+    /// The log records since the start, newest kept within the line count and `max_bytes`:
+    /// the text, the lines written and the lines left out.
+    fn log_tail(&self, max_bytes: u64) -> (String, u64, u64) {
+        let Some((log, seq)) = self.log else {
+            return (String::new(), 0, 0);
+        };
+        let records = log.since(seq);
+        let home = home_dir();
+        let mut kept: Vec<String> = Vec::new();
+        let mut bytes = 0u64;
+        for record in records.iter().rev().take(self.settings.log_lines as usize) {
+            let line = log_line(record, home.as_deref());
+            let cost = line.len() as u64 + 1;
+            if bytes + cost > max_bytes {
+                break;
+            }
+            bytes += cost;
+            kept.push(line);
+        }
+        let written = kept.len() as u64;
+        kept.reverse();
+        let mut text = String::new();
+        for line in kept {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        (text, written, records.len() as u64 - written)
+    }
+
+    /// The CSV within `max_bytes` (the header always), newest rows kept: the text, the rows
+    /// written and the rows left out.
+    fn metrics_csv(&self, max_bytes: u64) -> (String, u64, u64) {
+        let mut order: Vec<usize> = (0..self.columns.len()).collect();
+        order.sort_by_key(|&i| self.columns[i].name);
+        let mut header = String::from("frame");
+        for &i in &order {
+            header.push(',');
+            header.push_str(self.columns[i].name);
+        }
+        header.push('\n');
+        let mut budget = max_bytes.saturating_sub(header.len() as u64);
+        let mut lines: Vec<String> = Vec::new();
+        for (frame, row) in self.rows.iter().rev() {
+            let mut line = frame.to_string();
+            for &i in &order {
+                line.push(',');
+                if let Some(value) = row.get(i).filter(|v| !v.is_nan()) {
+                    line.push_str(&number(*value));
+                }
+            }
+            line.push('\n');
+            if line.len() as u64 > budget {
+                break;
+            }
+            budget -= line.len() as u64;
+            lines.push(line);
+        }
+        let written = lines.len() as u64;
+        let dropped = self.rows.len() as u64 - written;
+        lines.reverse();
+        header.extend(lines);
+        (header, written, dropped)
+    }
+}
+
+impl Drop for CaptureSession {
+    fn drop(&mut self) {
+        ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// A label fit for a folder name: lower case `a-z 0-9 - _`, others as `-`, at most 64
+/// characters, `capture` when empty.
+fn clean_label(label: &str) -> String {
+    let cleaned: String = label
+        .chars()
+        .take(MAX_LABEL)
+        .map(|c| {
+            let c = c.to_ascii_lowercase();
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "capture".into()
+    } else {
+        cleaned
+    }
+}
+
+/// A value as the CSV writes it: whole numbers without a fraction.
+fn number(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{}", value as i64)
+    } else {
+        format!("{value}")
+    }
+}
+
+/// The user's home folder, when the environment names one that is more than a root.
+fn home_dir() -> Option<String> {
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(|var| std::env::var(var).ok())
+        .map(|home| home.trim_end_matches(['/', '\\']).to_string())
+        .find(|home| home.len() > 1)
+}
+
+/// Whether a field's value is written as `<redacted>`: its name says it holds a secret, or
+/// personal data the spec keeps out of logs.
+fn is_private_field(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    const ANYWHERE: [&str; 7] = [
+        "token",
+        "secret",
+        "passw",
+        "credential",
+        "auth",
+        "cookie",
+        "apikey",
+    ];
+    const WORDS: [&str; 5] = ["key", "email", "ip", "account", "user"];
+    ANYWHERE.iter().any(|part| name.contains(part))
+        || name
+            .split(['_', '.', '-'])
+            .any(|word| WORDS.contains(&word))
+}
+
+/// One record in the spec's log export form, on one line:
+/// `time_ms level target message {name=value …}`.
+fn log_line(record: &CapturedRecord, home: Option<&str>) -> String {
+    let clean = |text: &str| {
+        let text = match home {
+            Some(home) => text.replace(home, "~"),
+            None => text.to_string(),
+        };
+        text.replace('\r', "\\r").replace('\n', "\\n")
+    };
+    let level = match record.level {
+        LogLevel::Debug => "debug",
+        LogLevel::Info => "info",
+        LogLevel::Warn => "warn",
+        LogLevel::Error => "error",
+    };
+    let mut line = format!(
+        "{} {level} {} {}",
+        record.time_ms,
+        clean(&record.target),
+        clean(&record.message)
+    );
+    if !record.fields.is_empty() {
+        let fields: Vec<String> = record
+            .fields
+            .iter()
+            .map(|(name, value)| {
+                if is_private_field(name) {
+                    format!("{}=<redacted>", clean(name))
+                } else {
+                    format!("{}={}", clean(name), clean(value))
+                }
+            })
+            .collect();
+        line.push_str(&format!(" {{{}}}", fields.join(" ")));
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MetricDesc;
+    use euc_kernel::ProfilerHooks;
+    use euc_memory::MemTag;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// One capture per process: the tests take turns.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    fn turn() -> MutexGuard<'static, ()> {
+        TURN.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("euc-diag-capture-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn registry() -> MetricRegistry {
+        let registry = MetricRegistry::new();
+        registry
+            .register_all(&[
+                MetricDesc::gauge("euc.frame.time_us", "us", ""),
+                MetricDesc::counter("euc.test.events", "count", ""),
+                MetricDesc::gauge("euc.frame.gpu_us", "us", ""),
+            ])
+            .unwrap();
+        registry
+    }
+
+    #[test]
+    fn a_capture_writes_the_folder_and_its_manifest() {
+        let _turn = turn();
+        let root = temp("folder");
+        let profiler = Arc::new(TracyProfiler::new());
+        profiler.job("euc.test.before", || {});
+        let registry = registry();
+        let metrics = Metrics::new();
+        let mut session = CaptureSession::start(&root, "Perf Gate!", CaptureSettings::default())
+            .unwrap()
+            .with_profiler(Arc::clone(&profiler));
+        assert!(capture_active());
+        tracing::warn!(target: "euc.diagnostics.capture", "inside the capture");
+        for frame in 10..13 {
+            profiler.job("euc.test.during", || {});
+            profiler.frame_mark(frame);
+            metrics.set_gauge("euc.frame.time_us", 16_000 + frame as i64);
+            metrics.inc("euc.test.events", 2);
+            session.sample(frame, &registry, &metrics);
+        }
+        session.breach(
+            12,
+            &BudgetMonitor {
+                name: "frame",
+                limit: 8.3,
+                value: 9.0,
+                tag: MemTag::Diagnostics,
+            },
+        );
+        session.breach(
+            12,
+            &BudgetMonitor {
+                name: "fine",
+                limit: 8.3,
+                value: 1.0,
+                tag: MemTag::Diagnostics,
+            },
+        );
+        assert_eq!(session.frames(), 3);
+        let info = session.stop().unwrap();
+        assert!(!capture_active());
+        assert!(info.id.ends_with("-perf-gate-"), "{}", info.id);
+        assert_eq!(info.dir, root.join(&info.id));
+        assert_eq!(
+            (info.first_frame, info.last_frame, info.frames),
+            (10, 12, 3)
+        );
+        assert_eq!(
+            (info.metric_columns, info.metric_rows, info.rows_dropped),
+            (3, 3, 0)
+        );
+        assert_eq!((info.breaches, info.breaches_dropped), (1, 0));
+        assert_eq!(
+            info.trace_events, 9,
+            "three jobs' begin and end, three frames"
+        );
+        assert_eq!(info.trace_dropped, 0);
+        for name in [
+            CAPTURE_MANIFEST,
+            CAPTURE_TRACE,
+            CAPTURE_METRICS,
+            CAPTURE_LOG,
+            CAPTURE_BREACHES,
+        ] {
+            assert!(info.path(name).is_file(), "{name}");
+        }
+        for file in &info.files {
+            let len = std::fs::metadata(info.path(&file.name)).unwrap().len();
+            assert_eq!(len, file.bytes, "{}", file.name);
+        }
+        let trace = std::fs::read_to_string(info.path(CAPTURE_TRACE)).unwrap();
+        assert!(trace.contains("euc.test.during"));
+        assert!(
+            !trace.contains("euc.test.before"),
+            "only events after the start"
+        );
+        let _: serde_json::Value = serde_json::from_str(&trace).unwrap();
+        let csv = std::fs::read_to_string(info.path(CAPTURE_METRICS)).unwrap();
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "frame,euc.frame.gpu_us,euc.frame.time_us,euc.test.events",
+                "10,,16010,2",
+                "11,,16011,4",
+                "12,,16012,6",
+            ]
+        );
+        let log = std::fs::read_to_string(info.path(CAPTURE_LOG)).unwrap();
+        assert!(
+            log.lines()
+                .any(|l| l.contains(" warn euc.diagnostics.capture inside the capture")),
+            "{log}"
+        );
+        let breaches: Vec<CaptureBreach> =
+            serde_json::from_str(&std::fs::read_to_string(info.path(CAPTURE_BREACHES)).unwrap())
+                .unwrap();
+        assert_eq!(breaches[0].name, "frame");
+        let read = CaptureInfo::read(&info.dir).unwrap();
+        assert_eq!(read, info);
+        let manifest = std::fs::read_to_string(info.path(CAPTURE_MANIFEST)).unwrap();
+        assert!(!manifest.contains(&*root.to_string_lossy()), "no path");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_second_capture_is_busy_until_the_first_stops() {
+        let _turn = turn();
+        let root = temp("busy");
+        let first = CaptureSession::start(&root, "a", CaptureSettings::default()).unwrap();
+        assert_eq!(
+            CaptureSession::start(&root, "b", CaptureSettings::default()).err(),
+            Some(CaptureError::Busy)
+        );
+        drop(first);
+        assert!(!capture_active());
+        assert!(
+            list_captures(&root).unwrap().is_empty(),
+            "a dropped session writes nothing"
+        );
+        let second = CaptureSession::start(&root, "b", CaptureSettings::default()).unwrap();
+        second.stop().unwrap();
+        assert_eq!(list_captures(&root).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn captures_cost_nothing_when_off() {
+        let _turn = turn();
+        let root = temp("off");
+        assert!(!capture_active());
+        let profiler = TracyProfiler::new();
+        profiler.job("euc.test.off", || {});
+        assert!(!root.exists(), "nothing is made without a session");
+        assert!(list_captures(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_newest_rows_and_lines_are_kept_within_the_bounds() {
+        let _turn = turn();
+        let root = temp("bounds");
+        let log: &'static LogCapture = Box::leak(Box::new(LogCapture::new(100)));
+        let settings = CaptureSettings {
+            max_frames: 4,
+            log_lines: 2,
+            ..CaptureSettings::default()
+        };
+        let registry = registry();
+        let metrics = Metrics::new();
+        let mut session = CaptureSession::start(&root, "bounds", settings)
+            .unwrap()
+            .with_log(log);
+        for frame in 0..10 {
+            log.push(
+                LogLevel::Info,
+                "euc.test",
+                format!("line {frame}"),
+                Vec::new(),
+            );
+            session.sample(frame, &registry, &metrics);
+        }
+        for _ in 0..(MAX_CAPTURE_BREACHES + 5) {
+            session.breach(
+                9,
+                &BudgetMonitor {
+                    name: "over",
+                    limit: 1.0,
+                    value: 2.0,
+                    tag: MemTag::Diagnostics,
+                },
+            );
+        }
+        let info = session.stop().unwrap();
+        assert_eq!(
+            (info.frames, info.metric_rows, info.rows_dropped),
+            (10, 4, 6)
+        );
+        assert_eq!((info.log_lines, info.log_dropped), (2, 8));
+        assert_eq!(
+            (info.breaches, info.breaches_dropped),
+            (MAX_CAPTURE_BREACHES as u64, 5)
+        );
+        let csv = std::fs::read_to_string(info.path(CAPTURE_METRICS)).unwrap();
+        let frames: Vec<&str> = csv
+            .lines()
+            .skip(1)
+            .map(|l| l.split(',').next().unwrap())
+            .collect();
+        assert_eq!(frames, ["6", "7", "8", "9"]);
+        let text = std::fs::read_to_string(info.path(CAPTURE_LOG)).unwrap();
+        assert!(text.contains("line 8") && text.contains("line 9") && !text.contains("line 7"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_trace_is_cut_to_the_byte_budget() {
+        let _turn = turn();
+        let root = temp("trace");
+        let profiler = Arc::new(TracyProfiler::new());
+        let mark = profiler.trace_mark();
+        for frame in 0..50_000u64 {
+            profiler.frame_mark(frame);
+        }
+        // The empty trace's frame plus about ten events.
+        let (text, written, dropped) = profiler.trace_json_since(mark, 700);
+        assert!(text.len() <= 700, "{}", text.len());
+        assert!(written > 0 && written + dropped == 50_000);
+        assert!(text.contains("\"frame\":49999"), "the newest are kept");
+        let _: serde_json::Value = serde_json::from_str(&text).unwrap();
+
+        let settings = CaptureSettings {
+            max_bytes: MIB,
+            ..CaptureSettings::default()
+        };
+        let session = CaptureSession::start(&root, "cut", settings)
+            .unwrap()
+            .with_profiler(Arc::clone(&profiler));
+        for frame in 0..50_000u64 {
+            profiler.frame_mark(frame);
+        }
+        let info = session.stop().unwrap();
+        assert!(info.trace_dropped > 0);
+        let total: u64 = info.files.iter().map(|f| f.bytes).sum::<u64>()
+            + std::fs::metadata(info.path(CAPTURE_MANIFEST))
+                .unwrap()
+                .len();
+        assert!(total <= MIB, "{total}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_root_keeps_the_newest_captures() {
+        let _turn = turn();
+        let root = temp("keep");
+        std::fs::create_dir_all(root.join(".partial-1000-old")).unwrap();
+        std::fs::create_dir_all(root.join("not-a-capture")).unwrap();
+        let settings = CaptureSettings {
+            keep: 2,
+            ..CaptureSettings::default()
+        };
+        let mut ids = Vec::new();
+        for n in 0..4 {
+            let session = CaptureSession::start(&root, &format!("run{n}"), settings).unwrap();
+            ids.push(session.stop().unwrap().id);
+        }
+        let listed: Vec<String> = list_captures(&root)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(listed.len(), 2);
+        assert!(
+            listed.contains(&ids[3]) && listed.contains(&ids[2]),
+            "{listed:?}"
+        );
+        assert!(
+            !root.join(".partial-1000-old").exists(),
+            "a stale partial goes"
+        );
+        assert!(root.join("not-a-capture").exists(), "other folders stay");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn secrets_and_the_home_folder_are_not_written() {
+        let record = CapturedRecord {
+            seq: 1,
+            time_ms: 5,
+            level: LogLevel::Info,
+            target: "euc.online".into(),
+            message: "loaded /home/someone/game/save.bin\nnext".into(),
+            fields: vec![
+                ("auth_token".into(), "abc123".into()),
+                ("api_key".into(), "k-1".into()),
+                ("email".into(), "a@b.c".into()),
+                ("peer_ip".into(), "10.0.0.1".into()),
+                ("path".into(), "/home/someone/x".into()),
+                ("frames".into(), "3".into()),
+            ],
+        };
+        let line = log_line(&record, Some("/home/someone"));
+        assert_eq!(
+            line,
+            "5 info euc.online loaded ~/game/save.bin\\nnext {auth_token=<redacted> \
+             api_key=<redacted> email=<redacted> peer_ip=<redacted> path=~/x frames=3}"
+        );
+        assert!(!is_private_field("keyframes"));
+        assert!(is_private_field("Password"));
+    }
+
+    #[test]
+    fn the_label_is_cleaned() {
+        assert_eq!(clean_label("Perf Gate/../x"), "perf-gate----x");
+        assert_eq!(clean_label(""), "capture");
+        assert_eq!(clean_label(&"a".repeat(100)).len(), MAX_LABEL);
+        assert_eq!(clean_label("soak_1-b"), "soak_1-b");
+    }
+
+    #[test]
+    fn list_captures_skips_what_is_not_a_capture() {
+        let root = temp("list");
+        assert!(
+            list_captures(&root).unwrap().is_empty(),
+            "no root, no captures"
+        );
+        std::fs::create_dir_all(root.join("broken")).unwrap();
+        std::fs::write(root.join("broken").join(CAPTURE_MANIFEST), "{").unwrap();
+        std::fs::write(root.join("file.txt"), "x").unwrap();
+        std::fs::create_dir_all(root.join("newer")).unwrap();
+        std::fs::write(
+            root.join("newer").join(CAPTURE_MANIFEST),
+            r#"{"schema":99,"id":"newer"}"#,
+        )
+        .unwrap();
+        assert!(list_captures(&root).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_read_and_clamp() {
+        assert_eq!(
+            CaptureSettings::from_lookup(&|_| None),
+            CaptureSettings::default()
+        );
+        let settings = CaptureSettings::from_lookup(&|key| match key {
+            CAPTURE_KEEP_KEY => Some(SettingValue::Int(0)),
+            CAPTURE_MAX_FRAMES_KEY => Some(SettingValue::Int(600)),
+            CAPTURE_MAX_MB_KEY => Some(SettingValue::Int(1_000_000)),
+            CAPTURE_LOG_LINES_KEY => Some(SettingValue::Text("lots".into())),
+            _ => None,
+        });
+        assert_eq!(
+            settings,
+            CaptureSettings {
+                keep: 1,
+                max_frames: 600,
+                max_bytes: 4096 * MIB,
+                log_lines: 2000,
+            }
+        );
+    }
+
+    #[test]
+    fn a_late_metric_gets_a_column() {
+        let _turn = turn();
+        let root = temp("late");
+        let registry = registry();
+        let metrics = Metrics::new();
+        let mut session = CaptureSession::start(&root, "late", CaptureSettings::default()).unwrap();
+        session.sample(1, &registry, &metrics);
+        registry
+            .register(MetricDesc::gauge("euc.audio.voices", "count", ""))
+            .unwrap();
+        metrics.set_gauge("euc.audio.voices", 7);
+        session.sample(2, &registry, &metrics);
+        let info = session.stop().unwrap();
+        let csv = std::fs::read_to_string(info.path(CAPTURE_METRICS)).unwrap();
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(
+            lines[0],
+            "frame,euc.audio.voices,euc.frame.gpu_us,euc.frame.time_us,euc.test.events"
+        );
+        assert_eq!(lines[1], "1,,,,0");
+        assert_eq!(lines[2], "2,7,,,0");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

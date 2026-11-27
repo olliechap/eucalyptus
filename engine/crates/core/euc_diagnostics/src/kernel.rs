@@ -25,6 +25,36 @@ struct TraceEvent {
     frame: Option<u64>,
 }
 
+const TRACE_HEAD: &str = "{\"traceEvents\":[";
+const TRACE_TAIL: &str = "]}";
+
+/// A `trace.json` with no events.
+pub(crate) fn empty_trace_json() -> String {
+    format!("{TRACE_HEAD}{TRACE_TAIL}")
+}
+
+/// One event in `trace.json`'s form.
+fn event_json(event: &TraceEvent) -> String {
+    let scope = if event.phase == "i" {
+        ",\"s\":\"g\""
+    } else {
+        ""
+    };
+    let dur = if event.phase == "X" {
+        format!(",\"dur\":{}", event.dur_us)
+    } else {
+        String::new()
+    };
+    let args = event
+        .frame
+        .map(|frame| format!(",\"args\":{{\"frame\":{frame}}}"))
+        .unwrap_or_default();
+    format!(
+        "{{\"name\":\"{}\",\"ph\":\"{}\",\"ts\":{}{dur},\"pid\":1,\"tid\":{}{scope}{args}}}",
+        event.name, event.phase, event.ts_us, event.tid
+    )
+}
+
 /// The `trace.json` thread that GPU spans are drawn on. CPU threads count up from 1.
 pub const GPU_TRACE_TID: u32 = 0x4750_5500;
 
@@ -187,32 +217,48 @@ impl TracyProfiler {
     /// Every event so far as Chrome's `trace.json`, with monotonic timestamps in microseconds.
     pub fn trace_json(&self) -> String {
         let events = self.events.lock().unwrap_or_else(|p| p.into_inner());
-        let mut body = String::from("{\"traceEvents\":[");
+        let mut body = String::from(TRACE_HEAD);
         for (index, event) in events.iter().enumerate() {
             if index > 0 {
                 body.push(',');
             }
-            let scope = if event.phase == "i" {
-                ",\"s\":\"g\""
-            } else {
-                ""
-            };
-            let dur = if event.phase == "X" {
-                format!(",\"dur\":{}", event.dur_us)
-            } else {
-                String::new()
-            };
-            let args = event
-                .frame
-                .map(|frame| format!(",\"args\":{{\"frame\":{frame}}}"))
-                .unwrap_or_default();
-            body.push_str(&format!(
-                "{{\"name\":\"{}\",\"ph\":\"{}\",\"ts\":{}{dur},\"pid\":1,\"tid\":{}{scope}{args}}}",
-                event.name, event.phase, event.ts_us, event.tid
-            ));
+            body.push_str(&event_json(event));
         }
-        body.push_str("]}");
+        body.push_str(TRACE_TAIL);
         body
+    }
+
+    /// The number of events recorded so far: a capture's start (DIAG-07). The events after it
+    /// are the capture's trace.
+    pub fn trace_mark(&self) -> usize {
+        self.events.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
+    /// The events after `mark` as `trace.json` in at most `max_bytes` (never less than the empty
+    /// trace): the newest that fit, in order. Returns the text, the events written and the
+    /// events after `mark` that were left out.
+    pub(crate) fn trace_json_since(&self, mark: usize, max_bytes: u64) -> (String, u64, u64) {
+        let events = self.events.lock().unwrap_or_else(|p| p.into_inner());
+        let window = events.get(mark..).unwrap_or(&[]);
+        let frame = (TRACE_HEAD.len() + TRACE_TAIL.len()) as u64;
+        let mut budget = max_bytes.saturating_sub(frame);
+        let mut kept: Vec<String> = Vec::new();
+        for event in window.iter().rev() {
+            let text = event_json(event);
+            let cost = text.len() as u64 + u64::from(!kept.is_empty());
+            if cost > budget {
+                break;
+            }
+            budget -= cost;
+            kept.push(text);
+        }
+        let written = kept.len() as u64;
+        let dropped = window.len() as u64 - written;
+        kept.reverse();
+        let mut body = String::from(TRACE_HEAD);
+        body.push_str(&kept.join(","));
+        body.push_str(TRACE_TAIL);
+        (body, written, dropped)
     }
 
     /// Names passed to the Tracy client, one per line.
