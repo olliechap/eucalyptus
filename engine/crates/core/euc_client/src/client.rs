@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use euc_asset_pipeline::{Content, ContentSource};
 use euc_audio::{AudioConfig, MixSettings};
-use euc_diagnostics::{MetricRegistry, Metrics, OverlayPageId, OverlaySettings};
+use euc_diagnostics::{
+    CaptureError, CaptureInfo, CaptureSession, CaptureSettings, MetricRegistry, Metrics,
+    OverlayPageId, OverlaySettings,
+};
 use euc_io::IoSettings;
 use euc_kernel::pie::PieLink;
 use euc_kernel::{
@@ -378,6 +381,8 @@ pub struct Client {
     pub(crate) scenes:
         std::collections::HashMap<String, std::sync::Arc<crate::scene_spawn::LoadedScene>>,
     overlay: Overlay,
+    /// The capture [`Client::start_capture`] started, sampled once a frame (DIAG-07).
+    capture: Option<CaptureSession>,
     /// Called at the end of each [`Client::apply_settings`] (GAME-52).
     settings_listeners: Vec<SettingsListener>,
 }
@@ -663,6 +668,7 @@ impl Client {
             memory_frame: None,
             staging_telemetry: StagingTelemetry::new(),
             overlay: Overlay::new(&desc.overlay),
+            capture: None,
             settings_listeners: Vec::new(),
             frames: 0,
             frame_shots: desc.offscreen && !desc.shots.is_empty(),
@@ -780,6 +786,13 @@ impl Client {
             .map(|(_, passes)| passes.iter().map(|(_, ms)| ms).sum());
         self.overlay
             .frame(dt, self.latency.last(), gpu_ms, Some(self.content.io()));
+        if let Some(capture) = &mut self.capture {
+            capture.sample(
+                self.frames.saturating_sub(1),
+                self.overlay.registry(),
+                self.overlay.metrics(),
+            );
+        }
         if let Some(display) = self.settings.tick(dt) {
             self.apply_display(&display);
         }
@@ -828,6 +841,34 @@ impl Client {
     /// gauges are registered; a page shows the rows whose names start with its prefixes.
     pub fn metric_registry(&self) -> &MetricRegistry {
         self.overlay.registry()
+    }
+
+    /// Starts a capture of the frames from the next one on, to be written under `root`
+    /// (usually `euc_diagnostics::capture_root` of the game's data folder) when
+    /// [`Client::stop_capture`] is called (DIAG-07). Each frame adds a row of the metrics in
+    /// [`Client::metric_registry`]; the log tail is the engine's log. One capture runs at a time
+    /// in a process. With none running, a frame does no capture work.
+    pub fn start_capture(
+        &mut self,
+        root: &std::path::Path,
+        label: &str,
+        settings: CaptureSettings,
+    ) -> Result<(), CaptureError> {
+        if self.capture.is_some() {
+            return Err(CaptureError::Busy);
+        }
+        self.capture = Some(CaptureSession::start(root, label, settings)?);
+        Ok(())
+    }
+
+    /// Stops the running capture and writes its folder; `None` when none was running.
+    pub fn stop_capture(&mut self) -> Option<Result<CaptureInfo, CaptureError>> {
+        self.capture.take().map(CaptureSession::stop)
+    }
+
+    /// Whether a capture started with [`Client::start_capture`] is running.
+    pub fn is_capturing(&self) -> bool {
+        self.capture.is_some()
     }
 
     /// The overlay page shown, `None` when it is hidden.
