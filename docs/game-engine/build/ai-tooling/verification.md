@@ -1182,7 +1182,7 @@ P4 world.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | BUILD-30 | todo |
+| P4w | M | BUILD-30 | doing |
 
 **Goal.** `cargo run -p xtask -- web --smoke <shot.png>` opens the built folder in headless
 Chromium, waits for the game's first frames, presses a key, saves a screenshot and fails on any
