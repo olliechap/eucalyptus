@@ -1866,7 +1866,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | PLAT-24 | doing |
+| P4w | L | PLAT-24 | review |
 
 **Goal.** The RHI makes its device without blocking. `Instance::new_async`,
 `Instance::adapter_for_surface_async` and `Instance::create_device_async` await the browser's
@@ -1991,6 +1991,50 @@ blocking call in a browser stays WebGL2. The `PAGE_BACKEND` hold-back is stated 
 RHI-34's scope.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (backends); [web-play.md](../../web-play.md) ("Graphics").
+
+**Built (review).** `euc_rhi` has `Instance::new_async`, `adapter_for_surface_async` and
+`create_device_async`; off the web they are the blocking calls. On wasm32, `new_async` asks for
+`BackendPreference::browser_backends`: for `Auto` that is WebGPU, then WebGL2, through wgpu's
+`new_instance_with_webgpu_detection`. It then awaits `enumerate_adapters`, which lists WebGPU's one
+adapter, or none on WebGL2 until a surface exists. The blocking `Instance::new` keeps WebGL2 for
+`Auto` in a browser. `Device::from_adapter` blocks on the shared async `request_device`, as it did
+before; `create_device_async` awaits it; both then call `Device::build`. `adapter_for_surface` and
+its async twin share `rank_for_surface`. The wasm32 `wgpu` names `webgpu` beside `webgl` (the
+workspace's default features already had it on). `euc_client::Client::open` is now `open_window`,
+`window_device`, then `OpenWindow::open_on`, in the order it had before. On a page, `Runner::resumed`
+opens the window and spawns a `wasm_bindgen_futures::spawn_local` task. The task awaits
+`window_device_async`, opens the client, leaves the result in a slot it shares with the runner, and
+asks for a redraw. `window_event` and `about_to_wait` take the client from the slot and make the
+game. `PAGE_BACKEND` is `BackendPreference::Gl` until RHI-34 (reason under Goal), so a page draws on
+WebGL2 as before, now through the async path. `wasm-bindgen-futures` 0.4 is a new workspace
+dependency (MIT OR Apache-2.0, already in the lock through wgpu, winit and cpal); `check-server`
+passes with it.
+
+Tests: `device::browser_tests::a_browser_asks_for_webgpu_then_webgl2`, and
+`tests/gpu.rs::the_async_device_matches_the_blocking_one` (same adapter and caps as
+`Device::headless()`, and a buffer reads back), on Windows on Intel Iris Xe (Vulkan).
+
+Run on Windows. These passed: `cargo test -p euc_rhi`, except the CTS's
+`binding::bindless_capacity_fits_the_constant`, which fails with `OutOfMemory` creating the full
+bindless layout on this Intel Vulkan driver and fails the same way on `main`; and every
+`euc_client` test. `client_pauses_and_steps_under_play` timed out once at its 10 s wall-clock
+deadline under load from parallel builds and passed alone. Clippy on `euc_rhi` and `euc_client`
+(all targets) shows only `euc_platform`'s four known Windows-only dead-code warnings. Clippy for
+wasm32 is clean on `euc_rhi` and on the 2D client; the 2D client needs `clang` on the PATH for
+zstd-sys. `check-plan`, `check-settings`, `check-deps` and `check-server` pass. Not run here: the
+full `xtask ci`, which the Linux gate runs, and anything in a browser.
+
+Provisional on: PLAT-24 (review).
+
+Still open:
+- Person check: a 2D game's web build still opens and draws in desktop Chrome through the async
+  path (WebGL2, `PAGE_BACKEND`), and an error before the first frame reaches the console.
+- Person check (after RHI-34 sets `PAGE_BACKEND` to `Auto`): in Chrome with WebGPU the page's
+  device reports backend `webgpu`; with WebGPU off (`--disable-features=WebGPU`, or Chrome on Linux
+  without a supported driver) it falls back to WebGL2 and a 2D game draws.
+- Recovering a lost device on a page stays synchronous through `window_device`. That works on
+  WebGL2. On a WebGPU page the canvas already holds a `webgpu` context, so recovery fails and
+  reports an error. Async recovery for the web is not built and has no package yet.
 
 ### RHI-34 No blocking waits on WebGPU
 

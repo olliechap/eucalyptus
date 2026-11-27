@@ -282,6 +282,9 @@ sdl3-sys = { version = "0.7.2", default-features = false, features = ["build-fro
 web-time = "1.1"
 wasm-bindgen = "0.2.100"
 web-sys = "0.3"
+# The page's own task queue for the client's async GPU device (RHI-33): not an async runtime, it
+# runs futures on the browser's event loop. MIT OR Apache-2.0, already in the lock through wgpu.
+wasm-bindgen-futures = "0.4"
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 swash = "0.2"
 # The pixel canvas's built-in debug font (MIT; glyph data public domain; REND-22). Only euc_renderer

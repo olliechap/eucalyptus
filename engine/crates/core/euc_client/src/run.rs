@@ -65,8 +65,9 @@ pub trait Game {
 ///
 /// In a browser (wasm32) the page owns the event loop: `run` starts the game on the page's
 /// canvas (the `<canvas id="euc-canvas">` when the page has one, else a new one appended to the
-/// body) and returns at once, and the game runs from the browser's animation frames. An error,
-/// or a panic, goes to the browser's console, and the game stops.
+/// body) and returns at once, and the game runs from the browser's animation frames. The page's
+/// GPU device arrives asynchronously, so the game is made once it has (RHI-33). An error, or a
+/// panic, goes to the browser's console, and the game stops.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run<G, F>(desc: ClientDesc, make: F) -> Result<(), String>
 where
@@ -115,9 +116,14 @@ where
         start: Some((desc, make)),
         running: None,
         error: None,
+        opening: None,
     });
     Ok(())
 }
+
+/// Where the page's device task leaves the opened client for the runner (RHI-33).
+#[cfg(target_arch = "wasm32")]
+type Opened = std::rc::Rc<std::cell::RefCell<Option<Result<Client, String>>>>;
 
 /// Runs a game offscreen, as [`run`] does for `desc.offscreen`: no winit type is made here.
 #[cfg(not(target_arch = "wasm32"))]
@@ -182,6 +188,44 @@ struct Runner<G, F> {
     start: Option<(ClientDesc, F)>,
     running: Option<(Client, G)>,
     error: Option<String>,
+    /// On a page, the game's maker and the slot its device task fills, while the GPU device is
+    /// on its way (RHI-33).
+    #[cfg(target_arch = "wasm32")]
+    opening: Option<(F, Opened)>,
+}
+
+impl<G, F> Runner<G, F>
+where
+    G: Game,
+    F: FnOnce(&mut Client) -> Result<G, String>,
+{
+    /// Makes the game in `opened`, or stops the loop with its error.
+    fn make_game(&mut self, event_loop: &ActiveEventLoop, opened: Result<Client, String>, make: F) {
+        match opened.and_then(|client| start_game(client, make)) {
+            Ok(running) => self.running = Some(running),
+            Err(e) => {
+                #[cfg(target_arch = "wasm32")]
+                crate::web::error(&e);
+                self.error = Some(e);
+                event_loop.exit();
+            }
+        }
+    }
+
+    /// On a page, makes the game once its device task has opened the client.
+    #[cfg(target_arch = "wasm32")]
+    fn take_opened(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(opened) = self
+            .opening
+            .as_ref()
+            .and_then(|(_, slot)| slot.borrow_mut().take())
+        else {
+            return;
+        };
+        if let Some((make, _)) = self.opening.take() {
+            self.make_game(event_loop, opened, make);
+        }
+    }
 }
 
 impl<G, F> ApplicationHandler for Runner<G, F>
@@ -196,18 +240,31 @@ where
         let Some((desc, make)) = self.start.take() else {
             return;
         };
-        match Client::open(event_loop, desc).and_then(|client| start_game(client, make)) {
-            Ok(running) => self.running = Some(running),
-            Err(e) => {
-                #[cfg(target_arch = "wasm32")]
-                crate::web::error(&e);
-                self.error = Some(e);
-                event_loop.exit();
+        // A page's GPU device arrives asynchronously: the window opens now, a task awaits the
+        // device and opens the client on it, and the game is made once it lands (RHI-33).
+        #[cfg(target_arch = "wasm32")]
+        match Client::open_window(event_loop, desc) {
+            Ok(open) => {
+                let slot = Opened::default();
+                let landed = std::rc::Rc::clone(&slot);
+                let window = std::sync::Arc::clone(&open.window);
+                wasm_bindgen_futures::spawn_local(async move {
+                    let opened = open.open_on_page().await;
+                    *landed.borrow_mut() = Some(opened);
+                    // Wakes the page's loop, which waits for an event.
+                    window.request_redraw();
+                });
+                self.opening = Some((make, slot));
             }
+            Err(e) => self.make_game(event_loop, Err(e), make),
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.make_game(event_loop, Client::open(event_loop, desc), make);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        #[cfg(target_arch = "wasm32")]
+        self.take_opened(event_loop);
         let Some((client, game)) = self.running.as_mut() else {
             return;
         };
@@ -259,6 +316,8 @@ where
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_arch = "wasm32")]
+        self.take_opened(event_loop);
         if let Some((client, _)) = &self.running {
             // A frame cap waits for the next frame's start; otherwise the display paces them.
             let wait = client.until_next_frame();
