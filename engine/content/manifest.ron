@@ -8,6 +8,7 @@
         (path: "fonts/UFL.txt", origin: "The Ubuntu Font Licence 1.0 text, shipped beside the font it covers"),
         (path: "meshes/box.gltf", origin: "Engine sample box, written for the engine, CC0-1.0"),
         (path: "graphs/locomotion.magraph", origin: "Sample animation graph written for the engine's animation tests, MIT OR Apache-2.0"),
+        (path: "world/reference/", origin: "The procedural generation reference world (PROC-11): a graph, bake, override file and golden hashes written for the engine's tests and benches, naming nothing of any game, MIT OR Apache-2.0"),
         (path: "world/sample/", origin: "Sample world cells and actors written for the engine's world tests, MIT OR Apache-2.0"),
     ],
 )

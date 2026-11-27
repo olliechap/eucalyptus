@@ -164,6 +164,17 @@ elsewhere with a held id being dropped and reported. Order: generation, patches,
 patch made inside a region is reported, not applied. The manifest lists every file read with its
 hash. A bake with no sources or layers keeps PROC-10's step key and bytes.
 
+The P4 reference world (PROC-11, review): `pg_valley`, engine test content in
+`engine/content/world/reference/` that names nothing of any game, runs every P4 feature above end
+to end. Its graph builds valley terrain from noise, erodes it, fills lakes and cuts rivers,
+classifies five biomes, routes three highways between four towns around the water and scatters
+trees and boulders off the roads and water; its bake (`pg_valley_1km`, 1 km² at 1 m over 8 × 8
+cells of the default world grid, with a delete and a move override) writes heights, biome layers,
+roads and foliage into terrain, and `euc_procgen_bake::reference` cooks that into tiles, far tiles,
+junctions, road data and foliage cells, the world partition payloads that stream. Golden BLAKE3s of
+every baked file and cooked stage are checked in beside it (`pg_valley_1km.golden.ron`, rewritten
+with `EUC_BLESS=1` after review); a cold bake takes seconds in a debug build, so it runs in CI.
+
 **Differs from the sketch below.** Parameters are `Params`, not a `ReflectValue`; the context carries
 a lattice `GridRect` (`region`) in place of `bounds: DAabb`, names the node being run (`rng()` takes
 no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `halo_samples` beside

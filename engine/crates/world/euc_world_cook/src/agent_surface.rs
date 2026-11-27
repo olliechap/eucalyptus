@@ -375,6 +375,12 @@ fn stats_json(stats: &StreamingStats) -> Value {
             "used_bytes": stats.cell_arena_used_bytes,
             "committed_bytes": stats.cell_arena_committed_bytes,
         },
+        "pressure": {
+            "level": format!("{:?}", stats.pressure),
+            "cells_shed": stats.cells_shed_on_pressure,
+            "prefetch_held": stats.prefetch_held_on_pressure,
+            "holds_dropped": stats.holds_dropped_on_pressure,
+        },
         "pop_ins_now": stats.pop_ins_now,
         "holes_now": stats.holes_now,
         "deadline_hit_ratio": stats.deadline_hit_ratio(),
