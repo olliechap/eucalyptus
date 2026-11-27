@@ -1,9 +1,9 @@
 //! VER-06: the streaming gates on a generated world.
 
 use euc_verify_bots::streaming::{
-    cases, circuit, drive_300, fly_500, generate, run_case, run_case_timed, teleport_random,
-    StreamCase, StreamLimits, StreamReport, StreamRoute, StreamTiming, StreamWorld, DRIVE_300_MPS,
-    STREAM_TICK_HZ,
+    cases, circuit, drive_300, fly_500, generate, run_case, run_case_metered, run_case_timed,
+    teleport_random, StreamCase, StreamLimits, StreamReport, StreamRoute, StreamTiming,
+    StreamWorld, DRIVE_300_MPS, STREAM_TICK_HZ,
 };
 use euc_world::{PartitionRole, PartitionSettings};
 
@@ -297,4 +297,31 @@ fn a_case_that_cannot_be_built_says_why() {
         laps: 1,
     };
     assert!(run_case(&case).unwrap_err().contains("speed"));
+}
+
+/// The instruction count of world partition's update a tick (WPART-32), under `xtask instr`:
+/// `cargo run -p xtask -- instr --bench euc_verify_bots:streaming:bench_partition_update`.
+/// The short teleport case of `teleports_are_ready_within_the_fade`, whose ticks each run
+/// the HLOD runtime over proxies of every level in view; only the route's ticks are counted,
+/// not the world's generation or the warm-up.
+#[test]
+#[ignore = "instruction-count bench: run by xtask instr"]
+fn bench_partition_update() {
+    let _bench = euc_verify_harness::bench::exclusive();
+    let mut case = teleport_random();
+    case.route = StreamRoute::Teleports {
+        count: 8,
+        seed: 0x7E1E,
+        dwell_ticks: STREAM_TICK_HZ / 2,
+    };
+    euc_verify_harness::bench::count_from_here();
+    let (report, timing) =
+        run_case_metered(&case, |update| euc_verify_harness::bench::counted(update)).unwrap();
+    let units = euc_verify_harness::bench::record_counted(
+        &format!("{}::bench_partition_update", env!("CARGO_PKG_NAME")),
+        "tick",
+    );
+    eprintln!("{report:?}");
+    eprintln!("{timing}");
+    assert_eq!(units, u64::from(report.ticks));
 }

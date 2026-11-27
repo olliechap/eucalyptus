@@ -125,8 +125,18 @@ struct Proxy {
     shown: bool,
     /// 0 to `fade_ticks`.
     fade: u32,
-    /// Content cells below this proxy, counted once.
-    content_below: Option<u32>,
+    /// What the manifest has below this proxy, counted once.
+    below: Option<Below>,
+}
+
+/// What the manifest has below a proxy cell: it never changes, so it is counted once, when the
+/// proxy is first considered for showing.
+#[derive(Debug)]
+struct Below {
+    /// Content cells below the proxy, at every level and slab.
+    content: u32,
+    /// Each child: its id, whether it has content of its own, and the content cells below it.
+    children: Vec<(CellId, bool, u32)>,
 }
 
 impl Proxy {
@@ -150,6 +160,23 @@ pub struct HlodRuntime {
     counters: HlodCounters,
     /// Scratch: this tick's proxies in range, with the distance to the nearest source.
     near: BTreeMap<CellId, f64>,
+    /// The cells live last tick (active and still wanted), each with whether it has content.
+    live: BTreeMap<CellId, bool>,
+    /// For each column with live content below it (keyed by its cell in slab 0, as
+    /// [`WorldManifest::descendants`] takes every slab), how many live content cells it has
+    /// below, at every lower level. Kept up to date from the cells that change, so whether
+    /// everything below a proxy is live is one lookup and not a walk (WPART-32).
+    live_below: BTreeMap<CellId, u32>,
+    /// Scratch: this tick's live cells, ascending.
+    live_now: Vec<CellId>,
+    /// Manifest records read to learn what is below proxies and whether live cells have
+    /// content.
+    below_lookups: u64,
+}
+
+/// The column `cell` stands in: the same cell in slab 0.
+fn column(cell: CellId) -> CellId {
+    cell.with_slab(0).unwrap_or(cell)
 }
 
 /// Distance on the ground plane from a source to a cell's bounds; 0 inside.
@@ -227,6 +254,58 @@ impl HlodRuntime {
             .map_or(0.0, |i| self.shown[i].opacity)
     }
 
+    /// Manifest records the runtime has read to learn what is below its proxies and whether
+    /// the cells that became live have content. It grows only when a proxy is first
+    /// considered or a cell becomes live: a tick in which no cell changes state reads none.
+    pub fn below_lookups(&self) -> u64 {
+        self.below_lookups
+    }
+
+    /// Checks what the runtime keeps about live cells against a walk of every cell below each
+    /// proxy it tracks and below each proxy's children, the walk WPART-32 replaced: `Err`
+    /// names the first cell where the two disagree. Call it between [`Self::update`] and the
+    /// state machine's update, with the same streamer. For tests: it costs what the walk did.
+    #[doc(hidden)]
+    pub fn check_live_counts<B: AsRef<[u8]>>(
+        &self,
+        streamer: &CellStreamer<B>,
+    ) -> Result<(), String> {
+        let manifest = streamer.manifest();
+        let walked = |cell: CellId| {
+            (0..cell.level()).rev().all(|level| {
+                manifest.descendants(cell, level).all(|index| {
+                    manifest.cell(index).is_none_or(|record| {
+                        !has_content(manifest, &record) || Self::live(record.id, streamer)
+                    })
+                })
+            })
+        };
+        let mut lookups = 0;
+        for &cell in self.proxies.keys() {
+            let below = Self::count_proxy_below(cell, manifest, &mut lookups);
+            let kept = self.proxies[&cell].below.as_ref();
+            if kept.is_some_and(|kept| kept.content != below.content) {
+                return Err(format!("{cell}: {below:?} below, {kept:?} kept"));
+            }
+            let check = std::iter::once((cell, below.content)).chain(
+                below
+                    .children
+                    .iter()
+                    .map(|&(child, _, count)| (child, count)),
+            );
+            for (at, content) in check {
+                if self.live_below(at, content) != walked(at) {
+                    return Err(format!(
+                        "{at}: the walk says {}, the kept count {:?} of {content}",
+                        walked(at),
+                        self.live_below.get(&column(at))
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a released cell must stay active this tick: the proxy that will stand in for
     /// it is in range and not yet fully faded in.
     pub fn holds(&self, cell: CellId) -> bool {
@@ -274,6 +353,7 @@ impl HlodRuntime {
         let grid = *manifest.grid();
         self.find_in_range(sources, manifest, &grid);
         self.load_and_drop(tick, manifest, io);
+        self.track_live(streamer, grid.levels);
         self.select(streamer, &grid);
         self.step_fades();
         self.find_held(streamer);
@@ -473,21 +553,85 @@ impl HlodRuntime {
         }
     }
 
-    /// Whether every content cell below `cell` is active and still wanted. Stops at the first
-    /// one that is not.
-    fn live_below<B: AsRef<[u8]>>(cell: CellId, streamer: &CellStreamer<B>) -> bool {
-        let manifest = streamer.manifest();
-        for level in (0..cell.level()).rev() {
-            for index in manifest.descendants(cell, level) {
-                let Some(record) = manifest.cell(index) else {
-                    continue;
-                };
-                if has_content(manifest, &record) && !Self::live(record.id, streamer) {
-                    return false;
+    /// Brings `live` and `live_below` up to this tick's live cells. Only the cells that became
+    /// live or stopped being live are looked at; a tick where none did costs one pass over the
+    /// streamer's tracked cells.
+    fn track_live<B: AsRef<[u8]>>(&mut self, streamer: &CellStreamer<B>, levels: u8) {
+        self.live_now.clear();
+        self.live_now.extend(streamer.live_cells());
+        if self.live.len() == self.live_now.len() && self.live.keys().eq(self.live_now.iter()) {
+            return;
+        }
+        let mut removed = Vec::new();
+        let mut added = Vec::new();
+        let mut old = self.live.iter().peekable();
+        let mut now = self.live_now.iter().peekable();
+        loop {
+            match (old.peek(), now.peek()) {
+                (Some(&(&was, &content)), Some(&&is)) => match was.cmp(&is) {
+                    std::cmp::Ordering::Less => {
+                        removed.push((was, content));
+                        old.next();
+                    }
+                    std::cmp::Ordering::Greater => {
+                        added.push(is);
+                        now.next();
+                    }
+                    std::cmp::Ordering::Equal => {
+                        old.next();
+                        now.next();
+                    }
+                },
+                (Some(&(&was, &content)), None) => {
+                    removed.push((was, content));
+                    old.next();
                 }
+                (None, Some(&&is)) => {
+                    added.push(is);
+                    now.next();
+                }
+                (None, None) => break,
             }
         }
-        true
+        for (cell, content) in removed {
+            self.live.remove(&cell);
+            if content {
+                self.count_live(cell, levels, false);
+            }
+        }
+        let manifest = streamer.manifest();
+        for cell in added {
+            self.below_lookups += 1;
+            let content = manifest
+                .find(cell)
+                .is_some_and(|record| has_content(manifest, &record));
+            self.live.insert(cell, content);
+            if content {
+                self.count_live(cell, levels, true);
+            }
+        }
+    }
+
+    /// Counts the live content cell `cell` in, or out of, every column above it.
+    fn count_live(&mut self, cell: CellId, levels: u8, live: bool) {
+        let mut at = column(cell).parent();
+        while let Some(up) = at.filter(|up| up.level() < levels) {
+            if live {
+                *self.live_below.entry(up).or_insert(0) += 1;
+            } else if let Some(count) = self.live_below.get_mut(&up) {
+                *count -= 1;
+                if *count == 0 {
+                    self.live_below.remove(&up);
+                }
+            }
+            at = up.parent();
+        }
+    }
+
+    /// Whether every one of the `content` content cells below `cell` is active and still
+    /// wanted.
+    fn live_below(&self, cell: CellId, content: u32) -> bool {
+        self.live_below.get(&column(cell)).copied().unwrap_or(0) == content
     }
 
     fn live<B: AsRef<[u8]>>(cell: CellId, streamer: &CellStreamer<B>) -> bool {
@@ -495,10 +639,15 @@ impl HlodRuntime {
     }
 
     /// How many content cells are below `cell`.
-    fn count_below<B: AsRef<[u8]>>(cell: CellId, manifest: &WorldManifest<B>) -> u32 {
+    fn count_below<B: AsRef<[u8]>>(
+        cell: CellId,
+        manifest: &WorldManifest<B>,
+        lookups: &mut u64,
+    ) -> u32 {
         let mut count = 0u32;
         for level in 0..cell.level() {
             for index in manifest.descendants(cell, level) {
+                *lookups += 1;
                 if manifest
                     .cell(index)
                     .is_some_and(|record| has_content(manifest, &record))
@@ -508,6 +657,31 @@ impl HlodRuntime {
             }
         }
         count
+    }
+
+    /// What the manifest has below `cell` and below each of its children.
+    fn count_proxy_below<B: AsRef<[u8]>>(
+        cell: CellId,
+        manifest: &WorldManifest<B>,
+        lookups: &mut u64,
+    ) -> Below {
+        let content = Self::count_below(cell, manifest, lookups);
+        let children = cell
+            .children()
+            .map(|child| {
+                *lookups += 1;
+                let own = manifest
+                    .find(child)
+                    .is_some_and(|record| has_content(manifest, &record));
+                let below = if child.level() == 0 {
+                    0
+                } else {
+                    Self::count_below(child, manifest, lookups)
+                };
+                (child, own, below)
+            })
+            .collect();
+        Below { content, children }
     }
 
     /// Decides, coarsest level first, which resident proxies are shown.
@@ -534,18 +708,20 @@ impl HlodRuntime {
                 }
             }
             if show {
-                let below = match proxy.content_below {
-                    Some(count) => count,
+                let below = match &proxy.below {
+                    Some(below) => below.content,
                     None => {
-                        let count = Self::count_below(cell, manifest);
+                        let below =
+                            Self::count_proxy_below(cell, manifest, &mut self.below_lookups);
+                        let content = below.content;
                         if let Some(proxy) = self.proxies.get_mut(&cell) {
-                            proxy.content_below = Some(count);
+                            proxy.below = Some(below);
                         }
-                        count
+                        content
                     }
                 };
                 // Nothing below, or everything below live: the proxy has nothing to stand for.
-                show = below > 0 && !Self::live_below(cell, streamer);
+                show = below > 0 && !self.live_below(cell, below);
             }
             if show {
                 // Too small on screen to be worth drawing.
@@ -577,16 +753,15 @@ impl HlodRuntime {
     /// Whether `cell`'s children can stand in for its proxy: each child's own content is
     /// live, and what is below each child is live or has a resident proxy.
     fn children_take_over<B: AsRef<[u8]>>(&self, cell: CellId, streamer: &CellStreamer<B>) -> bool {
-        let manifest = streamer.manifest();
-        for child in cell.children() {
-            if manifest
-                .find(child)
-                .is_some_and(|record| has_content(manifest, &record))
-                && !Self::live(child, streamer)
-            {
+        // `select` counts what is below a proxy before it gets here.
+        let Some(below) = self.proxies.get(&cell).and_then(|p| p.below.as_ref()) else {
+            return false;
+        };
+        for &(child, content, child_below) in &below.children {
+            if content && !Self::live(child, streamer) {
                 return false;
             }
-            if child.level() == 0 || Self::live_below(child, streamer) {
+            if child.level() == 0 || self.live_below(child, child_below) {
                 continue;
             }
             let ready = self
