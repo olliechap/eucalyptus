@@ -92,6 +92,19 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_lighting::bench_mesh_gi_size",
+      "metric": "Mesh distance fields and cards, share of cooked mesh bytes",
+      "unit": "%",
+      "dimension": "percent",
+      "target": 2.0,
+      "hard_limit": 10.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }
