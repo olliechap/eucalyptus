@@ -514,17 +514,20 @@ impl Client {
             input.record();
         }
         match (input.pad_backend(), input.pad_error()) {
+            // A browser reads pads through the page's Gamepad API (PLAT-25); the console hears
+            // only when they are off.
+            (euc_platform::GamepadBackend::Native, _) if cfg!(target_arch = "wasm32") => {}
             (euc_platform::GamepadBackend::Native, _) => report!("{program}: gamepads: SDL3"),
             (euc_platform::GamepadBackend::Gilrs, Some(e)) => {
                 report!("{program}: gamepads: gilrs (SDL: {e})")
             }
             (euc_platform::GamepadBackend::Gilrs, None) => report!("{program}: gamepads: gilrs"),
-            // A browser reads no pads yet (PLAT-25) and has no raw mouse: it says nothing of either.
-            (euc_platform::GamepadBackend::Headless, Some(e)) if !cfg!(target_arch = "wasm32") => {
+            (euc_platform::GamepadBackend::Headless, Some(e)) => {
                 report!("{program}: gamepads are off ({e})")
             }
             (euc_platform::GamepadBackend::Headless, _) => {}
         }
+        // A browser has no raw mouse and says nothing of it.
         if let Some(e) = input
             .raw_mouse_error()
             .filter(|_| !cfg!(target_arch = "wasm32"))

@@ -924,7 +924,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | todo |
+| P4w | S | PLAT-24 | review |
 
 Moved from P4 to P4w on 2026-11-27 ([web-play.md](../../web-play.md)).
 
@@ -932,7 +932,121 @@ Moved from P4 to P4w on 2026-11-27 ([web-play.md](../../web-play.md)).
 (`navigator.getGamepads()`, polled each frame) into `RawInput` as the SDL backend does, with the
 standard mapping, connect and disconnect events and dual-motor rumble where the browser has it.
 
+**Goal.** On wasm32 with the `gamepads` feature, `GamepadBackend::Native` reads the page's pads
+through the Gamepad API, polled in `RawInput::pump`: buttons, sticks and triggers as the SDL
+backend reports them, `Added` and `Removed` device events with the releases of a pad's held
+controls before its `Removed`, and dual-motor rumble through the pad's `vibrationActuator` where
+the browser has one. Desktop backends are unchanged.
+
+**Read first.** [platform.md](../../modules/core/platform.md) (input, and the PLAT-10 and PLAT-24
+implementation status); `euc_platform/src/input.rs` (`RawInput::new`, `pump`, `pump_pads`,
+`send_haptics`), `pad_map.rs` (`PollClock`, `axis_value`, `haptics_call`), `gamepad_off.rs`;
+`euc_client/src/input.rs` and the backend report in `client.rs`; the W3C Gamepad spec's standard
+mapping (buttons 0 to 16, axes 0 to 3).
+
+**Change.**
+- `euc_platform/src/pad_web_map.rs` (new, pure Rust, compiled on wasm32 with `gamepads` and in
+  native tests): `WebPadSnapshot` (one pad's state as plain values), `WebPadMapper` (diffs each
+  poll against the last into connects, events and disconnects), the standard mapping table and
+  `web_haptics` (what a `HapticsCommand` asks of the actuator).
+- `euc_platform/src/pad_web.rs` (new, wasm32 with `gamepads`): `WebPads`, which reads
+  `navigator.getGamepads()` into snapshots, describes a new pad, and plays rumble.
+- `euc_platform/src/input.rs`: on wasm32 with `gamepads`, `Native` starts `WebPads` instead of
+  SDL; `pump` polls it; `send_haptics` sends to it. Native code paths stay as they are.
+- `euc_platform/src/lib.rs`, `Cargo.toml`: the modules, and web-sys's `Navigator`, `Gamepad`,
+  `GamepadButton`, `GamepadMappingType` and `Performance` features.
+- `euc_client/src/client.rs`: the backend report names the browser's Gamepad API on wasm32 and
+  reports why pads are off there too.
+
+**API.** No new public items. `GamepadBackend::Native`'s doc says it is the Gamepad API in a
+browser.
+
+**Steps.**
+1. A pad is read only when its `mapping` is `"standard"`; one without it is left out (its button
+   layout is unknown), as if not plugged in. Its device id is the Gamepad API's `index`; its
+   serial `web:<index>:<id>`, so a pad replugged into the same slot gets its old `DeviceId`; its
+   name the browser's `id`; `rumble` is true when it has a `vibrationActuator` whose `effects`
+   (or older `type`) offers `dual-rumble`; no motion, not handheld, not virtual.
+2. Standard mapping: buttons 0 to 3 South, East, West, North; 4 and 5 the shoulders; 6 and 7 the
+   triggers, read as `LeftTrigger` and `RightTrigger` axes from their `value` (0 to 1); 8 Select,
+   9 Start, 10 and 11 the stick clicks, 12 to 15 the D-pad, 16 Guide (absent on some pads, read
+   as released). Axes 0 to 3 are the sticks, Y negated so up is positive, clamped to -1..1. Other
+   buttons and axes are ignored.
+3. `WebPadMapper::poll(snapshots, clock, out)`: a known pad missing from this poll first releases
+   every held button and returns every non-zero axis to 0, at the poll's read time, then
+   disconnects; a new pad connects, then reports what differs from all released and centred; a
+   known pad reports each button and axis that changed since the last poll, buttons first, then
+   triggers, then sticks. Event times are the snapshot's `timestamp` (the page's
+   `performance.now()` clock) mapped onto `now_ns` with `PollClock` (`sdl_now` is
+   `performance.now()` there), never after the read and never before the pad's previous event; a
+   pad with no timestamp uses the read time.
+4. `WebPads::start` checks that `navigator.getGamepads` can be called (a permissions policy can
+   forbid it) and fails with the reason otherwise, so `RawInput` runs headless and says why.
+   `poll` reads the pads once and allocates nothing per frame for pads it already knows beyond
+   what the browser's calls return; a pad's `id` is read only when it connects.
+5. Rumble: `Rumble` plays `dual-rumble` (`strongMagnitude` the low motor, `weakMagnitude` the
+   high, `duration`); a rumble of zero strength or duration, and `Stop`, call `reset()`;
+   `TriggerRumble` and `TriggerEffect` ask nothing. The actuator is reached through `Reflect`
+   (web-sys marks it unstable), the returned promise gets one shared no-op `catch`, so a refused
+   effect never logs an unhandled rejection, and nothing waits on it.
+6. Chrome lists a pad only after a button on it is pressed while the page is open; that is the
+   browser's rule and the pad then connects on the next poll.
+
+**Tests.** In `pad_web_map.rs`, native:
+- `standard_mapping_reaches_every_control`: each standard button and the two trigger values and
+  four axes produce the expected `RawInputKind`, sticks with up positive.
+- `a_new_pad_connects_then_reports_its_held_controls`: the first poll of a pad holding South and
+  the left trigger gives `Connected`, then a South press and a trigger axis, at the mapped time.
+- `only_changes_are_reported`: an unchanged second poll reports nothing; a released button and a
+  moved stick report one event each.
+- `a_pad_that_goes_releases_what_it_held_before_it_disconnects`: releases and centred axes come
+  before `Disconnected`, at the read time.
+- `event_times_follow_the_pads_timestamp_and_never_go_back`: times map through the poll clock,
+  are clamped to the read, and stay in order per pad; a zero timestamp uses the read time.
+- `rumble_maps_to_dual_rumble_or_reset`: `Rumble`, zero rumble, `Stop`, `TriggerRumble`,
+  `TriggerEffect`.
+In `input.rs`, native: `web_pads_feed_the_ring_and_device_events` drives `RawInput`'s web-pad
+message handling with scripted messages: a pad's `Added`, its events under its `DeviceId`, its
+`Removed` after its last events, and the same `DeviceId` when its serial reconnects.
+The browser glue is checked by `cargo clippy -p euc_platform --target wasm32-unknown-unknown` and
+the 2D client's wasm32 clippy; a real pad in a browser is a person check.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_platform`; `cargo clippy -p euc_platform --all-targets -- -D
+warnings`; `cargo clippy -p euc_platform --target wasm32-unknown-unknown -- -D warnings`;
+`cargo clippy -p euc_client --no-default-features --target wasm32-unknown-unknown -- -D warnings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No change to the SDL, gilrs or headless paths; the poll does not block or wait on a
+promise; releases come before `Removed`; event times stay on the `now_ns` timeline.
+
 **Spec.** [platform.md](../../modules/core/platform.md) (input).
+
+**Built (review).** On wasm32 with `gamepads`, `RawInput::new` with `GamepadBackend::Native`
+starts `WebPads` (`pad_web.rs`) instead of SDL, failing headless with the reason when the page
+may not call `navigator.getGamepads()`; `pump` polls it once a frame and applies its messages
+(`apply_web_pad`, beside the untouched `pump_pads`), and `send_haptics` plays `dual-rumble` or
+`reset()` on the pad's `vibrationActuator` through `Reflect`, with one thread-local no-op `catch`
+on the promise and no wait. `WebPadMapper` (`pad_web_map.rs`) reads only pads with the standard
+mapping and turns each poll into the SDL backend's `PadMsg`s: connects, changed buttons, triggers
+(from buttons 6 and 7) and sticks (Y up), the releases of a vanished pad before its
+`Disconnected`, times from the pad's `timestamp` through `PollClock`. A pad's serial is
+`web:<index>:<id>`; `WebPads` holds no JavaScript value, so `RawInput` stays `Send`. The client
+says nothing on the console while browser pads work, and reports why when they are off. Tests:
+`pad_web_map::tests::{standard_mapping_reaches_every_control,
+a_new_pad_connects_then_reports_its_held_controls, only_changes_are_reported,
+a_pad_that_goes_releases_what_it_held_before_it_disconnects,
+event_times_follow_the_pads_timestamp_and_never_go_back, rumble_maps_to_dual_rumble_or_reset}`
+and `input::tests::web_pads_feed_the_ring_and_device_events`. Not run: the browser glue with a
+real pad (no pad on this machine, and no wasm test runner in the workspace). Provisional on:
+PLAT-24.
+
+Still open:
+- Person check: in desktop Chrome and Firefox, a standard pad (Xbox or DualSense) in a game's
+  web build appears after its first button press, moves and presses as on desktop (sticks up is
+  up, triggers 0 to 1), rumbles in Chrome, and unplugging it while a button is held releases the
+  button before the pad is removed.
 
 ### PLAT-18 Raw mouse on macOS (IOHID)
 
