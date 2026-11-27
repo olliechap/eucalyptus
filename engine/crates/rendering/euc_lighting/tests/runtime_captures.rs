@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use euc_asset_format::bc6h_decode_block;
-use euc_asset_pipeline::bc6h_encode_block;
+use euc_asset_pipeline::{bc6h_encode_block, bc6h_encode_block_mode11};
 use euc_lighting::captures::block_texels;
 use euc_lighting::captures::{capture_specular, cube_texel_dir, prefilter_ggx, CAPTURE_FACES};
 use euc_lighting::settings::{
@@ -608,7 +608,8 @@ fn bc6h_block_error(block: &[u8; 16], texels: &[[f32; 3]; 16]) -> u64 {
     e
 }
 
-/// LGT-32: the GPU encoder against the texture cook's `bc6h_encode_block` on the same halves:
+/// LGT-32: the GPU encoder against the texture cook's mode 11 encoder
+/// (`bc6h_encode_block_mode11`; the GPU stays on mode 11, LGT-33) on the same halves:
 /// how many blocks match bit for bit, and every block's error within the CPU block's.
 #[test]
 fn gpu_bc6h_matches_the_cpu_encoder() {
@@ -630,7 +631,7 @@ fn gpu_bc6h_matches_the_cpu_encoder() {
         let block: [[f32; 3]; 16] = std::array::from_fn(|t| {
             texels[((by * 4 + t as u32 / 4) * size + bx * 4 + t as u32 % 4) as usize]
         });
-        let cpu = bc6h_encode_block(&block);
+        let cpu = bc6h_encode_block_mode11(&block);
         let g = gpu[b as usize];
         let (ec, eg) = (bc6h_block_error(&cpu, &block), bc6h_block_error(&g, &block));
         cpu_total += ec;
@@ -678,7 +679,7 @@ fn rendered_capture(device: Device, face: u32, encode: bool) -> ReflectionCaptur
 }
 
 /// LGT-32: the slot of a BC6H pool holds the texture cook's encoding of the capture the halves
-/// path writes: every mip's blocks against `bc6h_encode_block` of the half slot's texels,
+/// path writes: every mip's blocks against `bc6h_encode_block_mode11` of the half slot's texels,
 /// rendered the same way. And on a device without BC the pool stays halves.
 #[test]
 fn bc6h_slot_is_the_cpu_encoding_of_the_halves() {
@@ -706,7 +707,7 @@ fn bc6h_slot_is_the_cpu_encoding_of_the_halves() {
         assert_eq!(n as u32, (size / 4) * (size / 4) * CAPTURE_FACES);
         for b in 0..n {
             let texels = block_texels(&level, size, b);
-            let cpu = bc6h_encode_block(&texels);
+            let cpu = bc6h_encode_block_mode11(&texels);
             let gpu: [u8; 16] = got[b * 16..b * 16 + 16].try_into().unwrap();
             let (ec, eg) = (
                 bc6h_block_error(&cpu, &texels),

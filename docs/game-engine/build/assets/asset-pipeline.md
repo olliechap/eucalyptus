@@ -21,7 +21,7 @@
 - APIPE-08 (done): sounds cook to `EAM1` media through `euc_audio_codec`: Opus (libopus 1.6.1)
   for music, dialogue, ambiences and anything past `snd.opus_min_ms`, PCM16 otherwise, keyed
   `PerHost` with a host math fingerprint.
-- **Missing:** partitioned BC7 and BC6H modes (APIPE-14), ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
+- **Missing:** partitioned BC7 modes (APIPE-14; BC6H's two-region modes and every-mode decoder are LGT-33, review), ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, an object-store shared DDC (APIPE-22), cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
   an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
@@ -598,6 +598,11 @@ module's spec.
 **Scope.** In-house encoders for BC6H's two-region (partitioned) modes and BC7's other modes, and a
 decoder for all 14 BC6H modes so imported KTX2 BC6H levels decode on the CPU. Mode 11 alone roughly
 matches `intel_tex_2`'s very fast profile (APIPE-06 review).
+
+**Note (LGT-33).** The BC6H half of this scope (a decoder for all 14 modes and the two-region
+encoder) is built by LGT-33 in the lighting build spec, for captures and lightmaps; it reaches a
+mean of 0.0278 and a worst of 0.217 stops on the crossed-channel image (the target below is 0.029
+and 0.18). Multi-mode BC7 remains here.
 
 **Tests.** On the crossed-channel image in `bc6h_round_trip_error_bound`, match `intel_tex_2`'s basic
 profile: a mean of 0.029 and a worst of 0.18 stops (log2), measured once and recorded in the test.
