@@ -53,7 +53,7 @@ pub use scene::{
 
 pub use capture::{
     bake_reflection_capture, CaptureBakeCook, CaptureBakeSettings, CaptureBakeStep, CaptureBaker,
-    CAPTURE_BAKE_STEP, CAPTURE_BAKE_STEP_VERSION, MAX_SAMPLES_PER_CAPTURE_TEXEL,
+    SunKeys, CAPTURE_BAKE_STEP, CAPTURE_BAKE_STEP_VERSION, MAX_SAMPLES_PER_CAPTURE_TEXEL,
 };
 pub use cards::{
     place_surface_cards, SurfaceCardBaker, SurfaceCardCook, SurfaceCardSettings, SurfaceCardStep,
