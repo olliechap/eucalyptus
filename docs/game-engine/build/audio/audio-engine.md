@@ -525,18 +525,94 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24, VER-31 | todo |
+| P4w | S | PLAT-24, VER-31 | doing |
 
 **Goal.** In a browser the mixer's output starts silently suspended and resumes on the player's
 first key press, click or touch, as Chrome's autoplay policy requires. The starter's first
 browser run logged "The AudioContext was not allowed to start" on every frame it tried; after
 this the console stays clean and sound plays after the first input.
 
-**Change.** `euc_audio` (device on wasm32: build the stream paused, `play()` on the first input
-the client forwards), `euc_client` (forward the first user gesture).
+**Read first.** The module spec's Implementation status; `euc_audio/src/device.rs`,
+`engine.rs` (`Backend`, `mix_into`), `ring.rs`; cpal 0.18's Web Audio host
+(`src/host/webaudio/mod.rs`: `build_output_stream_raw` makes the `AudioContext`, `play` resumes
+it); `euc_client/src/audio.rs`, `client.rs` (`push_input`, `end_frame`), `run.rs`
+(`window_event`); `xtask/src/web.rs` (`smoke`); [web-play.md](../../web-play.md) ("Sound",
+"Checking it").
 
-**Tests.** A headless test that the device stays paused until a gesture is reported and plays
-after; VER-31's smoke has no autoplay warning.
+**Change.** `euc_audio`: `device.rs`, `engine.rs`, `Cargo.toml` (`web-sys` on wasm32 for the
+context's state); `euc_client`: `audio.rs`, `client.rs` (`push_input`), `run.rs` (touch);
+`xtask/src/web.rs` (the smoke's check); the module spec's Implementation status and the audio
+row of `progress.md`.
+
+**API.**
+
+```rust
+// euc_audio
+impl AudioEngine {
+    /// Whether the output waits for the player's first gesture (a browser's autoplay
+    /// policy). Until then the engine mixes on the game thread into nothing, as a headless
+    /// engine does, so voices play on silently and end.
+    pub fn output_waiting(&self) -> bool;
+    /// The player pressed a key, clicked or touched: opens and starts an output that waited
+    /// for it, or resumes a browser output the page left suspended. Does nothing otherwise,
+    /// so a client can call it for every gesture. On an error the output keeps waiting and
+    /// the next gesture tries again.
+    pub fn user_gesture(&mut self) -> Result<(), AudioError>;
+}
+// euc_client
+impl Audio {
+    /// Notes a gesture; the output starts at the end of the frame ([`Audio::idle`]).
+    pub fn gesture(&mut self);
+}
+```
+
+**Steps.**
+1. Chrome logs the warning when an `AudioContext` is made before the page's first gesture, and
+   again each time one is resumed or a source starts on it then, and cpal makes the context when
+   it builds the stream. So on wasm32 `open_device` chooses the device and its configuration as
+   now but builds no stream: the engine holds its renderer (a new `Backend::Held`) and
+   `output_device` already reports the chosen output. While held, `mix_into` renders on the
+   calling thread as a headless engine does.
+2. `user_gesture` on a held engine builds the cpal stream and plays it. The stream's callback
+   gets the renderer through a one-slot ring of the crate's lock-free queue after the stream
+   opened and plays silence until it arrives, so a stream that fails to open leaves the
+   renderer held for the next gesture and the device thread still never locks or allocates.
+   Native `open_device` is unchanged.
+3. On wasm32 a later `user_gesture` calls `play` again while the context is not `running`, so
+   a gesture the browser did not count is retried by the next (needs `web-sys`'s
+   `AudioContext` and `AudioContextState`, which cpal already enables).
+4. `euc_client`: `Client::push_input` calls `Audio::gesture` for a key press (not a repeat,
+   Escape or a modifier, which Chrome does not count as activation) and a mouse button press;
+   `run.rs` does it for a touch's end. `Audio::idle`, called at the end of every frame, starts
+   a waiting output once a gesture came (after the event, so the page's activation has
+   landed), reports a failure as the client's other sound errors are, and mixes while the
+   output waits.
+5. The smoke (VER-31) fails on the autoplay warning, and for the fixture asks Chromium's
+   `WebAudio` domain for the page's contexts and fails unless one is `running` after the key
+   press. The fixture already opens sound (`ClientDesc` is not silent).
+
+**Tests.** `euc_audio` `src/tests.rs`: `a_held_output_waits_for_a_gesture_then_plays` (a held
+engine mixes a posted voice on the game thread with the opener not called, `output_waiting` is
+true; after `user_gesture` the opener ran once, `output_waiting` is false, the device side
+renders the next voice's samples, `mix_into` refuses with `NotHeadless`, and a second gesture
+opens nothing), `a_failed_open_keeps_the_output_waiting` (an opener that fails leaves the engine
+held and mixing; the next gesture opens it), `user_gesture_without_a_held_output_does_nothing`
+(headless). `euc_client` `audio.rs`: `only_activating_input_is_a_gesture` (key presses but not
+repeats, releases, Escape or modifiers; mouse presses but not releases or motion).
+`xtask` `web.rs`: `the_autoplay_warning_fails_the_smoke`, `a_fixture_needs_a_running_audio_context`.
+The browser smoke itself: no autoplay warning and a running context.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_audio -p euc_client --lib`; `cargo test -p xtask web`;
+`cargo clippy -p euc_audio -p euc_client --all-targets -- -D warnings`; `cargo clippy -p
+euc_audio --target wasm32-unknown-unknown -- -D warnings`; `cargo clippy -p euc_client
+--no-default-features --target wasm32-unknown-unknown -- -D warnings`; `cargo run -p xtask -- web
+--smoke` passes with no AudioContext warning; `cargo run -p xtask -- ci`.
+
+**Review.** The device thread stays allocation- and lock-free (`tests/rt_alloc.rs` passes);
+native output starts as before; no context is made before the first gesture, so the page logs
+no autoplay warning at all.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (output device).
 
