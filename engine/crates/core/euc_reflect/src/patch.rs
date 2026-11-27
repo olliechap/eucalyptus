@@ -146,6 +146,15 @@ fn child<'a>(value: &'a Value, segment: &PathSeg) -> Option<&'a Value> {
             .iter()
             .find(|(field, _)| field == name)
             .map(|(_, value)| value),
+        // A tuple struct's fields are named by number, which a path's text form reads as an
+        // index (REFL-15).
+        (Value::Struct { fields, .. }, PathSeg::Index(index)) => {
+            let name = index.to_string();
+            fields
+                .iter()
+                .find(|(field, _)| *field == name)
+                .map(|(_, value)| value)
+        }
         (Value::List(items), PathSeg::Index(index)) => items.get(*index as usize),
         _ => None,
     }
@@ -157,6 +166,15 @@ fn child_mut<'a>(value: &'a mut Value, segment: &PathSeg) -> Option<&'a mut Valu
             .iter_mut()
             .find(|(field, _)| field == name)
             .map(|(_, value)| value),
+        // A tuple struct's fields are named by number, which a path's text form reads as an
+        // index (REFL-15).
+        (Value::Struct { fields, .. }, PathSeg::Index(index)) => {
+            let name = index.to_string();
+            fields
+                .iter_mut()
+                .find(|(field, _)| *field == name)
+                .map(|(_, value)| value)
+        }
         (Value::List(items), PathSeg::Index(index)) => items.get_mut(*index as usize),
         _ => None,
     }
