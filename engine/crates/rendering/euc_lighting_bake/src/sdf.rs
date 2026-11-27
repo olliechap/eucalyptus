@@ -20,7 +20,7 @@ use euc_lighting::mesh_sdf::{
     MESH_SDF_BRICK_CELLS, MESH_SDF_BRICK_SAMPLES, MESH_SDF_EMPTY, MESH_SDF_INSIDE,
 };
 
-use crate::scene::{Reader, Writer, MAX_TRIANGLES, V3};
+use crate::scene::{Reader, Writer, V3};
 use crate::trace::{self, Bvh, Rng};
 use crate::BakeError;
 
@@ -171,25 +171,7 @@ impl Plan {
     ) -> Result<Self, BakeError> {
         settings.check()?;
         let bad = |why: String| Err(BakeError::BadMesh(why));
-        if indices.is_empty() || !indices.len().is_multiple_of(3) {
-            return bad("a distance field needs a triangle list with a triangle in it".into());
-        }
-        if indices.len() / 3 > MAX_TRIANGLES as usize {
-            return bad(format!("at most {MAX_TRIANGLES} triangles"));
-        }
-        if positions.iter().flatten().any(|v| !v.is_finite()) {
-            return bad("a position is not finite".into());
-        }
-        let mut triangles = Vec::with_capacity(indices.len() / 3);
-        for t in indices.as_chunks::<3>().0 {
-            let mut tri = [[0.0f32; 3]; 3];
-            for (corner, i) in tri.iter_mut().zip(t) {
-                *corner = *positions
-                    .get(*i as usize)
-                    .ok_or_else(|| BakeError::BadMesh("an index is out of range".into()))?;
-            }
-            triangles.push(tri);
-        }
+        let triangles = trace::triangle_list(positions, indices)?;
         if triangles.iter().all(|t| trace::area(t) <= 0.0) {
             return bad("the mesh has no area".into());
         }
