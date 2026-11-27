@@ -450,13 +450,7 @@ impl Activation {
             }
             // WPART-30: the kind may stage in the cell's arena, as the layouts above are.
             let staging = CellStaging::new(cell, self.arenas.0.get(cell.to_bits()));
-            kind.on_loaded_staged(
-                cell,
-                payload.record.layer,
-                &payload.bytes,
-                &staging,
-                world,
-            )?;
+            kind.on_loaded_staged(cell, payload.record.layer, &payload.bytes, &staging, world)?;
         }
         self.cells.entry(cell).or_default().parsed = parsed;
         Ok(())
@@ -595,7 +589,9 @@ impl Activation {
             let loaded = live.loaded_kinds.clone();
             let staging = CellStaging::new(cell, arena);
             for index in loaded {
-                self.kinds[index].1.on_activate_staged(cell, &staging, world);
+                self.kinds[index]
+                    .1
+                    .on_activate_staged(cell, &staging, world);
             }
             world.send_event(CellActivated { cell });
         }
