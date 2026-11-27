@@ -49,7 +49,7 @@ pub struct SunKeys {
 }
 
 impl SunKeys {
-    /// `keys`, each made unit; refused when there are more than [`MAX_SUN_KEYS`] or one is not a
+    /// `keys`, each made unit (one within 1e-6 of unit length is kept as given); refused when there are more than [`MAX_SUN_KEYS`] or one is not a
     /// finite non-zero direction.
     pub fn new(keys: &[[f32; 3]]) -> Result<Self, BakeError> {
         if keys.len() > MAX_SUN_KEYS {
@@ -65,7 +65,12 @@ impl SunKeys {
                     "a sun key is not a direction".into(),
                 ));
             }
-            *o = k.map(|c| c / len);
+            // A unit key is kept as it is, so decoding the settings gives the same bits.
+            *o = if (len - 1.0).abs() > 1e-6 {
+                k.map(|c| c / len)
+            } else {
+                *k
+            };
         }
         Ok(Self {
             keys: out,

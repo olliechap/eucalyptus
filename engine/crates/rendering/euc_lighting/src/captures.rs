@@ -712,7 +712,7 @@ impl ReflectionCapture {
     }
 
     /// The capture with light terms (LGT-31), which must match it: one term more than three
-    /// a sun key, at most [`MAX_SUN_KEYS`] keys, each a non-zero finite direction (kept unit),
+    /// a sun key, at most [`MAX_SUN_KEYS`] keys, each a non-zero finite direction (made unit),
     /// and every term of this capture's description, mips and encoding, with no terms of its
     /// own.
     pub fn with_terms(mut self, mut terms: CaptureTerms) -> Result<Self, LightingError> {
@@ -728,7 +728,10 @@ impl ReflectionCapture {
             if !(k.x.is_finite() && k.y.is_finite() && k.z.is_finite()) || unit == Vec3::ZERO {
                 return bad("a sun key is not a direction");
             }
-            *k = unit;
+            // A unit key is kept as it is, so a capture read back has the same bits.
+            if (k.dot(*k).sqrt() - 1.0).abs() > 1e-6 {
+                *k = unit;
+            }
         }
         let l = &terms.bake_light;
         let finite = |v: [f32; 3]| v.iter().all(|c| c.is_finite());
