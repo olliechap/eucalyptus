@@ -370,7 +370,7 @@ pub enum StreamRoute {
     Teleports { count: u32, seed: u64, dwell_ticks: u32 },
 }
 pub struct StreamCase { name, world, route, warm_up_ticks, settle_ticks, max_ticks, lookahead_s }
-pub struct StreamReport { /* pop-ins, holes, deadlines, per-tick peaks, laps, teleport waits, leaks, timeline_hash */ }
+pub struct StreamReport { /* pop-ins, holes, deadlines, per-tick peaks, laps, teleport waits, leaks, timeline_hash, proxies_hash */ }
 pub struct StreamLimits { max_pop_ins_per_10_min, max_hole_cell_ticks, max_spawned_in_tick,
                           max_teleport_wait_ticks, max_lap_growth }
 impl StreamLimits { pub fn target(activate_slice: u32) -> Self; pub fn hard(activate_slice: u32) -> Self; }
