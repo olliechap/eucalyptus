@@ -8,10 +8,7 @@ use crate::ir::{AnimChannelIr, AnimPath, AnimationIr, Interpolation};
 use crate::AssetError;
 
 /// The animation processor's version. Bump it on any change to cooked clip bytes.
-///
-/// 2: linear rotation keys are resampled with `euc_math`'s `Quat::slerp` (MATH-11) in place of
-/// the pipeline's own slerp on the platform's `acos` and `sin`.
-pub const ANIM_PROCESSOR_VERSION: u32 = 2;
+pub const ANIM_PROCESSOR_VERSION: u32 = 1;
 
 const MANI_MAGIC: &[u8; 4] = b"MANI";
 const MANI_VERSION: u16 = 1;

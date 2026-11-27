@@ -1013,7 +1013,6 @@ dependencies = [
  "euc_geometry_format",
  "euc_io",
  "euc_kernel",
- "euc_math",
  "euc_memory",
  "euc_physics_cook",
  "euc_physics_format",
