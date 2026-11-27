@@ -168,9 +168,10 @@ pub fn parse_budget_profile(name: &str, text: &str) -> Result<BudgetProfile, Mem
 /// The memory configuration a process boots with, from its settings (`lookup`, by key) and a
 /// game's profile files (`files`: a profile's name and its RON text):
 ///
-/// - `mem.budget_profile`: `auto` picks `server` on a server, else `pc_high` with 24 GiB of
-///   physical memory or more, else `pc_min` ([`auto_profile`]). A file for that name replaces
-///   the built-in profile, or changes it when it names it as its `base`.
+/// - `mem.budget_profile`: `auto` picks `server` on a server, else `web` in a browser build,
+///   else `pc_high` with 24 GiB of physical memory or more, else `pc_min` ([`auto_profile`]). A
+///   file for that name replaces the built-in profile, or changes it when it names it as its
+///   `base`.
 /// - `mem.platform_limit_gb`: 0 takes the profile's limit, held to three quarters of
 ///   `physical_bytes` when that is known, so pressure still comes on a smaller machine.
 /// - `mem.pressure_soft_pct`, `mem.pressure_hard_pct`, `mem.pressure_critical_pct` and
@@ -422,6 +423,37 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn the_web_profile_is_a_setting_and_a_base() {
+        let lookup =
+            |key: &str| (key == BUDGET_PROFILE_SETTING).then(|| SettingValue::Text("web".into()));
+        // A browser does not say how much memory the machine has: the profile's 2 GiB holds.
+        let config = memory_config(&lookup, false, None, &[]).unwrap();
+        assert_eq!(config.profile, BudgetProfile::builtin("web").unwrap());
+        assert_eq!(config.pressure().platform_limit_bytes, 2 * GB);
+
+        let text = r#"BudgetProfile(base: "web", tags: {
+            "Renderer.Textures": (soft_mb: 400, hard_mb: 512),
+        })"#;
+        let files = [("web".to_string(), text.to_string())];
+        let config = memory_config(&lookup, false, None, &files).unwrap();
+        let builtin = BudgetProfile::builtin("web").unwrap();
+        assert_eq!(config.profile.platform_limit_bytes, 2 * GB);
+        assert_eq!(
+            config
+                .profile
+                .budget(MemTag::RendererTextures)
+                .unwrap()
+                .hard_bytes,
+            512 * MIB
+        );
+        assert_eq!(
+            config.profile.budget(MemTag::Audio),
+            builtin.budget(MemTag::Audio)
+        );
+        assert_eq!(config.profile.budgets.len(), builtin.budgets.len());
     }
 
     #[test]
