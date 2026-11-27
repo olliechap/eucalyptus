@@ -475,10 +475,9 @@ impl ViewArbiter {
     ) -> Option<ActiveView> {
         let (source, _) = self.active?;
         let d = &mut self.drawn;
-        let mut cut = d.switch_cuts != self.switch_cuts;
-        d.switch_cuts = self.switch_cuts;
         let Some((to, to_cuts)) = to else {
-            // The camera has no view yet: hold the last one.
+            // The camera has no view yet: hold the last one. A cut switch to it is counted on
+            // the frame that draws it.
             return d.last.map(|view| ActiveView {
                 view,
                 source,
@@ -486,6 +485,8 @@ impl ViewArbiter {
                 cuts: d.cuts,
             });
         };
+        let mut cut = d.switch_cuts != self.switch_cuts;
+        d.switch_cuts = self.switch_cuts;
         if let Some(b) = self.blend
             && b.id != d.blend_id
         {

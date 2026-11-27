@@ -237,6 +237,19 @@ fn a_cut_switch_counts_one_cut_and_photo_mode_cuts() {
     let photo = a.resolve(a.time_s(), Some((cine_view(), 0)), None).unwrap();
     assert_eq!(photo.cuts, first + 1);
     assert_eq!(photo.view, cine_view());
+    // A cut switch to a camera with no view yet holds the last view and counts the cut on the
+    // frame that draws the new one.
+    let held = a.resolve(a.time_s(), None, None).unwrap();
+    assert_eq!((held.view, held.cuts), (photo.view, photo.cuts));
+    c[1].1.enabled = false;
+    a.choose(&c, TICK);
+    c[1].1.enabled = true;
+    a.choose(&c, TICK);
+    // Two cut switches with nothing drawn between them are one cut drawn.
+    let held = a.resolve(a.time_s(), None, None).unwrap();
+    assert_eq!(held.cuts, photo.cuts);
+    let photo = a.resolve(a.time_s(), Some((cine_view(), 0)), None).unwrap();
+    assert_eq!(photo.cuts, held.cuts + 1);
     // Drawn again (another frame, another tick): no new cut.
     let again = a.resolve(a.time_s(), Some((cine_view(), 0)), None).unwrap();
     assert_eq!(again.cuts, photo.cuts);
