@@ -21,7 +21,9 @@
 - APIPE-08 (done): sounds cook to `EAM1` media through `euc_audio_codec`: Opus (libopus 1.6.1)
   for music, dialogue, ambiences and anything past `snd.opus_min_ms`, PCM16 otherwise, keyed
   `PerHost` with a host math fingerprint.
-- **Missing:** partitioned BC7 modes (APIPE-14; BC6H's two-region modes and every-mode decoder are LGT-33, review), ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
+- APIPE-14 (review): multi-mode BC7 in `bc7.rs`, every mode decoded in `euc_asset_format`,
+  `cook.bc7_quality`.
+- **Missing:** ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, an object-store shared DDC (APIPE-22), cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
   an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
@@ -593,7 +595,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | APIPE-06 | doing |
+| P4 | L | APIPE-06 | review |
 
 **Scope (as outlined).** In-house encoders for BC6H's two-region (partitioned) modes and BC7's
 other modes, and a decoder for all 14 BC6H modes so imported KTX2 BC6H levels decode on the CPU.
@@ -728,6 +730,79 @@ once with the new version. CI time stays small: the quality tests run on small i
 
 **Spec.** [asset-pipeline](../../modules/assets/asset-pipeline.md), the BC7 and BC6H paragraphs
 in Implementation status.
+
+**Built (review).** Provisional on: none (APIPE-06 is done; LGT-33, which built the BC6H half,
+is at review and nothing here depends on it).
+
+- **Format.** `euc_asset_format::bc` gains `Bc7Mode`/`BC7_MODES`, `BC7_PARTITIONS2` and
+  `BC7_PARTITIONS3` with `BC7_ANCHORS2`/`BC7_ANCHORS3`, `bc7_subset`, `bc7_anchor`,
+  `bc7_unquantize`, `bc7_weights`, and `Bc7Block` (`pack`, `unpack`, `endpoint`, `decode`).
+  `bc7_decode_block` decodes every mode; a reserved mode 8 block (first byte 0) decodes to zeros
+  in every channel, as the format and GPUs do, where it and modes 0 to 5 and 7 were errors.
+  `bc7_every_mode_matches_the_gpu` samples 2,064 random blocks of all eight modes and the
+  reserved one on lavapipe and compares every texel byte for byte with the CPU decode.
+- **Encoder** (`euc_asset_pipeline/src/bc7.rs`). As the Steps say: mode 6 first (the old
+  encoder), then modes 4 and 5, then 1, 3, 0 and 2 on opaque blocks or 7 on blocks with alpha;
+  each candidate is packed, decoded and kept only with strictly less squared error, so no block
+  is worse than mode 6 (`bc7_multi_mode_never_does_worse_than_mode6`). Partition ranking uses
+  exact integer moments and six steps of power iteration; texel indices of 3 and 4 bits come
+  from an integer projection and the entries either side of it, 2-bit ones from a full search.
+  Choices made for cook time, measured on this container: `balanced` picks each endpoint's
+  p-bit by how close it quantises (`thorough` fits every choice), fits only the rotation with
+  the lowest colour-line bound in modes 4 and 5 (`thorough` all four), and keeps mode 6 where
+  its block error is at most 128, a block PSNR of about 45 dB past which the other modes'
+  gains are not visible; on smooth content that makes `balanced` cost what `fast` does (5.5 µs
+  a block against 5.4) and gives the same bytes. Without these `balanced` cost 150 µs a block
+  on hard content; with them 30 to 73.
+- **Determinism.** Integer error sums and moments; f32 only in the axis, endpoints and
+  least squares, each step correctly rounded in a fixed order (no `mul_add`, no SIMD dispatch,
+  no transcendental function); ties go to the earlier candidate. `bc7_encode_is_deterministic`
+  pins an FNV hash of 240 generated blocks' bytes for each quality, the same in debug and
+  release, and checks eight threads give the bytes one does.
+- **Quality** (`bc7_multi_mode_quality`, generated 64 × 64 images, RGB PSNR `fast` → `balanced`,
+  pinned 0.01 dB under the measured values): gradient 47.36 → 47.36; independent channels
+  17.83 → 26.17; shapes 25.87 → 51.64; cutout 36.85 → 42.11 (alpha 40.77 → 50.34 dB, worst
+  10 → 4); mask 23.43 → 30.92 (alpha 21.29 → 29.08, worst 64 → 33); normals 29.82 → 38.34.
+  `thorough` on each image's 32 × 32 corner: 48.80, 26.22, 62.32, 42.41 (alpha 48.99), 30.95
+  (alpha 29.20), 38.73. `bc7_meets_its_error_bound`'s independent-channel image: about 34 dB and
+  a worst texel of 32 with mode 6, now 41.6 dB and 7 (bounds raised to 41 dB and 8).
+- **Speed** (release, one thread, µs a block; `fast` / `balanced` / `thorough`): gradient
+  5.4 / 5.5 / 332; independent 8.1 / 73 / 116; shapes 7.2 / 30 / 233; cutout 6.2 / 52 / 175;
+  mask 6.1 / 41 / 55; normals 5.9 / 71 / 128. The new tests take about 3.5 s in a debug build.
+- **Setting.** `cook.bc7_quality` (`fast`, `balanced`, `thorough`; default `balanced`; `live`)
+  reads into `PipelineSettings::bc7_quality`, reaches both texture cooks (standalone and a
+  scene's embedded images) through `TextureCookOptions`, and enters the keys of textures and
+  scenes in block-compressing targets when it is not `balanced`
+  (`bc7_quality_changes_texture_keys_only`).
+- **`intel_tex_2` not compared.** It links prebuilt ISPC kernels for x86 only, and a test-only
+  dependency would put them and their crates into the shared `Cargo.lock` and every developer's
+  test build for one measurement; the target here is relative to today's mode 6 instead.
+- **Version.** `TEXTURE_PROCESSOR_VERSION` 4 → 5: every source's cook key moves (all keys carry
+  every processor's version), so every texture, and every other source, re-cooks once.
+  `bc7_encode_block` (mode 6) keeps its bytes, so the lightmap bake's and the impostor step's
+  outputs and keys are unchanged.
+
+Still open:
+- Person check: every BC7 texture re-cooks with `TEXTURE_PROCESSOR_VERSION` 5, and its bytes
+  and artifact hash change; every cache entry from version 4 misses once.
+- Person check: the re-pinned goldens: `a_png_key_is_pinned_and_sheets_key_on_their_own_input`
+  (the PNG's key) and `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`
+  (the PNG's, scene's and sound's keys), both moved only by the processor version; the new
+  pins in `bc7_encode_is_deterministic` and `bc7_multi_mode_quality`; and
+  `bc7_meets_its_error_bound`'s raised bounds.
+- Person check: `GOOD_ENOUGH` (128, about 45 dB a block) trades invisible quality on smooth
+  content for cook time in `balanced`; `thorough` has no such cut.
+- The `bench_bc7_4k` budget row (1.5 s for a 4K texture with mips on 16 cores) has no bench
+  yet. At `balanced` a 4K texture with mips is about 1.4 million blocks, so about 8 s of one
+  core on smooth content and up to 100 s on hard content, and the cook encodes a texture on one
+  thread. Meeting the row needs the blocks of one texture spread over cores (each block is
+  independent, so the bytes would not change); that and the bench are follow-ups.
+- The lightmap bake (`euc_lighting_bake`) and the impostor step still call mode 6
+  (`bc7_encode_block`); moving them to `bc7_encode_block_with` changes their bytes and is their
+  owners' change, with their step versions.
+- BC6H: LGT-33's worst texel on the crossed channels (0.217 stops against 0.18) stays its own
+  open item.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### APIPE-15 Cook colliders
 
