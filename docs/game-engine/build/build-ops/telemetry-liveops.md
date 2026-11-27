@@ -930,14 +930,17 @@ Choices, each made here:
   |---|---|---|---|---|
   | client (`client-ship`) | none | 281 s | 25.9 MB | 19.58 MB |
   | client (`client-ship`) | line tables | 320 s (+14%) | 99.2 MB | 18.99 MB (−3%) |
-  | server (`server-ship`) | none | SERVER_NONE |
-  | server (`server-ship`) | line tables | SERVER_LINES |
+  | server (`server-ship`) | none | 98 s | 7.9 MB | 4.423 MB |
+  | server (`server-ship`) | line tables | 136 s (+39%) | 23.5 MB | 4.420 MB (−0.1%) |
 
-  The unstripped file, which is what the store keeps with `--debuginfo`, is about four times
-  larger; the shipped binary is not larger (its code is not byte-identical to a build without
+  Single runs on a shared container, so read the build times as ±10%. The unstripped file,
+  which is what the store keeps with `--debuginfo`, is three to four times larger; the shipped binary is not larger (its code is not byte-identical to a build without
   debug info: `.text` came out 585 KB smaller, which LLVM does not promise either way). A
   build without line tables already carried std's, from the precompiled standard library.
-  PKG-15's check finds no build-machine folder in either unstripped binary.
+  No build-machine folder is in any of the four unstripped binaries. The lookup, run on the
+  stand-in client's 99 MB unstripped file, named functions' files under the remap's fixed
+  names (`winit-0.30.13/src/platform_impl/linux/x11/event_processor.rs:367`, std's
+  `/rustc/<commit>/library/std/src/sync/once_lock.rs:562`) in 77 ms in a release build.
 - **The lookup reads the stored debuginfo file at ingest, not a line table the packer writes.**
   The packer is unchanged and the store layout is TELE-06's; the cost is reading the file per
   crash (one pass over `.debug_line`, 10.6 MB in the stand-in client). A compact line table
