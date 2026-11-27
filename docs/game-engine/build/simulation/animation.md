@@ -733,7 +733,7 @@ Review of PR #704 (`reviews/anim20-pr704-review.md`):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ANIM-09 | doing |
+| P4 | M | ANIM-09 | review |
 
 **Goal.** Filed by ANIM-09, which built the animation side. Gameplay's vaults and mantles follow a planned path (`euc_gameplay/src/movement.rs`, `LedgePath`) and play no montage. Let a game author a vault or mantle as a root-motion montage with a `MotionWarp` whose target is the path's landing point, so the body's motion and the capsule's agree; the pawn follows the warped root motion in a movement mode that does not add gravity or ground snapping to it, and falls back to the path when the warp cannot be placed. Doors: an interaction that plays a door montage warped to a point and facing in front of the handle, and fires the door's open on a notify. Generic test rigs only.
 
@@ -791,6 +791,29 @@ pub enum InteractOutcome { /* ... */ Approaching }                  // new varia
 **Review.** Movement's pure step is unchanged; the warped move is a `MovementMode::External` owner and says so; collision checks every warped tick (no tunnelling); systems walk pawns in entity order; no platform transcendentals or `from_axis_angle` in `euc_gameplay/src`; predicted pawns are refused, not half-warped.
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (warp targets, ANIM-09), [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md).
+
+**Built (review).** See the gameplay framework spec's Implementation status ("warped vaults, mantles and door approaches"). `euc_gameplay`: `src/warped.rs` (`gameplay.warped_moves`, `gameplay.warped_starts`, `TraversalMontages`, `WarpedUse`, `WarpedMove`, `WarpedMoveEnded`, `start_warped_move`, `use_stand_point`), the approach branch in `interaction.rs` (`InteractOutcome::Approaching`), both systems and two reflected components in `GameplayPlugin`; `euc_animation`: `BoundGraph::montage_root_delta`, `montage_duration` and `montage_slot`. Tests as listed, in `euc_gameplay/tests/warped.rs`, plus `the_stand_point_is_in_front_of_the_handle_on_the_users_side` and `a_use_without_a_graph_acts_at_once`. A mutation that drops the `MotionWarp` fails the vault (10 cm off) and door (1.6 m off) tests. No new crate, crate edge, dependency or setting; `step_movement`, `Mantle`, `PawnStep` and `MovementMode` are unchanged, so `euc_gameplay_net` is untouched.
+
+Provisional on: nothing outside this WP. Predicted pawns are refused, so nothing here waits on ANIM-26 (P4m).
+
+Choices:
+- **The warped move is an `External` owner, not a new movement mode.** `MovementMode::External` already means "another system moves the pawn and sets the next mode"; a new variant or a field on `Mantle` or `PawnStep` would change types `euc_gameplay_net` builds and mirrors (another agent's area, and ANIM-26's work). The pure step stays as it was; a graph sees `external` true and the montage, not `mantling`, during a warped vault.
+- **The plan decides, the montage moves.** Movement still plans the ledge (heights, depth, `path_clear`), so a warped vault happens exactly where a path vault would and lands on the same point; `gameplay.warped_starts` takes it over after the step that planned it and puts the feet back at the plan's start (the path's first tick has been read by nothing). One montage serves every depth because the warp scales the window's level motion; height and yaw take their difference by time share, as ANIM-09 built.
+- **Collision on every warped tick.** The pawn moves by its root motion through `move_and_slide` at the free settings, so it never passes through anything; a move that has lost more than `block_tolerance_m` (2 cm, summed: a per-tick threshold would miss a slow warp) to collision stops its montage and hands the pawn back where it stands.
+- **"Cannot be placed" is decided up front** from the graph alone: no graph, an unknown montage or one without root motion, a bad window, a predicted pawn, or a target outside `1/max_scale..=max_scale` of the window's authored level motion. Those keep the path (vaults) or use at once (doors), as a pawn without montages does.
+- **Doors are any `Interactable` with a `WarpedUse`.** The stand point is `stand_off_m` along the target's ±Z on the user's side of the handle, at the user's feet height, facing the handle; the use then runs through the same checks and action as an immediate one, on the montage's cue or when the montage finishes without it. The door's own opening (a hinge, a kinematic body) stays the game's answer to the `Toggled` event, as before.
+- **`WarpedMove` is saved with the pawn** so a world saved mid-vault does not leave the pawn `External` for ever: with no montage playing after a load, the move ends on its first tick.
+
+Still open:
+- Predicted pawns: `start_warped_move` refuses pawns with `ExternalStep` or `AnimExternalStep`, so a networked vault follows the planned path and a networked door is used at once (ANIM-26, P4m, replicates and predicts warps).
+- `gameplay.warped_moves` runs on the main thread, pawn by pawn, not on the job system as movement does; a game with many pawns warping in one tick may want it batched.
+- A warped vault's landing is the plan's air point (`Mantle::to`); the drop after it is ordinary falling. A montage whose clip keeps moving after its window moves the pawn on, unwarped, until it ends.
+- A blocked approach stops the montage with a fixed 0.1 s blend.
+
+Person check:
+- `gameplay.warped_moves` (between `gameplay.root_motion` and `gameplay.movement`) and `gameplay.warped_starts` (between `gameplay.movement` and `physics.pose_colliders`) are new systems in `GameplayPlugin` with the animation hook's access.
+- `InteractOutcome` gained `Approaching`; nothing outside `euc_gameplay` matches on it exhaustively.
+- `TraversalMontages` and `WarpedMove` are registered for snapshots (`euc_gameplay::TraversalMontages`, `euc_gameplay::WarpedMove`).
 
 ### ANIM-25 Mount and dismount in gameplay
 

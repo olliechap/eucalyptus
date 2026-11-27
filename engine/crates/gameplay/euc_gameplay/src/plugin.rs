@@ -1,7 +1,7 @@
 //! ECS systems and the plugin that installs them.
 //!
-//! Order each tick: `gameplay.root_motion` → `gameplay.controllers` → `gameplay.movement` →
-//! physics sync, step and sync-out → `gameplay.checkpoints` → `gameplay.respawn` →
+//! Order each tick: `gameplay.root_motion` → `gameplay.warped_moves` → `gameplay.controllers`
+//! → `gameplay.movement` → `gameplay.warped_starts` → physics sync, step and sync-out → `gameplay.checkpoints` → `gameplay.respawn` →
 //! `gameplay.loudness` → `gameplay.camera_shake` → `gameplay.camera` → `gameplay.view` → `gameplay.saves` → `gameplay.anim_params` → `anim.evaluate` (when the
 //! animation plugin is installed).
 
