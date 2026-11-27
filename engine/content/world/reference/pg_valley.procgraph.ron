@@ -82,9 +82,10 @@
             stable_id: 8,
             node_type: "climate.temperature@1",
             params: {
-                "base_c": Float(10.0),
-                "lapse_c_per_km": Float(40.0),
-                "north_c_per_km": Float(-20.0),
+                "base_c": Float(12.0),
+                "lapse_c_per_km": Float(50.0),
+                "north_c_per_km": Float(-14.0),
+                "sea_level_m": Float(-60.0),
             },
         ),
         (
