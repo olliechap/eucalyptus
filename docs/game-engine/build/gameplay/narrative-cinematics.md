@@ -292,7 +292,8 @@ impl Challenge {
     pub fn gates(&self) -> &[Gate];
     pub fn grid_pose(&self, slot: u16) -> Option<(WorldPos, f32)>;  // position, yaw radians
     pub fn start_source(&self) -> StreamingSource;                    // the grid, for prefetch
-    pub fn outcome_rewards(&self, result: &RacerResult, won: bool, out: &mut Vec<QuestEffect>);
+    pub fn outcome_rewards(&self, result: &RacerResult, won: bool, tier: Option<u8>,
+        out: &mut Vec<QuestEffect>);
 }
 
 // challenge/run.rs
@@ -343,6 +344,7 @@ impl ChallengeResult {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, NarrativeError>;  // never panics
     pub fn subject_result(&self) -> Option<&RacerResult>;
     pub fn beats(&self, other: &ChallengeResult) -> bool;
+    pub fn rewards(&self, challenge: &Challenge, out: &mut Vec<QuestEffect>);
 }
 pub const RECORDS_SAVE_KEY: &str = "narrative.challenge_records";
 pub struct ChallengeRecords { /* best result per challenge, BTreeMap */ }
@@ -359,7 +361,8 @@ pub fn start_challenge(world: &mut World, run: ChallengeRun);
 
 // stream.rs
 pub struct CinematicStreaming { pub anchor: WorldPos, pub lookahead_s: f64, pub step_s: f64, pub radius_scale: f32 }
-impl CinematicStreaming { pub fn from_settings(values: &Resolved) -> Self; }
+impl CinematicStreaming { pub fn from_settings(values: &Resolved) -> Self;
+    pub fn from_values(get: impl Fn(&str) -> Option<SettingValue>) -> Self; pub fn at(self, anchor: WorldPos) -> Self; }
 impl Sequence { pub fn streaming_source(&self, t: f64, how: &CinematicStreaming) -> StreamingSource; }
 impl Sequencer { pub fn streaming_source(&self, how: &CinematicStreaming) -> Option<StreamingSource>; }
 ```
@@ -412,7 +415,7 @@ impl Sequencer { pub fn streaming_source(&self, how: &CinematicStreaming) -> Opt
 8. The system. `narrative.challenge` reads the `ActiveChallenge` resource and every `Racer`
    component (sorted by slot; a slot with no racer keeps its last position), ticks the run,
    sends each `ChallengeEvent` as an ECS event, and on `Ended` sends the subject's reward
-   effects as `QuestEffect` events (`Challenge::outcome_rewards`, in authored order), its
+   effects as `QuestEffect` events (`ChallengeResult::rewards`, in authored order), its
    `on_win` or `on_lose` as `QuestEvent::Event`, so a mission can wait on a race, and offers
    the result to `ChallengeRecords` when there is one.
 9. Sequences as streaming sources. `Sequence::streaming_source(t, how)` builds a
