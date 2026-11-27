@@ -1405,8 +1405,8 @@ mod tests {
             .map(|m| vec![0x03; 6 * ((8 >> m) / 4usize).pow(2) * 16])
             .collect();
         assert!(ReflectionCapture::from_bc6h(desc, blocks.clone()).is_ok());
-        // A mode the run time does not decode.
-        blocks[1][0] = 0;
+        // A reserved mode code (LGT-33: every other mode decodes).
+        blocks[1][0] = 0b10011;
         assert!(ReflectionCapture::from_bc6h(desc, blocks.clone()).is_err());
         // Too few blocks.
         blocks[1].truncate(16);

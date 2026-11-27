@@ -948,9 +948,9 @@ mod tests {
         // Negative, NaN and overflowing inputs encode as 0 and the largest half.
         let odd = bc6h_decode_block(&bc6h_encode_block(&[[-1.0, f32::NAN, 1e9]; 16])).unwrap();
         assert_eq!(odd[0], [0, 0, 0x7bff]);
-        // Other modes are refused.
+        // The reserved mode codes are refused.
         let mut other = [0u8; 16];
-        other[0] = 0b00010;
+        other[0] = 0b10011;
         assert!(bc6h_decode_block(&other).is_err());
     }
 
