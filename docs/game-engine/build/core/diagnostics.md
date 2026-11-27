@@ -182,12 +182,169 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | DIAG-06 | todo |
+| P4 | M | DIAG-06 | doing |
 
-**Scope.** A capture writes a folder with `trace.json`, a metrics CSV and the log tail; verification
-keeps capture folders from local gate runs (there is no hosted CI) and the studio lists them.
+**Goal.** A developer, a test or an agent starts a capture, plays or runs a stretch of frames,
+and stops it; the engine writes one folder holding the stretch's `trace.json`, a metrics CSV
+(one row per frame), the log tail and the budget breaches, with a manifest that says what is in
+it. The folders are listed newest first by a call the studio and tools share, the number kept
+is bounded by a setting, and a gate run through `euc_verify` keeps the captures its gates write
+inside its run folder, so a failing perf gate's finding points at them. With no capture running,
+nothing is sampled, kept or written.
 
-**Spec.** Task slicing step 8; [Evolution path](../../modules/core/diagnostics.md#evolution-path) v2.
+**Read first.** Module spec: What to build items 3, 15 and 18, "Data formats and schemas"
+(Chrome trace, capture directory, log export), the cvar table, "Performance budgets"
+(diagnostics memory with capture), "Risks" (PII in logs), Task slicing step 8 and Evolution
+path v2. `euc_diagnostics/src/kernel.rs` (`TracyProfiler`, its events and `trace_json`),
+`src/capture.rs` (`LogCapture`, `log_capture`), `src/registry.rs` (`MetricRegistry::list`,
+`snapshot`), `src/metrics.rs`, `src/crash.rs` (the crash folder, `set_crash_identity`), `src/lib.rs`
+(`BudgetMonitor`). `euc_client/src/client.rs` (`begin_frame`, the overlay's metrics). The
+verification spec's gate runner and `euc_verify/src/runner.rs` (`RUNS_DIR`, `run_gate`,
+`judge_perf`, the run folder layout) and `src/quarantine.rs` (`prune_runs`).
+
+**Change.** `euc_diagnostics`: new `src/session.rs` (settings, session, folder writer, listing
+and pruning) with its tests; `TracyProfiler::trace_mark` and the windowed trace writer in
+`src/kernel.rs` (`trace_json` keeps its output); the exports in `src/lib.rs`. `euc_client`:
+`start_capture`, `stop_capture` and `is_capturing` on `Client`, sampled in `begin_frame`.
+`euc_verify`: the runner sets `EUC_DIAG_CAPTURE_DIR` for each gate and names a perf gate's
+captures as evidence on its findings. `diagnostics.settings.ron`: four `diag.capture_*` keys.
+No crate gains a dependency, so `layers.ron` does not change.
+
+**The folder.** `<root>/<started unix ms>-<label>/`, where `<root>` is the caller's folder
+(`capture_root(base)`: `EUC_DIAG_CAPTURE_DIR` when set, else `<base>/captures`):
+
+- `capture.json`, the manifest (`CaptureInfo`, schema 1): `schema`, `id` (the folder's name),
+  `label`, `build_id`, `session` (the crash identity's), `started_unix_ms`, `stopped_unix_ms`,
+  `first_frame`, `last_frame`, `frames` (sampled), and per file its name, bytes and what was
+  cut: `trace_events` and `trace_dropped`, `metric_columns`, `metric_rows` and `rows_dropped`,
+  `log_lines` and `log_dropped`, `breaches` and `breaches_dropped`. It names files by their
+  name only: no path in it.
+- `trace.json`: the Chrome trace of the profiler's events from the start to the stop, in the
+  format `trace_json` writes; with no profiler attached, an empty `traceEvents`.
+- `metrics.csv`: a header `frame,<metric>…` (every registered metric, sorted by name; one that
+  registers mid-capture gets a column with empty cells before it), one row per sampled frame.
+  A counter's cell is its count, a gauge's its value (empty when it is not measured), a
+  histogram's its sample count, each as `MetricRegistry::snapshot` reads it.
+- `log.txt`: the log records written during the capture, newest kept, one per line in the
+  spec's log export form, `time_ms level target message {name=value …}`.
+- `breaches.json`: `[{frame, name, value, limit}]`, the budget monitors that were over.
+
+A capture is written into `<root>/.partial-<id>/` and renamed into place when complete, so a
+listing never sees half of one; a stale `.partial-*` folder is removed by the next prune.
+
+**Bounds.** Memory and disk are bounded by settings, and the newest data is kept in each:
+`diag.capture_max_frames` rows held (older rows are dropped and counted); `diag.capture_log_lines`
+log lines; at most `MAX_CAPTURE_BREACHES` (1,024) breaches; `diag.capture_max_mb` bytes on disk
+for one capture, filled in order by the manifest, breaches, log, CSV (oldest rows dropped past
+half the budget) and the trace (newest events that fit the rest); and `diag.capture_keep`
+captures in a root, the oldest removed after each stop. A root's disk use is therefore at most
+`keep × max_mb`. A run folder's captures follow the run's own retention (`prune_runs`).
+
+**What is never written.** No path but file names in the manifest; the label is cut to 64
+characters of `a-z 0-9 - _` (others become `-`). Trace events and metric columns are the
+engine's static names. The log tail holds what the log already holds, with two cuts: the value
+of a field whose name says it is a secret or personal (`token`, `secret`, `password`, `passwd`,
+`credential`, `auth`, `cookie`, `key` as a whole word or a `_key` suffix, `email`, `ip`,
+`account`, `user`) is written as `<redacted>`, and the user's home folder in a message or value
+is written as `~`.
+
+**Cost when off.** No session, no work: the client checks one `Option` per frame, the profiler
+and log ring are not touched, and `capture_active()` (one relaxed load) lets hot code check the
+process-wide flag. One capture runs at a time per process: a second `start` is refused
+(`CaptureError::Busy`), as the spec's `CaptureBusy`.
+
+**API.**
+
+```rust
+pub const CAPTURE_DIR_ENV: &str = "EUC_DIAG_CAPTURE_DIR";
+pub const CAPTURE_SCHEMA: u32 = 1;
+pub const CAPTURE_MANIFEST: &str = "capture.json";
+pub const CAPTURE_TRACE: &str = "trace.json";
+pub const CAPTURE_METRICS: &str = "metrics.csv";
+pub const CAPTURE_LOG: &str = "log.txt";
+pub const CAPTURE_BREACHES: &str = "breaches.json";
+pub const MAX_CAPTURE_BREACHES: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureSettings { pub keep: u32, pub max_frames: u32, pub max_bytes: u64, pub log_lines: u32 }
+impl Default for CaptureSettings { /* 20, 3600, 64 MiB, 2000 */ }
+impl CaptureSettings { pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Self; }
+
+pub fn capture_root(base: &Path) -> PathBuf;
+pub fn capture_active() -> bool;
+
+pub struct CaptureSession { /* … */ }
+impl CaptureSession {
+    pub fn start(root: &Path, label: &str, settings: CaptureSettings) -> Result<Self, CaptureError>;
+    pub fn with_profiler(self, profiler: Arc<TracyProfiler>) -> Self;
+    pub fn with_log(self, log: &'static LogCapture) -> Self;
+    pub fn sample(&mut self, frame: u64, registry: &MetricRegistry, metrics: &Metrics);
+    pub fn breach(&mut self, frame: u64, monitor: &BudgetMonitor);
+    pub fn frames(&self) -> u64;
+    pub fn stop(self) -> Result<CaptureInfo, CaptureError>;
+}
+impl Drop for CaptureSession { /* clears the flag; writes nothing */ }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaptureInfo { /* the manifest's fields */ #[serde(skip)] pub dir: PathBuf }
+impl CaptureInfo { pub fn read(dir: &Path) -> io::Result<Self>; }
+pub fn list_captures(root: &Path) -> io::Result<Vec<CaptureInfo>>;   // newest first
+pub fn prune_captures(root: &Path, keep: u32) -> io::Result<Vec<String>>;
+
+pub enum CaptureError { Busy, Io(String) }
+
+impl TracyProfiler { pub fn trace_mark(&self) -> usize; }
+
+// euc_client
+impl Client {
+    pub fn start_capture(&mut self, root: &Path, label: &str, settings: CaptureSettings)
+        -> Result<(), CaptureError>;
+    pub fn stop_capture(&mut self) -> Option<Result<CaptureInfo, CaptureError>>;
+    pub fn is_capturing(&self) -> bool;
+}
+```
+
+**Steps.**
+1. `TracyProfiler::trace_mark` (the number of events so far) and a crate-private writer that
+   writes the events after a mark as `trace.json` within a byte budget, newest kept;
+   `trace_json` shares the event formatting and keeps its bytes.
+2. `CaptureSettings` and its lookup of the four keys; out-of-range values clamp to the
+   setting's range, missing or malformed keep the default.
+3. The session: the flag, the start marks (trace, log seq, the wall clock for the manifest),
+   per-frame sampling into a ring of rows whose columns follow the registry (re-read only when
+   it grows), breaches.
+4. `stop`: build the files within the budget, write them and the manifest into the partial
+   folder, rename it, prune the root to `keep`. The label and the log tail are cleaned as
+   above.
+5. `list_captures`, `CaptureInfo::read`, `prune_captures`.
+6. The client: an `Option<CaptureSession>` sampled after the frame's metrics are published in
+   `begin_frame`; the three methods.
+7. The gate runner: `EUC_DIAG_CAPTURE_DIR=<run>/<gate>.captures` in each gate's environment;
+   a perf gate's findings name that folder as evidence when it holds a capture.
+
+**Tests.** `euc_diagnostics` (`src/session.rs`): `a_capture_writes_the_folder_and_its_manifest`
+(the five files, the manifest's counts, the trace holds only events after the start, the CSV
+header and rows), `a_second_capture_is_busy_until_the_first_stops`,
+`captures_cost_nothing_when_off` (no session: the flag is clear and the root is never made),
+`the_newest_rows_and_lines_are_kept_within_the_bounds`, `the_trace_is_cut_to_the_byte_budget`,
+`the_root_keeps_the_newest_captures` (and removes a stale partial folder),
+`secrets_and_the_home_folder_are_not_written`, `the_label_is_cleaned`,
+`list_captures_skips_what_is_not_a_capture`, `settings_read_and_clamp`,
+`a_late_metric_gets_a_column`. `euc_client`: `a_capture_samples_each_frame` (offscreen client,
+three frames, three rows). `euc_verify`: `a_gate_writes_its_captures_into_the_run` (unix: a gate
+that writes into `$EUC_DIAG_CAPTURE_DIR`).
+
+**Settings.** `diag.capture_keep` (1 to 1,000, default 20), `diag.capture_max_frames` (1 to
+216,000, default 3,600), `diag.capture_max_mb` (1 to 4,096, default 64),
+`diag.capture_log_lines` (0 to 20,000, default 2,000), all live through
+`CaptureSettings::from_lookup`. `diag.capture` (capture at boot) stays not live.
+
+**Done when.** `cargo test -p euc_diagnostics -p euc_client -p euc_verify`; `cargo run -p xtask
+-- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Diagnostics stays at L0 and gains no dependency; the runner names the variable
+itself, as it does the harness's. Nothing is sampled with no session. No path but file names in
+the manifest; the log cuts. Disk bounded by `keep × max_mb`.
 
 ### DIAG-08 Rolling capture ring
 
