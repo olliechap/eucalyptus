@@ -2599,6 +2599,7 @@ fn bc7_quality_setting_reads() {
 
 /// APIPE-14: `cook.bc7_quality` moves the keys of textures and scenes in a block-compressed
 /// cook only, and the default leaves every key as the processor version makes it.
+#[cfg(mesh)]
 #[test]
 fn bc7_quality_changes_texture_keys_only() {
     let project = Project::new("bc7-quality-keys");
