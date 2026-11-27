@@ -27,9 +27,19 @@
 //! built into the report's head; the signal path only copies the head, as before. Linux only:
 //! elsewhere `modules` is empty.
 //!
-//! The alternate stack is set for the thread that installs the hook; a stack overflow on another
-//! thread is caught only if that thread has its own. Windows (a vectored exception handler) and
-//! the out-of-process handler are still to do.
+//! A stack overflow is a `SIGSEGV` the handler can only run for on an alternate signal stack
+//! (PLAT-20). [`guard_current_thread`] gives the calling thread one of
+//! [`CRASH_SIGNAL_STACK_BYTES`] below a guard page, unless it already has one that big, and frees
+//! it when the thread ends; [`spawn_guarded`] starts a thread that calls it first. Install calls
+//! it for the installing thread, and every thread the engine starts goes through one of the two.
+//! A thread made by foreign code (a C library, a driver) has whatever its creator gave it: with
+//! no alternate stack, any other fault there is still reported, but an overflow cannot be
+//! delivered and the kernel ends the process with `SIGSEGV` and no report. A game or library
+//! that owns such a thread calls [`guard_current_thread`] on it. Rust's own threads have std's
+//! alternate stack (`SIGSTKSZ`, 8 KiB on x86-64 Linux), too small for glibc's unwinder to be
+//! sure of, so they are guarded as well. Windows (a vectored exception handler and
+//! `SetThreadStackGuarantee`, PLAT-21) and the out-of-process handler are still to do; both
+//! calls do nothing there.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -49,6 +59,47 @@ const REPORT_NAMES: usize = 8;
 /// take seconds. Not a setting: it is a safety bound, and the handler reads no settings.
 #[cfg(unix)]
 pub const CONCURRENT_CRASH_WAIT_MS: u64 = 5_000;
+
+/// The alternate signal stack [`guard_current_thread`] gives a thread: the handler's frames and
+/// glibc's unwinder, with room to spare. Its pages are committed only as the handler touches
+/// them, so an idle thread pays address space, not memory.
+pub const CRASH_SIGNAL_STACK_BYTES: usize = 64 * 1024;
+
+/// Gives the calling thread an alternate signal stack of [`CRASH_SIGNAL_STACK_BYTES`] below a
+/// guard page, so a stack overflow on it writes a crash report, unless it already has one at
+/// least that big. The stack is freed when the thread ends. Calling it again is cheap and keeps
+/// the stack. It works whether or not a [`CrashHook`] is installed, so a thread can be guarded
+/// before the hook is. Off Unix it does nothing (Windows is PLAT-21).
+///
+/// Call it at the top of a thread the engine did not start, such as a C library's worker or an
+/// audio driver's callback thread; [`spawn_guarded`] calls it for threads the caller starts.
+pub fn guard_current_thread() -> Result<(), PlatformError> {
+    #[cfg(unix)]
+    {
+        unix::guard_current_thread()
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(())
+    }
+}
+
+/// `builder.spawn(f)`, with [`guard_current_thread`] called first on the new thread. If the
+/// stack cannot be mapped the thread still runs, without it (an overflow then ends the process
+/// unreported, as before).
+pub fn spawn_guarded<F, T>(
+    builder: std::thread::Builder,
+    f: F,
+) -> std::io::Result<std::thread::JoinHandle<T>>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    builder.spawn(move || {
+        let _ = guard_current_thread();
+        f()
+    })
+}
 
 /// The installed crash handler. Installed once per process; dropping it leaves it installed.
 pub struct CrashHook {
@@ -641,7 +692,11 @@ mod unix {
     use std::cell::UnsafeCell;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{write_body, Fixed, CONCURRENT_CRASH_WAIT_MS, MAX_FRAMES, SCRATCH_BYTES, STATE};
+    use super::{
+        write_body, Fixed, CONCURRENT_CRASH_WAIT_MS, CRASH_SIGNAL_STACK_BYTES, MAX_FRAMES,
+        SCRATCH_BYTES, STATE,
+    };
+    use crate::PlatformError;
 
     /// The signals a crash raises.
     const SIGNALS: [libc::c_int; 5] = [
@@ -651,9 +706,6 @@ mod unix {
         libc::SIGFPE,
         libc::SIGABRT,
     ];
-
-    /// The signal stack's size: enough for the handler, well past `MINSIGSTKSZ`.
-    const ALT_STACK_BYTES: usize = 64 * 1024;
 
     /// The thread writing the report: [`current_thread`] of the first thread into the handler,
     /// or 0 while no thread has crashed. Any other crashing thread waits for that thread to end
@@ -806,11 +858,9 @@ mod unix {
     pub(super) struct Scratch {
         report: UnsafeCell<Box<[u8]>>,
         frames: UnsafeCell<[usize; MAX_FRAMES]>,
-        alt_stack: UnsafeCell<Box<[u8]>>,
     }
 
-    // SAFETY: only the thread that owns `OWNER` touches `report` and `frames`, and
-    // `alt_stack` is handed to the kernel once at install and never read by Rust.
+    // SAFETY: only the thread that owns `OWNER` touches `report` and `frames`.
     unsafe impl Sync for Scratch {}
 
     impl Scratch {
@@ -818,7 +868,6 @@ mod unix {
             Self {
                 report: UnsafeCell::new(vec![0u8; SCRATCH_BYTES].into_boxed_slice()),
                 frames: UnsafeCell::new([0; MAX_FRAMES]),
-                alt_stack: UnsafeCell::new(vec![0u8; ALT_STACK_BYTES].into_boxed_slice()),
             }
         }
     }
@@ -851,21 +900,12 @@ mod unix {
     }
 
     pub(super) fn install() {
-        let state = STATE.get().expect("state is set before the handlers");
         // Load the unwinder now: glibc's first `backtrace` call can allocate.
         let mut warm = [0usize; MAX_FRAMES];
         backtrace(&mut warm);
-        // SAFETY: the stack buffer lives in `STATE`, which is never dropped, and nothing in
-        // Rust reads or writes it after this. `sigaltstack` only records it for this thread.
-        unsafe {
-            let stack = &mut *state.scratch.alt_stack.get();
-            let alt = libc::stack_t {
-                ss_sp: stack.as_mut_ptr().cast(),
-                ss_flags: 0,
-                ss_size: stack.len(),
-            };
-            libc::sigaltstack(&alt, std::ptr::null_mut());
-        }
+        // This thread's own stack overflowing is reported too. Without one (no memory to map),
+        // every other crash still is.
+        let _ = guard_current_thread();
         for signal in SIGNALS {
             // SAFETY: `sigaction` is given a zeroed struct with a valid handler of the
             // `SA_SIGINFO` shape and an empty mask; the old action is not needed.
@@ -879,6 +919,186 @@ mod unix {
                 libc::sigaction(signal, &action, std::ptr::null_mut());
             }
         }
+    }
+
+    // ---------- the alternate signal stack (PLAT-20) ----------
+
+    /// One thread's alternate signal stack: a `PROT_NONE` guard page, then
+    /// [`CRASH_SIGNAL_STACK_BYTES`] the handler runs on. The guard page makes an overflow of the
+    /// signal stack itself fault instead of writing over whatever is mapped below it.
+    pub(super) struct SignalStack {
+        /// The start of the mapping: the guard page.
+        mapping: *mut libc::c_void,
+        /// The guard page and the stack.
+        mapping_len: usize,
+    }
+
+    impl SignalStack {
+        fn page_size() -> usize {
+            // SAFETY: `sysconf` has no preconditions.
+            let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+            if page > 0 {
+                page as usize
+            } else {
+                4096
+            }
+        }
+
+        /// Maps a guard page and the stack.
+        fn map() -> Result<Self, PlatformError> {
+            let page = Self::page_size();
+            let mapping_len = page + CRASH_SIGNAL_STACK_BYTES.next_multiple_of(page);
+            // SAFETY: an anonymous private mapping at an address the kernel picks touches no
+            // existing memory; the result is checked before use.
+            let mapping = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    mapping_len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            if mapping == libc::MAP_FAILED {
+                return Err(os_error("mmap"));
+            }
+            let stack = Self {
+                mapping,
+                mapping_len,
+            };
+            // SAFETY: the first page of the mapping made above; nothing has used it.
+            if unsafe { libc::mprotect(mapping, page, libc::PROT_NONE) } != 0 {
+                // `stack` is dropped here, which unmaps it: it was never set.
+                return Err(os_error("mprotect"));
+            }
+            Ok(stack)
+        }
+
+        /// Where the handler's stack starts (above the guard page) and how long it is.
+        fn usable(&self) -> (*mut libc::c_void, usize) {
+            let page = Self::page_size();
+            // SAFETY: `page` is less than `mapping_len`, so the pointer stays in the mapping.
+            (
+                unsafe { self.mapping.cast::<u8>().add(page).cast() },
+                self.mapping_len - page,
+            )
+        }
+
+        /// The start of the mapping, for tests that check it is gone.
+        #[cfg(test)]
+        pub(super) fn range(&self) -> (usize, usize) {
+            (self.mapping as usize, self.mapping_len)
+        }
+    }
+
+    impl Drop for SignalStack {
+        fn drop(&mut self) {
+            let (sp, _) = self.usable();
+            // SAFETY: `sigaltstack` with a null new stack only reads the current one into the
+            // zeroed struct. If it is this one and the thread is not running on it, it is
+            // disabled before the mapping goes; if the thread is on it, or it cannot be
+            // disabled, the mapping is leaked rather than pulled from under the kernel.
+            unsafe {
+                let mut current: libc::stack_t = std::mem::zeroed();
+                if libc::sigaltstack(std::ptr::null(), &mut current) != 0 {
+                    return;
+                }
+                if current.ss_sp == sp && current.ss_flags & libc::SS_DISABLE == 0 {
+                    if current.ss_flags & libc::SS_ONSTACK != 0 {
+                        return;
+                    }
+                    let off = libc::stack_t {
+                        ss_sp: std::ptr::null_mut(),
+                        ss_flags: libc::SS_DISABLE,
+                        ss_size: CRASH_SIGNAL_STACK_BYTES,
+                    };
+                    if libc::sigaltstack(&off, std::ptr::null_mut()) != 0 {
+                        return;
+                    }
+                }
+                libc::munmap(self.mapping, self.mapping_len);
+            }
+            #[cfg(test)]
+            UNMAPPED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(self.mapping as usize);
+        }
+    }
+
+    /// The mappings [`SignalStack`]'s `Drop` unmapped, for the unit tests.
+    #[cfg(test)]
+    pub(super) static UNMAPPED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+    /// This thread's guarded stack's mapping, if it has one of ours.
+    #[cfg(test)]
+    pub(super) fn own_signal_stack() -> Option<(usize, usize)> {
+        SIGNAL_STACK.with(|slot| slot.borrow().as_ref().map(SignalStack::range))
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_signal_stack() -> libc::stack_t {
+        current_signal_stack().expect("sigaltstack reads")
+    }
+
+    fn os_error(call: &str) -> PlatformError {
+        PlatformError::Io {
+            path: "alternate signal stack".into(),
+            message: format!("{call}: {}", std::io::Error::last_os_error()),
+        }
+    }
+
+    thread_local! {
+        /// This thread's [`SignalStack`], unmapped when the thread ends. Std disables its own
+        /// alternate stack (the current one) as its thread start returns, before thread-local
+        /// destructors run, so by then this one is out of use.
+        static SIGNAL_STACK: std::cell::RefCell<Option<SignalStack>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The calling thread's alternate signal stack, read without changing it.
+    fn current_signal_stack() -> Result<libc::stack_t, PlatformError> {
+        // SAFETY: a null new stack only reads the current one into the zeroed struct.
+        unsafe {
+            let mut current: libc::stack_t = std::mem::zeroed();
+            if libc::sigaltstack(std::ptr::null(), &mut current) != 0 {
+                return Err(os_error("sigaltstack"));
+            }
+            Ok(current)
+        }
+    }
+
+    /// Whether `current` already serves: enabled and big enough. Running on it counts too:
+    /// it cannot be changed then.
+    pub(super) fn signal_stack_serves(current: &libc::stack_t) -> bool {
+        current.ss_flags & libc::SS_ONSTACK != 0
+            || (current.ss_flags & libc::SS_DISABLE == 0
+                && current.ss_size >= CRASH_SIGNAL_STACK_BYTES)
+    }
+
+    pub(super) fn guard_current_thread() -> Result<(), PlatformError> {
+        if signal_stack_serves(&current_signal_stack()?) {
+            return Ok(());
+        }
+        let stack = SignalStack::map()?;
+        let (sp, len) = stack.usable();
+        let alt = libc::stack_t {
+            ss_sp: sp,
+            ss_flags: 0,
+            ss_size: len,
+        };
+        // SAFETY: the stack is a live mapping owned by this thread's `SIGNAL_STACK` from here
+        // on, unmapped only once it is no longer the thread's alternate stack (`Drop`).
+        if unsafe { libc::sigaltstack(&alt, std::ptr::null_mut()) } != 0 {
+            return Err(os_error("sigaltstack"));
+        }
+        // An earlier stack of ours that something since replaced is unmapped by the replace:
+        // it is no longer in use. If the thread-local is already gone (a destructor guarding
+        // late), the closure is dropped with the stack, whose `Drop` disables and unmaps it.
+        SIGNAL_STACK
+            .try_with(|slot| drop(slot.replace(Some(stack))))
+            .map_err(|_| PlatformError::Unsupported("the thread is ending"))
     }
 
     fn signal_name(signal: libc::c_int) -> &'static [u8] {
@@ -1096,6 +1316,93 @@ mod tests {
         assert_eq!(timespec_ms(0, 7_000_000), 7);
         assert_eq!(timespec_ms(3, 0), 3_000);
         assert_eq!(timespec_ms(3, 250_999_999), 3_250);
+    }
+
+    /// PLAT-20: a second call keeps the first stack, and the stack is at least the size.
+    #[cfg(unix)]
+    #[test]
+    fn guarding_a_thread_twice_keeps_one_stack() {
+        std::thread::spawn(|| {
+            guard_current_thread().unwrap();
+            let first = unix::read_signal_stack();
+            assert_eq!(first.ss_flags & libc::SS_DISABLE, 0, "enabled");
+            assert!(first.ss_size >= CRASH_SIGNAL_STACK_BYTES);
+            let mapping = unix::own_signal_stack().expect("ours");
+            guard_current_thread().unwrap();
+            assert_eq!(unix::read_signal_stack().ss_sp, first.ss_sp);
+            assert_eq!(unix::own_signal_stack(), Some(mapping));
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// PLAT-20: a thread that already has a big enough alternate stack keeps it.
+    #[cfg(unix)]
+    #[test]
+    fn a_big_enough_stack_is_kept() {
+        // SAFETY: `stack_t` is plain data; all zeroes is an enabled, empty stack.
+        let mut enabled: libc::stack_t = unsafe { std::mem::zeroed() };
+        enabled.ss_size = CRASH_SIGNAL_STACK_BYTES;
+        assert!(unix::signal_stack_serves(&enabled));
+        enabled.ss_size = CRASH_SIGNAL_STACK_BYTES - 1;
+        assert!(!unix::signal_stack_serves(&enabled), "too small");
+        enabled.ss_flags = libc::SS_DISABLE;
+        enabled.ss_size = CRASH_SIGNAL_STACK_BYTES;
+        assert!(!unix::signal_stack_serves(&enabled), "disabled");
+        enabled.ss_flags = libc::SS_ONSTACK;
+        enabled.ss_size = 0;
+        assert!(
+            unix::signal_stack_serves(&enabled),
+            "on it: it cannot change"
+        );
+
+        std::thread::spawn(|| {
+            let bytes: &'static mut [u8] =
+                Box::leak(vec![0u8; 2 * CRASH_SIGNAL_STACK_BYTES].into_boxed_slice());
+            let own = libc::stack_t {
+                ss_sp: bytes.as_mut_ptr().cast(),
+                ss_flags: 0,
+                ss_size: bytes.len(),
+            };
+            // SAFETY: the leaked buffer outlives the thread, and is disabled below.
+            assert_eq!(unsafe { libc::sigaltstack(&own, std::ptr::null_mut()) }, 0);
+            guard_current_thread().unwrap();
+            assert_eq!(unix::read_signal_stack().ss_sp, own.ss_sp, "kept");
+            assert_eq!(unix::own_signal_stack(), None, "nothing mapped");
+            let off = libc::stack_t {
+                ss_sp: std::ptr::null_mut(),
+                ss_flags: libc::SS_DISABLE,
+                ss_size: 0,
+            };
+            // SAFETY: disabling this thread's alternate stack; it is not running on it.
+            assert_eq!(unsafe { libc::sigaltstack(&off, std::ptr::null_mut()) }, 0);
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// PLAT-20: a guarded thread's stack is unmapped when the thread ends, after std has
+    /// taken it out of use, and the thread was on it until then.
+    #[cfg(unix)]
+    #[test]
+    fn a_guarded_threads_stack_is_unmapped_when_it_ends() {
+        let mapping = spawn_guarded(std::thread::Builder::new(), || {
+            let (start, len) = unix::own_signal_stack().expect("guarded");
+            let current = unix::read_signal_stack();
+            let sp = current.ss_sp as usize;
+            assert!(
+                start < sp && sp + current.ss_size <= start + len,
+                "it is the current one"
+            );
+            start
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+        let unmapped = unix::UNMAPPED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(unmapped.contains(&mapping), "unmapped at thread end");
     }
 
     #[test]

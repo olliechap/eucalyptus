@@ -65,6 +65,24 @@
             spec: "Data formats and schemas",
         ),
         (
+            // APIPE-14: how hard the BC7 encoder searches. Fast keeps mode 6 alone, the
+            // encoder before APIPE-14; the others choose among every mode per block.
+            key: "cook.bc7_quality",
+            name: "BC7 quality",
+            help: "How hard block-compressed colour and linear textures are encoded. Fast uses one BC7 mode and cooks quickest; Balanced tries every mode where the first misses visibly; Thorough searches every block hardest and cooks slowest.",
+            section: "Cooking",
+            kind: Choice([
+                (value: "fast", name: "Fast"),
+                (value: "balanced", name: "Balanced"),
+                (value: "thorough", name: "Thorough"),
+            ]),
+            default: "balanced",
+            scope: Project,
+            phase: 4,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
             key: "cook.hot_reload_debounce_ms",
             name: "Hot reload delay",
             help: "How long to wait after a source file changes before re-importing it, so a burst of saves cooks once.",

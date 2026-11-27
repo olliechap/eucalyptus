@@ -46,7 +46,10 @@ use crate::mesh::{
 };
 use crate::mesh_processor::{processors_key, MeshProcessor};
 use crate::settings::{ColorImages, CookExecution, PipelineSettings};
-use crate::texture::{cook_texture, Compression, TEXTURE_PROCESSOR_VERSION};
+use crate::texture::{
+    cook_texture_with, Compression, TextureCookOptions, TEXTURE_PROCESSOR_VERSION,
+};
+use crate::Bc7Quality;
 use crate::{
     decode_data_texture, decode_ktx2, decode_pixel_texture, decode_texture, decode_wav,
     import_sprite_sheet, is_ktx2, scan_assets, AssetError, AssetFormat, FBX_IMPORTER_VERSION,
@@ -499,7 +502,8 @@ pub struct Cooker {
     settings: PipelineSettings,
     /// Why `ddc.shared_url` is set but not in use (a read-only machine that cannot reach it).
     shared_warning: Option<String>,
-    jobs: JobSystem,
+    /// Shared with each cook's `Ctx`, so a texture spreads its blocks over the same pool.
+    jobs: Arc<JobSystem>,
     gate: Arc<MemoryGate>,
     #[cfg(mesh)]
     fbx: Option<FbxWorker>,
@@ -536,9 +540,23 @@ struct Ctx {
     colliders: ColliderCookSettings,
     /// `cook.color_images`, from the pipeline settings.
     color_images: ColorImages,
+    /// `cook.bc7_quality`, from the pipeline settings (APIPE-14).
+    bc7_quality: Bc7Quality,
+    /// The cook's pool, for the blocks of one texture (APIPE-14).
+    jobs: Arc<JobSystem>,
     /// The mesh processors, in the order added, and the runner their steps run on (LGT-30).
     mesh_processors: Vec<Arc<dyn MeshProcessor>>,
     runner: Arc<StepRunner>,
+}
+
+impl Ctx {
+    /// The texture encoder options the settings choose.
+    fn texture_options(&self) -> TextureCookOptions {
+        TextureCookOptions {
+            bc7: self.bc7_quality,
+            jobs: Some(Arc::clone(&self.jobs)),
+        }
+    }
 }
 
 /// Admission control for `cook.max_memory_gb`: a step waits while the estimates of the steps
@@ -681,7 +699,7 @@ impl Cooker {
             content_root: content_root.to_path_buf(),
             ddc: Arc::new(ddc),
             shared_warning,
-            jobs: JobSystem::new(settings.workers()),
+            jobs: Arc::new(JobSystem::new(settings.workers())),
             gate: Arc::new(MemoryGate::new(settings.memory_cap_bytes())),
             settings,
             #[cfg(mesh)]
@@ -984,6 +1002,8 @@ impl Cooker {
             #[cfg(mesh)]
             colliders: self.colliders,
             color_images: self.settings.color_images,
+            bc7_quality: self.settings.bc7_quality,
+            jobs: Arc::clone(&self.jobs),
             mesh_processors: self.mesh_processors.clone(),
             runner: Arc::new(self.step_runner()),
         }
@@ -1372,6 +1392,15 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
             key = key.input("color-images", b"exact");
         }
     }
+    // A texture or a scene (which may embed images) keys on the BC7 quality only when the
+    // target block-compresses and the quality is not the default, so a project on the default
+    // keeps the keys the processor version gives it (APIPE-14). A KTX2 keeps its own levels.
+    if ctx.bc7_quality != Bc7Quality::default()
+        && ctx.target.compression == Compression::Block
+        && (job.type_id == types::SCENE || (job.type_id == types::TEXTURE && !is_ktx2(&job.bytes)))
+    {
+        key = key.input("bc7-quality", ctx.bc7_quality.as_str().as_bytes());
+    }
     key.finish()
 }
 
@@ -1438,6 +1467,8 @@ impl Ctx {
             #[cfg(mesh)]
             colliders: ctx.colliders,
             color_images: ctx.color_images,
+            bc7_quality: ctx.bc7_quality,
+            jobs: Arc::clone(&ctx.jobs),
             mesh_processors: ctx.mesh_processors.clone(),
             runner: Arc::clone(&ctx.runner),
         }
@@ -1612,8 +1643,13 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             metrics.push((metrics::WIDTH.into(), f64::from(texture.width)));
             metrics.push((metrics::HEIGHT.into(), f64::from(texture.height)));
             if ctx.target.textures {
-                let cooked =
-                    cook_texture(&texture, usage, ctx.target.compression, ctx.target.mips)?;
+                let cooked = cook_texture_with(
+                    &texture,
+                    usage,
+                    ctx.target.compression,
+                    ctx.target.mips,
+                    &ctx.texture_options(),
+                )?;
                 outputs.push(Output::main(
                     job.id,
                     types::TEXTURE,
@@ -1849,11 +1885,12 @@ fn process_scene(
             TextureSource::Embedded(image) => {
                 texture_asset.push(texture_ids[i].1);
                 if ctx.target.textures {
-                    let cooked = cook_texture(
+                    let cooked = cook_texture_with(
                         image,
                         texture.usage,
                         ctx.target.compression,
                         ctx.target.mips,
+                        &ctx.texture_options(),
                     )?;
                     outputs.push(Output {
                         id: texture_ids[i].1,
