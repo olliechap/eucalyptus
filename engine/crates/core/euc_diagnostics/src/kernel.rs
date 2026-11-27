@@ -466,12 +466,11 @@ mod tests {
         let clock = profiler.clock();
         profiler.frame_mark(0);
         let mut gpu = (0, 0);
+        // No sleeps (rule 11): the profiler clock is monotonic, so reads inside the zone fall
+        // between its begin and end however little time passes.
         profiler.job("euc.test.render", || {
-            std::thread::sleep(std::time::Duration::from_millis(2));
             let begin = clock.now_ns();
-            std::thread::sleep(std::time::Duration::from_millis(2));
             gpu = (begin, clock.now_ns());
-            std::thread::sleep(std::time::Duration::from_millis(2));
         });
         profiler.frame_mark(1);
         // Fake spans, as the RHI hands them over once a frame's timestamps resolve.
@@ -507,8 +506,14 @@ mod tests {
         let span = find("euc.gpu.opaque", "X");
         assert_eq!(span["tid"], GPU_TRACE_TID);
         assert_eq!(span["args"]["frame"], 1);
+        // Exactly the span's own times, in microseconds on the profiler's epoch.
+        assert_eq!(ts(span), gpu.0 / 1_000, "{span}");
+        assert_eq!(
+            span["dur"].as_u64().unwrap(),
+            (gpu.1 - gpu.0) / 1_000,
+            "{span}"
+        );
         let (begin, end) = (ts(span), ts(span) + span["dur"].as_u64().unwrap());
-        assert!(span["dur"].as_u64().unwrap() >= 1_000, "{span}");
         // Inside the CPU zone that recorded it, and inside frame 1.
         assert!(ts(find("euc.test.render", "B")) <= begin, "{trace}");
         assert!(end <= ts(find("euc.test.render", "E")), "{trace}");

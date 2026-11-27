@@ -35,6 +35,8 @@ euc_agent_surface = { workspace = true, features = ["host"] }
 # FLIP for the render-scale quality tests.
 euc_verify = { workspace = true }
 serde_json = { workspace = true }
+# The post_viewer example's window (POST-07 and POST-08 person checks).
+winit = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

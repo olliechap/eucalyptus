@@ -935,3 +935,45 @@ fn scoped_snapshot_memory_ignores_world_archetypes() {
         assert_eq!(snap.get::<Pos>(*e), world.get::<Pos>(*e));
     }
 }
+
+/// batch11-ruling-a A5.1: captured entities that are gone may have indices past the end of the
+/// world; a restore counts them dead and touches nothing for them.
+#[test]
+fn a_restore_after_the_world_shrank_counts_the_vanished_entities_dead() {
+    let (mut world, _) = world();
+    populate(&mut world, 12);
+    let snap = world.capture_columns(&set(&world)).unwrap();
+    // A whole-world restore of a three-entity world into the same world.
+    let (mut small, _) = self::world();
+    populate(&mut small, 3);
+    world.restore_ron(&small.snapshot_ron().unwrap()).unwrap();
+    assert_eq!(world.alive_count(), 3);
+    let before = rows(&world);
+    let report = world.restore_columns(&snap).unwrap();
+    assert_eq!(report.restored + report.dead, 12);
+    assert!(report.dead >= 9, "{report:?}");
+    assert_eq!(
+        rows(&world),
+        before,
+        "the survivors had the captured values already"
+    );
+}
+
+/// The same after `rebind` to a reserved, unflushed id, whose index is past the end.
+#[test]
+fn a_restore_after_a_rebind_to_a_reserved_id_counts_it_dead() {
+    let (mut world, _) = world();
+    let entities = populate(&mut world, 4);
+    let mut snap = world.capture_columns(&set(&world)).unwrap();
+    let reserved = world.reserve_entity();
+    assert!(snap.rebind(entities[3], reserved));
+    world.get_mut::<Pos>(entities[0]).unwrap().0 = 100;
+    let report = world.restore_columns(&snap).unwrap();
+    assert_eq!((report.restored, report.dead), (3, 1));
+    assert_eq!(world.get::<Pos>(entities[0]), Some(&Pos(0)));
+    assert_eq!(
+        world.get::<Pos>(entities[3]),
+        Some(&Pos(3)),
+        "no longer captured, left alone"
+    );
+}

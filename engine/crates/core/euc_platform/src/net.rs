@@ -502,7 +502,20 @@ struct MemInfo {
 }
 
 /// `SO_MEMINFO`'s array, read only if the kernel filled it as far as the drop count: `len` is
-/// the length `getsockopt` returned, in bytes.
+/// the length `getsockopt` returned, in bytes. Built where `SO_MEMINFO` is read, and in tests,
+/// which check it on every platform.
+#[cfg(any(
+    test,
+    all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    )
+))]
 fn meminfo_from(values: &[u32; meminfo::VARS], len: usize) -> Option<MemInfo> {
     let need = (meminfo::DROPS + 1) * size_of::<u32>();
     (len >= need && len <= size_of_val(values)).then(|| MemInfo {
@@ -522,10 +535,46 @@ mod meminfo {
     use super::{MemInfo, PlatformUdp};
 
     /// Entries in the kernel's array, up to the drop count.
+    #[cfg(any(
+        test,
+        all(
+            any(target_os = "linux", target_os = "android"),
+            not(any(
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            ))
+        )
+    ))]
     pub(super) const VARS: usize = 9;
     /// `SK_MEMINFO_RMEM_ALLOC`.
+    #[cfg(any(
+        test,
+        all(
+            any(target_os = "linux", target_os = "android"),
+            not(any(
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            ))
+        )
+    ))]
     pub(super) const RMEM_ALLOC: usize = 0;
     /// `SK_MEMINFO_DROPS`.
+    #[cfg(any(
+        test,
+        all(
+            any(target_os = "linux", target_os = "android"),
+            not(any(
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            ))
+        )
+    ))]
     pub(super) const DROPS: usize = 8;
 
     #[cfg(all(

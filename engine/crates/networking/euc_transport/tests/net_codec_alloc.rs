@@ -1,6 +1,7 @@
 //! Derived `NetCodec`s allocate nothing (TRAN-01): encode, decode and both delta directions of
-//! every fixture shape, under a counting allocator. One test in its own binary with
-//! `harness = false`, so nothing else allocates while it counts (`common::alone`).
+//! every fixture shape, under a counting allocator that counts only this thread's allocations
+//! (`CountingAllocator::measure`, TRAN-30). One test in its own binary with `harness = false`
+//! (`common::alone`).
 
 mod common;
 
@@ -87,18 +88,22 @@ fn derived_codecs_allocate_nothing() {
     ];
     let acts = [Act::Idle, Act::Walk(1.0), Act::Shoot { slot: 1, target: 2 }];
     let mut buf = [0u8; 256];
-    common::alone::wait_for_threads(1, "before counting");
-    let before = GLOBAL.report().allocations;
-    for _ in 0..100 {
-        exercise(&pawn, &other, &mut buf);
-        exercise(&squads[0], &squads[1], &mut buf);
-        for a in &acts {
-            for b in &acts {
-                exercise(a, b, &mut buf);
+    GLOBAL.reset_largest();
+    let ((), made) = GLOBAL.measure(|| {
+        for _ in 0..100 {
+            exercise(&pawn, &other, &mut buf);
+            exercise(&squads[0], &squads[1], &mut buf);
+            for a in &acts {
+                for b in &acts {
+                    exercise(a, b, &mut buf);
+                }
             }
         }
-    }
-    let after = GLOBAL.report().allocations;
-    common::alone::assert_threads(1, "after counting");
-    assert_eq!(after - before, 0, "derived codecs allocated");
+    });
+    assert_eq!(
+        made,
+        0,
+        "derived codecs allocated (the largest allocation in the process meanwhile: {} bytes)",
+        GLOBAL.largest_allocation()
+    );
 }
