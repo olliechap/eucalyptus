@@ -442,3 +442,67 @@ fn runtime_captures_off_change_nothing() {
     rig.shoot(2, 1);
     assert_eq!(rig.lighting.view_captures(rig.view.id), [CaptureId(1)]);
 }
+
+/// A sunlit grey floor: an `OnChange` capture is rendered again when the sun turns past
+/// `r.gi.capture_relight_deg`, and not when it turns less; the floor it sees follows the
+/// sun's height.
+#[test]
+fn runtime_capture_follows_the_sun() {
+    let sun_at = |deg: f32| {
+        let r = deg.to_radians();
+        euc_lighting::LightDesc::directional(Vec3::new(r.cos(), -r.sin(), 0.0), 10_000.0)
+    };
+    let setup = Setup {
+        blocks: vec![Block {
+            centre: Vec3::new(0.0, -0.5, 0.0),
+            size: Vec3::new(40.0, 1.0, 40.0),
+            surface: Surface::new(0.5, 1.0, 0.0),
+        }],
+        sun: Some(sun_at(60.0)),
+        ..offscreen_scene()
+    };
+    let Some(mut rig) = Rig::new(&setup, with(base_settings(), &[faces(6)]), 32, None) else {
+        return;
+    };
+    let desc = offscreen_desc(&offscreen_scene(), 16);
+    rig.lighting
+        .set_runtime_capture(CaptureId(2), Some((desc, CaptureRefresh::OnChange)))
+        .unwrap();
+    // The floor: the bottom face's mean.
+    let floor = |rig: &Rig| {
+        let c = rig
+            .lighting
+            .read_reflection_capture(rig.r.device(), CaptureId(2))
+            .unwrap();
+        let level = c.level(0);
+        let s = (desc.face_size * desc.face_size) as usize;
+        level[3 * s..4 * s]
+            .iter()
+            .map(|t| luminance(*t))
+            .sum::<f32>()
+            / s as f32
+    };
+    // The capture renders in the first frame (the sun is known from it on) and again in the
+    // second, once the light it was rendered under is known.
+    for _ in 0..3 {
+        rig.render();
+    }
+    let high = floor(&rig);
+    // 1° is under the 2° step: nothing renders again.
+    rig.lighting.set_light(1, sun_at(59.0));
+    for _ in 0..3 {
+        rig.render();
+    }
+    assert_eq!(floor(&rig), high);
+    // Down to 20°: rendered again, and the floor is darker by about sin 20° / sin 60°.
+    rig.lighting.set_light(1, sun_at(20.0));
+    for _ in 0..3 {
+        rig.render();
+    }
+    let low = floor(&rig);
+    let ratio = low / high;
+    let want = 20f32.to_radians().sin() / 60f32.to_radians().sin();
+    eprintln!("floor {high:.2} under a sun at 60°, {low:.2} at 20°: {ratio:.3}, want {want:.3}");
+    assert!((ratio / want - 1.0).abs() < 0.1, "{ratio} {want}");
+    assert!(rig.r.device().take_validation_errors().is_empty());
+}
