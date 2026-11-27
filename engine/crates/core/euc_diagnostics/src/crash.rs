@@ -61,7 +61,7 @@ pub struct CrashReport {
 /// The build id and session this process writes into its reports.
 static IDENTITY: Mutex<Option<(String, String)>> = Mutex::new(None);
 
-fn identity() -> (String, String) {
+pub(crate) fn identity() -> (String, String) {
     let mut identity = IDENTITY.lock().unwrap_or_else(|p| p.into_inner());
     identity
         .get_or_insert_with(|| {

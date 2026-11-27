@@ -33,6 +33,11 @@
 //!   `anim.palette` in extract. Far characters evaluate every 2nd or 4th tick and blend in
 //!   between ([`AnimLod`]); crowds without a graph advance a [`PhaseOnly`] clip phase.
 //!
+//! - [`FabrikIk`] bends a chain of up to [`MAX_FABRIK_JOINTS`] joints to a target. A
+//!   [`MotionWarp`] bends a root-motion montage so the character ends a window of it at a
+//!   [`WarpTarget`] (vaults, doors, mounting). A [`RiderSeat`] puts a rider on a socket of its
+//!   mount (`anim.mounts`), and a [`RiderLean`] tilts the rider into the mount's acceleration.
+//!
 //! - A [`RagdollRig`] binds a [`RagdollProfile`] to a skeleton, spawns physics' ragdoll from a
 //!   pose with the pose's velocities, and reads the bodies back into a pose.
 //!
@@ -47,6 +52,7 @@ mod clip;
 mod debug;
 mod ecs;
 mod error;
+mod fabrik;
 pub mod fixture;
 mod graph;
 mod ik;
@@ -54,6 +60,7 @@ mod instance;
 mod lod;
 mod math;
 mod mclip;
+mod mount;
 mod net;
 mod pose;
 mod predict;
@@ -63,6 +70,7 @@ mod settings;
 mod skeleton;
 mod socket;
 mod tick_pose;
+mod warp;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::AnimSurface;
@@ -81,6 +89,7 @@ pub use ecs::{
     PaletteCamera, ANIM_ACCESS, EVALUATE, PALETTE, SPAN_EVALUATE, SPAN_FOOT_PROBES, SPAN_IK,
 };
 pub use error::AnimError;
+pub use fabrik::{FabrikIk, FabrikReport, MAX_FABRIK_JOINTS};
 pub use graph::{
     AnimGraph, BoundGraph, ClipNode, Condition, CookedGraph, GraphCheck, GraphNode, MontageDecl,
     NodeDecl, NotifyDecl, NotifyKind, ParamDecl, ParamKind, SectionDecl, SectionNext, SpeedSync,
@@ -102,6 +111,7 @@ pub use mclip::{
     MCLIP_HEADER_BYTES, MCLIP_MAGIC, MCLIP_NOTIFIES, MCLIP_RANGE_QUANTISED, MCLIP_ROOT_TRACK,
     MCLIP_VERSION,
 };
+pub use mount::{seat_placement, RiderLean, RiderSeat, MAX_LEAN_JOINTS, MOUNTS};
 pub use net::{AnimNetState, NetMachine, NetMontage, NET_MACHINES, NET_PARAMS};
 pub use pose::{BoneFlag, Placement, Pose, SkinningPalette};
 pub use predict::{
@@ -119,6 +129,7 @@ pub use settings::{AnimConfig, SETTING_KEYS};
 pub use skeleton::{Skeleton, MAX_JOINTS};
 pub use socket::{SocketAttach, SocketFollower, SOCKETS};
 pub use tick_pose::{drawn_pose, record_poses, register_previous_pose, PreviousPose};
+pub use warp::{warp_delta, MotionWarp, WarpTarget};
 
 /// A scalar keyframe curve with linear sampling (phase 1).
 #[derive(Clone, Debug)]
