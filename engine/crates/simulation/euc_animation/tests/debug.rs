@@ -10,7 +10,7 @@ use euc_ecs::{ExecutorMode, World, WorldDesc};
 use euc_kernel::{ProfilerHooks, TaskPriority};
 use euc_math::{DVec3, WorldPos};
 use euc_physics::{Collider, PhysicsPlugin, PhysicsWorldDesc, ShapeRef, SimJobs, WorldTransform};
-use euc_reflect::{Reflect, Value};
+use euc_reflect::{FromReflect, Reflect, Value};
 
 #[test]
 fn graph_state_reflects() {

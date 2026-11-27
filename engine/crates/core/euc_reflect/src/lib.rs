@@ -266,6 +266,7 @@ pub use registry::{
     TypeRegistry, VariantInfo, OPAQUE_INFO,
 };
 
+use std::any::Any;
 use std::collections::BTreeMap;
 
 use serde::de::DeserializeOwned;
@@ -502,15 +503,81 @@ impl Value {
     message = "`{Self}` is not a reflected type",
     note = "add #[derive(euc_reflect::Reflect)] to it"
 )]
-pub trait Reflect: Sized {
+pub trait Reflect: ReflectAny + Send + Sync {
     fn type_name(&self) -> &'static str;
     fn to_value(&self) -> Value;
-    fn from_value(value: &Value) -> Result<Self, ReflectError>;
 
     /// What the type is made of. A hand-written impl that does not override it is
-    /// [`TypeKind::Opaque`].
-    fn type_info() -> &'static TypeInfo {
+    /// [`TypeKind::Opaque`]. Behind a `&dyn Reflect`, [`ReflectAny::reflect_type`] returns it.
+    fn type_info() -> &'static TypeInfo
+    where
+        Self: Sized,
+    {
         &OPAQUE_INFO
+    }
+}
+
+/// Builds a value of the type from its [`Value`]: the half of reflection that needs `Self` by
+/// value, so [`Reflect`] stays object safe (REFL-11). `#[derive(Reflect)]` implements both.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be built from a reflected value",
+    note = "add #[derive(euc_reflect::Reflect)] to it, or implement `FromReflect` beside a hand-written `Reflect`"
+)]
+pub trait FromReflect: Reflect + Sized {
+    fn from_value(value: &Value) -> Result<Self, ReflectError>;
+}
+
+/// The object-safe half of [`Reflect`] that every reflected type gets for free: what a
+/// `&dyn Reflect` reports about the value behind it and how to downcast it. It is implemented
+/// for every `Reflect` type and cannot be implemented by hand.
+pub trait ReflectAny: Any {
+    /// The value's [`TypeInfo`]: `<T as Reflect>::type_info()` for the concrete `T` behind it.
+    fn reflect_type(&self) -> &'static TypeInfo;
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+    /// The value as a `&dyn Reflect`, for a caller that holds it by a generic `T: Reflect`.
+    fn as_reflect(&self) -> &dyn Reflect;
+    fn as_reflect_mut(&mut self) -> &mut dyn Reflect;
+}
+
+impl<T: Reflect> ReflectAny for T {
+    fn reflect_type(&self) -> &'static TypeInfo {
+        T::type_info()
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn as_reflect(&self) -> &dyn Reflect {
+        self
+    }
+    fn as_reflect_mut(&mut self) -> &mut dyn Reflect {
+        self
+    }
+}
+
+impl dyn Reflect {
+    /// Whether the value behind this reference is a `T`.
+    pub fn is<T: Reflect>(&self) -> bool {
+        self.as_any().is::<T>()
+    }
+
+    /// The value as a `T`, if it is one.
+    pub fn downcast_ref<T: Reflect>(&self) -> Option<&T> {
+        self.as_any().downcast_ref::<T>()
+    }
+
+    /// The value as a `T`, if it is one.
+    pub fn downcast_mut<T: Reflect>(&mut self) -> Option<&mut T> {
+        self.as_any_mut().downcast_mut::<T>()
+    }
+}
+
+impl std::fmt::Debug for dyn Reflect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}({:?})", self.type_name(), self.to_value())
     }
 }
 
@@ -532,6 +599,9 @@ impl Reflect for bool {
     fn to_value(&self) -> Value {
         Value::Bool(*self)
     }
+}
+
+impl FromReflect for bool {
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
         match value {
             Value::Bool(v) => Ok(*v),
@@ -548,6 +618,9 @@ impl Reflect for i32 {
     fn to_value(&self) -> Value {
         Value::I32(*self)
     }
+}
+
+impl FromReflect for i32 {
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
         match value {
             Value::I32(v) => Ok(*v),
@@ -564,6 +637,9 @@ impl Reflect for f32 {
     fn to_value(&self) -> Value {
         Value::F32(*self)
     }
+}
+
+impl FromReflect for f32 {
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
         match value {
             Value::F32(v) => Ok(*v),
@@ -580,6 +656,9 @@ impl Reflect for i64 {
     fn to_value(&self) -> Value {
         Value::I64(*self)
     }
+}
+
+impl FromReflect for i64 {
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
         match value {
             Value::I64(v) => Ok(*v),
@@ -597,6 +676,9 @@ impl Reflect for f64 {
     fn to_value(&self) -> Value {
         Value::F64(*self)
     }
+}
+
+impl FromReflect for f64 {
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
         match value {
             Value::F64(v) => Ok(*v),
@@ -614,6 +696,9 @@ impl Reflect for String {
     fn to_value(&self) -> Value {
         Value::Str(self.clone())
     }
+}
+
+impl FromReflect for String {
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
         match value {
             Value::Str(v) => Ok(v.clone()),
@@ -634,6 +719,9 @@ macro_rules! reflect_unsigned {
                 fn to_value(&self) -> Value {
                     Value::I64(i64::from(*self))
                 }
+            }
+
+            impl FromReflect for $ty {
                 fn from_value(value: &Value) -> Result<Self, ReflectError> {
                     let wide = match value {
                         Value::I64(v) => *v,
@@ -662,6 +750,9 @@ impl<T: Reflect> Reflect for Vec<T> {
     fn to_value(&self) -> Value {
         Value::List(self.iter().map(Reflect::to_value).collect())
     }
+}
+
+impl<T: FromReflect> FromReflect for Vec<T> {
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
         match value {
             Value::List(items) => items.iter().map(T::from_value).collect(),
@@ -682,6 +773,9 @@ impl<T: Reflect, const N: usize> Reflect for [T; N] {
     fn to_value(&self) -> Value {
         Value::List(self.iter().map(Reflect::to_value).collect())
     }
+}
+
+impl<T: FromReflect, const N: usize> FromReflect for [T; N] {
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
         let Value::List(items) = value else {
             return Err(ReflectError::Binary(format!("expected a list of {N}")));
@@ -720,6 +814,9 @@ impl<T: Reflect> Reflect for Option<T> {
             },
         }
     }
+}
+
+impl<T: FromReflect> FromReflect for Option<T> {
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
         match value {
             Value::Enum { variant, payload } if variant == "Some" => {
@@ -808,7 +905,9 @@ macro_rules! derive_reflect {
                     ],
                 }
             }
+        }
 
+        impl $crate::FromReflect for $ty {
             fn from_value(value: &$crate::Value) -> Result<Self, $crate::ReflectError> {
                 let $crate::Value::Struct { fields, .. } = value else {
                     return Err($crate::ReflectError::Binary("expected struct".into()));
@@ -819,7 +918,7 @@ macro_rules! derive_reflect {
                             let found = fields.iter().find(|(name, _)| name == stringify!($field)).ok_or_else(|| {
                                 $crate::ReflectError::Missing { name: stringify!($field).into() }
                             })?;
-                            $crate::Reflect::from_value(&found.1)?
+                            $crate::FromReflect::from_value(&found.1)?
                         }
                     ),+
                 })

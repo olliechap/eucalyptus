@@ -236,7 +236,7 @@ pub(crate) fn migrate_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use euc_reflect::Reflect;
+    use euc_reflect::{FromReflect, Reflect};
 
     mod v1 {
         #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]

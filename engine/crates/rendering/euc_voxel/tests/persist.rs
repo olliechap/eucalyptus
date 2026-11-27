@@ -6,7 +6,7 @@
 
 use euc_asset_db::AssetId;
 use euc_ecs::{Component, EntityGuid, World, WorldDesc};
-use euc_reflect::{Reflect, Value};
+use euc_reflect::{FromReflect, Reflect, Value};
 use euc_voxel::{
     ChunkCoord, ChunkEdits, EditOp, EditShape, HeightField, PixelImage, VoxelChunks, VoxelEdit,
 };

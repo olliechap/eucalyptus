@@ -2,8 +2,8 @@
 //! at. No field with a versioned type is skipped silently, when writing or when loading.
 
 use euc_reflect::{
-    decode_versioned, encode_versioned, to_binary, FieldInfo, Migration, MigrationSet, Reflect,
-    ReflectError, TypeInfo, TypeKind, TypeRegistry, Value, VERSIONED_MAGIC,
+    decode_versioned, encode_versioned, to_binary, FieldInfo, FromReflect, Migration, MigrationSet,
+    Reflect, ReflectError, TypeInfo, TypeKind, TypeRegistry, Value, VERSIONED_MAGIC,
 };
 
 /// Two types share the short name `Lock`; only `locks::Lock` has a history.

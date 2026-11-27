@@ -12,7 +12,7 @@ use euc_agent_surface::session::{session_arg, SessionAccess};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
-use euc_reflect::{Reflect, TypeInfo, TypeKind, Value as RValue};
+use euc_reflect::{FromReflect, TypeInfo, TypeKind, Value as RValue};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -84,7 +84,7 @@ impl ComponentType {
     /// `T` derives `Reflect`: the world reads and writes it as a reflected value under its type
     /// path (ECS-07, ECS-22), and agents see that value as JSON. Tools key it by the path and
     /// also accept its short name while no other entry of the surface has that name.
-    pub fn reflect<T: Component + Reflect>() -> Self {
+    pub fn reflect<T: Component + FromReflect>() -> Self {
         let info = T::type_info();
         let short = info.short_name();
         Self {
@@ -104,7 +104,7 @@ impl ComponentType {
     }
 }
 
-fn insert_reflect<T: Component + Reflect>(
+fn insert_reflect<T: Component + FromReflect>(
     world: &mut World,
     entity: Entity,
     json: Value,
@@ -563,6 +563,7 @@ mod tests {
     use crate::WorldDesc;
     use euc_agent_surface::session::SessionMut;
     use euc_agent_surface::{Grants, Registry};
+    use euc_reflect::Reflect;
     use serde::Deserialize;
     use std::any::{Any, TypeId};
     use std::sync::Mutex;
