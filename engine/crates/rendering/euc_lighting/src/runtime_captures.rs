@@ -12,7 +12,9 @@
 //!
 //! When the pool is BC6H (LGT-32), the prefilter writes into an encode source instead, and
 //! `capture_encode` encodes every mip (mip 0 from the staging cube) to BC6H blocks, mode 11,
-//! as the texture cook's `bc6h_encode_block` does, into a buffer copied into the slot.
+//! as the texture cook's `bc6h_encode_block_mode11` does, into a buffer copied into the slot.
+//! The cook's `bc6h_encode_block` also writes two-region modes (LGT-33); the GPU stays on
+//! mode 11, and every reader decodes both.
 
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::{InsertionPoint, PassKind, RenderError, RenderGraph, TextureRead, View, ViewId};
@@ -624,7 +626,7 @@ fn encode_pipeline(
 /// Encodes `texels` (`width` × `height`, row-major, both multiples of 4) to BC6H blocks on the
 /// GPU with the encoder run-time captures use (LGT-32), blocks row-major. The texels go up as
 /// halves first, as a capture's prefiltered mips are; for the tests that hold it to the texture
-/// cook's `bc6h_encode_block`.
+/// cook's `bc6h_encode_block_mode11`.
 #[doc(hidden)]
 pub fn gpu_bc6h_encode(
     device: &Device,

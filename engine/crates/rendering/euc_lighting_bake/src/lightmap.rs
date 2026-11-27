@@ -30,7 +30,7 @@ pub const LIGHTMAP_UV_STEP_VERSION: u32 = 1;
 /// The name of the lightmap bake step in cache keys and cook reports.
 pub const LIGHTMAP_BAKE_STEP: &str = "euc.lighting.lightmap_bake";
 /// The bake step's version: bump it whenever the same inputs would bake different bytes.
-pub const LIGHTMAP_BAKE_STEP_VERSION: u32 = 1;
+pub const LIGHTMAP_BAKE_STEP_VERSION: u32 = 2;
 pub use euc_lighting::lightmap::{Lightmap, SHADOW_MASK_LIGHTS};
 /// Most meshes in one bake's receivers.
 pub const MAX_RECEIVER_MESHES: u32 = 1 << 16;
