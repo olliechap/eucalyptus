@@ -381,3 +381,62 @@ fn bc6h_every_mode_matches_the_gpu() {
     );
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
+
+/// APIPE-14: random blocks of every BC7 mode (random fields under each mode's code, so every
+/// partition, rotation and index selector turns up) sample on the GPU exactly as the CPU decodes
+/// them, which checks each mode's bit layout, p-bits, partition and anchor tables, rotation and
+/// index selector against the GPU's own decoder. The reserved mode 8 decodes to zeros on both.
+#[test]
+fn bc7_every_mode_matches_the_gpu() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    // 16 rows of 16 blocks a mode, and one row of reserved blocks.
+    let (across, rows) = (16u32, 8 * 16 + 1);
+    let mut blocks = Vec::new();
+    for row in 0..rows {
+        let mode = row / 16;
+        for _ in 0..across {
+            let mut value = u128::from(next()) | u128::from(next()) << 64;
+            if mode < 8 {
+                let mask = (1u128 << (mode + 1)) - 1;
+                value = (value & !mask) | (1u128 << mode);
+            } else {
+                value &= !0xff;
+            }
+            blocks.extend(value.to_le_bytes());
+        }
+    }
+    let texture = CookedTexture {
+        name: "bc7-modes".into(),
+        format: TextureFormat::Bc7,
+        usage: TextureUsage::Linear,
+        width: across * 4,
+        height: rows * 4,
+        mips: vec![blocks],
+    };
+    let cpu = texture.level_rgba8(0).unwrap();
+    let up = upload_cooked_texture(&device, "bc7-modes", &texture, RhiUsage::empty()).unwrap();
+    if device.caps().texture_compression_bc {
+        assert_eq!((up.format, up.cpu_decoded), (Format::Bc7RgbaUnorm, false));
+    }
+    let gpu = sampled(&device, up.texture, across * 4, rows * 4);
+    let width = (across * 4) as usize;
+    for (i, (g, c)) in gpu.chunks(4).zip(cpu.chunks(4)).enumerate() {
+        let (x, y) = (i % width, i / width);
+        assert_eq!(
+            g,
+            c,
+            "texel ({x}, {y}), mode {}: GPU {g:?}, CPU {c:?}",
+            y / 64
+        );
+    }
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}

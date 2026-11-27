@@ -819,13 +819,81 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ANIM-09, ANIM-24 | todo |
+| P4 | M | ANIM-09, ANIM-24 | review |
 
 **Goal.** Filed by ANIM-09. A pawn mounts a mountable entity: an interaction checks the seat is free, plays the rider's mount montage warped to `seat_placement`, then inserts `RiderSeat` and `RiderLean`; while seated the rider's capsule is out of the physics scene (or kinematic) and its movement mode is `External`, and the rider's movement input drives the mount's controller. Dismount removes `RiderSeat`, restores the capsule at a free point beside the mount (a shape cast for space), and plays a dismount montage warped there. A mount that dies or is despawned throws its rider off the same way. The rider's foot IK is off while seated. Generic rigs only.
 
-**Tests.** Mount, ride a circle and dismount on both sides; the rider never overlaps the mount's collider and the capsule comes back where the dismount montage ends; the mount's despawn dismounts the rider; a saved game with a seated rider loads seated.
+**Read first.** Module specs: animation "Implementation status" (ANIM-09 mounts, rider lean and warp targets), gameplay-framework "Implementation status" (ANIM-24 warped moves, `MovementMode::External`, GAME-10 interaction, GAME-31 save identity, GAME-48 `det`). This build spec's ANIM-09, ANIM-24 and ANIM-26. `euc_animation/src/mount.rs` (`RiderSeat`, `RiderLean`, `seat_placement`, `anim.mounts`), `ecs.rs` (`placement_of`, `ModelFacing`). `euc_gameplay/src/warped.rs` (`start_warped_move`, `gameplay.warped_moves` and its `end`), `interaction.rs` (`handle`, `run_interaction`), `plugin.rs` (`controllers`, `movement`, the order), `anim.rs` (`anim_params` and foot IK), `save.rs` (`PawnSave`, `capture_save_with`, `restore_save_with`), `damage.rs` (`LifeState`), `tests/movement_strict.rs`. `euc_physics`: the `Collider` sync (a body leaves the scene when its entity loses its `Collider`), `SceneQuery::overlap`, `move_and_slide`.
+
+**Change.** `euc_gameplay` only: a new `src/riding.rs` (components, the `gameplay.riders` system, mount and dismount); `warped.rs` gains two `WarpedMoveKind` variants, excludes the mount's body from a mount or dismount warp, and hands a finished mount or dismount move to `riding.rs`; `interaction.rs` starts a mount on a `Mountable` and leaves riders out of focus and use; `plugin.rs` installs the system and registers the components; `save.rs` gains `PawnSave::riding`; `tests/riding.rs`. No change to `step_movement`, `PawnStep`, `MovementMode` or `CharacterMovement` (so `euc_gameplay_net` is untouched), none to `euc_animation`, physics, ECS, networking or MCP crates. No new crate, crate edge, dependency or setting.
+
+**API.**
+
+```rust
+pub const RIDERS: &str = "gameplay.riders";   // after gameplay.controllers, before gameplay.movement
+pub struct MountSeat { pub socket: String /* a socket, else a joint, of the mount's skeleton */,
+    pub offset: Transform, pub drives: bool, pub lean: Option<SeatLean> }
+pub struct SeatLean { pub joints: Vec<(String, f32)> /* the rider's */, pub roll_per_g: f32,
+    pub pitch_per_g: f32, pub max_angle: f32, pub ease_s: f32 }
+pub struct Mountable { pub seats: Vec<MountSeat>, pub exits: Vec<Vec3> /* mount frame, feet */,
+    pub mount_montage: Option<WarpedMontage>, pub dismount_montage: Option<WarpedMontage>,
+    pub seat_blend_s: f32 /* 0.2 */ }                                       // Component, on the mount
+pub enum RidePhase { Mounting, Seated, Dismounting }
+pub struct Riding { pub mount: Entity, pub seat: u8, pub phase: RidePhase, /* state */ } // Component
+pub struct Mounted { pub rider: Entity, pub mount: Entity, pub seat: u8 }              // Event
+pub struct Dismounted { pub rider: Entity, pub mount: Entity, pub at: WorldPos, pub thrown: bool } // Event
+pub enum MountRefusal { NoPawn, Predicted, NotMountable, SeatTaken, NoSeat, Busy }
+pub enum DismountRefusal { NotSeated, NoSpace }
+pub fn start_mount(world: &mut World, rider: Entity, mount: Entity) -> Result<RidePhase, MountRefusal>;
+pub fn request_dismount(world: &mut World, rider: Entity, exit: Option<usize>) -> Result<(), DismountRefusal>;
+pub fn dismount_point(world: &World, rider: Entity, mount_frame: &WorldTransform, exit: Vec3) -> Option<WorldPos>;
+pub enum WarpedMoveKind { /* ... */ Mount { mount: Entity }, Dismount { mount: Entity } } // new variants
+pub struct PawnSave { /* ... */ pub riding: Option<RideSave> }                       // new field
+pub struct RideSave { pub mount: EntityGuid, pub seat: u8 }
+```
+
+**Steps.**
+1. `start_mount`: refuses a rider without `CharacterMovement` and transform, one already riding or warping, a predicted rider or mount (`ExternalStep`, `AnimExternalStep`: ANIM-26), a mount without `Mountable`, graph or pose (`seat_placement` is `None`), and a mount whose seats are all taken. It takes the rider's capsule out of the scene (removes its `Collider`, kept on the `Riding`) and plays the mount montage as a warped move (`WarpedMoveKind::Mount`) to `seat_placement`'s position and entity yaw; without a montage, or when the warp is refused, the rider is seated at once and eases on over `seat_blend_s`.
+2. Seating: `Riding` goes `Seated`, `RiderSeat` (and a `RiderLean` when the seat has one and the rider's skeleton has its joints) is inserted, and the rider stays `External`. `Mounted` is sent.
+3. `gameplay.riders`, in entity order: a seated driver's `PawnInput` (bar use) is the mount's; a use press while seated asks to dismount; a mount that is gone or `LifeState::Dead` throws the rider off; a rider whose mode is no longer `External` (a respawn) is stood up where it is; a seated rider's `facing_yaw` and velocity follow the seat and the mount; a seated rider without a `RiderSeat` (a loaded save or snapshot) gets one back, snapped.
+4. Dismount: the first exit (the asked one first, then the rest in order) where a capsule dropped from the rider's height to the ground beside the mount (`move_and_slide`, free settings) lands where asked and overlaps nothing is the point. `RiderSeat` and `RiderLean` go; the dismount montage warps there (`WarpedMoveKind::Dismount`, the mount's body excluded), and when it ends the capsule comes back where it ended (where it is when that is free, else at the exit point). Without a montage, or when the warp is refused, the rider is put at the point at once. No free exit refuses a request; a throw-off then stands the rider up where it is. `Dismounted` is sent.
+5. Interaction: an `Interactable` that is `Mountable` starts a mount on use (`Approaching`, then a second `Interacted` with `Used` or `Refused`; `Used` at once without a montage). Riders focus and use nothing.
+6. Saves: a mounting or seated rider saves `riding` (the mount's guid and seat); a dismounting one saves standing at its exit point, falling. A load seats a saved rider on its mount (or stands it up when the mount is not there) and stands up a live rider the save has standing. A save with no rider writes the same bytes as before.
+7. Docs: module specs' Implementation status, `progress.md`, this WP's Built paragraph.
+
+**Tests.** `euc_gameplay/tests/riding.rs`: `mount_ride_a_circle_and_dismount_on_both_sides` (the mount turns a circle on the rider's input; dismounts left and right land within 1 cm of their exit points, where the montage ended), `the_rider_never_overlaps_the_mount` (every tick the rider has a collider, it overlaps nothing of the mount), `seated_riders_are_external_with_foot_ik_off`, `a_taken_seat_refuses_a_second_rider`, `despawning_the_mount_throws_the_rider_off`, `a_dead_mount_throws_the_rider_off`, `a_saved_game_with_a_seated_rider_loads_seated`, `a_dismount_with_no_space_is_refused`, `a_mount_without_montages_seats_at_once`, `riding_repeats_across_worker_counts`. Existing movement, warped, interaction, save and animation tests unchanged.
+
+**Settings.** None. The tunings are per mount (`seats`, `exits`, montages, `seat_blend_s`, lean gains), as ANIM-24's are per montage.
+
+**Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** The rider's capsule is out of the scene from the mount's first tick to the dismount's last, and comes back only where a capsule fits; mount and dismount warps reuse ANIM-24's warped move; systems walk riders in entity order; no platform transcendentals or `from_axis_angle` in `euc_gameplay/src`; predicted riders and mounts are refused, not half-seated; a save without riders is unchanged byte for byte.
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (mount attachment and rider lean, ANIM-09), [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md).
+
+**Built (review).** See the gameplay framework spec's Implementation status ("mount and dismount"). `euc_gameplay` only: `src/riding.rs` (`gameplay.riders`, `Mountable`, `MountSeat`, `SeatLean`, `Riding`, `RidePhase`, `Mounted`, `Dismounted`, `start_mount`, `request_dismount`, `dismount_point`), `WarpedMoveKind::Mount` and `Dismount` in `warped.rs` (the mount's body left out of the move's collision; a finished move handed to `riding.rs`), the mount branch and the riders' exclusion in `interaction.rs`, the system and two reflected components in `GameplayPlugin`, and `PawnSave::riding` (`RideSave`) in `save.rs`. Tests as listed, in `euc_gameplay/tests/riding.rs`, except `the_rider_never_overlaps_the_mount`, which is a check on every tick of every other test (`run_until`) rather than a test of its own. A mutation that keeps the mount's body in the warp's collision fails six of them. No new crate, crate edge, dependency or setting; `step_movement`, `PawnStep`, `MovementMode` and `CharacterMovement` are unchanged, so `euc_gameplay_net` is untouched; nothing in `euc_animation` changed.
+
+Provisional on: ANIM-09 and ANIM-24 (both `review`); their person checks stand. Predicted riders and mounts are refused, so nothing here waits on ANIM-26 (P4m).
+
+Choices:
+- **Out of the scene means no body.** A rider's `Collider` and `RigidBody` are taken off (kept on its `Riding`) from the mount's first tick to the dismount's last, so the physics sync destroys its body: nothing can hit a seated rider and it pushes nothing, including its mount. A kinematic body without a collider would have stayed in the scene for no use. They come back only at a point a standing capsule fits.
+- **Mounting and dismounting are ANIM-24 warped moves** with two new kinds, not a parallel mover: the montage, the closed-loop warp, the collision on every tick and the `Blocked` and `Interrupted` ends are the same; the only difference is that the mount's own body is left out of the sweep, since a rider climbs through where its collider is. The seat target is `seat_placement`'s position and the entity yaw under the rider's `ModelFacing`.
+- **Mount data lives on the mount** (`Mountable`: seats, exits, both montages, the seat blend, a lean per seat) because a horse and a motorbike differ in where riders sit and how they lean, while the montages must be on the rider's graph by those names. A rider whose skeleton lacks a seat's lean joints sits without a lean.
+- **The exit check** drops a standing capsule with `move_and_slide` (free settings) from the rider's height straight down at the exit; the exit is refused when the drop is pushed sideways (the space above is taken) or the landed capsule overlaps anything, the mount included. Exits are tried asked-first, then in order.
+- **Input to the mount** is the rider's whole `PawnInput` with use cleared, written after `gameplay.controllers`, so the mount's own `CharacterMovement` steps on it as it would on a player's; a mount needs nothing new. A driver getting off resets the mount's input, so a mount with no controller of its own stops. Use while seated gets off; riders focus and use nothing.
+- **Saves** record the seat by the mount's guid (`PawnSave::riding`, skipped when `None`, so a save without riders has the bytes it had and the schema stays 4). A rider saved on its way on loads seated; one on its way off loads standing at its exit point, falling. A load stands up live riders the save has standing before it seats the saved ones. A seated rider found without a `RiderSeat` (a snapshot, where `RiderSeat` is unregistered) is snapped back onto its seat by `gameplay.riders`.
+- **Thrown off** is the same dismount from the mount's last transform (kept on `Riding`) when the mount is despawned or `LifeState::Dead`; with no free exit a thrown rider stands up where it is and falls.
+
+Still open:
+- Replication: `Riding` and `Mountable` are local; predicted riders and mounts are refused (ANIM-26, P4m).
+- Vehicles: the module spec's mount registration as a vehicles `VehicleClass::Mount` with `SeatedIn` is not wired; a vehicle can be `Mountable` today only if its controller reads the driver's `PawnInput`.
+- A mount warp stopped short (`Blocked`) puts the capsule back where it stopped, or at the rider's start when that overlaps something; it is not swept back.
+- The rider's mount and dismount montages are named on the mount, so every rider that uses a mount needs them in its graph; a per-rider override is not built.
+- Between `gameplay.movement` and `anim.mounts` a seated rider's transform is upright at the seat's yaw; `anim.mounts` writes the seat's full rotation later in the tick.
+- A mount despawned mid-tick counts one `AnimStats::mount_errors` before `gameplay.riders` throws the rider off on the next tick.
+- Person check: `gameplay.riders` is a new system between `gameplay.controllers` and `gameplay.movement` with the animation hook's access.
+- Person check: `PawnSave` gained a public field (`riding`); a game that builds `PawnSave` by literal must add `riding: None`. `WarpedMoveKind` gained `Mount` and `Dismount`; nothing outside `euc_gameplay` matches on it exhaustively.
+- Person check: `Mountable` and `Riding` are registered for snapshots (`euc_gameplay::Mountable`, `euc_gameplay::Riding`).
 
 ### ANIM-26 Replicated mounts and predicted warps
 

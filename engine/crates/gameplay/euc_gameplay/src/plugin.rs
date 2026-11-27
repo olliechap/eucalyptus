@@ -1,7 +1,7 @@
 //! ECS systems and the plugin that installs them.
 //!
 //! Order each tick: `gameplay.root_motion` → `gameplay.warped_moves` → `gameplay.controllers`
-//! → `gameplay.movement` → `gameplay.warped_starts` → physics sync, step and sync-out → `gameplay.checkpoints` → `gameplay.respawn` →
+//! → `gameplay.riders` → `gameplay.movement` → `gameplay.warped_starts` → physics sync, step and sync-out → `gameplay.checkpoints` → `gameplay.respawn` →
 //! `gameplay.loudness` → `gameplay.camera_shake` → `gameplay.camera` → `gameplay.view` → `gameplay.saves` → `gameplay.anim_params` → `anim.evaluate` (when the
 //! animation plugin is installed).
 
@@ -75,6 +75,8 @@ impl GameplayPlugin {
         world.register_reflected::<RootMotion>("euc_gameplay::RootMotion");
         world.register_reflected::<crate::TraversalMontages>("euc_gameplay::TraversalMontages");
         world.register_reflected::<crate::WarpedMove>("euc_gameplay::WarpedMove");
+        world.register_reflected::<crate::Mountable>("euc_gameplay::Mountable");
+        world.register_reflected::<crate::Riding>("euc_gameplay::Riding");
         world.register_reflected::<Checkpoint>("euc_gameplay::Checkpoint");
         world.register_reflected::<RespawnPoint>("euc_gameplay::RespawnPoint");
         world.register_reflected::<CameraRig>("euc_gameplay::CameraRig");
@@ -112,6 +114,13 @@ impl GameplayPlugin {
             POSE_COLLIDERS,
             hook(crate::WARPED_STARTS),
             crate::warped::warped_starts,
+        );
+        // Riders (ANIM-25): input to the mount after the controllers, before the step.
+        world.add_system_between(
+            CONTROLLERS,
+            MOVEMENT,
+            hook(crate::RIDERS),
+            crate::riding::riders,
         );
         world.add_system_before(RESPAWN, desc(CHECKPOINTS), checkpoints);
         world.add_system_before(CAMERA, desc(RESPAWN), respawn);

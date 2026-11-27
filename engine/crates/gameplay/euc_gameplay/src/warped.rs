@@ -119,6 +119,16 @@ pub enum WarpedMoveKind {
     },
     /// Started by the game through [`start_warped_move`].
     Other,
+    /// Onto a seat of `mount` (ANIM-25, [`crate::start_mount`]). The mount's body is left out of
+    /// the move's collision.
+    Mount {
+        mount: Entity,
+    },
+    /// Off `mount`, to a free point beside it ([`crate::request_dismount`]). The mount's body is
+    /// left out of the move's collision.
+    Dismount {
+        mount: Entity,
+    },
 }
 
 /// A warped move in progress, on its pawn. Saved with the pawn: a world loaded mid-move has no
@@ -452,6 +462,14 @@ pub(crate) fn warped_moves(world: &mut World) {
         {
             filter = filter.exclude_body(body);
         }
+        // A rider climbs onto and off its mount through the mount's own collider.
+        if let WarpedMoveKind::Mount { mount } | WarpedMoveKind::Dismount { mount } = mv.kind
+            && let Some(body) = world
+                .resource::<PhysicsWorld>()
+                .and_then(|p| p.body_of(mount))
+        {
+            filter = filter.exclude_body(body);
+        }
         let r = move_and_slide(
             &query,
             &params.shape(false),
@@ -537,6 +555,10 @@ fn end(
             target,
             outcome,
         });
+    }
+    // A mount seats the rider; a dismount puts its capsule back (ANIM-25).
+    if let WarpedMoveKind::Mount { .. } | WarpedMoveKind::Dismount { .. } = mv.kind {
+        crate::riding::warped_move_ended(world, pawn, mv.kind, how, at);
     }
     world.send_event(WarpedMoveEnded {
         pawn,

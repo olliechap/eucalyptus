@@ -1017,6 +1017,7 @@ dependencies = [
  "euc_physics_cook",
  "euc_physics_format",
  "euc_reflect",
+ "euc_verify_harness",
  "exr",
  "gltf",
  "image",

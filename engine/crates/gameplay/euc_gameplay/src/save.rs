@@ -130,6 +130,18 @@ pub struct PawnSave {
     pub transform: WorldTransform,
     pub movement: Option<CharacterMovement>,
     pub respawn: Option<RespawnPoint>,
+    /// The seat a rider is on (ANIM-25). Written only for a rider, so a save without one has
+    /// the bytes it had before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub riding: Option<RideSave>,
+}
+
+/// A rider's seat in a save: its mount by guid and the seat's index in its `Mountable`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RideSave {
+    #[serde(with = "guid_bits")]
+    pub mount: EntityGuid,
+    pub seat: u8,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -710,16 +722,35 @@ pub fn capture_save_with(
         let Some(&transform) = world.get::<WorldTransform>(e) else {
             continue;
         };
+        let mut transform = transform;
+        let mut movement = world
+            .get::<CharacterMovement>(e)
+            .map(|m| CharacterMovement {
+                ground_body: None,
+                ..m.clone()
+            });
+        // A rider on its way on is saved seated; one on its way off, standing where it gets off.
+        let riding = match crate::riding::save_view(world, e) {
+            crate::riding::SaveView::None => None,
+            crate::riding::SaveView::Seated { mount, seat } => Some(RideSave { mount, seat }),
+            crate::riding::SaveView::Standing(at) => {
+                if let Some(at) = at {
+                    transform.position = at;
+                }
+                if let Some(m) = &mut movement {
+                    m.mode = crate::MovementMode::Falling;
+                    m.mode_time = 0.0;
+                    m.velocity = euc_math::Vec3::ZERO;
+                }
+                None
+            }
+        };
         pawns.push(PawnSave {
             guid,
             transform,
-            movement: world
-                .get::<CharacterMovement>(e)
-                .map(|m| CharacterMovement {
-                    ground_body: None,
-                    ..m.clone()
-                }),
+            movement,
             respawn: world.get::<RespawnPoint>(e).copied(),
+            riding,
         });
     }
     pawns.sort_by_key(|p| p.guid);
@@ -874,6 +905,19 @@ pub fn restore_save_with(
         }
         if let Some(r) = saved.respawn {
             let _ = world.insert(e, r);
+        }
+    }
+    // Riders (ANIM-25), once every saved entity is in place: stand-ups first, so a seat a live
+    // rider holds is free for the one the save has on it.
+    for saved in game.global.pawns.iter().filter(|p| p.riding.is_none()) {
+        if let Some(e) = world.guid_entity(saved.guid) {
+            crate::riding::restore_standing(world, e);
+        }
+    }
+    for saved in &game.global.pawns {
+        if let (Some(ride), Some(e)) = (saved.riding, world.guid_entity(saved.guid)) {
+            let mount = world.guid_entity(ride.mount);
+            crate::riding::restore_seated(world, e, mount, ride.seat);
         }
     }
     for blob in &game.subsystems {
