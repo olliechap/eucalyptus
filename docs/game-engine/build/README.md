@@ -78,6 +78,7 @@ that same slice, then the streaming world.
 | **P3b** | Multiplayer on the slice | The same game with 2 to 16 players over real UDP: replication, prediction and lag compensation, server validation, private sessions, multi-client Play, net soak | P3 ([plan](../archive/roadmap/phase-3-action-slice.md#p3a-and-p3b)), networked | Roadmap P3b → P4 gate (16 clients, 100 ms RTT, 1% loss) |
 | **P4** | Streaming world and vehicles | World partition, terrain, procedural generation v1, time and weather, vehicles, the lane graph | P4 | Roadmap P4 → P5 gate |
 | **P4m** | Phase 4 multiplayer | The follow-ups that review and the done sweeps filed against P3b and that neither block a P3b package nor fix a real security or correctness bug: hardening, budgets, test and tool gaps, small netcode, kernel, scripting and animation fixes. P4 stays on non-multiplayer work | P4 (beside it) | Every P4m WP `done` |
+| **P4w** | Web play | Games built on the engine play in Chrome from a static web host: 2D games first, then the 3D slice on WebGPU, then online play through a WebTransport gateway ([plan](../web-play.md)) | P4 (beside it) | The `2d_top_down` starter and the P3a phase game play in desktop Chrome from `xtask web`'s folder, with the browser smoke in `xtask ci`; a browser client joins a dedicated-server session beside native clients (VER-34) |
 | **P5** | Single-player open city | Population, behaviour v2, narrative v2, character rendering v2, destruction, GI v2 | P5 | Roadmap P5 → P6 gate |
 | **P6** | Sessions at scale | 150 participants, 128 Hz small sessions, anti-cheat v2, online services at fleet scale, live ops | P6 | Roadmap P6 → P7 gate |
 | **P7** | Persistent online | Every module at v3, server meshing, persistence | P7 | Roadmap P7 → ship |
@@ -93,6 +94,13 @@ follow-up filed against P3b stays in P3b only if it blocks a P3b package from wo
 is a real security or correctness bug; every other one goes to P4m, never to P4, which stays on
 non-multiplayer work. P4m sits after P4 in `xtask plan`'s order, so nothing in P3b or P4 may depend
 on a P4m package. Its packages keep their full text and are not outline WPs.
+
+The **P4w** milestone (web play) was opened on 2026-11-27 at Ollie's request, to run beside P4 and
+P4m: games built on the engine should be playable in Chrome. It builds on PLAT-24's browser build
+of the 2D client and goes in three steps, 2D single-player, then 3D single-player on WebGPU, then
+online play; [`web-play.md`](../web-play.md) is the plan and says why. P4w sits after P4m in
+`xtask plan`'s order, so its packages may depend on P4 and P4m work but nothing earlier depends on
+them.
 
 Under option A (roadmap as written), P3a and P3b merge into one P3. Under option B (RFC-002 as
 written), P3b and the networking parts of P4 to P6 move after P5. Only the order changes; the WPs
@@ -128,7 +136,7 @@ Every WP starts with a heading and one metadata row, which `xtask plan` reads:
 
 - **Id**: the module's prefix (table below) and a two-digit number, unique and never reused. New WPs
   take the next free number; order within a milestone is by dependency, not by number.
-- **Milestone**: `M0`, `M1`, `P3a`, `P3c`, `P3b`, `P4`, `P4m`, `P5`, `P6` or `P7`.
+- **Milestone**: `M0`, `M1`, `P3a`, `P3c`, `P3b`, `P4`, `P4m`, `P4w`, `P5`, `P6` or `P7`.
 - **Size**: agent-days, including fixes after review. `XS` = 0.5, `S` = 1, `M` = 2, `L` = 4,
   `XL` = 8. An `XL` WP should be split before it starts.
 - **Depends on**: WP ids, comma-separated, or `—`. Cross-module dependencies are normal.
