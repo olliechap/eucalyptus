@@ -1329,6 +1329,18 @@ the second timeout; the catalogue's `offset` minimum is `0`.
   `integer_arguments_have_integer_bounds`, which checks every integer bound in the served
   catalogue.
 
+### MCP-34 The 2D starter's web check
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | VER-31, IO-16 | todo |
+
+**Scope.** `xtask starter-check 2d_top_down --web` builds the starter with `xtask web` and runs
+the browser smoke on it, and the starter's README gains a "Play it in a browser" section, so every
+new 2D game can be played in Chrome from its first commit.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (starters).
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.

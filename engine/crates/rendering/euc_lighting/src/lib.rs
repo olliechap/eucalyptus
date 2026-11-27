@@ -26,6 +26,7 @@ pub mod ltc;
 #[cfg(feature = "reference")]
 pub mod ltc_fit;
 mod ltc_table;
+pub mod mesh_cards;
 pub mod mesh_sdf;
 pub mod probes;
 #[cfg(feature = "reference")]
@@ -55,6 +56,7 @@ pub use feature::{
 pub use lightmap::{Lightmap, LightmapId, LightmapReceiver};
 pub use lightmap_pass::LIGHTMAP_TARGET;
 pub use lights::{GpuLight, LightKey, LightList};
+pub use mesh_cards::{CardAxis, MeshCard, MeshCards};
 pub use mesh_sdf::MeshSdf;
 pub use probes::{bake_probes, ProbeBakeDesc, ProbeVolume, ShL2};
 pub use settings::{
@@ -120,6 +122,9 @@ pub enum LightingError {
     /// Bytes that are not a sound mesh distance field (LGT-08).
     #[error("bad mesh distance field: {0}")]
     BadMeshSdf(String),
+    /// Bytes that are not sound surface cards (LGT-29).
+    #[error("bad surface cards: {0}")]
+    BadMeshCards(String),
     #[error(transparent)]
     Render(#[from] euc_renderer::RenderError),
     #[error(transparent)]

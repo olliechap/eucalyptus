@@ -726,12 +726,185 @@ Still open:
   `euc_lighting`'s sun and local-light maps skip hidden instances, so a character, cut or not,
   casts no shadow in a lit scene with lighting's cascades. Found while writing the test; it predates
   this WP. A follow-up should make characters a map caster source (WPART-31's `MapCasters`, as
-  impostors and world proxies are), with the cut. Not built here.
+  impostors and world proxies are), with the cut. Not built here; filed as CHAR-21.
 - Textured translucent materials on characters (a materials vertex path for deformed vertices);
   translucent parts draw the scene entry's factors and the coverage's alpha only.
 - Two translucent parts of one character sort by the one sphere; no per-part order.
 - Profiles (skin, eye, teeth) per part, and ECS characters with part materials or coverage, stay
   as CHAR-19 left them.
+- The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
+  are not installed here.
+
+### CHAR-21 Characters cast into lighting's shadow maps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | CHAR-20, WPART-31 | review |
+
+**Goal.** Filed from CHAR-20's Still open (PR #744). A lit character casts its shadow in play.
+`euc_lighting`'s sun cascades and spot and point maps draw the GPU scene's casters and skip
+`FLAG_HIDDEN` instances, and every character instance is hidden (this feature draws it), so
+characters cast only into the renderer's own `ViewKind::Shadow` views, which no lit pixel samples
+(LGT-19's evidence). Make skinned characters a caster source for lighting's maps through
+WPART-31's hook, with CHAR-20's alpha-cut parts cut by `char.depth_cut`'s rule and translucent
+parts casting nothing, so a character's shadow (and the holes in its hair cards) is in the
+cascades a lit frame samples.
+
+**Read first.** The character-rendering module spec (Implementation status: part domains) and
+the lighting-gi module spec (Integration points: other features' casters); WPART-31 (#664) in
+the world-partition build spec (`MapCasters`, `MapCasterDraws`, `CasterMaps`, `MapCasterPass`,
+`HlodFeature::casters` as the worked example); LGT-19 (#658) in the lighting build spec
+(`ShadowJob`, the shadow part of `build_view`); CHAR-16 (#672), CHAR-18 (#701) and CHAR-20
+(#744) above (the draw words, group 3, `char.depth_cut`, `Draw::owner`, `classify` and the
+unseen skinning skip); geometry's `Skinning` (`skinned`, `bounds`, the `geo.skin` pass at
+`PreDepth`, `async_ok`).
+
+**Change.**
+- `euc_char_render/src/feature.rs`: `CharacterFeature::casters` and the hook behind it (a
+  shared snapshot of the frame's draws and buffers made in `prepare`); two depth pipelines for
+  lighting's maps with the renderer's shadow raster bias; `classify` also keeps casters that
+  touch last frame's lighting maps skinned.
+- `euc_geometry`: `MapCasterDraws::reads` (a provided method, empty by default: the graph
+  buffers a hook's draws read as vertices). The skinned buffer itself comes from the existing
+  `Skinning::buffer`.
+- `euc_lighting/src/feature.rs`: the shadow passes declare each hook's `reads` as vertex reads,
+  so the maps are drawn after `geo.skin` writes the buffer (it may run on async compute).
+- `euc_char_render/tests/map_shadows.rs` (new).
+- `euc_client/src/features.rs`: the client's lighting feature registers the characters' hook.
+- Module specs (character rendering, lighting, geometry), `progress.md`.
+
+**API.**
+
+```rust
+// euc_char_render
+impl CharacterFeature { pub fn casters(&self) -> Arc<dyn MapCasters>; }
+
+// euc_geometry
+pub trait MapCasterDraws: Send + Sync {
+    fn casters(&self) -> u32;
+    fn record(&self, pass: &mut MapCasterPass<'_>);
+    /// Graph buffers the draws read as vertices; the map's pass declares the reads.
+    fn reads(&self) -> Vec<&'static str> { Vec::new() }
+}
+```
+
+**Steps.**
+1. The hook. Each frame `prepare` publishes the draws it made (each part's owner, domain,
+   cast flag, index range, base vertex and coverage) with the visible list, the curvature
+   buffer and the scene's index buffer. `cast` keeps the draws whose character casts, whose
+   part is not translucent and that geometry skinned this frame, culls each owner's posed sphere
+   against each map, and returns per map the visible-list indices to draw. It appends nothing to
+   lighting's buffer: the character's own visible list already holds every draw's words.
+2. Recording. Opaque parts draw with `char.map_depth` (no fragment stage), alpha-cut parts
+   with `char.map_depth_cut` (`fs_char_cut_depth` and group 3, the coverage), both from
+   `geo.skinned` with group 2 the character's visible list and curvature, both sides, with the
+   renderer's shadow raster bias (`SHADOW_SLOPE_BIAS`, `SHADOW_CONSTANT_BIAS`) as lighting's own
+   casters and WPART-31's proxies draw. `char.depth` and `char.depth_cut` are unchanged, so the
+   renderer's shadow views are too.
+3. Ordering. The draws name `geo.skinned` in `reads`; lighting's cascade and local shadow
+   passes declare a vertex read of each named buffer the graph has, so the graph orders them
+   after `geo.skin` and puts the barrier in.
+4. Skinning off-screen casters. `classify` skips skinning characters no view sees. A caster can
+   be out of every view and still in a cascade, so `cast` records each view's map planes and the
+   next frame's `classify` counts a casting character touching one of them as seen. One frame
+   late for a character that enters a map; with no hook registered nothing is recorded and
+   `classify` is unchanged.
+5. A fade does not reach the shadow, as in the renderer's shadow views.
+
+**Tests** (`euc_char_render/tests/map_shadows.rs`, lavapipe, numbers, no goldens, early return
+without an adapter; one sun cascade captured with `LightingHandle::request_capture`).
+- `a_character_casts_in_the_cascade`: a character in view casts texels in the cascade that
+  match the same mesh drawn as a static GPU-scene caster (IoU), none without the hook;
+  `shadows.feature_casters` counts it.
+- `a_cut_part_leaves_holes_in_the_cascade`: an opaque body, an alpha-cut card and a translucent
+  visor: the card's texels all cast without coverage, about half with a checker, none when every
+  texel is below the cutoff; the translucent visor casts none, and the same visor made opaque
+  does.
+- `an_off_screen_character_still_casts`: a character out of the camera's frustum but in the
+  cascade is skinned and casts from the second frame.
+- `characters_that_cast_nothing_leave_the_maps_bit_identical`: with the hook registered and the
+  character's `cast_shadow` off, the cascade is the same bit for bit as with no hook.
+- The existing character tests, `tests/parts.rs` and its golden among them, pass unchanged.
+
+**Settings.** None. Whether characters cast is the character's `cast_shadow` and whether the
+app registers the hook; lighting's shadow settings govern the maps.
+
+**Done when.** `cargo test -p euc_char_render -p euc_geometry -p euc_lighting`;
+`cargo run -p xtask -- check-deps`, `check-server`, `check-plan`, `check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No new crate edge (lighting names no character type; the character crate names
+lighting only in its tests, as before). The maps are bit for bit unchanged with no hook or no
+casting character. `char.depth` and `char.depth_cut` are unchanged; any new pipeline is named
+in the Built paragraph as a PSO change. No storage buffer is added to the visibility-buffer cull.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md)
+(Implementation status); [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Integration
+points).
+
+**Built (review).** As the Steps above, in `euc_char_render/src/casters.rs` (new) and
+`feature.rs`. `CharacterFeature::casters()` returns the hook; the feature's `prepare` publishes
+its frame (each casting, skinned, non-translucent part draw with its index in the visible list,
+index range, base vertex, the character's posed sphere and an alpha-cut part's coverage) to a
+`Mutex` the hook shares, and clears it at the start of every `prepare`, so the hook never draws
+a stale frame. `cast` culls each draw's sphere against each map and keeps, per map, opaque draws
+first and cut ones grouped by coverage; `record` binds the map's view (group 0), the scene
+(1), the character's own visible list and curvature (2) and, for cut draws, group 3 with the
+coverage. `MapCasterDraws::reads` (geometry, provided, empty by default) names `geo.skinned`, and
+lighting's cascade and local shadow passes declare a vertex read of every buffer a hook names.
+`classify` takes last frame's map planes (moved to this frame's scene origin; dropped when no
+lighting cast the frame before). Measured on lavapipe, one 1,024-texel sun cascade over 12 m:
+- A 0.8 m box character casts 1,384 texels, IoU 1.000 against the same mesh as a static GPU
+  scene caster; 0 texels without the hook; `shadows.feature_casters` is 1.
+- A 1 m card's 1,861 shadow texels: all with no coverage, 49.7 % with a 4 × 4 checker at cutoff
+  0.5, none with every texel below the cutoff; the body's 1,384 throughout. The translucent visor
+  casts none, and made opaque adds more than 200.
+- A character 8 m above the camera's frustum: no texels and `unseen` 1 on the first frame; from
+  the second, `unseen` 0 and it casts. Without the hook it stays unskinned.
+- With the hook and a character whose `cast_shadow` is off, the cascade and the lit frame are
+  bit-identical to no hook.
+
+**⚠ PSO change.** Two new pipelines: `char.map_depth` and `char.map_depth_cut`. They are
+`char.depth` and `char.depth_cut` with the renderer's shadow raster bias (`SHADOW_SLOPE_BIAS`,
+`SHADOW_CONSTANT_BIAS`). Character PSOs need a re-cook. `char.depth`, `char.depth_cut`,
+`char.gbuffer`, the translucent pipelines and every lighting, renderer and materials pipeline are
+unchanged, and no material hash changes.
+
+Provisional on: CHAR-20 (review), WPART-31 (review), and through them CHAR-16, CHAR-19 and LGT-19
+(review). Their person checks carry forward: CHAR-20's `character_parts.png` golden, its PSO
+re-cook and character-held coverage; WPART-31's real-hardware runs.
+
+Choices:
+- **The character's own visible list, not lighting's buffer.** The hook appends nothing to the
+  bytes lighting uploads. The draws use the visible-list indices that the character's own passes
+  use, so a map draws exactly the words (slot, cutoff) that `char.shadow_depth` draws, and no
+  storage buffer is added anywhere (the visibility-buffer cull is untouched).
+- **New pipelines with the raster bias, `char.depth` unchanged.** Lighting's own casters and
+  WPART-31's proxies draw with the renderer's shadow raster bias, and lighting's receiver biases
+  are tuned to it, so characters match them in the maps. Giving `char.depth` the bias instead
+  would change the renderer's own shadow views, which other tests pin.
+- **The skinned buffer's read is declared, by name.** `geo.skin` may run on async compute and
+  lighting's map passes are lighting's, so the hook names `geo.skinned` and lighting declares it.
+  The read is a provided trait method, so WPART-31's existing hooks are unchanged.
+- **Off-screen casters are skinned a frame late.** `classify` runs before lighting fits this
+  frame's maps, so it uses last frame's planes. A caster entering a map casts from the frame
+  after. The other options were to skin every caster (this loses CHAR-05's skip) or to fit the
+  maps in the character feature (this duplicates lighting).
+- **No setting.** A character's `cast_shadow` and whether the app registers the hook decide it;
+  lighting's settings govern the maps.
+- **The client registers it.** `euc_client`'s world features pass `CharacterFeature::casters` to
+  their `LightingFeature`, so a game's characters cast in play with no code of its own. This is
+  the one line outside the character, lighting and geometry crates, and it is what makes the bug
+  fixed for games rather than only fixable.
+
+Still open:
+- Person check: the PSO change above (two new character pipelines; re-cook).
+- Person check: a run of `tests/map_shadows.rs` on real GPU hardware, and a look at a lit
+  character's sun shadow in a viewport (bias and acne at character scale; no golden is added).
+- Characters now cast into both the renderer's shadow views and lighting's maps when both exist.
+  A later WP could drop `char.shadow_depth` once nothing samples the renderer's shadow views.
+- The fade does not reach the shadow, as before. A character faded out by the camera keeps its
+  shadow.
 - The eucalyptus MCP server did not connect, so the board was not updated; cargo-deny and Miri
   are not installed here.
 

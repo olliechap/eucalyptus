@@ -16,6 +16,7 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod casters;
 mod components;
 pub mod eye;
 mod feature;
