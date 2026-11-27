@@ -852,7 +852,7 @@ command and step list. Print `ci ok (pipeline <id>)` when the pipeline is not th
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24 | todo |
+| P4w | M | PLAT-24 | doing |
 
 **Goal.** One command turns a game crate into a folder a browser plays: `cargo run -p xtask -- web
 --manifest-path <game>/Cargo.toml --out <dir>` builds the game for `wasm32-unknown-unknown` in
