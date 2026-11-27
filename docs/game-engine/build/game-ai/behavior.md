@@ -573,6 +573,43 @@ stays open.
   only the first `rays_per_tick / 3` are selected and sorted. `the_budget_picks_what_main_picked`
   pins a digest of 12 ticks of memories against main's (`ci-logs/p4m/beh23-budget-golden-main-f244ce3.log`).
 
+**Landed in part (P4m batch 13): the nearest-hit ray walk.** `SceneQuery::raycast` walks each
+query tree's BVH and prunes nodes the ray enters beyond the nearest hit so far, instead of testing
+every leaf the ray crosses: 1,124 to 619 instructions a ray in `bench_perceive` (Callgrind). A
+node is pruned only when its box, grown in space by a margin that grows with the ray's distance
+from the origin (4 µm near it, 4 mm at 1 km), is entered beyond the nearest hit plus that margin,
+so a tied or 0-distance hit in another leaf is still found, even by a ray entering a face at a
+shallow angle (which magnifies a face's rounding in the entry distance); the review found a margin
+on the distance alone missed such a tie at 3 km. `the_pruned_ray_walk_is_the_full_walk` checks
+140,000 seeded rays (face planes, edges, corners, 0 to 1 m, shallow entries into walls, random) in
+scenes up to 3.9 km from the origin (the physics region ends at 4,096 m) against `raycast_all`, and
+`EUC_RAY_SOAK` multiplies the count. The `Perceiver` also
+reserves the job pool again when `SimJobs` is replaced; `JobSystem::reserved` reports the largest
+reservation, so `perceive_alloc` checks the new pool was reserved and counts allocations from the
+tick it changes. Three interleaved runs on a quiet 4-vCPU cloud host (steal 0.2 to 0.4%, no other
+process over 5% CPU, load average about 3 even when idle): two against main 2966ea5f with this
+change uncommitted (`ci-logs/p4m/rayp-bench-2966ea5.log`, `rayp-bench-2966ea5-b.log`; main medians
+0.565 and 0.566 ms, head 0.502 and 0.497), and one at the committed head c7f7f8dc against main
+33dde015 with a clean tree (`rayp-bench-c7f7f8d.log`, 12 rounds): main 0.53 to 0.85 ms (median
+0.578), head 0.48 to 0.74 ms (median 0.503), 7 of 12 rounds under 0.5 ms. The margin on the box
+in space (after review) costs 0.9% of the bench's instructions (Callgrind, 197.1 M against 195.3 M
+with the margin on the distance alone). Two more runs at head beadb769 against main 18512cba on a
+noisier host (load average 2.5 to 3.1, steal 0.3 to 0.4%; `rayp-bench-beadb76.log`,
+`rayp-bench-beadb76-b.log`): main medians 0.603 and 0.658 ms, head 0.581 and 0.558. At the hard
+limit, not reliably inside it, so this WP stays open.
+
+**The floor and what further costs.** Callgrind at that head splits a tick's perception work into
+the rays (about 44%, on the jobs), the candidate selection and sort (about 20%, serial), and the
+rest of `Perceiver::run` (about 33%, serial: scanning all 4,096 observer and target pairs, building
+the rays, updating memories). With the rays spread over 4 threads, the serial part is now most of
+the wall time. Going further means one of: (1) choosing candidates on the jobs too, per observer,
+then merging the per-observer lists (M; the merge keeps the order the golden pins); (2) a coarse
+first test that drops pairs before they become candidates (a sight-cell or grid check, M to L, and
+a new setting); (3) caching each pair's priority across ticks (S, but most pairs change every tick
+here). Computing the sort key once per candidate instead of per comparison was tried and saved
+0.6% of instructions, so it was not kept. Or a person sets a different limit for this bench's
+4,096 candidates.
+
 Still open: the rest of the gap. The host measured main 20 to 35% slower in this run than the
 0.81 to 0.84 ms in BEH-20's log, so a quiet host may already put head near the limit. The ideas
 left are the coarse first test, fewer rays where the first is clear (the lazy-rays patch), and

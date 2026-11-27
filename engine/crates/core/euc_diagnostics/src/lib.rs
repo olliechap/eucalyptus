@@ -15,6 +15,7 @@ mod memory_config;
 mod metrics;
 mod overlay;
 mod registry;
+mod session;
 pub mod symbols;
 
 use std::sync::Mutex;
@@ -48,6 +49,12 @@ pub use overlay::{
 pub use registry::{
     is_valid_metric_name, MetricDesc, MetricError, MetricKind, MetricRegistry, MetricRow,
     MAX_METRICS,
+};
+pub use session::{
+    capture_active, capture_root, list_captures, prune_captures, CaptureBreach, CaptureError,
+    CaptureFile, CaptureInfo, CaptureSession, CaptureSettings, CAPTURE_BREACHES, CAPTURE_DIR_ENV,
+    CAPTURE_KEEP_KEY, CAPTURE_LOG, CAPTURE_LOG_LINES_KEY, CAPTURE_MANIFEST, CAPTURE_MAX_FRAMES_KEY,
+    CAPTURE_MAX_MB_KEY, CAPTURE_METRICS, CAPTURE_SCHEMA, CAPTURE_TRACE, MAX_CAPTURE_BREACHES,
 };
 pub use symbols::CrashModule;
 

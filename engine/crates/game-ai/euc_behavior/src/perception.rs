@@ -321,8 +321,10 @@ pub struct Perceiver {
     /// Each observer's wake this tick, the least of its reasons (as the scheduler keeps).
     wakes: Vec<Option<WakeReason>>,
     next: Vec<TargetMemory>,
-    /// The most ray-batch parts the simulation's job pool has been reserved for.
+    /// The most ray-batch parts the simulation's job pool has been reserved for, and that pool
+    /// (held weakly, so a replaced pool is never mistaken for it).
     reserved_parts: usize,
+    reserved_pool: Option<std::sync::Weak<euc_kernel::JobSystem>>,
 }
 
 /// One tick of every observer's senses, in entity order. This is the only code in the crate
@@ -497,10 +499,22 @@ impl Perceiver {
             // tick allocates nothing (BEH-23 on KERN-31). Each ray's hit depends only on the ray,
             // its filter and the scene, so the result is the same at any worker count.
             Some(jobs) => {
+                // A pool replaced since the last reservation (a new `SimJobs`) is reserved
+                // afresh. The pool is shared: another batch queued at the same time (another
+                // system's on the same tick) can still grow its lane once, as KERN-31 says.
                 let parts = self.rays.len().div_ceil(query.batch_bucket());
-                if parts > self.reserved_parts {
+                let same_pool = self
+                    .reserved_pool
+                    .as_ref()
+                    .is_some_and(|p| std::ptr::eq(p.as_ptr(), std::sync::Arc::as_ptr(&jobs.0)));
+                if !same_pool || parts > self.reserved_parts {
                     jobs.0.reserve(parts, 1);
-                    self.reserved_parts = parts;
+                    self.reserved_parts = if same_pool {
+                        parts.max(self.reserved_parts)
+                    } else {
+                        parts
+                    };
+                    self.reserved_pool = Some(std::sync::Arc::downgrade(&jobs.0));
                 }
                 query.batch_raycast_by(&jobs.0, &self.rays, filter, &mut self.hits);
             }

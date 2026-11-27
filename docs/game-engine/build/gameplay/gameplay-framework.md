@@ -2428,7 +2428,7 @@ in `perceive`, the EQS test or `sight_blocked`, and `smoke_volumes_at` gives it 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GAME-03 | todo |
+| P4 | S | GAME-03 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-03 done ruling (`reviews/done-sweep/batch16-ruling-c.md` C10). Movement is
 predicted on the client and simulated on the server, but uses platform transcendentals:
@@ -2439,6 +2439,50 @@ the `gameplay_run_scenario` description can drop "on this machine".
 **Tests.** In strict mode a scenario's trace hash is pinned and equals the `det::` formula.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
+
+**Built (review).** `MoveIntent::forward` and `right` use `det::sin` and `det::cos`; `look_angles`
+and movement's `yaw_of` use `det::atan2`; the ledge check's slope cosine uses `det::cos`; and
+interaction's view direction is `look_dir` (already on `det`), the same formula. Rotations the tick
+writes from a yaw (the pawn's `WorldTransform` after each step and on respawn and spawn, the
+course's colliders, the animation parameters' local velocity, `look_rotation`) go through a
+crate-private `rotation_about`, which is `Quat::from_axis_angle` operation for operation with its
+sine and cosine on `det`. Effects' `Multiply` stacking (`magnitude^stacks`) uses `det::pow`. The
+scenario report's `EndsNear` distance squares by multiplying, not `powi`. The `gameplay_run_scenario`
+description (in this crate's agent surface, not the MCP crate) now says the trace hash is the same on
+every run and, with strict maths (`math.strict`), on every platform.
+
+Choices. Outside strict mode every `det::` function calls the platform's own, so every value is the
+same bits as before (no golden changed, and no replicated byte changes shape or value); in strict mode
+predicted and simulated movement values change by the soft functions' at most 1 ulp, the same on
+client and server. `rotation_about` lives in `euc_gameplay` rather than changing
+`Quat::from_axis_angle` in `euc_math`, which every module calls and whose strict-mode bits other
+crates' goldens may hold; that change is listed below. Effects keep `pow` rather than a multiply loop
+so the non-strict bits stay put.
+
+Tests. `tests/movement_strict.rs` (its own binary, as strict mode is process-wide):
+`a_scenarios_trace_hash_is_pinned_in_strict_mode` runs a slanted, strafing vault scenario twice in
+strict mode and pins its trace hash (`0x66a669934b5a0fb2`); `movement_trig_equals_the_det_formulas`
+checks `forward`, `right`, `look_dir` and `look_angles` bit for bit against the `det::` formulas
+over 20,001 yaws and pitches; `no_platform_transcendentals_in_the_crate` fails on any platform
+`sin`, `cos`, `atan2`, `exp`, `ln`, `powf`, `powi` (and the rest) or `Quat::from_axis_angle` in
+`euc_gameplay/src`.
+
+Provisional on: nothing (GAME-03 is `done`).
+
+Still open:
+- `euc_math::Quat::from_axis_angle` still calls the platform's `sin` and `cos`. Routing it through
+  `det` (as `Vec2::from_angle` and `Quat::slerp` are) would cover every caller, and would let
+  `rotation_about` go; it is a math change whose strict-mode bits other crates' tests may pin, so it
+  belongs in a MATH WP.
+- `euc_gameplay_net`'s hit-registration scenes (`hitreg.rs` `aim_at`, a scripted target's turn) and
+  its animation fixture (`anim.rs`, a keyed turn and a scripted speed) call `f32::sin`; they are test
+  scripts and fixtures, not the tick, and that crate is networking work (P4m).
+- `euc_gameplay_camera`'s rotation lag (`exp`) and its rig rotation (`from_axis_angle`), and
+  `euc_gameplay_topdown`'s follow camera (`exp`), are cosmetic and run on the frame clock, not the
+  tick.
+- Person check: the pinned hash also depends on physics' queries being the same bits across
+  platforms, and was pinned on x86-64 Linux; run `cargo test -p euc_gameplay --test movement_strict`
+  on an ARM machine and on Windows (VER-23's cross-platform run) and see the same hash.
 
 ### GAME-49 Check the checkpoint save before a mission retry loads it
 

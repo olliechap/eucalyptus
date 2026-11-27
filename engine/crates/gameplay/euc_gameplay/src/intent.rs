@@ -1,7 +1,7 @@
 //! The plain per-tick input a pawn acts on, and the adapter from `euc_input` actions.
 
 use euc_input::{ActionId, ActionMap, ActionValue, InputFrame, InputFrameAssembler, PlayerSlot};
-use euc_math::{Vec2, Vec3};
+use euc_math::{det, Vec2, Vec3};
 use euc_physics::serde_math;
 use serde::{Deserialize, Serialize};
 
@@ -66,12 +66,12 @@ impl MoveIntent {
 
     /// Forward on the ground plane for this yaw.
     pub fn forward(&self) -> Vec3 {
-        Vec3::new(-self.look_yaw.sin(), 0.0, -self.look_yaw.cos())
+        Vec3::new(-det::sin(self.look_yaw), 0.0, -det::cos(self.look_yaw))
     }
 
     /// Right on the ground plane for this yaw.
     pub fn right(&self) -> Vec3 {
-        Vec3::new(self.look_yaw.cos(), 0.0, -self.look_yaw.sin())
+        Vec3::new(det::cos(self.look_yaw), 0.0, -det::sin(self.look_yaw))
     }
 
     /// The move axis turned into a world direction on the ground plane, length 0 to 1.
@@ -294,5 +294,5 @@ impl PawnCommand {
 /// positive pitch looks up).
 pub fn look_angles(dir: Vec3) -> (f32, f32) {
     let flat = (dir.x * dir.x + dir.z * dir.z).sqrt();
-    ((-dir.x).atan2(-dir.z), dir.y.atan2(flat))
+    (det::atan2(-dir.x, -dir.z), det::atan2(dir.y, flat))
 }

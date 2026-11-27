@@ -403,6 +403,9 @@ struct Shared {
     /// Workers that have started running their loop: past the standard library's own thread
     /// start, which allocates ([`JobSystem::reserve`] waits for all of them).
     started: AtomicUsize,
+    /// The largest `queue_depth` and `scope_states` asked of [`JobSystem::reserve`] (BEH-23).
+    reserved_depth: AtomicUsize,
+    reserved_states: AtomicUsize,
 }
 
 thread_local! {
