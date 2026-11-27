@@ -399,10 +399,7 @@ impl LightingSettings {
                 .map(|on| self.runtime_captures = on)
                 .is_some(),
             CAPTURE_FACES_PER_FRAME => set(&mut self.capture_faces_per_frame, int(0, 6)),
-            CAPTURE_BC6H => value
-                .as_bool()
-                .map(|on| self.capture_bc6h = on)
-                .is_some(),
+            CAPTURE_BC6H => value.as_bool().map(|on| self.capture_bc6h = on).is_some(),
             CAPTURE_RELIGHT_DEG => value
                 .as_f64()
                 .filter(|v| v.is_finite())

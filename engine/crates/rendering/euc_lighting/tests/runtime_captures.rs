@@ -11,18 +11,23 @@
 
 use std::sync::Arc;
 
+use euc_asset_format::bc6h_decode_block;
+use euc_asset_pipeline::bc6h_encode_block;
+use euc_lighting::captures::block_texels;
 use euc_lighting::captures::{capture_specular, cube_texel_dir, prefilter_ggx, CAPTURE_FACES};
-use euc_lighting::settings::{CAPTURE_FACES_PER_FRAME, REFLECTION_METHOD, RUNTIME_CAPTURES};
+use euc_lighting::settings::{
+    CAPTURE_BC6H, CAPTURE_FACES_PER_FRAME, REFLECTION_METHOD, RUNTIME_CAPTURES,
+};
 use euc_lighting::units::luminance;
+use euc_lighting::CaptureEncoding;
 use euc_lighting::{
     gpu_bc6h_encode, CaptureBox, CaptureDesc, CaptureId, CaptureRefresh, LightingSettings,
     ReflectionCapture,
 };
-use euc_asset_format::bc6h_decode_block;
-use euc_asset_pipeline::bc6h_encode_block;
-use euc_rhi::{f16_to_f32, f32_to_f16};
 use euc_math::Vec3;
 use euc_reflect::settings::SettingValue;
+use euc_rhi::{f16_to_f32, f32_to_f16};
+use euc_rhi::{Device, DeviceDesc};
 use euc_verify::image::{flip, DEFAULT_PPD};
 
 mod common;
@@ -112,6 +117,11 @@ fn faces(n: i64) -> (&'static str, SettingValue) {
     (CAPTURE_FACES_PER_FRAME, SettingValue::Int(n))
 }
 
+/// LGT-32: run-time captures encoded to BC6H (on, the default) or kept as halves.
+fn bc6h(on: bool) -> (&'static str, SettingValue) {
+    (CAPTURE_BC6H, SettingValue::Bool(on))
+}
+
 /// Floor pixels of a `size` view whose mirror ray hits one of `targets` before `avoid`.
 fn mirror_hits(
     setup: &Setup,
@@ -151,7 +161,8 @@ fn mirror_hits(
 
 /// LGT-17's golden with the capture rendered at run time: FLIP against the path-traced
 /// reference over the image and over the floor that reflects B (off screen, so only the
-/// capture shows it), within LGT-17's bound, and beside the baked capture's.
+/// capture shows it), within LGT-17's bound, and beside the baked capture's. The capture is
+/// kept as halves (LGT-24) and encoded to BC6H on the GPU (LGT-32).
 #[test]
 fn runtime_capture_meets_lgt17s_golden() {
     let setup = offscreen_scene();
@@ -165,8 +176,8 @@ fn runtime_capture_meets_lgt17s_golden() {
         base_settings(),
         &[(REFLECTION_METHOD, text("ssr")), faces(6)],
     );
-    let shoot = |runtime: bool, bake: Option<Arc<ReflectionCapture>>| {
-        let mut rig = Rig::new(&setup, ssr, RENDER, None).unwrap();
+    let shoot = |runtime: bool, bake: Option<Arc<ReflectionCapture>>, encode: bool| {
+        let mut rig = Rig::new(&setup, with(ssr, &[bc6h(encode)]), RENDER, None).unwrap();
         if runtime {
             rig.lighting
                 .set_runtime_capture(CaptureId(1), Some((desc, CaptureRefresh::OnChange)))
@@ -182,11 +193,13 @@ fn runtime_capture_meets_lgt17s_golden() {
         let read = rig.lighting.view_captures(rig.view.id);
         (shot, read)
     };
-    let (runtime, read) = shoot(true, None);
+    let (runtime, read) = shoot(true, None, false);
+    assert_eq!(read, [CaptureId(1)]);
+    let (encoded, read) = shoot(true, None, true);
     assert_eq!(read, [CaptureId(1)]);
     let bake = Arc::new(baked(&setup, desc));
-    let (with_bake, _) = shoot(false, Some(bake.clone()));
-    let (without, read) = shoot(false, None);
+    let (with_bake, _) = shoot(false, Some(bake.clone()), false);
+    let (without, read) = shoot(false, None, false);
     assert!(read.is_empty());
 
     // Where SSR misses, the floor shows the run-time capture as it shows the baked one.
@@ -201,11 +214,14 @@ fn runtime_capture_meets_lgt17s_golden() {
     };
     let (got, want, dark) = (lum(&runtime), lum(&with_bake), lum(&without));
     let ratio = got / want.max(1e-6);
+    let bc6h_ratio = lum(&encoded) / got.max(1e-6);
     eprintln!(
-        "R_off: {} pixels, run-time {got:.1}, baked {want:.1}, none {dark:.3}, ratio {ratio:.4}",
+        "R_off: {} pixels, run-time {got:.1}, baked {want:.1}, none {dark:.3}, ratio {ratio:.4}; \
+         BC6H {bc6h_ratio:.4} of the halves",
         r_off.len()
     );
     assert!((0.95..=1.05).contains(&ratio), "{ratio}");
+    assert!((0.97..=1.03).contains(&bc6h_ratio), "{bc6h_ratio}");
     assert!(got > 50.0 * dark.max(1e-6));
     // The twin over the same pixels: the baked capture's blend as the resolve computes it.
     let view = setup.view(RENDER);
@@ -248,12 +264,24 @@ fn runtime_capture_meets_lgt17s_golden() {
         (result.mean, roi)
     };
     let (full, roi) = flip_with(&runtime);
+    let (bc6h_full, bc6h_roi) = flip_with(&encoded);
     let (baked_full, baked_roi) = flip_with(&with_bake);
     let (plain_full, plain_roi) = flip_with(&without);
     eprintln!(
-        "golden: full {full:.4} (baked {baked_full:.4}, none {plain_full:.4}), ROI {roi:.4} \
-         (baked {baked_roi:.4}, none {plain_roi:.4}) over {} pixels",
+        "golden: full {full:.4} (BC6H {bc6h_full:.4}, baked {baked_full:.4}, none \
+         {plain_full:.4}), ROI {roi:.4} (BC6H {bc6h_roi:.4}, baked {baked_roi:.4}, none \
+         {plain_roi:.4}) over {} pixels",
         region.len()
+    );
+    // LGT-32: the capture encoded on the GPU, within the BC6H bound and beside the halves.
+    assert!(bc6h_full <= 0.09, "{bc6h_full}");
+    assert!(
+        (bc6h_full - full).abs() <= 0.005,
+        "{bc6h_full} halves {full}"
+    );
+    assert!(
+        (bc6h_roi - roi).abs() <= 0.02,
+        "ROI {bc6h_roi} halves {roi}"
     );
     // LGT-17's bound, measured there on lavapipe: 0.0715 × 1.3.
     let bound = 0.093;
@@ -290,7 +318,8 @@ fn l1(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
 #[test]
 fn gpu_prefilter_matches_the_cpu_prefilter() {
     let setup = offscreen_scene();
-    let Some(mut rig) = Rig::new(&setup, with(base_settings(), &[faces(6)]), 64, None) else {
+    let settings = with(base_settings(), &[faces(6), bc6h(false)]);
+    let Some(mut rig) = Rig::new(&setup, settings, 64, None) else {
         return;
     };
     let desc = offscreen_desc(&setup, 64);
@@ -588,7 +617,7 @@ fn gpu_bc6h_matches_the_cpu_encoder() {
     };
     let r = euc_renderer::Renderer::new(&device, euc_renderer::RendererDesc::default())
         .expect("renderer");
-    let size = 96;
+    let size = 192;
     let texels = bc6h_test_texels(size);
     let gpu = gpu_bc6h_encode(&device, r.shaders(), size, size, &texels).expect("encode");
     assert!(device.take_validation_errors().is_empty());
@@ -612,7 +641,8 @@ fn gpu_bc6h_matches_the_cpu_encoder() {
         } else {
             worst = worst.max(eg as f64 / ec.max(1) as f64);
         }
-        // Within 5% of the CPU block's error, plus a half step a channel.
+        // Within 5% of the CPU block's error, plus a half step a channel (measured on lavapipe:
+        // every block bit for bit).
         assert!(
             eg as f64 <= 1.05 * ec as f64 + 48.0,
             "block {b}: GPU error {eg}, CPU {ec}"
@@ -624,4 +654,150 @@ fn gpu_bc6h_matches_the_cpu_encoder() {
          block's error {worst:.3}x the CPU's; total error {gpu_total} against {cpu_total}"
     );
     assert!(gpu_total as f64 <= 1.01 * cpu_total as f64 + 48.0);
+    // Bit for bit on lavapipe; other GPUs may round a division or fuse a multiply-add.
+    assert!(exact * 10 >= blocks * 9, "{exact} of {blocks}");
+}
+
+/// A run-time capture of the off-screen scene rendered on `device` with `r.gi.capture_bc6h`
+/// set to `encode`, read back from its slot.
+fn rendered_capture(device: Device, face: u32, encode: bool) -> ReflectionCapture {
+    let setup = offscreen_scene();
+    let settings = with(base_settings(), &[faces(6), bc6h(encode)]);
+    let mut rig = Rig::on(device, &setup, settings, 64, None);
+    let desc = offscreen_desc(&setup, face);
+    rig.lighting
+        .set_runtime_capture(CaptureId(5), Some((desc, CaptureRefresh::OnChange)))
+        .unwrap();
+    rig.render();
+    rig.render();
+    assert!(rig.r.device().take_validation_errors().is_empty());
+    assert_eq!(rig.lighting.view_captures(rig.view.id), [CaptureId(5)]);
+    rig.lighting
+        .read_reflection_capture(rig.r.device(), CaptureId(5))
+        .expect("rendered")
+}
+
+/// LGT-32: the slot of a BC6H pool holds the texture cook's encoding of the capture the halves
+/// path writes: every mip's blocks against `bc6h_encode_block` of the half slot's texels,
+/// rendered the same way. And on a device without BC the pool stays halves.
+#[test]
+fn bc6h_slot_is_the_cpu_encoding_of_the_halves() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let face = 64;
+    let halves = rendered_capture(device, face, false);
+    assert_eq!(halves.encoding(), CaptureEncoding::Half);
+    let device = Device::headless_for_test().expect("a second device");
+    let has_bc = device.caps().texture_compression_bc;
+    let encoded = rendered_capture(device, face, true);
+    if !has_bc {
+        assert_eq!(encoded.encoding(), CaptureEncoding::Half);
+        return;
+    }
+    assert_eq!(encoded.encoding(), CaptureEncoding::Bc6h);
+    assert_eq!(encoded.mips(), halves.mips());
+    let (mut exact, mut blocks, mut cpu_total, mut gpu_total) = (0usize, 0usize, 0u64, 0u64);
+    for mip in 0..halves.mips() {
+        let size = face >> mip;
+        let level = halves.level(mip);
+        let got = encoded.bc6h(mip).expect("blocks");
+        let n = got.len() / 16;
+        assert_eq!(n as u32, (size / 4) * (size / 4) * CAPTURE_FACES);
+        for b in 0..n {
+            let texels = block_texels(&level, size, b);
+            let cpu = bc6h_encode_block(&texels);
+            let gpu: [u8; 16] = got[b * 16..b * 16 + 16].try_into().unwrap();
+            let (ec, eg) = (
+                bc6h_block_error(&cpu, &texels),
+                bc6h_block_error(&gpu, &texels),
+            );
+            cpu_total += ec;
+            gpu_total += eg;
+            exact += usize::from(cpu == gpu);
+            blocks += 1;
+            assert!(
+                eg as f64 <= 1.05 * ec as f64 + 48.0,
+                "mip {mip} block {b}: GPU error {eg}, CPU {ec}"
+            );
+        }
+    }
+    eprintln!(
+        "slot: {exact} of {blocks} blocks are the CPU encoder's bit for bit; error {gpu_total} \
+         against {cpu_total}"
+    );
+    // Bit for bit on lavapipe; other GPUs may round a division or fuse a multiply-add.
+    assert!(exact * 10 >= blocks * 9, "{exact} of {blocks}");
+
+    // Without BC the pool is halves, and the capture is the halves path's.
+    let plain = Device::for_test(Device::headless_with(&DeviceDesc {
+        compressed_textures: false,
+        ..DeviceDesc::default()
+    }))
+    .expect("a device without BC");
+    assert!(!plain.caps().texture_compression_bc);
+    let fallback = rendered_capture(plain, face, true);
+    assert_eq!(fallback.encoding(), CaptureEncoding::Half);
+    assert_eq!(fallback.level(0), halves.level(0));
+}
+
+/// `c` encoded block by block by the texture cook's encoder, as the capture bake encodes it.
+fn encoded_bake(c: &ReflectionCapture) -> ReflectionCapture {
+    let blocks = (0..c.mips())
+        .map(|m| {
+            let level = c.level(m);
+            (0..level.len() / 16)
+                .flat_map(|b| bc6h_encode_block(&block_texels(&level, c.desc.face_size >> m, b)))
+                .collect()
+        })
+        .collect();
+    ReflectionCapture::from_bc6h(c.desc, blocks).expect("BC6H capture")
+}
+
+/// LGT-32: a baked BC6H capture and a run-time capture share one BC6H pool: both are read, the
+/// run-time one reads back as blocks, and the baked one as placed; with a baked capture of
+/// halves the pool is halves.
+#[test]
+fn baked_bc6h_and_runtime_captures_share_a_bc6h_pool() {
+    let setup = offscreen_scene();
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    if !device.caps().texture_compression_bc {
+        return;
+    }
+    let desc = offscreen_desc(&setup, 32);
+    let mut far = desc;
+    far.position = at(POSITION + Vec3::new(1.0, 0.0, 0.0));
+    let half_bake = Arc::new(baked(&setup, far));
+    let bake = Arc::new(encoded_bake(&half_bake));
+    let shared = |device: Device, bake: Arc<ReflectionCapture>| {
+        let settings = with(base_settings(), &[faces(6)]);
+        let mut rig = Rig::on(device, &setup, settings, 64, None);
+        rig.lighting
+            .set_reflection_capture(CaptureId(1), Some(bake.clone()))
+            .unwrap();
+        rig.lighting
+            .set_runtime_capture(CaptureId(2), Some((desc, CaptureRefresh::OnChange)))
+            .unwrap();
+        rig.render();
+        rig.render();
+        assert!(rig.r.device().take_validation_errors().is_empty());
+        let mut read = rig.lighting.view_captures(rig.view.id);
+        read.sort();
+        assert_eq!(read, [CaptureId(1), CaptureId(2)]);
+        let runtime = rig
+            .lighting
+            .read_reflection_capture(rig.r.device(), CaptureId(2))
+            .expect("rendered");
+        let baked = rig
+            .lighting
+            .read_reflection_capture(rig.r.device(), CaptureId(1))
+            .expect("placed");
+        assert_eq!(baked, *bake);
+        runtime.encoding()
+    };
+    assert_eq!(shared(device, bake), CaptureEncoding::Bc6h);
+    let device = Device::headless_for_test().expect("a second device");
+    assert_eq!(shared(device, half_bake), CaptureEncoding::Half);
 }

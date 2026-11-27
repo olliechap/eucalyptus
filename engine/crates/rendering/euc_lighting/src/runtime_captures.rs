@@ -18,10 +18,10 @@ use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::{InsertionPoint, PassKind, RenderError, RenderGraph, TextureRead, View, ViewId};
 use euc_rhi::{
     AddressMode, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc,
-    BufferUsage, ComputePassDesc, ComputePipelineDesc, Device, FilterMode, Format, PipelineDesc,
-    PipelineHandle, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderLibrary, ShaderStages,
-    StorageAccess, Texture, TextureDesc, TextureRegion, TextureUsage, TextureView, TextureViewDesc,
-    ViewDimension, BufferTextureLayout,
+    BufferTextureLayout, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device, FilterMode,
+    Format, PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc, SamplerKind,
+    ShaderLibrary, ShaderStages, StorageAccess, Texture, TextureDesc, TextureRegion, TextureUsage,
+    TextureView, TextureViewDesc, ViewDimension,
 };
 
 use crate::captures::{mips_for, ScheduledFace, CAPTURE_FACES, MAX_CAPTURE_FACE};
