@@ -21,8 +21,14 @@ euc_world = { workspace = true }
 # The streaming tests cook cells with the bake and stream them through world partition's fake
 # IO. The crate itself never bakes.
 euc_asset_db = { workspace = true }
+# The arena test reads the world tag's charge and sets its budget (NAV-18).
+euc_memory = { workspace = true }
 euc_nav_build = { workspace = true, default-features = false }
 euc_world_cook = { workspace = true }
+
+# Memory budgets are process-wide: the arena test has a binary of its own (NAV-18).
+[[test]]
+name = "arena_memory"
 
 [lints.rust]
 unsafe_code = "forbid"
