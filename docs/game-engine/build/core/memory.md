@@ -955,6 +955,20 @@ unrelated file, and with git failing.
 
 **Built (review).** xtask's `miri_required` gathers what git says and passes it to `miri_required_by`, a pure function over the changed files and xtask's `main.rs` diff, each `None` when git failed. It is true for a change under any of `MIRI_PATHS` (`euc_memory`, `euc_kernel/src`, and `euc_ecs`'s `chunk.rs` and `storage.rs` since ECS-29), for a change to the `MIRI_TOOLCHAIN` pin, and whenever git could not answer. The `engine/ci/pre-merge.ron` comment now says the step fails rather than skips when it is required. Test: `miri_tests::the_miri_step_is_required_for_its_paths_the_pin_and_an_unknown_diff`.
 
+### MEM-18 A browser memory budget profile
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | PLAT-24 | todo |
+
+**Scope.** A `web` budget profile, a new value of `mem.budget_profile` in
+`memory.settings.ron` with its own budget profile file, chosen by `auto` in a browser (today
+`auto` falls to `pc_min`): wasm32 addresses at most 4 GiB and a tab is killed well before that on many machines,
+so budgets for textures, meshes, audio and the heap fit about 2 GiB in all, with the overlay
+reporting the module's memory size.
+
+**Spec.** [memory.md](../../modules/core/memory.md) (budgets).
+
 ## Module rules for implementers
 
 1. A free charges the tag that made the allocation, whatever thread or current tag.

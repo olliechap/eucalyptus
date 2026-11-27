@@ -589,6 +589,21 @@ maker's two notes on #574; they are outside PKG-21's threat model, so not securi
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md); build system's shipping profiles.
 
+### PKG-24 A web package for static hosts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | BUILD-30, IO-16 | todo |
+
+**Scope.** `euc_package` writes a game's web release: `wasm-opt -Oz` when installed, content-hashed
+file names for long caching, precompressed `.br` and `.gz` beside each file, a `_headers` example
+for hosts that read one, and a size report against `package.web_max_wasm_mb` (declared in
+`packaging-deployment.settings.ron`; it gains `live: true` when PKG-24 reads it). The folder works on any
+static host (itch.io, GitHub Pages, a CDN) with no server code. The starter's first release build
+was 8.7 MB of wasm before compression.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md); [web-play.md](../../web-play.md).
+
 ## Module rules for implementers
 
 1. Signing keys and store credentials are never read from, or written to, the repository.

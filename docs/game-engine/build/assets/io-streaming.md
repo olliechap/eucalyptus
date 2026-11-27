@@ -730,6 +730,52 @@ an error when every name is taken; it fails with a following open) and
 `generation_never_writes_through_a_link_at_a_temporary_name` (the review's repro at
 `<path>.tmp<pid>`; it fails with the old `write_atomic`).
 
+### IO-16 Content over HTTP for a browser build
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | PLAT-24, VER-31 | todo |
+
+**Goal.** A browser build loads its cooked content: the page fetches `content.mpak` (with a
+progress line) before the game starts, and the client mounts it from memory. Today the IO threads
+are off in a browser and `content_source` points at the build machine's `content/` folder, so the
+2D starter's first browser run stopped with "content folder … not found".
+
+**Read first.** `euc_io/src/sched.rs` (the wasm32 branch), `euc_asset_pipeline/src/content.rs`
+(`ContentSource`), `euc_client/src/content.rs`, `docs/game-engine/web-play.md` ("Content").
+
+**Change.** `ContentSource::Memory(Arc<[u8]>)` beside `Folder` and `Package`; the package reader
+opens a package from bytes; on wasm32 the IO scheduler completes reads from a memory mount inline
+on the owner's thread (no threads, no files); `euc_client::content_source` on wasm32 returns the
+page-relative package URL, and `euc_client::run` fetches it (`fetch` through `web-sys`, streamed
+into one buffer, progress to the loading line) before it makes the game.
+
+**Tests.** A package opened from bytes reads the same assets as from its file (native test); a
+memory mount's reads complete with zero IO threads; a missing package on the page is a clear
+error on the page and in the console, not a panic.
+
+**Settings.** none.
+
+**Done when.** `cargo test -p euc_io -p euc_asset_pipeline`; VER-31's fixture loads a sprite from
+its package.
+
+**Review.** The package's signature check (IO-03) runs on the memory mount too.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md).
+
+### IO-17 Streamed reads over HTTP
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | L | IO-16, APIPE-38 | todo |
+
+**Scope.** A 3D game's package is too big to fetch whole before play. An IO backend for the
+browser serves the scheduler's reads with HTTP range requests (`fetch` with `Range`), completing
+them on later frames, with the package's table fetched first, reading the chunk layout APIPE-38's web cook
+writes; the IO overlay shows bytes in flight. A game starts once its first level's chunks are in.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (backends).
+
 ## Module rules for implementers
 
 1. Hostile package headers error before anything is allocated.

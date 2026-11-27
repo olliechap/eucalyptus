@@ -1716,6 +1716,33 @@ calls, and each has a test that a limit of 100 reads 101 bytes of a 10,000-byte 
 With `limit as u64 + 1` replaced by `u64::MAX` in all three, all three fail. The review's S3
 (loose reads follow symlinks out of the mount) is filed as IO-14.
 
+### APIPE-37 A browser client links no importers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | PLAT-24 | todo |
+
+**Scope.** The 2D web client links `image`, `exr`, `zune-jpeg` and the other source-format
+importers through `euc_asset_pipeline`, and the 3D one fails to build on wasm32 because `ufbx`
+needs a C library. A shipped client reads only cooked formats: split what the runtime loads
+(cooked textures, sprite sheets, sounds, meshes) from the importers behind a feature the client
+leaves off in its browser build, and measure the `.wasm` size before and after.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md).
+
+### APIPE-38 Cook for the web
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | APIPE-37, IO-16, AUD-20 | todo |
+
+**Scope.** A `web` cook target: textures in BC where the adapter has `texture-compression-bc`
+(desktop Chrome) with an uncompressed or ETC2 fallback chosen at load, and the package laid out
+in chunks sized for HTTP range reads, a layout IO-17's reader then follows. Sounds stay Opus, the
+one cooked format every platform shares; the browser decodes it through AUD-20.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets).
+
 ## Module rules for implementers
 
 1. A cook is deterministic: same sources, settings and versions give the same bytes.

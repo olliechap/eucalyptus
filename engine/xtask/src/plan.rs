@@ -17,7 +17,7 @@ pub const BUILD_DIR: &str = "docs/game-engine/build";
 
 /// Milestones in build order.
 pub const MILESTONES: &[&str] = &[
-    "M0", "M1", "P3a", "P3c", "P3b", "P4", "P4m", "P5", "P6", "P7",
+    "M0", "M1", "P3a", "P3c", "P3b", "P4", "P4m", "P4w", "P5", "P6", "P7",
 ];
 
 /// Sizes and their agent-days.
