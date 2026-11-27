@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes), `euc_procgen_bake` (tool side, the bake) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review) with one height per anchor (PROC-24, review), the bake with provenance and overrides (PROC-10, review), bake writers into terrain (PROC-21, review), source inputs, field deltas and lock regions (PROC-23, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review) with one height per anchor (PROC-24, review), the bake with provenance and overrides (PROC-10, review), bake writers into terrain (PROC-21, review), source inputs, field deltas and lock regions (PROC-23, review), the P4 reference world `pg_valley_1km` with goldens (PROC-11, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -20,9 +20,9 @@ The node library has its first batch, noise and masks (`euc_procgen::nodes`), an
 a public function (`euc_procgen::gate`). Climate and biome nodes are in `nodes::climate`, scatter
 nodes in `nodes::scatter`, with point sets and placements in `points.rs`; spline sets are in
 `splines.rs` and the anchor and spline-mask nodes in `nodes::roads`.
-`euc_procgen_nodes_offline` holds thermal and hydraulic erosion, the CPU reference, hydrology and highway routing. `euc_procgen_bake` holds the bake (`Baker`, `BakeSpec`), the baked formats, the manifest and the overrides. The graph editor UI is a graph-tools concern
+`euc_procgen_nodes_offline` holds thermal and hydraulic erosion, the CPU reference, hydrology and highway routing. `euc_procgen_bake` holds the bake (`Baker`, `BakeSpec`), the baked formats, the manifest and the overrides. `euc_procgen_bake::reference` loads, bakes and cooks the P4 reference world from `engine/content/world/reference/`. The graph editor UI is a graph-tools concern
 (`euc_editor_graph` already exists and has domains); this module owns the graph runtime, the node
-library and the bake. WPs from PROC-11 on (PROC-18 and PROC-19 aside) are outlines until the session that builds each expands
+library and the bake. WPs from PROC-12 on (PROC-18 to PROC-24 aside) are outlines until the session that builds each expands
 it. Settings: 6 keys, `procgen.tile_size_m` live.
 
 ## Work packages
@@ -1461,7 +1461,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-08, PROC-09, PROC-10 | doing |
+| P4 | M | PROC-08, PROC-09, PROC-10 | review |
 
 **Goal.** One reference world, engine test content with no game's names, lore or assets, that
 runs every P4 open-world feature of this module end to end and pins the result: a graph
@@ -1604,10 +1604,69 @@ more than about a minute to a debug `ci` run and leaves no cache folders behind.
 but the goldens; the gate runs every stage on the modules' own functions; the bake reads only
 its declared inputs (same bytes on any worker count and tile size).
 
-**Spec.** Task slicing step 7.
+**Built (review).** As above, in `euc_procgen_bake` (`src/reference.rs`, `tests/reference.rs`)
+and `engine/content/world/reference/` (four text files, about 16 KB). No new crate, layer edge,
+setting or third-party dependency; `euc_ecs` and `euc_world_cook` are dev-dependencies of the
+bake for the streaming test (not layer edges). The goldens: eleven baked files, 64 tiles, 16 far
+tiles, 3 highways meeting in 2 junctions with road data in 18 cells, and 8,653 foliage instances
+in 63 cells. Cost in a debug build on four cores: a cold bake of the 1.05 M-sample world takes
+about 12 s and its terrain write and cook about 3 s; the whole test file takes about 40 s (one
+shared bake and cook, and a second cold bake on other workers and tiles). The bake makes about
+25 MB of fields, held in memory and in temporary derived-data caches each test removes; nothing
+baked is checked in. Provisional on: the PROC work packages it runs end to end (PROC-04, PROC-09,
+PROC-10, PROC-18 to PROC-24, review) and terrain's writers and cook (TERR-07, TERR-08 and their
+follow-ups, as they stand on `main`). Choices made here, for a person to confirm:
+- **Content, built in.** The four files are engine content under `world/reference/`, listed in
+  the content manifest, and built into the crate with `include_str!`, so a bench or gate in any
+  crate loads the world with no file system or content root; a test holds that the built-in text
+  is the file on disk. The files carry a header comment saying what they are.
+- **1 km at 1 m on the default grid, named `pg_valley_1km`.** The module spec lists
+  `pg_valley_4km`; 4 km at 1 m is sixteen times the work (minutes cold in a debug `ci`), and a
+  2 m bake cannot be written into terrain's 1 m tiles (PROC-21 refuses rather than resamples).
+  The default grid (128 m cells, 129-sample tiles) is what terrain and world partition use
+  everywhere else, so the payloads stream with default settings. A larger world is a second bake
+  file of the same graph; the towns are fixed points, so it would add anchors.
+- **The registry is the caller's.** The graph needs four offline node types
+  (`OFFLINE_NODE_TYPES`); taking a registry keeps the bake crate free of a normal dependency on
+  `euc_procgen_nodes_offline`, which would be a new peer edge in `layers.ron`. A unit test keeps
+  the list equal to what the built-in nodes lack.
+- **Goldens as one text file of BLAKE3s**, per baked file (the manifest among them, so any node
+  version, key or override change shows) and per cooked stage (tiles, far tiles, road data,
+  foliage) with counts, rewritten with `EUC_BLESS=1` as `euc_nav_build`'s goldens are. Its diff
+  is the human-approval point the module spec asks for; the baked bytes themselves are not kept.
+- **Overrides on real content.** One delete and one move; the gate requires both to apply with
+  no issue, so a graph change that moves their elements fails until a person refreshes the
+  patches with the goldens (the workflow a real world has).
+- **Terrain's side in code.** Terrain's foliage types and scatter rules have no file format yet
+  (TERR-08), so `ReferenceWorld::load` builds them: `broadleaf`, `conifer` and `boulder` (the
+  templates the graph places) and a `shrub` rule on meadow, off slopes and roads, so TERR-08's
+  own scatter runs beside the baked placements. Junctions, road meshes and the far level use
+  their defaults.
+- **Tuned by eye.** Parameters were set from a top-down render (height shading, biome colours,
+  roads, foliage) of the bake: meadow about 43 %, alpine 29 %, forest 16 %, water 9 % (lakes 8,
+  rivers 1), rock 2 %; three highways skirting the lakes and meeting at the middle town; trees in
+  forest, boulders on slopes, shrubs on meadow. The temperature node's sea level is set below the
+  valley floor so that altitude, not only latitude, shapes the alpine edge. Erosion runs few
+  iterations (6 thermal, 16 hydraulic) to keep CI fast.
 
 Still open:
-- Person check: PROC-06: look at eroded terrain once a preview exists and tune the hydraulic defaults.
+- A top-down golden render with a perceptual diff (module spec, Testing): the render used here
+  was a scratch script, not a gate.
+- `pg_city_2km` and `pg_suburb_1km` come with city layout (PROC-13); a 4 km bake of this graph
+  for the cook-time budgets, and benches on this world (none is wired yet).
+- The reference world does not run through the cook's `BakeGenerator` (PROC-22); its own tests
+  cover that path.
+- Cross-platform goldens (VER-23): the goldens are from Linux x86-64.
+
+Person check:
+- PROC-06 (carried): look at eroded terrain once a preview exists and tune the hydraulic
+  defaults. A top-down render of this world looked right at 1 m, but it is not a terrain preview.
+- The goldens in `pg_valley_1km.golden.ron` as the reference world's first approved hashes.
+- The world's size and name (`pg_valley_1km` rather than the spec's `pg_valley_4km`).
+- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+  connect, so the task board was not updated.
+
+**Spec.** Task slicing step 7.
 
 ### PROC-12 Agent surface
 
