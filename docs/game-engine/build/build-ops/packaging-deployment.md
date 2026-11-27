@@ -593,7 +593,7 @@ maker's two notes on #574; they are outside PKG-21's threat model, so not securi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | BUILD-30, IO-16 | todo |
+| P4w | M | BUILD-30, IO-16 | doing |
 
 **Scope.** `euc_package` writes a game's web release: `wasm-opt -Oz` when installed, content-hashed
 file names for long caching, precompressed `.br` and `.gz` beside each file, a `_headers` example
@@ -601,6 +601,166 @@ for hosts that read one, and a size report against `package.web_max_wasm_mb` (de
 `packaging-deployment.settings.ron`; it gains `live: true` when PKG-24 reads it). The folder works on any
 static host (itch.io, GitHub Pages, a CDN) with no server code. The starter's first release build
 was 8.7 MB of wasm before compression.
+
+**Goal.** `euc-package package --target web --site <folder> --out <dir>` (and `xtask package` with
+the same arguments) turns the folder `xtask web` wrote into a release folder for a static host:
+the wasm shrunk by `wasm-opt -Oz` when binaryen is installed, `game.js`, `game_bg.wasm` and
+`content.mpak` renamed with their content hash so a host can cache them for a year, every file
+precompressed as `.br` and `.gz` beside it, a `_headers` file for hosts that read one,
+`NOTICES.txt`, and a size report that fails when the wasm is over `package.web_max_wasm_mb`.
+`xtask web --package <dir>` writes the release after the build, and `--serve` and `--smoke` then
+play the release, so the browser smoke proves the hashed names are found.
+
+**Read first.** `engine/xtask/src/web.rs` (`run`, `page`, `answer`, `smoke`, `missing_package`);
+`euc_client/src/content.rs` (`content_source`) and `src/web.rs` (`with_content`,
+`fetch_package`): how the page imports `game.js`, how wasm-bindgen's `game.js` finds
+`game_bg.wasm` (`new URL('game_bg.wasm', import.meta.url)` when `init()` gets no path) and how
+the client fetches `content.mpak` (a URL relative to the page); `euc_package`'s
+`src/bin/euc-package.rs` (`package`, `server_image`, `notices`), `settings.rs`, `notices.rs`
+(`cargo_metadata`, `crates_from_metadata`), `lib.rs` (`write_atomic`); this module spec's "Data
+formats and schemas"; [web-play.md](../../web-play.md) "Packaging and hosting" and "Targets".
+
+**Change.**
+- `euc_package/src/web.rs` (new, under `tools`); `settings.rs` (`package.web_max_wasm_mb`);
+  `bin/euc-package.rs` (`package --target web`); `Cargo.toml` (`brotli`, `miniz_oxide`).
+- `engine/Cargo.toml`: `brotli` in `[workspace.dependencies]`, pinned to its minor line, the
+  stdlib build only. gzip is written with `miniz_oxide`'s deflate, already a workspace
+  dependency, with a header that holds no time or name; no `flate2` edge.
+- `engine/deny.toml`: `brotli` with `euc_package` as its one wrapper, like `rustc-demangle`.
+- `euc_client/src/content.rs` and `src/web.rs`: in a browser, the package URL is the one the
+  page names in `<meta name="euc-content" content="...">`, else `content.mpak` beside the page.
+- `engine/xtask/src/web.rs` and `main.rs`: `--package [dir]`; the loopback server sends a
+  file's `.br` or `.gz` with `Content-Encoding` when the request accepts it; the smoke's
+  page-without-its-package check copies whatever the folder holds except its package.
+- `packaging-deployment.settings.ron`: `live: true` on `package.web_max_wasm_mb`.
+- Docs: this module spec's Implementation status and "Data formats and schemas", io-streaming's
+  IO-16 paragraph (the page may name the package), `progress.md` row 51.
+
+**API.**
+
+```rust
+// euc_package::web (feature "tools")
+pub const PAGE_FILE: &str = "index.html";          // never renamed: it is the entry point
+pub const HEADERS_FILE: &str = "_headers";
+pub const CONTENT_META: &str = "euc-content";      // <meta name="euc-content" content="<url>">
+pub const WASM_OPT_FEATURES: &[&str];              // --enable-* flags for Rust's wasm32 output
+
+pub enum WasmOpt { Auto, Skip }
+pub enum WasmOptOutcome { Ran { version: String, before: u64, after: u64 }, NotInstalled, Skipped }
+
+pub struct WebPackRequest {
+    pub site: PathBuf,            // the folder `xtask web` wrote
+    pub max_wasm_mb: u32,         // package.web_max_wasm_mb
+    pub wasm_opt: WasmOpt,
+    pub notices: Notices,
+}
+pub struct WebFile {
+    pub path: String,             // in the release, `/`-separated
+    pub from: String,             // in the site
+    pub bytes: u64,
+    pub brotli: Option<u64>,      // None: not smaller, so not written
+    pub gzip: Option<u64>,
+    pub immutable: bool,          // content-hashed: a host may cache it for a year
+}
+pub struct WebRelease { pub dir: PathBuf, pub files: Vec<WebFile>, pub wasm_opt: WasmOptOutcome, pub wasm_bytes: u64, pub max_wasm_bytes: u64 }
+
+impl WebRelease { pub fn report(&self) -> String; }
+pub fn pack_web(request: &WebPackRequest, out: &Path) -> Result<WebRelease, PackageError>;
+pub fn hashed_name(name: &str, bytes: &[u8]) -> String;   // game.js -> game.<16 hex>.js
+pub fn gzip(bytes: &[u8]) -> Vec<u8>;
+pub fn brotli(bytes: &[u8]) -> Vec<u8>;
+pub fn check_wasm_size(bytes: u64, max_mb: u32) -> Result<(), PackageError>;
+
+// euc_package::settings
+pub const WEB_MAX_WASM_KEY: &str = "package.web_max_wasm_mb";
+pub struct PackageSettings { /* .. */ pub web_max_wasm_mb: u32 }
+```
+
+**Steps.**
+1. Settings: `PackageSettings::web_max_wasm_mb`, default 16, read as a whole number 1 to 512.
+   1 MB is 1,000,000 bytes. The setting gets `live: true`.
+2. `pack_web` reads the site: `index.html`, `game.js` and `game_bg.wasm` are required,
+   `content.mpak` and wasm-bindgen's `snippets/` folder are optional, and anything else is
+   refused by name, so a wrong `--site` never ships stray files. `out` must not exist; the release
+   is written into a sibling `.part` folder and renamed, so a failed pack leaves nothing.
+3. `wasm-opt`: with `WasmOpt::Auto`, `wasm-opt --version` decides whether binaryen is installed;
+   it runs `wasm-opt -Oz` with `WASM_OPT_FEATURES` (the features Rust 1.99 turns on for wasm32)
+   on a copy in the system temp folder and keeps its output when it is a wasm module no larger
+   than the input. Not installed is `NotInstalled`, which the report says with how to install it;
+   a failed run fails the pack (use `--no-wasm-opt`). Nothing is downloaded.
+4. Size: the wasm after step 3 over `max_wasm_mb` fails the pack before anything is written,
+   naming both sizes and the setting.
+5. Names: `hashed_name` puts the first 16 hex digits of the file's blake3 before its extension.
+   The wasm is hashed first; `game.js`'s one `'game_bg.wasm'` (wasm-bindgen's default path)
+   becomes the hashed name, then `game.js` is hashed; the package is hashed. `index.html`'s one
+   `"./game.js"` becomes the hashed module, and with a package a
+   `<meta name="euc-content" content="content.<hash>.mpak">` goes before `</head>`. A file with no
+   such string, or more than one, fails the pack naming it: the page or the bindings changed
+   shape and the rewrite must be looked at again. `snippets/`, `NOTICES.txt` and the page keep
+   their names.
+6. Compression: every file gets `<name>.br` (brotli quality 11, window 22) and `<name>.gz`
+   (deflate level 10, a gzip header with no time, no name and OS 255), each only when smaller
+   than the file. Both are deterministic, so the same site gives the same release bytes.
+7. `_headers`: `index.html` and `/` `no-cache`; each hashed file `public, max-age=31536000,
+   immutable`, the wasm `Content-Type: application/wasm`; other files `no-cache`. Its comment says
+   which hosts read it, that paths assume the folder is the site's root, and that serving the
+   `.br` and `.gz` files is the host's setting (nginx `gzip_static` and `brotli_static`, Caddy
+   `precompressed`); a host that compresses for itself ignores them.
+8. `NOTICES.txt`: the CLI makes the notices from `cargo metadata --filter-platform
+   wasm32-unknown-unknown` of the game named by `--manifest-path` (its package is the one at that
+   manifest), plus `--content-licences` rows, as the desktop pack does; a dependency with no
+   licence text fails the pack.
+9. CLI: `euc-package package --target web --site <dir> --out <dir> --manifest-path <game>/Cargo.toml
+   [--product <name>] [--content-licences <file>] [--licence-texts <dir>] [--no-wasm-opt]`. The
+   setting is read from the game's workspace root (`config/packaging-deployment.ron`). It prints
+   the report: each file with its size, `.br` and `.gz` sizes, the wasm before and after
+   `wasm-opt` (or that it is not installed), and the wasm against the limit.
+10. Client: `content_source` on wasm32 reads the page's `euc-content` meta through `web.rs`;
+    `page_package` (pure, tested natively) turns it into the URL, an empty or missing one giving
+    `content.mpak`. `xtask web`'s own folder keeps working unchanged.
+11. xtask: `web --package <dir>` runs `euc-package package --target web` on the built folder
+    (as `xtask package` runs the packer, in release) and serves or smokes the release. A bare
+    `--smoke --package` packs the fixture into `target/web-smoke/release`, which it replaces. The
+    loopback server answers a request whose `Accept-Encoding` takes `br` or `gzip` with the
+    file's `.br` or `.gz` when one is beside it (`Content-Encoding`, `Vary: Accept-Encoding`, the
+    original `Content-Type`), so the smoke plays the precompressed files Chromium accepts over
+    plain HTTP. The page-without-its-package check copies every file but the package and names
+    the package the page fetches.
+
+**Tests.**
+- `web::tests` in `euc_package`:
+  `a_hashed_name_puts_the_content_hash_before_the_extension`,
+  `the_page_imports_the_hashed_module_and_names_the_hashed_package`,
+  `the_bindings_load_the_hashed_wasm` (a `game.js` with wasm-bindgen's default path),
+  `a_page_or_bindings_of_another_shape_are_refused`,
+  `gzip_and_brotli_round_trip_and_gzip_has_no_time` (decoded by `miniz_oxide` and `brotli`'s
+  decompressor; the gzip header's time is 0, its CRC and length match),
+  `a_web_release_is_the_same_bytes_twice`,
+  `a_wasm_over_the_limit_fails_before_anything_is_written`,
+  `a_stray_file_in_the_site_is_refused`,
+  `headers_cache_hashed_files_for_a_year_and_revalidate_the_page`,
+  `without_wasm_opt_the_report_says_so` (`WasmOpt::Skip` and a `PATH` with no binaryen give
+  the report's line; the release still packs).
+- `settings::tests`: the setting's default, a saved value and a refused one.
+- `euc_client` `content::tests::the_page_names_the_package_or_it_is_content_mpak`.
+- `xtask` `web::tests`: `the_server_sends_a_precompressed_file_the_request_accepts`
+  (loopback: `br`, `gzip`, none, and no `.gz` beside the file),
+  `a_package_argument_parses`, and `a_missing_package_must_be_said_on_the_page_and_in_the_console`
+  with a hashed package name.
+
+**Settings.** `package.web_max_wasm_mb` gets `live: true`; its help is unchanged.
+
+**Done when.** `cargo test -p euc_package --lib web`; `cargo test -p euc_package --lib settings`;
+`cargo test -p euc_client --lib content`; `cargo test -p xtask web`; `cargo clippy -p
+euc_client --no-default-features --target wasm32-unknown-unknown -- -D warnings`; `cargo run -p
+xtask -- web --smoke --package` plays the fixture's release folder (hashed names, the
+precompressed `.gz` files served); `cargo run -p xtask -- check-settings`; `cargo run -p xtask --
+ci`.
+
+**Review.** Nothing is downloaded (wasm-opt is used only when installed); the release has no
+time stamps and is the same bytes twice; the page's rewrite refuses a shape it does not know
+rather than guessing; `brotli` is used only in `euc_package` under `tools`; the client's fallback
+keeps `xtask web`'s unhashed folder working.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md); [web-play.md](../../web-play.md).
 
