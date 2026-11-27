@@ -53,7 +53,9 @@
   and the forward contract (LGT-17, review); stored and kept resident as BC6H by default,
   encoded by the texture cook's encoder, an eighth of the GPU memory (LGT-25, review); read at
   a roughness corrected for the distance to the box wall (LGT-28, review).
-- **Missing:** VSM and RT shadows, SDF and HWRT GI, surface cards and fields for every cooked mesh (LGT-29, LGT-30), ReSTIR,
+- Mesh distance fields (`MSDF`, `euc.lighting.mesh_sdf`; LGT-08, review) and surface cards
+  (`MCRD`, `euc.lighting.surface_cards`, with a coverage validator; LGT-29, review) as cook steps.
+- **Missing:** VSM and RT shadows, SDF and HWRT GI, cards and fields for every cooked mesh (LGT-30), the card atlas, ReSTIR,
   the path-traced reference, run-time and clustered reflection captures (LGT-24, LGT-26), captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
@@ -2781,16 +2783,205 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-08 | todo |
+| P4 | M | LGT-08 | review |
 
-**Scope.** Split from LGT-08. Surface cards as a `Strict` cook step in `euc_lighting_bake`
-(`euc.lighting.surface_cards`): up to six axis-aligned cards per mesh LOD, each the tight box of
-the triangles facing its axis, with a resolution from its projected area, in the format the spec
-names (`{card_count u8, cards: [{obb, axis, resolution_log2}]}`, beside `ClusterMesh`). A
-coverage validator measures the share of the surface (area-weighted samples, a ray toward each
-card) that some card sees; a mesh under 80% is flagged for SDF hit lighting. Gate: cook
-determinism on any worker count, pinned bytes, coverage goldens on convex, concave and open
-meshes, size budget.
+**Goal.** The surface cache of LGT-09 and later (module spec, "Global illumination" item 3)
+stores material attributes and radiance on cards: axis-aligned boxes around a mesh, each
+captured by an orthographic view along one axis. This WP places them offline. A cooked format
+the runtime reads (`MeshCards`, `MCRD` v1, in `euc_lighting` beside `MeshSdf`) holds up to six
+cards a mesh, `{card_count u8, cards: [{obb, axis, resolution_log2}]}` as the spec names it, and
+the share of the surface the cards see. A `Strict` cook step in `euc_lighting_bake`,
+`euc.lighting.surface_cards`, makes it from a cooked mesh: a card per axis around the triangles
+facing that axis, a resolution from its projected size, and a coverage validator that measures,
+by area-weighted samples and a ray toward each card, how much of the surface some card sees. A
+mesh under `min_coverage` (80%) is flagged for SDF hit lighting (the spec's risk: card coverage
+on odd topology). The same bytes on every machine and worker count. Running the step for every
+static mesh is LGT-30.
+
+**Read first.** Module spec: "Global illumination" items 2 and 3 (SDF trace, surface cache),
+"Data formats and schemas" (surface cards), Task slicing step 8, Risks (card coverage on odd
+topology). Asset-pipeline spec: "Cook graph and cache keys", "Determinism rules"; APIPE-09's
+Decisions (`CookStep`, `CookCtx::par_map`, `StepRunner`, `Determinism::Strict`). LGT-08's Goal,
+API and Built paragraph (the step this one mirrors). `euc_lighting_bake/src/sdf.rs` (the step,
+the baker, the settings encoding), `src/trace.rs` (the BVH's ray query, `Rng`, `area`,
+`normal`); `euc_lighting/src/mesh_sdf.rs` (`to_bytes`, `from_bytes`);
+`euc_geometry_format::ClusterMesh` (cluster LODs).
+
+**Change.** `euc_lighting`: new `src/mesh_cards.rs` (the format), exported from `lib.rs`, and
+`LightingError::BadMeshCards`. `euc_lighting_bake`: new `src/cards.rs` (settings, the placement,
+the validator, the step, the baker), exported from `lib.rs`; `tests/surface_cards.rs`. The BVH,
+the tracer and every other step are unchanged, so no other bake's bytes change. No new crate,
+no new dependency, no layer edge, no shader, PSO, material hash, binding or storage buffer
+change (the visbuffer cull's 17 storage buffers are untouched). Docs: the module spec's
+Implementation status, this build spec, `progress.md`.
+
+**API.**
+
+```rust
+// euc_lighting::mesh_cards
+pub const MAX_MESH_CARDS: usize = 6;               // one a signed axis
+pub const MAX_CARD_RESOLUTION_LOG2: u8 = 12;       // 4096 texels a side
+pub enum CardAxis { PosX, NegX, PosY, NegY, PosZ, NegZ }  // the way the card faces, outward
+impl CardAxis { pub const ALL: [CardAxis; 6]; pub fn index(self) -> usize;
+    pub fn from_index(i: u8) -> Option<Self>; pub fn dir(self) -> [f32; 3];
+    pub fn uv_axes(self) -> (usize, usize); }      // (k+1)%3, (k+2)%3 of the axis k
+pub struct MeshCard {
+    pub axis: CardAxis,
+    pub obb_min: [f32; 3], pub obb_max: [f32; 3],   // the box, mesh space (axis-aligned there;
+                                                    // an instance's transform orients it)
+    pub resolution_log2: [u8; 2],                   // texels along uv_axes, as powers of two
+}
+pub struct MeshCards {
+    pub mesh_min: [f32; 3], pub mesh_max: [f32; 3],
+    pub coverage: f32,                              // share of the surface some card sees
+    pub sdf_fallback: bool,                         // coverage under the step's min_coverage
+    pub cards: Vec<MeshCard>,                       // at most six, axes in CardAxis order
+}
+impl MeshCards {
+    pub fn card(&self, axis: CardAxis) -> Option<&MeshCard>;
+    pub fn texels(&self) -> u64;                    // atlas texels at full resolution
+    pub fn to_bytes(&self) -> Vec<u8>;              // "MCRD" v1
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, LightingError>;   // never panics
+}
+
+// euc_lighting_bake
+pub const SURFACE_CARD_STEP: &str = "euc.lighting.surface_cards";
+pub const SURFACE_CARD_STEP_VERSION: u32 = 1;
+pub const MAX_COVERAGE_SAMPLES: u32 = 1 << 20;
+pub struct SurfaceCardSettings { pub texels_per_m: f32, pub min_resolution_log2: u8,
+    pub max_resolution_log2: u8, pub min_card_area: f32, pub min_facing: f32,
+    pub two_sided: bool, pub coverage_samples: u32, pub min_coverage: f32 }
+impl SurfaceCardSettings { pub fn check(&self) -> Result<(), BakeError>;
+    pub fn encode(&self) -> Vec<u8>; pub fn decode(b: &[u8]) -> Result<Self, BakeError> } // "MCDS" v1
+pub fn place_surface_cards(positions: &[[f32; 3]], indices: &[u32],
+    settings: &SurfaceCardSettings) -> Result<MeshCards, BakeError>;
+pub struct SurfaceCardStep;                    // CookStep: inputs "mesh" (MSH2), "cards"
+pub struct SurfaceCardBaker<'a> { pub runner: &'a StepRunner }
+impl SurfaceCardBaker<'_> {
+    pub fn bake(&self, mesh: &[u8], s: &SurfaceCardSettings) -> Result<SurfaceCardCook, BakeError>;
+    pub fn key(&self, mesh: &[u8], s: &SurfaceCardSettings) -> CacheKey;
+}
+pub struct SurfaceCardCook { pub cards: MeshCards, pub bytes: Vec<u8>, pub key: CacheKey,
+    pub cache_hit: bool, pub verified: Option<bool> }
+```
+
+**Steps.**
+1. Assignment. Each triangle with area goes to the signed axis its normal is nearest (the
+   largest of `n·axis`, ties to the lower axis in `CardAxis` order); a `two_sided` mesh's
+   triangle also goes to the opposite axis, since its back is a surface too. An axis whose
+   triangles hold less than `min_card_area` of the surface gets no card, so a sliver of area does
+   not cost an atlas slot.
+2. Cards. A card's box is the tight box of its triangles' corners: the capture is an
+   orthographic view along the axis, toward the box's inner face, over the box's two other
+   sides. Its resolution along each of those sides is `ceil(side × texels_per_m)` rounded up to
+   a power of two and clamped to `[min_resolution_log2, max_resolution_log2]`, worked out by
+   doubling integers (no `log2`).
+3. Coverage. `coverage_samples` points on the surface, area-weighted and stratified: sample `i`
+   sits at `(i + 0.5) / n` of the running sum of triangle areas (its triangle found by a binary
+   search) and at a barycentric point from the tracer's `Rng` (item `i`, the step's fixed seed).
+   A sample is seen by a card when its face looks toward the card (`n·axis > min_facing`, either
+   face for `two_sided`), it lies within the card's box, and a ray from it along the axis leaves
+   the box without hitting any triangle (the bake's BVH). Every triangle occludes, front or back,
+   so coverage is never overstated for an open mesh. `coverage` is the seen share; under
+   `min_coverage` the result sets `sdf_fallback` and the step warns.
+4. Determinism. As LGT-07 and LGT-08: `f32` add, subtract, multiply, divide, square root, min,
+   max, `ceil` and comparisons only; samples through `CookCtx::par_map` in fixed chunks joined in
+   order, the count an integer; `place_surface_cards` is the same placement on the calling
+   thread, bit for bit.
+5. The step. `SurfaceCardStep` decodes `mesh` (a cooked `MSH2`; positions and indices only) and
+   `cards` and returns `MeshCards::to_bytes`. A mesh with no triangles or no area is refused with
+   a reason. `SurfaceCardBaker` runs it on a cook's `StepRunner`.
+
+**Tests.** `tests/surface_cards.rs`: `a_box_gets_six_full_cards` (six cards on the faces' boxes,
+resolutions from their sides, coverage 1), `a_sphere_is_fully_covered` (an icosphere: six cards,
+coverage 1), `stacked_slabs_hide_their_inner_faces` (two slabs one above the other: the faces
+between them are hidden, coverage within the sampling error of the analytic 18/28, flagged for
+the SDF), `a_cup_measures_its_hidden_inside` (a hollow box open at the top: its floor is seen,
+its inner walls are not; coverage against the analytic share), `an_open_box_and_a_two_sided_quad`
+(an open box is fully covered by its five cards; a lone quad gets one card one-sided and two
+two-sided), `slivers_get_no_card`, `the_cooked_cards_are_the_placement_on_any_worker_count`
+(four workers double-cooked, three in another cache, one a hit; equal to
+`place_surface_cards`; every input changes the key; normals and UVs do not change the bytes),
+`the_card_bytes_are_pinned`, `cards_and_settings_round_trip_and_damage_never_panics`,
+`bad_meshes_and_settings_are_refused`, `cards_stay_within_the_size_budget` (the bytes are at
+most a header and six cards, and under 2% of any cooked mesh of 200 triangles or more). Unit
+tests in `euc_lighting`: the format's round trip, damage, and refusals (an axis twice or out of
+order, a box inside out, a resolution over the cap).
+
+**Settings.** None. Placement quality is the step's input (`SurfaceCardSettings`), part of its
+key, as LGT-08's field quality is. Per-project defaults for the mesh cook come with LGT-30; the
+runtime card atlas and its budget (`r.gi.surface_cache_budget`) with LGT-09.
+
+**Done when.** `cargo test -p euc_lighting_bake --test surface_cards`, `cargo test -p
+euc_lighting_bake --lib`, `cargo test -p euc_lighting --lib mesh_cards`, `cargo run -p xtask --
+check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No `sin`, `cos`, `exp`, `log`, `log2` or `powf` in the placement or the validator;
+no map with a default hasher; the step reads nothing but its inputs. `from_bytes` refuses
+truncated, damaged and trailing bytes, an axis out of order or repeated, a box that is not
+finite or inside out, a resolution over the cap and more than six cards, without panicking.
+The validator is not tuned per test: goldens are checked against analytic shares.
+
+**Built (review).** As above: `euc_lighting::mesh_cards` (`MeshCards`, `MeshCard`, `CardAxis`,
+`MCRD` v1, `LightingError::BadMeshCards`) and `euc_lighting_bake`'s `euc.lighting.surface_cards`
+step (`SurfaceCardSettings` as `MCDS` v1, `place_surface_cards`, `SurfaceCardStep`,
+`SurfaceCardBaker`). The checked triangle list LGT-08's step built inline is now
+`trace::triangle_list`, shared by both steps; its refusals and the field's bytes are unchanged
+(the field's pin holds). **No shader, PSO, material hash, binding or storage buffer changes**
+(the visbuffer cull keeps its 17); no new crate, dependency or layer edge. Provisional on:
+LGT-08 (review). Choices made here (the owner delegated design decisions; no Open section is
+marked Decided):
+- **One card a signed axis, from the nearest axis of each triangle's normal.** The spec's "up to
+  6 axis-aligned cards", in the simplest placement that is exact for convex meshes (every point
+  of a convex surface is seen by the card of its normal's nearest axis, tested on a box and a
+  sphere). Concave meshes lose the surfaces that face each other (a cup's inner walls, the faces
+  between stacked slabs); the validator measures that rather than hiding it. Lumen-style card
+  clustering (more cards a mesh, placed by surface clusters) would raise coverage, at a format
+  and atlas cost; it is a later WP if LGT-30's corpus shows too many meshes flagged.
+- **Cards for the mesh, not for each cluster LOD.** A `ClusterMesh` has continuous LODs, and a
+  coarser cut stays within its cluster error of the source surface, so one card set captured from
+  level 0 serves every cut. Discrete LOD meshes, if a game cooks any, are each an `MSH2` and get
+  their own cards through LGT-30.
+- **The box is in mesh space; "obb" is the instance's transform of it.** The cooked box is
+  axis-aligned in the mesh's space (the spec's `obb` once an instance places it), so the format
+  needs no rotation and a card's capture direction is its axis.
+- **A resolution a side.** `resolution_log2` is two powers of two (along `uv_axes`), not one, so
+  a long, thin card (a plank, a kerb) does not take a square slot. 16 texels a metre in 4..128 by
+  default; the atlas and its texel budget (`r.gi.surface_cache_budget`) come with LGT-09.
+- **Coverage by samples and rays, conservative.** 4,096 stratified, area-weighted samples; a
+  sample is seen when its face looks toward a card (cosine over 0.25), it lies in the card's box
+  and a ray along the card's axis leaves the box unhit. Every triangle occludes, front or back,
+  so an open mesh's coverage is never overstated. Goldens are analytic: two stacked slabs at
+  1 − 2/5.6 and a cup at 1 − 2.88/8.88, each within 1%.
+- **Flag, warn, do not refuse.** The spec's risk says the validator "rejects" meshes under 80%;
+  here a mesh under `min_coverage` still cooks, with `sdf_fallback` set and a cook warning, so
+  the runtime lights its hits from the distance field. Refusing would fail the asset cook on odd
+  generated topology, which is exactly the content the fallback is for.
+- **Slivers get no card.** An axis holding under 0.5% of the surface gets none (its area counts
+  as unseen), so a stray face does not cost an atlas slot.
+- **Determinism as LGT-07 and LGT-08:** correctly rounded `f32` arithmetic, `ceil` and integer
+  doubling for resolutions (no `log2`), samples in chunks of 256 through `CookCtx::par_map`
+  counted as integers. `the_card_bytes_are_pinned` passed in debug and release builds here.
+- **No settings.** Placement quality is the step's input and part of its key; per-project
+  defaults come with LGT-30.
+
+Measured here: a card set is a 36-byte header and 27 bytes a card, at most 198 bytes; 0.73% of
+a cooked 1,280-triangle sphere, but more than 2% of one under about 450 triangles (2.9% of a
+320-triangle sphere). At the
+defaults a 2 m sphere's six cards are 6,144 texels.
+
+Still open:
+- Running the step for every static mesh, with per-asset settings and per-project defaults
+  (LGT-30), and the card atlas, its capture and the hit lighting that reads it (LGT-09).
+- Coverage of real content: how many meshes the one-card-an-axis placement flags. If too many,
+  a placement with more cards a mesh (a new step version and `MCRD` version).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: run `the_card_bytes_are_pinned` on another platform (Windows or macOS, another
+  CPU) to confirm the cards' bytes are the same there.
+- Person check: the spec's Risks entry says the validator rejects meshes under 80%; this WP flags
+  them for the SDF fallback instead and cooks them (see above). Whether that reading stands is a
+  person's call.
+- Person check: carried from LGT-08, run its `the_field_bytes_are_pinned` on another platform.
 
 **Spec.** Task slicing step 8; "Global illumination" item 3; "Data formats and schemas"; Risks
 (card coverage on odd topology). LGT-08's Built paragraph.

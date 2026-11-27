@@ -1274,6 +1274,34 @@ and 3 workers; a scope test with a counting allocator in `euc_kernel`; Miri on t
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
 
+### KERN-32 The job pool has no workers in a browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | PLAT-24 | todo |
+
+**Goal.** A browser build has one thread, so `JobSystem` starts no workers there whatever
+`kernel.workers` says (today a game that sets it panics in `thread::spawn`), and jobs run inline in
+the order deterministic mode uses. The overlay and `kernel_*` tools report 0 workers.
+
+**Tests.** `JobSystem::with_mode(4, ..)` on wasm32 reports 0 workers (a `wasm-bindgen-test`, or a
+cfg-gated unit test of the clamp function on native).
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
+
+### KERN-33 Threads in a browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | L | KERN-32, VER-33 | blocked: decision (nightly toolchain and cross-origin isolation for wasm threads) |
+
+**Scope.** Job workers as Web Workers sharing the module's memory (`SharedArrayBuffer`), so 3D
+games get more than one core. Rust builds wasm32 with atomics only on nightly with `-Zbuild-std`,
+and the page needs `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers, which
+some hosts cannot set. Decide after the single-threaded 3D slice is measured in Chrome (VER-33).
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs); [web-play.md](../../web-play.md) ("Threads").
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists
