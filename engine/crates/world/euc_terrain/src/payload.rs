@@ -5,13 +5,23 @@
 //! decodes and holds a payload when it is loaded, makes it live when the cell activates (the
 //! tile goes into the world's [`Terrain`]), and takes it out again when the cell goes.
 //! Terrain itself never reads a file or waits for one (module rule 3).
+//!
+//! A cell's tile, far tile and foliage list are staged in the cell's arena (TERR-29): the
+//! kinds decode as before, then move the arrays into the arena through the `CellStaging` they
+//! are handed, and `Terrain` and `FoliageInstances` read that one copy for the cell's life. It
+//! is charged to the arena's tag (`MemTag::World`), shows in the cell's `CellMemory` row and
+//! goes with the arena when the cell unloads. A store the arena refuses fails the cell. A data
+//! layer switched on after its cell is active has no arena, so its payloads stay on the heap.
 
 use std::collections::BTreeMap;
 
 use euc_ecs::World;
-use euc_world::{Activation, CellId, CellPayloadKind, DataLayerId, GridDesc, WorldError};
+use euc_world::{
+    Activation, CellId, CellPayloadKind, CellStaging, DataLayerId, GridDesc, StagedSlice,
+    WorldError,
+};
 
-use crate::foliage::{FoliageCellData, FoliageInstances};
+use crate::foliage::{FoliageCellData, FoliageInstance, FoliageInstances};
 use crate::foliage_removal::{apply_foliage_removals, register_foliage_removals};
 use crate::{HeightfieldTile, Terrain};
 
@@ -95,8 +105,19 @@ impl CellPayloadKind for TerrainTileKind {
     fn on_loaded(
         &mut self,
         cell: CellId,
+        layer: Option<DataLayerId>,
+        bytes: &[u8],
+        world: &mut World,
+    ) -> Result<(), WorldError> {
+        self.on_loaded_staged(cell, layer, bytes, &CellStaging::heap(cell), world)
+    }
+
+    fn on_loaded_staged(
+        &mut self,
+        cell: CellId,
         _layer: Option<DataLayerId>,
         bytes: &[u8],
+        staging: &CellStaging<'_>,
         _world: &mut World,
     ) -> Result<(), WorldError> {
         let kind = self.name();
@@ -112,6 +133,8 @@ impl CellPayloadKind for TerrainTileKind {
                 "the cell's level does not fit the kind",
             ));
         }
+        // TERR-29: the arrays go into the cell's arena; `Terrain` reads them there.
+        let tile = tile.staged(staging)?;
         // A cell with the payload in more than one data layer keeps the last one loaded.
         self.staged.insert(cell, tile);
         Ok(())
@@ -151,7 +174,7 @@ impl CellPayloadKind for TerrainTileKind {
 /// removals applied (TERR-10). Servers load it: trees and rocks collide.
 #[derive(Debug, Default)]
 pub struct FoliageKind {
-    staged: BTreeMap<CellId, FoliageCellData>,
+    staged: BTreeMap<CellId, StagedSlice<FoliageInstance>>,
 }
 
 impl FoliageKind {
@@ -177,8 +200,19 @@ impl CellPayloadKind for FoliageKind {
     fn on_loaded(
         &mut self,
         cell: CellId,
+        layer: Option<DataLayerId>,
+        bytes: &[u8],
+        world: &mut World,
+    ) -> Result<(), WorldError> {
+        self.on_loaded_staged(cell, layer, bytes, &CellStaging::heap(cell), world)
+    }
+
+    fn on_loaded_staged(
+        &mut self,
+        cell: CellId,
         _layer: Option<DataLayerId>,
         bytes: &[u8],
+        staging: &CellStaging<'_>,
         world: &mut World,
     ) -> Result<(), WorldError> {
         // Before the cell's entities exist, so its delta can spawn its removals entity.
@@ -192,19 +226,21 @@ impl CellPayloadKind for FoliageKind {
                 "the instances are for another cell",
             ));
         }
-        self.staged.insert(cell, data);
+        // TERR-29: the list goes into the cell's arena; `FoliageInstances` reads it there.
+        let instances = staging.stage(data.instances)?;
+        self.staged.insert(cell, instances);
         Ok(())
     }
 
     fn on_activate(&mut self, cell: CellId, world: &mut World) {
-        let Some(data) = self.staged.remove(&cell) else {
+        let Some(staged) = self.staged.remove(&cell) else {
             return;
         };
         if world.resource::<FoliageInstances>().is_none() {
             world.insert_resource(FoliageInstances::default());
         }
         if let Some(instances) = world.resource_mut::<FoliageInstances>() {
-            instances.insert(data);
+            instances.insert_staged(cell, staged);
         }
         // The cell's delta spawned its removals entity before this, if it has one.
         apply_foliage_removals(world, cell);

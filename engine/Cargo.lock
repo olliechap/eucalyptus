@@ -2142,6 +2142,7 @@ dependencies = [
  "euc_diagnostics",
  "euc_ecs",
  "euc_math",
+ "euc_memory",
  "euc_nav",
  "euc_nav_build",
  "euc_terrain",
