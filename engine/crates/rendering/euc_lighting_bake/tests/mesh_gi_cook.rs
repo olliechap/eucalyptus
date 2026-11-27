@@ -526,6 +526,26 @@ fn every_static_mesh_of_a_cook_carries_a_field_and_cards() {
         }
     }
     assert_eq!(meshes, 3);
+    // A playtest cook packages them with everything else.
+    let out = project.0.join("cooked");
+    let packaged = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    let package = packaged.package.clone().expect("a package");
+    assert!(package.exists());
+    assert_eq!(
+        packaged
+            .artifacts()
+            .filter(|a| a.type_id == MESH_SDF_TYPE || a.type_id == MESH_CARDS_TYPE)
+            .count(),
+        6
+    );
 }
 
 #[test]

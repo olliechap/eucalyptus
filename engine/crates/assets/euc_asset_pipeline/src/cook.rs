@@ -1885,13 +1885,13 @@ fn process_scene(
     for (i, mesh) in scene.meshes.iter().enumerate() {
         // Submeshes keep material indices into the scene's material list.
         let (cooked, _) = optimize_mesh(mesh)?;
-        let mesh_bytes = encode_cooked_mesh(&cooked)?;
+        let mesh_output = outputs.len();
         outputs.push(Output {
             id: mesh_ids[i].1,
             type_id: types::MESH,
             name: mesh.name.clone(),
             sub_path: Some(mesh_ids[i].0.clone()),
-            bytes: mesh_bytes.clone(),
+            bytes: encode_cooked_mesh(&cooked)?,
         });
         // The mesh's collider, beside it at `collider/<name>` (APIPE-15).
         if let Some(bytes) = cook_collider(mesh, &collider, &ctx.colliders)? {
@@ -1905,15 +1905,16 @@ fn process_scene(
         }
         // What the mesh processors make from it, beside it at `<kind>/<name>` (LGT-30).
         if !ctx.mesh_processors.is_empty() {
-            outputs.extend(process_mesh(
+            let made = process_mesh(
                 ctx,
                 source,
                 importer,
                 scene,
                 i,
-                &mesh_bytes,
+                &outputs[mesh_output].bytes,
                 warnings,
-            )?);
+            )?;
+            outputs.extend(made);
         }
     }
     for (i, skin) in scene.skins.iter().enumerate() {
