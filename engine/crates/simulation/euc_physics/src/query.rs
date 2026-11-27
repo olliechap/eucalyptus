@@ -1148,15 +1148,34 @@ impl SceneQuery {
         filter: &QueryFilter,
         out: &mut [Option<RayHit>],
     ) {
+        self.batch_raycast_by(jobs, rays, |_| *filter, out);
+    }
+
+    /// [`Self::batch_raycast`] with a filter for each ray: ray `i` is cast with `filter(i)`, so
+    /// one batch can hold rays that each pass through their own caster's body (BEH-23). On a
+    /// pool reserved for `rays.len().div_ceil(physics.batch_ray_bucket)` parts the batch
+    /// allocates nothing (KERN-31).
+    pub fn batch_raycast_by(
+        &self,
+        jobs: &JobSystem,
+        rays: &[Ray],
+        filter: impl Fn(usize) -> QueryFilter + Sync,
+        out: &mut [Option<RayHit>],
+    ) {
         let n = rays.len().min(out.len());
         out[n..].fill(None);
         // Each job writes its own part of `out` in place, so the batch allocates nothing for its
-        // data; only the jobs themselves (BEH-23).
-        jobs.parallel_chunks_mut(&mut out[..n], self.batch_bucket.max(1), |offset, part| {
+        // data, and on a reserved pool nothing for its jobs either (KERN-31).
+        jobs.parallel_chunks_mut(&mut out[..n], self.batch_bucket(), |offset, part| {
             for (k, slot) in part.iter_mut().enumerate() {
-                *slot = self.raycast(&rays[offset + k], filter);
+                *slot = self.raycast(&rays[offset + k], &filter(offset + k));
             }
         });
+    }
+
+    /// Rays per job in [`Self::batch_raycast`]: `physics.batch_ray_bucket`, at least 1.
+    pub fn batch_bucket(&self) -> usize {
+        self.batch_bucket.max(1)
     }
 
     /// Sweeps every projectile along its whole move this tick and reports its first hit, or
