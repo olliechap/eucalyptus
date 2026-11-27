@@ -1121,17 +1121,27 @@ impl SceneQuery {
                 }
             }
         };
+        // The largest coordinate of the ray's origin in the physics frame, for the prune's
+        // margin below.
+        let reach = r.origin.abs().max_element();
         for tree in self.trees() {
             match tree.plain_bvh() {
                 // A plain tree is walked directly, and a node whose box the ray enters beyond
                 // the best hit so far is skipped (BEH-23): nothing in it can be nearer. The bound
                 // carries a margin, so a collider whose hit ties the best (where the lower handle
-                // wins) is never skipped for a box distance rounded the other way. The result is
-                // the nearest hit, ties to the lower handle, as the full walk gives.
+                // wins) is never skipped for a box distance rounded the other way. A box's entry
+                // distance is `(face - origin) / dir` on the axis the ray enters through, whose
+                // `|dir|` is at least 1/sqrt(3), so its rounding error is a few ulp of the
+                // coordinates it is computed from (at most `reach + best` across), about
+                // 4e-7 of them; the hit's own distance is computed in the shape's frame. The
+                // margin is 4e-6 of `reach + best + 1 m`, ten times that (4 mm at 1 km, 4 um at
+                // the origin), so a tie is never pruned anywhere in the world's extent. The
+                // result is the nearest hit, ties to the lower handle, as the full walk gives
+                // (`the_pruned_ray_walk_is_the_full_walk`).
                 Some(Some(bvh)) => bvh.traverse(|node| {
-                    let bound = best
-                        .as_ref()
-                        .map_or(max, |b| (b.distance * (1.0 + 1e-5) + 1e-5).min(max));
+                    let bound = best.as_ref().map_or(max, |b| {
+                        (b.distance + (reach + b.distance + 1.0) * 4e-6).min(max)
+                    });
                     if node.cast_ray(&r, bound) > bound {
                         return TraversalAction::Prune;
                     }

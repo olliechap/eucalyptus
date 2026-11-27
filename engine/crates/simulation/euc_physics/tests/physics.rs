@@ -3026,51 +3026,143 @@ fn the_pushes_a_move_reports_are_its_depenetrations_own_bit_for_bit() {
     );
 }
 
-/// The ray walk skips boxes beyond the best hit so far (BEH-23): its answer is still the first
-/// of every hit along the ray, nearest first with ties to the lower collider, as
-/// `raycast_all` gives from the full walk. The scene has a dense field of static and dynamic
-/// boxes, pairs of identical boxes in one place (exact ties) and boxes inside others.
+/// The pruned walk `raycast` takes (BEH-23) gives the hit the full walk gives: the first of
+/// every hit along the ray, nearest first with ties to the lower collider, as `raycast_all`
+/// returns them. Scenes sit from the physics origin out to 3.9 km, near the region's 4,096 m
+/// limit (a body farther out is refused), where a box's entry distance rounds by thousands of
+/// times what it does near the origin. Each has a grid of boxes sharing faces,
+/// rotated boxes, spheres and capsules, every fifth shape coincident with a copy in the other
+/// (static or dynamic) tree and a third static one, so hits tie exactly; and rays along the
+/// shared faces, at the grid's edges and corners, short ones starting inside shapes (distance 0)
+/// and random ones. `EUC_RAY_SOAK=<n>` casts n times the rays.
 #[test]
-fn raycast_is_the_first_of_every_hit() {
-    let mut world = PhysicsWorld::new(desc()).unwrap();
-    floor(&mut world, None);
-    let mut rng = euc_math::Rng::stream(0xbe23, euc_math::StreamId(1));
+fn the_pruned_ray_walk_is_the_full_walk() {
+    let soak: usize = std::env::var("EUC_RAY_SOAK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let mut rng = euc_math::Rng::stream(0xbe23, euc_math::StreamId(2));
     let mut range = move |a: f32, b: f32| a + (b - a) * rng.f32();
-    for i in 0..120 {
-        let kind = if i % 3 == 0 {
-            BodyKind::Dynamic
-        } else {
-            BodyKind::Static
+    let (mut rays, mut hits, mut ties, mut at_zero) = (0, 0, 0, 0);
+    for offset in [0.0, 37.0, 300.0, 990.0, 2_500.0, 4_000.0_f64] {
+        let mut world = PhysicsWorld::new(desc()).unwrap();
+        let at = |x: f32, y: f32, z: f32| {
+            wp(
+                0.8 * offset + f64::from(x),
+                0.1 * offset + f64::from(y),
+                -0.55 * offset + f64::from(z),
+            )
         };
-        let at = wp(
-            f64::from(range(-12.0, 12.0)),
-            f64::from(range(0.5, 4.0)),
-            f64::from(range(-12.0, 12.0)),
-        );
-        let half = Vec3::new(range(0.2, 1.5), range(0.2, 1.5), range(0.2, 1.5));
-        add_box(&mut world, kind, at, half, None);
-        if i % 10 == 0 {
-            // An identical box in the same place: every hit on one ties the other.
-            add_box(&mut world, BodyKind::Static, at, half, None);
-            // And a box inside it.
-            add_box(&mut world, BodyKind::Static, at, half * 0.5, None);
+        // A 4 x 2 x 2 grid of unit boxes sharing faces, from (0, 0, 0) to (4, 2, 2).
+        for i in 0..16 {
+            let (x, y, z) = ((i % 4) as f32, ((i / 4) % 2) as f32, (i / 8) as f32);
+            add_box(
+                &mut world,
+                BodyKind::Static,
+                at(x + 0.5, y + 0.5, z + 0.5),
+                Vec3::new(0.5, 0.5, 0.5),
+                None,
+            );
+            if i % 2 == 0 {
+                // Its copy in the dynamic tree: a hit on its face, where the box's entry
+                // distance is the hit's, ties the original's exactly.
+                add_box(
+                    &mut world,
+                    BodyKind::Dynamic,
+                    at(x + 0.5, y + 0.5, z + 0.5),
+                    Vec3::new(0.5, 0.5, 0.5),
+                    None,
+                );
+            }
+        }
+        for i in 0..60 {
+            let shape = match i % 3 {
+                0 => ShapeRef::sphere(range(0.2, 1.2)),
+                1 => ShapeRef::capsule(range(0.2, 1.0), range(0.1, 0.6)),
+                _ => ShapeRef::cuboid(Vec3::new(range(0.1, 1.2), range(0.1, 1.2), range(0.1, 1.2))),
+            };
+            let axis = Vec3::new(range(-1.0, 1.0), range(-1.0, 1.0), range(-1.0, 1.0));
+            let rotation = if i % 2 == 0 && axis.length() > 0.1 {
+                Quat::from_axis_angle(axis.normalize_or_zero(), range(0.0, 3.0))
+            } else {
+                Quat::IDENTITY
+            };
+            let pos = at(range(-8.0, 12.0), range(-4.0, 6.0), range(-8.0, 10.0));
+            let kind = if i % 4 == 0 {
+                BodyKind::Dynamic
+            } else {
+                BodyKind::Static
+            };
+            let copies: &[BodyKind] = if i % 5 == 0 {
+                let other = if kind == BodyKind::Static {
+                    BodyKind::Dynamic
+                } else {
+                    BodyKind::Static
+                };
+                &[kind, other, BodyKind::Static]
+            } else {
+                &[kind]
+            };
+            for &k in copies {
+                let body = world
+                    .create_body(&BodyDesc {
+                        rotation,
+                        gravity_scale: 0.0,
+                        ..BodyDesc::new(k, pos)
+                    })
+                    .unwrap();
+                world
+                    .attach_collider(body, &ColliderDesc::new(shape.clone()))
+                    .unwrap();
+            }
+        }
+        let q = world.query();
+        let mut all = Vec::new();
+        for n in 0..20_000 * soak {
+            let ray = match n % 4 {
+                // Along a shared face plane of the grid.
+                0 => {
+                    let y = [0.0, 1.0, 2.0][n % 3];
+                    let from = at(range(-3.0, 7.0), y, range(-3.0, 5.0));
+                    let dir = Vec3::new(range(-1.0, 1.0), 0.0, range(-1.0, 1.0));
+                    Ray::new(from, dir, range(1.0, 20.0))
+                }
+                // At one of the grid's edges or corners.
+                1 => {
+                    let target =
+                        Vec3::new((n % 5) as f32, ((n / 5) % 3) as f32, ((n / 15) % 3) as f32);
+                    let from = Vec3::new(range(-6.0, 10.0), range(-4.0, 6.0), range(-6.0, 8.0));
+                    Ray::new(at(from.x, from.y, from.z), target - from, 30.0)
+                }
+                // Short, often starting inside a shape.
+                2 => {
+                    let from = at(range(-8.0, 12.0), range(-4.0, 6.0), range(-8.0, 10.0));
+                    let dir = Vec3::new(range(-1.0, 1.0), range(-1.0, 1.0), range(-1.0, 1.0));
+                    Ray::new(from, dir, range(0.0, 1.0))
+                }
+                _ => {
+                    let from = at(range(-12.0, 16.0), range(-6.0, 8.0), range(-12.0, 14.0));
+                    let dir = Vec3::new(range(-1.0, 1.0), range(-1.0, 1.0), range(-1.0, 1.0));
+                    Ray::new(from, dir, range(1.0, 40.0))
+                }
+            };
+            q.raycast_all(&ray, &QueryFilter::default(), &mut all);
+            let best = q.raycast(&ray, &QueryFilter::default());
+            assert_eq!(best, all.first().copied(), "{offset} m out: {ray:?}");
+            rays += 1;
+            if let Some(b) = best {
+                hits += 1;
+                at_zero += usize::from(b.distance == 0.0);
+                ties += usize::from(all.get(1).is_some_and(|h| h.distance == b.distance));
+            }
         }
     }
-    let q = world.query();
-    let mut all = Vec::new();
-    let mut hits = 0;
-    for _ in 0..2_000 {
-        let from = wp(
-            f64::from(range(-16.0, 16.0)),
-            f64::from(range(0.2, 6.0)),
-            f64::from(range(-16.0, 16.0)),
-        );
-        let dir = Vec3::new(range(-1.0, 1.0), range(-0.5, 0.5), range(-1.0, 1.0));
-        let ray = Ray::new(from, dir, range(1.0, 40.0));
-        q.raycast_all(&ray, &QueryFilter::default(), &mut all);
-        let best = q.raycast(&ray, &QueryFilter::default());
-        assert_eq!(best, all.first().copied(), "{ray:?}");
-        hits += usize::from(best.is_some());
-    }
-    assert!(hits > 1_000, "{hits} of 2,000 rays hit something");
+    // The cases the test is for happen often enough to mean something.
+    println!("{rays} rays, {hits} hits, {ties} exact ties, {at_zero} at distance 0");
+    assert!(hits * 3 > rays, "{hits} of {rays} rays hit something");
+    assert!(ties * 10 > hits, "{ties} of {hits} hits tie exactly");
+    assert!(
+        at_zero * 20 > hits,
+        "{at_zero} of {hits} hits are at distance 0"
+    );
 }

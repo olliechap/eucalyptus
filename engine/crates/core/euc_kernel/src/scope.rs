@@ -353,6 +353,12 @@ impl JobSystem {
     /// and a later batch that queues deeper, or nests wider, than any before it allocates for
     /// the growth. Calling this again only grows; the lane never shrinks.
     pub fn reserve(&self, queue_depth: usize, scope_states: usize) {
+        self.shared
+            .reserved_depth
+            .fetch_max(queue_depth, Ordering::Relaxed);
+        self.shared
+            .reserved_states
+            .fetch_max(scope_states, Ordering::Relaxed);
         while self.shared.started.load(Ordering::Acquire) < self.workers.len() {
             std::thread::yield_now();
         }
@@ -366,6 +372,16 @@ impl JobSystem {
         while kept.len() < want {
             kept.push(Arc::default());
         }
+    }
+
+    /// The largest `queue_depth` and `scope_states` [`JobSystem::reserve`] has been asked for on
+    /// this pool, `(0, 0)` if it never has: what a caller that keeps a pool reserved can check
+    /// it did (BEH-23).
+    pub fn reserved(&self) -> (usize, usize) {
+        (
+            self.shared.reserved_depth.load(Ordering::Relaxed),
+            self.shared.reserved_states.load(Ordering::Relaxed),
+        )
     }
 
     /// Runs `f` with a [`Scope`] whose jobs may borrow local data, then waits for every job it
@@ -728,6 +744,17 @@ mod tests {
         };
         lowered.send(()).unwrap();
         resume.recv().unwrap();
+    }
+
+    #[test]
+    fn reserved_reports_the_largest_reservation() {
+        let jobs = JobSystem::new(1);
+        assert_eq!(jobs.reserved(), (0, 0));
+        jobs.reserve(5, 2);
+        jobs.reserve(3, 1);
+        assert_eq!(jobs.reserved(), (5, 2));
+        jobs.reserve(4, 3);
+        assert_eq!(jobs.reserved(), (5, 3));
     }
 
     #[test]
