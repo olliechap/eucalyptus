@@ -28,6 +28,12 @@ pub const INLINE_TAGS: usize = 256;
 )]
 pub struct TagId(pub u16);
 
+impl TagId {
+    /// No tag: never registered (a registry holds at most [`MAX_TAGS`] tags, ids below it), so
+    /// no name, parent or resistance matches it. Untyped effect damage carries it.
+    pub const NONE: TagId = TagId(u16::MAX);
+}
+
 /// The `tags.ron` asset: tag names and redirects from old names.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TagTable {
