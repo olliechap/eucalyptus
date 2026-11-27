@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use euc_ecs::{Component, World};
 use euc_math::{DAabb, DVec3, Vec3, WorldPos};
+use euc_memory::PressureLevel;
 
 use crate::{CellId, CellStreamer, DataLayerId, GridDesc, SourcePriority};
 
@@ -302,6 +303,12 @@ pub struct PlanStats {
     pub released: u32,
     /// Cells wanted after this tick.
     pub wanted: u32,
+    /// Wanted cells released this tick only because of memory pressure: at Hard and above
+    /// they were kept by the keep margin alone (WPART-30).
+    pub shed: u32,
+    /// Cells a look-ahead sample would have asked for this tick, held back because prefetch
+    /// halts at Hard and above (WPART-30).
+    pub prefetch_held: u32,
 }
 
 /// How good a reason there is to load a cell: lower sorts first.
@@ -358,6 +365,10 @@ pub struct StreamingPlanner {
     /// editor's or a tool's forced load.
     pins: BTreeMap<RegionPin, DAabb>,
     next_pin: u32,
+    /// The memory pressure the next plans answer (WPART-30).
+    pressure: PressureLevel,
+    /// Scratch: cells a look-ahead sample reached and pressure held back this tick.
+    held: BTreeSet<CellId>,
 }
 
 impl StreamingPlanner {
@@ -372,6 +383,8 @@ impl StreamingPlanner {
             target: BTreeSet::new(),
             pins: BTreeMap::new(),
             next_pin: 0,
+            pressure: PressureLevel::Ok,
+            held: BTreeSet::new(),
         }
     }
 
@@ -401,6 +414,21 @@ impl StreamingPlanner {
         &self.config
     }
 
+    /// The memory pressure the next plans answer (WPART-30). Below Hard nothing changes. At
+    /// Hard and above a wanted cell is kept only while it is within a load radius of where a
+    /// source is now, a pinned region's or an always-loaded level's (the keep margin is 0),
+    /// and a look-ahead sample asks for no cell that is not wanted already: prefetch halts,
+    /// and what was asked for before stays, since a source is on its way to it. A cell a
+    /// source is in range of, or that is pinned, is wanted at every level.
+    pub fn set_pressure(&mut self, level: PressureLevel) {
+        self.pressure = level;
+    }
+
+    /// The level [`Self::set_pressure`] last set; `Ok` until then.
+    pub fn pressure(&self) -> PressureLevel {
+        self.pressure
+    }
+
     /// The tick the planner said `cell` is needed by; `None` for a cell it does not want or
     /// wants without a time (kept by the margin, or always loaded).
     pub fn due_tick(&self, cell: CellId) -> Option<u64> {
@@ -423,6 +451,8 @@ impl StreamingPlanner {
         let mut stats = PlanStats::default();
         let grid = *streamer.manifest().grid();
         self.near.clear();
+        self.held.clear();
+        let shed = self.pressure >= PressureLevel::Hard;
 
         // Always-loaded levels: every cell of the level, found once. They stand in for
         // everything below them, so they rank ahead of all but the cells under a source.
@@ -530,19 +560,36 @@ impl StreamingPlanner {
                 }
             }
         }
-        stats.desired = self.near.values().filter(|(_, load)| *load).count() as u32;
+        // A look-ahead want held back by pressure is still a cell in a load radius.
+        let held = &self.held;
+        let near = &self.near;
+        stats.prefetch_held = held
+            .iter()
+            .filter(|cell| near.get(cell).is_some_and(|(_, load)| !*load))
+            .count() as u32;
+        stats.desired =
+            self.near.values().filter(|(_, load)| *load).count() as u32 + stats.prefetch_held;
 
         // This tick's target: the cells under a source, then the best of the rest up to the
         // resident budget. A cell is in the running if it is within a load radius, or is
-        // already wanted and within the keep radius.
+        // already wanted and within the keep radius; under pressure the keep margin is
+        // given up (WPART-30).
         self.queue.clear();
         let wanted = &self.wanted;
+        let mut shed_cells = 0u32;
         self.queue.extend(
             self.near
                 .iter()
-                .filter(|(cell, (_, load))| *load || wanted.contains_key(cell))
+                .filter(|(cell, (_, load))| {
+                    if *load || !wanted.contains_key(cell) {
+                        return *load;
+                    }
+                    shed_cells += u32::from(shed);
+                    !shed
+                })
                 .map(|(cell, (score, _))| (*score, *cell)),
         );
+        stats.shed = shed_cells;
         self.queue.sort_unstable();
         self.target.clear();
         let cap = self.config.max_resident_cells as usize;
@@ -633,7 +680,16 @@ impl StreamingPlanner {
             if distance > visit.keep_r {
                 continue;
             }
-            let load = distance <= visit.load_r;
+            let mut load = distance <= visit.load_r;
+            // WPART-30: under pressure a look-ahead sample asks for nothing new.
+            if load
+                && !visit.now
+                && self.pressure >= PressureLevel::Hard
+                && !self.wanted.contains_key(&cell)
+            {
+                self.held.insert(cell);
+                load = false;
+            }
             let score = Score {
                 not_under_source: u8::from(!(visit.now && distance <= 0.0)),
                 // A cell only within the keep margin is not needed at any time.

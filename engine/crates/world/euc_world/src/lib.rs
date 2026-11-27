@@ -67,7 +67,7 @@ mod types;
 
 pub use activate::{
     Activation, ActivationCounters, CellLayerActivated, CellLayerDeactivated, CellPayloadKind,
-    WorldActivator,
+    CellStaging, WorldActivator,
 };
 // Persistence hooks (WPART-13).
 pub use activate::{
@@ -104,7 +104,7 @@ pub use manifest::{
     MANIFEST_VERSION, MAX_LAYERS,
 };
 pub use origin::{update_origin, LocalOrigin, OriginConfig, OriginPolicy, OriginStats};
-pub use partition::{WorldPartition, TIMELINE_CAPACITY};
+pub use partition::{PressureInput, WorldPartition, TIMELINE_CAPACITY};
 pub use planner::{
     gather_sources, lookahead_samples, LookaheadSample, MotionModel, PlanStats, PlannerConfig,
     PlannerSource, RegionPin, StreamingPlanner, StreamingSource, MAX_LOOKAHEAD_SAMPLES,
