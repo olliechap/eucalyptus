@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 use euc_ecs::World;
 use euc_math::{DAabb, WorldPos};
+use euc_memory::{MemorySystem, PressureLevel, PressureScope};
 
 use crate::hlod_runtime::has_content;
 use crate::stats::{state_index, CELL_STATES};
@@ -47,6 +48,25 @@ pub struct WorldPartition<B = Vec<u8>> {
     /// The newest state changes, oldest first, at most [`TIMELINE_CAPACITY`].
     timeline: VecDeque<CellTransition>,
     last_shift: Option<OriginShift>,
+    /// Where the memory pressure each `update` answers comes from (WPART-30).
+    pressure: PressureInput,
+}
+
+/// Where a [`WorldPartition`] takes the memory pressure it answers from (WPART-30). The level
+/// is read once, at the start of each `update`, so one tick sees one level; the planner gives up
+/// its keep margin and halts prefetch at Hard ([`StreamingPlanner::set_pressure`]), and at
+/// Critical a cell held only for its proxy goes at once.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PressureInput {
+    /// The process's memory: the worse of the global scope and the cell arenas' tag
+    /// (`MemTag::World` by default), as `MemorySystem::scope_pressure` reads them. The same
+    /// reservations give the same level, so streaming stays deterministic as far as the
+    /// process's memory is; a host that needs more (a replay, a lockstep simulation) uses
+    /// `Fixed`.
+    #[default]
+    Memory,
+    /// A level the host gives: memory is not read.
+    Fixed(PressureLevel),
 }
 
 /// How many state changes [`WorldPartition::timeline`] keeps.
@@ -90,6 +110,30 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
             missing_scratch: BTreeSet::new(),
             timeline: VecDeque::new(),
             last_shift: None,
+            pressure: PressureInput::Memory,
+        }
+    }
+
+    /// Where the memory pressure each `update` answers comes from: the process's memory by
+    /// default.
+    pub fn set_pressure_input(&mut self, input: PressureInput) {
+        self.pressure = input;
+    }
+
+    pub fn pressure_input(&self) -> PressureInput {
+        self.pressure
+    }
+
+    /// The level `update` reads at its start.
+    fn read_pressure(&self) -> PressureLevel {
+        match self.pressure {
+            PressureInput::Fixed(level) => level,
+            PressureInput::Memory => {
+                let tag = self.activation.cell_arenas().config().tag;
+                MemorySystem::scope_pressure(PressureScope::Global)
+                    .level
+                    .max(MemorySystem::scope_pressure(PressureScope::Tag(tag)).level)
+            }
         }
     }
 
@@ -233,6 +277,9 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         io: &mut dyn CellIo,
     ) -> PlanStats {
         self.push_layer_states();
+        // WPART-30: one level for the whole tick, read before anything changes memory.
+        let pressure = self.read_pressure();
+        self.planner.set_pressure(pressure);
         // The origin first, at the tick boundary: everything this tick is in one frame.
         let shift = self.origin.update(tick, sources);
         let origin = LocalOrigin(self.origin.local_origin());
@@ -245,13 +292,28 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         }
         self.last_shift = shift;
         let stats = self.planner.plan(tick, sources, &mut self.streamer);
+        self.stats.pressure = pressure;
+        self.stats.cells_shed_on_pressure += u64::from(stats.shed);
+        self.stats.prefetch_held_on_pressure += u64::from(stats.prefetch_held);
         // After the plan, so a cell released this tick starts its proxy fading in and is
         // held at once; before the state machine, which asks whether it may let the cell go.
         self.hlod.update(tick, sources, &self.streamer, io);
         let hlod = &self.hlod;
-        let hold = |cell: CellId| hlod.holds(cell);
+        // WPART-30: at Critical a released cell is not held for its proxy. The state machine
+        // asks once per active released cell, and the cell then starts to go, so each one
+        // dropped is counted once.
+        let critical = pressure >= PressureLevel::Critical;
+        let dropped = std::cell::Cell::new(0u64);
+        let hold = |cell: CellId| {
+            let held = hlod.holds(cell);
+            if held && critical {
+                dropped.set(dropped.get() + 1);
+            }
+            held && !critical
+        };
         let mut activator = self.activation.with_world(world).holding(&hold);
         self.streamer.update(tick, io, &mut activator);
+        self.stats.holds_dropped_on_pressure += dropped.get();
         self.observe(tick, sources);
         stats
     }
