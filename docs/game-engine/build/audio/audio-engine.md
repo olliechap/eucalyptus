@@ -521,6 +521,38 @@ Person check:
 - `audio_golden_compare` needs `asset.read` rather than the spec's `world.read`.
 - `audio_stop` and `audio_set_param` refuse an ended instance (`not_found`) where the engine ignores it.
 
+### AUD-19 Web Audio starts on the first gesture
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | PLAT-24 | todo |
+
+**Goal.** In a browser the mixer's output starts silently suspended and resumes on the player's
+first key press, click or touch, as Chrome's autoplay policy requires. The starter's first
+browser run logged "The AudioContext was not allowed to start" on every frame it tried; after
+this the console stays clean and sound plays after the first input.
+
+**Change.** `euc_audio` (device on wasm32: build the stream paused, `play()` on the first input
+the client forwards), `euc_client` (forward the first user gesture).
+
+**Tests.** A headless test that the device stays paused until a gesture is reported and plays
+after; VER-31's smoke has no autoplay warning.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (output device).
+
+### AUD-20 Opus in a browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | L | AUD-19 | todo |
+
+**Scope.** libopus needs a C toolchain and libc that `wasm32-unknown-unknown` lacks. Decode the
+cooked Opus packets with the browser's WebCodecs `AudioDecoder` (Chrome has it) ahead of the
+mixer, into the same stream ring the native decoder fills, so a game keeps one sound format; a
+browser without WebCodecs plays the game silently and says so in the console.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (decoding); [web-play.md](../../web-play.md) ("Sound").
+
 ## Module rules for implementers
 
 1. The device thread never allocates, frees or locks; `tests/rt_alloc.rs` guards it.

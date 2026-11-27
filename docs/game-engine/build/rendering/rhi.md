@@ -1862,6 +1862,47 @@ Person check:
 - New dev-dependency edge `euc_rhi` → `euc_memory` (layer 0), for `tests/record_alloc.rs` only.
 - The `eucalyptus` MCP board was not reachable; this paragraph is the record.
 
+### RHI-33 A WebGPU device on the page
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | L | PLAT-24 | todo |
+
+**Scope.** In a browser the RHI asks for WebGPU first and falls back to WebGL2 (2D only) when
+`navigator.gpu` has no adapter. WebGPU's adapter and device arrive asynchronously, so the RHI gains
+an async constructor that `euc_client::run` awaits on the page (`wasm-bindgen-futures`) before it
+makes the game; everything after creation stays synchronous. wgpu gets its `webgpu` feature beside
+`webgl`.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (backends); [web-play.md](../../web-play.md) ("Graphics").
+
+### RHI-34 No blocking waits on WebGPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | RHI-33 | todo |
+
+**Scope.** The RHI pops error scopes with `pollster::block_on` after each creation and waits on
+readbacks; on WebGPU those futures resolve only when the browser's task queue runs, so a blocking
+wait never returns. On the web, report creation errors from the device's uncaptured-error handler
+and finish readbacks (GPU timing, picking, screenshots) on a later frame through `map_async`.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (errors, readback).
+
+### RHI-35 The 3D renderer within WebGPU's features
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | L | RHI-33, RHI-34 | todo |
+
+**Scope.** WebGPU has no immediates (push constants), multi-draw-indirect-count, binding arrays or
+polygon-mode line. The device asks for them only where they exist and `Caps` says so; audit every
+3D feature (geometry, materials, lighting, environment, post, VFX, characters) for a path that
+works without them, and for WebGPU's default limits (storage buffers per stage, bind groups,
+workgroup storage), and fix those that assume them.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (caps), the 3D modules' specs.
+
 ## Module rules for implementers
 
 1. Misuse is a validation error, never a panic.

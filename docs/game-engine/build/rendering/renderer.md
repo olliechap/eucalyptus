@@ -3121,6 +3121,22 @@ Still open:
 - Person check: the change on real GPU hardware, and whether per-model overrides are the wanted
   default.
 
+### REND-39 No GPU readback stall each frame on WebGL2
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | PLAT-24 | todo |
+
+**Goal.** The starter's browser run logs "GPU stall due to ReadPixels" each frame: something in the
+2D frame reads the GPU back synchronously (likely GPU timing or a staging read). Find it, and on
+backends without timestamp queries or async readback skip or defer it so a WebGL2 frame has no
+`readPixels` stall.
+
+**Tests.** A frame on the GL backend records no synchronous readback (counter in the RHI's
+readback path); VER-31's console has no ReadPixels warning.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md), [rhi.md](../../modules/rendering/rhi.md).
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.

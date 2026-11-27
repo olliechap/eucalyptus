@@ -848,6 +848,50 @@ command and step list. Print `ci ok (pipeline <id>)` when the pipeline is not th
 
 **Built (review).** `is_id` in `xtask/src/plan.rs` takes two digits and an optional lowercase letter (`ISO-07c` yes; `ISO-07C`, `ISO-7a`, `ISO-07ab` no). `check-plan` now counts every split package: the split ones, which all pass its checks. ANIM-23 now depends on ANIM-20b. Tests: `plan::tests::a_split_work_package_has_a_status_and_dependencies` (fails with the old `is_id`) and `an_id_defined_twice_is_a_problem` (the duplicate check had no test; this id first collided with the BUILD-28 batch 6a filed).
 
+### BUILD-30 `xtask web`: build a game for the browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | PLAT-24 | todo |
+
+**Goal.** One command turns a game crate into a folder a browser plays: `cargo run -p xtask -- web
+--manifest-path <game>/Cargo.toml --out <dir>` builds the game for `wasm32-unknown-unknown` in
+release, runs `wasm-bindgen --target web` at the exact version `Cargo.lock` pins, and writes
+`index.html` (a full-page `<canvas id="euc-canvas">`, a loading line, the module import),
+`game.js`, `game_bg.wasm` and the game's cooked `content.mpak` when it has one. `--serve` serves
+the folder on `127.0.0.1` with the right MIME types (`application/wasm`) so a person opens it in
+Chrome. P4w's plan: [web-play.md](../../web-play.md).
+
+**Read first.** `docs/game-engine/web-play.md`; `engine/xtask/src/starter.rs` (how xtask builds a
+game in its own repository); `euc_client/src/run.rs` and `web.rs` (what the page must hold).
+
+**Change.** `engine/xtask/src/web.rs` (new), `engine/xtask/src/main.rs` (the subcommand),
+`CONTRIBUTING.md` (installing `wasm-bindgen-cli`).
+
+**Steps.**
+1. Read the `wasm-bindgen` version from the game's `Cargo.lock` (else the engine's) and check
+   `wasm-bindgen --version` matches it; on a mismatch or a missing binary, fail with the exact
+   `cargo install wasm-bindgen-cli --version <v> --locked` line. xtask never installs it itself.
+2. Build with `cargo build --release --target wasm32-unknown-unknown` for the game's `[[bin]]`
+   (or `--bin`), then run `wasm-bindgen --target web --no-typescript --out-name game`.
+3. Write `index.html` from a template in xtask; the page title is the game's name from its
+   manifest. No external scripts or fonts.
+4. Copy the game's cooked package when `--content <path>` names one (IO-16 reads it).
+5. Print the sizes of the `.wasm`, the JS and the package.
+6. `--serve [port]` runs a small std-only static server; it never binds a public address.
+
+**Tests.** `web::tests::the_page_holds_the_canvas_and_imports_the_module`,
+`web::tests::a_wasm_bindgen_version_mismatch_names_the_install_line`,
+`web::tests::the_server_sends_wasm_as_application_wasm` (a loopback request).
+
+**Settings.** none.
+
+**Done when.** `cargo test -p xtask web`; the 2D starter built with `xtask web` loads in Chrome
+(VER-31 automates that check).
+
+**Review.** No network fetches from xtask; the server binds loopback only; the template has no
+inline secrets or third-party URLs.
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.

@@ -2142,6 +2142,33 @@ wire byte, verdict or resend changes. Tests: `the_handshake_hold_ends_after_a_se
 `tests/late_acks.rs` `a_long_route_from_the_start_is_acked` holds (`handshake_loss_holds > 0`)
 and closes in time with 0, at the first round trip and at the end.
 
+### TRAN-34 A WebTransport client transport
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | L | PLAT-24 | todo |
+
+**Scope.** In a browser the transport's socket is a WebTransport session (`web-sys`): unreliable
+datagrams carry the same packets UDP does today, so channels, reliability, encryption and
+congestion stay the transport's own. Connection setup goes to a gateway (TRAN-35) by URL, with the
+certificate pinned by hash (`serverCertificateHashes`) for development servers.
+
+**Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
+
+### TRAN-35 A WebTransport gateway in front of the dedicated server
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | L | TRAN-34 | todo |
+
+**Scope.** Browsers cannot send raw UDP, and no crate a dedicated server links may link an async
+runtime. A separate `service` process terminates WebTransport over HTTP/3 (QUIC through `quinn`
+and `h3`, MIT/Apache, licences checked against `deny.toml`) and relays each browser session's
+datagrams to the dedicated server over loopback UDP as if it were a native client, so the server
+does not change. TLS through `euc_tls`'s rustls with ring.
+
+**Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.
