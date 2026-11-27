@@ -67,7 +67,7 @@ mod types;
 
 pub use activate::{
     Activation, ActivationCounters, CellLayerActivated, CellLayerDeactivated, CellPayloadKind,
-    CellStaging, WorldActivator,
+    CellStaging, StagedSlice, WorldActivator,
 };
 // Persistence hooks (WPART-13).
 pub use activate::{
