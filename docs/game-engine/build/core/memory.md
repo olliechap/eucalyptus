@@ -959,15 +959,124 @@ unrelated file, and with git failing.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | todo |
+| P4w | S | PLAT-24 | doing |
 
-**Scope.** A `web` budget profile, a new value of `mem.budget_profile` in
-`memory.settings.ron` with its own budget profile file, chosen by `auto` in a browser (today
-`auto` falls to `pc_min`): wasm32 addresses at most 4 GiB and a tab is killed well before that on many machines,
-so budgets for textures, meshes, audio and the heap fit about 2 GiB in all, with the overlay
-reporting the module's memory size.
+**Goal.** A game built for the browser boots with memory budgets that fit a tab: `auto` picks a
+built-in `web` profile on wasm32 instead of `pc_min`'s 12 GiB, whose budgets for textures,
+meshes, audio and the heap fit about 2 GiB in all, and the overlay's memory page shows how
+large the wasm module's linear memory has grown. Today the 2D starter's browser build logs
+"memory: pc_min budgets" at start.
 
-**Spec.** [memory.md](../../modules/core/memory.md) (budgets).
+Why 2 GiB: a wasm32 module addresses at most 4 GiB of linear memory, a tab is killed well
+before that on many machines, and the P4w plan's target for the 3D slice is under 2 GiB of tab
+memory ([web-play.md](../../web-play.md), Targets). A browser does not say how much memory the
+machine has (`physical_memory_bytes` is `None` there), so the profile's own limit is the one
+pressure is measured against.
+
+**Read first.** Module spec [Data formats and schemas](../../modules/core/memory.md#data-formats-and-schemas)
+(budget profiles, the cvar table), Performance budgets' last paragraph (hard budgets fit the
+limit less the headroom), Human review required (budget profiles). MEM-13 in full (its `Built`
+paragraph: the built-in profiles are data in `euc_memory`, a game's file of the same name
+replaces one, `auto`, the limit held to three quarters of physical memory). `src/profile.rs`
+(`CLIENT`, `BudgetProfile::builtin`, `auto_profile`, `physical_memory_bytes`), `src/lib.rs`.
+`euc_diagnostics/src/memory_config.rs` (`memory_config`), `src/adapters.rs` (`MEM_METRICS`,
+`publish_memory_system`), `src/overlay.rs` (the memory page shows every `euc.mem.` gauge, and a
+gauge with no value shows as not measured). `euc_client/src/client.rs` (`configure_memory`) and
+`src/overlay.rs` (`publish_memory_system` twice a second while the memory page shows).
+`docs/game-engine/settings.md` §6 (a choice option's own `phase` and `live`).
+
+**Change.** `euc_memory`: `src/profile.rs` (the `web` profile, `BUILTIN_PROFILES` gains it,
+`auto_profile_for`, `linear_memory_bytes`), `src/lib.rs` (exports). `euc_diagnostics`:
+`src/adapters.rs` (the `euc.mem.linear_bytes` gauge, set by `publish_memory_system` where it is
+known), `src/memory_config.rs` (docs and tests only: `web` is accepted because it is in
+`BUILTIN_PROFILES`). `memory.settings.ron`: the `web` option of `mem.budget_profile`. No change
+to `euc_client`: `configure_memory` already calls `auto_profile` through `memory_config`, and
+the overlay already registers `MEM_METRICS` and calls `publish_memory_system`.
+
+**API.**
+
+```rust
+// ---------- euc_memory (profile.rs) ----------
+pub const BUILTIN_PROFILES: [&str; 5] = ["pc_min", "pc_high", "console", "server", "web"];
+/// `auto` where this build runs: `auto_profile_for(cfg!(target_arch = "wasm32"), server, physical_bytes)`.
+pub fn auto_profile(server: bool, physical_bytes: Option<u64>) -> &'static str; // unchanged signature
+/// `server` on a server, else `web` in a browser, else by physical memory as before.
+pub fn auto_profile_for(browser: bool, server: bool, physical_bytes: Option<u64>) -> &'static str;
+/// The wasm module's linear memory in bytes (pages × 64 KiB); `None` off wasm32.
+pub fn linear_memory_bytes() -> Option<u64>;
+
+// ---------- euc_diagnostics (adapters.rs) ----------
+pub const MEM_METRICS: [MetricDesc; 30]; // gains "euc.mem.linear_bytes" (bytes)
+/// Sets `euc.mem.linear_bytes` when `bytes` is known; leaves it unset (not measured) otherwise.
+pub fn publish_linear_memory(metrics: &Metrics, bytes: Option<u64>);
+```
+
+**Steps.**
+
+1. *The profile.* `BudgetProfile::builtin("web")`: a 2 GiB limit and 256 MiB of headroom, so
+   the top-level hard budgets total at most 1,792 MiB, which the proposed numbers below fill
+   exactly. Every tag `pc_min` budgets is budgeted (every subsystem except `Editor` and
+   `Tools`), with soft about three quarters of hard. The children of `Renderer` stay inside it.
+   These are proposed values: approving them is a person's check (spec, Human review
+   required), as MEM-13's were.
+
+   | Tag | Soft MiB | Hard MiB | | Tag | Soft MiB | Hard MiB |
+   |---|---|---|---|---|---|---|
+   | Untagged | 96 | 128 | | Renderer.Geometry | 128 | 160 |
+   | Kernel | 24 | 32 | | GpuStaging | 48 | 64 |
+   | Ecs | 128 | 160 | | Physics | 48 | 64 |
+   | Reflect | 24 | 32 | | Animation | 36 | 48 |
+   | Platform | 24 | 32 | | Audio | 48 | 64 |
+   | Diagnostics | 12 | 16 | | Ai | 24 | 32 |
+   | World | 48 | 64 | | Network | 24 | 32 |
+   | Streaming | 128 | 160 | | Gameplay | 48 | 64 |
+   | Assets | 72 | 96 | | Script | 24 | 32 |
+   | Renderer | 576 | 640 | | Ui | 24 | 32 |
+   | Renderer.Textures | 384 | 448 | | | | |
+
+   `Untagged` takes 128 MiB, under the spec's 256 MB ceiling, since in a 2 GiB tab 256 MiB of
+   untracked memory would be an eighth of it.
+2. *`auto`.* `auto_profile_for(browser, server, physical)`: `server` on a server; else `web` in
+   a browser; else `pc_high` with 24 GiB or more, else `pc_min`, as before. `auto_profile`
+   passes `cfg!(target_arch = "wasm32")`, the test the engine already uses for its browser
+   build (`euc_memory`'s mimalloc line), so the client, which calls it through `memory_config`,
+   picks `web` in a browser with no change of its own. With physical memory unknown in a browser,
+   `memory_config` keeps the profile's 2 GiB limit.
+3. *The setting.* `mem.budget_profile` gains `(value: "web", name: "Web browser", phase: 4,
+   live: true)`: P4w runs beside phase 4, and `memory_config` reads the option. A game's
+   `budgets/web.ron` replaces the profile, or changes it line by line with `base: "web"`, as for
+   any built-in profile; the engine ships no file of its own (the built-in profiles are data in
+   `euc_memory`, MEM-13).
+4. *The overlay.* `linear_memory_bytes` reads `core::arch::wasm32::memory_size::<0>()` (safe,
+   no `unsafe`) times 64 KiB. `euc_diagnostics` registers `euc.mem.linear_bytes` in
+   `MEM_METRICS`, and `publish_memory_system` sets it through `publish_linear_memory`, so the
+   memory page shows it in a browser and as not measured (`—`) on desktop, where the heap is not
+   one linear memory. The linear memory only grows, so it is the tab's high-water mark of wasm
+   heap, which is what a tab is killed for.
+
+**Tests.** `euc_memory`: `the_web_profile_fits_a_tab` (limit 2 GiB, headroom 256 MiB, the
+top-level hard budgets at most 1,792 MiB, every tag `pc_min` budgets is budgeted, no budget over
+`pc_min`'s), `auto_picks_web_in_a_browser` (`auto_profile_for(true, false, None)` and with any
+physical size is `web`; a server stays `server`; `auto_profile` off wasm32 is unchanged),
+`linear_memory_is_known_only_on_wasm32`; `every_builtin_profile_validates` and
+`builtin_hard_budgets_fit_the_limit_less_headroom` cover `web` through `BUILTIN_PROFILES`.
+`euc_diagnostics`: `the_web_profile_is_a_setting_and_a_base` (`mem.budget_profile = "web"` gives
+the built-in profile and its 2 GiB limit with physical memory unknown; a file with
+`base: "web"` changes only its lines), `the_memory_page_shows_the_linear_memory` (published, the
+row is measured with its bytes; not published, it keeps its place and is not measured).
+
+**Settings.** `mem.budget_profile` gains the `web` option, live. No new keys.
+
+**Done when.** `cargo test -p euc_memory -p euc_diagnostics`; `cargo clippy -p euc_memory -p
+euc_diagnostics --all-targets -- -D warnings`; `cargo clippy -p euc_memory --target
+wasm32-unknown-unknown -- -D warnings`; `cargo clippy -p euc_client --no-default-features
+--target wasm32-unknown-unknown -- -D warnings`; `cargo run -p xtask -- miri`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`. When `xtask web --smoke`
+exists (VER-31), the fixture's browser log reads "memory: web budgets".
+
+**Review.** The `web` numbers are proposals a person approves; nothing else in the profile
+table changes. No `unsafe` added to `euc_memory`. `auto_profile`'s signature and its desktop
+and server results are unchanged. The architect approves (protected area).
 
 ## Module rules for implementers
 
