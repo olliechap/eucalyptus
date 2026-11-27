@@ -1461,10 +1461,148 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-08, PROC-09, PROC-10 | todo |
+| P4 | M | PROC-08, PROC-09, PROC-10 | in_progress |
 
-**Scope.** A generic reference graph that builds the P4 zone's terrain, biomes, scatter and roads,
-with golden hashes. Game-specific graphs live in the game.
+**Goal.** One reference world, engine test content with no game's names, lore or assets, that
+runs every P4 open-world feature of this module end to end and pins the result: a graph
+(`pg_valley`) builds macro terrain from noise, erodes it, fills lakes and cuts rivers, classifies
+biomes, routes highways between four towns around the water, and scatters trees and boulders
+off the roads and water; a bake (`pg_valley_1km`, 1 km² at 1 m, 64 leaf cells of the default
+world grid) writes it, with a small override file, into terrain's source tiles, layers, foliage
+placements and roads; the terrain cook turns that into tiles, road data and foliage cells, and
+those become world partition payloads that stream. Golden hashes of every stage are checked in
+beside the content, so a change anywhere upstream (a node, the bake, a writer, the cook) shows
+as a reviewed golden change. Benches and gates in other modules load the same world through
+one function rather than building their own. Small enough for CI: one cold bake of the whole
+world takes seconds, not minutes.
+
+**Read first.** Module spec: "Pipeline from intent to streamed content", "Terrain stages",
+"Road networks", "Testing and acceptance criteria" (golden and determinism rows), "Everything
+needed to be fully operational" (test data: seeded reference worlds), "Human review required"
+(golden changes), invariants 1, 5 and 7. PROC-05 to PROC-09 (the nodes), PROC-10 (the bake,
+overrides, manifest), PROC-20 and PROC-21 (writers into terrain), PROC-22 (provenance),
+PROC-23 (overrides format 2), PROC-24 (one height per anchor) above. Terrain build spec TERR-02
+(payload kinds), TERR-07 (roads, junctions, road data), TERR-08 (`FoliageScatter`,
+`with_placements`). World partition: `euc_world` `GridDesc::default` and `CellStreamer`,
+`euc_world_cook::ManifestBuilder`. `engine/content/manifest.ron` and `xtask` `content.rs` (what
+may live under `engine/content/`). The `EUC_BLESS=1` golden convention
+(`euc_nav_build/tests/lanes.rs`).
+
+**Where each half lives.** The content (graph, bake file, override file, goldens) is engine
+test content under `engine/content/world/reference/`, listed in the content manifest; it is
+`.ron` text only, no baked output is checked in (the bake makes ~25 MB of fields; the goldens
+pin it). The code that loads, bakes and cooks it is `euc_procgen_bake::reference`, which
+already depends on everything it needs (`euc_procgen`, `euc_terrain`, `euc_terrain_cook`,
+`euc_world`): no new crate, dependency or layer edge. The offline nodes the graph uses
+(erosion, hydrology, highways) are registered by the caller into the registry it passes, so the
+bake crate does not gain an edge to `euc_procgen_nodes_offline`; the tests take it as the
+existing dev-dependency, and streaming in the test takes `euc_world_cook` and `euc_ecs` as
+dev-dependencies (not layer edges).
+
+**Change.**
+- `engine/content/world/reference/` (new): `pg_valley.procgraph.ron`,
+  `pg_valley_1km.procbake.ron`, `pg_valley_1km.procoverrides.ron`, `pg_valley_1km.golden.ron`.
+- `engine/content/manifest.ron`: the `world/reference/` entry with its origin.
+- `euc_procgen_bake`: `src/reference.rs` (new), `src/lib.rs` (the module), `Cargo.toml`
+  (dev-dependencies `euc_world_cook`, `euc_ecs`), `tests/reference.rs` (new, the gate).
+- The module spec's Implementation status and "Everything needed" test data line,
+  `progress.md`.
+
+**API.**
+
+```rust
+// euc_procgen_bake::reference
+/// Content paths, relative to `engine/content/`.
+pub const REFERENCE_GRAPH: &str = "world/reference/pg_valley.procgraph.ron";
+pub const REFERENCE_BAKE: &str = "world/reference/pg_valley_1km.procbake.ron";
+pub const REFERENCE_OVERRIDES: &str = "world/reference/pg_valley_1km.procoverrides.ron";
+pub const REFERENCE_GOLDEN: &str = "world/reference/pg_valley_1km.golden.ron";
+/// The node types the graph uses that live in `euc_procgen_nodes_offline`.
+pub const OFFLINE_NODE_TYPES: [&str; 4];
+/// The text of each content file, as built into the crate: (content path, text).
+pub fn reference_files() -> [(&'static str, &'static str); 4];
+
+pub struct ReferenceWorld {
+    pub graph: ProcGraph, pub spec: BakeSpec, pub overrides: OverrideSet,
+    pub grid: GridDesc,                     // GridDesc::default(): 128 m leaves
+    pub foliage_types: Vec<FoliageType>,    // broadleaf, conifer, boulder, grass
+    pub foliage_rules: Vec<ScatterRule>,    // terrain's own ground scatter: grass on meadow
+}
+impl ReferenceWorld {
+    pub fn load() -> Result<Self, BakeError>;
+    /// `registry` holds `euc_procgen::nodes` and `euc_procgen_nodes_offline`.
+    pub fn bake(&self, runner: &StepRunner, registry: &NodeRegistry) -> Result<BakeResult, BakeError>;
+    /// The bake written into an empty world and cooked: source tiles with the roads conformed,
+    /// cooked tiles, far tiles, road curves, junctions, road data and foliage cells.
+    pub fn cook(&self, bake: &BakeResult) -> Result<ReferenceCook, BakeError>;
+}
+pub struct ReferenceCook {
+    pub terrain: TerrainBake, pub sources: SourceSet,
+    pub tiles: Vec<HeightfieldTile>, pub far: Vec<HeightfieldTile>,
+    pub roads: Vec<RoadCurve>, pub junctions: Vec<Junction>, pub road_data: Vec<RoadCellData>,
+    pub foliage: Vec<FoliageCellData>,
+}
+impl ReferenceCook {
+    /// Every streamed payload: (cell, payload kind name, bytes), ascending by cell then kind.
+    pub fn payloads(&self) -> Vec<(CellId, &'static str, Vec<u8>)>;
+}
+/// The golden text: every baked file's BLAKE3, the terrain record's, and one BLAKE3 per cooked
+/// stage (tiles, far tiles, road data, foliage), with element and cell counts.
+pub fn golden_text(bake: &BakeResult, cook: &ReferenceCook) -> String;
+```
+
+**Steps.**
+1. **The graph.** Built-in and offline nodes only, no test nodes: fBm minus ridged noise for
+   a valley network; thermal then hydraulic erosion (few iterations: CI); hydrology (lakes,
+   rivers, carved height); slope, temperature (cooler north and up), moisture (near water,
+   from a rain noise), `biome.classify@1` with a three-row table (meadow, forest, alpine) plus
+   rock and water, and a weight mask per biome; four towns as anchors and `road.highway@2`
+   kept off the water; the highways drawn into a mask, joined with the water as the scatter's
+   exclude mask; trees (density from forest weight and an exposed `tree_density`, clustered)
+   and boulders (density from slope, kept off the trees), placed on the ground. Every
+   parameter is a plain number: no game's names.
+2. **The bake.** Seed fixed, 1 m, the region one sample past 1024 m square around the origin
+   (so it covers 8 × 8 leaf cells of the default grid, PROC-21's rule); outputs: the height
+   (`Heights`), five biome weights (`Layer` 1 to 5), towns (a plain set), highways
+   (`Splines`, styled `highway`, surface layer 6, shoulder 7), trees and boulders (`Foliage`).
+3. **Overrides.** A delete and a move, keyed by element ids the bake makes, exercising
+   PROC-10 on real content; the gate requires both to apply with no issue, so a graph change
+   that orphans them fails and the person refreshes them with the goldens.
+4. **The cook.** `ReferenceWorld::cook` writes the bake into an empty source set of the
+   default grid (`write_terrain`), conforms the ground to the roads (`apply_roads`), cooks the
+   tiles and one far level, finds junctions and cooks road data, and cooks foliage with the
+   baked placements and a grass rule through `FoliageScatter`. All of it is the modules' own
+   functions; this WP adds no algorithm.
+5. **Goldens.** `golden_text` is one line per baked file, then the record and each cooked
+   stage, in a fixed order; the test compares it to the checked-in golden and, with
+   `EUC_BLESS=1`, rewrites it. The module spec's rule holds: a golden change needs human
+   approval, and it shows as a diff of that file.
+6. **Cached.** The bake is PROC-10's Strict step, so a second bake on the same derived-data
+   cache is one read; callers that keep a cache (a bench, the studio) pay a cold bake once.
+
+**Tests.** `euc_procgen_bake/tests/reference.rs` (the gate), one shared bake and cook:
+`the_reference_world_matches_its_golden`,
+`the_reference_world_runs_every_p4_feature` (every cell has a tile; every biome layer is written
+somewhere and lakes and rivers exist; three highways that validate, meet at the shared town in
+a junction and have lanes in road data; trees, boulders and grass in foliage cells; both
+overrides applied with no issue; the manifest names every output),
+`the_reference_bake_is_the_same_bytes_on_one_worker_and_other_tiles_and_is_cached` (a second
+bake on one worker with another tile size gives the same files; a third on the first cache is a
+hit), `the_reference_world_streams_through_world_partition` (payloads into a world manifest;
+a cell streams in and its terrain samples the baked height and its foliage arrives),
+`the_reference_files_are_canonical` (each file reads and writes back to its own text, and the
+bake names the graph's content path). Unit tests in `reference.rs`: the files load; the offline
+node list matches the graph.
+
+**Settings.** None: the world is fixed content; the tile size is `EvalConfig`'s as before.
+
+**Done when.** `cargo test -p euc_procgen_bake`, `cargo run -p xtask -- check-deps` (content
+manifest), `check-plan`, `check-settings` and `cargo run -p xtask -- ci` pass; the test adds no
+more than about a minute to a debug `ci` run and leaves no cache folders behind.
+
+**Review.** No name, lore or asset from any game in the content; nothing baked is checked in
+but the goldens; the gate runs every stage on the modules' own functions; the bake reads only
+its declared inputs (same bytes on any worker count and tile size).
 
 **Spec.** Task slicing step 7.
 
