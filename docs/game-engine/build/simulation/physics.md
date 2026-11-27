@@ -1854,6 +1854,12 @@ head is under 1.0 ms in every round, or with a person's budget decision.
   (`ci-logs/p4m/phys43-benches-a9c3090.log`): head 1.022, 1.234, 0.925, 1.197, 1.095 and 1.089
   ms, five of six over 1.0 ms; main 0.97 to 1.39 ms; serial 2.3 to 3.5 ms. That log has no VER-15
   header, so the host's noise is not measured. **The hard limit is unmet.**
+  Quiet-host rerun (batch 11, with KERN-31 in; `ci-logs/p4m/phys43-quiet-rerun-0d60fb6.log`):
+  six interleaved rounds against main c85e1979, both on the default path with 3 workers on a
+  4-vCPU host (family 6 model 207 stepping 2), steal 0.0% in every run, load 1.4: head 0.749,
+  1.021, 0.873, 1.024, 0.914 and 0.903 ms, two of six over 1.0 ms; main 0.806 to 1.036 ms;
+  serial 2.25 to 3.44 ms. The noise is not steal, and the limit is still unmet in every round, so
+  the WP stays `doing`: a faster batch, or a person's budget decision.
 - **Threads.** Every physics world now owns a pool of up to 8 threads, beside the client's
   `kernel.workers` pool and IO's decode pool: PHYS-44 (after KERN-15) shares one.
 - Tests: `city_batches_match_on_jobs` and `ballistics_jobs` unchanged and passing.
