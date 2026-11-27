@@ -8,7 +8,7 @@
 //! metrics under `world.*`.
 
 use euc_diagnostics::{BudgetMonitor, MetricDesc, Metrics};
-use euc_memory::MemTag;
+use euc_memory::{MemTag, PressureLevel};
 
 use crate::{CellState, PlannerConfig};
 
@@ -62,6 +62,14 @@ pub struct StreamingStats {
     pub entities_spawned: u64,
     pub entities_despawned: u64,
     pub origin_shifts: u64,
+    /// The memory pressure the last `update` answered (WPART-30).
+    pub pressure: PressureLevel,
+    /// Wanted cells released because pressure gave up the keep margin.
+    pub cells_shed_on_pressure: u64,
+    /// Look-ahead wants held back because pressure halted prefetch, summed over ticks.
+    pub prefetch_held_on_pressure: u64,
+    /// Released cells let go at Critical before their proxy was on screen.
+    pub holds_dropped_on_pressure: u64,
 }
 
 /// Where `state` is in [`StreamingStats::cells`].

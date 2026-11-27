@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 
 use euc_ecs::{Entity, World};
-use euc_memory::{CellArenaConfig, CellArenas, CellMemory};
+use euc_memory::{ArenaSlice, CellArena, CellArenaConfig, CellArenas, CellMemory};
 
 mod instances;
 mod layers;
@@ -92,6 +92,84 @@ pub trait CellPayloadKind: Send + Sync + 'static {
     /// [`Self::on_layer_deactivate`]. When the whole cell goes instead, only `on_deactivate`
     /// and `on_unloaded` are called, and they cover every layer of the cell.
     fn on_layer_unloaded(&mut self, _cell: CellId, _layer: DataLayerId, _world: &mut World) {}
+
+    /// [`Self::on_loaded`] with where to stage the payload's data (WPART-30): the cell's own
+    /// arena while the cell itself is staging, so what the kind stores there is charged to the
+    /// cell and freed in the one release at unload. This is what [`Activation`] calls; the
+    /// default ignores `staging` and calls `on_loaded`, so a kind that keeps its data on the
+    /// heap implements only that.
+    fn on_loaded_staged(
+        &mut self,
+        cell: CellId,
+        layer: Option<DataLayerId>,
+        bytes: &[u8],
+        _staging: &CellStaging<'_>,
+        world: &mut World,
+    ) -> Result<(), WorldError> {
+        self.on_loaded(cell, layer, bytes, world)
+    }
+
+    /// [`Self::on_activate`] with the staging the cell's payloads were loaded with, to read
+    /// back what [`Self::on_loaded_staged`] stored. This is what [`Activation`] calls; the
+    /// default calls `on_activate`. A data layer switched on later still goes through
+    /// [`Self::on_layer_activate`], and its data was staged on the heap.
+    fn on_activate_staged(&mut self, cell: CellId, _staging: &CellStaging<'_>, world: &mut World) {
+        self.on_activate(cell, world);
+    }
+}
+
+/// Where a payload kind stages a cell's data (WPART-30): the cell's arena while the cell is
+/// staging, or nothing for a data layer switched on after the cell is active, since a bump
+/// arena cannot give back what a layer switched off again would leave (WPART-22). What a kind
+/// stores is a `Copy` handle ([`ArenaSlice`]) that reads back only through the same cell's
+/// arena, and only while it lives: the arena is released after the kind's `on_unloaded`.
+#[derive(Clone, Copy, Debug)]
+pub struct CellStaging<'a> {
+    cell: CellId,
+    arena: Option<&'a CellArena>,
+}
+
+impl<'a> CellStaging<'a> {
+    /// Staging in `arena`, or on the heap when there is none.
+    pub fn new(cell: CellId, arena: Option<&'a CellArena>) -> Self {
+        Self { cell, arena }
+    }
+
+    /// Staging with no arena: keep the data on the heap.
+    pub fn heap(cell: CellId) -> Self {
+        Self { cell, arena: None }
+    }
+
+    pub fn cell(&self) -> CellId {
+        self.cell
+    }
+
+    /// The cell's arena, or `None`: stage on the heap.
+    pub fn arena(&self) -> Option<&'a CellArena> {
+        self.arena
+    }
+
+    /// Copies `values` into the cell's arena. `Ok(None)` when there is no arena, so the kind
+    /// keeps them itself; a store the arena refuses (its reserve, or the tag's budget) is
+    /// [`WorldError::Budget`], which fails the cell like a damaged payload.
+    pub fn store<T: Copy>(&self, values: &[T]) -> Result<Option<ArenaSlice<T>>, WorldError> {
+        let Some(arena) = self.arena else {
+            return Ok(None);
+        };
+        arena.store_slice(values).map(Some).map_err(|err| {
+            WorldError::Budget(format!(
+                "cell {} could not stage {} bytes in its arena: {err}",
+                self.cell,
+                std::mem::size_of_val(values)
+            ))
+        })
+    }
+
+    /// What `at` was stored from, or `None` when another arena made it (another cell's, or
+    /// an earlier arena of this cell) or there is no arena.
+    pub fn read<T: Copy>(&self, at: ArenaSlice<T>) -> Option<&'a [T]> {
+        self.arena?.slice(at)
+    }
 }
 
 /// Counters since the [`Activation`] was made.
@@ -370,7 +448,15 @@ impl Activation {
                     kinds.push(index);
                 }
             }
-            kind.on_loaded(cell, payload.record.layer, &payload.bytes, world)?;
+            // WPART-30: the kind may stage in the cell's arena, as the layouts above are.
+            let staging = CellStaging::new(cell, self.arenas.0.get(cell.to_bits()));
+            kind.on_loaded_staged(
+                cell,
+                payload.record.layer,
+                &payload.bytes,
+                &staging,
+                world,
+            )?;
         }
         self.cells.entry(cell).or_default().parsed = parsed;
         Ok(())
@@ -507,8 +593,9 @@ impl Activation {
                 layer.activated = true;
             }
             let loaded = live.loaded_kinds.clone();
+            let staging = CellStaging::new(cell, arena);
             for index in loaded {
-                self.kinds[index].1.on_activate(cell, world);
+                self.kinds[index].1.on_activate_staged(cell, &staging, world);
             }
             world.send_event(CellActivated { cell });
         }
