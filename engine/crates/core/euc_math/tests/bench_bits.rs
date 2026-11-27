@@ -56,6 +56,7 @@ fn mixed() -> (Vec<u8>, Vec<Option<u32>>, u64) {
     (buf, plan, sum)
 }
 
+#[inline(never)]
 fn read_ranged(buf: &[u8]) -> u64 {
     let mut r = BitReader::new(buf);
     let mut sum = 0u64;
@@ -65,6 +66,7 @@ fn read_ranged(buf: &[u8]) -> u64 {
     sum
 }
 
+#[inline(never)]
 fn read_mixed(buf: &[u8], plan: &[Option<u32>]) -> u64 {
     let mut r = BitReader::new(buf);
     let mut sum = 0u64;
