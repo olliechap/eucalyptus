@@ -2473,7 +2473,9 @@ Still open:
 - `euc_math::Quat::from_axis_angle` still calls the platform's `sin` and `cos`. Routing it through
   `det` (as `Vec2::from_angle` and `Quat::slerp` are) would cover every caller, and would let
   `rotation_about` go; it is a math change whose strict-mode bits other crates' tests may pin, so it
-  belongs in a MATH WP.
+  belongs in a MATH WP. Built as MATH-14 (review, math build spec): `from_axis_angle` is on `det`,
+  `rotation_about` is gone, and the guard no longer bans `from_axis_angle(`; the pinned hash is
+  unchanged.
 - `euc_gameplay_net`'s hit-registration scenes (`hitreg.rs` `aim_at`, a scripted target's turn) and
   its animation fixture (`anim.rs`, a keyed turn and a scripted speed) call `f32::sin`; they are test
   scripts and fixtures, not the tick, and that crate is networking work (P4m).

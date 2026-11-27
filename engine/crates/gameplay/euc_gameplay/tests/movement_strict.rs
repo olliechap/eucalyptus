@@ -75,6 +75,7 @@ fn movement_trig_equals_the_det_formulas() {
 }
 
 /// The crate's sources call no platform transcendental: everything goes through `det`.
+/// `Quat::from_axis_angle` is allowed: it is on `det` itself since MATH-14.
 #[test]
 fn no_platform_transcendentals_in_the_crate() {
     let banned = [
@@ -101,7 +102,6 @@ fn no_platform_transcendentals_in_the_crate() {
         ".tanh()",
         ".hypot(",
         ".cbrt()",
-        "from_axis_angle(",
     ];
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Vec::new();
