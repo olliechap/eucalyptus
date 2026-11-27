@@ -572,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn measure_counts_only_the_calling_thread() {
+    fn measuring_counts_only_the_calling_thread() {
         let allocator = CountingAllocator::new();
         let layout = Layout::from_size_align(16, 8).unwrap();
         let alloc = || {
