@@ -3,8 +3,8 @@
 //! warped moves.
 //!
 //! - **Mounting.** [`start_mount`] (or a use of a `Mountable` `Interactable`) takes the first
-//!   free seat, takes the rider's capsule out of the physics scene (its `Collider` is kept on the
-//!   [`Riding`]) and plays the mount's `mount_montage` on the rider as a warped move
+//!   free seat, takes the rider's capsule out of the physics scene (its `Collider` and
+//!   `RigidBody` are kept on the [`Riding`]) and plays the mount's `mount_montage` on the rider as a warped move
 //!   ([`WarpedMoveKind::Mount`]) to the seat ([`seat_placement`]), the mount's own body left out
 //!   of the move's collision. When it finishes, the rider is seated: [`RiderSeat`] (and a
 //!   [`RiderLean`] when the seat has one) goes on, and `anim.mounts` carries the rider from then
@@ -34,7 +34,8 @@ use euc_animation::{
 use euc_ecs::{Component, Entity, Event, World};
 use euc_math::{det, Quat, Transform, Vec3, WorldPos};
 use euc_physics::{
-    move_and_slide, serde_math, Collider, PhysicsWorld, QueryFilter, ShapeRef, WorldTransform,
+    move_and_slide, serde_math, Collider, PhysicsWorld, QueryFilter, RigidBody, ShapeRef,
+    WorldTransform,
 };
 use serde::{Deserialize, Serialize};
 
@@ -188,6 +189,9 @@ pub struct Riding {
     /// The rider's collider, kept while it is out of the scene.
     #[serde(default)]
     capsule: Option<Collider>,
+    /// The rider's body kind, kept for the same: with neither, the body leaves the scene.
+    #[serde(default)]
+    body: Option<RigidBody>,
     /// Where the rider stood when it began to mount: free, since its capsule was there.
     #[serde(with = "serde_math::opt_world_pos", default)]
     start: Option<WorldPos>,
@@ -408,7 +412,9 @@ pub fn start_mount(
     };
     // Out of the scene from here to the end of the dismount.
     let capsule = world.get::<Collider>(rider).cloned();
+    let body = world.get::<RigidBody>(rider).copied();
     let _ = world.remove::<Collider>(rider);
+    let _ = world.remove::<RigidBody>(rider);
     let last_use = world
         .get::<PawnInput>(rider)
         .is_some_and(|i| i.0.actions.use_);
@@ -419,6 +425,7 @@ pub fn start_mount(
             seat: index,
             phase: RidePhase::Mounting,
             capsule,
+            body,
             start: Some(t.position),
             mount_frame: world.get::<WorldTransform>(mount).copied(),
             exits: mountable.exits.clone(),
@@ -694,12 +701,22 @@ fn stand_up_with(world: &mut World, rider: Entity, at: Option<WorldPos>, notify:
     if at.is_some() {
         euc_physics::PreviousTransform::snap(world, rider);
     }
-    if world.get::<Collider>(rider).is_none() {
-        let capsule = riding.as_ref().and_then(|r| r.capsule.clone()).or_else(|| {
-            world
-                .get::<MovementParams>(rider)
-                .map(|p| pawn_capsule(p, false))
-        });
+    // Back in the scene: what was taken out, or a pawn's own capsule and kinematic body when
+    // nothing was kept (a load into a fresh world).
+    let kept = riding
+        .as_ref()
+        .is_some_and(|r| r.capsule.is_some() || r.body.is_some());
+    if world.get::<Collider>(rider).is_none() && world.get::<RigidBody>(rider).is_none() {
+        let (capsule, body) = match &riding {
+            Some(r) if kept => (r.capsule.clone(), r.body),
+            _ => match world.get::<MovementParams>(rider) {
+                Some(p) => (Some(pawn_capsule(p, false)), Some(RigidBody::kinematic())),
+                None => (None, None),
+            },
+        };
+        if let Some(body) = body {
+            let _ = world.insert(rider, body);
+        }
         if let Some(capsule) = capsule {
             let _ = world.insert(rider, capsule);
         }
@@ -963,11 +980,15 @@ pub(crate) fn restore_seated(
         return;
     };
     let live = world.get::<Riding>(rider).cloned();
-    let capsule = live
-        .as_ref()
-        .and_then(|r| r.capsule.clone())
-        .or_else(|| world.get::<Collider>(rider).cloned());
+    let (capsule, body) = match &live {
+        Some(r) => (r.capsule.clone(), r.body),
+        None => (
+            world.get::<Collider>(rider).cloned(),
+            world.get::<RigidBody>(rider).copied(),
+        ),
+    };
     let _ = world.remove::<Collider>(rider);
+    let _ = world.remove::<RigidBody>(rider);
     let _ = world.remove::<RiderSeat>(rider);
     let mountable = world.get::<Mountable>(mount).cloned();
     let last_use = world
@@ -980,6 +1001,7 @@ pub(crate) fn restore_seated(
             seat: seat_index,
             phase: RidePhase::Mounting,
             capsule,
+            body,
             start: None,
             mount_frame: world.get::<WorldTransform>(mount).copied(),
             exits: mountable
