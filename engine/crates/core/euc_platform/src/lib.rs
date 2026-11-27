@@ -42,8 +42,14 @@ pub mod page;
 #[cfg(all(feature = "gamepads", any(target_os = "linux", windows)))]
 mod pad_sdl;
 #[cfg(not(all(feature = "gamepads", any(target_os = "linux", windows))))]
+#[cfg_attr(all(feature = "gamepads", target_arch = "wasm32"), allow(dead_code))]
 #[path = "gamepad_off.rs"]
 mod pad_sdl;
+// The page's Gamepad API in a browser (PLAT-25), and its pure-Rust half, tested natively.
+#[cfg(all(feature = "gamepads", target_arch = "wasm32"))]
+mod pad_web;
+#[cfg(any(test, all(feature = "gamepads", target_arch = "wasm32")))]
+mod pad_web_map;
 mod raw_mouse;
 #[cfg(target_os = "linux")]
 mod raw_mouse_evdev;
