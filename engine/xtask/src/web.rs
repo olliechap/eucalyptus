@@ -608,8 +608,10 @@ pub struct Smoke {
 
 /// Plays the built folder `dir` in headless Chromium: waits for the game to start and draw,
 /// presses the right arrow, saves a screenshot to `shot` and fails on any console error, page
-/// error or panic, or on a canvas of one flat colour. With `fixture`, the fixture's marker must
-/// show the key arrived. Nothing is downloaded; the page is served on loopback.
+/// error or panic, on a canvas of one flat colour, or on Chrome's autoplay warning (sound
+/// started before a gesture, AUD-19). With `fixture`, the fixture's marker must show the key
+/// arrived and the key must have started its sound. Nothing is downloaded; the page is served
+/// on loopback.
 pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     let exe = crate::cdp::find_chromium().ok_or("no Chromium: set CHROME or install one")?;
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -621,7 +623,12 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     println!("== web smoke: {} in {}", dir.display(), exe.display());
     let browser = crate::cdp::Browser::launch(&exe, SMOKE_WINDOW)?;
     let mut page = browser.page()?;
-    for domain in ["Runtime.enable", "Log.enable", "Page.enable"] {
+    for domain in [
+        "Runtime.enable",
+        "Log.enable",
+        "Page.enable",
+        "WebAudio.enable",
+    ] {
         page.call(domain, serde_json::json!({}))?;
     }
     page.call(
@@ -658,6 +665,7 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
         return Err(failure("the page logged errors", &errors));
     }
     check_shot(&png, fixture).map_err(|err| format!("{err} (screenshot: {})", shot.display()))?;
+    check_audio(&page.events, fixture).map_err(|err| format!("web smoke failed: {err}"))?;
     let warnings = page_warnings(&page.events);
     if fixture {
         missing_package(&mut page, dir, port)?;
@@ -846,6 +854,55 @@ fn event_text(event: &serde_json::Value, errors: bool) -> Option<String> {
         _ => return None,
     };
     ((level == "error") == errors).then_some(text)
+}
+
+/// What Chrome logs when a page makes or resumes an audio context before the player's first
+/// gesture.
+const AUTOPLAY_WARNING: &str = "AudioContext was not allowed to start";
+
+/// Fails on Chrome's autoplay warning, and for the fixture, whose sound opens on the key the
+/// smoke presses, unless one of the page's audio contexts (DevTools' `WebAudio` domain) is
+/// running at the end.
+pub fn check_audio(events: &[serde_json::Value], fixture: bool) -> Result<(), String> {
+    if let Some(warning) = page_warnings(events)
+        .into_iter()
+        .find(|w| w.contains(AUTOPLAY_WARNING))
+    {
+        return Err(format!(
+            "the page started sound before a gesture: {warning}"
+        ));
+    }
+    if !fixture {
+        return Ok(());
+    }
+    let mut contexts = std::collections::BTreeMap::new();
+    for event in events {
+        let params = &event["params"];
+        match event["method"].as_str() {
+            Some("WebAudio.contextCreated" | "WebAudio.contextChanged") => {
+                let context = &params["context"];
+                if let (Some(id), Some(state)) = (
+                    context["contextId"].as_str(),
+                    context["contextState"].as_str(),
+                ) {
+                    contexts.insert(id.to_string(), state.to_string());
+                }
+            }
+            Some("WebAudio.contextWillBeDestroyed") => {
+                if let Some(id) = params["contextId"].as_str() {
+                    contexts.remove(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    if contexts.values().any(|state| state == "running") {
+        return Ok(());
+    }
+    let states: Vec<&str> = contexts.values().map(String::as_str).collect();
+    Err(format!(
+        "the fixture's sound is not running after the key press (audio contexts: {states:?})"
+    ))
 }
 
 /// Fails when the screenshot is one flat colour, and for the fixture when its marker (the middle
@@ -1093,6 +1150,68 @@ mod tests {
         let message = failure("the page logged errors", &errors);
         assert!(message.contains(panic), "{message}");
         assert_eq!(page_warnings(&events).len(), 1);
+    }
+
+    fn audio_context(method: &str, id: &str, state: &str) -> serde_json::Value {
+        serde_json::json!({
+            "method": method,
+            "params": { "context": { "contextId": id, "contextType": "realtime", "contextState": state } }
+        })
+    }
+
+    #[test]
+    fn the_autoplay_warning_fails_the_smoke() {
+        let warning = "The AudioContext was not allowed to start. It must be resumed (or created) \
+                       after a user gesture on the page. https://goo.gl/7K7WLu";
+        for fixture in [false, true] {
+            let events = [
+                audio_context("WebAudio.contextCreated", "a", "running"),
+                serde_json::json!({
+                    "method": "Log.entryAdded",
+                    "params": { "entry": { "level": "warning", "text": warning, "url": "" } }
+                }),
+            ];
+            let err = check_audio(&events, fixture).unwrap_err();
+            assert!(
+                err.contains("before a gesture") && err.contains(warning),
+                "{err}"
+            );
+            let events = [console("warning", warning)];
+            assert!(check_audio(&events, fixture).is_err());
+        }
+        // Other warnings, such as SwiftShader's, pass.
+        let events = [console("warning", "GPU stall due to ReadPixels")];
+        assert!(check_audio(&events, false).is_ok());
+    }
+
+    #[test]
+    fn a_fixture_needs_a_running_audio_context() {
+        // No context: a game that is not the fixture may play no sound at all.
+        assert!(check_audio(&[], false).is_ok());
+        let err = check_audio(&[], true).unwrap_err();
+        assert!(err.contains("not running"), "{err}");
+        // Made suspended and never resumed.
+        let suspended = [audio_context("WebAudio.contextCreated", "a", "suspended")];
+        let err = check_audio(&suspended, true).unwrap_err();
+        assert!(err.contains("suspended"), "{err}");
+        // Resumed by the key press.
+        let resumed = [
+            audio_context("WebAudio.contextCreated", "a", "suspended"),
+            audio_context("WebAudio.contextChanged", "a", "running"),
+        ];
+        assert!(check_audio(&resumed, true).is_ok());
+        // Made on the key press, running from the start.
+        let made = [audio_context("WebAudio.contextCreated", "b", "running")];
+        assert!(check_audio(&made, true).is_ok());
+        // A context that ran and then went away does not count.
+        let gone = [
+            audio_context("WebAudio.contextCreated", "b", "running"),
+            serde_json::json!({
+                "method": "WebAudio.contextWillBeDestroyed",
+                "params": { "contextId": "b" }
+            }),
+        ];
+        assert!(check_audio(&gone, true).is_err());
     }
 
     fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {

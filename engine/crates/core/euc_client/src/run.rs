@@ -3,7 +3,7 @@
 use euc_platform::time::Instant;
 use euc_platform::{now_ns, raw_from_device_event, raw_from_window_event};
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
@@ -232,6 +232,12 @@ where
             client.push_input(raw);
         }
         match event {
+            // A touch's end lets a browser's sound start, as a key press or click does.
+            WindowEvent::Touch(touch) if touch.phase == TouchPhase::Ended => {
+                if let Some(audio) = &mut client.audio {
+                    audio.gesture();
+                }
+            }
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => client.resize(size.width, size.height),
             WindowEvent::Focused(focused) => {

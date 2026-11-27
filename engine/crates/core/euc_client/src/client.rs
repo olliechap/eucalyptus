@@ -702,8 +702,14 @@ impl Client {
         dt
     }
 
-    /// Hands a window's input event to the game's actions, unless it is the overlay key.
+    /// Hands a window's input event to the game's actions, unless it is the overlay key. A
+    /// key press or click also lets a browser's sound start ([`Audio::gesture`]).
     pub fn push_input(&mut self, event: RawInputEvent) {
+        if let Some(audio) = &mut self.audio
+            && crate::audio::is_gesture(&event.kind)
+        {
+            audio.gesture();
+        }
         if !self.overlay.key_event(&event) {
             self.input.push(event);
         }
