@@ -593,7 +593,7 @@ maker's two notes on #574; they are outside PKG-21's threat model, so not securi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | BUILD-30, IO-16 | doing |
+| P4w | M | BUILD-30, IO-16 | review |
 
 **Scope.** `euc_package` writes a game's web release: `wasm-opt -Oz` when installed, content-hashed
 file names for long caching, precompressed `.br` and `.gz` beside each file, a `_headers` example
@@ -761,6 +761,59 @@ ci`.
 time stamps and is the same bytes twice; the page's rewrite refuses a shape it does not know
 rather than guessing; `brotli` is used only in `euc_package` under `tools`; the client's fallback
 keeps `xtask web`'s unhashed folder working.
+
+**Built (review).** As the Steps above, with these details:
+- `euc_package::web` (`pack_web`, `hashed_name`, `gzip`, `brotli`, `check_wasm_size`,
+  `WebRelease::report`); `EUC_WASM_OPT` names another `wasm-opt`. The module's rewrite matches
+  `'game_bg.wasm'` with its quotes: wasm-bindgen 0.2.130's `game.js` also holds
+  `"./game_bg.js"` as an import key. The report's download line counts what the page loads,
+  not the notices.
+- `euc-package package --target web` (and `xtask package` with the same arguments) reads the
+  notices from the game's browser build and the setting from the game's repository: the
+  nearest folder above its workspace holding `.git`, else the workspace.
+- `xtask web --package [dir]`; a bare `--smoke --package` packs into
+  `target/web-smoke/release`. The smoke also fails when a file the page loaded has a `.gz`
+  beside it but came over the wire uncompressed (resource timing's encoded and decoded sizes),
+  or when a release's wasm was not loaded at all.
+- `brotli` 9.1 (BSD-3-Clause AND MIT) with `alloc-no-stdlib`, `alloc-stdlib` (BSD-3-Clause) and
+  `brotli-decompressor` 6.4 (BSD-3-Clause OR MIT) are new in `Cargo.lock`; `deny.toml` names
+  `euc_package` as `brotli`'s one wrapper.
+- Tests: `euc_package` `web::tests` (the ten listed), `settings::tests::the_web_wasm_limit_is_read_and_checked`;
+  `euc_client` `content::tests::the_page_names_the_package_or_it_is_content_mpak`; `xtask`
+  `web::tests::the_server_sends_a_precompressed_file_the_request_accepts`,
+  `a_file_with_a_precompressed_copy_must_arrive_compressed`, `a_package_argument_parses`, and
+  `a_missing_package_must_be_said_on_the_page_and_in_the_console` with a hashed name.
+- Run on Windows: `cargo test -p euc_package --lib -- web settings` (12 pass), `cargo test -p
+  xtask web` (20 pass), `cargo test -p euc_client --no-default-features --lib content` (3 pass);
+  clippy with `-D warnings` on `euc_package` and `xtask` (`--all-targets`), `euc_client
+  --no-default-features --all-targets` and `euc_client --no-default-features --target
+  wasm32-unknown-unknown`, clean but for the known Windows-only lints (`dead_code` and a
+  `unused_mut` in `symbols.rs`, both older); `check-settings`, `check-plan`, `check-deps`,
+  `check-server`, `check-lockfile`. `cargo run -p xtask -- web --smoke --package` passed in
+  Playwright's headless Chromium: the fixture's 9.16 MB wasm (no `wasm-opt` here) packed to
+  1.66 MB of brotli and 2.51 MB of gzip, the page found `game.<hash>.js`,
+  `game_bg.<hash>.wasm` and `content.<hash>.mpak`, the module, wasm and package arrived as
+  their `.gz`, the marker turned green from the package's texture, the page without its
+  package named `content.<hash>.mpak` and the 404, and two runs wrote the same hashes. The
+  plain `web --smoke` still passes.
+- Not run here: `cargo run -p xtask -- ci` (Windows cannot run it) and `cargo deny` (not
+  installed). `wasm-opt` is not installed here, so the `Ran` path is untested beyond its
+  error and fallback handling. `agent_surface::tests::pack_then_verify_then_tamper` fails on
+  Windows on `main` too (a `\` in the image path); this WP does not touch it.
+- Provisional on: BUILD-30, IO-16 (and theirs: PLAT-24, VER-31).
+
+Still open:
+- Person check: `cargo deny check licenses bans` passes with `brotli` and its three crates
+  (BSD-3-Clause AND MIT; BSD-3-Clause; BSD-3-Clause OR MIT), and the licences are accepted.
+- Person check: with binaryen installed, `cargo run -p xtask -- web --smoke --package` reports
+  `wasm-opt -Oz` with a smaller wasm and the smoke still passes (the `--enable-*` feature flags
+  are Rust 1.99's wasm32 defaults).
+- Person check: upload a release folder to a static host (GitHub Pages or itch.io) and play it
+  in desktop Chrome; on a host that reads `_headers` (Netlify or Cloudflare Pages), the hashed
+  files come back with `immutable`.
+- Person check (carried from BUILD-30 and IO-16): play the `2d_top_down` starter's web build in
+  desktop Chrome.
+- Person check (carried from VER-31): approve the fixture's golden screenshot.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md); [web-play.md](../../web-play.md).
 
