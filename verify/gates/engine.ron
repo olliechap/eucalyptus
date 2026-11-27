@@ -110,6 +110,23 @@
         flake_policy: (retries: Some(0)),
         run: Cargo(["test", "--release", "-p", "euc_gameplay_weapons", "--test", "arena", "--", "--ignored", "bot_soak_ten_minutes", "--exact"]),
     ),
+    // Added in VER-28, waiting for the qa-lead's approval at its review. The full-length streaming
+    // cases (VER-06): drive_300 (ten minutes at 300 km/h), fly_500 (five minutes at 500 km/h),
+    // teleport_random (twenty teleports) and the circuit's four laps, through world partition on
+    // a generated 8 km city. Fails when a case misses world partition's target column and says
+    // whether it is past the hard limit too; logs both verdicts and the partition update's wall
+    // time per tick, which is not judged. The test is #[ignore]d, so cargo test and xtask ci skip
+    // it. Measured on 2026-11-22: 149 s for the first three cases on four cores.
+    (
+        id: "gate.streaming_full",
+        kind: Soak,
+        scope: (crates: ["euc_world", "euc_world_cook", "euc_verify_bots", "euc_asset_db", "euc_io", "euc_ecs"]),
+        triggers: [Nightly, Release],
+        owner: "qa-lead",
+        timeout_s: 1800,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["test", "--release", "-p", "euc_verify_bots", "--test", "streaming", "--", "--ignored", "the_full_length_cases_meet_the_target", "--exact", "--nocapture"]),
+    ),
     // Added in APIPE-03, approved in the protected-file review (2026-10-23). The importer mutation
     // runs at full length: every importer over 50,000 mutated inputs (FBX over 2,000) with fixed
     // seeds; any panic or allocation over 64 MiB fails with the seed and case. `cargo test` runs

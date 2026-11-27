@@ -3765,6 +3765,28 @@ Person check:
   GPU hardware, with TAA and shadow filtering (the screen door is in shadow texels).
 - A run of `tests/hlod_shadows.rs` on real GPU hardware; no golden is added.
 
+### WPART-32 The HLOD runtime's walk below every proxy cell
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WPART-09 | todo |
+
+**Goal.** Filed by VER-28 from its profile of the full-length streaming cases. World partition's
+update costs 2.4 to 3.4 ms a tick on a 4-core container (`gate.streaming_full`'s log), and about
+2.3 ms of that is fixed per tick: it hardly changes with cells activated or examined. callgrind
+over `teleports_are_ready_within_the_fade` (release) puts 88% of `WorldPartition::update` in
+`HlodRuntime::update` and 39% in `live_below`, which for each proxy cell walks every descendant
+at every level below it (`WorldManifest::descendants`, `find`, `CellId::morton_key`) every tick;
+the planner is 6.5%. Keep what `live_below` and `count_below` answer up to date as cells change
+state, or bound the walk, so a tick's HLOD cost follows the cells that changed and not the
+proxies in view, as module rule 6 asks of the planner.
+
+**Tests.** The streaming cases' timelines (`timeline_hash`) and reports are unchanged; a test
+counts the manifest lookups of a tick with no state change and finds none below the proxies;
+`gate.streaming_full`'s log shows the update's mean per tick before and after.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
+
 ## Module rules for implementers
 
 1. Nothing blocks the main thread on IO or decode.
