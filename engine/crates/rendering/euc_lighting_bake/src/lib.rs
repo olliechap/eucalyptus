@@ -62,6 +62,10 @@ pub use capture::{
     bake_reflection_capture, CaptureBakeCook, CaptureBakeSettings, CaptureBakeStep, CaptureBaker,
     SunKeys, CAPTURE_BAKE_STEP, CAPTURE_BAKE_STEP_VERSION, MAX_SAMPLES_PER_CAPTURE_TEXEL,
 };
+pub use cards::{
+    place_surface_cards, SurfaceCardBaker, SurfaceCardCook, SurfaceCardSettings, SurfaceCardStep,
+    MAX_COVERAGE_SAMPLES, SURFACE_CARD_STEP, SURFACE_CARD_STEP_VERSION,
+};
 pub use cell::{
     cell_scene, keys as cell_bake_keys, BakeContent, CellBake, CellBakeSettings, CellBaker,
     CellScene, TimeKey, MAX_TIME_KEYS,
@@ -69,10 +73,6 @@ pub use cell::{
 pub use lighting_payload::{
     StaticLight, StaticLightShape, StaticLighting, MAX_STATIC_LIGHTS, STATIC_LIGHTING_KIND,
     STATIC_LIGHTING_MAGIC, STATIC_LIGHTING_NAME, STATIC_LIGHTING_VERSION,
-};
-pub use cards::{
-    place_surface_cards, SurfaceCardBaker, SurfaceCardCook, SurfaceCardSettings, SurfaceCardStep,
-    MAX_COVERAGE_SAMPLES, SURFACE_CARD_STEP, SURFACE_CARD_STEP_VERSION,
 };
 pub use lightmap::{
     bake_lightmap, BakedLightmap, Lightmap, LightmapBakeStep, LightmapBaker, LightmapCook,

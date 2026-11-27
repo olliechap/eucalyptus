@@ -249,7 +249,12 @@ fn relative(p: WorldPos, origin: WorldPos) -> V3 {
     [d.x, d.y, d.z]
 }
 
-fn instance_transform(origin: WorldPos, position: WorldPos, rot: Quat, scale: Vec3) -> LightmapInstance {
+fn instance_transform(
+    origin: WorldPos,
+    position: WorldPos,
+    rot: Quat,
+    scale: Vec3,
+) -> LightmapInstance {
     let r = rotation(rot);
     let t = relative(position, origin);
     let s = [scale.x, scale.y, scale.z];
@@ -312,7 +317,8 @@ impl Loader<'_> {
     /// The mesh's triangles, and whether it has lightmap UVs.
     fn mesh(&mut self, id: AssetId) -> Result<&(LightmapMesh, bool), BakeError> {
         if !self.meshes.contains_key(&id) {
-            let bad = |e: &dyn std::fmt::Display| BakeError::BadMesh(format!("mesh {:x}: {e}", id.0));
+            let bad =
+                |e: &dyn std::fmt::Display| BakeError::BadMesh(format!("mesh {:x}: {e}", id.0));
             let bytes = self.content.cooked_mesh(id).map_err(|e| bad(&e))?;
             let ir = decode_cooked_mesh(&bytes).map_err(|e| bad(&e))?;
             let mesh = LightmapMesh::from_mesh(&ir, 0);
@@ -474,16 +480,14 @@ pub fn cell_scene<B: AsRef<[u8]>>(
                                 .collect()
                         }
                     };
-                    let glow = scene.material(BakeMaterial::emissive(
-                        color.map(|c| c * light.intensity),
-                    ));
+                    let glow =
+                        scene.material(BakeMaterial::emissive(color.map(|c| c * light.intensity)));
                     // A one-sided light's back is dark, as the run time's is: a black twin a
                     // millimetre behind it (toward local +Z) stops what would leave its back.
                     let mut faces = vec![(glow, 0.0f32)];
                     if !light.two_sided {
-                        let m = *black.get_or_insert_with(|| {
-                            scene.material(BakeMaterial::diffuse([0.0; 3]))
-                        });
+                        let m = *black
+                            .get_or_insert_with(|| scene.material(BakeMaterial::diffuse([0.0; 3])));
                         faces.push((m, 1e-3));
                     }
                     for (material, behind) in faces {
@@ -594,7 +598,11 @@ impl CellBake {
     pub fn mismatches(&self) -> usize {
         let bad = |v: Option<bool>| usize::from(v == Some(false));
         self.probes.iter().map(|c| bad(c.verified)).sum::<usize>()
-            + self.lightmaps.iter().map(|c| bad(c.verified)).sum::<usize>()
+            + self
+                .lightmaps
+                .iter()
+                .map(|c| bad(c.verified))
+                .sum::<usize>()
             + self.captures.iter().map(|c| bad(c.verified)).sum::<usize>()
     }
 }
@@ -707,6 +715,8 @@ mod tests {
         let r = rotation(q);
         let v = q.rotate(Vec3::new(1.0, 2.0, 3.0));
         let p = place(&r, [0.0; 3], [1.0, 2.0, 3.0]);
-        assert!((p[0] - v.x).abs() < 1e-5 && (p[1] - v.y).abs() < 1e-5 && (p[2] - v.z).abs() < 1e-5);
+        assert!(
+            (p[0] - v.x).abs() < 1e-5 && (p[1] - v.y).abs() < 1e-5 && (p[2] - v.z).abs() < 1e-5
+        );
     }
 }

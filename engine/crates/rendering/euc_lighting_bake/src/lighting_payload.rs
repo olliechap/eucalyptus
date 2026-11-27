@@ -11,11 +11,11 @@
 //! ```text
 //!  0  magic "MSLG", version u16, zero u16
 //!  8  light count u32, capture count u32
-//! 16  lights, 64 bytes each:
+//! 16  lights, 68 bytes each:
 //!       position 3 × f64, rotation 4 × f32 (x, y, z, w), colour 3 × f32, intensity f32,
 //!       shape u8 (0 point, 1 rectangle, 2 disc), two-sided u8, zero u16, size 2 × f32
 //!       (a rectangle's width and height, a disc's radius and 0, a point's 0 and 0)
-//!     captures, 88 bytes each:
+//!     captures, 84 bytes each:
 //!       position 3 × f64, box centre 3 × f64, half extents 3 × f32, rotation 4 × f32,
 //!       blend f32, face size u32
 //! ```
@@ -44,16 +44,21 @@ pub const STATIC_LIGHTING_VERSION: u16 = 1;
 pub const MAX_STATIC_LIGHTS: u32 = 1 << 16;
 
 const HEADER_LEN: usize = 16;
-const LIGHT_LEN: usize = 64;
-const CAPTURE_LEN: usize = 88;
+const LIGHT_LEN: usize = 68;
+const CAPTURE_LEN: usize = 84;
 
 /// The shape of a [`StaticLight`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StaticLightShape {
     Point,
     /// In the light's local XY plane, centred on it: `width` along X, `height` along Y.
-    Rect { width: f32, height: f32 },
-    Disc { radius: f32 },
+    Rect {
+        width: f32,
+        height: f32,
+    },
+    Disc {
+        radius: f32,
+    },
 }
 
 /// One static light.
@@ -85,7 +90,12 @@ impl StaticLight {
     }
 
     /// An area light entity's light.
-    pub fn area(position: WorldPos, rotation: Quat, common: &LightCommon, light: &AreaLight) -> Self {
+    pub fn area(
+        position: WorldPos,
+        rotation: Quat,
+        common: &LightCommon,
+        light: &AreaLight,
+    ) -> Self {
         Self {
             position,
             rotation,
