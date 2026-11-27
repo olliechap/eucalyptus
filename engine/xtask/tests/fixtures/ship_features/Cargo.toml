@@ -1,0 +1,6 @@
+# A game workspace in miniature for `xtask check-ship-features` (BUILD-24): an engine-like crate
+# with test-only and ordinary features, and games that do and do not turn the test-only ones on.
+# Not a member of the engine workspace; no game content.
+[workspace]
+resolver = "3"
+members = ["engine_part", "game_clean", "game_test_net", "game_by_default"]

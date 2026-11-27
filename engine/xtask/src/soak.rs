@@ -15,7 +15,7 @@
 //!   on anywhere in it: a feature named `test-*` (`test-hooks`, `test-faults`, `test-net`,
 //!   `test-crash-gate`, `test-scene`; #440 F3, L7, #465 F7, PLAT-02, NETC-44 H10) or `euc_ecs`'s
 //!   determinism fixtures (`determinism-fixture`, `cross-build-fixture`), the rule a server
-//!   image applies too (PKG-18),
+//!   image applies too (PKG-18) and `euc_build::is_test_only_feature` holds (BUILD-24),
 //!   or if `net-soak`'s tree turns `tools` on in the engine crates below it.
 
 use std::path::{Path, PathBuf};
@@ -80,17 +80,9 @@ fn parse_tree(text: &str) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// Whether `feature` exists only for tests: a name starting with `test-`, or one of the ECS
-/// determinism fixtures (VER-01, VER-14). The same rule as `euc_package::server_image::
-/// is_test_only_feature`, which refuses them in a server image (PKG-18).
-fn is_test_only_feature(feature: &str) -> bool {
-    feature.starts_with(TEST_FEATURE_PREFIX) || TEST_ONLY_FIXTURES.contains(&feature)
-}
-
-/// The same two definitions as `euc_package::server_image`, word for word; a test pins them
-/// (PR #706 review, N1).
-const TEST_FEATURE_PREFIX: &str = "test-";
-const TEST_ONLY_FIXTURES: [&str; 2] = ["determinism-fixture", "cross-build-fixture"];
+// The one test-only rule (BUILD-24), which the shipping checks of `xtask build`,
+// `xtask check-ship-features` and `xtask package` read too.
+use euc_build::is_test_only_feature;
 
 /// Test-only features a crate's own `tools` feature turns on, so a tools host has them on
 /// purpose: the renderer's shared test scene backs its `render_*` agent surface (REND-08). A
@@ -236,8 +228,10 @@ pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
 
 #[cfg(test)]
 mod tests {
+    use euc_build::{TEST_FEATURE_PREFIX, TEST_ONLY_FIXTURES};
 
-    /// The rule is the server image's, character for character (PR #706 review, N1).
+    /// The rule is the server image's, character for character (PR #706 review, N1), until
+    /// `euc_package::server_image` reads `euc_build`'s (BUILD-24).
     #[test]
     fn the_rule_matches_the_server_images() {
         let source = include_str!("../../crates/build-ops/euc_package/src/server_image.rs");
