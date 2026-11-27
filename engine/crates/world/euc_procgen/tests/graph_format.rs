@@ -5,7 +5,7 @@ use euc_procgen::{
     Edge, EdgeId, ExposedParam, GraphMode, NodeInstance, NodeStableId, NodeTypeName, ParamValue,
     Params, PinRef, ProcError, ProcGraph,
 };
-use euc_reflect::Reflect;
+use euc_reflect::{FromReflect, Reflect};
 
 fn node(id: u64, ty: &str, params: Params) -> NodeInstance {
     NodeInstance {

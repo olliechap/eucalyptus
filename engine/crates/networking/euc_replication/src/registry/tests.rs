@@ -209,7 +209,7 @@ mod shapes {
     }
 }
 
-use euc_reflect::{Attr, ReflectError, Value};
+use euc_reflect::{Attr, FromReflect, ReflectError, Value};
 
 const MARKER: Attr = Attr {
     key: "replicated",
@@ -236,9 +236,6 @@ macro_rules! hand_written {
                 self.0.to_value()
             }
 
-            fn from_value(value: &Value) -> Result<Self, ReflectError> {
-                <$shape>::from_value(value).map(Self)
-            }
 
             fn type_info() -> &'static TypeInfo {
                 static INFO: std::sync::OnceLock<TypeInfo> = std::sync::OnceLock::new();
@@ -250,6 +247,12 @@ macro_rules! hand_written {
                         .with_variants(shape.variants)
                         .with_attrs($attrs)
                 })
+            }
+        }
+
+        impl FromReflect for $ty {
+            fn from_value(value: &Value) -> Result<Self, ReflectError> {
+                <$shape>::from_value(value).map(Self)
             }
         }
 

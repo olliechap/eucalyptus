@@ -3,7 +3,7 @@
 //! Reflection does not interpret them. (`#[replicated]` on types is declared by replication's
 //! own derive, so its end-to-end test lives there; the macro crate unit-tests the reading.)
 
-use euc_reflect::{from_binary, to_binary, Attr, Reflect, Value};
+use euc_reflect::{from_binary, to_binary, Attr, FromReflect, Reflect, Value};
 
 fn attr(key: &'static str, value: Option<&'static str>) -> Attr {
     Attr { key, value }

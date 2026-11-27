@@ -214,6 +214,9 @@ impl euc_reflect::Reflect for Entity {
     fn to_value(&self) -> euc_reflect::Value {
         euc_reflect::Value::Str(self.agent_id())
     }
+}
+
+impl euc_reflect::FromReflect for Entity {
     fn from_value(value: &euc_reflect::Value) -> Result<Self, euc_reflect::ReflectError> {
         match value {
             euc_reflect::Value::Str(text) => Entity::from_canonical_agent_id(text),
@@ -1615,7 +1618,7 @@ impl World {
     /// Replication's `bind` registers a type under `Replicated::NAME`, the same path, so the two
     /// run in either order and give one id and one name: after a `bind` this adds only the
     /// snapshot codec and the reflected entry.
-    pub fn register_reflect<T: Component + euc_reflect::Reflect>(&mut self) {
+    pub fn register_reflect<T: Component + euc_reflect::FromReflect>(&mut self) {
         let info = T::type_info();
         let name = intern(info.path);
         // `EntityGuid` is built in: every world reads it by name and snapshots it as a fixed
@@ -3017,7 +3020,7 @@ fn decode_rows<T: Component + DeserializeOwned>(
     })
 }
 
-fn decode_rows_reflect<T: Component + euc_reflect::Reflect>(
+fn decode_rows_reflect<T: Component + euc_reflect::FromReflect>(
     rows: &[Option<String>],
     entities: usize,
 ) -> Result<Staged, EcsError> {

@@ -1,6 +1,6 @@
 //! What `#[replicated(..)]` declares, and the conversions from the key table's enums.
 
-use euc_reflect::Reflect;
+use euc_reflect::{FromReflect, Reflect};
 use euc_replication_attrs::{Condition, ReplicatedSpec, Stream};
 
 /// Which stream a replicated component goes on.
@@ -32,7 +32,9 @@ impl Reflect for ConditionId {
     fn to_value(&self) -> euc_reflect::Value {
         euc_reflect::Value::I64(i64::from(self.0))
     }
+}
 
+impl FromReflect for ConditionId {
     /// Always refused until REPL-17.
     fn from_value(value: &euc_reflect::Value) -> Result<Self, euc_reflect::ReflectError> {
         Err(euc_reflect::ReflectError::Type {

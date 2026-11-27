@@ -511,7 +511,7 @@ impl TypeRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ReflectError, Value};
+    use crate::{FromReflect, ReflectError, Value};
 
     struct Handmade;
 
@@ -522,6 +522,9 @@ mod tests {
         fn to_value(&self) -> Value {
             Value::Unit
         }
+    }
+
+    impl FromReflect for Handmade {
         fn from_value(_: &Value) -> Result<Self, ReflectError> {
             Ok(Handmade)
         }

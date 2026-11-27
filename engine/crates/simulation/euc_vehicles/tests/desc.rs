@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use euc_math::{Rng, StreamId};
-use euc_reflect::{Reflect, TypeKind, TypeRegistry, Value};
+use euc_reflect::{FromReflect, Reflect, TypeKind, TypeRegistry, Value};
 use euc_vehicles::{
     examples, register_types, sample_curve, schema_json, AssistMask, AxleDesc, CurvePoint,
     DamageComponentDesc, DamagePart, DiffDesc, DiffLocation, EngineDesc, Fidelity, GearRequest,

@@ -2,8 +2,8 @@
 //! them. The fixture is a door that changed twice and holds a lock that changed once.
 
 use euc_reflect::{
-    decode_versioned, encode_versioned, to_binary, Migration, MigrationSet, Reflect, ReflectError,
-    TypeRegistry, Value, VERSIONED_MAGIC,
+    decode_versioned, encode_versioned, to_binary, FromReflect, Migration, MigrationSet, Reflect,
+    ReflectError, TypeRegistry, Value, VERSIONED_MAGIC,
 };
 
 /// Version 1 was `{ open: bool, hp: i32 }`.

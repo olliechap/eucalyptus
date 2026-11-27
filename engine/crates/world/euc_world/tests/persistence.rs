@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use euc_asset_db::AssetId;
 use euc_ecs::{Component, Entity, EntityGuid, World, WorldDesc};
 use euc_math::{DVec3, Rng, StreamId, WorldPos};
-use euc_reflect::{Patch, PatchOp, Path, Reflect, Value, VERSIONED_MAGIC};
+use euc_reflect::{FromReflect, Patch, PatchOp, Path, Reflect, Value, VERSIONED_MAGIC};
 use euc_world::{
     payload_kind_hash, Activation, CellDelta, CellDeltas, CellId, CellState, CellStreamer,
     DataLayerId, DataLayerKind, GridDesc, InstanceTransform, LayerState, ManifestLayer,

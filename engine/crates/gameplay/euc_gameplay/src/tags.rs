@@ -335,6 +335,7 @@ impl TagSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use euc_reflect::FromReflect;
 
     fn registry() -> TagRegistry {
         TagRegistry::from_ron(
