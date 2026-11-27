@@ -29,6 +29,8 @@ use rapier3d::parry::shape::{Capsule, Cuboid, Segment, Shape};
 
 pub(crate) mod composite;
 pub(crate) mod precise;
+#[cfg(any(test, feature = "test-faults"))]
+pub(crate) mod precise_time;
 pub(crate) use composite::composite_contact;
 
 /// How much farther than the nearest real face every clip face is: PHYS-24's deepest supported
