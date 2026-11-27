@@ -195,6 +195,8 @@ struct FrameScratch {
     created: Vec<&'static str>,
     /// A graph name being looked up.
     name: String,
+    /// The frame's views: those features add, then the caller's (LGT-24).
+    input: Vec<View>,
 }
 
 /// Frames of pass timings in flight at most; an older frame's are dropped unread.
@@ -669,13 +671,24 @@ impl Renderer {
                     .update_scene(&mut self.scene, &self.render_world);
             }
         }
+        // Views features add render first, then the caller's (LGT-24).
+        let mut frame_views = std::mem::take(&mut self.scratch.input);
+        frame_views.clear();
+        for slot in &mut self.features {
+            if slot.enabled {
+                slot.feature
+                    .extra_views(input.views, self.frame, &mut frame_views);
+            }
+        }
+        frame_views.extend_from_slice(input.views);
+        let input_views = frame_views.as_slice();
         // Keep GPU positions near the main camera: at the origin its owner chose, else by
         // the renderer's own rule.
         if let Some(origin) = self.external_origin {
             if origin != self.scene.origin() {
                 self.scene.rebase(origin);
             }
-        } else if let Some(main) = input.views.iter().find(|v| v.kind == ViewKind::Main)
+        } else if let Some(main) = input_views.iter().find(|v| v.kind == ViewKind::Main)
             && main.position.distance(self.scene.origin()) > REBASE_DISTANCE_M
         {
             self.scene.rebase(main.position);
@@ -693,7 +706,7 @@ impl Renderer {
                     view_layout: self.view_layout,
                     output_format: self.output_format,
                     paper_white_nits,
-                    views: input.views,
+                    views: input_views,
                     frame: self.frame,
                     gpu_frame,
                 };
@@ -707,7 +720,7 @@ impl Renderer {
         let mut scratch = std::mem::take(&mut self.scratch);
         let mut views = std::mem::take(&mut scratch.context.views);
         views.clear();
-        views.extend_from_slice(input.views);
+        views.extend_from_slice(input_views);
         for view in &mut views {
             let frame = self.frame;
             (view.output_width, view.output_height) = (view.width.max(1), view.height.max(1));
@@ -985,6 +998,7 @@ impl Renderer {
             );
         }
         scratch.context = frame_ctx;
+        scratch.input = frame_views;
         self.scratch = scratch;
         self.pool.end_frame(&device);
         device.end_frame(self.frame);

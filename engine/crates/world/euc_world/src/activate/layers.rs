@@ -31,7 +31,7 @@ use euc_reflect::Value;
 use super::instances::{plan_run, step_runs};
 use super::parsed::{parse_payloads, Parsed};
 use super::persist::PersistShared;
-use super::{Activation, ActivationCounters, LiveCell};
+use super::{Activation, ActivationCounters, CellStaging, LiveCell};
 use crate::entities::{EntityPayload, ENTITIES_KIND};
 use crate::instance::INSTANCES_KIND;
 use crate::{
@@ -462,7 +462,14 @@ impl Activation {
                 if !state.kinds.contains(&index) {
                     state.kinds.push(index);
                 }
-                kind.on_loaded(cell, Some(layer), &payload.bytes, world)?;
+                // A layer switched on later stages on the heap (WPART-22, WPART-30).
+                kind.on_loaded_staged(
+                    cell,
+                    Some(layer),
+                    &payload.bytes,
+                    &CellStaging::heap(cell),
+                    world,
+                )?;
             }
             live.layers.entry(layer).or_default().parsed = parsed;
         }

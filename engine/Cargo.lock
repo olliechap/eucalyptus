@@ -1911,6 +1911,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "winit",
 ]
 
 [[package]]
@@ -1937,6 +1938,7 @@ dependencies = [
  "euc_asset_db",
  "euc_asset_pipeline",
  "euc_ddc",
+ "euc_ecs",
  "euc_kernel",
  "euc_math",
  "euc_procgen",
@@ -1944,6 +1946,7 @@ dependencies = [
  "euc_terrain",
  "euc_terrain_cook",
  "euc_world",
+ "euc_world_cook",
  "ron",
  "serde",
  "thiserror 2.0.21",

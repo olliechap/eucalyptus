@@ -2959,17 +2959,171 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-22, MEM-13 | todo |
+| P4 | M | WPART-22, MEM-13 | review |
 
-**Scope.** Split from WPART-22. `CellPayloadKind::on_loaded` is handed the cell's arena (or a
-staging view over it) so terrain and navigation tiles stage there too; that changes a trait
-other modules implement, so it is agreed with them first, and a kind that does not take it
-keeps working. The partition subscribes to
-`MemorySystem::on_frame_pressure(PressureScope::Tag(MemTag::World))` and, on Hard, releases
-the cells it holds that no source wants (kept by the keep margin or held for a proxy) first.
+**Goal.** Split from WPART-22. Two things the cell arenas were made for and WPART-22 left out.
+First, other modules' payload kinds (terrain, navigation, population, statics) can stage a
+cell's decoded data in the cell's own arena, so it is charged to `MemTag::World` as memory by
+cell and goes in the one release at unload; a kind that does not use the arena keeps working
+unchanged. Second, the partition reacts to memory pressure as memory's spec, Budgets and
+pressure, asks of streaming: at Hard it gives up the cells it holds that no source needs now
+(those kept only by the keep margin) and halts prefetch; at Critical it also lets go of the
+cells held only for their proxy. Never a pinned cell or a cell a source is in range of. The same
+inputs, pressure included, give the same loads and evictions.
+
+**Read first.** Module spec "Threading and memory", Integration points (memory), Still to do;
+memory's spec, Cell arenas and Budgets and pressure (the Hard and Critical columns);
+`euc_memory/src/budget.rs` (`PressureLevel`, `PressureScope`, `scope_pressure`, `end_frame`)
+and `cells.rs`; RHI-23's `euc_rhi/src/staging_memory.rs` (a consumer that reads its scopes
+once a frame). `euc_world/src/activate.rs`, `activate/layers.rs`, `planner.rs`,
+`partition.rs`, `stats.rs`; the payload kinds in `euc_terrain/src/payload.rs` and
+`euc_nav_world/src/kind.rs`.
+
+**Change.**
+- `euc_world` (`activate.rs`): `CellStaging<'a>`, the view a payload kind is handed of where
+  to stage a cell's data: the cell's arena while the cell itself is staging, none for a data
+  layer switched on after the cell is active (a bump arena cannot give back what a layer
+  switched off again would leave, the rule WPART-22 set). `CellPayloadKind` gains two
+  provided methods, `on_loaded_staged` and `on_activate_staged`, whose defaults call
+  `on_loaded` and `on_activate`; `Activation` calls these. A refused store is
+  `WorldError::Budget` and fails the cell, as WPART-22's are. No implementer changes.
+- `euc_world` (`planner.rs`): `StreamingPlanner::set_pressure(PressureLevel)`. At Hard and
+  above the next plans keep a cell only within its load radius (the keep margin is 0 for the
+  source where it is now), and a look-ahead sample wants no cell that is not wanted already
+  (prefetch halts; what was already asked for stays, since a source is on its way to it).
+  Cells within a source's load radius and pinned regions are wanted exactly as before.
+  `PlanStats` gains `shed` (wanted cells released only because of pressure) and
+  `prefetch_held` (look-ahead wants held back).
+- `euc_world` (`partition.rs`): `PressureInput` says where the partition's level comes from:
+  `Memory` (the default) reads `MemorySystem::scope_pressure` for the global scope and the cell
+  arenas' tag once at the start of each `update`, the worse of the two; `Fixed(level)` takes a
+  level the host gives, for a replay, a test or a host with its own policy. At Critical the
+  HLOD hold (`may_deactivate`) lets a released cell go at once. `StreamingStats` gains the level
+  read and three counters.
+- `euc_world_cook`: `world_stats` reports the level and the counters.
+
+**API.**
+
+```rust
+// euc_world
+pub struct CellStaging<'a> { /* cell, Option<&'a CellArena> */ }
+impl<'a> CellStaging<'a> {
+    pub fn cell(&self) -> CellId;
+    pub fn arena(&self) -> Option<&'a CellArena>;      // None: a layer switched on later
+    pub fn store<T: Copy>(&self, values: &[T]) -> Result<Option<ArenaSlice<T>>, WorldError>;
+    pub fn read<T: Copy>(&self, at: ArenaSlice<T>) -> Option<&'a [T]>;
+}
+pub trait CellPayloadKind {
+    // ...as before, plus:
+    fn on_loaded_staged(&mut self, cell: CellId, layer: Option<DataLayerId>, bytes: &[u8],
+        staging: &CellStaging<'_>, world: &mut World) -> Result<(), WorldError>;  // provided
+    fn on_activate_staged(&mut self, cell: CellId, staging: &CellStaging<'_>,
+        world: &mut World);                                                       // provided
+}
+impl StreamingPlanner { pub fn set_pressure(&mut self, level: PressureLevel);
+    pub fn pressure(&self) -> PressureLevel; }
+pub struct PlanStats { /* ... */ pub shed: u32, pub prefetch_held: u32 }
+pub enum PressureInput { Memory, Fixed(PressureLevel) }
+impl WorldPartition { pub fn set_pressure_input(&mut self, input: PressureInput);
+    pub fn pressure_input(&self) -> PressureInput; }
+pub struct StreamingStats { /* ... */ pub pressure: PressureLevel,
+    pub cells_shed_on_pressure: u64, pub prefetch_held_on_pressure: u64,
+    pub holds_dropped_on_pressure: u64 }
+```
+
+**Steps.**
+1. `CellStaging` and the two provided methods; `Activation::stage`, `activate` and the layer
+   path call them with the cell's arena, or none for a later layer.
+2. `set_pressure` in the planner: the keep radius and the look-ahead rule, and the counts.
+3. `PressureInput` in the partition: read once before the plan, handed to the planner, and
+   the Critical rule in the hold. Stats and the surface.
+
+**Tests.** `euc_world` (`tests/staging.rs`): a kind that stores its decoded data through
+`CellStaging` has it in the cell's arena, reads it back when the cell activates, and the arena's
+row grows by it; a later layer's staging has no arena; a kind with only the old methods is
+called as before; a store refused by the arena fails the cell and spawns nothing.
+`tests/pressure.rs`: at Hard the cells kept only by the margin are released and no others;
+pinned cells and cells within a load radius stay at every level; look-ahead requests halt at
+Hard and resume at Ok; at Critical a cell held for its proxy goes and at Hard it does not; the
+same sources and the same levels give the same timeline twice; with `Memory`, a `MemTag::World`
+budget the cells pass sheds the margin and the tag's charge falls (its own test binary, since
+budgets are process-wide).
+
+**Settings.** None: the levels are memory's (`mem.pressure_*_pct` and the tags' budgets).
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook --features euc_world_cook/tools`
+and `cargo run -p xtask -- ci` pass.
+
+**Review.** Nothing pinned, under a source or within its load radius is ever released for
+pressure; the level is read once per `update`, at its start, so a tick sees one level;
+`Fixed` makes the partition's decisions independent of the process's memory; kinds that do
+not stage keep their behaviour exactly.
 
 **Spec.** Module spec "Threading and memory", Integration points (memory); memory's spec, Cell
 arenas and Budgets and pressure.
+
+**Built (review).** As above. Provisional on: WPART-22 (review; this WP stages in its arenas)
+and MEM-13 (review; its scoped pressure and the game client's `end_frame`), and through them
+MEM-06 (review). Choices made here:
+- **Two provided methods, not a changed signature.** `on_loaded_staged` and
+  `on_activate_staged` default to `on_loaded` and `on_activate`, so terrain, navigation,
+  population and statics compile and behave exactly as before, and nothing had to be agreed
+  with them before this landed. A kind opts in by overriding them. No kind in the engine does
+  yet: each decodes into owned structures that it moves into a world resource on activate, so
+  the arena would only hold its data between load and activate. Moving a kind's data into the
+  arena for the cell's life is that module's change.
+- **`CellStaging` is a view, not the arena.** It names the cell and lends the arena while the
+  callback runs; a kind keeps `ArenaSlice` handles, which read nothing once the cell's arena is
+  released (after the kind's `on_unloaded`). A layer switched on later gets no arena, the rule
+  WPART-22 set; layers that come with the cell share its arena.
+- **Pressure is read, not subscribed to.** `update` reads one level at its start, through
+  `PressureInput`, rather than keeping what an `on_frame_pressure` callback last said: one tick
+  sees one level whatever thread ends the memory frame, and a server or tool that never ends a
+  frame still sees a tag's level (levels settle on every reservation and release). This is how
+  RHI-23's staging telemetry reads its scopes. `Fixed` takes memory out of the decision for a
+  replay, a lockstep simulation or a test, so the same sources and levels give the same loads
+  and evictions (`the_same_sources_and_levels_give_the_same_loads_and_evictions`).
+- **Which scopes.** The worse of `PressureScope::Global` and the cell arenas' tag
+  (`MemTag::World` by default), as RHI-23 takes the global scope and its own tag.
+- **What goes at each level, from memory's Budgets and pressure table.** Soft changes nothing
+  (caches trim). Hard: the keep margin is given up, so cells no source is in range of go, and
+  prefetch halts: a look-ahead sample asks for no new cell, while one it asked for before stays
+  wanted, since a source is on its way and releasing it would waste the read and pop in.
+  Critical: also the HLOD hold, so a cell kept only until its proxy is on screen goes at once;
+  that can show a hole for the proxy's fade, which at Critical is the lesser harm. Cells within
+  a source's load radius, pinned regions and always-loaded levels are wanted at every level.
+  The outline put the proxy hold at Hard; it is at Critical here, since dropping it can show a
+  hole (module invariant 2).
+- **All the margin at once, not `over_by_bytes` of it.** Shedding by bytes would make the set
+  depend on the exact byte count of every arena; all of the margin is simple, the same on every
+  machine, and the margin is not brought back after the level falls, because nothing is in range
+  of it. A source pacing on a boundary under Hard can load and unload a cell repeatedly; that is
+  the cost of having no margin.
+- **Budget rows.** No row moves and none is added: the planner's added work is a set lookup per
+  look-ahead cell at Hard, and the pressure read is two locked reads a tick (the Planner tick
+  row). The Resident memory row (`MemTag::World`) is what this answers: with a World budget the
+  cells reach, the tag reads Hard, the margin is shed and the tag's charge falls below the
+  budget in the same tick it is read (`tests/pressure_memory.rs`).
+- **Not metrics.** The level and counters are in `StreamingStats` and `world_stats`, not
+  `WORLD_METRICS`, a fixed list with its own review.
+
+Tests: `euc_world` `tests/staging.rs` (a kind stages its data in the cell's arena, reads it back
+when the cell activates and loses it with the arena; a later layer stages on the heap and never
+grows the arena, one that comes with the cell stages in it; a kind with only the old methods is
+called as before; a store the arena refuses fails the cell, which never activates);
+`tests/pressure.rs` (Hard sheds exactly the margin cells and keeps every pinned and in-range
+cell; Soft changes nothing; Critical keeps pinned and in-range cells too; the margin is not
+brought back at Ok; a source pacing on a boundary at Hard never loses a cell in range;
+prefetch halts at Hard, resumes at Ok, and keeps what it already asked for; Critical lets a
+held cell go and Hard does not; two drives with the same sources and levels give the same
+timeline and stats); `tests/pressure_memory.rs` (with `Memory`, a World budget the cells reach
+sheds the margin, the charge and the level fall, and `Fixed` is not moved by memory).
+
+Still open:
+- Person check: WPART-22 (review) and MEM-13 (review): carried; this WP is provisional on them, and on MEM-06's protected `cells.rs` review through WPART-22.
+- Person check: the Critical rule lets a cell go before its proxy is on screen, which can show a hole for the fade; confirm that order against module invariant 2.
+- Terrain's and navigation's kinds staging their decoded data in the arena: their modules' change, not built here.
+- A setting to turn the pressure response off or move it to other levels: none added; the levels follow memory's `mem.pressure_*` settings and the tags' budgets.
 
 ### WPART-15 Interiors and portals
 

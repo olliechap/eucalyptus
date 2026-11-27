@@ -52,14 +52,16 @@
   cube-array slot pool, blended per view and parallax-corrected in the resolve, SSR's fallback
   and the forward contract (LGT-17, review); stored and kept resident as BC6H by default,
   encoded by the texture cook's encoder, an eighth of the GPU memory (LGT-25, review); read at
-  a roughness corrected for the distance to the box wall (LGT-28, review).
+  a roughness corrected for the distance to the box wall (LGT-28, review); rendered at run time
+  as capture views a few faces a frame and GGX-prefiltered on the GPU into the same slots
+  (LGT-24, review).
 - Mesh distance fields (`MSDF`, `euc.lighting.mesh_sdf`; LGT-08, review) and surface cards
   (`MCRD`, `euc.lighting.surface_cards`, with a coverage validator; LGT-29, review) as cook steps.
 - Both cooked beside every static mesh of a cook through the asset pipeline's new
   `MeshProcessor` hook (`MeshGiProcessor`, `r.gi.mesh_*`, importer setting `gi_mesh`), with a
   size budget row over an engine-made corpus (4.9% against the 2% target; LGT-30, review).
 - **Missing:** VSM and RT shadows, SDF and HWRT GI, the card atlas, ReSTIR,
-  the path-traced reference, run-time and clustered reflection captures (LGT-24, LGT-26), captures from
+  the path-traced reference, run-time captures kept as BC6H and relit baked captures (LGT-32, LGT-31), captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
@@ -1221,18 +1223,219 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-17 | todo |
+| P4 | M | LGT-17 | review |
 
-**Scope (outline).** Captures that follow the time of day and changed scenes: render a placed
-capture's six faces through the renderer with the lighting feature (as `bake_probes` renders its
-cubes), prefilter on the GPU into the GGX mip chain, and write the result into the capture's
-slot in place of its baked mips, a few faces a frame under a budget setting, highest priority
-nearest the camera. Also: relighting a baked capture by the ratio of the probes' irradiance now
-to their irradiance at the bake, as the cheap path for low tiers. The run-time capture writes
-the same slots and blend as LGT-17, so nothing else changes. Filed by LGT-17.
+**Scope (outline, as filed).** Captures that follow the time of day and changed scenes: render a
+placed capture's six faces through the renderer with the lighting feature (as `bake_probes`
+renders its cubes), prefilter on the GPU into the GGX mip chain, and write the result into the
+capture's slot in place of its baked mips, a few faces a frame under a budget setting, highest
+priority nearest the camera. Also: relighting a baked capture by the ratio of the probes'
+irradiance now to their irradiance at the bake, as the cheap path for low tiers. The run-time
+capture writes the same slots and blend as LGT-17, so nothing else changes. Filed by LGT-17.
+
+**Split.** The outline holds three things: run-time rendering and the GPU prefilter (this WP);
+relighting baked captures for low tiers (LGT-31); and keeping run-time captures compressed, which
+needs a GPU BC6H encoder (LGT-32). This WP builds the first; the other two are filed below.
+
+**Goal.** A capture can be placed as a *run-time capture*: no baked texels, only its
+`CaptureDesc`. The lighting feature renders its six faces at run time as capture views of the
+scene, a few faces a frame under `r.gi.capture_faces_per_frame`, prefilters them on the GPU into
+LGT-17's GGX mip chain, and writes them into a slot of LGT-17's pool, which the resolve, SSR's
+fallback and the forward contract already read. It is rendered again when its slot was lost, when
+asked, when the sun or the sky has changed past `r.gi.capture_relight_deg`, or all the time
+(`CaptureRefresh::Always`), highest priority to those covering most of the main views.
+
+**Read first.** Module spec: "Reflections", "Baked fallback", invariant 1. LGT-17's work
+package and Built paragraph (format, pool, blend, goldens), LGT-25's (BC6H slots), LGT-26's
+(per-froxel lists), LGT-28's (roughness correction). Code: `euc_lighting/src/captures.rs`
+(`Prefilter`, `CaptureResidency`, `select_view_captures`), `src/feature.rs` (`view_captures`,
+`build_view`, `begin_bake`), `src/probes.rs` (`bake_probes`, `cube_face_rotation`),
+`euc_renderer/src/renderer.rs` (`render`), `src/feature.rs` (`RenderFeature`),
+`tests/captures.rs`. ENV's sun and sky reach lighting as its first directional light and its
+sky (`set_sky`, the ECS sky).
+
+**Change.**
+- `euc_renderer`: `RenderFeature::extra_views`, a default no-op hook: before a frame's prepare
+  a feature may add views, which render before the caller's views in the same frame. The
+  renderer's own behaviour is unchanged when no feature adds one.
+- `euc_lighting::captures`: `PlacedCapture` holds a description and, for a baked capture, its
+  texels; `CaptureRefresh` and `RuntimeCaptures`, the CPU scheduler (which capture and which
+  faces each frame, under the budget, and when a capture must be rendered again), with
+  `CaptureLight`, the sun and sky a capture was rendered under.
+- `euc_lighting::feature`: `LightingHandle::set_runtime_capture`, `refresh_reflection_capture`
+  and `read_reflection_capture` (a resident capture read back as a capture of halves, so a tool
+  can save a run-time capture as a baked one). The feature adds the scheduled faces as capture
+  views (`RUNTIME_CAPTURE_VIEW`..+6); in those views GI runs from the probes, AO, SSR and contact
+  shadows are off and no capture is read (as the bake renders); after the view's lit HDR a pass
+  writes the face into a staging cube, and after the sixth face the staging cube's box pyramid
+  and the GGX prefilter go into the capture's slot. A run-time capture is listed to views only
+  once all six faces are in its slot.
+- WGSL (`src/shaders.rs`): `CAPTURE_UPDATE_WGSL`: `capture_face`, `capture_downsample`,
+  `capture_prefilter`. Three new compute pipelines. No change to an existing shader, binding,
+  block or material: no existing PSO or material hash changes.
+- Settings: `r.gi.runtime_captures`, `r.gi.capture_faces_per_frame`,
+  `r.gi.capture_relight_deg`.
+
+**Decisions** (why, for review):
+- **Format: halves.** A BC6H slot cannot be written on the GPU without a GPU BC6H encoder. A
+  run-time capture is written as `Rgba16Float`; while any run-time capture is placed the pool is
+  `Rgba16Float` (with storage use), and baked BC6H captures are decoded when uploaded, as on a
+  GPU without BC (LGT-25's path, already tested). The resolve, SSR, forward contract and twin are
+  unchanged. Cost: the pool's memory is 8× while run-time captures are placed; LGT-32 (a GPU
+  BC6H encode into the slot) removes it.
+- **When.** Faces render as views of the frame they are scheduled in; a capture's six faces go
+  into a staging cube and reach its slot only together, so a reader never sees a half-updated
+  capture. At most one capture is in flight; `r.gi.capture_faces_per_frame` (0 to 6) bounds the
+  faces a frame. A capture is rendered again: when placed or replaced, when its slot was taken by
+  another capture, on `refresh_reflection_capture`, when the first directional light's direction
+  moved more than `r.gi.capture_relight_deg`, or its or the sky's colour changed by more than
+  1/32, since its last render, and always for `CaptureRefresh::Always`. Priority: an unrendered
+  or stale capture before a fresh `Always` one; then coverage of the frame's main and editor
+  views, as `select_view_captures` measures it; then the oldest render.
+- **Cost.** A face is a capture view of `face_size`² pixels with lighting's cascades and the
+  renderer's per-view work; the prefilter is a few dispatches. Defaults 1/1/2/3 faces a frame
+  (low to ultra): a 128² capture refreshes in 6/6/3/2 frames. The bench rows for it are LGT-31's.
+- **Prefilter on the GPU.** Mip 0 is the radiance; mip `m` is GGX of roughness
+  `m / (mips − 1)` with n = v = r as LGT-17's `Prefilter`, but by filtered importance sampling
+  (256 Hammersley GGX samples, each read from the staging cube's box pyramid at the mip its
+  solid angle covers) rather than the full convolution the offline bake affords. Held to the
+  CPU `Prefilter` of the same mip 0.
+
+**API.**
+
+```rust
+// euc_renderer
+pub trait RenderFeature {
+    /// Views this feature adds to the frame, rendered before `views` (the caller's).
+    fn extra_views(&mut self, _views: &[View], _frame: u64, _out: &mut Vec<View>) {}
+}
+// euc_lighting::captures
+pub enum CaptureRefresh { OnChange, Always }
+pub struct CaptureLight { pub sun_direction: Option<Vec3>, pub sun: [f32; 3], pub sky: [f32; 3] }
+pub struct RuntimeCaptures { .. }   // the scheduler
+// euc_lighting
+pub const RUNTIME_CAPTURE_VIEW: ViewId;
+impl LightingHandle {
+    pub fn set_runtime_capture(&self, id: CaptureId, capture: Option<(CaptureDesc, CaptureRefresh)>)
+        -> Result<(), LightingError>;
+    pub fn refresh_reflection_capture(&self, id: CaptureId);
+    pub fn read_reflection_capture(&self, device: &Device, id: CaptureId)
+        -> Result<ReflectionCapture, LightingError>;
+}
+```
+
+**Tests.**
+- `euc_renderer` unit: `extra_views_render_before_the_callers`.
+- `euc_lighting` unit (`captures.rs`): the scheduler: the budget, one capture in flight, six
+  faces then ready, priority by coverage, a lost slot, the relight step, `Always`, removal mid-
+  flight.
+- `euc_lighting` GPU (`tests/runtime_captures.rs`): `runtime_capture_meets_lgt17s_golden`
+  (LGT-17's off-screen scene and path-traced reference with the capture rendered at run time:
+  FLIP within LGT-17's bound 0.093 and the ROI under half of the image without a capture);
+  `gpu_prefilter_matches_the_cpu_prefilter` (the slot read back; each mip against `Prefilter`
+  of its mip 0); `faces_follow_the_budget` (one face a frame: nothing listed for six frames, then
+  listed, and a refresh keeps it listed); `runtime_captures_off_change_nothing`.
+- Settings parse and clamp.
+
+**Settings.** Live: `r.gi.runtime_captures` (toggle, on), `r.gi.capture_faces_per_frame` (0 to 6;
+1/1/2/3), `r.gi.capture_relight_deg` (0.1 to 45; 2).
+
+**Done when.** `cargo test -p euc_renderer -p euc_lighting`; `cargo run -p xtask -- ci`.
+
+**Review.** The renderer hook (a new trait method with a default) and the three new pipelines;
+the memory note on the pool's format; the golden measured on lavapipe only.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
 fallback").
+
+**Built (review).** As above, with these results and choices:
+- **Where the faces come from.** A feature could not add views to a frame, and the client,
+  studio and tests each pass their own; rather than ask every host to add capture views, the
+  renderer gained `RenderFeature::extra_views` (a default no-op; views added render before the
+  caller's, and features see them in `PrepareContext::views`). Lighting adds its faces as
+  `ViewKind::Capture` views, ids `RUNTIME_CAPTURE_VIEW` + face, so post neither scales nor
+  jitters them and every feature draws into them as into the probe bake's views.
+- **Format: halves, decided by the pool.** While a run-time capture is placed and read the
+  pool is `Rgba16Float` with storage use, and baked BC6H captures go up decoded, as on a GPU
+  without BC (LGT-25's path). Readers, bindings and the twin are unchanged. The cost is LGT-25's
+  memory saving while run-time captures are placed; LGT-32 (a GPU BC6H encode into the slot)
+  takes it back.
+- **No half-updated slot.** Faces render over several frames into one staging cube; only after
+  the sixth does the capture's slot change, all mips in one pass, and a capture is read from the
+  frame after its slot first held it, whatever order the frame's passes run in. A refresh keeps
+  the old capture readable until the new one is in. One capture is in flight at a time, so one
+  staging cube; the budget is at most six faces a frame.
+- **When, and which.** Stale first (placed, slot lost, asked, the sun turned past
+  `r.gi.capture_relight_deg` or its or the sky's colour moved by 1/32), then `Always` captures
+  by their last render; among those, the largest coverage of the frame's main and editor views
+  (`capture_coverage`, among the captures those views would keep, frustum aside so turning the
+  camera does not re-render). Only captures a view would read are rendered, so a large world's
+  far captures cost nothing. The light is the first directional light (ENV's sun) and the sky
+  the handle holds, as of the last frame.
+- **Prefilter.** Filtered importance sampling, the run-time standard: 256 GGX samples a texel
+  (64 measured 12% L1 at the roughest mip; 256, 3.7%), each read at the staging pyramid's mip
+  whose texel covers its solid angle, no bias (a +1 bias doubled mip 1's error). Mip 0 is copied.
+- **Results** (lavapipe). `runtime_capture_meets_lgt17s_golden`: LGT-17's off-screen scene and
+  reference with the capture rendered at run time: full FLIP 0.0716 (baked 0.0715, none
+  0.0887), ROI 0.1064 (baked 0.1052, none 0.9775), the floor's reflection of B 0.9994 of the
+  baked capture's; LGT-17's bound 0.093 kept. `gpu_prefilter_matches_the_cpu_prefilter`: mip 0
+  agrees with the bake's rays on 24,576 of 24,576 texels (the cube convention); mips 1 to 4
+  within L1 0.0141, 0.0134, 0.0179, 0.0373 of `Prefilter` of the same mip 0, means within 3.5%
+  (bounds 0.049 and 4.5%). `faces_follow_the_budget`, `runtime_capture_follows_the_sun` (a 1°
+  turn renders nothing; 60° to 20° renders again, the floor 0.400 as bright, sin 20°/sin 60°
+  = 0.395), `runtime_captures_off_change_nothing` (bit for bit). Unit: the scheduler (budget,
+  one in flight, priority, refresh, replacement, lost slot, the light step), the settings, and
+  `extra_views_render_before_the_callers` in the renderer.
+- **PSO and material hashes.** Three new compute pipelines (`lighting.capture_face`,
+  `lighting.capture_downsample`, `lighting.capture_prefilter`), made only when a run-time
+  capture first renders. No existing shader, binding, block or material changes, so no existing
+  PSO or material hash changes. The pool texture gains `COPY_SRC` when it holds halves and
+  `STORAGE` while run-time captures are placed (texture usage, not a PSO key).
+- **Settings.** Live: `r.gi.runtime_captures` (on), `r.gi.capture_faces_per_frame` (1/1/2/3),
+  `r.gi.capture_relight_deg` (2).
+
+Provisional on: LGT-17, LGT-25, LGT-26 and LGT-28 (review), whose pool, format, readers and
+goldens this builds on; REND's graph and views (the new hook).
+
+Still open:
+- LGT-31 (relit baked captures for low tiers, and the bench rows for faces and the prefilter
+  on a real GPU) and LGT-32 (run-time captures kept as BC6H) are filed above.
+- A face sees the scene as the bake does: probes for GI, so glossy surfaces in a capture show
+  their diffuse light and the probes' specular, not other captures.
+- A face renders the sun's cascades of its own: the cost of a face is a full view of the
+  renderer and lighting at `face_size`²; it is not measured on a real GPU yet.
+- Person check: the renderer hook `RenderFeature::extra_views` (renderer API, with the
+  renderer owner).
+- Person check: the defaults (1/1/2/3 faces a frame, 2°, 1/32) and the pool's 8× memory while
+  run-time captures are placed.
+- Person check: the goldens and bounds were measured on lavapipe only; a run on real GPU
+  hardware.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+### LGT-31 Relit baked reflection captures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | LGT-24 | todo |
+
+**Scope (outline).** The cheap path for low tiers, split from LGT-24: a baked capture records
+the probes' irradiance at its position when baked; at run time each capture's mips are scaled by
+the ratio of the probes' irradiance there now (after a time-of-day change relit them) to then,
+per colour channel, in the resolve's capture read (a scale in `GpuCapture`) rather than in the
+texels, so BC6H slots stay compressed. Also the bench rows for LGT-24's run-time faces and
+prefilter on a real GPU. Filed by LGT-24.
+
+### LGT-32 Run-time captures kept as BC6H
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-24 | todo |
+
+**Scope (outline).** LGT-24 writes run-time captures as halves, so while one is placed the pool
+is `Rgba16Float` and baked BC6H captures are decoded at upload (8× their memory). A GPU BC6H
+encoder (mode 11, then two-region modes, as the texture cook's) after the prefilter writes
+blocks into a buffer copied into a `Bc6hRgbUfloat` slot, so the pool stays compressed; held to
+the CPU encoder's error bounds and to LGT-17's golden. Filed by LGT-24.
 
 ### LGT-25 BC6H reflection captures
 

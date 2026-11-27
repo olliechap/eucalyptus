@@ -34,6 +34,9 @@ pub const CAPTURE_SLOTS: &str = "r.gi.capture_slots";
 pub const CAPTURES_PER_VIEW: &str = "r.gi.captures_per_view";
 pub const CAPTURE_ROUGHNESS_CORRECTION: &str = "r.gi.capture_roughness_correction";
 pub const CAPTURE_FROXEL_LISTS: &str = "r.gi.capture_froxel_lists";
+pub const RUNTIME_CAPTURES: &str = "r.gi.runtime_captures";
+pub const CAPTURE_FACES_PER_FRAME: &str = "r.gi.capture_faces_per_frame";
+pub const CAPTURE_RELIGHT_DEG: &str = "r.gi.capture_relight_deg";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -68,6 +71,9 @@ pub const KEYS: &[&str] = &[
     CAPTURES_PER_VIEW,
     CAPTURE_ROUGHNESS_CORRECTION,
     CAPTURE_FROXEL_LISTS,
+    RUNTIME_CAPTURES,
+    CAPTURE_FACES_PER_FRAME,
+    CAPTURE_RELIGHT_DEG,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -224,6 +230,12 @@ pub struct LightingSettings {
     /// A point reads the captures marked in its froxel rather than every capture of its view
     /// (LGT-26).
     pub capture_froxel_lists: bool,
+    /// Run-time reflection captures are rendered and read (LGT-24); off, they are neither.
+    pub runtime_captures: bool,
+    /// Faces of run-time captures rendered a frame, 0 to 6 (0 pauses them).
+    pub capture_faces_per_frame: u32,
+    /// Degrees the sun turns before a run-time capture is rendered again, 0.1 to 45.
+    pub capture_relight_deg: f32,
 }
 
 impl Default for LightingSettings {
@@ -283,6 +295,9 @@ impl LightingSettings {
             captures_per_view: pick([8, 16, 32, 64]),
             capture_roughness_correction: true,
             capture_froxel_lists: true,
+            runtime_captures: true,
+            capture_faces_per_frame: pick([1, 1, 2, 3]),
+            capture_relight_deg: 2.0,
         }
     }
 
@@ -372,6 +387,16 @@ impl LightingSettings {
             CAPTURE_FROXEL_LISTS => value
                 .as_bool()
                 .map(|on| self.capture_froxel_lists = on)
+                .is_some(),
+            RUNTIME_CAPTURES => value
+                .as_bool()
+                .map(|on| self.runtime_captures = on)
+                .is_some(),
+            CAPTURE_FACES_PER_FRAME => set(&mut self.capture_faces_per_frame, int(0, 6)),
+            CAPTURE_RELIGHT_DEG => value
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| self.capture_relight_deg = (v as f32).clamp(0.1, 45.0))
                 .is_some(),
             _ => false,
         }
@@ -551,5 +576,30 @@ mod tests {
                 .unwrap_or_else(|| panic!("no competitive rule on {key}"));
             assert!(rule.then.holds(&medium), "{key} breaks its rule at Medium");
         }
+    }
+
+    #[test]
+    fn runtime_capture_settings_parse_and_clamp() {
+        let faces: Vec<u32> = [
+            QualityTier::Low,
+            QualityTier::Medium,
+            QualityTier::High,
+            QualityTier::Ultra,
+        ]
+        .map(|t| LightingSettings::for_tier(t).capture_faces_per_frame)
+        .to_vec();
+        assert_eq!(faces, [1, 1, 2, 3]);
+        let mut s = LightingSettings::default();
+        assert!(s.runtime_captures);
+        assert!(s.apply(RUNTIME_CAPTURES, &SettingValue::Bool(false)));
+        assert!(!s.runtime_captures);
+        assert!(s.apply(CAPTURE_FACES_PER_FRAME, &SettingValue::Int(9)));
+        assert_eq!(s.capture_faces_per_frame, 6);
+        assert!(s.apply(CAPTURE_FACES_PER_FRAME, &SettingValue::Int(0)));
+        assert_eq!(s.capture_faces_per_frame, 0);
+        assert!(s.apply(CAPTURE_RELIGHT_DEG, &SettingValue::Float(90.0)));
+        assert_eq!(s.capture_relight_deg, 45.0);
+        assert!(!s.apply(CAPTURE_RELIGHT_DEG, &SettingValue::Float(f64::NAN)));
+        assert!(!s.apply(CAPTURE_FACES_PER_FRAME, &SettingValue::Bool(true)));
     }
 }

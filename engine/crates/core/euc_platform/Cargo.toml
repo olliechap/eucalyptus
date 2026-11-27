@@ -73,6 +73,11 @@ euc_diagnostics = { workspace = true }
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }
 
+# PLAT-05's person check: the raw mouse rate on a real mouse.
+[[example]]
+name = "raw_mouse_rate"
+required-features = ["window"]
+
 [lints.rust]
 unsafe_code = "allow"
 
