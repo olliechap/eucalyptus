@@ -30,7 +30,7 @@ use std::collections::VecDeque;
 use std::marker::PhantomData;
 
 use euc_ecs::{Component, Entity, QueryState, Resource, With, Without, World};
-use euc_math::{det, DVec3, Quat, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_physics::{Collider, VisualOffset, WorldTransform};
 use euc_replication::Replicated;
 
@@ -163,47 +163,7 @@ impl Blend for WorldPos {
 impl Blend for Quat {
     /// The shortest arc.
     fn blend(a: &Self, b: &Self, t: f32) -> Self {
-        slerp(*a, *b, t)
-    }
-}
-
-/// Shortest-arc slerp from `euc_math`'s deterministic functions, falling back to a normalised
-/// lerp below a small angle (as physics' rewind blends rotations).
-fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
-    let mut dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
-    let mut b = b;
-    if dot < 0.0 {
-        b = Quat {
-            x: -b.x,
-            y: -b.y,
-            z: -b.z,
-            w: -b.w,
-        };
-        dot = -dot;
-    }
-    let (wa, wb) = if dot > 0.9995 {
-        (1.0 - t, t)
-    } else {
-        let sin = (1.0 - dot * dot).max(0.0).sqrt();
-        let theta = det::atan2(sin, dot);
-        (det::sin((1.0 - t) * theta) / sin, det::sin(t * theta) / sin)
-    };
-    let q = Quat {
-        x: a.x * wa + b.x * wb,
-        y: a.y * wa + b.y * wb,
-        z: a.z * wa + b.z * wb,
-        w: a.w * wa + b.w * wb,
-    };
-    let len = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
-    if len > 0.0 {
-        Quat {
-            x: q.x / len,
-            y: q.y / len,
-            z: q.z / len,
-            w: q.w / len,
-        }
-    } else {
-        a
+        a.slerp(*b, t)
     }
 }
 
@@ -420,7 +380,7 @@ impl<T: Interpolated> InterpolationBuffer<T> {
                 pose.0 .0.y + f64::from(t.y),
                 pose.0 .0.z + f64::from(t.z),
             )),
-            compose(slerp(Quat::IDENTITY, b.rotation, left), pose.1),
+            compose(Quat::IDENTITY.slerp(b.rotation, left), pose.1),
         )
     }
 

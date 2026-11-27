@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 
 use euc_kernel::{JobSystem, TickTime};
-use euc_math::{det, Quat, WorldPos};
+use euc_math::{Quat, WorldPos};
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
@@ -971,41 +971,17 @@ fn interpolate(a: &SlotEntry, b: Option<&SlotEntry>, f: f32) -> Pose {
         a.t[1] + (b.t[1] - a.t[1]) * f,
         a.t[2] + (b.t[2] - a.t[2]) * f,
     ];
-    let q = slerp(a.q, b.q, f);
+    let quat = |q: [f32; 4]| Quat {
+        x: q[0],
+        y: q[1],
+        z: q[2],
+        w: q[3],
+    };
+    let q = quat(a.q).slerp(quat(b.q), f);
     Pose::from_parts(
         Vector::new(t[0], t[1], t[2]),
-        Rotation::from_xyzw(q[0], q[1], q[2], q[3]),
+        Rotation::from_xyzw(q.x, q.y, q.z, q.w),
     )
-}
-
-/// Shortest-arc slerp from `euc_math`'s deterministic functions, falling back to a normalised
-/// lerp below a small angle.
-pub(crate) fn slerp(a: [f32; 4], b: [f32; 4], f: f32) -> [f32; 4] {
-    let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-    let mut b = b;
-    if dot < 0.0 {
-        b = [-b[0], -b[1], -b[2], -b[3]];
-        dot = -dot;
-    }
-    let (wa, wb) = if dot > 0.9995 {
-        (1.0 - f, f)
-    } else {
-        let sin = (1.0 - dot * dot).max(0.0).sqrt();
-        let theta = det::atan2(sin, dot);
-        (det::sin((1.0 - f) * theta) / sin, det::sin(f * theta) / sin)
-    };
-    let q = [
-        a[0] * wa + b[0] * wb,
-        a[1] * wa + b[1] * wb,
-        a[2] * wa + b[2] * wb,
-        a[3] * wa + b[3] * wb,
-    ];
-    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if len > 0.0 {
-        [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
-    } else {
-        a
-    }
 }
 
 /// A read-only world at a past view time: the live static tree, shared by `Arc`, and the

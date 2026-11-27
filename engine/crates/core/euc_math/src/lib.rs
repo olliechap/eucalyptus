@@ -19,6 +19,8 @@ pub mod glyph_grid;
 pub mod matrix;
 pub mod noise;
 pub mod quant;
+#[cfg(test)]
+mod quat_tests;
 pub mod query;
 pub mod sight;
 pub mod soa;
@@ -383,6 +385,64 @@ impl Quat {
     pub fn is_normalized(self) -> bool {
         let n = self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w;
         (n - 1.0).abs() < 1e-4
+    }
+
+    /// The four-component dot product: the cosine of half the angle between two unit
+    /// rotations, negative when they are on opposite hemispheres.
+    pub fn dot(self, rhs: Quat) -> f32 {
+        self.x * rhs.x + self.y * rhs.y + self.z * rhs.z + self.w * rhs.w
+    }
+
+    /// Spherical interpolation `t` of the way from `self` to `rhs` along the shorter arc,
+    /// normalised. The engine's one quaternion slerp (MATH-11).
+    ///
+    /// Built on [`det::atan2`] and [`det::sin`], so in strict mode it gives the same bits on
+    /// every platform, and otherwise the same bits on one platform for the same inputs. Above a
+    /// cosine of 0.9995 (about 3.6° apart) it is a normalised lerp, where the sines would lose
+    /// precision. When the blend has no length (opposite inputs half way, or non-finite ones)
+    /// it returns `self`.
+    ///
+    /// The endpoints are not special-cased: `t = 0` gives `self` renormalised and `t = 1` gives
+    /// `rhs` on `self`'s hemisphere renormalised, each within a couple of ulp. A caller that must
+    /// draw an endpoint bit for bit returns it itself, as physics' tick interpolation does. The
+    /// operation order is that of the copies this replaced in physics and netcode, whose
+    /// results are simulation and replicated state, so changing it changes their bits.
+    pub fn slerp(self, rhs: Quat, t: f32) -> Quat {
+        let mut dot = self.dot(rhs);
+        let mut rhs = rhs;
+        if dot < 0.0 {
+            rhs = Quat {
+                x: -rhs.x,
+                y: -rhs.y,
+                z: -rhs.z,
+                w: -rhs.w,
+            };
+            dot = -dot;
+        }
+        let (wa, wb) = if dot > 0.9995 {
+            (1.0 - t, t)
+        } else {
+            let sin = (1.0 - dot * dot).max(0.0).sqrt();
+            let theta = det::atan2(sin, dot);
+            (det::sin((1.0 - t) * theta) / sin, det::sin(t * theta) / sin)
+        };
+        let q = Quat {
+            x: self.x * wa + rhs.x * wb,
+            y: self.y * wa + rhs.y * wb,
+            z: self.z * wa + rhs.z * wb,
+            w: self.w * wa + rhs.w * wb,
+        };
+        let len = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
+        if len > 0.0 {
+            Quat {
+                x: q.x / len,
+                y: q.y / len,
+                z: q.z / len,
+                w: q.w / len,
+            }
+        } else {
+            self
+        }
     }
 }
 
