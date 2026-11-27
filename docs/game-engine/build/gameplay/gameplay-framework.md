@@ -286,7 +286,7 @@ Provisional on: GAME-12 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GAME-12 | todo |
+| P4 | M | GAME-12 | doing |
 
 **Goal.** One active view in `euc_gameplay_camera`, chosen and blended between gameplay rigs,
 narrative's `CinematicCamera`, photo, spectator and replay cameras. A narrative → camera edge needs
