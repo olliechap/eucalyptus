@@ -664,7 +664,7 @@ intent 0.2). On the critical path, game AI together has 0.85 ms (README §2.3). 
 | BT tick, 120-node tree, resume path | ≤ 1.5 µs | 4 µs | `bench_bt_resume` |
 | Utility set, 12 options × 4 considerations | ≤ 2 µs | 5 µs | `bench_utility_12x4` |
 | GOAP plan, 20 actions, depth ≤ 6 | ≤ 30 µs | 80 µs | `bench_goap_plan` |
-| Perception raycasts | ≤ 0.35 ms for ≤ 4,096 rays/tick | 0.5 ms | `euc.behavior.perceive` span; `bench_perceive` (0.46 to 0.78 ms, medians 0.50, 0.50 and 0.50 over three runs, on a quiet 4-vCPU cloud host with the wall in physics, rays on `SimJobs` and the nearest-hit ray walk; main before it 0.52 to 0.85 ms in the same runs; at the hard limit, not reliably inside it: BEH-23) |
+| Perception raycasts | ≤ 0.35 ms for ≤ 4,096 rays/tick | 0.5 ms | `euc.behavior.perceive` span; `bench_perceive` (0.46 to 0.87 ms, medians 0.50 to 0.58 over five runs, on a quiet 4-vCPU cloud host with the wall in physics, rays on `SimJobs` and the nearest-hit ray walk; main before it 0.52 to 0.92 ms (medians 0.57 to 0.66) in the same runs; at the hard limit, not reliably inside it: BEH-23) |
 | Reaction time accuracy vs configured distribution | ± 1 tick | ± 2 ticks | combat arena test |
 | EQS query (32 points, 4 tests) | ≤ 60 µs total, sliced | 150 µs | `bench_eqs_flank` |
 | Server bot fill: 48 bots at 128 Hz | ≤ 0.6 ms/tick | 1.0 ms | 128 Hz session soak (server) |

@@ -591,8 +591,12 @@ process over 5% CPU, load average about 3 even when idle): two against main 2966
 change uncommitted (`ci-logs/p4m/rayp-bench-2966ea5.log`, `rayp-bench-2966ea5-b.log`; main medians
 0.565 and 0.566 ms, head 0.502 and 0.497), and one at the committed head c7f7f8dc against main
 33dde015 with a clean tree (`rayp-bench-c7f7f8d.log`, 12 rounds): main 0.53 to 0.85 ms (median
-0.578), head 0.48 to 0.74 ms (median 0.503), 7 of 12 rounds under 0.5 ms. At the hard limit, not
-reliably inside it, so this WP stays open.
+0.578), head 0.48 to 0.74 ms (median 0.503), 7 of 12 rounds under 0.5 ms. The margin on the box
+in space (after review) costs 0.9% of the bench's instructions (Callgrind, 197.1 M against 195.3 M
+with the margin on the distance alone). Two more runs at head beadb769 against main 18512cba on a
+noisier host (load average 2.5 to 3.1, steal 0.3 to 0.4%; `rayp-bench-beadb76.log`,
+`rayp-bench-beadb76-b.log`): main medians 0.603 and 0.658 ms, head 0.581 and 0.558. At the hard
+limit, not reliably inside it, so this WP stays open.
 
 **The floor and what further costs.** Callgrind at that head splits a tick's perception work into
 the rays (about 44%, on the jobs), the candidate selection and sort (about 20%, serial), and the
