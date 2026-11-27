@@ -11,7 +11,7 @@
 
 use euc_animation::{placement_of, AnimGraphInstance, FootIk, RootMotionDelta};
 use euc_ecs::{Entity, World};
-use euc_math::{Quat, Vec3};
+use euc_math::Vec3;
 
 use crate::{CharacterMovement, MovementMode, RootMotion};
 
@@ -61,7 +61,7 @@ fn mode_index(mode: MovementMode) -> u32 {
 /// declare, or declares with another kind, are left alone.
 pub fn write_anim_params(m: &CharacterMovement, graph: &mut AnimGraphInstance) {
     let v = m.velocity;
-    let local = Quat::from_axis_angle(Vec3::UP, m.facing_yaw)
+    let local = crate::movement::rotation_about(Vec3::UP, m.facing_yaw)
         .inverse()
         .rotate(v);
     let floats = [

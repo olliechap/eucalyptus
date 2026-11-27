@@ -462,7 +462,7 @@ fn attach(
     for (attribute, op, magnitude, priority) in modifiers_of(effect, set, active.context.scale)? {
         let magnitude = match op {
             ModOp::Add => magnitude * stacks,
-            ModOp::Multiply => magnitude.powf(stacks),
+            ModOp::Multiply => euc_math::det::pow(magnitude, stacks),
             ModOp::Override => magnitude,
         };
         set.add_modifier(AttributeModifier {
