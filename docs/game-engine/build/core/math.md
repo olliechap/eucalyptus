@@ -852,6 +852,41 @@ canonicalised). GAME-48's `a_scenarios_trace_hash_is_pinned_in_strict_mode`
 **Review.** Outside strict mode the bits are the old ones (the reference test); in strict mode
 they are the `det` formula; no golden moved.
 
+**Built (review).** `Quat::from_axis_angle` calls `det::sin(half)` and `det::cos(half)`, with
+the rest of its operations in the old order, and has a doc comment saying simulation code may call
+it. `euc_gameplay`'s `rotation_about` is deleted; its six call sites call `Quat::from_axis_angle`,
+and `no_platform_transcendentals_in_the_crate` no longer bans `from_axis_angle(` (every platform
+transcendental is still banned). Provisional on: nothing (no dependencies). Choices made here:
+
+- **Route the one function, not a new one.** A `det_from_axis_angle` beside the old function would
+  leave every other caller (gameplay's camera rig, netcode test fixtures, world and terrain
+  placement, lighting) on the platform's trig and two names for one rotation. Outside strict mode
+  `det::sin` and `det::cos` are the platform's own, so no caller's non-strict bits move
+  (`from_axis_angle_keeps_its_old_bits_outside_strict_mode`, every input bit for bit).
+- **The trace hash did not move, by construction.** `rotation_about` was `from_axis_angle`'s
+  operations with the sine and cosine on `det`, which is now what `from_axis_angle` is, so GAME-48's
+  strict-mode trace (`0x66a669934b5a0fb2`) is the same bits; the test passes unchanged.
+- **No other golden moved.** Strict mode is switched on only in tests, and among those that call
+  `from_axis_angle` only `euc_gameplay`'s does. The suites of every crate with a strict-mode test
+  (`euc_gameplay`, `euc_gameplay_weapons`, `euc_gameplay_topdown`, `euc_world`, `euc_iso`,
+  `euc_env_water`, `euc_animation`) and of `euc_math`, `euc_gameplay_camera`, `euc_physics`,
+  `euc_netcode` and `euc_gameplay_net` pass with no file of theirs changed (153 test binaries).
+- **The strict-mode pin canonicalises NaN.** A generated NaN's sign bit differs between x86 and ARM,
+  so `from_axis_angle_strict_bits_are_pinned` hashes every NaN as `f32::NAN` and pins only finite
+  bits and NaN-ness; the hash (`0xffb5930e87dc681f`) was taken on x86-64 Linux.
+- **`euc_iso`'s `rotation_about` stays.** It is public renderer API and differs on a zero axis (it
+  returns the identity, `from_axis_angle` returns `(0, 0, 0, cos)`), so it is not a copy.
+
+Still open:
+- `euc_gameplay_camera`'s rig rotation now uses the `det` route for free; its rotation lag (`exp`)
+  and `euc_gameplay_topdown`'s follow camera (`exp`) run on the frame clock and are unchanged, as
+  GAME-48 left them.
+- `euc_iso::rotation_about` could become `from_axis_angle` behind its zero-axis check, if the
+  renderer owner wants one route; its bits would not change.
+- Person check: run `cargo test -p euc_math --lib from_axis_angle_strict_bits_are_pinned` on an ARM
+  machine and on Windows (VER-23's cross-platform run) and see the same hash.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
 ## Module rules for implementers
 
 1. Right-handed, Y-up, −Z forward, metres, radians.
