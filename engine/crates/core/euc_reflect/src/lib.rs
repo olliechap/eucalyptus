@@ -10,6 +10,7 @@
 // The derive names this crate as `::euc_reflect`, which must resolve inside it too.
 extern crate self as euc_reflect;
 
+mod field;
 mod loc;
 mod migrate;
 pub mod patch;
@@ -255,6 +256,7 @@ pub mod settings;
 /// }
 /// ```
 pub use euc_reflect_macros::Reflect;
+pub use field::{value_encodes, FieldError};
 pub use loc::{LocIdError, LocIdSite, LocKey, LocKeyCollision, LocKeySet};
 pub use migrate::{
     decode_versioned, encode_versioned, FieldWrites, Migration, MigrationSet, VERSIONED_FORMAT,
@@ -301,6 +303,9 @@ pub enum ReflectError {
     },
     /// A migration that cannot be registered or run.
     Migration(String),
+    /// A field path that does not fit a live value, or a value that does not fit the field
+    /// (REFL-15).
+    Field(FieldError),
 }
 
 impl std::fmt::Display for ReflectError {
@@ -332,6 +337,7 @@ impl std::fmt::Display for ReflectError {
                 "{type_name} is stored at version {found}, newer than this build's {current}"
             ),
             Self::Migration(msg) => write!(f, "migration: {msg}"),
+            Self::Field(err) => write!(f, "field: {err}"),
         }
     }
 }
@@ -505,6 +511,9 @@ impl Value {
 )]
 pub trait Reflect: ReflectAny + Send + Sync {
     fn type_name(&self) -> &'static str;
+
+    /// The value as a [`Value`]: the hook each type implements. Callers outside a `Reflect`
+    /// impl use [`Reflect::as_value`], which is counted.
     fn to_value(&self) -> Value;
 
     /// What the type is made of. A hand-written impl that does not override it is
@@ -514,6 +523,82 @@ pub trait Reflect: ReflectAny + Send + Sync {
         Self: Sized,
     {
         &OPAQUE_INFO
+    }
+
+    /// A field by its reflected name: a struct's or tuple struct's field (`"0"` for the first of
+    /// a tuple), or a field of the variant an enum holds. Skipped fields are not there. The
+    /// default has none; `#[derive(Reflect)]` answers every reflected field, and `Option`
+    /// passes the question to its `Some` value.
+    fn reflect_field(&self, name: &str) -> Option<&dyn Reflect> {
+        let _ = name;
+        None
+    }
+
+    /// [`Reflect::reflect_field`], for writing.
+    fn reflect_field_mut(&mut self, name: &str) -> Option<&mut dyn Reflect> {
+        let _ = name;
+        None
+    }
+
+    /// A list element: `Vec<T>` and `[T; N]` answer theirs, and `Option` passes the question to
+    /// its `Some` value. The default has none.
+    fn reflect_element(&self, index: usize) -> Option<&dyn Reflect> {
+        let _ = index;
+        None
+    }
+
+    /// [`Reflect::reflect_element`], for writing.
+    fn reflect_element_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        let _ = index;
+        None
+    }
+
+    /// Writes `value` over this value in place. The derive, the primitives and the containers
+    /// build the new value first and refuse one that does not fit before writing anything; a
+    /// derived type then writes its reflected fields one by one, so `#[reflect(skip)]` fields at
+    /// every depth keep their values. The default refuses with [`FieldError::NotWritable`]:
+    /// [`Reflect::set_field`] then writes through the nearest holder that can be written.
+    fn set_value(&mut self, value: &Value) -> Result<(), ReflectError> {
+        let _ = value;
+        Err(ReflectError::Field(FieldError::NotWritable {
+            path: String::new(),
+            type_name: self.type_name(),
+        }))
+    }
+
+    /// The whole value as a [`Value`], counted in [`value_encodes`]. This is the slow path for
+    /// tools, loading, undo and agents; per-tick code never calls it (REFL-D4). Not meant to be
+    /// overridden.
+    fn as_value(&self) -> Value {
+        field::count_encode();
+        self.to_value()
+    }
+
+    /// The value at `path` (`/field/0/field`), walked through the hooks above. A path passes
+    /// through an enum, or an `Option`, to the value it holds, as a [`Patch`] path does. An
+    /// unknown step is a [`FieldError`] naming it. Not meant to be overridden.
+    fn get_field(&self, path: &Path) -> Result<&dyn Reflect, ReflectError> {
+        field::get(self.as_reflect(), path)
+    }
+
+    /// [`Reflect::get_field`], for writing. Not meant to be overridden.
+    fn get_field_mut(&mut self, path: &Path) -> Result<&mut dyn Reflect, ReflectError> {
+        field::get_mut(self.as_reflect_mut(), path)
+    }
+
+    /// Writes `value` at `path`. A value that does not fit is [`FieldError::Mismatch`], and
+    /// nothing changes. A target that cannot be written itself (a hand-written impl without
+    /// `set_value`) is written through its nearest holder that can. Not meant to be overridden.
+    fn set_field(&mut self, path: &Path, value: &Value) -> Result<(), ReflectError> {
+        field::set(self.as_reflect_mut(), path, value)
+    }
+
+    /// Applies `patch` in place, all or nothing: the ops are applied to the [`Value`] of the
+    /// deepest value they all lie in, which is then written back with `set_value`. The result
+    /// equals [`Patch::apply`] on [`Reflect::as_value`] followed by a rebuild, except that
+    /// skipped fields keep their values. Not meant to be overridden.
+    fn apply_patch(&mut self, patch: &Patch) -> Result<(), ReflectError> {
+        field::apply_patch(self.as_reflect_mut(), patch)
     }
 }
 
@@ -581,6 +666,16 @@ impl std::fmt::Debug for dyn Reflect {
     }
 }
 
+/// `set_value` for a leaf: build the new value, then write it.
+macro_rules! set_by_building {
+    () => {
+        fn set_value(&mut self, value: &Value) -> Result<(), ReflectError> {
+            *self = <Self as FromReflect>::from_value(value)?;
+            Ok(())
+        }
+    };
+}
+
 /// The `type_info` of a primitive.
 macro_rules! primitive_info {
     ($name:expr) => {
@@ -599,6 +694,7 @@ impl Reflect for bool {
     fn to_value(&self) -> Value {
         Value::Bool(*self)
     }
+    set_by_building!();
 }
 
 impl FromReflect for bool {
@@ -618,6 +714,7 @@ impl Reflect for i32 {
     fn to_value(&self) -> Value {
         Value::I32(*self)
     }
+    set_by_building!();
 }
 
 impl FromReflect for i32 {
@@ -637,6 +734,7 @@ impl Reflect for f32 {
     fn to_value(&self) -> Value {
         Value::F32(*self)
     }
+    set_by_building!();
 }
 
 impl FromReflect for f32 {
@@ -656,6 +754,7 @@ impl Reflect for i64 {
     fn to_value(&self) -> Value {
         Value::I64(*self)
     }
+    set_by_building!();
 }
 
 impl FromReflect for i64 {
@@ -676,6 +775,7 @@ impl Reflect for f64 {
     fn to_value(&self) -> Value {
         Value::F64(*self)
     }
+    set_by_building!();
 }
 
 impl FromReflect for f64 {
@@ -696,6 +796,7 @@ impl Reflect for String {
     fn to_value(&self) -> Value {
         Value::Str(self.clone())
     }
+    set_by_building!();
 }
 
 impl FromReflect for String {
@@ -719,6 +820,7 @@ macro_rules! reflect_unsigned {
                 fn to_value(&self) -> Value {
                     Value::I64(i64::from(*self))
                 }
+                set_by_building!();
             }
 
             impl FromReflect for $ty {
@@ -739,7 +841,9 @@ macro_rules! reflect_unsigned {
 
 reflect_unsigned!(u8, u16, u32);
 
-impl<T: Reflect> Reflect for Vec<T> {
+/// The containers bound their element on [`FromReflect`]: writing a list or an option in place
+/// may build new elements (REFL-15).
+impl<T: FromReflect> Reflect for Vec<T> {
     fn type_name(&self) -> &'static str {
         "Vec"
     }
@@ -749,6 +853,25 @@ impl<T: Reflect> Reflect for Vec<T> {
     }
     fn to_value(&self) -> Value {
         Value::List(self.iter().map(Reflect::to_value).collect())
+    }
+    fn reflect_element(&self, index: usize) -> Option<&dyn Reflect> {
+        self.get(index).map(|item| item as &dyn Reflect)
+    }
+    fn reflect_element_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        self.get_mut(index).map(|item| item as &mut dyn Reflect)
+    }
+    fn set_value(&mut self, value: &Value) -> Result<(), ReflectError> {
+        let mut built = Self::from_value(value)?;
+        let Value::List(items) = value else {
+            return Err(ReflectError::Binary("expected list".into()));
+        };
+        for ((slot, new), item) in self.iter_mut().zip(built.iter_mut()).zip(items) {
+            __derive::assign(slot, new, Some(item))?;
+        }
+        let kept = self.len().min(built.len());
+        self.truncate(kept);
+        self.extend(built.drain(kept..));
+        Ok(())
     }
 }
 
@@ -762,7 +885,7 @@ impl<T: FromReflect> FromReflect for Vec<T> {
 }
 
 /// A fixed-size array is a list of exactly `N` items, such as a position as `[f64; 3]`.
-impl<T: Reflect, const N: usize> Reflect for [T; N] {
+impl<T: FromReflect, const N: usize> Reflect for [T; N] {
     fn type_name(&self) -> &'static str {
         "array"
     }
@@ -772,6 +895,22 @@ impl<T: Reflect, const N: usize> Reflect for [T; N] {
     }
     fn to_value(&self) -> Value {
         Value::List(self.iter().map(Reflect::to_value).collect())
+    }
+    fn reflect_element(&self, index: usize) -> Option<&dyn Reflect> {
+        self.get(index).map(|item| item as &dyn Reflect)
+    }
+    fn reflect_element_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        self.get_mut(index).map(|item| item as &mut dyn Reflect)
+    }
+    fn set_value(&mut self, value: &Value) -> Result<(), ReflectError> {
+        let mut built = Self::from_value(value)?;
+        let Value::List(items) = value else {
+            return Err(ReflectError::Binary(format!("expected a list of {N}")));
+        };
+        for ((slot, new), item) in self.iter_mut().zip(built.iter_mut()).zip(items) {
+            __derive::assign(slot, new, Some(item))?;
+        }
+        Ok(())
     }
 }
 
@@ -794,7 +933,7 @@ impl<T: FromReflect, const N: usize> FromReflect for [T; N] {
 }
 
 /// `Some(x)` is `Value::Enum { variant: "Some", payload: x }` and `None` has a `Unit` payload.
-impl<T: Reflect> Reflect for Option<T> {
+impl<T: FromReflect> Reflect for Option<T> {
     fn type_name(&self) -> &'static str {
         "Option"
     }
@@ -814,6 +953,28 @@ impl<T: Reflect> Reflect for Option<T> {
             },
         }
     }
+    fn reflect_field(&self, name: &str) -> Option<&dyn Reflect> {
+        self.as_ref()?.reflect_field(name)
+    }
+    fn reflect_field_mut(&mut self, name: &str) -> Option<&mut dyn Reflect> {
+        self.as_mut()?.reflect_field_mut(name)
+    }
+    fn reflect_element(&self, index: usize) -> Option<&dyn Reflect> {
+        self.as_ref()?.reflect_element(index)
+    }
+    fn reflect_element_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        self.as_mut()?.reflect_element_mut(index)
+    }
+    fn set_value(&mut self, value: &Value) -> Result<(), ReflectError> {
+        let mut built = Self::from_value(value)?;
+        if let (Some(slot), Some(new), Value::Enum { payload, .. }) =
+            (self.as_mut(), built.as_mut(), value)
+        {
+            return __derive::assign(slot, new, Some(payload));
+        }
+        *self = built;
+        Ok(())
+    }
 }
 
 impl<T: FromReflect> FromReflect for Option<T> {
@@ -831,7 +992,28 @@ impl<T: FromReflect> FromReflect for Option<T> {
 /// What `#[derive(Reflect)]` expands to calls. Not for other code.
 #[doc(hidden)]
 pub mod __derive {
-    use crate::{ReflectError, Value};
+    use crate::{FieldError, Reflect, ReflectError, Value};
+
+    /// Writes a field that `built` already holds, checked, from `value`: in place through the
+    /// field's own `set_value`, so its skipped fields keep their values, or by taking `built`'s
+    /// when the field cannot be written in place or `value` lacks it (an optional field).
+    pub fn assign<T: Reflect>(
+        slot: &mut T,
+        built: &mut T,
+        value: Option<&Value>,
+    ) -> Result<(), ReflectError> {
+        let Some(value) = value else {
+            ::core::mem::swap(slot, built);
+            return Ok(());
+        };
+        match slot.set_value(value) {
+            Err(ReflectError::Field(FieldError::NotWritable { .. })) => {
+                ::core::mem::swap(slot, built);
+                Ok(())
+            }
+            other => other,
+        }
+    }
 
     /// The type's path as a constant, from the same tokens as its `TypeInfo::path`, so
     /// `derive(Replicated)` names it without a second parse of `#[reflect(path)]` (ECS-22).
