@@ -788,6 +788,70 @@ Still open:
 - Person check: `euc_asset_format`'s own `BitReader` (BC texture blocks, `bc.rs`) is a separate
   type and was not changed.
 
+### MATH-14 `Quat::from_axis_angle` through `euc_math::det`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | review |
+
+**Goal.** `Quat::from_axis_angle` takes its sine and cosine from `det::sin` and `det::cos`, so
+every rotation built from an angle is the same bits on every platform in strict mode, as
+`Vec2::from_angle` (MATH-09) and `Quat::slerp` (MATH-11) already are. Outside strict mode its bits
+do not change. Gameplay's crate-private `rotation_about`, a `det` copy of it kept by GAME-48, goes.
+Filed from GAME-48's Still open (gameplay-framework build spec).
+
+**Read first.** This module's spec: "Deterministic mode" and the `Quat` sketch in the API
+section. MATH-11's Built paragraph above (the same move for slerp). `euc_math/src/det.rs`: outside
+strict mode each `det::` function calls the platform's own, so a `det` route keeps the old bits
+there; inside it, `det::soft`, from IEEE basic operations only. The gameplay-framework build
+spec's GAME-48 and `euc_gameplay`: `movement.rs` `rotation_about` and its callers, and
+`tests/movement_strict.rs` (the pinned trace hash and `no_platform_transcendentals_in_the_crate`,
+which bans `from_axis_angle(` in the crate today).
+
+**Change.** `euc_math/src/lib.rs` (`Quat::from_axis_angle` and its doc comment) and
+`src/quat_tests.rs` (tests). `euc_gameplay`: `rotation_about` is deleted from `src/movement.rs` and
+its callers (`aim.rs`, `anim.rs`, `harness.rs`, `player.rs`, `plugin.rs`) call
+`Quat::from_axis_angle`; `tests/movement_strict.rs` drops `from_axis_angle(` from its banned list
+and keeps every platform transcendental in it. No other crate changes.
+
+**API.** Unchanged:
+
+```rust
+impl Quat {
+    /// `radians` about `axis` (normalised; a zero axis gives `w` alone), on `det::sin`/`det::cos`.
+    pub fn from_axis_angle(axis: Vec3, radians: f32) -> Quat;
+}
+```
+
+`euc_math` has no other constructor that takes an angle (no `from_rotation_x/y/z`, `from_euler`
+or matrix rotation), so this is the whole route.
+
+**Steps.**
+1. `from_axis_angle`: `half.sin()` and `half.cos()` become `det::sin(half)` and `det::cos(half)`;
+   the operation order is otherwise unchanged, which is what `rotation_about` already was.
+2. Gameplay calls it and `rotation_about` goes; the guard stops banning `from_axis_angle(`.
+3. Run every crate with strict-mode goldens (`set_strict(true)` in their tests) and every crate
+   that builds rotations on the tick, and confirm no golden moves. A golden of a crate this
+   package does not own that moves is reported, not re-pinned.
+
+**Tests.** In `euc_math` (`quat_tests.rs`), over 16,384 cases (64 axes: zero, unit, tiny, huge
+and seeded unnormalised; 256 angles: signed zeros, multiples of π/2, ±∞, NaN and seeded values
+up to ±64π): `from_axis_angle_is_the_det_formula_bit_for_bit` in both modes;
+`from_axis_angle_keeps_its_old_bits_outside_strict_mode` against the pre-MATH-14 function kept
+verbatim; `from_axis_angle_strict_bits_are_pinned`, an FNV-1a hash of the strict-mode results (NaN
+canonicalised). GAME-48's `a_scenarios_trace_hash_is_pinned_in_strict_mode`
+(`0x66a669934b5a0fb2`) passes unchanged.
+
+**Settings.** None.
+
+**Done when.** The tests above pass; the strict-mode tests of `euc_gameplay`,
+`euc_gameplay_weapons`, `euc_gameplay_topdown`, `euc_world`, `euc_iso`, `euc_env_water` and
+`euc_animation` and the suites of physics, netcode and `euc_gameplay_net` pass unchanged;
+`cargo run -p xtask -- ci` passes.
+
+**Review.** Outside strict mode the bits are the old ones (the reference test); in strict mode
+they are the `det` formula; no golden moved.
+
 ## Module rules for implementers
 
 1. Right-handed, Y-up, −Z forward, metres, radians.
