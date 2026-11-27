@@ -3366,7 +3366,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-07 | doing |
+| P4 | M | LGT-07 | review |
 
 **Goal.** A game's world bakes its lighting from what its cook already made, with no scene
 built by hand. For each leaf cell of a cooked world, the bake reads the cell's cooked static
@@ -3553,6 +3553,67 @@ Every bake uses a few rays a probe and texel, so the file runs in seconds.
 the scene is built in manifest and payload order, so its bytes do not depend on the order the
 content answers in. A bake never panics on damaged payloads or meshes. The bake reads only
 cooked bytes: no source asset, no ECS world. Nothing links the bake into a game.
+
+**Built (review).** As above. `euc_lighting_bake`: `src/cell.rs`, `src/lighting_payload.rs`,
+`src/command.rs`, `src/bin/eucalyptus-cook-light.rs`; `LightmapInstance::corners` became
+`pub(crate)` so a scene's triangles and its receivers' are the same arithmetic. Tests:
+`tests/cell_bake.rs` (9) and `tests/light_command.rs` (2), about 4 s together. The
+`eucalyptus-cook` usage lists `light bake`.
+
+Provisional on: LGT-07, and the steps it bakes through, LGT-20, LGT-21, LGT-17, LGT-25 and
+LGT-31 (all `review`).
+
+Choices made here, each for the long term of an open-source engine used by small and huge
+games:
+
+- **Lights come from a payload of lighting's own** (`static_lighting`, `MSLG`), not from the
+  cell's `entities` payload: a cooked entity has no reflected pose (`WorldTransform` is
+  registered with a serde codec), and inventing one for physics' component from lighting would
+  be the wrong module deciding it. The payload is in the components' own units, so a level cook
+  writes it from the components with `StaticLight::point` and `StaticLight::area`, and it keeps
+  one valid encoding (brightest first, so the mask's channels go to the brightest lights).
+  Captures ride in it because LGT-27 needs them authored per cell.
+- **The scene's bytes are the cache key**, not a hash of the cell's inputs: a mesh, material,
+  light or neighbour that changes a scene changes exactly the bakes that trace it, and one that
+  does not (a neighbour's triangle beyond the margin) costs nothing. Building a scene is cheap
+  next to tracing it, so it is not a step of its own.
+- **Neighbours at every level within a margin**, triangles culled to the cell's box grown by the
+  margin; the cell's own lightmapped instances are kept whole.
+- **Adaptive placement is a per-cell spacing**, the finest of 2, 4, 8 m that fits the budget, the
+  widest for a cell with no geometry of its own; a `ProbeVolume` is a regular grid, and a
+  per-cell spacing needs no format change.
+- **Area lights are emissive triangles**, which the tracer already samples; a one-sided light has
+  a black twin a millimetre behind it so its back is dark (the test: the back gets under 0.1% of
+  the front, and the front is unchanged within the noise).
+- **Materials come through `BakeContent::material`**, which a cook answers from its cooked
+  materials; the command takes them from the bake file. No edge to `euc_materials`.
+- **The cook command reads a world directory** (`manifest.mwm` and files named by asset id):
+  the form `eucalyptus-cook world hlod --out` writes, and what a packaged world unpacks to.
+
+Still open:
+
+- Run-time blending between a cell's time keys, and streaming the baked volumes and lightmaps
+  as cell payloads with the receivers' `LightmapReceiver`s (a runtime work package; captures
+  are LGT-27's).
+- Spot lights in bake scenes (a cone in the tracer), and lights read from `entities` payloads
+  once cooked entities carry a reflected pose.
+- Alpha-tested casters bake as opaque (the material summary has no coverage), and an
+  emissive-mesh light is baked as its material's emission; per-submesh materials wait for
+  `MSTM` to carry more than one.
+- Data layers: only base content is baked; a leaf cell covered only by a higher-level object is
+  not baked.
+- A cooked mesh does not record the resolution its generated UVs were laid out for, so receivers
+  carry `uv_resolution` 0 (rects are not floored at half of it).
+- No bench row for bake time yet: it is CPU-bound and scales with the cook's workers; the
+  reference world (PROC-11) holds terrain and foliage but no static meshes, so it waits for a
+  generated world with buildings.
+- Person check: the new peer edge `("euc_lighting_bake", "euc_world")` in `engine/layers.ron`
+  (protected), named in both module specs.
+- Person check: the new cell payload kind `static_lighting` (`MSLG`) and its layout; a client
+  that does not register it skips it (`unknown_kind_payloads`), and a ship cook may want to
+  leave it out.
+- Person check: the defaults of the five `r.gi.bake_*` settings (2 m, 8 m, 32,768 probes,
+  1,024 rays, 16 m).
 
 ### LGT-35 The `light.bake` agent tool
 
