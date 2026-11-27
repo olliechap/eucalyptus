@@ -35,6 +35,7 @@ pub mod gate;
 pub mod golden;
 pub mod graph;
 pub mod image;
+pub mod instr;
 pub mod perf;
 pub mod quarantine;
 pub mod report;

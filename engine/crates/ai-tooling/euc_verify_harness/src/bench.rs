@@ -393,7 +393,10 @@ mod tests {
         counted(|| ());
         count_from_here();
         counted(|| ());
-        assert_eq!(record_counted("euc_verify_harness::bench_counted", "tick"), 6);
+        assert_eq!(
+            record_counted("euc_verify_harness::bench_counted", "tick"),
+            6
+        );
         // Closed by the record: later units are not counted.
         counted(|| ());
         assert_eq!(counted_units(), 6);

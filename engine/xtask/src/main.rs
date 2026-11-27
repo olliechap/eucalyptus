@@ -47,6 +47,7 @@ fn main() {
         Some("provenance") => verify_provenance(args.collect()),
         Some("repro") => verify(&["repro"], args.collect()),
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
+        Some("instr") => verify(&["instr"], args.collect()),
         Some("starter-check") => starter_check(args.collect()),
         Some("soak") => soak(args.collect()),
         _ => {
@@ -84,6 +85,9 @@ fn main() {
             eprintln!("       cargo run -p xtask -- package --game <crate> --out <dir> --key <file> [options]");
             eprintln!("       cargo run -p xtask -- repro <finding id>");
             eprintln!("       cargo run -p xtask -- budgets-sync [--check | --write]");
+            eprintln!(
+                "       cargo run -p xtask -- instr [--repeat N] [--out FILE] [--bench PACKAGE:TEST:NAME]..."
+            );
             eprintln!("       {}", starter::USAGE);
             std::process::exit(2);
         }

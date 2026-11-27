@@ -40,6 +40,12 @@ commands:
   budgets-sync [--check | --write] [--runner-class C]
           compare verify/baselines/C (default reference) with every landed module's
           Performance budgets table; --write brings the files in line, keeping samples
+  instr [--repeat N] [--out FILE] [--bench PACKAGE:TEST:NAME]...
+          the instruction-count report (VER-16): build each bench in release and run it
+          alone under valgrind's callgrind N times (default 1), printing the instructions per
+          measured unit; exit 1 when a bench fails or, with N > 1, its runs differ by more
+          than 1%. Without --bench, the covered hot-path benches. A report, not a gate; with
+          no valgrind on the host it says n/a and exits 0
   schema  print the gate report's JSON Schema
   help    this text
 
@@ -155,6 +161,68 @@ fn suite(args: &Args, root: &Path) -> Result<(TestSuite, GateRegistry), VerifyEr
         change.base = args.base.clone();
     }
     Ok((suite, registry))
+}
+
+/// `instr`: the instruction-count report (VER-16).
+fn instr_command(args: &Args, root: &Path) -> Result<ExitCode, VerifyError> {
+    use euc_verify::instr::{self, InstrBench};
+    let mut benches = Vec::new();
+    let mut repeat = 1;
+    let mut out = None;
+    let mut rest = args.rest.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = || rest.next().cloned().unwrap_or_default();
+        match arg.as_str() {
+            "--bench" => {
+                let spec = value();
+                let Some(bench) = InstrBench::parse(&spec) else {
+                    eprintln!("--bench wants PACKAGE:TEST:NAME, not {spec:?}");
+                    return Ok(ExitCode::from(2));
+                };
+                benches.push(bench);
+            }
+            "--repeat" => match value().parse::<usize>() {
+                Ok(n) if n > 0 => repeat = n,
+                _ => {
+                    eprintln!("--repeat wants a whole number above 0");
+                    return Ok(ExitCode::from(2));
+                }
+            },
+            "--out" => out = Some(PathBuf::from(value())),
+            other => {
+                eprintln!("instr does not take {other}\n{USAGE}");
+                return Ok(ExitCode::from(2));
+            }
+        }
+    }
+    if benches.is_empty() {
+        benches = instr::covered();
+    }
+    let report = instr::run(root, &benches, repeat, out.as_deref(), |line| {
+        eprintln!("{line}");
+    })?;
+    match &report.valgrind {
+        Some(v) => println!(
+            "instructions counted by callgrind ({v}) inside each bench's measured units, \
+             warm-up left out; compare with counts from the same valgrind version"
+        ),
+        None => println!(
+            "valgrind is not installed: no instruction counts on this host (they need Linux \
+             with valgrind; see VER-16)"
+        ),
+    }
+    for result in &report.results {
+        println!("{}", result.line(report.valgrind.as_deref()));
+    }
+    if report.passed() {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        println!(
+            "failed: a bench did not run, or its runs differ by more than {}%",
+            instr::REPEAT_TOLERANCE_PCT
+        );
+        Ok(ExitCode::FAILURE)
+    }
 }
 
 fn run(args: Args) -> Result<ExitCode, VerifyError> {
@@ -285,6 +353,7 @@ fn run(args: Args) -> Result<ExitCode, VerifyError> {
                 Ok(ExitCode::FAILURE)
             }
         }
+        "instr" => instr_command(&args, &root),
         "schema" => {
             println!(
                 "{}",

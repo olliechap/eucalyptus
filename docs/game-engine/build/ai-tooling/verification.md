@@ -786,7 +786,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-15, VER-26 | in_progress |
+| P4 | M | VER-15 | in_progress |
 
 **Goal.** A report, not a gate: the instructions a hot-path bench spends per measured unit (for
 example `Recorder::tick` per delta tick past the warm-up), on CI hosts, so code changes and
