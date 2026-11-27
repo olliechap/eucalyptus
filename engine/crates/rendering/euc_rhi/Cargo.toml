@@ -32,11 +32,11 @@ serde_json = { workspace = true }
 # The compile thread's shutdown note (MAT-15).
 tracing = { workspace = true }
 
-# A browser build (wasm32): WebGPU, with WebGL2 where the browser has no WebGPU. The page runs on
-# one thread, so wgpu's web types count as `Send` and `Sync` there
+# A browser build (wasm32): WebGPU, with WebGL2 where the browser has no WebGPU (RHI-33). The page
+# runs on one thread, so wgpu's web types count as `Send` and `Sync` there
 # (`fragile-send-sync-non-atomic-wasm`), as the RHI's handles need.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wgpu = { workspace = true, features = ["webgl", "fragile-send-sync-non-atomic-wasm"] }
+wgpu = { workspace = true, features = ["webgl", "webgpu", "fragile-send-sync-non-atomic-wasm"] }
 
 [[test]]
 name = "record_alloc"

@@ -5,15 +5,26 @@
 //! format the cooked texture has (`R8G8B8A8_UNORM`/`_SRGB`, `R16G16B16A16_SFLOAT`,
 //! `BC5_UNORM_BLOCK`, `BC6H_UFLOAT_BLOCK`, `BC7_UNORM_BLOCK`/`_SRGB_BLOCK`). Its levels are kept as they are, so a
 //! cook passes block-compressed levels through without encoding them again. Sizes are checked
-//! against [`MAX_IMAGE_PIXELS`] before any pixels are allocated.
+//! against [`MAX_IMAGE_PIXELS`](crate::MAX_IMAGE_PIXELS) before any pixels are allocated.
+//!
+//! The JPEG and KTX2 decoders and the JPEG encoder need the `import` feature; without it they
+//! return an error that names it, and so does every texture decode here that reaches them
+//! (APIPE-37).
 
+#[cfg(import)]
 use std::io::Cursor;
 
 use crate::content::texture_ir;
+#[cfg(not(import))]
+use crate::import_off;
 use crate::ir::TextureIr;
-use crate::raster::{check_size, decode_exr, decode_png_texture, is_exr, MAX_IMAGE_PIXELS};
+#[cfg(import)]
+use crate::raster::{check_size, MAX_IMAGE_PIXELS};
+use crate::raster::{decode_exr, decode_png_texture, is_exr};
 use crate::texture::{CookedTexture, TextureFormat};
-use crate::{AssetError, TextureUsage};
+use crate::AssetError;
+#[cfg(import)]
+use crate::TextureUsage;
 
 const PNG_MAGIC: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 const JPEG_MAGIC: &[u8] = &[0xff, 0xd8, 0xff];
@@ -120,7 +131,31 @@ fn png_header(bytes: &[u8]) -> Option<(u8, u8)> {
     (bytes.get(12..16)? == b"IHDR").then_some((*bytes.get(24)?, *bytes.get(25)?))
 }
 
+/// Decodes a JPEG. Needs the `import` feature.
+#[cfg(not(import))]
+pub fn decode_jpeg_texture(_bytes: &[u8]) -> Result<TextureIr, AssetError> {
+    Err(import_off("jpeg"))
+}
+
+/// Encodes a JPEG. Needs the `import` feature.
+#[cfg(not(import))]
+pub fn encode_jpeg(
+    _width: u32,
+    _height: u32,
+    _rgba: &[u8],
+    _quality: u8,
+) -> Result<Vec<u8>, AssetError> {
+    Err(import_off("jpeg"))
+}
+
+/// Reads a KTX2 file. Needs the `import` feature.
+#[cfg(not(import))]
+pub fn decode_ktx2(_bytes: &[u8]) -> Result<CookedTexture, AssetError> {
+    Err(import_off("ktx2"))
+}
+
 /// Decodes a JPEG to sRGB RGBA8.
+#[cfg(import)]
 pub fn decode_jpeg_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {
     let fail = |e: image::ImageError| AssetError::Texture(format!("jpeg: {e}"));
     let (width, height) =
@@ -143,6 +178,7 @@ pub fn decode_jpeg_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {
 }
 
 /// Encodes RGBA8 pixels as a JPEG (alpha dropped), for tests and tools.
+#[cfg(import)]
 pub fn encode_jpeg(
     width: u32,
     height: u32,
@@ -169,6 +205,7 @@ pub fn encode_jpeg(
 
 /// Reads a KTX2 file's levels as a cooked texture, unnamed and with colour usage for an sRGB
 /// format, linear otherwise.
+#[cfg(import)]
 pub fn decode_ktx2(bytes: &[u8]) -> Result<CookedTexture, AssetError> {
     let fail = |m: String| AssetError::Texture(format!("ktx2: {m}"));
     let reader = ktx2::Reader::new(bytes).map_err(|e| fail(format!("{e:?}")))?;

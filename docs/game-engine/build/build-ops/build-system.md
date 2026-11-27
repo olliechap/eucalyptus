@@ -852,7 +852,7 @@ command and step list. Print `ci ok (pipeline <id>)` when the pipeline is not th
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24 | todo |
+| P4w | M | PLAT-24 | review |
 
 **Goal.** One command turns a game crate into a folder a browser plays: `cargo run -p xtask -- web
 --manifest-path <game>/Cargo.toml --out <dir>` builds the game for `wasm32-unknown-unknown` in
@@ -892,11 +892,33 @@ game in its own repository); `euc_client/src/run.rs` and `web.rs` (what the page
 **Review.** No network fetches from xtask; the server binds loopback only; the template has no
 inline secrets or third-party URLs.
 
+**Built (review).** `engine/xtask/src/web.rs` and the `web` subcommand. `cargo metadata` gives
+the game's name, binary (`--bin`, else the only one, else the one named like the package) and
+target folder; the `wasm-bindgen` version comes from the game's `Cargo.lock`, else the engine's,
+and `wasm-bindgen --version` must match it or the run fails with the `cargo install
+wasm-bindgen-cli --version <v> --locked` line. The page is a template in xtask with the game's
+name escaped into the title, the canvas focused on load and the loading line replaced by the
+error if the module fails to start. `--serve [port]` (default 8000) answers GET and HEAD on
+`127.0.0.1` only, refuses any path that leaves the folder and sends `Cache-Control: no-store`.
+Building libzstd for wasm32 needs `clang` on `PATH`; `CONTRIBUTING.md` says so and a failed build
+names it. Tests: `web::tests::the_page_holds_the_canvas_and_imports_the_module`,
+`a_wasm_bindgen_version_mismatch_names_the_install_line`, `the_server_sends_wasm_as_application_wasm`
+(loopback), and `the_lock_names_the_wasm_bindgen_version`, `the_arguments_parse`,
+`the_binary_is_picked_by_name_or_alone`, `requests_stay_inside_the_folder`. Run by hand on
+Windows: the `2d_top_down` starter (at `new-game.ron`'s rev, patched onto this tree) built in
+16 min from cold to `index.html` 0.8 KiB, `game.js` 160 KiB, `game_bg.wasm` 8.4 MiB; served by
+`--serve` and opened in headless Chrome (SwiftShader), the module loaded and the game's `main` ran,
+then stopped on "content folder … not found", the gap IO-16 fills. Provisional on: PLAT-24.
+
+Still open:
+- Person check: open a `--serve`d starter in desktop Chrome once IO-16 lands, and see it draw and
+  walk.
+
 ### BUILD-31 Browser builds link no TLS and pass the async-runtime check
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | BUILD-30 | todo |
+| P4w | S | BUILD-30 | review |
 
 **Goal.** Two rulings assume the engine ships no web build: `deny.toml`'s `webpki-root-certs`
 exception ("reached only through rustls-platform-verifier on wasm32, a target the engine does not
@@ -910,15 +932,134 @@ needs it through `euc_tls` on wasm32); and the async-runtime check runs with `--
 wasm32-unknown-unknown` on the browser client. Today a wasm32 client with the default `https`
 feature links `euc_tls`, `rustls-platform-verifier` and `webpki-root-certs`.
 
-**Tests.** The wasm32 tree check fails on a fixture that turns `https` on and passes on the 2D
-client; `check-server` on wasm32 refuses a fixture that links tokio there.
+**Read first.** `engine/xtask/src/server.rs` (`Metadata`, `closure`, `check_async_runtime`,
+`wasm_only_target`, `NO_ASYNC_RUNTIME`); `engine/xtask/src/web.rs` (`run`, `Game::read`);
+`engine/xtask/src/main.rs` (`check_server`); `euc_client`'s, `euc_telemetry`'s and `euc_tls`'s
+`Cargo.toml` (`https` turns on `euc_telemetry/https`, which asks `euc_tls` for `client`: rustls and
+the platform verifier; `online` reaches `euc_tls` with `aead` only, so ring and no rustls on
+wasm32); `engine/deny.toml` (the `webpki-root-certs` exception); `reviews/p3b-crates-tran04-decision.md`
+on the project mount; [web-play.md](../../web-play.md) "Decisions it touches".
 
-**Done when.** `cargo test -p xtask`; `cargo run -p xtask -- ci` runs both checks.
+**Change.** `engine/xtask/src/server.rs` (additive: new constants and functions beside the
+existing ones, nothing in `check_server`, `walk` or `active_edges` changes), `engine/xtask/src/web.rs`
+(the refusal before the build), `engine/xtask/src/main.rs` (`check-server` runs the browser
+checks too, so the existing ci step "server check" runs them; `engine/ci/pre-merge.ron` does not
+change). The module spec's Implementation status and `progress.md` row 50.
+
+**API.** xtask is not a library; these are its `server` module's items:
+
+```rust
+pub const WEB_TARGET: &str = "wasm32-unknown-unknown";
+pub const NO_WEB_TLS: &[&str] = &["rustls", "rustls-platform-verifier", "webpki-root-certs"];
+/// (crate, features asked for with no default features)
+pub const WEB_BUILDS: &[(&str, &[&str])];
+pub fn web_metadata(root: &Path) -> Result<Value, String>;
+pub fn web_resolve(json: Value, dir: &Path) -> Result<Value, String>;
+pub fn check_web(root: &Path) -> Result<usize, String>;
+pub fn check_web_tls(json: &Value, builds: &[(&str, &[&str])]) -> Result<usize, String>;
+pub fn check_web_async_runtime(json: &Value, builds: &[(&str, &[&str])], runtimes: &[&str]) -> Result<usize, String>;
+pub fn check_web_game(json: &Value, game: &str) -> Result<(), String>;
+```
+
+**Steps.**
+1. The browser's dependency tree is `cargo metadata --filter-platform wasm32-unknown-unknown`
+   (`web_metadata`) with every dependency declaration whose `target` does not hold on wasm32
+   removed (`web_resolve`). `--filter-platform` alone drops an edge only when no declaration of
+   it holds: `euc_online` takes `euc_tls` with `client` under `cfg(not(target_family = "wasm"))`
+   and as a dev-dependency, so the native declaration stays in the metadata and a walk over it
+   finds rustls where a wasm32 build has none. `web_resolve` evaluates each declaration's
+   `cfg(...)` (`all`, `any`, `not`, names and `name = "value"`) against `rustc --print cfg
+   --target wasm32-unknown-unknown`, run where the toolchain file picks the compiler, as Cargo
+   does; a triple holds only when it is the target, and a target that does not parse is kept.
+   The existing feature walk (`Metadata::closure`) over the result is the wasm32 build's tree, as
+   `cargo tree --target wasm32-unknown-unknown -e normal` prints it, with paths.
+2. `WEB_BUILDS`: the 2D client (`euc_client` with no default features, what VER-31's fixture and
+   the 2D starter ship) and the browser client with every default feature but `https` and `opus`
+   (`world`, `online`; libopus has no wasm32 build, AUD-20). `check_web_tls` fails a build that
+   reaches a `NO_WEB_TLS` package and `check_web_async_runtime` one that reaches a
+   `NO_ASYNC_RUNTIME` package, each with the path. Neither skips wasm-only edges; the native
+   async-runtime check keeps its exemption (it covers every native target), so wasm32 is checked
+   exactly, on its own resolve. `wasm-bindgen-futures` is not in `NO_ASYNC_RUNTIME`; whether it
+   counts is the Person check below.
+3. `check_web(root)` reads `web_metadata` once and runs both; `xtask check-server` runs it after
+   `check_server` and prints a line for it, so `xtask ci`'s "server check" step runs both checks.
+4. `xtask web` reads the game's own workspace with `--filter-platform wasm32-unknown-unknown`
+   and `web_resolve` before it builds and calls `check_web_game` on the game package with its default features (as
+   `cargo build --bin` builds it). A game that reaches a `NO_WEB_TLS` package is refused with
+   the path and why: the page does TLS for `fetch` and WebTransport, so turn off `euc_client`'s
+   `https` feature, which is a default one (depend on `euc_client` with `default-features =
+   false` and list the features the game uses). No build starts.
+5. `ring` is not refused: TRAN-34's packet AEAD needs it through `euc_tls`'s `aead` on wasm32.
+   `deny.toml` does not change; its exception is re-read by a person (below).
+
+**Tests.** In `xtask` (`server::tests`):
+- `a_browser_build_with_https_links_tls`: a fixture client whose `https` turns on telemetry's
+  TLS client (`euc_telemetry` → `euc_tls` → `rustls`, `rustls-platform-verifier` →
+  `webpki-root-certs`) fails `check_web_tls` with the path for each of the three, and passes
+  without `https`; `ring` through `aead` passes.
+- `the_browser_builds_link_no_tls_and_no_async_runtime`: on the real workspace's wasm32 metadata,
+  `check_web` passes for `WEB_BUILDS`, and `check_web_tls` with `euc_client` and `https` fails
+  naming `rustls`, `rustls-platform-verifier` and `webpki-root-certs` (the check is not vacuous on
+  the filtered resolve).
+- `a_browser_build_that_links_tokio_on_wasm32_is_refused`: a fixture client with a
+  `cfg(target_arch = "wasm32")` edge to tokio passes the native `check_async_runtime` (the edge is
+  wasm-only) and fails `check_web_async_runtime` with the path.
+- `dependency_targets_hold_on_wasm32_as_cargo_decides`: triples and cfg expressions against
+  wasm32's cfgs (`not(target_family = "wasm")`, `unix`, `windows` and emscripten do not hold;
+  `target_arch = "wasm32"`, `any(unix, …)` with a wasm32 term and `not(target_os =
+  "emscripten")` do; what does not parse is kept).
+- `a_declaration_only_native_targets_ask_for_is_left_out_on_wasm32`: the `euc_online` shape
+  above links rustls before `web_resolve`'s pruning and none after.
+- `a_game_that_turns_https_on_is_refused_for_the_browser`: `check_web_game` refuses a fixture game
+  that takes `euc_client` with its defaults (`https` on), naming the path, `https` and
+  `default-features = false`, and passes one that turns defaults off; on the real workspace the
+  fixture game `web_smoke_2d` passes.
+
+**Settings.** none.
+
+**Done when.** `cargo test -p xtask`; `cargo run -p xtask -- check-server` prints the browser
+line; `cargo run -p xtask -- ci` runs both checks (in its "server check" step).
+
+**Review.** No change to how the native checks walk (`walk`, `active_edges`, `check_server`);
+`ring` is not refused; `deny.toml` is unchanged; the refusal in `xtask web` happens before any
+build and names `https` and why.
+
+**Built (review).** In `engine/xtask/src/server.rs`, added beside the native checks (none of
+`check_server`, `walk`, `active_edges` or `Metadata` changed): `WEB_TARGET`, `NO_WEB_TLS`,
+`WEB_BUILDS` (the 2D client, and the client with `world` and `online`), `web_metadata` and
+`web_resolve` (a cfg evaluator over `rustc --print cfg --target wasm32-unknown-unknown`, which
+`--filter-platform` alone needed: it kept `euc_online`'s native-only `euc_tls/client`
+declaration, and the first run of the check reported rustls through `euc_online` that a wasm32
+build does not link), `check_web`, `check_web_tls`, `check_web_async_runtime` and
+`check_web_game`. `xtask check-server` runs `check_web` after the native checks and its line ends
+"and 2 browser builds link no TLS and no async runtime on wasm32", so ci's "server check" step
+runs both; `engine/ci/pre-merge.ron` is unchanged. `xtask web` resolves the game's workspace for
+wasm32 before anything else and refuses a game that links TLS there with each path and the fix
+(turn off `euc_client`'s default `https`). On today's tree the browser builds' wasm32 trees hold
+`ring` (through `euc_online`'s transport AEAD) and `wasm-bindgen-futures` (through the web
+backends of winit, wgpu and cpal), and neither TLS package nor any `NO_ASYNC_RUNTIME` crate. Tests:
+`server::tests::a_browser_build_with_https_links_tls`,
+`a_game_that_turns_https_on_is_refused_for_the_browser`,
+`a_browser_build_that_links_tokio_on_wasm32_is_refused`,
+`dependency_targets_hold_on_wasm32_as_cargo_decides`,
+`a_declaration_only_native_targets_ask_for_is_left_out_on_wasm32` and
+`the_browser_builds_link_no_tls_and_no_async_runtime` (the real workspace). Run on Windows:
+`cargo test -p xtask` (every test passes but `starter::tests::a_starter_is_prepared_from_a_local_repository`
+and `a_starter_that_cannot_be_fetched_fails_or_is_skipped`, which refuse the Windows temp path's
+backslashes in `template_git` with or without this change), `cargo clippy -p xtask --all-targets
+-- -D warnings`, `check-server`, `check-plan`, and `xtask web` on a scratch game that takes
+`euc_client` with its defaults, refused before any build with the three paths through
+`euc_telemetry -> euc_tls`. `xtask web --smoke` passed the new check on the fixture (the
+release build started, which comes after it), but the run was cut short before the smoke
+played, so the browser smoke itself was not run to the end on this branch. Not run: the full `cargo run -p xtask -- ci` (Windows cannot; the
+coordinator runs it on Linux). Provisional on: BUILD-30, VER-31.
 
 Still open:
 - Person check: record whether `wasm-bindgen-futures` counts as an async runtime for the rule
   that no client links one (the reviewer's view: it does not, since it only drives the page's own
   microtask queue), and re-read the `webpki-root-certs` exception now that a web build ships.
+  The 2D client's wasm32 tree already links `wasm-bindgen-futures` through winit, wgpu and cpal, and
+  RHI-33 adds it to `euc_client` directly; `NO_ASYNC_RUNTIME` does not list it.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md); [web-play.md](../../web-play.md)
 ("Decisions it touches").

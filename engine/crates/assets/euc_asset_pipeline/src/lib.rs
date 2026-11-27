@@ -15,7 +15,7 @@
 mod agent_surface;
 pub mod anim;
 pub mod audio_cook;
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 pub mod collider_cook;
 pub mod content;
 pub mod cook;
@@ -23,21 +23,21 @@ pub mod cook;
 pub mod ddc {
     pub use euc_ddc::*;
 }
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 pub mod cluster_cook;
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 mod fbx_import;
 pub mod generate;
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 mod gltf_import;
 pub mod hot_reload;
 mod image_import;
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 pub mod impostor_cook;
 pub mod ir;
 mod mesh;
 pub mod mesh_processor;
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 mod obj_import;
 pub mod placeholder;
 mod raster;
@@ -65,13 +65,13 @@ pub use ddc::{
 pub use euc_asset_format::wire;
 use euc_asset_format::wire as codec;
 pub use euc_asset_format::{f16_to_f32, f32_to_f16, FormatError};
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 pub use fbx_import::{
     import_fbx, import_fbx_within, run_fbx_worker, FbxWorker, MAX_FBX_BYTES, MAX_FBX_WORKER_OUTPUT,
     WORKER_PROGRAM,
 };
 pub use generate::{GenerateCtx, GenerateReport, GeneratedFile, GeneratedSource, SourceGenerator};
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 pub use gltf_import::{encode_base64, import_gltf_scene, import_gltf_scene_within, make_glb};
 pub use hot_reload::{AssetChanged, ChangeKind, ContentWatch, HotReload};
 pub use image_import::{
@@ -82,7 +82,7 @@ pub use ir::{
     AnimationIr, MaterialIr, MeshIr, MorphTargetIr, Pixels, SceneIr, SkeletonIr, TextureIr,
     TextureUsage,
 };
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 pub use mesh::{acmr, build_meshlets, encode_cooked_mesh, optimize_mesh, simplify_mesh};
 pub use mesh::{
     decode_cooked_mesh, decode_cooked_mesh_with_meshlets, encode_cooked_mesh_with,
@@ -93,7 +93,7 @@ pub use mesh::{
 pub use mesh_processor::{
     MeshProcessor, MeshProcessorCtx, MeshProcessorInput, MeshProcessorOutput,
 };
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 pub use obj_import::{
     import_obj, MAX_OBJ_BYTES, MAX_OBJ_CORNERS, MAX_OBJ_MATERIALS, MAX_OBJ_WARNINGS,
 };
@@ -202,7 +202,30 @@ impl From<FormatError> for AssetError {
     }
 }
 
+/// The error for a source image in a build without the `import` feature (APIPE-37).
+#[cfg(not(import))]
+pub(crate) fn import_off(what: &str) -> AssetError {
+    AssetError::Texture(format!(
+        "{what}: this build has no source importers; turn on euc_asset_pipeline's `import` \
+         feature, or load the cooked package"
+    ))
+}
+
 /// Decodes a PNG to RGBA8. An EXR is decoded too, as an sRGB preview of its linear values.
+/// Needs the `import` feature.
+#[cfg(not(import))]
+pub fn decode_png(_bytes: &[u8]) -> Result<ImageRgba, AssetError> {
+    Err(import_off("png"))
+}
+
+/// Encodes RGBA8 pixels as a PNG, for previews and captures. Needs the `import` feature.
+#[cfg(not(import))]
+pub fn encode_png(_width: u32, _height: u32, _rgba: &[u8]) -> Result<Vec<u8>, AssetError> {
+    Err(import_off("png"))
+}
+
+/// Decodes a PNG to RGBA8. An EXR is decoded too, as an sRGB preview of its linear values.
+#[cfg(import)]
 pub fn decode_png(bytes: &[u8]) -> Result<ImageRgba, AssetError> {
     if is_exr(bytes) {
         let texture = decode_exr(bytes)?;
@@ -225,6 +248,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<ImageRgba, AssetError> {
 }
 
 /// Encodes RGBA8 pixels as a PNG, for previews and captures.
+#[cfg(import)]
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, AssetError> {
     use image::ImageEncoder;
     let expected = (width as u64) * (height as u64) * 4;
@@ -375,7 +399,7 @@ impl SourceLoader {
     /// A plugin mounts the engine content directory and calls this with `meshes/box.gltf`.
     /// Each call reads the current bytes. When that file changes on disk, the next
     /// call returns the new vertex count. The process does not restart. Needs the `mesh` feature.
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     pub fn load_mesh(
         &mut self,
         vfs: &Vfs,
@@ -974,7 +998,7 @@ impl ImportedMesh {
 
 /// Reads a glTF JSON document. `bin` is the binary buffer for a buffer without a URI.
 /// External URIs are rejected here; [`SourceLoader::load_mesh`] resolves them.
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 pub fn import_gltf(json: &str, bin: &[u8]) -> Result<ImportedMesh, AssetError> {
     let bytes = if bin.is_empty() {
         json.as_bytes().to_vec()
@@ -1058,7 +1082,7 @@ impl DerivedCache {
 
 /// `load_mesh`'s `.mtl` reader for the OBJ import: each read is at most `limit + 1` bytes from
 /// `vfs`, and is appended to `extra` (APIPE-36).
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 fn mtl_reader<'a>(
     vfs: &'a Vfs,
     extra: &'a mut Vec<u8>,
@@ -1178,9 +1202,12 @@ mod tests {
             "size must match the pixels"
         );
     }
+    #[cfg(import)]
     use euc_io::MemoryMount;
+    #[cfg(import)]
     use serde::Deserialize;
 
+    #[cfg(import)]
     fn png_1x1() -> Vec<u8> {
         let image = image::RgbaImage::from_pixel(1, 1, image::Rgba([9, 8, 7, 255]));
         let mut bytes = Vec::new();
@@ -1193,6 +1220,7 @@ mod tests {
         bytes
     }
 
+    #[cfg(import)]
     fn wav_one_sample() -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend(b"RIFF");
@@ -1212,6 +1240,7 @@ mod tests {
         bytes
     }
 
+    #[cfg(import)]
     #[test]
     fn loads_png_wav_and_ron_from_the_vfs() {
         let vfs = Vfs::new();
@@ -1240,7 +1269,7 @@ mod tests {
         assert_eq!(cfg, Cfg { n: 4 });
     }
 
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     #[test]
     fn hostile_meshes_error_without_panicking() {
         let bin: Vec<u8> = [0f32; 3].iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -1284,7 +1313,7 @@ mod tests {
         assert!(ImportedMesh::from_bytes(&blob).is_err());
     }
 
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     #[test]
     fn atlas_watch_gltf_and_cache() {
         let image = ImageRgba {
@@ -1328,7 +1357,7 @@ mod tests {
         assert!(mesh.indices.is_empty());
     }
 
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     #[test]
     fn plugin_loads_box_gltf_into_a_mesh() {
         let vfs = Vfs::new();
@@ -1384,7 +1413,7 @@ mod tests {
         assert!(err.to_string().contains("escapes"), "{err}");
     }
 
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     #[test]
     fn changed_box_gltf_reloads_in_the_same_process() {
         let dir = std::env::temp_dir().join(format!("euc-box-reload-{}", std::process::id()));
@@ -1426,7 +1455,7 @@ mod tests {
 
     /// APIPE-36: `load_mesh`'s `.mtl` callback passes the import's bound: a limit of 100 reads
     /// 101 bytes of a 10,000-byte file, and keeps them for the cache key.
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     #[test]
     fn the_load_mesh_mtl_callback_reads_only_its_bound() {
         let vfs = Vfs::new();

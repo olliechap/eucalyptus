@@ -20,9 +20,9 @@ pub const PRESSURE_CRITICAL_SETTING: &str = "mem.pressure_critical_pct";
 /// Frames a refused tag reads as Hard ([`MemorySystem::set_refusal_hold_frames`]).
 pub const REFUSAL_HOLD_SETTING: &str = "mem.pressure_refusal_hold_frames";
 
-/// The engine's profiles, one per hardware tier (README §2.1), in the order of the
-/// `mem.budget_profile` setting's options.
-pub const BUILTIN_PROFILES: [&str; 4] = ["pc_min", "pc_high", "console", "server"];
+/// The engine's profiles, one per hardware tier (README §2.1) and one for a browser tab, in the
+/// order of the `mem.budget_profile` setting's options.
+pub const BUILTIN_PROFILES: [&str; 5] = ["pc_min", "pc_high", "console", "server", "web"];
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -71,6 +71,32 @@ const SERVER: [(MemTag, u64, u64); 15] = [
     (MemTag::Network, 2048, 3072),
     (MemTag::Gameplay, 1024, 1536),
     (MemTag::Script, 512, 768),
+];
+
+/// Soft and hard MiB per tag in a browser tab (MEM-18): every client tag, inside a 2 GiB limit
+/// less 256 MiB of headroom, which the hard budgets fill exactly.
+const WEB: [(MemTag, u64, u64); 21] = [
+    (MemTag::Untagged, 96, 128),
+    (MemTag::Kernel, 24, 32),
+    (MemTag::Ecs, 128, 160),
+    (MemTag::Reflect, 24, 32),
+    (MemTag::Platform, 24, 32),
+    (MemTag::Diagnostics, 12, 16),
+    (MemTag::World, 48, 64),
+    (MemTag::Streaming, 128, 160),
+    (MemTag::Assets, 72, 96),
+    (MemTag::Renderer, 576, 640),
+    (MemTag::RendererTextures, 384, 448),
+    (MemTag::RendererGeometry, 128, 160),
+    (MemTag::GpuStaging, 48, 64),
+    (MemTag::Physics, 48, 64),
+    (MemTag::Animation, 36, 48),
+    (MemTag::Audio, 48, 64),
+    (MemTag::Ai, 24, 32),
+    (MemTag::Network, 24, 32),
+    (MemTag::Gameplay, 48, 64),
+    (MemTag::Script, 24, 32),
+    (MemTag::Ui, 24, 32),
 ];
 
 /// Why a profile or a config cannot be applied.
@@ -148,7 +174,9 @@ impl BudgetProfile {
 
     /// One of [`BUILTIN_PROFILES`]. `pc_min` is a 16 GB machine; `pc_high` an enthusiast one of
     /// 32 GB or more; `console` the spec's 24 GB game budget with 2 GB of headroom; `server` a
-    /// 32 GB VM, with no renderer, sound or UI budgets. `Editor` and `Tools` have none anywhere.
+    /// 32 GB VM, with no renderer, sound or UI budgets; `web` a browser tab, 2 GiB in all with
+    /// 256 MiB of headroom, under wasm32's 4 GiB of linear memory. `Editor` and `Tools` have
+    /// none anywhere.
     pub fn builtin(name: &str) -> Option<BudgetProfile> {
         let mib = |soft: u64, hard: u64, tag: MemTag| MemoryBudget {
             tag,
@@ -177,6 +205,13 @@ impl BudgetProfile {
                 4 * GIB,
                 SERVER
                     .iter()
+                    .map(|&(tag, soft, hard)| mib(soft, hard, tag))
+                    .collect(),
+            ),
+            "web" => (
+                2 * GIB,
+                256 * MIB,
+                WEB.iter()
                     .map(|&(tag, soft, hard)| mib(soft, hard, tag))
                     .collect(),
             ),
@@ -264,11 +299,20 @@ impl BudgetProfile {
     }
 }
 
-/// The profile `auto` stands for: `server` on a dedicated server, else `pc_high` on a machine
-/// with 24 GiB of physical memory or more, else `pc_min`, also when the size is not known.
+/// The profile `auto` stands for where this build runs: [`auto_profile_for`], in a browser when
+/// the build is wasm32.
 pub fn auto_profile(server: bool, physical_bytes: Option<u64>) -> &'static str {
+    auto_profile_for(cfg!(target_arch = "wasm32"), server, physical_bytes)
+}
+
+/// The profile `auto` stands for: `server` on a dedicated server, else `web` in a browser,
+/// else `pc_high` on a machine with 24 GiB of physical memory or more, else `pc_min`, also
+/// when the size is not known.
+pub fn auto_profile_for(browser: bool, server: bool, physical_bytes: Option<u64>) -> &'static str {
     if server {
         "server"
+    } else if browser {
+        "web"
     } else if physical_bytes.is_some_and(|bytes| bytes >= 24 * GIB) {
         "pc_high"
     } else {
@@ -279,6 +323,20 @@ pub fn auto_profile(server: bool, physical_bytes: Option<u64>) -> &'static str {
 /// The machine's physical memory, where the OS says.
 pub fn physical_memory_bytes() -> Option<u64> {
     sys::physical_memory_bytes()
+}
+
+/// The wasm module's linear memory in bytes, which a browser build's whole heap lives in and
+/// which only grows; `None` off wasm32.
+pub fn linear_memory_bytes() -> Option<u64> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        const WASM_PAGE: u64 = 64 * 1024;
+        Some(core::arch::wasm32::memory_size::<0>() as u64 * WASM_PAGE)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
 }
 
 #[cfg(all(unix, not(miri)))]
@@ -600,6 +658,54 @@ mod tests {
         assert_eq!(auto_profile(false, None), "pc_min");
         #[cfg(all(any(unix, windows), not(miri)))]
         assert!(physical_memory_bytes().is_some_and(|b| b >= 64 * MIB));
+    }
+
+    #[test]
+    fn the_web_profile_fits_a_tab() {
+        let web = BudgetProfile::builtin("web").unwrap();
+        assert_eq!(web.platform_limit_bytes, 2 * GIB);
+        assert_eq!(web.headroom_bytes, 256 * MIB);
+        let top: u64 = web
+            .budgets
+            .iter()
+            .filter(|b| b.tag.parent().is_none())
+            .map(|b| b.hard_bytes)
+            .sum();
+        assert!(top <= 1792 * MIB, "{top}");
+        // Every subsystem a desktop client budgets is budgeted, and never above `pc_min`.
+        let pc_min = BudgetProfile::builtin("pc_min").unwrap();
+        assert_eq!(web.budgets.len(), pc_min.budgets.len());
+        for min in &pc_min.budgets {
+            let budget = web.budget(min.tag).expect("every pc_min tag");
+            assert!(budget.hard_bytes <= min.hard_bytes, "{}", min.tag.name());
+            assert!(budget.soft_bytes > 0, "{}", min.tag.name());
+        }
+    }
+
+    #[test]
+    fn auto_picks_web_in_a_browser() {
+        assert_eq!(auto_profile_for(true, false, None), "web");
+        assert_eq!(auto_profile_for(true, false, Some(64 * GIB)), "web");
+        assert_eq!(auto_profile_for(true, true, None), "server");
+        assert_eq!(auto_profile_for(false, false, Some(32 * GIB)), "pc_high");
+        assert_eq!(auto_profile_for(false, false, None), "pc_min");
+        let browser = cfg!(target_arch = "wasm32");
+        for physical in [None, Some(16 * GIB), Some(32 * GIB)] {
+            assert_eq!(
+                auto_profile(false, physical),
+                auto_profile_for(browser, false, physical)
+            );
+        }
+    }
+
+    #[test]
+    fn linear_memory_is_known_only_on_wasm32() {
+        let bytes = linear_memory_bytes();
+        if cfg!(target_arch = "wasm32") {
+            assert!(bytes.is_some_and(|b| b > 0 && b % (64 * 1024) == 0));
+        } else {
+            assert_eq!(bytes, None);
+        }
     }
 
     #[test]

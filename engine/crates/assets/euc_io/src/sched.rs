@@ -20,6 +20,10 @@
 //! never waits on bytes it did not ask for. While a read above `Prefetch` is in flight,
 //! `Prefetch` and `Background` reads run one at a time and only while they have had at most
 //! `io.prefetch_bandwidth_pct` of the bytes read recently.
+//!
+//! A browser build has no threads, so its service is inline ([`Io::inline`], IO-16): the same
+//! admission, coalescing and finishing run on the thread that submits, waits for or resumes a
+//! read, which also decodes it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -255,6 +259,16 @@ impl RequestHandle {
     /// [`RequestHandle::wait`] with a time limit; `IoError::Timeout` when it passes.
     pub fn wait_timeout(&self, _scope: &LoadingScope, limit: Duration) -> Result<Vec<u8>, IoError> {
         let start = Instant::now();
+        if self.shared.inline {
+            // No IO thread will finish it: serve what can start here, and fail rather than wait.
+            serve_inline(&self.shared);
+            if !self.cell.lock().status.is_finished() {
+                return Err(IoError::Unsupported(
+                    "this read cannot start on an inline IO service: it is paused, or io.max_in_flight_mb holds the read"
+                        .into(),
+                ));
+            }
+        }
         let mut cell = self.cell.lock();
         while !cell.status.is_finished() {
             let left = limit.saturating_sub(start.elapsed());
@@ -315,7 +329,8 @@ pub struct IoStats {
     /// Stored bytes admitted and not yet decoded.
     pub stored_bytes: u64,
     pub decodes: u64,
-    /// Decodes that ran on an IO thread: no job system, or one that cannot take them.
+    /// Decodes that ran on an IO thread (no job system, or one that cannot take them), or on an
+    /// inline service's caller.
     pub io_thread_decodes: u64,
     /// Wall time spent decoding, summed over threads.
     pub decode_ns: u64,
@@ -474,6 +489,8 @@ struct Shared {
     stats: Counters,
     /// The decode stage's pool ([`Io::with_jobs`]).
     jobs: RwLock<Option<Arc<JobSystem>>>,
+    /// No IO threads: reads are served on the caller's thread ([`Io::inline`]).
+    inline: bool,
 }
 
 /// A read in the decode stage, waiting for a job.
@@ -498,14 +515,35 @@ impl Shared {
 }
 
 /// The engine's IO service. Reads run on its own IO threads (README §8.2), never on the
-/// caller's thread.
+/// caller's thread, except in a browser build, which has no threads ([`Io::inline`]).
 pub struct Io {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
 }
 
 impl Io {
+    /// An IO service with `config.threads` IO threads. A browser build (wasm32) has no threads
+    /// to read on, so there this is [`Io::inline`].
     pub fn new(vfs: Arc<Vfs>, residency: Arc<ResidencyManager>, config: IoConfig) -> Self {
+        Self::start(vfs, residency, config, cfg!(target_arch = "wasm32"))
+    }
+
+    /// An IO service with no IO threads (IO-16): each read is served on the thread that submits
+    /// it, or that waits for or resumes it, with the same priorities, admission, coalescing and
+    /// checks as on IO threads, and is decoded there (never on decode jobs). A browser build
+    /// (wasm32) reads this way from memory mounts, such as the package it fetched whole. A wait
+    /// on a read that cannot start (the service is paused, or `io.max_in_flight_mb` holds it) is
+    /// an error rather than a wait nothing would end.
+    pub fn inline(vfs: Arc<Vfs>, residency: Arc<ResidencyManager>, config: IoConfig) -> Self {
+        Self::start(vfs, residency, config, true)
+    }
+
+    fn start(
+        vfs: Arc<Vfs>,
+        residency: Arc<ResidencyManager>,
+        config: IoConfig,
+        inline: bool,
+    ) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(SchedState {
                 ready: ReadyQueue::new(config.promote, config.max_wait),
@@ -533,14 +571,9 @@ impl Io {
             config,
             stats: Counters::default(),
             jobs: RwLock::new(None),
+            inline,
         });
-        // A browser build (wasm32) has no threads to read on, and no files: its reads stay queued,
-        // so a browser game ships its content in the binary.
-        let count = if cfg!(target_arch = "wasm32") {
-            0
-        } else {
-            config.threads.max(1)
-        };
+        let count = if inline { 0 } else { config.threads.max(1) };
         let threads = (0..count)
             .map(|index| {
                 let shared = Arc::clone(&shared);
@@ -609,6 +642,9 @@ impl Io {
         drop(state);
         self.shared.stats.submitted.fetch_add(1, Ordering::Relaxed);
         self.shared.work.notify_one();
+        if self.shared.inline {
+            serve_inline(&self.shared);
+        }
         RequestHandle {
             cell,
             shared: Arc::clone(&self.shared),
@@ -623,6 +659,9 @@ impl Io {
     pub fn resume(&self) {
         self.shared.lock().paused = false;
         self.shared.work.notify_all();
+        if self.shared.inline {
+            serve_inline(&self.shared);
+        }
     }
 
     pub fn stats(&self) -> IoStats {
@@ -697,71 +736,25 @@ fn cancel_stage(shared: &Shared, state: &mut SchedState) {
     }
 }
 
+/// A read admitted from the queue: its lead request, the requests coalesced with it, and
+/// whether a read above `Prefetch` was in flight when it started.
+struct Admitted {
+    lead: Queued,
+    group: Vec<Queued>,
+    contended: bool,
+}
+
 fn io_thread(shared: &Arc<Shared>) {
     loop {
-        let (lead, mut group, contended) = {
+        let admitted = {
             let mut state = shared.lock();
             loop {
                 if state.shutdown {
                     return;
                 }
                 let now = Instant::now();
-                if !state.paused {
-                    let config = &shared.config;
-                    let reserve = config.critical_reserve();
-                    let slots = config.threads.max(1) - reserve;
-                    let others_allowed = state.in_flight_other < slots;
-                    let prefetch_allowed = state.in_flight_urgent == 0
-                        || config.prefetch_bandwidth_pct >= 100
-                        || (state.in_flight_prefetch == 0
-                            && state.prefetch.allows(config.prefetch_bandwidth_pct));
-                    let held = state.stored + state.unclaimed;
-                    let max = config.max_in_flight_bytes;
-                    // IO-05 ruling 2: a request with known sizes runs when they fit with what is
-                    // held, or alone; one without runs while less than the limit is held. A
-                    // coalesced group is admitted as one read: its lead is checked, and its
-                    // neighbours are charged with it.
-                    let admit = |item: &Queued| match item.sizes {
-                        Some((stored, decoded)) => {
-                            held.saturating_add(stored).saturating_add(decoded) <= max || held == 0
-                        }
-                        None => held < max,
-                    };
-                    if let Some(mut lead) =
-                        state
-                            .ready
-                            .pop_admitted(now, others_allowed, prefetch_allowed, admit)
-                    {
-                        let mut group = state
-                            .ready
-                            .take_neighbours(&lead, config.coalesce_gap_bytes);
-                        // Charged and marked in flight in the critical section that admitted
-                        // them, so another IO thread sees the charge before it decides, and no
-                        // reader sees a charged request still `Queued`: `cancel` keys on
-                        // `InFlight` once a request has left the queue.
-                        for item in std::iter::once(&mut lead).chain(group.iter_mut()) {
-                            if let Some((stored, decoded)) = item.sizes {
-                                state.stored += stored;
-                                state.unclaimed += decoded;
-                                item.charged = (stored, decoded);
-                            }
-                            let mut cell = item.cell.lock();
-                            if cell.status == RequestStatus::Queued {
-                                cell.status = RequestStatus::InFlight;
-                            }
-                        }
-                        let contended = state.in_flight_urgent > 0;
-                        state.in_flight += 1;
-                        if lead.level != IoPriority::Critical {
-                            state.in_flight_other += 1;
-                        }
-                        if is_prefetch(lead.level) {
-                            state.in_flight_prefetch += 1;
-                        } else {
-                            state.in_flight_urgent += 1;
-                        }
-                        break (lead, group, contended);
-                    }
+                if let Some(admitted) = admit_next(shared, &mut state, now) {
+                    break admitted;
                 }
                 let wake = state
                     .ready
@@ -776,92 +769,185 @@ fn io_thread(shared: &Arc<Shared>) {
                     .0;
             }
         };
-        let level = lead.level;
-        let mut items = vec![lead];
-        items.append(&mut group);
-        let backend = Arc::clone(
-            &shared
-                .backend
-                .read()
-                .unwrap_or_else(|poison| poison.into_inner()),
-        );
-        shared.stats.device_reads.fetch_add(1, Ordering::Relaxed);
-        shared
-            .stats
-            .coalesced
-            .fetch_add(items.len() as u64 - 1, Ordering::Relaxed);
-        let merged = merged_source(&items);
-        let read = match &merged {
-            None => backend.read_stored(&shared.vfs, &items[0].request.source),
-            Some((source, _)) => backend.read_stored(&shared.vfs, source),
+        serve(shared, admitted);
+    }
+}
+
+/// An inline service's reads (IO-16): serves queued reads on this thread until none can start.
+fn serve_inline(shared: &Arc<Shared>) {
+    loop {
+        let admitted = {
+            let mut state = shared.lock();
+            if state.shutdown {
+                return;
+            }
+            admit_next(shared, &mut state, Instant::now())
         };
-        let lo = merged.map(|(_, lo)| lo);
-        let read_bytes = match &read {
-            Ok(StoredRead::Ready(bytes)) => bytes.len() as u64,
-            Ok(StoredRead::Blocks(blocks)) => blocks.stored_len(),
-            Err(_) => 0,
-        };
-        let jobs = decode_pool(shared);
-        let mut state = shared.lock();
-        state.in_flight -= 1;
-        if level != IoPriority::Critical {
-            state.in_flight_other -= 1;
+        match admitted {
+            Some(admitted) => serve(shared, admitted),
+            None => return,
         }
-        if is_prefetch(level) {
-            state.in_flight_prefetch -= 1;
-        } else {
-            state.in_flight_urgent -= 1;
+    }
+}
+
+/// Takes the next read that may start now off the queue, charged and marked in flight; `None`
+/// when the service is paused or nothing may start.
+fn admit_next(shared: &Shared, state: &mut SchedState, now: Instant) -> Option<Admitted> {
+    if state.paused {
+        return None;
+    }
+    let config = &shared.config;
+    let reserve = config.critical_reserve();
+    let slots = config.threads.max(1) - reserve;
+    let others_allowed = state.in_flight_other < slots;
+    let prefetch_allowed = state.in_flight_urgent == 0
+        || config.prefetch_bandwidth_pct >= 100
+        || (state.in_flight_prefetch == 0 && state.prefetch.allows(config.prefetch_bandwidth_pct));
+    let held = state.stored + state.unclaimed;
+    let max = config.max_in_flight_bytes;
+    // IO-05 ruling 2: a request with known sizes runs when they fit with what is held, or alone;
+    // one without runs while less than the limit is held. A coalesced group is admitted as one
+    // read: its lead is checked, and its neighbours are charged with it.
+    let admit = |item: &Queued| match item.sizes {
+        Some((stored, decoded)) => {
+            held.saturating_add(stored).saturating_add(decoded) <= max || held == 0
         }
-        state
-            .prefetch
-            .record(read_bytes, is_prefetch(level), contended);
-        let blocks = match read {
-            Ok(StoredRead::Blocks(blocks)) => blocks,
-            ready => {
-                let now = Instant::now();
-                let read = ready.map(|read| match read {
-                    StoredRead::Ready(bytes) => bytes,
-                    StoredRead::Blocks(_) => unreachable!("matched above"),
-                });
-                for (item, result) in items.iter().zip(split_group(&items, read, lo)) {
-                    finish(shared, &mut state, item, result, now);
-                }
-                drop(state);
-                shared.work.notify_all();
-                continue;
+        None => held < max,
+    };
+    let mut lead = state
+        .ready
+        .pop_admitted(now, others_allowed, prefetch_allowed, admit)?;
+    let mut group = state
+        .ready
+        .take_neighbours(&lead, config.coalesce_gap_bytes);
+    // Charged and marked in flight in the critical section that admitted them, so another IO
+    // thread sees the charge before it decides, and no reader sees a charged request still
+    // `Queued`: `cancel` keys on `InFlight` once a request has left the queue.
+    for item in std::iter::once(&mut lead).chain(group.iter_mut()) {
+        if let Some((stored, decoded)) = item.sizes {
+            state.stored += stored;
+            state.unclaimed += decoded;
+            item.charged = (stored, decoded);
+        }
+        let mut cell = item.cell.lock();
+        if cell.status == RequestStatus::Queued {
+            cell.status = RequestStatus::InFlight;
+        }
+    }
+    let contended = state.in_flight_urgent > 0;
+    state.in_flight += 1;
+    if lead.level != IoPriority::Critical {
+        state.in_flight_other += 1;
+    }
+    if is_prefetch(lead.level) {
+        state.in_flight_prefetch += 1;
+    } else {
+        state.in_flight_urgent += 1;
+    }
+    Some(Admitted {
+        lead,
+        group,
+        contended,
+    })
+}
+
+/// Reads an admitted read through the backend, then finishes its requests, or hands its blocks
+/// to the decode stage. An inline service decodes on this thread.
+fn serve(shared: &Arc<Shared>, admitted: Admitted) {
+    let Admitted {
+        lead,
+        mut group,
+        contended,
+    } = admitted;
+    let level = lead.level;
+    let mut items = vec![lead];
+    items.append(&mut group);
+    let backend = Arc::clone(
+        &shared
+            .backend
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner()),
+    );
+    shared.stats.device_reads.fetch_add(1, Ordering::Relaxed);
+    shared
+        .stats
+        .coalesced
+        .fetch_add(items.len() as u64 - 1, Ordering::Relaxed);
+    let merged = merged_source(&items);
+    let read = match &merged {
+        None => backend.read_stored(&shared.vfs, &items[0].request.source),
+        Some((source, _)) => backend.read_stored(&shared.vfs, source),
+    };
+    let lo = merged.map(|(_, lo)| lo);
+    let read_bytes = match &read {
+        Ok(StoredRead::Ready(bytes)) => bytes.len() as u64,
+        Ok(StoredRead::Blocks(blocks)) => blocks.stored_len(),
+        Err(_) => 0,
+    };
+    let jobs = if shared.inline {
+        None
+    } else {
+        decode_pool(shared)
+    };
+    let mut state = shared.lock();
+    state.in_flight -= 1;
+    if level != IoPriority::Critical {
+        state.in_flight_other -= 1;
+    }
+    if is_prefetch(level) {
+        state.in_flight_prefetch -= 1;
+    } else {
+        state.in_flight_urgent -= 1;
+    }
+    state
+        .prefetch
+        .record(read_bytes, is_prefetch(level), contended);
+    let blocks = match read {
+        Ok(StoredRead::Blocks(blocks)) => blocks,
+        ready => {
+            let now = Instant::now();
+            let read = ready.map(|read| match read {
+                StoredRead::Ready(bytes) => bytes,
+                StoredRead::Blocks(_) => unreachable!("matched above"),
+            });
+            for (item, result) in items.iter().zip(split_group(&items, read, lo)) {
+                finish(shared, &mut state, item, result, now);
             }
-        };
-        match jobs {
-            Some(jobs) => {
-                // The decode stage: this thread goes back to reading. A job is spawned only
-                // while the class has fewer than the pool's workers; the others take this read
-                // from the queue when they are free.
-                for item in &items {
-                    state.decoding.insert(item.cell.seq, Arc::clone(&item.cell));
-                }
-                let priority = decode_priority(level);
-                let class = decode_class(priority);
-                let key = (std::cmp::Reverse(level.index()), state.stage_seq);
-                state.stage_seq += 1;
-                state.stage[class].insert(key, Staged { items, blocks, lo });
-                let spawn = state.stage_jobs[class] < jobs.worker_count();
-                if spawn {
-                    state.stage_jobs[class] += 1;
-                }
-                drop(state);
-                shared.work.notify_all();
-                if spawn {
-                    spawn_decode_job(StageSlot::new(shared, class), &jobs);
-                }
+            drop(state);
+            shared.work.notify_all();
+            return;
+        }
+    };
+    match jobs {
+        Some(jobs) => {
+            // The decode stage: this thread goes back to reading. A job is spawned only
+            // while the class has fewer than the pool's workers; the others take this read
+            // from the queue when they are free.
+            for item in &items {
+                state.decoding.insert(item.cell.seq, Arc::clone(&item.cell));
             }
-            None => {
-                drop(state);
-                shared
-                    .stats
-                    .io_thread_decodes
-                    .fetch_add(1, Ordering::Relaxed);
-                decode_and_finish(shared, items, blocks, lo, None);
+            let priority = decode_priority(level);
+            let class = decode_class(priority);
+            let key = (std::cmp::Reverse(level.index()), state.stage_seq);
+            state.stage_seq += 1;
+            state.stage[class].insert(key, Staged { items, blocks, lo });
+            let spawn = state.stage_jobs[class] < jobs.worker_count();
+            if spawn {
+                state.stage_jobs[class] += 1;
             }
+            drop(state);
+            shared.work.notify_all();
+            if spawn {
+                spawn_decode_job(StageSlot::new(shared, class), &jobs);
+            }
+        }
+        None => {
+            drop(state);
+            shared
+                .stats
+                .io_thread_decodes
+                .fetch_add(1, Ordering::Relaxed);
+            decode_and_finish(shared, items, blocks, lo, None);
         }
     }
 }

@@ -1,8 +1,18 @@
 //! The blocking file primitives settings and saves need: well-known directories and atomic
 //! replace. The async `PlatformFs` in the spec builds on these.
 //!
-//! A browser build (wasm32) has no file system: the same calls keep each file as one entry in
-//! the page's local storage (`storage_web.rs`), so settings and saves persist between visits.
+//! A browser build (wasm32) has no file system: the same calls keep the files in the page's
+//! IndexedDB once `open_web_storage` has loaded them into memory, which the client does before
+//! a game starts, and in its local storage before that or where IndexedDB cannot open
+//! (`storage_web.rs`), so settings and saves persist between visits and reads stay synchronous.
+//!
+//! What a save promises in a browser (PLAT-27): `write_atomic` returns once the copy in memory
+//! holds the data, and its IndexedDB transaction commits afterwards. The write is atomic (a
+//! transaction applies whole or not at all) and survives a reload once its transaction
+//! completes. If the page is hidden first (`pagehide`: a reload, a navigation, a closed tab),
+//! the files still in flight go into local storage synchronously, as far as it has room, and the
+//! next start moves them into IndexedDB. A tab or browser that crashes before the transaction
+//! completes keeps the previous save.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
@@ -15,10 +25,14 @@ use crate::PlatformError;
 #[cfg(target_arch = "wasm32")]
 #[path = "storage_web.rs"]
 mod web;
+// The browser build's files in memory: pure Rust, so its tests run natively.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[path = "storage_web_files.rs"]
+mod web_files;
 #[cfg(target_arch = "wasm32")]
 use web::load_or_quarantine_capped;
 #[cfg(target_arch = "wasm32")]
-pub use web::{known_dir, read_file, write_atomic};
+pub use web::{known_dir, open_web_storage, read_file, write_atomic, WebStorage};
 
 /// A well-known per-user directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

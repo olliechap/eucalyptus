@@ -1049,6 +1049,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "web-sys",
  "web-time",
 ]
 
@@ -1183,8 +1184,10 @@ dependencies = [
  "euc_ui",
  "euc_verify",
  "euc_vfx",
+ "js-sys",
  "thiserror 2.0.21",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "winit",
 ]
@@ -6119,6 +6122,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "web_smoke_2d"
+version = "0.1.0"
+dependencies = [
+ "euc_client",
+ "euc_input",
+ "euc_platform",
+ "euc_renderer",
+]
+
+[[package]]
 name = "webpki-root-certs"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6748,8 +6761,12 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "euc_agents",
+ "euc_asset_db",
+ "euc_asset_format",
  "euc_build",
+ "euc_io",
  "euc_knowledge",
+ "image",
  "prost-build",
  "prost-types",
  "protox",
