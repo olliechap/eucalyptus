@@ -115,5 +115,33 @@ fn main() {
         (0, 0),
         "a warm perceive allocated or freed"
     );
+    // A game that replaces the simulation's jobs: the perceiver reserves the new pool on its
+    // first tick there (BEH-23), so from the second on it allocates nothing again. Its batch is
+    // no bigger than the old pool's, so only noticing the new pool reserves it: an unreserved
+    // pool grows to the peaks it meets, which depend on how the threads are scheduled.
+    w.insert_resource(euc_physics::SimJobs::new(2));
+    let pool = std::sync::Arc::clone(&w.resource::<euc_physics::SimJobs>().unwrap().0);
+    assert_eq!(pool.reserved(), (0, 0), "a new pool is not reserved");
+    let (mut allocs, mut frees) = (0, 0);
+    for round in 0..20u32 {
+        let before = GLOBAL.report();
+        perceiver.run(&mut w);
+        let after = GLOBAL.report();
+        if round == 0 {
+            let (depth, states) = pool.reserved();
+            assert!(
+                depth > 0 && states > 0,
+                "the perceiver reserved the replaced pool on its first tick there: {depth}, {states}"
+            );
+        } else {
+            allocs += after.allocations - before.allocations;
+            frees += after.frees - before.frees;
+        }
+    }
+    assert_eq!(
+        (allocs, frees),
+        (0, 0),
+        "a warm perceive on a replaced pool allocated or freed"
+    );
     println!("perceive_alloc: ok ({rays} rays, {deferred} deferred over 55 warm ticks)");
 }

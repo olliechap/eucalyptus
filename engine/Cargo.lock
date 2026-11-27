@@ -1666,6 +1666,7 @@ dependencies = [
  "euc_replication",
  "euc_transport",
  "euc_verify_harness",
+ "euc_world",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
