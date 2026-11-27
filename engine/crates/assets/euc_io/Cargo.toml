@@ -22,6 +22,8 @@ serde_json = { workspace = true, optional = true }
 euc_asset_db = { workspace = true }
 euc_compress = { workspace = true }
 euc_kernel = { workspace = true }
+# Guards the IO threads' alternate signal stacks, so an overflow there is reported (PLAT-20).
+euc_platform = { workspace = true }
 euc_memory = { workspace = true }
 euc_reflect = { workspace = true }
 ed25519-dalek = { workspace = true }

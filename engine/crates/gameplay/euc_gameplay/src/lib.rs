@@ -73,6 +73,7 @@ pub mod scenario;
 mod shake;
 mod sight;
 mod tags;
+mod warped;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
@@ -155,6 +156,10 @@ pub use sight::{
     SightBlocking, SmokeShape, SmokeSpawn, SIGHT_BLOCKERS,
 };
 pub use tags::{TagBits, TagId, TagRegistry, TagSet, TagTable, INLINE_TAGS, MAX_TAGS};
+pub use warped::{
+    start_warped_move, use_stand_point, TraversalMontages, WarpRefusal, WarpedMontage, WarpedMove,
+    WarpedMoveEnd, WarpedMoveEnded, WarpedMoveKind, WarpedUse, WARPED_MOVES, WARPED_STARTS,
+};
 
 // GAME-22: the camera types used to be re-exported here. `#[deprecated]` has no effect on a
 // `pub use`, so the old root paths are deprecated type aliases, which still build struct

@@ -49,6 +49,8 @@ impl UiSurface {
         thread::Builder::new()
             .name("euc-mcp-ui".into())
             .spawn(move || {
+                // PLAT-20: an overflow on this thread is reported too.
+                let _ = euc_platform::guard_current_thread();
                 let mut state = UiState::default();
                 for job in queue {
                     job(&mut state);

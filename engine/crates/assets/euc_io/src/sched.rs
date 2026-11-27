@@ -579,7 +579,11 @@ impl Io {
                 let shared = Arc::clone(&shared);
                 std::thread::Builder::new()
                     .name(format!("euc-io-{index}"))
-                    .spawn(move || io_thread(&shared))
+                    .spawn(move || {
+                        // PLAT-20: an overflow on this thread is reported too.
+                        let _ = euc_platform::guard_current_thread();
+                        io_thread(&shared)
+                    })
                     .expect("spawn an IO thread")
             })
             .collect();

@@ -868,6 +868,35 @@ impl BoundGraph {
             .map(|i| i as u16)
     }
 
+    /// The named montage's authored root motion from `t0_s` to `t1_s` of its clip, as
+    /// [`crate::AnimClip::root_delta`] gives it; `None` for a montage the graph does not declare
+    /// or one without root motion. Gameplay measures a warp window with it (ANIM-24).
+    pub fn montage_root_delta(
+        &self,
+        montage: &str,
+        t0_s: f32,
+        t1_s: f32,
+    ) -> Option<crate::RootMotionDelta> {
+        let m = &self.montages[self.montage_index(montage)? as usize];
+        if !m.root_motion {
+            return None;
+        }
+        let clip = self.clips.get(m.clip as usize)?;
+        Some(clip.root_delta(&self.skeleton, t0_s, t1_s))
+    }
+
+    /// The duration of the named montage's clip, in clip seconds.
+    pub fn montage_duration(&self, montage: &str) -> Option<f32> {
+        let m = &self.montages[self.montage_index(montage)? as usize];
+        self.clips.get(m.clip as usize).map(|c| c.duration_s)
+    }
+
+    /// The slot the named montage plays on.
+    pub fn montage_slot(&self, montage: &str) -> Option<&str> {
+        let m = &self.montages[self.montage_index(montage)? as usize];
+        self.slots.get(m.slot as usize).map(String::as_str)
+    }
+
     pub fn montage_name(&self, montage: u16) -> Option<&str> {
         self.montages.get(montage as usize).map(|m| m.name.as_str())
     }

@@ -1297,6 +1297,8 @@ impl PipelineCache {
             let spawned = std::thread::Builder::new()
                 .name("euc_rhi.pso".into())
                 .spawn(move || {
+                    // PLAT-20: an overflow on this thread is reported too.
+                    let _ = euc_platform::guard_current_thread();
                     while let Ok(job) = receiver.recv() {
                         if seen.stop.load(Ordering::SeqCst) {
                             break;
