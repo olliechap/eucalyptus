@@ -98,7 +98,10 @@ where
 }
 
 /// Opens the game on the page's canvas and hands the page's event loop the game, as [`run`]
-/// says for a browser build. The game's frames start once the page's animation frames do.
+/// says for a browser build. The player's settings and saves load from the page's IndexedDB
+/// first ([`euc_platform::open_web_storage`]), without blocking the page, so the game's
+/// storage reads stay synchronous; the game's frames start once that and the page's animation
+/// frames are ready. An error after `run` returns goes to the console.
 #[cfg(target_arch = "wasm32")]
 pub fn run<G, F>(desc: ClientDesc, make: F) -> Result<(), String>
 where
@@ -110,13 +113,23 @@ where
     if desc.offscreen {
         return Err("a browser build has no offscreen runs".into());
     }
-    let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
-    event_loop.set_control_flow(ControlFlow::Wait);
-    event_loop.spawn_app(Runner {
-        start: Some((desc, make)),
-        running: None,
-        error: None,
-        opening: None,
+    euc_platform::open_web_storage(move |storage| {
+        if let euc_platform::WebStorage::LocalStorage { reason } = storage {
+            crate::web::warn(&format!(
+                "saves stay in local storage, which holds a few MiB: {reason}"
+            ));
+        }
+        let event_loop = match EventLoop::new() {
+            Ok(event_loop) => event_loop,
+            Err(e) => return crate::web::error(&format!("event loop: {e}")),
+        };
+        event_loop.set_control_flow(ControlFlow::Wait);
+        event_loop.spawn_app(Runner {
+            start: Some((desc, make)),
+            running: None,
+            error: None,
+            opening: None,
+        });
     });
     Ok(())
 }
