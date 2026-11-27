@@ -80,6 +80,8 @@ euc_audio_codec = { workspace = true }
 euc_physics_format = { workspace = true }
 euc_io = { workspace = true }
 euc_kernel = { workspace = true }
+# `Quat::slerp`, the engine's one quaternion slerp, for resampling rotation keys (MATH-11).
+euc_math = { workspace = true }
 euc_memory = { workspace = true }
 euc_reflect = { workspace = true }
 ron = { workspace = true }

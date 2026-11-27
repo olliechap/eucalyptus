@@ -9,6 +9,7 @@
 
 use euc_asset_format::FormatError;
 pub use euc_asset_format::TextureUsage;
+use euc_math::Quat;
 
 use crate::codec::{Reader, Wire, Writer};
 use crate::AssetError;
@@ -498,7 +499,16 @@ impl AnimChannelIr {
         let mut out: Vec<f32> = match self.interpolation {
             Interpolation::Step => a.to_vec(),
             Interpolation::Linear if self.path == AnimPath::Rotation => {
-                slerp([a[0], a[1], a[2], a[3]], [b[0], b[1], b[2], b[3]], s).to_vec()
+                // The engine's one slerp (MATH-11), on `euc_math::det`: in strict mode a cook
+                // resamples rotation keys to the same bits on every host.
+                let quat = |v: &[f32]| Quat {
+                    x: v[0],
+                    y: v[1],
+                    z: v[2],
+                    w: v[3],
+                };
+                let q = quat(a).slerp(quat(b), s);
+                vec![q.x, q.y, q.z, q.w]
             }
             Interpolation::Linear => (0..c).map(|i| a[i] + (b[i] - a[i]) * s).collect(),
             Interpolation::CubicSpline => {
@@ -521,25 +531,6 @@ impl AnimChannelIr {
         }
         out
     }
-}
-
-/// Spherical interpolation along the shorter arc.
-pub fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
-    let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-    let b = if dot < 0.0 {
-        dot = -dot;
-        [-b[0], -b[1], -b[2], -b[3]]
-    } else {
-        b
-    };
-    if dot > 0.9995 {
-        return normalize4(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t));
-    }
-    let theta = dot.clamp(-1.0, 1.0).acos();
-    let sin = theta.sin();
-    let wa = ((1.0 - t) * theta).sin() / sin;
-    let wb = (t * theta).sin() / sin;
-    normalize4(std::array::from_fn(|i| a[i] * wa + b[i] * wb))
 }
 
 /// An animation clip.
@@ -1173,5 +1164,64 @@ mod tests {
             }
             other => panic!("expected a texture error, got {other:?}"),
         }
+    }
+
+    /// The pipeline's own slerp before MATH-11, on the platform's `acos` and `sin`: kept here
+    /// to bound how far the move to `euc_math`'s `Quat::slerp` moved resampled rotation keys.
+    fn old_platform_slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+        let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+        let b = if dot < 0.0 {
+            dot = -dot;
+            [-b[0], -b[1], -b[2], -b[3]]
+        } else {
+            b
+        };
+        if dot > 0.9995 {
+            return normalize4(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t));
+        }
+        let theta = dot.clamp(-1.0, 1.0).acos();
+        let sin = theta.sin();
+        let wa = ((1.0 - t) * theta).sin() / sin;
+        let wb = (t * theta).sin() / sin;
+        normalize4(std::array::from_fn(|i| a[i] * wa + b[i] * wb))
+    }
+
+    #[test]
+    fn slerp_resampling_is_within_tolerance_of_the_old_one() {
+        // A fixed LCG: unit quaternions from four uniform components, at every angle apart,
+        // including pairs just either side of the 0.9995 switch to nlerp.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
+        };
+        let mut worst = 0.0_f32;
+        for pair in 0..4_000 {
+            let a = normalize4([next(), next(), next(), next()]);
+            let spread = [1.0, 0.1, 0.03, 0.001][pair % 4];
+            let b = normalize4(std::array::from_fn(|i| a[i] + spread * next()));
+            // Between the keys: `sample` returns the keys themselves at 0 and 1.
+            for step in 1..16 {
+                let t = step as f32 / 16.0;
+                let channel = AnimChannelIr {
+                    node: 0,
+                    path: AnimPath::Rotation,
+                    interpolation: Interpolation::Linear,
+                    times: vec![0.0, 1.0],
+                    values: [a, b].concat(),
+                    components: 4,
+                };
+                let got = channel.sample(t);
+                let want = old_platform_slerp(a, b, t);
+                for i in 0..4 {
+                    worst = worst.max((got[i] - want[i]).abs());
+                }
+            }
+        }
+        // The two differ in `acos` against `atan2` and in the nlerp's operation order.
+        // Measured 1.8e-7 (about 1.5 ulp at 1.0); clip compression tolerances are millimetres.
+        assert!(worst <= 5e-7, "worst component difference {worst:e}");
     }
 }

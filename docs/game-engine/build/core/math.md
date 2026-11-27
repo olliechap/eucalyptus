@@ -438,7 +438,7 @@ disc on a 0.1 probe grid; and each error and empty case.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | doing |
+| P4 | S | — | review |
 
 **Goal.** One shortest-arc quaternion slerp, `Quat::slerp` in `euc_math`, built on the `det::`
 functions so strict mode makes it the same on every platform. Physics' rewind and tick
@@ -497,7 +497,7 @@ same result; the half-way rotation angle is half the short angle), `slerp_small_
 `slerp_matches_the_old_copies_bit_for_bit` (the removed physics and netcode function kept as a
 test reference, over seeded pairs at small and large angles and `t` in [−0.25, 1.25], in normal
 and strict mode). In `euc_asset_pipeline`: `slerp_resampling_is_within_tolerance_of_the_old_one`
-(the old platform slerp as a test reference; every component within 2e-6 over seeded pairs).
+(the old platform slerp as a test reference; every component within 5e-7 over seeded pairs).
 Every existing test of physics (`tests/rewind.rs`, `tests/tick_interp.rs`), netcode, animation and
 the asset pipeline passes unchanged, and no golden changes.
 
@@ -507,6 +507,52 @@ the asset pipeline passes unchanged, and no golden changes.
 
 **Review.** The operation order in `Quat::slerp` is the old one; the reference test runs both
 modes; no simulation crate's bits move; the pipeline version bump.
+
+**Built (review).** `Quat::dot` and `Quat::slerp` in `euc_math`'s `lib.rs`, tested in the new
+`src/quat_tests.rs`. Provisional on: nothing (no dependencies). Choices made here:
+
+- **The canonical slerp is physics' one, bit for bit.** Physics' rewind (lag-compensated hit
+  tests, simulation), its tick interpolation and netcode's snapshot interpolation and press views
+  already shared one algorithm on `det::atan2` and `det::sin`; `Quat::slerp` is that function with
+  its operation order unchanged, and `slerp_matches_the_old_copies_bit_for_bit` holds it to a
+  verbatim copy over 1,024 seeded pairs from 0.02 rad to π apart and 25 values of `t` in
+  [−0.25, 1.25], plus equal, opposite, zero and NaN inputs, in normal and strict mode. Physics and
+  netcode lose their copies with a mechanical change (the local function goes, the callers
+  convert), so no simulation or replicated bit moves; their suites pass unchanged.
+- **Endpoints are not special-cased.** The outline asked for exact endpoints. Returning `self` at
+  `t = 0` and `rhs` at `t = 1` would change what netcode draws and what its press views send at
+  those values (its extrapolation blend can call it with `t = 1`), so the result at
+  each end is the endpoint renormalised, within 2 ulp per component (`slerp_endpoints`). Callers
+  that need an endpoint exactly return it themselves, as tick interpolation (alpha 0 and 1) and
+  rewind (fraction 0) already do. Said in the doc comment.
+- **The asset pipeline moves; its bits change within 5e-7.** `ir::slerp` (on the platform's
+  `acos` and `sin`) resampled linear rotation keys before clip compression. It is offline, so it
+  now calls `Quat::slerp` and its public `slerp` is gone; the worst component difference over 4,000
+  pairs at four spreads, 15 values of `t` each, is 1.8e-7 (`slerp_resampling_is_within_tolerance_of_the_old_one`,
+  bound 5e-7), far under the millimetre tolerances of clip compression. Cooked clip bytes can
+  still change by a quantisation step, so `ANIM_PROCESSOR_VERSION` goes from 1 to 2 and cached
+  clip cooks are rebuilt once. The `.mclip` golden (`mclip_layout_notifies_and_golden`) is
+  unchanged. `euc_math` is a new downward dependency of the pipeline (L1 on L0), so `layers.ron`
+  is untouched.
+- **Animation keeps its own slerp.** `euc_animation`'s slerp runs on the fixed tick (clip
+  sampling, aim and foot IK, on servers and in prediction) and uses `acos` and a different
+  normalisation, so moving it would change every pose's bits. It stays, with a comment saying why.
+- **Nlerps are out of scope.** Animation's `nlerp`, `euc_iso`'s figure `nlerp` and netcode's
+  `smooth::toward` are normalised lerps, each with its own operation order; none is a slerp copy.
+
+Still open:
+- Animation onto `Quat::slerp` (or a `Quat::nlerp`/`slerp` pair on `det`) is a deliberate
+  simulation change: pose hashes, predicted root motion and net-state tests would need
+  re-checking. It is also the step that makes animation's sampling the same across platforms in
+  strict mode, which its platform `acos` and `sin` are not today. A WP for the animation owner.
+- One `Quat::nlerp` for the three nlerps, the same way, if their owners want it.
+- The anim cook step is not keyed `PerHost`, yet outside strict mode `det::sin` and
+  `det::atan2` are the platform's: two hosts can resample a rotation key a ulp apart. The cook
+  running in strict mode, or the step keyed per host as audio's are, would close it.
+- `euc_asset_pipeline::ir::slerp` was public; a game calling it moves to `euc_math::Quat::slerp`.
+- Person check: accept endpoints within 2 ulp instead of exact (above), and the
+  `ANIM_PROCESSOR_VERSION` bump, which recooks every game's clips once.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### MATH-12 SoA batch kernels for culling and bounds
 
