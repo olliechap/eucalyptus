@@ -88,6 +88,8 @@ pub use stop::{install_stop_signals, stop_requested, StopSignal};
 pub use storage::{
     known_dir, load_or_quarantine, read_file, write_atomic, KnownDir, Loaded, MAX_SAVE_BYTES,
 };
+#[cfg(target_arch = "wasm32")]
+pub use storage::{open_web_storage, WebStorage};
 pub use watchdog::{mark_zone, Watchdog, WatchdogClock};
 #[cfg(feature = "window")]
 pub use winit_input::{

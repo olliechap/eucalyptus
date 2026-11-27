@@ -989,7 +989,7 @@ arrow scrolling) are kept from the browser while the canvas has focus.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | doing |
+| P4w | S | PLAT-24 | review |
 
 **Scope.** Local storage holds about 5 MB a site and stores bytes as base64. Keep files in
 IndexedDB, written through on `write_atomic`, with an in-memory copy loaded before the game starts
@@ -1040,17 +1040,19 @@ pub fn open_web_storage(done: impl FnOnce(WebStorage) + 'static);
 **Steps.**
 1. `WebFiles` holds `files: BTreeMap<String, Vec<u8>>`, `pending: BTreeMap<String, u64>` (each
    key's newest transaction not yet complete), the transactions in flight by sequence number with
-   their keys, and `journaled: BTreeSet<String>` (keys with a local-storage entry). `load(stored,
-   journal)` starts from IndexedDB's entries with local storage's on top, and returns the
-   transaction that moves the journal's keys into IndexedDB. `write` and `quarantine` change the
-   copy and return a transaction naming the keys it touches; a transaction writes each key's
-   current value (or deletes it). `completed(seq)` clears the keys whose newest transaction it was
-   and returns the journal entries to remove; `failed(seq)` leaves its keys pending. `page_hide()`
-   returns, for each pending key, the journal entry to set (its bytes) or remove (a pending delete).
+   their keys, and `journaled: BTreeMap<String, u64>` (keys with a local-storage entry, each with
+   the transaction that writes the same value). `load(stored, journal)` starts from IndexedDB's
+   entries with local storage's on top, and returns the transaction that moves the journal's keys
+   into IndexedDB. `write` and `quarantine` change the copy and return a transaction naming the
+   keys it touches; the page issues it at once with each key's current value (or a delete).
+   `complete(seq)` clears the keys whose newest transaction it was and returns the journal
+   entries to remove; `fail(seq)` leaves its keys pending. `page_hide()` returns, for each pending
+   key, the journal entry to set (its bytes) or remove (a pending delete).
 2. A journal entry is the PLAT-24 local-storage entry (`euc:<path>`, `t` text or `b` base64), so an
    earlier build's entries and the journal move into IndexedDB by one path on the next start. A
-   journal entry is removed only when its key's newest transaction completes, so an older journal
-   never undoes a later save, and a write that has not completed never loses the copy before it.
+   journal entry is removed only once a transaction as new as its value has completed
+   (transactions on one store complete in the order they were made), so an older journal never
+   undoes a later save, and a write that has not completed never loses the copy before it.
 3. Readwrite transactions ask for `durability: "strict"` (set through `Reflect`, since web-sys
    marks transaction options unstable; browsers without it ignore the argument) and call
    `commit()` once their requests are made. One `complete` and one `abort` callback, made once,
@@ -1078,11 +1080,12 @@ pub fn open_web_storage(done: impl FnOnce(WebStorage) + 'static);
   its move transaction names the key.
 - `a_completed_save_needs_no_journal`: a completed write journals nothing on `page_hide`, and a
   reload from IndexedDB alone reads it.
-- `an_older_journal_never_undoes_a_later_save`: journal v2, then write v3; v2's completion keeps
-  the journal, v3's removes it, and a reload in between reads v2 or v3 but never the first value.
+- `an_older_journal_never_undoes_a_later_save`: journal v2 with v3 in flight: a reload reads v2,
+  never v1; v2's completion removes the journal, a later journal of v3 goes with v3's
+  completion; an aborted v4's journal stays until a newer v5 completes.
 - `an_earlier_builds_local_storage_moves_in`: local-storage entries over IndexedDB's win, are
   marked journaled and are removed only when the move transaction completes.
-- `a_failed_write_stays_pending_for_the_journal`: after `failed`, `page_hide` still journals it.
+- `a_failed_write_stays_pending_for_the_journal`: after `fail`, `page_hide` still journals it.
 - `quarantine_moves_the_entry_in_one_transaction`: the copy has `<path>.bad` and no `<path>`, and a
   pending quarantine at `page_hide` removes the path's journal entry and journals the `.bad`.
 The browser glue is checked by `cargo clippy -p euc_platform --target wasm32-unknown-unknown` and
@@ -1096,10 +1099,38 @@ warnings`; `cargo clippy -p euc_platform --target wasm32-unknown-unknown -- -D w
 `cargo run -p xtask -- ci`.
 
 **Review.** Native storage code is untouched; no busy wait or blocking call on the page; the
-journal rule (removed only on the newest transaction's completion) holds in the code, not only in
-the tests; the promise stated in the docs matches what the code does.
+journal rule (removed only once a transaction as new as its value completes) holds in the code,
+not only in the tests; the promise stated in the docs matches what the code does.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
+
+**Built (review).** On wasm32, `open_web_storage` opens IndexedDB (`euc`, store `files`) through
+request and transaction events, reads every file with `getAllKeys` and `getAll` in one readonly
+transaction, lays local storage's `euc:` entries on top, switches `read_file`, `write_atomic` and
+`load_or_quarantine` to the copy in memory (`WebFiles`, `storage_web_files.rs`), issues the
+transaction that moves those entries in, and listens for `pagehide`; then it calls `done`. Each
+write or quarantine is one readwrite transaction with `durability: "strict"` and `commit()`, its
+sequence number on the transaction for one shared `complete` and one `abort` callback; an abort or
+a transaction that cannot start warns on the console and journals the files in flight at once.
+Where IndexedDB cannot open, `done` gets `WebStorage::LocalStorage { reason }` and PLAT-24's local
+storage path stays, unchanged. The wasm32 `euc_client::run` opens web storage first and spawns the
+event loop in its callback (a fallback warns on the console); `run` still returns at once. Nothing
+waits in a loop. Native storage code is unchanged. What a save promises in a browser is in
+`storage.rs`'s module docs and the module spec. Tests (native, on `WebFiles`):
+`a_reload_straight_after_a_save_keeps_it`, `a_completed_save_needs_no_journal`,
+`an_older_journal_never_undoes_a_later_save`, `an_earlier_builds_local_storage_moves_in`,
+`a_failed_write_stays_pending_for_the_journal`, `quarantine_moves_the_entry_in_one_transaction`.
+Two tabs of one game each keep their own copy, and the last to write a file wins, as with any
+single-writer save. Not run: the browser glue in a browser (no wasm test runner in the workspace);
+`cargo clippy -p euc_platform --target wasm32-unknown-unknown --tests` fails on test code PLAT-24
+left native-only (`storage.rs`'s file tests, `lib.rs`'s `DynLib` test, `time.rs`). Provisional on:
+PLAT-24.
+
+Still open:
+- Person check: in Chrome, a game's web build saves, reloads straight after (F5) and keeps the
+  save; a build from before PLAT-27 that left saves in local storage keeps them after the update
+  (DevTools shows them in IndexedDB `euc`/`files` and gone from local storage); with IndexedDB
+  blocked (site data blocked in settings), the console warns and saves fall back to local storage.
 
 ## Module rules for implementers
 
