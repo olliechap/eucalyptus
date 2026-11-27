@@ -1036,8 +1036,33 @@ fn with_starter(root: &Path, starter: &Path, rev: &str, engine: &str) -> NewGame
     game
 }
 
+/// The `file://` URL of the absolute folder `dir`, as `template_git` takes it: forward slashes,
+/// `file:///C:/...` on Windows, and other bytes than a URL's plain ones percent-encoded.
 fn file_url(dir: &Path) -> String {
-    format!("file://{}", dir.display())
+    let path = dir.to_string_lossy().replace('\\', "/");
+    let mut url = String::from("file://");
+    if !path.starts_with('/') {
+        url.push('/');
+    }
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
+            url.push(char::from(b));
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    url
+}
+
+#[test]
+fn a_folder_is_named_by_a_file_url() {
+    assert_eq!(file_url(Path::new("/tmp/a b")), "file:///tmp/a%20b");
+    assert!(super::templates::check_starter_url(&file_url(Path::new("/tmp/a b")), true).is_ok());
+    if cfg!(windows) {
+        let url = file_url(Path::new(r"C:\Users\x\starter"));
+        assert_eq!(url, "file:///C:/Users/x/starter");
+        assert!(super::templates::check_starter_url(&url, true).is_ok());
+    }
 }
 
 /// A name with a quote and a backslash, which the program's string literal must keep.
