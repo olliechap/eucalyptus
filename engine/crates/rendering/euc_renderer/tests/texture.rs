@@ -337,3 +337,47 @@ fn bc6h_every_index_matches_the_gpu() {
     assert_exact(&sampled_f32(&device, up.texture, 4, 4), &cpu);
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
+
+/// LGT-33: random blocks of every BC6H mode (random endpoints, deltas, partitions and indices
+/// under each mode's code) sample on the GPU exactly as the CPU decodes them, which checks
+/// every mode's bit layout, delta and unquantisation rule, and the partition and anchor tables
+/// against the GPU's own decoder.
+#[test]
+fn bc6h_every_mode_matches_the_gpu() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let (across, rows) = (16u32, 14u32 * 8);
+    let mut blocks = Vec::new();
+    for row in 0..rows {
+        let mode = &euc_asset_format::bc::BC6H_MODES[(row / 8) as usize];
+        for _ in 0..across {
+            let mut value = u128::from(next()) | u128::from(next()) << 64;
+            let mask = (1u128 << mode.code_bits) - 1;
+            value = (value & !mask) | u128::from(mode.code);
+            blocks.extend(value.to_le_bytes());
+        }
+    }
+    let texture = CookedTexture {
+        name: "bc6h-modes".into(),
+        format: TextureFormat::Bc6h,
+        usage: TextureUsage::Linear,
+        width: across * 4,
+        height: rows * 4,
+        mips: vec![blocks],
+    };
+    let cpu = cpu_decode(&texture);
+    let up = upload_cooked_texture(&device, "bc6h-modes", &texture, RhiUsage::empty()).unwrap();
+    assert_exact(
+        &sampled_f32(&device, up.texture, across * 4, rows * 4),
+        &cpu,
+    );
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}

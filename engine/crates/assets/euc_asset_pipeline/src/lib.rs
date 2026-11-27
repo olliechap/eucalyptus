@@ -113,9 +113,9 @@ pub use sprite_sheet::{
     MAX_SHEET_TABLE_FRAMES, SPRITE_SHEET_IMPORTER_VERSION,
 };
 pub use texture::{
-    bc4_decode_block, bc4_encode_block, bc6h_decode_block, bc6h_encode_block, bc7_decode_block,
-    bc7_encode_block, cook_texture, psnr, Compression, CookedTexture, TextureFormat,
-    TEXTURE_PROCESSOR_VERSION,
+    bc4_decode_block, bc4_encode_block, bc6h_decode_block, bc6h_encode_block,
+    bc6h_encode_block_mode11, bc7_decode_block, bc7_encode_block, cook_texture, psnr, Compression,
+    CookedTexture, TextureFormat, TEXTURE_PROCESSOR_VERSION,
 };
 
 use std::path::{Path, PathBuf};

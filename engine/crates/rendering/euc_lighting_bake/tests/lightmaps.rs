@@ -712,7 +712,7 @@ fn the_lightmap_bytes_are_pinned() {
         .finish();
     assert_eq!(
         hash.to_hex(),
-        "b8aff0d4b86f27d14824b052ee06a3407ecc0960b123507733cd2d14d8e2926f",
+        "ba8ef24301f62b38f173fecbed83445acd640e583b1e13c3ad3929056b42e338",
         "the lightmap bake's bytes changed: bump LIGHTMAP_BAKE_STEP_VERSION and repin"
     );
     let uvs = generate_lightmap_uvs(&LightmapMesh::grid([4.0, 2.0], 3), &UvSettings::new(4.0))

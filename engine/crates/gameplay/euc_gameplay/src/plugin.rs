@@ -2,7 +2,7 @@
 //!
 //! Order each tick: `gameplay.root_motion` → `gameplay.controllers` → `gameplay.movement` →
 //! physics sync, step and sync-out → `gameplay.checkpoints` → `gameplay.respawn` →
-//! `gameplay.loudness` → `gameplay.camera_shake` → `gameplay.camera` → `gameplay.saves` → `gameplay.anim_params` → `anim.evaluate` (when the
+//! `gameplay.loudness` → `gameplay.camera_shake` → `gameplay.camera` → `gameplay.view` → `gameplay.saves` → `gameplay.anim_params` → `anim.evaluate` (when the
 //! animation plugin is installed).
 
 use std::sync::Arc;
@@ -36,6 +36,9 @@ pub const CAMERA: &str = "gameplay.camera";
 pub const LOUDNESS: &str = "gameplay.loudness";
 /// Starts the shakes the game's [`ShakeTriggers`](crate::ShakeTriggers) map last tick's events to.
 pub const CAMERA_SHAKE: &str = "gameplay.camera_shake";
+/// The active view's choice among `ViewCandidate`s, after `gameplay.camera` (GAME-23). It does
+/// nothing without a `ViewArbiter` resource.
+pub const VIEW: &str = "gameplay.view";
 pub const SAVES: &str = "gameplay.saves";
 /// Access name every gameplay system writes, so the parallel executor keeps their order.
 pub const GAMEPLAY_ACCESS: &str = "euc_gameplay::Pawns";
@@ -74,6 +77,7 @@ impl GameplayPlugin {
         world.register_reflected::<RespawnPoint>("euc_gameplay::RespawnPoint");
         world.register_reflected::<CameraRig>("euc_gameplay::CameraRig");
         world.register_reflected::<CameraView>("euc_gameplay::CameraView");
+        world.register_reflected::<crate::camera::ViewCandidate>("euc_gameplay::ViewCandidate");
         world.register_reflected::<AimRig>("euc_gameplay::AimRig");
         world.register_reflected::<PawnEye>("euc_gameplay::PawnEye");
         world.register_reflected::<AimStance>("euc_gameplay::AimStance");
@@ -116,6 +120,11 @@ impl GameplayPlugin {
             camera(world, &mut viewer)
         });
         world.add_system_before(CAMERA, desc(CAMERA_SHAKE), crate::shake::start_shakes);
+        // The active view chooses after the rigs move (GAME-23).
+        let mut arbitration = crate::camera::ViewArbitration::new();
+        world.add_system_between(CAMERA, SAVES, desc(VIEW), move |world: &mut World| {
+            view(world, &mut arbitration)
+        });
         world.add_system_with(desc(SAVES), saves);
         // After the tick's movement and physics, so the tick's graph reads the tick's movement
         // (ANIM-21); `anim.evaluate` is anchored after `physics.sync_out` too.
@@ -403,6 +412,19 @@ fn camera(world: &mut World, viewer: &mut crate::anim_lod::ViewerWriter) {
     viewer.write(world);
 }
 
+/// The tick's view choice; on the tick presentation also the view itself. Under frame
+/// presentation `present_cameras` resolves the view after it moves the rigs.
+fn view(world: &mut World, arbitration: &mut crate::camera::ViewArbitration) {
+    if world.resource::<crate::camera::ViewArbiter>().is_none() {
+        return;
+    }
+    let dt = tick_dt(world);
+    arbitration.run(world, f64::from(dt));
+    if !crate::present::presents_frames(world) {
+        crate::camera::resolve_views(world);
+    }
+}
+
 /// Moves the rig on `e` by `dt` seconds and writes its [`CameraView`]. `look` replaces the
 /// followed pawn's tick view (yaw, pitch) when given. Reads the pawn's state, framed at its
 /// drawn pose; writes only the rig, the view and the rig's last target, all cosmetic. The rig's
@@ -427,6 +449,8 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
     if follow.cut {
         rig.started = false;
     }
+    // A new target or a snapped one is a discontinuity of the view (GAME-23).
+    crate::camera::note_followed(world, e, &mut rig, follow.target);
     let shake = rig.shake_at(crate::shake::clock(world), crate::shake::scale(world));
     let view = rig.update_shaken(&query, &follow.filter, &follow.pose, dt, &shake);
     let _ = world.insert(e, rig);

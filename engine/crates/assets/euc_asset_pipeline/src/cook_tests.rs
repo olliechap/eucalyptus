@@ -2857,7 +2857,7 @@ fn a_png_key_is_pinned_and_sheets_key_on_their_own_input() {
     let sheet = cooker.source_key_hex(&db, &target, "chars/hero.sheet.json");
     assert_eq!(
         png,
-        "51f534d5cf7824e49c2f7b1b2a73cd6fd3d1a4334b06df41690d3193f656ada7"
+        "50f4fac8521fc0e7d5893a8fc6aaad12efd05305270a0d3fd63b644e8aec46ff"
     );
     assert_ne!(
         sheet,
@@ -3165,10 +3165,12 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
     assert_eq!(
         keys,
         [
-            "a5cf589ff671daaed73e5fb1da630033255af5bfbba56087ccb2baba73facd6a",
-            "67e64bea06e4ae390477b972513efc680d10a29607d2470160f8f4cb0d93b7ed",
+            "32123f536d01445c8d5d333bca5123293b8521dde9ee54eb0795e40d1edfa6e7",
+            "15c131a6e9a9a67186c6d88f8c5442eacd05375446aad82343f32a8166631612",
             // The sound's key moved once with the codec fingerprint's PCM16 scale (APIPE-34).
-            "de661395841c3d97d64c419cce35f9f29482646c48198b810fe24a215cfa76f9",
+            // All three moved with TEXTURE_PROCESSOR_VERSION 4 (LGT-33): every source keys on
+            // every processor's version.
+            "f2d2b040039ca91e9b7305fa9f3def8181fc874fb1c900af7242bc6b3623c585",
         ]
     );
     let exact = cooker_with(&project, crate::ColorImages::Exact);

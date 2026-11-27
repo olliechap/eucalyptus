@@ -1,9 +1,13 @@
 //! Texture cooking: mip chains, BC7 (mode 6) for colour and linear data, BC5 for normal
-//! maps, BC6H (unsigned, mode 11) for HDR sources and an uncompressed fallback. The cooked
+//! maps, BC6H (unsigned: mode 11 and the two-region modes) for HDR sources and an uncompressed fallback. The cooked
 //! `MTEX` format and the block decoders live in `euc_asset_format` (APIPE-21), which the
 //! encoders share their palettes with; they are re-exported here.
 
-use euc_asset_format::bc::{bc4_palette, bc6h_palette, bc6h_unquantize, bc7_palette, BC7_WEIGHTS4};
+use euc_asset_format::bc::{
+    bc4_palette, bc6h_interpolate, bc6h_pack_block, bc6h_palette, bc6h_region, bc6h_unquantize,
+    bc6h_unquantize_bits, bc7_palette, Bc6hMode, BC6H_ANCHORS, BC6H_MODES, BC6H_WEIGHTS3,
+    BC7_WEIGHTS4,
+};
 use euc_asset_format::f32_to_f16;
 pub use euc_asset_format::{
     bc4_decode_block, bc6h_decode_block, bc7_decode_block, CookedTexture, TextureFormat,
@@ -14,7 +18,7 @@ use crate::raster::{srgb_decode, srgb_encode};
 use crate::AssetError;
 
 /// The texture processor's version. Bump it on any change to cooked texture bytes.
-pub const TEXTURE_PROCESSOR_VERSION: u32 = 3;
+pub const TEXTURE_PROCESSOR_VERSION: u32 = 4;
 
 /// Whether a cook target wants block compression.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -433,10 +437,26 @@ fn bc6h_indices(halves: &[[u16; 3]; 16], a: [u32; 3], b: [u32; 3]) -> ([u8; 16],
     (indices, total)
 }
 
-/// Encodes one 4x4 block of linear RGB (row-major) as BC6H unsigned, mode 11. The same texels
-/// always give the same bytes.
+/// Encodes one 4x4 block of linear RGB (row-major) as BC6H unsigned: mode 11 (one colour line)
+/// or, where it fits the block with less error, one of the ten two-region modes (LGT-33). The
+/// same texels always give the same bytes, on any machine.
 pub fn bc6h_encode_block(texels: &[[f32; 3]; 16]) -> [u8; 16] {
     let halves: [[u16; 3]; 16] = texels.map(|t| t.map(bc6h_half));
+    let (block, error) = bc6h_mode11(&halves);
+    match bc6h_two_region(&halves, error) {
+        Some(two) if two.error < error => two.pack(),
+        _ => block,
+    }
+}
+
+/// Encodes one 4x4 block as BC6H unsigned mode 11 only: APIPE-06's encoder, which LGT-32's GPU
+/// encoder follows bit for bit.
+pub fn bc6h_encode_block_mode11(texels: &[[f32; 3]; 16]) -> [u8; 16] {
+    bc6h_mode11(&texels.map(|t| t.map(bc6h_half))).0
+}
+
+/// The mode 11 block for `halves` and its error.
+fn bc6h_mode11(halves: &[[u16; 3]; 16]) -> ([u8; 16], u64) {
     // The interpolation range is the half pattern scaled by 64/31.
     let points: [[f32; 3]; 16] = halves.map(|h| h.map(|v| f32::from(v) * 64.0 / 31.0));
     let mean: [f32; 3] = std::array::from_fn(|c| points.iter().map(|p| p[c]).sum::<f32>() / 16.0);
@@ -487,7 +507,7 @@ pub fn bc6h_encode_block(texels: &[[f32; 3]; 16]) -> [u8; 16] {
     let (mut a, mut b, mut indices, mut best) = ([0; 3], [0; 3], [0u8; 16], u64::MAX);
     for (e0, e1) in candidates.iter().copied() {
         let (qa, qb) = (quantize(e0), quantize(e1));
-        let (fit, error) = bc6h_indices(&halves, qa, qb);
+        let (fit, error) = bc6h_indices(halves, qa, qb);
         if error < best {
             (a, b, indices, best) = (qa, qb, fit, error);
         }
@@ -514,7 +534,7 @@ pub fn bc6h_encode_block(texels: &[[f32; 3]; 16]) -> [u8; 16] {
         let e0: [f32; 3] = std::array::from_fn(|c| (ax[c] * bb - bx[c] * ab) / det);
         let e1: [f32; 3] = std::array::from_fn(|c| (bx[c] * aa - ax[c] * ab) / det);
         let (qa, qb) = (quantize(e0), quantize(e1));
-        let (fit, error) = bc6h_indices(&halves, qa, qb);
+        let (fit, error) = bc6h_indices(halves, qa, qb);
         if error >= best {
             break;
         }
@@ -534,7 +554,7 @@ pub fn bc6h_encode_block(texels: &[[f32; 3]; 16]) -> [u8; 16] {
                         continue;
                     }
                     *slot = moved as u32;
-                    let (fit, error) = bc6h_indices(&halves, ta, tb);
+                    let (fit, error) = bc6h_indices(halves, ta, tb);
                     if error < best {
                         (a, b, indices, best) = (ta, tb, fit, error);
                         improved = true;
@@ -560,7 +580,353 @@ pub fn bc6h_encode_block(texels: &[[f32; 3]; 16]) -> [u8; 16] {
     for k in &indices[1..] {
         bits.put(u32::from(*k), 4);
     }
-    bits.value.to_le_bytes()
+    (bits.value.to_le_bytes(), best)
+}
+
+// --- BC6H unsigned, two-region modes (LGT-33) ---
+//
+// Modes 1 to 10 split the block into two regions by one of 32 partitions and give each its
+// own colour line, with 3-bit indices. They differ in how their 75 endpoint bits are spent:
+// the first endpoint (w) at 6 to 11 bits and the other three as signed deltas from it at 4 to
+// 6 bits per channel, or (mode 10) all four at 6 bits. The search: every partition is scored by
+// a line through each region without quantisation; the best few, when they promise less error
+// than mode 11's block, are fitted in every mode (quantised, refitted by least squares, the
+// first endpoint pairs oriented for the anchors), and the best block has its endpoints nudged.
+
+/// How many partitions, best first by the estimate, are fitted in every mode.
+const BC6H_PARTITIONS_FITTED: usize = 2;
+
+/// How many rounds of endpoint nudges the chosen two-region block gets.
+const BC6H_NUDGE_ROUNDS: usize = 2;
+
+/// A two-region block: the mode (index into `BC6H_MODES`), the partition, the four endpoints
+/// at the mode's base precision (absolute, not deltas), the indices and the error.
+#[derive(Clone, Copy)]
+struct TwoRegion {
+    mode: usize,
+    partition: u32,
+    ends: [[u32; 3]; 4],
+    indices: [u8; 16],
+    error: u64,
+}
+
+impl TwoRegion {
+    fn pack(&self) -> [u8; 16] {
+        let m = &BC6H_MODES[self.mode];
+        let fields: [[u32; 3]; 4] = std::array::from_fn(|e| {
+            std::array::from_fn(|c| {
+                if e == 0 || !m.transformed {
+                    self.ends[e][c]
+                } else {
+                    let delta = self.ends[e][c] as i32 - self.ends[0][c] as i32;
+                    delta as u32 & ((1 << m.delta_bits[c]) - 1)
+                }
+            })
+        });
+        bc6h_pack_block(self.mode, &fields, self.partition, &self.indices)
+    }
+}
+
+/// The nearest `bits`-bit endpoint to `t` in the interpolation range.
+fn bc6h_quantize_bits(t: f32, bits: u32) -> u32 {
+    let max = (1u32 << bits) - 1;
+    let scale = (1u32 << bits) as f32 / 65536.0;
+    let guess = (t * scale - 0.5).round().clamp(0.0, max as f32) as u32;
+    (guess.saturating_sub(1)..=(guess + 1).min(max))
+        .min_by_key(|q| (bc6h_unquantize_bits(*q, bits) as f32 - t).abs().to_bits())
+        .unwrap_or(guess)
+}
+
+/// Whether endpoints (absolute, at the base precision) can be stored in `m`: in the
+/// transformed modes x, y and z must lie within a signed delta of w.
+fn bc6h_fits(m: &Bc6hMode, ends: &[[u32; 3]; 4]) -> bool {
+    !m.transformed
+        || ends[1..].iter().all(|e| {
+            (0..3).all(|c| {
+                let half = 1i32 << (m.delta_bits[c] - 1);
+                (-half..half).contains(&(e[c] as i32 - ends[0][c] as i32))
+            })
+        })
+}
+
+/// Indices and error for two-region endpoints, with each region's endpoints swapped where its
+/// anchor would need an index's top bit. `None` when the swapped endpoints do not fit the mode.
+fn bc6h_two_region_fit(
+    halves: &[[u16; 3]; 16],
+    mode: usize,
+    partition: u32,
+    mut ends: [[u32; 3]; 4],
+) -> Option<TwoRegion> {
+    let m = &BC6H_MODES[mode];
+    let unq = ends.map(|e| e.map(|v| bc6h_unquantize_bits(v, m.base_bits)));
+    let palettes: [[[u16; 3]; 8]; 2] = std::array::from_fn(|r| {
+        std::array::from_fn(|k| bc6h_interpolate(unq[2 * r], unq[2 * r + 1], BC6H_WEIGHTS3[k]))
+    });
+    let mut indices = [0u8; 16];
+    let mut error = 0;
+    for (i, texel) in halves.iter().enumerate() {
+        let palette = &palettes[bc6h_region(partition, i)];
+        let (k, e) = palette
+            .iter()
+            .enumerate()
+            .map(|(k, p)| (k, bc6h_error(texel, p)))
+            .min_by_key(|(_, e)| *e)
+            .expect("8 entries");
+        indices[i] = k as u8;
+        error += e;
+    }
+    let anchors = [0, usize::from(BC6H_ANCHORS[partition as usize])];
+    for (r, anchor) in anchors.into_iter().enumerate() {
+        if indices[anchor] >= 4 {
+            ends.swap(2 * r, 2 * r + 1);
+            for (i, k) in indices.iter_mut().enumerate() {
+                if bc6h_region(partition, i) == r {
+                    *k = 7 - *k;
+                }
+            }
+        }
+    }
+    bc6h_fits(m, &ends).then_some(TwoRegion {
+        mode,
+        partition,
+        ends,
+        indices,
+        error,
+    })
+}
+
+/// A line through one region's points (in the interpolation range), from the region's sums:
+/// its mean, principal axis and extent along it, and an estimate of the error 3-bit indices
+/// between its ends would leave, unquantised, in squared half steps: the points' squared
+/// distance off the line plus a uniform spread over the 7 steps between the ends.
+#[derive(Clone, Copy)]
+struct RegionLine {
+    mean: [f32; 3],
+    axis: [f32; 3],
+    lo: f32,
+    hi: f32,
+    estimate: f32,
+}
+
+impl RegionLine {
+    /// `sums` holds the region's count, sum of points and the six sums of their products
+    /// (xx, xy, xz, yy, yz, zz); `members` iterates the region's points.
+    fn fit<'a>(sums: &[f32; 10], members: impl Iterator<Item = &'a [f32; 3]> + Clone) -> Self {
+        let n = sums[0];
+        let mean = [sums[1] / n, sums[2] / n, sums[3] / n];
+        let m = |a: usize, b: usize, k: usize| sums[k] - n * mean[a] * mean[b];
+        let cov = [
+            [m(0, 0, 4), m(0, 1, 5), m(0, 2, 6)],
+            [m(0, 1, 5), m(1, 1, 7), m(1, 2, 8)],
+            [m(0, 2, 6), m(1, 2, 8), m(2, 2, 9)],
+        ];
+        let mut axis = [1.0f32; 3];
+        for _ in 0..8 {
+            let next: [f32; 3] = std::array::from_fn(|i| (0..3).map(|j| cov[i][j] * axis[j]).sum());
+            let len = next.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if len < 1e-12 {
+                break;
+            }
+            axis = next.map(|v| v / len);
+        }
+        let along = |p: &[f32; 3]| (0..3).map(|c| (p[c] - mean[c]) * axis[c]).sum::<f32>();
+        let (lo, hi) = members.clone().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+            (lo.min(along(p)), hi.max(along(p)))
+        });
+        let off: f32 = members
+            .map(|p| {
+                let s = along(p);
+                (0..3)
+                    .map(|c| (p[c] - mean[c] - axis[c] * s).powi(2))
+                    .sum::<f32>()
+            })
+            .sum();
+        let step = (hi - lo) / 7.0;
+        let scale = (31.0f32 / 64.0).powi(2);
+        RegionLine {
+            mean,
+            axis,
+            lo,
+            hi,
+            estimate: (off + n * step * step / 12.0) * scale,
+        }
+    }
+
+    /// The line's ends, the one nearer `anchor` first (its index must be in the lower half).
+    fn ends(&self, anchor: &[f32; 3]) -> [[f32; 3]; 2] {
+        let at = |s: f32| -> [f32; 3] {
+            std::array::from_fn(|c| (self.mean[c] + self.axis[c] * s).clamp(0.0, 65535.0))
+        };
+        let ends = [at(self.lo), at(self.hi)];
+        let distance = |e: &[f32; 3]| (0..3).map(|c| (anchor[c] - e[c]).powi(2)).sum::<f32>();
+        if distance(&ends[1]) < distance(&ends[0]) {
+            [ends[1], ends[0]]
+        } else {
+            ends
+        }
+    }
+}
+
+/// Quantises four endpoints (in the interpolation range) for mode `m`, keeping x, y and z
+/// within a delta of w where the mode stores deltas.
+fn bc6h_quantize_ends(m: &Bc6hMode, ends: &[[f32; 3]; 4]) -> [[u32; 3]; 4] {
+    let mut q = ends.map(|e| e.map(|v| bc6h_quantize_bits(v, m.base_bits)));
+    if m.transformed {
+        let max = (1i32 << m.base_bits) - 1;
+        let w = q[0];
+        for e in q.iter_mut().skip(1) {
+            for c in 0..3 {
+                let half = 1i32 << (m.delta_bits[c] - 1);
+                let lo = (w[c] as i32 - half).max(0);
+                let hi = (w[c] as i32 + half - 1).min(max);
+                e[c] = (e[c] as i32).clamp(lo, hi) as u32;
+            }
+        }
+    }
+    q
+}
+
+/// Least-squares endpoints for each region given its indices, in the interpolation range; a
+/// region whose indices are all equal keeps `ends`.
+fn bc6h_two_region_refit(
+    points: &[[f32; 3]; 16],
+    fit: &TwoRegion,
+    ends: [[f32; 3]; 4],
+) -> [[f32; 3]; 4] {
+    let mut out = ends;
+    for r in 0..2 {
+        let (mut aa, mut ab, mut bb) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut ax, mut bx) = ([0.0f32; 3], [0.0f32; 3]);
+        for (i, p) in points.iter().enumerate() {
+            if bc6h_region(fit.partition, i) != r {
+                continue;
+            }
+            let v = BC6H_WEIGHTS3[usize::from(fit.indices[i])] as f32 / 64.0;
+            let u = 1.0 - v;
+            aa += u * u;
+            ab += u * v;
+            bb += v * v;
+            for c in 0..3 {
+                ax[c] += u * p[c];
+                bx[c] += v * p[c];
+            }
+        }
+        let det = aa * bb - ab * ab;
+        if det.abs() < 1e-6 {
+            continue;
+        }
+        out[2 * r] = std::array::from_fn(|c| ((ax[c] * bb - bx[c] * ab) / det).clamp(0.0, 65535.0));
+        out[2 * r + 1] =
+            std::array::from_fn(|c| ((bx[c] * aa - ax[c] * ab) / det).clamp(0.0, 65535.0));
+    }
+    out
+}
+
+/// The best two-region block for `halves`, or `None` when no partition's estimate beats
+/// mode 11's error `mode11` (or nothing fits).
+fn bc6h_two_region(halves: &[[u16; 3]; 16], mode11: u64) -> Option<TwoRegion> {
+    let points: [[f32; 3]; 16] = halves.map(|h| h.map(|v| f32::from(v) * 64.0 / 31.0));
+    let products: [[f32; 10]; 16] = points.map(|p| {
+        [
+            1.0,
+            p[0],
+            p[1],
+            p[2],
+            p[0] * p[0],
+            p[0] * p[1],
+            p[0] * p[2],
+            p[1] * p[1],
+            p[1] * p[2],
+            p[2] * p[2],
+        ]
+    });
+    let mut lines: Vec<(u32, [RegionLine; 2], f32)> = (0..32u32)
+        .map(|p| {
+            let regions: [RegionLine; 2] = std::array::from_fn(|r| {
+                let mut sums = [0.0f32; 10];
+                for (i, q) in products.iter().enumerate() {
+                    if bc6h_region(p, i) == r {
+                        for (s, v) in sums.iter_mut().zip(q) {
+                            *s += v;
+                        }
+                    }
+                }
+                let members = points
+                    .iter()
+                    .enumerate()
+                    .filter(move |(i, _)| bc6h_region(p, *i) == r)
+                    .map(|(_, q)| q);
+                RegionLine::fit(&sums, members)
+            });
+            let estimate = regions[0].estimate + regions[1].estimate;
+            (p, regions, estimate)
+        })
+        .collect();
+    // Best first; equal estimates keep the lower partition (a stable sort).
+    lines.sort_by(|a, b| a.2.total_cmp(&b.2));
+    if lines[0].2 >= mode11 as f32 {
+        return None;
+    }
+    let mut best: Option<TwoRegion> = None;
+    let keep = |fit: Option<TwoRegion>, best: &mut Option<TwoRegion>| {
+        if let Some(fit) = fit
+            && best.is_none_or(|b| fit.error < b.error)
+        {
+            *best = Some(fit);
+        }
+    };
+    for (partition, regions, _) in lines.iter().take(BC6H_PARTITIONS_FITTED) {
+        let anchor = usize::from(BC6H_ANCHORS[*partition as usize]);
+        let [a, b] = regions[0].ends(&points[0]);
+        let [c, d] = regions[1].ends(&points[anchor]);
+        let ends = &[a, b, c, d];
+        for (mode, m) in BC6H_MODES.iter().enumerate().take(10) {
+            let mut fit =
+                bc6h_two_region_fit(halves, mode, *partition, bc6h_quantize_ends(m, ends));
+            // Two least-squares refits from the chosen indices, while they lower the error.
+            let mut current = *ends;
+            for _ in 0..2 {
+                let Some(f) = fit else { break };
+                current = bc6h_two_region_refit(&points, &f, current);
+                let next =
+                    bc6h_two_region_fit(halves, mode, *partition, bc6h_quantize_ends(m, &current));
+                match next {
+                    Some(n) if n.error < f.error => fit = Some(n),
+                    _ => break,
+                }
+            }
+            keep(fit, &mut best);
+        }
+    }
+    let mut best = best?;
+    // Nudge each endpoint channel a step or two, at the mode's precision, while it helps.
+    let m = &BC6H_MODES[best.mode];
+    let max = (1i32 << m.base_bits) - 1;
+    for _ in 0..BC6H_NUDGE_ROUNDS {
+        let mut improved = false;
+        for e in 0..4 {
+            for c in 0..3 {
+                for delta in [-2i32, -1, 1, 2] {
+                    let moved = best.ends[e][c] as i32 + delta;
+                    if !(0..=max).contains(&moved) {
+                        continue;
+                    }
+                    let mut ends = best.ends;
+                    ends[e][c] = moved as u32;
+                    if let Some(fit) = bc6h_two_region_fit(halves, best.mode, best.partition, ends)
+                        && fit.error < best.error
+                    {
+                        best = fit;
+                        improved = true;
+                    }
+                }
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+    Some(best)
 }
 
 // --- BC4 (and BC5 = two BC4 blocks) ---
@@ -866,13 +1232,14 @@ mod tests {
             .collect();
         let mean = errors.iter().sum::<f32>() / errors.len() as f32;
         let worst = errors.iter().copied().fold(0.0, f32::max);
-        // Measured here: a mean of 0.018 and a worst of 0.09 stops (log2). These gradients climb
-        // 1.1 stops across a block, and 16 palette steps over that are 0.07 stops apart, so
-        // the bound is BC6H's 4-bit index precision, not the fit.
-        assert!(mean < 0.025, "mean log2 error {mean}");
-        assert!(worst < 0.12, "worst log2 error {worst}");
+        eprintln!("gradients: mean {mean:.4}, worst {worst:.4} stops");
+        // Measured here: a mean of 0.0134 and a worst of 0.0695 stops (log2); mode 11 alone gave
+        // 0.018 and 0.09. These gradients climb 1.1 stops across a block, so 4-bit indices on
+        // one line are the limit, and the two-region modes' 11-bit endpoints win most blocks.
+        assert!(mean < 0.018, "mean log2 error {mean}");
+        assert!(worst < 0.09, "worst log2 error {worst}");
         // Channels that vary independently in two directions are the worst case for one line a
-        // block; mode 11 is the only mode written yet.
+        // block, which the two-region modes fit as two.
         let crossed: Vec<f32> = (0..w * h)
             .flat_map(|i| {
                 let (x, y) = ((i % w) as f32, (i / w) as f32);
@@ -902,14 +1269,16 @@ mod tests {
             .collect();
         let crossed_mean = errors.iter().sum::<f32>() / errors.len() as f32;
         let crossed_worst = errors.iter().copied().fold(0.0, f32::max);
-        // Measured here: a mean of 0.042 and a worst of 0.51 stops. Partitioned modes, which
-        // fit two lines a block, are still to do.
+        eprintln!("crossed: mean {crossed_mean:.4}, worst {crossed_worst:.4} stops");
+        // Measured here: a mean of 0.0278 and a worst of 0.217 stops (LGT-33); mode 11 alone
+        // gave 0.042 and 0.51. APIPE-14's target from `intel_tex_2`'s basic profile is a mean of
+        // 0.029 and a worst of 0.18.
         assert!(
-            crossed_mean < 0.06,
+            crossed_mean < 0.036,
             "mean log2 error {crossed_mean} on crossed channels"
         );
         assert!(
-            crossed_worst < 0.6,
+            crossed_worst < 0.28,
             "worst log2 error {crossed_worst} on crossed channels"
         );
         // BC6H has no alpha; it decodes as 1.
@@ -923,7 +1292,6 @@ mod tests {
         // A flat block is exact to the half-float step at mode 11's precision.
         for value in [0.0f32, 0.02, 1.0, 37.5, 60000.0] {
             let block = bc6h_encode_block(&[[value; 3]; 16]);
-            assert_eq!(block[0] & 0x1f, 0b00011, "mode 11");
             for texel in bc6h_decode_block(&block).unwrap() {
                 for half in texel {
                     let got = f16_to_f32(half);
@@ -948,10 +1316,146 @@ mod tests {
         // Negative, NaN and overflowing inputs encode as 0 and the largest half.
         let odd = bc6h_decode_block(&bc6h_encode_block(&[[-1.0, f32::NAN, 1e9]; 16])).unwrap();
         assert_eq!(odd[0], [0, 0, 0x7bff]);
-        // Other modes are refused.
+        // The reserved mode codes are refused.
         let mut other = [0u8; 16];
-        other[0] = 0b00010;
+        other[0] = 0b10011;
         assert!(bc6h_decode_block(&other).is_err());
+    }
+
+    /// Squared error, in half steps, of a block's decode against the halves of `texels`.
+    fn bc6h_block_error(texels: &[[f32; 3]; 16], block: &[u8; 16]) -> u64 {
+        let decoded = bc6h_decode_block(block).unwrap();
+        texels
+            .iter()
+            .zip(&decoded)
+            .map(|(t, d)| bc6h_error(&t.map(bc6h_half), d))
+            .sum()
+    }
+
+    /// Random HDR blocks of several kinds: noise over six decades, two hues within a stop of
+    /// each other per channel in two shades each, split by a random partition, and ramps
+    /// between two colours.
+    fn random_hdr_blocks(count: usize) -> Vec<[[f32; 3]; 16]> {
+        let mut seed = 0x2545_f491u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 8) as f32 / 16_777_216.0
+        };
+        (0..count)
+            .map(|n| {
+                // Half patterns from 0x1400 (0.001) to 0x6000 (512), a stop being 0x400, so the
+                // inputs are the same on every platform.
+                let half = |v: f32| f16_to_f32(0x1400 + (v * f32::from(0x4c00u16)) as u16);
+                let a_bits: [f32; 3] = std::array::from_fn(|_| next());
+                let a = a_bits.map(half);
+                let b: [f32; 3] = if n % 3 == 1 {
+                    a_bits.map(|v| half((v + (next() * 2.0 - 1.0) / 19.0).clamp(0.0, 1.0)))
+                } else {
+                    std::array::from_fn(|_| half(next()))
+                };
+                let split = euc_asset_format::bc::BC6H_PARTITIONS[(next() * 32.0) as usize];
+                std::array::from_fn(|i| match n % 3 {
+                    0 => std::array::from_fn(|c| a[c] * (0.5 + next())),
+                    1 => {
+                        let shade = if i / 4 % 2 == 0 { 1.0 } else { 0.8 };
+                        let colour = if split >> i & 1 == 1 { b } else { a };
+                        colour.map(|v| v * shade)
+                    }
+                    _ => {
+                        std::array::from_fn(|c| a[c] + (b[c] - a[c]) * (i % 4 + i / 4) as f32 / 6.0)
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// LGT-33: two shades of a warm colour beside two shades of a cold one (four colours on
+    /// no one line, as at a coloured edge in a small mip) keep both hues in a two-region mode,
+    /// where one colour line (mode 11) shifts them.
+    #[test]
+    fn bc6h_two_region_blocks_keep_both_hues() {
+        let warm = [[2.0f32, 1.0, 0.5], [1.6, 0.9, 0.5]];
+        let cold = [[0.6f32, 0.9, 2.0], [0.6, 1.0, 1.5]];
+        // Partition 0: the two left columns and the two right ones.
+        let texels: [[f32; 3]; 16] = std::array::from_fn(|i| {
+            let shade = i / 4 % 2;
+            if i % 4 < 2 {
+                warm[shade]
+            } else {
+                cold[shade]
+            }
+        });
+        let relative = |block: &[u8; 16]| -> f32 {
+            let decoded = bc6h_decode_block(block).unwrap();
+            texels
+                .iter()
+                .zip(&decoded)
+                .flat_map(|(t, d)| (0..3).map(move |c| (f16_to_f32(d[c]) - t[c]).abs() / t[c]))
+                .fold(0.0, f32::max)
+        };
+        let (block, block11) = (
+            bc6h_encode_block(&texels),
+            bc6h_encode_block_mode11(&texels),
+        );
+        assert_ne!(block[0] & 0x1f, 0b00011, "a two-region mode");
+        let (e, e11) = (
+            bc6h_block_error(&texels, &block),
+            bc6h_block_error(&texels, &block11),
+        );
+        let (two, one) = (relative(&block), relative(&block11));
+        eprintln!("two-region: error {e}, worst relative {two}; mode 11: {e11}, {one}");
+        // Measured: 34,888 squared half steps and a worst of 4.5% of a channel two-region,
+        // 614,696 and 11.6% with mode 11. The regions are 1.7 stops apart in blue, so the
+        // deltas only reach them at a two-region mode's 8-bit precision.
+        assert!(e * 5 < e11, "{e} against mode 11's {e11}");
+        assert!(two < 0.06, "two-region: worst relative error {two}");
+        assert!(one > 2.0 * two, "mode 11: worst relative error {one}");
+    }
+
+    /// LGT-33: the chosen block is never worse than mode 11's, and two-region modes are chosen
+    /// where they help.
+    #[test]
+    fn bc6h_never_does_worse_than_mode11() {
+        let blocks = random_hdr_blocks(600);
+        let mut two_region = [0usize; 3];
+        let (mut total, mut total11) = (0u64, 0u64);
+        for (n, texels) in blocks.iter().enumerate() {
+            let (block, block11) = (bc6h_encode_block(texels), bc6h_encode_block_mode11(texels));
+            let (e, e11) = (
+                bc6h_block_error(texels, &block),
+                bc6h_block_error(texels, &block11),
+            );
+            assert!(e <= e11, "block {n}: {e} against mode 11's {e11}");
+            if block != block11 {
+                assert!(e < e11, "block {n}: another mode only when it is better");
+                two_region[n % 3] += 1;
+            }
+            total += e;
+            total11 += e11;
+        }
+        eprintln!(
+            "two-region blocks by kind {two_region:?}; error {total} against mode 11's {total11}"
+        );
+        // Most split blocks go two-region, and the error falls by more than half overall.
+        assert!(two_region[1] > 150, "{two_region:?}");
+        assert!(total * 2 < total11, "{total} against {total11}");
+    }
+
+    /// LGT-33: the same texels give the same bytes, and a pinned hash of many blocks holds them
+    /// on every machine (the encoder uses only correctly rounded float steps).
+    #[test]
+    fn bc6h_encode_is_deterministic() {
+        let blocks = random_hdr_blocks(300);
+        let bytes: Vec<u8> = blocks.iter().flat_map(bc6h_encode_block).collect();
+        let again: Vec<u8> = blocks.iter().flat_map(bc6h_encode_block).collect();
+        assert_eq!(bytes, again);
+        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+        });
+        assert_eq!(
+            hash, 0xcbdfc4687ed65286,
+            "BC6H encoder bytes changed; bump TEXTURE_PROCESSOR_VERSION"
+        );
     }
 
     #[test]

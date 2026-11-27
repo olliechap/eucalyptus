@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use euc_asset_format::bc6h_decode_block;
-use euc_asset_pipeline::bc6h_encode_block;
+use euc_asset_pipeline::bc6h_encode_block_mode11;
 use euc_lighting::captures::{block_texels, CaptureBox, CaptureDesc};
 use euc_lighting::{
     AoMethod, CaptureEncoding, CaptureId, CaptureLight, GiMethod, LightDesc, LightingFeature,
@@ -351,7 +351,8 @@ fn relit_slot_matches_the_cpu_relight() {
         let got = slot.bc6h(mip).unwrap();
         let mut encoded = Vec::with_capacity(got.len());
         for (b, bytes) in got.as_chunks::<16>().0.iter().enumerate() {
-            let want = bc6h_encode_block(&block_texels(&level, size, b));
+            // The GPU encoder is mode 11 only (LGT-33).
+            let want = bc6h_encode_block_mode11(&block_texels(&level, size, b));
             blocks += 1;
             same += usize::from(*bytes == want);
             assert!(bc6h_decode_block(bytes).is_ok());

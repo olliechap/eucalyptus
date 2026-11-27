@@ -61,8 +61,10 @@
 - Both cooked beside every static mesh of a cook through the asset pipeline's new
   `MeshProcessor` hook (`MeshGiProcessor`, `r.gi.mesh_*`, importer setting `gi_mesh`), with a
   size budget row over an engine-made corpus (4.9% against the 2% target; LGT-30, review).
+- Every BC6H mode decoded, and two-region modes in the cook's encoder for baked captures,
+  lightmaps and HDR textures; the GPU capture encoder stays on mode 11 (LGT-33, review).
 - **Missing:** VSM and RT shadows, SDF and HWRT GI, the card atlas, ReSTIR,
-  the path-traced reference, two-region BC6H (LGT-33), captures from
+  the path-traced reference, two-region BC6H on the GPU (LGT-34), captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
@@ -1833,15 +1835,228 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-32 | todo |
+| P4 | M | LGT-32 | review |
 
-**Scope (outline).** The texture cook's BC6H encoder writes mode 11 only (one colour line a
-block), which LGT-25 measured shifts hue in small strongly coloured mips (worst 34% of a channel).
-Add the two-region modes (1 to 10: 32 partitions, endpoint deltas) to `euc_asset_format`'s decoder
-and the cook's encoder (mode 11 kept where it is better), then to LGT-32's GPU encoder with the
-same rules, so baked and run-time captures and LGT-20's lightmaps gain them together. It changes
-the cooked bytes of every BC6H texture, lightmap and capture (step versions) and LGT-25's and
-LGT-32's error bounds. The decoder and the CPU encoder are the asset pipeline's. Filed by LGT-32.
+**Scope (outline, as filed).** The texture cook's BC6H encoder writes mode 11 only (one colour
+line a block), which LGT-25 measured shifts hue in small strongly coloured mips (worst 34% of a
+channel). Add the two-region modes (1 to 10: 32 partitions, endpoint deltas) to
+`euc_asset_format`'s decoder and the cook's encoder (mode 11 kept where it is better), then to
+LGT-32's GPU encoder with the same rules, so baked and run-time captures and LGT-20's lightmaps
+gain them together. It changes the cooked bytes of every BC6H texture, lightmap and capture (step
+versions) and LGT-25's and LGT-32's error bounds. The decoder and the CPU encoder are the asset
+pipeline's. Filed by LGT-32.
+
+**Goal.** Every BC6H block decodes on the CPU, whatever mode wrote it, exactly as a GPU samples
+it; and the texture cook's `bc6h_encode_block` chooses, block by block and by error, between
+mode 11 and the ten two-region modes, so a block whose colours lie on two lines (a coloured
+edge, a small mip of a saturated face, two lights of different hue on a lightmap texel run) keeps
+both hues. Every BC6H the engine cooks gains it at once: HDR textures, LGT-20's lightmaps and
+LGT-25's baked captures. The cook stays deterministic (the same texels give the same bytes on
+any machine and worker count). The asset pipeline's APIPE-14 asks for the same two things on its
+BC6H side; this WP builds that half and leaves multi-mode BC7 to APIPE-14.
+
+**Read first.** This spec: LGT-20's, LGT-25's and LGT-32's work packages and Built paragraphs
+(the lightmap and capture blocks, LGT-25's encoder error, LGT-32's GPU twin of the encoder).
+Asset-pipeline spec: the BC6H paragraph (APIPE-06) and "Still to do"; its build spec: APIPE-06,
+APIPE-14 (this WP's BC6H half) and APIPE-21 (`euc_asset_format`). The BC6H format: the Khronos
+Data Format Specification's BC6H section (mode table, bit layouts, partition and anchor tables,
+unquantisation and interpolation) and D3D's "BC6H Format". Code:
+`euc_asset_format/src/bc.rs` (`BitReader`, `bc6h_unquantize`, `bc6h_palette`,
+`bc6h_decode_block`), `src/texture.rs` (`level_rgba16f`); `euc_asset_pipeline/src/texture.rs`
+(`bc6h_encode_block` and its tests, `TEXTURE_PROCESSOR_VERSION`, the `bc6h_format_golden`);
+`euc_asset_pipeline/src/image_import.rs` (KTX2 BC6H levels kept as they are);
+`euc_lighting_bake/src/lightmap.rs` and `src/capture.rs` (the step versions, the blocks),
+`tests/lightmaps.rs` (`the_lightmap_bytes_are_pinned`), `tests/captures.rs`;
+`euc_lighting/src/captures.rs` (`from_bc6h`, the BC6H tests), `src/shaders.rs`
+(`CAPTURE_ENCODE_WGSL`), `tests/runtime_captures.rs` (the GPU twin tests);
+`euc_renderer/tests/texture.rs` (the GPU decoder comparisons).
+
+**Change.**
+- `euc_asset_format::bc`: `bc6h_decode_block` decodes all fourteen unsigned modes: the two-bit
+  and five-bit mode codes, each mode's scattered endpoint bits (one table of bit runs a mode,
+  shared with the encoder), the sign-extended endpoint deltas of the transformed modes wrapped to
+  the base precision, unquantisation at each mode's precision, the 32 two-region partitions and
+  their anchor texels, 3-bit and 4-bit weights, and the final `× 31 / 64`. The four reserved
+  mode codes (`10011`, `10111`, `11011`, `11111`) are refused (`FormatError::Texture`): no
+  encoder writes them, so they mark damage. Hidden helpers the encoder shares:
+  `bc6h_unquantize_bits`, `BC6H_PARTITIONS`, `BC6H_ANCHORS`, `BC6H_WEIGHTS3`, `Bc6hMode`
+  (precisions and layout), `bc6h_pack_block`.
+- `euc_asset_pipeline::texture`: `bc6h_encode_block` keeps today's mode 11 search as its first
+  candidate, then, when a cheap two-line estimate says it can do better, fits the two-region
+  modes and writes whichever block has the least error (mode 11 on ties). The mode 11 search
+  stays available as `bc6h_encode_block_mode11` for LGT-32's GPU twin. `TEXTURE_PROCESSOR_VERSION`
+  4. The crate-root re-exports gain `bc6h_encode_block_mode11`.
+- `euc_lighting_bake`: `LIGHTMAP_BAKE_STEP_VERSION` 2 and `CAPTURE_BAKE_STEP_VERSION` 3 (their
+  bytes change through the encoder; the record formats do not). Repin
+  `the_lightmap_bytes_are_pinned`.
+- `euc_lighting`: the run-time GPU encoder stays mode 11 (see Decisions); its twin tests compare
+  against `bc6h_encode_block_mode11`. `bad_blocks_are_refused` uses a reserved mode, since mode
+  `00` is now a valid block. LGT-25's capture error bounds are measured again.
+- `euc_renderer`: tests only (every mode against the GPU's own decoder).
+- No WGSL, PSO, binding, material or record-format change; `MTEX`, `MRCP` and the lightmap
+  record are unchanged.
+
+**API.**
+
+```rust
+// euc_asset_format::bc
+pub fn bc6h_decode_block(block: &[u8; 16]) -> Result<[[u16; 3]; 16], FormatError>; // all 14 modes
+#[doc(hidden)] pub fn bc6h_unquantize_bits(q: u32, bits: u32) -> u32;
+#[doc(hidden)] pub const BC6H_PARTITIONS: [u16; 32];   // bit i: texel i is in region 1
+#[doc(hidden)] pub const BC6H_ANCHORS: [u8; 32];       // region 1's anchor texel
+#[doc(hidden)] pub const BC6H_WEIGHTS3: [u32; 8];
+#[doc(hidden)] pub struct Bc6hMode { /* code, regions, base bits, delta bits, transformed */ }
+#[doc(hidden)] pub const BC6H_MODES: [Bc6hMode; 14];
+#[doc(hidden)] pub fn bc6h_mode_of(block: &[u8; 16]) -> Option<usize>;   // None: reserved
+#[doc(hidden)] pub fn bc6h_region(partition: u32, texel: usize) -> usize;
+#[doc(hidden)] pub fn bc6h_interpolate(a: [u32; 3], b: [u32; 3], weight: u32) -> [u16; 3];
+#[doc(hidden)] pub fn bc6h_pack_block(mode: usize, fields: &[[u32; 3]; 4], partition: u32,
+    indices: &[u8; 16]) -> [u8; 16];   // fields as stored: w, then deltas or endpoints
+// euc_asset_pipeline (re-exported at the root)
+pub fn bc6h_encode_block(texels: &[[f32; 3]; 16]) -> [u8; 16];        // mode 11 or two-region
+pub fn bc6h_encode_block_mode11(texels: &[[f32; 3]; 16]) -> [u8; 16]; // mode 11 only (LGT-32)
+```
+
+**Steps.**
+1. Decoder: the mode table, the bit-run layouts, deltas, unquantisation, partitions, anchors.
+   Tests against hand-built blocks of every mode and against the GPU's decoder.
+2. Encoder: the two-line estimate over the 32 partitions, the fit for each two-region mode on
+   the best partitions (quantise, least squares, nudges within the delta ranges, the anchor
+   swaps), the choice by error against mode 11. Round trips, determinism and the error bounds.
+3. Versions and goldens: `TEXTURE_PROCESSOR_VERSION`, the lightmap and capture step versions,
+   the `bc6h_format_golden` and the pinned lightmap bytes; the lighting tests' error bounds
+   measured again; LGT-32's twins against `bc6h_encode_block_mode11`.
+
+**Tests.**
+- `euc_asset_format` unit: `bc6h_layouts_cover_every_bit` (each mode's runs cover w at the
+  base precision and x, y, z at the delta precisions exactly once, 82 or 65 header bits),
+  `bc6h_delta_endpoints_wrap_and_sign_extend` (hand-built mode 1 and mode 14 blocks),
+  `bc6h_reserved_modes_are_refused`, `bc6h_partitions_and_anchors_agree` (each anchor is in
+  region 1; region 0's anchor is texel 0), and `bc6h_pack_and_decode_round_trip` (random fields
+  for every mode packed and decoded back, against a decode worked out without the tables).
+- `euc_asset_pipeline` unit: `bc6h_round_trip_error_bound` (the crossed-channel bounds tighten
+  to the measured values; APIPE-14's target for it is a mean of 0.029 and a worst of 0.18 stops),
+  `bc6h_two_region_blocks_keep_both_hues` (two shades of a warm colour beside two of a cold
+  one: a two-region mode, with a fraction of mode 11's error), `bc6h_never_does_worse_than_mode11`
+  (random noise, split and ramp blocks: the chosen block's error is never above mode 11's, and
+  another mode is written only when it is lower), `bc6h_encode_is_deterministic` (random HDR
+  blocks from half patterns twice, and a pinned hash of their bytes), `bc6h_format_golden`
+  (repinned).
+- `euc_renderer` GPU: `bc6h_every_mode_matches_the_gpu` (random fields for every mode, and the
+  cook's own two-region blocks, sampled on the GPU and decoded on the CPU: bit for bit).
+- `euc_lighting_bake`: `the_lightmap_bytes_are_pinned` (repinned), the capture and lightmap
+  determinism tests on any worker count, `half_and_bc6h_bakes_agree` (measured again).
+- `euc_lighting`: LGT-25's `bc6h_capture_is_close_to_the_halves` (measured again, bounds
+  tightened), `bad_blocks_are_refused`, LGT-32's GPU twin tests against the mode 11 encoder.
+
+**Settings.** None. The encoder has no run-time key; its choice is part of the cook's version.
+
+**Decisions** (why, for review):
+- **The GPU encoder stays mode 11.** A WGSL port would have to search 32 partitions and ten
+  modes per block, each with its own endpoint quantisation and delta checks, in one thread a
+  block: several times LGT-32's register use and per-block work, for a capture re-rendered at
+  run time, with bit-exactness to the CPU harder to hold (more float steps the spec leaves
+  loose). The gain is in the small mips of strongly coloured captures, which feed rough
+  reflections. Every reader decodes both, so baked two-region and run-time mode 11 captures
+  share one BC6H pool. The port is filed (LGT-34), to be weighed against the encode's GPU time
+  that LGT-31's bench rows measure on real hardware.
+- **Two-region search bounded by an estimate.** Each partition is scored by fitting a line to
+  each region's points without quantisation; the full fit (each mode's quantisation, least
+  squares, nudges) runs only on the best few partitions and only when the estimate beats mode
+  11's error, so smooth blocks cost about what they cost before.
+- **Ties keep mode 11**, so a block two-region cannot improve keeps its old bytes.
+- **Modes 12 to 14** (one region, more endpoint precision through deltas) are decoded but not
+  written: the hue loss LGT-25 measured is a second colour line, not endpoint precision.
+
+**Done when.** `cargo test -p euc_asset_format -p euc_asset_pipeline -p euc_renderer
+-p euc_lighting -p euc_lighting_bake`; `cargo run -p xtask -- ci`.
+
+**Review.** The decoder against the spec's tables (and the GPU comparison); the encoder's
+determinism; every repinned golden (listed as Person checks in Built); the GPU path left on
+mode 11.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
+fallback"); [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (the BC6H paragraph).
+
+**Built (review).** As above, with these results and choices:
+- **The decoder.** One table of bit runs a mode (`BC6H_MODES`), read by the decoder and written
+  by the encoder's packer, with each mode's code, regions, base and delta precisions; the deltas
+  sign-extended and wrapped to the base precision; unquantisation at each precision (unchanged
+  past 15 bits); the 32 partitions and anchors; 3- and 4-bit weights. **Against the GPU's own
+  decoder (lavapipe): bit for bit** on 1,792 random blocks, 128 of each of the fourteen modes
+  (`bc6h_every_mode_matches_the_gpu`); swapping two bits of one mode's table fails it. The four
+  reserved codes are refused (`FormatError::Texture`), as damage: GPUs decode them as zero, but
+  no encoder writes them and the cook's readers refuse damaged blocks elsewhere.
+- **The encoder.** Mode 11's search is unchanged (`bc6h_encode_block_mode11`, so LGT-32's GPU
+  encoder still matches it bit for bit: 2,304 of 2,304 test blocks and 2,046 of 2,046 slot
+  blocks). Then every partition is scored from each region's sums (the points' squared distance
+  off the region's principal line plus a uniform spread over its 7 index steps); when the best
+  score beats mode 11's error, the best **two** partitions are fitted in all ten two-region modes:
+  the regions' line ends, the nearer one to each anchor first, quantised at the mode's base
+  precision with x, y and z clamped within its deltas of w, two least-squares refits, then two
+  rounds of ±1 and ±2 nudges on the best block, each candidate's anchors swapped and kept only if
+  it still fits the deltas. The block with less error wins; mode 11 on ties. Fitting two, four,
+  eight or all 32 partitions gave the same error on the tests' images (two guards the score's
+  ranking); more nudge rounds changed nothing measurable.
+- **Determinism.** Only IEEE add, multiply, divide and `sqrt` (correctly rounded in Rust, no
+  fused multiply-add), a stable sort with `total_cmp`, and the first of equal errors: the same
+  texels give the same bytes on any machine, debug or release, and on any worker count (the
+  lightmap and capture steps' worker-count tests pass). `bc6h_encode_is_deterministic` pins a hash
+  of 300 blocks built from half patterns.
+- **Results.** HDR gradients: mean 0.0134 and worst 0.0695 stops (log2) (mode 11: 0.018 and
+  0.09); crossed channels: 0.0278 and 0.217 (mode 11: 0.042 and 0.51; APIPE-14's target, from
+  `intel_tex_2`'s basic profile, is 0.029 and 0.18, so the mean meets it and the worst does
+  not). Two coloured shades a region: 34,888 squared half steps against mode 11's 614,696, worst
+  4.5% of a channel against 11.6% (BC6H's deltas only reach regions 1.7 stops apart at 8 bits).
+  LGT-25's painted capture: mean 1.07% and worst 15.3% of a channel against the halves (mode 11:
+  1.57% and 34.2%); the baked room: 0.46% and 15.2% (0.53% and 16.4%). The capture twin with
+  BC6H: mean 0.18%, worst 5.67%. LGT-17's golden with the baked capture as BC6H: FLIP 0.0715 and
+  ROI 0.1052, unchanged to four places. Bounds are the measured values × 1.3.
+- **Cost.** In release on this container the encoder takes about 76 µs a block on smooth
+  gradients (70% of them go two-region) and 92 µs on noise, against mode 11's 16 and 25: the
+  partition score is about 16 µs and runs on every block; the fits run only where the score wins.
+- **The GPU stays on mode 11** (as Decisions above). Filed as LGT-34 below, to be weighed against
+  LGT-31's GPU timings.
+- **Versions.** `TEXTURE_PROCESSOR_VERSION` 4 (every cook key moves, as every source keys on
+  every processor's version), `LIGHTMAP_BAKE_STEP_VERSION` 2, `CAPTURE_BAKE_STEP_VERSION` 3. The
+  probe bake (LGT-07) has no BC6H: its pinned bytes are unchanged. `MTEX`, `MRCP` and the
+  lightmap record are unchanged; their readers decode any mode.
+- **No WGSL, PSO, binding or material hash change** (only Rust doc comments in `shaders.rs`).
+- **Settings.** None.
+
+Provisional on: LGT-32, LGT-25 and LGT-20 (review), whose GPU encoder, BC6H captures and BC6H
+lightmaps this changes; APIPE-06 and APIPE-21 (done), the encoder and decoder it extends.
+
+Still open:
+- LGT-34 (two-region modes in the GPU capture encoder) is filed below.
+- APIPE-14's worst on crossed channels (0.18 stops) is not met (0.217); a wider search (both
+  ends' insets, more modes nudged) or modes 12 to 14 would be the next steps, in APIPE-14.
+- The texture cook encodes a texture's blocks on one thread; at about 5× mode 11's cost a large
+  HDR sky takes seconds. Encoding a level's rows through the step's workers would win it back.
+- Person check: the repinned goldens: `bc6h_format_golden` (`tests/golden/bc6h_gradients.mtex`)
+  and `bc6h_encode_is_deterministic`'s hash in `euc_asset_pipeline`; the cook keys in
+  `cook_tests.rs` (`a_png_key_is_pinned_and_sheets_key_on_their_own_input`,
+  `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`), moved only by
+  `TEXTURE_PROCESSOR_VERSION`; LGT-20's `the_lightmap_bytes_are_pinned` (lightmap hash). LGT-25's
+  and LGT-32's goldens and LGT-07's pinned bytes did not change.
+- Person check: the tightened error bounds (above), measured on lavapipe and this CPU.
+- Person check: reserved BC6H modes are refused on the CPU while GPUs decode them as zero.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+### LGT-34 Two-region BC6H in the GPU capture encoder
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-33, LGT-31 | todo |
+
+**Scope (outline).** LGT-32's GPU encoder writes mode 11 only, held bit for bit to the texture
+cook's `bc6h_encode_block_mode11`; since LGT-33 the cook also writes the ten two-region modes,
+so run-time captures keep mode 11's hue loss in small strongly coloured mips (LGT-25's painted
+capture: a worst of 34% of a channel, against 15% baked). Port LGT-33's partition score and
+two-region fit to `CAPTURE_ENCODE_WGSL` with the same rules, integers wherever WGSL leaves floats
+loose, held to `bc6h_encode_block` by LGT-32's share-and-tolerance test, once LGT-31's bench rows
+give the mode 11 encode's GPU time on real hardware to weigh the cost against (the CPU search
+costs about 4 to 5 times mode 11's). Filed by LGT-33.
 
 ### LGT-25 BC6H reflection captures
 
