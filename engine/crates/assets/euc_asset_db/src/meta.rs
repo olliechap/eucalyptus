@@ -166,7 +166,17 @@ pub fn content_write_target(root: &Path, full: &Path) -> Result<(), AssetDbError
         .canonicalize()
         .map_err(|e| refuse(format!("content folder {}: {e}", root.display())))?;
     let outside = || refuse("leads out of the content folder".to_string());
-    if !full.starts_with(root) {
+    // Every part below the root is a plain name: a `..` (or `.`, a root or a drive prefix)
+    // below a folder that does not exist yet would pass the folder check below, which looks
+    // only at folders that exist, and then lead out when the folders are made (#751 review B1).
+    let Ok(rel) = full.strip_prefix(root) else {
+        return Err(outside());
+    };
+    if rel.as_os_str().is_empty()
+        || !rel
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
         return Err(outside());
     }
     let folder = full
@@ -186,6 +196,27 @@ pub fn content_write_target(root: &Path, full: &Path) -> Result<(), AssetDbError
         return Err(refuse("is a link; a write replaces no link".to_string()));
     }
     Ok(())
+}
+
+/// Refuses a source path that is not a plain content-relative path: empty, starting with `/`,
+/// with a `\\` or a `:`, or with an empty, `.` or `..` part (#751 review B1). A commit checks
+/// every created and moved path with it before it stages anything.
+pub(crate) fn check_content_path(path: &str) -> Result<(), AssetDbError> {
+    let bad = path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains(':')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..");
+    if bad {
+        Err(AssetDbError::WriteRefused {
+            path: path.to_string(),
+            reason: "is not a plain content-relative path".to_string(),
+        })
+    } else {
+        Ok(())
+    }
 }
 
 /// [`MetaFile::write`] for the sidecar at `meta_path` in the content folder `root`, refused by

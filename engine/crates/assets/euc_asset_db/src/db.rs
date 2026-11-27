@@ -9,8 +9,8 @@ use crate::cache::{Entry, IndexCache, OpenStats, SourceEntry, SourceHashCache, S
 use crate::graph::{DependencyGraph, EdgeKind, EdgeMask};
 use crate::id::{AssetId, ContentHash, UserId};
 use crate::meta::{
-    content_write_target, meta_path_for, write_meta_under, DeclaredRef, MetaFile, META_EXTENSION,
-    META_FORMAT,
+    check_content_path, content_write_target, meta_path_for, write_meta_under, DeclaredRef,
+    MetaFile, META_EXTENSION, META_FORMAT,
 };
 use crate::provenance::{now_unix_ms, Origin, ProvenanceEntry};
 use crate::record::{types, AssetRecord, CookedEntry, ImporterMeta, MetadataMap};
@@ -1086,6 +1086,13 @@ impl WriteTxn<'_> {
         let mut moves: Vec<(AssetId, String, String)> = Vec::new();
         let mut created: BTreeSet<AssetId> = BTreeSet::new();
         let mut taken: BTreeSet<String> = BTreeSet::new();
+        // Every path the commit would create or move to is a plain content path, checked before
+        // anything is staged or touched (#751 review B1).
+        for op in &ops {
+            if let Op::Create(_, NewAsset { path, .. }) | Op::Move(_, path) = op {
+                check_content_path(path)?;
+            }
+        }
         for op in ops {
             let id = match &op {
                 Op::Create(id, _)

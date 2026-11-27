@@ -357,6 +357,16 @@ two index caches (left out when refused); generation's `write_target` calls it. 
 the root, a missing root), `a_meta_is_never_written_through_a_folder_linked_out_of_the_content`
 (and a move out through the link refused with nothing moved) and `a_meta_never_replaces_a_link`
 (unix). The window between the check and the write stays open (see the spec).
+Review fixes (#751, B1, S1): `content_write_target` refuses any part below the root that is not a
+plain name, so `zz/../../x` under a folder that does not exist is refused, and a commit checks
+every created and moved path (`check_content_path`) before it stages anything
+(`dot_dot_paths_are_refused_before_a_commit_touches_anything`, every platform, including a
+two-op commit whose second op is refused and whose first changes nothing). `euc_terrain_cook`'s
+`write_source_dir` checks each tile file against the source folder before it makes the cell
+folder and writes through `write_atomic` instead of a fixed `.tmp` name
+(`source_tiles_are_never_written_through_a_link`, unix). The HLOD cook's record
+(`.eucalyptus/hlod/` under the project) and its `--out` files are not content writes and are
+left as they are.
 
 **Spec.** [asset-database.md](../../modules/assets/asset-database.md) (sidecar `.meta` files).
 
