@@ -203,7 +203,7 @@ pub fn use_stand_point(
         out = Vec3::Z;
     }
     if user_feet.relative_to(handle).dot(out) < 0.0 {
-        out = out * -1.0;
+        out = -out;
     }
     let mut at = handle.offset(out * use_.stand_off_m);
     at.0.y = user_feet.0.y;

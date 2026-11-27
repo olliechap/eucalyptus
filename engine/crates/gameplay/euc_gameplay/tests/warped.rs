@@ -347,8 +347,10 @@ fn spawn_door(h: &mut TraversalHarness) -> Entity {
         )
         .unwrap();
     h.world.insert(door, door_use()).unwrap();
-    let mut i = Interactor::default();
-    i.reach_m = 4.0;
+    let i = Interactor {
+        reach_m: 4.0,
+        ..Interactor::default()
+    };
     h.world.insert(h.pawn, i).unwrap();
     door
 }
