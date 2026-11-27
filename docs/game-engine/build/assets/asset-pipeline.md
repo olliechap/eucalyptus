@@ -1720,7 +1720,7 @@ With `limit as u64 + 1` replaced by `u64::MAX` in all three, all three fail. The
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24 | doing |
+| P4w | M | PLAT-24 | review |
 
 **Scope.** The 2D web client links `image`, `exr`, `zune-jpeg` and the other source-format
 importers through `euc_asset_pipeline`, and the 3D one fails to build on wasm32 because `ufbx`
@@ -1740,7 +1740,7 @@ importer, so a game run from cargo still reads its `content/` folder, and no gam
 feature"); `euc_asset_pipeline`'s `Cargo.toml`, `lib.rs` (`decode_png`, `encode_png`),
 `raster.rs`, `image_import.rs`, `content.rs` (folder and package paths) and `scene_import.rs`
 (`mesh_off`, the pattern to follow); `euc_client`'s `Cargo.toml` (`world`, the wasm32 table);
-`euc_animation`'s `Cargo.toml`; `xtask/src/server.rs` (`LEAN`, `check_lean`, `wasm_only_target`);
+`xtask/src/server.rs` (`LEAN`, `check_lean`, `wasm_only_target`);
 `ci/pre-merge.ron` (`test no mesh cook`); `docs/game-engine/web-play.md`.
 
 Where the code stands: the image importers are not behind any feature. `image`, `exr` and `ktx2`
@@ -1750,29 +1750,31 @@ are plain dependencies, used only by `decode_png`, `encode_png` (`lib.rs`),
 folder; a package's textures and sprite sheets decode through `euc_asset_format`. The mesh and
 scene importers are behind `mesh` (KERN-18), but `euc_client`'s `world` and `euc_animation` (a
 normal dependency, which uses only the IR and clip compression) both turn `mesh` on, so a 3D
-wasm32 build compiles `ufbx`. Cargo features cannot depend on the target, so the client asks for
-the importers through a dependency that only native targets have.
+wasm32 build compiles `ufbx`. Cargo features cannot depend on the target, and a crate cannot
+depend on the same package twice under two names (`cargo metadata` and `cargo build` refuse it),
+so the client cannot ask for the importers on native targets only: the pipeline itself leaves
+them out of a wasm32 build.
 
 **Change.**
 - `euc_asset_pipeline/Cargo.toml`: `image`, `exr` and `ktx2` optional; a new feature `import`
   turns them on and is in `default`; `mesh` turns on `import` (the scene importers decode their
-  embedded images).
+  embedded images). Every dependency `import` and `mesh` turn on (`image`, `exr`, `ktx2`,
+  `gltf`, `ufbx`, `meshopt`, `euc_physics_cook`, `euc_geometry_build`, `euc_geometry_format`)
+  moves under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`.
+- A new `build.rs` sets `cfg(import)` and `cfg(mesh)` when the feature is on and the target is
+  not wasm32; the code's `cfg(feature = "mesh")` become `cfg(mesh)`. So a wasm32 build is a build
+  without `import` and `mesh`, whatever features a crate asks for.
 - `raster.rs`, `image_import.rs`, `lib.rs`: the eight functions above keep their signatures in
-  every build; without `import` each returns an error from a new `import_off(what)` that names
-  the feature ("this build has no source importers; turn on euc_asset_pipeline's `import`
+  every build; without `cfg(import)` each returns an error from a new `import_off(what)` that
+  names the feature ("this build has no source importers; turn on euc_asset_pipeline's `import`
   feature, or load the cooked package"). Nothing else moves: the cook still builds and refuses an
   image source, `Content` still opens a folder and refuses a source image (or serves its
   placeholder, as for a mesh source without `mesh`), and the package path is unchanged.
-- `euc_client/Cargo.toml`: the plain `euc_asset_pipeline` dependency asks for no features. A
-  dependency under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`,
-  `euc_asset_pipeline_import` (`package = "euc_asset_pipeline"`, by path, no default features),
-  asks for `import`, and `world` turns on `euc_asset_pipeline_import/mesh` instead of
-  `euc_asset_pipeline/mesh`. On wasm32 that dependency does not exist, so neither feature is
-  turned on there (resolver 2).
-- `euc_animation/Cargo.toml`: its `euc_asset_pipeline` dependency asks for no `mesh`.
+- `euc_client/Cargo.toml`: its `euc_asset_pipeline` dependency asks for `import`, so a native 2D
+  client keeps reading its `content/` folder; `world` still turns on `mesh`.
 - The crates that call the image functions or cook images and asked for no features ask for
   `import`: `euc_char_render`, `euc_vfx`, `euc_post` and `euc_renderer` (their `tools`
-  previews encode PNG), `euc_voxel_bake` and `euc_procgen_bake` (they cook). Behaviour there is
+  previews encode PNG) and `euc_voxel_bake` (it decodes pixel images). Behaviour there is
   unchanged.
 - `xtask/src/server.rs`: the `euc_asset_pipeline` `LEAN` row also bans `image`, `png`, `exr`,
   `ktx2` and `zune-jpeg`. New `WEB_LEAN` rows (a crate, the features it is built with, the
@@ -1809,8 +1811,7 @@ pub fn check_web_lean(json: &Value, rules: &[(&str, &[&str], &[&str])]) -> Resul
    `sounds_media` calls, as a 2D game makes them), `cargo build --release --target
    wasm32-unknown-unknown`, then `wasm-bindgen --target web`; record the `.wasm` sizes.
 2. The pipeline feature and the `import_off` twins; gate the tests that call `image` directly.
-3. The client's native-only dependency, `world`'s new edge, `euc_animation`'s edge, and the
-   dependents' `import`.
+3. The native-only dependencies and `build.rs`, the client's and the dependents' `import`.
 4. `cargo tree -p euc_client --no-default-features --target wasm32-unknown-unknown -e normal`
    (and with `--features world`) shows none of the importers; a native `cargo tree` still does.
 5. `WEB_LEAN` and its tests; the pre-merge steps.
@@ -1848,6 +1849,66 @@ sizes before and after.
 with no default features still show `image`, and with defaults `gltf`); nothing a server links
 gains a dependency; the `without_import` errors name the feature; `WEB_LEAN` leaves out only
 edges whose target excludes WebAssembly.
+
+**Built (review).** As the Change list says, with one turn from the first plan: a native-only
+renamed dependency of the client on the pipeline was tried first, and `cargo metadata` refuses a
+crate that depends on one package under two names, so the pipeline leaves its importers out of
+a wasm32 build itself (native-only dependencies, `build.rs` setting `cfg(import)` and
+`cfg(mesh)`), and the client only asks for `import`. `euc_animation` keeps asking for `mesh`,
+which is harmless in a browser build now.
+- `cargo tree -p euc_client -e normal --target wasm32-unknown-unknown`, with no default
+  features, with `world`, and with the defaults, shows none of `image`, `png`, `exr`, `ktx2`,
+  `zune-jpeg`, `gltf`, `ufbx`, `meshopt`, `euc_physics_cook` or `euc_geometry_build`; the same
+  tree for `x86_64-pc-windows-msvc` still shows them all with `world` and the image codecs
+  without it. `Cargo.lock` is unchanged.
+- `cargo check -p euc_client --no-default-features --features world --target
+  wasm32-unknown-unknown` now builds (it stopped at `ufbx` before).
+- Size, measured on Windows with a throwaway 2D game outside the repository (`euc_client` with no
+  default features, `EmptyCanvas`, and `cooked_texture`, `texture`, `sprite_sheet` and
+  `sounds_media` calls), `cargo build --release --target wasm32-unknown-unknown`, then
+  `wasm-bindgen 0.2.130 --target web`, before (`main` 640a3c0d) and after: the raw `.wasm`
+  11,575,771 to 10,644,034 bytes; the bound `_bg.wasm` 9,903,157 to 8,974,669 bytes (-928,488,
+  9.4%); that gzipped at level 9, 2,828,541 to 2,537,243 bytes. No `wasm-opt` pass. The C parts
+  (`zstd-sys`) were compiled with `zig cc` for wasm32, as this machine has no clang.
+- Tests: `content::without_import::source_images_are_refused_naming_the_feature`,
+  `content::without_import::a_cooked_package_loads_without_importers` (pipeline, no default
+  features); xtask `server::tests::a_browser_build_leaves_out_native_only_edges`,
+  `a_browser_build_follows_its_features_and_shared_edges`, `native_only_targets`, and
+  `the_workspace_has_no_server_violations` now counts `WEB_LEAN`. The tests that call `image`
+  directly, the PNG/EXR round trips in `raster.rs` and the data-image tests that encode 16-bit
+  and grey PNGs need `cfg(import)`.
+- Pre-merge: `test no mesh cook` runs with `--features import`; new `test no import` runs the
+  `without_import` tests; `euc_build`'s `the_pre_merge_pipeline_reads` lists it.
+
+Run on Windows: `cargo test -p euc_asset_pipeline` (143 passed; 1 failed,
+`png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`, whose sound key is
+`PerHost` since APIPE-34 and pinned on Linux: a Windows host gives another key, with or without
+this change), `cargo test -p euc_asset_pipeline --no-default-features --features import --lib`
+(76 passed), `cargo test -p euc_asset_pipeline --no-default-features --lib -- without_import`
+(2 passed), `cargo clippy -p euc_asset_pipeline --no-default-features` and `--no-default-features
+--features import` and `--all-targets` with `-D warnings`, `cargo clippy -p euc_asset_pipeline
+--no-default-features --features mesh,import --target wasm32-unknown-unknown -- -D warnings`,
+`cargo test -p euc_client --no-default-features --test client_2d` (11 passed), `cargo clippy -p
+euc_client --no-default-features --target wasm32-unknown-unknown -- -D warnings`, `cargo test -p
+xtask server` (24 passed), `cargo test -p euc_build the_pre_merge_pipeline_reads`, `cargo clippy
+--all-targets` over the pipeline, the client (with and without default features), `euc_voxel_bake`,
+`euc_post`, `euc_vfx`, `euc_char_render`, `euc_renderer`, `xtask` and `euc_build` with `-D
+warnings -A dead_code` (the four Linux-only `euc_platform::net` items fail `dead_code` on Windows
+before this change), `xtask
+check-server` (9 lean builds), `check-deps`, `check-settings`, `check-plan`. Not run here: the
+full `cargo run -p xtask -- ci` (Windows cannot run it), so the coordinator's Linux gate is the
+check of the whole workspace.
+
+Still open:
+- Person check: the new `test no import` step and the changed `test no mesh cook` step in
+  `ci/pre-merge.ron`.
+- Person check: carried forward from PLAT-24, open a game's web build in a browser; this WP's
+  build was measured, not opened in a browser.
+- Out of scope, noticed: the browser build still compiles C through `zstd-sys` (`euc_compress`,
+  via `euc_io`), which needs clang for wasm32; and the client's `opus` feature still turns on the
+  pipeline's Opus encoder, which a browser never cooks with (AUD-20's area).
+
+Provisional on: PLAT-24.
 
 ### APIPE-38 Cook for the web
 

@@ -10,7 +10,8 @@
 //! so it starts from its default features. An optional dependency is followed only when a feature
 //! turns it on. Dev and build dependencies never reach a server binary, so they are skipped.
 //! Target-specific dependencies are followed for every target, so a crate that is clean here is
-//! clean on every platform.
+//! clean on every platform. The browser builds ([`WEB_LEAN`]) are the exception: they resolve as
+//! a wasm32 build does, without the edges only other targets ask for.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
@@ -41,7 +42,7 @@ pub const NO_ASYNC_RUNTIME: &[&str] = &["tokio", "async-std", "smol", "async-exe
 /// carries its own demangler, which is not a Cargo package).
 /// Neither the client nor the cook
 /// links libopus without default features (AUD-12), or the mesh and scene importers and the
-/// collider cook (KERN-18). The renderer reads cooked records from `euc_asset_format` and links
+/// collider cook (KERN-18), and the cook links no image codec without them (APIPE-37). The renderer reads cooked records from `euc_asset_format` and links
 /// the pipeline only under `tools`, so its own row keeps the cook out of its normal build, and
 /// the format crate's row keeps it free of cook and importer code (APIPE-21).
 pub const LEAN: &[(&str, &[&str])] = &[
@@ -96,6 +97,11 @@ pub const LEAN: &[(&str, &[&str])] = &[
             "meshopt",
             "parry3d",
             "ufbx",
+            "image",
+            "png",
+            "exr",
+            "ktx2",
+            "zune-jpeg",
         ],
     ),
     (
@@ -167,13 +173,45 @@ pub const LEAN: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// The source-format importers and mesh tools, which a browser build must not link: it reads
+/// its cooked package (APIPE-37).
+const IMPORTERS: &[&str] = &[
+    "image",
+    "png",
+    "exr",
+    "ktx2",
+    "zune-jpeg",
+    "gltf",
+    "ufbx",
+    "meshopt",
+    "euc_physics_cook",
+    "euc_geometry_build",
+];
+
+/// Browser builds: a workspace crate built for wasm32 with no default features and the listed
+/// features, and the packages that build must not link. Unlike [`LEAN`], edges only other
+/// targets ask for ([`native_only_target`]) are left out, as a wasm32 build leaves them out:
+/// the 2D client and the 3D one link no importer (APIPE-37).
+pub const WEB_LEAN: &[(&str, &[&str], &[&str])] = &[
+    ("euc_client", &[], IMPORTERS),
+    ("euc_client", &["world"], IMPORTERS),
+];
+
 /// Runs `cargo metadata` in the workspace and checks every shared and server crate, then the
-/// lean builds, then the async-runtime rule. `Ok` carries the number of shared and server crates,
-/// of lean builds, and of shared, server and client crates checked for a runtime.
+/// lean and browser builds, then the async-runtime rule. `Ok` carries the number of shared and
+/// server crates, of lean and browser builds, and of shared, server and client crates checked
+/// for a runtime.
 pub fn check_server(root: &Path) -> Result<(usize, usize, usize), String> {
     let json = metadata(root)?;
     let servers = check_metadata(&json);
-    let lean = check_lean(&json, LEAN);
+    let lean = match (check_lean(&json, LEAN), check_web_lean(&json, WEB_LEAN)) {
+        (Ok(lean), Ok(web)) => Ok(lean + web),
+        (lean, web) => Err([lean.err(), web.err()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n")),
+    };
     let runtime = check_async_runtime(&json, NO_ASYNC_RUNTIME);
     match (servers, lean, runtime) {
         (Ok(servers), Ok(lean), Ok(runtime)) => Ok((servers, lean, runtime)),
@@ -212,7 +250,7 @@ pub fn check_lean(json: &Value, rules: &[(&str, &[&str])]) -> Result<usize, Stri
         }
         let (parents, enabled) = meta.closure_with_dev(root);
         for (id, package) in parents.keys().map(|id| (id, &meta.packages[id])) {
-            let edges = meta.active_edges(id, package, &enabled[id], id == root, false);
+            let edges = meta.active_edges(id, package, &enabled[id], id == root, Platforms::All);
             for (target, features) in edges {
                 // A feature that turns on nothing (`test-scene = []`) cannot widen the build, so
                 // only features that enable a dependency or another feature count (APIPE-21).
@@ -237,6 +275,43 @@ pub fn check_lean(json: &Value, rules: &[(&str, &[&str])]) -> Result<usize, Stri
                         path.join(" -> ")
                     ));
                 }
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(rules.len())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// Checks that each crate in `rules`, built for wasm32 with no default features and its listed
+/// features, links none of its listed packages. Edges only other targets ask for are left out.
+/// `Ok` carries the number of rules checked; `Err` lists one line per problem, with its path.
+pub fn check_web_lean(json: &Value, rules: &[(&str, &[&str], &[&str])]) -> Result<usize, String> {
+    let meta = Metadata::parse(json)?;
+    let mut errors = Vec::new();
+    for (crate_name, features, forbidden) in rules {
+        let root = meta
+            .members
+            .iter()
+            .find(|id| meta.packages[*id].name == *crate_name)
+            .ok_or_else(|| format!("{crate_name} is not a workspace crate"))?;
+        let on = features.iter().map(|f| f.to_string()).collect();
+        let parents = meta.walk(root, on, false, Platforms::Wasm).0;
+        let build = if features.is_empty() {
+            "no default features".to_string()
+        } else {
+            format!("no default features but {}", features.join(", "))
+        };
+        for found in parents.keys() {
+            let target = &meta.packages[found];
+            if found != root && forbidden.contains(&target.name.as_str()) {
+                errors.push(format!(
+                    "{crate_name} for wasm32 with {build} links {}: {}",
+                    target.name,
+                    meta.path(&parents, found).join(" -> ")
+                ));
             }
         }
     }
@@ -334,7 +409,7 @@ pub fn check_async_runtime(json: &Value, runtimes: &[&str]) -> Result<usize, Str
             _ => continue,
         };
         checked += 1;
-        let parents = meta.walk(id, roots, false, true).0;
+        let parents = meta.walk(id, roots, false, Platforms::NotWasm).0;
         for found in parents.keys() {
             let target = &meta.packages[found];
             if runtimes.contains(&target.name.as_str()) {
@@ -422,6 +497,19 @@ struct DepDecl {
     features: Vec<String>,
     /// Only WebAssembly targets ask for it ([`wasm_only_target`]).
     wasm_only: bool,
+    /// Only targets other than WebAssembly ask for it ([`native_only_target`]).
+    native_only: bool,
+}
+
+/// Which dependency edges a walk follows, by the targets they are for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Platforms {
+    /// Every edge, so a crate that is clean is clean on every platform.
+    All,
+    /// Not the edges only WebAssembly targets ask for.
+    NotWasm,
+    /// A wasm32 build: not the edges only other targets ask for.
+    Wasm,
 }
 
 /// Package id to the package that first pulled it in (`None` for the root).
@@ -493,6 +581,10 @@ impl Metadata {
                         .get("target")
                         .and_then(Value::as_str)
                         .is_some_and(wasm_only_target),
+                    native_only: dep
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .is_some_and(native_only_target),
                 });
             }
             packages.insert(
@@ -542,14 +634,14 @@ impl Metadata {
     /// Every package a build of `root` with `features` links, each with the package that first
     /// pulled it in.
     fn closure(&self, root: &str, features: BTreeSet<String>) -> Parents {
-        self.walk(root, features, false, false).0
+        self.walk(root, features, false, Platforms::All).0
     }
 
     /// Every package a build of `root`'s own tests links with no features asked for: its
     /// dev-dependencies join, though theirs do not. Also gives the features each package ends
     /// up with.
     fn closure_with_dev(&self, root: &str) -> (Parents, BTreeMap<String, BTreeSet<String>>) {
-        self.walk(root, BTreeSet::new(), true, false)
+        self.walk(root, BTreeSet::new(), true, Platforms::All)
     }
 
     fn walk(
@@ -557,7 +649,7 @@ impl Metadata {
         root: &str,
         features: BTreeSet<String>,
         root_dev: bool,
-        skip_wasm: bool,
+        on: Platforms,
     ) -> (Parents, BTreeMap<String, BTreeSet<String>>) {
         let mut parents = BTreeMap::from([(root.to_string(), None)]);
         let mut enabled: BTreeMap<String, BTreeSet<String>> =
@@ -568,8 +660,7 @@ impl Metadata {
                 continue;
             };
             let dev = root_dev && id == root;
-            for (target, features) in self.active_edges(&id, package, &enabled[&id], dev, skip_wasm)
-            {
+            for (target, features) in self.active_edges(&id, package, &enabled[&id], dev, on) {
                 let first = !parents.contains_key(&target);
                 if first {
                     parents.insert(target.clone(), Some(id.clone()));
@@ -594,7 +685,7 @@ impl Metadata {
         package: &Package,
         requested: &BTreeSet<String>,
         dev: bool,
-        skip_wasm: bool,
+        on: Platforms,
     ) -> Vec<(String, BTreeSet<String>)> {
         let optional: BTreeSet<&str> = package
             .deps
@@ -651,7 +742,8 @@ impl Metadata {
         for dep in &package.deps {
             if (dep.dev && !dev)
                 || (dep.optional && !on_deps.contains(&dep.key))
-                || (skip_wasm && dep.wasm_only)
+                || (on == Platforms::NotWasm && dep.wasm_only)
+                || (on == Platforms::Wasm && dep.native_only)
             {
                 continue;
             }
@@ -699,13 +791,28 @@ fn wasm_only_target(target: &str) -> bool {
     if compact.starts_with("wasm32-") {
         return true;
     }
+    cfg_holds_only_with(&compact, is_wasm_term)
+}
+
+/// Whether a dependency's `target` holds only off WebAssembly, so a wasm32 build leaves the
+/// edge out: a cfg that is `not(target_arch = "wasm32")` or `not(target_family = "wasm")`, or
+/// `all(...)` with one of them as its own term. Anything else counts as every target, so the
+/// browser check errs toward following the edge.
+fn native_only_target(target: &str) -> bool {
+    let compact: String = target.chars().filter(|c| !c.is_whitespace()).collect();
+    cfg_holds_only_with(&compact, |term| NOT_WASM32_TERMS.contains(&term))
+}
+
+/// Whether `compact` (a target without spaces) is `cfg(term)` or `cfg(all(..., term, ...))` for
+/// a term `holds` accepts.
+fn cfg_holds_only_with(compact: &str, holds: impl Fn(&str) -> bool) -> bool {
     let Some(expr) = compact
         .strip_prefix("cfg(")
         .and_then(|rest| rest.strip_suffix(')'))
     else {
         return false;
     };
-    if is_wasm_term(expr) {
+    if holds(expr) {
         return true;
     }
     let Some(terms) = expr
@@ -721,7 +828,7 @@ fn wasm_only_target(target: &str) -> bool {
             '(' => depth += 1,
             ')' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                if is_wasm_term(&terms[start..i]) {
+                if holds(&terms[start..i]) {
                     return true;
                 }
                 start = i + 1;
@@ -729,8 +836,11 @@ fn wasm_only_target(target: &str) -> bool {
             _ => {}
         }
     }
-    is_wasm_term(&terms[start..])
+    holds(&terms[start..])
 }
+
+/// cfg terms, without spaces, that do not hold on `wasm32-unknown-unknown`.
+const NOT_WASM32_TERMS: &[&str] = &["not(target_arch=\"wasm32\")", "not(target_family=\"wasm\")"];
 
 /// cfg terms, without spaces, that hold only on WebAssembly targets.
 const WASM_TERMS: &[&str] = &[
@@ -1312,7 +1422,7 @@ mod tests {
             "only {runtime} crates checked for a runtime"
         );
         assert!(checked > 20, "only {checked} shared crates");
-        assert_eq!(lean, LEAN.len());
+        assert_eq!(lean, LEAN.len() + WEB_LEAN.len());
     }
 
     /// PLAT-11: gilrs is a macOS-only dependency of `euc_platform` and of nothing else, so a
@@ -1490,5 +1600,93 @@ mod tests {
             "euc_renderer without default features has \"tools\" turned on by a \
              dev-dependency: euc_renderer -> euc_renderer"
         );
+    }
+
+    /// A client whose content crate turns its image importer on through `import`, which the
+    /// client asks for on its one edge, and its mesh importer through `mesh`, which `world` asks
+    /// for. `target` is the target of the content crate's importer edges.
+    fn browser_workspace(target: Value) -> Value {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_client",
+                Some("client"),
+                json!({"world": ["euc_content/mesh"]}),
+                &[("euc_content", false, false, &["import"])],
+                &[],
+            )
+            .add(
+                "euc_content",
+                Some("shared"),
+                json!({"import": ["dep:image"], "mesh": ["import", "dep:gltf"]}),
+                &[("image", true, true, &[]), ("gltf", true, true, &[])],
+                &[],
+            )
+            .add("image", None, json!({}), &[], &[])
+            .add("gltf", None, json!({}), &[], &[]);
+        let mut json = fixture.json();
+        let content = json["packages"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|p| p["name"] == "euc_content")
+            .unwrap();
+        for dep in content["dependencies"].as_array_mut().unwrap() {
+            dep["target"] = target.clone();
+        }
+        json
+    }
+
+    #[test]
+    fn a_browser_build_leaves_out_native_only_edges() {
+        let rules: &[(&str, &[&str], &[&str])] = &[
+            ("euc_client", &[], &["image", "gltf"]),
+            ("euc_client", &["world"], &["image", "gltf"]),
+        ];
+        let json = browser_workspace(json!("cfg(not(target_arch = \"wasm32\"))"));
+        assert_eq!(check_web_lean(&json, rules), Ok(2));
+        // The lean check follows every target, so it still sees the importer.
+        let lean: &[(&str, &[&str])] = &[("euc_client", &["image"])];
+        assert_eq!(
+            check_lean(&json, lean).unwrap_err(),
+            "euc_client without default features links image: euc_client -> euc_content -> image"
+        );
+    }
+
+    #[test]
+    fn a_browser_build_follows_its_features_and_shared_edges() {
+        let rules: &[(&str, &[&str], &[&str])] = &[
+            ("euc_client", &[], &["image", "gltf"]),
+            ("euc_client", &["world"], &["gltf"]),
+        ];
+        // Edges for every target, or only for WebAssembly, are in a wasm32 build.
+        for target in [json!(null), json!("cfg(target_arch = \"wasm32\")")] {
+            assert_eq!(
+                check_web_lean(&browser_workspace(target), rules).unwrap_err(),
+                "euc_client for wasm32 with no default features links image: \
+                 euc_client -> euc_content -> image\n\
+                 euc_client for wasm32 with no default features but world links gltf: \
+                 euc_client -> euc_content -> gltf"
+            );
+        }
+        let missing: &[(&str, &[&str], &[&str])] = &[("euc_nowhere", &[], &[])];
+        assert!(check_web_lean(&browser_workspace(json!(null)), missing).is_err());
+    }
+
+    #[test]
+    fn native_only_targets() {
+        assert!(native_only_target("cfg(not(target_arch = \"wasm32\"))"));
+        assert!(native_only_target("cfg(not(target_family = \"wasm\"))"));
+        assert!(native_only_target(
+            "cfg(all(not(target_arch = \"wasm32\"), feature = \"x\"))"
+        ));
+        // These hold on wasm32-unknown-unknown, or may: the edge is followed.
+        assert!(!native_only_target("cfg(not(target_os = \"emscripten\"))"));
+        assert!(!native_only_target("cfg(target_arch = \"wasm32\")"));
+        assert!(!native_only_target(
+            "cfg(any(not(target_arch = \"wasm32\"), unix))"
+        ));
+        assert!(!native_only_target("cfg(unix)"));
+        assert!(!native_only_target("x86_64-pc-windows-msvc"));
     }
 }

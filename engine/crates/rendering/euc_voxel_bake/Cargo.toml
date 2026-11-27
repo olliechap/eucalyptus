@@ -15,9 +15,8 @@ ships = false
 # Provenance entries for the baked file (Origin::Procedural); L1.
 euc_asset_db = { workspace = true }
 # A bake runs in the ordinary cook as a source generator (PROC-22), and its images decode with
-# the pipeline's pixel decoder; L1. Without its default features: no importers, encoders or mesh
-# tools.
-euc_asset_pipeline = { workspace = true }
+# the pipeline's pixel decoder (its `import` feature, APIPE-37); L1. No mesh importers or tools.
+euc_asset_pipeline = { workspace = true, features = ["import"] }
 # The bake is a Strict cook step (APIPE-09); L0.
 euc_ddc = { workspace = true }
 # The chunks, their meshes and the baked format the game reads (voxel spec, Crate(s); VOX-06).

@@ -17,7 +17,7 @@ tools = ["dep:euc_agent_surface", "dep:euc_asset_pipeline", "dep:serde_json"]
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
 # PNG encoding for `post_capture`.
-euc_asset_pipeline = { workspace = true, optional = true }
+euc_asset_pipeline = { workspace = true, optional = true, features = ["import"] }
 serde_json = { workspace = true, optional = true }
 # Post-process materials (MAT-17): their pipelines and instances.
 euc_materials = { workspace = true }
