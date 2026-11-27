@@ -902,6 +902,58 @@ tree.
 only toggle and nothing timed is left out), and decides whether the report should be logged by
 the nightly gate (a protected `verify/gates` edit) or stay a command a person runs.
 
+**Built (review).** `euc_verify_harness::bench` gains the counted window (`counted`,
+`count_from_here`, `stop_counting`, `counted_units`, `record_counted`, `INSTR_LOG_ENV`,
+`COUNTED_REGION_SYMBOL`); the marker is the private, non-generic, never-inlined
+`counted_region`. `euc_replication/tests/bench.rs` counts the server's `receive` and `send` in
+`run_16x60` (900 ticks past 120 warm-up at 15 samples) and `bench_record_tick` in
+`replay_fixture` from tick 120 (5,400 ticks over `run_replay_append`'s three runs); nothing it
+times or asserts changed. `euc_verify::instr` and `euc-verify instr` (`cargo run -p xtask --
+instr`) build, run under callgrind, parse `totals:` and the unit log, and report. The run here
+(`--repeat 3`, 14 min, release, valgrind-3.22.0):
+
+```text
+euc_replication::bench_replay_append: 797,829 instructions a tick over 5400 ticks (4,308,275,692 counted); 3 runs: 797,829, 797,829, 797,829, spread 0.000%
+euc_replication::bench_repl_16x60: 6,477,042 instructions a tick over 900 ticks (5,829,337,387 counted); 3 runs: 6,477,042, 6,477,042, 6,477,042, spread 0.000%
+```
+
+`bench_repl_16x60` counted the same total in all five runs made here; `bench_replay_append`'s
+totals moved by at most about 1,000 instructions in 4.3 billion (the writer thread's
+hand-over), far inside 1%. Tests: `counted_counts_only_the_open_window` (harness);
+`the_marker_and_log_names_match_the_harness`, `callgrind_totals_and_summaries_parse`,
+`the_instruction_log_parses`, `a_bench_parses_from_package_test_name`,
+`the_spread_and_the_verdict` (`euc_verify`). `record_counted`'s name keeps it inside
+`xtask check-deps`' bench guard check, which already matches `bench::record`.
+
+Provisional on: nothing; no dependency, no new crate, no layer edge, no setting.
+
+Choices made here, and why:
+- **callgrind over hardware counters**: this container's VM has no PMU (`perf_event_open`
+  for instructions gives `ENOENT`), the harness forbids `unsafe`, and callgrind's count is
+  exact and the same under any load, which is what a figure compared across runs needs.
+- **A window the bench opens, not a time cut**: the warm-up runs through `counted` too but
+  is not counted, so a bench's instruction units are the units its timings judge, and one
+  `counted` call per unit leaves the timed code as it was apart from one relaxed load.
+- **One bench per valgrind process**: callgrind's total is per process, and running each
+  bench alone also keeps other benches' threads out.
+- **The covered list is a named constant** (`instr::COVERED`), not a setting (settings.md §9).
+- **No-valgrind is `n/a` and exit 0**: a report, not a gate.
+
+Still open:
+- An in-process hardware-counter path (`perf_event_open`) for hosts with a PMU, which would
+  be fast enough to run beside the perf gate; it needs `unsafe` outside the harness.
+- Whether the nightly gate logs the report (a protected `verify/gates` edit) or it stays a
+  command a person runs; it is not in `xtask ci` (14 minutes).
+- Other hot-path benches opt in by calling `counted` and `record_counted` and joining
+  `COVERED`.
+
+Person check:
+- `euc_replication` is networking; this change is to its bench test file only (two
+  `counted` wraps, the window opened and closed, two `record_counted` calls).
+- valgrind (GPL-2.0) is run as an external tool, like cmake; nothing links it.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not
+  updated.
+
 ### VER-17 Benches name the ticks over their hard limit
 
 | Milestone | Size | Depends on | Status |
