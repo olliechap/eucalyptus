@@ -625,7 +625,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** `euc_math`'s `BitReader` refills byte by byte. A refill that loads up to a word at a
 time (bounded at the slice end, little-endian by construction, no `unsafe`) helps every decoder
@@ -637,6 +637,51 @@ the same errors, and the transport and replication pins unchanged.
 
 **Done when.** `cargo test -p euc_math -p euc_transport -p euc_replication`; `cargo run -p xtask
 -- ci`; decoders' instructions before and after, reported.
+
+**Built (review).** `BitReader::refill` loads eight bytes as one little-endian word
+(`first_chunk::<8>` and `u64::from_le_bytes`, safe Rust) whenever eight bytes are left from the
+next unread byte, and keeps the whole bytes that fit above the bits it holds (`(64 −
+scratch_bits) / 8`); within eight bytes of the end it reads byte by byte as before. `pull`
+refills only when the scratch word holds fewer bits than the read needs, instead of on every
+read. The bit format, `BitWriter` and every public signature are unchanged.
+
+Provisional on: nothing; the reader's results are the old reader's, checked bit for bit.
+
+Choices made here:
+- **No `unsafe`.** `euc_math` forbids it (`unsafe_code = "forbid"`), and the bounded slice
+  load compiles to one unaligned 8-byte load, so Miri has nothing to check here.
+- **The partial byte is not masked off.** A word load puts the next byte's low bits above
+  `scratch_bits` too; they are the stream's own next bits, so the next refill ORs the same
+  values over them and `pull` never returns them. Masking would cost two instructions per
+  refill for no change in any result. The doc comment on `refill` states the invariant.
+- **The old reader is kept in the tests** (`bits::tests::byte_reader`) as the reference:
+  `every_width_at_every_offset_matches_the_byte_reader` reads every width from 0 to 65 after
+  every prefix of 0 to 127 bits over inputs of 0 to 24 bytes, until both readers fail;
+  `random_read_sequences_match_the_byte_reader` runs seeded sequences of every read (bits,
+  bool, varints, ranged, quantised floats, quaternions, align, byte runs) over 3,000 random
+  inputs and writer output cut short at every length, comparing each result, each error and
+  `bits_remaining` after every call. An off-by-one in the refill fails both.
+- **Decode benches in `euc_math`**, since transport's `bench_bitpack` times only encoding:
+  `tests/bench_bits.rs` has `bench_bitunpack` (1,000,000 ranged 10-bit values) and
+  `bench_bitunpack_mixed` (1,000,000 reads of widths 0 to 64 with a varint every eighth). They
+  have no budget row, so `budgets-sync` has no baseline for them. Measured in a cloud container
+  (release, median of 15 samples over several runs; instructions from callgrind over the decode
+  function alone):
+
+  | Bench | Before | After |
+  |---|---|---|
+  | `bench_bitunpack` | 1.60 to 1.88 ms, 28.25 M instructions | 0.53 to 0.69 ms, 14.17 M instructions |
+  | `bench_bitunpack_mixed` | 17.5 to 18.1 ms, 104.9 M instructions | 12.3 to 12.8 ms, 68.06 M instructions |
+
+- `read_bits` above 32 bits still takes two 32-bit pulls, and `read_bytes` still pulls a byte
+  at a time; both give the same results faster than before, and changing them was not needed
+  for this package.
+
+Still open:
+- Person check: whether the decode benches get a budget row in the math spec's Performance
+  budgets table (and a baseline through `budgets-sync`), or stay unbudgeted reports.
+- Person check: `euc_asset_format`'s own `BitReader` (BC texture blocks, `bc.rs`) is a separate
+  type and was not changed.
 
 ## Module rules for implementers
 

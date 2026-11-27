@@ -1345,8 +1345,13 @@ band. Queue those without an allocation on a reserved pool as well: for example 
 batch of row bands built on the caller's stack, and for `Scope::spawn` a closure stored inline
 in a fixed-size job slot, falling back to a box only when it is larger than the slot.
 
+Two API follow-ups from the same review (N7, N8) go in with it. `JobSystem::reserve` gains a
+`# Panics` section for a capacity overflow such as `reserve(usize::MAX, _)`, or clamps the
+request so it cannot panic. Its two positional `usize` counts (queue depth, scope states), which a
+caller can swap without a compile error, become named fields of a small struct or two methods.
+
 **Tests.** `scope_alloc.rs` adds `Scope::spawn` and `parallel_rows` rounds on a reserved pool and
-reports 0 in every mode; an ECS wave of systems on jobs allocates nothing for its jobs; Miri on
+reports 0 in every mode; a test for whatever `reserve` does at `usize::MAX`; an ECS wave of systems on jobs allocates nothing for its jobs; Miri on
 the new paths; the deterministic and shuffle orders unchanged from main (a golden as KERN-31's).
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
