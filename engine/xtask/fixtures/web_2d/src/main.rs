@@ -3,7 +3,8 @@
 //! game, then green, so a screenshot shows both that the game draws and that the page's key
 //! input arrives. Nothing moves with time, so the frame is the same on every machine. Its colour
 //! cells are a texture in its content package (IO-16), which `xtask web --smoke` writes and serves
-//! beside the page, so the frame also shows the package was fetched, mounted and read.
+//! beside the page, so the frame also shows the package was fetched, mounted and read. It asks
+//! for mouse look at start, so the smoke can see a click lock the pointer.
 
 use std::process::ExitCode;
 
@@ -90,6 +91,13 @@ impl Fixture {
 }
 
 impl Game for Fixture {
+    /// Asks for mouse look at once, before any gesture: the page grants the pointer lock at the
+    /// first click, which the smoke checks (PLAT-26).
+    fn start(&mut self, client: &mut Client) -> Result<(), String> {
+        client.capture_cursor(true);
+        Ok(())
+    }
+
     fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
         client.begin_frame();
         client.input.sample(false);
