@@ -525,7 +525,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24, VER-31 | doing |
+| P4w | S | PLAT-24, VER-31 | review |
 
 **Goal.** In a browser the mixer's output starts silently suspended and resumes on the player's
 first key press, click or touch, as Chrome's autoplay policy requires. The starter's first
@@ -615,6 +615,34 @@ native output starts as before; no context is made before the first gesture, so 
 no autoplay warning at all.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (output device).
+
+**Built (review).** As the Steps say. `euc_audio`: `Backend::Held` with `HeldOutput` and
+`RendererHandoff` (`engine.rs`); `open_device` on wasm32 holds the renderer and opens the stream in
+`user_gesture`, native unchanged (`device.rs`, whose `build_stream` now takes the render closure);
+`DeviceStream::resume` plays a wasm32 context again while it is not `running`; `web-sys`
+(`AudioContext`, `AudioContextState`, already in the lock through cpal) on wasm32 under `device`.
+`euc_client`: `Audio::gesture`, `is_gesture`, `Audio::idle` starting a waiting output and mixing
+while it waits, `Client::push_input` and `run.rs` (a touch's end) reporting gestures. The smoke
+enables DevTools' `WebAudio` domain and fails through `check_audio` (an extension of VER-31's
+smoke). Tests: `a_held_output_waits_for_a_gesture_then_plays`,
+`a_failed_open_keeps_the_output_waiting`, `user_gesture_without_a_held_output_does_nothing`
+(`euc_audio`), `only_activating_input_is_a_gesture` (`euc_client`),
+`the_autoplay_warning_fails_the_smoke`, `a_fixture_needs_a_running_audio_context` (`xtask`).
+Run on Windows: `cargo test -p euc_audio` (with `rt_alloc`: no allocations), `cargo test -p
+euc_client --lib` and `--no-default-features --lib`, `cargo test -p xtask web`, clippy of
+`euc_audio` and `euc_client` (all targets, only the four known `euc_platform` `dead_code` items)
+and `xtask`, both wasm32 clippy lines, `check-plan`, `check-settings`, `check-deps`,
+`check-server`: all pass. `cargo run -p xtask -- web --smoke` with Playwright's Chromium 1248:
+`web smoke ok`, no AudioContext warning (before this the one warning besides SwiftShader's), and
+the fixture's context running after the key press. Not run here: `xtask ci` (Windows cannot run
+it whole). Provisional on: BUILD-30, VER-31, PLAT-24.
+
+Still open:
+- Person check: sound plays after the first click or key press in desktop Chrome on real
+  hardware, and a touch's end starts it on a phone (headless Chromium has neither speakers nor
+  touch).
+- Person check: the smoke's running-context check holds on the Linux gate's headless Chromium,
+  which may have no audio device (Chromium then uses a fake output, which should still run).
 
 ### AUD-20 Opus in a browser
 
