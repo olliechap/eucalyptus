@@ -375,6 +375,9 @@ fn bc6h_every_mode_matches_the_gpu() {
     };
     let cpu = cpu_decode(&texture);
     let up = upload_cooked_texture(&device, "bc6h-modes", &texture, RhiUsage::empty()).unwrap();
-    assert_exact(&sampled_f32(&device, up.texture, across * 4, rows * 4), &cpu);
+    assert_exact(
+        &sampled_f32(&device, up.texture, across * 4, rows * 4),
+        &cpu,
+    );
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
