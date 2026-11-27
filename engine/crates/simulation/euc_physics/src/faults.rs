@@ -495,6 +495,14 @@ pub fn precise_queries(per_class: u32) -> impl FnMut() -> (usize, usize) {
     }
 }
 
+/// PHYS-42: the precise query's time per query by class, on this build: (name, queries,
+/// certified, ns per query) for `n` queries of each of PHYS-34's ten classes, or of the one
+/// named `only`. An integration test calls it, so the lib is built without `cfg(test)` and the
+/// path hooks (`path_mutant`, `as_cut`) are constants, as in a game's build.
+pub fn precise_time(n: u32, only: Option<&str>) -> Vec<(&'static str, u32, u32, f64)> {
+    crate::local_frame::precise_time::run(n, only)
+}
+
 /// PHYS-34's G8 mutants of the precise query's hull buffer on this thread: 0 none, 1 the
 /// buffer not cleared on take, 2 not put back. Returns the previous value.
 pub fn set_precise_buffer_mutant(m: u8) -> u8 {

@@ -1787,7 +1787,7 @@ digest is pinned.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-41 | todo |
+| P4m | S | PHYS-41 | review |
 
 **Goal.** Filed by PHYS-41. A ball part's precise query measures 173 to 205 ns at PHYS-41's head
 against 144 to 147 ns on main before PHYS-34, interleaved on one 4-vCPU cloud host
@@ -1802,6 +1802,40 @@ main's cost without moving either golden.
 
 **Tests.** The ball's time per query against main's before PHYS-34, logged from a production
 build; both goldens unchanged.
+
+**Built (review).** One change, kept after three were measured; every log is in `ci-logs/p4m/`.
+- **The production timing.** `faults::precise_time` (behind `test-faults`, which no shipped build
+  turns on) times PHYS-34's ten classes, the cases moved into `local_frame/precise_time.rs` and
+  shared with the lib test `phys34_time`. `tests/phys42_time.rs` calls it, so the lib is built
+  without `cfg(test)` and the path hooks (`path_mutant`, `as_cut`) are constants, as in a game's
+  build; the only hook left is the hull buffer's `test-faults` read, which a ball never reaches.
+  Main before PHYS-34 (634bdde7) is timed the same way, with the same module and test copied in.
+  Each run is interleaved, 2 × 10⁶ queries pinned to one CPU of a 4-vCPU cloud host, with load
+  average and steal in its header.
+- **The gap on a production build** (`phys42-ball-time-base-abc00ac-b.log`, 10 rounds): main
+  before PHYS-34 185 to 324 ns (median 190), main abc00acb 195 to 279 ns (median 204), so about
+  10 to 14 ns, not PHYS-41's 30 to 60 with the hooks compiled in. Callgrind
+  (cache and branch simulation) counts main's ball query at about 1,470 instructions against
+  pre-PHYS-34's 2,100 (which also allocates), with the same cache misses and fewer mispredicts;
+  the frame is built in `Frame::new` and moved with a `memcpy`.
+- **Tried, not kept: `Frame::new` inlined** (`#[inline(always)]`; `phys42-try-a-inline-frame.log`):
+  medians 210 and 210 ns, no change.
+- **Kept: room for three points inline.** A frame held room for eight part points, 192 bytes
+  cleared and moved on every query though a ball has one point. It now holds three (a ball,
+  capsule or triangle) and a shape with more (a cuboid's eight corners, a hull) takes the per-thread
+  hull buffer, warm after the first query. Ball: 184 to 203 ns (median 188) against pre-PHYS-34's
+  185 to 202 (median 190, `phys42-try-b-vs-pre34.log`, 12 rounds) and main's 193 to 211 (median
+  198, `phys42-try-b-vs-main.log`). Every other class measures the same or faster than main
+  (`phys42-try-b-all-classes.log`, 6 rounds, medians: a 2 m cuboid 548 against 572 ns, a 40 m
+  floor 622 against 648, a 10-point hull 412 against 434).
+  Re-timed at the committed change (ff3ca23e, built from a clean checkout of 180a64fb;
+  `phys42-ball-time-ff3ca23.log`, 10 rounds): ball 183 to 199 ns (median 186) against
+  pre-PHYS-34's 184 to 234 (median 186).
+- **Tried, not kept: a frame sized 3 or 8 by the shape** (the GJK made generic over the inline
+  room, one copy for each; `phys42-try-c-sized-frame.log`, `phys42-try-c-vs-pre34.log`): the ball
+  at median 242 ns against main's 200, slower; the two copies laid the code out worse.
+- **Goldens.** `phys34_golden` and `phys41_production_golden` (10⁵ queries a class, release) pass
+  unchanged (`phys42-goldens-try-b.log`), as do their quick forms and `precise_alloc` in the suite.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (queries).
 
