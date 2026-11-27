@@ -305,10 +305,22 @@ impl JobHandle {
     }
 }
 
+/// What a queued job runs.
+enum Work {
+    /// A closure in a box: [`JobSystem::spawn`] and [`Scope::spawn`].
+    Boxed(Box<dyn FnOnce() + Send>),
+    /// One part of a batch ([`JobSystem::parallel_for`], [`JobSystem::parallel_chunks_mut`]),
+    /// which allocates nothing (KERN-31).
+    Part(scope::Part),
+}
+
 struct Job {
-    run: Box<dyn FnOnce() + Send>,
+    work: Work,
+    name: &'static str,
     priority: TaskPriority,
-    completion: Arc<Completion>,
+    /// The handle's completion, for a job [`JobSystem::spawn`] made. Scoped jobs have none:
+    /// their scope counts them.
+    completion: Option<Arc<Completion>>,
 }
 
 impl Job {
@@ -316,18 +328,25 @@ impl Job {
     /// whatever the job or a profiler hook does: scoped jobs rely on both (see the SAFETY
     /// comment in `Scope::spawn`), and a worker that unwound out of here would end.
     fn run(self, shared: &Shared) {
-        let name = self.completion.name;
+        let name = self.name;
         let priority = self.priority;
         let hooks = shared.profiler.get();
         if let Some(hooks) = &hooks {
             hook(|| hooks.job_begin(name, priority));
         }
-        let status = match catch_unwind(AssertUnwindSafe(self.run)) {
-            Ok(()) => Status::Done,
-            Err(payload) => {
-                shared.panicked.fetch_add(1, Ordering::Relaxed);
-                discard(payload);
-                Status::Panicked
+        let status = match self.work {
+            Work::Boxed(run) => match catch_unwind(AssertUnwindSafe(run)) {
+                Ok(()) => Status::Done,
+                Err(payload) => {
+                    shared.panicked.fetch_add(1, Ordering::Relaxed);
+                    discard(payload);
+                    Status::Panicked
+                }
+            },
+            // A part catches its own panic and hands it to its scope.
+            Work::Part(part) => {
+                part.run(shared);
+                Status::Done
             }
         };
         // Before `finish`, so a waiter that returns has seen the job end. The hooks move into
@@ -336,7 +355,9 @@ impl Job {
             hook(move || hooks.job_end(name));
         }
         shared.completed.fetch_add(1, Ordering::Relaxed);
-        self.completion.finish(status);
+        if let Some(completion) = self.completion {
+            completion.finish(status);
+        }
     }
 }
 
@@ -377,6 +398,8 @@ struct Shared {
     completed: AtomicU64,
     panicked: AtomicU64,
     profiler: Profiler,
+    /// Scope states [`JobSystem::scope`] reuses, at most [`scope::SCOPE_STATES_KEPT`] (KERN-31).
+    scope_states: Mutex<Vec<Arc<scope::ScopeState>>>,
 }
 
 thread_local! {
@@ -453,6 +476,7 @@ impl JobSystem {
                 shuffle,
                 ..Queue::default()
             }),
+            scope_states: Mutex::new(Vec::with_capacity(scope::SCOPE_STATES_KEPT)),
             ..Shared::default()
         });
         let workers = (0..workers)
@@ -485,19 +509,29 @@ impl JobSystem {
     }
 
     fn submit(&self, desc: JobDesc, run: Box<dyn FnOnce() + Send>) -> JobHandle {
-        self.shared.submitted.fetch_add(1, Ordering::Relaxed);
         let completion = Arc::new(Completion {
             name: desc.name,
             status: Mutex::new(Status::Pending),
             cv: Condvar::new(),
         });
-        let job = Job {
-            run,
+        self.enqueue(Job {
+            work: Work::Boxed(run),
+            name: desc.name,
             priority: desc.priority,
-            completion: Arc::clone(&completion),
-        };
+            completion: Some(Arc::clone(&completion)),
+        });
+        JobHandle {
+            completion,
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Runs `job` now or queues it, as the mode says. Queuing allocates only when a lane grows
+    /// past the most it has held.
+    fn enqueue(&self, job: Job) {
+        self.shared.submitted.fetch_add(1, Ordering::Relaxed);
         let (inline, lane) = match self.shared.mode {
-            JobMode::Normal => (self.workers.is_empty(), desc.priority),
+            JobMode::Normal => (self.workers.is_empty(), job.priority),
             JobMode::Deterministic { .. } => (
                 self.workers.is_empty() || self.shared.holds_turn(),
                 TaskPriority::Normal,
@@ -509,10 +543,6 @@ impl JobSystem {
         } else {
             lock(&self.shared.queue).lanes[lane as usize].push_back(job);
             self.shared.work.notify_one();
-        }
-        JobHandle {
-            completion,
-            shared: Arc::clone(&self.shared),
         }
     }
 
@@ -1872,13 +1902,10 @@ mod tests {
         ] {
             let order = Arc::clone(&order);
             queue.lanes[priority as usize].push_back(Job {
-                run: Box::new(move || lock(&order).push(label)),
+                work: Work::Boxed(Box::new(move || lock(&order).push(label))),
+                name: label,
                 priority,
-                completion: Arc::new(Completion {
-                    name: label,
-                    status: Mutex::new(Status::Pending),
-                    cv: Condvar::new(),
-                }),
+                completion: None,
             });
         }
         let shared = Shared::default();

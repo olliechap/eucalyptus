@@ -1844,11 +1844,10 @@ head is under 1.0 ms in every round, or with a person's budget decision.
   them back after, so no borrow is held across the scope's wait, which may run another batch on the
   same thread (review S3, `nested_batches_on_one_pool`, which panicked before). It runs
   `JobSystem::parallel_chunks_mut` over the results, each job sweeping its own part;
-  `batch_raycast` runs it over `out` itself. Neither allocates for its data now. The pool
-  allocates two per job (the job's box and its completion) and one per scope, so a warm
-  2,000-item batch of 32 jobs makes 65 allocations at 0 or 3 workers
-  (`tests/batch_jobs_alloc.rs`, its own binary with a counting allocator). The Goal asks for none
-  beyond `out`: that needs KERN-31, and until then a person accepts the 65 or not.
+  `batch_raycast` runs it over `out` itself. Neither allocates for its data, and since KERN-31
+  the pool allocates nothing for the jobs or the scope either: a warm 2,000-item batch of 32 jobs
+  makes 0 allocations at 0 and 3 workers (`tests/batch_jobs_alloc.rs`, its own binary with a
+  counting allocator, which asserts 0; it allowed 65 before KERN-31).
 - **Time.** `bench_projectile_sweeps` now runs the default path (`sim_job_workers()`). Six
   interleaved rounds against main's jobs path at 76ba3f30, measured with 4 workers on a 4-vCPU
   host before the count became one fewer than the cores

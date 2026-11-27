@@ -80,6 +80,8 @@
 
 **Scene spawning (KERN-30, review).** With `world`, `Client::spawn_scene(path, &SceneOptions)` imports a glTF, GLB, OBJ or FBX scene, uploads its static meshes' parts, its textures with mips and its materials as standard PBR instances (named `{path}/{name}`, so scenes sharing material names load side by side) once per path, removing what it added if the load fails, and spawns every mesh node at its world transform under the options' pose, with material overrides by name. The returned `SceneInstance` moves as one and despawns; skinned meshes are listed in `skipped`.
 
+**Batches without allocation (KERN-31, review).** `parallel_for` and `parallel_chunks_mut` queue their parts as jobs that hold no box and no completion: each part is a function pointer, a pointer to the batch on the caller's stack and an index, run under the same scope count and wait as `Scope::spawn`'s jobs, in the same lanes and order, so the deterministic and shuffle modes order them as before. Scoped jobs of every kind have no completion, so `Scope::spawn` allocates one box per job instead of two allocations. A finished scope's state goes back to a pool of at most 64 kept states (`SCOPE_STATES_KEPT`) once no job holds it; the scope's end waits for the last job to drop its clone, which it does at the next step after lowering the count. A warm batch of a size the pool has run before allocates nothing at 0 and 3 workers and in the ordered modes (`tests/scope_alloc.rs`; `euc_physics`'s `tests/batch_jobs_alloc.rs`). `parallel_rows` still spawns one boxed job a band, since its buffers split one band at a time.
+
 ## Purpose and scope
 
 The kernel is the heartbeat of Eucalyptus. It owns every worker thread, turns all parallel work

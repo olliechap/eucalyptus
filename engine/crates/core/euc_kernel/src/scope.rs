@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use euc_memory::MemTag;
 
-use crate::{discard, lock, JobDesc, JobSystem, TaskPriority, WaitSpan};
+use crate::{discard, lock, Job, JobDesc, JobSystem, Shared, TaskPriority, WaitSpan, Work};
 
 /// The job `parallel_for` and `parallel_chunks_mut` spawn.
 const PARALLEL_DESC: JobDesc = JobDesc {
@@ -32,12 +32,114 @@ const PARALLEL_DESC: JobDesc = JobDesc {
     tag: MemTag::Kernel,
 };
 
+/// How many finished scopes' states a pool keeps for reuse (KERN-31). Each nested scope that
+/// runs at once takes one, so this is the depth a warm pool serves without allocating.
+pub(crate) const SCOPE_STATES_KEPT: usize = 64;
+
 /// The jobs a scope waits on, and the first panic among them.
 #[derive(Default)]
-struct ScopeState {
+pub(crate) struct ScopeState {
     pending: Mutex<usize>,
     done: Condvar,
     panic: Mutex<Option<Box<dyn Any + Send>>>,
+}
+
+impl ScopeState {
+    /// Keeps a job's panic, the first one only, where the scope resumes it.
+    fn keep_panic(&self, shared: &Shared, payload: Box<dyn Any + Send>) {
+        shared.panicked.fetch_add(1, Ordering::Relaxed);
+        let mut first = lock(&self.panic);
+        if first.is_none() {
+            *first = Some(payload);
+        } else {
+            // Outside the lock, and where the payload's own drop cannot unwind past the count
+            // that is lowered next.
+            drop(first);
+            discard(payload);
+        }
+    }
+
+    /// Counts one job of the scope as finished, and wakes the scope when it was the last.
+    fn lower(&self) {
+        let mut pending = lock(&self.pending);
+        *pending -= 1;
+        if *pending == 0 {
+            self.done.notify_all();
+        }
+    }
+}
+
+impl Shared {
+    /// A scope state with nothing pending and no panic: a kept one, or a new one.
+    fn take_scope_state(&self) -> Arc<ScopeState> {
+        lock(&self.scope_states).pop().unwrap_or_default()
+    }
+
+    /// Keeps `state` for the next scope, at most [`SCOPE_STATES_KEPT`]; past that it drops it.
+    /// Called once the scope's count is zero. It cannot unwind: `lock` recovers a poisoned
+    /// mutex, a panic left in the state is dropped through `discard`, and the push stays within
+    /// the capacity the pool made.
+    fn keep_scope_state(&self, state: Arc<ScopeState>) {
+        // A job that lowered the count last may still hold its clone: it drops it at the very
+        // next step (`Part::run`, `Scope::spawn`'s job), so this waits only for that step,
+        // never for the job's code. Kept states are then held by the pool alone, so a warm
+        // scope never allocates one (KERN-31).
+        while Arc::strong_count(&state) != 1 {
+            std::thread::yield_now();
+        }
+        if let Some(payload) = lock(&state.panic).take() {
+            discard(payload);
+        }
+        debug_assert_eq!(*lock(&state.pending), 0);
+        let mut kept = lock(&self.scope_states);
+        if kept.len() < SCOPE_STATES_KEPT && kept.len() < kept.capacity() {
+            kept.push(state);
+        }
+    }
+}
+
+/// One part of a batch, queued as a job without a box (KERN-31): `call(batch, index)` runs
+/// part `index` of the batch that `batch` points at, and the part then lowers its scope's count.
+pub(crate) struct Part {
+    call: unsafe fn(*const (), usize),
+    batch: *const (),
+    index: usize,
+    state: Arc<ScopeState>,
+}
+
+#[allow(unsafe_code)]
+// SAFETY: `batch` points at a batch that is `Sync` (`spawn_parts` asks for it), so calling
+// `call` on it from another thread is what sharing a `&` of it would allow; the pointer is
+// only read through `call`, whose contract `spawn_parts` states.
+unsafe impl Send for Part {}
+
+impl Part {
+    /// Runs the part, keeps its panic for the scope, and lowers the scope's count. It never
+    /// unwinds.
+    pub(crate) fn run(self, shared: &Shared) {
+        let Self {
+            call,
+            batch,
+            index,
+            state,
+        } = self;
+        #[allow(unsafe_code)]
+        // SAFETY: `spawn_parts`'s caller promised that `call(batch, index)` is sound once for
+        // each index it queued, and this part is that index's only job. The scope that queued
+        // it is still waiting, since this part's count is not yet lowered, so the batch lives.
+        let ran = catch_unwind(AssertUnwindSafe(|| unsafe { call(batch, index) }));
+        if let Err(payload) = ran {
+            state.keep_panic(shared, payload);
+        }
+        // `call` has returned, and no reference into the batch outlives it: only the raw
+        // pointer, which is not used again, and owned values. The scope may return, and free
+        // the batch, as soon as the count reaches zero.
+        state.lower();
+        // At once: the scope's end waits for this clone to go (`keep_scope_state`).
+        drop(state);
+        #[cfg(test)]
+        tests::after_count_lowered(PARALLEL_DESC.name);
+    }
 }
 
 /// Spawns jobs that may borrow anything that outlives the scope. Made by [`JobSystem::scope`].
@@ -65,25 +167,13 @@ impl<'scope> Scope<'scope, '_> {
         let job = move || {
             let f = f.into_inner();
             if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
-                shared.panicked.fetch_add(1, Ordering::Relaxed);
-                let mut first = lock(&state.panic);
-                if first.is_none() {
-                    *first = Some(payload);
-                } else {
-                    // Outside the lock, and where the payload's own drop cannot unwind past the
-                    // count below.
-                    drop(first);
-                    discard(payload);
-                }
+                state.keep_panic(&shared, payload);
             }
             // `f` has run and been dropped, with everything it borrowed. Only owned values are
             // used from here on, so the scope may return as soon as the count reaches zero.
-            let mut pending = lock(&state.pending);
-            *pending -= 1;
-            if *pending == 0 {
-                state.done.notify_all();
-            }
-            drop(pending);
+            state.lower();
+            // At once: the scope's end waits for this clone to go (`keep_scope_state`).
+            drop(state);
             // A test can hold the job here, in the tail the scope no longer waits for.
             #[cfg(test)]
             tests::after_count_lowered(name);
@@ -116,8 +206,113 @@ impl<'scope> Scope<'scope, '_> {
         // not dropped; a queued job is always run (a dropping pool drains its queue first); and
         // `Job::run` runs the job even when `job_begin` panics.
         let job: Box<dyn FnOnce() + Send + 'static> = unsafe { std::mem::transmute(job) };
-        self.jobs.submit(desc, job);
+        // No completion: the scope counts its jobs, so it needs no handle (KERN-31).
+        self.jobs.enqueue(Job {
+            work: Work::Boxed(job),
+            name: desc.name,
+            priority: desc.priority,
+            completion: None,
+        });
     }
+
+    /// Queues parts `0..count` of `batch` as jobs that allocate nothing: part `i` runs
+    /// `call(batch, i)` (KERN-31). They go in the queue in index order, as `count` jobs from
+    /// [`Scope::spawn`] would, so every mode orders them as it orders those.
+    ///
+    /// # Safety
+    ///
+    /// `call` must be sound to run as `call(ptr::from_ref(batch).cast(), i)` once for each `i`
+    /// in `0..count`, on any thread and alongside the others, while `batch` is alive; it must
+    /// not keep a reference into `batch` once it returns.
+    #[allow(unsafe_code)]
+    unsafe fn spawn_parts<B: Sync>(
+        &'scope self,
+        batch: &'scope B,
+        count: usize,
+        call: unsafe fn(*const (), usize),
+    ) {
+        // Raised for every part before any runs: with no workers each runs as it is queued.
+        *lock(&self.state.pending) += count;
+        let batch = std::ptr::from_ref(batch).cast::<()>();
+        for index in 0..count {
+            self.jobs.enqueue(Job {
+                work: Work::Part(Part {
+                    call,
+                    batch,
+                    index,
+                    state: Arc::clone(&self.state),
+                }),
+                name: PARALLEL_DESC.name,
+                priority: PARALLEL_DESC.priority,
+                completion: None,
+            });
+        }
+    }
+}
+
+/// [`JobSystem::parallel_for`]'s batch: `f` over `start..end`, `chunk` indices a part.
+struct ForBatch<'f, F> {
+    start: usize,
+    end: usize,
+    chunk: usize,
+    f: &'f F,
+}
+
+/// Runs part `index` of a [`ForBatch<F>`].
+///
+/// # Safety
+///
+/// `batch` points at a live `ForBatch<F>`.
+#[allow(unsafe_code)]
+unsafe fn run_for_part<F: Fn(usize) + Sync>(batch: *const (), index: usize) {
+    // SAFETY: the caller's promise; the reference ends when this returns.
+    let batch = unsafe { &*batch.cast::<ForBatch<'_, F>>() };
+    let start = batch.start + index * batch.chunk;
+    let end = start.saturating_add(batch.chunk).min(batch.end);
+    (start..end).for_each(batch.f);
+}
+
+/// The part runner for `batch`'s type (its closure's type has no name to write).
+fn for_part<F: Fn(usize) + Sync>(_batch: &ForBatch<'_, F>) -> unsafe fn(*const (), usize) {
+    run_for_part::<F>
+}
+
+/// [`JobSystem::parallel_chunks_mut`]'s batch: a slice in `chunk`-long parts, each given to `f`.
+struct ChunksBatch<'f, T, F> {
+    base: *mut T,
+    len: usize,
+    chunk: usize,
+    f: &'f F,
+}
+
+#[allow(unsafe_code)]
+// SAFETY: parts share `f`, which is `Sync`, and each part takes its own disjoint `&mut [T]`
+// from `base`, which `T: Send` lets another thread have.
+unsafe impl<T: Send, F: Sync> Sync for ChunksBatch<'_, T, F> {}
+
+/// Runs part `index` of a [`ChunksBatch<T, F>`].
+///
+/// # Safety
+///
+/// `batch` points at a live `ChunksBatch<T, F>` whose `base..base + len` is a slice borrowed
+/// mutably for the batch, and no other call takes the same `index`.
+#[allow(unsafe_code)]
+unsafe fn run_chunk_part<T: Send, F: Fn(usize, &mut [T]) + Sync>(batch: *const (), index: usize) {
+    // SAFETY: the caller's promise; the reference ends when this returns.
+    let batch = unsafe { &*batch.cast::<ChunksBatch<'_, T, F>>() };
+    let start = index * batch.chunk;
+    let end = start.saturating_add(batch.chunk).min(batch.len);
+    // SAFETY: `start..end` is inside the slice, and only this index's call makes this part, so
+    // no two `&mut` overlap; the slice is borrowed for the whole batch.
+    let part = unsafe { std::slice::from_raw_parts_mut(batch.base.add(start), end - start) };
+    (batch.f)(start, part);
+}
+
+/// The part runner for `batch`'s types (its closure's type has no name to write).
+fn chunk_part<T: Send, F: Fn(usize, &mut [T]) + Sync>(
+    _batch: &ChunksBatch<'_, T, F>,
+) -> unsafe fn(*const (), usize) {
+    run_chunk_part::<T, F>
 }
 
 impl JobSystem {
@@ -128,17 +323,18 @@ impl JobSystem {
     where
         F: for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> R,
     {
+        // From here on no path leaves this frame, by return or by unwinding, with a job
+        // pending. Declared first, the guard drops last, after `scope`'s clone of the state,
+        // and then keeps the state for the next scope (KERN-31).
+        let wait = WaitForJobs {
+            jobs: self,
+            state: Some(self.shared.take_scope_state()),
+        };
         let scope = Scope {
             jobs: self,
-            state: Arc::default(),
+            state: Arc::clone(wait.state()),
             scope: PhantomData,
             env: PhantomData,
-        };
-        // From here on no path leaves this frame, by return or by unwinding, with a job
-        // pending.
-        let _wait = WaitForJobs {
-            jobs: self,
-            state: Arc::clone(&scope.state),
         };
         let result = catch_unwind(AssertUnwindSafe(|| f(&scope)));
         self.wait_scope(&scope.state);
@@ -191,13 +387,20 @@ impl JobSystem {
             range.for_each(f);
             return;
         }
-        let f = &f;
+        let batch = ForBatch {
+            start: range.start,
+            end: range.end,
+            chunk,
+            f: &f,
+        };
         self.scope(|scope| {
-            let mut start = range.start;
-            while start < range.end {
-                let end = start.saturating_add(chunk).min(range.end);
-                scope.spawn(PARALLEL_DESC, move || (start..end).for_each(f));
-                start = end;
+            #[allow(unsafe_code)]
+            // SAFETY: `for_part` gives `run_for_part::<F>`, which reads a `ForBatch<F>`, which `batch` is, and keeps no
+            // reference once it returns; the parts cover `range` in `chunk`-long pieces, and
+            // `scope` outlives them, as `batch` outlives `scope`. `ForBatch` is `Sync` as
+            // `F: Sync`.
+            unsafe {
+                scope.spawn_parts(&batch, range.len().div_ceil(chunk), for_part(&batch));
             }
         });
     }
@@ -220,10 +423,21 @@ impl JobSystem {
             }
             return;
         }
-        let f = &f;
+        let count = slice.len().div_ceil(chunk);
+        let batch = ChunksBatch {
+            base: slice.as_mut_ptr(),
+            len: slice.len(),
+            chunk,
+            f: &f,
+        };
         self.scope(|scope| {
-            for (index, part) in slice.chunks_mut(chunk).enumerate() {
-                scope.spawn(PARALLEL_DESC, move || f(index * chunk, part));
+            #[allow(unsafe_code)]
+            // SAFETY: `chunk_part` gives `run_chunk_part::<T, F>`, which reads a `ChunksBatch<T, F>`, which `batch` is,
+            // and keeps no reference once it returns. `base..base + len` is `slice`, borrowed
+            // mutably by this call until the scope returns, and each of the `count` indices
+            // makes its own part of it, once.
+            unsafe {
+                scope.spawn_parts(&batch, count, chunk_part(&batch));
             }
         });
     }
@@ -350,12 +564,24 @@ impl<T> Drop for MaybeDangling<T> {
 /// returned it finds nothing pending and does nothing.
 struct WaitForJobs<'a> {
     jobs: &'a JobSystem,
-    state: Arc<ScopeState>,
+    /// `Some` until the drop hands it back to the pool.
+    state: Option<Arc<ScopeState>>,
+}
+
+impl WaitForJobs<'_> {
+    fn state(&self) -> &Arc<ScopeState> {
+        // `Some` from construction until `drop`.
+        self.state.as_ref().unwrap_or_else(|| unreachable!())
+    }
 }
 
 impl Drop for WaitForJobs<'_> {
     fn drop(&mut self) {
-        self.jobs.finish_scope(&self.state);
+        if let Some(state) = self.state.take() {
+            self.jobs.finish_scope(&state);
+            // Nothing is pending now; the state goes back to the pool.
+            self.jobs.shared.keep_scope_state(state);
+        }
     }
 }
 
@@ -613,6 +839,14 @@ mod tests {
         assert_eq!(hooks.wait_begins.load(Ordering::SeqCst), 1);
         assert_eq!(hooks.wait_ends.load(Ordering::SeqCst), 1);
         assert_eq!(hooks.job_begins.load(Ordering::SeqCst), 2);
+        // The worker calls `job_end` after its job has lowered the scope's count, so the scope
+        // can return first: wait for it (at most about 5 s) rather than race it.
+        for _ in 0..5_000 {
+            if hooks.job_ends.load(Ordering::SeqCst) == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(hooks.job_ends.load(Ordering::SeqCst), 2);
         // A hook's panic is not a job's.
         assert_eq!(jobs.stats().panicked, 0);
@@ -652,8 +886,9 @@ mod tests {
                 started_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
                 wrote.store(true, Ordering::SeqCst);
-                *lock(&state.pending) -= 1;
-                state.done.notify_all();
+                state.lower();
+                // As a scoped job does: the guard keeps the state only once this clone goes.
+                drop(state);
             }
         });
         started_rx.recv().unwrap();
@@ -666,7 +901,7 @@ mod tests {
         let result = catch_unwind(AssertUnwindSafe(|| {
             let _wait = WaitForJobs {
                 jobs: &jobs,
-                state: Arc::clone(&state),
+                state: Some(state),
             };
             panic!("the wait unwound");
         }));
@@ -982,6 +1217,137 @@ mod tests {
                 jobs.parallel_chunks_mut(&mut data, 5, |offset, _| assert_ne!(offset, 25));
             }));
             assert!(result.is_err(), "{:?}", jobs.mode());
+        }
+    }
+
+    /// KERN-31: a panicking part still lowers its count, the scope waits for every other part
+    /// before it returns (and before the batch's closure is dropped), and the panic reaches the
+    /// caller; the kept state is clean for the next scope.
+    #[test]
+    fn a_panicking_part_is_counted_waited_for_and_resumed() {
+        for jobs in every_mode() {
+            let finished = AtomicUsize::new(0);
+            let alive = AtomicBool::new(true);
+            struct DropFlag<'a>(&'a AtomicBool);
+            impl Drop for DropFlag<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::SeqCst);
+                }
+            }
+            let flag = DropFlag(&alive);
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let (flag, finished) = (&flag, &finished);
+                jobs.parallel_for(0..64, 1, move |i| {
+                    assert!(
+                        flag.0.load(Ordering::SeqCst),
+                        "the closure outlived its drop"
+                    );
+                    if i == 3 {
+                        panic!("part three");
+                    }
+                    std::thread::sleep(Duration::from_micros(50));
+                    finished.fetch_add(1, Ordering::SeqCst);
+                });
+            }));
+            // Every other part finished before the scope returned the panic.
+            assert_eq!(finished.load(Ordering::SeqCst), 63, "{:?}", jobs.mode());
+            let payload = result.expect_err("the panic reaches the caller");
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"part three"));
+            drop(flag);
+            // The state the panicking scope used is reused clean: nothing pending, no panic.
+            let after = AtomicUsize::new(0);
+            jobs.parallel_for(0..64, 1, |_| {
+                after.fetch_add(1, Ordering::SeqCst);
+            });
+            assert_eq!(after.load(Ordering::SeqCst), 64, "{:?}", jobs.mode());
+            let kept = lock(&jobs.shared.scope_states);
+            assert!(kept.iter().all(|state| *lock(&state.pending) == 0
+                && lock(&state.panic).is_none()
+                && Arc::strong_count(state) == 1));
+        }
+    }
+
+    /// KERN-31: many scopes reuse kept states; the pool never keeps more than
+    /// `SCOPE_STATES_KEPT`, and every kept state is idle (nothing pending, no other holder).
+    #[test]
+    fn scope_states_are_reused_and_the_pool_stays_bounded() {
+        for jobs in every_mode() {
+            for round in 0..if cfg!(miri) { 20 } else { 2_000usize } {
+                let mut data = [0u8; 40];
+                jobs.parallel_chunks_mut(&mut data, 4, |offset, part| {
+                    part.fill((offset + round) as u8);
+                });
+                assert!(data
+                    .iter()
+                    .enumerate()
+                    .all(|(i, v)| *v == ((i / 4 * 4 + round) as u8)));
+            }
+            // Nested deeper than the pool keeps: the extra states are dropped, not kept.
+            fn nest(jobs: &JobSystem, depth: usize) {
+                if depth > 0 {
+                    jobs.scope(|scope| scope.spawn(desc(), || nest(jobs, depth - 1)));
+                }
+            }
+            nest(&jobs, SCOPE_STATES_KEPT + 8);
+            let kept = lock(&jobs.shared.scope_states);
+            assert!(kept.len() <= SCOPE_STATES_KEPT, "{} kept", kept.len());
+            assert!(!kept.is_empty());
+            for state in kept.iter() {
+                assert_eq!(*lock(&state.pending), 0);
+                assert!(lock(&state.panic).is_none());
+                assert_eq!(Arc::strong_count(state), 1);
+            }
+        }
+    }
+
+    /// KERN-31: a batch inside a batch's part, on the same pool, finishes in every mode.
+    #[test]
+    fn nested_batches_on_one_pool_finish() {
+        for jobs in every_mode() {
+            let total = AtomicUsize::new(0);
+            jobs.parallel_for(0..8, 1, |outer| {
+                let mut data = vec![0usize; 33];
+                jobs.parallel_chunks_mut(&mut data, 5, |offset, part| {
+                    for (i, v) in part.iter_mut().enumerate() {
+                        *v = outer * 100 + offset + i;
+                    }
+                });
+                assert!(data.iter().enumerate().all(|(i, v)| *v == outer * 100 + i));
+                jobs.parallel_for(0..16, 3, |_| {
+                    total.fetch_add(1, Ordering::Relaxed);
+                });
+            });
+            assert_eq!(total.load(Ordering::Relaxed), 8 * 16, "{:?}", jobs.mode());
+        }
+    }
+
+    /// KERN-31: under a fixed shuffle seed a batch's parts run in the order the same parts
+    /// spawned one by one with `Scope::spawn` (main's way before KERN-31) run in, so the
+    /// shuffle mode reorders exactly as it did.
+    #[test]
+    fn batch_parts_run_in_the_order_spawned_jobs_ran() {
+        for seed in [1, 7, 42, 9_001] {
+            let by_parts = Mutex::new(Vec::new());
+            JobSystem::with_mode(0, JobMode::Shuffle { seed }).parallel_for(0..40, 4, |i| {
+                if i % 4 == 0 {
+                    lock(&by_parts).push(i / 4);
+                }
+            });
+            let by_spawn = Mutex::new(Vec::new());
+            let jobs = JobSystem::with_mode(0, JobMode::Shuffle { seed });
+            let by_spawn_ref = &by_spawn;
+            jobs.scope(|scope| {
+                for part in 0..10 {
+                    scope.spawn(PARALLEL_DESC, move || lock(by_spawn_ref).push(part));
+                }
+            });
+            let by_parts = by_parts.into_inner().unwrap();
+            assert_eq!(by_parts, by_spawn.into_inner().unwrap(), "seed {seed}");
+            assert_ne!(
+                by_parts,
+                (0..10).collect::<Vec<_>>(),
+                "seed {seed} shuffled nothing"
+            );
         }
     }
 }

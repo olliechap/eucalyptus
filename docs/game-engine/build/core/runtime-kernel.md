@@ -1258,7 +1258,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | | todo |
+| P4m | S | | review |
 
 **Goal.** Filed by the PHYS-43 review (`reviews/p4m-b9-pr731-review.md`, S4).
 `JobSystem::scope` and `parallel_chunks_mut` allocate two per job (the job's `Box` and its
@@ -1271,6 +1271,20 @@ seen allocates nothing, without changing the deterministic and shuffle modes' or
 **Tests.** `euc_physics` `tests/batch_jobs_alloc.rs` reports 0 allocations for a warm batch at 0
 and 3 workers; a scope test with a counting allocator in `euc_kernel`; Miri on the slab (it is in
 `MIRI_PATHS`); the determinism double run unchanged.
+
+**Built (review).** Batch parts are a new kind of queued job (`Work::Part`: a function pointer,
+the batch's address and an index) with no box and no `Arc<Completion>`; `Job.completion` is
+`None` for every scoped job. `parallel_for` and `parallel_chunks_mut` use them; `parallel_rows`
+keeps a boxed job a band. Scope states come from a pool of at most `SCOPE_STATES_KEPT` (64) and
+go back once the count is zero and no job holds a clone (the job drops it straight after
+lowering the count, and the scope's end waits for that step). Allocations, warm, 16 rounds of
+three batches: 0 at 0 and 3 workers, deterministic on 3 workers and on one thread, and shuffle
+(`tests/scope_alloc.rs`); `batch_jobs_alloc.rs` now asserts 0 for the physics sweep and ray
+batches at 0 and 3 workers (it allowed 65). Tests in `scope.rs`: a panicking part is counted,
+waited for and resumed; states are reused across 2,000 scopes, the pool stays bounded past 72
+nested scopes, and every kept state is idle; nested batches on one pool; a batch's parts run in
+the order the same parts spawned one by one run in, under four shuffle seeds. Miri over seeds
+0 to 7 on the scope tests (`ci-logs/p4m/kern31-miri-seeds.log`).
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
 

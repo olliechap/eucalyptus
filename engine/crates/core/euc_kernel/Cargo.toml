@@ -38,6 +38,10 @@ euc_platform = { workspace = true }
 name = "server_alloc"
 harness = false
 
+[[test]]
+name = "scope_alloc"
+harness = false
+
 [lints.rust]
 # Denied, not forbidden: `scope` erases a job's lifetime in one audited block (README §7.3 lists
 # the kernel among the crates that may use `unsafe`).
