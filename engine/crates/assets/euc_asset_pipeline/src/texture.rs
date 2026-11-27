@@ -1,4 +1,4 @@
-//! Texture cooking: mip chains, BC7 (mode 6) for colour and linear data, BC5 for normal
+//! Texture cooking: mip chains, BC7 (every mode, `crate::bc7`) for colour and linear data, BC5 for normal
 //! maps, BC6H (unsigned: mode 11 and the two-region modes) for HDR sources and an uncompressed fallback. The cooked
 //! `MTEX` format and the block decoders live in `euc_asset_format` (APIPE-21), which the
 //! encoders share their palettes with; they are re-exported here.
@@ -13,12 +13,15 @@ pub use euc_asset_format::{
     bc4_decode_block, bc6h_decode_block, bc7_decode_block, CookedTexture, TextureFormat,
 };
 
+use crate::bc7::{bc7_encode_block_with, Bc7Quality};
 use crate::ir::{Pixels, TextureIr, TextureUsage};
 use crate::raster::{srgb_decode, srgb_encode};
 use crate::AssetError;
 
 /// The texture processor's version. Bump it on any change to cooked texture bytes.
-pub const TEXTURE_PROCESSOR_VERSION: u32 = 4;
+///
+/// 5: BC7 in every mode, chosen per block (APIPE-14).
+pub const TEXTURE_PROCESSOR_VERSION: u32 = 5;
 
 /// Whether a cook target wants block compression.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -30,15 +33,39 @@ pub enum Compression {
     Block,
 }
 
-/// Builds mips and encodes every level for `usage` and `compression`. HDR sources cook to
-/// RGBA16F uncompressed and BC6H in block cooks. BC6H has no alpha and no negative values, so
-/// an HDR source that uses either, or a float normal map, stays RGBA16F in a block cook too.
-/// A data image keeps its authored bytes: one level of linear RGBA8 whatever the target asks.
+/// Encoder choices a cook makes beyond the target's compression (APIPE-14).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TextureCookOptions {
+    /// `cook.bc7_quality`: how hard the BC7 encoder searches.
+    pub bc7: Bc7Quality,
+}
+
+/// [`cook_texture_with`] with the default options.
 pub fn cook_texture(
     texture: &TextureIr,
     usage: TextureUsage,
     compression: Compression,
     mips: bool,
+) -> Result<CookedTexture, AssetError> {
+    cook_texture_with(
+        texture,
+        usage,
+        compression,
+        mips,
+        &TextureCookOptions::default(),
+    )
+}
+
+/// Builds mips and encodes every level for `usage` and `compression`. HDR sources cook to
+/// RGBA16F uncompressed and BC6H in block cooks. BC6H has no alpha and no negative values, so
+/// an HDR source that uses either, or a float normal map, stays RGBA16F in a block cook too.
+/// A data image keeps its authored bytes: one level of linear RGBA8 whatever the target asks.
+pub fn cook_texture_with(
+    texture: &TextureIr,
+    usage: TextureUsage,
+    compression: Compression,
+    mips: bool,
+    options: &TextureCookOptions,
 ) -> Result<CookedTexture, AssetError> {
     texture.validate()?;
     if matches!(usage, TextureUsage::Data | TextureUsage::Pixel) {
@@ -120,6 +147,7 @@ pub fn cook_texture(
             h,
             format,
             usage == TextureUsage::Color,
+            options,
         ));
         if !mips || (w == 1 && h == 1) {
             break;
@@ -160,7 +188,14 @@ fn downsample(src: &[[f32; 4]], w: u32, h: u32, nw: u32, nh: u32, normal: bool) 
     out
 }
 
-fn encode_level(level: &[[f32; 4]], w: u32, h: u32, format: TextureFormat, srgb: bool) -> Vec<u8> {
+fn encode_level(
+    level: &[[f32; 4]],
+    w: u32,
+    h: u32,
+    format: TextureFormat,
+    srgb: bool,
+    options: &TextureCookOptions,
+) -> Vec<u8> {
     let to8 = |p: &[f32; 4]| -> [u8; 4] {
         let enc = |v: f32| {
             if srgb {
@@ -213,7 +248,7 @@ fn encode_level(level: &[[f32; 4]], w: u32, h: u32, format: TextureFormat, srgb:
                         out.extend(bc4_encode_block(&texels.map(|t| t[0])));
                         out.extend(bc4_encode_block(&texels.map(|t| t[1])));
                     } else {
-                        out.extend(bc7_encode_block(&texels));
+                        out.extend(bc7_encode_block_with(&texels, options.bc7));
                     }
                 }
             }
@@ -282,7 +317,9 @@ fn bc7_fit(texels: &[[u8; 4]; 16], e0: [f32; 4], e1: [f32; 4]) -> Bc7Fit {
     best
 }
 
-/// Encodes one 4x4 block (row-major RGBA8) as BC7 mode 6.
+/// Encodes one 4x4 block (row-major RGBA8) as BC7 mode 6: [`Bc7Quality::Fast`], the encoder
+/// before APIPE-14, byte for byte. The lightmap bake and the impostor step call it under their
+/// own step versions; the texture cook calls [`bc7_encode_block_with`].
 pub fn bc7_encode_block(texels: &[[u8; 4]; 16]) -> [u8; 16] {
     let px: Vec<[f32; 4]> = texels.iter().map(|t| t.map(f32::from)).collect();
     let mut mean = [0.0f32; 4];

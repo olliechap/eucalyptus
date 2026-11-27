@@ -63,6 +63,8 @@ pub struct Bc7Mode {
     pub index2_bits: u8,
 }
 
+/// One argument a field, in the order of the format's mode table.
+#[allow(clippy::too_many_arguments)]
 const fn bc7_mode(
     subsets: u8,
     partition_bits: u8,
@@ -969,7 +971,7 @@ mod tests {
 
     #[test]
     fn bc7_blocks_round_trip() {
-        let mut next = rng(0x5eed_bc7);
+        let mut next = rng(0x05ee_dbc7);
         for mode in 0..8u8 {
             for _ in 0..500 {
                 let b = random_bc7(&mut next, mode);
