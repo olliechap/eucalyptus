@@ -47,7 +47,7 @@ use crate::pose::{Placement, SkinningPalette};
 use crate::tick_pose::{drawn_parts, record_poses, register_previous_pose};
 use crate::{
     AnimConfig, AnimError, AnimExternalStep, AnimGraphInstance, AnimLod, AnimLodClock, AnimLodPin,
-    AnimLodState, AnimLodViewer, PhaseOnly, Pose,
+    AnimLodState, AnimLodViewer, MotionWarp, PhaseOnly, Pose,
 };
 
 /// System names, for ordering other systems around them.
@@ -109,6 +109,9 @@ pub struct AnimStats {
     /// Socket followers `anim.sockets` could not place this tick (they keep their last
     /// transform; [`crate::SocketFollower`]).
     pub socket_errors: u32,
+    /// Riders `anim.mounts` could not seat or lean this tick (they keep their last transform;
+    /// [`crate::RiderSeat`]).
+    pub mount_errors: u32,
 }
 
 impl Resource for AnimStats {}
@@ -141,6 +144,19 @@ impl AnimationPlugin {
                 writes: &[ANIM_ACCESS],
             },
             evaluate_system,
+        );
+        world.add_system_between(
+            EVALUATE,
+            crate::socket::SOCKETS,
+            SystemDesc {
+                name: crate::mount::MOUNTS,
+                reads: &[PHYSICS_ACCESS],
+                writes: &[ANIM_ACCESS, TRANSFORM_ACCESS],
+            },
+            {
+                let mut mounts = crate::mount::Mounts::default();
+                move |world: &mut World| mounts.run(world)
+            },
         );
         world.add_system_after(
             EVALUATE,
@@ -176,6 +192,9 @@ struct Job {
     foot: Option<FootIk>,
     /// [`AnimExternalStep`]: pose only, from the logic state the prediction step left.
     external: bool,
+    /// A [`MotionWarp`] with its target in the entity's model frame, and the montage's clip
+    /// time before the tick (ANIM-09).
+    warp: Option<(MotionWarp, Vec3, Option<f32>, Option<f32>)>,
 }
 
 struct Evaluated {
@@ -329,6 +348,18 @@ fn evaluate_system(world: &mut World) {
                 None
             },
             lod: lod_state,
+            warp: if external {
+                None
+            } else {
+                world.get::<MotionWarp>(entity).map(|w| {
+                    let yaw = world
+                        .get::<WorldTransform>(entity)
+                        .map_or(0.0, |t| crate::warp::det_yaw(t.rotation));
+                    let (target, target_yaw) = w.in_frame(placement_of(world, entity), yaw);
+                    let before = instance.montage_time(&w.montage);
+                    (w.clone(), target, target_yaw, before)
+                })
+            },
             external,
             instance,
             pose: world.get::<Pose>(entity).cloned().unwrap_or_default(),
@@ -354,9 +385,14 @@ fn evaluate_system(world: &mut World) {
                 let error = if job.external {
                     job.instance.pose_drawn(job.dt, &mut job.pose).err()
                 } else {
-                    job.instance
+                    let error = job
+                        .instance
                         .evaluate(job.dt, &mut job.pose, &mut notifies)
-                        .err()
+                        .err();
+                    if let (None, Some((warp, target, yaw, before))) = (&error, &job.warp) {
+                        job.instance.warp_root_motion(warp, *before, *target, *yaw);
+                    }
+                    error
                 };
                 let skeleton = &job.instance.graph().skeleton;
                 let probes = match (&job.foot, &error) {

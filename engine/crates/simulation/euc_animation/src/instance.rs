@@ -616,6 +616,70 @@ impl AnimGraphInstance {
         })
     }
 
+    /// The clip time of the named montage, if it is playing (ANIM-09).
+    pub fn montage_time(&self, montage: &str) -> Option<f32> {
+        let i = self.graph.montage_index(montage)?;
+        let slot = self.graph.montages[i as usize].slot as usize;
+        self.montages[slot]
+            .filter(|m| m.montage == i)
+            .map(|m| m.time_s)
+    }
+
+    /// Bends this tick's root motion by a [`crate::MotionWarp`] (ANIM-09), given the montage's
+    /// clip time before the tick (`before_s`, from [`Self::montage_time`]) and the target in the
+    /// entity's current model frame ([`crate::MotionWarp::in_frame`]). Returns the share of the
+    /// window's remaining time the tick covered when it warped; `None` (and the root motion
+    /// unchanged) when the montage is not playing or the tick is outside the window.
+    pub fn warp_root_motion(
+        &mut self,
+        warp: &crate::MotionWarp,
+        before_s: Option<f32>,
+        target: euc_math::Vec3,
+        target_yaw: Option<f32>,
+    ) -> Option<f32> {
+        let [w0, w1] = warp.window_s;
+        if !(w0.is_finite() && w1.is_finite() && w1 > w0) || !self.root_motion_enabled {
+            return None;
+        }
+        let i = self.graph.montage_index(&warp.montage)?;
+        let decl = &self.graph.montages[i as usize];
+        if !decl.root_motion {
+            return None;
+        }
+        let clip = &self.graph.clips[decl.clip as usize];
+        // The tick's span of clip time. A montage that ended this tick is at its clip's end,
+        // and lands now if its window had begun.
+        let (after, ended) = match self.montage_time(&warp.montage) {
+            Some(t) => (t, false),
+            None => (clip.duration_s, true),
+        };
+        let before = before_s.unwrap_or(0.0).min(after);
+        if before >= w1 || after <= w0 {
+            return None;
+        }
+        let start = before.max(w0);
+        let left = w1 - start;
+        let share = if ended || left <= 0.0 {
+            1.0
+        } else {
+            ((after.min(w1) - start) / left).clamp(0.0, 1.0)
+        };
+        let rest = if !ended && after < w1 {
+            clip.root_delta(&self.graph.skeleton, after, w1.min(clip.duration_s))
+        } else {
+            RootMotionDelta::default()
+        };
+        self.root_motion = crate::warp::warp_delta(
+            self.root_motion,
+            rest,
+            target,
+            target_yaw,
+            share,
+            warp.max_scale,
+        );
+        Some(share)
+    }
+
     /// The name of the section the slot's montage is in.
     pub fn montage_section(&self, slot: &str) -> Option<&str> {
         let m = self.montage(slot)?;
