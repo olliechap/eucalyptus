@@ -1609,6 +1609,9 @@ dependencies = [
  "euc_rhi",
  "euc_verify",
  "euc_verify_harness",
+ "euc_world",
+ "euc_world_cook",
+ "serde",
  "thiserror 2.0.21",
 ]
 

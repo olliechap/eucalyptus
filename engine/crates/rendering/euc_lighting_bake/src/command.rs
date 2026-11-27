@@ -1,0 +1,293 @@
+//! The lighting cook command (LGT-22): `eucalyptus-cook light bake` bakes a cooked world's leaf
+//! cells through the project's [`Cooker`]: its cache, local and shared, its workers, its
+//! double-cook sample and its host tag ([`Cooker::step_runner`]).
+//!
+//! The world is a directory a cook wrote: `manifest.mwm` and each payload and cooked mesh the
+//! manifest names as a file `<asset id, 32 hex digits>.<anything>`. The bake file (RON) gives
+//! what a cooked world does not hold yet, the time-of-day keys and each material's bake values;
+//! everything else comes from the project's `config/lighting-gi.ron` ([`CellBakeSettings::load`]):
+//!
+//! ```ron
+//! (
+//!     keys: [(
+//!         sun: Some((direction: (0.0, 0.8, 0.6), illuminance: (100000.0, 100000.0, 100000.0))),
+//!         sky_upper: (3000.0, 4000.0, 6000.0),
+//!         sky_lower: (500.0, 500.0, 500.0),
+//!     )],
+//!     // By asset id, hex. The default material (id 0) is a mid grey unless listed.
+//!     materials: { "a0001": (albedo: (0.5, 0.4, 0.3)) },  // emission, one_sided optional
+//!     lightmaps: true,          // optional
+//!     capture_samples: 64,      // optional; 0 bakes no captures
+//!     seed: 0,                  // optional
+//! )
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use euc_asset_db::AssetId;
+use euc_asset_pipeline::Cooker;
+use euc_world::{CellId, WorldManifest};
+use serde::Deserialize;
+
+use crate::cell::{BakeContent, CellBake, CellBakeSettings, CellBaker, TimeKey};
+use crate::{BakeMaterial, BakeSun};
+
+/// The manifest's file name in a world directory.
+pub const WORLD_MANIFEST_FILE: &str = "manifest.mwm";
+
+type V3 = (f32, f32, f32);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BakeFile {
+    keys: Vec<KeyFile>,
+    #[serde(default)]
+    materials: BTreeMap<String, MaterialFile>,
+    #[serde(default = "yes")]
+    lightmaps: bool,
+    #[serde(default = "capture_samples")]
+    capture_samples: u32,
+    #[serde(default)]
+    seed: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyFile {
+    #[serde(default)]
+    sun: Option<SunFile>,
+    sky_upper: V3,
+    sky_lower: V3,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SunFile {
+    direction: V3,
+    illuminance: V3,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MaterialFile {
+    albedo: V3,
+    #[serde(default)]
+    emission: Option<V3>,
+    #[serde(default)]
+    one_sided: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn capture_samples() -> u32 {
+    CellBakeSettings::new(Vec::new()).capture_samples
+}
+
+fn v3(v: V3) -> [f32; 3] {
+    [v.0, v.1, v.2]
+}
+
+fn hex_id(text: &str) -> Option<AssetId> {
+    u128::from_str_radix(text.trim_start_matches("0x"), 16)
+        .ok()
+        .map(AssetId)
+}
+
+/// A world directory and a bake file's materials, as [`BakeContent`].
+struct DirContent {
+    files: BTreeMap<AssetId, PathBuf>,
+    materials: BTreeMap<AssetId, BakeMaterial>,
+}
+
+impl DirContent {
+    fn read(&self, asset: AssetId) -> Result<Vec<u8>, String> {
+        let path = self
+            .files
+            .get(&asset)
+            .ok_or_else(|| format!("no file for asset {:032x}", asset.0))?;
+        std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+impl BakeContent for DirContent {
+    fn payload(&self, asset: AssetId) -> Result<Vec<u8>, String> {
+        self.read(asset)
+    }
+    fn cooked_mesh(&self, mesh: AssetId) -> Result<Vec<u8>, String> {
+        self.read(mesh)
+    }
+    fn material(&self, material: AssetId) -> Result<BakeMaterial, String> {
+        match self.materials.get(&material) {
+            Some(m) => Ok(*m),
+            None if material == AssetId::NONE => Ok(BakeMaterial::diffuse([0.5; 3])),
+            None => Err("not in the bake file's materials".into()),
+        }
+    }
+}
+
+/// What `light bake` did.
+#[derive(Clone, Debug)]
+pub struct LightBakeReport {
+    pub cells: Vec<CellBake>,
+}
+
+impl LightBakeReport {
+    /// Short lines for a terminal: one a cell, then the totals.
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(self.cells.len() + 1);
+        let (mut steps, mut hits, mut bad) = (0, 0, 0);
+        for cell in &self.cells {
+            steps += cell.steps();
+            hits += cell.cache_hits();
+            bad += cell.mismatches();
+            out.push(format!(
+                "cell {}: {} probe volumes, {} lightmaps, {} captures; {} of {} steps cached",
+                cell.cell,
+                cell.probes.len(),
+                cell.lightmaps.len(),
+                cell.captures.len(),
+                cell.cache_hits(),
+                cell.steps()
+            ));
+        }
+        out.push(format!(
+            "light bake: {} cells, {steps} steps, {hits} cached, {} baked, {bad} double-cook mismatches",
+            self.cells.len(),
+            steps - hits
+        ));
+        out
+    }
+}
+
+/// Bakes the leaf cells `cells` (every leaf cell when empty) of the world in `world_dir` for the
+/// project at `project`, whose content is at `content`, with `bake_file`'s keys and materials.
+/// With `out`, writes each result there: `<cell bits, 16 hex>.<key>.probes` (`MPRB`),
+/// `.<key>.lightmap` (the cooked lightmap) and `.<n>.capture` (`MRCP`).
+pub fn cook_light_bake(
+    project: &Path,
+    content: &Path,
+    world_dir: &Path,
+    bake_file: &Path,
+    cells: &[CellId],
+    out: Option<&Path>,
+) -> Result<LightBakeReport, String> {
+    let text =
+        std::fs::read_to_string(bake_file).map_err(|e| format!("{}: {e}", bake_file.display()))?;
+    let file: BakeFile =
+        euc_reflect::from_ron(&text).map_err(|e| format!("{}: {e}", bake_file.display()))?;
+    let keys: Vec<TimeKey> = file
+        .keys
+        .iter()
+        .map(|k| TimeKey {
+            sun: k.sun.as_ref().map(|s| BakeSun {
+                direction: v3(s.direction),
+                illuminance: v3(s.illuminance),
+            }),
+            sky_upper: v3(k.sky_upper),
+            sky_lower: v3(k.sky_lower),
+        })
+        .collect();
+    let mut materials = BTreeMap::new();
+    for (id, m) in &file.materials {
+        let id = hex_id(id).ok_or_else(|| format!("material {id:?} is not a hex asset id"))?;
+        materials.insert(
+            id,
+            BakeMaterial {
+                albedo: v3(m.albedo),
+                emission: m.emission.map_or([0.0; 3], v3),
+                one_sided: m.one_sided,
+            },
+        );
+    }
+    let mut settings = CellBakeSettings::load(keys, project).map_err(|e| e.to_string())?;
+    if !file.lightmaps {
+        settings.lightmap = None;
+    }
+    settings.capture_samples = file.capture_samples;
+    settings.seed = file.seed;
+
+    // The world: its manifest and every file named by an asset id.
+    let manifest_path = world_dir.join(WORLD_MANIFEST_FILE);
+    let bytes =
+        std::fs::read(&manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let manifest =
+        WorldManifest::open(bytes).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let mut files = BTreeMap::new();
+    let entries =
+        std::fs::read_dir(world_dir).map_err(|e| format!("{}: {e}", world_dir.display()))?;
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let stem = name.split('.').next().unwrap_or("");
+        if stem.len() != 32 {
+            continue;
+        }
+        if let Some(id) = hex_id(stem)
+            && let Some(other) = files.insert(id, path.clone())
+        {
+            return Err(format!(
+                "asset {:032x} has two files: {} and {}",
+                id.0,
+                other.display(),
+                path.display()
+            ));
+        }
+    }
+    let content_files = DirContent { files, materials };
+
+    let cooker = Cooker::new(project, content).map_err(|e| e.to_string())?;
+    let runner = cooker.step_runner();
+    let baker = CellBaker {
+        runner: &runner,
+        content: &content_files,
+    };
+    let baked = if cells.is_empty() {
+        baker.bake_world(&manifest, &settings)
+    } else {
+        cells
+            .iter()
+            .map(|cell| baker.bake_cell(&manifest, *cell, &settings))
+            .collect()
+    }
+    .map_err(|e| e.to_string())?;
+
+    if let Some(out) = out {
+        std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+        let write = |name: String, bytes: &[u8]| {
+            let path = out.join(name);
+            std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+        };
+        for cell in &baked {
+            let bits = cell.cell.to_bits();
+            for (k, probes) in cell.probes.iter().enumerate() {
+                write(format!("{bits:016x}.{k}.probes"), &probes.bytes)?;
+            }
+            for (k, lightmap) in cell.lightmaps.iter().enumerate() {
+                write(format!("{bits:016x}.{k}.lightmap"), &lightmap.bytes)?;
+            }
+            for (n, capture) in cell.captures.iter().enumerate() {
+                write(format!("{bits:016x}.{n}.capture"), &capture.bytes)?;
+            }
+        }
+    }
+    Ok(LightBakeReport { cells: baked })
+}
+
+/// Reads `L/X/Y/S` (level, x, y, slab) as a cell.
+pub fn parse_cell(text: &str) -> Option<CellId> {
+    let parts: Vec<&str> = text.split('/').collect();
+    let [l, x, y, s] = parts.as_slice() else {
+        return None;
+    };
+    CellId::new(
+        l.parse().ok()?,
+        x.parse().ok()?,
+        y.parse().ok()?,
+        s.parse().ok()?,
+    )
+}

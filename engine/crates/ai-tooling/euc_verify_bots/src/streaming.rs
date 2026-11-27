@@ -162,6 +162,8 @@ pub struct StreamReport {
     pub leaked_cells: u32,
     /// A hash of every state transition in order: two runs of a case must agree.
     pub timeline_hash: u64,
+    /// A hash of the HLOD proxies drawn on every tick, each with its opacity, in order.
+    pub proxies_hash: u64,
 }
 
 impl StreamReport {
@@ -544,7 +546,13 @@ struct Run {
     report: StreamReport,
     last: StreamingStats,
     timing: StreamTiming,
+    /// Runs each counted tick's partition update ([`run_case_metered`]).
+    meter: Option<StreamMeter>,
 }
+
+/// Runs one partition update: a bench passes `euc_verify_harness::bench::counted`'s wrapper
+/// so that callgrind counts the counted ticks' updates and nothing else (WPART-32).
+pub type StreamMeter = fn(&mut dyn FnMut());
 
 impl Run {
     // The update's wall time goes to `StreamTiming` only, which is logged and never judged;
@@ -554,11 +562,32 @@ impl Run {
         self.tick += 1;
         self.io.set_tick(self.tick);
         let started = Instant::now();
-        let plan = self
-            .partition
-            .update(self.tick, &mut self.world, &mut self.io);
+        let plan = match self.meter.filter(|_| self.counted) {
+            Some(meter) => {
+                let (partition, world, io, tick) = (
+                    &mut self.partition,
+                    &mut self.world,
+                    &mut self.io,
+                    self.tick,
+                );
+                let mut plan = None;
+                meter(&mut || plan = Some(partition.update(tick, world, io)));
+                plan.expect("the meter runs the update it is given")
+            }
+            None => self
+                .partition
+                .update(self.tick, &mut self.world, &mut self.io),
+        };
         let took = started.elapsed();
         let stats = self.partition.stats();
+        for draw in self.partition.hlod().shown() {
+            fnv(&mut self.report.proxies_hash, self.tick);
+            fnv(&mut self.report.proxies_hash, draw.cell.to_bits());
+            fnv(
+                &mut self.report.proxies_hash,
+                u64::from(draw.opacity.to_bits()),
+            );
+        }
         // The timeline keeps the newest transitions; hash the ones of this tick.
         for transition in self.partition.timeline().filter(|t| t.tick == self.tick) {
             fnv(&mut self.hash, transition.tick);
@@ -609,6 +638,21 @@ pub fn run_case(case: &StreamCase) -> Result<StreamReport, String> {
 
 /// [`run_case`], with the wall time of each counted tick's partition update.
 pub fn run_case_timed(case: &StreamCase) -> Result<(StreamReport, StreamTiming), String> {
+    run_case_inner(case, None)
+}
+
+/// [`run_case_timed`], with each counted tick's partition update run through `meter`.
+pub fn run_case_metered(
+    case: &StreamCase,
+    meter: StreamMeter,
+) -> Result<(StreamReport, StreamTiming), String> {
+    run_case_inner(case, Some(meter))
+}
+
+fn run_case_inner(
+    case: &StreamCase,
+    meter: Option<StreamMeter>,
+) -> Result<(StreamReport, StreamTiming), String> {
     let (manifest, io) = generate(&case.world)?;
     let mut settings = PartitionSettings::defaults(PartitionRole::Client);
     settings.planner.tick_hz = STREAM_TICK_HZ;
@@ -669,12 +713,14 @@ pub fn run_case_timed(case: &StreamCase) -> Result<(StreamReport, StreamTiming),
             leaked_entities: 0,
             leaked_cells: 0,
             timeline_hash: 0,
+            proxies_hash: 0xCBF2_9CE4_8422_2325,
         },
         last: StreamingStats::default(),
         timing: StreamTiming {
             name: case.name.clone(),
             ..StreamTiming::default()
         },
+        meter,
     };
     for _ in 0..case.warm_up_ticks {
         run.step();
