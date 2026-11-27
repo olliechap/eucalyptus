@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-11-27 |
 | Author | Claude Code |
-| Status | Draft. Open: the graphics API choice ("Graphics" below) waits on Ollie |
+| Status | Draft. Graphics decided by Ollie on 2026-11-27: WebGPU for 3D, WebGL2 kept for 2D |
 | Checked against | `main` at `7a44aca` (2026-11-27) |
 
 The goal of milestone P4w is that games built on the engine can be played in Chrome: a player
@@ -22,14 +22,15 @@ runs clippy on the 2D client for wasm32. What had never been done was running it
 
 On 2026-11-27 the `2d_top_down` starter, built against this `main` for wasm32 in release and
 bound with `wasm-bindgen --target web`, was opened in headless Chromium (Playwright's, WebGL2 on
-SwiftShader, no GPU). It drew the map, the walker and the HUD, took arrow keys and walked. That
-first run also found what is missing:
+SwiftShader, no GPU). It drew the map, the walker and the HUD, took arrow keys and walked. (Its
+console also showed "GPU stall due to ReadPixels" each frame; a plain WebGL2 page that only clears
+the canvas logs the same, so that is headless Chromium's software compositing reading the canvas,
+not the engine.) That first run also found what is missing:
 
 | Found | Work package |
 |---|---|
 | The client looks for content in the build machine's `content/` folder and stops ("content folder … not found"); a browser has no files | IO-16 |
 | "The AudioContext was not allowed to start" each frame: Chrome starts sound only after a gesture | AUD-19 |
-| "GPU stall due to ReadPixels" each frame: something reads the GPU back synchronously on WebGL2 | REND-39 |
 | The `.wasm` is 8.7 MB: the client links the source-format importers (`image`, `exr`, `zune-jpeg`) | APIPE-37, PKG-24 |
 | No tool builds or serves a web build; it took a hand-written page and server | BUILD-30, VER-31 |
 
@@ -56,8 +57,8 @@ wgpu speaks both WebGL2 and WebGPU in a browser. They differ in what the engine 
 
 **Recommendation:** WebGPU for 3D, and keep WebGL2 as the 2D fallback that already works, chosen
 at start (WebGPU when `navigator.gpu` gives an adapter). A WebGL2 path for 3D would be a second
-renderer for browsers that are shrinking in number, and Chrome is the target. This is the one
-product choice P4w needs now.
+renderer for browsers that are shrinking in number, and Chrome is the target. **Decided** by Ollie
+on 2026-11-27: WebGPU for 3D, WebGL2 kept for 2D.
 
 ### Threads
 
@@ -109,7 +110,7 @@ The 3D smoke runs nightly (VER-32). Desktop Chrome on real hardware is a person'
 
 ## Order of work
 
-1. **2D in Chrome** (first batch): BUILD-30, VER-31, IO-16, AUD-19, REND-39, KERN-32, PLAT-26,
+1. **2D in Chrome** (first batch): BUILD-30, VER-31, IO-16, AUD-19, KERN-32, PLAT-26,
    then APIPE-37, PKG-24, PLAT-25, PLAT-27 and MCP-34, which makes every new 2D game playable in
    a browser from its first commit.
 2. **3D in Chrome**: RHI-33, RHI-34, RHI-35, MEM-18, IO-17, APIPE-38, AUD-20, VER-32, then the
