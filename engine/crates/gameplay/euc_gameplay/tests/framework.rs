@@ -105,6 +105,7 @@ fn sample_game() -> SaveGame {
         },
         global: GlobalSave {
             pawns: vec![PawnSave {
+                riding: None,
                 guid: EntityGuid(3),
                 transform: WorldTransform::at(harness::wp(1.0, 2.0, 3.0)),
                 movement: None,
