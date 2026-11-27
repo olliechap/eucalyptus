@@ -18,12 +18,20 @@
 //! Shake (GAME-30, [`shake`]) is one more cosmetic layer: the rig holds its running shakes, and
 //! [`CameraRig::update_shaken`] turns the view by their offset and moves the point the sweep
 //! starts from, so the camera still stays out of walls.
+//!
+//! The active view (GAME-23, [`view`]) chooses one camera to draw from among rigs and cinematic,
+//! photo, spectator and replay cameras, and blends between them.
 
 mod shake;
+pub mod view;
 
 pub use shake::{
     shake_offset, RunningShake, Shake, ShakeOffset, ShakeSettings, REDUCED_MOTION_KEY,
     SHAKE_SCALE_KEY,
+};
+pub use view::{
+    mix, note_followed, resolve_views, source_view, ActiveView, BlendCurve, BlendRule, SourceView,
+    ViewArbiter, ViewArbitration, ViewBlend, ViewBlendState, ViewBlends, ViewCandidate, ViewKind,
 };
 
 use euc_ecs::{Component, Entity};
@@ -161,6 +169,11 @@ pub struct CameraRig {
     /// finished ones.
     #[serde(default)]
     pub shakes: Vec<RunningShake>,
+    /// The view's discontinuities so far, wrapping (GAME-23): [`CameraRig::cut`], a change of
+    /// target and a teleport of the target ([`note_followed`]). The active view counts a cut
+    /// when it changes, so the frame that draws it keeps no motion history.
+    #[serde(default)]
+    pub cuts: u32,
 }
 
 impl Default for CameraRig {
@@ -174,6 +187,7 @@ impl Default for CameraRig {
             started: false,
             pivot_offset: Vec3::ZERO,
             shakes: Vec::new(),
+            cuts: 0,
         }
     }
 }
@@ -231,6 +245,13 @@ impl CameraRig {
         }
     }
 
+    /// A cut: the next update snaps to the pose, and the view counts a discontinuity
+    /// ([`Self::cuts`]), so the frame that draws it is drawn with no motion history.
+    pub fn cut(&mut self) {
+        self.started = false;
+        self.cuts = self.cuts.wrapping_add(1);
+    }
+
     /// Starts `shake` on this rig at presentation time `now_s`, seconds.
     pub fn start_shake(&mut self, shake: Shake, now_s: f64) {
         self.shakes.push(RunningShake {
@@ -259,8 +280,9 @@ impl CameraRig {
 
     /// Moves the rig `dt` seconds toward framing `pose`. A `dt` of 0 (or NaN, or negative) holds
     /// the rotation lag where it is; position, collision and, with no `rotation_lag`, the look still
-    /// update. Set `started` to false for a cut (a teleport, a respawn, a new pawn): the next update
-    /// snaps to the pose.
+    /// update. Call [`Self::cut`] for a cut (a teleport, a respawn, a new pawn): the next update
+    /// snaps to the pose. Setting `started` to false snaps it too, but the active view does not
+    /// see that as a cut.
     ///
     /// `shake` turns the view after the look and, in third person, moves the point the sweep
     /// starts from, so the shaken camera stays out of walls. A first-person camera has no sweep,
