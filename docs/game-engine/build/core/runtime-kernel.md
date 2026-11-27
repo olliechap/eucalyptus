@@ -1278,7 +1278,7 @@ and 3 workers; a scope test with a counting allocator in `euc_kernel`; Miri on t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | PLAT-24 | doing |
+| P4w | XS | PLAT-24 | review |
 
 **Goal.** A browser build has one thread, so `JobSystem` starts no workers there whatever
 `kernel.workers` says (today a game that sets it panics in `thread::spawn`), and jobs run inline in
@@ -1288,6 +1288,17 @@ the order deterministic mode uses. The overlay and `kernel_*` tools report 0 wor
 cfg-gated unit test of the clamp function on native).
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
+
+**Built (review).** `JobSystem::with_mode` takes its worker count from the private
+`pool_workers(requested, mode, threads)`, and `threads` is false on `target_family = "wasm"`, so a
+browser pool has 0 workers in every mode and `worker_count()` (which the overlay's jobs page and
+`kernel_job_stats` read) says 0; with no workers every job runs inline on the spawning thread, in
+spawn order. Tests: `tests::a_build_without_threads_starts_no_workers` (the clamp, on native) and
+`tests::a_browser_pool_has_no_workers` (wasm32 only; compiled by `cargo check -p euc_kernel
+--target wasm32-unknown-unknown --tests`, not run, since the repository has no wasm test runner).
+Noticed, out of scope: `cargo clippy -p euc_kernel --target wasm32-unknown-unknown --all-targets`
+fails on an existing `drop_non_drop` in `pie.rs`'s tests (`xtask ci` does not run that check).
+Provisional on: PLAT-24.
 
 ### KERN-33 Threads in a browser
 
