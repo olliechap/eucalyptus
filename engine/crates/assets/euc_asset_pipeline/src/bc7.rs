@@ -11,16 +11,22 @@
 //!   colour with an unrelated alpha).
 //! - Blocks with alpha try mode 7 (two RGBA subsets).
 //!
-//! A subset is fitted along its principal axis (power iteration on the covariance), quantised
-//! with every p-bit choice its mode allows, each texel given its best index by exhaustive
-//! search, then refitted by least squares while the error falls. Partitions are ranked by the
-//! squared distance of each subset's texels from the best line through them, which no palette
-//! on a line can beat; the best few are fitted, and a partition whose estimate already loses to
-//! the best block found is not.
+//! A subset is fitted along its principal axis (power iteration on its scatter matrix),
+//! quantised with the p-bits its mode allows (each endpoint's closest in `balanced`, every
+//! choice in `thorough`), each texel given its best index (a full search of 2-bit palettes; for
+//! wider ones the texel's projection on the line and the entries either side of it), then
+//! refitted by least squares while the error falls. Partitions are ranked by the squared
+//! distance of each subset's texels from the best line through them, which a palette on a line
+//! cannot beat; the best few are fitted, and one whose estimate already loses to the best block
+//! found is not. Modes 4 and 5 rank their rotations the same way.
 //!
-//! Determinism: integer error sums and f32 steps in a fixed order, each correctly rounded
-//! (no fused multiply-add, no SIMD dispatch, no transcendental functions), ties broken by the
-//! earlier candidate. The same texels give the same bytes on every machine and worker count.
+//! `balanced` keeps mode 6 without searching where its block error is at most
+//! [`GOOD_ENOUGH`], about 45 dB on the block, so smooth content costs what `fast` does.
+//!
+//! Determinism: integer error sums and moments, and f32 steps in a fixed order, each correctly
+//! rounded (no fused multiply-add, no SIMD dispatch, no transcendental functions), ties broken
+//! by the earlier candidate. The same texels give the same bytes on every machine and worker
+//! count.
 
 use euc_asset_format::bc::{
     bc7_anchor, bc7_decode_block, bc7_subset, bc7_unquantize, bc7_weights, Bc7Block, BC7_MODES,
@@ -482,7 +488,7 @@ fn fit(texels: &[[u8; 4]; 16], members: u16, p: &Part, search: Search) -> Fit {
     }
     let end =
         |t: f32| -> [f32; 4] { std::array::from_fn(|c| (mean[c] + axis[c] * t).clamp(0.0, 255.0)) };
-    let mut best = quantize_fit(texels, &pts, p, end(tmin), end(tmax), search);
+    let mut best = quantize_fit(&pts, p, end(tmin), end(tmax), search);
     for _ in 0..search.refits {
         if best.error == 0 {
             break;
@@ -490,7 +496,7 @@ fn fit(texels: &[[u8; 4]; 16], members: u16, p: &Part, search: Search) -> Fit {
         let Some((e0, e1)) = least_squares(&pts, p, &best.indices) else {
             break;
         };
-        let next = quantize_fit(texels, &pts, p, e0, e1, search);
+        let next = quantize_fit(&pts, p, e0, e1, search);
         if next.error < best.error {
             best = next;
         } else {
@@ -516,7 +522,7 @@ fn fit(texels: &[[u8; 4]; 16], members: u16, p: &Part, search: Search) -> Fit {
                     };
                     let mut ends = best.ends;
                     ends[e][c] = v;
-                    let next = evaluate(texels, &pts, p, ends, best.pbits);
+                    let next = evaluate(&pts, p, ends, best.pbits);
                     if next.error < best.error {
                         best = next;
                     }
@@ -529,14 +535,7 @@ fn fit(texels: &[[u8; 4]; 16], members: u16, p: &Part, search: Search) -> Fit {
 
 /// Quantises float endpoints with each p-bit choice (or, unless the search fits every one,
 /// with each endpoint's closest) and gives every texel its best index.
-fn quantize_fit(
-    texels: &[[u8; 4]; 16],
-    pts: &Points,
-    p: &Part,
-    e0: [f32; 4],
-    e1: [f32; 4],
-    search: Search,
-) -> Fit {
+fn quantize_fit(pts: &Points, p: &Part, e0: [f32; 4], e1: [f32; 4], search: Search) -> Fit {
     let quantize = |pbits: [u8; 2]| {
         let mut ends = [[0u8; 4]; 2];
         for c in p.lo..p.hi {
@@ -562,11 +561,11 @@ fn quantize_fit(
         } else {
             [pick(&e0), pick(&e1)]
         };
-        return evaluate(texels, pts, p, quantize(pbits), pbits);
+        return evaluate(pts, p, quantize(pbits), pbits);
     }
     let mut best: Option<Fit> = None;
     for &pbits in p.pbit_choices() {
-        let fit = evaluate(texels, pts, p, quantize(pbits), pbits);
+        let fit = evaluate(pts, p, quantize(pbits), pbits);
         if best.is_none_or(|b| fit.error < b.error) {
             best = Some(fit);
         }
@@ -599,13 +598,7 @@ const NEAREST4: [u8; 65] = nearest(&euc_asset_format::bc::BC7_WEIGHTS4);
 /// Gives every texel of `pts` its best index between stored endpoints `ends` with `pbits`.
 /// Two-bit indices are searched in full; wider ones from the texel's projection on the
 /// endpoints' line, in integers, and the entries either side of it.
-fn evaluate(
-    texels: &[[u8; 4]; 16],
-    pts: &Points,
-    p: &Part,
-    ends: [[u8; 4]; 2],
-    pbits: [u8; 2],
-) -> Fit {
+fn evaluate(pts: &Points, p: &Part, ends: [[u8; 4]; 2], pbits: [u8; 2]) -> Fit {
     let (lo, hi) = (p.lo, p.hi);
     let weights = bc7_weights(p.index_bits);
     let count = weights.len();
@@ -664,7 +657,6 @@ fn evaluate(
         indices[usize::from(pts.at[j])] = pick.1;
         error += pick.0;
     }
-    let _ = texels;
     Fit {
         error,
         ends,
