@@ -287,6 +287,9 @@
         // The baker writes the probe volume format lighting reads (lighting spec, Crate(s); LGT-07).
         // euc_lighting never depends on its baker.
         ("euc_lighting_bake", "euc_lighting"),
+        // A cell bake reads a cooked world's manifest, grid and static meshes (lighting spec,
+        // "Baked fallback" and Integration points; LGT-22). euc_world never depends on it.
+        ("euc_lighting_bake", "euc_world"),
         // The bake builds chunks with euc_voxel's mesher and writes the baked format euc_voxel
         // reads (voxel spec, Crate(s); VOX-06). euc_voxel never depends on its bake.
         ("euc_voxel_bake", "euc_voxel"),

@@ -1,0 +1,722 @@
+//! Bakes from cooked content (LGT-22): a leaf cell of a cooked world turned into a
+//! [`BakeScene`], then its probe volumes, lightmaps and reflection captures baked through the
+//! existing cook steps.
+//!
+//! [`cell_scene`] reads only cooked bytes: the world manifest, the `static_meshes` (`MSTM`) and
+//! `static_lighting` (`MSLG`) payloads of every cell whose content comes within
+//! [`CellBakeSettings::margin_m`] of the cell, at any level, and the cooked meshes (`MSH2`) and
+//! materials those name, through [`BakeContent`]. The scene's origin is the cell's centre, so a
+//! cell far from the world origin keeps its precision. Instances are transformed with plain
+//! `f32` arithmetic in manifest and payload order, so the scene's bytes do not depend on the
+//! machine or on the order the content answers in, and they are what every step is keyed by: a
+//! rebake after an edit traces again only the cells whose scene the edit changed.
+//!
+//! [`CellBaker::bake_cell`] bakes, per time-of-day key ([`TimeKey`]), a probe volume over the
+//! cell (`euc.lighting.probe_bake`) and, for the cell's lightmapped instances (those whose cooked
+//! mesh has a second UV set), a lightmap atlas (`euc.lighting.lightmap_bake`); then each of the
+//! cell's authored captures (`euc.lighting.capture_bake`) under the first key, relit at every
+//! key's sun (LGT-31). Everything goes through the cook's step runner, so it is cached, local or
+//! shared, double-cook sampled, and the same bytes on any worker count.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use euc_asset_db::AssetId;
+use euc_asset_pipeline::decode_cooked_mesh;
+use euc_ddc::StepRunner;
+use euc_lighting::captures::CaptureDesc;
+use euc_lighting::units;
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_reflect::settings::{SettingValue, Values};
+use euc_world::{CellId, StaticMeshes, WorldManifest, STATIC_MESHES_KIND};
+
+use crate::capture::{CaptureBakeCook, CaptureBakeSettings, CaptureBaker, SunKeys};
+use crate::lighting_payload::{StaticLightShape, StaticLighting, STATIC_LIGHTING_KIND};
+use crate::lightmap::{
+    LightmapBaker, LightmapCook, LightmapInstance, LightmapReceivers, LightmapSettings,
+    MAX_SAMPLES_PER_TEXEL,
+};
+use crate::scene::V3;
+use crate::uv::{LightmapMesh, MAX_LIGHTMAP_SIZE};
+use crate::{
+    BakeError, BakeMaterial, BakePoint, BakeScene, BakeSun, ProbeBakeCook, ProbeBakeSettings,
+    ProbeBaker, MAX_RAYS_PER_PROBE,
+};
+use euc_lighting::probes::MAX_PROBES;
+
+/// Most time-of-day keys a bake takes (the module spec's example: 8 keys interpolated).
+pub const MAX_TIME_KEYS: usize = 8;
+
+/// The project settings the cell bake reads, by key (`config/lighting-gi.ron`).
+pub mod keys {
+    pub const PROBE_MIN_SPACING_M: &str = "r.gi.bake_probe_min_spacing_m";
+    pub const PROBE_MAX_SPACING_M: &str = "r.gi.bake_probe_max_spacing_m";
+    pub const MAX_PROBES_PER_CELL: &str = "r.gi.bake_max_probes_per_cell";
+    pub const RAYS_PER_PROBE: &str = "r.gi.bake_rays_per_probe";
+    pub const MARGIN_M: &str = "r.gi.bake_margin_m";
+    pub const LIGHTMAP_TEXELS_PER_M: &str = "r.gi.lightmap_texels_per_m";
+    pub const LIGHTMAP_MAX_SIZE: &str = "r.gi.lightmap_max_size";
+}
+
+/// Where a cell bake reads cooked content from.
+pub trait BakeContent: Sync {
+    /// A cell payload's bytes (decompressed), by the asset the manifest names.
+    fn payload(&self, asset: AssetId) -> Result<Vec<u8>, String>;
+    /// A cooked mesh's bytes (`MSH2`).
+    fn cooked_mesh(&self, mesh: AssetId) -> Result<Vec<u8>, String>;
+    /// What a cooked material is to the bake: its base colour and emission as Lambert.
+    /// [`AssetId::NONE`] is the default material.
+    fn material(&self, material: AssetId) -> Result<BakeMaterial, String>;
+}
+
+/// The sky and sun of one time of day.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimeKey {
+    pub sun: Option<BakeSun>,
+    /// Sky radiance above the horizon, nits.
+    pub sky_upper: V3,
+    /// Sky radiance below the horizon, nits.
+    pub sky_lower: V3,
+}
+
+/// How a cell is baked. The defaults are those of the `r.gi.bake_*` and `r.gi.lightmap_*`
+/// settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellBakeSettings {
+    /// One to [`MAX_TIME_KEYS`]; each bakes its own probe volume and lightmap.
+    pub keys: Vec<TimeKey>,
+    /// The finest probe spacing (`r.gi.bake_probe_min_spacing_m`).
+    pub min_spacing_m: f32,
+    /// The widest (`r.gi.bake_probe_max_spacing_m`): the spacing of a cell with no geometry of
+    /// its own, and the most the spacing doubles to.
+    pub max_spacing_m: f32,
+    /// The spacing doubles while a cell would have more probes (`r.gi.bake_max_probes_per_cell`).
+    pub max_probes: u32,
+    /// `r.gi.bake_rays_per_probe`.
+    pub rays_per_probe: u32,
+    /// How far beyond the cell the scene reaches (`r.gi.bake_margin_m`).
+    pub margin_m: f32,
+    /// `None` bakes no lightmaps.
+    pub lightmap: Option<LightmapSettings>,
+    /// Paths a capture texel traces; 0 bakes no captures.
+    pub capture_samples: u32,
+    pub seed: u32,
+}
+
+impl CellBakeSettings {
+    pub fn new(keys: Vec<TimeKey>) -> Self {
+        Self {
+            keys,
+            min_spacing_m: 2.0,
+            max_spacing_m: 8.0,
+            max_probes: 32_768,
+            rays_per_probe: 1024,
+            margin_m: 16.0,
+            lightmap: Some(LightmapSettings::new()),
+            capture_samples: 64,
+            seed: 0,
+        }
+    }
+
+    /// The defaults with the project's values, each clamped to its declared range.
+    pub fn from_values(keys: Vec<TimeKey>, values: &Values) -> Self {
+        let mut out = Self::new(keys);
+        let num = |key: &str, min: f64, max: f64| {
+            values
+                .get(key)
+                .and_then(SettingValue::as_f64)
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(min, max))
+        };
+        if let Some(v) = num(keys::PROBE_MIN_SPACING_M, 0.5, 32.0) {
+            out.min_spacing_m = v as f32;
+        }
+        if let Some(v) = num(keys::PROBE_MAX_SPACING_M, 0.5, 32.0) {
+            out.max_spacing_m = v as f32;
+        }
+        if let Some(v) = num(keys::MAX_PROBES_PER_CELL, 64.0, f64::from(MAX_PROBES)) {
+            out.max_probes = v as u32;
+        }
+        if let Some(v) = num(keys::RAYS_PER_PROBE, 16.0, 65_536.0) {
+            out.rays_per_probe = v as u32;
+        }
+        if let Some(v) = num(keys::MARGIN_M, 0.0, 256.0) {
+            out.margin_m = v as f32;
+        }
+        if let Some(lightmap) = &mut out.lightmap {
+            if let Some(v) = num(keys::LIGHTMAP_TEXELS_PER_M, 0.25, 64.0) {
+                lightmap.texels_per_m = v as f32;
+            }
+            if let Some(v) = num(keys::LIGHTMAP_MAX_SIZE, 256.0, f64::from(MAX_LIGHTMAP_SIZE)) {
+                lightmap.max_size = v as u32;
+            }
+        }
+        out
+    }
+
+    /// [`Self::from_values`] with the project's `config/lighting-gi.ron`; a missing file
+    /// keeps the defaults.
+    pub fn load(keys: Vec<TimeKey>, project_root: &Path) -> Result<Self, BakeError> {
+        let path = project_root.join(crate::MeshGiSettings::CONFIG_PATH);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Values::from_ron(&text)
+                .map(|values| Self::from_values(keys, &values))
+                .map_err(|e| BakeError::BadSettings(format!("{}: {e}", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::new(keys)),
+            Err(e) => Err(BakeError::BadSettings(format!("{}: {e}", path.display()))),
+        }
+    }
+
+    /// Why these settings cannot bake, if they cannot.
+    pub fn check(&self) -> Result<(), BakeError> {
+        let bad = |why: &str| Err(BakeError::BadSettings(why.to_string()));
+        if self.keys.is_empty() || self.keys.len() > MAX_TIME_KEYS {
+            return bad("a cell bake needs 1 to 8 time keys");
+        }
+        if !(self.min_spacing_m.is_finite()
+            && self.min_spacing_m > 0.0
+            && self.max_spacing_m.is_finite()
+            && self.max_spacing_m >= self.min_spacing_m)
+        {
+            return bad("the probe spacings must be positive, the widest no finer than the finest");
+        }
+        if self.max_probes == 0 || self.max_probes > MAX_PROBES {
+            return bad("a cell's probe budget must be 1 to 2^20");
+        }
+        if self.rays_per_probe == 0 || self.rays_per_probe > MAX_RAYS_PER_PROBE {
+            return bad("rays per probe must be 1 to 2^20");
+        }
+        if !(self.margin_m.is_finite() && self.margin_m >= 0.0) {
+            return bad("the margin must be finite and not negative");
+        }
+        if self.capture_samples > crate::MAX_SAMPLES_PER_CAPTURE_TEXEL {
+            return bad("capture samples must be 0 to 2^16");
+        }
+        if let Some(lightmap) = &self.lightmap {
+            lightmap.check()?;
+            if lightmap.samples_per_texel > MAX_SAMPLES_PER_TEXEL {
+                return bad("lightmap samples per texel must be 1 to 2^16");
+            }
+        }
+        for key in &self.keys {
+            let mut scene = BakeScene::default();
+            apply_key(&mut scene, key);
+            scene.check()?;
+        }
+        Ok(())
+    }
+}
+
+/// A cell's bake scene and what is baked over it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellScene {
+    pub cell: CellId,
+    /// Lit by the first key.
+    pub scene: BakeScene,
+    /// The cell's probe grid, adaptively spaced; rays and seed from the settings.
+    pub probes: ProbeBakeSettings,
+    /// The cell's lightmapped instances.
+    pub receivers: LightmapReceivers,
+    /// Each receiver instance's index in the cell's `static_meshes` payload, in order.
+    pub receiver_instances: Vec<u32>,
+    /// The cell's authored captures.
+    pub captures: Vec<CaptureDesc>,
+    /// Triangles of the cell's own instances (the rest are its neighbours').
+    pub own_triangles: usize,
+}
+
+fn apply_key(scene: &mut BakeScene, key: &TimeKey) {
+    scene.sun = key.sun;
+    scene.sky_upper = key.sky_upper;
+    scene.sky_lower = key.sky_lower;
+}
+
+/// The rotation matrix of a unit quaternion, rows; plain `f32`.
+fn rotation(q: Quat) -> [V3; 3] {
+    let (x, y, z, w) = (q.x, q.y, q.z, q.w);
+    let (xx, yy, zz) = (x * x, y * y, z * z);
+    let (xy, xz, yz) = (x * y, x * z, y * z);
+    let (wx, wy, wz) = (w * x, w * y, w * z);
+    [
+        [1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy)],
+        [2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)],
+        [2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)],
+    ]
+}
+
+fn relative(p: WorldPos, origin: WorldPos) -> V3 {
+    let d = p.relative_to(origin);
+    [d.x, d.y, d.z]
+}
+
+fn instance_transform(
+    origin: WorldPos,
+    position: WorldPos,
+    rot: Quat,
+    scale: Vec3,
+) -> LightmapInstance {
+    let r = rotation(rot);
+    let t = relative(position, origin);
+    let s = [scale.x, scale.y, scale.z];
+    LightmapInstance {
+        mesh: 0,
+        transform: std::array::from_fn(|row| {
+            [r[row][0] * s[0], r[row][1] * s[1], r[row][2] * s[2], t[row]]
+        }),
+    }
+}
+
+/// `p` moved by `r` (rows) and `t`.
+fn place(r: &[V3; 3], t: V3, p: V3) -> V3 {
+    std::array::from_fn(|row| r[row][0] * p[0] + r[row][1] * p[1] + r[row][2] * p[2] + t[row])
+}
+
+/// The first quadrant of a sixteen-gon's corner directions, exact to `f32`.
+const QUADRANT: [f32; 5] = [1.0, 0.923_879_5, 0.707_106_77, 0.382_683_43, 0.0];
+
+/// Corner `k` of sixteen round a unit circle: `(cos, sin)` of `k × 22.5°`.
+fn disc_corner(k: usize) -> (f32, f32) {
+    let (q, i) = (k / 4 % 4, k % 4);
+    match q {
+        0 => (QUADRANT[i], QUADRANT[4 - i]),
+        1 => (-QUADRANT[4 - i], QUADRANT[i]),
+        2 => (-QUADRANT[i], -QUADRANT[4 - i]),
+        _ => (QUADRANT[4 - i], -QUADRANT[i]),
+    }
+}
+
+/// An axis-aligned box in scene space.
+#[derive(Clone, Copy)]
+struct Reach {
+    min: V3,
+    max: V3,
+}
+
+impl Reach {
+    fn holds(&self, p: V3) -> bool {
+        (0..3).all(|k| p[k] >= self.min[k] && p[k] <= self.max[k])
+    }
+
+    fn touches(&self, tri: &[V3; 3]) -> bool {
+        (0..3).all(|k| {
+            let lo = tri[0][k].min(tri[1][k]).min(tri[2][k]);
+            let hi = tri[0][k].max(tri[1][k]).max(tri[2][k]);
+            hi >= self.min[k] && lo <= self.max[k]
+        })
+    }
+}
+
+/// Reads cooked meshes and materials once each for one scene.
+struct Loader<'a> {
+    content: &'a dyn BakeContent,
+    meshes: BTreeMap<AssetId, (LightmapMesh, bool)>,
+    materials: BTreeMap<AssetId, u32>,
+}
+
+impl Loader<'_> {
+    /// The mesh's triangles, and whether it has lightmap UVs.
+    fn mesh(&mut self, id: AssetId) -> Result<&(LightmapMesh, bool), BakeError> {
+        if !self.meshes.contains_key(&id) {
+            let bad =
+                |e: &dyn std::fmt::Display| BakeError::BadMesh(format!("mesh {:x}: {e}", id.0));
+            let bytes = self.content.cooked_mesh(id).map_err(|e| bad(&e))?;
+            let ir = decode_cooked_mesh(&bytes).map_err(|e| bad(&e))?;
+            let mesh = LightmapMesh::from_mesh(&ir, 0);
+            let lit = mesh.uvs.is_some();
+            let mesh = if lit {
+                mesh
+            } else {
+                LightmapMesh::new(mesh.positions, mesh.indices)
+            };
+            mesh.check().map_err(|e| bad(&e))?;
+            self.meshes.insert(id, (mesh, lit));
+        }
+        Ok(&self.meshes[&id])
+    }
+
+    fn material(&mut self, scene: &mut BakeScene, id: AssetId) -> Result<u32, BakeError> {
+        if let Some(index) = self.materials.get(&id) {
+            return Ok(*index);
+        }
+        let material = self
+            .content
+            .material(id)
+            .map_err(|e| BakeError::BadScene(format!("material {:x}: {e}", id.0)))?;
+        let index = scene.material(material);
+        self.materials.insert(id, index);
+        Ok(index)
+    }
+}
+
+/// The bake scene of leaf cell `cell` of `manifest`, lit by `settings`' first key, with its
+/// probe grid, its lightmap receivers and its captures.
+pub fn cell_scene<B: AsRef<[u8]>>(
+    manifest: &WorldManifest<B>,
+    content: &dyn BakeContent,
+    cell: CellId,
+    settings: &CellBakeSettings,
+) -> Result<CellScene, BakeError> {
+    settings.check()?;
+    let grid = manifest.grid();
+    let in_cell = |why: String| BakeError::BadScene(format!("cell {cell}: {why}"));
+    let record = manifest
+        .find(cell)
+        .ok_or_else(|| in_cell("not in the world's manifest".into()))?;
+    let footprint = cell.bounds(grid);
+    let (mut low, mut high) = (f64::from(record.min_y), f64::from(record.max_y));
+    if !(low.is_finite() && high.is_finite() && high >= low) {
+        (low, high) = (0.0, 0.0);
+    }
+    let cell_min = DVec3::new(footprint.min.0.x, low, footprint.min.0.z);
+    let cell_max = DVec3::new(footprint.max.0.x, high, footprint.max.0.z);
+    let origin = WorldPos(DVec3::new(
+        (cell_min.x + cell_max.x) * 0.5,
+        (cell_min.y + cell_max.y) * 0.5,
+        (cell_min.z + cell_max.z) * 0.5,
+    ));
+    let margin = f64::from(settings.margin_m);
+    let grow = |p: DVec3, by: f64| WorldPos(DVec3::new(p.x + by, p.y + by, p.z + by));
+    let reach_world = euc_math::DAabb {
+        min: grow(cell_min, -margin),
+        max: grow(cell_max, margin),
+    };
+    let reach = Reach {
+        min: relative(reach_world.min, origin),
+        max: relative(reach_world.max, origin),
+    };
+
+    let mut scene = BakeScene::new(origin);
+    apply_key(&mut scene, &settings.keys[0]);
+    let mut loader = Loader {
+        content,
+        meshes: BTreeMap::new(),
+        materials: BTreeMap::new(),
+    };
+    let mut receivers = LightmapReceivers::default();
+    let mut receiver_meshes: BTreeMap<AssetId, u32> = BTreeMap::new();
+    let mut receiver_instances = Vec::new();
+    let mut captures = Vec::new();
+    let mut points = Vec::new();
+    let mut own_triangles = 0;
+    let mut black = None;
+
+    for other in manifest.cells() {
+        if !other.content_bounds(grid).intersects(reach_world) {
+            continue;
+        }
+        let own = other.id == cell;
+        for payload in manifest.payloads(&other) {
+            if payload.layer.is_some() {
+                continue;
+            }
+            let read = |kind: &str| {
+                content.payload(payload.asset).map_err(|e| {
+                    BakeError::BadScene(format!("cell {}: {kind} payload: {e}", other.id))
+                })
+            };
+            if payload.kind == STATIC_MESHES_KIND {
+                let bytes = read("static mesh")?;
+                let statics = StaticMeshes::decode(&bytes)
+                    .map_err(|e| BakeError::BadScene(format!("cell {}: {e}", other.id)))?;
+                for (index, placed) in statics.meshes.iter().enumerate() {
+                    let mut instance =
+                        instance_transform(origin, placed.position, placed.rotation, placed.scale);
+                    let material = loader.material(&mut scene, placed.material)?;
+                    let (mesh, lit) = loader.mesh(placed.mesh)?;
+                    let receiver = own && *lit;
+                    for t in 0..mesh.triangle_count() {
+                        let tri = instance.corners(mesh, t);
+                        if receiver || reach.touches(&tri) {
+                            scene.triangle(tri, material);
+                            own_triangles += usize::from(own);
+                        }
+                    }
+                    if receiver {
+                        let next = receivers.meshes.len() as u32;
+                        let slot = *receiver_meshes.entry(placed.mesh).or_insert(next);
+                        if slot == next {
+                            receivers.meshes.push(mesh.clone());
+                        }
+                        instance.mesh = slot;
+                        receivers.instances.push(instance);
+                        receiver_instances.push(index as u32);
+                    }
+                }
+            } else if payload.kind == STATIC_LIGHTING_KIND {
+                let bytes = read("static lighting")?;
+                let lighting = StaticLighting::decode(&bytes)
+                    .map_err(|e| BakeError::BadScene(format!("cell {}: {e}", other.id)))?;
+                if own {
+                    captures.extend_from_slice(&lighting.captures);
+                }
+                for light in &lighting.lights {
+                    let at = relative(light.position, origin);
+                    if !reach.holds(at) {
+                        continue;
+                    }
+                    let color = light.color;
+                    let r = rotation(light.rotation);
+                    let corners: Vec<V3> = match light.shape {
+                        StaticLightShape::Point => {
+                            let cd = units::point_intensity_cd(light.intensity);
+                            points.push(BakePoint {
+                                position: at,
+                                intensity: color.map(|c| c * cd),
+                            });
+                            continue;
+                        }
+                        StaticLightShape::Rect { width, height } => {
+                            let (w, h) = (width * 0.5, height * 0.5);
+                            vec![[-w, -h, 0.0], [w, -h, 0.0], [w, h, 0.0], [-w, h, 0.0]]
+                        }
+                        StaticLightShape::Disc { radius } => {
+                            // The sixteen-gon of the disc's area.
+                            let k = (std::f32::consts::PI / (8.0 * QUADRANT[3])).sqrt();
+                            (0..16)
+                                .map(|i| {
+                                    let (c, s) = disc_corner(i);
+                                    [c * radius * k, s * radius * k, 0.0]
+                                })
+                                .collect()
+                        }
+                    };
+                    let glow =
+                        scene.material(BakeMaterial::emissive(color.map(|c| c * light.intensity)));
+                    // A one-sided light's back is dark, as the run time's is: a black twin a
+                    // millimetre behind it (toward local +Z) stops what would leave its back.
+                    let mut faces = vec![(glow, 0.0f32)];
+                    if !light.two_sided {
+                        let m = *black
+                            .get_or_insert_with(|| scene.material(BakeMaterial::diffuse([0.0; 3])));
+                        faces.push((m, 1e-3));
+                    }
+                    for (material, behind) in faces {
+                        let p: Vec<V3> = corners
+                            .iter()
+                            .map(|c| place(&r, at, [c[0], c[1], c[2] + behind]))
+                            .collect();
+                        for i in 1..p.len() - 1 {
+                            scene.triangle([p[0], p[i], p[i + 1]], material);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The brightest point lights first: they get the shadow mask's channels.
+    points.sort_by(|a, b| {
+        let lum = |p: &BakePoint| crate::trace::luminance(p.intensity);
+        lum(b).total_cmp(&lum(a)).then_with(|| {
+            let bits = |p: &BakePoint| p.position.map(f32::to_bits);
+            bits(a).cmp(&bits(b))
+        })
+    });
+    scene.points = points;
+    scene.check().map_err(|e| in_cell(e.to_string()))?;
+
+    let probes = probe_grid(cell_min, cell_max, own_triangles > 0, settings)
+        .map_err(|e| in_cell(e.to_string()))?;
+    Ok(CellScene {
+        cell,
+        scene,
+        probes,
+        receivers,
+        receiver_instances,
+        captures,
+        own_triangles,
+    })
+}
+
+/// Probes over the cell's footprint and its content's height range with a spacing above it, at
+/// the finest spacing the budget allows; the widest for a cell without geometry of its own.
+fn probe_grid(
+    min: DVec3,
+    max: DVec3,
+    has_geometry: bool,
+    settings: &CellBakeSettings,
+) -> Result<ProbeBakeSettings, BakeError> {
+    let dims = |s: f32| -> [u32; 3] {
+        let s = f64::from(s);
+        let n = |extent: f64| ((extent / s).ceil() as u32).max(1);
+        [n(max.x - min.x), n(max.y - min.y + s), n(max.z - min.z)]
+    };
+    let count = |d: [u32; 3]| d.iter().map(|v| u64::from(*v)).product::<u64>();
+    let mut spacing = if has_geometry {
+        settings.min_spacing_m
+    } else {
+        settings.max_spacing_m
+    };
+    while count(dims(spacing)) > u64::from(settings.max_probes)
+        && spacing * 2.0 <= settings.max_spacing_m
+    {
+        spacing *= 2.0;
+    }
+    let d = dims(spacing);
+    if count(d) > u64::from(settings.max_probes) {
+        return Err(BakeError::BadSettings(format!(
+            "{} probes at the widest spacing, more than the budget of {}",
+            count(d),
+            settings.max_probes
+        )));
+    }
+    let half = f64::from(spacing) * 0.5;
+    let origin = WorldPos(DVec3::new(min.x + half, min.y + half, min.z + half));
+    let mut probes = ProbeBakeSettings::new(origin, spacing, d).with_rays(settings.rays_per_probe);
+    probes.seed = settings.seed;
+    probes.check()?;
+    Ok(probes)
+}
+
+/// What one cell's bake made.
+#[derive(Clone, Debug)]
+pub struct CellBake {
+    pub cell: CellId,
+    /// One volume per time key.
+    pub probes: Vec<ProbeBakeCook>,
+    /// One atlas per time key; none when the cell has no lightmapped instance.
+    pub lightmaps: Vec<LightmapCook>,
+    /// Each lightmap rect's instance, by its index in the cell's `static_meshes` payload.
+    pub receiver_instances: Vec<u32>,
+    /// One per authored capture, in the payload's order.
+    pub captures: Vec<CaptureBakeCook>,
+}
+
+impl CellBake {
+    /// Steps run or read.
+    pub fn steps(&self) -> usize {
+        self.probes.len() + self.lightmaps.len() + self.captures.len()
+    }
+
+    /// Steps read from the cache.
+    pub fn cache_hits(&self) -> usize {
+        self.probes.iter().filter(|c| c.cache_hit).count()
+            + self.lightmaps.iter().filter(|c| c.cache_hit).count()
+            + self.captures.iter().filter(|c| c.cache_hit).count()
+    }
+
+    /// Steps whose double-cook sample baked them again and found other bytes.
+    pub fn mismatches(&self) -> usize {
+        let bad = |v: Option<bool>| usize::from(v == Some(false));
+        self.probes.iter().map(|c| bad(c.verified)).sum::<usize>()
+            + self
+                .lightmaps
+                .iter()
+                .map(|c| bad(c.verified))
+                .sum::<usize>()
+            + self.captures.iter().map(|c| bad(c.verified)).sum::<usize>()
+    }
+}
+
+/// Bakes cells of a cooked world through the derived-data cache.
+#[derive(Clone, Copy)]
+pub struct CellBaker<'a> {
+    /// The cook's step runner (`Cooker::step_runner`).
+    pub runner: &'a StepRunner,
+    pub content: &'a dyn BakeContent,
+}
+
+impl CellBaker<'_> {
+    /// Bakes leaf cell `cell`.
+    pub fn bake_cell<B: AsRef<[u8]>>(
+        &self,
+        manifest: &WorldManifest<B>,
+        cell: CellId,
+        settings: &CellBakeSettings,
+    ) -> Result<CellBake, BakeError> {
+        if cell.level() != 0 {
+            return Err(BakeError::BadSettings(format!(
+                "cell {cell} is not a leaf cell; probes and lightmaps are baked per leaf"
+            )));
+        }
+        let built = cell_scene(manifest, self.content, cell, settings)?;
+        let mut out = CellBake {
+            cell,
+            probes: Vec::with_capacity(settings.keys.len()),
+            lightmaps: Vec::new(),
+            receiver_instances: built.receiver_instances.clone(),
+            captures: Vec::with_capacity(built.captures.len()),
+        };
+        let probes = ProbeBaker {
+            runner: self.runner,
+        };
+        let lightmaps = LightmapBaker {
+            runner: self.runner,
+        };
+        for key in &settings.keys {
+            let mut scene = built.scene.clone();
+            apply_key(&mut scene, key);
+            out.probes.push(probes.bake(&scene, &built.probes)?);
+            if let Some(lightmap) = &settings.lightmap
+                && !built.receivers.instances.is_empty()
+            {
+                out.lightmaps
+                    .push(lightmaps.bake(&scene, &built.receivers, lightmap)?);
+            }
+        }
+        if settings.capture_samples > 0 && !built.captures.is_empty() {
+            let suns: Vec<V3> = settings
+                .keys
+                .iter()
+                .filter_map(|k| k.sun.map(|s| s.direction))
+                .take(euc_lighting::captures::MAX_SUN_KEYS)
+                .collect();
+            let captures = CaptureBaker {
+                runner: self.runner,
+            };
+            for desc in &built.captures {
+                let mut capture =
+                    CaptureBakeSettings::new(*desc).with_samples(settings.capture_samples);
+                capture.seed = settings.seed;
+                if !suns.is_empty() {
+                    capture = capture.with_relight(SunKeys::new(&suns)?);
+                }
+                out.captures.push(captures.bake(&built.scene, &capture)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Bakes every leaf cell of the manifest, in the manifest's order.
+    pub fn bake_world<B: AsRef<[u8]>>(
+        &self,
+        manifest: &WorldManifest<B>,
+        settings: &CellBakeSettings,
+    ) -> Result<Vec<CellBake>, BakeError> {
+        let leaves: Vec<CellId> = manifest
+            .level_range(0)
+            .filter_map(|i| manifest.cell(i))
+            .map(|record| record.id)
+            .collect();
+        leaves
+            .into_iter()
+            .map(|cell| self.bake_cell(manifest, cell, settings))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_disc_corners_are_unit_and_even() {
+        for k in 0..16 {
+            let (c, s) = disc_corner(k);
+            assert!((c * c + s * s - 1.0).abs() < 1e-6, "{k}");
+            let (c2, s2) = disc_corner((k + 1) % 16);
+            // Neighbours are 22.5° apart.
+            assert!((c * c2 + s * s2 - QUADRANT[1]).abs() < 1e-6, "{k}");
+        }
+    }
+
+    #[test]
+    fn rotation_matches_the_quaternion() {
+        let q = Quat::from_axis_angle(Vec3::Y, std::f32::consts::FRAC_PI_2);
+        let r = rotation(q);
+        let v = q.rotate(Vec3::new(1.0, 2.0, 3.0));
+        let p = place(&r, [0.0; 3], [1.0, 2.0, 3.0]);
+        assert!(
+            (p[0] - v.x).abs() < 1e-5 && (p[1] - v.y).abs() < 1e-5 && (p[2] - v.z).abs() < 1e-5
+        );
+    }
+}

@@ -16,7 +16,8 @@
 //!
 //! A module above the pipeline adds cook commands as its own `eucalyptus-cook-<name>`
 //! binary, so it needs no crate edge from here: world partition's is `eucalyptus-cook world`
-//! (`euc_world_cook`, WPART-28).
+//! (`euc_world_cook`, WPART-28); lighting's is `eucalyptus-cook light` (`euc_lighting_bake`,
+//! LGT-22).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -41,6 +42,7 @@ const USAGE: &str = "usage:
   eucalyptus-cook ddc-stats [--project DIR]
   eucalyptus-cook fbx-worker
   eucalyptus-cook world hlod --world FILE [--project DIR] [--content DIR] [--out DIR]
+  eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--content DIR] [--cell L/X/Y/S]... [--out DIR]
     (any other command runs eucalyptus-cook-<command> from beside this binary)
 
 provenance import writes a ThirdParty entry into the .meta of every file in the content's

@@ -25,6 +25,11 @@
 //! on a cook's step runner (`euc_asset_pipeline::Cooker::step_runner`), so a volume is baked
 //! once and then read from the derived-data cache, local or shared.
 //!
+//! Bakes from cooked content (LGT-22): [`cell_scene`] builds a leaf cell's scene from a cooked
+//! world (its `static_meshes` and `static_lighting` payloads, cooked meshes and materials) and
+//! [`CellBaker`] bakes its probe volumes, lightmaps and captures through the steps above
+//! (`cell.rs`); `eucalyptus-cook light bake` runs it on a world on disk.
+//!
 //! `euc_lighting::bake_probes`, which renders cube maps through the live renderer, stays in
 //! `euc_lighting` as the in-editor preview bake: it shades with everything the renderer has
 //! (every material and light kind), but its bytes depend on the GPU and driver, so it is not a
@@ -34,6 +39,9 @@
 
 mod capture;
 mod cards;
+mod cell;
+mod command;
+mod lighting_payload;
 mod lightmap;
 mod mesh;
 mod mesh_cook;
@@ -58,6 +66,15 @@ pub use capture::{
 pub use cards::{
     place_surface_cards, SurfaceCardBaker, SurfaceCardCook, SurfaceCardSettings, SurfaceCardStep,
     MAX_COVERAGE_SAMPLES, SURFACE_CARD_STEP, SURFACE_CARD_STEP_VERSION,
+};
+pub use cell::{
+    cell_scene, keys as cell_bake_keys, BakeContent, CellBake, CellBakeSettings, CellBaker,
+    CellScene, TimeKey, MAX_TIME_KEYS,
+};
+pub use command::{cook_light_bake, parse_cell, LightBakeReport, WORLD_MANIFEST_FILE};
+pub use lighting_payload::{
+    StaticLight, StaticLightShape, StaticLighting, MAX_STATIC_LIGHTS, STATIC_LIGHTING_KIND,
+    STATIC_LIGHTING_MAGIC, STATIC_LIGHTING_NAME, STATIC_LIGHTING_VERSION,
 };
 pub use lightmap::{
     bake_lightmap, BakedLightmap, Lightmap, LightmapBakeStep, LightmapBaker, LightmapCook,
