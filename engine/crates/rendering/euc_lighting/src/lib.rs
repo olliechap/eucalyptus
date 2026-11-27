@@ -63,6 +63,8 @@ pub use lights::{GpuLight, LightKey, LightList};
 pub use mesh_cards::{CardAxis, MeshCard, MeshCards};
 pub use mesh_sdf::MeshSdf;
 pub use probes::{bake_probes, ProbeBakeDesc, ProbeVolume, ShL2};
+#[doc(hidden)]
+pub use runtime_captures::gpu_bc6h_encode;
 pub use runtime_captures::{PREFILTER_SAMPLES, RUNTIME_CAPTURE_VIEW};
 pub use settings::{
     AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod,
