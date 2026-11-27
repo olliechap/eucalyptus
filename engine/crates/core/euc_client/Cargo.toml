@@ -88,8 +88,8 @@ euc_vfx = { workspace = true, optional = true }
 thiserror = { workspace = true }
 winit = { workspace = true }
 
-# The browser build (wasm32): the page's canvas, console and loading line, and the fetch of the
-# game's content package (IO-16).
+# The browser build (wasm32): the page's canvas, console and loading line, the fetch of the
+# game's content package (IO-16), and the task that awaits the GPU device there (RHI-33).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }

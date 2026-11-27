@@ -284,9 +284,10 @@ sdl3-sys = { version = "0.7.2", default-features = false, features = ["build-fro
 web-time = "1.1"
 wasm-bindgen = "0.2.100"
 web-sys = "0.3"
-# The browser client's content fetch (IO-16): JavaScript's typed arrays and the page's promises
-# as Rust futures, run on the page's own task queue (no executor of its own). MIT OR Apache-2.0,
-# both already in the lock through winit, wgpu and cpal.
+# The browser client's content fetch (IO-16) and async GPU device (RHI-33): JavaScript's typed
+# arrays and the page's promises as Rust futures, run on the page's own task queue (no executor
+# of its own, not an async runtime). MIT OR Apache-2.0, both already in the lock through winit,
+# wgpu and cpal.
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }

@@ -251,6 +251,65 @@ struct WindowParts {
     swapchain: Swapchain,
 }
 
+/// A client's window and the player's settings, before its GPU device: [`Client::open`]'s first
+/// half, which a page finishes once its device has arrived (RHI-33).
+pub(crate) struct OpenWindow {
+    desc: ClientDesc,
+    program: String,
+    settings: PlayerSettings,
+    /// No saved settings were found: the device's quality pick runs.
+    first_launch: bool,
+    pub(crate) window: Arc<Window>,
+}
+
+impl OpenWindow {
+    /// The rest of [`Client::open`] on the window's `device` and `surface`: the first launch's
+    /// quality pick, the swapchain, the PSO warm-up, the renderer and its features, input, the
+    /// game's content and sound.
+    pub(crate) fn open_on(
+        self,
+        device: Device,
+        surface: euc_rhi::Surface,
+    ) -> Result<Client, String> {
+        let OpenWindow {
+            desc,
+            program,
+            mut settings,
+            first_launch,
+            window,
+        } = self;
+        if first_launch && let Err(e) = settings.first_launch(device_facts(&device).as_ref()) {
+            report!("{program}: settings: {e}");
+        }
+        #[cfg_attr(not(feature = "world"), expect(unused_mut))]
+        let mut swapchain = window_swapchain(&device, surface, &window, &|k| settings.value(k))?;
+        // A package warms its materials' PSO payload (`euc_package::prewarm`), its progress on
+        // the swapchain on a first launch; a 2D client has no materials.
+        #[cfg(feature = "world")]
+        let (warmup, warmup_bar) = launch_warmup(&program, &device, &mut swapchain);
+        let output_format = swapchain.format();
+        let focused = window.has_focus();
+        let parts = WindowParts { window, swapchain };
+        let mut client = Client::finish(desc, settings, &device, output_format, Some(parts))?;
+        #[cfg(feature = "world")]
+        {
+            client.warmup = warmup;
+            client.warmup_bar = warmup_bar;
+        }
+        // Until the first focus event, the window's own answer says whether the game has it.
+        client.input.raw.set_window_focused(focused);
+        Ok(client)
+    }
+
+    /// Awaits the window's GPU device on the page, then opens the client on it (RHI-33).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) async fn open_on_page(self) -> Result<Client, String> {
+        let (device, surface) =
+            window_device_async(&self.program, &self.window, &|k| self.settings.value(k)).await?;
+        self.open_on(device, surface)
+    }
+}
+
 /// A game's client: its window and GPU, the renderer with the standard features, the player's
 /// settings, input and sound. [`crate::run`] opens it and hands it to the game each frame.
 pub struct Client {
@@ -390,6 +449,18 @@ impl Client {
     /// its progress on the swapchain on a first launch, PKG-19), the renderer and its features,
     /// input, the game's content and sound.
     pub fn open(event_loop: &ActiveEventLoop, desc: ClientDesc) -> Result<Self, String> {
+        let open = Self::open_window(event_loop, desc)?;
+        let (device, surface) =
+            window_device(&open.program, &open.window, &|k| open.settings.value(k))?;
+        open.open_on(device, surface)
+    }
+
+    /// The first half of [`Client::open`]: the player's settings and the window. A page awaits
+    /// its GPU device after this, then calls [`OpenWindow::open_on`] (RHI-33).
+    pub(crate) fn open_window(
+        event_loop: &ActiveEventLoop,
+        desc: ClientDesc,
+    ) -> Result<OpenWindow, String> {
         check_pipeline(desc.pipeline)?;
         let program = desc.program.clone();
         // The player's settings live in the save folder; a screenshot run keeps the defaults.
@@ -398,7 +469,7 @@ impl Client {
         } else {
             known_dir(&program, KnownDir::Saves).ok()
         };
-        let (mut settings, report) =
+        let (settings, report) =
             PlayerSettings::open(desc.settings.clone(), settings_dir.as_deref());
         let window_desc = WindowDesc {
             title: desc.title.clone(),
@@ -438,30 +509,13 @@ impl Client {
         {
             report!("{program}: display: {e}");
         }
-        let (device, surface) = window_device(&program, &window, &|k| settings.value(k))?;
-        if report.first_launch
-            && let Err(e) = settings.first_launch(device_facts(&device).as_ref())
-        {
-            report!("{program}: settings: {e}");
-        }
-        #[cfg_attr(not(feature = "world"), expect(unused_mut))]
-        let mut swapchain = window_swapchain(&device, surface, &window, &|k| settings.value(k))?;
-        // A package warms its materials' PSO payload (`euc_package::prewarm`), its progress on
-        // the swapchain on a first launch; a 2D client has no materials.
-        #[cfg(feature = "world")]
-        let (warmup, warmup_bar) = launch_warmup(&program, &device, &mut swapchain);
-        let output_format = swapchain.format();
-        let focused = window.has_focus();
-        let parts = WindowParts { window, swapchain };
-        let mut client = Self::finish(desc, settings, &device, output_format, Some(parts))?;
-        #[cfg(feature = "world")]
-        {
-            client.warmup = warmup;
-            client.warmup_bar = warmup_bar;
-        }
-        // Until the first focus event, the window's own answer says whether the game has it.
-        client.input.raw.set_window_focused(focused);
-        Ok(client)
+        Ok(OpenWindow {
+            desc,
+            program,
+            settings,
+            first_launch: report.first_launch,
+            window,
+        })
     }
 
     /// A client with no window on a headless GPU device, for tests and tools: it always draws
@@ -1508,6 +1562,42 @@ fn window_device(
         .ok_or("no GPU adapter can draw to the window")?;
     let device = instance
         .create_device(adapter, &device_desc(program, Some(lookup)))
+        .map_err(|e| e.to_string())?;
+    Ok((device, surface))
+}
+
+/// The graphics API a page asks for. WebGL2 until RHI-34: every resource creation pops its error
+/// scopes with a blocking wait, which never returns on WebGPU, so a page that took WebGPU would
+/// hang at its first buffer. RHI-34 makes it `Auto`: WebGPU when `navigator.gpu` gives an
+/// adapter, WebGL2 otherwise.
+#[cfg(target_arch = "wasm32")]
+const PAGE_BACKEND: euc_rhi::BackendPreference = euc_rhi::BackendPreference::Gl;
+
+/// [`window_device`] on a page: awaits the instance, the adapter and the device, which a
+/// browser's WebGPU gives only once its task queue runs (RHI-33).
+#[cfg(target_arch = "wasm32")]
+async fn window_device_async(
+    program: &str,
+    window: &Arc<Window>,
+    lookup: SettingLookup<'_>,
+) -> Result<(Device, euc_rhi::Surface), String> {
+    let desc = InstanceDesc {
+        backend: PAGE_BACKEND,
+        ..InstanceDesc::default()
+    };
+    let mut instance = Instance::new_async(&desc)
+        .await
+        .map_err(|e| e.to_string())?;
+    let surface = instance
+        .create_surface(Arc::clone(window))
+        .map_err(|e| e.to_string())?;
+    let adapter = instance
+        .adapter_for_surface_async(&surface)
+        .await
+        .ok_or("no GPU adapter can draw to the page's canvas")?;
+    let device = instance
+        .create_device_async(adapter, &device_desc(program, Some(lookup)))
+        .await
         .map_err(|e| e.to_string())?;
     Ok((device, surface))
 }
