@@ -547,6 +547,9 @@ struct Run {
 }
 
 impl Run {
+    // The update's wall time goes to `StreamTiming` only, which is logged and never judged;
+    // nothing in the report or the run reads it.
+    #[allow(clippy::disallowed_methods)]
     fn step(&mut self) {
         self.tick += 1;
         self.io.set_tick(self.tick);
