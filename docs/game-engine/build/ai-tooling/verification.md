@@ -1225,7 +1225,8 @@ WebGPU in headless Chromium, compares a screenshot with its golden and reports f
 nightly, not pre-merge. Headless Chromium gives no WebGPU adapter by default: it runs with
 `--enable-unsafe-webgpu` and SwiftShader's fallback adapter (`--use-webgpu-adapter=swiftshader`
 or its current equivalent), whose limits are tighter than a desktop GPU's, so its goldens are
-kept apart from the native lavapipe goldens.
+kept apart from the native lavapipe goldens. When the RHI-35 audit files its per-feature fix WPs,
+they are added to this WP's dependencies.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
 

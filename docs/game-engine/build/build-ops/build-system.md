@@ -904,8 +904,9 @@ ship") and `check-server`'s exemption of wasm-only edges (BUILD-18 says the exem
 the engine ever ships a web build). P4w ships one, so: a browser build links no rustls, because
 the page does TLS for `fetch` and WebTransport (as `online-services.md` already says for
 `euc_online`); `xtask web` refuses, for wasm32, the client features that link TLS (`https`) and
-says why; `xtask ci` checks a wasm32 build's `cargo tree` has no `rustls`, `ring` or
-`webpki-root-certs`; and the async-runtime check runs with `--filter-platform
+says why; `xtask ci` checks a wasm32 build's `cargo tree` has no `rustls`,
+`rustls-platform-verifier` or `webpki-root-certs` (`ring` stays allowed: TRAN-34's packet AEAD
+needs it through `euc_tls` on wasm32); and the async-runtime check runs with `--filter-platform
 wasm32-unknown-unknown` on the browser client. Today a wasm32 client with the default `https`
 feature links `euc_tls`, `rustls-platform-verifier` and `webpki-root-certs`.
 

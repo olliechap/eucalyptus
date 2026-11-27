@@ -2185,7 +2185,8 @@ the server's game code does not change.
   confirmed-sources fast path (TRAN-18). The gateway gives each session its own loopback source
   port, confirmed per session, and carries the player's real address to the server in the relay
   framing so those limits key on it; per-address flood shedding for browser traffic happens in
-  the gateway before relaying.
+  the gateway before relaying. That framing is a protected wire change and needs a reviewer's
+  approval, and the server accepts it only from gateways it is configured to trust.
 
 **Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
 
