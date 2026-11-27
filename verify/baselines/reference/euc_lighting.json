@@ -94,6 +94,58 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_lighting::bench_capture_face",
+      "metric": "Run-time capture face render (128², High)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0004,
+      "hard_limit": 0.0008,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_lighting::bench_capture_prefilter",
+      "metric": "Capture prefilter (128², 256 samples)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00015,
+      "hard_limit": 0.0003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_lighting::bench_capture_encode",
+      "metric": "Capture BC6H encode (128², 8,190 blocks)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0003,
+      "hard_limit": 0.0006,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_lighting::bench_capture_relight",
+      "metric": "Capture relight (128², 7 terms)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00005,
+      "hard_limit": 0.0001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/lighting-gi.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_lighting::bench_mesh_gi_size",
       "metric": "Mesh distance fields and cards, share of cooked mesh bytes",
       "unit": "%",

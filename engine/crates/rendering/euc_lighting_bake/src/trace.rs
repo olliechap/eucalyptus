@@ -640,18 +640,54 @@ impl<'a> Tracer<'a> {
         prev_pdf: Option<f32>,
         rng: &mut Rng,
     ) -> (V3, Option<FirstHit>) {
+        let mut sink = Plain::default();
+        let first = self.path_into(origin, dir, prev_pdf, rng, &mut sink);
+        (sink.radiance, first)
+    }
+
+    /// [`Self::radiance`] split by source (LGT-31): the radiance, then what the path owes to
+    /// each source at unit strength, in `terms`: the static sources (emitters and point
+    /// lights, as they are), the upper sky and the lower sky (per nit), then the sun at each
+    /// of `keys` (unit directions toward it, per lux). The path draws the same random numbers
+    /// as [`Self::radiance`], so the radiance is its result bit for bit. `terms` holds
+    /// `3 + keys.len()` values and is added to.
+    pub(crate) fn radiance_terms(
+        &self,
+        origin: V3,
+        dir: V3,
+        keys: &[V3],
+        rng: &mut Rng,
+        terms: &mut [V3],
+    ) -> V3 {
+        let mut sink = Split {
+            plain: Plain::default(),
+            keys,
+            terms,
+        };
+        self.path_into(origin, dir, None, rng, &mut sink);
+        sink.plain.radiance
+    }
+
+    /// The path loop, handing the light it finds to `sink` in the order it finds it.
+    fn path_into<S: PathSink>(
+        &self,
+        origin: V3,
+        dir: V3,
+        prev_pdf: Option<f32>,
+        rng: &mut Rng,
+        sink: &mut S,
+    ) -> Option<FirstHit> {
         let scene = self.scene;
         let tris = &scene.triangles;
         let mut origin = origin;
         let mut dir = dir;
         let mut throughput = [1.0f32; 3];
-        let mut radiance = [0.0f32; 3];
         let mut first = None;
         // The density the last bounce chose `dir` with, per solid angle; none for a probe's ray.
         let mut prev_pdf = prev_pdf;
         for bounce in 0..self.max_bounces.max(1) {
             let Some((t, tri)) = self.bvh.intersect(tris, origin, dir, f32::MAX) else {
-                radiance = add(radiance, mul(throughput, self.sky(dir)));
+                sink.sky(self, throughput, dir);
                 break;
             };
             let corners = &tris[tri as usize];
@@ -678,19 +714,14 @@ impl<'a> Tracer<'a> {
                         power(p_b, p_l)
                     }
                 };
-                radiance = add(radiance, scale(mul(throughput, material.emission), weight));
+                sink.other(scale(mul(throughput, material.emission), weight));
             }
             if material.albedo == [0.0; 3] {
                 break;
             }
             let point = add(add(origin, scale(dir, t)), scale(n, EPSILON));
             let diffuse = mul(throughput, scale(material.albedo, INV_PI));
-            if let Some(sun) = scene.sun {
-                let cos = dot(n, sun.direction);
-                if cos > 0.0 && !self.occluded(point, sun.direction, f32::MAX) {
-                    radiance = add(radiance, scale(mul(diffuse, sun.illuminance), cos));
-                }
-            }
+            sink.sun(self, point, n, diffuse);
             for light in &scene.points {
                 let to = sub(light.position, point);
                 let d2 = dot(to, to);
@@ -699,11 +730,11 @@ impl<'a> Tracer<'a> {
                 let cos = dot(n, l);
                 if cos > 0.0 && !self.occluded(point, l, dist) {
                     let arriving = scale(light.intensity, cos / d2.max(1e-12));
-                    radiance = add(radiance, mul(diffuse, arriving));
+                    sink.other(mul(diffuse, arriving));
                 }
             }
             if let Some((emission, w, _)) = self.sample_emitter(point, n, rng) {
-                radiance = add(radiance, scale(mul(diffuse, emission), w));
+                sink.other(scale(mul(diffuse, emission), w));
             }
             throughput = mul(throughput, material.albedo);
             if bounce >= ROULETTE_AFTER {
@@ -717,7 +748,72 @@ impl<'a> Tracer<'a> {
             dir = cosine_sample(n, rng);
             prev_pdf = Some(dot(n, dir).max(0.0) * INV_PI);
         }
-        (radiance, first)
+        first
+    }
+}
+
+/// Where a path's light goes, in the order the path finds it.
+trait PathSink {
+    /// The path left the scene along `dir` carrying `throughput`.
+    fn sky(&mut self, tracer: &Tracer<'_>, throughput: V3, dir: V3);
+    /// Light from an emitter or a point light, already weighted.
+    fn other(&mut self, light: V3);
+    /// A bounce at `point` facing `n` whose diffuse factor is `diffuse`: the sun's shadow ray.
+    fn sun(&mut self, tracer: &Tracer<'_>, point: V3, n: V3, diffuse: V3);
+}
+
+/// The radiance of the scene as it is.
+#[derive(Default)]
+struct Plain {
+    radiance: V3,
+}
+
+impl PathSink for Plain {
+    fn sky(&mut self, tracer: &Tracer<'_>, throughput: V3, dir: V3) {
+        self.radiance = add(self.radiance, mul(throughput, tracer.sky(dir)));
+    }
+
+    fn other(&mut self, light: V3) {
+        self.radiance = add(self.radiance, light);
+    }
+
+    fn sun(&mut self, tracer: &Tracer<'_>, point: V3, n: V3, diffuse: V3) {
+        if let Some(sun) = tracer.scene.sun {
+            let cos = dot(n, sun.direction);
+            if cos > 0.0 && !tracer.occluded(point, sun.direction, f32::MAX) {
+                self.radiance = add(self.radiance, scale(mul(diffuse, sun.illuminance), cos));
+            }
+        }
+    }
+}
+
+/// The radiance, and the same light split by source at unit strength (LGT-31).
+struct Split<'k, 't> {
+    plain: Plain,
+    keys: &'k [V3],
+    terms: &'t mut [V3],
+}
+
+impl PathSink for Split<'_, '_> {
+    fn sky(&mut self, tracer: &Tracer<'_>, throughput: V3, dir: V3) {
+        self.plain.sky(tracer, throughput, dir);
+        let k = if dir[1] >= 0.0 { 1 } else { 2 };
+        self.terms[k] = add(self.terms[k], throughput);
+    }
+
+    fn other(&mut self, light: V3) {
+        self.plain.other(light);
+        self.terms[0] = add(self.terms[0], light);
+    }
+
+    fn sun(&mut self, tracer: &Tracer<'_>, point: V3, n: V3, diffuse: V3) {
+        self.plain.sun(tracer, point, n, diffuse);
+        for (k, key) in self.keys.iter().enumerate() {
+            let cos = dot(n, *key);
+            if cos > 0.0 && !tracer.occluded(point, *key, f32::MAX) {
+                self.terms[3 + k] = add(self.terms[3 + k], scale(diffuse, cos));
+            }
+        }
     }
 }
 

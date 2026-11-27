@@ -681,6 +681,7 @@ mod tests {
                 "settings check",
                 "build plan check",
                 "budgets check",
+                "browser smoke",
                 "cargo deny"
             ]
         );
