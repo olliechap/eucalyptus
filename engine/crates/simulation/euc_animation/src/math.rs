@@ -69,6 +69,12 @@ pub(crate) fn nlerp(a: Quat, b: Quat, t: f32) -> Quat {
 }
 
 /// Spherical lerp along the shorter arc; nlerp when the two are nearly equal.
+///
+/// Not `euc_math`'s `Quat::slerp` (MATH-11), on purpose: this runs on the fixed tick (clip
+/// sampling, aim and foot IK on servers and in prediction), and `Quat::slerp` takes the angle
+/// with `det::atan2` where this takes `acos`, and normalises differently, so moving to it changes
+/// every pose's bits. It stays until a WP moves animation onto the `det` functions as a
+/// deliberate simulation change.
 pub(crate) fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
     let b = qalign(a, b);
     let dot = qdot(a, b).min(1.0);
