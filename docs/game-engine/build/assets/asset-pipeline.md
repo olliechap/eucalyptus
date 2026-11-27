@@ -593,26 +593,141 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | APIPE-06 | todo |
+| P4 | L | APIPE-06 | doing |
 
-**Scope.** In-house encoders for BC6H's two-region (partitioned) modes and BC7's other modes, and a
-decoder for all 14 BC6H modes so imported KTX2 BC6H levels decode on the CPU. Mode 11 alone roughly
-matches `intel_tex_2`'s very fast profile (APIPE-06 review).
+**Scope (as outlined).** In-house encoders for BC6H's two-region (partitioned) modes and BC7's
+other modes, and a decoder for all 14 BC6H modes so imported KTX2 BC6H levels decode on the CPU.
+Mode 11 alone roughly matches `intel_tex_2`'s very fast profile (APIPE-06 review).
 
-**Note (LGT-33).** The BC6H half of this scope (a decoder for all 14 modes and the two-region
-encoder) is built by LGT-33 in the lighting build spec, for captures and lightmaps; it reaches a
-mean of 0.0278 and a worst of 0.217 stops on the crossed-channel image (the target below is 0.029
-and 0.18). Multi-mode BC7 remains here.
+**The BC6H half is LGT-33's.** LGT-33 (lighting build spec) built the decoder for all 14 BC6H
+modes and the two-region encoder for captures and lightmaps, and its target here: on the
+crossed-channel image in `bc6h_round_trip_error_bound` a mean of 0.0278 stops against the
+target's 0.029. Its worst texel (0.217 stops) is above the target's 0.18; LGT-33 records that as
+its own still-open item, and this WP does not reopen it. What remains here is multi-mode BC7.
 
-**Tests.** On the crossed-channel image in `bc6h_round_trip_error_bound`, match `intel_tex_2`'s basic
-profile: a mean of 0.029 and a worst of 0.18 stops (log2), measured once and recorded in the test.
-The same texels still give the same bytes; the renderer's exact GPU comparison covers every mode.
+**Goal.** BC7 textures cook with every mode that pays for colour, colour with alpha, and packed
+linear data, chosen per block by error, in an in-house encoder that gives the same bytes on every
+machine and worker count. A project setting trades cook time for quality, and `fast` keeps
+today's mode 6 bytes.
+
+**Read first.** This module spec's Implementation status (the BC7 and BC6H paragraphs, APIPE-06
+and LGT-33); APIPE-06 above and its Review note; LGT-33 in the lighting build spec;
+`euc_asset_format/src/bc.rs` (the BC7 mode 6 and BC6H decoders, the partition tables) and
+`euc_asset_pipeline/src/texture.rs` (`bc7_encode_block`, `cook_texture`, the BC tests);
+`settings.rs` and `cook.rs` (`PipelineSettings`, `Ctx`, the cache key's texture inputs); the
+renderer's `tests/texture.rs` (`bc6h_every_mode_matches_the_gpu`). The format: the Khronos Data
+Format Specification's BC7 section (D3D11's "BC7 Format" gives the same tables).
+
+**Change.** `euc_asset_format/src/bc.rs`: the BC7 mode table, the 64 two-subset and 64
+three-subset partitions with their anchors, `Bc7Block` with `pack`/`unpack`, and
+`bc7_decode_block` for all eight modes. `euc_asset_pipeline`: `texture.rs` (the multi-mode
+encoder, `Bc7Quality`, `TextureCookOptions`, `cook_texture_with`, the quality tests),
+`settings.rs` (`cook.bc7_quality`), `cook.rs` (the setting to every texture cook and into the
+key), `lib.rs` (exports). `euc_renderer/tests/texture.rs`: every BC7 mode against the GPU. The
+settings file, this module's spec, `progress.md` row 8.
+
+**Modes.** Mode 6 (one subset, RGBA 7.7.7.7 with a p-bit each, 4-bit indices) stays the base.
+Opaque blocks add modes 1 and 3 (two subsets, 64 partitions: 6-bit colour and 3-bit indices,
+or 7-bit colour and 2-bit indices) for blocks with two colours or an edge; modes 0 and 2 (three
+subsets: 16 partitions of 4-bit colour and 3-bit indices, 64 of 5-bit and 2-bit) for blocks
+with three; and modes 4 and 5 (one subset, one channel rotated into the alpha slot with its own
+indices) for blocks whose channels vary independently, which is what packed masks (occlusion,
+roughness, metalness) and two-channel data look like. Blocks with alpha use modes 4, 5, 6 and 7
+(two RGBA subsets). Normal maps stay BC5, which holds two channels at 8 bits each and beats any
+BC7 mode on them; a normal map cooked as linear BC7 gets modes 4 and 5. Modes 0 to 3 decode
+alpha as 255, so they are tried only when every texel's alpha is 255.
+
+**API.**
+
+```rust
+// euc_asset_format::bc
+pub struct Bc7Mode { pub subsets: u8, pub partition_bits: u8, pub rotation_bits: u8,
+    pub selector_bits: u8, pub color_bits: u8, pub alpha_bits: u8,
+    pub endpoint_pbits: bool, pub shared_pbits: bool, pub index_bits: u8, pub index2_bits: u8 }
+pub const BC7_MODES: [Bc7Mode; 8];
+pub const BC7_PARTITIONS2: [u16; 64];      // bit i set: texel i in subset 1
+pub const BC7_PARTITIONS3: [u32; 64];      // two bits a texel
+pub const BC7_ANCHORS2: [u8; 64];
+pub const BC7_ANCHORS3: [[u8; 2]; 64];
+pub fn bc7_subset(subsets: u8, partition: u8, texel: usize) -> usize;
+pub struct Bc7Block { pub mode: u8, pub partition: u8, pub rotation: u8, pub selector: u8,
+    pub endpoints: [[[u8; 4]; 2]; 3], pub pbits: [[u8; 2]; 3],
+    pub indices: [u8; 16], pub indices2: [u8; 16] }
+impl Bc7Block {
+    pub fn pack(&self) -> [u8; 16];
+    pub fn unpack(block: &[u8; 16]) -> Option<Self>;   // None for the reserved mode 8
+    pub fn decode(&self) -> [[u8; 4]; 16];
+}
+pub fn bc7_decode_block(block: &[u8; 16]) -> Result<[[u8; 4]; 16], FormatError>; // every mode
+
+// euc_asset_pipeline
+pub enum Bc7Quality { Fast, #[default] Balanced, Thorough }
+pub struct TextureCookOptions { pub bc7: Bc7Quality }
+pub fn bc7_encode_block(texels: &[[u8; 4]; 16]) -> [u8; 16];          // mode 6, unchanged
+pub fn bc7_encode_block_with(texels: &[[u8; 4]; 16], quality: Bc7Quality) -> [u8; 16];
+pub fn cook_texture_with(texture: &TextureIr, usage: TextureUsage, compression: Compression,
+    mips: bool, options: &TextureCookOptions) -> Result<CookedTexture, AssetError>;
+// cook_texture is cook_texture_with(.., &TextureCookOptions::default())
+pub struct PipelineSettings { /* .. */ pub bc7_quality: Bc7Quality }
+```
+
+`bc7_encode_block` keeps its mode 6 bytes, because the lightmap bake and the impostor step call
+it under their own step versions; moving them to the multi-mode encoder is their owners' change.
+A reserved mode 8 block decodes to zeros in every channel, as the format says and the GPU does,
+where today's decoder refuses every mode but 6.
+
+**Steps.**
+1. The format side: the mode table, partitions, anchors, `Bc7Block` and the decoder, with
+   table tests (every mode's fields add up to 128 bits; each anchor lies in its subset; the
+   first 32 two-subset partitions and anchors equal BC6H's) and pack/unpack round trips.
+2. The renderer test: random blocks of every mode, partition, rotation and selector, sampled on
+   the GPU and compared with the CPU decode byte for byte.
+3. The encoder. One routine fits a subset in any mode: a principal axis (power iteration on the
+   covariance), the extremes along it, every p-bit choice the mode allows, quantised to the
+   endpoint that expands nearest, then every texel's best index by exhaustive search, and
+   least-squares refits while they lower the error. Partitions are ranked by the error of the
+   best line through each subset, which no palette on a line can beat; the best few per mode
+   are fitted, and a mode is skipped when its estimate already loses to the best block found.
+   Modes 4 and 5 try each rotation, mode 4 each index selector. The block with the least
+   squared error wins, the earliest candidate on ties; each subset's anchor index is oriented.
+4. `Bc7Quality`: `fast` writes mode 6 alone (today's bytes); `balanced` tries every mode above
+   with the best two partitions a partitioned mode; `thorough` the best eight and one more
+   refit. `cook.bc7_quality` reads into `PipelineSettings`, passes through `Ctx` to every
+   texture cook (standalone and embedded), and enters the cache key of textures and scenes when
+   it is not `balanced`.
+5. `TEXTURE_PROCESSOR_VERSION` 4 to 5. Update the goldens the new bytes move.
+6. Measure and pin (below); the module spec, `progress.md`, the Built paragraph.
+
+**Tests.**
+- `bc7_tables_hold` (format): field widths, anchors in their subsets, BC6H's tables a prefix.
+- `bc7_blocks_round_trip` (format): `Bc7Block::unpack(pack(b)) == b` for random blocks of every
+  mode; a reserved block decodes to zeros; mode 6 blocks decode as before.
+- `bc7_every_mode_matches_the_gpu` (renderer): exact byte equality on the GPU's own decoder.
+- `bc7_multi_mode_quality` (pipeline): on generated images (smooth gradients, independent
+  channels, hard-edged shapes in two and three colours, colour with an independent alpha, a
+  packed mask), the PSNR, alpha error and the modes used, for `fast`, `balanced` and
+  `thorough`, pinned as lower bounds just under the measured values; `balanced` never worse
+  than `fast` on any block.
+- `bc7_encode_is_deterministic`: a hash of the bytes of 400 generated blocks per quality is
+  pinned, and an encode on eight threads gives the same bytes as on one.
+- `bc7_quality_setting_reads`, and a key test: `cook.bc7_quality` changes texture keys only.
+- The cook goldens whose BC7 bytes move are re-pinned, each listed as a Person check.
+
+**Settings.** `cook.bc7_quality` (Choice `fast`, `balanced`, `thorough`; default `balanced`;
+Project; `live: true`).
+
+**Done when.** `cargo test -p euc_asset_format -p euc_asset_pipeline`; `cargo test -p
+euc_renderer --test texture`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask --
+ci`.
 
 **Review.** Do not use `intel_tex_2` in the cook: its ISPC binaries pick an instruction set at
-runtime, so cooked bytes, and with them artifact hashes, would differ between machines.
+runtime, so cooked bytes, and with them artifact hashes, would differ between machines. The
+encoder is plain integer arithmetic and f32 steps in a fixed order (no fused multiply-add, no
+SIMD dispatch, no `powf`), so it gives the same bytes everywhere. Every BC7 texture re-cooks
+once with the new version. CI time stays small: the quality tests run on small images.
 
-**Spec.** [asset-pipeline](../../modules/assets/asset-pipeline.md), BC6H paragraph in
-Implementation status.
+**Spec.** [asset-pipeline](../../modules/assets/asset-pipeline.md), the BC7 and BC6H paragraphs
+in Implementation status.
 
 ### APIPE-15 Cook colliders
 
