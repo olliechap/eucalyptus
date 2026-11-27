@@ -58,6 +58,20 @@ cell of a higher level, the same `MTRT` payload) that `sample` falls back to wit
 `SamplePrecision::Hlod`, cooked by `SourceSet::cook_far`; and persistent foliage as data
 (`FoliageInstance`, 20 bytes; the `MTFL` payload; stable ids by index).
 
+**Review (in the cell arena, TERR-29, review).** The three kinds implement
+`on_loaded_staged`: a tile's five arrays and a foliage list are moved into the cell's arena
+through `CellStaging::stage` and kept there for the cell's life. `HeightfieldTile`'s arrays and
+`FoliageInstances`' lists are `euc_world::StagedSlice`s, which read an arena copy through a
+`euc_memory::ArenaView` (keeping the cell's pages while they live) or a heap copy; every reader
+still reads slices, and the values and samples are the same bits either way. A streamed cell's
+terrain is charged to the cell arena's tag (`MemTag::World`) and shows in its `CellMemory` row;
+it goes back when the cell unloads, a store the arena or the tag's budget refuses fails the cell
+with nothing left in `Terrain` or `FoliageInstances`, and world partition's pressure response
+sheds it with the cells. A data layer switched on later, and a tile made or decoded outside a
+cell, stay on the heap (`HeightfieldTile::in_cell_arena`, `FoliageInstances::in_cell_arena`).
+`FoliageInstances::insert_staged` takes a staged list. Test: `euc_terrain_cook`'s
+`tests/arena_memory.rs`.
+
 Persistent foliage cook (TERR-08, review): `FoliageType`, `ScatterRule` (density with layer,
 slope, altitude, noise and spline-distance `DensityCurve`s) and `FoliagePlacement` are plain data
 in `euc_terrain`; `euc_terrain_cook::FoliageScatter` scatters each persistent rule on a lattice in
