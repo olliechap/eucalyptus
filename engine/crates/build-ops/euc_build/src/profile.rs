@@ -594,13 +594,15 @@ mod tests {
             args("client-ship"),
             "build --release --config profile.release.opt-level=3 \
              --config profile.release.lto=\"thin\" --config profile.release.codegen-units=1 \
-             --config profile.release.debug=0 --config profile.release.strip=false -p euc_client"
+             --config profile.release.debug=\"line-tables-only\" --config profile.release.strip=false \
+             -p euc_client"
         );
         assert_eq!(
             args("server-ship"),
             "build --release --config profile.release.opt-level=3 \
              --config profile.release.lto=\"thin\" --config profile.release.codegen-units=16 \
-             --config profile.release.debug=0 --config profile.release.strip=false -p euc_gameplay"
+             --config profile.release.debug=\"line-tables-only\" --config profile.release.strip=false \
+             -p euc_gameplay"
         );
         assert_eq!(
             args("headless"),
