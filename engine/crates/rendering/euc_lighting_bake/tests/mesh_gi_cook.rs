@@ -270,7 +270,7 @@ fn glb(parts: &[Part]) -> Vec<u8> {
     let mut view = |bin: &mut Vec<u8>, bytes: &[u8]| -> usize {
         let offset = bin.len();
         bin.extend_from_slice(bytes);
-        while bin.len() % 4 != 0 {
+        while !bin.len().is_multiple_of(4) {
             bin.push(0);
         }
         views.push(format!(
@@ -921,6 +921,7 @@ fn the_corpus_cooks_and_reports_its_size() {
 #[test]
 #[ignore = "budget benchmark: run with --ignored in release"]
 fn bench_mesh_gi_size() {
+    let _alone = euc_verify_harness::bench::exclusive();
     let rows = measure(&corpus(true));
     let (total, _) = report(&rows);
     euc_verify_harness::bench::record("euc_lighting::bench_mesh_gi_size", "%", &[total]);

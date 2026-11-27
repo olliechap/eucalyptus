@@ -544,6 +544,11 @@ share is ≤ 6.0 ms single-player High and ≤ 2.5 ms competitive.
 | GI lag after light switch / door open | ≤ 4 frames to 90% converged | 8 frames | `test_gi_response` |
 | Lighting GPU memory (High, 4K) | ≤ 1.3 GB | 1.6 GB | RHI memory tags |
 | Shadow-related hitch (frame > 2× budget) | 0 in 1-hour soak | 0 | soak gate |
+| Mesh distance fields and cards, share of cooked mesh bytes | ≤ 2% | 10% | `bench_mesh_gi_size`: LGT-30's corpus of engine-made meshes at the project defaults, all fields' and cards' bytes over all cooked meshes' |
+
+The mesh size row is not a timing: its target is "Data formats and schemas"' 2% of mesh cooked
+size on average, and its hard limit was set by LGT-30 from the first measurement (4.9%), for a
+person to confirm or restate (see LGT-30's Built paragraph).
 
 Competitive rule: lighting must never add latency. No pass may require more than one frame of
 pipelining, and temporal history must survive camera cuts without a visible black frame.
