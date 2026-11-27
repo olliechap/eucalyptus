@@ -2397,6 +2397,164 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
 }
 "#;
 
+/// Run-time reflection captures (LGT-24): what the three compute modules below share, the
+/// cube convention (`cube_face_dir` in `euc_lighting::captures`) and the store into halves.
+pub const CAPTURE_COMMON_WGSL: &str = r#"
+const CAPTURE_PI: f32 = 3.14159265358979;
+const CAPTURE_HALF_MAX: f32 = 65504.0;
+
+// The direction through face coordinates (u, v), -1 to 1 with v down, in the GPU's cube
+// convention; `cube_face_dir` in euc_lighting::captures.
+fn cap_face_dir(face: u32, u: f32, v: f32) -> vec3<f32> {
+    switch face {
+        case 0u: { return vec3<f32>(1.0, -v, -u); }
+        case 1u: { return vec3<f32>(-1.0, -v, u); }
+        case 2u: { return vec3<f32>(u, 1.0, v); }
+        case 3u: { return vec3<f32>(u, -1.0, -v); }
+        case 4u: { return vec3<f32>(u, -v, 1.0); }
+        default: { return vec3<f32>(-u, -v, -1.0); }
+    }
+}
+
+fn cap_texel_dir(face: u32, x: u32, y: u32, size: u32) -> vec3<f32> {
+    let s = f32(size);
+    let u = (f32(x) + 0.5) / s * 2.0 - 1.0;
+    let v = (f32(y) + 0.5) / s * 2.0 - 1.0;
+    return cap_face_dir(face, u, v);
+}
+
+fn cap_store_value(c: vec3<f32>) -> vec4<f32> {
+    // Negative, NaN and over-range values would not survive halves.
+    let finite = select(vec3<f32>(0.0), c, c == c);
+    return vec4<f32>(clamp(finite, vec3<f32>(0.0), vec3<f32>(CAPTURE_HALF_MAX)), 1.0);
+}
+"#;
+
+/// After [`CAPTURE_COMMON_WGSL`]: `capture_face` writes a capture view's lit HDR into one face of
+/// the staging cube, in the GPU's cube convention (the face camera's image is mirrored against
+/// it).
+pub const CAPTURE_FACE_WGSL: &str = r#"
+struct CaptureFaceParams {
+    // Rows of the world-to-camera rotation of the face's capture view.
+    r0: vec4<f32>,
+    r1: vec4<f32>,
+    r2: vec4<f32>,
+    // x: face, y: face size.
+    info: vec4<u32>,
+};
+
+@group(0) @binding(0) var<uniform> face_params: CaptureFaceParams;
+@group(0) @binding(1) var face_src: texture_2d<f32>;
+@group(0) @binding(2) var face_dst: texture_storage_2d_array<rgba16float, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn capture_face(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let size = face_params.info.y;
+    if (gid.x >= size || gid.y >= size) {
+        return;
+    }
+    let face = face_params.info.x;
+    let d = cap_texel_dir(face, gid.x, gid.y, size);
+    // Where the face camera saw d: its view-space direction, then its pixel (rows from the top).
+    let c = vec3<f32>(dot(face_params.r0.xyz, d), dot(face_params.r1.xyz, d), dot(face_params.r2.xyz, d));
+    let s = f32(size);
+    let x = c.x / -c.z;
+    let y = c.y / -c.z;
+    let px = clamp(i32(floor((x + 1.0) * 0.5 * s)), 0, i32(size) - 1);
+    let py = clamp(i32(floor((1.0 - y) * 0.5 * s)), 0, i32(size) - 1);
+    let radiance = textureLoad(face_src, vec2<i32>(px, py), 0).rgb;
+    textureStore(face_dst, vec2<i32>(gid.xy), i32(face), cap_store_value(radiance));
+}
+"#;
+
+/// After [`CAPTURE_COMMON_WGSL`]: `capture_downsample` box-filters one staging mip into the next,
+/// as `Prefilter`'s pyramid.
+pub const CAPTURE_DOWNSAMPLE_WGSL: &str = r#"
+@group(0) @binding(0) var down_src: texture_2d_array<f32>;
+@group(0) @binding(1) var down_dst: texture_storage_2d_array<rgba16float, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn capture_downsample(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let dims = textureDimensions(down_dst);
+    if (gid.x >= dims.x || gid.y >= dims.y) {
+        return;
+    }
+    let face = i32(gid.z);
+    let p = vec2<i32>(gid.xy) * 2;
+    let sum = textureLoad(down_src, p, face, 0).rgb
+        + textureLoad(down_src, p + vec2<i32>(1, 0), face, 0).rgb
+        + textureLoad(down_src, p + vec2<i32>(0, 1), face, 0).rgb
+        + textureLoad(down_src, p + vec2<i32>(1, 1), face, 0).rgb;
+    textureStore(down_dst, vec2<i32>(gid.xy), face, cap_store_value(sum * 0.25));
+}
+"#;
+
+/// After [`CAPTURE_COMMON_WGSL`]: `capture_prefilter` writes one GGX mip of a slot of the capture
+/// array by filtered importance sampling of the staging cube's pyramid: mip `m` is roughness
+/// `m / (mips − 1)` with n = v = r, as `Prefilter`; each sample is read at the mip whose texels
+/// match its solid angle. Mip 0 is copied, not prefiltered.
+pub const CAPTURE_PREFILTER_WGSL: &str = r#"
+struct CapturePrefilterParams {
+    // x: mip, y: mips, z: first layer (6 × slot), w: texels across a face at this mip.
+    info: vec4<u32>,
+    // x: texels across a face at mip 0, y: samples.
+    base: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> pre: CapturePrefilterParams;
+@group(0) @binding(1) var pre_src: texture_cube<f32>;
+@group(0) @binding(2) var pre_sampler: sampler;
+@group(0) @binding(3) var pre_dst: texture_storage_2d_array<rgba16float, write>;
+
+fn cap_hammersley(i: u32, n: u32) -> vec2<f32> {
+    return vec2<f32>(f32(i) / f32(n), f32(reverseBits(i)) * 2.3283064365386963e-10);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn capture_prefilter(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let size = pre.info.w;
+    if (gid.x >= size || gid.y >= size) {
+        return;
+    }
+    let face = gid.z;
+    let n = normalize(cap_texel_dir(face, gid.x, gid.y, size));
+    let roughness = f32(pre.info.x) / f32(max(pre.info.y - 1u, 1u));
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let up = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.z) > 0.999);
+    let t = normalize(cross(up, n));
+    let b = cross(n, t);
+    let base = pre.base.x;
+    // The solid angle of a texel of mip 0, and of each sample.
+    let texel = 4.0 * CAPTURE_PI / (6.0 * base * base);
+    let count = u32(pre.base.y);
+    let top = f32(pre.info.y - 1u);
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let xi = cap_hammersley(i, count);
+        let cos_h = sqrt((1.0 - xi.y) / (1.0 + (a2 - 1.0) * xi.y));
+        let sin_h = sqrt(max(1.0 - cos_h * cos_h, 0.0));
+        let phi = 2.0 * CAPTURE_PI * xi.x;
+        let h = t * (cos(phi) * sin_h) + b * (sin(phi) * sin_h) + n * cos_h;
+        let l = 2.0 * dot(n, h) * h - n;
+        let nl = dot(n, l);
+        if (nl <= 0.0) {
+            continue;
+        }
+        // With n = v the pdf of l is D / 4.
+        let k = cos_h * cos_h * (a2 - 1.0) + 1.0;
+        let pdf = a2 / (CAPTURE_PI * k * k) * 0.25;
+        let sample_angle = 1.0 / (f32(count) * pdf + 1e-6);
+        let lod = clamp(0.5 * log2(sample_angle / texel) + 1.0, 0.0, top);
+        sum = sum + textureSampleLevel(pre_src, pre_sampler, l, lod).rgb * nl;
+        weight = weight + nl;
+    }
+    let layer = i32(pre.info.z + face);
+    textureStore(pre_dst, vec2<i32>(gid.xy), layer, cap_store_value(sum / max(weight, 1e-6)));
+}
+"#;
+
 /// The lightmap pass (LGT-21), after `euc_renderer`'s `VIEW_WGSL` and `SCENE_WGSL`: each
 /// receiver drawn from the static vertex buffer (position and the second UV set), tested
 /// against the G-buffer's depth, keeping only fragments of the instance the G-buffer holds. It
