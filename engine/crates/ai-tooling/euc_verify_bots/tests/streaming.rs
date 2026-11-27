@@ -1,8 +1,9 @@
 //! VER-06: the streaming gates on a generated world.
 
 use euc_verify_bots::streaming::{
-    cases, circuit, drive_300, fly_500, generate, run_case, teleport_random, StreamCase,
-    StreamLimits, StreamReport, StreamRoute, StreamWorld, DRIVE_300_MPS, STREAM_TICK_HZ,
+    cases, circuit, drive_300, fly_500, generate, run_case, run_case_timed, teleport_random,
+    StreamCase, StreamLimits, StreamReport, StreamRoute, StreamTiming, StreamWorld, DRIVE_300_MPS,
+    STREAM_TICK_HZ,
 };
 use euc_world::{PartitionRole, PartitionSettings};
 
@@ -91,19 +92,101 @@ fn laps_of_a_circuit_do_not_grow() {
     assert_eq!((report.leaked_entities, report.leaked_cells), (0, 0));
 }
 
-/// The spec's lengths: ten minutes on the ground, five in the air, twenty teleports. Minutes
-/// of wall time in a debug build, so they run when asked for:
-/// `cargo test -p euc_verify_bots --release --test streaming -- --ignored`.
+/// The spec's lengths: ten minutes on the ground, five in the air, twenty teleports, and the
+/// four laps of the circuit. Minutes of wall time even optimised, so only the nightly
+/// `gate.streaming_full` (verify/gates/engine.ron, VER-28) runs them:
+/// `cargo test -p euc_verify_bots --release --test streaming -- --ignored
+/// the_full_length_cases_meet_the_target --exact --nocapture`.
+///
+/// It prints each case's verdict against world partition's target and hard columns, then the
+/// wall time of the partition's update per tick, and fails when a case misses the target,
+/// saying whether it is inside the hard limit. The times are logged, never judged; it holds
+/// the bench lock so that nothing shares its wall time.
 #[test]
-#[ignore = "full-length streaming gates: run with --release -- --ignored"]
+#[ignore = "full-length streaming gates: nightly gate.streaming_full, run with --release -- --ignored"]
 fn the_full_length_cases_meet_the_target() {
-    for case in [drive_300(), fly_500(), teleport_random()] {
-        let report = run(&case);
-        assert_eq!(
-            report.check(&StreamLimits::target(slice())),
-            Vec::<String>::new()
-        );
+    let _bench = euc_verify_harness::bench::exclusive();
+    let mut verdicts = Vec::new();
+    let mut timings = Vec::new();
+    for case in [drive_300(), fly_500(), teleport_random(), circuit()] {
+        let (report, timing) = run_case_timed(&case).unwrap();
+        eprintln!("{report:?}");
+        verdicts.push(report.judge(slice()));
+        timings.push(timing);
     }
+    eprintln!("streaming, full length: each case against world partition's budget table");
+    for verdict in &verdicts {
+        eprintln!("  {}", verdict.line());
+        for broken in &verdict.target {
+            eprintln!("    target: {broken}");
+        }
+        for broken in &verdict.hard {
+            eprintln!("    hard:   {broken}");
+        }
+    }
+    eprintln!("the partition's update, wall time (logged, not judged):");
+    eprintln!("  {}", euc_verify_harness::bench::host_header());
+    for timing in &timings {
+        eprintln!("  {timing}");
+    }
+    let missed: Vec<String> = verdicts
+        .iter()
+        .filter(|v| !v.meets_target())
+        .map(|v| {
+            let hard = if v.hard.is_empty() {
+                "inside the hard limit"
+            } else {
+                "past the hard limit"
+            };
+            format!("{} ({hard}): {}", v.name, v.target.join("; "))
+        })
+        .collect();
+    assert!(missed.is_empty(), "missed the target: {missed:#?}");
+}
+
+#[test]
+fn a_verdict_reports_both_columns() {
+    let mut report = run(&short(drive_300(), 2));
+    assert_eq!(
+        report
+            .judge(slice())
+            .line()
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["drive_300", "target", "pass", "hard", "pass"]
+    );
+    // Two pop-ins in two seconds: past both columns.
+    report.pop_in_events = 2;
+    let verdict = report.judge(slice());
+    assert!(!verdict.meets_target());
+    assert_eq!((verdict.target.len(), verdict.hard.len()), (1, 1));
+    // One pop-in in ten minutes: past the target, inside the hard limit.
+    report.ticks = STREAM_TICK_HZ * 600;
+    report.pop_in_events = 1;
+    let verdict = report.judge(slice());
+    assert_eq!((verdict.target.len(), verdict.hard.len()), (1, 0));
+    assert!(verdict.line().contains("target FAIL"), "{}", verdict.line());
+    assert!(verdict.line().contains("hard pass"), "{}", verdict.line());
+}
+
+#[test]
+fn a_timed_run_reports_what_an_untimed_one_does() {
+    let case = short(circuit(), 3);
+    let (report, timing) = run_case_timed(&case).unwrap();
+    assert_eq!(report, run_case(&case).unwrap());
+    assert_eq!(timing.name, "circuit");
+    assert_eq!(timing.ticks(), report.ticks as usize);
+    assert_eq!(timing.activating.len(), timing.ticks());
+    assert!(timing.cells_examined > 0);
+    assert!(timing.quantile_ns(0.5) <= timing.quantile_ns(0.99));
+    assert!(timing.quantile_ns(0.99) <= timing.quantile_ns(1.0));
+    assert_eq!(
+        timing.quantile_ns(1.0),
+        *timing.update_ns.iter().max().unwrap()
+    );
+    let line = timing.to_string();
+    assert!(line.starts_with("circuit: 180 ticks"), "{line}");
+    assert!(StreamTiming::default().to_string().contains("0 ticks"));
 }
 
 #[test]
