@@ -1,13 +1,21 @@
 //! The `"nav"` payload kind: a cell's tiles enter the world's navmesh when the cell
 //! activates and leave when it goes, and a data layer's tiles stand in for the base tiles
 //! while the layer is on.
+//!
+//! NAV-18: a cell's tiles keep their bulk arrays in the cell's arena (WPART-30, TERR-29). The
+//! kind decodes as before, then moves each tile's arrays into the arena through the
+//! `CellStaging` it is handed; the tiles in [`StreamedNavMesh`] read that one copy for the
+//! cell's life. It is charged to the arena's tag (`MemTag::World`), shows in the cell's
+//! `CellMemory` row and goes with the arena when the cell unloads. A store the arena refuses
+//! fails the cell. A data layer switched on after its cell is active has no arena, so its
+//! tiles stay on the heap.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use euc_ecs::{Resource, World};
 use euc_nav::{NavError, NavMesh, NavTile, NavTileKey};
-use euc_world::{Activation, CellId, CellPayloadKind, DataLayerId, WorldError};
+use euc_world::{Activation, CellId, CellPayloadKind, CellStaging, DataLayerId, WorldError};
 
 use crate::{NavCellData, NavCellLayout};
 
@@ -205,6 +213,17 @@ impl CellPayloadKind for NavTileKind {
         cell: CellId,
         layer: Option<DataLayerId>,
         bytes: &[u8],
+        world: &mut World,
+    ) -> Result<(), WorldError> {
+        self.on_loaded_staged(cell, layer, bytes, &CellStaging::heap(cell), world)
+    }
+
+    fn on_loaded_staged(
+        &mut self,
+        cell: CellId,
+        layer: Option<DataLayerId>,
+        bytes: &[u8],
+        staging: &CellStaging<'_>,
         _world: &mut World,
     ) -> Result<(), WorldError> {
         let refuse = |reason: String| WorldError::PayloadDecode {
@@ -221,6 +240,22 @@ impl CellPayloadKind for NavTileKind {
         }
         data.check(&self.layout)
             .map_err(|err| refuse(err.to_string()))?;
+        // NAV-18: the tiles' arrays go into the cell's arena, before anything is kept, so a
+        // refused store leaves nothing of the payload here.
+        let tiles = match staging.arena() {
+            None => data.tiles,
+            Some(arena) => data
+                .tiles
+                .into_iter()
+                .map(|tile| {
+                    tile.into_arena(arena).map_err(|err| {
+                        WorldError::Budget(format!(
+                            "cell {cell} could not stage its nav tiles in its arena: {err}"
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        };
         let sets = self.cells.entry(cell).or_default();
         // A payload loaded again for the same layer takes the place of the first, and
         // keeps its place in the mesh until the next activation swaps the tiles.
@@ -231,7 +266,7 @@ impl CellPayloadKind for NavTileKind {
         sets.retain(|set| set.layer != layer);
         sets.push(TileSet {
             layer,
-            tiles: data.tiles.into_iter().map(Arc::new).collect(),
+            tiles: tiles.into_iter().map(Arc::new).collect(),
             active,
         });
         Ok(())

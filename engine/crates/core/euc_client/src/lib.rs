@@ -21,7 +21,8 @@
 //! - the game's content ([`Content`]) from the source the game names
 //!   ([`ClientDesc::content`]): its `content/` folder from cargo, or the cook's `content.mpak`
 //!   in its package ([`content_source`] finds which), read through io-streaming with the same
-//!   calls for both.
+//!   calls for both. A browser build has no files: [`run`] fetches the package beside the page
+//!   whole and the content reads it from memory (IO-16).
 //!
 //! The game is then made in the client, the client applies the player's settings (each feature
 //! reads its rows from the module settings files through the player's settings), and the game

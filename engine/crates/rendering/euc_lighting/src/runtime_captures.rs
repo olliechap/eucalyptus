@@ -15,23 +15,36 @@
 //! as the texture cook's `bc6h_encode_block_mode11` does, into a buffer copied into the slot.
 //! The cook's `bc6h_encode_block` also writes two-region modes (LGT-33); the GPU stays on
 //! mode 11, and every reader decodes both.
+//!
+//! A baked capture with light terms (LGT-31) is relit into its slot by
+//! [`CaptureUpdate::add_relight_pass`]: its terms go up into a terms texture, and
+//! `capture_relight` sums them, times the light's weights, into the slot's halves or into the
+//! encode source, which `capture_encode` then encodes into a BC6H slot as above.
+//!
+//! Every compute pass here is timed under its own name through the lighting timer
+//! (`lighting.capture_face`, `_downsample`, `_prefilter`, `_encode`, `_relight`), for the
+//! bench rows (LGT-31).
 
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::{InsertionPoint, PassKind, RenderError, RenderGraph, TextureRead, View, ViewId};
 use euc_rhi::{
     AddressMode, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc,
-    BufferTextureLayout, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device, FilterMode,
-    Format, PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc, SamplerKind,
-    ShaderLibrary, ShaderStages, StorageAccess, Texture, TextureDesc, TextureRegion, TextureUsage,
-    TextureView, TextureViewDesc, ViewDimension,
+    BufferTextureLayout, BufferUsage, CommandEncoder, ComputePassDesc, ComputePipelineDesc, Device,
+    FilterMode, Format, PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc,
+    SamplerKind, ShaderLibrary, ShaderStages, StorageAccess, Texture, TextureDesc, TextureRegion,
+    TextureUsage, TextureView, TextureViewDesc, ViewDimension,
 };
 
-use crate::captures::{mips_for, ScheduledFace, CAPTURE_FACES, MAX_CAPTURE_FACE};
+use crate::captures::{
+    mips_for, ReflectionCapture, ScheduledFace, CAPTURE_FACES, FIXED_TERMS, MAX_CAPTURE_FACE,
+    MAX_SUN_KEYS,
+};
 use crate::gpu::{f32_bytes, layout};
 use crate::shaders::{
     CAPTURE_COMMON_WGSL, CAPTURE_DOWNSAMPLE_WGSL, CAPTURE_ENCODE_WGSL, CAPTURE_FACE_WGSL,
-    CAPTURE_PREFILTER_WGSL,
+    CAPTURE_PREFILTER_WGSL, CAPTURE_RELIGHT_WGSL,
 };
+use crate::timing::GpuTimer;
 use crate::LIT_HDR;
 
 /// The view id of a run-time capture's first face; face `f` renders as this id plus `f`.
@@ -42,6 +55,9 @@ pub const PREFILTER_SAMPLES: u32 = 256;
 
 /// The parameter records' stride: the GPU's largest uniform offset alignment.
 const PARAM_STRIDE: u64 = 256;
+
+/// Most light terms a relit capture has (LGT-31): the weights record holds 16.
+const MAX_TERMS: usize = FIXED_TERMS + MAX_SUN_KEYS;
 
 /// How a slot of the pool is written.
 #[derive(Clone, Debug)]
@@ -111,18 +127,33 @@ struct Staging {
     levels: Vec<TextureView>,
 }
 
+/// The light terms of the capture being relit (LGT-31): `terms` × six layers of `face` texels
+/// across, every mip, in `format`; one view over all of it.
+#[derive(Clone, Debug)]
+struct TermsTexture {
+    texture: Texture,
+    view: TextureView,
+    face: u32,
+    terms: u32,
+    format: Format,
+}
+
 /// The pipelines, the staging cube and the parameter buffer of run-time captures, made the
-/// first time a run-time capture renders.
+/// first time a run-time capture renders or a capture is relit.
 pub(crate) struct CaptureUpdate {
     face: (PipelineHandle, BindGroupLayout),
     down: (PipelineHandle, BindGroupLayout),
     prefilter: (PipelineHandle, BindGroupLayout),
     /// `capture_encode`, made when a capture first goes into a BC6H pool.
     encode: Option<(PipelineHandle, BindGroupLayout)>,
+    /// `capture_relight` (LGT-31), made when a capture is first relit.
+    relight: Option<(PipelineHandle, BindGroupLayout)>,
+    terms: Option<TermsTexture>,
     sampler: Sampler,
     params: Buffer,
     staging: Option<Staging>,
     targets: Option<EncodeTargets>,
+    timer: GpuTimer,
 }
 
 /// A storage view of one mip of a 2D-array texture, every layer.
@@ -147,7 +178,11 @@ pub(crate) fn mip_views(
 }
 
 impl CaptureUpdate {
-    pub(crate) fn new(device: &Device, shaders: &ShaderLibrary) -> Result<Self, RenderError> {
+    pub(crate) fn new(
+        device: &Device,
+        shaders: &ShaderLibrary,
+        timer: GpuTimer,
+    ) -> Result<Self, RenderError> {
         let c = ShaderStages::COMPUTE;
         let storage = BindingType::StorageTexture {
             format: Format::Rgba16Float,
@@ -224,8 +259,9 @@ impl CaptureUpdate {
             address: AddressMode::ClampToEdge,
             ..SamplerDesc::linear("lighting.capture_prefilter")
         })?;
-        // The faces' records, the prefilter's a mip, and the encode's a mip.
-        let records = u64::from(CAPTURE_FACES + 2 * mips_for(MAX_CAPTURE_FACE));
+        // The faces' records, the prefilter's a mip, the encode's a mip, then the relight's
+        // weights and its record a mip (LGT-31).
+        let records = u64::from(CAPTURE_FACES + 3 * mips_for(MAX_CAPTURE_FACE) + 1);
         let params = device.create_buffer(&BufferDesc::new(
             "lighting.capture_update",
             records * PARAM_STRIDE,
@@ -236,10 +272,13 @@ impl CaptureUpdate {
             down,
             prefilter,
             encode: None,
+            relight: None,
+            terms: None,
             sampler,
             params,
             staging: None,
             targets: None,
+            timer,
         })
     }
 
@@ -378,14 +417,7 @@ impl CaptureUpdate {
         let encode = match target.as_ref().map(|t| &t.write) {
             Some(SlotWrite::Bc6h) => {
                 let (pipeline, targets) = self.encode_targets(device, shaders, size)?;
-                for (mip, m) in targets.layout.iter().enumerate() {
-                    let mut record = Vec::with_capacity(16);
-                    for v in [m.across, m.stride, m.offset, m.across] {
-                        record.extend_from_slice(&v.to_le_bytes());
-                    }
-                    let offset = encode_record(mip as u32);
-                    device.write_buffer(self.params, offset, &record)?;
-                }
+                write_encode_records(device, self.params, &targets)?;
                 Some((pipeline, targets))
             }
             _ => None,
@@ -416,7 +448,7 @@ impl CaptureUpdate {
             _ => None,
         };
         let (face_p, down_p, pre_p) = (self.face, self.down, self.prefilter);
-        let (params, sampler) = (self.params, self.sampler);
+        let (params, sampler, timer) = (self.params, self.sampler, self.timer.clone());
         graph.add_pass(
             "lighting.capture_face",
             InsertionPoint::PostOpaque,
@@ -438,7 +470,7 @@ impl CaptureUpdate {
                     };
                     ctx.encoder.begin_compute_pass(&ComputePassDesc {
                         label: ctx.pass_name().to_string(),
-                        timestamps: None,
+                        timestamps: timer.pass("lighting.capture_face"),
                     });
                     ctx.encoder.set_pipeline(face_p.0);
                     ctx.encoder.bind_transient(
@@ -454,11 +486,15 @@ impl CaptureUpdate {
                         ),
                     );
                     ctx.encoder.dispatch(groups, groups, 1);
+                    ctx.encoder.end_compute_pass();
                     let Some(target) = prefilter else {
-                        ctx.encoder.end_compute_pass();
                         return;
                     };
                     // The staging cube's box pyramid.
+                    ctx.encoder.begin_compute_pass(&ComputePassDesc {
+                        label: "lighting.capture_downsample".to_string(),
+                        timestamps: timer.pass("lighting.capture_downsample"),
+                    });
                     ctx.encoder.set_pipeline(down_p.0);
                     for mip in 1..staging.mips {
                         let g = (size >> mip).max(1).div_ceil(8);
@@ -500,7 +536,7 @@ impl CaptureUpdate {
                     };
                     ctx.encoder.begin_compute_pass(&ComputePassDesc {
                         label: "lighting.capture_prefilter".to_string(),
-                        timestamps: None,
+                        timestamps: timer.pass("lighting.capture_prefilter"),
                     });
                     ctx.encoder.set_pipeline(pre_p.0);
                     for mip in 1..staging.mips.min(dst_mips.len() as u32) {
@@ -526,53 +562,195 @@ impl CaptureUpdate {
                     };
                     // Every mip to BC6H blocks: mip 0 from the staging cube, the others from
                     // the encode source; then into the slot's six layers.
+                    record_encode(
+                        ctx.encoder,
+                        *enc_p,
+                        t,
+                        params,
+                        staging.levels[0],
+                        (target.texture, target.slot),
+                        size,
+                        &timer,
+                    );
+                })
+            },
+        );
+        Ok(())
+    }
+
+    /// The terms texture for `terms` terms of captures `face` texels across in `format`, made
+    /// or remade.
+    fn terms_texture(
+        &mut self,
+        device: &Device,
+        face: u32,
+        terms: u32,
+        format: Format,
+    ) -> Result<TermsTexture, RenderError> {
+        if let Some(t) = &self.terms
+            && t.face == face
+            && t.terms == terms
+            && t.format == format
+        {
+            return Ok(t.clone());
+        }
+        if let Some(old) = self.terms.take() {
+            device.destroy_texture_view(old.view);
+            device.destroy_texture(old.texture);
+        }
+        let texture = device.create_texture(
+            &TextureDesc::d2(
+                "lighting.capture_terms",
+                face,
+                face,
+                format,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+            )
+            .with_mips(mips_for(face) as u16)
+            .with_layers((CAPTURE_FACES * terms) as u16),
+        )?;
+        let view = device.create_texture_view(
+            texture,
+            &TextureViewDesc {
+                dimension: Some(ViewDimension::D2Array),
+                ..TextureViewDesc::default()
+            },
+        )?;
+        let t = TermsTexture {
+            texture,
+            view,
+            face,
+            terms,
+            format,
+        };
+        self.terms = Some(t.clone());
+        Ok(t)
+    }
+
+    /// Adds `lighting.capture_relight` (LGT-31): `capture`'s light terms go up into the terms
+    /// texture (BC6H blocks as they are when `blocks`, else halves), and every mip of
+    /// `target`'s slot becomes their sum times `weights`
+    /// ([`crate::captures::relight_texel`]): halves written straight into a pool of halves, or
+    /// written into the encode source and encoded into a BC6H slot (LGT-32's encoder). At most
+    /// one a frame: the terms texture holds one capture's terms.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_relight_pass(
+        &mut self,
+        device: &Device,
+        shaders: &ShaderLibrary,
+        graph: &mut RenderGraph,
+        capture: &ReflectionCapture,
+        weights: &[[f32; 3]],
+        target: SlotTarget,
+        blocks: bool,
+    ) -> Result<(), RenderError> {
+        let terms = capture
+            .terms()
+            .ok_or_else(|| RenderError::BadTexture("the capture has no light terms".into()))?;
+        let count = terms.terms.len().min(MAX_TERMS) as u32;
+        let face = capture.desc.face_size;
+        let mips = mips_for(face);
+        if self.relight.is_none() {
+            self.relight = Some(relight_pipeline(device, shaders)?);
+        }
+        let relight = self.relight.expect("made above");
+        let format = if blocks {
+            Format::Bc6hRgbUfloat
+        } else {
+            Format::Rgba16Float
+        };
+        let tex = self.terms_texture(device, face, count, format)?;
+        for (k, t) in terms.terms.iter().take(MAX_TERMS).enumerate() {
+            for mip in 0..mips {
+                let size = (face >> mip).max(1);
+                let region = TextureRegion {
+                    mip,
+                    origin: [0, 0, CAPTURE_FACES * k as u32],
+                    extent: [size, size, CAPTURE_FACES],
+                    ..TextureRegion::full(size, size)
+                };
+                match t.bc6h(mip).filter(|_| blocks) {
+                    Some(bytes) => device.write_texture(tex.texture, &region, bytes, None)?,
+                    None => device.write_texture(tex.texture, &region, &t.rgba16f(mip), None)?,
+                }
+            }
+        }
+        let mut w = vec![0.0f32; MAX_TERMS * 4];
+        for (k, c) in weights.iter().take(MAX_TERMS).enumerate() {
+            w[4 * k..4 * k + 3].copy_from_slice(c);
+        }
+        device.write_buffer(self.params, relight_weights_record(), &f32_bytes(&w))?;
+        let encode = match &target.write {
+            SlotWrite::Bc6h => {
+                let (pipeline, targets) = self.encode_targets(device, shaders, face)?;
+                write_encode_records(device, self.params, &targets)?;
+                Some((pipeline, targets))
+            }
+            SlotWrite::Halves(_) => None,
+        };
+        let first_layer = if encode.is_some() {
+            0
+        } else {
+            CAPTURE_FACES * target.slot
+        };
+        for mip in 0..mips {
+            let record: Vec<u8> = [(face >> mip).max(1), count, first_layer, mip]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            device.write_buffer(self.params, relight_mip_record(mip), &record)?;
+        }
+        let dst: Vec<TextureView> = match (&target.write, &encode) {
+            (SlotWrite::Halves(views), _) => views.clone(),
+            (SlotWrite::Bc6h, Some((_, t))) => t.levels.clone(),
+            (SlotWrite::Bc6h, None) => return Ok(()),
+        };
+        let (params, timer) = (self.params, self.timer.clone());
+        graph.add_pass(
+            "lighting.capture_relight",
+            InsertionPoint::PreDepth,
+            PassKind::Compute { async_ok: false },
+            move |pass| {
+                pass.side_effect();
+                Box::new(move |ctx| {
+                    let uniform = |offset: u64, size: u64| BindingResource::Buffer {
+                        buffer: params,
+                        offset,
+                        size: Some(size),
+                    };
                     ctx.encoder.begin_compute_pass(&ComputePassDesc {
-                        label: "lighting.capture_encode".to_string(),
-                        timestamps: None,
+                        label: ctx.pass_name().to_string(),
+                        timestamps: timer.pass("lighting.capture_relight"),
                     });
-                    ctx.encoder.set_pipeline(enc_p.0);
-                    for (mip, m) in t.layout.iter().enumerate() {
-                        let src = if mip == 0 {
-                            staging.levels[0]
-                        } else {
-                            t.levels[mip]
-                        };
-                        let g = m.across.div_ceil(8);
+                    ctx.encoder.set_pipeline(relight.0);
+                    for mip in 0..mips.min(dst.len() as u32) {
+                        let g = (face >> mip).max(1).div_ceil(8);
                         ctx.encoder.bind_transient(
                             0,
                             &BindGroupDesc::sequential(
-                                "lighting.capture_encode",
-                                enc_p.1,
+                                "lighting.capture_relight",
+                                relight.1,
                                 vec![
-                                    uniform(encode_record(mip as u32), 16),
-                                    BindingResource::View(src),
-                                    BindingResource::Buffer {
-                                        buffer: t.blocks,
-                                        offset: 0,
-                                        size: None,
-                                    },
+                                    uniform(relight_weights_record(), (MAX_TERMS * 16) as u64),
+                                    uniform(relight_mip_record(mip), 16),
+                                    BindingResource::View(tex.view),
+                                    BindingResource::View(dst[mip as usize]),
                                 ],
                             ),
                         );
                         ctx.encoder.dispatch(g, g, CAPTURE_FACES);
                     }
                     ctx.encoder.end_compute_pass();
-                    for (mip, m) in t.layout.iter().enumerate() {
-                        let texels = (size >> mip).max(4);
-                        ctx.encoder.copy_buffer_to_texture(
-                            t.blocks,
-                            &BufferTextureLayout {
-                                offset: u64::from(m.offset) * 16,
-                                bytes_per_row: m.stride * 16,
-                                rows_per_image: m.across,
-                            },
-                            target.texture,
-                            &TextureRegion {
-                                mip: mip as u32,
-                                origin: [0, 0, CAPTURE_FACES * target.slot],
-                                extent: [texels, texels, CAPTURE_FACES],
-                                ..TextureRegion::full(texels, texels)
-                            },
+                    if let Some((enc_p, t)) = &encode {
+                        record_encode(
+                            ctx.encoder,
+                            *enc_p,
+                            t,
+                            params,
+                            t.levels[0],
+                            (target.texture, target.slot),
+                            face,
+                            &timer,
                         );
                     }
                 })
@@ -585,6 +763,142 @@ impl CaptureUpdate {
 /// The offset of mip `mip`'s encode record in the parameter buffer.
 fn encode_record(mip: u32) -> u64 {
     u64::from(CAPTURE_FACES + mips_for(MAX_CAPTURE_FACE) + mip) * PARAM_STRIDE
+}
+
+/// The offset of the relight's weights in the parameter buffer (LGT-31).
+fn relight_weights_record() -> u64 {
+    u64::from(CAPTURE_FACES + 2 * mips_for(MAX_CAPTURE_FACE)) * PARAM_STRIDE
+}
+
+/// The offset of mip `mip`'s relight record in the parameter buffer (LGT-31).
+fn relight_mip_record(mip: u32) -> u64 {
+    u64::from(CAPTURE_FACES + 2 * mips_for(MAX_CAPTURE_FACE) + 1 + mip) * PARAM_STRIDE
+}
+
+/// Writes each mip's encode record for `targets`' layout.
+fn write_encode_records(
+    device: &Device,
+    params: Buffer,
+    targets: &EncodeTargets,
+) -> Result<(), RenderError> {
+    for (mip, m) in targets.layout.iter().enumerate() {
+        let mut record = Vec::with_capacity(16);
+        for v in [m.across, m.stride, m.offset, m.across] {
+            record.extend_from_slice(&v.to_le_bytes());
+        }
+        device.write_buffer(params, encode_record(mip as u32), &record)?;
+    }
+    Ok(())
+}
+
+/// Records `capture_encode` over every mip of a capture `size` texels across (mip 0 from
+/// `mip0`, the others from the encode source) into the block buffer, then one copy a mip into
+/// the six layers of `slot` of `texture` (LGT-32).
+#[allow(clippy::too_many_arguments)]
+fn record_encode(
+    encoder: &mut CommandEncoder,
+    enc_p: (PipelineHandle, BindGroupLayout),
+    t: &EncodeTargets,
+    params: Buffer,
+    mip0: TextureView,
+    (texture, slot): (Texture, u32),
+    size: u32,
+    timer: &GpuTimer,
+) {
+    encoder.begin_compute_pass(&ComputePassDesc {
+        label: "lighting.capture_encode".to_string(),
+        timestamps: timer.pass("lighting.capture_encode"),
+    });
+    encoder.set_pipeline(enc_p.0);
+    for (mip, m) in t.layout.iter().enumerate() {
+        let src = if mip == 0 { mip0 } else { t.levels[mip] };
+        let g = m.across.div_ceil(8);
+        encoder.bind_transient(
+            0,
+            &BindGroupDesc::sequential(
+                "lighting.capture_encode",
+                enc_p.1,
+                vec![
+                    BindingResource::Buffer {
+                        buffer: params,
+                        offset: encode_record(mip as u32),
+                        size: Some(16),
+                    },
+                    BindingResource::View(src),
+                    BindingResource::Buffer {
+                        buffer: t.blocks,
+                        offset: 0,
+                        size: None,
+                    },
+                ],
+            ),
+        );
+        encoder.dispatch(g, g, CAPTURE_FACES);
+    }
+    encoder.end_compute_pass();
+    for (mip, m) in t.layout.iter().enumerate() {
+        let texels = (size >> mip).max(4);
+        encoder.copy_buffer_to_texture(
+            t.blocks,
+            &BufferTextureLayout {
+                offset: u64::from(m.offset) * 16,
+                bytes_per_row: m.stride * 16,
+                rows_per_image: m.across,
+            },
+            texture,
+            &TextureRegion {
+                mip: mip as u32,
+                origin: [0, 0, CAPTURE_FACES * slot],
+                extent: [texels, texels, CAPTURE_FACES],
+                ..TextureRegion::full(texels, texels)
+            },
+        );
+    }
+}
+
+/// `lighting.capture_relight` (LGT-31): the weights and a mip's record, the terms texture (a
+/// 2D array read by `textureLoad`) and the halves it writes.
+fn relight_pipeline(
+    device: &Device,
+    shaders: &ShaderLibrary,
+) -> Result<(PipelineHandle, BindGroupLayout), RenderError> {
+    let c = ShaderStages::COMPUTE;
+    let group = layout(
+        device,
+        "lighting.capture_relight",
+        &[
+            (c, BindingType::UniformBuffer),
+            (c, BindingType::UniformBuffer),
+            (
+                c,
+                BindingType::SampledTexture {
+                    sample: SampleKind::Float { filterable: false },
+                    dimension: ViewDimension::D2Array,
+                    multisampled: false,
+                },
+            ),
+            (
+                c,
+                BindingType::StorageTexture {
+                    format: Format::Rgba16Float,
+                    access: StorageAccess::WriteOnly,
+                    dimension: ViewDimension::D2Array,
+                },
+            ),
+        ],
+    )?;
+    let source = format!("{CAPTURE_COMMON_WGSL}{CAPTURE_RELIGHT_WGSL}");
+    let handle = ready_pipeline(
+        device,
+        shaders,
+        PipelineDesc::Compute(ComputePipelineDesc {
+            label: "lighting.capture_relight".into(),
+            shader: shaders.stage(&source, "capture_relight"),
+            layouts: vec![group],
+            push_constant_bytes: 0,
+        }),
+    )?;
+    Ok((handle, group))
 }
 
 /// `lighting.capture_encode` (LGT-32): a record, a half 2D-array texture read by `textureLoad`,

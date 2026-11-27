@@ -297,8 +297,45 @@ pub(crate) enum Backend {
     Headless(AudioRenderer),
     /// The renderer was handed to the caller.
     Split,
+    /// The output waits for the player's first gesture (AUD-19): the engine keeps the renderer
+    /// and mixes on the calling thread, as a headless engine does, until
+    /// [`AudioEngine::user_gesture`] opens the output.
+    #[cfg_attr(not(feature = "device"), allow(dead_code))]
+    Held(HeldOutput),
     #[cfg(feature = "device")]
     Device(#[allow(dead_code)] crate::device::DeviceStream),
+}
+
+/// Opens a held engine's output: it gets the device side's end of the renderer's handoff and
+/// returns the backend that plays, or an error, after which the engine stays held.
+pub(crate) type OpenOutput = Box<dyn FnMut(RendererHandoff) -> Result<Backend, AudioError> + Send>;
+
+/// The renderer of an output that waits for a gesture, and how to open that output.
+pub(crate) struct HeldOutput {
+    renderer: AudioRenderer,
+    open: OpenOutput,
+}
+
+/// The device side's end of a held renderer: silence until the engine hands the renderer
+/// over, once the output has opened, then the renderer. Neither half locks or allocates.
+#[cfg_attr(not(feature = "device"), allow(dead_code))]
+pub(crate) struct RendererHandoff {
+    rx: Consumer<AudioRenderer>,
+    renderer: Option<AudioRenderer>,
+}
+
+impl RendererHandoff {
+    /// Renders into `out`, as [`AudioRenderer::process`] does once the renderer has arrived.
+    #[cfg_attr(not(feature = "device"), allow(dead_code))]
+    pub(crate) fn process(&mut self, out: &mut [f32]) {
+        if self.renderer.is_none() {
+            self.renderer = self.rx.pop();
+        }
+        match &mut self.renderer {
+            Some(renderer) => renderer.process(out),
+            None => out.fill(0.0),
+        }
+    }
 }
 
 /// The open output, when there is one.
@@ -495,9 +532,45 @@ impl AudioEngine {
         self.channels
     }
 
-    /// The open output device, or [`AudioError::NoDevice`] for a headless engine.
+    /// The open output device, or [`AudioError::NoDevice`] for a headless engine. An output
+    /// that waits for a gesture ([`AudioEngine::output_waiting`]) reports the device it chose.
     pub fn output_device(&self) -> Result<&OutputInfo, AudioError> {
         self.output.as_ref().ok_or(AudioError::NoDevice)
+    }
+
+    /// Holds `renderer` until the player's first gesture, when `open` opens the output.
+    #[cfg_attr(not(feature = "device"), allow(dead_code))]
+    pub(crate) fn hold_output(&mut self, renderer: AudioRenderer, open: OpenOutput) {
+        self.backend = Backend::Held(HeldOutput { renderer, open });
+    }
+
+    /// Whether the output waits for the player's first gesture (a browser's autoplay
+    /// policy). Until then the engine mixes on the game thread into nothing, as a headless
+    /// engine does, so voices play on silently and end.
+    pub fn output_waiting(&self) -> bool {
+        matches!(self.backend, Backend::Held(_))
+    }
+
+    /// The player pressed a key, clicked or touched: opens and starts an output that waited
+    /// for it, or resumes a browser output the page left suspended. Does nothing otherwise,
+    /// so a client can call it for every gesture. On an error the output keeps waiting and
+    /// the next gesture tries again.
+    pub fn user_gesture(&mut self) -> Result<(), AudioError> {
+        let Backend::Held(held) = &mut self.backend else {
+            #[cfg(feature = "device")]
+            if let Backend::Device(stream) = &self.backend {
+                return stream.resume();
+            }
+            return Ok(());
+        };
+        let (mut tx, rx) = channel(1);
+        let playing = (held.open)(RendererHandoff { rx, renderer: None })?;
+        let Backend::Held(held) = std::mem::replace(&mut self.backend, playing) else {
+            unreachable!("the backend was held above");
+        };
+        // The ring is new and has room, so the renderer always goes in.
+        let _ = tx.push(held.renderer);
+        Ok(())
     }
 
     // ---------------------------------------------------------------- buses
@@ -2324,12 +2397,12 @@ impl AudioEngine {
 
     // ---------------------------------------------------------------- rendering and stats
 
-    /// Renders interleaved output on the calling thread (headless engines only), after an
-    /// [`AudioEngine::update`].
+    /// Renders interleaved output on the calling thread (headless engines, and outputs that
+    /// wait for a gesture), after an [`AudioEngine::update`].
     pub fn mix_into(&mut self, out: &mut [f32]) -> Result<(), AudioError> {
         self.update();
         match &mut self.backend {
-            Backend::Headless(renderer) => {
+            Backend::Headless(renderer) | Backend::Held(HeldOutput { renderer, .. }) => {
                 renderer.process(out);
                 Ok(())
             }
@@ -2337,8 +2410,8 @@ impl AudioEngine {
         }
     }
 
-    /// Renders the next `frames` frames of interleaved output (headless engines only; others
-    /// return silence).
+    /// Renders the next `frames` frames of interleaved output (headless engines and outputs
+    /// that wait for a gesture; others return silence).
     pub fn mix(&mut self, frames: usize) -> Vec<f32> {
         let mut out = vec![0.0; frames * self.channels];
         let _ = self.mix_into(&mut out);

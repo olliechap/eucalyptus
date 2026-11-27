@@ -54,7 +54,8 @@
   encoded by the texture cook's encoder, an eighth of the GPU memory (LGT-25, review); read at
   a roughness corrected for the distance to the box wall (LGT-28, review); rendered at run time
   as capture views a few faces a frame and GGX-prefiltered on the GPU into the same slots
-  (LGT-24, review).
+  (LGT-24, review); baked with light terms and relit on the GPU when the sun and the sky change,
+  with bench rows for capture faces, the prefilter, the encode and the relight (LGT-31, review).
 - Mesh distance fields (`MSDF`, `euc.lighting.mesh_sdf`; LGT-08, review) and surface cards
   (`MCRD`, `euc.lighting.surface_cards`, with a coverage validator; LGT-29, review) as cook steps.
 - Both cooked beside every static mesh of a cook through the asset pipeline's new
@@ -63,7 +64,7 @@
 - Every BC6H mode decoded, and two-region modes in the cook's encoder for baked captures,
   lightmaps and HDR textures; the GPU capture encoder stays on mode 11 (LGT-33, review).
 - **Missing:** VSM and RT shadows, SDF and HWRT GI, the card atlas, ReSTIR,
-  the path-traced reference, relit baked captures (LGT-31), two-region BC6H on the GPU (LGT-34), captures from
+  the path-traced reference, two-region BC6H on the GPU (LGT-34), captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
@@ -1418,14 +1419,244 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-24 | todo |
+| P4 | M | LGT-24 | review |
 
-**Scope (outline).** The cheap path for low tiers, split from LGT-24: a baked capture records
-the probes' irradiance at its position when baked; at run time each capture's mips are scaled by
-the ratio of the probes' irradiance there now (after a time-of-day change relit them) to then,
-per colour channel, in the resolve's capture read (a scale in `GpuCapture`) rather than in the
+**Scope (outline, as filed).** The cheap path for low tiers, split from LGT-24: a baked capture
+records the probes' irradiance at its position when baked; at run time each capture's mips are
+scaled by the ratio of the probes' irradiance there now (after a time-of-day change relit them) to
+then, per colour channel, in the resolve's capture read (a scale in `GpuCapture`) rather than in the
 texels, so BC6H slots stay compressed. Also the bench rows for LGT-24's run-time faces and
 prefilter on a real GPU. Filed by LGT-24.
+
+**Goal.** A game whose low tiers cannot afford to render captures at run time still sees its
+reflections follow the time of day: a baked capture can carry *light terms*, and when the sun or
+the sky changes the lighting feature rebuilds the capture's slot from them, as a bake under the new
+light would give it, with no face render and no prefilter. A capture without terms, and a
+handle with relighting off, behave as LGT-17's. The bench rows for run-time captures (the face
+render, the prefilter, the BC6H encode) and for the relight exist and run on any GPU with
+timestamps.
+
+**Decision: light terms, not a probe ratio.** The outline's per-channel ratio of probe irradiance
+cannot work as filed and would not be enough if it could:
+- **Probes do not change at run time.** Baked probes hold the light of their bake; runtime probe
+  relighting is not built ("Where the code stands": Missing). A ratio of the probes now to the
+  probes then is 1 whatever the sun does.
+- **A ratio cannot move light.** Turning the sun moves the sunlit patches in the room a capture
+  sees; one scale per channel brightens or tints the whole capture and keeps its patches where
+  the bake left them.
+- **Light is linear.** The bake traces Lambertian surfaces lit by the scene's sky (two
+  hemispheres), its sun, its point lights and emitters; the radiance a capture holds is a sum
+  over those sources, per channel, each times its colour, and the GGX prefilter and every mip
+  are linear too. So the bake can trace each path once and keep, beside the radiance, what it
+  owes to each source at unit strength: a *static* term (emitters and point lights), an *upper
+  sky* and a *lower sky* term (per nit of each hemisphere), and one *sun* term per *sun key*
+  (per lux, with the sun in that key's direction). At run time the capture under any sky and any
+  sun colour is exactly `static + upper × sky_upper + lower × sky_lower + sun × sun_term`, and
+  a sun direction between keys is the two nearest keys' terms blended by angle.
+- **Where the sum is taken.** In the slot, once per change, not in the resolve: the resolve,
+  SSR's fallback, the forward contract and the CPU twin read the slot as they read every capture
+  (no shader, binding or block changes, no material hash changes), and a pixel pays one capture
+  read whatever the number of terms. A compute pass, `lighting.capture_relight`, sums the terms
+  of one capture a frame into its slot: halves through LGT-24's storage views, or BC6H through
+  LGT-32's encoder, so BC6H pools stay compressed. A relight is far cheaper than a run-time
+  capture: no six views of the scene and no prefilter, one sum a texel and, for BC6H, one encode.
+- **Memory.** The terms live in CPU memory with the capture, in its encoding (BC6H: 131 KB a 128²
+  term); only the capture being relit has its terms on the GPU, in one terms texture the relight
+  reuses. A relit capture's slot costs what any capture's does.
+- **Keys are content.** Sun keys are bake settings: a game bakes the directions its sun takes
+  (for a fixed day arc, every couple of hours of it, from its time-of-day model). A sun far from
+  every key still gets the nearest key's pattern at the right strength and colour.
+
+**Read first.** Module spec: "Reflections", "Baked fallback". LGT-17's, LGT-24's, LGT-25's and
+LGT-32's work packages and Built paragraphs. The environment spec's implementation status (the sun
+is lighting's first directional light; the sky reaches lighting as two hemisphere radiances through
+`set_sky` or `SkyLight`). Code: `euc_lighting/src/captures.rs` (`ReflectionCapture`, `MRCP`,
+`CaptureLight`), `src/runtime_captures.rs` (`CaptureUpdate`, `SlotTarget`, the encode),
+`src/feature.rs` (`capture_array`, `view_captures`, `capture_light`, `read_reflection_capture`),
+`src/shaders.rs` (`CAPTURE_*_WGSL`); `euc_lighting_bake/src/trace.rs` (`Tracer::path`) and
+`src/capture.rs`; `euc_lighting/tests/bench.rs` and `src/bench.rs`; `euc_verify_harness::bench`.
+
+**Change.**
+- `euc_lighting_bake`: `Tracer` traces a path once and splits it by source
+  (`radiance_terms`), consuming the same random numbers as `radiance`, so the capture's own mips
+  are the plain bake's bit for bit; `CaptureBakeSettings::relight` (`Option<SunKeys>`, up to 13
+  keys) bakes and prefilters the terms beside the radiance, in the same encoding, through
+  `CookCtx::par_map`. The settings' bytes and the step's bytes for a capture without terms are
+  unchanged (no cache key or step version changes for existing content).
+- `euc_lighting::captures`: `CaptureTerms` (the bake's light, the sun keys and the terms),
+  `ReflectionCapture::with_terms` / `terms` / `relit` (the CPU twin of the relight);
+  `CaptureTerms::weights` (the per-term colour for a light); `MRCP` v3, written only for a capture
+  with terms (v2 for every other, unchanged); `CaptureLight` gains the lower sky.
+- `euc_lighting::runtime_captures`: `lighting.capture_relight` and its terms texture, beside
+  LGT-24's passes, sharing LGT-32's encode targets and encode pass.
+- `euc_lighting::feature`: a baked capture with terms is uploaded as before (its own mips, the
+  bake's light), then, when `r.gi.relit_captures` is on and the light has moved from the light
+  its slot holds by `r.gi.capture_relight_deg` or 1/32 of a colour (LGT-24's rule), relit; at
+  most one capture a frame, the first in the view's blend order. The pool is written on the GPU
+  (storage for halves, the encoder for BC6H) while such a capture is placed.
+  `read_reflection_capture` reads a resident relightable capture back from its slot.
+- GPU timestamps on the run-time capture's compute passes (`lighting.capture_face`,
+  `lighting.capture_downsample`, `lighting.capture_prefilter`, `lighting.capture_encode`) and the
+  relight, through the lighting timer, so `LightingHandle::pass_timings` names each.
+- Benches (`euc_lighting/tests/bench.rs`): `bench_capture_face`, `bench_capture_prefilter`,
+  `bench_capture_encode`, `bench_capture_relight`; four budget rows in the module spec and their
+  baselines through `budgets-sync --write`.
+- Settings: `r.gi.relit_captures`.
+
+**API.**
+
+```rust
+// euc_lighting::captures
+pub const MAX_SUN_KEYS: usize = 13;
+pub struct CaptureLight { pub sun_direction: Option<Vec3>, pub sun: [f32; 3], pub sky: [f32; 3],
+                          pub sky_lower: [f32; 3] }            // + sky_lower
+pub struct CaptureTerms { pub bake_light: CaptureLight, pub sun_keys: Vec<Vec3>,
+                          pub terms: Vec<ReflectionCapture> }   // static, upper, lower, suns
+impl CaptureTerms { pub fn weights(&self, light: &CaptureLight) -> Vec<[f32; 3]>; }
+impl ReflectionCapture {
+    pub fn with_terms(self, terms: CaptureTerms) -> Result<Self, LightingError>;
+    pub fn terms(&self) -> Option<&CaptureTerms>;
+    pub fn relit(&self, light: &CaptureLight) -> Result<ReflectionCapture, LightingError>;
+}
+// euc_lighting_bake
+pub struct SunKeys { .. }   // Copy, up to MAX_SUN_KEYS unit directions toward the sun
+impl SunKeys { pub fn new(keys: &[[f32; 3]]) -> Result<Self, BakeError>; pub fn keys(&self) -> &[[f32; 3]]; }
+pub struct CaptureBakeSettings { .., pub relight: Option<SunKeys> }
+impl CaptureBakeSettings { pub fn with_relight(self, keys: SunKeys) -> Self; }
+```
+
+**Steps.**
+1. The terms bake: the tracer's split path, the settings, the bake and the step; held to the
+   plain bake (the capture's own mips, bit for bit) and to bakes under other lights.
+2. The format and the CPU relight: `CaptureTerms`, `MRCP` v3, `weights`, `relit`.
+3. The GPU relight: the pass, the terms texture, the pool rule, scheduling, read-back.
+4. Goldens: the relit slot against its CPU twin and against a direct bake under the new light; the
+   image against the image with the direct bake.
+5. Timestamps on the capture passes and the four benches; budget rows and baselines; samples
+   measured on lavapipe recorded in the Built paragraph for a person to replace.
+
+**Tests.**
+- `euc_lighting` unit (`captures.rs`): `relight_weights_follow_the_keys` (on a key, between two by
+  angle, one key, none, sky colours, no sun); `relit_is_the_weighted_sum_of_the_terms`;
+  `capture_terms_round_trip_through_mrcp_v3` (and a capture without terms writes v2 as before);
+  `terms_that_do_not_match_are_refused`; settings parse.
+- `euc_lighting_bake` (`tests/captures.rs`): `relightable_bake_keeps_the_plain_bake` (its own
+  mips, bit for bit; the step's bytes on one and four workers, double-cooked);
+  `terms_rebuild_the_bake_under_another_light` (a capture baked under a key's sun and another
+  sky against the terms relit to that light: within half rounding).
+- GPU (`euc_lighting_bake/tests/relit_captures.rs`, the golden): a courtyard whose sunlit patch
+  moves with the sun, baked with keys under one light; the lighting feature told of another light
+  (another sky, the sun between two keys and of another colour):
+  `relit_slot_matches_the_cpu_relight` (halves: within one half step of `relit`; BC6H: the slot's
+  blocks against `bc6h_encode_block` of `relit`'s halves, the share bit for bit stated, every block
+  within LGT-32's tolerance); `relit_capture_is_a_bake_under_the_new_light` (the slot against a
+  capture baked directly under the new light, per mip, stated; and the rendered image of a glossy
+  floor reflecting it: FLIP against the image with the direct bake, stated and bounded, and far
+  below the stale capture's); `relighting_off_or_no_terms_changes_nothing` (relighting off: the
+  slot holds the bake's mips, bit for bit; a capture without terms: the same image as before).
+- Benches skip cleanly without hardware (as LGT-02's).
+
+**Settings.** Live: `r.gi.relit_captures` (toggle, on, every tier).
+
+**Done when.** `cargo test -p euc_lighting -p euc_lighting_bake`; `cargo run -p xtask --
+budgets-sync --check`; `cargo run -p xtask -- ci`.
+
+**Review.** The decision above (terms, not a ratio); `lighting.capture_relight` (a new compute
+pipeline; no existing PSO or material hash changes); the four budget rows and their targets; the
+goldens and samples measured on lavapipe only.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
+fallback", "Performance budgets").
+
+**Built (review).** As above, with these results and choices:
+- **Light terms, not a probe ratio** (the decision above). The bake's tracer hands each path's
+  light to a sink in the order it finds it (`Tracer::radiance_terms`): the radiance, and the same
+  light split into the static sources, the upper and the lower sky (per nit) and the sun at each
+  key (per lux, one shadow ray a key a bounce). It draws the same random numbers as
+  `Tracer::radiance`, so a relightable capture's own mips are the plain bake's bit for bit
+  (`relightable_bake_keeps_the_plain_bake`), and every term is prefiltered and encoded as the
+  capture is. `CaptureBakeSettings::relight` (`SunKeys`, up to 13 unit directions toward the sun)
+  turns it on; settings without it keep their version 2 bytes, so no existing cache key or step
+  version changes. Relit by its terms to another light (another sky, the sun on a key, of another
+  colour), a capture is the bake under that light within half rounding (worst 0.098%, mean
+  0.009%, `terms_rebuild_the_bake_under_another_light`).
+- **Format.** `MRCP` v3 adds, after the capture's mips, the bake's light (`CaptureLight`), the sun
+  keys and each term's mips in the capture's encoding; it is written only for a capture with
+  terms, and every other capture keeps its v2 bytes. `CaptureTerms` (`ReflectionCapture::
+  with_terms`, `terms`) holds them; `CaptureTerms::weights` gives each term's colour under a light
+  (the sun's colour times its lux shared between the two nearest keys by angle,
+  `sun_key_shares`), and `ReflectionCapture::relit` is the CPU twin of the GPU sum
+  (`relight_texel`). A 128² BC6H capture with four keys is eight captures' bytes (about 1 MB) in
+  CPU memory; on the GPU it costs one slot.
+- **The relight.** While `r.gi.relit_captures` is on (every tier) and a capture with terms is
+  placed, the pool is written on the GPU (halves with storage use, or BC6H through LGT-32's
+  encoder, by LGT-32's rule). A capture goes up with its own mips and the bake's light; then, in
+  the first view that lists it, when the frame's light (the first directional light, the sky's two
+  hemispheres) has moved from the light its slot holds by `r.gi.capture_relight_deg` or 1/32 of a
+  colour (LGT-24's `CaptureLight::moved_from`), `lighting.capture_relight` uploads its terms into
+  one terms texture and sums them, times the weights, into the slot (straight into halves, or into
+  the encode source and through `capture_encode`). One capture a frame, the first in the view's
+  blend order: the terms texture holds one capture. A slot is consistent at pass granularity, so a
+  reader sees the old or the new capture, never a mix. Off, a relit slot goes back to the bake's
+  own mips. `read_reflection_capture` reads a resident relightable capture from its slot.
+- **Interpolation between keys.** On a key the relit slot is the direct bake within half
+  rounding (worst 0.13%); between keys 20° apart the two nearest keys' terms are cross-faded, so a
+  sunlit patch that moves shows as two half-strength patches: mean error 13.7% against the direct
+  bake (the stale capture's 46.5%), image FLIP 0.069 (stale 0.241). Denser keys narrow it; a game
+  bakes keys along the arc its sun takes.
+- **GPU goldens** (`euc_lighting_bake/tests/relit_captures.rs`, lavapipe): a courtyard (a roof
+  over half, a pillar) baked with keys every 20° under a white noon sun and a blue sky, lit at run
+  time by a warm sun and an evening sky. `relit_slot_matches_the_cpu_relight`: halves, 0 of 24,480
+  values more than a half step from `relit`; BC6H, 299 of 510 blocks bit for bit the cook's
+  encoding of the twin's halves (the GPU's sum of a texel rounds to the next half where the CPU's
+  does not, a fused multiply-add or the BC decoder, about half the values, and a block of other
+  halves is another block), the slot's error against the twin 0.0120 mean and 0.319 worst against
+  the cook's encoding's 0.0121 and 0.319. `relit_capture_is_a_bake_under_the_new_light`: the
+  figures above, bounds × 1.3 (capture mean 0.18, FLIP 0.09, each also under half the stale
+  capture's). `relighting_off_or_no_terms_changes_nothing`: off, the slot is the bake's own mips
+  and the image is the image of the same mips without terms, bit for bit; on, under the bake's own
+  light, nothing is relit.
+- **Bench rows.** Four rows in the module's budget table with baselines (`budgets-sync --write`;
+  `--check` passes): `bench_capture_face` (one capture view, every renderer pass but the write
+  into the staging cube), `bench_capture_prefilter` (box pyramid and GGX), `bench_capture_encode`
+  (every mip, the mean of a frame's encodes) and `bench_capture_relight` (the sum; its encode is the
+  encode row), over the city day at High with a 128² run-time capture rendered every frame (six
+  faces, `CaptureRefresh::Always`) and a BC6H capture with seven terms relit every frame (the sun
+  turns 3° a frame). The capture compute passes now take timestamps through the lighting timer
+  under their own names. The benches record only on a real GPU with timestamps; the ignored
+  `measure_capture_costs_on_any_adapter` prints the same medians on any adapter and records
+  nothing. **Lavapipe-only samples** (llvmpipe, Mesa 25.2.8, 9 frames, a software rasteriser on a
+  shared container CPU, not a budget figure): face 46.6 ms, prefilter 81.8 ms, encode 47.2 ms,
+  relight 24.2 ms (6.4 ms with halves terms; lavapipe decodes BC6H in software). The targets
+  (0.4, 0.15, 0.3, 0.05 ms) are set from the work, not measured.
+- **PSO and material hashes (listed loudly).** **One new compute pipeline,
+  `lighting.capture_relight`** (two uniform records, a 2D-array texture read by `textureLoad` and
+  a write-only `Rgba16Float` storage 2D array; no storage buffer, nothing near the visbuffer cull),
+  made when a capture is first relit (with LGT-24's three, which a relight makes too). The
+  existing capture passes gain timestamps (pass descriptors, not PSO keys) and the downsample runs
+  in a compute pass of its own; no existing shader, binding, block or material changes, so **no
+  existing PSO or material hash changes**.
+- **Changed for LGT-24.** `CaptureLight` gains `sky_lower`, so a change of the lower sky alone now
+  makes a run-time capture stale, as it should have.
+- **Settings.** Live: `r.gi.relit_captures` (on, every tier).
+
+Provisional on: LGT-24, LGT-32, LGT-17 and LGT-25 (review), whose pool, run-time passes, encoder,
+format and goldens this builds on; LGT-07 (review), the tracer.
+
+Still open:
+- One capture is relit a frame; a view with many stale relightable captures takes as many
+  frames to relight them all, the stale ones still showing their last light.
+- Between keys the sun's patches cross-fade rather than move (above); point lights and emitters
+  are baked into the static term and do not follow changes.
+- The bake costs about one more shadow ray a key a bounce and a prefilter and encode a term.
+- Person check: the decision to relight by light terms rather than the outline's probe ratio.
+- Person check: the new `lighting.capture_relight` pipeline (above).
+- Person check: the four budget rows' targets and hard limits, and their baselines in
+  `verify/baselines/reference/euc_lighting.json` (a protected path); the samples above are
+  lavapipe's, to be replaced by `bench_capture_*` on the reference GPU.
+- Person check: the goldens and bounds were measured on lavapipe only; a run on real GPU
+  hardware.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### LGT-32 Run-time captures kept as BC6H
 

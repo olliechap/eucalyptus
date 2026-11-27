@@ -13,7 +13,7 @@ ships = true
 [features]
 default = ["device", "opus"]
 # Opens the output device and runs the real-time thread through cpal.
-device = ["dep:cpal"]
+device = ["dep:cpal", "dep:web-sys"]
 # Decodes Opus media through libopus, which CMake builds (AUD-12). Without it the mixer plays
 # PCM16 and IMA ADPCM, and Opus media is refused with `euc_audio_codec::NO_OPUS`.
 opus = ["euc_audio_codec/opus"]
@@ -43,6 +43,8 @@ web-time = { workspace = true }
 # A browser build (wasm32) plays through the page's Web Audio.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 cpal = { workspace = true, optional = true, features = ["wasm-bindgen"] }
+# Whether the page's audio context runs, so a later gesture resumes it (AUD-19).
+web-sys = { workspace = true, optional = true, features = ["AudioContext", "AudioContextState"] }
 
 [dev-dependencies]
 # Opus fixtures for the streaming tests.

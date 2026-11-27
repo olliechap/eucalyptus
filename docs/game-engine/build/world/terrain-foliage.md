@@ -3473,7 +3473,7 @@ Still open:
 - Person check: `euc_memory` is a protected area: review `ArenaView`, `SharedRange` and its `unsafe impl Sync`, the view's `Send`/`Sync` impls, `Deref` and `CellArena::view` (`cells.rs`), and that `CellArenas::release` may now leave pages a view reads mapped and charged until the view drops.
 - Person check: WPART-30, WPART-22, MEM-06 and MEM-13 (review): carried; this WP is provisional on them.
 - Person check: terrain is charged to `MemTag::World` with its cells, not to the `MemTag::Terrain` the terrain spec's Integration points list; confirm, or file a terrain tag (a set of terrain's own arenas).
-- Navigation's kind: NAV-18, todo.
+- Navigation's kind: NAV-18, review.
 - The eucalyptus MCP server did not connect in this container, so the board was not updated.
 
 ## Module rules for implementers

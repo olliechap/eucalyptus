@@ -15,12 +15,12 @@ ships = true
 web-time = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
+# A streamed cell's tiles keep their arrays in the cell's arena, read through `ArenaView`s
+# (NAV-18). Memory, not world partition: euc_nav stays free of the world crates.
+euc_memory = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
-
-[dev-dependencies]
-euc_memory = { workspace = true }
 
 [[test]]
 name = "cost_alloc"

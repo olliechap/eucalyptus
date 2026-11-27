@@ -667,6 +667,7 @@ mod tests {
                 "test client gameplay-vfx",
                 "test no opus cook",
                 "test no mesh cook",
+                "test no import",
                 "test online dev auth",
                 "test telemetry net",
                 "test ui materials",
@@ -680,6 +681,7 @@ mod tests {
                 "settings check",
                 "build plan check",
                 "budgets check",
+                "browser smoke",
                 "cargo deny"
             ]
         );

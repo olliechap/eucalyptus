@@ -2489,6 +2489,44 @@ fn capture_downsample(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+/// LGT-31: a relightable capture's slot rebuilt from its light terms. One thread a texel of one
+/// face of one mip: the terms' texels (layer `6 k + face` of the terms texture) times their
+/// weights, summed in term order (`euc_lighting::captures::relight_texel`), stored as halves
+/// into the slot (layer `first + face`) or into the encode source.
+pub const CAPTURE_RELIGHT_WGSL: &str = r#"
+struct CaptureRelightWeights {
+    // The colour each term is scaled by: the static term, the upper sky, the lower sky, then
+    // one a sun key; `count` of them.
+    w: array<vec4<f32>, 16>,
+};
+
+struct CaptureRelightMip {
+    // x: texels across a face at this mip, y: terms, z: first layer written, w: the mip.
+    info: vec4<u32>,
+};
+
+@group(0) @binding(0) var<uniform> rel_w: CaptureRelightWeights;
+@group(0) @binding(1) var<uniform> rel: CaptureRelightMip;
+@group(0) @binding(2) var rel_terms: texture_2d_array<f32>;
+@group(0) @binding(3) var rel_dst: texture_storage_2d_array<rgba16float, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn capture_relight(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let size = rel.info.x;
+    if (gid.x >= size || gid.y >= size) {
+        return;
+    }
+    let face = gid.z;
+    let at = vec2<i32>(i32(gid.x), i32(gid.y));
+    var sum = vec3<f32>(0.0);
+    for (var k = 0u; k < rel.info.y; k = k + 1u) {
+        let t = textureLoad(rel_terms, at, i32(6u * k + face), i32(rel.info.w)).rgb;
+        sum = sum + rel_w.w[k].rgb * t;
+    }
+    textureStore(rel_dst, at, i32(rel.info.z + face), cap_store_value(sum));
+}
+"#;
+
 /// After [`CAPTURE_COMMON_WGSL`]: `capture_prefilter` writes one GGX mip of a slot of the capture
 /// array by filtered importance sampling of the staging cube's pyramid: mip `m` is roughness
 /// `m / (mips − 1)` with n = v = r, as `Prefilter`; each sample is read at the mip whose texels
