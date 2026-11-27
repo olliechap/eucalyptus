@@ -42,7 +42,9 @@
 
 **Done (duplicate reflected names, REFL-12, review).** The derive refuses two fields, or two variants, that reflect under the same name, so a rename can no longer make one shadow another in `to_value` and `from_value`.
 
-**Still to do.** Map `TypeInfo` names neither key nor value type (there is no map impl yet). The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `#[script_api]` and function reflection, and the rest of this spec.
+**Done (object-safe `Reflect`, REFL-11, review).** `Reflect: ReflectAny + Send + Sync` is object safe: a `&dyn Reflect` or `Box<dyn Reflect>` of a live value reports its `TypeInfo` (`reflect_type`), name and `Value`, and downcasts (`is`, `downcast_ref`, `downcast_mut`). `ReflectAny` (`reflect_type`, `as_any`, `as_any_mut`, `as_reflect`) has one blanket impl for every `Reflect` type. Construction is `FromReflect::from_value`, which `derive(Reflect)` and every hand-written impl implement. No saved byte changed.
+
+**Still to do.** `get_field`, `set_field`, `as_value` and `apply_patch` on `Reflect` (field access goes through `Value` and `Patch`). Map `TypeInfo` names neither key nor value type (there is no map impl yet). The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `#[script_api]` and function reflection, and the rest of this spec.
 
 
 ## Purpose and scope

@@ -43,6 +43,10 @@ cargo install cargo-deny --locked --version 0.20.2
 Claude Code cloud sessions get it from `.claude/hooks/session-start.sh`, which downloads the
 prebuilt 0.20.2 when the session starts; it does nothing on a local machine.
 
+`cargo run -p xtask -- instr`, the instruction-count report for hot-path benches (VER-16), needs
+valgrind 3.20 or later (`sudo apt-get install valgrind`) and so Linux; `xtask ci` does not run it.
+Without valgrind it prints `n/a` for each bench.
+
 Build output goes to `engine/target/`. If the repository sits in a synced folder (OneDrive,
 Dropbox), point `CARGO_TARGET_DIR` outside it. Give each checkout or worktree its own target directory: cargo
 can link one checkout's crates into another's build when they share one (NETC-27). `CARGO_PROFILE_DEV_DEBUG=0` and

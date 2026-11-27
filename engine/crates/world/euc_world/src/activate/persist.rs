@@ -52,8 +52,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use euc_ecs::{Entity, EntityGuid, World};
 use euc_reflect::{
-    decode_versioned, encode_versioned, Migration, MigrationSet, Patch, PatchOp, Path, Reflect,
-    ReflectError, TypeInfo, TypeKind, TypeRegistry, Value,
+    decode_versioned, encode_versioned, FromReflect, Migration, MigrationSet, Patch, PatchOp, Path,
+    Reflect, ReflectError, TypeInfo, TypeKind, TypeRegistry, Value,
 };
 
 use super::Activation;
@@ -221,7 +221,9 @@ impl Reflect for CellDelta {
             ],
         )
     }
+}
 
+impl FromReflect for CellDelta {
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
         let mut delta = CellDelta::default();
         let mut last = None;

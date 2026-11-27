@@ -2,8 +2,8 @@
 //! d636759) still load. The hex below was written by that build and is not regenerated.
 
 use euc_reflect::{
-    decode_versioned, encode_versioned, Migration, MigrationSet, Reflect, ReflectError,
-    TypeRegistry, Value,
+    decode_versioned, encode_versioned, FromReflect, Migration, MigrationSet, Reflect,
+    ReflectError, TypeRegistry, Value,
 };
 
 /// The lock as it is now. Version 1 was `{ pins: i32 }`.

@@ -7,7 +7,7 @@ use euc_ecs::{
     ChildOf, Commands, Component, EcsError, Entity, EntityGuid, Res, Resource, World, WorldDesc,
 };
 use euc_math::{Rng, StreamId};
-use euc_reflect::{Reflect, Value};
+use euc_reflect::{FromReflect, Reflect, Value};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

@@ -2,7 +2,7 @@
 //! resources by path, and accepts a short name only while it is unambiguous.
 
 use euc_ecs::{Component, EcsError, Resource, World, WorldDesc};
-use euc_reflect::{Reflect, Value};
+use euc_reflect::{FromReflect, Reflect, Value};
 
 mod a {
     #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
@@ -166,6 +166,9 @@ impl Reflect for BareMana {
     fn to_value(&self) -> Value {
         Value::I32(self.0)
     }
+}
+
+impl FromReflect for BareMana {
     fn from_value(value: &Value) -> Result<Self, euc_reflect::ReflectError> {
         i32::from_value(value).map(Self)
     }

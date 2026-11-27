@@ -133,6 +133,9 @@ impl euc_reflect::Reflect for EntityGuid {
     fn to_value(&self) -> euc_reflect::Value {
         euc_reflect::Value::Str(self.to_string())
     }
+}
+
+impl euc_reflect::FromReflect for EntityGuid {
     /// Exactly the text form: 16 lowercase hex digits. Assignment then refuses 0.
     fn from_value(value: &euc_reflect::Value) -> Result<Self, euc_reflect::ReflectError> {
         let bad = || euc_reflect::ReflectError::Type {
@@ -249,7 +252,7 @@ pub(crate) static GUID_REFLECT: ReflectReg = ReflectReg {
             .map(euc_reflect::Reflect::to_value)
     },
     set: |world, entity, value| {
-        let guid = <EntityGuid as euc_reflect::Reflect>::from_value(value).map_err(|err| {
+        let guid = <EntityGuid as euc_reflect::FromReflect>::from_value(value).map_err(|err| {
             EcsError::Reflect {
                 component: GUID_COLUMN.to_string(),
                 message: err.to_string(),
@@ -371,7 +374,7 @@ impl World {
                 .ok_or_else(|| bad("row past entities".into()))?;
             let bytes = decode_hex(hex).ok_or_else(|| bad("bad hex".into()))?;
             let value = euc_reflect::from_binary(&bytes).map_err(|err| bad(err.to_string()))?;
-            let guid = <EntityGuid as euc_reflect::Reflect>::from_value(&value)
+            let guid = <EntityGuid as euc_reflect::FromReflect>::from_value(&value)
                 .map_err(|err| bad(err.to_string()))?;
             if guid.0 == 0 {
                 return Err(EcsError::ReservedGuid(0));
