@@ -40,6 +40,7 @@
 mod capture;
 mod cards;
 mod cell;
+mod command;
 mod lighting_payload;
 mod lightmap;
 mod mesh;
@@ -70,6 +71,7 @@ pub use cell::{
     cell_scene, keys as cell_bake_keys, BakeContent, CellBake, CellBakeSettings, CellBaker,
     CellScene, TimeKey, MAX_TIME_KEYS,
 };
+pub use command::{cook_light_bake, parse_cell, LightBakeReport, WORLD_MANIFEST_FILE};
 pub use lighting_payload::{
     StaticLight, StaticLightShape, StaticLighting, MAX_STATIC_LIGHTS, STATIC_LIGHTING_KIND,
     STATIC_LIGHTING_MAGIC, STATIC_LIGHTING_NAME, STATIC_LIGHTING_VERSION,
