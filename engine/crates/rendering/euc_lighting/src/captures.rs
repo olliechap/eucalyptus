@@ -1634,11 +1634,12 @@ mod tests {
         }
         let mean = sum / n as f64;
         eprintln!("BC6H against halves: mean {mean:.5}, worst {worst:.5} over {n} values");
-        // Measured 0.0157 and 0.3415 (the worst at the last mips, one block a face: the cook's
-        // encoder writes mode 11, one colour line a block, so a strongly coloured face loses
-        // some of its weakest channel). The bounds are the measured values × 1.3.
-        assert!(mean < 0.021, "{mean}");
-        assert!(worst < 0.45, "{worst}");
+        // Measured 0.0107 and 0.1529 (the worst at the last mips, one block a face). With
+        // mode 11 alone (LGT-25), one colour line a block, they were 0.0157 and 0.3415: a
+        // strongly coloured face lost some of its weakest channel, which the two-region modes
+        // (LGT-33) keep. The bounds are the measured values × 1.3.
+        assert!(mean < 0.014, "{mean}");
+        assert!(worst < 0.2, "{worst}");
     }
 
     #[test]
@@ -1648,8 +1649,8 @@ mod tests {
             .map(|m| vec![0x03; 6 * ((8 >> m) / 4usize).pow(2) * 16])
             .collect();
         assert!(ReflectionCapture::from_bc6h(desc, blocks.clone()).is_ok());
-        // A mode the run time does not decode.
-        blocks[1][0] = 0;
+        // A reserved mode code (LGT-33: every other mode decodes).
+        blocks[1][0] = 0b10011;
         assert!(ReflectionCapture::from_bc6h(desc, blocks.clone()).is_err());
         // Too few blocks.
         blocks[1].truncate(16);
