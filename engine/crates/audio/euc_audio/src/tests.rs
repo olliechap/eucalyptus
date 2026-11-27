@@ -848,3 +848,107 @@ fn a_slow_round_halves_the_ray_budget_and_a_fast_one_restores_it() {
     assert_eq!(rounds_cast(&mut audio, first, 5), [5, 10, 20, 40, 60, 60]);
     assert_eq!(audio.stats().occlusion_ray_budget, 64);
 }
+
+// ---------------------------------------------------------------- outputs that wait (AUD-19)
+
+/// The fake output a held test engine opens: how often it opened, the device side's end of
+/// the renderer it was handed, and whether opening fails.
+#[derive(Clone, Default)]
+struct FakeOutput {
+    opened: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    handoff: std::sync::Arc<std::sync::Mutex<Option<crate::engine::RendererHandoff>>>,
+    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FakeOutput {
+    fn opened(&self) -> usize {
+        self.opened.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Renders `frames` stereo frames on the fake device's side.
+    fn render(&self, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames * 2];
+        self.handoff
+            .lock()
+            .unwrap()
+            .as_mut()
+            .expect("the output opened")
+            .process(&mut out);
+        out
+    }
+}
+
+/// An engine that holds its output until a gesture, as a browser's does, over a fake output.
+fn held() -> (AudioEngine, FakeOutput) {
+    use std::sync::atomic::Ordering;
+    let (mut audio, renderer) = AudioEngine::with_renderer(AudioConfig::default()).unwrap();
+    let fake = FakeOutput::default();
+    let output = fake.clone();
+    audio.hold_output(
+        renderer,
+        Box::new(move |handoff| {
+            if output.fail.load(Ordering::SeqCst) {
+                return Err(AudioError::Device("the page refused the context".into()));
+            }
+            output.opened.fetch_add(1, Ordering::SeqCst);
+            *output.handoff.lock().unwrap() = Some(handoff);
+            Ok(crate::engine::Backend::Split)
+        }),
+    );
+    (audio, fake)
+}
+
+#[test]
+fn a_held_output_waits_for_a_gesture_then_plays() {
+    let (mut audio, output) = held();
+    assert!(audio.output_waiting());
+    // Before the gesture nothing opens, and the engine mixes on the game thread: the voice
+    // plays (into nothing, in a client) and ends.
+    audio.play(&[0.25, -0.25], audio.master(), 1.0).unwrap();
+    assert_eq!(audio.mix(2), vec![0.25, 0.25, -0.25, -0.25]);
+    assert_eq!(audio.mix(1), vec![0.0, 0.0]);
+    assert_eq!(output.opened(), 0);
+    // The gesture opens the output and hands it the renderer.
+    audio.user_gesture().unwrap();
+    assert_eq!(output.opened(), 1);
+    assert!(!audio.output_waiting());
+    assert_eq!(audio.mix_into(&mut [0.0; 4]), Err(AudioError::NotHeadless));
+    audio.play(&[0.5, -0.5], audio.master(), 1.0).unwrap();
+    audio.update();
+    assert_eq!(output.render(2), vec![0.5, 0.5, -0.5, -0.5]);
+    // Later gestures open nothing more.
+    audio.user_gesture().unwrap();
+    assert_eq!(output.opened(), 1);
+}
+
+#[test]
+fn a_failed_open_keeps_the_output_waiting() {
+    use std::sync::atomic::Ordering;
+    let (mut audio, output) = held();
+    output.fail.store(true, Ordering::SeqCst);
+    assert!(matches!(audio.user_gesture(), Err(AudioError::Device(_))));
+    assert!(audio.output_waiting());
+    // The renderer is still the engine's: it mixes as before.
+    audio.play(&[0.25], audio.master(), 1.0).unwrap();
+    assert_eq!(audio.mix(1), vec![0.25, 0.25]);
+    // The next gesture opens it.
+    output.fail.store(false, Ordering::SeqCst);
+    audio.user_gesture().unwrap();
+    assert_eq!(output.opened(), 1);
+    assert!(!audio.output_waiting());
+    audio.play(&[0.5], audio.master(), 1.0).unwrap();
+    audio.update();
+    assert_eq!(output.render(1), vec![0.5, 0.5]);
+}
+
+#[test]
+fn user_gesture_without_a_held_output_does_nothing() {
+    let mut audio = headless();
+    assert!(!audio.output_waiting());
+    audio.user_gesture().unwrap();
+    audio.play(&[0.25], audio.master(), 1.0).unwrap();
+    assert_eq!(audio.mix(1), vec![0.25, 0.25]);
+    let (mut split, _renderer) = AudioEngine::with_renderer(AudioConfig::default()).unwrap();
+    split.user_gesture().unwrap();
+    assert!(!split.output_waiting());
+}

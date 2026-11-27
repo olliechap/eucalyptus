@@ -4,13 +4,18 @@ use std::collections::BTreeSet;
 
 use euc_asset_pipeline::{Content, SoundMedia};
 use euc_audio::{AudioConfig, AudioEngine, MediaCodec, SoundBank};
+use euc_platform::{KeyCode, RawInputKind};
 
 /// The audio engine and the device it plays on. The client applies the player's mix and
 /// mutes on focus loss as the player's settings say; the game posts its events on `engine`.
+/// In a browser the output waits for the player's first key press, click or touch
+/// ([`AudioEngine::output_waiting`]), which the client reports through [`Audio::gesture`].
 pub struct Audio {
     pub engine: AudioEngine,
     /// The output device's name. `None` plays headless: silent, or no device would open.
     pub device: Option<String>,
+    /// A gesture came since the last frame's end.
+    gesture: bool,
 }
 
 impl Audio {
@@ -24,7 +29,11 @@ impl Audio {
         match AudioEngine::open_device(config.clone()) {
             Ok(engine) => {
                 let device = engine.output_device().ok().map(|o| o.device.clone());
-                Ok(Self { engine, device })
+                Ok(Self {
+                    engine,
+                    device,
+                    gesture: false,
+                })
             }
             Err(e) => {
                 report!("{program}: no sound output ({e}); playing silently");
@@ -38,7 +47,14 @@ impl Audio {
         Ok(Self {
             engine: AudioEngine::new(config).map_err(|e| e.to_string())?,
             device: None,
+            gesture: false,
         })
+    }
+
+    /// Notes a gesture; the output starts at the end of the frame ([`Audio::idle`]), once the
+    /// page has counted the gesture as the player's.
+    pub fn gesture(&mut self) {
+        self.gesture = true;
     }
 
     /// Loads the bank at `bank` in the game's content (such as `sounds/bank.ron`) and every
@@ -84,9 +100,16 @@ impl Audio {
         Ok(sounds)
     }
 
-    /// Mixes `dt` seconds of sound when there is no device, so voices still advance and end.
+    /// Ends a frame's sound: starts an output that waited for a gesture once one came, and
+    /// mixes `dt` seconds when there is no device or it still waits, so voices still advance
+    /// and end.
     pub fn idle(&mut self, dt: f32) {
-        if self.device.is_none() {
+        if std::mem::take(&mut self.gesture)
+            && let Err(e) = self.engine.user_gesture()
+        {
+            report!("sound did not start ({e}); the next key press or click tries again");
+        }
+        if self.device.is_none() || self.engine.output_waiting() {
             let frames = (dt * self.engine.config().sample_rate as f32) as usize;
             let _ = self.engine.mix(frames);
         }
@@ -96,6 +119,33 @@ impl Audio {
 /// Every media name the bank's events play, sorted.
 pub fn bank_media(bank: &SoundBank) -> BTreeSet<String> {
     bank.media()
+}
+
+/// Whether input is a gesture that lets a page start sound: a key press (not a repeat, nor
+/// Escape or a modifier, which Chrome does not count) or a mouse button press. A touch's end
+/// counts too; it is not raw input, so the window's loop reports it.
+pub(crate) fn is_gesture(kind: &RawInputKind) -> bool {
+    match *kind {
+        RawInputKind::Key {
+            key,
+            pressed: true,
+            repeat: false,
+        } => !matches!(
+            key,
+            KeyCode::Escape
+                | KeyCode::ShiftLeft
+                | KeyCode::ShiftRight
+                | KeyCode::ControlLeft
+                | KeyCode::ControlRight
+                | KeyCode::AltLeft
+                | KeyCode::AltRight
+                | KeyCode::CapsLock
+                // The engine has no code for the system keys (Meta), which are modifiers too.
+                | KeyCode::Unknown
+        ),
+        RawInputKind::MouseButton { pressed: true, .. } => true,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -172,6 +222,43 @@ mod tests {
         audio.engine.update();
         assert!(!audio.engine.is_playing(beep), "a 0.1 s beep ends");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_activating_input_is_a_gesture() {
+        use euc_platform::MouseButton;
+        let key = |key, pressed, repeat| RawInputKind::Key {
+            key,
+            pressed,
+            repeat,
+        };
+        assert!(is_gesture(&key(KeyCode::Right, true, false)));
+        assert!(is_gesture(&key(KeyCode::Space, true, false)));
+        assert!(!is_gesture(&key(KeyCode::Right, true, true)), "a repeat");
+        assert!(!is_gesture(&key(KeyCode::Right, false, false)), "a release");
+        for key_code in [
+            KeyCode::Escape,
+            KeyCode::ShiftLeft,
+            KeyCode::ControlRight,
+            KeyCode::AltLeft,
+            KeyCode::CapsLock,
+            KeyCode::Unknown,
+        ] {
+            assert!(!is_gesture(&key(key_code, true, false)), "{key_code:?}");
+        }
+        let click = |pressed| RawInputKind::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+        };
+        assert!(is_gesture(&click(true)));
+        assert!(!is_gesture(&click(false)));
+        assert!(!is_gesture(&RawInputKind::MouseMove { dx: 4.0, dy: 0.0 }));
+        assert!(!is_gesture(&RawInputKind::MouseWheel { dx: 0.0, dy: 1.0 }));
+        // A headless engine has no output to wait: a gesture leaves it mixing as before.
+        let mut audio = Audio::headless(AudioConfig::default()).unwrap();
+        audio.gesture();
+        audio.idle(0.01);
+        assert!(!audio.engine.output_waiting());
     }
 
     #[test]
