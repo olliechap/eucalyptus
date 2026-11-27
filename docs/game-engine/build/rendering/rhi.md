@@ -1866,13 +1866,129 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | PLAT-24 | todo |
+| P4w | L | PLAT-24 | doing |
 
-**Scope.** In a browser the RHI asks for WebGPU first and falls back to WebGL2 (2D only) when
-`navigator.gpu` has no adapter. WebGPU's adapter and device arrive asynchronously, so the RHI gains
-an async constructor that `euc_client::run` awaits on the page (`wasm-bindgen-futures`) before it
-makes the game; everything after creation stays synchronous. wgpu gets its `webgpu` feature beside
-`webgl`.
+**Goal.** The RHI makes its device without blocking. `Instance::new_async`,
+`Instance::adapter_for_surface_async` and `Instance::create_device_async` await the browser's
+promises. In a browser, `BackendPreference::Auto` there asks for WebGPU when `navigator.gpu`
+gives an adapter, and WebGL2 (2D only) when it does not, as Ollie decided on 2026-11-27.
+`euc_client::run` opens the window on the page, awaits the device in a `wasm-bindgen-futures`
+task, and only then makes the game; everything after creation stays synchronous. wgpu gets its
+`webgpu` feature beside `webgl`. On native the async calls do what the blocking ones do, and the
+blocking ones are unchanged.
+
+Until RHI-34, the page asks for `BackendPreference::Gl` (the client's `PAGE_BACKEND`). Every
+resource creation pops its error scopes with `pollster::block_on`. On WebGPU that future resolves
+only when the browser's task queue runs, so the wait never returns, and a 2D game that draws
+today in Chrome (which has WebGPU on Windows, macOS and ChromeOS) would hang at its first buffer.
+RHI-34 removes those waits and sets `PAGE_BACKEND` to `Auto`. RHI-33 builds the choice and the
+non-blocking path to it.
+
+**Read first.** [web-play.md](../../web-play.md) ("Graphics"). Module spec: Implementation status
+"WebGL2 in a browser (PLAT-24)", and "Device loss", which lists async recovery for the web as not
+built. PLAT-24's **Built** paragraph in the platform build spec. `euc_rhi/src/device.rs`:
+`BackendPreference::backends`, `Instance::new`, `adapter_for_surface`, `create_device`,
+`Device::from_adapter`. `euc_client/src/client.rs`: `Client::open`, `window_device`,
+`recover_device`. `euc_client/src/run.rs`: the wasm32 `run` and `Runner::resumed`.
+`euc_client/src/web.rs`. In wgpu 30: `util::new_instance_with_webgpu_detection`, and the `webgpu`
+backend's `enumerate_adapters`, which awaits `navigator.gpu.requestAdapter()` and lists that one
+adapter.
+
+**Change.**
+- `engine/Cargo.toml`: `wasm-bindgen-futures = "0.4"` in `[workspace.dependencies]`. It is
+  MIT OR Apache-2.0, already in `Cargo.lock` through wgpu and winit, and is not an async runtime:
+  it runs futures on the page's own task queue.
+- `euc_rhi/Cargo.toml`: the wasm32 `wgpu` gets `webgpu` beside `webgl`.
+- `euc_rhi/src/device.rs`: `BackendPreference::browser_backends`, `Instance::new_async`,
+  `adapter_for_surface_async` and `create_device_async`. `Device::from_adapter` is split into an
+  async device request (`request_device`) and a synchronous build (`Device::build`), which the
+  blocking and async paths share.
+- `euc_client/Cargo.toml`: `wasm-bindgen-futures` for wasm32.
+- `euc_client/src/client.rs`: `Client::open` is split into `open_window` (settings and window) and
+  `OpenWindow::open_on` (the rest, given a device and surface). `window_device_async` and
+  `PAGE_BACKEND` exist on wasm32 only.
+- `euc_client/src/run.rs`: on wasm32, `resumed` opens the window and spawns the device task; the
+  runner makes the game when the task has landed.
+- Docs: RHI-34's scope (it sets `PAGE_BACKEND` to `Auto`), the module spec's Implementation
+  status, `progress.md`.
+
+**API.**
+
+```rust
+impl Instance {
+    /// Creates the instance and lists its adapters without blocking. Off the web it is
+    /// `Instance::new`. In a browser (wasm32), `Auto` asks for WebGPU when `navigator.gpu`
+    /// gives an adapter, which is then listed, and WebGL2 otherwise, whose adapter comes with
+    /// a surface (`adapter_for_surface_async`). The blocking `Instance::new` cannot ask
+    /// `navigator.gpu`, so in a browser it stays WebGL2.
+    pub async fn new_async(desc: &InstanceDesc) -> Result<Instance, RhiError>;
+    /// `adapter_for_surface` without blocking: in a browser with no adapter listed yet
+    /// (WebGL2), it awaits one for the surface.
+    pub async fn adapter_for_surface_async(&mut self, surface: &Surface) -> Option<AdapterId>;
+    /// `create_device` without blocking: awaits the device and its queue.
+    pub async fn create_device_async(
+        &self,
+        adapter: AdapterId,
+        desc: &DeviceDesc,
+    ) -> Result<Device, RhiError>;
+}
+// Crate-private: `BackendPreference::browser_backends`, `request_device`, `Device::build`.
+// euc_client: no public change. Crate-private: `Client::open_window` -> `OpenWindow`,
+// `OpenWindow::open_on(device, surface)`, and on wasm32 `window_device_async` and `PAGE_BACKEND`.
+```
+
+**Steps.**
+1. Features: `webgpu` on the wasm32 `wgpu`. The blocking `Instance::new` keeps `Backends::GL`
+   for `Auto` in a browser. Asking for GL alone makes wgpu build a wgpu-core instance, so the
+   blocking path is the same as before with the feature on.
+2. `BackendPreference::browser_backends`: `Auto` is `BROWSER_WEBGPU | GL`. Every other preference
+   keeps its own bits: `Gl` is GL, and Vulkan, D3D12 and Metal are bits a browser does not have,
+   so they find no adapter.
+3. `new_async` on wasm32 creates the instance with `new_instance_with_webgpu_detection` and those
+   backends. That call drops WebGPU when `navigator.gpu` is missing or gives no adapter, as Chrome
+   on Linux without a supported driver does. It then awaits `enumerate_adapters`: on WebGPU that is
+   the one adapter, and on WebGL2 there is none until a surface exists. Off the web it is
+   `Instance::new`.
+4. `adapter_for_surface_async` on wasm32 with no adapter listed awaits `request_adapter` with the
+   surface, then ranks as `adapter_for_surface` does, through one shared private function. Off the
+   web it is `adapter_for_surface`.
+5. `request_device(adapter, desc)` holds the features, the limits and the device descriptor, and is
+   awaited by `create_device_async`. `Device::from_adapter` blocks on it with `pollster`, as it did
+   before. Both then call `Device::build`, which does everything after the device exists:
+   callbacks, caps, the pipeline cache, the rings and the timeline.
+6. Client: `Client::open` is `open_window`, then `window_device`, then `open_on`, in the same
+   order as before. On wasm32, `run`'s `Runner::resumed` calls `open_window`, then spawns a
+   `spawn_local` task that awaits `window_device_async`, runs `open_on`, puts the result in a slot
+   it shares with the runner, and asks the window to redraw. `window_event` and `about_to_wait`
+   take the result from the slot, make the game with `start_game`, and draw from then on. An error
+   goes to the console and stops the loop, as `resumed`'s did.
+7. `PAGE_BACKEND` is `BackendPreference::Gl` until RHI-34, for the reason under Goal.
+8. Out of scope: recovering a lost device stays synchronous (`recover_device` calls
+   `window_device`), and that works on WebGL2. Async recovery on a WebGPU page waits for a later
+   package (Still open).
+
+**Tests.**
+- `device::browser_tests::a_browser_asks_for_webgpu_then_webgl2`: `Auto`'s browser backends are
+  `BROWSER_WEBGPU | GL`, `Gl`'s are GL alone, and Vulkan's has no GL and no WebGPU. The blocking
+  path's `backends()` off the web is unchanged (`Auto` is `Backends::all()`).
+- `tests/gpu.rs::the_async_device_matches_the_blocking_one`, on the software driver: a device from
+  `pollster::block_on` of `new_async`, `best_adapter` and `create_device_async` reports the same
+  adapter and caps as `Device::headless()`, and a buffer written to it reads back.
+- Every existing `euc_rhi` and `euc_client` test passes unchanged.
+- The wasm32 path compiles: clippy on `euc_rhi` and on the 2D client for wasm32.
+
+**Settings.** None.
+
+**Done when.** From `engine/`: `cargo test -p euc_rhi`, `cargo test -p euc_client`,
+`cargo clippy -p euc_rhi -p euc_client --all-targets -- -D warnings`,
+`cargo clippy -p euc_rhi --target wasm32-unknown-unknown -- -D warnings`,
+`cargo clippy -p euc_client --no-default-features --target wasm32-unknown-unknown -- -D warnings`,
+`cargo run -p xtask -- check-deps`, `check-server`, and `cargo run -p xtask -- ci`.
+
+**Review.** No blocking call runs on the page's path between `resumed` and the game's first frame.
+Native `Client::open`, `Instance::new` and `create_device` behave as before. `Auto` through a
+blocking call in a browser stays WebGL2. The `PAGE_BACKEND` hold-back is stated in the code and in
+RHI-34's scope.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (backends); [web-play.md](../../web-play.md) ("Graphics").
 
@@ -1886,6 +2002,8 @@ makes the game; everything after creation stays synchronous. wgpu gets its `webg
 readbacks; on WebGPU those futures resolve only when the browser's task queue runs, so a blocking
 wait never returns. On the web, report creation errors from the device's uncaptured-error handler
 and finish readbacks (GPU timing, picking, screenshots) on a later frame through `map_async`.
+Then set `euc_client`'s `PAGE_BACKEND` to `BackendPreference::Auto`, so a page asks for WebGPU
+first (RHI-33 built that choice and held the page on WebGL2 until these waits are gone).
 Frame pacing too: `SystemClock` sleeps the thread (RHI-07), and `std::thread::sleep` panics on
 wasm32. In a browser the page's animation frames pace the loop, so `kernel.pacing`'s sleep is
 off there and the pacer reads the page's clock.
