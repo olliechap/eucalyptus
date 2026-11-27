@@ -786,7 +786,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-15 | todo |
+| P4 | M | VER-15, VER-26 | in_progress |
 
 **Goal.** A report, not a gate: the instructions a hot-path bench spends per measured unit (for
 example `Recorder::tick` per delta tick past the warm-up), on CI hosts, so code changes and
@@ -794,12 +794,108 @@ regressions show whatever the host's noise. Filed by TRAN-23's plan ruling (T23)
 are not time, so this never replaces a budget in milliseconds; whether it ever becomes a gate is
 a person's decision.
 
-**Scope.** Name the benches it covers, how instructions are counted where `perf` counters are not
-readable (callgrind's instruction counts work in any container), and how the measured units are
-cut out of a bench's warm-up.
+**Read first.** Module spec: "Perf gates", "Benchmarks and budgets" in Implementation status
+(the host header, VER-15; steal; VER-26's guard). This build spec: VER-15, VER-17 and VER-26's
+Built paragraphs. `euc_verify_harness/src/bench.rs` (`exclusive`, `record`, the bench log);
+`xtask/src/bench_guard.rs` (what counts as a bench); `euc_replication/tests/bench.rs`
+(`run_16x60`, `timed_step`, `replay_fixture`, `run_replay_append`); `euc-verify`'s commands
+and `xtask`'s `verify` pass-through; `docs/game-engine/settings.md` §9 (a setting or a named
+constant).
 
-**Done when.** `cargo run -p xtask -- ci`; the report runs on `bench_replay_append` and
-`bench_repl_16x60` and its numbers repeat within 1% on one tree.
+**How instructions are counted.** Three ways were weighed:
+
+- **Hardware counters through `perf_event_open`.** Real counts on the real CPU, cheap, in
+  process. But this container's VM exposes no PMU (`perf_event_open` for
+  `PERF_COUNT_HW_INSTRUCTIONS` fails with `ENOENT`), as most cloud VMs and CI containers do;
+  `kernel.perf_event_paranoid` above 2 refuses it on others; the harness forbids `unsafe` and
+  the syscall needs it; counts move by interrupts and by which way a spin loop goes, so they
+  repeat to a fraction of a percent, not exactly. Not built; a later WP may add it as an
+  in-process path where the counters can be read.
+- **A software counter in the engine** (counting by hand in the hot path). Not instructions,
+  and it would put measurement code in shipped crates. Rejected.
+- **valgrind's callgrind** (chosen). It runs the bench binary on a synthetic CPU and counts
+  every guest instruction (`Ir`), so the count is the same on any host whatever the load,
+  steal or frequency, and it needs no kernel permission: it works in these containers and on
+  Linux developer machines. `--collect-atstart=no --toggle-collect=<marker>` counts only
+  inside one marker function the bench enters for each measured unit, so set-up and warm-up
+  are left out. It is about 50 times slower than native, so the report runs a bench alone, not
+  inside the perf gate. valgrind is GPL-2.0, but it is a tool run beside the build, like
+  cmake: nothing links it and no crate is added.
+
+Which hosts give counts: Linux on x86-64 or AArch64 with valgrind 3.20 or newer installed
+(the cloud containers here have 3.22; `apt-get install valgrind` elsewhere). macOS (valgrind
+does not run on current macOS or Apple silicon) and Windows give none: the report says
+`instructions n/a: valgrind not found` per bench and exits 0, so a developer there runs it in
+a Linux container. Callgrind's count is of the CPU valgrind emulates: code that picks a path
+by CPU feature (AVX-512, which valgrind does not offer) takes the path valgrind reports, so a
+count is compared with counts from the same valgrind version, not with native counters.
+
+**Change.** `euc_verify_harness/src/bench.rs`: the counted window (below), reset when a bench
+takes `exclusive()`. `euc_replication/tests/bench.rs`: `timed_step` wraps the server's
+`receive` and `send` in `counted`, `run_16x60` opens the count after its 120 warm-up ticks
+and records it; `replay_fixture` wraps `bench_record_tick` in `counted`, opens the count at
+tick 120 (the warm-up `run_replay_append` cuts) and closes it after the session;
+`run_replay_append` records it after its three runs. `euc_verify`: new `src/instr.rs` (the
+covered benches, building them, running each under callgrind, reading the counts, the
+report) and an `instr` command in `euc-verify`; `xtask` passes `instr` through like
+`budgets-sync`. Nothing in a shipped crate changes. No new crate, no layer edge (the harness
+is already every crate's dev-dependency).
+
+**API.**
+
+```rust
+// euc_verify_harness::bench
+pub const INSTR_LOG_ENV: &str = "EUC_VERIFY_INSTR_LOG";
+pub const COUNTED_REGION_SYMBOL: &str;            // the --toggle-collect pattern
+pub fn counted<T>(body: impl FnOnce() -> T) -> T; // one measured unit
+pub fn count_from_here();                         // open the count (after the warm-up)
+pub fn stop_counting();                           // close it, keeping the units
+pub fn counted_units() -> u64;
+pub fn record_counted(bench: &str, unit: &str) -> u64; // needs exclusive(), like record
+
+// euc_verify::instr
+pub struct InstrBench { pub package: &'static str, pub test: &'static str, pub name: &'static str }
+pub const COVERED: &[InstrBench];                 // bench_replay_append, bench_repl_16x60
+pub const REPEAT_TOLERANCE_PCT: f64 = 1.0;
+pub struct InstrRun { pub instructions: u64, pub units: u64, pub unit: String }
+pub enum InstrOutcome { Counted(Vec<InstrRun>), NoValgrind, Failed(String) }
+pub fn callgrind_total(text: &str) -> Option<u64>;
+pub fn run(root: &Path, benches: &[InstrBench], repeat: usize, out: Option<&Path>)
+    -> Result<InstrReport, VerifyError>;
+```
+
+`cargo run -p xtask -- instr [--repeat N] [--out FILE] [--bench PACKAGE:TEST:NAME]...` builds
+the benches' test binaries in release, runs each bench alone (`--exact --ignored
+--test-threads=1`) under callgrind `N` times (default 1), and prints per bench the
+instructions per unit, the units, the total and valgrind's version; with `--repeat` the spread
+of the per-unit figure over the runs, exiting 1 when it is over `REPEAT_TOLERANCE_PCT`. `--out`
+writes the same as JSON lines. Without `--bench` it runs `COVERED`.
+
+**Why a named constant and not a setting.** Which benches the report covers, and the 1% the
+repeat check holds, are engine developers' choices that change with the code (settings.md
+§9), not a designer's or an operator's. `verification.settings.ron` is not changed.
+
+**Steps.** 1. The harness window and its unit test. 2. The two replication benches count their
+measured ticks. 3. A callgrind run by hand: check the marker is found, the count is the measured
+region's, and it repeats. 4. `euc_verify::instr` and the command, with the pure parts unit
+tested. 5. The report over both benches with `--repeat 3`, logged.
+
+**Tests.** `euc_verify_harness`: `counted_counts_only_the_open_window` (a closed count runs the
+body and counts nothing, an open one counts each unit, `record_counted` closes it, a new
+`exclusive()` starts from zero). `euc_verify::instr`: callgrind's `totals:` and `summary:`
+lines parse, a file without either does not; the instruction log parses; the spread over
+runs; a bench name parses from `PACKAGE:TEST:NAME`. The report runs on the two covered
+benches (the Done when).
+
+**Settings.** None (above).
+
+**Done when.** `cargo run -p xtask -- ci`; `cargo run -p xtask -- instr --repeat 3` runs on
+`bench_replay_append` and `bench_repl_16x60` and its per-unit numbers repeat within 1% on one
+tree.
+
+**Review.** A person checks that a count belongs to the region it names (the marker is the
+only toggle and nothing timed is left out), and decides whether the report should be logged by
+the nightly gate (a protected `verify/gates` edit) or stay a command a person runs.
 
 ### VER-17 Benches name the ticks over their hard limit
 
