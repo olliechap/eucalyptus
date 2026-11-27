@@ -458,6 +458,42 @@ impl CountingAllocator {
             live_bytes: self.live_bytes.load(Ordering::Relaxed),
         }
     }
+
+    /// Runs `f` and returns its result with the allocations the calling thread made through a
+    /// `CountingAllocator` while it ran: allocations, reallocations and zeroed allocations, as
+    /// [`AllocReport::allocations`] counts them. Other threads are not counted, so a test of code
+    /// that runs on the measuring thread needs no guard against the threads around it, on any OS
+    /// (TRAN-30). Work that `f` hands to another thread is not counted either: a test of such
+    /// work reads [`CountingAllocator::report`] instead. Calls nest; an inner call's allocations
+    /// count in the outer one too. The flag is restored if `f` panics.
+    pub fn measure<R>(&self, f: impl FnOnce() -> R) -> (R, u64) {
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = MEASURING.try_with(|m| m.set(self.0));
+            }
+        }
+        let before = MEASURED.with(Cell::get);
+        let _restore = Restore(MEASURING.with(|m| m.replace(true)));
+        let result = f();
+        let made = MEASURED.with(Cell::get) - before;
+        (result, made)
+    }
+}
+
+thread_local! {
+    /// Whether this thread is inside [`CountingAllocator::measure`].
+    static MEASURING: Cell<bool> = const { Cell::new(false) };
+    /// Allocations this thread made through a `CountingAllocator` while measuring. Both are
+    /// const-initialised with no destructor, so reading them never allocates.
+    static MEASURED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Counts one allocation for this thread when it is measuring.
+fn count_measured() {
+    if MEASURING.try_with(Cell::get).unwrap_or(false) {
+        let _ = MEASURED.try_with(|c| c.set(c.get() + 1));
+    }
 }
 
 impl Default for CountingAllocator {
@@ -480,6 +516,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
             self.allocations.fetch_add(1, Ordering::Relaxed);
             self.live_bytes
                 .fetch_add(layout.size() as u64, Ordering::Relaxed);
+            count_measured();
         }
         ptr
     }
@@ -532,6 +569,44 @@ mod tests {
         }
         assert_eq!(allocator.largest_allocation(), size as u64);
         assert_eq!(allocator.report(), before);
+    }
+
+    #[test]
+    fn measure_counts_only_the_calling_thread() {
+        let allocator = CountingAllocator::new();
+        let layout = Layout::from_size_align(16, 8).unwrap();
+        let alloc = || {
+            let ptr = unsafe { GlobalAlloc::alloc(&allocator, layout) };
+            assert!(!ptr.is_null());
+            unsafe { GlobalAlloc::dealloc(&allocator, ptr, layout) };
+        };
+        let ((), made) = allocator.measure(|| {
+            alloc();
+            alloc();
+            std::thread::scope(|s| {
+                s.spawn(alloc);
+            });
+        });
+        assert_eq!(made, 2, "the other thread's allocation is not counted");
+        assert_eq!(
+            allocator.report().allocations,
+            3,
+            "the process total counts all three"
+        );
+        alloc();
+        let ((), none) = allocator.measure(|| ());
+        assert_eq!(none, 0, "outside the window nothing is counted");
+        let ((), outer) = allocator.measure(|| {
+            let ((), inner) = allocator.measure(alloc);
+            assert_eq!(inner, 1);
+            alloc();
+        });
+        assert_eq!(outer, 2, "an inner window counts in the outer one");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            allocator.measure(|| panic!("inside the window"))
+        }));
+        assert!(panicked.is_err());
+        assert!(!MEASURING.with(Cell::get), "a panic restores the flag");
     }
     static ALLOCATOR: EucAllocator = EucAllocator::new();
 
