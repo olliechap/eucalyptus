@@ -3,7 +3,9 @@
 //! state, and `JobSystem::reserve` sizes the queue lane and the kept states for the batches'
 //! peak queue depth and nesting up front, so no batch allocates however the threads are
 //! scheduled, at 0 and 3 workers and in the ordered modes. Exactly one test in its own binary
-//! with `harness = false`: the counting allocator counts every thread (`common::alone`).
+//! with `harness = false` (`common::alone`). The batches run on job workers, so the test reads
+//! the process-wide count (`CountingAllocator::report`), not `CountingAllocator::measure`, and
+//! checks around the window that the process holds only the threads it made ([`threads`]).
 
 mod common;
 
@@ -70,17 +72,71 @@ fn a_warm_batch_allocates_nothing() {
             .collect();
         // No warm-up: the reservation sized the lane and the kept states, and every worker
         // has started, so even the first batch allocates nothing.
-        common::alone::wait_for_threads(1 + jobs.worker_count(), name);
+        threads::wait_for(1 + jobs.worker_count(), name);
         let before = GLOBAL.report().allocations;
         for _ in 0..16 {
             batches(&jobs, &mut data, &sums);
         }
         let made = GLOBAL.report().allocations - before;
-        common::alone::assert_threads(1 + jobs.worker_count(), name);
+        threads::assert(1 + jobs.worker_count(), name);
         report.push((name, made));
     }
     println!("allocations in 16 rounds on a reserved pool (3 batches each): {report:?}");
     for (name, made) in report {
         assert_eq!(made, 0, "{name}: a warm batch allocated {made} times");
+    }
+}
+
+/// The thread guard for a process-wide count: every thread allocates into it, so the test checks,
+/// where the platform says, that the process holds exactly the threads the test made. It waits for
+/// that before the window, since Tracy's threads name themselves only once they run, and checks
+/// it strictly after. (Moved here from `common::alone` when TRAN-30 gave the single-thread tests
+/// `CountingAllocator::measure`.)
+mod threads {
+    /// The process's live threads on Linux, leaving out Tracy's (`Tracy Profiler` and its
+    /// workers, started by the profiler client the dev-dependencies link), which allocate through
+    /// Tracy's own allocator, never the Rust global one; `None` where the platform does not say.
+    fn live() -> Option<usize> {
+        #[cfg(target_os = "linux")]
+        {
+            let tasks = std::fs::read_dir("/proc/self/task").ok()?;
+            Some(
+                tasks
+                    .flatten()
+                    .filter(|task| {
+                        let name =
+                            std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
+                        !name.starts_with("Tracy ")
+                    })
+                    .count(),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
+    /// Fails unless the process holds `want` threads, where the platform says. Call it outside
+    /// the counted window: it allocates.
+    pub fn assert(want: usize, when: &str) {
+        if let Some(live) = live() {
+            assert_eq!(
+                live, want,
+                "{when}: {live} threads, want {want}; another thread would share the count"
+            );
+        }
+    }
+
+    /// Waits, for at most about 5 s, until the process holds `want` threads, then checks as
+    /// [`assert`] does. Call it before the counted window.
+    pub fn wait_for(want: usize, when: &str) {
+        for _ in 0..500 {
+            if live().is_none_or(|live| live == want) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert(want, when);
     }
 }
