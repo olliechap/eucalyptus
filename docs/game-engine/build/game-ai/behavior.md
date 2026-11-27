@@ -530,7 +530,7 @@ think, with the trace taking what it needs first.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | BEH-20 | todo |
+| P4m | M | BEH-20 | review |
 
 **Goal.** Filed by BEH-20. A warm `perceive` allocates nothing, but `bench_perceive` (64
 observers, 64 targets, 1,365 rays a tick under the default budget, the wall synced into
@@ -610,10 +610,69 @@ here). Computing the sort key once per candidate instead of per comparison was t
 0.6% of instructions, so it was not kept. Or a person sets a different limit for this bench's
 4,096 candidates.
 
-Still open: the rest of the gap. The host measured main 20 to 35% slower in this run than the
+The rest of the gap, before the ruling below. The host measured main 20 to 35% slower in this run than the
 0.81 to 0.84 ms in BEH-20's log, so a quiet host may already put head near the limit. The ideas
 left are the coarse first test, fewer rays where the first is clear (the lazy-rays patch), and
 the physics ray path itself (a third of a ray's instructions are in `by_ray`'s iterator chain).
+
+**Tried (P4m, after batch 13, not landed): candidates chosen per observer on the jobs.** Option
+(1) above. Observers are split into parts, each part scans its pairs on `SimJobs` and sorts its own
+first `rays_per_tick / 3` candidates, and a serial k-way merge of the sorted prefixes takes the
+first `rays_per_tick / 3` overall, by the same unique key, so the order the golden pins is kept
+(a unit test merges 400 seeded part splits at every cut, and `sight_is_the_same_at_any_worker_count`
+ran at 0 to 8 workers with a budget that defers). It allocated nothing warm, after a pool swap
+too, with no `unsafe`. It is slower: the scan at this bench's scale is too small to pay for the
+scope, the per-part sorts and the merge (Callgrind 206.5 M instructions against main's 197.1 M,
++4.8%). Twelve interleaved rounds against main abc00acb, head ceabed0b with a clean tree, on a
+4-vCPU cloud host idle at load average 1.00 (no other process over 5% CPU, steal 0.1%;
+`ci-logs/p4m/choose-bench-ceabed0.log`):
+
+| | min | median | max |
+|---|---|---|---|
+| main | 0.481 ms | 0.549 ms | 1.148 ms |
+| per-observer choice | 0.539 ms | 0.593 ms | 0.821 ms |
+
+The change is saved as `/mnt/project-files/patches/p4m/choose-jobs-27ae23b8.patch` (on main
+e60185d2), for the city-scale work below, not on a branch.
+
+**Ruling (2026-11-27).** Delegated review, Decision Maker, under the owner's standing instruction:
+`reviews/beh23-limit-ruling.md`. The 0.5 ms limit stays and the sight-cell prefilter is not built
+for this bench. The limit is perceive's share of behaviour's worker time at P7 city load on the
+console-baseline reference runner (16+ cores, 14 workers; the module spec's Performance budgets
+and README §2.3), and no reference sample of `bench_perceive` is recorded yet. On a 4-vCPU cloud
+host main alone ranges more widely (0.481 to 1.148 ms in one quiet run) than the gap left. In
+`bench_perceive` every pair is in range and in the cone, so a range or grid prefilter would drop
+nothing there. BEH-23's code work is closed; whether it passes is the Person check below, carried
+to VER-20. City-scale perception, where a spatial prefilter pays, is BEH-24 (P5). Neither the
+budget number nor `verify/baselines` is changed here: those need a person and the reference
+hardware.
+
+Still open:
+- Person check: BEH-23: bench_perceive within 0.5 ms on the reference runner, sample recorded in verify/baselines/reference
+
+**Spec.** [behavior.md](../../modules/game-ai/behavior.md) (perception, budgets).
+
+### BEH-24 Perception broad phase for city load
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | BEH-23 | todo |
+
+**Goal.** Filed by BEH-23's ruling (`reviews/beh23-limit-ruling.md`). At city load (P5: 200
+Full, 350 Reduced and 450 Minimal brains, most of them far apart) `perceive`'s scan of every
+observer and target pair is what grows, and the serial part of a tick is most of its wall time.
+Add a broad phase keyed by sight range (a grid of sight cells) that drops pairs out of range
+before they become candidates, and choose candidates per observer on the jobs where that pays
+(BEH-23's per-observer choice, `/mnt/project-files/patches/p4m/choose-jobs-27ae23b8.patch`, was
+slower at `bench_perceive`'s dense 4,096 pairs). Cell assignment of `f64` positions is
+bit-identical on every platform and at every worker count, and no cached visibility outlives the
+walls and doors it was taken from. Any new setting is declared in `behavior.settings.ron`,
+without `live: true` until the engine reads it.
+
+**Tests.** A new `bench_perceive_city` (about 1,000 observers in the P5 mix, sparse, most pairs out
+of range) against the perception budget row; the budget golden
+(`the_budget_picks_what_main_picked`), `perceive_alloc` and the information-hiding property test
+unchanged; memories and counters identical at 0, 3 and 13 workers.
 
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (perception, budgets).
 
