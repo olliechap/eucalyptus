@@ -26,8 +26,26 @@ pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui", "sdl3
 /// with the kernel's workers (KERNEL-D8; ONLN-01 in reviews/p3b-crates-tran04-decision.md). Only
 /// `tool` and `service` crates may (the services from ONLN-02). The check leaves out edges only WebAssembly targets ask for (`target_arch` wasm32/wasm64, `target_family = "wasm"`,
 /// `target_os = "emscripten"`, alone or as a direct term of `all`):
-/// the engine ships no web build, and winit's and wgpu's web backends would otherwise trip it.
+/// winit's and wgpu's web backends would otherwise trip it on every native target. The browser
+/// builds ([`WEB_BUILDS`]) are checked on their own, exactly, on a wasm32 resolve (BUILD-31).
 pub const NO_ASYNC_RUNTIME: &[&str] = &["tokio", "async-std", "smol", "async-executor"];
+
+/// The browser's target. Its dependency tree is `cargo metadata --filter-platform` for it
+/// ([`web_metadata`]): Cargo keeps the edges only it asks for and drops the ones it does not.
+pub const WEB_TARGET: &str = "wasm32-unknown-unknown";
+
+/// TLS a browser build must not link: the page does TLS for `fetch` and WebTransport, so a
+/// browser build carries no TLS stack, certificate verifier or root store of its own (BUILD-31).
+/// `deny.toml`'s `webpki-root-certs` exception rests on this. `ring` is not here: the
+/// transport's packet AEAD reaches it through `euc_tls`'s `aead` on wasm32 too (TRAN-34).
+pub const NO_WEB_TLS: &[&str] = &["rustls", "rustls-platform-verifier", "webpki-root-certs"];
+
+/// Browser builds: a workspace crate built for [`WEB_TARGET`] with no default features and the
+/// listed ones, which must link no TLS ([`NO_WEB_TLS`]) and no async runtime
+/// ([`NO_ASYNC_RUNTIME`]). The 2D client, and the client with every default feature but `https`
+/// (TLS through `euc_telemetry`) and `opus` (libopus has no wasm32 build; AUD-20).
+pub const WEB_BUILDS: &[(&str, &[&str])] =
+    &[("euc_client", &[]), ("euc_client", &["world", "online"])];
 
 /// Lean builds: a workspace crate built with no default features, and the packages that build
 /// must not link. A 2D client links the canvas, the UI, input, sound and settings, and none of
@@ -311,6 +329,281 @@ pub fn closure_sides(
             (
                 package.name.clone(),
                 package.side.clone().unwrap_or_default(),
+            )
+        })
+        .collect())
+}
+
+/// `cargo metadata --filter-platform wasm32-unknown-unknown` of the workspace at `root`, made a
+/// wasm32 resolve by [`web_resolve`]: the browser build's dependency tree, as `cargo tree
+/// --target wasm32-unknown-unknown -e normal` has it.
+pub fn web_metadata(root: &Path) -> Result<Value, String> {
+    web_resolve(
+        metadata_with(root, &["--filter-platform", WEB_TARGET])?,
+        root,
+    )
+}
+
+/// Drops from `json` every dependency declaration whose `target` does not hold on
+/// [`WEB_TARGET`], with the target's cfgs from `rustc --print cfg` run in `dir` (so the
+/// toolchain file there picks the compiler). `--filter-platform` alone is not enough: it drops
+/// an edge only when no declaration of it holds, so a crate that takes `euc_tls` with `client`
+/// for native targets and as a dev-dependency keeps the native declaration in the metadata.
+pub fn web_resolve(json: Value, dir: &Path) -> Result<Value, String> {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = std::process::Command::new(rustc)
+        .args(["--print", "cfg", "--target", WEB_TARGET])
+        .current_dir(dir)
+        .output()
+        .map_err(|err| format!("rustc --print cfg: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "rustc --print cfg --target {WEB_TARGET} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let cfgs = parse_cfgs(&String::from_utf8_lossy(&output.stdout));
+    Ok(declared_for(json, WEB_TARGET, &cfgs))
+}
+
+/// A target's cfgs, as `rustc --print cfg` lists them: a name with a value or without.
+type Cfgs = BTreeSet<(String, Option<String>)>;
+
+fn parse_cfgs(text: &str) -> Cfgs {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| match line.split_once('=') {
+            Some((name, value)) => (name.to_string(), Some(value.trim_matches('"').to_string())),
+            None => (line.to_string(), None),
+        })
+        .collect()
+}
+
+/// `json` with each package's dependency declarations cut to those whose `target` holds for
+/// `triple` with `cfgs`.
+fn declared_for(mut json: Value, triple: &str, cfgs: &Cfgs) -> Value {
+    for package in json
+        .get_mut("packages")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(deps) = package
+            .get_mut("dependencies")
+            .and_then(Value::as_array_mut)
+        {
+            deps.retain(|dep| {
+                dep.get("target")
+                    .and_then(Value::as_str)
+                    .is_none_or(|target| target_holds(target, triple, cfgs))
+            });
+        }
+    }
+    json
+}
+
+/// Whether a dependency's `target` (a triple, or `cfg(...)`) holds for `triple` with `cfgs`,
+/// as Cargo decides it: a cfg the target does not set is false. A target that does not parse
+/// counts as holding, so the check errs toward following the edge.
+fn target_holds(target: &str, triple: &str, cfgs: &Cfgs) -> bool {
+    let target = target.trim();
+    let Some(expr) = target
+        .strip_prefix("cfg(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return target == triple;
+    };
+    let tokens = cfg_tokens(expr);
+    let mut at = 0;
+    match cfg_eval(&tokens, &mut at, cfgs) {
+        Some(holds) if at == tokens.len() => holds,
+        _ => true,
+    }
+}
+
+fn cfg_tokens(expr: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut chars = expr.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {}
+            '(' | ')' | ',' | '=' => tokens.push(c.to_string()),
+            '"' => {
+                let mut text = String::from('"');
+                for c in chars.by_ref() {
+                    if c == '"' {
+                        break;
+                    }
+                    text.push(c);
+                }
+                tokens.push(text);
+            }
+            c => {
+                let mut name = String::from(c);
+                while let Some(&next) = chars.peek() {
+                    if next.is_alphanumeric() || next == '_' || next == '-' {
+                        name.push(next);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                tokens.push(name);
+            }
+        }
+    }
+    tokens
+}
+
+/// One cfg predicate from `tokens[*at..]`: `name`, `name = "value"`, `all(..)`, `any(..)` or
+/// `not(..)`. `None` when it does not parse.
+fn cfg_eval(tokens: &[String], at: &mut usize, cfgs: &Cfgs) -> Option<bool> {
+    let name = tokens.get(*at)?.clone();
+    *at += 1;
+    match tokens.get(*at).map(String::as_str) {
+        Some("(") if matches!(name.as_str(), "all" | "any" | "not") => {
+            *at += 1;
+            let mut values = Vec::new();
+            while tokens.get(*at).map(String::as_str) != Some(")") {
+                values.push(cfg_eval(tokens, at, cfgs)?);
+                if tokens.get(*at).map(String::as_str) == Some(",") {
+                    *at += 1;
+                }
+            }
+            *at += 1;
+            match name.as_str() {
+                "all" => Some(values.iter().all(|v| *v)),
+                "any" => Some(values.iter().any(|v| *v)),
+                _ if values.len() == 1 => Some(!values[0]),
+                _ => None,
+            }
+        }
+        Some("=") => {
+            let value = tokens.get(*at + 1)?.strip_prefix('"')?.to_string();
+            *at += 2;
+            Some(cfgs.contains(&(name, Some(value))))
+        }
+        _ => Some(cfgs.contains(&(name, None))),
+    }
+}
+
+/// Reads [`web_metadata`] once and checks every browser build in [`WEB_BUILDS`] for TLS and
+/// for an async runtime. `Ok` carries the number of builds checked.
+pub fn check_web(root: &Path) -> Result<usize, String> {
+    let json = web_metadata(root)?;
+    match (
+        check_web_tls(&json, WEB_BUILDS),
+        check_web_async_runtime(&json, WEB_BUILDS, NO_ASYNC_RUNTIME),
+    ) {
+        (Ok(builds), Ok(_)) => Ok(builds),
+        (tls, runtime) => Err([tls.err(), runtime.err()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n")),
+    }
+}
+
+/// Checks that each browser build in `builds` links no TLS ([`NO_WEB_TLS`]). `json` is a wasm32
+/// resolve ([`web_metadata`]), so every edge in it is followed. `Ok` carries the number of
+/// builds checked; `Err` lists one line per build and package, with the path.
+pub fn check_web_tls(json: &Value, builds: &[(&str, &[&str])]) -> Result<usize, String> {
+    check_web_builds(
+        json,
+        builds,
+        NO_WEB_TLS,
+        "TLS, which a browser build leaves to the page (BUILD-31)",
+    )
+}
+
+/// Checks that each browser build in `builds` links no package in `runtimes` (KERNEL-D8) on a
+/// wasm32 resolve ([`web_metadata`]): unlike [`check_async_runtime`], edges only WebAssembly
+/// asks for are followed. `Ok` carries the number of builds checked.
+pub fn check_web_async_runtime(
+    json: &Value,
+    builds: &[(&str, &[&str])],
+    runtimes: &[&str],
+) -> Result<usize, String> {
+    check_web_builds(json, builds, runtimes, "an async runtime (KERNEL-D8)")
+}
+
+fn check_web_builds(
+    json: &Value,
+    builds: &[(&str, &[&str])],
+    forbidden: &[&str],
+    what: &str,
+) -> Result<usize, String> {
+    let meta = Metadata::parse(json)?;
+    let mut errors = Vec::new();
+    for (crate_name, features) in builds {
+        let build = if features.is_empty() {
+            "no default features".to_string()
+        } else {
+            format!("no default features but {}", features.join(", "))
+        };
+        let on = features.iter().map(|f| f.to_string()).collect();
+        for (name, path) in web_links(&meta, crate_name, on, forbidden)? {
+            errors.push(format!(
+                "{crate_name} for wasm32 with {build} links {name}, {what}: {path}"
+            ));
+        }
+    }
+    if errors.is_empty() {
+        Ok(builds.len())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// Checks a game for `xtask web`: the game package `game`, built with its default features as
+/// `cargo build --bin` builds it, links no TLS on a wasm32 resolve of its workspace. `Err` names
+/// each path and says what to change.
+pub fn check_web_game(json: &Value, game: &str) -> Result<(), String> {
+    let meta = Metadata::parse(json)?;
+    let found = web_links(
+        &meta,
+        game,
+        BTreeSet::from(["default".to_string()]),
+        NO_WEB_TLS,
+    )?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let mut text = String::new();
+    for (name, path) in found {
+        text.push_str(&format!("{game} links {name} for wasm32: {path}\n"));
+    }
+    text.push_str(
+        "A browser build links no TLS: the page does TLS for fetch and WebTransport. Turn off \
+         euc_client's `https` feature, which is a default one: depend on euc_client with \
+         default-features = false and list the features the game uses (BUILD-31).",
+    );
+    Err(text)
+}
+
+/// The packages in `forbidden` a build of the workspace crate `crate_name` with `features`
+/// links, each with its path from the crate.
+fn web_links(
+    meta: &Metadata,
+    crate_name: &str,
+    features: BTreeSet<String>,
+    forbidden: &[&str],
+) -> Result<Vec<(String, String)>, String> {
+    let root = meta
+        .members
+        .iter()
+        .find(|id| meta.packages[*id].name == crate_name)
+        .ok_or_else(|| format!("{crate_name} is not a workspace crate"))?;
+    let parents = meta.closure(root, features);
+    Ok(parents
+        .keys()
+        .filter(|found| *found != root)
+        .filter(|found| forbidden.contains(&meta.packages[*found].name.as_str()))
+        .map(|found| {
+            (
+                meta.packages[found].name.clone(),
+                meta.path(&parents, found).join(" -> "),
             )
         })
         .collect())
@@ -1301,6 +1594,268 @@ mod tests {
         assert!(wasm_only_target(
             "cfg(all(target_os = \"emscripten\", wasm_bindgen_unstable_tokio))"
         ));
+    }
+
+    /// A client as a wasm32 resolve has it: `https` turns on telemetry's TLS client (rustls and
+    /// the platform verifier with its root store), `online` reaches `euc_tls` for the packet
+    /// AEAD only (ring). Two games take the client, one with its defaults (`https` on).
+    fn web_tls_workspace() -> Value {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_client",
+                Some("client"),
+                json!({"default": ["https", "online"], "https": ["euc_telemetry/https"],
+                       "online": ["dep:euc_online"]}),
+                &[
+                    ("euc_telemetry", false, false, &[]),
+                    ("euc_online", true, true, &[]),
+                ],
+                &[],
+            )
+            .add(
+                "euc_telemetry",
+                Some("shared"),
+                json!({"default": ["https"], "https": ["dep:euc_tls"]}),
+                &[("euc_tls", true, false, &["client"])],
+                &[],
+            )
+            .add(
+                "euc_online",
+                Some("shared"),
+                json!({}),
+                &[("euc_tls", false, false, &["aead"])],
+                &[],
+            )
+            .add(
+                "euc_tls",
+                Some("shared"),
+                json!({"client": ["dep:rustls", "dep:rustls-platform-verifier"],
+                       "aead": ["dep:ring"]}),
+                &[
+                    ("rustls", true, false, &[]),
+                    ("rustls-platform-verifier", true, true, &[]),
+                    ("ring", true, true, &[]),
+                ],
+                &[],
+            )
+            .add("rustls", None, json!({}), &[], &[])
+            .add(
+                "rustls-platform-verifier",
+                None,
+                json!({}),
+                &[
+                    ("rustls", false, true, &[]),
+                    ("webpki-root-certs", false, true, &[]),
+                ],
+                &[],
+            )
+            .add("webpki-root-certs", None, json!({}), &[], &[])
+            .add("ring", None, json!({}), &[], &[])
+            .add(
+                "walker",
+                Some("client"),
+                json!({}),
+                &[("euc_client", false, true, &[])],
+                &[],
+            )
+            .add(
+                "walker_2d",
+                Some("client"),
+                json!({}),
+                &[("euc_client", false, false, &[])],
+                &[],
+            );
+        fixture.json()
+    }
+
+    #[test]
+    fn a_browser_build_with_https_links_tls() {
+        let json = web_tls_workspace();
+        let https: &[(&str, &[&str])] = &[("euc_client", &["https"])];
+        assert_eq!(
+            check_web_tls(&json, https).unwrap_err(),
+            "euc_client for wasm32 with no default features but https links rustls, TLS, which a \
+             browser build leaves to the page (BUILD-31): euc_client -> euc_telemetry -> euc_tls -> rustls\n\
+             euc_client for wasm32 with no default features but https links \
+             rustls-platform-verifier, TLS, which a browser build leaves to the page (BUILD-31): \
+             euc_client -> euc_telemetry -> euc_tls -> rustls-platform-verifier\n\
+             euc_client for wasm32 with no default features but https links webpki-root-certs, \
+             TLS, which a browser build leaves to the page (BUILD-31): euc_client -> \
+             euc_telemetry -> euc_tls -> rustls-platform-verifier -> webpki-root-certs"
+        );
+        // Without `https` it links none; `online` reaches ring through the AEAD, which is allowed.
+        let lean: &[(&str, &[&str])] = &[("euc_client", &[]), ("euc_client", &["online"])];
+        assert_eq!(check_web_tls(&json, lean), Ok(2));
+        assert!(check_web_tls(&json, &[("euc_nowhere", &[])]).is_err());
+    }
+
+    #[test]
+    fn a_game_that_turns_https_on_is_refused_for_the_browser() {
+        let json = web_tls_workspace();
+        let err = check_web_game(&json, "walker").unwrap_err();
+        assert!(
+            err.starts_with(
+                "walker links rustls for wasm32: walker -> euc_client -> euc_telemetry -> euc_tls -> rustls\n"
+            ),
+            "{err}"
+        );
+        assert!(
+            err.contains("walker links webpki-root-certs for wasm32"),
+            "{err}"
+        );
+        assert!(
+            err.contains("the page does TLS for fetch and WebTransport"),
+            "{err}"
+        );
+        assert!(
+            err.contains("`https`") && err.contains("default-features = false"),
+            "{err}"
+        );
+        assert_eq!(check_web_game(&json, "walker_2d"), Ok(()));
+    }
+
+    #[test]
+    fn a_browser_build_that_links_tokio_on_wasm32_is_refused() {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_client",
+                Some("client"),
+                json!({}),
+                &[("web-glue", false, true, &[])],
+                &[],
+            )
+            .add(
+                "web-glue",
+                None,
+                json!({}),
+                &[("tokio", false, true, &[])],
+                &[],
+            )
+            .add("tokio", None, json!({}), &[], &[]);
+        let client = fixture
+            .packages
+            .iter_mut()
+            .find(|p| p["name"] == "euc_client")
+            .unwrap();
+        client["dependencies"][0]["target"] = json!("cfg(target_arch = \"wasm32\")");
+        let json = fixture.json();
+        // The native check leaves the wasm-only edge out; on the wasm32 resolve it is followed.
+        assert_eq!(check_async_runtime(&json, NO_ASYNC_RUNTIME), Ok(1));
+        assert_eq!(
+            check_web_async_runtime(&json, &[("euc_client", &[])], NO_ASYNC_RUNTIME).unwrap_err(),
+            "euc_client for wasm32 with no default features links tokio, an async runtime \
+             (KERNEL-D8): euc_client -> web-glue -> tokio"
+        );
+    }
+
+    /// Some of what `rustc --print cfg --target wasm32-unknown-unknown` prints.
+    const WASM32_CFGS: &str = "panic=\"abort\"\ntarget_arch=\"wasm32\"\ntarget_env=\"\"\n\
+        target_family=\"wasm\"\ntarget_feature=\"bulk-memory\"\ntarget_os=\"unknown\"\n\
+        target_pointer_width=\"32\"\ntarget_vendor=\"unknown\"\n";
+
+    #[test]
+    fn dependency_targets_hold_on_wasm32_as_cargo_decides() {
+        let cfgs = parse_cfgs(WASM32_CFGS);
+        let holds = |target: &str| target_holds(target, WEB_TARGET, &cfgs);
+        assert!(holds("wasm32-unknown-unknown"));
+        assert!(!holds("x86_64-pc-windows-msvc"));
+        assert!(holds("cfg(target_arch = \"wasm32\")"));
+        assert!(holds("cfg(target_family = \"wasm\")"));
+        assert!(holds(
+            "cfg(all(target_arch = \"wasm32\", not(target_os = \"emscripten\")))"
+        ));
+        assert!(holds("cfg(any(unix, target_feature = \"bulk-memory\"))"));
+        assert!(holds("cfg(not(target_os = \"emscripten\"))"));
+        assert!(!holds("cfg(not(target_family = \"wasm\"))"));
+        assert!(!holds("cfg(not(target_arch = \"wasm32\"))"));
+        assert!(!holds("cfg(unix)"));
+        assert!(!holds("cfg(windows)"));
+        assert!(!holds("cfg(target_os = \"emscripten\")"));
+        assert!(!holds(
+            "cfg(all(target_os = \"emscripten\", wasm_bindgen_unstable_tokio))"
+        ));
+        // What does not parse is followed.
+        assert!(holds("cfg(all(unix)"));
+        assert!(holds("cfg(not(unix, windows))"));
+    }
+
+    #[test]
+    fn a_declaration_only_native_targets_ask_for_is_left_out_on_wasm32() {
+        // As `euc_online` has it: `euc_tls` with `client` for native targets only, and the
+        // transport's `aead` for every target. `--filter-platform` keeps both declarations.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_client",
+                Some("client"),
+                json!({}),
+                &[("euc_online", false, true, &[])],
+                &[],
+            )
+            .add(
+                "euc_online",
+                Some("shared"),
+                json!({}),
+                &[
+                    ("euc_tls", false, false, &["client"]),
+                    ("euc_transport", false, true, &[]),
+                ],
+                &[],
+            )
+            .add(
+                "euc_transport",
+                Some("shared"),
+                json!({}),
+                &[("euc_tls", false, false, &["aead"])],
+                &[],
+            )
+            .add(
+                "euc_tls",
+                Some("shared"),
+                json!({"client": ["dep:rustls"], "aead": ["dep:ring"]}),
+                &[("rustls", true, false, &[]), ("ring", true, true, &[])],
+                &[],
+            )
+            .add("rustls", None, json!({}), &[], &[])
+            .add("ring", None, json!({}), &[], &[]);
+        let online = fixture
+            .packages
+            .iter_mut()
+            .find(|p| p["name"] == "euc_online")
+            .unwrap();
+        online["dependencies"][0]["target"] = json!("cfg(not(target_family = \"wasm\"))");
+        let json = fixture.json();
+        let builds: &[(&str, &[&str])] = &[("euc_client", &[])];
+        assert_eq!(
+            check_web_tls(&json, builds).unwrap_err(),
+            "euc_client for wasm32 with no default features links rustls, TLS, which a browser \
+             build leaves to the page (BUILD-31): euc_client -> euc_online -> euc_tls -> rustls"
+        );
+        let wasm32 = declared_for(json, WEB_TARGET, &parse_cfgs(WASM32_CFGS));
+        assert_eq!(check_web_tls(&wasm32, builds), Ok(1));
+    }
+
+    /// The real workspace on its wasm32 resolve: the browser builds pass, `https` would not, and
+    /// the browser smoke's fixture game passes `xtask web`'s check while the client with its
+    /// defaults is refused.
+    #[test]
+    fn the_browser_builds_link_no_tls_and_no_async_runtime() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        assert_eq!(check_web(&root), Ok(WEB_BUILDS.len()));
+        let json = web_metadata(&root).unwrap();
+        let err = check_web_tls(&json, &[("euc_client", &["https"])]).unwrap_err();
+        for name in NO_WEB_TLS {
+            assert!(
+                err.contains(&format!("but https links {name}, ")),
+                "{name}: {err}"
+            );
+        }
+        assert_eq!(check_web_game(&json, "web_smoke_2d"), Ok(()));
+        assert!(check_web_game(&json, "euc_client")
+            .unwrap_err()
+            .contains("euc_client links rustls for wasm32"));
     }
 
     #[test]

@@ -297,17 +297,25 @@ fn debug_test() {
 
 /// Fails when a shared or server crate links window, GPU, audio-device or gamepad code, or a
 /// client or tool crate (README §7.1 rule 5), or when a lean build (a crate with no default
-/// features, `server::LEAN`) links what it must not (KERN-16).
+/// features, `server::LEAN`) links what it must not (KERN-16), or when a browser build
+/// (`server::WEB_BUILDS`) links TLS or an async runtime on wasm32 (BUILD-31).
 fn check_server() {
-    match server::check_server(&workspace_root()) {
-        Ok((checked, lean, runtime)) => println!(
+    let root = workspace_root();
+    let native = server::check_server(&root);
+    // The browser builds on their own wasm32 resolve: no TLS, no async runtime (BUILD-31).
+    let web = server::check_web(&root);
+    match (native, web) {
+        (Ok((checked, lean, runtime)), Ok(web)) => println!(
             "server check ok: {checked} shared and server crates link no presentation code, \
-             {lean} lean builds link nothing they must not, and {runtime} shared, server and \
-             client crates link no async runtime"
+             {lean} lean builds link nothing they must not, {runtime} shared, server and \
+             client crates link no async runtime, and {web} browser builds link no TLS and no \
+             async runtime on wasm32"
         ),
-        Err(err) => {
-            eprintln!("{err}");
-            eprintln!("server check failed: shared and server crates must build without presentation code, and lean builds without what they leave out");
+        (native, web) => {
+            for err in [native.err(), web.err()].into_iter().flatten() {
+                eprintln!("{err}");
+            }
+            eprintln!("server check failed: shared and server crates must build without presentation code, lean builds without what they leave out, and browser builds without TLS or an async runtime");
             std::process::exit(1);
         }
     }
