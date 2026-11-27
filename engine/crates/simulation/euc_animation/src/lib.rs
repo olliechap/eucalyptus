@@ -69,7 +69,7 @@ pub use agent_surface::AnimSurface;
 pub use aim::{AimOffset, HandIk, LookAt, LookAtReport, MAX_AIM_POINTS};
 pub use clip::{
     notifies_crossed, AnimClip, AnimNotify, AnimTag, ClipNotify, RootMotionDelta, MAX_CLIP_SECONDS,
-    MAX_LOOPS_PER_TICK,
+    MAX_LOOPS_PER_TICK, MAX_MORPH_FLOATS,
 };
 pub use debug::{
     draw_ik_goals, draw_skeleton, AnimGraphState, IkGoals, MachineState, MontageView, ParamState,

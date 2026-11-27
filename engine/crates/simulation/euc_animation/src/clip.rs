@@ -22,6 +22,11 @@ use crate::{AnimError, BoneFlag, Pose, Retarget, Skeleton};
 pub const MAX_CLIP_SECONDS: f32 = 60.0;
 /// Most whole loops one tick may cross; more is clamped (and fires notifies at most this often).
 pub const MAX_LOOPS_PER_TICK: u32 = 4;
+/// Most `f32`s a compressed clip's morph weight tracks may decode into: a key time and one
+/// value a weight for every frame, summed over the tracks (16 MiB). A 60 s clip at 30 Hz keeps
+/// over 2,000 weights under it. Constant channels cost no bytes in the payload, so without it a
+/// small `.mclip` could ask for gigabytes.
+pub const MAX_MORPH_FLOATS: usize = 1 << 22;
 const RAW_BITS: u8 = 32;
 
 /// Root movement over one tick, in metres and radians, in the character's frame at the start
@@ -253,6 +258,19 @@ impl AnimClip {
             return bad("has no frames or a bad sample rate");
         }
         let frames = clip.frame_count as usize;
+        let morph_floats = clip
+            .tracks
+            .iter()
+            .filter(|t| t.path == AnimPath::Weights)
+            .fold(0usize, |sum, t| {
+                sum.saturating_add(frames.saturating_mul(t.channels.len() + 1))
+            });
+        if morph_floats > MAX_MORPH_FLOATS {
+            return Err(AnimError::Clip(format!(
+                "{}: its morph weights decode to {morph_floats} floats, over {MAX_MORPH_FLOATS}",
+                clip.name
+            )));
+        }
         let mut tracks = Vec::new();
         let mut morphs = Vec::new();
         let mut skipped = 0;
@@ -765,8 +783,8 @@ impl MorphTrack {
         })
     }
 
-    /// Track `index` of a compressed clip (its data already checked) as linear keys, one per
-    /// frame, with the values the codec decodes.
+    /// Track `index` of a compressed clip (its data already checked, and its size against
+    /// [`MAX_MORPH_FLOATS`]) as linear keys, one per frame, with the values the codec decodes.
     fn from_compressed(clip: &CompressedClip, index: usize) -> Result<Self, AnimError> {
         let track = &clip.tracks[index];
         let count = track.channels.len();
@@ -779,9 +797,11 @@ impl MorphTrack {
         let times = (0..clip.frame_count)
             .map(|f| (f as f32 / clip.sample_rate).min(clip.duration))
             .collect();
-        let values = (0..clip.frame_count)
-            .flat_map(|f| clip.frame(index, f))
-            .collect();
+        // Sized exactly, so the decode never asks for more than the budget it was checked on.
+        let mut values = Vec::with_capacity(clip.frame_count as usize * count);
+        for f in 0..clip.frame_count {
+            values.extend(clip.frame(index, f));
+        }
         Ok(Self {
             node: track.node,
             interpolation: Interpolation::Linear,
