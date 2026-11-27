@@ -55,7 +55,10 @@
   a roughness corrected for the distance to the box wall (LGT-28, review).
 - Mesh distance fields (`MSDF`, `euc.lighting.mesh_sdf`; LGT-08, review) and surface cards
   (`MCRD`, `euc.lighting.surface_cards`, with a coverage validator; LGT-29, review) as cook steps.
-- **Missing:** VSM and RT shadows, SDF and HWRT GI, cards and fields for every cooked mesh (LGT-30), the card atlas, ReSTIR,
+- Both cooked beside every static mesh of a cook through the asset pipeline's new
+  `MeshProcessor` hook (`MeshGiProcessor`, `r.gi.mesh_*`, importer setting `gi_mesh`), with a
+  size budget row over an engine-made corpus (4.9% against the 2% target; LGT-30, review).
+- **Missing:** VSM and RT shadows, SDF and HWRT GI, the card atlas, ReSTIR,
   the path-traced reference, run-time and clustered reflection captures (LGT-24, LGT-26), captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
@@ -2990,7 +2993,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-08, LGT-29 | in_progress |
+| P4 | M | LGT-08, LGT-29 | review |
 
 **Goal.** Every static mesh the asset cook makes carries its distance field (LGT-08) and its
 surface cards (LGT-29), as sub-assets beside it in the same package, so LGT-09's tracer finds a
@@ -3133,9 +3136,10 @@ impl MeshProcessor for MeshGiProcessor { .. }
    content a game cooks (a crate, a barrel, a low-poly and a dense sphere, a displaced rock at
    two densities, a building facade with window insets, a terrain tile, crossed foliage cards
    cooked two-sided, a dense statue) at the project defaults, and records, as a percentage,
-   the summed bytes of fields and cards over the summed bytes of the cooked meshes. The size
-   test prints each mesh's numbers. The row's target is the spec's 2%; the hard limit is set
-   from the measurement and is a person check, as is the target itself.
+   the summed bytes of fields and cards over the summed bytes of the cooked meshes; it prints
+   each mesh's numbers and the mean of each mesh's own share too. The row's target is the
+   spec's 2%; the hard limit is set from the measurement and is a person check, as is the
+   target itself.
 
 **Tests.** `euc_asset_pipeline` (`cook_tests.rs`, with a test processor):
 `mesh_processors_write_sub_assets_beside_each_mesh` (ids at `<kind>/<name>`, the skinned
@@ -3146,13 +3150,17 @@ twice, an error). `euc_lighting_bake` (`tests/mesh_gi_cook.rs`):
 `every_static_mesh_of_a_cook_carries_a_field_and_cards` (a content folder of several scenes:
 every static mesh has an `sdf/` and a `cards/` sibling whose bytes are the bakers' for its
 cooked bytes and the project settings), `opted_out_and_dynamic_meshes_get_none` (`gi_mesh: off`,
-a skinned mesh, a morphing mesh, `r.gi.mesh_cook` off), `two_sided_and_density_settings_reach_the_bakers`,
+a skinned mesh, `r.gi.mesh_cook` off), `two_sided_and_density_settings_reach_the_bakers`,
 `the_mesh_cook_is_deterministic_and_cached` (`Cooker::double_cook` clean, a second cook all
-hits, a changed material recooks the scene and hits the field and cards steps, a changed
-density recooks them), `bad_settings_are_refused` (a `gi_mesh` value or density out of range),
-`project_settings_load_and_clamp`, `the_corpus_stays_within_the_size_target` (prints the
-corpus, checks the bytes are the bakers', records nothing), and the ignored
-`bench_mesh_gi_size`, which records the percentage.
+hits, another cache the same bytes, a changed importer setting recooks the scene and hits the
+field and cards steps, a changed density changes the fields and not the cards),
+`bad_settings_are_refused` (a `gi_mesh` value or density out of range),
+`project_settings_load_and_clamp`, `degenerate_meshes_are_skipped_with_a_warning`,
+`the_processor_runs_the_bakers_steps` (the double cook's in-thread bakes equal the cached steps;
+a morphing and a skinned mesh get nothing: the glTF importer reads no blend shapes, so this is
+where a morphing mesh is checked), `the_corpus_cooks_and_reports_its_size` (the small meshes,
+which debug builds bake quickly; prints them, records nothing), and the ignored
+`bench_mesh_gi_size` (the whole corpus), which records the percentage.
 
 **Settings.** `r.gi.mesh_cook`, `r.gi.mesh_sdf_voxels_per_m`, `r.gi.mesh_sdf_max_resolution`,
 `r.gi.mesh_card_texels_per_m` in `lighting-gi.settings.ron`, scope `Project`, `live: true` (the
@@ -3167,6 +3175,102 @@ its settings and the runner; no map with a default hasher; the bakers' bytes and
 unchanged; a cooker without a processor cooks the same keys and bytes as before. Far-field
 mips of the field are not built: LGT-08's empty bricks carry a distance bound a tracer steps
 over, and LGT-09 decides whether it needs more.
+
+**Built (review).** As above: `euc_asset_pipeline::mesh_processor` (`MeshProcessor`,
+`MeshProcessorCtx` with the runner, a `fresh` flag for the double cook and `warn`,
+`MeshProcessorInput`, `MeshProcessorOutput`) and `Cooker::add_mesh_processor`; the asset types
+`euc_lighting::mesh_sdf::MESH_SDF_TYPE` (`euc.mesh_sdf`) and `mesh_cards::MESH_CARDS_TYPE`
+(`euc.mesh_cards`); `euc_lighting_bake::MeshGiProcessor` with `MeshGiSettings` (the project's
+`r.gi.mesh_*`), `MeshGiAssetSettings` and `MeshGiMode` (the importer's `gi_mesh` and
+`gi_voxels_per_m`). The bakers, their steps and their bytes are unchanged (LGT-08's and LGT-29's
+pins hold), and a cooker with no processor keys and cooks exactly as before (the pipeline's
+pinned source keys hold). **No shader, PSO, material hash, binding or storage buffer change.**
+No new crate or third-party dependency; `euc_lighting_bake` now names `euc_asset_db` and
+`euc_reflect` (both L0/L1, already in its tree) and, for its bench, `euc_verify_harness` as a
+dev-dependency; no layer edge. Provisional on: LGT-08 and LGT-29 (review). Choices made here (the
+owner delegated design decisions; no Open section is marked Decided):
+- **A mesh processor hook, not a source generator.** See "Why a new hook" above: fields and cards
+  are derived data, so they are sub-assets beside the mesh in the same package, never files in
+  the content folder. The hook is the spec's processor registry cut to one case (after the mesh
+  cook, outputs beside the mesh); the reflected `Processor` registry stays the spec's design.
+- **Cached twice over.** The scene record caches the outputs with the scene's other sub-assets,
+  and the processor runs LGT-08's and LGT-29's steps on the cook's `StepRunner`, so a scene that
+  recooks for another reason (a changed collider setting, tested) finds its unchanged meshes'
+  fields and cards as step cache hits, and the shared cache and the double-cook sample cover them
+  like any step. `Cooker::double_cook` runs the bakers in-thread past the cache (`fresh`); they
+  are the steps bit for bit (tested).
+- **On by default for static meshes.** Every static mesh gets both: the Medium tier, the
+  engine's default GI, traces them, and a mesh without a field is invisible to it. Skinned and
+  morphing meshes get none (a rigid field of a moving surface is wrong; LGT-09 lights them from
+  the screen and probes). A scene opts out with the importer setting `gi_mesh: "off"` (props a
+  game moves, helper meshes) or asks for unsigned fields and two-sided cards with
+  `"two_sided"` (foliage, cloth); `gi_voxels_per_m` sets its density; a project turns the whole
+  cook off with `r.gi.mesh_cook` (a 2D game, a game on baked GI only). The setting is per scene,
+  as every importer setting is; per-mesh overrides would need a list in the `.meta` and wait for
+  a need.
+- **Project settings are densities and a cap, nothing else.** `r.gi.mesh_sdf_voxels_per_m` (8),
+  `r.gi.mesh_sdf_max_resolution` (64) and `r.gi.mesh_card_texels_per_m` (16) are LGT-08's and
+  LGT-29's defaults; the rest of the bakers' settings (band, sign vote, coverage) are quality
+  knobs that belong to their steps' versions, not to a project. The processor's key holds every
+  value it passes on, so a changed setting recooks scenes (tested).
+- **Degenerate meshes are skipped with a warning**, not refused: the bakers refuse a mesh with
+  no area, and a cook should not fail on a helper line or a collapsed mesh. Coverage under 80%
+  warns, as LGT-29's step does.
+- **Far-field mips are not built.** LGT-08's empty bricks carry a distance bound a tracer steps
+  over; whether LGT-09 needs more is its call.
+- **The budget is bytes over bytes.** The bench records the corpus's summed field and card bytes
+  over its summed cooked mesh bytes (what a package holds), and prints the mean of each mesh's
+  own share beside it, since "on average" reads either way.
+
+Measured here (4 vCPU container, release, `bench_mesh_gi_size`; all meshes made in the test, no
+game content; the engine's own `content/` holds one 12-triangle box and primitive actors, too
+little to measure):
+
+| Mesh | Triangles | Cooked mesh | Field | Cards | Share |
+|---|---|---|---|---|---|
+| crate (1 m box) | 12 | 413 B | 13,999 B | 198 B | 3,438% |
+| foliage (3 crossed quads, two-sided) | 6 | 449 B | 13,999 B | 144 B | 3,150% |
+| barrel (24 sides) | 96 | 2,094 B | 12,463 B | 198 B | 605% |
+| sphere (1 m) | 1,280 | 27,274 B | 13,487 B | 198 B | 50.2% |
+| rock (2 m, displaced) | 5,120 | 109,460 B | 33,155 B | 198 B | 30.5% |
+| pillar (4 m, 64 sides) | 256 | 5,774 B | 12,571 B | 198 B | 221% |
+| terrain tile (64 m, 128²) | 32,768 | 705,158 B | 124,939 B | 171 B | 17.7% |
+| building (20 × 30 × 12 m, 96 windows) | 1,932 | 47,136 B | 248,963 B | 198 B | 529% |
+| dense rock (2 m) | 81,920 | 1,756,654 B | 33,091 B | 198 B | 1.9% |
+| statue (3 m) | 327,680 | 8,995,426 B | 60,323 B | 198 B | 0.7% |
+
+All together: meshes 11.6 MB, fields and cards 569 KB, **4.9%** of the meshes (the bench's
+value); the mean of the shares is 804%. The whole corpus bakes in about 15 s on one thread. So
+the spec's 2% holds only for dense meshes: a field is a shell of bricks around the surface, and
+at the 8-cell floor even a 12-triangle crate stores about 27 bricks (14 KB), while a large,
+simple mesh (the building) hits the 64-cell cap with a large surface. Cards are at most 198
+bytes and never matter. The row's hard limit is 10%, set here from this measurement.
+
+Still open:
+- The 2% target fails on this corpus by bytes (4.9%) and by far per mesh. Not changed here.
+  Levers, each a later WP with a new step version: a smaller floor for small meshes (fewer
+  bricks a field; the floor of 8 cells costs a 12-triangle prop 14 KB), skipping fields for
+  meshes under a size (lit from the global field only), bricks at the field's own resolution
+  rather than a fixed 8³, or compressing the brick payload in the package.
+- Wiring: no engine binary registers the processor yet; the studio (its own repository) and any
+  tool that cooks for SDF GI call `Cooker::add_mesh_processor(Box::new(MeshGiProcessor::load(
+  project)?))`, as source generators are registered today. `eucalyptus-cook` lives in the
+  pipeline (L1) and cannot link the baker.
+- Per-mesh opt-out inside a scene, and `gi_mesh` on FBX and OBJ scenes through the same importer
+  settings (they work, untested here); blend-shape meshes are skipped by the processor, but the
+  glTF importer reads no blend shapes, so only FBX meshes reach that path today.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- The size target: whether the spec's "≤ 2% of mesh cooked size on average" stands, is read
+  over bytes (4.9% here) or per mesh (804% mean here), or is restated per surface area (LGT-08's
+  person check, carried); and whether the row's hard limit of 10% is right.
+- `verify/baselines/reference/euc_lighting.json` gains the row's baseline
+  (`budgets-sync --write`); `verify/baselines` is a path qa-lead approves.
+- On by default: whether every static mesh should get a field and cards unless a scene opts out
+  (chosen here), or only when a project turns it on.
+- Carried from LGT-08 and LGT-29: run `the_field_bytes_are_pinned` and
+  `the_card_bytes_are_pinned` on another platform.
 
 ## Module rules for implementers
 
