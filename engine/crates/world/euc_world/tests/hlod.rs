@@ -170,6 +170,8 @@ impl Rig {
         self.planner.plan(self.tick, sources, &mut self.streamer);
         self.hlod
             .update(self.tick, sources, &self.streamer, &mut self.io);
+        // What the runtime keeps about live cells agrees with a walk below every proxy.
+        self.hlod.check_live_counts(&self.streamer).unwrap();
         let hlod = &self.hlod;
         let hold = |cell: CellId| hlod.holds(cell);
         self.streamer
@@ -630,4 +632,26 @@ fn a_world_without_proxies_asks_for_nothing() {
     assert!(io.log().is_empty());
     assert_eq!(hlod.counters(), Default::default());
     assert_eq!(*hlod.config(), HlodConfig::default());
+}
+
+/// WPART-32: once nothing changes state, a tick reads nothing of the manifest below the
+/// proxies; the runtime's cost follows the cells that change, not the proxies in view.
+#[test]
+fn a_tick_with_no_state_change_reads_nothing_below_the_proxies() {
+    let mut rig = Rig::new(32, 2, leaf_radius(384.0), hlod_config(2_000.0, 5_000.0));
+    let source = [player(10.0, 10.0)];
+    rig.run(&source, 60);
+    assert!(!rig.shown().is_empty());
+    let before = rig.hlod.below_lookups();
+    assert!(before > 0);
+    let shown = rig.hlod.shown().to_vec();
+    rig.run(&source, 20);
+    assert_eq!(rig.hlod.below_lookups(), before);
+    assert_eq!(rig.hlod.shown(), &shown[..]);
+    // Moving on brings new cells live and new proxies into view, and those are read once.
+    rig.run(&[player(900.0, 10.0)], 40);
+    let moved = rig.hlod.below_lookups();
+    assert!(moved > before);
+    rig.run(&[player(900.0, 10.0)], 20);
+    assert_eq!(rig.hlod.below_lookups(), moved);
 }

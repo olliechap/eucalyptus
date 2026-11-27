@@ -8,6 +8,14 @@
 //! effect's handle as their source) and whose tags sit on the entity's [`TagSet`] until it
 //! expires or is removed. A periodic effect changes the bases every period instead.
 //!
+//! Damage goes through the damage pipeline (GAME-46): when an instant effect or a period lowers,
+//! with an `Add` modifier, the health attribute of a target with a [`DamageTaker`], the effect
+//! sends a [`DamageRequest`] with [`DamageSource::Effect`] for that amount instead of changing the
+//! base, so resistances (by the effect's `damage_type`), armour, [`crate::Damaged`],
+//! [`crate::Killed`] and the [`crate::DamageLog`] apply. A period's damage lands in the same
+//! tick's `gameplay.damage`; an instant effect applied outside the tick lands in the next one.
+//! Heals, other ops and other attributes still change the base directly.
+//!
 //! Durations are counted in whole ticks of the [`GameplayClock`], so an effect lasts the same
 //! number of ticks on every machine.
 
@@ -16,7 +24,10 @@ use std::collections::BTreeMap;
 use euc_ecs::{Component, Entity, Event, Resource, World};
 use serde::{Deserialize, Serialize};
 
-use crate::{AttributeModifier, AttributeSet, GameplayError, ModOp, TagRegistry, TagSet};
+use crate::{
+    send_damage, AttributeModifier, AttributeSet, DamageRequest, DamageSource, DamageTaker,
+    GameplayError, HitZone, ModOp, TagId, TagRegistry, TagSet,
+};
 
 /// Modifier sources at or above this bit belong to effects; the low bits are the
 /// [`ActiveEffectHandle`]. Items, buffs and other sources use the values below it.
@@ -113,6 +124,11 @@ pub struct GameplayEffect {
     pub blocked_by_tags: Vec<String>,
     #[serde(default)]
     pub stacking: StackingPolicy,
+    /// The damage type (a tag such as `Damage.Fire`) of the damage this effect deals to a target
+    /// with a [`DamageTaker`]; resistances match it. `None` is untyped ([`TagId::NONE`]): no
+    /// resistance applies.
+    #[serde(default)]
+    pub damage_type: Option<String>,
 }
 
 impl GameplayEffect {
@@ -185,6 +201,7 @@ struct ResolvedEffect {
     granted: TagSet,
     required: TagSet,
     blocked: TagSet,
+    damage_type: TagId,
 }
 
 /// Every effect a game uses, checked against its tags.
@@ -218,10 +235,20 @@ impl EffectLibrary {
             let refs: Vec<&str> = names.iter().map(String::as_str).collect();
             tags.set(&refs)
         };
+        let damage_type = match effect.damage_type.as_deref() {
+            None => TagId::NONE,
+            Some(name) => tags.get(name).ok_or_else(|| {
+                GameplayError::Effect(format!(
+                    "`{}` deals damage of type `{name}`, which is not a tag",
+                    effect.name
+                ))
+            })?,
+        };
         let resolved = ResolvedEffect {
             granted: set(&effect.granted_tags)?,
             required: set(&effect.required_tags)?,
             blocked: set(&effect.blocked_by_tags)?,
+            damage_type,
             def: effect,
         };
         let id = EffectId(self.effects.len() as u32);
@@ -361,13 +388,33 @@ fn modifiers_of(
         .collect()
 }
 
-/// Changes attribute bases once, as an instant effect or one period of a periodic one.
+/// The health attribute damage comes off when `target` takes damage, or `None` when it has no
+/// [`DamageTaker`] whose health is in `set`.
+fn damageable_health(
+    world: &World,
+    target: Entity,
+    set: &AttributeSet,
+) -> Option<crate::AttributeId> {
+    world
+        .get::<DamageTaker>(target)
+        .and_then(|t| set.id(&t.health))
+}
+
+/// Changes attribute bases once, as an instant effect or one period of a periodic one. An `Add`
+/// that would lower `health` (the target's damageable health) changes nothing; its amounts are
+/// returned, in modifier order, for the damage pipeline.
 fn execute(
     effect: &GameplayEffect,
     set: &mut AttributeSet,
     scale: f32,
-) -> Result<(), GameplayError> {
+    health: Option<crate::AttributeId>,
+) -> Result<Vec<f32>, GameplayError> {
+    let mut damage = Vec::new();
     for (id, op, magnitude, _) in modifiers_of(effect, set, scale)? {
+        if op == ModOp::Add && magnitude < 0.0 && Some(id) == health {
+            damage.push(-magnitude);
+            continue;
+        }
         let base = set.get(id).map_or(0.0, |a| a.base);
         let value = match op {
             ModOp::Add => base + magnitude,
@@ -376,7 +423,31 @@ fn execute(
         };
         set.set_base(id, value)?;
     }
-    Ok(())
+    Ok(damage)
+}
+
+/// Queues the damage an effect dealt to `target`, one request per amount.
+fn send_effect_damage(
+    world: &mut World,
+    target: Entity,
+    resolved: &ResolvedEffect,
+    instigator: Option<Entity>,
+    amounts: Vec<f32>,
+) {
+    for amount in amounts {
+        send_damage(
+            world,
+            DamageRequest {
+                instigator,
+                target,
+                amount,
+                damage_type: resolved.damage_type,
+                hit_zone: HitZone::Body,
+                impulse: euc_math::Vec3::ZERO,
+                source: DamageSource::Effect,
+            },
+        );
+    }
 }
 
 fn attach(
@@ -456,10 +527,12 @@ pub fn apply_effect(
         .cloned()
         .ok_or(GameplayError::NoAttributes(target))?;
     if matches!(def.duration, EffectDuration::Instant) {
-        execute(def, &mut set, context.scale)?;
+        let health = damageable_health(world, target, &set);
+        let damage = execute(def, &mut set, context.scale, health)?;
         world
             .insert(target, set)
             .map_err(|_| GameplayError::Dead(target))?;
+        send_effect_damage(world, target, &resolved, context.instigator, damage);
         world.send_event(EffectEvent::Applied {
             target,
             effect,
@@ -653,8 +726,10 @@ pub fn tick_effects(world: &mut World) {
             };
             if let Some(mut set) = world.get::<AttributeSet>(target).cloned() {
                 let scale = e.context.scale * e.stacks as f32;
-                if execute(&r.def, &mut set, scale).is_ok() {
+                let health = damageable_health(world, target, &set);
+                if let Ok(damage) = execute(&r.def, &mut set, scale, health) {
                     let _ = world.insert(target, set);
+                    send_effect_damage(world, target, r, e.context.instigator, damage);
                     world.send_event(EffectEvent::Period {
                         target,
                         handle: e.handle,

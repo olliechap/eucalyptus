@@ -280,8 +280,8 @@ fn hit_zones_resolve_from_colliders() {
 #[test]
 fn effects_and_damage_share_the_tick() {
     // Four hand-built requests marked `DamageSource::Effect` in one tick: resistances apply to
-    // each and they all land that tick. This does not show that effects use the pipeline:
-    // GAME-05's effects change attributes directly and send no request.
+    // each and they all land that tick. Effects themselves sending requests is shown by the
+    // GAME-46 tests below.
     let mut w = world();
     let target = body(
         &mut w,
@@ -307,4 +307,177 @@ fn effects_and_damage_share_the_tick() {
     }
     w.run_fixed_ticks(1);
     assert_eq!(health(&w, target), 80.0);
+}
+
+// GAME-46: effects deal damage through the pipeline.
+
+fn add_effect(w: &mut World, ron: &str) -> EffectId {
+    let effect = GameplayEffect::from_ron(ron).unwrap();
+    let tags = w.resource::<TagRegistry>().unwrap().clone();
+    w.resource_mut::<EffectLibrary>()
+        .unwrap()
+        .add(effect, &tags)
+        .unwrap()
+}
+
+const BURNING: &str = r#"(name: "burning", damage_type: Some("Damage.Fire"),
+    duration: Periodic(period_secs: 0.25, duration_secs: Some(1.0)),
+    modifiers: [(attribute: "health", op: Add, magnitude: -10.0)])"#;
+
+#[test]
+fn a_burning_effect_is_halved_by_fire_resistance_and_logged() {
+    let mut w = world();
+    let target = body(
+        &mut w,
+        DamageTaker {
+            resistances: vec![("Damage.Fire".into(), 0.5)],
+            ..DamageTaker::default()
+        },
+    );
+    let arsonist = w.spawn();
+    let burning = add_effect(&mut w, BURNING);
+    let context = EffectContext {
+        instigator: Some(arsonist),
+        scale: 1.0,
+    };
+    apply_effect(&mut w, target, burning, context).unwrap();
+    // The first period is 15 ticks away at 60 Hz; its damage lands in the same tick.
+    w.run_fixed_ticks(14);
+    assert_eq!(health(&w, target), 100.0);
+    w.run_fixed_ticks(1);
+    assert_eq!(health(&w, target), 95.0);
+    let damaged = w.read_events::<Damaged>();
+    assert_eq!(damaged.len(), 1);
+    assert_eq!(damaged[0].amount, 5.0);
+    assert_eq!(damaged[0].source, DamageSource::Effect);
+    assert_eq!(damaged[0].instigator, Some(arsonist));
+    assert_eq!(damaged[0].damage_type, tag(&w, "Damage.Fire"));
+    let log: Vec<_> = w
+        .resource::<DamageLog>()
+        .unwrap()
+        .entries()
+        .copied()
+        .collect();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].requested, 10.0);
+    assert_eq!(log[0].applied, 5.0);
+    assert_eq!(log[0].source, DamageSource::Effect);
+    // Four periods in its second: 20 in all.
+    w.run_fixed_ticks(60);
+    assert_eq!(health(&w, target), 80.0);
+    assert_eq!(w.resource::<DamageLog>().unwrap().len(), 4);
+}
+
+#[test]
+fn an_instant_effect_damages_through_armour_and_kills() {
+    let mut w = world();
+    let target = body(
+        &mut w,
+        DamageTaker {
+            armour: Some("armour".into()),
+            ..DamageTaker::default()
+        },
+    );
+    let caster = w.spawn();
+    {
+        let mut set = w.get::<AttributeSet>(target).unwrap().clone();
+        let armour = set.id("armour").unwrap();
+        set.set_base(armour, 100.0).unwrap();
+        w.insert(target, set).unwrap();
+    }
+    let smite = add_effect(
+        &mut w,
+        r#"(name: "smite", duration: Instant,
+            modifiers: [(attribute: "health", op: Add, magnitude: -60.0)])"#,
+    );
+    let context = EffectContext {
+        instigator: Some(caster),
+        scale: 2.0,
+    };
+    assert_eq!(apply_effect(&mut w, target, smite, context).unwrap(), None);
+    // Queued, not applied: the damage pass runs on the tick.
+    assert_eq!(health(&w, target), 100.0);
+    w.run_fixed_ticks(1);
+    // 60 x 2 = 120, halved by 100 armour, untyped so no resistance: 60.
+    assert_eq!(health(&w, target), 40.0);
+    apply_effect(&mut w, target, smite, context).unwrap();
+    w.run_fixed_ticks(1);
+    let killed = w.read_events::<Killed>();
+    assert_eq!(killed.len(), 1);
+    assert_eq!(killed[0].killer, Some(caster));
+    assert_eq!(killed[0].source, DamageSource::Effect);
+    assert_eq!(w.get::<DamageTaker>(target).unwrap().state, LifeState::Dead);
+}
+
+#[test]
+fn an_untyped_effect_ignores_resistances() {
+    let mut w = world();
+    let target = body(
+        &mut w,
+        DamageTaker {
+            resistances: vec![("Damage".into(), 0.0)],
+            ..DamageTaker::default()
+        },
+    );
+    let drain = add_effect(
+        &mut w,
+        r#"(name: "drain", duration: Instant,
+            modifiers: [(attribute: "health", op: Add, magnitude: -30.0)])"#,
+    );
+    apply_effect(&mut w, target, drain, EffectContext::default()).unwrap();
+    w.run_fixed_ticks(1);
+    assert_eq!(health(&w, target), 70.0);
+    let log: Vec<_> = w
+        .resource::<DamageLog>()
+        .unwrap()
+        .entries()
+        .copied()
+        .collect();
+    assert_eq!(log[0].damage_type, TagId::NONE);
+}
+
+#[test]
+fn heals_and_targets_without_a_damage_taker_change_the_base() {
+    let mut w = world();
+    let target = body(&mut w, DamageTaker::default());
+    let plain = w.spawn();
+    w.insert(
+        plain,
+        AttributeSet::new(&AttributeSetDef::from_ron(SET).unwrap()),
+    )
+    .unwrap();
+    let burning = add_effect(&mut w, BURNING);
+    let heal = add_effect(
+        &mut w,
+        r#"(name: "heal", duration: Instant,
+            modifiers: [(attribute: "health", op: Add, magnitude: 10.0)])"#,
+    );
+    // No DamageTaker: the period lowers the base directly and logs nothing.
+    apply_effect(&mut w, plain, burning, EffectContext::default()).unwrap();
+    w.run_fixed_ticks(15);
+    assert_eq!(health(&w, plain), 90.0);
+    assert!(w.resource::<DamageLog>().unwrap().is_empty());
+    // A heal on a damage taker is not damage.
+    let r = hit(&w, None, target, 50.0, "Damage.Bullet", HitZone::Body, 1);
+    send_damage(&mut w, r);
+    w.run_fixed_ticks(1);
+    apply_effect(&mut w, target, heal, EffectContext::default()).unwrap();
+    assert_eq!(health(&w, target), 60.0);
+    assert_eq!(w.resource::<DamageLog>().unwrap().len(), 1);
+}
+
+#[test]
+fn an_effect_with_an_unknown_damage_type_is_refused() {
+    let mut w = world();
+    let effect = GameplayEffect::from_ron(
+        r#"(name: "frost", damage_type: Some("Damage.Frost"), duration: Instant,
+            modifiers: [(attribute: "health", op: Add, magnitude: -1.0)])"#,
+    )
+    .unwrap();
+    let tags = w.resource::<TagRegistry>().unwrap().clone();
+    assert!(w
+        .resource_mut::<EffectLibrary>()
+        .unwrap()
+        .add(effect, &tags)
+        .is_err());
 }
