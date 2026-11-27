@@ -2959,7 +2959,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-22, MEM-13 | doing |
+| P4 | M | WPART-22, MEM-13 | review |
 
 **Goal.** Split from WPART-22. Two things the cell arenas were made for and WPART-22 left out.
 First, other modules' payload kinds (terrain, navigation, population, statics) can stage a
@@ -3061,6 +3061,69 @@ not stage keep their behaviour exactly.
 
 **Spec.** Module spec "Threading and memory", Integration points (memory); memory's spec, Cell
 arenas and Budgets and pressure.
+
+**Built (review).** As above. Provisional on: WPART-22 (review; this WP stages in its arenas)
+and MEM-13 (review; its scoped pressure and the game client's `end_frame`), and through them
+MEM-06 (review). Choices made here:
+- **Two provided methods, not a changed signature.** `on_loaded_staged` and
+  `on_activate_staged` default to `on_loaded` and `on_activate`, so terrain, navigation,
+  population and statics compile and behave exactly as before, and nothing had to be agreed
+  with them before this landed. A kind opts in by overriding them. No kind in the engine does
+  yet: each decodes into owned structures that it moves into a world resource on activate, so
+  the arena would only hold its data between load and activate. Moving a kind's data into the
+  arena for the cell's life is that module's change.
+- **`CellStaging` is a view, not the arena.** It names the cell and lends the arena while the
+  callback runs; a kind keeps `ArenaSlice` handles, which read nothing once the cell's arena is
+  released (after the kind's `on_unloaded`). A layer switched on later gets no arena, the rule
+  WPART-22 set; layers that come with the cell share its arena.
+- **Pressure is read, not subscribed to.** `update` reads one level at its start, through
+  `PressureInput`, rather than keeping what an `on_frame_pressure` callback last said: one tick
+  sees one level whatever thread ends the memory frame, and a server or tool that never ends a
+  frame still sees a tag's level (levels settle on every reservation and release). This is how
+  RHI-23's staging telemetry reads its scopes. `Fixed` takes memory out of the decision for a
+  replay, a lockstep simulation or a test, so the same sources and levels give the same loads
+  and evictions (`the_same_sources_and_levels_give_the_same_loads_and_evictions`).
+- **Which scopes.** The worse of `PressureScope::Global` and the cell arenas' tag
+  (`MemTag::World` by default), as RHI-23 takes the global scope and its own tag.
+- **What goes at each level, from memory's Budgets and pressure table.** Soft changes nothing
+  (caches trim). Hard: the keep margin is given up, so cells no source is in range of go, and
+  prefetch halts: a look-ahead sample asks for no new cell, while one it asked for before stays
+  wanted, since a source is on its way and releasing it would waste the read and pop in.
+  Critical: also the HLOD hold, so a cell kept only until its proxy is on screen goes at once;
+  that can show a hole for the proxy's fade, which at Critical is the lesser harm. Cells within
+  a source's load radius, pinned regions and always-loaded levels are wanted at every level.
+  The outline put the proxy hold at Hard; it is at Critical here, since dropping it can show a
+  hole (module invariant 2).
+- **All the margin at once, not `over_by_bytes` of it.** Shedding by bytes would make the set
+  depend on the exact byte count of every arena; all of the margin is simple, the same on every
+  machine, and the margin is not brought back after the level falls, because nothing is in range
+  of it. A source pacing on a boundary under Hard can load and unload a cell repeatedly; that is
+  the cost of having no margin.
+- **Budget rows.** No row moves and none is added: the planner's added work is a set lookup per
+  look-ahead cell at Hard, and the pressure read is two locked reads a tick (the Planner tick
+  row). The Resident memory row (`MemTag::World`) is what this answers: with a World budget the
+  cells reach, the tag reads Hard, the margin is shed and the tag's charge falls below the
+  budget in the same tick it is read (`tests/pressure_memory.rs`).
+- **Not metrics.** The level and counters are in `StreamingStats` and `world_stats`, not
+  `WORLD_METRICS`, a fixed list with its own review.
+
+Tests: `euc_world` `tests/staging.rs` (a kind stages its data in the cell's arena, reads it back
+when the cell activates and loses it with the arena; a later layer stages on the heap and never
+grows the arena, one that comes with the cell stages in it; a kind with only the old methods is
+called as before; a store the arena refuses fails the cell, which never activates);
+`tests/pressure.rs` (Hard sheds exactly the margin cells and keeps every pinned and in-range
+cell; Soft changes nothing; Critical keeps pinned and in-range cells too; the margin is not
+brought back at Ok; a source pacing on a boundary at Hard never loses a cell in range;
+prefetch halts at Hard, resumes at Ok, and keeps what it already asked for; Critical lets a
+held cell go and Hard does not; two drives with the same sources and levels give the same
+timeline and stats); `tests/pressure_memory.rs` (with `Memory`, a World budget the cells reach
+sheds the margin, the charge and the level fall, and `Fixed` is not moved by memory).
+
+Still open:
+- Person check: WPART-22 (review) and MEM-13 (review): carried; this WP is provisional on them, and on MEM-06's protected `cells.rs` review through WPART-22.
+- Person check: the Critical rule lets a cell go before its proxy is on screen, which can show a hole for the fade; confirm that order against module invariant 2.
+- Terrain's and navigation's kinds staging their decoded data in the arena: their modules' change, not built here.
+- A setting to turn the pressure response off or move it to other levels: none added; the levels follow memory's `mem.pressure_*` settings and the tags' budgets.
 
 ### WPART-15 Interiors and portals
 
