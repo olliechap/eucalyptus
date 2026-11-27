@@ -646,22 +646,25 @@ impl AnimGraphInstance {
         if !decl.root_motion {
             return None;
         }
-        // The tick's span of clip time. A montage that ended this tick has no time after it:
-        // it counts as at the window's end.
-        let after = self.montage_time(&warp.montage).unwrap_or(w1);
+        let clip = &self.graph.clips[decl.clip as usize];
+        // The tick's span of clip time. A montage that ended this tick is at its clip's end,
+        // and lands now if its window had begun.
+        let (after, ended) = match self.montage_time(&warp.montage) {
+            Some(t) => (t, false),
+            None => (clip.duration_s, true),
+        };
         let before = before_s.unwrap_or(0.0).min(after);
         if before >= w1 || after <= w0 {
             return None;
         }
         let start = before.max(w0);
         let left = w1 - start;
-        let share = if left > 0.0 {
-            ((after.min(w1) - start) / left).clamp(0.0, 1.0)
-        } else {
+        let share = if ended || left <= 0.0 {
             1.0
+        } else {
+            ((after.min(w1) - start) / left).clamp(0.0, 1.0)
         };
-        let rest = if after < w1 {
-            let clip = &self.graph.clips[decl.clip as usize];
+        let rest = if !ended && after < w1 {
             clip.root_delta(&self.graph.skeleton, after, w1.min(clip.duration_s))
         } else {
             RootMotionDelta::default()

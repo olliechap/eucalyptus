@@ -328,7 +328,14 @@ impl Mounts {
                 self.model.clear();
                 self.model.resize(skeleton.len(), Transform::IDENTITY);
                 pose.model_transforms(skeleton, &mut self.model);
-                seat_in(world, mount, &spec.seat, &spec.offset, skeleton, &self.model)
+                seat_in(
+                    world,
+                    mount,
+                    &spec.seat,
+                    &spec.offset,
+                    skeleton,
+                    &self.model,
+                )
             })();
             let Some(on_seat) = found else {
                 errors += 1;
@@ -384,10 +391,7 @@ impl Mounts {
             let Some(mut lean) = world.get::<RiderLean>(rider).cloned() else {
                 continue;
             };
-            let model_accel = placement_of(world, rider)
-                .rotation
-                .inverse()
-                .rotate(accel);
+            let model_accel = placement_of(world, rider).rotation.inverse().rotate(accel);
             lean.step(model_accel, dt);
             let result = (|| {
                 let skeleton = world

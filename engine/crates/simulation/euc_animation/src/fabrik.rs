@@ -172,6 +172,37 @@ impl FabrikIk {
                 p[i + 1] = p[i] + d * lengths[i];
             }
         } else {
+            // A straight chain cannot fold by reaching along its own line: bend it slightly
+            // toward the pole (or a fixed side) first.
+            if n > 2 {
+                let axis = (p[n - 1] - root).normalize_or_zero();
+                let straight = (1..n - 1).all(|i| {
+                    let off = p[i] - root;
+                    (off - axis * off.dot(axis)).length() < 1e-4 * total
+                });
+                if straight && axis != Vec3::ZERO {
+                    let side = self
+                        .pole
+                        .map(|pole| {
+                            let to = pole - root;
+                            (to - axis * to.dot(axis)).normalize_or_zero()
+                        })
+                        .filter(|s| *s != Vec3::ZERO)
+                        .unwrap_or_else(|| {
+                            let x = axis.cross(Vec3::X);
+                            if x.length() > 0.1 {
+                                x
+                            } else {
+                                axis.cross(Vec3::Z)
+                            }
+                            .normalize_or_zero()
+                        });
+                    for (i, q) in p.iter_mut().enumerate().take(n - 1).skip(1) {
+                        let bend = (i.min(n - 1 - i)) as f32 * 0.01 * total;
+                        *q += side * bend;
+                    }
+                }
+            }
             while iterations < self.max_iters && (p[n - 1] - goal).length() > tol {
                 iterations += 1;
                 p[n - 1] = goal;
@@ -203,7 +234,10 @@ impl FabrikIk {
             let to = (p[i + 1] - p[i]).normalize_or_zero();
             let turned = qnorm(qmul(qfrom_to(from, to), model[i].rotation));
             let local = qnorm(qmul(parent_rot.inverse(), turned));
-            if !(local.x.is_finite() && local.y.is_finite() && local.z.is_finite() && local.w.is_finite())
+            if !(local.x.is_finite()
+                && local.y.is_finite()
+                && local.z.is_finite()
+                && local.w.is_finite())
             {
                 return Err(AnimError::IkDiverged);
             }
