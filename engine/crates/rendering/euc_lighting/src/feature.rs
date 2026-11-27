@@ -81,7 +81,9 @@ use crate::lights::{GpuLight, LightKey, LightList, LIGHT_STRIDE};
 use crate::ltc::{LTC_SIZE, LTC_TABLE};
 use crate::probes::{cube_face_rotation, ProbeVolume, ShL2};
 use crate::reflections::{add_ssr_pass, SsrPass};
-use crate::runtime_captures::{mip_views, CaptureUpdate, SlotTarget, RUNTIME_CAPTURE_VIEW};
+use crate::runtime_captures::{
+    mip_views, read_bc6h_slot, CaptureUpdate, SlotTarget, SlotWrite, RUNTIME_CAPTURE_VIEW,
+};
 use crate::settings::{
     AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod, KEYS,
 };
@@ -591,8 +593,9 @@ impl LightingHandle {
     }
 
     /// The capture `id` as it is read: a baked capture as placed; a run-time capture (LGT-24)
-    /// read back from its slot as a capture of halves, every mip, so a tool can save it as a
-    /// baked one. An error for a run-time capture whose faces are not all in its slot yet.
+    /// read back from its slot, every mip, as a capture of halves or, from a BC6H pool
+    /// (LGT-32), of its blocks, so a tool can save it as a baked one. An error for a run-time
+    /// capture whose faces are not all in its slot yet.
     pub fn read_reflection_capture(
         &self,
         device: &Device,
@@ -615,7 +618,15 @@ impl LightingHandle {
             .map(|r| r.0)
             .filter(|slot| residency.slot_of(id, placed.generation) == Some(*slot))
             .ok_or_else(not_yet)?;
-        if array.format != Format::Rgba16Float || array.face != placed.desc.face_size {
+        if array.face != placed.desc.face_size {
+            return Err(not_yet());
+        }
+        if array.format == Format::Bc6hRgbUfloat {
+            let blocks = read_bc6h_slot(device, array.texture, array.face, array.mips, slot)
+                .map_err(|e| LightingError::Capture(e.to_string()))?;
+            return ReflectionCapture::from_bc6h(placed.desc, blocks);
+        }
+        if array.format != Format::Rgba16Float {
             return Err(not_yet());
         }
         let mut levels = Vec::with_capacity(array.mips as usize);
@@ -1453,7 +1464,7 @@ pub struct LightingFeature {
 
 /// The resident reflection captures: a cube array of `slots` cubes, `face` texels across with
 /// `mips` mips (LGT-17), in `format`: `Bc6hRgbUfloat` for BC6H captures on a GPU with BC,
-/// else `Rgba16Float` (LGT-25).
+/// else `Rgba16Float` (LGT-25); run-time captures keep it BC6H (LGT-32).
 #[derive(Clone, Copy, Debug)]
 struct CaptureArray {
     texture: Texture,
@@ -1461,7 +1472,8 @@ struct CaptureArray {
     mips: u32,
     slots: u32,
     format: Format,
-    /// Run-time captures are written into it (LGT-24): `Rgba16Float` with storage use.
+    /// Run-time captures are written into it (LGT-24): storage use for halves, blocks copied in
+    /// for BC6H (LGT-32).
     storage: bool,
 }
 
@@ -1527,10 +1539,12 @@ impl LightingFeature {
 
     /// Group 3 of the resolve for `models`, and the resolve on it: the shadow maps, the LTC
     /// table, then each model resource (CHAR-02).
-    /// The capture pool for `placed` (LGT-17): their face size and mips; `Rgba16Float` with
-    /// storage use while a run-time capture is placed and read (LGT-24), BC6H blocks where the
-    /// baked captures are BC6H and the GPU samples BC (LGT-25), else `Rgba16Float`. Made, or
-    /// made again (every slot emptied), when that changes; `None` with nothing placed.
+    /// The capture pool for `placed` (LGT-17): their face size and mips; BC6H blocks where the
+    /// GPU samples BC and the baked captures are BC6H (LGT-25), run-time captures encoded into
+    /// it on the GPU while `r.gi.capture_bc6h` is on (LGT-32), even with no baked capture;
+    /// else `Rgba16Float`, with storage use while a run-time capture is placed and read
+    /// (LGT-24). Made, or made again (every slot emptied), when that changes; `None` with
+    /// nothing placed.
     fn capture_array(
         &mut self,
         device: &Device,
@@ -1544,9 +1558,14 @@ impl LightingFeature {
         let storage = settings.runtime_captures && placed.values().any(|c| c.baked.is_none());
         let baked = placed.values().find_map(|c| c.baked.as_ref());
         // BC6H blocks go up as they are where the GPU samples BC; elsewhere, decoded (LGT-25).
-        let blocks = !storage
-            && device.caps().texture_compression_bc
-            && baked.is_some_and(|b| b.encoding() == CaptureEncoding::Bc6h);
+        // Run-time captures are encoded into a BC6H pool on the GPU (LGT-32).
+        let bc6h = |b: &Arc<ReflectionCapture>| b.encoding() == CaptureEncoding::Bc6h;
+        let blocks = device.caps().texture_compression_bc
+            && if storage {
+                settings.capture_bc6h && baked.is_none_or(bc6h)
+            } else {
+                baked.is_some_and(bc6h)
+            };
         let format = if blocks {
             Format::Bc6hRgbUfloat
         } else {
@@ -1569,10 +1588,10 @@ impl LightingFeature {
             device.destroy_texture(a.texture);
         }
         let mut usage = TextureUsage::SAMPLED | TextureUsage::COPY_DST;
-        if format == Format::Rgba16Float {
+        if format == Format::Rgba16Float || storage {
             usage |= TextureUsage::COPY_SRC;
         }
-        if storage {
+        if storage && !blocks {
             usage |= TextureUsage::STORAGE;
         }
         let mut desc = TextureDesc::d2("lighting.reflection_captures", face, face, format, usage)
@@ -1587,7 +1606,7 @@ impl LightingFeature {
             format,
             storage,
         };
-        if storage {
+        if storage && !blocks {
             self.pool_views = mip_views(device, array.texture, mips)?;
         }
         self.capture_array = Some(array);
@@ -1754,16 +1773,21 @@ impl LightingFeature {
                 self.residency
                     .retain(|id, g| placed.get(&id).is_some_and(|c| c.generation == g));
                 if let Some((slot, _)) = self.residency.request(f.id, f.generation, frame) {
+                    let write = if array.format == Format::Bc6hRgbUfloat {
+                        SlotWrite::Bc6h
+                    } else {
+                        SlotWrite::Halves(self.pool_views.clone())
+                    };
                     target = Some(SlotTarget {
                         texture: array.texture,
-                        mips: self.pool_views.clone(),
+                        write,
                         slot,
                     });
                 }
             }
         }
         let update = self.capture_update.as_mut().expect("made above");
-        update.add_pass(device, graph, view, f, target.clone())?;
+        update.add_pass(device, shaders, graph, view, f, target.clone())?;
         if let Some(t) = target {
             self.shared
                 .lock()

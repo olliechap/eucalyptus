@@ -37,6 +37,7 @@ pub const CAPTURE_FROXEL_LISTS: &str = "r.gi.capture_froxel_lists";
 pub const RUNTIME_CAPTURES: &str = "r.gi.runtime_captures";
 pub const CAPTURE_FACES_PER_FRAME: &str = "r.gi.capture_faces_per_frame";
 pub const CAPTURE_RELIGHT_DEG: &str = "r.gi.capture_relight_deg";
+pub const CAPTURE_BC6H: &str = "r.gi.capture_bc6h";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -74,6 +75,7 @@ pub const KEYS: &[&str] = &[
     RUNTIME_CAPTURES,
     CAPTURE_FACES_PER_FRAME,
     CAPTURE_RELIGHT_DEG,
+    CAPTURE_BC6H,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -236,6 +238,9 @@ pub struct LightingSettings {
     pub capture_faces_per_frame: u32,
     /// Degrees the sun turns before a run-time capture is rendered again, 0.1 to 45.
     pub capture_relight_deg: f32,
+    /// Run-time captures are encoded to BC6H on the GPU, so the capture pool stays BC6H on a
+    /// GPU with BC (LGT-32); off, the pool is halves while run-time captures are placed.
+    pub capture_bc6h: bool,
 }
 
 impl Default for LightingSettings {
@@ -298,6 +303,7 @@ impl LightingSettings {
             runtime_captures: true,
             capture_faces_per_frame: pick([1, 1, 2, 3]),
             capture_relight_deg: 2.0,
+            capture_bc6h: true,
         }
     }
 
@@ -393,6 +399,10 @@ impl LightingSettings {
                 .map(|on| self.runtime_captures = on)
                 .is_some(),
             CAPTURE_FACES_PER_FRAME => set(&mut self.capture_faces_per_frame, int(0, 6)),
+            CAPTURE_BC6H => value
+                .as_bool()
+                .map(|on| self.capture_bc6h = on)
+                .is_some(),
             CAPTURE_RELIGHT_DEG => value
                 .as_f64()
                 .filter(|v| v.is_finite())
@@ -601,5 +611,9 @@ mod tests {
         assert_eq!(s.capture_relight_deg, 45.0);
         assert!(!s.apply(CAPTURE_RELIGHT_DEG, &SettingValue::Float(f64::NAN)));
         assert!(!s.apply(CAPTURE_FACES_PER_FRAME, &SettingValue::Bool(true)));
+        assert!(s.capture_bc6h);
+        assert!(s.apply(CAPTURE_BC6H, &SettingValue::Bool(false)));
+        assert!(!s.capture_bc6h);
+        assert!(!s.apply(CAPTURE_BC6H, &SettingValue::Int(1)));
     }
 }

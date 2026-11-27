@@ -15,8 +15,12 @@ use euc_lighting::captures::{capture_specular, cube_texel_dir, prefilter_ggx, CA
 use euc_lighting::settings::{CAPTURE_FACES_PER_FRAME, REFLECTION_METHOD, RUNTIME_CAPTURES};
 use euc_lighting::units::luminance;
 use euc_lighting::{
-    CaptureBox, CaptureDesc, CaptureId, CaptureRefresh, LightingSettings, ReflectionCapture,
+    gpu_bc6h_encode, CaptureBox, CaptureDesc, CaptureId, CaptureRefresh, LightingSettings,
+    ReflectionCapture,
 };
+use euc_asset_format::bc6h_decode_block;
+use euc_asset_pipeline::bc6h_encode_block;
+use euc_rhi::{f16_to_f32, f32_to_f16};
 use euc_math::Vec3;
 use euc_reflect::settings::SettingValue;
 use euc_verify::image::{flip, DEFAULT_PPD};
@@ -505,4 +509,119 @@ fn runtime_capture_follows_the_sun() {
     eprintln!("floor {high:.2} under a sun at 60°, {low:.2} at 20°: {ratio:.3}, want {want:.3}");
     assert!((ratio / want - 1.0).abs() < 0.1, "{ratio} {want}");
     assert!(rig.r.device().take_validation_errors().is_empty());
+}
+
+/// LGT-32: texels of several kinds, `size` square, as halves: random HDR colours over six
+/// decades, saturated colours, grey ramps, flat blocks, blocks with black, and a smooth
+/// painted environment. Each block is one kind.
+fn bc6h_test_texels(size: u32) -> Vec<[f32; 3]> {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 40) as f32 / (1u64 << 24) as f32
+    };
+    let across = size / 4;
+    let mut out = vec![[0.0f32; 3]; (size * size) as usize];
+    for by in 0..across {
+        for bx in 0..across {
+            let kind = (by * across + bx) % 6;
+            let base: [f32; 3] = std::array::from_fn(|_| 10f32.powf(next() * 6.0 - 3.0));
+            let hue = (next() * 3.0) as usize % 3;
+            for t in 0..16 {
+                let (x, y) = (bx * 4 + t % 4, by * 4 + t / 4);
+                let c = match kind {
+                    0 => std::array::from_fn(|_| 10f32.powf(next() * 6.0 - 3.0)),
+                    1 => std::array::from_fn(|c| {
+                        let v = base[0] * (0.5 + next());
+                        if c == hue {
+                            v
+                        } else {
+                            v * 0.02 * next()
+                        }
+                    }),
+                    2 => [base[1] * (1.0 + t as f32 * 0.2); 3],
+                    3 => base,
+                    4 => {
+                        if next() < 0.4 {
+                            [0.0; 3]
+                        } else {
+                            std::array::from_fn(|c| base[c] * (0.8 + 0.4 * next()))
+                        }
+                    }
+                    _ => {
+                        let (u, v) = (x as f32 / size as f32, y as f32 / size as f32);
+                        [
+                            4.0 * (u * 6.0).sin().abs() + 0.05,
+                            2.0 * (v * 5.0 + u).cos().abs() + 0.02,
+                            8.0 * u * v + 0.01,
+                        ]
+                    }
+                };
+                out[(y * size + x) as usize] = c.map(|v| f16_to_f32(f32_to_f16(v.min(65504.0))));
+            }
+        }
+    }
+    out
+}
+
+/// The squared error of `block` against the halves of `texels`, in half steps.
+fn bc6h_block_error(block: &[u8; 16], texels: &[[f32; 3]; 16]) -> u64 {
+    let decoded = bc6h_decode_block(block).expect("mode 11");
+    let mut e = 0u64;
+    for (d, t) in decoded.iter().zip(texels) {
+        for c in 0..3 {
+            let diff = i64::from(d[c]) - i64::from(f32_to_f16(t[c]));
+            e += (diff * diff) as u64;
+        }
+    }
+    e
+}
+
+/// LGT-32: the GPU encoder against the texture cook's `bc6h_encode_block` on the same halves:
+/// how many blocks match bit for bit, and every block's error within the CPU block's.
+#[test]
+fn gpu_bc6h_matches_the_cpu_encoder() {
+    let Some(device) = euc_rhi::Device::headless_for_test() else {
+        return;
+    };
+    let r = euc_renderer::Renderer::new(&device, euc_renderer::RendererDesc::default())
+        .expect("renderer");
+    let size = 96;
+    let texels = bc6h_test_texels(size);
+    let gpu = gpu_bc6h_encode(&device, r.shaders(), size, size, &texels).expect("encode");
+    assert!(device.take_validation_errors().is_empty());
+    let across = size / 4;
+    assert_eq!(gpu.len(), (across * across) as usize);
+    let (mut exact, mut worst, mut cpu_total, mut gpu_total) = (0, 0.0f64, 0u64, 0u64);
+    let mut by_kind = [0usize; 6];
+    for b in 0..across * across {
+        let (bx, by) = (b % across, b / across);
+        let block: [[f32; 3]; 16] = std::array::from_fn(|t| {
+            texels[((by * 4 + t as u32 / 4) * size + bx * 4 + t as u32 % 4) as usize]
+        });
+        let cpu = bc6h_encode_block(&block);
+        let g = gpu[b as usize];
+        let (ec, eg) = (bc6h_block_error(&cpu, &block), bc6h_block_error(&g, &block));
+        cpu_total += ec;
+        gpu_total += eg;
+        if g == cpu {
+            exact += 1;
+            by_kind[(b % 6) as usize] += 1;
+        } else {
+            worst = worst.max(eg as f64 / ec.max(1) as f64);
+        }
+        // Within 5% of the CPU block's error, plus a half step a channel.
+        assert!(
+            eg as f64 <= 1.05 * ec as f64 + 48.0,
+            "block {b}: GPU error {eg}, CPU {ec}"
+        );
+    }
+    let blocks = (across * across) as usize;
+    eprintln!(
+        "GPU BC6H: {exact} of {blocks} blocks bit for bit (by kind {by_kind:?}); worst other \
+         block's error {worst:.3}x the CPU's; total error {gpu_total} against {cpu_total}"
+    );
+    assert!(gpu_total as f64 <= 1.01 * cpu_total as f64 + 48.0);
 }
