@@ -1121,14 +1121,19 @@ waits in a loop. Native storage code is unchanged. What a save promises in a bro
 `an_older_journal_never_undoes_a_later_save`, `an_earlier_builds_local_storage_moves_in`,
 `a_failed_write_stays_pending_for_the_journal`, `quarantine_moves_the_entry_in_one_transaction`.
 Two tabs of one game each keep their own copy, and the last to write a file wins, as with any
-single-writer save. Not run: the browser glue in a browser (no wasm test runner in the workspace);
-`cargo clippy -p euc_platform --target wasm32-unknown-unknown --tests` fails on test code PLAT-24
+single-writer save. Run once by hand in headless Chrome on Windows, through a throwaway page
+outside the repository that called these functions (there is no wasm test runner in the
+workspace): an earlier build's local-storage entries (text and base64) were read, moved into
+IndexedDB and gone from local storage; six saves each followed at once by `location.reload()`
+each read back after the reload; a quarantine followed at once by a reload left `.bad` and no
+original; a write followed by a `pagehide` event journaled the file and its completion removed
+the journal. `cargo clippy -p euc_platform --target wasm32-unknown-unknown --tests` fails on test code PLAT-24
 left native-only (`storage.rs`'s file tests, `lib.rs`'s `DynLib` test, `time.rs`). Provisional on:
 PLAT-24.
 
 Still open:
-- Person check: in Chrome, a game's web build saves, reloads straight after (F5) and keeps the
-  save; a build from before PLAT-27 that left saves in local storage keeps them after the update
+- Person check: in desktop Chrome, Firefox and Safari, a game's web build saves, reloads straight
+  after (F5) and keeps the save; a build from before PLAT-27 that left saves in local storage keeps them after the update
   (DevTools shows them in IndexedDB `euc`/`files` and gone from local storage); with IndexedDB
   blocked (site data blocked in settings), the console warns and saves fall back to local storage.
 
