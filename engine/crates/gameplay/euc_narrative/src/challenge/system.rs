@@ -1,0 +1,138 @@
+//! The challenge on the world's fixed tick (NARR-08): the `narrative.challenge` system feeds
+//! the racers' positions to the run and sends what it says as events.
+
+use euc_ecs::{Component, Resource, SystemDesc, World};
+use euc_math::WorldPos;
+
+use super::run::{ChallengeEvent, ChallengeRun};
+use super::ChallengeRecords;
+use crate::quest::{QuestEffect, QuestEvent};
+
+/// The challenge system's name in the schedule.
+pub const CHALLENGE_SYSTEM: &str = "narrative.challenge";
+
+/// A racer in the active challenge. The game writes `position` each tick (its pawn's or its
+/// vehicle's), as world partition's streaming sources carry their own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Racer {
+    pub slot: u16,
+    pub position: WorldPos,
+}
+
+impl Component for Racer {}
+
+/// The challenge under way.
+#[derive(Clone, Debug)]
+pub struct ActiveChallenge {
+    pub run: ChallengeRun,
+    positions: Vec<WorldPos>,
+    reported: bool,
+    events: Vec<ChallengeEvent>,
+}
+
+impl Resource for ActiveChallenge {}
+
+impl ActiveChallenge {
+    /// Each slot starts on its grid slot, or on the first gate with no grid, until a [`Racer`]
+    /// says where it is.
+    pub fn new(run: ChallengeRun) -> Self {
+        let challenge = run.challenge().clone();
+        let first = challenge.gates()[0].centre;
+        let positions = (0..run.racer_count())
+            .map(|slot| {
+                challenge.grid_pose(slot).map_or(
+                    WorldPos(euc_math::DVec3::new(first[0], first[1], first[2])),
+                    |p| p.0,
+                )
+            })
+            .collect();
+        Self {
+            run,
+            positions,
+            reported: false,
+            events: Vec::new(),
+        }
+    }
+}
+
+/// Puts `run` in the world as the [`ActiveChallenge`], replacing any other.
+pub fn start_challenge(world: &mut World, run: ChallengeRun) {
+    world.insert_resource(ActiveChallenge::new(run));
+}
+
+/// Adds the `narrative.challenge` system. Each tick it reads every [`Racer`] (a slot with none
+/// keeps its last position), ticks the run, and sends each [`ChallengeEvent`]. When the run
+/// ends it sends the subject's rewards as [`QuestEffect`] events, the challenge's `on_win` or
+/// `on_lose` as a [`QuestEvent::Event`] (so a mission can wait on a race), and offers the
+/// result to [`ChallengeRecords`] when the world has them.
+pub fn add_challenge_system(world: &mut World) {
+    world.add_system_with(
+        SystemDesc {
+            name: CHALLENGE_SYSTEM,
+            reads: &[],
+            writes: &[],
+        },
+        challenge_tick,
+    );
+}
+
+fn challenge_tick(world: &mut World) {
+    if world.resource::<ActiveChallenge>().is_none() {
+        return;
+    }
+    let mut racers: Vec<Racer> = world.query::<&Racer>().iter(world).copied().collect();
+    racers.sort_by_key(|r| r.slot);
+    let Some(active) = world.resource_mut::<ActiveChallenge>() else {
+        return;
+    };
+    for racer in racers {
+        if let Some(p) = active.positions.get_mut(usize::from(racer.slot)) {
+            *p = racer.position;
+        }
+    }
+    let positions = std::mem::take(&mut active.positions);
+    // A position that is not finite skips the tick; the run is unchanged.
+    let _ = active.run.tick(&positions);
+    active.positions = positions;
+    let mut events = std::mem::take(&mut active.events);
+    active.run.drain_events(&mut events);
+    let ended = !active.reported
+        && events
+            .iter()
+            .any(|e| matches!(e, ChallengeEvent::Ended { .. }));
+    let finish = if ended {
+        active.reported = true;
+        active.run.result().map(|result| {
+            let challenge = active.run.challenge().clone();
+            let mut effects = Vec::new();
+            result.rewards(&challenge, &mut effects);
+            let source = challenge.source();
+            let quest = if result.won {
+                source.on_win
+            } else {
+                source.on_lose
+            };
+            (result, effects, quest)
+        })
+    } else {
+        None
+    };
+    for &event in &events {
+        world.send_event(event);
+    }
+    events.clear();
+    if let Some(active) = world.resource_mut::<ActiveChallenge>() {
+        active.events = events;
+    }
+    if let Some((result, effects, quest)) = finish {
+        for effect in effects {
+            world.send_event::<QuestEffect>(effect);
+        }
+        if let Some(key) = quest {
+            world.send_event(QuestEvent::Event(key));
+        }
+        if let Some(records) = world.resource_mut::<ChallengeRecords>() {
+            records.offer(result);
+        }
+    }
+}

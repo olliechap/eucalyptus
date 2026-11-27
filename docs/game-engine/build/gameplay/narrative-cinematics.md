@@ -5,7 +5,7 @@
 | Module spec | [gameplay/narrative-cinematics.md](../../modules/gameplay/narrative-cinematics.md) |
 | Crates | `euc_narrative` (L4) |
 | Level now | S: camera sequences and text-box dialogue |
-| Next level | dialogue choices (M1), missions, journal and the sequencer for the 3D slice (P3a), replication hints (P3b), races (P4), v2 (P5), v3 (P7) |
+| Next level | dialogue choices (M1), missions, journal and the sequencer for the 3D slice (P3a), replication hints (P3b), races (P4, NARR-08 at review), v2 (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -29,7 +29,11 @@
 - `net`: the journal's wire form `NetJournal` on one replicated entity of a global class, the
   server's `narrative.replicate_journal` system, and a client's `narrative.follow_journal` system
   and read-only `ReplicatedJournal` (NARR-07, review).
-- **Missing:** game-defined tracks. Settings: 9 keys, 2 live.
+- `challenge`: races and challenges as data (`.mchal`: gates in order or any order, laps, a
+  grid, a countdown, a time limit gates extend, a leash, win conditions, tiers and reward hooks),
+  `ChallengeRun` on the fixed tick, `ChallengeResult` bytes and `ChallengeRecords` in saves, and
+  the `narrative.challenge` system; `stream`: sequences as streaming sources (NARR-08, review).
+- **Missing:** game-defined tracks. Settings: 11 keys, 4 live.
 
 ## Work packages
 
@@ -217,11 +221,275 @@ that plays a sample mission headless with bots.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NARR-02, WPART-04 | todo |
+| P4 | M | NARR-02, WPART-04 | review |
 
-**Scope.** Race and challenge assets; sequences as streaming sources so cinematics prefetch.
+**Goal.** A race or challenge is a data asset, evaluated deterministically on the fixed tick: a
+course of gates (crossed in order over laps, or collected in any order), a start grid, a
+countdown, a time limit that gates can extend, a leash, game-defined fail rules, a win
+condition, time tiers, and reward hooks that are quest effects and quest events. One asset
+format serves a single time trial, a lapped race against bots and an open-world chain of events
+that missions start and wait on. What a run produced is a `ChallengeResult`, a versioned,
+compact blob that saves (through gameplay's `SaveParticipant`) and a later leaderboard can carry.
+Beside it, a sequence becomes a streaming source, so a cinematic's cells load ahead of its cuts.
 
-**Spec.** Evolution path S (P4); task slicing step 5.
+**Read first.** Module spec: Evolution path S (P4), task slicing step 5, What to build items 10
+and 11, "Tick and frame split", invariants 1, 2 and 4, NAR-D1 and NAR-D2. World partition spec:
+streaming sources and the planner; build spec WPART-04 and WPART-05 (`StreamingSource`,
+`MotionModel::Scripted`, `future`, `SourcePriority::Cinematic`, `lookahead_samples`).
+Gameplay-framework build spec GAME-15 (race rules land there as the game-mode side) and
+`euc_gameplay/src/save.rs` (`SaveParticipant`). `euc_narrative/src/quest.rs` (`QuestKey`,
+`QuestEffect`, `QuestEvent`), `mission.rs` (how a system feeds the journal), `save.rs`
+(`JournalSaves`), `lib.rs` (`Sequence::camera_on`, `Sequencer`), `tracks.rs` (`CameraRail`).
+`euc_math/src/det.rs` (`soft::sin64`, `soft::cos64`). `euc_world/src/planner.rs`.
+
+**Change.** `euc_narrative`: new `src/challenge.rs` (the asset and its cook),
+`src/challenge/run.rs` (the evaluator), `src/challenge/result.rs` (results, their bytes and the
+records save), `src/challenge/system.rs` (the ECS system), `src/stream.rs` (sequences as
+streaming sources); exports in `src/lib.rs`; a dependency on `euc_world` (L3, downward; the
+module spec already lists world-partition). Tests `tests/challenge.rs`,
+`tests/challenge_result.rs`, `tests/sequence_stream.rs`, golden `tests/golden/time_trial.mchr`.
+Settings in `narrative-cinematics.settings.ron`. No other crate changes.
+
+**API.**
+
+```rust
+// challenge.rs
+pub const CHALLENGE_VERSION: u16 = 1;
+pub const MAX_RACERS: usize = 64;          // a data limit, not a setting
+pub const MAX_GATES: usize = 4096;
+pub struct ChallengeId(pub QuestKey);      // the asset's authored name, hashed
+pub enum GateOrder { Sequential, AnyOrder }
+pub enum GateShape {
+    Plane { yaw_deg: f64, pitch_deg: f64, half_width_m: f64, half_height_m: f64 },
+    Cylinder { radius_m: f64, half_height_m: f64 },
+}
+pub struct GateSource { pub position: [f64; 3], pub shape: GateShape, pub bonus_s: f64 }
+pub struct GridSlot { pub position: [f64; 3], pub yaw_deg: f64 }
+pub struct Leash { pub distance_m: f64, pub grace_s: f64 }
+pub enum WinCondition { Finish, Place { at_most: u32 }, Time { under_s: f64 } }
+pub struct Tier { pub name: QuestKey, pub time_s: f64 }
+pub enum RewardOn { Win, Lose, Finish, Tier(QuestKey), PlaceAtMost(u32) }
+pub struct Reward { pub on: RewardOn, pub effect: QuestEffect }
+pub struct ChallengeSource {                // `.mchal` RON
+    pub version: u16, pub name: String, pub title: LocKey,
+    pub order: GateOrder, pub laps: u32, pub gates: Vec<GateSource>,
+    pub grid: Vec<GridSlot>, pub countdown_s: f64,
+    pub time_limit_s: Option<f64>, pub leash: Option<Leash>,
+    pub win: WinCondition, pub tiers: Vec<Tier>, pub rewards: Vec<Reward>,
+    pub on_win: Option<QuestKey>, pub on_lose: Option<QuestKey>,
+}
+impl ChallengeSource {
+    pub fn from_ron(text: &str) -> Result<Self, NarrativeError>;
+    pub fn to_ron(&self) -> Result<String, NarrativeError>;
+    pub fn cook(&self) -> Result<Challenge, NarrativeError>;
+}
+pub struct Gate { /* centre, unit forward/right/up, extents, bonus */ }
+pub struct Challenge { /* cooked; immutable */ }
+impl Challenge {
+    pub fn id(&self) -> ChallengeId;
+    pub fn course_hash(&self) -> [u8; 32];  // blake3 of the cooked course and rules
+    pub fn source(&self) -> &ChallengeSource;
+    pub fn gates(&self) -> &[Gate];
+    pub fn grid_pose(&self, slot: u16) -> Option<(WorldPos, f32)>;  // position, yaw radians
+    pub fn start_source(&self) -> StreamingSource;                    // the grid, for prefetch
+    pub fn outcome_rewards(&self, result: &RacerResult, won: bool, tier: Option<u8>,
+        out: &mut Vec<QuestEffect>);
+}
+
+// challenge/run.rs
+pub struct RaceTime(pub u64);              // 1/65536 of a tick since the start
+impl RaceTime { pub fn from_secs(s: f64, tick_hz: u32) -> Self; pub fn as_secs(self, tick_hz: u32) -> f64;
+                pub fn as_millis(self, tick_hz: u32) -> u64; }
+pub enum RunPhase { Countdown, Running, Ended }
+pub enum OutReason { TimeLimit, Leash, Retired, Unfinished, Rule(QuestKey) }
+pub enum RacerStatus { Racing, Finished { place: u32, time: RaceTime }, Out { reason: OutReason, at: RaceTime } }
+pub enum ChallengeEvent {
+    Countdown { seconds_left: u32 }, Go,
+    Gate { slot: u16, gate: u32, lap: u32, time: RaceTime },
+    Lap { slot: u16, lap: u32, time: RaceTime },
+    LeashWarning { slot: u16 },
+    Finished { slot: u16, place: u32, time: RaceTime },
+    Out { slot: u16, reason: OutReason },
+    Ended { won: bool, tier: Option<u8> },
+}
+pub struct Standing { pub slot: u16, pub status: RacerStatus, pub lap: u32, pub gates: u32 }
+pub struct ChallengeRun { /* … */ }
+impl ChallengeRun {
+    pub fn new(challenge: Arc<Challenge>, racers: u16, subject: u16, tick_hz: u32)
+        -> Result<Self, NarrativeError>;
+    pub fn tick(&mut self, positions: &[WorldPos]) -> Result<(), NarrativeError>;
+    pub fn fail(&mut self, slot: u16, rule: QuestKey);
+    pub fn retire(&mut self, slot: u16);
+    pub fn end(&mut self);                 // racers still going are Unfinished
+    pub fn phase(&self) -> RunPhase;
+    pub fn elapsed(&self) -> RaceTime;
+    pub fn status(&self, slot: u16) -> Option<RacerStatus>;
+    pub fn time_left(&self, slot: u16) -> Option<RaceTime>;
+    pub fn next_gate(&self, slot: u16) -> Option<u32>;
+    pub fn standings(&self, out: &mut Vec<Standing>);
+    pub fn drain_events(&mut self, out: &mut Vec<ChallengeEvent>);
+    pub fn result(&self) -> Option<ChallengeResult>;   // once Ended
+}
+
+// challenge/result.rs
+pub const CHALLENGE_RESULT_VERSION: u16 = 1;
+pub enum ResultStatus { Finished { place: u32, time: RaceTime }, Out { reason: OutReason, at: RaceTime } }
+pub struct RacerResult { pub slot: u16, pub status: ResultStatus, pub laps: Vec<RaceTime>, pub splits: Vec<RaceTime> }
+pub struct ChallengeResult {
+    pub challenge: ChallengeId, pub course_hash: [u8; 32], pub tick_hz: u32,
+    pub subject: u16, pub won: bool, pub tier: Option<u8>, pub racers: Vec<RacerResult>,
+}
+impl ChallengeResult {
+    pub fn to_bytes(&self) -> Vec<u8>;                 // magic "MCHR", version, body, blake3
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, NarrativeError>;  // never panics
+    pub fn subject_result(&self) -> Option<&RacerResult>;
+    pub fn beats(&self, other: &ChallengeResult) -> bool;
+    pub fn rewards(&self, challenge: &Challenge, out: &mut Vec<QuestEffect>);
+}
+pub const RECORDS_SAVE_KEY: &str = "narrative.challenge_records";
+pub struct ChallengeRecords { /* best result per challenge, BTreeMap */ }
+impl ChallengeRecords { pub fn offer(&mut self, result: ChallengeResult) -> bool; pub fn best(&self, id: ChallengeId) -> Option<&ChallengeResult>;
+                        pub fn iter(&self) -> impl Iterator<Item = &ChallengeResult>; }
+pub struct ChallengeRecordSaves;           // SaveParticipant for ChallengeRecords
+
+// challenge/system.rs
+pub const CHALLENGE_SYSTEM: &str = "narrative.challenge";
+pub struct Racer { pub slot: u16, pub position: WorldPos }   // Component, written by the game
+pub struct ActiveChallenge { pub run: ChallengeRun }         // Resource
+pub fn add_challenge_system(world: &mut World);
+pub fn start_challenge(world: &mut World, run: ChallengeRun);
+
+// stream.rs
+pub struct CinematicStreaming { pub anchor: WorldPos, pub lookahead_s: f64, pub step_s: f64, pub radius_scale: f32 }
+impl CinematicStreaming { pub fn from_settings(values: &Resolved) -> Self;
+    pub fn from_values(get: impl Fn(&str) -> Option<SettingValue>) -> Self; pub fn at(self, anchor: WorldPos) -> Self; }
+impl Sequence { pub fn streaming_source(&self, t: f64, how: &CinematicStreaming) -> StreamingSource; }
+impl Sequencer { pub fn streaming_source(&self, how: &CinematicStreaming) -> Option<StreamingSource>; }
+```
+
+**Steps.**
+1. The asset. `ChallengeSource` is versioned RON (`.mchal`). The cook refuses a newer version,
+   an empty name, no gates or more than `MAX_GATES`, `laps` of 0, more than one lap in
+   `AnyOrder`, a grid longer than `MAX_RACERS`, any non-finite number, a non-positive extent or
+   leash distance, a negative countdown, bonus or grace, a time limit of 0 or less, a time win
+   of 0 or less, a `Place` of 0, tiers that are not strictly faster first, a `Tier` reward
+   naming no tier, and a pitch outside ±89°. Angles turn into unit vectors at cook time with
+   `det::soft::sin64` and `cos64`, so every platform cooks the same bits; the evaluator then
+   uses only `+ - * /` and `sqrt`. Yaw follows gameplay's convention (yaw 0 faces −Z, Y up).
+   `course_hash` is the blake3 of the cooked course and rules in a fixed byte order, so two
+   results compare only when their hashes match.
+2. Gates. A `Plane` gate is a rectangle crossed in its facing direction: the segment from a
+   racer's last position to this tick's goes from behind the plane to on or in front of it, and
+   the crossing point is within the half extents. A `Cylinder` is entered from outside to
+   inside, from any side, at the first point of the segment inside it. Either way the fraction
+   along the segment gives a sub-tick time, so two racers who cross in the same tick are ranked
+   by where they crossed. A racer standing still on a gate crosses nothing.
+3. Order. `Sequential`: only the next gate counts; crossing a later one does nothing (so a
+   start/finish line behind the grid is ignored on the way out). The last gate closes a lap,
+   and the last lap's last gate is the finish. Several gates in one tick are taken in order
+   along the segment. `AnyOrder`: any gate not yet taken counts, the earliest along the
+   segment first, and the last one taken is the finish.
+4. Time. `RaceTime` counts 1/65536 of a fixed tick from "go", an integer, so it orders and
+   serialises exactly and never depends on frame time; results carry `tick_hz` to turn it
+   into seconds. The countdown runs `ceil(countdown_s × tick_hz)` ticks with a `Countdown`
+   event at each whole second left, then `Go`. Positions during the countdown are only
+   remembered (false starts are the game's, through `fail`). The time limit is
+   `time_limit_s` plus the bonus of every gate the racer took; a racer whose clock passes it
+   is `Out(TimeLimit)`.
+5. Leash. With a `Leash`, a racer farther than `distance_m` from its next gate (in
+   `AnyOrder`, the nearest gate not taken) starts its grace (`LeashWarning`); back inside, the
+   grace resets; out for longer than `grace_s`, it is `Out(Leash)`.
+6. Ending. Places go by finish time, then slot. The run ends when no racer is still racing, or
+   when the game calls `end` (racers still going are `Out(Unfinished)`). Then the subject's
+   outcome is worked out: `Finish` wins on finishing, `Place` on finishing at or above it,
+   `Time` on finishing under it; `tier` is the fastest tier its time beats; `Ended` carries
+   both. Every racer is handled in slot order and every event is pushed in a fixed order,
+   so the same positions give the same events and the same result bytes.
+7. Results. `ChallengeResult` holds the challenge id, course hash, tick rate, the subject and
+   its outcome, and per racer its status, lap times and the split at every gate. `to_bytes` is
+   magic `MCHR`, the version, the body in little-endian fixed order and the blake3 of the body;
+   `from_bytes` refuses damage, a newer version, a hash mismatch, trailing bytes and lists over
+   their bounds, and never panics. `ChallengeRecords` keeps the best result per challenge for
+   the subject (a win beats a loss, then a finish beats a non-finish, then the faster time);
+   `ChallengeRecordSaves` writes it into a save as the count and each result's bytes.
+8. The system. `narrative.challenge` reads the `ActiveChallenge` resource and every `Racer`
+   component (sorted by slot; a slot with no racer keeps its last position), ticks the run,
+   sends each `ChallengeEvent` as an ECS event, and on `Ended` sends the subject's reward
+   effects as `QuestEffect` events (`ChallengeResult::rewards`, in authored order), its
+   `on_win` or `on_lose` as `QuestEvent::Event`, so a mission can wait on a race, and offers
+   the result to `ChallengeRecords` when there is one.
+9. Sequences as streaming sources. `Sequence::streaming_source(t, how)` builds a
+   `StreamingSource` with `SourcePriority::Cinematic` and `MotionModel::Scripted` at the
+   camera's position at `t` (relative to `how.anchor`, since sequence positions are local),
+   with `future` sampled every `step_s` up to `lookahead_s` ahead and at every cut and rail
+   start in that window, so a shot's cells are asked for before the cut. `t` before the
+   sequence plays (0) is the prefetch: a game spawns the source before it calls `play`.
+   `Sequencer::streaming_source` is the same at the sequencer's time.
+
+**Tests.** `tests/challenge.rs`: `a_time_trial_finishes_through_every_gate_in_order`,
+`a_later_gate_does_not_count_before_the_next`, `laps_close_on_the_last_gate_and_the_finish_is_the_last_lap`,
+`a_start_line_behind_the_grid_is_not_a_lap`, `any_order_takes_every_gate_and_finishes_on_the_last`,
+`a_plane_gate_counts_only_in_its_facing_direction`, `a_cylinder_counts_from_any_side`,
+`two_gates_in_one_tick_are_taken_in_order`, `same_tick_finishes_are_placed_by_where_they_crossed`,
+`the_countdown_counts_seconds_then_goes`, `the_time_limit_fails_a_slow_racer_and_bonuses_extend_it`,
+`the_leash_warns_then_fails`, `a_game_rule_fails_a_racer`, `end_marks_racers_still_going_unfinished`,
+`win_conditions_and_tiers`, `rewards_follow_the_outcome`,
+`the_cook_refuses_bad_sources` (every refusal in step 1), `the_cook_is_the_same_bits_twice`
+(and `course_hash` changes with a gate), `same_positions_give_the_same_events_and_bytes`
+(400 seeded random courses and paths, run twice), `the_system_sends_events_rewards_and_quest_events`
+(a mission waits on `on_win` through `narrative.mission`). `tests/challenge_result.rs`:
+`a_result_round_trips`, `the_result_golden` (`tests/golden/time_trial.mchr`, written with
+`EUC_BLESS=1`), `damaged_results_never_panic` (every truncation and 10,000 seeded damages),
+`records_keep_the_best`, `records_save_and_load_through_gameplay_saves`.
+`tests/sequence_stream.rs`: `the_source_follows_the_camera_and_looks_ahead_to_the_cut`,
+`a_rail_is_sampled_ahead`, `before_play_the_source_prefetches_the_opening`,
+`the_planner_wants_the_cut_cells_before_the_cut` (a real `StreamingPlanner` on a generated grid).
+
+**Settings.** `narrative.cinematic_lookahead_s` (how far ahead a sequence's source looks; live)
+and `narrative.cinematic_sample_step_s` (how often it samples between cuts; live), read by
+`CinematicStreaming::from_settings`. Race tuning is per asset, not a setting.
+
+**Done when.** `cargo test -p euc_narrative`; `cargo run -p xtask -- check-settings`,
+`check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** Nothing on the tick reads a clock, an unseeded RNG or a hash map; angles go through
+`det` at cook time only. The result bytes are versioned and never panic on damage. No game's
+names or content in the tests (generated courses only). No dependency on networking, online,
+physics or the kernel beyond what the crate has; the only new edge is `euc_world` (downward).
+
+**Built (review).** `euc_narrative::challenge` and `euc_narrative::stream`, as the API above,
+with all the tests listed (22 in `tests/challenge.rs`, 6 in `tests/challenge_result.rs`, 6 in
+`tests/sequence_stream.rs`; the 400-seed determinism run compares events and result bytes, and
+its seeded racers finish courses so finishes are covered).
+- Provisional on: nothing; NARR-02 and WPART-04 are `done`.
+- Choices. Time is `RaceTime`, an integer count of 1/65536 of a tick since "go", so results
+  order and serialise exactly and carry `tick_hz` to become seconds (`beats` compares across
+  tick rates by cross-multiplying). Crossings are found on the segment between last tick's
+  position and this one, so a fast racer cannot skip a gate and same-tick finishes are placed
+  by where they crossed; places then go by time and slot. Angles become vectors at cook time
+  through `det::soft::sin64`/`cos64`, which give the same bits whatever `det::set_strict`
+  says (a test pins one); the evaluator uses only `+ - * /` and `sqrt`. Rewards reuse the
+  closed `QuestEffect` enum and the outcome is raised as a `QuestEvent::Event`, so the mission
+  system, saves and agent surface need nothing new and a mission can wait on a race. A run is
+  judged for one subject; opponents (bots, ghosts) are slots in the same run. The asset holds
+  positions as `f64` world positions, so courses work anywhere in an 11 km world; a sequence's
+  positions stay local and its streaming source places them at an anchor. The sequence source
+  puts cuts and rail starts first because the planner keeps only `MAX_LOOKAHEAD_SAMPLES`
+  entries. `ChallengeRecords` keeps one best result per challenge and replaces it when the
+  course hash changes, so a patched course never compares old times against new ones.
+- Not built (split into NARR-16): the `narrative_*` challenge tools, ghosts, branching routes,
+  score and collectible challenges, and saving a run part way.
+- Still open: replicated races (each client's racers as server-owned state, spectating) and
+  online leaderboards (submitting `ChallengeResult` bytes with the course hash, server-side
+  validation of a run by replaying its inputs) are P4m follow-ups, not filed here.
+- Still open: GAME-15 lists "race rules" in the gameplay framework. With this WP those become
+  the game-mode side only: placing pawns or vehicles on `grid_pose`, holding them through the
+  countdown, writing `Racer` positions and calling `fail` on a false start or a wreck.
+- Still open: `start_source` streams the grid at `SourcePriority::Player`; a game that teleports
+  its player to a race spawns it before the teleport.
+- Person check: the new downward edge `euc_narrative` → `euc_world` (L4 → L3; no `layers.ron`
+  change, and the module spec already lists world-partition among narrative's dependencies).
+- Person check: the result golden `tests/golden/time_trial.mchr` (new bytes, blessed once).
 
 ### NARR-09 Branching dialogue, overrides and VO
 
@@ -316,6 +584,23 @@ Filed by the NARR-01 done ruling (`reviews/done-sweep/batch2-ruling-a.md` A9).
 **Built (review).** The token-fill test uses neutral text: `"{PLAYER} waits by {NOBODY}'s {"` filled with `"Player 1"`, with the same filled and unfilled assertions.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B2 (sample, passed; built in 96af1d93), with the Done when line added; record `reviews/done-sweep/NARR-15.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
+
+### NARR-16 Challenge tools, ghosts and routes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | NARR-08 | todo |
+
+**Scope.** What NARR-08 left out of the race and challenge assets:
+- The `narrative_*` tools for challenges: validate every `.mchal` under `content/`, and run one
+  headless with scripted racers and read its result.
+- Ghosts: record a racer's positions on the tick beside a `ChallengeResult` and play them back
+  as a slot of a later run.
+- Branching routes (a gate with more than one next gate) and score or collectible challenges
+  (points per gate or pickup rather than a time).
+- Saving a run part way, for long open-world events.
+
+**Spec.** Evolution path S (P4); NARR-08's Built paragraph.
 
 ## Module rules for implementers
 
