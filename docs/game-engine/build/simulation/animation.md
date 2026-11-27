@@ -135,6 +135,17 @@ random-bytes robustness; `graph_hot_reload_keeps_state`.
 
 **Review.** Cook deterministic.
 
+**Fixed after the done sweep (`reviews/done-sweep/batch11-ruling-b.md` B2).** `from_compressed`
+decoded every frame of every morph weight channel to `f32` keys, and a constant channel costs no
+payload bytes a frame, so a 1 MiB `.mclip` could ask for about 19 GiB. A clip's morph tracks now
+decode only when their key times and values (`frame_count × (weights + 1)` floats, summed over
+the tracks) fit `MAX_MORPH_FLOATS` (2^22, 16 MiB); past it the clip is refused before anything
+is allocated, and the value buffer is sized exactly. Test: `morph_weights_decode_within_the_budget`
+(a 1.3 KB payload of 60 s at 1000 Hz with 100 constant weights is refused with no allocation over
+64 KiB; the old code allocated 24 MB; a clip just under the budget still decodes). The same
+expansion in the pipeline's own `CompressedClip::decode` and `to_ir` is for the filing the ruling
+names (APIPE-29 "Bounded clip decode"), not this fix.
+
 ### ANIM-07 LOD update rates
 
 | Milestone | Size | Depends on | Status |

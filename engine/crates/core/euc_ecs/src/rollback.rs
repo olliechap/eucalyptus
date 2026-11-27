@@ -628,8 +628,13 @@ impl World {
             if scratch.pos_of.len() < self.generations.len() {
                 scratch.pos_of.resize(self.generations.len(), NONE);
             }
+            // Only live entities: a captured entity that is gone may have an index past the end,
+            // after a whole-world restore that shrank the world or a `rebind` to a reserved id.
+            // Live implies `index < generations.len() <= pos_of.len()`.
             for (pos, entity) in snap.entities.iter().enumerate() {
-                scratch.pos_of[entity.index as usize] = pos as u32;
+                if scratch.live[pos] {
+                    scratch.pos_of[entity.index as usize] = pos as u32;
+                }
             }
         }
         for column in &snap.columns {
@@ -642,8 +647,10 @@ impl World {
             );
         }
         if !scoped {
-            for entity in &snap.entities {
-                scratch.pos_of[entity.index as usize] = NONE;
+            for (pos, entity) in snap.entities.iter().enumerate() {
+                if scratch.live[pos] {
+                    scratch.pos_of[entity.index as usize] = NONE;
+                }
             }
         }
         self.rollback_scratch = scratch;

@@ -167,34 +167,13 @@ fn check_path(path: &str) -> Result<(), String> {
     }
 }
 
-/// Where the generated file at `path` is written: under `root`, with the nearest folder on its
-/// way that exists resolving inside `root` (so no link to a folder outside is written through,
-/// and the folders still to make are made inside), and not itself a link (IO-15). A folder
-/// swapped for a link between this check and the write is not caught.
+/// Where the generated file at `path` is written: under `root`, checked by
+/// [`euc_asset_db::content_write_target`] (no link to a folder outside is written through, and
+/// the target is not itself a link; IO-15, ADB-10).
 fn write_target(root: &Path, path: &str) -> Result<PathBuf, String> {
     check_path(path)?;
     let full = root.join(path);
-    let real_root = root
-        .canonicalize()
-        .map_err(|e| format!("content folder {}: {e}", root.display()))?;
-    let outside = || format!("`{path}` leads out of the content folder");
-    let folder = full
-        .parent()
-        .and_then(|parent| {
-            parent
-                .ancestors()
-                .find(|dir| std::fs::symlink_metadata(dir).is_ok())
-        })
-        .ok_or_else(outside)?;
-    let real = folder.canonicalize().map_err(|_| outside())?;
-    if !real.starts_with(&real_root) {
-        return Err(outside());
-    }
-    if std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(format!(
-            "`{path}` is a link; a generated file replaces no link"
-        ));
-    }
+    euc_asset_db::content_write_target(root, &full).map_err(|e| e.to_string())?;
     Ok(full)
 }
 

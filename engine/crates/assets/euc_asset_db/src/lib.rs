@@ -40,7 +40,8 @@ pub use db::{
 pub use graph::{CycleError, DependencyGraph, EdgeKind, EdgeMask};
 pub use id::{AssetId, ContentHash, ContentHasher, UserId};
 pub use meta::{
-    meta_path_for, write_atomic, DeclaredRef, MetaFile, MAX_META_BYTES, META_EXTENSION, META_FORMAT,
+    content_write_target, meta_path_for, write_atomic, DeclaredRef, MetaFile, MAX_META_BYTES,
+    META_EXTENSION, META_FORMAT,
 };
 pub use provenance::{
     is_spdx_expression, now_unix_ms, Origin, OriginKind, Provenance, ProvenanceEntry,
@@ -82,6 +83,10 @@ pub enum AssetDbError {
     Io(String),
     #[error("runtime registry: {0}")]
     Registry(String),
+    /// A write the content folder refuses: it would land outside the folder, through a link
+    /// to a folder outside, or over a link (ADB-10).
+    #[error("{path}: {reason}")]
+    WriteRefused { path: String, reason: String },
 }
 
 #[cfg(test)]

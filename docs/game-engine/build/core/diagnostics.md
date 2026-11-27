@@ -141,6 +141,13 @@ RHI test, `timed_passes_become_gpu_spans_on_the_profiler_timeline` (`euc_rhi/tes
 in its poll loop. The sleep is gone: it waits for the GPU to go idle, for at most eight rounds,
 and a failure names the bound.
 
+Fix (`reviews/done-sweep/batch11-ruling-a.md` A6.1): `gpu_span_lands_on_same_frame_as_cpu_zone`
+slept three times and asserted a duration of at least 1 ms, which only the sleeps made. The sleeps
+are gone, and it asserts the span's exact `ts` and `dur` from the fake span's nanoseconds; the
+containment asserts hold on the monotonic profiler clock. The module spec gives DIAG-05's work its
+own "(DIAG-05, review)" fragment and lists the sketch's `GpuSpan::record` and the per-pass
+`euc.gpu.<pass>` histogram under Still to do.
+
 **Review.** Diagnostics does not depend on `euc_rhi`; the RHI calls in.
 
 ### DIAG-06 Overlay pages

@@ -1977,7 +1977,7 @@ builder can turn it on, and no saved value, remote config or player can.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | TRAN-01 | todo |
+| P3b | XS | TRAN-01 | review |
 
 **Goal.** Filed by the TRAN-02 done ruling (Decision Maker, 2026-11-22). On Ollie's Windows run (`ci-logs/tran02-windows-surface-r1.log`
 and `-r2.log`) `net_codec_alloc` passed on its own and failed with 1 allocation when built with
@@ -1998,6 +1998,21 @@ gate. No person check.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (the TRAN-12 paragraph on the
 counting tests).
+
+**Built.** `CountingAllocator::measure(f)` in `euc_memory` returns `f`'s result with the
+allocations the calling thread made while it ran: a const thread-local flag, set for the window
+and restored on unwind, and a const thread-local count, so reading either never allocates. The
+process-wide `report` is unchanged. `net_codec_alloc`, both windows of `hot_path_alloc` and
+`euc_kernel`'s `server_alloc` count through it, and `euc_kernel/tests/common/alone.rs` keeps only
+`run`. Deviations: `batched_io_alloc` keeps the process-wide count and its Linux thread check,
+since it counts the server's IO thread on purpose, and a measuring-thread count would drop that
+thread's hot path; `euc_anticheat/tests/bench.rs` :649 is not a counting copy (it sums the IO
+threads' CPU time from `/proc`), so it is unchanged. `euc_anticheat/tests/alloc.rs` counts
+process-wide with no thread check and is left for its owner (security). Tests:
+`measure_counts_only_the_calling_thread` (a scoped thread's allocation inside the window is not
+counted, nesting, a panic restores the flag); with a thread allocating 200,000 times during
+`net_codec_alloc`'s window the test still passed, and an allocation in the codec loop fails it.
+`cargo test -p euc_platform -p euc_transport` passes on Linux.
 
 ### TRAN-31 `Connected` names the response it answers
 

@@ -1,0 +1,20 @@
+// Hand overrides on the reference bake (PROC-11): one tree deleted and one boulder moved 2 m.
+// The gate requires both to apply; refresh them with the goldens when the graph changes.
+(
+    version: 1,
+    bake: "pg_valley_1km",
+    patches: [
+        (
+            pin: (23, "placements"),
+            element: "14d04e22916d1960",
+            at: (-470.9004058240427, -32.585696411132815, -252.1196462987305),
+            op: Delete,
+        ),
+        (
+            pin: (24, "placements"),
+            element: "b66fe12921d9b3d0",
+            at: (-471.1476464593534, -26.14395217895508, 21.929696506824744),
+            op: Move(pos: (-469.1476464593534, -26.14395217895508, 21.929696506824744)),
+        ),
+    ],
+)
