@@ -634,7 +634,7 @@ pub fn gpu_bc6h_encode(
     texels: &[[f32; 3]],
 ) -> Result<Vec<[u8; 16]>, RenderError> {
     let bad = RenderError::BadTexture;
-    if width % 4 != 0 || height % 4 != 0 || width == 0 || height == 0 {
+    if !width.is_multiple_of(4) || !height.is_multiple_of(4) || width == 0 || height == 0 {
         return Err(bad(format!("{width}x{height} is not whole blocks")));
     }
     if texels.len() != (width * height) as usize {
@@ -708,10 +708,7 @@ pub fn gpu_bc6h_encode(
     device.destroy_buffer(params);
     device.destroy_texture_view(view);
     device.destroy_texture(texture);
-    Ok(out
-        .chunks_exact(16)
-        .map(|c| c.try_into().expect("16 bytes"))
-        .collect())
+    Ok(out.as_chunks::<16>().0.to_vec())
 }
 
 /// Reads slot `slot` of a BC6H pool back as blocks, every mip, faces in order (LGT-32).
