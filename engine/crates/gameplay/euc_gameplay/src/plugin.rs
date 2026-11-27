@@ -73,6 +73,8 @@ impl GameplayPlugin {
         world.register_reflected::<Pawn>("euc_gameplay::Pawn");
         world.register_reflected::<PawnInput>("euc_gameplay::PawnInput");
         world.register_reflected::<RootMotion>("euc_gameplay::RootMotion");
+        world.register_reflected::<crate::TraversalMontages>("euc_gameplay::TraversalMontages");
+        world.register_reflected::<crate::WarpedMove>("euc_gameplay::WarpedMove");
         world.register_reflected::<Checkpoint>("euc_gameplay::Checkpoint");
         world.register_reflected::<RespawnPoint>("euc_gameplay::RespawnPoint");
         world.register_reflected::<CameraRig>("euc_gameplay::CameraRig");
@@ -98,6 +100,19 @@ impl GameplayPlugin {
         world.add_system_before(MOVEMENT, hook(anim::ROOT_MOTION), anim::root_motion);
         world.add_system_before(MOVEMENT, desc(CONTROLLERS), controllers);
         world.add_system_before(POSE_COLLIDERS, desc(MOVEMENT), movement);
+        // Warped moves (ANIM-24): follow root motion before the step, start after it.
+        world.add_system_between(
+            anim::ROOT_MOTION,
+            MOVEMENT,
+            hook(crate::WARPED_MOVES),
+            crate::warped::warped_moves,
+        );
+        world.add_system_between(
+            MOVEMENT,
+            POSE_COLLIDERS,
+            hook(crate::WARPED_STARTS),
+            crate::warped::warped_starts,
+        );
         world.add_system_before(RESPAWN, desc(CHECKPOINTS), checkpoints);
         world.add_system_before(CAMERA, desc(RESPAWN), respawn);
         world.add_system_between(RESPAWN, CAMERA, desc(LOUDNESS), crate::loudness::loudness);
