@@ -353,17 +353,7 @@ impl WorldTransform {
         let (a, b) = (previous.pose.position.0, self.position.0);
         let f = f64::from(alpha);
         let (qa, qb) = (previous.pose.rotation, self.rotation);
-        let rotation = if qa == qb {
-            qb
-        } else {
-            let q = crate::rewind::slerp([qa.x, qa.y, qa.z, qa.w], [qb.x, qb.y, qb.z, qb.w], alpha);
-            Quat {
-                x: q[0],
-                y: q[1],
-                z: q[2],
-                w: q[3],
-            }
-        };
+        let rotation = if qa == qb { qb } else { qa.slerp(qb, alpha) };
         WorldTransform {
             position: WorldPos(DVec3::new(
                 a.x + (b.x - a.x) * f,
