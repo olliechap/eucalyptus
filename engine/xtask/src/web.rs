@@ -113,6 +113,7 @@ pub struct Built {
 pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let game = Game::read(&cargo, &args.manifest_path, args.bin.as_deref())?;
+    check_tls(&cargo, &args.manifest_path, &game.name)?;
     let version = [game.workspace.join("Cargo.lock"), engine.join("Cargo.lock")]
         .iter()
         .find_map(|lock| fs::read_to_string(lock).ok().and_then(|t| wasm_bindgen_version(&t)))
@@ -246,6 +247,39 @@ impl Game {
             target_dir: path("target_directory"),
         })
     }
+}
+
+/// Refuses a game whose browser build links TLS (BUILD-31): its workspace resolved for
+/// [`TARGET`] (`server::web_resolve`), from the game package with its default features.
+fn check_tls(cargo: &str, manifest: &Path, game: &str) -> Result<(), String> {
+    let output = Command::new(cargo)
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--filter-platform",
+            TARGET,
+        ])
+        .arg("--manifest-path")
+        .arg(manifest)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("could not start cargo metadata: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo metadata --filter-platform {TARGET} on {} failed: {}",
+            manifest.display(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let meta: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|err| format!("cargo metadata gave no JSON: {err}"))?;
+    let dir = manifest
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let meta = crate::server::web_resolve(meta, dir)?;
+    crate::server::check_web_game(&meta, game).map_err(|err| format!("web: {err}"))
 }
 
 /// The binary to build: the one asked for, else the only one, else the one named like the
