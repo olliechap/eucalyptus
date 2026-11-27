@@ -1,6 +1,8 @@
-//! PHYS-43: a warm batch on kernel jobs (`sweep_projectiles_on`, `batch_raycast`)
-//! allocates nothing for its data: only the jobs themselves (a job's box and its completion,
-//! two each) and the scope's state, one. Its own test binary
+//! PHYS-43, KERN-31: a warm batch on kernel jobs (`sweep_projectiles_on`, `batch_raycast`)
+//! allocates nothing at all: not for its data, and, since KERN-31, not for its jobs, which
+//! the kernel queues without a box or a completion, nor for the scope, whose state the pool
+//! keeps. The pool is reserved for one batch's jobs first (`JobSystem::reserve`), so this
+//! holds however the threads are scheduled. Its own test binary
 //! without libtest's harness, so nothing else allocates on another thread while the counting
 //! allocator counts.
 
@@ -57,12 +59,12 @@ fn main() {
         .iter()
         .map(|p| Ray::new(p.from, p.velocity.normalize_or_zero(), 100.0))
         .collect();
-    // The jobs one batch spawns: one per bucket of the world's batch size. Each costs the pool
-    // two allocations, and the scope one; the batch's data costs none.
+    // The jobs one batch spawns: one per bucket of the world's batch size.
     let chunks = COUNT.div_ceil(PhysicsWorldDesc::default().batch_ray_bucket as usize) as u64;
-    let bound = 2 * chunks + 1;
     for workers in [0, 3] {
         let jobs = JobSystem::new(workers);
+        // Room for one batch's jobs and its one scope, and every worker started (KERN-31).
+        jobs.reserve(chunks as usize, 1);
         let filter = QueryFilter::default();
         let mut out = Vec::with_capacity(COUNT);
         let mut hits = vec![None; COUNT];
@@ -81,13 +83,13 @@ fn main() {
              {casts}, for {chunks} jobs each"
         );
         assert!(out.iter().any(Option::is_some) && hits.iter().any(Option::is_some));
-        assert!(
-            sweeps <= bound,
-            "{workers} workers: {sweeps} allocations for {chunks} jobs (at most {bound})"
+        assert_eq!(
+            sweeps, 0,
+            "{workers} workers: {sweeps} allocations for {chunks} jobs"
         );
-        assert!(
-            casts <= bound,
-            "{workers} workers: {casts} allocations for {chunks} jobs (at most {bound})"
+        assert_eq!(
+            casts, 0,
+            "{workers} workers: {casts} allocations for {chunks} jobs"
         );
     }
 }
