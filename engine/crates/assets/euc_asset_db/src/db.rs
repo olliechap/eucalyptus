@@ -8,7 +8,10 @@ use euc_reflect::settings::{SettingValue, Values};
 use crate::cache::{Entry, IndexCache, OpenStats, SourceEntry, SourceHashCache, Stamp};
 use crate::graph::{DependencyGraph, EdgeKind, EdgeMask};
 use crate::id::{AssetId, ContentHash, UserId};
-use crate::meta::{meta_path_for, DeclaredRef, MetaFile, META_EXTENSION, META_FORMAT};
+use crate::meta::{
+    check_content_path, content_write_target, meta_path_for, write_meta_under, DeclaredRef,
+    MetaFile, META_EXTENSION, META_FORMAT,
+};
 use crate::provenance::{now_unix_ms, Origin, ProvenanceEntry};
 use crate::record::{types, AssetRecord, CookedEntry, ImporterMeta, MetadataMap};
 use crate::search::{AssetQuery, QueryPage, Scored, TextIndex};
@@ -277,7 +280,7 @@ impl AssetDb {
                 duplicates.push((meta.id, first, rel.clone()));
                 meta.id = AssetId::new_v7();
                 if write {
-                    meta.write(&meta_path)?;
+                    write_meta_under(&meta, content_root, &meta_path)?;
                     stamp = Stamp::of(&meta_path);
                 }
             }
@@ -1083,6 +1086,13 @@ impl WriteTxn<'_> {
         let mut moves: Vec<(AssetId, String, String)> = Vec::new();
         let mut created: BTreeSet<AssetId> = BTreeSet::new();
         let mut taken: BTreeSet<String> = BTreeSet::new();
+        // Every path the commit would create or move to is a plain content path, checked before
+        // anything is staged or touched (#751 review B1).
+        for op in &ops {
+            if let Op::Create(_, NewAsset { path, .. }) | Op::Move(_, path) = op {
+                check_content_path(path)?;
+            }
+        }
         for op in ops {
             let id = match &op {
                 Op::Create(id, _)
@@ -1206,6 +1216,24 @@ impl WriteTxn<'_> {
         // Files first: moves, then sidecars, then deletions.
         let mut metas_written = 0;
         if let Some(root) = db.root.clone() {
+            // Every path this commit moves, writes or removes stays inside the content folder:
+            // checked for all of them before any is touched, so a refusal changes nothing on
+            // disk (ADB-10).
+            for (_, from, to) in &moves {
+                let (from_abs, to_abs) = (root.join(from), root.join(to));
+                content_write_target(&root, &from_abs)?;
+                content_write_target(&root, &meta_path_for(&from_abs))?;
+                content_write_target(&root, &to_abs)?;
+            }
+            for (id, record) in &staged {
+                let path = match record {
+                    Some(record) => record.source_path.clone(),
+                    None => db.records.get(id).and_then(|r| r.source_path.clone()),
+                };
+                if let Some(path) = path {
+                    content_write_target(&root, &meta_path_for(&root.join(path)))?;
+                }
+            }
             for (_, from, to) in &moves {
                 let (from_abs, to_abs) = (root.join(from), root.join(to));
                 if let Some(parent) = to_abs.parent() {
@@ -1226,7 +1254,7 @@ impl WriteTxn<'_> {
                             meta.references = refs.clone();
                         }
                         let path = record.source_path.clone().unwrap_or_default();
-                        meta.write(&meta_path_for(&root.join(path)))?;
+                        write_meta_under(&meta, &root, &meta_path_for(&root.join(path)))?;
                         metas_written += 1;
                     }
                     None => {

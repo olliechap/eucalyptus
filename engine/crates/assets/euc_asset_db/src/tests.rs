@@ -1141,3 +1141,204 @@ fn agent_write_records_agent_provenance() {
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[1].produced, second);
 }
+
+/// ADB-10: `content_write_target`'s plain cases, on every platform.
+#[test]
+fn content_write_target_keeps_writes_in_the_content_folder() {
+    let dir = Scratch::new("write_target");
+    let root = dir.0.join("content");
+    std::fs::create_dir_all(root.join("props")).unwrap();
+    // Inside, in a folder that exists and in folders still to make.
+    content_write_target(&root, &root.join("props/a.glb.meta")).unwrap();
+    content_write_target(&root, &root.join("new/deeper/a.glb.meta")).unwrap();
+    // Out through `..`, and a path not under the root at all.
+    for full in [root.join("../escaped.meta"), dir.0.join("elsewhere.meta")] {
+        match content_write_target(&root, &full) {
+            Err(AssetDbError::WriteRefused { reason, .. }) => {
+                assert!(reason.contains("leads out"), "{reason}")
+            }
+            other => panic!("{} was not refused: {other:?}", full.display()),
+        }
+    }
+    // `..` below a folder that does not exist yet (#751 review B1), and below one that does.
+    // (A `.` part never reaches the check: `Path` drops it, and it leads nowhere.)
+    for rel in ["nope/../../x.meta", "nope/../x.meta", "props/../../x.meta"] {
+        assert!(
+            matches!(
+                content_write_target(&root, &root.join(rel)),
+                Err(AssetDbError::WriteRefused { .. })
+            ),
+            "{rel} was not refused"
+        );
+    }
+    // A root that does not exist refuses rather than guessing.
+    assert!(matches!(
+        content_write_target(&dir.0.join("missing"), &dir.0.join("missing/a.meta")),
+        Err(AssetDbError::WriteRefused { .. })
+    ));
+}
+
+/// ADB-10: a source under a folder that links out of the content gets no `.meta` written
+/// outside, and a folder that links to another folder inside still saves.
+#[cfg(unix)]
+#[test]
+fn a_meta_is_never_written_through_a_folder_linked_out_of_the_content() {
+    let dir = Scratch::new("meta_link");
+    let root = dir.0.join("content");
+    let outside = dir.0.join("outside");
+    std::fs::create_dir_all(root.join("real")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("crate.png"), b"png").unwrap();
+    std::fs::write(root.join("real/ok.png"), b"png").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("out")).unwrap();
+    std::os::unix::fs::symlink(root.join("real"), root.join("in")).unwrap();
+
+    let mut db = AssetDb::open(&root, DbSettings::default()).unwrap();
+    let mut txn = db.write();
+    txn.create(NewAsset {
+        path: "out/crate.png".into(),
+        type_id: types::TEXTURE.into(),
+        importer: importer("png"),
+        ..Default::default()
+    });
+    match txn.commit() {
+        Err(AssetDbError::WriteRefused { reason, .. }) => {
+            assert!(reason.contains("leads out"), "{reason}")
+        }
+        other => panic!("the linked-out sidecar was not refused: {other:?}"),
+    }
+    let written: Vec<_> = std::fs::read_dir(&outside)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(written, ["crate.png"], "nothing new outside the content");
+
+    let mut db = AssetDb::open(&root, DbSettings::default()).unwrap();
+    let mut txn = db.write();
+    let ok = txn.create(NewAsset {
+        path: "in/ok.png".into(),
+        type_id: types::TEXTURE.into(),
+        importer: importer("png"),
+        ..Default::default()
+    });
+    txn.commit().unwrap();
+    assert!(root.join("real/ok.png.meta").is_file());
+
+    // A move out through the link is refused before anything on disk changes.
+    let mut db = AssetDb::open(&root, DbSettings::default()).unwrap();
+    let mut txn = db.write();
+    txn.move_to(ok, "out/moved.png");
+    assert!(matches!(
+        txn.commit(),
+        Err(AssetDbError::WriteRefused { .. })
+    ));
+    assert!(root.join("real/ok.png").is_file());
+    assert!(root.join("real/ok.png.meta").is_file());
+    assert!(!outside.join("moved.png").exists());
+}
+
+/// ADB-10: a link where the sidecar goes, live or dangling, is not replaced.
+#[cfg(unix)]
+#[test]
+fn a_meta_never_replaces_a_link() {
+    let dir = Scratch::new("meta_over_link");
+    let root = dir.0.join("content");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.png"), b"png").unwrap();
+    std::fs::write(dir.0.join("victim"), b"keep").unwrap();
+    for target in [dir.0.join("victim"), dir.0.join("nowhere")] {
+        let _ = std::fs::remove_file(root.join("a.png.meta"));
+        std::os::unix::fs::symlink(&target, root.join("a.png.meta")).unwrap();
+        assert!(matches!(
+            content_write_target(&root, &root.join("a.png.meta")),
+            Err(AssetDbError::WriteRefused { .. })
+        ));
+    }
+    assert_eq!(std::fs::read(dir.0.join("victim")).unwrap(), b"keep");
+}
+
+/// #751 review B1, S2: a created or moved path with `..` below a folder that does not exist is
+/// refused before anything is staged, and a commit whose second op is refused moves and writes
+/// nothing for its first. On every platform: no links needed.
+#[test]
+fn dot_dot_paths_are_refused_before_a_commit_touches_anything() {
+    let dir = Scratch::new("dot_dot");
+    let root = dir.0.join("content");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.png"), b"png").unwrap();
+    let mut db = AssetDb::open(&root, DbSettings::default()).unwrap();
+    let mut txn = db.write();
+    let a = txn.create(NewAsset {
+        path: "a.png".into(),
+        type_id: types::TEXTURE.into(),
+        importer: importer("png"),
+        ..Default::default()
+    });
+    txn.commit().unwrap();
+    let outside = || {
+        let mut names: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let content = || {
+        let mut names: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let (outside_before, content_before) = (outside(), content());
+
+    let mut txn = db.write();
+    txn.create(NewAsset {
+        path: "zz/../../created.png".into(),
+        type_id: types::TEXTURE.into(),
+        importer: importer("png"),
+        ..Default::default()
+    });
+    assert!(matches!(
+        txn.commit(),
+        Err(AssetDbError::WriteRefused { .. })
+    ));
+
+    let mut txn = db.write();
+    txn.move_to(a, "nope/../../moved.png");
+    assert!(matches!(
+        txn.commit(),
+        Err(AssetDbError::WriteRefused { .. })
+    ));
+
+    // Two ops: a good move first, a refused create second. Neither happens.
+    let mut txn = db.write();
+    txn.move_to(a, "b/a.png");
+    txn.create(NewAsset {
+        path: "../escaped.png".into(),
+        type_id: types::TEXTURE.into(),
+        importer: importer("png"),
+        ..Default::default()
+    });
+    assert!(matches!(
+        txn.commit(),
+        Err(AssetDbError::WriteRefused { .. })
+    ));
+
+    assert_eq!(
+        outside(),
+        outside_before,
+        "nothing new beside the content folder"
+    );
+    assert_eq!(
+        content(),
+        content_before,
+        "nothing moved or made in the content folder"
+    );
+    assert!(root.join("a.png.meta").is_file());
+    assert_eq!(
+        db.get(a).and_then(|r| r.source_path.clone()).as_deref(),
+        Some("a.png")
+    );
+}
