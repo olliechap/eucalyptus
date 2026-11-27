@@ -186,7 +186,13 @@ fn a_time_trial_finishes_through_every_gate_in_order() {
     assert_eq!(fin[0].2, RaceTime(30 * 65536 + 32768));
     assert!((secs(fin[0].2) - 3.05).abs() < 1e-9);
     assert_eq!(fin[0].2.as_millis(HZ), 3050);
-    assert_eq!(*events.last().unwrap(), ChallengeEvent::Ended { won: true, tier: None });
+    assert_eq!(
+        *events.last().unwrap(),
+        ChallengeEvent::Ended {
+            won: true,
+            tier: None
+        }
+    );
     let result = r.result().unwrap();
     assert!(result.won);
     assert_eq!(result.racers[0].splits.len(), 3);
@@ -266,7 +272,10 @@ fn a_plane_gate_counts_only_in_its_facing_direction() {
     let cooked = sprint(1).cook().unwrap();
     let gate = cooked.gates()[0];
     // Faces −Z: crossing from z = −90 to −110 counts, the other way does not.
-    assert_eq!(gate.crossing([0.0, 0.0, -90.0], [0.0, 0.0, -110.0]), Some(0.5));
+    assert_eq!(
+        gate.crossing([0.0, 0.0, -90.0], [0.0, 0.0, -110.0]),
+        Some(0.5)
+    );
     assert_eq!(gate.crossing([0.0, 0.0, -110.0], [0.0, 0.0, -90.0]), None);
     // Outside its extents, or standing on it, nothing.
     assert_eq!(gate.crossing([11.0, 0.0, -90.0], [11.0, 0.0, -110.0]), None);
@@ -284,7 +293,9 @@ fn a_plane_gate_counts_only_in_its_facing_direction() {
     assert!(gate
         .crossing([0.0, -5.0, -95.0], [0.0, 5.0, -105.0])
         .is_some());
-    assert!(gate.crossing([0.0, 5.0, -105.0], [0.0, -5.0, -95.0]).is_none());
+    assert!(gate
+        .crossing([0.0, 5.0, -105.0], [0.0, -5.0, -95.0])
+        .is_none());
 }
 
 #[test]
@@ -521,7 +532,10 @@ fn end_marks_racers_still_going_unfinished() {
     drive(&mut r, 15, |slot, t| {
         wp(0.0, -[10.0, 2.0][usize::from(slot)] * t as f64 + 5.0)
     });
-    assert!(matches!(r.status(0), Some(RacerStatus::Finished { place: 1, .. })));
+    assert!(matches!(
+        r.status(0),
+        Some(RacerStatus::Finished { place: 1, .. })
+    ));
     r.end();
     assert_eq!(r.phase(), RunPhase::Ended);
     assert!(matches!(
@@ -625,7 +639,13 @@ fn rewards_follow_the_outcome() {
     assert_eq!(rewards(1.0), vec![give("won"), give("finished"), give("b")]);
     assert_eq!(
         rewards(30.0),
-        vec![give("won"), give("finished"), give("a"), give("b"), give("first")]
+        vec![
+            give("won"),
+            give("finished"),
+            give("a"),
+            give("b"),
+            give("first")
+        ]
     );
     assert_eq!(rewards(0.6), vec![give("lost"), give("finished")]);
 }
@@ -697,7 +717,9 @@ fn the_cook_refuses_bad_sources() {
             })
         }),
         ("zero place", |s| s.win = WinCondition::Place { at_most: 0 }),
-        ("zero time win", |s| s.win = WinCondition::Time { under_s: 0.0 }),
+        ("zero time win", |s| {
+            s.win = WinCondition::Time { under_s: 0.0 }
+        }),
         ("tiers slower first", |s| {
             s.tiers = vec![
                 Tier {
@@ -765,9 +787,15 @@ fn the_source_round_trips_through_ron() {
     let back = ChallengeSource::from_ron(&src.to_ron().unwrap()).unwrap();
     assert_eq!(back, src);
     let cooked = src.cook().unwrap();
-    assert_eq!(cooked.grid_pose(1).unwrap().0, WorldPos(DVec3::new(3.0, 0.0, 4.0)));
+    assert_eq!(
+        cooked.grid_pose(1).unwrap().0,
+        WorldPos(DVec3::new(3.0, 0.0, 4.0))
+    );
     assert!(cooked.grid_pose(2).is_none());
-    assert_eq!(cooked.start_source().position, WorldPos(DVec3::new(0.0, 0.0, 4.0)));
+    assert_eq!(
+        cooked.start_source().position,
+        WorldPos(DVec3::new(0.0, 0.0, 4.0))
+    );
 }
 
 #[test]
@@ -783,7 +811,10 @@ fn the_cook_is_the_same_bits_twice() {
         euc_narrative::challenge::GateKind::Plane { forward, .. } => forward,
         _ => unreachable!(),
     };
-    assert_eq!(forward.map(f64::to_bits), [4607182418800017408, 0, 13587824233749151744]);
+    assert_eq!(
+        forward.map(f64::to_bits),
+        [4607182418800017408, 0, 13587824233749151744]
+    );
     let mut moved = src.clone();
     moved.gates[2].position[0] += 0.001;
     assert_ne!(moved.cook().unwrap().course_hash(), a.course_hash());
@@ -836,9 +867,7 @@ fn random_run(seed: u64) -> (String, Vec<u8>) {
     for tick in 0..600u64 {
         for (slot, p) in pos.iter_mut().enumerate() {
             let target = match r.next_gate(slot as u16) {
-                Some(g) if rng.range_u32(0..4) != 0 => {
-                    (gates[g as usize][0], gates[g as usize][2])
-                }
+                Some(g) if rng.range_u32(0..4) != 0 => (gates[g as usize][0], gates[g as usize][2]),
                 _ => (rng.f64() * 600.0 - 300.0, rng.f64() * 600.0 - 300.0),
             };
             let (dx, dz) = (target.0 - p.0, target.1 - p.1);
@@ -954,9 +983,14 @@ fn the_system_sends_events_rewards_and_quest_events() {
         }
     }
     assert!(seen.contains(&ChallengeEvent::Go));
-    assert!(seen
-        .iter()
-        .any(|e| matches!(e, ChallengeEvent::Finished { slot: 0, place: 1, .. })));
+    assert!(seen.iter().any(|e| matches!(
+        e,
+        ChallengeEvent::Finished {
+            slot: 0,
+            place: 1,
+            ..
+        }
+    )));
     assert_eq!(
         seen.iter()
             .filter(|e| matches!(e, ChallengeEvent::Ended { won: true, .. }))

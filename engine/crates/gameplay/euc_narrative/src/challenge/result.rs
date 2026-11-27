@@ -331,9 +331,10 @@ impl ChallengeRecords {
     /// Keeps `result` when there is no record for its challenge, the record is from another
     /// cut of the course, or `result` beats it. Returns whether it was kept.
     pub fn offer(&mut self, result: ChallengeResult) -> bool {
-        let keep = self.best.get(&result.challenge).is_none_or(|old| {
-            old.course_hash != result.course_hash || result.beats(old)
-        });
+        let keep = self
+            .best
+            .get(&result.challenge)
+            .is_none_or(|old| old.course_hash != result.course_hash || result.beats(old));
         if keep {
             self.best.insert(result.challenge, result);
         }

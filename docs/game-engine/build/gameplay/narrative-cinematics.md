@@ -5,7 +5,7 @@
 | Module spec | [gameplay/narrative-cinematics.md](../../modules/gameplay/narrative-cinematics.md) |
 | Crates | `euc_narrative` (L4) |
 | Level now | S: camera sequences and text-box dialogue |
-| Next level | dialogue choices (M1), missions, journal and the sequencer for the 3D slice (P3a), replication hints (P3b), races (P4), v2 (P5), v3 (P7) |
+| Next level | dialogue choices (M1), missions, journal and the sequencer for the 3D slice (P3a), replication hints (P3b), races (P4, NARR-08 at review), v2 (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -29,7 +29,11 @@
 - `net`: the journal's wire form `NetJournal` on one replicated entity of a global class, the
   server's `narrative.replicate_journal` system, and a client's `narrative.follow_journal` system
   and read-only `ReplicatedJournal` (NARR-07, review).
-- **Missing:** game-defined tracks. Settings: 9 keys, 2 live.
+- `challenge`: races and challenges as data (`.mchal`: gates in order or any order, laps, a
+  grid, a countdown, a time limit gates extend, a leash, win conditions, tiers and reward hooks),
+  `ChallengeRun` on the fixed tick, `ChallengeResult` bytes and `ChallengeRecords` in saves, and
+  the `narrative.challenge` system; `stream`: sequences as streaming sources (NARR-08, review).
+- **Missing:** game-defined tracks. Settings: 11 keys, 4 live.
 
 ## Work packages
 
@@ -217,7 +221,7 @@ that plays a sample mission headless with bots.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NARR-02, WPART-04 | doing |
+| P4 | M | NARR-02, WPART-04 | review |
 
 **Goal.** A race or challenge is a data asset, evaluated deterministically on the fixed tick: a
 course of gates (crossed in order over laps, or collected in any order), a start grid, a
@@ -450,6 +454,40 @@ and `narrative.cinematic_sample_step_s` (how often it samples between cuts; live
 names or content in the tests (generated courses only). No dependency on networking, online,
 physics or the kernel beyond what the crate has; the only new edge is `euc_world` (downward).
 
+**Built (review).** `euc_narrative::challenge` and `euc_narrative::stream`, as the API above,
+with all the tests listed (22 in `tests/challenge.rs`, 6 in `tests/challenge_result.rs`, 6 in
+`tests/sequence_stream.rs`; the 400-seed determinism run compares events and result bytes, and
+its seeded racers finish courses so finishes are covered).
+- Provisional on: nothing; NARR-02 and WPART-04 are `done`.
+- Choices. Time is `RaceTime`, an integer count of 1/65536 of a tick since "go", so results
+  order and serialise exactly and carry `tick_hz` to become seconds (`beats` compares across
+  tick rates by cross-multiplying). Crossings are found on the segment between last tick's
+  position and this one, so a fast racer cannot skip a gate and same-tick finishes are placed
+  by where they crossed; places then go by time and slot. Angles become vectors at cook time
+  through `det::soft::sin64`/`cos64`, which give the same bits whatever `det::set_strict`
+  says (a test pins one); the evaluator uses only `+ - * /` and `sqrt`. Rewards reuse the
+  closed `QuestEffect` enum and the outcome is raised as a `QuestEvent::Event`, so the mission
+  system, saves and agent surface need nothing new and a mission can wait on a race. A run is
+  judged for one subject; opponents (bots, ghosts) are slots in the same run. The asset holds
+  positions as `f64` world positions, so courses work anywhere in an 11 km world; a sequence's
+  positions stay local and its streaming source places them at an anchor. The sequence source
+  puts cuts and rail starts first because the planner keeps only `MAX_LOOKAHEAD_SAMPLES`
+  entries. `ChallengeRecords` keeps one best result per challenge and replaces it when the
+  course hash changes, so a patched course never compares old times against new ones.
+- Not built (split into NARR-16): the `narrative_*` challenge tools, ghosts, branching routes,
+  score and collectible challenges, and saving a run part way.
+- Still open: replicated races (each client's racers as server-owned state, spectating) and
+  online leaderboards (submitting `ChallengeResult` bytes with the course hash, server-side
+  validation of a run by replaying its inputs) are P4m follow-ups, not filed here.
+- Still open: GAME-15 lists "race rules" in the gameplay framework. With this WP those become
+  the game-mode side only: placing pawns or vehicles on `grid_pose`, holding them through the
+  countdown, writing `Racer` positions and calling `fail` on a false start or a wreck.
+- Still open: `start_source` streams the grid at `SourcePriority::Player`; a game that teleports
+  its player to a race spawns it before the teleport.
+- Person check: the new downward edge `euc_narrative` → `euc_world` (L4 → L3; no `layers.ron`
+  change, and the module spec already lists world-partition among narrative's dependencies).
+- Person check: the result golden `tests/golden/time_trial.mchr` (new bytes, blessed once).
+
 ### NARR-09 Branching dialogue, overrides and VO
 
 | Milestone | Size | Depends on | Status |
@@ -543,6 +581,23 @@ Filed by the NARR-01 done ruling (`reviews/done-sweep/batch2-ruling-a.md` A9).
 **Built (review).** The token-fill test uses neutral text: `"{PLAYER} waits by {NOBODY}'s {"` filled with `"Player 1"`, with the same filled and unfilled assertions.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B2 (sample, passed; built in 96af1d93), with the Done when line added; record `reviews/done-sweep/NARR-15.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
+
+### NARR-16 Challenge tools, ghosts and routes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | NARR-08 | todo |
+
+**Scope.** What NARR-08 left out of the race and challenge assets:
+- The `narrative_*` tools for challenges: validate every `.mchal` under `content/`, and run one
+  headless with scripted racers and read its result.
+- Ghosts: record a racer's positions on the tick beside a `ChallengeResult` and play them back
+  as a slot of a later run.
+- Branching routes (a gate with more than one next gate) and score or collectible challenges
+  (points per gate or pickup rather than a time).
+- Saving a run part way, for long open-world events.
+
+**Spec.** Evolution path S (P4); NARR-08's Built paragraph.
 
 ## Module rules for implementers
 

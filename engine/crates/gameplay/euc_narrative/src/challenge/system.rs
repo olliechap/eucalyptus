@@ -96,7 +96,10 @@ fn challenge_tick(world: &mut World) {
     active.positions = positions;
     let mut events = std::mem::take(&mut active.events);
     active.run.drain_events(&mut events);
-    let ended = !active.reported && events.iter().any(|e| matches!(e, ChallengeEvent::Ended { .. }));
+    let ended = !active.reported
+        && events
+            .iter()
+            .any(|e| matches!(e, ChallengeEvent::Ended { .. }));
     let finish = if ended {
         active.reported = true;
         active.run.result().map(|result| {
@@ -104,7 +107,11 @@ fn challenge_tick(world: &mut World) {
             let mut effects = Vec::new();
             result.rewards(&challenge, &mut effects);
             let source = challenge.source();
-            let quest = if result.won { source.on_win } else { source.on_lose };
+            let quest = if result.won {
+                source.on_win
+            } else {
+                source.on_lose
+            };
             (result, effects, quest)
         })
     } else {

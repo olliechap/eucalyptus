@@ -24,7 +24,9 @@ const SUB: u64 = 1 << 16;
 
 /// Time since "go", in 1/65536 of a fixed tick: an integer, so it orders and serialises
 /// exactly. Turn it into seconds with the tick rate the result carries.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct RaceTime(pub u64);
 
 impl RaceTime {
@@ -90,7 +92,9 @@ pub enum RacerStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChallengeEvent {
     /// A whole second of the countdown is left.
-    Countdown { seconds_left: u32 },
+    Countdown {
+        seconds_left: u32,
+    },
     Go,
     /// `slot` took `gate` during lap `lap` (0-based) at `time` since "go".
     Gate {
@@ -100,13 +104,29 @@ pub enum ChallengeEvent {
         time: RaceTime,
     },
     /// `slot` closed lap `lap` (1-based) in `time` (that lap alone).
-    Lap { slot: u16, lap: u32, time: RaceTime },
+    Lap {
+        slot: u16,
+        lap: u32,
+        time: RaceTime,
+    },
     /// `slot` is beyond the leash; its grace has started.
-    LeashWarning { slot: u16 },
-    Finished { slot: u16, place: u32, time: RaceTime },
-    Out { slot: u16, reason: OutReason },
+    LeashWarning {
+        slot: u16,
+    },
+    Finished {
+        slot: u16,
+        place: u32,
+        time: RaceTime,
+    },
+    Out {
+        slot: u16,
+        reason: OutReason,
+    },
     /// Every racer is done. The subject's outcome: whether it won and the tier it reached.
-    Ended { won: bool, tier: Option<u8> },
+    Ended {
+        won: bool,
+        tier: Option<u8>,
+    },
 }
 
 impl euc_ecs::Event for ChallengeEvent {}
@@ -210,9 +230,7 @@ impl ChallengeRun {
             countdown_left: ticks_for(source.countdown_s),
             ticks: 0,
             racers: vec![state; count],
-            limit: source
-                .time_limit_s
-                .map(|s| RaceTime::from_secs(s, tick_hz)),
+            limit: source.time_limit_s.map(|s| RaceTime::from_secs(s, tick_hz)),
             leash: source
                 .leash
                 .map(|l| (l.distance_m * l.distance_m, ticks_for(l.grace_s))),
@@ -329,7 +347,7 @@ impl ChallengeRun {
                     self.phase = RunPhase::Running;
                     self.events.push(ChallengeEvent::Go);
                 } else {
-                    if left % hz == 0 {
+                    if left.is_multiple_of(hz) {
                         self.events.push(ChallengeEvent::Countdown {
                             seconds_left: (left / hz) as u32,
                         });
@@ -340,8 +358,8 @@ impl ChallengeRun {
             }
             RunPhase::Running => {
                 self.ticks += 1;
-                for slot in 0..self.racers.len() {
-                    self.step_racer(slot, v3(positions[slot]));
+                for (slot, p) in positions.iter().enumerate() {
+                    self.step_racer(slot, v3(*p));
                 }
                 self.place_finishers();
                 self.check_end();
@@ -418,7 +436,8 @@ impl ChallengeRun {
                 (false, _) => racer.leash_since = None,
                 (true, None) => {
                     racer.leash_since = Some(ticks);
-                    self.events.push(ChallengeEvent::LeashWarning { slot: slot as u16 });
+                    self.events
+                        .push(ChallengeEvent::LeashWarning { slot: slot as u16 });
                     if grace == 0 {
                         self.out(slot, OutReason::Leash, now);
                     }
@@ -441,10 +460,8 @@ impl ChallengeRun {
                 return false;
             }
         }
-        let bonus = RaceTime::from_secs(
-            self.challenge.gates()[gate as usize].bonus_s,
-            self.tick_hz,
-        );
+        let bonus =
+            RaceTime::from_secs(self.challenge.gates()[gate as usize].bonus_s, self.tick_hz);
         let gate_count = self.challenge.gates().len() as u32;
         let laps = self.challenge.laps();
         let order = self.challenge.order();
@@ -511,7 +528,8 @@ impl ChallengeRun {
             self.finished += 1;
             let place = self.finished;
             self.racers[usize::from(slot)].status = RacerStatus::Finished { place, time };
-            self.events.push(ChallengeEvent::Finished { slot, place, time });
+            self.events
+                .push(ChallengeEvent::Finished { slot, place, time });
         }
         self.finishing.clear();
     }
@@ -538,7 +556,10 @@ impl ChallengeRun {
     fn out_by_game(&mut self, slot: u16, reason: OutReason) {
         let i = usize::from(slot);
         if self.phase == RunPhase::Ended
-            || self.racers.get(i).is_none_or(|r| r.status != RacerStatus::Racing)
+            || self
+                .racers
+                .get(i)
+                .is_none_or(|r| r.status != RacerStatus::Racing)
         {
             return;
         }

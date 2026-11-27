@@ -20,9 +20,7 @@ pub use result::{
     ChallengeRecordSaves, ChallengeRecords, ChallengeResult, RacerResult, ResultStatus,
     CHALLENGE_RESULT_VERSION, RECORDS_SAVE_KEY,
 };
-pub use run::{
-    ChallengeEvent, ChallengeRun, OutReason, RaceTime, RacerStatus, RunPhase, Standing,
-};
+pub use run::{ChallengeEvent, ChallengeRun, OutReason, RaceTime, RacerStatus, RunPhase, Standing};
 pub use system::{add_challenge_system, start_challenge, ActiveChallenge, Racer, CHALLENGE_SYSTEM};
 
 use euc_math::det::soft;
@@ -368,7 +366,9 @@ impl ChallengeSource {
                 && leash.distance_m > 0.0
                 && leash.grace_s >= 0.0)
         {
-            return Err(invalid("leash distance must be above 0 and grace not negative"));
+            return Err(invalid(
+                "leash distance must be above 0 and grace not negative",
+            ));
         }
         match self.win {
             WinCondition::Finish => {}
@@ -381,8 +381,7 @@ impl ChallengeSource {
         }
         let mut last = 0.0;
         for (i, tier) in self.tiers.iter().enumerate() {
-            if !(tier.time_s.is_finite() && tier.time_s > 0.0) || (i > 0 && tier.time_s <= last)
-            {
+            if !(tier.time_s.is_finite() && tier.time_s > 0.0) || (i > 0 && tier.time_s <= last) {
                 return Err(invalid(format!(
                     "tier {i}: times must be above 0 and slower than the tier before"
                 )));
@@ -433,7 +432,9 @@ impl ChallengeSource {
                     radius_m,
                     half_height_m,
                 } => {
-                    if !finite(&[radius_m, half_height_m]) || radius_m <= 0.0 || half_height_m <= 0.0
+                    if !finite(&[radius_m, half_height_m])
+                        || radius_m <= 0.0
+                        || half_height_m <= 0.0
                     {
                         return Err(bad());
                     }
