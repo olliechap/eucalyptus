@@ -977,7 +977,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-11 | doing |
+| P4 | M | REFL-11 | review |
 
 **Goal.** A tool that holds a `&dyn Reflect` or `&mut dyn Reflect` of a live value reads one field
 by path, writes one field by path, takes the whole value as a counted `Value` (`as_value`), and
@@ -1095,6 +1095,79 @@ unchanged, REFL-14's `versioned_goldens` and REFL-06's `loc_key_goldens` among t
 bounds of the container impls (module spec, Human review required). No saved byte changes: no
 `to_value` or `from_value` body changes. Nothing panics on any path or value. `Value` stays off
 the tick (REFL-D4): nothing in a tick path calls the new methods.
+
+**Built (review).** As above: `&dyn Reflect` and `&mut dyn Reflect` read and write a live
+value's fields by `Path` (`get_field`, `get_field_mut`, `set_field`), apply a `Patch` in place
+(`apply_patch`) and give a counted `Value` (`as_value`, `value_encodes()`). Errors are
+`ReflectError::Field(FieldError)`: `NoField` and `NoElement` name the path, the walked prefix and
+the type there; `Mismatch` names the path, the target's type and why the value was refused;
+`NotWritable` names a hand-written value nothing above can write. Nothing panics, and a failed
+write changes nothing. Provisional on: REFL-11 (`review`), whose person check on the public
+`Reflect` trait carries forward.
+
+Choices and why:
+- **Hooks on `Reflect`, walks built on them.** Four small, object-safe hooks
+  (`reflect_field`, `reflect_field_mut`, `reflect_element`, `reflect_element_mut`) and
+  `set_value` are what a type implements; the derive, the primitives, `String`, `Vec<T>`,
+  `[T; N]` and `Option<T>` do. `get_field` and the rest are provided methods over them, so a
+  tool reaches one field without copying the whole value out, and a hand-written impl gets the
+  walks for free. They are provided methods of `Reflect` itself, as the spec's item 1 says, not
+  of the blanket `ReflectAny`, so they are callable on a concrete `T` with `Reflect` in scope.
+- **`set_value` writes in place and keeps skipped fields.** It builds the new value first with
+  `from_value`, so nothing is written unless the whole value fits; then a derived type writes
+  each reflected field through the field's own `set_value` (`__derive::assign`), so
+  `#[reflect(skip)]` fields keep their values at every depth (in nested structs, in the variant
+  an enum keeps, in list elements that stay). Another enum variant, `None` to `Some`, and list
+  elements past the old length take the built value. `from_value` on its own resets skipped
+  fields, which is why the world's patch path cannot simply reuse it (Still open).
+- **Container and generic bounds move to `FromReflect`.** `set_value` must build elements, so
+  `Reflect` for `Vec<T>`, `[T; N]`, `Option<T>` and derived generic types now bounds
+  `T: FromReflect` (REFL-11 had `T: Reflect` there). Every reflected type in the workspace
+  implements both, and `cargo check --workspace --all-targets` passed with no other change.
+- **Hand-written leaves are written through their holder.** A hand-written impl that does not
+  override `set_value` refuses with `NotWritable`; `set_field` then writes its nearest holder
+  that can be written (the holder's `Value` with the target replaced, then the holder's
+  `set_value`), and the derive's field-by-field write takes the built field. `Entity`,
+  `AssetId`, `CellDelta` and the rest therefore work as fields without changes to their crates.
+- **`apply_patch` rebuilds only what the patch touches.** It takes the longest path every op
+  lies in, walks as far down it as the hooks reach, applies the rebased ops to that node's
+  `Value` with `Patch::apply` and writes it back with `set_value`. A one-field edit rebuilds one
+  field; the result equals `Patch::apply` on the whole value, which a 2,000-case seeded test
+  checks bit for bit, and it is deterministic (no hashing, no global state but the counter). An
+  error is reported with the patch's own paths.
+- **`as_value` counts always.** One relaxed atomic increment on a path that already allocates;
+  `value_encodes()` reads it for a frame gate. `reflect.trace_value_encodes` therefore stays not
+  live: nothing reads it, and counting does not depend on it.
+- **A list index step names a tuple struct's field.** `Path::parse("/0")` gives an index, and a
+  tuple struct's fields are named `"0"`, `"1"`; both the hooks and `Patch`'s own walk now take an
+  index on a struct as the field of that number. Before, a diff of a tuple struct printed as
+  text did not apply again. No bytes change.
+- **Saved bytes do not change.** No `to_value` or `from_value` body changed. REFL-14's
+  `versioned_goldens`, REFL-06's `loc_key_goldens` and every other test pass unchanged;
+  `saved_bytes_do_not_change` writes every field with its own value and compares the binary.
+
+Still open:
+- **`euc_world`'s `CellDelta` patches** (`activate/persist.rs` `apply_patch`, and
+  `activate/instances.rs`'s overrides) read a component's `Value`, `Patch::apply` it and
+  `World::set_value` it back, which rebuilds the component with `from_value` and resets its
+  skipped fields. With a `&mut dyn Reflect` of the component from the ECS, both become one
+  `apply_patch` call that keeps skipped fields and rebuilds only the patched field. That needs
+  an ECS accessor for a component as `&mut dyn Reflect` (ECS's change, not made here).
+- **`euc_agent_surface`'s `args_from_json`** builds a whole `Value` from JSON by `TypeInfo` and
+  then `from_value`; it is construction, which these methods do not replace. A tool that edits
+  one field of a live value (`ecs.set`, the spec's agent surface) can use `set_field` or
+  `apply_patch` instead of a read, patch and rebuild.
+- **Ranges are not checked on write.** The spec's item 10 says applying a patch checks
+  `FieldAttr` ranges; the built `EditorHint::Range` is an editor hint and nothing checks it
+  when writing. Whether a value outside a hint's range is refused, clamped or kept is a design
+  call for the module owner.
+- Hand-written impls (`Entity`, `EntityGuid`, `AssetId`, `ConditionId`, `CellDelta`,
+  `ProcGraph`, lighting's) can override `set_value` with `*self = Self::from_value(value)?`
+  to be written directly rather than through their holder; each is its crate's change.
+- Person check: the public `Reflect` trait gains five hooks and five provided methods, and the
+  `Reflect` impls of `Vec<T>`, `[T; N]`, `Option<T>` and derived generic types bound
+  `T: FromReflect` (module spec, Human review required).
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ## Module rules for implementers
 
