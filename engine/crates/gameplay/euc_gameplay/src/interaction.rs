@@ -279,7 +279,11 @@ pub fn run_interaction(world: &mut World) {
     users.retain(|e| world.get::<Interactor>(*e).is_some());
     users.sort_by_key(|e| e.to_bits());
     for user in users {
-        let focus = find_focus(world, user);
+        let focus = if world.get::<crate::Riding>(user).is_some() {
+            None
+        } else {
+            find_focus(world, user)
+        };
         let actions = world
             .get::<PawnInput>(user)
             .map(|i| i.0.actions)
@@ -287,6 +291,14 @@ pub fn run_interaction(world: &mut World) {
         let Some(mut i) = world.get::<Interactor>(user).copied() else {
             continue;
         };
+        // A rider focuses and uses nothing: use gets it off its mount (ANIM-25).
+        if world.get::<crate::Riding>(user).is_some() {
+            i.focus = None;
+            i.held_ticks = 0;
+            i.last = actions;
+            let _ = world.insert(user, i);
+            continue;
+        }
         if i.focus != focus {
             i.held_ticks = 0;
         }
@@ -330,6 +342,10 @@ pub fn run_interaction(world: &mut World) {
 }
 
 fn handle(world: &mut World, user: Entity, target: Entity) -> InteractOutcome {
+    // A mount (ANIM-25): the user climbs on.
+    if world.get::<crate::Mountable>(target).is_some() && usable(world, user, target) {
+        return crate::riding::use_mount(world, user, target);
+    }
     if let Some(use_) = world.get::<crate::WarpedUse>(target).cloned()
         && world.get::<crate::WarpedMove>(user).is_none()
         && usable(world, user, target)
