@@ -546,11 +546,20 @@ share is ≤ 6.0 ms single-player High and ≤ 2.5 ms competitive.
 | Screen probes + integrate (1440p) | ≤ 1.5 ms | 2.2 ms | per-pass timer |
 | Surface cache + radiance cache update (async compute) | ≤ 1.0 ms | 1.5 ms | per-pass timer |
 | Reflections (High, wet city) | ≤ 1.0 ms | 1.6 ms | `bench_city_night_rain` |
+| Run-time capture face render (128², High) | ≤ 0.4 ms | 0.8 ms | `bench_capture_face`: one face's capture view, every renderer pass, the city day |
+| Capture prefilter (128², 256 samples) | ≤ 0.15 ms | 0.3 ms | `bench_capture_prefilter`: the box pyramid and the GGX prefilter of one capture |
+| Capture BC6H encode (128², 8,190 blocks) | ≤ 0.3 ms | 0.6 ms | `bench_capture_encode`: every mip of one capture |
+| Capture relight (128², 7 terms) | ≤ 0.05 ms | 0.1 ms | `bench_capture_relight`: one capture's terms summed into its slot, its encode not counted |
 | CPU render-thread cost (extract + setup) | ≤ 0.3 ms | 0.5 ms | `euc.lighting.*` spans |
 | GI lag after light switch / door open | ≤ 4 frames to 90% converged | 8 frames | `test_gi_response` |
 | Lighting GPU memory (High, 4K) | ≤ 1.3 GB | 1.6 GB | RHI memory tags |
 | Shadow-related hitch (frame > 2× budget) | 0 in 1-hour soak | 0 | soak gate |
 | Mesh distance fields and cards, share of cooked mesh bytes | ≤ 2% | 10% | `bench_mesh_gi_size`: LGT-30's corpus of engine-made meshes at the project defaults, all fields' and cards' bytes over all cooked meshes' |
+
+The four capture rows were added by LGT-31 with targets set from the work each does, not from a
+measurement: the benches record only on a real GPU with timestamps, and the only samples so far
+are lavapipe's (LGT-31's Built paragraph), for a person to replace with the reference GPU's and to
+confirm or restate the targets.
 
 The mesh size row is not a timing: its target is "Data formats and schemas"' 2% of mesh cooked
 size on average, and its hard limit was set by LGT-30 from the first measurement (4.9%), for a

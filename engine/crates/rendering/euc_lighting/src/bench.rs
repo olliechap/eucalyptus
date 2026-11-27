@@ -5,6 +5,11 @@
 //! [`measurable`] says whether this machine can give a budget-worthy number at all: a software
 //! rasteriser (lavapipe) or an adapter without timestamps cannot, so the benchmarks record
 //! nothing there rather than a timing that would pass or fail a budget for the wrong reason.
+//!
+//! LGT-31's capture rows: [`LightingBench::add_runtime_capture`] renders a 128² run-time capture
+//! every frame and [`LightingBench::add_relit_capture`] relights a baked one every frame, and
+//! [`LightingBench::measure_captures`] reads each frame's face render, prefilter, encode and
+//! relight times back ([`CaptureTimes`]).
 
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_renderer::{
@@ -12,10 +17,34 @@ use euc_renderer::{
 };
 use euc_rhi::Device;
 
+use std::sync::Arc;
+
+use crate::captures::{CaptureTerms, FIXED_TERMS};
 use crate::{
-    EmissiveMeshLight, EmitterMesh, LightDesc, LightingFeature, LightingHandle, LightingSettings,
-    SkyLight,
+    CaptureBox, CaptureDesc, CaptureId, CaptureLight, CaptureRefresh, EmissiveMeshLight,
+    EmitterMesh, LightDesc, LightingFeature, LightingHandle, LightingSettings, ReflectionCapture,
+    SkyLight, RUNTIME_CAPTURE_VIEW,
 };
+
+/// The face size of the capture benches' captures.
+pub const BENCH_CAPTURE_FACE: u32 = 128;
+/// Sun keys of the relit bench capture: seven terms with the static and two sky terms.
+pub const BENCH_SUN_KEYS: usize = 4;
+
+/// One frame's run-time capture and relight GPU times, in milliseconds (LGT-31). A field is
+/// `None` when that work did not run in the frame or its timer read nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CaptureTimes {
+    /// One capture face: every renderer pass of its capture view but the pass that writes it
+    /// into the staging cube, averaged over the frame's faces.
+    pub face: Option<f64>,
+    /// The staging cube's box pyramid and the GGX prefilter of one capture.
+    pub prefilter: Option<f64>,
+    /// The BC6H encode of one capture, every mip (the mean of the frame's encodes).
+    pub encode: Option<f64>,
+    /// The relight's sum of one capture's terms (its encode is in `encode`).
+    pub relight: Option<f64>,
+}
 
 /// Frames rendered before measuring, so caches, history and timers settle.
 pub const WARMUP_FRAMES: u32 = 8;
@@ -75,6 +104,8 @@ pub struct LightingBench {
     renderer: Renderer,
     lighting: LightingHandle,
     view: View,
+    /// Frames since [`Self::add_relit_capture`], which turns the sun each frame.
+    relit_sun: Option<u32>,
 }
 
 impl LightingBench {
@@ -192,6 +223,7 @@ impl LightingBench {
             renderer,
             lighting,
             view,
+            relit_sun: None,
         })
     }
 
@@ -264,9 +296,150 @@ impl LightingBench {
         Ok(())
     }
 
+    /// Places a run-time capture of [`BENCH_CAPTURE_FACE`] in the street the camera looks down,
+    /// rendered again every frame, all six faces a frame (LGT-24's work at its most).
+    pub fn add_runtime_capture(&mut self) -> Result<(), String> {
+        let mut settings = self.lighting.settings();
+        settings.capture_faces_per_frame = 6;
+        self.lighting.set_settings(settings);
+        self.lighting
+            .set_runtime_capture(
+                CaptureId(1),
+                Some((Self::capture_desc(), CaptureRefresh::Always)),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// Places a baked capture with light terms ([`BENCH_SUN_KEYS`] sun keys) where
+    /// [`Self::add_runtime_capture`] would, and turns the sun 3° each frame from then on, so
+    /// it is relit every frame (LGT-31). Its texels are made up: a relight's cost does not
+    /// depend on them.
+    pub fn add_relit_capture(&mut self) -> Result<(), String> {
+        let desc = Self::capture_desc();
+        let term = |k: usize| {
+            let size = desc.face_size;
+            let levels = (0..desc.mips())
+                .map(|m| {
+                    let s = (size >> m).max(1) as usize;
+                    (0..6 * s * s)
+                        .map(|t| {
+                            let v = (t % 97) as f32 / 97.0;
+                            [0.1 + v, 0.2 + 0.1 * k as f32, 0.3 + v * 0.5]
+                        })
+                        .collect()
+                })
+                .collect();
+            ReflectionCapture::from_levels(desc, levels)
+        };
+        let terms = (0..FIXED_TERMS + BENCH_SUN_KEYS)
+            .map(term)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let sun_keys = (0..BENCH_SUN_KEYS)
+            .map(|k| {
+                let e = (15.0 + 20.0 * k as f32).to_radians();
+                Vec3::new(e.cos() * 0.6, e.sin(), e.cos() * 0.8)
+            })
+            .collect();
+        let capture = terms[0]
+            .clone()
+            .with_terms(CaptureTerms {
+                bake_light: CaptureLight::default(),
+                sun_keys,
+                terms,
+            })
+            .map_err(|e| e.to_string())?;
+        self.relit_sun = Some(0);
+        self.lighting
+            .set_reflection_capture(CaptureId(2), Some(Arc::new(capture)))
+            .map_err(|e| e.to_string())
+    }
+
+    fn capture_desc() -> CaptureDesc {
+        CaptureDesc::new(
+            at(-4.0, 3.0, -4.0),
+            CaptureBox::axis_aligned(at(-4.0, 6.0, -4.0), Vec3::new(30.0, 7.0, 30.0)),
+        )
+        .with_face_size(BENCH_CAPTURE_FACE)
+        .with_blend(1.0)
+    }
+
+    /// [`WARMUP_FRAMES`] frames, then `samples` measured frames of capture work, with every
+    /// renderer pass timed: each frame's [`CaptureTimes`]. A frame whose timers read nothing
+    /// is skipped, up to twice the samples.
+    pub fn measure_captures(
+        &mut self,
+        device: &Device,
+        samples: usize,
+    ) -> Result<Vec<CaptureTimes>, String> {
+        self.renderer.set_pass_timing(true);
+        for _ in 0..WARMUP_FRAMES {
+            self.frame_ms(device)?;
+        }
+        let mut out = Vec::with_capacity(samples);
+        for _ in 0..samples * 2 {
+            if out.len() == samples {
+                break;
+            }
+            self.frame_ms(device)?;
+            let lighting = self.lighting.pass_timings(device);
+            // A pass's time, averaged when it ran more than once (the encode runs after the
+            // run-time capture's prefilter and after the relight).
+            let named = |name: &str| -> Option<f64> {
+                let v: Vec<f64> = lighting
+                    .iter()
+                    .filter(|(n, _)| n == name)
+                    .map(|(_, ms)| *ms)
+                    .collect();
+                (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+            };
+            let prefilter = match (
+                named("lighting.capture_downsample"),
+                named("lighting.capture_prefilter"),
+            ) {
+                (Some(a), Some(b)) => Some(a + b),
+                _ => None,
+            };
+            let faces: Vec<f64> = match self.renderer.wait_pass_timings() {
+                Some((_, passes)) => (0..6)
+                    .filter_map(|f| {
+                        let prefix = format!("view{}/", RUNTIME_CAPTURE_VIEW.0 + f);
+                        let v: Vec<f64> = passes
+                            .iter()
+                            .filter(|(n, _)| {
+                                n.starts_with(&prefix) && !n.ends_with("/lighting.capture_face")
+                            })
+                            .map(|(_, ms)| *ms)
+                            .collect();
+                        (!v.is_empty()).then(|| v.iter().sum())
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
+            let times = CaptureTimes {
+                face: (!faces.is_empty()).then(|| faces.iter().sum::<f64>() / faces.len() as f64),
+                prefilter,
+                encode: named("lighting.capture_encode"),
+                relight: named("lighting.capture_relight"),
+            };
+            if times != CaptureTimes::default() {
+                out.push(times);
+            }
+        }
+        Ok(out)
+    }
+
     /// Renders one frame and returns the lighting passes' GPU milliseconds the timer has read
     /// back, summed; `None` while the timer has nothing yet.
     pub fn frame_ms(&mut self, device: &Device) -> Result<Option<f64>, String> {
+        if let Some(step) = self.relit_sun.as_mut() {
+            // The relit capture's sun turns 3° a frame, past `r.gi.capture_relight_deg`.
+            *step += 1;
+            let e = (20.0 + 3.0 * (*step % 20) as f32).to_radians();
+            let travel = Vec3::new(-e.cos() * 0.6, -e.sin(), -e.cos() * 0.8);
+            self.lighting
+                .set_light(1, LightDesc::directional(travel, 100_000.0));
+        }
         self.renderer
             .render(&FrameInput {
                 views: std::slice::from_ref(&self.view),
