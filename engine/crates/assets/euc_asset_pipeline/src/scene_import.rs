@@ -12,7 +12,7 @@ pub const FBX_IMPORTER_VERSION: u32 = 3;
 pub const OBJ_IMPORTER_VERSION: u32 = 3;
 
 /// The error for a mesh or scene source in a build without the `mesh` feature.
-#[cfg(not(feature = "mesh"))]
+#[cfg(not(mesh))]
 pub(crate) fn mesh_off(path: &str) -> crate::AssetError {
     crate::AssetError::Mesh(format!(
         "{path}: this build has no mesh importers; turn on euc_asset_pipeline's `mesh` feature \

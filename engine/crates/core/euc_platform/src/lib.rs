@@ -36,13 +36,20 @@ mod net;
     allow(dead_code)
 )]
 mod pad_map;
+pub mod page;
 // SDL3 on the pad thread (PLAT-10): Linux and Windows. Without the `gamepads` feature, and on
 // macOS (PLAT-13), it never starts, so servers link no SDL.
 #[cfg(all(feature = "gamepads", any(target_os = "linux", windows)))]
 mod pad_sdl;
 #[cfg(not(all(feature = "gamepads", any(target_os = "linux", windows))))]
+#[cfg_attr(all(feature = "gamepads", target_arch = "wasm32"), allow(dead_code))]
 #[path = "gamepad_off.rs"]
 mod pad_sdl;
+// The page's Gamepad API in a browser (PLAT-25), and its pure-Rust half, tested natively.
+#[cfg(all(feature = "gamepads", target_arch = "wasm32"))]
+mod pad_web;
+#[cfg(any(test, all(feature = "gamepads", target_arch = "wasm32")))]
+mod pad_web_map;
 mod raw_mouse;
 #[cfg(target_os = "linux")]
 mod raw_mouse_evdev;
@@ -88,6 +95,8 @@ pub use stop::{install_stop_signals, stop_requested, StopSignal};
 pub use storage::{
     known_dir, load_or_quarantine, read_file, write_atomic, KnownDir, Loaded, MAX_SAVE_BYTES,
 };
+#[cfg(target_arch = "wasm32")]
+pub use storage::{open_web_storage, WebStorage};
 pub use watchdog::{mark_zone, Watchdog, WatchdogClock};
 #[cfg(feature = "window")]
 pub use winit_input::{
@@ -107,6 +116,55 @@ pub fn window_attributes(desc: &WindowDesc) -> winit::window::WindowAttributes {
     winit::window::Window::default_attributes()
         .with_title(desc.title.clone())
         .with_inner_size(winit::dpi::LogicalSize::new(desc.width, desc.height))
+}
+
+/// The drawing size of a canvas or a window, in device pixels: its CSS (logical) size times the
+/// device pixel ratio, rounded, then scaled down evenly, keeping its shape, so that neither side
+/// passes `max_side` (the device's `max_texture_dimension_2d`). Each side is at least 1. A ratio
+/// that is not finite and positive counts as 1, and so does a `max_side` of 0.
+pub fn canvas_drawing_size(css: [f64; 2], ratio: f64, max_side: u32) -> [u32; 2] {
+    let ratio = if ratio.is_finite() && ratio > 0.0 {
+        ratio
+    } else {
+        1.0
+    };
+    let max_side = f64::from(max_side.max(1));
+    let side = |css: f64| {
+        let px = (css * ratio).round();
+        if px.is_finite() {
+            px.max(1.0)
+        } else {
+            1.0
+        }
+    };
+    let (w, h) = (side(css[0]), side(css[1]));
+    let long = w.max(h);
+    // The long side takes the limit exactly; the short one keeps the shape.
+    let fit = |px: f64| {
+        if long <= max_side {
+            px
+        } else if px == long {
+            max_side
+        } else {
+            (px * max_side / long).round().max(1.0)
+        }
+    };
+    [fit(w) as u32, fit(h) as u32]
+}
+
+/// [`canvas_drawing_size`] of the window's logical inner size and scale factor. In a browser,
+/// of the canvas's CSS box (`getBoundingClientRect`, so a border or padding the page gives it
+/// counts) and `devicePixelRatio`: winit's own measure, the canvas's device-pixel box, stays at
+/// the CSS size where a browser only emulates the ratio.
+#[cfg(feature = "window")]
+pub fn window_drawing_size(window: &winit::window::Window, max_side: u32) -> [u32; 2] {
+    let ratio = window.scale_factor();
+    #[cfg(target_arch = "wasm32")]
+    if let Some(css) = page::canvas_css_size(window) {
+        return canvas_drawing_size(css, ratio, max_side);
+    }
+    let css = window.inner_size().to_logical::<f64>(ratio);
+    canvas_drawing_size([css.width, css.height], ratio, max_side)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -605,6 +663,59 @@ mod tests {
             }
         );
         assert_eq!(MouseButton::from_name("Middle"), Some(MouseButton::Middle));
+    }
+
+    #[test]
+    fn drawing_size_is_the_css_size_times_the_ratio() {
+        assert_eq!(canvas_drawing_size([1280.0, 720.0], 1.0, 8192), [1280, 720]);
+        assert_eq!(
+            canvas_drawing_size([1280.0, 720.0], 2.0, 8192),
+            [2560, 1440]
+        );
+        // A fractional CSS box and ratio round to the nearest device pixel.
+        assert_eq!(canvas_drawing_size([333.5, 201.2], 1.5, 8192), [500, 302]);
+        assert_eq!(canvas_drawing_size([960.0, 540.0], 1.25, 8192), [1200, 675]);
+    }
+
+    #[test]
+    fn drawing_size_fits_the_texture_limit_keeping_its_shape() {
+        // Wide: the long side takes the limit, the short one keeps 16:9.
+        assert_eq!(
+            canvas_drawing_size([2560.0, 1440.0], 2.0, 4096),
+            [4096, 2304]
+        );
+        // Tall.
+        assert_eq!(
+            canvas_drawing_size([1080.0, 2400.0], 3.0, 4096),
+            [1843, 4096]
+        );
+        // Square, and exactly at the limit (untouched).
+        assert_eq!(
+            canvas_drawing_size([3000.0, 3000.0], 2.0, 4096),
+            [4096, 4096]
+        );
+        assert_eq!(
+            canvas_drawing_size([2048.0, 1024.0], 2.0, 4096),
+            [4096, 2048]
+        );
+        // A sliver keeps a pixel.
+        assert_eq!(canvas_drawing_size([100_000.0, 1.0], 1.0, 2048), [2048, 1]);
+    }
+
+    #[test]
+    fn drawing_size_is_at_least_one_pixel() {
+        assert_eq!(canvas_drawing_size([0.0, 0.0], 2.0, 8192), [1, 1]);
+        assert_eq!(canvas_drawing_size([-5.0, f64::NAN], 1.0, 8192), [1, 1]);
+        // A ratio that is not finite and positive counts as 1.
+        for ratio in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(canvas_drawing_size([640.0, 480.0], ratio, 8192), [640, 480]);
+        }
+        // A limit of 0 counts as 1.
+        assert_eq!(canvas_drawing_size([640.0, 480.0], 1.0, 0), [1, 1]);
+        assert_eq!(
+            canvas_drawing_size([f64::INFINITY, 480.0], 1.0, 8192),
+            [1, 480]
+        );
     }
 
     #[test]

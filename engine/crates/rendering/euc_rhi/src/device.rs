@@ -54,16 +54,31 @@ pub enum BackendPreference {
 }
 
 impl BackendPreference {
+    /// The backends the blocking [`Instance::new`] asks for.
     fn backends(self) -> wgpu::Backends {
-        // A browser build (wasm32) draws with WebGL2 through wgpu-core: its futures are ready
-        // when made, so the RHI's blocking calls work on the page's one thread, where WebGPU's
-        // would wait on the browser forever.
+        // In a browser build (wasm32) a blocking call draws with WebGL2 through wgpu-core. Its
+        // futures are ready when made, so the RHI's blocking calls work on the page's one
+        // thread, where WebGPU's would wait on the browser forever.
         #[cfg(target_arch = "wasm32")]
         if self == BackendPreference::Auto {
             return wgpu::Backends::GL;
         }
         match self {
             BackendPreference::Auto => wgpu::Backends::all(),
+            BackendPreference::Vulkan => wgpu::Backends::VULKAN,
+            BackendPreference::Dx12 => wgpu::Backends::DX12,
+            BackendPreference::Metal => wgpu::Backends::METAL,
+            BackendPreference::Gl => wgpu::Backends::GL,
+        }
+    }
+
+    /// The backends [`Instance::new_async`] asks for in a browser: `Auto` is WebGPU first,
+    /// WebGL2 when `navigator.gpu` gives no adapter. Every other preference keeps its own bits,
+    /// so Vulkan, D3D12 and Metal find no adapter there.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    fn browser_backends(self) -> wgpu::Backends {
+        match self {
+            BackendPreference::Auto => wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
             BackendPreference::Vulkan => wgpu::Backends::VULKAN,
             BackendPreference::Dx12 => wgpu::Backends::DX12,
             BackendPreference::Metal => wgpu::Backends::METAL,
@@ -113,16 +128,44 @@ pub struct Instance {
     adapters: Vec<wgpu::Adapter>,
 }
 
+fn raw_instance_desc(desc: &InstanceDesc, backends: wgpu::Backends) -> wgpu::InstanceDescriptor {
+    let mut raw_desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    raw_desc.backends = backends;
+    if desc.api_validation {
+        raw_desc.flags |= wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG;
+    }
+    raw_desc
+}
+
 impl Instance {
-    /// Creates the instance and lists adapters.
+    /// Creates the instance and lists adapters. In a browser (wasm32) `Auto` is WebGL2 here:
+    /// only [`Instance::new_async`] can ask `navigator.gpu` for WebGPU.
     pub fn new(desc: &InstanceDesc) -> Result<Instance, RhiError> {
-        let mut raw_desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        raw_desc.backends = desc.backend.backends();
-        if desc.api_validation {
-            raw_desc.flags |= wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG;
-        }
-        let raw = wgpu::Instance::new(raw_desc);
+        let raw = wgpu::Instance::new(raw_instance_desc(desc, desc.backend.backends()));
         let adapters = pollster::block_on(raw.enumerate_adapters(desc.backend.backends()));
+        Ok(Instance { raw, adapters })
+    }
+
+    /// Creates the instance and lists its adapters without blocking. Off the web it is
+    /// [`Instance::new`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn new_async(desc: &InstanceDesc) -> Result<Instance, RhiError> {
+        Self::new(desc)
+    }
+
+    /// Creates the instance and lists its adapters without blocking. In a browser `Auto` asks
+    /// for WebGPU when `navigator.gpu` gives an adapter, which is then listed, and for WebGL2
+    /// otherwise, whose adapter comes with a surface ([`Instance::adapter_for_surface_async`]).
+    #[cfg(target_arch = "wasm32")]
+    pub async fn new_async(desc: &InstanceDesc) -> Result<Instance, RhiError> {
+        let backends = desc.backend.browser_backends();
+        // Drops WebGPU when `navigator.gpu` is missing or gives no adapter, as Chrome does on
+        // Linux without a supported driver.
+        let raw =
+            wgpu::util::new_instance_with_webgpu_detection(raw_instance_desc(desc, backends)).await;
+        // WebGPU lists the adapter `navigator.gpu.requestAdapter()` gives; WebGL2 lists none
+        // before a surface exists.
+        let adapters = raw.enumerate_adapters(backends).await;
         Ok(Instance { raw, adapters })
     }
 
@@ -166,6 +209,42 @@ impl Instance {
                 .ok()?;
             self.adapters.push(adapter);
         }
+        self.rank_for_surface(surface)
+    }
+
+    /// [`Instance::adapter_for_surface`] without blocking. Off the web it is that call.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn adapter_for_surface_async(
+        &mut self,
+        surface: &crate::Surface,
+    ) -> Option<AdapterId> {
+        self.adapter_for_surface(surface)
+    }
+
+    /// [`Instance::adapter_for_surface`] without blocking: in a browser with no adapter listed
+    /// yet (WebGL2), it awaits one for the surface.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn adapter_for_surface_async(
+        &mut self,
+        surface: &crate::Surface,
+    ) -> Option<AdapterId> {
+        if self.adapters.is_empty() {
+            let adapter = self
+                .raw
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    compatible_surface: Some(surface.raw()),
+                    ..Default::default()
+                })
+                .await
+                .ok()?;
+            self.adapters.push(adapter);
+        }
+        self.rank_for_surface(surface)
+    }
+
+    /// The best listed adapter that can present to `surface`: hardware before software, native
+    /// APIs before GL.
+    fn rank_for_surface(&self, surface: &crate::Surface) -> Option<AdapterId> {
         let infos = self.adapters();
         let mut ranked: Vec<_> = infos
             .iter()
@@ -188,6 +267,28 @@ impl Instance {
             .ok_or(RhiError::NoAdapter)?
             .clone();
         Device::from_adapter(self.raw.clone(), adapter, desc)
+    }
+
+    /// [`Instance::create_device`] without blocking: awaits the device and its queue, which a
+    /// browser's WebGPU gives only once its task queue runs.
+    pub async fn create_device_async(
+        &self,
+        adapter: AdapterId,
+        desc: &DeviceDesc,
+    ) -> Result<Device, RhiError> {
+        let adapter = self
+            .adapters
+            .get(adapter.0 as usize)
+            .ok_or(RhiError::NoAdapter)?
+            .clone();
+        let (device, queue) = request_device(&adapter, desc).await?;
+        Ok(Device::build(
+            self.raw.clone(),
+            adapter,
+            device,
+            queue,
+            desc,
+        ))
     }
 
     /// A surface for a window, to create a [`crate::Swapchain`] on.
@@ -234,6 +335,31 @@ pub(crate) fn device_limits(supported: &wgpu::Limits) -> wgpu::Limits {
     } else {
         supported.clone()
     }
+}
+
+/// Asks `adapter` for a device and its queue with the wanted features and limits. A browser's
+/// WebGPU answers only once its task queue runs, so the page awaits this; native backends
+/// answer at once.
+async fn request_device(
+    adapter: &wgpu::Adapter,
+    desc: &DeviceDesc,
+) -> Result<(wgpu::Device, wgpu::Queue), RhiError> {
+    let mut features = adapter.features() & wanted_features();
+    if !desc.compressed_textures {
+        features.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    }
+    let limits = device_limits(&adapter.limits());
+    adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some(&desc.label),
+            required_features: features,
+            required_limits: limits,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        })
+        .await
+        .map_err(|err| RhiError::Device(err.to_string()))
 }
 
 // ---------- Resource tables ----------
@@ -848,20 +974,19 @@ impl Device {
         adapter: wgpu::Adapter,
         desc: &DeviceDesc,
     ) -> Result<Device, RhiError> {
-        let mut features = adapter.features() & wanted_features();
-        if !desc.compressed_textures {
-            features.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
-        }
-        let limits = device_limits(&adapter.limits());
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some(&desc.label),
-            required_features: features,
-            required_limits: limits,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-        }))
-        .map_err(|err| RhiError::Device(err.to_string()))?;
+        let (device, queue) = pollster::block_on(request_device(&adapter, desc))?;
+        Ok(Self::build(instance, adapter, device, queue, desc))
+    }
+
+    /// Everything after the `wgpu` device exists: its callbacks, caps, pipeline cache, rings
+    /// and timeline. Shared by the blocking and the async paths.
+    fn build(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        desc: &DeviceDesc,
+    ) -> Device {
         let errors = Arc::new(ErrorLog::default());
         let sink = Arc::clone(&errors);
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
@@ -919,7 +1044,7 @@ impl Device {
             loss,
         ));
         pipelines.attach_timeline(&timeline);
-        Ok(Device {
+        Device {
             shared: Arc::new(Shared {
                 label: desc.label.clone(),
                 adapter,
@@ -942,7 +1067,7 @@ impl Device {
                 pass_timer: Mutex::default(),
                 _instance: instance,
             }),
-        })
+        }
     }
 
     pub fn label(&self) -> &str {
@@ -2622,5 +2747,26 @@ mod for_test_tests {
             .unwrap_or_default();
         assert!(message.contains("EUC_REQUIRE_GPU=1"), "{message}");
         assert!(message.contains("must not skip"), "{message}");
+    }
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::*;
+
+    /// RHI-33: a page's async instance asks for WebGPU first and WebGL2 after it; the blocking
+    /// path off the web is unchanged.
+    #[test]
+    fn a_browser_asks_for_webgpu_then_webgl2() {
+        assert_eq!(
+            BackendPreference::Auto.browser_backends(),
+            wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL
+        );
+        assert_eq!(BackendPreference::Gl.browser_backends(), wgpu::Backends::GL);
+        let vulkan = BackendPreference::Vulkan.browser_backends();
+        assert!(!vulkan.intersects(wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(BackendPreference::Auto.backends(), wgpu::Backends::all());
+        assert_eq!(BackendPreference::Gl.backends(), wgpu::Backends::GL);
     }
 }

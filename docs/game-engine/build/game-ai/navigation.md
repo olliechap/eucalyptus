@@ -1041,7 +1041,7 @@ finds in the lane graph or the follower.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-30, TERR-29, NAV-15 | todo |
+| P4 | S | WPART-30, TERR-29, NAV-15 | review |
 
 **Goal.** Filed by WPART-30 beside TERR-29: navigation's `NavTileKind` still decodes each cell's
 nav tiles onto the heap. Here it stages their bulk arrays in the cell's arena, as terrain does, so
@@ -1093,6 +1093,63 @@ leaves nothing of the cell behind; paths and `.mnav` bytes are unchanged.
 **Spec.** [navigation.md](../../modules/game-ai/navigation.md) (Integration points,
 world-partition); [world-partition.md](../../modules/world/world-partition.md) (Threading and
 memory).
+
+**Built (review).** As above. Provisional on: TERR-29 (review; `ArenaView`, `CellStaging`),
+WPART-30 (review; `on_loaded_staged`), and through them WPART-22, MEM-06 and MEM-13 (review);
+NAV-15 (review). Choices made here:
+- **`euc_memory`'s view, not `euc_world`'s `StagedSlice`.** The layer map keeps `euc_nav` free
+  of the world crates (2D games use its grid paths and link no 3D world), so `NavTile` holds
+  `euc_memory::ArenaView`s directly: `euc_memory` is layer 0 and already ships on every
+  target, wasm32 included, so the edge needs no change to `layers.ron`. A crate-private
+  `TileArray<T>` (heap `Box<[T]>` or `ArenaView<T>`, `Deref<Target = [T]>`, equal by values)
+  replaces each bulk `Vec`; every reader keeps reading slices and no query path changed.
+  `NavTile::into_arena(self, &CellArena)` copies the arrays into the arena and
+  `NavTile::in_cell_arena` says where they are. `euc_nav` stays `forbid(unsafe_code)`.
+- **Which arrays.** Vertices, polygons, detail meshes, detail vertices, detail triangles and
+  the BV-tree: everything that grows with the tile. Off-mesh links stay on the heap: a
+  `NavLink` holds strings (its animation tag), so it is not `Copy` and cannot live in a bump
+  arena, and a tile has a few at most. `TileParts`, the decoder and `.mnav` bytes are
+  unchanged: the decoder still builds `Vec`s and the BV-tree, and the kind then moves them into
+  the arena (a transient heap peak of one cell's tiles during load, as terrain has).
+- **Stage before keeping.** `NavTileKind::on_loaded_staged` decodes and checks as `on_loaded`
+  did, then stages every tile before it records anything, so a refused store
+  (`WorldError::Budget`, "could not stage its nav tiles in its arena") leaves nothing of the
+  payload in the kind or the mesh, and the arrays already stored go with the failed cell's
+  arena. `on_loaded` (the kind called outside a partition) goes through `CellStaging::heap`.
+  `StreamedNavMesh` is unchanged; its `Arc<NavTile>`s hold the views, the kind drops its sets
+  in `on_unloaded` (before the arena's release) and the mesh drops the tiles at deactivation,
+  so in streaming the release frees the cell. Anything else that keeps an `Arc<NavTile>` keeps
+  the pages, and their charge, honestly until it lets go.
+- **Under `MemTag::World`.** The cell arena's tag, as for terrain, so world partition's budget
+  and pressure cover navigation. The navigation spec's memory table and budgets name a
+  `MemTag::Nav`, which `euc_memory` does not have; a cell arena has one tag, so a split would
+  need a set of navigation's own arenas or a tag per allocation. Flagged below.
+- **Layers switched on later stay on the heap** (WPART-22's rule): their staging has no arena.
+  A layer on when its cell loads comes with the cell and stages in the arena.
+- No settings: the arena's are memory's, read by world partition.
+
+Tests: `euc_nav_world` `tests/arena_memory.rs`, its own binary (a cell's streamed tiles are in
+its arena, equal to the heap-decoded tiles and save to the same bytes; rows hold the tiles' bytes
+under `MemTag::World` and the tag's charge equals the arenas' committed bytes, all back when the
+cells unload; paths over the streamed mesh equal, waypoints and length bit for bit, the paths
+over a heap mesh of the same tiles, and two runs give the same paths and timeline; a layer
+switched on after its cell is active keeps its tiles on the heap while the base tiles stay in
+the arena, and a layer on at load stages in the arena; a World budget below one cell's tiles
+fails the cell with a staging error and leaves none of its tiles in the mesh; with a World budget
+the cells reach, the margin cells are shed with their tiles and the charge falls). The existing
+`euc_nav` and `euc_nav_world` tests, `cost_alloc` (no allocation in warmed queries) among them,
+pass unchanged.
+
+Still open:
+- Person check: nav tiles are charged to `MemTag::World` with their cells, not to the
+  `MemTag::Nav` the navigation spec's memory table and budgets name (no such tag exists);
+  confirm, or file a nav tag (a set of navigation's own arenas), as for terrain's TERR-29 check.
+- Person check: `euc_nav` now depends on `euc_memory` (layer 0, normal dependency; it was a
+  dev-dependency). No `layers.ron` change was needed; confirm the edge.
+- Person check: TERR-29, WPART-30, WPART-22, MEM-06, MEM-13 and NAV-15 (review): carried; this
+  WP is provisional on them.
+- No `euc_memory` change, so no Miri run was needed for this WP.
+- The eucalyptus MCP server did not connect in this container, so the board was not updated.
 
 ## Module rules for implementers
 

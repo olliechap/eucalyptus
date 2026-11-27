@@ -40,9 +40,12 @@ const TAG_GAUGES: [(MemTag, &str); 23] = [
     (MemTag::Ui, "euc.mem.ui.reserved_bytes"),
 ];
 
+/// The wasm module's linear memory, set only in a browser build (MEM-18).
+const LINEAR_GAUGE: &str = "euc.mem.linear_bytes";
+
 /// The `euc.mem.*` gauges: totals over every budgeted tag, each fixed tag's reserved bytes,
-/// and the counting allocator's figures.
-pub const MEM_METRICS: [MetricDesc; 29] = [
+/// the counting allocator's figures and, in a browser, the wasm module's linear memory.
+pub const MEM_METRICS: [MetricDesc; 30] = [
     MetricDesc::gauge(
         "euc.mem.reserved_bytes",
         "bytes",
@@ -96,6 +99,7 @@ pub const MEM_METRICS: [MetricDesc; 29] = [
         "Allocations, counting allocator",
     ),
     MetricDesc::gauge("euc.mem.alloc.frees", "count", "Frees, counting allocator"),
+    MetricDesc::gauge(LINEAR_GAUGE, "bytes", "Wasm linear memory, browser builds"),
 ];
 
 /// The `euc.math.*` gauges.
@@ -142,10 +146,20 @@ pub fn publish_memory(metrics: &Metrics, report: &BudgetReport) {
     }
 }
 
-/// Sets the budget gauges from the process's [`euc_memory::MemorySystem`] now. The report walks
-/// every tag, so a caller does this a few times a second at most.
+/// Sets the budget gauges from the process's [`euc_memory::MemorySystem`] now, and in a browser
+/// the linear memory's size. The report walks every tag, so a caller does this a few times a
+/// second at most.
 pub fn publish_memory_system(metrics: &Metrics) {
     publish_memory(metrics, &euc_memory::MemorySystem::report());
+    publish_linear_memory(metrics, euc_memory::linear_memory_bytes());
+}
+
+/// Sets `euc.mem.linear_bytes` when `bytes` is known ([`euc_memory::linear_memory_bytes`]);
+/// otherwise leaves it unset, so its row shows as not measured.
+pub fn publish_linear_memory(metrics: &Metrics, bytes: Option<u64>) {
+    if let Some(bytes) = bytes {
+        gauge(metrics, LINEAR_GAUGE, bytes);
+    }
 }
 
 /// Sets the counting allocator's gauges from its report.
@@ -430,6 +444,35 @@ mod tests {
             memory_report_json(&report, None)["tags"][1]["parent"],
             "Renderer"
         );
+    }
+
+    #[test]
+    fn the_memory_page_shows_the_linear_memory() {
+        use crate::{OverlayPageId, OverlayPages};
+        let registry = MetricRegistry::new();
+        registry.register_all(&MEM_METRICS).unwrap();
+        let row = |metrics: &Metrics| {
+            let mut pages = OverlayPages::new();
+            pages.sample(&registry, metrics);
+            let view = pages.view(OverlayPageId::Memory);
+            let row = view.rows.iter().find(|r| r.label == LINEAR_GAUGE).cloned();
+            row.map(|r| (r.measured, r.value, r.unit))
+        };
+
+        // Off wasm32 nothing sets it: the row keeps its place, not measured.
+        let metrics = Metrics::new();
+        publish_linear_memory(&metrics, None);
+        assert_eq!(row(&metrics), Some((false, 0.0, "bytes")));
+        publish_memory_system(&metrics);
+        assert_eq!(
+            row(&metrics).map(|r| r.0),
+            Some(cfg!(target_arch = "wasm32"))
+        );
+
+        // In a browser: the module's size in bytes.
+        let metrics = Metrics::new();
+        publish_linear_memory(&metrics, Some(48 << 20));
+        assert_eq!(row(&metrics), Some((true, f64::from(48u32 << 20), "bytes")));
     }
 
     #[test]

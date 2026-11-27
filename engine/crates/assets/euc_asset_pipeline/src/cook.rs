@@ -24,12 +24,12 @@ use euc_kernel::JobSystem;
 use euc_reflect::settings::SettingValue;
 use serde::Serialize;
 
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 use crate::anim::compress_clip;
 use crate::anim::{AnimSettings, ANIM_PROCESSOR_VERSION};
 use crate::audio_cook::{cook_sound, host_math_hex, AudioCookSettings, OpusCookSettings};
 use crate::codec::{Reader, Writer};
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 use crate::collider_cook::{
     collider_host_math_hex, collider_key, cook_collider, ColliderAssetSettings,
     ColliderCookSettings, CollisionMode,
@@ -37,9 +37,9 @@ use crate::collider_cook::{
 use crate::ddc::{open_shared, CacheKey, DdcStats, DerivedDataCache, StepRunner};
 use crate::generate::{GenerateReport, SourceGenerator};
 use crate::ir::{AlphaMode, MaterialIr, NodeIr, SkeletonIr, TextureRef, TextureUsage};
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 use crate::ir::{SceneIr, TextureSource};
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 use crate::mesh::{encode_cooked_mesh, optimize_mesh};
 use crate::mesh::{
     MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES, MESH_PROCESSOR_VERSION,
@@ -52,7 +52,7 @@ use crate::{
     import_sprite_sheet, is_ktx2, scan_assets, AssetError, AssetFormat, FBX_IMPORTER_VERSION,
     GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION, SPRITE_SHEET_IMPORTER_VERSION,
 };
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 use crate::{gltf_import, FbxWorker};
 
 /// Version of the cook step itself (record layout, scene and material formats, the metrics
@@ -501,7 +501,7 @@ pub struct Cooker {
     shared_warning: Option<String>,
     jobs: JobSystem,
     gate: Arc<MemoryGate>,
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     fbx: Option<FbxWorker>,
     anim: AnimSettings,
     /// `io.zstd_level`: the zstd level `content.mpak`'s blocks are written at; 0 stores them raw.
@@ -509,7 +509,7 @@ pub struct Cooker {
     /// The `snd.opus_*` settings the audio steps read.
     opus: OpusCookSettings,
     /// The `physics.cook_*` settings the collider steps read.
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     colliders: ColliderCookSettings,
     /// Steps that write sources before each cook reads them (PROC-22).
     generators: Vec<Box<dyn SourceGenerator>>,
@@ -522,7 +522,7 @@ struct Ctx {
     content_root: PathBuf,
     ddc: Arc<DerivedDataCache>,
     target: CookTarget,
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     fbx: Option<FbxWorker>,
     anim: AnimSettings,
     policy: SubAssetIdPolicy,
@@ -532,7 +532,7 @@ struct Ctx {
     fresh: bool,
     gate: Arc<MemoryGate>,
     opus: OpusCookSettings,
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     colliders: ColliderCookSettings,
     /// `cook.color_images`, from the pipeline settings.
     color_images: ColorImages,
@@ -644,7 +644,7 @@ impl Cooker {
         let mut cooker = Self::with_settings(project_root, content_root, settings)?;
         cooker.zstd_level = io.zstd_level;
         cooker.opus = OpusCookSettings::load(project_root)?;
-        #[cfg(feature = "mesh")]
+        #[cfg(mesh)]
         {
             cooker.colliders = ColliderCookSettings::load(project_root)?;
         }
@@ -684,12 +684,12 @@ impl Cooker {
             jobs: JobSystem::new(settings.workers()),
             gate: Arc::new(MemoryGate::new(settings.memory_cap_bytes())),
             settings,
-            #[cfg(feature = "mesh")]
+            #[cfg(mesh)]
             fbx: FbxWorker::find().ok(),
             anim: AnimSettings::default(),
             zstd_level: IoSettings::default().zstd_level,
             opus: OpusCookSettings::default(),
-            #[cfg(feature = "mesh")]
+            #[cfg(mesh)]
             colliders: ColliderCookSettings::default(),
             generators: Vec::new(),
             mesh_processors: Vec::new(),
@@ -732,12 +732,12 @@ impl Cooker {
     }
 
     /// The `physics.cook_*` settings colliders cook with.
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     pub fn set_collider_settings(&mut self, colliders: ColliderCookSettings) {
         self.colliders = colliders;
     }
 
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     pub fn set_fbx_worker(&mut self, worker: FbxWorker) {
         self.fbx = Some(worker);
     }
@@ -970,7 +970,7 @@ impl Cooker {
             content_root: self.content_root.clone(),
             ddc: Arc::clone(&self.ddc),
             target: target.clone(),
-            #[cfg(feature = "mesh")]
+            #[cfg(mesh)]
             fbx: self.fbx.clone(),
             anim: self.anim,
             policy: db.settings().sub_asset_id_policy,
@@ -981,7 +981,7 @@ impl Cooker {
             fresh: false,
             gate: Arc::clone(&self.gate),
             opus: self.opus,
-            #[cfg(feature = "mesh")]
+            #[cfg(mesh)]
             colliders: self.colliders,
             color_images: self.settings.color_images,
             mesh_processors: self.mesh_processors.clone(),
@@ -1377,7 +1377,7 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
 
 /// What a scene's collider steps depend on beyond its source and importer settings
 /// (PHYS-04 decision 5.3). Empty for every other type and for a scene with no colliders.
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 fn scene_collider_key(ctx: &Ctx, job: &Job) -> String {
     if job.type_id != types::SCENE {
         return String::new();
@@ -1388,7 +1388,7 @@ fn scene_collider_key(ctx: &Ctx, job: &Job) -> String {
 }
 
 /// Without `mesh` no scene cooks, so no key holds collider settings.
-#[cfg(not(feature = "mesh"))]
+#[cfg(not(mesh))]
 fn scene_collider_key(_ctx: &Ctx, _job: &Job) -> String {
     String::new()
 }
@@ -1396,9 +1396,9 @@ fn scene_collider_key(_ctx: &Ctx, _job: &Job) -> String {
 /// The report's and manifest's `host_math_collider`: this host's collider maths, or empty in a
 /// build without `mesh`, which cooks no colliders.
 fn host_math_collider() -> String {
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     return collider_host_math_hex().into();
-    #[cfg(not(feature = "mesh"))]
+    #[cfg(not(mesh))]
     String::new()
 }
 
@@ -1427,7 +1427,7 @@ impl Ctx {
             content_root: ctx.content_root.clone(),
             ddc: Arc::clone(&ctx.ddc),
             target: ctx.target.clone(),
-            #[cfg(feature = "mesh")]
+            #[cfg(mesh)]
             fbx: ctx.fbx.clone(),
             anim: ctx.anim,
             policy: ctx.policy,
@@ -1435,7 +1435,7 @@ impl Ctx {
             fresh: ctx.fresh,
             gate: Arc::clone(&ctx.gate),
             opus: ctx.opus,
-            #[cfg(feature = "mesh")]
+            #[cfg(mesh)]
             colliders: ctx.colliders,
             color_images: ctx.color_images,
             mesh_processors: ctx.mesh_processors.clone(),
@@ -1484,14 +1484,14 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
     }
 
     // Miss: import and process.
-    #[cfg_attr(not(feature = "mesh"), allow(unused_mut))]
+    #[cfg_attr(not(mesh), allow(unused_mut))]
     let mut read_files: Vec<(String, ContentHash)> = Vec::new();
     let mut outputs: Vec<Output> = Vec::new();
     let mut metrics: Vec<(String, f64)> = Vec::new();
     match job.type_id.as_str() {
-        #[cfg(not(feature = "mesh"))]
+        #[cfg(not(mesh))]
         types::SCENE => return Err(crate::scene_import::mesh_off(&job.path)),
-        #[cfg(feature = "mesh")]
+        #[cfg(mesh)]
         types::SCENE => {
             let scene = if job.importer.name == "fbx" {
                 let mut scene = ctx
@@ -1761,7 +1761,7 @@ fn stem(path: &str) -> String {
 }
 
 /// Sub-asset paths for a list of names under one kind.
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 fn sub_paths(policy: SubAssetIdPolicy, kind: &str, names: &[&str]) -> Vec<String> {
     names
         .iter()
@@ -1775,7 +1775,7 @@ fn sub_paths(policy: SubAssetIdPolicy, kind: &str, names: &[&str]) -> Vec<String
 
 /// The worker reads only bytes, so its external textures are relative to the FBX file: this
 /// makes them content-relative, and the scene reads them.
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 fn resolve_fbx_textures(fbx_path: &str, scene: &mut SceneIr) {
     for texture in &mut scene.textures {
         if let TextureSource::External(file) = &mut texture.source {
@@ -1794,7 +1794,7 @@ fn resolve_fbx_textures(fbx_path: &str, scene: &mut SceneIr) {
     scene.references.dedup();
 }
 
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 fn process_scene(
     ctx: &Ctx,
     source: AssetId,
@@ -1984,7 +1984,7 @@ fn process_scene(
 /// Runs every mesh processor over the scene's mesh `i` (its cooked bytes `cooked`): each output
 /// becomes the sub-asset `<kind>/<mesh name>`, its id derived over every mesh's name as any
 /// sub-asset's is, so it does not depend on which meshes a processor skipped (LGT-30).
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 fn process_mesh(
     ctx: &Ctx,
     source: AssetId,
@@ -2321,7 +2321,7 @@ struct Manifest {
 /// package holds a cooked collider: only then do the collider format and cooker join, so content
 /// with no colliders gets the same build id from a build with or without `mesh` (KERN-18).
 pub(crate) fn build_id_fields(zstd_level: u8, colliders: bool) -> Vec<Vec<u8>> {
-    #[cfg_attr(not(feature = "mesh"), allow(unused_mut))]
+    #[cfg_attr(not(mesh), allow(unused_mut))]
     let mut fields = vec![
         // The package format and its codec (the libzstd version, the codec's parameters and the
         // level). Two packages whose bytes differ never share a build id.
@@ -2336,12 +2336,12 @@ pub(crate) fn build_id_fields(zstd_level: u8, colliders: bool) -> Vec<Vec<u8>> {
     // Cooked colliders' bytes depend on the collider format and the cooker (PHYS-04 decision).
     // The host's maths is not hashed either: the manifest records it. Only a `mesh` build cooks
     // colliders.
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     if colliders {
         fields.push(euc_physics_format::FORMAT_VERSION.to_le_bytes().to_vec());
         fields.push(euc_physics_cook::fingerprint().to_vec());
     }
-    #[cfg(not(feature = "mesh"))]
+    #[cfg(not(mesh))]
     let _ = colliders;
     fields
 }
@@ -2717,7 +2717,7 @@ fn the_cook_refuses_a_link_out_of_the_content_root() {
 
 /// At most `max` bytes from the start of the file at `path`: a bounded read of a huge file reads
 /// only its bound (APIPE-36).
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 fn read_prefix(path: &std::path::Path, max: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -2729,7 +2729,7 @@ fn read_prefix(path: &std::path::Path, max: u64) -> std::io::Result<Vec<u8>> {
 
 /// The cook's `.mtl` reader for the OBJ import: each read is at most `limit + 1` bytes from the
 /// file under `root`, and is recorded in `read_files` (APIPE-36).
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 fn mtl_reader<'a>(
     root: &'a std::path::Path,
     read_files: &'a mut Vec<(String, ContentHash)>,
@@ -2745,7 +2745,7 @@ fn mtl_reader<'a>(
 
 /// APIPE-36: the cook's `.mtl` callback passes the import's bound: a limit of 100 reads 101
 /// bytes of a 10,000-byte file, and records what it read.
-#[cfg(all(test, feature = "mesh"))]
+#[cfg(all(test, mesh))]
 #[test]
 fn the_cook_mtl_callback_reads_only_its_bound() {
     let dir = tempfile_dir("euc-cook-mtl");
@@ -2761,7 +2761,7 @@ fn the_cook_mtl_callback_reads_only_its_bound() {
 }
 
 /// A fresh, empty folder for one test.
-#[cfg(all(test, feature = "mesh"))]
+#[cfg(all(test, mesh))]
 fn tempfile_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2772,7 +2772,7 @@ fn tempfile_dir(name: &str) -> std::path::PathBuf {
 /// APIPE-36: the cook's `.mtl` read stops at its bound. The file is 64 GiB and sparse, so reading
 /// it whole would not finish.
 /// Unix only: there `set_len` makes a sparse file; on NTFS it may reserve the full 64 GiB.
-#[cfg(all(test, feature = "mesh", unix))]
+#[cfg(all(test, mesh, unix))]
 #[test]
 fn a_cook_prefix_read_reads_only_its_bound() {
     // Removed even when an assert fails: a full-size file would be left behind otherwise.

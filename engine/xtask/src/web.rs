@@ -1,0 +1,1444 @@
+//! `xtask web` (BUILD-30): a game crate built into a folder a browser plays. The game is built for
+//! `wasm32-unknown-unknown` in release, bound by `wasm-bindgen --target web` at the version the
+//! game's `Cargo.lock` pins, and written beside an `index.html` holding the page's canvas. The
+//! folder works on any static host; `--serve` serves it on loopback for a person to open in
+//! Chrome. The plan is `docs/game-engine/web-play.md`.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--serve [port]] [--smoke [shot.png]]\n       cargo run -p xtask -- web --smoke [shot.png]   (the engine's 2D fixture)";
+
+/// The port `--serve` listens on when none is given.
+pub const DEFAULT_PORT: u16 = 8000;
+
+/// The browser target every web build uses.
+const TARGET: &str = "wasm32-unknown-unknown";
+
+/// What `xtask web` was asked.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Args {
+    pub manifest_path: PathBuf,
+    pub out: PathBuf,
+    pub bin: Option<String>,
+    pub content: Option<PathBuf>,
+    /// The loopback port to serve the folder on once it is built.
+    pub serve: Option<u16>,
+    /// Where `--smoke` saves its screenshot: the build is played in headless Chromium (VER-31).
+    pub smoke: Option<PathBuf>,
+    /// The game is the engine's own fixture, whose marker the smoke also checks.
+    pub fixture: bool,
+}
+
+impl Args {
+    pub fn parse(args: Vec<String>) -> Result<Self, String> {
+        let mut out = Args::default();
+        let mut manifest = None;
+        let mut dir = None;
+        let mut args = args.into_iter().peekable();
+        let value = |args: &mut std::iter::Peekable<std::vec::IntoIter<String>>, flag: &str| {
+            args.next()
+                .ok_or_else(|| format!("{flag} needs a value; usage: {USAGE}"))
+        };
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--manifest-path" => manifest = Some(PathBuf::from(value(&mut args, &arg)?)),
+                "--out" => dir = Some(PathBuf::from(value(&mut args, &arg)?)),
+                "--bin" => out.bin = Some(value(&mut args, &arg)?),
+                "--content" => out.content = Some(PathBuf::from(value(&mut args, &arg)?)),
+                "--serve" => {
+                    let port = match args.peek() {
+                        Some(next) if !next.starts_with('-') => {
+                            let next = args.next().unwrap_or_default();
+                            next.parse()
+                                .map_err(|_| format!("--serve takes a port, not {next}"))?
+                        }
+                        _ => DEFAULT_PORT,
+                    };
+                    out.serve = Some(port);
+                }
+                "--smoke" => {
+                    let shot = match args.peek() {
+                        Some(next) if !next.starts_with('-') => args.next().map(PathBuf::from),
+                        _ => None,
+                    };
+                    out.smoke = Some(shot.unwrap_or_default());
+                }
+                other => return Err(format!("unknown argument {other}; usage: {USAGE}")),
+            }
+        }
+        if out.smoke.is_some() && manifest.is_none() && dir.is_none() {
+            out.fixture = true;
+            return Ok(out);
+        }
+        out.manifest_path =
+            manifest.ok_or_else(|| format!("name the game's manifest; usage: {USAGE}"))?;
+        out.out = dir.ok_or_else(|| format!("name the output folder; usage: {USAGE}"))?;
+        Ok(out)
+    }
+
+    /// Fills in the fixture's manifest, the output folder and the screenshot's path under the
+    /// engine's target folder, for what the command line left out.
+    pub fn resolve(&mut self, engine: &Path, target: &Path) {
+        let smoke = target.join("web-smoke");
+        if self.fixture {
+            self.manifest_path = engine.join(FIXTURE);
+            self.out = smoke.join("site");
+            // `run` writes the fixture's package here (IO-16).
+            self.content.get_or_insert_with(|| smoke.join(PACKAGE));
+        }
+        if let Some(shot) = &mut self.smoke
+            && shot.as_os_str().is_empty()
+        {
+            *shot = smoke.join("shot.png");
+        }
+    }
+}
+
+/// The engine's 2D fixture game, which `web --smoke` plays when no game is named.
+pub const FIXTURE: &str = "xtask/fixtures/web_2d/Cargo.toml";
+/// The fixture's approved screenshot, which a person adds; the smoke compares with it by FLIP.
+pub const FIXTURE_GOLDEN: &str = "xtask/fixtures/web_2d/golden.png";
+/// The content package's name beside the page, which a browser client fetches (IO-16).
+const PACKAGE: &str = "content.mpak";
+/// The fixture's texture in its package: one row of 16-pixel colour cells.
+const FIXTURE_CELLS: &str = "fixture/cells.png";
+/// The fixture's cells, left to right: the four quadrants, then the marker before and after the
+/// key, red and green, which [`check_shot`] tells apart.
+const FIXTURE_COLOURS: [[u8; 4]; 6] = [
+    [32, 64, 160, 255],
+    [224, 200, 64, 255],
+    [48, 160, 96, 255],
+    [200, 72, 160, 255],
+    [255, 0, 0, 255],
+    [0, 255, 0, 255],
+];
+const FIXTURE_CELL: u32 = 16;
+
+/// The fixture's content package (IO-16): its colour cells as one cooked RGBA8 texture, its
+/// blocks compressed, so the browser smoke passes only when the client fetched the package,
+/// mounted it from memory and decoded it. Generated here, so no content is checked in.
+pub fn fixture_package() -> Result<Vec<u8>, String> {
+    let width = FIXTURE_CELL * FIXTURE_COLOURS.len() as u32;
+    let rgba: Vec<u8> = (0..FIXTURE_CELL)
+        .flat_map(|_| (0..width).flat_map(|x| FIXTURE_COLOURS[(x / FIXTURE_CELL) as usize]))
+        .collect();
+    let texture = euc_asset_format::CookedTexture {
+        name: "cells".into(),
+        format: euc_asset_format::TextureFormat::Rgba8,
+        usage: euc_asset_format::TextureUsage::Linear,
+        width,
+        height: FIXTURE_CELL,
+        mips: vec![rgba],
+    };
+    let mut writer = euc_io::PackageWriter::new(0x1016, 0);
+    let error = |err: euc_io::IoError| format!("the fixture's package: {err}");
+    writer.set_zstd_level(9).map_err(error)?;
+    writer
+        .add(euc_io::PackageAsset {
+            id: euc_asset_db::AssetId::from_path(FIXTURE_CELLS),
+            type_name: euc_asset_db::types::TEXTURE.into(),
+            path: Some(FIXTURE_CELLS.into()),
+            locality: 0,
+            levels: vec![texture.encode()],
+        })
+        .map_err(error)?;
+    writer.finish().map_err(error)
+}
+
+/// What a build wrote, with each file's size in bytes.
+#[derive(Debug)]
+pub struct Built {
+    pub dir: PathBuf,
+    pub files: Vec<(String, u64)>,
+}
+
+/// Builds the game the arguments name into their folder. `engine` is the engine workspace (the
+/// folder holding its `Cargo.toml`), whose lock is read when the game's names no wasm-bindgen.
+pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let game = Game::read(&cargo, &args.manifest_path, args.bin.as_deref())?;
+    check_tls(&cargo, &args.manifest_path, &game.name)?;
+    let version = [game.workspace.join("Cargo.lock"), engine.join("Cargo.lock")]
+        .iter()
+        .find_map(|lock| fs::read_to_string(lock).ok().and_then(|t| wasm_bindgen_version(&t)))
+        .ok_or("neither the game's Cargo.lock nor the engine's pins wasm-bindgen: does the game depend on euc_client?")?;
+    check_wasm_bindgen(&version, installed_wasm_bindgen().as_deref())?;
+
+    println!(
+        "== web: {} ({}) for {TARGET} in release",
+        game.name, game.bin
+    );
+    let status = Command::new(&cargo)
+        .args(["build", "--release", "--target", TARGET, "--bin", &game.bin])
+        .arg("--manifest-path")
+        .arg(&args.manifest_path)
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|err| format!("could not start cargo: {err}"))?;
+    if !status.success() {
+        return Err(format!(
+            "web: cargo build for {TARGET} failed (libzstd is compiled for {TARGET} by clang, which must be on PATH: see CONTRIBUTING.md)"
+        ));
+    }
+    let wasm = game
+        .target_dir
+        .join(TARGET)
+        .join("release")
+        .join(format!("{}.wasm", game.bin));
+
+    fs::create_dir_all(&args.out).map_err(|err| format!("{}: {err}", args.out.display()))?;
+    println!("== web: wasm-bindgen {version} --target web");
+    let status = Command::new("wasm-bindgen")
+        .args([
+            "--target",
+            "web",
+            "--no-typescript",
+            "--out-name",
+            "game",
+            "--out-dir",
+        ])
+        .arg(&args.out)
+        .arg(&wasm)
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|err| format!("could not start wasm-bindgen: {err}"))?;
+    if !status.success() {
+        return Err(format!("web: wasm-bindgen failed on {}", wasm.display()));
+    }
+    let index = args.out.join("index.html");
+    fs::write(&index, page(&game.name)).map_err(|err| format!("{}: {err}", index.display()))?;
+    let mut names = vec!["index.html", "game.js", "game_bg.wasm"];
+    if args.fixture
+        && let Some(content) = &args.content
+    {
+        let bytes = fixture_package()?;
+        if let Some(parent) = content.parent() {
+            fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+        }
+        fs::write(content, bytes).map_err(|err| format!("{}: {err}", content.display()))?;
+    }
+    if let Some(content) = &args.content {
+        let to = args.out.join(PACKAGE);
+        fs::copy(content, &to).map_err(|err| format!("{}: {err}", content.display()))?;
+        names.push(PACKAGE);
+    }
+    let files = names
+        .into_iter()
+        .map(|name| {
+            let len = fs::metadata(args.out.join(name)).map_or(0, |m| m.len());
+            (name.to_string(), len)
+        })
+        .collect();
+    Ok(Built {
+        dir: args.out.clone(),
+        files,
+    })
+}
+
+/// The game crate's name, the binary to build and where Cargo puts it, from `cargo metadata`.
+struct Game {
+    name: String,
+    bin: String,
+    workspace: PathBuf,
+    target_dir: PathBuf,
+}
+
+impl Game {
+    fn read(cargo: &str, manifest: &Path, bin: Option<&str>) -> Result<Self, String> {
+        let output = Command::new(cargo)
+            .args([
+                "metadata",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--manifest-path",
+            ])
+            .arg(manifest)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|err| format!("could not start cargo metadata: {err}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "cargo metadata on {} failed: {}",
+                manifest.display(),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let meta: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|err| format!("cargo metadata gave no JSON: {err}"))?;
+        let manifest =
+            fs::canonicalize(manifest).map_err(|err| format!("{}: {err}", manifest.display()))?;
+        let package = meta["packages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| {
+                p["manifest_path"]
+                    .as_str()
+                    .and_then(|path| fs::canonicalize(path).ok())
+                    .is_some_and(|path| path == manifest)
+            })
+            .ok_or_else(|| format!("{} is not a package manifest", manifest.display()))?;
+        let name = package["name"].as_str().unwrap_or_default().to_string();
+        let bins: Vec<&str> = package["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| {
+                t["kind"]
+                    .as_array()
+                    .is_some_and(|k| k.iter().any(|k| k == "bin"))
+            })
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        let bin = pick_bin(&name, &bins, bin)?;
+        let path = |key: &str| PathBuf::from(meta[key].as_str().unwrap_or_default());
+        Ok(Self {
+            name,
+            bin,
+            workspace: path("workspace_root"),
+            target_dir: path("target_directory"),
+        })
+    }
+}
+
+/// Refuses a game whose browser build links TLS (BUILD-31): its workspace resolved for
+/// [`TARGET`] (`server::web_resolve`), from the game package with its default features.
+fn check_tls(cargo: &str, manifest: &Path, game: &str) -> Result<(), String> {
+    let output = Command::new(cargo)
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--filter-platform",
+            TARGET,
+        ])
+        .arg("--manifest-path")
+        .arg(manifest)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("could not start cargo metadata: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo metadata --filter-platform {TARGET} on {} failed: {}",
+            manifest.display(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let meta: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|err| format!("cargo metadata gave no JSON: {err}"))?;
+    let dir = manifest
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let meta = crate::server::web_resolve(meta, dir)?;
+    crate::server::check_web_game(&meta, game).map_err(|err| format!("web: {err}"))
+}
+
+/// The binary to build: the one asked for, else the only one, else the one named like the
+/// package.
+fn pick_bin(package: &str, bins: &[&str], asked: Option<&str>) -> Result<String, String> {
+    match (asked, bins) {
+        (Some(asked), _) if bins.contains(&asked) => Ok(asked.to_string()),
+        (Some(asked), _) => Err(format!(
+            "{package} has no binary {asked}; it has: {}",
+            bins.join(", ")
+        )),
+        (None, [only]) => Ok((*only).to_string()),
+        (None, _) if bins.contains(&package) => Ok(package.to_string()),
+        (None, []) => Err(format!("{package} has no binary to build for the browser")),
+        (None, _) => Err(format!(
+            "{package} has several binaries; pick one with --bin ({})",
+            bins.join(", ")
+        )),
+    }
+}
+
+/// The `wasm-bindgen` version a `Cargo.lock` pins.
+pub fn wasm_bindgen_version(lock: &str) -> Option<String> {
+    let mut lines = lock.lines();
+    while let Some(line) = lines.next() {
+        if line.trim() == "name = \"wasm-bindgen\"" {
+            let version = lines.next()?.trim();
+            return version
+                .strip_prefix("version = \"")
+                .and_then(|v| v.strip_suffix('"'))
+                .map(str::to_string);
+        }
+    }
+    None
+}
+
+/// Checks the installed `wasm-bindgen --version` output against the pinned version: the
+/// command line and the crate must match exactly, or the bound module fails to load. xtask never
+/// installs it; the error says how.
+pub fn check_wasm_bindgen(pinned: &str, installed: Option<&str>) -> Result<(), String> {
+    let install = format!("cargo install wasm-bindgen-cli --version {pinned} --locked");
+    let found = installed.and_then(|out| out.split_whitespace().nth(1));
+    match found {
+        Some(found) if found == pinned => Ok(()),
+        Some(found) => Err(format!(
+            "wasm-bindgen {found} is installed but the game pins {pinned}; they must match. Run:\n  {install}"
+        )),
+        None => Err(format!(
+            "wasm-bindgen is not installed (the game pins {pinned}). Run:\n  {install}"
+        )),
+    }
+}
+
+/// The page that plays the game: a full-page canvas the client takes (`euc-canvas`), a loading
+/// line, and the bound module. Nothing outside the folder. The loading line is the client's once
+/// the module runs: it shows the content package's download, goes when the game has started,
+/// and says why when it could not (IO-16); the page writes to it only when the module itself
+/// fails to load.
+pub fn page(title: &str) -> String {
+    PAGE.replace("{title}", &escape(title))
+}
+
+const PAGE: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<link rel="icon" href="data:,">
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+#euc-canvas { display: block; width: 100%; height: 100%; outline: none; }
+#euc-status { position: fixed; left: 1em; bottom: 1em; color: #ccc; font: 14px system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<canvas id="euc-canvas" tabindex="0"></canvas>
+<p id="euc-status">Loading {title}...</p>
+<script type="module">
+import init from "./game.js";
+const status = document.getElementById("euc-status");
+document.getElementById("euc-canvas").focus();
+init().catch((err) => {
+  status.textContent = "The game could not start: " + err;
+  console.error(err);
+});
+</script>
+</body>
+</html>
+"#;
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Serves `dir` on `127.0.0.1:port` until the process stops. It never binds a public address.
+pub fn serve(dir: &Path, port: u16) -> Result<(), String> {
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+        .map_err(|err| format!("could not listen on 127.0.0.1:{port}: {err}"))?;
+    println!(
+        "web: serving {} on http://127.0.0.1:{port}/ (Ctrl+C stops)",
+        dir.display()
+    );
+    listen(&listener, dir, true);
+    Ok(())
+}
+
+/// Answers every connection `listener` takes, each on its own thread: a browser opens
+/// connections it may never send a request on (preconnects), and one of those must not hold up
+/// the page's requests. A connection that sends nothing for `IDLE` is dropped.
+fn listen(listener: &TcpListener, dir: &Path, report: bool) {
+    const IDLE: std::time::Duration = std::time::Duration::from_secs(10);
+    for stream in listener.incoming() {
+        match stream {
+            Ok(stream) => {
+                let dir = dir.to_path_buf();
+                std::thread::spawn(move || {
+                    let answered = stream
+                        .set_read_timeout(Some(IDLE))
+                        .map_err(|err| err.to_string())
+                        .and_then(|()| answer(stream, &dir));
+                    if let (Err(err), true) = (answered, report) {
+                        eprintln!("web: {err}");
+                    }
+                });
+            }
+            Err(err) if report => eprintln!("web: {err}"),
+            Err(_) => {}
+        }
+    }
+}
+
+/// Answers one request on `stream` with the file it names under `dir`.
+fn answer(mut stream: TcpStream, dir: &Path) -> Result<(), String> {
+    let mut reader = BufReader::new(&stream);
+    let mut request = String::new();
+    reader
+        .read_line(&mut request)
+        .map_err(|err| err.to_string())?;
+    // Read the headers to the blank line, so the client sees its request taken.
+    let mut header = String::new();
+    while reader
+        .read_line(&mut header)
+        .map_err(|err| err.to_string())?
+        > 2
+    {
+        header.clear();
+    }
+    let mut parts = request.split_whitespace();
+    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let (status, kind, body) = match (method, file_for(dir, target)) {
+        ("GET" | "HEAD", Some(path)) => match fs::read(&path) {
+            Ok(body) => ("200 OK", mime(&path), body),
+            Err(_) => ("404 Not Found", "text/plain", b"not found\n".to_vec()),
+        },
+        ("GET" | "HEAD", None) => ("404 Not Found", "text/plain", b"not found\n".to_vec()),
+        _ => (
+            "405 Method Not Allowed",
+            "text/plain",
+            b"GET only\n".to_vec(),
+        ),
+    };
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream
+        .write_all(head.as_bytes())
+        .map_err(|err| err.to_string())?;
+    if method != "HEAD" {
+        stream.write_all(&body).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+/// The file a request target names under `dir`, or `None` when it would leave the folder.
+fn file_for(dir: &Path, target: &str) -> Option<PathBuf> {
+    let path = target.split(['?', '#']).next()?.trim_start_matches('/');
+    let path = if path.is_empty() || path.ends_with('/') {
+        format!("{path}index.html")
+    } else {
+        path.to_string()
+    };
+    let relative = Path::new(&path);
+    relative
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        .then(|| dir.join(relative))
+}
+
+/// The `Content-Type` for a file the folder holds. A browser compiles a module streamed from
+/// `fetch` only when it is served as `application/wasm`.
+fn mime(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("json") => "application/json",
+        Some("css") => "text/css; charset=utf-8",
+        Some("png") => "image/png",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The size of the smoke's browser window, in CSS pixels: three canvas pixels per fixture pixel.
+const SMOKE_WINDOW: (u32, u32) = (960, 540);
+/// The second viewport the smoke plays at, in CSS pixels, and its device pixel ratio: another
+/// shape, and a canvas drawn at twice its CSS size (PLAT-26).
+const SMOKE_RESIZED: (u32, u32, u32) = (640, 480, 2);
+/// Frames the smoke waits after the game starts, and after each key event.
+const SMOKE_FRAMES: u32 = 30;
+/// How long the game may take to start in the browser, in milliseconds.
+const SMOKE_START_MS: u32 = 60_000;
+
+/// What the smoke needs that this machine lacks, or `None`: a Chromium, the wasm32 target,
+/// `clang` and the pinned `wasm-bindgen-cli`. `xtask ci` skips the step for this only with
+/// `--allow-missing chromium`.
+pub fn smoke_missing(engine: &Path) -> Option<String> {
+    let mut missing = Vec::new();
+    if crate::cdp::find_chromium().is_none() {
+        missing.push(
+            "no Chromium (set CHROME, put chromium or google-chrome on PATH, or install Playwright's)"
+                .to_string(),
+        );
+    }
+    let sysroot = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .current_dir(engine)
+        .output()
+        .ok()
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+    if !sysroot.is_some_and(|root| root.join("lib/rustlib").join(TARGET).is_dir()) {
+        missing.push(format!("no {TARGET} target (rustup target add {TARGET})"));
+    }
+    let clang = Command::new("clang")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !clang.is_ok_and(|s| s.success()) {
+        missing.push("no clang on PATH (it compiles libzstd for wasm32)".to_string());
+    }
+    let pinned = fs::read_to_string(engine.join("Cargo.lock"))
+        .ok()
+        .and_then(|lock| wasm_bindgen_version(&lock))
+        .unwrap_or_default();
+    if let Err(err) = check_wasm_bindgen(&pinned, installed_wasm_bindgen().as_deref()) {
+        missing.push(err.replace('\n', " "));
+    }
+    (!missing.is_empty()).then(|| missing.join("; "))
+}
+
+fn installed_wasm_bindgen() -> Option<String> {
+    Command::new("wasm-bindgen")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// What a smoke saw.
+#[derive(Debug)]
+pub struct Smoke {
+    pub shot: PathBuf,
+    /// The screenshot at the second viewport ([`SMOKE_RESIZED`]), beside `shot`.
+    pub resized: PathBuf,
+    /// The page's warnings, which do not fail the smoke.
+    pub warnings: Vec<String>,
+}
+
+/// Plays the built folder `dir` in headless Chromium: waits for the game to start and draw,
+/// presses the right arrow, saves a screenshot to `shot` and fails on any console error, page
+/// error or panic, on a canvas of one flat colour, or on Chrome's autoplay warning (sound
+/// started before a gesture, AUD-19). With `fixture`, the fixture's marker must show the key
+/// arrived and the key must have started its sound, and a page served without its package must
+/// say so without panicking (IO-16). Nothing is downloaded; the page is served on loopback.
+///
+/// It also checks the page (PLAT-26): Tab leaves focus on the canvas, the canvas draws at its
+/// CSS size times the device pixel ratio, and again after the viewport changes to
+/// [`SMOKE_RESIZED`], where it saves a second screenshot beside `shot` and checks it the same
+/// way. With `fixture`, a gesture gives the fixture the pointer lock it asked for at start.
+pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
+    let exe = crate::cdp::find_chromium().ok_or("no Chromium: set CHROME or install one")?;
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .map_err(|err| format!("could not listen on loopback: {err}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let root = dir.to_path_buf();
+    // The server lives as long as the process; the smoke is the last thing `web` does.
+    std::thread::spawn(move || listen(&listener, &root, false));
+    println!("== web smoke: {} in {}", dir.display(), exe.display());
+    let browser = crate::cdp::Browser::launch(&exe, SMOKE_WINDOW)?;
+    let mut page = browser.page()?;
+    for domain in [
+        "Runtime.enable",
+        "Log.enable",
+        "Page.enable",
+        "WebAudio.enable",
+    ] {
+        page.call(domain, serde_json::json!({}))?;
+    }
+    // A headless page is in no focused, front window, and Chromium grants pointer lock only to
+    // one ("The root document of this element is not valid for pointer lock").
+    page.call(
+        "Emulation.setFocusEmulationEnabled",
+        serde_json::json!({ "enabled": true }),
+    )?;
+    page.call("Page.bringToFront", serde_json::json!({}))?;
+    page.call(
+        "Page.navigate",
+        serde_json::json!({ "url": format!("http://127.0.0.1:{port}/") }),
+    )?;
+    let started = evaluate(&mut page, &wait_script(true));
+    let errors = page_errors(&page.events);
+    if let Err(err) = started {
+        return Err(failure(&format!("the game did not start: {err}"), &errors));
+    }
+    for kind in ["keyDown", "keyUp"] {
+        page.call(
+            "Input.dispatchKeyEvent",
+            serde_json::json!({
+                "type": kind, "key": "ArrowRight", "code": "ArrowRight",
+                "windowsVirtualKeyCode": 39, "nativeVirtualKeyCode": 39
+            }),
+        )?;
+        evaluate(&mut page, &wait_script(false))?;
+    }
+    // Tab would move focus off the canvas if the page took it.
+    for kind in ["keyDown", "keyUp"] {
+        page.call(
+            "Input.dispatchKeyEvent",
+            serde_json::json!({
+                "type": kind, "key": "Tab", "code": "Tab",
+                "windowsVirtualKeyCode": 9, "nativeVirtualKeyCode": 9
+            }),
+        )?;
+    }
+    evaluate(&mut page, &wait_script(false))?;
+    let focused = evaluate(
+        &mut page,
+        "document.activeElement ? document.activeElement.id : ''",
+    )?;
+    if focused != "euc-canvas" {
+        return Err(format!(
+            "web smoke failed: Tab moved focus off the canvas (to {focused})"
+        ));
+    }
+    if fixture {
+        // The fixture asked for mouse look at start, which the browser refuses; the page asks
+        // again at the next gesture (the key press above, or this click).
+        let (w, h) = SMOKE_WINDOW;
+        for kind in ["mousePressed", "mouseReleased"] {
+            page.call(
+                "Input.dispatchMouseEvent",
+                serde_json::json!({
+                    "type": kind, "x": w / 2, "y": h / 2, "button": "left", "clickCount": 1
+                }),
+            )?;
+        }
+        evaluate(&mut page, &wait_script(false))?;
+        let locked = evaluate(
+            &mut page,
+            "document.pointerLockElement ? document.pointerLockElement.id : ''",
+        )?;
+        if locked != "euc-canvas" {
+            return Err(
+                "web smoke failed: no gesture gave the fixture the pointer lock it asked for"
+                    .into(),
+            );
+        }
+    }
+    if let Some(parent) = shot.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+    }
+    let (w, h, ratio) = SMOKE_RESIZED;
+    let resized = shot.with_file_name(format!(
+        "{}-{w}x{h}@{ratio}x.png",
+        shot.file_stem().and_then(|s| s.to_str()).unwrap_or("shot")
+    ));
+    look(&mut page, shot, fixture)?;
+    page.call(
+        "Emulation.setDeviceMetricsOverride",
+        serde_json::json!({ "width": w, "height": h, "deviceScaleFactor": ratio, "mobile": false }),
+    )?;
+    evaluate(&mut page, &wait_script(false))?;
+    look(&mut page, &resized, fixture)?;
+    check_audio(&page.events, fixture).map_err(|err| format!("web smoke failed: {err}"))?;
+    let warnings = page_warnings(&page.events);
+    if fixture {
+        missing_package(&mut page, dir, port)?;
+    }
+    Ok(Smoke {
+        shot: shot.to_path_buf(),
+        resized,
+        warnings,
+    })
+}
+
+/// Checks the page as it is now: the canvas's drawing size, then a screenshot saved to `shot`,
+/// the console, and the screenshot's pixels.
+fn look(page: &mut crate::cdp::Page, shot: &Path, fixture: bool) -> Result<(), String> {
+    let size = evaluate(
+        page,
+        r#"(() => { const c = document.getElementById("euc-canvas"); const r = c.getBoundingClientRect();
+  return [c.width, c.height, r.width, r.height, window.devicePixelRatio]; })()"#,
+    )?;
+    let number = |i: usize| size[i].as_f64().unwrap_or(f64::NAN);
+    check_drawing_size(
+        [number(0) as u32, number(1) as u32],
+        [number(2), number(3)],
+        number(4),
+    )
+    .map_err(|err| format!("web smoke failed: {err}"))?;
+    let png = page.call(
+        "Page.captureScreenshot",
+        serde_json::json!({ "format": "png" }),
+    )?;
+    let png = base64_decode(png["data"].as_str().unwrap_or_default())
+        .ok_or("the screenshot was not base64")?;
+    fs::write(shot, &png).map_err(|err| format!("{}: {err}", shot.display()))?;
+    let errors = page_errors(&page.events);
+    if !errors.is_empty() {
+        return Err(failure("the page logged errors", &errors));
+    }
+    check_shot(&png, fixture).map_err(|err| format!("{err} (screenshot: {})", shot.display()))
+}
+
+/// Fails unless a canvas of `drawing` pixels draws at its `css` size times `ratio` (PLAT-26), to
+/// a pixel: a browser measures the canvas in whole device pixels.
+pub fn check_drawing_size(drawing: [u32; 2], css: [f64; 2], ratio: f64) -> Result<(), String> {
+    let want = css.map(|side| side * ratio);
+    let off = |i: usize| (f64::from(drawing[i]) - want[i]).abs() > 1.0;
+    if !ratio.is_finite() || want.iter().any(|w| !w.is_finite()) || off(0) || off(1) {
+        return Err(format!(
+            "the canvas draws at {}x{} but its CSS size {}x{} at ratio {ratio} is {}x{}",
+            drawing[0], drawing[1], css[0], css[1], want[0], want[1]
+        ));
+    }
+    Ok(())
+}
+
+/// IO-16: the fixture's page and module served from a folder with no `content.mpak` must say so
+/// on the page's loading line and in the console, and must not panic.
+fn missing_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<(), String> {
+    let missing = dir.join("missing");
+    fs::create_dir_all(&missing).map_err(|err| format!("{}: {err}", missing.display()))?;
+    for name in ["index.html", "game.js", "game_bg.wasm"] {
+        fs::copy(dir.join(name), missing.join(name))
+            .map_err(|err| format!("{}: {err}", dir.join(name).display()))?;
+    }
+    println!("== web smoke: a page without its package");
+    let seen = page.events.len();
+    let line = page
+        .call(
+            "Page.navigate",
+            serde_json::json!({ "url": format!("http://127.0.0.1:{port}/missing/") }),
+        )
+        .and_then(|_| evaluate(page, &failure_script()));
+    let _ = fs::remove_dir_all(&missing);
+    let line =
+        line.map_err(|err| format!("web smoke failed: a page without its package: {err}"))?;
+    check_missing_package(
+        line.as_str().unwrap_or_default(),
+        &page_errors(&page.events[seen..]),
+    )
+}
+
+/// A promise that resolves with the loading line once it says the game could not start, and
+/// rejects when the game starts instead or after the start limit.
+fn failure_script() -> String {
+    format!(
+        r#"new Promise((ok, fail) => {{
+  const begun = performance.now();
+  const step = () => {{
+    const status = document.getElementById("euc-status");
+    if (!status) return fail("the game started without its package");
+    if (status.textContent.startsWith("The game could not start")) return ok(status.textContent);
+    if (performance.now() - begun > {SMOKE_START_MS}) return fail("no error within {SMOKE_START_MS} ms: " + status.textContent);
+    requestAnimationFrame(step);
+  }};
+  requestAnimationFrame(step);
+}})"#
+    )
+}
+
+/// A missing package's loading line and console errors: both name the package and the HTTP
+/// status, and nothing panicked.
+fn check_missing_package(line: &str, errors: &[String]) -> Result<(), String> {
+    let says = |text: &str| text.contains(PACKAGE) && text.contains("404");
+    if !says(line) {
+        return Err(format!(
+            "web smoke failed: without its package the page says {line:?}, not that {PACKAGE} was not found"
+        ));
+    }
+    if !errors
+        .iter()
+        .any(|error| error.starts_with("console:") && says(error))
+    {
+        return Err(failure(
+            "without its package the console did not say so",
+            errors,
+        ));
+    }
+    let panics: Vec<String> = errors
+        .iter()
+        .filter(|error| error.contains("panicked") || error.contains("RuntimeError"))
+        .cloned()
+        .collect();
+    if !panics.is_empty() {
+        return Err(failure("a missing package panicked", &panics));
+    }
+    Ok(())
+}
+
+fn failure(what: &str, errors: &[String]) -> String {
+    let mut text = format!("web smoke failed: {what}");
+    for error in errors {
+        text.push_str("\n  ");
+        text.push_str(error);
+    }
+    text
+}
+
+/// Runs `script` in the page, waiting for its promise, and returns its value or its rejection.
+fn evaluate(page: &mut crate::cdp::Page, script: &str) -> Result<serde_json::Value, String> {
+    let result = page.call(
+        "Runtime.evaluate",
+        serde_json::json!({ "expression": script, "awaitPromise": true, "returnByValue": true }),
+    )?;
+    if let Some(details) = result.get("exceptionDetails") {
+        let exception = &details["exception"];
+        let why = exception["value"]
+            .as_str()
+            .or_else(|| exception["description"].as_str())
+            .or_else(|| details["text"].as_str())
+            .unwrap_or("the page threw");
+        return Err(why.to_string());
+    }
+    Ok(result["result"]["value"].clone())
+}
+
+/// A promise that resolves after the smoke's frames. With `start`, the frames count only once
+/// the page's loading line is gone (the game started), and it rejects with the page's error
+/// line or after the start limit.
+fn wait_script(start: bool) -> String {
+    format!(
+        r#"new Promise((ok, fail) => {{
+  const begun = performance.now();
+  let frames = 0;
+  const step = () => {{
+    const status = {start} ? document.getElementById("euc-status") : null;
+    if (status && status.textContent.startsWith("The game could not start")) return fail(status.textContent);
+    if (!status) frames += 1;
+    if (frames >= {SMOKE_FRAMES}) return ok(frames);
+    if (performance.now() - begun > {SMOKE_START_MS}) return fail("no frame within {SMOKE_START_MS} ms");
+    requestAnimationFrame(step);
+  }};
+  requestAnimationFrame(step);
+}})"#
+    )
+}
+
+/// The console errors, page errors and error log entries among DevTools events, as text. A
+/// panic reaches the console as an error (`euc_client`'s panic hook), so it is one of these.
+pub fn page_errors(events: &[serde_json::Value]) -> Vec<String> {
+    events.iter().filter_map(|e| event_text(e, true)).collect()
+}
+
+fn page_warnings(events: &[serde_json::Value]) -> Vec<String> {
+    events.iter().filter_map(|e| event_text(e, false)).collect()
+}
+
+fn event_text(event: &serde_json::Value, errors: bool) -> Option<String> {
+    let params = &event["params"];
+    let (level, text) = match event["method"].as_str()? {
+        "Runtime.consoleAPICalled" => {
+            let level = match params["type"].as_str()? {
+                "error" | "assert" => "error",
+                "warning" => "warning",
+                _ => return None,
+            };
+            let text: Vec<String> = params["args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| {
+                    a["value"]
+                        .as_str()
+                        .map(str::to_string)
+                        .or_else(|| a["description"].as_str().map(str::to_string))
+                        .unwrap_or_else(|| a["value"].to_string())
+                })
+                .collect();
+            (level, format!("console: {}", text.join(" ")))
+        }
+        "Runtime.exceptionThrown" => {
+            let details = &params["exceptionDetails"];
+            let text = details["exception"]["description"]
+                .as_str()
+                .or_else(|| details["text"].as_str())
+                .unwrap_or("an uncaught exception");
+            ("error", format!("uncaught: {text}"))
+        }
+        "Log.entryAdded" => {
+            let entry = &params["entry"];
+            let level = match entry["level"].as_str()? {
+                "error" => "error",
+                "warning" => "warning",
+                _ => return None,
+            };
+            let url = entry["url"].as_str().unwrap_or_default();
+            (
+                level,
+                format!("log: {} {url}", entry["text"].as_str().unwrap_or_default()),
+            )
+        }
+        _ => return None,
+    };
+    ((level == "error") == errors).then_some(text)
+}
+
+/// What Chrome logs when a page makes or resumes an audio context before the player's first
+/// gesture.
+const AUTOPLAY_WARNING: &str = "AudioContext was not allowed to start";
+
+/// Fails on Chrome's autoplay warning, and for the fixture, whose sound opens on the key the
+/// smoke presses, unless one of the page's audio contexts (DevTools' `WebAudio` domain) is
+/// running at the end.
+pub fn check_audio(events: &[serde_json::Value], fixture: bool) -> Result<(), String> {
+    if let Some(warning) = page_warnings(events)
+        .into_iter()
+        .find(|w| w.contains(AUTOPLAY_WARNING))
+    {
+        return Err(format!(
+            "the page started sound before a gesture: {warning}"
+        ));
+    }
+    if !fixture {
+        return Ok(());
+    }
+    let mut contexts = std::collections::BTreeMap::new();
+    for event in events {
+        let params = &event["params"];
+        match event["method"].as_str() {
+            Some("WebAudio.contextCreated" | "WebAudio.contextChanged") => {
+                let context = &params["context"];
+                if let (Some(id), Some(state)) = (
+                    context["contextId"].as_str(),
+                    context["contextState"].as_str(),
+                ) {
+                    contexts.insert(id.to_string(), state.to_string());
+                }
+            }
+            Some("WebAudio.contextWillBeDestroyed") => {
+                if let Some(id) = params["contextId"].as_str() {
+                    contexts.remove(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    if contexts.values().any(|state| state == "running") {
+        return Ok(());
+    }
+    let states: Vec<&str> = contexts.values().map(String::as_str).collect();
+    Err(format!(
+        "the fixture's sound is not running after the key press (audio contexts: {states:?})"
+    ))
+}
+
+/// Fails when the screenshot is one flat colour, and for the fixture when its marker (the middle
+/// of the page) is not the green the right arrow turns it.
+pub fn check_shot(png: &[u8], fixture: bool) -> Result<(), String> {
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(|err| format!("the screenshot is not a PNG: {err}"))?
+        .to_rgb8();
+    let first = image.get_pixel(0, 0);
+    if image.pixels().all(|p| p == first) {
+        return Err(format!(
+            "the page is one flat colour {:?}: the game drew nothing",
+            first.0
+        ));
+    }
+    if fixture {
+        let [r, g, b] = image.get_pixel(image.width() / 2, image.height() / 2).0;
+        match (r, g, b) {
+            (0..=60, 200..=255, 0..=60) => {}
+            (200..=255, 0..=60, 0..=60) => {
+                return Err(
+                    "the fixture's marker is still red: the key did not reach the game".into(),
+                );
+            }
+            _ => {
+                return Err(format!(
+                    "the middle of the page is {:?}, not the fixture's marker: the canvas is not where the fixture draws it",
+                    [r, g, b]
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Standard base64 with padding, as DevTools sends screenshots.
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let bytes: Vec<u8> = text.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let pad = chunk.iter().rev().take_while(|&&c| c == b'=').count();
+        if pad > 2 {
+            return None;
+        }
+        let mut n = 0u32;
+        for &c in &chunk[..4 - pad] {
+            n = (n << 6) | u32::from(value(c)?);
+        }
+        n <<= 6 * pad as u32;
+        let decoded = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&decoded[..3 - pad]);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn the_page_holds_the_canvas_and_imports_the_module() {
+        let page = page("Walker <2D>");
+        assert!(page.contains(r#"<canvas id="euc-canvas""#), "{page}");
+        assert!(page.contains(r#"import init from "./game.js";"#), "{page}");
+        assert!(page.contains("<title>Walker &lt;2D&gt;</title>"), "{page}");
+        assert!(page.contains("Loading Walker &lt;2D&gt;..."), "{page}");
+        // The client takes the loading line down once the game has started (IO-16).
+        assert!(!page.contains("remove()"), "{page}");
+        // Nothing from outside the folder.
+        assert!(!page.contains("http"), "{page}");
+        assert!(!page.contains("src="), "{page}");
+    }
+
+    #[test]
+    fn the_drawing_size_check_takes_the_css_size_times_the_ratio() {
+        assert!(check_drawing_size([960, 540], [960.0, 540.0], 1.0).is_ok());
+        assert!(check_drawing_size([1280, 960], [640.0, 480.0], 2.0).is_ok());
+        // The browser snaps a fractional box to device pixels.
+        assert!(check_drawing_size([1201, 675], [960.4, 540.0], 1.25).is_ok());
+        // Drawn at the CSS size on a ratio-2 screen: blurry, and caught.
+        let err = check_drawing_size([640, 480], [640.0, 480.0], 2.0).unwrap_err();
+        assert!(err.contains("640x480") && err.contains("1280x960"), "{err}");
+        assert!(check_drawing_size([300, 150], [640.0, 480.0], 1.0).is_err());
+        assert!(check_drawing_size([1, 1], [f64::NAN, 1.0], 1.0).is_err());
+    }
+
+    #[test]
+    fn a_wasm_bindgen_version_mismatch_names_the_install_line() {
+        let line = "cargo install wasm-bindgen-cli --version 0.2.130 --locked";
+        let err = check_wasm_bindgen("0.2.130", Some("wasm-bindgen 0.2.99\n")).unwrap_err();
+        assert!(err.contains("0.2.99") && err.contains(line), "{err}");
+        let err = check_wasm_bindgen("0.2.130", None).unwrap_err();
+        assert!(err.contains("not installed") && err.contains(line), "{err}");
+        assert!(check_wasm_bindgen("0.2.130", Some("wasm-bindgen 0.2.130\n")).is_ok());
+    }
+
+    #[test]
+    fn the_lock_names_the_wasm_bindgen_version() {
+        let lock = "[[package]]\nname = \"wasm-bindgen-macro\"\nversion = \"0.2.1\"\n\n\
+                    [[package]]\nname = \"wasm-bindgen\"\nversion = \"0.2.130\"\n";
+        assert_eq!(wasm_bindgen_version(lock).as_deref(), Some("0.2.130"));
+        assert_eq!(
+            wasm_bindgen_version("[[package]]\nname = \"serde\"\n"),
+            None
+        );
+        let engine =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../Cargo.lock"))
+                .unwrap();
+        assert!(
+            wasm_bindgen_version(&engine).is_some(),
+            "the engine's lock pins wasm-bindgen"
+        );
+    }
+
+    #[test]
+    fn the_arguments_parse() {
+        let args = |s: &str| Args::parse(s.split_whitespace().map(String::from).collect());
+        let parsed = args("--manifest-path g/Cargo.toml --out web --serve").unwrap();
+        assert_eq!(parsed.manifest_path, PathBuf::from("g/Cargo.toml"));
+        assert_eq!(parsed.out, PathBuf::from("web"));
+        assert_eq!(parsed.serve, Some(DEFAULT_PORT));
+        let parsed =
+            args("--manifest-path g/Cargo.toml --out web --serve 9000 --bin walk").unwrap();
+        assert_eq!(parsed.serve, Some(9000));
+        assert_eq!(parsed.bin.as_deref(), Some("walk"));
+        assert!(args("--out web").is_err());
+        assert!(args("--manifest-path g/Cargo.toml --out web --serve nine").is_err());
+        assert!(args("--manifest-path g/Cargo.toml --out web --upload").is_err());
+    }
+
+    #[test]
+    fn a_bare_smoke_plays_the_fixture() {
+        let args = |s: &str| Args::parse(s.split_whitespace().map(String::from).collect());
+        let mut parsed = args("--smoke").unwrap();
+        assert!(parsed.fixture);
+        parsed.resolve(Path::new("engine"), Path::new("target"));
+        assert_eq!(parsed.manifest_path, Path::new("engine").join(FIXTURE));
+        assert_eq!(parsed.out, Path::new("target/web-smoke/site"));
+        assert_eq!(
+            parsed.smoke,
+            Some(PathBuf::from("target/web-smoke/shot.png"))
+        );
+        assert_eq!(
+            parsed.content,
+            Some(Path::new("target/web-smoke").join(PACKAGE))
+        );
+        let mut parsed = args("--manifest-path g/Cargo.toml --out web --smoke s.png").unwrap();
+        assert!(!parsed.fixture);
+        parsed.resolve(Path::new("engine"), Path::new("target"));
+        assert_eq!(parsed.manifest_path, PathBuf::from("g/Cargo.toml"));
+        assert_eq!(parsed.smoke, Some(PathBuf::from("s.png")));
+        assert_eq!(parsed.content, None);
+    }
+
+    /// IO-16: the fixture's package holds its colour cells as a cooked texture in compressed
+    /// blocks, at the path the fixture reads, and is the same bytes every time.
+    #[test]
+    fn the_fixture_package_holds_its_cells() {
+        use euc_io::{PackageReader, VerifyMode};
+        let bytes = fixture_package().unwrap();
+        assert_eq!(bytes, fixture_package().unwrap());
+        let fixture = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/web_2d/src/main.rs"),
+        )
+        .unwrap();
+        assert!(
+            fixture.contains(&format!("\"{FIXTURE_CELLS}\"")),
+            "the fixture reads {FIXTURE_CELLS}"
+        );
+        let reader = PackageReader::from_bytes(PACKAGE, bytes, VerifyMode::Always).unwrap();
+        assert!(reader.verify_all().unwrap().ok());
+        assert!(reader
+            .blocks()
+            .iter()
+            .all(|b| b.codec == euc_io::package::Codec::Zstd as u8));
+        let id = reader.lookup_path(FIXTURE_CELLS).unwrap();
+        let asset = reader.assets().find(|a| a.id == id).unwrap();
+        assert_eq!(
+            asset.type_code,
+            euc_io::package::type_code(euc_asset_db::types::TEXTURE)
+        );
+        let texture =
+            euc_asset_format::CookedTexture::decode(&reader.read_level(id, 0).unwrap()).unwrap();
+        assert_eq!((texture.width, texture.height), (96, 16));
+        let rgba = texture.level_rgba8(0).unwrap();
+        for (cell, colour) in FIXTURE_COLOURS.iter().enumerate() {
+            let at = (5 * 96 + cell * 16 + 7) * 4;
+            assert_eq!(&rgba[at..at + 4], colour, "cell {cell}");
+        }
+    }
+
+    #[test]
+    fn a_missing_package_must_be_said_on_the_page_and_in_the_console() {
+        let line = "The game could not start: the content package content.mpak could not be fetched (HTTP 404 Not Found): ...";
+        let console = format!("console: {}", &line[26..]);
+        let fetch =
+            "log: Failed to load resource: 404 (Not Found) http://127.0.0.1/missing/content.mpak"
+                .to_string();
+        assert!(check_missing_package(line, &[fetch.clone(), console.clone()]).is_ok());
+        let err = check_missing_package("Loading Web smoke 2D...", std::slice::from_ref(&console))
+            .unwrap_err();
+        assert!(err.contains("not that content.mpak"), "{err}");
+        // The browser's own 404 line is not the client saying so.
+        let err = check_missing_package(line, std::slice::from_ref(&fetch)).unwrap_err();
+        assert!(err.contains("console did not say so"), "{err}");
+        let panic = "console: panicked at src/web.rs:1:1: content.mpak 404".to_string();
+        let err = check_missing_package(line, &[console, panic]).unwrap_err();
+        assert!(err.contains("panicked"), "{err}");
+    }
+
+    fn console(kind: &str, text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "method": "Runtime.consoleAPICalled",
+            "params": { "type": kind, "args": [{ "type": "string", "value": text }] }
+        })
+    }
+
+    #[test]
+    fn a_panic_on_start_fails_the_smoke_with_its_text() {
+        // What euc_client's panic hook and a trapped module leave in the page.
+        let panic = "panicked at src/main.rs:12:5:\nthe fixture panics on start";
+        let events = [
+            console("log", "web-smoke-2d: memory: pc_min budgets"),
+            console("warning", "The AudioContext was not allowed to start."),
+            console("error", panic),
+            serde_json::json!({
+                "method": "Runtime.exceptionThrown",
+                "params": { "exceptionDetails": { "text": "Uncaught",
+                    "exception": { "description": "RuntimeError: unreachable" } } }
+            }),
+            serde_json::json!({
+                "method": "Log.entryAdded",
+                "params": { "entry": { "level": "verbose", "text": "GPU stall due to ReadPixels" } }
+            }),
+        ];
+        let errors = page_errors(&events);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(
+            errors[0].contains("the fixture panics on start"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[1].contains("RuntimeError: unreachable"),
+            "{errors:?}"
+        );
+        let message = failure("the page logged errors", &errors);
+        assert!(message.contains(panic), "{message}");
+        assert_eq!(page_warnings(&events).len(), 1);
+    }
+
+    fn audio_context(method: &str, id: &str, state: &str) -> serde_json::Value {
+        serde_json::json!({
+            "method": method,
+            "params": { "context": { "contextId": id, "contextType": "realtime", "contextState": state } }
+        })
+    }
+
+    #[test]
+    fn the_autoplay_warning_fails_the_smoke() {
+        let warning = "The AudioContext was not allowed to start. It must be resumed (or created) \
+                       after a user gesture on the page. https://goo.gl/7K7WLu";
+        for fixture in [false, true] {
+            let events = [
+                audio_context("WebAudio.contextCreated", "a", "running"),
+                serde_json::json!({
+                    "method": "Log.entryAdded",
+                    "params": { "entry": { "level": "warning", "text": warning, "url": "" } }
+                }),
+            ];
+            let err = check_audio(&events, fixture).unwrap_err();
+            assert!(
+                err.contains("before a gesture") && err.contains(warning),
+                "{err}"
+            );
+            let events = [console("warning", warning)];
+            assert!(check_audio(&events, fixture).is_err());
+        }
+        // Other warnings, such as SwiftShader's, pass.
+        let events = [console("warning", "GPU stall due to ReadPixels")];
+        assert!(check_audio(&events, false).is_ok());
+    }
+
+    #[test]
+    fn a_fixture_needs_a_running_audio_context() {
+        // No context: a game that is not the fixture may play no sound at all.
+        assert!(check_audio(&[], false).is_ok());
+        let err = check_audio(&[], true).unwrap_err();
+        assert!(err.contains("not running"), "{err}");
+        // Made suspended and never resumed.
+        let suspended = [audio_context("WebAudio.contextCreated", "a", "suspended")];
+        let err = check_audio(&suspended, true).unwrap_err();
+        assert!(err.contains("suspended"), "{err}");
+        // Resumed by the key press.
+        let resumed = [
+            audio_context("WebAudio.contextCreated", "a", "suspended"),
+            audio_context("WebAudio.contextChanged", "a", "running"),
+        ];
+        assert!(check_audio(&resumed, true).is_ok());
+        // Made on the key press, running from the start.
+        let made = [audio_context("WebAudio.contextCreated", "b", "running")];
+        assert!(check_audio(&made, true).is_ok());
+        // A context that ran and then went away does not count.
+        let gone = [
+            audio_context("WebAudio.contextCreated", "b", "running"),
+            serde_json::json!({
+                "method": "WebAudio.contextWillBeDestroyed",
+                "params": { "contextId": "b" }
+            }),
+        ];
+        assert!(check_audio(&gone, true).is_err());
+    }
+
+    fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+        let image = image::RgbImage::from_fn(width, height, |x, y| image::Rgb(pixel(x, y)));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn a_flat_page_or_a_red_marker_fails_the_shot() {
+        let flat = png(8, 8, |_, _| [0, 0, 0]);
+        assert!(check_shot(&flat, false).unwrap_err().contains("flat"));
+        let marked = |marker: [u8; 3]| {
+            png(9, 9, move |x, y| {
+                if (x, y) == (4, 4) {
+                    marker
+                } else {
+                    [32, 64, 160]
+                }
+            })
+        };
+        assert!(check_shot(&marked([0, 255, 0]), true).is_ok());
+        assert!(check_shot(&marked([255, 0, 0]), true)
+            .unwrap_err()
+            .contains("did not reach"));
+        assert!(check_shot(&marked([9, 9, 9]), true)
+            .unwrap_err()
+            .contains("not the fixture"));
+        // A game that is not the fixture only has to draw something.
+        assert!(check_shot(&marked([255, 0, 0]), false).is_ok());
+    }
+
+    #[test]
+    fn base64_decodes_what_devtools_sends() {
+        assert_eq!(base64_decode("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(base64_decode("aGVsbG8hIQ==").unwrap(), b"hello!!");
+        assert_eq!(base64_decode("YWJj").unwrap(), b"abc");
+        assert_eq!(base64_decode("").unwrap(), b"");
+        assert!(base64_decode("abc").is_none());
+        assert!(base64_decode("a*bc").is_none());
+    }
+
+    #[test]
+    fn the_wait_script_reports_a_failed_start() {
+        let script = wait_script(true);
+        assert!(script.contains("The game could not start"), "{script}");
+        assert!(
+            script.contains(&format!("frames >= {SMOKE_FRAMES}")),
+            "{script}"
+        );
+    }
+
+    #[test]
+    fn the_binary_is_picked_by_name_or_alone() {
+        assert_eq!(
+            pick_bin("walker", &["walker", "tool"], None).unwrap(),
+            "walker"
+        );
+        assert_eq!(pick_bin("walker", &["game"], None).unwrap(), "game");
+        assert_eq!(pick_bin("walker", &["a", "b"], Some("b")).unwrap(), "b");
+        assert!(pick_bin("walker", &["a", "b"], None)
+            .unwrap_err()
+            .contains("--bin"));
+        assert!(pick_bin("walker", &[], None).is_err());
+        assert!(pick_bin("walker", &["a"], Some("c")).is_err());
+    }
+
+    #[test]
+    fn requests_stay_inside_the_folder() {
+        let dir = Path::new("site");
+        assert_eq!(file_for(dir, "/"), Some(dir.join("index.html")));
+        assert_eq!(file_for(dir, "/game.js?v=1"), Some(dir.join("game.js")));
+        assert_eq!(file_for(dir, "/../secret"), None);
+        assert_eq!(file_for(dir, "/a/../../b"), None);
+    }
+
+    fn get(port: u16, path: &str) -> String {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).unwrap();
+        String::from_utf8_lossy(&reply).into_owned()
+    }
+
+    #[test]
+    fn the_server_sends_wasm_as_application_wasm() {
+        let dir = std::env::temp_dir().join(format!("euc-xtask-web-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("game_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
+        fs::write(dir.join("index.html"), page("Test")).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        assert!(listener.local_addr().unwrap().ip().is_loopback());
+        let port = listener.local_addr().unwrap().port();
+        let root = dir.clone();
+        std::thread::spawn(move || listen(&listener, &root, false));
+        // A connection that never sends a request, as a browser's preconnect, holds up nothing.
+        let _idle = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let wasm = get(port, "/game_bg.wasm");
+        assert!(wasm.starts_with("HTTP/1.1 200 OK"), "{wasm}");
+        assert!(
+            wasm.contains("Content-Type: application/wasm\r\n"),
+            "{wasm}"
+        );
+        assert!(wasm.contains("Content-Length: 8\r\n"), "{wasm}");
+        let index = get(port, "/");
+        assert!(index.contains("Content-Type: text/html"), "{index}");
+        assert!(index.contains("euc-canvas"), "{index}");
+        assert!(get(port, "/../Cargo.toml").starts_with("HTTP/1.1 404"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

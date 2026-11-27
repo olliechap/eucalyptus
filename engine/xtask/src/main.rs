@@ -2,6 +2,7 @@ mod affected;
 mod agent_code;
 mod bench_guard;
 mod build;
+mod cdp;
 mod content;
 mod cross_build;
 mod debug_test;
@@ -20,6 +21,7 @@ mod sides;
 mod soak;
 mod starter;
 mod target_guard;
+mod web;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -50,6 +52,7 @@ fn main() {
         Some("instr") => verify(&["instr"], args.collect()),
         Some("starter-check") => starter_check(args.collect()),
         Some("soak") => soak(args.collect()),
+        Some("web") => web(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       cargo run -p xtask -- check-deps");
@@ -89,6 +92,7 @@ fn main() {
                 "       cargo run -p xtask -- instr [--repeat N] [--out FILE] [--bench PACKAGE:TEST:NAME]..."
             );
             eprintln!("       {}", starter::USAGE);
+            eprintln!("       {}", web::USAGE);
             std::process::exit(2);
         }
     }
@@ -297,17 +301,25 @@ fn debug_test() {
 
 /// Fails when a shared or server crate links window, GPU, audio-device or gamepad code, or a
 /// client or tool crate (README §7.1 rule 5), or when a lean build (a crate with no default
-/// features, `server::LEAN`) links what it must not (KERN-16).
+/// features, `server::LEAN`) links what it must not (KERN-16), or when a browser build
+/// (`server::WEB_BUILDS`) links TLS or an async runtime on wasm32 (BUILD-31).
 fn check_server() {
-    match server::check_server(&workspace_root()) {
-        Ok((checked, lean, runtime)) => println!(
+    let root = workspace_root();
+    let native = server::check_server(&root);
+    // The browser builds on their own wasm32 resolve: no TLS, no async runtime (BUILD-31).
+    let web = server::check_web(&root);
+    match (native, web) {
+        (Ok((checked, lean, runtime)), Ok(web)) => println!(
             "server check ok: {checked} shared and server crates link no presentation code, \
-             {lean} lean builds link nothing they must not, and {runtime} shared, server and \
-             client crates link no async runtime"
+             {lean} lean builds link nothing they must not, {runtime} shared, server and \
+             client crates link no async runtime, and {web} browser builds link no TLS and no \
+             async runtime on wasm32"
         ),
-        Err(err) => {
-            eprintln!("{err}");
-            eprintln!("server check failed: shared and server crates must build without presentation code, and lean builds without what they leave out");
+        (native, web) => {
+            for err in [native.err(), web.err()].into_iter().flatten() {
+                eprintln!("{err}");
+            }
+            eprintln!("server check failed: shared and server crates must build without presentation code, lean builds without what they leave out, and browser builds without TLS or an async runtime");
             std::process::exit(1);
         }
     }
@@ -648,6 +660,23 @@ fn ci(args: Vec<String>) {
             println!("cargo-{tool}: {why}, and {} must run", step.name);
             println!("({hint}; or pass --allow-missing {tool} to skip it and say so)");
             return StepOutcome::failed(format!("cargo-{tool}: {why}"), 0);
+        }
+        // The browser smoke needs a Chromium, the wasm32 target, clang and the pinned
+        // wasm-bindgen-cli: missing ones fail it unless `--allow-missing chromium` (VER-31).
+        if let CiStep::Xtask(xtask_args) = &step.step
+            && xtask_args.first().map(String::as_str) == Some("web")
+            && let Some(why) = web::smoke_missing(&root)
+        {
+            if allow_missing.iter().any(|t| t == "chromium") {
+                println!(
+                    "{why}, so {} was not run (--allow-missing chromium)",
+                    step.name
+                );
+                return StepOutcome::skipped(why);
+            }
+            println!("{why}, and {} must run", step.name);
+            println!("(CONTRIBUTING.md says how to install them; or pass --allow-missing chromium to skip it and say so)");
+            return StepOutcome::failed(why, 0);
         }
         // The Miri step needs a pinned nightly: skipped, and recorded so, when it is missing
         // and the change cannot reach what Miri checks; failed when it can (R4).
@@ -1098,6 +1127,103 @@ fn starter_check(args: Vec<String>) {
             eprintln!("{err}");
             std::process::exit(1);
         }
+    }
+}
+
+/// Builds a game for the browser into a folder, and with `--serve` serves it on loopback
+/// (BUILD-30).
+fn web(args: Vec<String>) {
+    let root = workspace_root();
+    let mut args = match web::Args::parse(args) {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
+        }
+    };
+    args.resolve(&root, &target_guard::target_dir(&root));
+    if args.smoke.is_some()
+        && let Some(missing) = web::smoke_missing(&root)
+    {
+        eprintln!("web smoke: {missing}");
+        std::process::exit(1);
+    }
+    let built = match web::run(&root, &args) {
+        Ok(built) => built,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    };
+    println!("web: built {}", built.dir.display());
+    for (name, len) in &built.files {
+        println!("  {name:<14} {:>10.1} KiB", *len as f64 / 1024.0);
+    }
+    if let Some(shot) = &args.smoke {
+        match web::smoke(&built.dir, shot, args.fixture) {
+            Ok(smoke) => {
+                for warning in &smoke.warnings {
+                    println!("  page warning: {warning}");
+                }
+                println!(
+                    "web smoke ok: {} and {}",
+                    smoke.shot.display(),
+                    smoke.resized.display()
+                );
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+        if args.fixture {
+            web_smoke_golden(&root, shot);
+        }
+    }
+    if let Some(port) = args.serve
+        && let Err(err) = web::serve(&built.dir, port)
+    {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+}
+
+/// Compares the fixture's smoke screenshot with its golden by FLIP at the verify settings'
+/// thresholds (`euc-verify flip`), once a person has approved one (VER-31). Until then it says so
+/// and the smoke's own checks stand.
+fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path) {
+    let golden = root.join(web::FIXTURE_GOLDEN);
+    if !golden.is_file() {
+        println!(
+            "web smoke: no golden at {} yet; a person approves one from {}",
+            web::FIXTURE_GOLDEN,
+            shot.display()
+        );
+        return;
+    }
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let passed = std::process::Command::new(cargo)
+        .args([
+            "run",
+            "-q",
+            "-p",
+            "euc_verify",
+            "--bin",
+            "euc-verify",
+            "--",
+            "flip",
+        ])
+        .arg(&golden)
+        .arg(shot)
+        .current_dir(root)
+        .status()
+        .is_ok_and(|status| status.success());
+    if !passed {
+        eprintln!(
+            "web smoke: the screenshot differs from {}",
+            web::FIXTURE_GOLDEN
+        );
+        std::process::exit(1);
     }
 }
 

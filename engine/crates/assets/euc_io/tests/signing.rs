@@ -139,6 +139,43 @@ fn wrong_key_refuses_mount() {
     assert!(vfs.mounts().is_empty());
 }
 
+/// IO-16: a package a browser build fetched into memory passes the same checks as one on disk.
+#[test]
+fn a_package_in_memory_mounts_only_when_its_signature_checks() {
+    let scratch = Scratch::new("memory");
+    let path = scratch.package();
+    let key = TestKey::new(6);
+    let vfs = Vfs::new();
+    let unsigned: std::sync::Arc<[u8]> = std::fs::read(&path).unwrap().into();
+    let err = vfs
+        .mount_package_bytes_verified("content.mpak", unsigned, &key.verifying())
+        .unwrap_err();
+    assert!(err.to_string().contains("not signed"), "{err}");
+
+    sign_package(&path, &key).unwrap();
+    let signed = std::fs::read(&path).unwrap();
+    let err = vfs
+        .mount_package_bytes_verified(
+            "content.mpak",
+            signed.clone().into(),
+            &TestKey::new(7).verifying(),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("does not match"), "{err}");
+    let mut tampered = signed.clone();
+    let last = tampered.len() - 10;
+    tampered[last] ^= 0x40;
+    assert!(vfs
+        .mount_package_bytes_verified("content.mpak", tampered.into(), &key.verifying())
+        .is_err());
+    assert!(vfs.mounts().is_empty());
+
+    vfs.mount_package_bytes_verified("content.mpak", signed.into(), &key.verifying())
+        .unwrap();
+    assert_eq!(vfs.mounts()[0].name, "content.mpak");
+    assert_eq!(vfs.read("a/large.bin").unwrap().len(), 200_000);
+}
+
 #[test]
 fn a_corrupt_package_is_not_signed() {
     let scratch = Scratch::new("corrupt");

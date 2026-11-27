@@ -734,7 +734,7 @@ an error when every name is taken; it fails with a following open) and
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24, VER-31 | todo |
+| P4w | M | PLAT-24, VER-31 | review |
 
 **Goal.** A browser build loads its cooked content: the page fetches `content.mpak` (with a
 progress line) before the game starts, and the client mounts it from memory. Today the IO threads
@@ -750,6 +750,56 @@ on the owner's thread (no threads, no files); `euc_client::content_source` on wa
 page-relative package URL, and `euc_client::run` fetches it (`fetch` through `web-sys`, streamed
 into one buffer, progress to the loading line) before it makes the game.
 
+**API.**
+
+```rust
+// euc_asset_pipeline
+pub enum ContentSource {
+    Folder(PathBuf),
+    Package(PathBuf),
+    /// The cook's package, already in memory: a browser build fetches it whole.
+    Memory(Arc<[u8]>),
+}
+
+// euc_io
+impl PackageReader {
+    /// Reads a package held in memory, shared rather than copied.
+    pub fn from_shared(name: &str, bytes: Arc<[u8]>, verify: VerifyMode) -> Result<Self, IoError>;
+}
+impl Vfs {
+    /// `mount_package_verified` for a package held in memory.
+    pub fn mount_package_bytes_verified(&self, name: &str, bytes: Arc<[u8]>, key: &VerifyingKey)
+        -> Result<MountId, IoError>;
+}
+impl Io {
+    /// An IO service with no IO threads: reads are served on the thread that submits or waits
+    /// for them. `Io::new` gives this on wasm32.
+    pub fn inline(vfs: Arc<Vfs>, residency: Arc<ResidencyManager>, config: IoConfig) -> Self;
+}
+```
+
+**Steps.**
+1. `euc_io`: the package reader's memory source holds `Arc<[u8]>`; `from_bytes` calls
+   `from_shared`. `mount_package_verified` and the new bytes form share one check (signature,
+   every block, the Merkle root).
+2. `euc_io` scheduler: split the IO thread's loop into admitting the next read and serving it, so
+   an inline service runs the same admission, coalescing and finishing on the caller's thread
+   from `request`, `resume` and `wait`, and decodes there (no decode jobs). A wait on an inline
+   read that cannot start (paused, or held by `io.max_in_flight_mb`) is an error, never a block.
+   `Io::new` on wasm32 is `Io::inline`.
+3. `euc_asset_pipeline`: `Content` opens `Memory` as it opens `Package` (same `io.verify_blocks`,
+   paths from the package's table, no placeholders), with no registry beside it.
+4. `euc_client`: on wasm32 `content_source` is `Package("content.mpak")`, the page-relative URL.
+   `run` hands the description to `web::with_content`, which fetches a `Package` source with
+   `fetch`, reads its body stream into one buffer with "Loading content… n%" on the page's
+   `euc-status` line, swaps in `Memory` and then starts the event loop. The client removes the
+   line once the game has started; any start error (a missing package, a bad one, a content
+   folder) goes to the console and to that line as "The game could not start: …". `xtask web`'s
+   page leaves the line to the client.
+5. VER-31's fixture reads its texture from its package: `xtask web --smoke` writes a package
+   holding one generated cooked texture (the fixture's colour cells) and serves it beside the
+   page, so the smoke's marker check passes only when the package was fetched, mounted and read.
+
 **Tests.** A package opened from bytes reads the same assets as from its file (native test); a
 memory mount's reads complete with zero IO threads; a missing package on the page is a clear
 error on the page and in the console, not a panic.
@@ -762,6 +812,63 @@ its package.
 **Review.** The package's signature check (IO-03) runs on the memory mount too.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md).
+
+**Built (review).**
+- **Inline IO (`euc_io`).** The IO thread's loop is split into `admit_next` (admission,
+  coalescing, charges) and `serve` (the backend read, then finishing or staging). `Io::inline`
+  makes a service with no IO threads whose `request`, `resume` and `wait` serve queued reads on
+  the caller's thread through those same two steps, decoding there (never on decode jobs, so
+  `io_thread_decodes` counts them); a wait on a read that cannot start (paused, or held by
+  `io.max_in_flight_mb`) is `IoError::Unsupported`, not a wait nothing would end. `Io::new` is
+  inline on wasm32, where reads used to stay queued.
+- **Packages in memory.** The reader's memory source is `Arc<[u8]>`; `PackageReader::from_shared`
+  opens one without copying it (`from_bytes` calls it). `Vfs::mount_package_bytes_verified`
+  runs the same signature, block and Merkle root checks as `mount_package_verified`, which now
+  share one function. `ContentSource::Memory(Arc<[u8]>)` reads as `Package` does
+  (`io.verify_blocks`, paths from the package's table, no placeholders, no `.mreg` beside it);
+  its `Debug` prints the length, its `path()` is `content.mpak`. Like a package file, `Content`
+  checks no signature, since it has no trusted key (the module spec's "Still to do"): the review
+  item holds for `Vfs`, not for `Content`.
+- **The browser client (`euc_client`).** On wasm32 `content_source` is `Package("content.mpak")`,
+  the URL beside the page. `run` passes the description to `web::with_content`, which fetches a
+  package source (`fetch`, the body's stream read into one buffer, "Loading content... n%" on the
+  page's `euc-status` line), swaps in `Memory` and then starts the event loop; with no content
+  it starts at once, and a content folder is an error. The client removes the line once the game
+  has started; a start error, a fetch error (with the HTTP status and how to build with
+  `xtask web --content`) and a panic before the start go to the console and to the line as "The
+  game could not start: …". New dependencies, wasm32 only: `js-sys` 0.3 and
+  `wasm-bindgen-futures` 0.4 (MIT OR Apache-2.0, both already linked through winit, wgpu and
+  cpal; `check-server` passes), and web-sys features `Headers`, `Node`, `ReadableStream`,
+  `ReadableStreamDefaultReader` and `Response`.
+- **The smoke (`xtask web`).** The page no longer removes its loading line when the module loads;
+  the client does. With `--smoke` and no game, xtask writes the fixture's package
+  (`fixture_package`: the fixture's six colour cells as one RGBA8 cooked texture at
+  `fixture/cells.png`, zstd blocks, generated, nothing checked in) to
+  `target/web-smoke/content.mpak` and serves it beside the page; the fixture reads its texture
+  from it, so the marker check passes only when the package was fetched, mounted from memory
+  and decoded on wasm32. Then it opens the same page and module from a folder with no package
+  and requires the line and a console error to name `content.mpak` and the 404, with no panic.
+  xtask gains `euc_io`, `euc_asset_format` and `euc_asset_db` for the generated package.
+- **Tests.** `euc_io`: `a_memory_mounts_reads_complete_with_no_io_threads` (reads are `Done`
+  when `request` returns, from a package in memory and a memory mount, decoded on the caller
+  with a job pool attached), `an_inline_read_that_cannot_start_is_an_error_not_a_wait` (and
+  `resume` serves them in priority order), `a_package_in_memory_mounts_only_when_its_signature_checks`.
+  `euc_asset_pipeline`: `a_package_in_memory_loads_what_its_file_does` (a cooked texture,
+  cooked texture, sprite sheet and data file load the same from the bytes as from the file; a
+  missing asset names the package; bytes that are not a package do not open). `xtask`:
+  `the_fixture_package_holds_its_cells`, `a_missing_package_must_be_said_on_the_page_and_in_the_console`,
+  and the page and fixture-argument tests extended. `cargo run -p xtask -- web --smoke` passed
+  on Windows in Playwright's headless Chromium: the marker turned green from the package's
+  texture, and the page without its package said so.
+- **Not run here.** `cargo run -p xtask -- ci` (Windows cannot run it; the coordinator's Linux
+  gate does). On Windows, `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`
+  (`euc_asset_pipeline`, the sound's pinned key) and two `xtask` starter tests (backslashes in a
+  path) fail; this WP changes neither.
+- Provisional on: PLAT-24, BUILD-30, VER-31.
+
+**Still open:**
+- Person check: build the `2d_top_down` starter with `xtask web --content <its cooked content.mpak>` and play it in desktop Chrome: it shows the loading line, then plays with its content.
+- Person check (carried from VER-31): approve the fixture's golden screenshot; its frame is unchanged, its colours now come from its package.
 
 ### IO-17 Streamed reads over HTTP
 

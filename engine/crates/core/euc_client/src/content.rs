@@ -8,7 +8,17 @@ use euc_asset_pipeline::{ContentSource, PACKAGE_FILE};
 /// package file, a folder holding the cook's `content.mpak`, or a content folder); else what a
 /// package keeps beside the executable ([`packaged_content`]); else the folder `dev`, the
 /// crate's own `content/` when the game runs from cargo.
+///
+/// A browser build (wasm32) has no files or environment: its source is the cook's package beside
+/// the page, `content.mpak`, a URL relative to the page, which [`crate::run`] fetches whole before
+/// the game starts (IO-16). `xtask web --content` puts it there.
 pub fn content_source(env: &str, dev: impl Into<PathBuf>) -> ContentSource {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (env, dev.into());
+        ContentSource::Package(PathBuf::from(PACKAGE_FILE))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     content_source_from(|name| std::env::var_os(name), env, dev)
 }
 

@@ -6,7 +6,8 @@
 //! coalesces, then pad motion samples go, and button events are kept (PLAT-D9).
 //!
 //! Gamepads come from SDL3 on their own thread, `euc-pad-input` (PLAT-10), or on macOS from
-//! gilrs, polled in `pump`, until SDL runs there (PLAT-13). Only one backend runs at a time.
+//! gilrs, polled in `pump`, until SDL runs there (PLAT-13). In a browser they come from the
+//! page's Gamepad API, polled in `pump` too (PLAT-25). Only one backend runs at a time.
 
 use crate::time::Instant;
 use std::collections::{BTreeMap, VecDeque};
@@ -344,7 +345,8 @@ pub enum GamepadBackend {
     /// No OS gamepads: only injected and simulated devices. Servers, CI and agents use it.
     Headless,
     /// SDL3: joystick, HIDAPI and sensor subsystems (the `gamepads` feature), on the pad
-    /// thread. Linux and Windows; macOS is PLAT-13.
+    /// thread. Linux and Windows; macOS is PLAT-13. In a browser (wasm32, the `gamepads`
+    /// feature), the page's Gamepad API, polled in [`RawInput::pump`] (PLAT-25).
     Native,
     /// gilrs, buttons and sticks only, no motion (the `gamepads-gilrs` feature). macOS only
     /// since PLAT-11, until PLAT-13: on Linux and Windows it runs nothing and
@@ -425,6 +427,9 @@ pub struct RawInput {
     pad_instances: BTreeMap<DeviceId, u32>,
     #[cfg(all(feature = "gamepads-gilrs", target_os = "macos"))]
     gilrs: Option<GilrsPads>,
+    /// The page's Gamepad API, in a browser (PLAT-25).
+    #[cfg(all(feature = "gamepads", target_arch = "wasm32"))]
+    web_pads: Option<crate::pad_web::WebPads>,
     native_error: Option<String>,
     ime: VecDeque<ImeText>,
     next_ime: u32,
@@ -451,6 +456,16 @@ impl RawInput {
         let mut input = Self::empty(desc.ring);
         match desc.gamepads {
             GamepadBackend::Headless => {}
+            // In a browser, the page's Gamepad API (PLAT-25).
+            #[cfg(all(feature = "gamepads", target_arch = "wasm32"))]
+            GamepadBackend::Native => match crate::pad_web::WebPads::start() {
+                Ok(pads) => {
+                    input.web_pads = Some(pads);
+                    input.backend = GamepadBackend::Native;
+                }
+                Err(err) => input.native_error = Some(err),
+            },
+            #[cfg(not(all(feature = "gamepads", target_arch = "wasm32")))]
             GamepadBackend::Native => match crate::pad_sdl::start(desc.ring) {
                 Ok(link) => {
                     input.pads = Some(link);
@@ -539,6 +554,8 @@ impl RawInput {
             pad_instances: BTreeMap::new(),
             #[cfg(all(feature = "gamepads-gilrs", target_os = "macos"))]
             gilrs: None,
+            #[cfg(all(feature = "gamepads", target_arch = "wasm32"))]
+            web_pads: None,
             native_error: None,
             ime: VecDeque::new(),
             next_ime: 0,
@@ -736,6 +753,51 @@ impl RawInput {
         if let Some(mut gilrs) = self.gilrs.take() {
             gilrs.poll(self);
             self.gilrs = Some(gilrs);
+        }
+        #[cfg(all(feature = "gamepads", target_arch = "wasm32"))]
+        self.pump_web_pads();
+    }
+
+    /// Polls the page's pads once and applies what changed (PLAT-25).
+    #[cfg(all(feature = "gamepads", target_arch = "wasm32"))]
+    fn pump_web_pads(&mut self) {
+        let Some(mut web) = self.web_pads.take() else {
+            return;
+        };
+        web.poll();
+        let mut msgs = std::mem::take(&mut web.msgs);
+        for msg in msgs.drain(..) {
+            self.apply_web_pad(msg, &mut |pad| web.take_desc(pad));
+        }
+        web.msgs = msgs;
+        self.web_pads = Some(web);
+    }
+
+    /// Applies one message of the browser's gamepad backend, as `pump_pads` does the SDL
+    /// thread's: `pad` is the Gamepad API's index, and `desc_for` describes a pad that connects.
+    #[cfg(any(test, all(feature = "gamepads", target_arch = "wasm32")))]
+    fn apply_web_pad(&mut self, msg: PadMsg, desc_for: &mut impl FnMut(u32) -> Option<DeviceDesc>) {
+        match msg {
+            PadMsg::Connected { pad } => {
+                let Some(desc) = desc_for(pad) else {
+                    self.stats.dropped += 1;
+                    return;
+                };
+                let id = self.connect(desc);
+                self.pad_devices.insert(pad, id);
+                self.pad_instances.insert(id, pad);
+            }
+            PadMsg::Event { pad, t_ns, kind } => match self.pad_devices.get(&pad) {
+                Some(&device) => self.push(RawInputEvent { device, t_ns, kind }),
+                None => self.stats.dropped += 1,
+            },
+            PadMsg::Disconnected { pad } => match self.pad_devices.remove(&pad) {
+                Some(id) => {
+                    self.pad_instances.remove(&id);
+                    self.disconnect(id);
+                }
+                None => self.stats.dropped += 1,
+            },
         }
     }
 
@@ -1021,6 +1083,10 @@ impl RawInput {
         if let Some(gilrs) = &mut self.gilrs {
             gilrs.send_haptics(device, &cmd)?;
         }
+        #[cfg(all(feature = "gamepads", target_arch = "wasm32"))]
+        if let (Some(web), Some(&pad)) = (&self.web_pads, self.pad_instances.get(&device)) {
+            web.send_haptics(pad, cmd);
+        }
         self.sent.push((device, cmd));
         Ok(())
     }
@@ -1229,6 +1295,58 @@ pub(crate) mod tests {
         let mut out = Vec::new();
         input.drain_until(u64::MAX, &mut out);
         out
+    }
+
+    #[test]
+    fn web_pads_feed_the_ring_and_device_events() {
+        let mut input = small(64);
+        let mut descs = |pad: u32| Some(desc(&crate::pad_web_map::web_serial(pad, "Pad")));
+        let south = |pressed| RawInputKind::PadButton {
+            button: PadButton::South,
+            pressed,
+        };
+        for msg in [
+            PadMsg::Connected { pad: 0 },
+            PadMsg::Event {
+                pad: 0,
+                t_ns: 10,
+                kind: south(true),
+            },
+            PadMsg::Event {
+                pad: 0,
+                t_ns: 20,
+                kind: south(false),
+            },
+            PadMsg::Disconnected { pad: 0 },
+            // An event for a pad no one connected is dropped and counted.
+            PadMsg::Event {
+                pad: 5,
+                t_ns: 30,
+                kind: south(true),
+            },
+        ] {
+            input.apply_web_pad(msg, &mut descs);
+        }
+        let mut devices = Vec::new();
+        input.drain_device_events(&mut devices);
+        let id = match devices.as_slice() {
+            [DeviceEvent::Added(info), DeviceEvent::Removed(gone)] if info.id == *gone => info.id,
+            other => panic!("expected Added then Removed, got {other:?}"),
+        };
+        // The pad's events stay in the ring under its device after it is removed.
+        assert_eq!(
+            drained(&mut input),
+            [ev(id, 10, south(true)), ev(id, 20, south(false))]
+        );
+        assert_eq!(input.stats().dropped, 1);
+        assert!(input.device(id).is_none());
+        // Replugged into the same slot: the same serial, so the same device.
+        input.apply_web_pad(PadMsg::Connected { pad: 0 }, &mut descs);
+        input.drain_device_events(&mut devices);
+        assert!(matches!(devices.last(), Some(DeviceEvent::Added(info)) if info.id == id));
+        // A pad the backend cannot describe does not connect.
+        input.apply_web_pad(PadMsg::Connected { pad: 1 }, &mut |_| None);
+        assert_eq!(input.stats().dropped, 2);
     }
 
     #[test]

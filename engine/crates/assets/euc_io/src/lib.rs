@@ -3,10 +3,13 @@
 //! - [`Vfs`] resolves paths and asset ids through mounts in priority order ([`priority`]):
 //!   patch and DLC packages over base packages over loose development files.
 //! - [`Io`] serves [`IoRequest`]s on its own IO threads with five priority levels, deadlines,
-//!   promotion and aging, a reserve for `Critical` reads and a cap on unclaimed bytes.
+//!   promotion and aging, a reserve for `Critical` reads and a cap on unclaimed bytes. A browser
+//!   build has no threads: there [`Io`] serves reads inline on the caller's thread
+//!   ([`Io::inline`]).
 //! - [`package`] writes `.mpak` v2 packages and reads v1 and v2; [`PackageMount`] mounts one.
-//!   [`sign_package`] signs one with ed25519 and [`Vfs::mount_package_verified`] mounts it only
-//!   when the signature, every block and the Merkle root check.
+//!   [`sign_package`] signs one with ed25519 and [`Vfs::mount_package_verified`] (or
+//!   [`Vfs::mount_package_bytes_verified`], for one in memory) mounts it only when the signature,
+//!   every block and the Merkle root check.
 //! - [`ResidencyManager`] keeps each [`StreamCategory`] within its budget and reports use.
 //!
 //! Compression is still to do: zstd and the DirectStorage SDK are not dependencies, and their
@@ -591,7 +594,28 @@ impl Vfs {
         path: &Path,
         key: &VerifyingKey,
     ) -> Result<MountId, IoError> {
-        let reader = PackageReader::open(path, VerifyMode::FirstRead)?;
+        self.mount_reader_verified(PackageReader::open(path, VerifyMode::FirstRead)?, key)
+    }
+
+    /// [`Vfs::mount_package_verified`] for a package held in memory, such as one a browser
+    /// build fetched whole: the same signature, block and Merkle root checks.
+    pub fn mount_package_bytes_verified(
+        &self,
+        name: &str,
+        bytes: Arc<[u8]>,
+        key: &VerifyingKey,
+    ) -> Result<MountId, IoError> {
+        self.mount_reader_verified(
+            PackageReader::from_shared(name, bytes, VerifyMode::FirstRead)?,
+            key,
+        )
+    }
+
+    fn mount_reader_verified(
+        &self,
+        reader: PackageReader,
+        key: &VerifyingKey,
+    ) -> Result<MountId, IoError> {
         verify_package_signature(&reader, key)?;
         let check = reader.verify_all()?;
         if let Some(&block) = check.bad_blocks.first() {

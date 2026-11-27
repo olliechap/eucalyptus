@@ -3,6 +3,7 @@
 //! links authored with the tile.
 
 use euc_math::{Vec3, WorldPos};
+use euc_memory::{ArenaView, CellArena, MemoryError};
 
 use crate::geom::{fan_height, tri_height, v3};
 use crate::{AgentProfile, AreaId, NavError, NavLayer, NavTileKey};
@@ -200,13 +201,15 @@ pub struct NavTile {
     pub(crate) origin: WorldPos,
     pub(crate) agent: AgentProfile,
     pub(crate) size_m: f32,
-    pub(crate) verts: Vec<[f32; 3]>,
-    pub(crate) polys: Vec<NavPoly>,
-    pub(crate) detail_meshes: Vec<DetailMesh>,
-    pub(crate) detail_verts: Vec<[f32; 3]>,
-    pub(crate) detail_tris: Vec<[u8; 4]>,
+    pub(crate) verts: TileArray<[f32; 3]>,
+    pub(crate) polys: TileArray<NavPoly>,
+    pub(crate) detail_meshes: TileArray<DetailMesh>,
+    pub(crate) detail_verts: TileArray<[f32; 3]>,
+    pub(crate) detail_tris: TileArray<[u8; 4]>,
+    /// Off-mesh links hold strings (their animation tag), so they stay on the heap: a few per
+    /// tile at most, against thousands of vertices and polygons.
     pub(crate) links: Vec<NavLink>,
-    pub(crate) bv: Vec<BvNode>,
+    pub(crate) bv: TileArray<BvNode>,
     pub(crate) bmin: [f32; 3],
     pub(crate) bmax: [f32; 3],
     pub(crate) quant: f32,
@@ -322,18 +325,18 @@ impl NavTile {
             origin: parts.origin,
             agent: parts.agent,
             size_m: parts.size_m,
-            verts: parts.verts,
-            polys: parts.polys,
-            detail_meshes: parts.detail_meshes,
-            detail_verts: parts.detail_verts,
-            detail_tris: parts.detail_tris,
+            verts: parts.verts.into(),
+            polys: parts.polys.into(),
+            detail_meshes: parts.detail_meshes.into(),
+            detail_verts: parts.detail_verts.into(),
+            detail_tris: parts.detail_tris.into(),
             links: parts.links,
-            bv: Vec::new(),
+            bv: TileArray::default(),
             bmin,
             bmax,
             quant,
         };
-        tile.bv = tile.build_bv();
+        tile.bv = tile.build_bv().into();
         Ok(tile)
     }
 
@@ -344,13 +347,42 @@ impl NavTile {
             origin: self.origin,
             agent: self.agent.clone(),
             size_m: self.size_m,
-            verts: self.verts.clone(),
-            polys: self.polys.clone(),
-            detail_meshes: self.detail_meshes.clone(),
-            detail_verts: self.detail_verts.clone(),
-            detail_tris: self.detail_tris.clone(),
+            verts: self.verts.to_vec(),
+            polys: self.polys.to_vec(),
+            detail_meshes: self.detail_meshes.to_vec(),
+            detail_verts: self.detail_verts.to_vec(),
+            detail_tris: self.detail_tris.to_vec(),
             links: self.links.clone(),
         }
+    }
+
+    /// Moves the tile's bulk arrays (vertices, polygons, detail meshes and the BV-tree) into
+    /// `arena`, a streamed cell's arena (NAV-18). The tile reads that one copy from then on,
+    /// through views that keep the arena's pages, and their charge to the arena's tag, while
+    /// the tile lives; nothing else about it changes, so queries over it give the same
+    /// answers. Off-mesh links stay on the heap. Refused as the arena's
+    /// [`CellArena::store_slice`] is (its reserve, or its tag's budget); the arrays already
+    /// stored stay in the arena until it is released, as everything in a bump arena does.
+    pub fn into_arena(self, arena: &CellArena) -> Result<NavTile, MemoryError> {
+        Ok(NavTile {
+            verts: self.verts.into_arena(arena)?,
+            polys: self.polys.into_arena(arena)?,
+            detail_meshes: self.detail_meshes.into_arena(arena)?,
+            detail_verts: self.detail_verts.into_arena(arena)?,
+            detail_tris: self.detail_tris.into_arena(arena)?,
+            bv: self.bv.into_arena(arena)?,
+            ..self
+        })
+    }
+
+    /// Whether the tile's bulk arrays are in a cell's arena rather than on the heap (NAV-18).
+    pub fn in_cell_arena(&self) -> bool {
+        self.verts.in_arena()
+            && self.polys.in_arena()
+            && self.detail_meshes.in_arena()
+            && self.detail_verts.in_arena()
+            && self.detail_tris.in_arena()
+            && self.bv.in_arena()
     }
 
     pub fn key(&self) -> NavTileKey {
@@ -558,4 +590,72 @@ fn subdivide(items: &mut [BvNode], out: &mut Vec<BvNode>) {
     subdivide(right, out);
     let escape = (out.len() - at) as i32;
     out[at].index = -escape;
+}
+
+/// One of a tile's bulk arrays: on the heap, or in a streamed cell's arena behind a view that
+/// keeps the arena's pages while it lives (NAV-18). Reads as a slice either way, so no query
+/// knows where it is; equal when the values are.
+#[derive(Clone)]
+pub(crate) enum TileArray<T> {
+    Heap(Box<[T]>),
+    Arena(ArenaView<T>),
+}
+
+impl<T: Copy + Send + Sync> TileArray<T> {
+    fn in_arena(&self) -> bool {
+        matches!(self, TileArray::Arena(_))
+    }
+
+    /// The same values copied into `arena`, wherever they are now.
+    fn into_arena(self, arena: &CellArena) -> Result<Self, MemoryError> {
+        let stored = arena.store_slice(&self)?;
+        let view = arena
+            .view(stored)
+            .expect("a handle reads back from the arena that made it");
+        Ok(TileArray::Arena(view))
+    }
+}
+
+impl<T> From<Vec<T>> for TileArray<T> {
+    fn from(values: Vec<T>) -> Self {
+        TileArray::Heap(values.into_boxed_slice())
+    }
+}
+
+impl<T> Default for TileArray<T> {
+    fn default() -> Self {
+        TileArray::Heap(Box::default())
+    }
+}
+
+impl<T> std::ops::Deref for TileArray<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        match self {
+            TileArray::Heap(values) => values,
+            TileArray::Arena(view) => view,
+        }
+    }
+}
+
+impl<'a, T> IntoIterator for &'a TileArray<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<T: PartialEq> PartialEq for TileArray<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for TileArray<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
 }

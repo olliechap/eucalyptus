@@ -557,6 +557,27 @@ property test unchanged.
 - **Not tried.** The coarse first test before the ray (occupancy or sight cells), and a measured
   case for a different limit.
 
+**Landed in part (P4m batch 12).** Two changes, measured in 10 interleaved rounds against main
+f244ce31 on a 4-vCPU cloud host (`ci-logs/p4m/beh23-bench-8fd2b120-b.log`): main 0.96 to 1.67 ms
+(median 1.14), head 0.54 to 0.82 ms (median 0.61). Still over the 0.5 ms hard limit, so this WP
+stays open.
+- **Rays on kernel jobs.** The sight rays go to physics as one `SceneQuery::batch_raycast_by`
+  (new: a filter per ray, so each ray still passes through its own observer's body) on the
+  simulation's `SimJobs`, `physics.batch_ray_bucket` rays a job. The `Perceiver` reserves the
+  pool for the batch's parts the first time it needs more (KERN-31), so `perceive_alloc` stays at
+  0. With no `SimJobs` the rays run serially as before. `sight_is_the_same_at_any_worker_count`
+  checks memories and counters with no pool, 0 workers and 3.
+- **The candidate sort.** Callgrind put the candidate sort above the rays: its comparator looked up
+  both entities for every tie-break (132 M of 266 M instructions in the bench). Observers and
+  targets are already in entity order, so the order is now one integer key per candidate, and
+  only the first `rays_per_tick / 3` are selected and sorted. `the_budget_picks_what_main_picked`
+  pins a digest of 12 ticks of memories against main's (`ci-logs/p4m/beh23-budget-golden-main-f244ce3.log`).
+
+Still open: the rest of the gap. The host measured main 20 to 35% slower in this run than the
+0.81 to 0.84 ms in BEH-20's log, so a quiet host may already put head near the limit. The ideas
+left are the coarse first test, fewer rays where the first is clear (the lazy-rays patch), and
+the physics ray path itself (a third of a ray's instructions are in `by_ray`'s iterator chain).
+
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (perception, budgets).
 
 ## Module rules for implementers

@@ -924,7 +924,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | todo |
+| P4w | S | PLAT-24 | review |
 
 Moved from P4 to P4w on 2026-11-27 ([web-play.md](../../web-play.md)).
 
@@ -932,7 +932,121 @@ Moved from P4 to P4w on 2026-11-27 ([web-play.md](../../web-play.md)).
 (`navigator.getGamepads()`, polled each frame) into `RawInput` as the SDL backend does, with the
 standard mapping, connect and disconnect events and dual-motor rumble where the browser has it.
 
+**Goal.** On wasm32 with the `gamepads` feature, `GamepadBackend::Native` reads the page's pads
+through the Gamepad API, polled in `RawInput::pump`: buttons, sticks and triggers as the SDL
+backend reports them, `Added` and `Removed` device events with the releases of a pad's held
+controls before its `Removed`, and dual-motor rumble through the pad's `vibrationActuator` where
+the browser has one. Desktop backends are unchanged.
+
+**Read first.** [platform.md](../../modules/core/platform.md) (input, and the PLAT-10 and PLAT-24
+implementation status); `euc_platform/src/input.rs` (`RawInput::new`, `pump`, `pump_pads`,
+`send_haptics`), `pad_map.rs` (`PollClock`, `axis_value`, `haptics_call`), `gamepad_off.rs`;
+`euc_client/src/input.rs` and the backend report in `client.rs`; the W3C Gamepad spec's standard
+mapping (buttons 0 to 16, axes 0 to 3).
+
+**Change.**
+- `euc_platform/src/pad_web_map.rs` (new, pure Rust, compiled on wasm32 with `gamepads` and in
+  native tests): `WebPadSnapshot` (one pad's state as plain values), `WebPadMapper` (diffs each
+  poll against the last into connects, events and disconnects), the standard mapping table and
+  `web_haptics` (what a `HapticsCommand` asks of the actuator).
+- `euc_platform/src/pad_web.rs` (new, wasm32 with `gamepads`): `WebPads`, which reads
+  `navigator.getGamepads()` into snapshots, describes a new pad, and plays rumble.
+- `euc_platform/src/input.rs`: on wasm32 with `gamepads`, `Native` starts `WebPads` instead of
+  SDL; `pump` polls it; `send_haptics` sends to it. Native code paths stay as they are.
+- `euc_platform/src/lib.rs`, `Cargo.toml`: the modules, and web-sys's `Navigator`, `Gamepad`,
+  `GamepadButton`, `GamepadMappingType` and `Performance` features.
+- `euc_client/src/client.rs`: the backend report names the browser's Gamepad API on wasm32 and
+  reports why pads are off there too.
+
+**API.** No new public items. `GamepadBackend::Native`'s doc says it is the Gamepad API in a
+browser.
+
+**Steps.**
+1. A pad is read only when its `mapping` is `"standard"`; one without it is left out (its button
+   layout is unknown), as if not plugged in. Its device id is the Gamepad API's `index`; its
+   serial `web:<index>:<id>`, so a pad replugged into the same slot gets its old `DeviceId`; its
+   name the browser's `id`; `rumble` is true when it has a `vibrationActuator` whose `effects`
+   (or older `type`) offers `dual-rumble`; no motion, not handheld, not virtual.
+2. Standard mapping: buttons 0 to 3 South, East, West, North; 4 and 5 the shoulders; 6 and 7 the
+   triggers, read as `LeftTrigger` and `RightTrigger` axes from their `value` (0 to 1); 8 Select,
+   9 Start, 10 and 11 the stick clicks, 12 to 15 the D-pad, 16 Guide (absent on some pads, read
+   as released). Axes 0 to 3 are the sticks, Y negated so up is positive, clamped to -1..1. Other
+   buttons and axes are ignored.
+3. `WebPadMapper::poll(snapshots, clock, out)`: a known pad missing from this poll first releases
+   every held button and returns every non-zero axis to 0, at the poll's read time, then
+   disconnects; a new pad connects, then reports what differs from all released and centred; a
+   known pad reports each button and axis that changed since the last poll, buttons first, then
+   triggers, then sticks. Event times are the snapshot's `timestamp` (the page's
+   `performance.now()` clock) mapped onto `now_ns` with `PollClock` (`sdl_now` is
+   `performance.now()` there), never after the read and never before the pad's previous event; a
+   pad with no timestamp uses the read time.
+4. `WebPads::start` checks that `navigator.getGamepads` can be called (a permissions policy can
+   forbid it) and fails with the reason otherwise, so `RawInput` runs headless and says why.
+   `poll` reads the pads once and allocates nothing per frame for pads it already knows beyond
+   what the browser's calls return; a pad's `id` is read only when it connects.
+5. Rumble: `Rumble` plays `dual-rumble` (`strongMagnitude` the low motor, `weakMagnitude` the
+   high, `duration`); a rumble of zero strength or duration, and `Stop`, call `reset()`;
+   `TriggerRumble` and `TriggerEffect` ask nothing. The actuator is reached through `Reflect`
+   (web-sys marks it unstable), the returned promise gets one shared no-op `catch`, so a refused
+   effect never logs an unhandled rejection, and nothing waits on it.
+6. Chrome lists a pad only after a button on it is pressed while the page is open; that is the
+   browser's rule and the pad then connects on the next poll.
+
+**Tests.** In `pad_web_map.rs`, native:
+- `standard_mapping_reaches_every_control`: each standard button and the two trigger values and
+  four axes produce the expected `RawInputKind`, sticks with up positive.
+- `a_new_pad_connects_then_reports_its_held_controls`: the first poll of a pad holding South and
+  the left trigger gives `Connected`, then a South press and a trigger axis, at the mapped time.
+- `only_changes_are_reported`: an unchanged second poll reports nothing; a released button and a
+  moved stick report one event each.
+- `a_pad_that_goes_releases_what_it_held_before_it_disconnects`: releases and centred axes come
+  before `Disconnected`, at the read time.
+- `event_times_follow_the_pads_timestamp_and_never_go_back`: times map through the poll clock,
+  are clamped to the read, and stay in order per pad; a zero timestamp uses the read time.
+- `rumble_maps_to_dual_rumble_or_reset`: `Rumble`, zero rumble, `Stop`, `TriggerRumble`,
+  `TriggerEffect`.
+In `input.rs`, native: `web_pads_feed_the_ring_and_device_events` drives `RawInput`'s web-pad
+message handling with scripted messages: a pad's `Added`, its events under its `DeviceId`, its
+`Removed` after its last events, and the same `DeviceId` when its serial reconnects.
+The browser glue is checked by `cargo clippy -p euc_platform --target wasm32-unknown-unknown` and
+the 2D client's wasm32 clippy; a real pad in a browser is a person check.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_platform`; `cargo clippy -p euc_platform --all-targets -- -D
+warnings`; `cargo clippy -p euc_platform --target wasm32-unknown-unknown -- -D warnings`;
+`cargo clippy -p euc_client --no-default-features --target wasm32-unknown-unknown -- -D warnings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No change to the SDL, gilrs or headless paths; the poll does not block or wait on a
+promise; releases come before `Removed`; event times stay on the `now_ns` timeline.
+
 **Spec.** [platform.md](../../modules/core/platform.md) (input).
+
+**Built (review).** On wasm32 with `gamepads`, `RawInput::new` with `GamepadBackend::Native`
+starts `WebPads` (`pad_web.rs`) instead of SDL, failing headless with the reason when the page
+may not call `navigator.getGamepads()`; `pump` polls it once a frame and applies its messages
+(`apply_web_pad`, beside the untouched `pump_pads`), and `send_haptics` plays `dual-rumble` or
+`reset()` on the pad's `vibrationActuator` through `Reflect`, with one thread-local no-op `catch`
+on the promise and no wait. `WebPadMapper` (`pad_web_map.rs`) reads only pads with the standard
+mapping and turns each poll into the SDL backend's `PadMsg`s: connects, changed buttons, triggers
+(from buttons 6 and 7) and sticks (Y up), the releases of a vanished pad before its
+`Disconnected`, times from the pad's `timestamp` through `PollClock`. A pad's serial is
+`web:<index>:<id>`; `WebPads` holds no JavaScript value, so `RawInput` stays `Send`. The client
+says nothing on the console while browser pads work, and reports why when they are off. Tests:
+`pad_web_map::tests::{standard_mapping_reaches_every_control,
+a_new_pad_connects_then_reports_its_held_controls, only_changes_are_reported,
+a_pad_that_goes_releases_what_it_held_before_it_disconnects,
+event_times_follow_the_pads_timestamp_and_never_go_back, rumble_maps_to_dual_rumble_or_reset}`
+and `input::tests::web_pads_feed_the_ring_and_device_events`. Not run: the browser glue with a
+real pad (no pad on this machine, and no wasm test runner in the workspace). Provisional on:
+PLAT-24.
+
+Still open:
+- Person check: in desktop Chrome and Firefox, a standard pad (Xbox or DualSense) in a game's
+  web build appears after its first button press, moves and presses as on desktop (sticks up is
+  up, triggers 0 to 1), rumbles in Chrome, and unplugging it while a button is held releases the
+  button before the pad is removed.
 
 ### PLAT-18 Raw mouse on macOS (IOHID)
 
@@ -972,7 +1086,7 @@ survives a full ring; `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24, VER-31 | todo |
+| P4w | M | PLAT-24, VER-31 | review |
 
 **Goal.** A browser game behaves like a window: the canvas's drawing size follows its CSS size
 times `devicePixelRatio` and the surface resizes with it; fullscreen and pointer lock (for mouse
@@ -980,16 +1094,195 @@ look) are entered on a player's gesture through `euc_platform`'s window calls; a
 the tick clock from catching up when it comes back and suspends sound; the page's keys (F5, Tab,
 arrow scrolling) are kept from the browser while the canvas has focus.
 
-**Tests.** Unit tests of the size rule (CSS size, ratio, the device's texture limit); the smoke
-(VER-31) at two viewport sizes.
+**Where it stands.** PLAT-24 opens the client on the page's canvas through winit 0.30, whose web
+backend already does part of this: it measures the canvas with a `ResizeObserver` on
+`devicePixelContentBox` (CSS size times the ratio, in device pixels) and sends `Resized`, sends
+`Occluded` on `visibilitychange`, and with `with_prevent_default(true)` (which the client sets)
+cancels the browser's default action for keys, pointer and wheel events on the canvas and focuses
+it on a click. wgpu sets the canvas's `width` and `height` when it configures the surface. What is
+missing: the client sizes the view by the window's inner size while the swapchain clamps each side
+to the device's texture limit on its own, so a canvas past the limit draws stretched;
+`capture_cursor` asks winit for pointer lock, which a browser refuses outside a gesture (and
+winit leaves the refusal's promise unhandled, so the console logs an error), and nothing asks
+again; a game cannot ask for fullscreen; and a hidden tab plays on (the mixer's focus mute is sent
+only on the next frame, which a hidden tab never draws) and its first frame back is one long step.
+
+**Read first.** [web-play.md](../../web-play.md); the module spec's "Windows and surfaces" API
+sketch; `euc_platform/src/lib.rs` (`window_attributes`), `display.rs` (`DisplaySettings::apply`);
+`euc_client/src/client.rs` (`Client::open`, `size`, `resize`, `push_input`, `capture_cursor`,
+`cursor_captured`, `apply_display`, `begin_frame`), `run.rs` (`Runner::window_event`), `web.rs`;
+`xtask/src/web.rs` (`smoke`) and `xtask/fixtures/web_2d`; winit 0.30's
+`platform_impl/web/web_sys/{canvas,resize_scaling,fullscreen}.rs`.
+
+**Change.**
+- `euc_platform/src/lib.rs`: the size rule, `canvas_drawing_size`, on every target, and
+  `window_drawing_size` with the `window` feature.
+- `euc_platform/src/page.rs` (new, `pub mod page`): `PageRequests` and `GestureAsk`, the pure
+  bookkeeping of what the game wants and what to ask the browser for on a gesture, on every
+  target so its tests run natively; on wasm32 with `window`, the browser calls `set_fullscreen`,
+  `is_fullscreen`, `set_pointer_lock` and `pointer_locked`, which catch a refusal so the console
+  stays clean.
+- `euc_platform/Cargo.toml`: web-sys features `Document`, `DomRect`, `Element`,
+  `HtmlCanvasElement`.
+- `euc_client/src/client.rs`: `size` and `resize` use the rule against the device's
+  `max_texture_dimension_2d`; window cursor positions are scaled to the drawing size when it was
+  fitted; `set_fullscreen` and `fullscreen`; on wasm32 `capture_cursor` and `set_fullscreen` go
+  through `PageRequests` and `euc_platform::page`, `cursor_captured` is true only while the
+  browser holds the lock, `apply_display` maps the window mode to page fullscreen (a browser has
+  no monitors or resolutions), `begin_frame` notes a fullscreen the browser ended, and
+  `page_gesture` and `page_hidden` (crate-private) answer the runner.
+- `euc_client/src/run.rs`: on wasm32, a mouse press or a key press other than Escape is a gesture
+  (`page_gesture`), and `Occluded` is `page_hidden`.
+- `xtask/src/web.rs` and `xtask/fixtures/web_2d`: the smoke checks the canvas's drawing size at
+  two viewport sizes (960 by 540 at ratio 1, 640 by 480 at ratio 2) and the marker at both, that
+  Tab leaves focus on the canvas, and that a click gives the fixture the pointer lock it asked for
+  at start (extends VER-31's smoke and fixture).
+
+**API.**
+
+```rust
+// euc_platform
+/// The drawing size of a canvas or window, in device pixels: its CSS (logical) size times the
+/// device pixel ratio, rounded; scaled down evenly, keeping its shape, so neither side passes
+/// `max_side`; each side at least 1. A ratio that is not finite and positive counts as 1.
+pub fn canvas_drawing_size(css: [f64; 2], ratio: f64, max_side: u32) -> [u32; 2];
+/// `canvas_drawing_size` of the window's logical inner size and scale factor (in a browser, the
+/// canvas's CSS box from `getBoundingClientRect` and `devicePixelRatio`).
+#[cfg(feature = "window")]
+pub fn window_drawing_size(window: &winit::window::Window, max_side: u32) -> [u32; 2];
+
+pub mod page {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct GestureAsk { pub pointer_lock: bool, pub fullscreen: bool }
+    #[derive(Clone, Debug, Default)]
+    pub struct PageRequests { /* private */ }
+    impl PageRequests {
+        pub fn set_fullscreen(&mut self, on: bool);
+        pub fn set_pointer_lock(&mut self, on: bool);
+        pub fn fullscreen(&self) -> bool;
+        pub fn pointer_lock(&self) -> bool;
+        /// The page's fullscreen now: one the browser ended (the player pressed Esc) is no
+        /// longer wanted.
+        pub fn observe_fullscreen(&mut self, now: bool);
+        /// During a gesture, given what the page holds now: what to ask the browser for.
+        pub fn gesture(&mut self, fullscreen_now: bool, locked_now: bool) -> GestureAsk;
+    }
+    // wasm32 with the `window` feature
+    pub fn set_fullscreen(window: &Window, on: bool);
+    pub fn is_fullscreen(window: &Window) -> bool;
+    pub fn set_pointer_lock(window: &Window, on: bool);
+    pub fn pointer_locked(window: &Window) -> bool;
+}
+
+// euc_client
+impl Client {
+    /// Borderless fullscreen, or back to the window; in a browser the canvas fills the screen,
+    /// granted during a player's gesture (asked again at the next one until then).
+    pub fn set_fullscreen(&mut self, on: bool);
+    pub fn fullscreen(&self) -> bool;
+}
+```
+
+**Steps.**
+1. The size rule and its tests. `Client::size` returns `window_drawing_size(window, max)` and
+   `Client::resize(w, h)` resizes the swapchain to the rule's size of `w` by `h`, so the view and
+   the swapchain agree; `push_input` scales a window `MousePosition` by the fitted drawing size
+   over the unfitted one when they differ, so `cursor_canvas` and the UI stay right. In a browser
+   the CSS size is the canvas's `getBoundingClientRect`, not winit's device-pixel measure, which
+   stays at the CSS size where Chromium only emulates the ratio (as the smoke does), and the
+   swapchain follows the size each frame, since a ratio change need not resize the canvas.
+2. `PageRequests`: a want that changes resets what was seen; `observe_fullscreen(false)` after a
+   seen fullscreen drops the want; `gesture` asks for each wanted thing the page does not hold.
+   Pointer lock is asked before fullscreen, since entering fullscreen uses up the gesture.
+3. The browser calls: `requestPointerLock` through a wasm-bindgen binding that catches the
+   promise it returns (older browsers return nothing), `exitPointerLock`,
+   `document.pointerLockElement`; fullscreen through winit (`set_fullscreen`, which already
+   catches its refusal).
+4. The client on wasm32: `capture_cursor` records the want and asks at once (it works when the
+   call follows a gesture closely, as Chrome keeps a gesture usable for a few seconds);
+   `page_gesture` asks again for what the page lacks; Escape is no gesture, so the key that let
+   the lock go never takes it back.
+5. Hidden tabs: `page_hidden(true)` mutes the mixer's master whatever `snd.mute_unfocused` says
+   and sends it at once (`AudioEngine::update`), since no frame runs while hidden;
+   `page_hidden(false)` restarts the frame clock, so the next frame's `dt` is one target step, and
+   puts the player's mix and the window's focus back. The AudioContext itself keeps running
+   silent; pausing the device is AUD-19's.
+6. Keys: no new code; winit's `prevent_default` already cancels the browser's action for every
+   key on the focused canvas. The smoke proves it for Tab (F5 and the arrows are browser actions a
+   headless browser does not take, so they are a person's check).
+7. The smoke and the fixture, then docs.
+
+**Tests.**
+- `euc_platform` unit tests: `drawing_size_is_the_css_size_times_the_ratio` (ratio 1, 2 and 1.5
+  with a fractional CSS size), `drawing_size_fits_the_texture_limit_keeping_its_shape` (wide, tall
+  and both at the limit), `drawing_size_is_at_least_one_pixel` (an empty canvas, a ratio of 0,
+  NaN or negative, a limit of 0); `a_request_before_a_gesture_is_asked_at_the_next_one`,
+  `fullscreen_the_player_left_is_not_asked_again`,
+  `a_lost_pointer_lock_is_asked_again_at_the_next_gesture`, `nothing_held_is_asked_again`.
+- `euc_client` unit test `window_cursor_positions_follow_a_fitted_drawing_size`.
+- `xtask` unit test `the_drawing_size_check_takes_the_css_size_times_the_ratio`; the smoke
+  (`cargo run -p xtask -- web --smoke`) at two viewport sizes, with Tab and the pointer lock.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_platform`; `cargo test -p euc_client --lib`;
+`cargo test -p xtask`; `cargo clippy -p euc_platform --target wasm32-unknown-unknown -- -D
+warnings`; `cargo clippy -p euc_client --no-default-features --target wasm32-unknown-unknown --
+-D warnings`; `cargo run -p xtask -- web --smoke` passes and saves both screenshots;
+`cargo run -p xtask -- ci`.
+
+**Review.** The size rule keeps the shape and never returns 0; the view, the swapchain and the
+cursor agree on one size; no browser call runs outside wasm32; a refused lock or fullscreen logs
+nothing; Escape never takes the lock back; a hidden tab's mute does not overwrite the player's
+`snd.mute_unfocused`.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (window, input).
+
+**Built (review).** `euc_platform::canvas_drawing_size` (CSS size times the ratio, rounded,
+scaled down evenly to the texture limit, at least 1 by 1) and `window_drawing_size` (in a
+browser, of the canvas's `getBoundingClientRect` and `devicePixelRatio`); `euc_platform::page`
+with `PageRequests`/`GestureAsk` and, on wasm32, `set_fullscreen`, `is_fullscreen`,
+`set_pointer_lock` (its own `requestPointerLock` binding, whose promise is caught) and
+`pointer_locked`. The client sizes its view, swapchain (at open, on resize, and each frame in a
+browser) and window cursor by the rule; adds `Client::set_fullscreen` and `fullscreen` (native:
+borderless on the current monitor); in a browser `capture_cursor` and `set_fullscreen` ask at
+once and again at the next mouse press, touch end or non-Escape key press (`web::is_gesture`,
+`Client::page_gesture`), `cursor_captured` is true only while the page holds the lock,
+`apply_display` maps the window mode to page fullscreen, and `Occluded` mutes the mixer's master
+at once (`Client::page_hidden`, the player's `snd.mute_unfocused` left as it is) and on return
+restarts the frame clock. Keys: winit's `prevent_default` already keeps them from the browser.
+The smoke (VER-31's, extended; the fixture now asks for mouse look at start) focuses and fronts
+its headless page (Chromium refuses pointer lock otherwise), checks Tab leaves focus on the
+canvas, that a gesture gave the fixture the pointer lock, and at 960 by 540 at ratio 1 and 640 by
+480 at ratio 2 the canvas's drawing size and the marker, saving `shot.png` and
+`shot-640x480@2x.png`. Tests: `tests::drawing_size_is_the_css_size_times_the_ratio`,
+`drawing_size_fits_the_texture_limit_keeping_its_shape`, `drawing_size_is_at_least_one_pixel`,
+`page::tests::a_request_before_a_gesture_is_asked_at_the_next_one`,
+`fullscreen_the_player_left_is_not_asked_again`,
+`a_lost_pointer_lock_is_asked_again_at_the_next_gesture`, `nothing_held_is_asked_again`
+(euc_platform); `client::tests::window_cursor_positions_follow_a_fitted_drawing_size`
+(euc_client); `web::tests::the_drawing_size_check_takes_the_css_size_times_the_ratio` (xtask);
+`cargo run -p xtask -- web --smoke` passed on Windows in Playwright's Chromium. Not run here:
+`cargo run -p xtask -- ci` (Windows cannot; the coordinator runs it on Linux). The AudioContext
+keeps running, silent, while hidden; suspending the device belongs with AUD-19's device control.
+Provisional on: PLAT-24, VER-31.
+
+Still open:
+- Person check: in desktop Chrome, a game that asks for mouse look locks the pointer on the first
+  click, Esc lets it go and the next click takes it back; a fullscreen button enters fullscreen
+  and Esc leaves it for good; F5, Tab and the arrows do nothing to the page while the canvas has
+  focus; switching tabs silences the game and coming back does not jump it forward; zooming the
+  page (Ctrl and +) keeps the canvas sharp.
+- Person check (carried from PLAT-24): Chrome, Firefox and Safari.
+- Person check (carried from VER-31): the fixture's golden and the `browser smoke` step. The
+  fixture draws the same first screenshot as before; the second one (`shot-640x480@2x.png`) has
+  no golden.
 
 ### PLAT-27 Saves in IndexedDB
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | todo |
+| P4w | S | PLAT-24 | review |
 
 **Scope.** Local storage holds about 5 MB a site and stores bytes as base64. Keep files in
 IndexedDB, written through on `write_atomic`, with an in-memory copy loaded before the game starts
@@ -999,7 +1292,143 @@ survives a crash: state what a save promises there (it survives a reload once th
 completes, which the page waits for on `pagehide` where it can), and test a reload straight
 after a save.
 
+**Goal.** In a browser build, `read_file`, `write_atomic` and `load_or_quarantine` keep their
+signatures and stay synchronous, but the files live in IndexedDB (database `euc`, object store
+`files`, keyed by the path, values as bytes) behind an in-memory copy the client loads before the
+game starts. A save survives a reload once its transaction completes, and one still in flight when
+the page is hidden survives through a local-storage journal; native storage is unchanged.
+
+**Read first.** [platform.md](../../modules/core/platform.md) (storage, save storage, and the
+PLAT-24 implementation status); `euc_platform/src/storage.rs` and `storage_web.rs`;
+`euc_client/src/run.rs` (the wasm32 `run`) and `web.rs`.
+
+**Change.**
+- `euc_platform/src/storage_web_files.rs` (new, pure Rust, compiled on wasm32 and in native
+  tests): `WebFiles`, the in-memory copy and the bookkeeping of transactions in flight and of
+  journal entries. It decides what each call writes; it touches no browser API, so its tests run
+  natively.
+- `euc_platform/src/storage_web.rs`: the backend state on the page's one thread (local storage
+  before or without IndexedDB, as PLAT-24 built it; IndexedDB once opened), `open_web_storage`,
+  the IndexedDB requests and transactions through event callbacks, and the `pagehide` journal.
+- `euc_platform/src/storage.rs`, `lib.rs`: export `open_web_storage` and `WebStorage` on wasm32.
+- `euc_platform/Cargo.toml`: the web-sys features for IndexedDB, events and the console.
+- `euc_client/src/run.rs`: the wasm32 `run` opens web storage first and starts the event loop in
+  its callback.
+
+**API.**
+```rust
+// euc_platform, wasm32 only.
+/// Where a browser build keeps its files.
+pub enum WebStorage {
+    IndexedDb,
+    /// IndexedDB could not be opened; files stay in local storage, as PLAT-24 kept them.
+    LocalStorage { reason: String },
+}
+/// Opens IndexedDB, loads every file into memory, moves local storage's `euc:` entries into it,
+/// and then calls `done`. Never blocks: `done` runs from a later browser event (or at once when
+/// IndexedDB is missing). Storage calls before `done` go to local storage.
+pub fn open_web_storage(done: impl FnOnce(WebStorage) + 'static);
+```
+
+**Steps.**
+1. `WebFiles` holds `files: BTreeMap<String, Vec<u8>>`, `pending: BTreeMap<String, u64>` (each
+   key's newest transaction not yet complete), the transactions in flight by sequence number with
+   their keys, and `journaled: BTreeMap<String, u64>` (keys with a local-storage entry, each with
+   the transaction that writes the same value). `load(stored, journal)` starts from IndexedDB's
+   entries with local storage's on top, and returns the transaction that moves the journal's keys
+   into IndexedDB. `write` and `quarantine` change the copy and return a transaction naming the
+   keys it touches; the page issues it at once with each key's current value (or a delete).
+   `complete(seq)` clears the keys whose newest transaction it was and returns the journal
+   entries to remove; `fail(seq)` leaves its keys pending. `page_hide()` returns, for each pending
+   key, the journal entry to set (its bytes) or remove (a pending delete).
+2. A journal entry is the PLAT-24 local-storage entry (`euc:<path>`, `t` text or `b` base64), so an
+   earlier build's entries and the journal move into IndexedDB by one path on the next start. A
+   journal entry is removed only once a transaction as new as its value has completed
+   (transactions on one store complete in the order they were made), so an older journal never
+   undoes a later save, and a write that has not completed never loses the copy before it.
+3. Readwrite transactions ask for `durability: "strict"` (set through `Reflect`, since web-sys
+   marks transaction options unstable; browsers without it ignore the argument) and call
+   `commit()` once their requests are made. One `complete` and one `abort` callback, made once,
+   serve every transaction: the transaction carries its sequence number as a property. An abort
+   (a full quota) warns on the console; the key stays pending, so the next `pagehide` journals it.
+4. `open_web_storage`: `indexedDB.open("euc", 1)` (`upgradeneeded` creates the store), then one
+   readonly transaction with `getAllKeys` and `getAll`; when it completes, read local storage's
+   `euc:` entries, build `WebFiles`, issue the move transaction, add the `pagehide` listener and
+   call `done(IndexedDb)`. Any failure on the way calls `done(LocalStorage { reason })` and the
+   PLAT-24 path stays. Nothing waits in a loop: every step runs from a browser event.
+5. The wasm32 `run` checks `offscreen` at once, then calls `open_web_storage` and, in its callback,
+   warns on the console when it fell back to local storage, makes the event loop and spawns the
+   app; errors there go to the console, as the app's do. `run` still returns at once.
+6. What a save promises in a browser goes in `storage.rs`'s module docs and the module spec's
+   implementation status: `write_atomic` returns once the copy in memory holds the data; the write
+   is atomic (an IndexedDB transaction applies whole or not at all) and survives a reload once its
+   transaction completes; if the page is hidden first (`pagehide`: reload, navigation, closing the
+   tab), the data goes into local storage synchronously and the next start moves it into IndexedDB,
+   as far as local storage has room. A browser or tab crash before the transaction completes keeps
+   the previous save.
+
+**Tests.** In `storage_web_files.rs`, native:
+- `a_reload_straight_after_a_save_keeps_it`: a write whose transaction has not completed, then
+  `page_hide`; a new `WebFiles` loaded from what IndexedDB held and the journal reads the save, and
+  its move transaction names the key.
+- `a_completed_save_needs_no_journal`: a completed write journals nothing on `page_hide`, and a
+  reload from IndexedDB alone reads it.
+- `an_older_journal_never_undoes_a_later_save`: journal v2 with v3 in flight: a reload reads v2,
+  never v1; v2's completion removes the journal, a later journal of v3 goes with v3's
+  completion; an aborted v4's journal stays until a newer v5 completes.
+- `an_earlier_builds_local_storage_moves_in`: local-storage entries over IndexedDB's win, are
+  marked journaled and are removed only when the move transaction completes.
+- `a_failed_write_stays_pending_for_the_journal`: after `fail`, `page_hide` still journals it.
+- `quarantine_moves_the_entry_in_one_transaction`: the copy has `<path>.bad` and no `<path>`, and a
+  pending quarantine at `page_hide` removes the path's journal entry and journals the `.bad`.
+The browser glue is checked by `cargo clippy -p euc_platform --target wasm32-unknown-unknown` and
+the 2D client's wasm32 clippy; a run in a browser is a person check.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_platform`; `cargo clippy -p euc_platform --all-targets -- -D
+warnings`; `cargo clippy -p euc_platform --target wasm32-unknown-unknown -- -D warnings`;
+`cargo clippy -p euc_client --no-default-features --target wasm32-unknown-unknown -- -D warnings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Native storage code is untouched; no busy wait or blocking call on the page; the
+journal rule (removed only once a transaction as new as its value completes) holds in the code,
+not only in the tests; the promise stated in the docs matches what the code does.
+
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
+
+**Built (review).** On wasm32, `open_web_storage` opens IndexedDB (`euc`, store `files`) through
+request and transaction events, reads every file with `getAllKeys` and `getAll` in one readonly
+transaction, lays local storage's `euc:` entries on top, switches `read_file`, `write_atomic` and
+`load_or_quarantine` to the copy in memory (`WebFiles`, `storage_web_files.rs`), issues the
+transaction that moves those entries in, and listens for `pagehide`; then it calls `done`. Each
+write or quarantine is one readwrite transaction with `durability: "strict"` and `commit()`, its
+sequence number on the transaction for one shared `complete` and one `abort` callback; an abort or
+a transaction that cannot start warns on the console and journals the files in flight at once.
+Where IndexedDB cannot open, `done` gets `WebStorage::LocalStorage { reason }` and PLAT-24's local
+storage path stays, unchanged. The wasm32 `euc_client::run` opens web storage first and spawns the
+event loop in its callback (a fallback warns on the console); `run` still returns at once. Nothing
+waits in a loop. Native storage code is unchanged. What a save promises in a browser is in
+`storage.rs`'s module docs and the module spec. Tests (native, on `WebFiles`):
+`a_reload_straight_after_a_save_keeps_it`, `a_completed_save_needs_no_journal`,
+`an_older_journal_never_undoes_a_later_save`, `an_earlier_builds_local_storage_moves_in`,
+`a_failed_write_stays_pending_for_the_journal`, `quarantine_moves_the_entry_in_one_transaction`.
+Two tabs of one game each keep their own copy, and the last to write a file wins, as with any
+single-writer save. Run once by hand in headless Chrome on Windows, through a throwaway page
+outside the repository that called these functions (there is no wasm test runner in the
+workspace): an earlier build's local-storage entries (text and base64) were read, moved into
+IndexedDB and gone from local storage; six saves each followed at once by `location.reload()`
+each read back after the reload; a quarantine followed at once by a reload left `.bad` and no
+original; a write followed by a `pagehide` event journaled the file and its completion removed
+the journal. `cargo clippy -p euc_platform --target wasm32-unknown-unknown --tests` fails on test code PLAT-24
+left native-only (`storage.rs`'s file tests, `lib.rs`'s `DynLib` test, `time.rs`). Provisional on:
+PLAT-24.
+
+Still open:
+- Person check: in desktop Chrome, Firefox and Safari, a game's web build saves, reloads straight
+  after (F5) and keeps the save; a build from before PLAT-27 that left saves in local storage keeps them after the update
+  (DevTools shows them in IndexedDB `euc`/`files` and gone from local storage); with IndexedDB
+  blocked (site data blocked in settings), the console warns and saves fall back to local storage.
 
 ## Module rules for implementers
 

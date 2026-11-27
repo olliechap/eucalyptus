@@ -16,7 +16,7 @@ tools = ["dep:euc_agent_surface", "dep:euc_asset_pipeline", "dep:serde_json"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
-euc_asset_pipeline = { workspace = true, optional = true }
+euc_asset_pipeline = { workspace = true, optional = true, features = ["import"] }
 serde_json = { workspace = true, optional = true }
 euc_ecs = { workspace = true }
 # Geometry skins characters and keeps their posed bounds (GEOM-04).
