@@ -36,6 +36,7 @@ mod capture;
 mod cards;
 mod lightmap;
 mod mesh;
+mod mesh_cook;
 mod scene;
 mod sdf;
 mod trace;
@@ -68,6 +69,10 @@ pub use lightmap::{
 pub use mesh::{
     lightmap_cooked_mesh, LightmapMeshCook, LightmapMeshStep, LIGHTMAP_MESH_STEP,
     LIGHTMAP_MESH_STEP_VERSION,
+};
+pub use mesh_cook::{
+    importer_keys, keys as mesh_gi_keys, MeshGiAssetSettings, MeshGiMode, MeshGiProcessor,
+    MeshGiSettings, CARDS_KIND, MESH_GI_PROCESSOR, MESH_GI_PROCESSOR_VERSION, SDF_KIND,
 };
 pub use sdf::{
     bake_mesh_sdf, MeshSdfBaker, MeshSdfCook, MeshSdfSettings, MeshSdfStep,

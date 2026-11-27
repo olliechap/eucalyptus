@@ -11,6 +11,9 @@
 
 use crate::LightingError;
 
+/// The asset type of a cooked mesh distance field: the sub-asset `sdf/<mesh>` the mesh cook
+/// writes beside each static mesh (LGT-30).
+pub const MESH_SDF_TYPE: &str = "euc.mesh_sdf";
 /// Samples along a brick's side.
 pub const MESH_SDF_BRICK: u32 = 8;
 /// Cells along a brick's side: neighbouring bricks share a face of samples.

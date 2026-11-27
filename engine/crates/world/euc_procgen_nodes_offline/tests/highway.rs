@@ -58,11 +58,41 @@ impl ProcNode for Wall {
     }
 }
 
+/// `test.ramp@1`: ground that rises `slope` metres per metre of `x`.
+struct Ramp;
+
+impl ProcNode for Ramp {
+    fn desc(&self) -> NodeDesc {
+        NodeDesc {
+            name: ty("test.ramp@1"),
+            category: "test".into(),
+            inputs: vec![],
+            outputs: vec![PinDesc::new("height", PinType::Heightfield)],
+            params: vec![ParamDesc::new("slope", ParamValue::Float(0.0), "")],
+        }
+    }
+
+    fn evaluate(
+        &self,
+        ctx: &GenContext,
+        params: &Params,
+        _: &NodeInputs<'_>,
+    ) -> Result<NodeOutputs, ProcError> {
+        let slope = params.f64("slope")?;
+        let field = Field::from_fn(ctx.region, |x, z| {
+            let [wx, _] = GridRect::world(x, z, ctx.resolution_m);
+            (wx * slope) as f32
+        });
+        Ok(NodeOutputs::new().with("height", PinData::Heightfield(Arc::new(field))))
+    }
+}
+
 fn registry() -> NodeRegistry {
     let mut registry = NodeRegistry::new();
     euc_procgen::nodes::register(&mut registry).expect("built-in nodes");
     euc_procgen_nodes_offline::register(&mut registry).expect("offline nodes");
     registry.register(Box::new(Wall)).expect("registers");
+    registry.register(Box::new(Ramp)).expect("registers");
     registry
 }
 
@@ -127,7 +157,7 @@ fn graph(
     let mut nodes = vec![
         ground,
         anchors(points),
-        node(3, "road.highway@1", highway),
+        node(3, "road.highway@2", highway),
         node(
             4,
             "mask.splines@1",
@@ -378,4 +408,84 @@ fn highway_ids_survive_a_reseed() {
     let ids = |set: &SplineSet| set.splines().iter().map(|s| s.id).collect::<Vec<_>>();
     assert_eq!(ids(&a), ids(&b));
     assert!(!a.same_bits(&b), "the reseeded hills move the roads");
+}
+
+/// The heights every highway ends at, by anchor.
+fn ends_at(set: &SplineSet, anchor: [f64; 2]) -> Vec<f64> {
+    set.splines()
+        .iter()
+        .flat_map(|s| [&s.points[0], &s.points[s.points.len() - 1]])
+        .filter(|p| [p.pos[0], p.pos[2]] == anchor)
+        .map(|p| p.pos[1])
+        .collect()
+}
+
+#[test]
+fn highways_that_share_an_anchor_end_there_at_one_height() {
+    let out = evaluate(
+        &graph(hills(), &TOWNS, None, &[]),
+        &[pin(1, "height"), pin(3, "splines")],
+        SEED,
+    )
+    .expect("runs");
+    let set = splines(&out);
+    let ground = Arc::clone(
+        out.get(&pin(1, "height"))
+            .and_then(PinData::field)
+            .expect("height"),
+    );
+    let mut shared = 0;
+    for town in TOWNS {
+        let ends = ends_at(&set, town);
+        assert!(!ends.is_empty(), "{town:?} is not joined");
+        assert!(
+            ends.iter().all(|y| y.to_bits() == ends[0].to_bits()),
+            "{town:?}: ends at {ends:?}"
+        );
+        if ends.len() > 1 {
+            shared += 1;
+        }
+        // These hills let every link climb between its towns' ground within the grade, so
+        // each town keeps its ground height (the towns stand on samples).
+        let at = ground.at(
+            (town[0] / f64::from(RES)) as i64,
+            (town[1] / f64::from(RES)) as i64,
+        );
+        assert_eq!(ends[0], f64::from(at), "{town:?}");
+    }
+    assert!(shared > 0, "no town ends two highways");
+}
+
+#[test]
+fn anchors_steeper_than_the_grade_get_heights_the_grade_can_join() {
+    // 400 m of rise between towns 800 m apart: no road at 0.06 climbs that.
+    let ramp = node(1, "test.ramp@1", &[("slope", f(0.5))]);
+    let ends = [[100.0, 500.0], [900.0, 500.0], [500.0, 900.0]];
+    let out = evaluate(
+        &graph(ramp, &ends, None, &[("min_radius_m", f(60.0))]),
+        &[pin(3, "splines")],
+        SEED,
+    )
+    .expect("runs");
+    let set = splines(&out);
+    assert_eq!(set.len(), 2);
+    for spline in set.splines() {
+        let (first, last) = (&spline.points[0], &spline.points[spline.points.len() - 1]);
+        let rise = (last.pos[1] - first.pos[1]).abs();
+        assert!(rise <= 0.06 * spline.length_m() + 1e-9, "{rise} m");
+        // The ground is not kept: both ends are pulled toward each other.
+        assert_ne!(first.pos[1], first.pos[0] * 0.5);
+        assert_ne!(last.pos[1], last.pos[0] * 0.5);
+        for pair in spline.points.windows(2) {
+            let run = ((pair[1].pos[0] - pair[0].pos[0]).powi(2)
+                + (pair[1].pos[2] - pair[0].pos[2]).powi(2))
+            .sqrt();
+            let rise = (pair[1].pos[1] - pair[0].pos[1]).abs();
+            assert!(rise <= 0.06 * run + 1e-9, "grade {}", rise / run);
+        }
+    }
+    for town in ends {
+        let heights = ends_at(&set, town);
+        assert!(heights.iter().all(|y| y.to_bits() == heights[0].to_bits()));
+    }
 }

@@ -1,6 +1,7 @@
 //! PROC-20: a bake's splines written into terrain as `SplineRoad`s. The gate: highways from
-//! `road.highway@1` validate, cook through `RoadCurve` and `apply_roads` with the ground on
-//! their surface, meet at junctions where they share a town, and cook into road data; a
+//! `road.highway@2` validate, cook through `RoadCurve` and `apply_roads` with the ground on
+//! their surface, meet at junctions at every town they share (PROC-24: one height per town),
+//! and cook into road data; a
 //! re-bake keeps a road a person moved, and every road keeps its world id.
 
 mod common;
@@ -89,7 +90,7 @@ fn highway_graph() -> ProcGraph {
                 "points.anchors@1",
                 &[("points", ParamValue::List(towns))],
             ),
-            node(HIGHWAY, "road.highway@1", &[("speed_limit_mps", f(30.0))]),
+            node(HIGHWAY, "road.highway@2", &[("speed_limit_mps", f(30.0))]),
         ],
         edges: vec![
             link((GROUND, "height"), (HIGHWAY, "height")),
@@ -296,13 +297,12 @@ fn baked_highways_become_terrain_roads_that_cook_and_meet() {
     }
     assert!(probes > 50, "{probes} probes");
 
-    // Where highways end together at a town at heights within the junction gap they meet in
-    // a junction; further apart, terrain takes them for one passing over the other. PROC-09's
-    // grade profile does not give a town one height for all its links (still open), so with
-    // these hills one town meets and the other does not.
+    // Highways that end together at a town end there at one height (PROC-24), so every
+    // shared town is a junction with an arm for each of them. Before PROC-24 the gate's two
+    // shared towns had their ends 1.2 m and 3.3 m apart, and the second made no junction.
     let params = JunctionParams::default();
     let junctions = find_junctions(&curves, &params);
-    let (mut met, mut apart) = (0, 0);
+    let mut met = 0;
     for town in TOWNS {
         let ends: Vec<f64> = roads
             .iter()
@@ -314,22 +314,19 @@ fn baked_highways_become_terrain_roads_that_cook_and_meet() {
         if ends.len() < 2 {
             continue;
         }
-        let spread = ends.iter().fold(f64::MIN, |a, b| a.max(*b))
-            - ends.iter().fold(f64::MAX, |a, b| a.min(*b));
+        assert!(
+            ends.iter().all(|y| y.to_bits() == ends[0].to_bits()),
+            "{town:?}: ends at {ends:?}"
+        );
         let near = junctions.iter().find(|j| {
             let (dx, dz) = (j.pos.0.x - town[0], j.pos.0.z - town[1]);
             dx * dx + dz * dz < 30.0 * 30.0
         });
-        if spread <= f64::from(params.max_height_gap_m) {
-            let junction = near.unwrap_or_else(|| panic!("no junction at {town:?}"));
-            assert_eq!(junction.arms.len(), ends.len(), "{junction:?}");
-            met += 1;
-        } else {
-            assert!(near.is_none(), "{town:?}: ends {spread} m apart meet");
-            apart += 1;
-        }
+        let junction = near.unwrap_or_else(|| panic!("no junction at {town:?}"));
+        assert_eq!(junction.arms.len(), ends.len(), "{junction:?}");
+        met += 1;
     }
-    assert_eq!((met, apart), (1, 1));
+    assert_eq!(met, 2, "both shared towns meet");
 
     // And their road data: lane runs of every highway, named by the writer's ids.
     let data = cook_road_data(&grid, &curves, &junctions, &RoadMeshParams::default());

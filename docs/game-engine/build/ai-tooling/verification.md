@@ -1178,6 +1178,82 @@ P4 world.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (determinism); [ecs.md](../../modules/core/ecs.md) (deterministic mode).
 
+### VER-31 Browser smoke in headless Chromium
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | BUILD-30 | todo |
+
+**Goal.** `cargo run -p xtask -- web --smoke <shot.png>` opens the built folder in headless
+Chromium, waits for the game's first frames, presses a key, saves a screenshot and fails on any
+console error, page error or panic message. `xtask ci` runs it on the engine's own 2D web fixture.
+As with cargo-deny, a missing Chromium, `wasm-bindgen-cli` or wasm32 target fails the step unless
+`--allow-missing chromium` is given, and then the last line names the skip. The first run of the starter in headless Chromium (2026-11-27, WebGL2 on
+SwiftShader) is the baseline: it drew and walked, and logged only the autoplay warning AUD-19
+removes.
+
+**Read first.** BUILD-30; `docs/game-engine/web-play.md` ("Checking it").
+
+**Change.** `engine/xtask/src/web.rs` (smoke), `engine/ci/pre-merge.ron` (the step), a minimal
+2D fixture game under `engine/xtask/fixtures/web_2d/` that draws a known pattern.
+
+**Steps.** Drive Chromium through its DevTools protocol (`--headless --remote-debugging-pipe`),
+with no Node dependency; find it from `CHROME`, then `chromium`/`google-chrome` on `PATH`, then
+Playwright's `/opt/pw-browsers/chromium*`. Run with `--use-angle=swiftshader` so it needs no GPU.
+Pass when the canvas is not one flat colour and no console message is an error.
+
+**Tests.** The fixture's screenshot compares with a golden by FLIP (`euc_verify`) at the
+renderer's usual threshold; a fixture build that panics on start fails the smoke with the panic
+text.
+
+**Settings.** none.
+
+**Done when.** `cargo run -p xtask -- web --smoke` passes in a cloud container; `xtask ci` runs it
+or prints the skip.
+
+**Review.** The step never downloads a browser; a skip happens only with `--allow-missing
+chromium` and is named on the last line.
+
+### VER-32 The 3D slice in headless Chromium on WebGPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | RHI-35, IO-17, VER-31 | todo |
+
+**Scope.** The browser smoke runs a 3D fixture scene (lit meshes, a skinned character, post) on
+WebGPU in headless Chromium, compares a screenshot with its golden and reports frame time;
+nightly, not pre-merge. Headless Chromium gives no WebGPU adapter by default: it runs with
+`--enable-unsafe-webgpu` and SwiftShader's fallback adapter (`--use-webgpu-adapter=swiftshader`
+or its current equivalent), whose limits are tighter than a desktop GPU's, so its goldens are
+kept apart from the native lavapipe goldens. When the RHI-35 audit files its per-feature fix WPs,
+they are added to this WP's dependencies.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md).
+
+### VER-33 Frame budget of the 3D slice in Chrome
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | VER-32, KERN-32, MEM-18, PLAT-26, AUD-20, APIPE-38, PKG-24 | todo |
+
+**Scope.** A person's check on real hardware: the P3a phase game's web build in desktop Chrome on
+the reference machine, with frame times, memory and load time recorded against the targets in
+[web-play.md](../../web-play.md). Its result decides whether threads (KERN-33) come next.
+
+**Spec.** [web-play.md](../../web-play.md) ("Targets").
+
+### VER-34 Browser and native clients in one session
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | TRAN-35, ONLN-26, VER-32 | todo |
+
+**Scope.** The net smoke runs a dedicated server, the gateway, two native clients and one headless
+Chromium client on `euc_gameplay_net`'s harness scene, checks they see the same state, and reports the
+browser client's round-trip and loss against the native ones.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak).
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,

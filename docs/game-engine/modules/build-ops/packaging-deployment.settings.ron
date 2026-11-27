@@ -72,6 +72,19 @@
             phase: 3,
             spec: "Server images and certification",
         ),
+        (
+            // PKG-24 (P4w, web-play.md): not read yet, so not live.
+            key: "package.web_max_wasm_mb",
+            name: "Web build size limit",
+            help: "The largest .wasm a web release may have, before compression. A larger one fails the web package's size report.",
+            section: "Web",
+            kind: Int(min: 1, max: 512),
+            default: 16,
+            unit: "MB",
+            scope: Project,
+            phase: 4,
+            spec: "Data formats and schemas",
+        ),
     ],
     rules: [],
 )

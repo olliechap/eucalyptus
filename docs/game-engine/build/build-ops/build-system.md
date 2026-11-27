@@ -848,6 +848,81 @@ command and step list. Print `ci ok (pipeline <id>)` when the pipeline is not th
 
 **Built (review).** `is_id` in `xtask/src/plan.rs` takes two digits and an optional lowercase letter (`ISO-07c` yes; `ISO-07C`, `ISO-7a`, `ISO-07ab` no). `check-plan` now counts every split package: the split ones, which all pass its checks. ANIM-23 now depends on ANIM-20b. Tests: `plan::tests::a_split_work_package_has_a_status_and_dependencies` (fails with the old `is_id`) and `an_id_defined_twice_is_a_problem` (the duplicate check had no test; this id first collided with the BUILD-28 batch 6a filed).
 
+### BUILD-30 `xtask web`: build a game for the browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | PLAT-24 | todo |
+
+**Goal.** One command turns a game crate into a folder a browser plays: `cargo run -p xtask -- web
+--manifest-path <game>/Cargo.toml --out <dir>` builds the game for `wasm32-unknown-unknown` in
+release, runs `wasm-bindgen --target web` at the exact version `Cargo.lock` pins, and writes
+`index.html` (a full-page `<canvas id="euc-canvas">`, a loading line, the module import),
+`game.js`, `game_bg.wasm` and the game's cooked `content.mpak` when it has one. `--serve` serves
+the folder on `127.0.0.1` with the right MIME types (`application/wasm`) so a person opens it in
+Chrome. P4w's plan: [web-play.md](../../web-play.md).
+
+**Read first.** `docs/game-engine/web-play.md`; `engine/xtask/src/starter.rs` (how xtask builds a
+game in its own repository); `euc_client/src/run.rs` and `web.rs` (what the page must hold).
+
+**Change.** `engine/xtask/src/web.rs` (new), `engine/xtask/src/main.rs` (the subcommand),
+`CONTRIBUTING.md` (installing `wasm-bindgen-cli`).
+
+**Steps.**
+1. Read the `wasm-bindgen` version from the game's `Cargo.lock` (else the engine's) and check
+   `wasm-bindgen --version` matches it; on a mismatch or a missing binary, fail with the exact
+   `cargo install wasm-bindgen-cli --version <v> --locked` line. xtask never installs it itself.
+2. Build with `cargo build --release --target wasm32-unknown-unknown` for the game's `[[bin]]`
+   (or `--bin`), then run `wasm-bindgen --target web --no-typescript --out-name game`.
+3. Write `index.html` from a template in xtask; the page title is the game's name from its
+   manifest. No external scripts or fonts.
+4. Copy the game's cooked package when `--content <path>` names one (IO-16 reads it).
+5. Print the sizes of the `.wasm`, the JS and the package.
+6. `--serve [port]` runs a small std-only static server; it never binds a public address.
+
+**Tests.** `web::tests::the_page_holds_the_canvas_and_imports_the_module`,
+`web::tests::a_wasm_bindgen_version_mismatch_names_the_install_line`,
+`web::tests::the_server_sends_wasm_as_application_wasm` (a loopback request).
+
+**Settings.** none.
+
+**Done when.** `cargo test -p xtask web`; the 2D starter built with `xtask web` loads in Chrome
+(VER-31 automates that check).
+
+**Review.** No network fetches from xtask; the server binds loopback only; the template has no
+inline secrets or third-party URLs.
+
+### BUILD-31 Browser builds link no TLS and pass the async-runtime check
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | BUILD-30 | todo |
+
+**Goal.** Two rulings assume the engine ships no web build: `deny.toml`'s `webpki-root-certs`
+exception ("reached only through rustls-platform-verifier on wasm32, a target the engine does not
+ship") and `check-server`'s exemption of wasm-only edges (BUILD-18 says the exemption narrows if
+the engine ever ships a web build). P4w ships one, so: a browser build links no rustls, because
+the page does TLS for `fetch` and WebTransport (as `online-services.md` already says for
+`euc_online`); `xtask web` refuses, for wasm32, the client features that link TLS (`https`) and
+says why; `xtask ci` checks a wasm32 build's `cargo tree` has no `rustls`,
+`rustls-platform-verifier` or `webpki-root-certs` (`ring` stays allowed: TRAN-34's packet AEAD
+needs it through `euc_tls` on wasm32); and the async-runtime check runs with `--filter-platform
+wasm32-unknown-unknown` on the browser client. Today a wasm32 client with the default `https`
+feature links `euc_tls`, `rustls-platform-verifier` and `webpki-root-certs`.
+
+**Tests.** The wasm32 tree check fails on a fixture that turns `https` on and passes on the 2D
+client; `check-server` on wasm32 refuses a fixture that links tokio there.
+
+**Done when.** `cargo test -p xtask`; `cargo run -p xtask -- ci` runs both checks.
+
+Still open:
+- Person check: record whether `wasm-bindgen-futures` counts as an async runtime for the rule
+  that no client links one (the reviewer's view: it does not, since it only drives the page's own
+  microtask queue), and re-read the `webpki-root-certs` exception now that a web build ships.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md); [web-play.md](../../web-play.md)
+("Decisions it touches").
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.

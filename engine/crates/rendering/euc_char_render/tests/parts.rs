@@ -15,10 +15,10 @@ use euc_char_render::{
 use euc_lighting::{
     AoMethod, GiMethod, LightDesc, LightingFeature, LightingSettings, ReflectionMethod, SkyLight,
 };
-use euc_math::{DVec3, Vec3, WorldPos};
+use euc_math::{DVec3, Mat4, Quat, Vec3, WorldPos};
 use euc_renderer::{
-    InstanceDesc, MaterialId, MaterialParams, MeshData, Renderer, RendererDesc, View, ViewId,
-    FLAG_CAST_SHADOW, MATERIAL_FLAG_TRANSLUCENT,
+    DebugView, InstanceDesc, MaterialId, MaterialParams, MeshData, Renderer, RendererDesc, View,
+    ViewId, FLAG_CAST_SHADOW, MATERIAL_FLAG_TRANSLUCENT,
 };
 use euc_rhi::{Device, Format, Texture, TextureDesc, TextureUsage};
 use euc_verify::image::{flip, Image, DEFAULT_PPD};
@@ -439,6 +439,163 @@ fn coverage_is_validated_and_removable() {
     rig.characters.set_part_coverage(id, 1, Some(c)).unwrap();
     rig.characters.despawn(rig.r.scene_mut(), id);
     assert_eq!(rig.characters.part_coverage(id, 1), None);
+}
+
+impl Rig {
+    /// The camera's view alone.
+    fn camera() -> View {
+        View::perspective(ViewId(0), at(0.0, 0.0, 4.0), 1.0, SIZE, SIZE)
+            .looking_at(WorldPos::ORIGIN)
+    }
+
+    /// One frame of the camera alone.
+    fn frame(&mut self) -> Vec<[u8; 3]> {
+        self.r
+            .render_and_capture(&[Self::camera()], ViewId(0))
+            .unwrap()
+            .to_rgba8()
+            .unwrap()
+            .chunks(4)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect()
+    }
+
+    /// The character's instance and its part instances, in part order.
+    fn part_slots(&self) -> Vec<euc_renderer::InstanceId> {
+        let mut out = vec![self.characters.instance(self.id).unwrap()];
+        out.extend(self.characters.part_instances(self.id));
+        out
+    }
+}
+
+/// CHAR-22. A character's parts are one model of the GPU scene (REND-38): a move is one call
+/// and one uploaded transform, and on the GPU every part reads the same transforms and sphere.
+#[test]
+fn a_multi_part_character_moves_with_one_upload() {
+    let Some(mut rig) = Rig::new() else { return };
+    let device = rig.r.device().clone();
+    let parts = rig.part_slots();
+    assert_eq!(parts.len(), 3);
+    let mut model = rig.r.scene().model_parts(parts[0]);
+    model.sort();
+    let mut sorted = parts.clone();
+    sorted.sort();
+    assert_eq!(
+        model, sorted,
+        "the parts are the character instance's model"
+    );
+    rig.frame();
+    rig.frame();
+    assert_eq!(
+        rig.r.scene().stats().uploaded_transforms,
+        0,
+        "a still frame"
+    );
+
+    rig.characters
+        .set_transform(
+            rig.r.scene_mut(),
+            rig.id,
+            at(0.3, 0.0, 0.0),
+            Quat::from_axis_angle(Vec3::Y, 0.2),
+            Vec3::ONE,
+        )
+        .unwrap();
+    rig.frame();
+    assert_eq!(
+        rig.r.scene().stats().uploaded_transforms,
+        1,
+        "three parts move as one transform"
+    );
+    let slots: Vec<usize> = parts
+        .iter()
+        .map(|&p| rig.r.scene().slot(p).unwrap() as usize)
+        .collect();
+    let gpu = rig.r.scene_mut().read_instances(&device).unwrap();
+    let first = gpu[slots[0]];
+    assert_ne!(first.transform, first.previous, "the move has motion");
+    for &s in &slots[1..] {
+        assert_eq!(
+            (
+                gpu[s].transform,
+                gpu[s].previous,
+                gpu[s].sphere,
+                gpu[s].info[3]
+            ),
+            (first.transform, first.previous, first.sphere, first.info[3]),
+            "every part reads the model's transforms, sphere and palette"
+        );
+    }
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+/// CHAR-22 with REND-28. A snap (a teleport after the frame's pose) is no motion for any part:
+/// every part's transform equals its previous one on the GPU, the joints' palette is shared,
+/// and the motion vectors over the body and the card are the still wall's.
+#[test]
+fn a_snap_gives_every_part_zero_motion() {
+    let Some(mut rig) = Rig::new() else { return };
+    let device = rig.r.device().clone();
+    let parts = rig.part_slots();
+    rig.r.set_debug_view(DebugView::MotionVectors);
+    rig.frame();
+    rig.frame();
+    let wall = pixel_of(Vec3::new(-1.5, -1.5, -1.0));
+    let offset = Vec3::new(0.4, 0.0, 0.0);
+    let body = pixel_of(BODY + offset);
+    let card = pixel_of(CARD + offset + Vec3::new(0.0, 0.3, 0.0));
+    let read = |rig: &mut Rig| {
+        let slots: Vec<usize> = parts
+            .iter()
+            .map(|&p| rig.r.scene().slot(p).unwrap() as usize)
+            .collect();
+        let gpu = rig.r.scene_mut().read_instances(&device).unwrap();
+        slots.into_iter().map(|s| gpu[s]).collect::<Vec<_>>()
+    };
+
+    // A move with motion: the body and the card show it.
+    let pose = |x: f32| [Mat4::from_translation(Vec3::new(x, 0.0, 0.0))];
+    rig.characters
+        .set_pose(rig.r.scene_mut(), rig.id, &pose(0.2))
+        .unwrap();
+    rig.characters
+        .set_transform(
+            rig.r.scene_mut(),
+            rig.id,
+            at(0.2, 0.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::ONE,
+        )
+        .unwrap();
+    let image = rig.frame();
+    let moved = read(&mut rig);
+    assert!(moved.iter().all(|g| g.transform != g.previous));
+    let body_moving = pixel_of(BODY + Vec3::new(0.4, 0.0, 0.0));
+    assert_ne!(image[body_moving], image[wall], "the move shows as motion");
+
+    // A snap: posed, then teleported. No part moves on the frame that draws it there.
+    rig.characters
+        .set_pose(rig.r.scene_mut(), rig.id, &pose(0.0))
+        .unwrap();
+    rig.characters
+        .teleport(
+            rig.r.scene_mut(),
+            rig.id,
+            at(0.4, 0.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::ONE,
+        )
+        .unwrap();
+    let image = rig.frame();
+    let snapped = read(&mut rig);
+    for g in &snapped {
+        assert_eq!(g.transform, g.previous, "no motion for any part");
+        assert_eq!(g.info[3], snapped[0].info[3], "one palette");
+        assert_eq!(g.transform[3], 0.4);
+    }
+    assert_eq!(image[body], image[wall], "the body's motion is zero");
+    assert_eq!(image[card], image[wall], "the card's motion is zero");
+    assert_eq!(device.take_validation_errors(), Vec::new());
 }
 
 fn golden_path(name: &str) -> PathBuf {
