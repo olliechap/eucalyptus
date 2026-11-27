@@ -772,13 +772,146 @@ reader or the store readers here:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TELE-06 | todo |
+| P4 | M | TELE-06, PKG-15 | doing |
 
-**Scope.** Line tables in the shipping profiles, read from the stored `debuginfo` file, so a
-frame resolves to a file and line as well as a function; source paths remapped so the build
-machine's paths do not leave a device in a panic message.
+**Goal.** A symbolicated frame names a file and a line as well as a function:
+`name+0x1a at crates/game/src/combat.rs:212`. The shipping profiles keep line tables, the
+packer's stored `debuginfo` file holds them, and ingest and the library read them from there.
+The shipped binary is unchanged: the packer still strips every `.debug_*` section, and every
+source path a binary or its debug info holds is one of the fixed names PKG-15 remaps the
+build machine's folders to, so no build machine's folder reaches a device or a report.
 
-**Spec.** Task slicing step 10.
+**Read first.** This spec's TELE-06 (Scope, Built) and the module spec's TELE-06 paragraph;
+`euc_diagnostics/src/symbols.rs` (`SymbolTable::resolve`, `symbolicate`, the store paths);
+`euc_telemetry/src/crash.rs` (`SymbolIndex`); `euc_package/src/symbols.rs` (`publish_symbols`
+with `debuginfo`, `prepare_executable`, `symbolicate_report`); `engine/ci/profiles.ron` and
+`euc_build/src/profile.rs` (`BuildProfile::plan`, `BuildPaths`, PKG-15's remap); the packaging
+build spec's PKG-15; `xtask/src/server.rs` (`LEAN`); `engine/deny.toml`; `docs/games.md`.
+
+**Change.**
+- `engine/ci/profiles.ron`: `client-ship` and `server-ship` take `debug: LineTables`
+  (`-C debuginfo=line-tables-only`). Not `Full`: line tables are what a file and a line need,
+  and full debug info would add types and variables to a store that keeps every build.
+- `euc_diagnostics`: a new module `debuginfo.rs` behind a new feature `debuginfo` (off by
+  default; it adds `gimli` with only its `read` feature, which has no dependencies): an ELF
+  section reader just large enough to find the build-id note and the `.debug_line`,
+  `.debug_line_str` and `.debug_str` sections, and a line lookup over every DWARF line program
+  in `.debug_line` (versions 2 to 5). `symbols.rs` (always built, no new dependency):
+  `SourceLocation`, the path shortening for display, and `symbolicate_located`, which
+  `symbolicate` now calls with no locations.
+- `euc_telemetry`: a feature `debuginfo` (off by default) that turns on diagnostics' and makes
+  `SymbolIndex` read `buildid/<id>/debuginfo` from its store beside the table.
+- `engine/Cargo.toml`: `gimli = { version = "0.34", default-features = false, features =
+  ["read"] }` in `[workspace.dependencies]` (MIT OR Apache-2.0).
+- `xtask/src/server.rs`: `gimli` joins the `euc_client` and `euc_telemetry` `LEAN` rows.
+- `engine/ci/pre-merge.ron`: clippy and test steps for `euc_telemetry --features debuginfo`,
+  since no workspace crate turns it on.
+- `docs/games.md`: what a game's shipping build needs (the profile, the remap, `--debuginfo`).
+- `euc_package`: nothing. Its hooks are listed under Still open.
+
+**API.**
+
+```rust
+// euc_diagnostics::symbols (always built)
+/// Where a frame's code came from: a source file and a 1-based line.
+pub struct SourceLocation { pub file: String, pub line: u32 }
+impl fmt::Display for SourceLocation {} // "<display_source_path(file)>:<line>"
+/// A remapped path as a report shows it: the workspace's `/build/` and a Cargo source's
+/// `/cargo/registry/src/<index>/` or `/cargo/git/checkouts/<repo>/<rev>/` are dropped, so a
+/// workspace file reads `crates/x/src/lib.rs` and a dependency's `serde-1.0.219/src/de.rs`.
+/// Every other path (`/rustc/<commit>/library/...`, a relative path) is shown as it is.
+pub fn display_source_path(path: &str) -> &str;
+/// `symbolicate`, with `location_of(module, offset)` giving a return address's source
+/// location: a named frame becomes `name+0x<distance> at <file>:<line>`. A frame with a
+/// location and no name stays as it was: a line without its function is not shown.
+pub fn symbolicate_located<'t>(
+    frames: &[String],
+    table_of: impl Fn(usize) -> Option<&'t SymbolTable>,
+    location_of: impl Fn(usize, u64) -> Option<SourceLocation>,
+) -> (Vec<String>, usize);
+
+// euc_diagnostics::debuginfo (feature "debuginfo")
+pub enum DebugInfoError { NotElf(&'static str), NoBuildId, WrongModule, NoLineTables,
+    Compressed, BadDwarf(String) }
+/// A binary's line tables, read from an unstripped ELF file (the store's `debuginfo`).
+pub struct LineTables<'a> { /* the sections, borrowed */ }
+impl<'a> LineTables<'a> {
+    /// Checks the file's GNU build-id is `module`; refuses compressed debug sections.
+    pub fn parse(elf: &'a [u8], module: &ModuleId) -> Result<Self, DebugInfoError>;
+    /// The location of the code at each `offset` (from the link base, as a symbol table's),
+    /// in one pass over every line program; `None` where no sequence covers it.
+    pub fn locate(&self, offsets: &[u64]) -> Result<Vec<Option<SourceLocation>>, DebugInfoError>;
+    /// A return address's location: the code at `offset - 1`.
+    pub fn locate_return_addresses(&self, offsets: &[u64])
+        -> Result<Vec<Option<SourceLocation>>, DebugInfoError>;
+}
+```
+
+**Steps.**
+1. The profile change, and the size and build-time cost of it measured on this machine for
+   `client-ship` (`euc_client`) and `server-ship` (`euc_gameplay`): clean build time, the
+   unstripped and the `llvm-objcopy --strip-all` sizes, with and without line tables. The
+   numbers go in the Built paragraph. Check the stripped binary is the same size, and that
+   PKG-15's path check passes on the unstripped binary with line tables (C code's debug info
+   included).
+2. `display_source_path`, `SourceLocation` and `symbolicate_located` in `symbols.rs`;
+   `symbolicate` calls it with no locations, so every caller is unchanged.
+3. `debuginfo.rs`: the ELF reader (ELF64 and ELF32, either byte order; every offset and size
+   checked, no panic on any bytes), the build-id check, the walk over the line programs one
+   header after the next (no `.debug_info` needed: a file whose directory is entry 0, or
+   relative, is relative to the compilation directory, which a remapped build makes the
+   workspace, so it is shown as relative), and the row search: inside a sequence, the row
+   with the greatest address not above the offset, with the end of the sequence excluded.
+4. `SymbolIndex` under `euc_telemetry/debuginfo`: for a module whose store has a
+   `debuginfo` file (at most `MAX_DEBUGINFO_BYTES`, 2 GiB), the frames of that module are
+   located in one pass; a file that is missing, too large, of another module or malformed
+   gives names without lines, as today.
+5. `LEAN` rows, deny, pre-merge steps, docs, the module spec and `progress.md`.
+
+**Tests.**
+- `euc_diagnostics/src/symbols.rs` unit tests: `display_source_path` for the workspace,
+  registry, git, std and relative forms and a path that only starts like one
+  (`/buildings/x.rs`); `symbolicate_located` writes ` at <file>:<line>` after a name, leaves an
+  unnamed frame alone and counts as before.
+- `euc_diagnostics/tests/debuginfo.rs` (feature `debuginfo`): a fixture program compiled at test
+  time by the toolchain's `rustc` (`-C opt-level=2 -C debuginfo=line-tables-only`, the
+  remap PKG-15's plan gives, a build-id) prints the offset of an `#[inline(never)]` function
+  and of a return address inside it; the lookup names `src/fixture.rs` and the lines of that
+  function, the same twice; the debug sections hold no part of the temp folder's path; a
+  copy stripped with `llvm-objcopy --strip-all` has no line tables (`NoLineTables`); a
+  different module id is `WrongModule`; a compressed copy
+  (`llvm-objcopy --compress-debug-sections`) is `Compressed`. A seeded property test of
+  10,000 truncations, byte flips and header overwrites of the fixture and of a minimal
+  synthetic ELF: never a panic. A synthetic ELF built byte by byte with a DWARF 4 and a
+  DWARF 5 line program reads back its rows exactly (the end of a sequence excluded, an offset
+  before the first row and after the last `None`).
+- `euc_telemetry/tests/debuginfo.rs` (feature `debuginfo`): a store holding the fixture's
+  table and `debuginfo` symbolicates an upload to `name+0x.. at src/fixture.rs:<line>`
+  through `SymbolIndex::from_store` and through the loopback ingest; the same store without
+  `debuginfo`, with a truncated one, or with one of another id, gives names without lines.
+- `euc_build`: the plan goldens of `client-ship` and `server-ship` read
+  `debug="line-tables-only"`.
+- Mutations that must each fail a test: the `- 1` dropped, the sequence end included, the
+  build-id check dropped, the directory join dropped, `/build/` not stripped.
+
+**Settings.** None. Whether lines are read is the presence of the stored `debuginfo` file,
+and the size cap is a constant like the table's.
+
+**Done when.** `cargo test -p euc_diagnostics --features debuginfo`, `cargo test -p
+euc_telemetry --features debuginfo`, `cargo test -p euc_build`, `cargo run -p xtask --
+check-server` and `cargo run -p xtask -- ci` pass; `cargo deny check licenses` accepts
+`gimli`.
+
+**Review.** No shipping build links `gimli` (the `LEAN` rows; neither feature is default and no
+workspace crate turns them on). The shipped, stripped binary gains nothing: no `.debug_*`
+section survives the packer, which TELE-06 already checks. A path in a report is one of
+PKG-15's fixed names or relative, never a folder of the build machine; the display only
+shortens those names. Reading a store file never panics and never allocates more than the file.
+A line shown always comes with its function's name, so a wrong file (another build) cannot
+put a plausible line on a frame: the build-id is checked first.
+
+**Spec.** Task slicing step 10; [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md)
+(symbols); the build system's shipping profiles.
 
 ### TELE-21 A batch refused with 400 or 413 is dropped, not spooled
 
