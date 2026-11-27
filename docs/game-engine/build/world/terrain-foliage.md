@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, review), source tiles on disk (TERR-20, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the interaction field and foliage removal (TERR-10, review), the editor data model, debug views and agent surface (TERR-12, review), source tiles on disk (TERR-20, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review), tiles and foliage in the cell arena (TERR-29, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -3320,6 +3320,161 @@ folder links out of the content root is refused and nothing appears outside;
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (source tiles on disk);
 [asset-database.md](../../modules/assets/asset-database.md) (content writes, ADB-10).
+
+### TERR-29 Terrain payloads stage in the cell arena
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | WPART-30 | review |
+
+**Goal.** Filed by WPART-30, which let a payload kind stage a cell's data in that cell's arena
+(`CellStaging`, `CellPayloadKind::on_loaded_staged`) and left terrain's kinds on the heap. Terrain
+is the bulk of a streamed cell's CPU memory (a 129 tile holds about 200 KB of heights, normals,
+weights and quad data; a 513 hero tile about 3.7 MB), and the memory spec names terrain tiles as
+one of the things cell arenas are for. Here the `terrain`, `terrain_hlod` and `foliage` kinds put
+the bulk arrays of what they decode into the cell's arena, and keep them there for the cell's
+life: the world's `Terrain` and `FoliageInstances` read the arena copy, so there is one copy, not
+a staged one and a resident one. The cell's resident terrain shows in its `CellMemory` row and is
+charged to `MemTag::World`, it goes back in the arena's one release, a store the arena or the
+tag's budget refuses fails the cell cleanly (nothing of it in `Terrain`), and world partition's
+pressure response (WPART-30) sheds terrain with the cells. The same payloads give the same tiles
+and samples, bit for bit, wherever the arrays live.
+
+**Read first.** Terrain module spec, Implementation status (streaming), Integration points
+(world-partition, memory) and Performance budgets; memory's spec, Cell arenas; world
+partition's spec, Threading and memory, and the Built paragraphs of WPART-30, WPART-22 and
+MEM-06/MEM-13. `euc_memory/src/cells.rs` (`CellArena`, `ArenaSlice`, `store_slice`, `slice`);
+`euc_world/src/activate.rs` (`CellStaging`, the staged methods, where `Activation` opens and
+releases a cell's arena); `euc_terrain/src/payload.rs`, `tile.rs` and `foliage.rs`
+(`FoliageInstances`); `euc_world/tests/pressure_memory.rs`.
+
+**Change.**
+- `euc_memory` (`cells.rs`): a resident reader cannot borrow the arena, which `Activation` owns
+  and lends only during a callback, and `CellArena` is not `Sync`, so a world resource cannot
+  hold it. `CellArena::view(at)` gives an `ArenaView<T>`: a read-only, `Send + Sync`, cloneable
+  view of a stored slice that keeps the arena's mapping alive while it lives. The arena keeps
+  its mapping behind a reference count; dropping the arena (the one release) drops its count,
+  and the pages and their charge go when the last view goes. Nothing else about the arena
+  changes: allocation still takes no lock, and an arena with no views is freed at release as
+  before.
+- `euc_world` (`activate.rs`): `StagedSlice<T>`, values a kind staged: in the cell's arena (an
+  `ArenaView`) or on the heap (a later data layer, or no arena). `CellStaging::stage(values)`
+  moves a decoded `Vec` into the arena and gives the view, or keeps it on the heap with no arena;
+  a refused store is `WorldError::Budget`, as `store`'s is. Shared so navigation's kind (NAV-18)
+  stages the same way.
+- `euc_terrain`: `HeightfieldTile`'s five arrays are `StagedSlice`s. `TerrainTileKind` and
+  `FoliageKind` implement `on_loaded_staged`: decode as before, then stage the arrays, so the
+  staged map holds the arena-backed tile until `on_activate`, which moves it into `Terrain`
+  unchanged. `FoliageInstances` keeps each cell's list as a `StagedSlice`; `insert` and `remove`
+  keep their signatures. The tile's accessors and every reader are unchanged (they read slices).
+  `HeightfieldTile::in_cell_arena` and `FoliageInstances::in_cell_arena` say where the data is.
+
+**API.**
+
+```rust
+// euc_memory
+pub struct ArenaView<T> { /* .. */ }   // Deref<Target = [T]>, Clone, Send + Sync for T: Sync
+impl CellArena { pub fn view<T: Copy + Send + Sync>(&self, at: ArenaSlice<T>) -> Option<ArenaView<T>>; }
+// euc_world
+pub struct StagedSlice<T> { /* heap or ArenaView */ } // Deref<Target = [T]>, Clone, PartialEq, From<Vec<T>>
+impl<T: Copy> StagedSlice<T> { pub fn in_arena(&self) -> bool; pub fn into_vec(self) -> Vec<T>; }
+impl CellStaging<'_> {
+    pub fn stage<T: Copy + Send + Sync>(&self, values: Vec<T>) -> Result<StagedSlice<T>, WorldError>;
+}
+// euc_terrain
+impl HeightfieldTile { pub fn in_cell_arena(&self) -> bool; }
+impl FoliageInstances { pub fn in_cell_arena(&self, cell: CellId) -> bool;
+    pub fn insert_staged(&mut self, cell: CellId, instances: StagedSlice<FoliageInstance>)
+        -> Option<StagedSlice<FoliageInstance>>; }
+```
+
+**Steps.**
+1. `ArenaView` and `CellArena::view`, with tests (a view outlives its arena and reads the same
+   values; the tag's charge stays until the last view drops; a handle from another arena gives
+   no view); the `unsafe` blocks run under Miri.
+2. `StagedSlice` and `CellStaging::stage`.
+3. The tile's arrays and the foliage lists as `StagedSlice`s; the kinds' `on_loaded_staged`.
+4. The streaming test, the module spec's Implementation status, `progress.md`.
+
+**Tests.** `euc_memory`: the view tests above. `euc_world` (`tests/staging.rs`): `stage` puts the
+values in the cell's arena and its row grows by them; a later layer's `stage` keeps them on the
+heap. `euc_terrain_cook` (`tests/arena_memory.rs`, its own binary, since budgets are
+process-wide): cooked tiles, a far tile and foliage streamed through `WorldPartition` are resident
+in their cells' arenas, sample to the same bits as the heap-decoded tiles, and the world tag's
+charge equals the arenas' committed bytes; the cells' rows hold at least the tiles' bytes; when the
+cells unload the charge goes back to zero; a World budget the first store passes over fails the
+cell with a budget error and leaves no tile or foliage behind; with a World budget the cells reach,
+the partition sheds the margin cells and their tiles leave `Terrain` while the charge falls; two
+runs give the same tiles and the same samples.
+
+**Settings.** None: the arena's reserve and commit step are memory's
+(`mem.cell_arena_reserve_mb`, `mem.cell_arena_commit_kb`), read by world partition.
+
+**Done when.** `cargo test -p euc_memory -p euc_world -p euc_terrain -p euc_terrain_cook`,
+`cargo miri test -p euc_memory cells` where Miri is installed, and `cargo run -p xtask -- ci`
+pass.
+
+**Review.** One copy of each array, in the arena, for the cell's life; no reader changed; a
+refused store leaves nothing of the cell in `Terrain` or `FoliageInstances`; the view's `unsafe`
+is sound (a view never reads past what was stored, never sees a write, and the mapping outlives
+it); an arena with no views frees at release exactly as before; `euc_memory` is a protected area.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Integration points, Performance budgets);
+[memory.md](../../modules/core/memory.md) (Cell arenas);
+[world-partition.md](../../modules/world/world-partition.md) (Threading and memory).
+
+**Built (review).** As above. Provisional on: WPART-30 (review; the staged methods and
+`CellStaging`), and through it WPART-22, MEM-06 and MEM-13 (review). Choices made here:
+- **The arena copy is the only copy, for the cell's life.** WPART-30 lent the arena only during
+  a callback, so a kind could stage there but `Terrain` (a world resource) could not read it,
+  and copying the arrays out at activation would have left a dead copy in the bump arena until
+  unload: twice the resident memory of the largest per-cell data. So the arena's pages are
+  shared: `CellArena::view` gives an `ArenaView` that keeps the mapping, and the tag's charge,
+  alive while it lives. The tile and the foliage list hold views; nothing is copied after load.
+- **A view, not a new arena per tile.** Memory's spec names terrain tiles as a set of cell arenas
+  of their own; a set per subsystem would mean one more address reservation per cell and the
+  tile's charge in a row world partition does not report. The cell's own arena is reported,
+  released in the same call, and shed under pressure already.
+- **Reference counted, not borrowed.** A borrow cannot reach a world resource; a raw pointer
+  would make every reader `unsafe`. The arena keeps its range behind an `Arc` its views share,
+  `SharedRange` is `Sync` only because views never call into the range, and `CellArena` stays
+  `!Sync` (`PhantomData<Cell<()>>`), so allocation is still lock-free and single-threaded. An
+  arena with no views frees at release exactly as before; one with views frees when the last
+  goes, and its charge stays honest meanwhile. Terrain lets go of its views in `on_deactivate`,
+  before the release, so in streaming the release still frees the cell.
+- **`StagedSlice` in `euc_world`, beside `CellStaging`.** Heap or arena behind `Deref<[T]>`, so
+  `HeightfieldTile`'s accessors, `Terrain::sample`, the render mirror and the nav export are
+  unchanged; navigation (NAV-18) stages the same way. Equality is by values, so a tile from the
+  arena equals the same tile decoded on the heap.
+- **Decode, then stage.** The decoders still build `Vec`s, then `stage` copies them into the
+  arena and the `Vec` is dropped: a transient heap peak of one tile during load, as before.
+  Decoding straight into the arena would need the readers' formats to change; not worth it for a
+  load-time copy of about 200 KB.
+- **Under `MemTag::World`.** The cell arena's tag, as WPART-22 set it, so world partition's budget
+  and pressure cover terrain. The terrain spec's Integration points still list a
+  `MemTag::Terrain`; a cell arena has one tag, so that split would be a set of terrain's own.
+- **Layers switched on later stay on the heap**, the WPART-22 rule; `on_loaded` (the kind called
+  outside a partition, as the activation bench does) goes through `CellStaging::heap`.
+- No settings: the arena's are memory's, read by world partition.
+
+Tests: `euc_memory` `cells.rs` (`a_view_outlives_its_arena_and_keeps_the_charge_until_it_goes`,
+`a_view_reads_on_another_thread_while_the_arena_fills`; both run under Miri with the rest of the
+cell tests); `euc_world` `tests/staging.rs`
+(`staged_values_live_in_the_arena_and_outlive_the_callback`); `euc_terrain_cook`
+`tests/arena_memory.rs`, its own binary (tiles, far tiles and foliage streamed through
+`WorldPartition` are in their cells' arenas, equal to the heap-decoded payloads, rows hold the
+tiles, the world tag's charge equals the arenas' committed bytes and is all back when the cells
+unload; two runs give the same samples and timeline and the heap tiles give the same samples;
+a World budget below one tile fails the cell with a staging error and leaves nothing; with a
+World budget the cells reach, the margin cells and a far cell are shed, their terrain leaves
+`Terrain` and `FoliageInstances`, and the charge and level fall).
+
+Still open:
+- Person check: `euc_memory` is a protected area: review `ArenaView`, `SharedRange` and its `unsafe impl Sync`, the view's `Send`/`Sync` impls, `Deref` and `CellArena::view` (`cells.rs`), and that `CellArenas::release` may now leave pages a view reads mapped and charged until the view drops.
+- Person check: WPART-30, WPART-22, MEM-06 and MEM-13 (review): carried; this WP is provisional on them.
+- Person check: terrain is charged to `MemTag::World` with its cells, not to the `MemTag::Terrain` the terrain spec's Integration points list; confirm, or file a terrain tag (a set of terrain's own arenas).
+- Navigation's kind: NAV-18, todo.
+- The eucalyptus MCP server did not connect in this container, so the board was not updated.
 
 ## Module rules for implementers
 

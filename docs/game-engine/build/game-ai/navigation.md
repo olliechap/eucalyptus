@@ -1037,6 +1037,63 @@ finds in the lane graph or the follower.
 
 **Spec.** [navigation.md](../../modules/game-ai/navigation.md) (Task slicing step 9).
 
+### NAV-18 Streamed nav tiles stage in the cell arena
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WPART-30, TERR-29, NAV-15 | todo |
+
+**Goal.** Filed by WPART-30 beside TERR-29: navigation's `NavTileKind` still decodes each cell's
+nav tiles onto the heap. Here it stages their bulk arrays in the cell's arena, as terrain does, so
+a streamed cell's navmesh is charged to `MemTag::World` in the cell's `CellMemory` row, goes in the
+arena's one release, fails the cell cleanly when the arena or the tag's budget refuses it, and is
+shed with the cell under memory pressure. Base content and the layers that come with the cell stage
+in the arena; a data layer switched on later keeps its tiles on the heap (WPART-22's rule). The
+same payloads give the same tiles and the same paths.
+
+**Read first.** Navigation module spec, Memory and Integration points (world-partition); world partition's WPART-30 Built
+paragraph; TERR-29 (`ArenaView`, `StagedSlice`, `CellStaging::stage`); `euc_nav_world/src/kind.rs`
+(`NavTileKind`, `StreamedNavMesh`), `euc_nav`'s `NavTile` and its decoder.
+
+**Change.**
+- `euc_nav`: `NavTile`'s bulk arrays (vertices, polygons, detail meshes, links and the BV tree)
+  can be backed by an `ArenaView` (through `euc_world`'s `StagedSlice`, or `euc_memory`'s view if
+  `euc_nav` must stay free of `euc_world`: decide by the layer rules and say which in the Built
+  paragraph). Readers keep reading slices.
+- `euc_nav_world`: `NavTileKind` implements `on_loaded_staged`: decode as before, then stage the
+  arrays through the `CellStaging`; a refused store is `WorldError::Budget`.
+  `StreamedNavMesh` is unchanged apart from holding the staged tiles.
+
+**API.**
+
+```rust
+// euc_nav_world
+impl CellPayloadKind for NavTileKind { fn on_loaded_staged(/* WPART-30 */) -> Result<(), WorldError>; }
+// euc_nav
+impl NavTile { pub fn in_cell_arena(&self) -> bool; }
+```
+
+**Steps.**
+1. The tile's arrays as staged slices; the decoder unchanged.
+2. `on_loaded_staged` in the kind; the layer path keeps the heap.
+3. The streaming test, the module spec's Implementation status, `progress.md`.
+
+**Tests.** `euc_nav_world`: a tile streamed with its cell is in the cell's arena and paths over it
+are the same as over the heap-decoded tile; a later layer's tile is on the heap; a World budget the
+first store passes over fails the cell and leaves no tile in `StreamedNavMesh`; the charge returns
+to zero when the cells unload (its own test binary, since budgets are process-wide).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_nav -p euc_nav_world` and `cargo run -p xtask -- ci` pass.
+
+**Review.** One copy of each array for the cell's life; no query path changed; a refused store
+leaves nothing of the cell behind; paths and `.mnav` bytes are unchanged.
+
+**Spec.** [navigation.md](../../modules/game-ai/navigation.md) (Integration points,
+world-partition); [world-partition.md](../../modules/world/world-partition.md) (Threading and
+memory).
+
 ## Module rules for implementers
 
 1. Bakes and queries are deterministic; no iteration over hash order.
