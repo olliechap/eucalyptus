@@ -1333,11 +1333,161 @@ the second timeout; the catalogue's `offset` minimum is `0`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-31, IO-16 | todo |
+| P4w | S | VER-31, IO-16 | doing |
 
 **Scope.** `xtask starter-check 2d_top_down --web` builds the starter with `xtask web` and runs
 the browser smoke on it, and the starter's README gains a "Play it in a browser" section, so every
 new 2D game can be played in Chrome from its first commit.
+
+**Goal.** `xtask starter-check <id> --web` also cooks the starter's `content/` into a package as a
+game made from it would, builds the starter for the browser with that package beside the page
+(BUILD-30, IO-16), and plays it in headless Chromium with the browser smoke (VER-31), so a
+starter that stops working in a browser fails before a bump or a game finds it. The text of the
+starter's "Play it in a browser" section is written here for a person to publish.
+
+**Why the check cooks.** Since IO-16 a browser build's content source is `content.mpak` beside
+the page, whatever the game's `content/` holds: the `2d_top_down` starter's `content/` is empty
+(only `.gitkeep`) but its `main.rs` names a content source, so its page without a package stops
+with "content.mpak could not be fetched (HTTP 404 …)". That is IO-16's design (a missing package
+is an error, and `xtask web --smoke` requires it), not a defect to work around in the engine:
+the browser cannot tell an empty content folder from a lost package. The fix is the step a game
+needs anyway: cook the content (an empty folder cooks to a valid, empty package) and pass it with
+`xtask web --content`, which is what IO-16's own person check asks for. The check cooks with the
+template's `settings` from `new-game.ron` saved in the check folder's `config/`, as `games_create`
+saves them in a new game, so it cooks what a game made from the starter cooks.
+
+**Read first.** `engine/xtask/src/starter.rs` (MCP-21); `engine/xtask/src/web.rs` (`Args`,
+`run`, `smoke`, `smoke_missing`); `engine/xtask/src/main.rs` (`starter_check`, `web`);
+`docs/starters.md`; `engine/crates/assets/euc_asset_pipeline/src/bin/eucalyptus-cook.rs` and
+`Cooker::cook` (a release cook writes `<project>/.eucalyptus/cooked/<target>/content.mpak`);
+`euc_client/src/content.rs` and `web.rs` (`content_source`, `with_content`);
+`euc_knowledge::settings::save_value` and the scaffold's use of it; IO-16 and VER-31 in their
+build specs; the starter's README at the pinned commit.
+
+**Change.**
+- `engine/xtask/src/starter.rs`: `--web`; the template's live settings saved into the check
+  folder's `config/` when it is prepared; with `--web`, after the native steps, a `cook` step (the
+  engine's `eucalyptus-cook cook --release --target pc-client` on the check folder) and a `web`
+  step (`web::run` then `web::smoke` on the starter with the cooked package).
+- `engine/xtask/src/web.rs`: `Args::cargo_env`, the variables every cargo command of a build
+  runs with, so starter-check's web build uses the check's target folder and never prompts for a
+  credential, as its other steps do.
+- `docs/starters.md`: the `--web` check.
+- The build spec (this WP, with the README section's text), the module spec's Implementation
+  status and `progress.md`'s Engine MCP row.
+
+**API.**
+
+```rust
+// engine/xtask/src/starter.rs
+pub struct Args {
+    // ...
+    /// Also cook the starter's content, build it for the browser and play it in headless
+    /// Chromium (MCP-34).
+    pub web: bool,
+}
+/// The package the web check cooks and serves, relative to the check folder: where a release
+/// cook for `pc-client` writes it.
+pub const COOKED_PACKAGE: &str = ".eucalyptus/cooked/pc-client/content.mpak";
+/// Saves the live settings `template` sets in `new-game.ron` into `dir/config/`, as
+/// `games_create` saves them in a new game; returns the files written.
+pub fn template_config(game: &NewGame, template: &str, dir: &Path) -> Result<Vec<PathBuf>, String>;
+
+// engine/xtask/src/web.rs
+pub struct Args {
+    // ...
+    /// Variables every cargo command of the build runs with (starter-check's target folder and
+    /// no-prompt variables, MCP-34).
+    pub cargo_env: Vec<(String, std::ffi::OsString)>,
+}
+```
+
+**Steps.**
+1. `web.rs`: every `cargo` command `run` starts (`metadata` twice and `build`) takes
+   `args.cargo_env`. Nothing else in `xtask web` changes.
+2. `starter.rs`: `prepare` calls `template_config` after writing the starter's files. Only
+   settings the catalogue marks `live` are saved, as the scaffold saves only those in `config/`.
+3. `--web` parses into `Args::web`. With it, `run` checks `web::smoke_missing` before any step,
+   so a machine without Chromium, the wasm32 target, clang or the pinned `wasm-bindgen-cli`
+   fails at once with what is missing (`--skip-offline` still covers only fetching the starter).
+4. After the lean check, the `cook` step runs `cargo run -p euc_asset_pipeline --bin
+   eucalyptus-cook -- cook --project <check folder> --target pc-client --release` in the engine
+   workspace (the working tree's cook, like the rest of the check), through the same no-prompt
+   environment and target folder, and requires `COOKED_PACKAGE`.
+5. The `web` step builds with `web::run` (manifest `<check>/Cargo.toml`, out `<check>/web`,
+   `--content` the cooked package, `cargo_env` the check's target and no-prompt variables) and
+   plays it with `web::smoke(…, fixture = false)`, saving `<check>/web-shot.png`; it prints the
+   page's warnings. `starter-check <id>: ok` then covers the web check too.
+6. `docs/starters.md` says what `--web` runs and needs. The nightly entry is unchanged
+   (`ci/nightly.ron` is a protected path; adding `--web` there is a person's choice).
+
+**README section** (for the starter's README, after "Checks"; a person publishes it, below):
+
+````markdown
+## Play it in a browser
+
+The game runs in Chrome as a static page: the same program built for WebAssembly, with its
+content cooked into one package, `content.mpak`, that the page fetches before the game starts.
+The page needs the package even while `content/` is empty; without it the page says so and the
+game does not start.
+
+Build it from a checkout of the engine at the commit this game pins (the `rev` in `Cargo.toml`),
+in that checkout's `engine/` folder. It needs the `wasm32-unknown-unknown` target
+(`rustup target add wasm32-unknown-unknown`), `clang` on `PATH` (it compiles libzstd for the
+browser) and `wasm-bindgen-cli` at the version this game's `Cargo.lock` pins (`xtask web` prints
+the install line when it is missing or another version). `<game>` is this repository's folder.
+
+1. Cook the content:
+
+   ```bash
+   cargo run -p euc_asset_pipeline --bin eucalyptus-cook -- cook --project <game> --target pc-client --release
+   ```
+
+   It writes `<game>/.eucalyptus/cooked/pc-client/content.mpak`. While some content still waits
+   for approval or a licence, `--playtest` instead of `--release` writes the package anyway, for
+   a build to try but not to publish.
+2. Build the page and serve it on loopback:
+
+   ```bash
+   cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <game>/target/web --content <game>/.eucalyptus/cooked/pc-client/content.mpak --serve
+   ```
+
+3. Open <http://127.0.0.1:8000/> in Chrome. Sound starts after the first click or key press,
+   as the browser requires.
+
+`<game>/target/web` then holds `index.html`, `game.js`, `game_bg.wasm` and `content.mpak`. Upload
+the folder to any static host (itch.io, GitHub Pages) to share the game. Cook again after
+changing `content/`. The engine checks this starter the same way, in headless Chromium, with
+`cargo run -p xtask -- starter-check 2d_top_down --web`.
+````
+
+**Tests.**
+- `starter::tests::arguments`: `--web` parses into `Args::web`.
+- `starter::tests::the_template_settings_go_into_the_check_folders_config`: with the
+  repository's `new-game.ron`, `2d_top_down` writes `config/audio-engine.ron` with
+  `snd.cook_opus` `false` and `config/asset-pipeline.ron` with `cook.color_images` `exact`; a
+  template with no settings writes nothing.
+- `starter::tests::the_cook_is_the_engines_release_cook_of_the_check_folder`: the cook command
+  runs in the engine workspace with `eucalyptus-cook cook --project <check> --target pc-client
+  --release` and the no-prompt variables.
+- `starter::tests::the_web_build_uses_the_cooked_package_and_never_prompts`: the web arguments
+  name the check's manifest, `web/` folder, `COOKED_PACKAGE` and screenshot, and their
+  `cargo_env` holds the target folder and the no-prompt variables.
+- `web::tests::every_cargo_command_takes_the_callers_variables`: the build's cargo commands carry
+  `cargo_env`.
+- The real run: `cargo run -p xtask -- starter-check 2d_top_down --web` ends
+  `starter-check 2d_top_down: ok`.
+
+**Settings.** none.
+
+**Done when.** `cargo test -p xtask starter` and `cargo test -p xtask web`; `cargo clippy -p xtask
+--all-targets -- -D warnings`; `cargo run -p xtask -- starter-check 2d_top_down --web`, logged,
+ending `starter-check 2d_top_down: ok`; `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** The engine's browser behaviour is unchanged (a page without its package still fails,
+as IO-16 requires); the check cooks with the template's settings and the working tree's cook; the
+web build runs in the check's target folder with no prompt; `starter-check` without `--web` runs
+the same steps as before (its folder now has the template's `config/`, as a game does).
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (starters).
 
