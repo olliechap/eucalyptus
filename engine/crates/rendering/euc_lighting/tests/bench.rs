@@ -193,12 +193,15 @@ fn capture_frames(device: &Device, samples: usize) -> Vec<CaptureTimes> {
 }
 
 /// One field of every frame's capture times.
-fn column(frames: &[CaptureTimes], field: fn(&CaptureTimes) -> Option<f64>) -> Vec<f64> {
+fn column(frames: &[CaptureTimes], field: Field) -> Vec<f64> {
     frames.iter().filter_map(field).collect()
 }
 
+/// One field of a frame's capture times.
+type Field = fn(&CaptureTimes) -> Option<f64>;
+
 /// The capture rows' bench names and the field each records.
-const CAPTURE_ROWS: [(&str, fn(&CaptureTimes) -> Option<f64>); 4] = [
+const CAPTURE_ROWS: [(&str, Field); 4] = [
     ("euc_lighting::bench_capture_face", |t| t.face),
     ("euc_lighting::bench_capture_prefilter", |t| t.prefilter),
     ("euc_lighting::bench_capture_encode", |t| t.encode),

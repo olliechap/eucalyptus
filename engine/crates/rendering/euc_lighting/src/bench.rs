@@ -312,24 +312,24 @@ impl LightingBench {
 
     /// Places a baked capture with light terms ([`BENCH_SUN_KEYS`] sun keys) where
     /// [`Self::add_runtime_capture`] would, and turns the sun 3° each frame from then on, so
-    /// it is relit every frame (LGT-31). Its texels are made up: a relight's cost does not
-    /// depend on them.
+    /// it is relit every frame (LGT-31). Its texels are made up, flat BC6H blocks of varied
+    /// colours, so the pool stays BC6H and the relight encodes: neither cost depends on them.
     pub fn add_relit_capture(&mut self) -> Result<(), String> {
         let desc = Self::capture_desc();
         let term = |k: usize| {
             let size = desc.face_size;
             let levels = (0..desc.mips())
                 .map(|m| {
-                    let s = (size >> m).max(1) as usize;
-                    (0..6 * s * s)
-                        .map(|t| {
-                            let v = (t % 97) as f32 / 97.0;
-                            [0.1 + v, 0.2 + 0.1 * k as f32, 0.3 + v * 0.5]
+                    let across = ((size >> m).max(4) / 4) as usize;
+                    (0..6 * across * across)
+                        .flat_map(|b| {
+                            let v = (b % 97) as u64;
+                            flat_bc6h([300 + 3 * v, 320 + 10 * k as u64, 340 + v])
                         })
                         .collect()
                 })
                 .collect();
-            ReflectionCapture::from_levels(desc, levels)
+            ReflectionCapture::from_bc6h(desc, levels)
         };
         let terms = (0..FIXED_TERMS + BENCH_SUN_KEYS)
             .map(term)
@@ -354,7 +354,18 @@ impl LightingBench {
             .set_reflection_capture(CaptureId(2), Some(Arc::new(capture)))
             .map_err(|e| e.to_string())
     }
+}
 
+/// A BC6H mode 11 block of one colour: both endpoints `e` (10 bits a channel), every index 0.
+fn flat_bc6h(e: [u64; 3]) -> [u8; 16] {
+    let mut bits: u128 = 0b00011;
+    for (i, v) in e.iter().chain(&e).enumerate() {
+        bits |= u128::from(*v & 0x3ff) << (5 + 10 * i);
+    }
+    bits.to_le_bytes()
+}
+
+impl LightingBench {
     fn capture_desc() -> CaptureDesc {
         CaptureDesc::new(
             at(-4.0, 3.0, -4.0),
