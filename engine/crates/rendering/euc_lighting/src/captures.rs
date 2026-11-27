@@ -41,6 +41,10 @@ pub const LAST_MIP_FACE: u32 = 4;
 
 const MAGIC: [u8; 4] = *b"MRCP";
 const VERSION: u16 = 2;
+/// `MRCP` with light terms (LGT-31); written only for a capture that has them.
+const VERSION_TERMS: u16 = 3;
+/// Most sun keys a capture's light terms hold: with the static and the two sky terms, 16 terms.
+pub const MAX_SUN_KEYS: usize = 13;
 
 /// A capture's box, in which it is read: a centre, the half extents along its axes and the
 /// rotation that takes the world axes onto them.
@@ -429,6 +433,24 @@ enum Texels {
     Bc6h(Vec<Vec<u8>>),
 }
 
+impl Texels {
+    /// Every mip, in order: RGB halves texel by texel, or the blocks.
+    fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            Texels::Half(levels) => {
+                for c in levels.iter().flatten().flatten() {
+                    out.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            Texels::Bc6h(levels) => {
+                for l in levels {
+                    out.extend_from_slice(l);
+                }
+            }
+        }
+    }
+}
+
 /// A baked reflection capture: its description and its mips (each six faces, face-major,
 /// rows from the top), as halves or BC6H blocks ([`CaptureEncoding`]). Every read
 /// ([`Self::texel`], [`Self::sample`]) gives the value as stored, which is what the GPU reads.
@@ -436,6 +458,78 @@ enum Texels {
 pub struct ReflectionCapture {
     pub desc: CaptureDesc,
     texels: Texels,
+    /// The light terms a relightable capture carries (LGT-31).
+    relight: Option<Arc<CaptureTerms>>,
+}
+
+/// A relightable baked capture's light terms (LGT-31). The radiance a bake holds is linear in
+/// its sources, per channel, and so is every prefiltered mip, so the bake keeps, beside the
+/// capture, what each source gives at unit strength: `terms[0]` the static sources (emitters
+/// and point lights, as baked), `terms[1]` the upper sky and `terms[2]` the lower sky (per nit
+/// of each hemisphere), then one term a sun key (per lux, the sun toward `sun_keys[k]`). Under
+/// any light the capture is the sum of the terms times [`Self::weights`]
+/// ([`ReflectionCapture::relit`]). Every term has the capture's description, mips and
+/// encoding.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureTerms {
+    /// The light the capture's own mips were baked under.
+    pub bake_light: CaptureLight,
+    /// Unit directions toward the sun of the sun terms, in order.
+    pub sun_keys: Vec<Vec3>,
+    pub terms: Vec<ReflectionCapture>,
+}
+
+/// The terms before the sun keys': static, upper sky, lower sky.
+pub const FIXED_TERMS: usize = 3;
+
+/// The sun keys that light a sun toward unit `to_sun`, with their shares: the nearest key
+/// alone when the sun is on it or there is one key; else the two nearest keys by angle, each
+/// weighted by the other's angle, so the share moves linearly along the arc between them.
+pub fn sun_key_shares(keys: &[Vec3], to_sun: Vec3) -> Vec<(usize, f32)> {
+    let to_sun = to_sun.normalize_or_zero();
+    if keys.is_empty() || to_sun == Vec3::ZERO {
+        return Vec::new();
+    }
+    let angle = |k: &Vec3| k.normalize_or_zero().dot(to_sun).clamp(-1.0, 1.0).acos();
+    let mut order: Vec<(f32, usize)> = keys.iter().map(angle).zip(0..).collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let (a, i) = order[0];
+    match order.get(1) {
+        Some(&(b, j)) if a > 1e-6 => vec![(i, b / (a + b)), (j, a / (a + b))],
+        _ => vec![(i, 1.0)],
+    }
+}
+
+/// The largest finite half: a relit texel is clamped to it, on the CPU and the GPU.
+pub const HALF_MAX: f32 = 65504.0;
+
+/// One relit texel: the terms' texels (`texel(k)`) times `weights`, summed in term order,
+/// clamped to 0 and [`HALF_MAX`] (`lighting.capture_relight` sums in the same order).
+pub fn relight_texel(weights: &[[f32; 3]], texel: impl Fn(usize) -> [f32; 3]) -> [f32; 3] {
+    let mut sum = [0.0f32; 3];
+    for (k, w) in weights.iter().enumerate() {
+        let t = texel(k);
+        for c in 0..3 {
+            sum[c] += w[c] * t[c];
+        }
+    }
+    sum.map(|v| v.clamp(0.0, HALF_MAX))
+}
+
+impl CaptureTerms {
+    /// The colour each term is scaled by under `light`: 1 for the static term, the two sky
+    /// radiances, and the sun's colour times its illuminance shared between the nearest sun
+    /// keys ([`sun_key_shares`]); 0 for the other keys, or every key without a sun.
+    pub fn weights(&self, light: &CaptureLight) -> Vec<[f32; 3]> {
+        let mut w = vec![[1.0; 3], light.sky, light.sky_lower];
+        w.resize(FIXED_TERMS + self.sun_keys.len(), [0.0; 3]);
+        if let Some(travel) = light.sun_direction {
+            for (k, share) in sun_key_shares(&self.sun_keys, travel * -1.0) {
+                w[FIXED_TERMS + k] = light.sun.map(|c| c * share);
+            }
+        }
+        w
+    }
 }
 
 impl ReflectionCapture {
@@ -484,6 +578,7 @@ impl ReflectionCapture {
         Ok(Self {
             desc,
             texels: Texels::Half(levels),
+            relight: None,
         })
     }
 
@@ -509,6 +604,7 @@ impl ReflectionCapture {
         Ok(Self {
             desc,
             texels: Texels::Bc6h(blocks),
+            relight: None,
         })
     }
 
@@ -615,15 +711,86 @@ impl ReflectionCapture {
         }
     }
 
-    /// The cooked bytes: `magic "MRCP", version u16` (2), the position and box centre (3 × f64
-    /// each), half extents (3 × f32), rotation (x, y, z, w f32), blend f32, face size u32,
-    /// mips u32, the encoding u8 (0 halves, 1 BC6H), then every mip: its texels as RGB halves,
-    /// or its BC6H blocks face by face, row-major in each face; little-endian.
+    /// The capture with light terms (LGT-31), which must match it: one term more than three
+    /// a sun key, at most [`MAX_SUN_KEYS`] keys, each a non-zero finite direction (kept unit),
+    /// and every term of this capture's description, mips and encoding, with no terms of its
+    /// own.
+    pub fn with_terms(mut self, mut terms: CaptureTerms) -> Result<Self, LightingError> {
+        let bad = |why: &str| Err(LightingError::BadCapture(why.into()));
+        if terms.sun_keys.len() > MAX_SUN_KEYS {
+            return bad("a capture has at most 13 sun keys");
+        }
+        if terms.terms.len() != FIXED_TERMS + terms.sun_keys.len() {
+            return bad("a capture's terms are three and one a sun key");
+        }
+        for k in &mut terms.sun_keys {
+            let unit = k.normalize_or_zero();
+            if !(k.x.is_finite() && k.y.is_finite() && k.z.is_finite()) || unit == Vec3::ZERO {
+                return bad("a sun key is not a direction");
+            }
+            *k = unit;
+        }
+        let l = &terms.bake_light;
+        let finite = |v: [f32; 3]| v.iter().all(|c| c.is_finite());
+        if !(finite(l.sun) && finite(l.sky) && finite(l.sky_lower))
+            || l.sun_direction.is_some_and(|d| !finite([d.x, d.y, d.z]))
+        {
+            return bad("the bake's light is not finite");
+        }
+        let fits = |t: &ReflectionCapture| {
+            t.desc == self.desc
+                && t.mips() == self.mips()
+                && t.encoding() == self.encoding()
+                && t.relight.is_none()
+        };
+        if !terms.terms.iter().all(fits) {
+            return bad("a term does not match its capture");
+        }
+        self.relight = Some(Arc::new(terms));
+        Ok(self)
+    }
+
+    /// The light terms of a relightable capture (LGT-31).
+    pub fn terms(&self) -> Option<&CaptureTerms> {
+        self.relight.as_deref()
+    }
+
+    /// The capture under `light`, as halves, from its terms: every texel of every mip
+    /// [`relight_texel`] of the terms' texels as stored and [`CaptureTerms::weights`]. The CPU
+    /// twin of `lighting.capture_relight`. An error for a capture without terms.
+    pub fn relit(&self, light: &CaptureLight) -> Result<ReflectionCapture, LightingError> {
+        let terms = self
+            .terms()
+            .ok_or_else(|| LightingError::BadCapture("the capture has no light terms".into()))?;
+        let weights = terms.weights(light);
+        let levels = (0..self.mips())
+            .map(|m| {
+                let levels: Vec<Vec<[f32; 3]>> = terms.terms.iter().map(|t| t.level(m)).collect();
+                (0..levels[0].len())
+                    .map(|i| relight_texel(&weights, |k| levels[k][i]))
+                    .collect()
+            })
+            .collect();
+        ReflectionCapture::from_levels(self.desc, levels)
+    }
+
+    /// The cooked bytes: `magic "MRCP", version u16` (2, or 3 with light terms), the position
+    /// and box centre (3 × f64 each), half extents (3 × f32), rotation (x, y, z, w f32), blend
+    /// f32, face size u32, mips u32, the encoding u8 (0 halves, 1 BC6H), then every mip: its
+    /// texels as RGB halves, or its BC6H blocks face by face, row-major in each face;
+    /// little-endian. Version 3 (LGT-31) then holds the bake's light (a sun u8 0 or 1, its
+    /// direction of travel, its colour, the upper and lower sky, 3 × f32 each), the sun keys
+    /// (a count u32, then 3 × f32 each), and every term's mips as the capture's.
     pub fn to_bytes(&self) -> Vec<u8> {
         let d = &self.desc;
         let mut out = Vec::new();
         out.extend_from_slice(&MAGIC);
-        out.extend_from_slice(&VERSION.to_le_bytes());
+        let version = if self.relight.is_some() {
+            VERSION_TERMS
+        } else {
+            VERSION
+        };
+        out.extend_from_slice(&version.to_le_bytes());
         for p in [d.position, d.bounds.centre] {
             for v in [p.0.x, p.0.y, p.0.z] {
                 out.extend_from_slice(&v.to_le_bytes());
@@ -637,16 +804,27 @@ impl ReflectionCapture {
         out.extend_from_slice(&d.face_size.to_le_bytes());
         out.extend_from_slice(&self.mips().to_le_bytes());
         out.push(self.encoding().byte());
-        match &self.texels {
-            Texels::Half(levels) => {
-                for c in levels.iter().flatten().flatten() {
-                    out.extend_from_slice(&c.to_le_bytes());
+        self.texels.write(&mut out);
+        if let Some(terms) = &self.relight {
+            let l = &terms.bake_light;
+            out.push(u8::from(l.sun_direction.is_some()));
+            let dir = l.sun_direction.unwrap_or(Vec3::ZERO);
+            let floats = [dir.x, dir.y, dir.z]
+                .into_iter()
+                .chain(l.sun)
+                .chain(l.sky)
+                .chain(l.sky_lower);
+            for v in floats {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out.extend_from_slice(&(terms.sun_keys.len() as u32).to_le_bytes());
+            for k in &terms.sun_keys {
+                for v in [k.x, k.y, k.z] {
+                    out.extend_from_slice(&v.to_le_bytes());
                 }
             }
-            Texels::Bc6h(levels) => {
-                for l in levels {
-                    out.extend_from_slice(l);
-                }
+            for t in &terms.terms {
+                t.texels.write(&mut out);
             }
         }
         out
@@ -662,7 +840,11 @@ impl ReflectionCapture {
             at += n;
             Ok(s)
         };
-        if take(4)? != MAGIC || take(2)? != VERSION.to_le_bytes() {
+        if take(4)? != MAGIC {
+            return Err(bad());
+        }
+        let version = u16::from_le_bytes(take(2)?.try_into().map_err(|_| bad())?);
+        if version != VERSION && version != VERSION_TERMS {
             return Err(bad());
         }
         let mut f64s = [0.0f64; 6];
@@ -695,7 +877,61 @@ impl ReflectionCapture {
         if mips != desc.mips() {
             return Err(bad());
         }
-        let capture = match encoding {
+        let mut capture = Self::read_texels(desc, encoding, &mut take)?;
+        if version == VERSION_TERMS {
+            let sun = take(1)?[0];
+            let mut floats = [0.0f32; 12];
+            for v in &mut floats {
+                *v = f32::from_le_bytes(take(4)?.try_into().map_err(|_| bad())?);
+            }
+            let three = |i: usize| [floats[i], floats[i + 1], floats[i + 2]];
+            let bake_light = CaptureLight {
+                sun_direction: match sun {
+                    0 => None,
+                    1 => Some(Vec3::new(floats[0], floats[1], floats[2])),
+                    _ => return Err(bad()),
+                },
+                sun: three(3),
+                sky: three(6),
+                sky_lower: three(9),
+            };
+            let keys = u32::from_le_bytes(take(4)?.try_into().map_err(|_| bad())?) as usize;
+            if keys > MAX_SUN_KEYS {
+                return Err(bad());
+            }
+            let mut sun_keys = Vec::with_capacity(keys);
+            for _ in 0..keys {
+                let mut k = [0.0f32; 3];
+                for v in &mut k {
+                    *v = f32::from_le_bytes(take(4)?.try_into().map_err(|_| bad())?);
+                }
+                sun_keys.push(Vec3::new(k[0], k[1], k[2]));
+            }
+            let mut terms = Vec::with_capacity(FIXED_TERMS + keys);
+            for _ in 0..FIXED_TERMS + keys {
+                terms.push(Self::read_texels(desc, encoding, &mut take)?);
+            }
+            capture = capture.with_terms(CaptureTerms {
+                bake_light,
+                sun_keys,
+                terms,
+            })?;
+        }
+        if at != bytes.len() {
+            return Err(bad());
+        }
+        Ok(capture)
+    }
+
+    /// Every mip of a capture of `desc` in `encoding`, as [`Texels::write`] wrote them.
+    fn read_texels<'b>(
+        desc: CaptureDesc,
+        encoding: CaptureEncoding,
+        take: &mut impl FnMut(usize) -> Result<&'b [u8], LightingError>,
+    ) -> Result<Self, LightingError> {
+        let bad = || LightingError::BadCapture("not a reflection capture of this version".into());
+        let (face_size, mips) = (desc.face_size, desc.mips());
+        match encoding {
             CaptureEncoding::Half => {
                 let mut levels = Vec::with_capacity(mips as usize);
                 for m in 0..mips {
@@ -719,10 +955,11 @@ impl ReflectionCapture {
                 {
                     return Err(bad());
                 }
-                Self {
+                Ok(Self {
                     desc,
                     texels: Texels::Half(levels),
-                }
+                    relight: None,
+                })
             }
             CaptureEncoding::Bc6h => {
                 let mut levels = Vec::with_capacity(mips as usize);
@@ -730,13 +967,9 @@ impl ReflectionCapture {
                     let across = blocks_across(face_size >> m);
                     levels.push(take(6 * across * across * 16)?.to_vec());
                 }
-                Self::from_bc6h(desc, levels)?
+                Self::from_bc6h(desc, levels)
             }
-        };
-        if at != bytes.len() {
-            return Err(bad());
         }
-        Ok(capture)
     }
 
     /// Mip `mip` read bilinearly in direction `d` (clamped at the face's edges), as the GPU's
@@ -848,13 +1081,17 @@ pub enum CaptureRefresh {
     Always,
 }
 
-/// The light a run-time capture was rendered under: the first directional light's direction
-/// and its colour times its illuminance, and the sky's upper hemisphere.
+/// The light a run-time capture was rendered under, or a relit capture's slot holds (LGT-31):
+/// the first directional light's direction and its colour times its illuminance, and the sky's
+/// two hemispheres.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CaptureLight {
+    /// The direction the sun's light travels, as lighting's directional lights have it.
     pub sun_direction: Option<Vec3>,
     pub sun: [f32; 3],
     pub sky: [f32; 3],
+    /// The sky's lower hemisphere (LGT-31).
+    pub sky_lower: [f32; 3],
 }
 
 /// The share of a colour a channel may change by before a capture is rendered again.
@@ -879,7 +1116,10 @@ impl CaptureLight {
                 (a[c] - b[c]).abs() > (scale * RELIGHT_COLOUR_STEP).max(1e-6)
             })
         };
-        turned || changed(self.sun, then.sun) || changed(self.sky, then.sky)
+        turned
+            || changed(self.sun, then.sun)
+            || changed(self.sky, then.sky)
+            || changed(self.sky_lower, then.sky_lower)
     }
 }
 
@@ -1710,6 +1950,7 @@ mod tests {
                 sun_direction: Some(Vec3::new(r.cos(), r.sin(), 0.0)),
                 sun: [10.0, 9.0, 8.0],
                 sky: [1.0, 1.0, 2.0],
+                sky_lower: [0.5, 0.4, 0.3],
             }
         };
         assert!(!sun(30.0).moved_from(&sun(31.5), 2.0));
@@ -1743,5 +1984,222 @@ mod tests {
         let plan = rt.plan(&wanted, sun(33.0), 6, 2.0);
         assert!(plan.iter().all(|f| f.id == CaptureId(1)));
         assert_eq!(plan[0].light, sun(33.0));
+    }
+
+    /// A capture of `face` and its terms: each term a smooth pattern of its own, so a wrong
+    /// weight or order shows.
+    fn relightable(face: u32, keys: &[Vec3]) -> ReflectionCapture {
+        let term = |k: usize| {
+            let f = move |d: Vec3| {
+                let d = d.normalize_or_zero();
+                let base = 0.1 + 0.05 * k as f32;
+                [
+                    base + 0.5 * d.x.max(0.0),
+                    base + 0.3 * d.y.abs(),
+                    base + 0.2 * (k as f32) * d.z.max(0.0),
+                ]
+            };
+            ReflectionCapture::from_faces(room(face), faces_of(face, f)).unwrap()
+        };
+        let terms: Vec<_> = (0..FIXED_TERMS + keys.len()).map(term).collect();
+        terms[0]
+            .clone()
+            .with_terms(CaptureTerms {
+                bake_light: CaptureLight::default(),
+                sun_keys: keys.to_vec(),
+                terms,
+            })
+            .unwrap()
+    }
+
+    fn degrees(elevation: f32) -> Vec3 {
+        let r = elevation.to_radians();
+        Vec3::new(r.cos(), r.sin(), 0.0)
+    }
+
+    /// The sun's share goes to the nearest key alone on a key, to the two nearest between
+    /// them by angle; with one key all to it, with none or no sun to no key; the skies take
+    /// their colours and the static term 1.
+    #[test]
+    fn relight_weights_follow_the_keys() {
+        let keys = [degrees(20.0), degrees(40.0), degrees(60.0)];
+        let on = sun_key_shares(&keys, degrees(40.0));
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].0, 1);
+        assert!((on[0].1 - 1.0).abs() < 1e-6);
+        let between = sun_key_shares(&keys, degrees(45.0));
+        assert_eq!(between.len(), 2);
+        assert_eq!((between[0].0, between[1].0), (1, 2));
+        assert!((between[0].1 - 0.75).abs() < 1e-4, "{between:?}");
+        assert!((between[1].1 - 0.25).abs() < 1e-4, "{between:?}");
+        assert_eq!(sun_key_shares(&keys[..1], degrees(80.0)), vec![(0, 1.0)]);
+        assert!(sun_key_shares(&[], degrees(80.0)).is_empty());
+
+        let c = relightable(8, &keys);
+        let terms = c.terms().unwrap();
+        let light = CaptureLight {
+            // Travelling away from a sun at 45°.
+            sun_direction: Some(degrees(45.0) * -1.0),
+            sun: [100.0, 80.0, 60.0],
+            sky: [1.0, 2.0, 3.0],
+            sky_lower: [0.5, 0.25, 0.125],
+        };
+        let w = terms.weights(&light);
+        assert_eq!(w.len(), 6);
+        assert_eq!(w[0], [1.0; 3]);
+        assert_eq!(w[1], light.sky);
+        assert_eq!(w[2], light.sky_lower);
+        assert_eq!(w[3], [0.0; 3]);
+        for c in 0..3 {
+            assert!((w[4][c] - 0.75 * light.sun[c]).abs() < 1e-2, "{w:?}");
+            assert!((w[5][c] - 0.25 * light.sun[c]).abs() < 1e-2, "{w:?}");
+        }
+        let dark = CaptureLight {
+            sun_direction: None,
+            ..light
+        };
+        assert!(terms.weights(&dark)[3..].iter().all(|w| *w == [0.0; 3]));
+    }
+
+    /// `relit` is the weighted sum of the terms' stored texels, texel for texel, as halves.
+    #[test]
+    fn relit_is_the_weighted_sum_of_the_terms() {
+        let keys = [degrees(30.0), degrees(70.0)];
+        let c = relightable(8, &keys);
+        let light = CaptureLight {
+            sun_direction: Some(degrees(50.0) * -1.0),
+            sun: [10.0, 20.0, 30.0],
+            sky: [0.5, 0.6, 0.7],
+            sky_lower: [0.1, 0.2, 0.3],
+        };
+        let relit = c.relit(&light).unwrap();
+        assert_eq!(relit.encoding(), CaptureEncoding::Half);
+        assert!(relit.terms().is_none());
+        let terms = c.terms().unwrap();
+        let w = terms.weights(&light);
+        for mip in 0..c.mips() {
+            let levels: Vec<_> = terms.terms.iter().map(|t| t.level(mip)).collect();
+            for (i, got) in relit.level(mip).iter().enumerate() {
+                let want: [f32; 3] = std::array::from_fn(|ch| {
+                    (0..levels.len())
+                        .map(|k| w[k][ch] * levels[k][i][ch])
+                        .sum::<f32>()
+                });
+                for ch in 0..3 {
+                    let tol = want[ch].abs() * 1e-3 + 1e-6;
+                    assert!(
+                        (got[ch] - want[ch]).abs() <= tol,
+                        "{mip} {i} {got:?} {want:?}"
+                    );
+                }
+            }
+        }
+        // Without terms there is nothing to relight.
+        let plain = ReflectionCapture::from_faces(room(8), faces_of(8, |_| [1.0; 3])).unwrap();
+        assert!(plain.relit(&light).is_err());
+    }
+
+    /// A capture with terms is `MRCP` v3 and comes back the same, halves and BC6H; one
+    /// without terms is still v2.
+    #[test]
+    fn capture_terms_round_trip_through_mrcp_v3() {
+        let keys = [degrees(25.0)];
+        let mut c = relightable(8, &keys);
+        let mut light = CaptureLight {
+            sun_direction: Some(Vec3::new(0.0, -1.0, 0.0)),
+            sun: [3.0, 2.0, 1.0],
+            sky: [0.3; 3],
+            sky_lower: [0.1; 3],
+        };
+        let mut terms = c.terms().unwrap().clone();
+        terms.bake_light = light;
+        c = c.with_terms(terms).unwrap();
+        let bytes = c.to_bytes();
+        assert_eq!(&bytes[4..6], &3u16.to_le_bytes());
+        assert_eq!(ReflectionCapture::from_bytes(&bytes).unwrap(), c);
+        // No sun at the bake.
+        light.sun_direction = None;
+        let mut terms = c.terms().unwrap().clone();
+        terms.bake_light = light;
+        let c = c.with_terms(terms).unwrap();
+        assert_eq!(ReflectionCapture::from_bytes(&c.to_bytes()).unwrap(), c);
+        assert!(ReflectionCapture::from_bytes(&c.to_bytes()[..bytes.len() - 1]).is_err());
+        // BC6H terms.
+        let blocks = |r: &ReflectionCapture| {
+            let levels = (0..r.mips())
+                .map(|m| {
+                    let size = r.desc.face_size >> m;
+                    let level = r.level(m);
+                    (0..level.len() / 16)
+                        .flat_map(|b| {
+                            let t = block_texels(&level, size, b);
+                            // A flat block of the first texel: mode 11 with equal endpoints.
+                            flat_bc6h(t[0])
+                        })
+                        .collect()
+                })
+                .collect();
+            ReflectionCapture::from_bc6h(r.desc, levels).unwrap()
+        };
+        let t = c.terms().unwrap();
+        let bc = blocks(&c)
+            .with_terms(CaptureTerms {
+                bake_light: t.bake_light,
+                sun_keys: t.sun_keys.clone(),
+                terms: t.terms.iter().map(blocks).collect(),
+            })
+            .unwrap();
+        assert_eq!(ReflectionCapture::from_bytes(&bc.to_bytes()).unwrap(), bc);
+        // Without terms: v2, as LGT-25 wrote it.
+        let plain = ReflectionCapture::from_faces(room(8), faces_of(8, |_| [1.0; 3])).unwrap();
+        assert_eq!(&plain.to_bytes()[4..6], &2u16.to_le_bytes());
+    }
+
+    /// A mode 11 block of one colour (both endpoints the colour's top 10 bits of its half).
+    fn flat_bc6h(c: [f32; 3]) -> [u8; 16] {
+        let e = c.map(|v| u64::from(f32_to_f16(v.max(0.0)) >> 6) & 0x3ff);
+        let mut bits: u128 = 0b00011;
+        let mut at = 5;
+        let mut put = |v: u64, n: u32| {
+            bits |= u128::from(v) << at;
+            at += n;
+        };
+        for v in e {
+            put(v, 10);
+        }
+        for v in e {
+            put(v, 10);
+        }
+        bits.to_le_bytes()
+    }
+
+    #[test]
+    fn terms_that_do_not_match_are_refused() {
+        let keys = [degrees(30.0)];
+        let c = relightable(8, &keys);
+        let terms = c.terms().unwrap().clone();
+        let plain = ReflectionCapture::from_faces(room(8), faces_of(8, |_| [1.0; 3])).unwrap();
+        // One term short.
+        let mut short = terms.clone();
+        short.terms.pop();
+        assert!(plain.clone().with_terms(short).is_err());
+        // Another face size.
+        let mut other = terms.clone();
+        other.terms[0] =
+            ReflectionCapture::from_faces(room(16), faces_of(16, |_| [1.0; 3])).unwrap();
+        assert!(plain.clone().with_terms(other).is_err());
+        // A key that is not a direction.
+        let mut zero = terms.clone();
+        zero.sun_keys[0] = Vec3::ZERO;
+        assert!(plain.clone().with_terms(zero).is_err());
+        // Too many keys.
+        let mut many = terms.clone();
+        many.sun_keys = vec![Vec3::Y; MAX_SUN_KEYS + 1];
+        many.terms = vec![plain.clone(); FIXED_TERMS + MAX_SUN_KEYS + 1];
+        assert!(plain.clone().with_terms(many).is_err());
+        // A term with terms of its own.
+        let mut nested = terms;
+        nested.terms[1] = c.clone();
+        assert!(plain.with_terms(nested).is_err());
     }
 }

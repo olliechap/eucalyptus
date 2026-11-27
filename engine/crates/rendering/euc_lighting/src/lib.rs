@@ -44,7 +44,7 @@ pub mod volume;
 pub use agent_surface::LightSurface;
 pub use captures::{
     CaptureBox, CaptureDesc, CaptureEncoding, CaptureId, CaptureLight, CaptureRefresh,
-    ReflectionCapture,
+    CaptureTerms, ReflectionCapture,
 };
 pub use cluster::{assign_lights, ClusterConfig, ClusterGrid, ClusterView};
 pub use components::{
