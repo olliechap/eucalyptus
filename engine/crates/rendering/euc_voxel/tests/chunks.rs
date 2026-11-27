@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use euc_reflect::settings::SettingValue;
-use euc_reflect::Reflect;
+use euc_reflect::{FromReflect, Reflect};
 use euc_renderer::MeshData;
 use euc_voxel::{
     decode_edits, encode_edits, heightfield_mesh, ChunkCoord, ChunkEdits, ChunkParams, EditOp,

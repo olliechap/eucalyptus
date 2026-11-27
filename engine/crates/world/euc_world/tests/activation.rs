@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use euc_asset_db::AssetId;
 use euc_ecs::{Component, Entity, EntityGuid, World, WorldDesc};
 use euc_math::{DAabb, DVec3, Rng, StreamId, WorldPos};
-use euc_reflect::Reflect;
+use euc_reflect::{FromReflect, Reflect};
 use euc_world::{
     payload_kind_hash, Activation, CellActivated, CellDeactivated, CellId, CellPayloadKind,
     CellState, CellStreamer, DataLayerId, EntityPayload, GridDesc, PartitionRole, PayloadRecord,

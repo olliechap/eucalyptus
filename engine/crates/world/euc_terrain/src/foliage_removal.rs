@@ -277,6 +277,7 @@ pub fn apply_foliage_removals(world: &mut World, cell: CellId) -> u32 {
 mod tests {
     use super::*;
     use euc_math::Quat;
+    use euc_reflect::FromReflect;
 
     fn cell() -> CellId {
         CellId::new(0, 70, 71, 0).unwrap()

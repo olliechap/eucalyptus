@@ -2,7 +2,7 @@
 //! hands out exactly the ids the live world would.
 
 use euc_ecs::{Component, EcsError, Entity, World, WorldDesc};
-use euc_reflect::{Reflect, Value};
+use euc_reflect::{FromReflect, Reflect, Value};
 use serde::{Deserialize, Serialize};
 
 /// A reflected component holding entity references.

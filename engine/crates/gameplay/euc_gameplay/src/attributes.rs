@@ -288,6 +288,7 @@ impl AttributeSet {
 mod tests {
     use super::*;
     use euc_math::{Rng, StreamId};
+    use euc_reflect::FromReflect;
 
     const SET: &str = r#"(
         name: "character",

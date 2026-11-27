@@ -9,7 +9,7 @@
 
 use euc_ecs::Component;
 use euc_math::{Quat, Vec3, WorldPos};
-use euc_reflect::{Reflect, ReflectError, Value};
+use euc_reflect::{FromReflect, Reflect, ReflectError, Value};
 use euc_renderer::InstanceId;
 
 use crate::emitters::EmitterId;
@@ -624,7 +624,7 @@ impl Field for f32 {
         Value::F32(*self)
     }
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
-        <f32 as Reflect>::from_value(value)
+        <f32 as FromReflect>::from_value(value)
     }
 }
 
@@ -633,7 +633,7 @@ impl Field for bool {
         Value::Bool(*self)
     }
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
-        <bool as Reflect>::from_value(value)
+        <bool as FromReflect>::from_value(value)
     }
 }
 
@@ -747,7 +747,7 @@ macro_rules! reflect_struct {
                 Reflect::to_value(self)
             }
             fn from_value(value: &Value) -> Result<Self, ReflectError> {
-                <$ty as Reflect>::from_value(value)
+                <$ty as FromReflect>::from_value(value)
             }
         }
 
@@ -763,6 +763,9 @@ macro_rules! reflect_struct {
                 }
             }
 
+        }
+
+        impl FromReflect for $ty {
             fn from_value(value: &Value) -> Result<Self, ReflectError> {
                 let Value::Struct { fields, .. } = value else {
                     return Err(bad("struct"));
@@ -837,11 +840,11 @@ mod tests {
             },
             importance: LightImportance::Hero,
         };
-        let back = <LightCommon as Reflect>::from_value(&Reflect::to_value(&common)).unwrap();
+        let back = <LightCommon as FromReflect>::from_value(&Reflect::to_value(&common)).unwrap();
         assert_eq!(back, common);
         let spot = SpotLight::default();
         assert_eq!(
-            <SpotLight as Reflect>::from_value(&Reflect::to_value(&spot)).unwrap(),
+            <SpotLight as FromReflect>::from_value(&Reflect::to_value(&spot)).unwrap(),
             spot
         );
         let sun = DirectionalLight {
@@ -849,16 +852,16 @@ mod tests {
             ..DirectionalLight::default()
         };
         assert_eq!(
-            <DirectionalLight as Reflect>::from_value(&Reflect::to_value(&sun)).unwrap(),
+            <DirectionalLight as FromReflect>::from_value(&Reflect::to_value(&sun)).unwrap(),
             sun
         );
         let bytes = euc_reflect::to_binary(&Reflect::to_value(&PointLight::default()));
         let value = euc_reflect::from_binary(&bytes).unwrap();
         assert_eq!(
-            <PointLight as Reflect>::from_value(&value).unwrap(),
+            <PointLight as FromReflect>::from_value(&value).unwrap(),
             PointLight::default()
         );
-        assert!(<PointLight as Reflect>::from_value(&Value::Unit).is_err());
+        assert!(<PointLight as FromReflect>::from_value(&Value::Unit).is_err());
         for area in [
             AreaLight::default(),
             AreaLight {
@@ -870,7 +873,10 @@ mod tests {
         ] {
             let bytes = euc_reflect::to_binary(&Reflect::to_value(&area));
             let value = euc_reflect::from_binary(&bytes).unwrap();
-            assert_eq!(<AreaLight as Reflect>::from_value(&value).unwrap(), area);
+            assert_eq!(
+                <AreaLight as FromReflect>::from_value(&value).unwrap(),
+                area
+            );
         }
         let bad_shape = Value::Struct {
             name: "AreaLight".into(),
@@ -887,7 +893,7 @@ mod tests {
                 ("two_sided".into(), Value::Bool(false)),
             ],
         };
-        assert!(<AreaLight as Reflect>::from_value(&bad_shape).is_err());
+        assert!(<AreaLight as FromReflect>::from_value(&bad_shape).is_err());
     }
 
     #[test]

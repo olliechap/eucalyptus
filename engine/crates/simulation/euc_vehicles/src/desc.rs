@@ -10,7 +10,7 @@
 //! metres, masses kilograms, speeds metres per second.
 
 use euc_asset_db::AssetId;
-use euc_reflect::{Reflect, Value};
+use euc_reflect::{FromReflect, Reflect, Value};
 use serde::{Deserialize, Serialize};
 
 use crate::VehicleError;

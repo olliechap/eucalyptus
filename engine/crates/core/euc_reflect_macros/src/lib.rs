@@ -577,7 +577,7 @@ fn from_fields(shape: &Fields, fields: &[Field]) -> TokenStream {
         };
         quote! {
             match ::euc_reflect::__derive::field(fields, #name) {
-                ::core::option::Option::Some(value) => ::euc_reflect::Reflect::from_value(value)?,
+                ::core::option::Option::Some(value) => ::euc_reflect::FromReflect::from_value(value)?,
                 ::core::option::Option::None => #missing,
             }
         }
@@ -643,6 +643,16 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
         }
     }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    // Building the type builds its parameters, so they are `FromReflect` there (REFL-11).
+    let mut from_generics = input.generics.clone();
+    for param in &mut from_generics.params {
+        if let GenericParam::Type(param) = param {
+            param
+                .bounds
+                .push(syn::parse_quote!(::euc_reflect::FromReflect));
+        }
+    }
+    let (from_impl_generics, _, from_where_clause) = from_generics.split_for_impl();
     let holder = Holder {
         ident,
         generic: !input.generics.params.is_empty(),
@@ -817,7 +827,9 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             fn to_value(&self) -> ::euc_reflect::Value {
                 #to_value
             }
+        }
 
+        impl #from_impl_generics ::euc_reflect::FromReflect for #ident #ty_generics #from_where_clause {
             #[allow(unused_variables)]
             fn from_value(
                 value: &::euc_reflect::Value,

@@ -23,7 +23,7 @@
 //! Any other field type gets an empty schema, which allows anything. [`unsupported_fields`]
 //! lists such fields, so a tool's tests can refuse them.
 
-use euc_reflect::{EditorHint, Reflect, TypeInfo, TypeKind, Value as RValue};
+use euc_reflect::{EditorHint, FromReflect, TypeInfo, TypeKind, Value as RValue};
 use serde_json::{json, Map, Value};
 
 use crate::ToolError;
@@ -135,7 +135,7 @@ pub fn input_schema(info: &TypeInfo) -> Value {
 /// The arguments of a call, read into `T`. The registry has already checked them against
 /// [`input_schema`], so an error here names a value the schema could not rule out, such as an
 /// integer out of range.
-pub fn args_from_json<T: Reflect>(args: &Value) -> Result<T, ToolError> {
+pub fn args_from_json<T: FromReflect>(args: &Value) -> Result<T, ToolError> {
     let info = T::type_info();
     let value = struct_value(info, args)?;
     T::from_value(&value).map_err(|err| ToolError::invalid("", err.to_string()))
@@ -232,6 +232,7 @@ fn field_value(type_name: &str, json: &Value, pointer: &str) -> Result<RValue, T
 #[cfg(test)]
 mod tests {
     use super::*;
+    use euc_reflect::Reflect;
 
     #[derive(Debug, PartialEq, euc_reflect::Reflect)]
     struct Probe {

@@ -100,7 +100,9 @@ impl euc_reflect::Reflect for AssetId {
     fn to_value(&self) -> euc_reflect::Value {
         euc_reflect::Value::Str(self.to_string())
     }
+}
 
+impl euc_reflect::FromReflect for AssetId {
     fn from_value(value: &euc_reflect::Value) -> Result<Self, euc_reflect::ReflectError> {
         let bad = || euc_reflect::ReflectError::Type {
             name: "AssetId".to_string(),
@@ -237,6 +239,7 @@ impl fmt::Display for UserId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use euc_reflect::FromReflect;
 
     #[test]
     fn ids_round_trip_through_text_and_bytes() {
