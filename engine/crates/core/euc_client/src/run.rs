@@ -100,7 +100,10 @@ where
 }
 
 /// Opens the game on the page's canvas and hands the page's event loop the game, as [`run`]
-/// says for a browser build. The game's frames start once the page's animation frames do.
+/// says for a browser build. The player's settings and saves load from the page's IndexedDB
+/// first ([`euc_platform::open_web_storage`]), without blocking the page, so the game's
+/// storage reads stay synchronous; the game's frames start once that and the page's animation
+/// frames are ready. An error after `run` returns goes to the console.
 #[cfg(target_arch = "wasm32")]
 pub fn run<G, F>(desc: ClientDesc, make: F) -> Result<(), String>
 where
@@ -112,18 +115,29 @@ where
     if desc.offscreen {
         return Err("a browser build has no offscreen runs".into());
     }
-    // A page has no files: the game's content package is fetched first (IO-16).
-    crate::web::with_content(desc, move |desc| {
-        let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
-        event_loop.set_control_flow(ControlFlow::Wait);
-        event_loop.spawn_app(Runner {
-            start: Some((desc, make)),
-            running: None,
-            error: None,
+    // Saves load from IndexedDB first (PLAT-27), then the game's content package is fetched,
+    // since a page has no files (IO-16); the event loop starts once both are in memory.
+    euc_platform::open_web_storage(move |storage| {
+        if let euc_platform::WebStorage::LocalStorage { reason } = storage {
+            crate::web::warn(&format!(
+                "saves stay in local storage, which holds a few MiB: {reason}"
+            ));
+        }
+        let started = crate::web::with_content(desc, move |desc| {
+            let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
+            event_loop.set_control_flow(ControlFlow::Wait);
+            event_loop.spawn_app(Runner {
+                start: Some((desc, make)),
+                running: None,
+                error: None,
+            });
+            Ok(())
         });
-        Ok(())
-    })
-    .inspect_err(|e| crate::web::fail(e))
+        if let Err(e) = started {
+            crate::web::fail(&e);
+        }
+    });
+    Ok(())
 }
 
 /// Runs a game offscreen, as [`run`] does for `desc.offscreen`: no winit type is made here.
