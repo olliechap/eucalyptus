@@ -612,6 +612,9 @@ pub fn write_source_dir(
 ) -> Result<SaveReport, TerrainCookError> {
     let none = SourceMeta::default();
     let mut report = SaveReport::default();
+    // `dir` is the folder the caller names, so it is made first: the checks below resolve
+    // every cell folder against it.
+    std::fs::create_dir_all(dir).map_err(|err| io(dir, err))?;
     for cell in sources.cells() {
         let Some(tile) = sources.tile(cell) else {
             continue;
