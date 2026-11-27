@@ -3025,3 +3025,52 @@ fn the_pushes_a_move_reports_are_its_depenetrations_own_bit_for_bit() {
         "{steep_seen} {raw_seen}"
     );
 }
+
+/// The ray walk skips boxes beyond the best hit so far (BEH-23): its answer is still the first
+/// of every hit along the ray, nearest first with ties to the lower collider, as
+/// `raycast_all` gives from the full walk. The scene has a dense field of static and dynamic
+/// boxes, pairs of identical boxes in one place (exact ties) and boxes inside others.
+#[test]
+fn raycast_is_the_first_of_every_hit() {
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    floor(&mut world, None);
+    let mut rng = euc_math::Rng::stream(0xbe23, euc_math::StreamId(1));
+    let mut range = move |a: f32, b: f32| a + (b - a) * rng.f32();
+    for i in 0..120 {
+        let kind = if i % 3 == 0 {
+            BodyKind::Dynamic
+        } else {
+            BodyKind::Static
+        };
+        let at = wp(
+            f64::from(range(-12.0, 12.0)),
+            f64::from(range(0.5, 4.0)),
+            f64::from(range(-12.0, 12.0)),
+        );
+        let half = Vec3::new(range(0.2, 1.5), range(0.2, 1.5), range(0.2, 1.5));
+        add_box(&mut world, kind, at, half, None);
+        if i % 10 == 0 {
+            // An identical box in the same place: every hit on one ties the other.
+            add_box(&mut world, BodyKind::Static, at, half, None);
+            // And a box inside it.
+            add_box(&mut world, BodyKind::Static, at, half * 0.5, None);
+        }
+    }
+    let q = world.query();
+    let mut all = Vec::new();
+    let mut hits = 0;
+    for _ in 0..2_000 {
+        let from = wp(
+            f64::from(range(-16.0, 16.0)),
+            f64::from(range(0.2, 6.0)),
+            f64::from(range(-16.0, 16.0)),
+        );
+        let dir = Vec3::new(range(-1.0, 1.0), range(-0.5, 0.5), range(-1.0, 1.0));
+        let ray = Ray::new(from, dir, range(1.0, 40.0));
+        q.raycast_all(&ray, &QueryFilter::default(), &mut all);
+        let best = q.raycast(&ray, &QueryFilter::default());
+        assert_eq!(best, all.first().copied(), "{ray:?}");
+        hits += usize::from(best.is_some());
+    }
+    assert!(hits > 1_000, "{hits} of 2,000 rays hit something");
+}

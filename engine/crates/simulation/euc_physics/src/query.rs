@@ -13,7 +13,7 @@ use euc_kernel::JobSystem;
 use euc_math::{Quat, Vec3, WorldPos};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
-use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
+use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy, TraversalAction};
 use rapier3d::parry::query::{self as pq, Ray as PRay, RayCast, ShapeCastOptions, ShapeCastStatus};
 use rapier3d::parry::shape::{Capsule, FeatureId, Shape, SharedShape};
 
@@ -806,6 +806,15 @@ impl QueryTree {
         }
     }
 
+    /// A plain tree's hierarchy (`None` inside when it is empty), or `None` for a rewound or
+    /// masked tree, whose entries only [`Self::by_ray`] and [`Self::by_aabb`] reach.
+    pub(crate) fn plain_bvh(&self) -> Option<Option<&Bvh>> {
+        match (&self.rewound, &self.masked) {
+            (None, None) => Some(self.bvh.as_deref()),
+            _ => None,
+        }
+    }
+
     /// The entry of `collider`, if the tree holds it.
     pub(crate) fn find(&self, collider: ColliderHandle) -> Option<&QueryEntry> {
         if let Some((base, hidden)) = &self.masked {
@@ -1096,21 +1105,45 @@ impl SceneQuery {
     pub fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
         let (r, max) = self.local_ray(ray)?;
         let mut best: Option<RayHit> = None;
-        for tree in self.trees() {
-            for e in tree.by_ray(&r, max) {
-                if !filter.passes(e) {
-                    continue;
+        let consider = |e: &QueryEntry, best: &mut Option<RayHit>| {
+            if !filter.passes(e) {
+                return;
+            }
+            if let Some(hit) = self.ray_hit(e, &r, max) {
+                let better = match best {
+                    None => true,
+                    Some(b) => {
+                        (hit.distance, hit.collider.to_bits()) < (b.distance, b.collider.to_bits())
+                    }
+                };
+                if better {
+                    *best = Some(hit);
                 }
-                if let Some(hit) = self.ray_hit(e, &r, max) {
-                    let better = match &best {
-                        None => true,
-                        Some(b) => {
-                            (hit.distance, hit.collider.to_bits())
-                                < (b.distance, b.collider.to_bits())
-                        }
-                    };
-                    if better {
-                        best = Some(hit);
+            }
+        };
+        for tree in self.trees() {
+            match tree.plain_bvh() {
+                // A plain tree is walked directly, and a node whose box the ray enters beyond
+                // the best hit so far is skipped (BEH-23): nothing in it can be nearer. The bound
+                // carries a margin, so a collider whose hit ties the best (where the lower handle
+                // wins) is never skipped for a box distance rounded the other way. The result is
+                // the nearest hit, ties to the lower handle, as the full walk gives.
+                Some(Some(bvh)) => bvh.traverse(|node| {
+                    let bound = best
+                        .as_ref()
+                        .map_or(max, |b| (b.distance * (1.0 + 1e-5) + 1e-5).min(max));
+                    if node.cast_ray(&r, bound) > bound {
+                        return TraversalAction::Prune;
+                    }
+                    if let Some(e) = node.leaf_data().and_then(|i| tree.entries.get(i as usize)) {
+                        consider(e, &mut best);
+                    }
+                    TraversalAction::Continue
+                }),
+                Some(None) => {}
+                None => {
+                    for e in tree.by_ray(&r, max) {
+                        consider(e, &mut best);
                     }
                 }
             }

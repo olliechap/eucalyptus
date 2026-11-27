@@ -115,5 +115,23 @@ fn main() {
         (0, 0),
         "a warm perceive allocated or freed"
     );
+    // A game that replaces the simulation's jobs: the perceiver reserves the new pool on its
+    // first tick there (BEH-23), so from the second on it allocates nothing again.
+    w.insert_resource(euc_physics::SimJobs::new(2));
+    let (mut allocs, mut frees) = (0, 0);
+    for round in 0..20u32 {
+        let before = GLOBAL.report();
+        perceiver.run(&mut w);
+        let after = GLOBAL.report();
+        if round >= 1 {
+            allocs += after.allocations - before.allocations;
+            frees += after.frees - before.frees;
+        }
+    }
+    assert_eq!(
+        (allocs, frees),
+        (0, 0),
+        "a warm perceive on a replaced pool allocated or freed"
+    );
     println!("perceive_alloc: ok ({rays} rays, {deferred} deferred over 55 warm ticks)");
 }
