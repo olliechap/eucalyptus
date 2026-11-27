@@ -23,8 +23,9 @@ use euc_math::Vec3;
 use euc_memory::MemTag;
 
 pub use adapters::{
-    apply_cvars, leak_diff_json, memory_report_json, publish_alloc, publish_math, publish_memory,
-    publish_memory_system, top_tags_json, MemorySetters, MATH_METRICS, MEM_METRICS,
+    apply_cvars, leak_diff_json, memory_report_json, publish_alloc, publish_linear_memory,
+    publish_math, publish_memory, publish_memory_system, top_tags_json, MemorySetters,
+    MATH_METRICS, MEM_METRICS,
 };
 #[cfg(feature = "tools")]
 pub use agent_surface::{MemorySurface, MAX_LEAK_SITES};
