@@ -2595,7 +2595,8 @@ fn capture_prefilter(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 /// `capture_encode` (LGT-32): BC6H unsigned, mode 11, one thread a 4×4 block of one face of
 /// a half texture, written to a buffer of blocks laid out for a buffer-to-texture copy. The
-/// steps are the texture cook's `bc6h_encode_block` in its order: the half patterns, the
+/// steps are the texture cook's `bc6h_encode_block_mode11` in its order (LGT-33 keeps the GPU
+/// on mode 11; the cook's `bc6h_encode_block` also writes two-region modes): the half patterns, the
 /// principal axis and bounding-box candidates, two least-squares refits, endpoint nudges, the
 /// first-index swap. The steps WGSL does not pin down are done in integers so they match the CPU
 /// on every GPU: the half patterns, the 64/31 scale (a correctly rounded division), Rust's

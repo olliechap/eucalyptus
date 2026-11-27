@@ -29,7 +29,7 @@ use crate::{BakeError, BakeScene};
 /// The name of the capture bake step in cache keys and cook reports.
 pub const CAPTURE_BAKE_STEP: &str = "euc.lighting.capture_bake";
 /// The step's version: bump it whenever the same inputs would bake different bytes.
-pub const CAPTURE_BAKE_STEP_VERSION: u32 = 2;
+pub const CAPTURE_BAKE_STEP_VERSION: u32 = 3;
 /// Most paths a texel may trace.
 pub const MAX_SAMPLES_PER_CAPTURE_TEXEL: u32 = 1 << 16;
 

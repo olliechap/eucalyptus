@@ -161,10 +161,11 @@ fn capture_bake_matches_the_tracer() {
     assert!(rough[0] < PANEL[0] && rough[0] > 0.2, "{rough:?}");
 }
 
-/// Measured 0.00533 and 0.16365 (the worst in the last mips, one block a face, where the
-/// encoder's one colour line a block shifts the weakest channel); the bounds are × 1.3.
-const MEAN_BOUND: f64 = 0.007;
-const WORST_BOUND: f32 = 0.22;
+/// Measured 0.00462 and 0.15209 (the worst in the last mips, one block a face); with mode 11
+/// alone (LGT-25) they were 0.00533 and 0.16365, before the encoder's two-region modes
+/// (LGT-33). The bounds are × 1.3.
+const MEAN_BOUND: f64 = 0.006;
+const WORST_BOUND: f32 = 0.2;
 
 /// LGT-25: the same bake as BC6H and as halves, every mip: BC6H within the texture cook's
 /// encoder's error of the halves.
