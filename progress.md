@@ -908,7 +908,8 @@ Roadmap: P1 S planar collisions · P2 **v1** · P3 ↑ rewind, batched queries, 
 - the collider cook refuses `max_hull_vertices` below 8 (PHYS-38, review).
 - The physics plugin gives the simulation job workers by default (`physics.sim_workers`, one fewer than the cores, at most 8), so ballistics sweeps on jobs; a jobs batch allocates nothing on a pool reserved for it (KERN-31, review). The default path is not yet shown inside the 1.0 ms hard limit (0.93 to 1.23 ms on a noisy host): PHYS-43, doing. Every world owns its own pool until PHYS-44.
 - Projectile sweeps cull nearest entry first and run on kernel jobs (`sweep_projectiles_on`), now the default path (PHYS-43); `bench_projectile_sweeps` on the city scene measured 0.76 to 0.82 ms on jobs on a quieter 4-vCPU host, and 1.6 to 2.3 ms serially (PHYS-36, review).
-- The precise query's production paths have their own golden digests; the ball's wall-time gap to main before PHYS-34, which came with PHYS-34, is PHYS-42 (PHYS-41, review).
+- The precise query's production paths have their own golden digests (PHYS-41, review).
+- The precise query is timed on a build without its test hooks; a frame holds room for three points instead of eight, so a ball's query is back at its cost before PHYS-34 (188 against 190 ns median) and no class is slower, with both goldens unchanged (PHYS-42, review).
 - `SceneQuery::raycast` walks each query tree's BVH and prunes what lies beyond the nearest hit so far, with a margin on each box in space that grows with the coordinates, so the hit and its tie-break are the full walk's anywhere in a region and at any angle (`the_pruned_ray_walk_is_the_full_walk`); rewound and masked trees keep the full walk (BEH-23, in part).
 
 **To do**
@@ -1051,6 +1052,7 @@ Roadmap: P1 — · P2 S · P3 **v1** combat bots · P4 ↑ · P5 v2 perception, 
 - A warm `perceive` allocates nothing, its memories included, and casts the tick's rays in one serial pass across observers; `bench_perceive` with the wall in physics 0.81 to 0.84 ms on a 4-vCPU host (1.01 to 1.07 before), still over the 0.5 ms limit: BEH-23 (BEH-20, review).
 - Sight rays go out on the simulation's jobs as one `batch_raycast_by` (a filter per ray) on a pool reserved for them, and the ray budget picks its candidates by an integer key; `bench_perceive` 0.54 to 0.82 ms against main's 0.96 to 1.67 ms in one interleaved run, still over the limit (BEH-23, in part).
 - A raycast walks the query tree and skips everything beyond its nearest hit so far (619 instructions a ray, from 1,124); `bench_perceive` medians 0.50 to 0.58 ms against main's 0.57 to 0.66 in five interleaved runs, at the hard limit but not reliably inside it (BEH-23, in part).
+- The 0.5 ms perception limit is kept and is judged on the reference runner, which has no `bench_perceive` sample yet (a Person check carried to VER-20); choosing candidates per observer on the jobs was tried and was slower at this bench's dense pairs, and a broad phase for city load is BEH-24, P5 (BEH-23, review).
 - The ten-minute bot soak runs in the nightly and release gate `gate.bot_soak` (BEH-21, review; gate approved by qa-lead 2026-11-24).
 
 **To do**
