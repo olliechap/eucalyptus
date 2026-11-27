@@ -13,7 +13,7 @@ use euc_kernel::JobSystem;
 use euc_math::{Quat, Vec3, WorldPos};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
-use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
+use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy, TraversalAction};
 use rapier3d::parry::query::{self as pq, Ray as PRay, RayCast, ShapeCastOptions, ShapeCastStatus};
 use rapier3d::parry::shape::{Capsule, FeatureId, Shape, SharedShape};
 
@@ -806,6 +806,15 @@ impl QueryTree {
         }
     }
 
+    /// A plain tree's hierarchy (`None` inside when it is empty), or `None` for a rewound or
+    /// masked tree, whose entries only [`Self::by_ray`] and [`Self::by_aabb`] reach.
+    pub(crate) fn plain_bvh(&self) -> Option<Option<&Bvh>> {
+        match (&self.rewound, &self.masked) {
+            (None, None) => Some(self.bvh.as_deref()),
+            _ => None,
+        }
+    }
+
     /// The entry of `collider`, if the tree holds it.
     pub(crate) fn find(&self, collider: ColliderHandle) -> Option<&QueryEntry> {
         if let Some((base, hidden)) = &self.masked {
@@ -1096,21 +1105,73 @@ impl SceneQuery {
     pub fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
         let (r, max) = self.local_ray(ray)?;
         let mut best: Option<RayHit> = None;
-        for tree in self.trees() {
-            for e in tree.by_ray(&r, max) {
-                if !filter.passes(e) {
-                    continue;
+        let consider = |e: &QueryEntry, best: &mut Option<RayHit>| {
+            if !filter.passes(e) {
+                return;
+            }
+            if let Some(hit) = self.ray_hit(e, &r, max) {
+                let better = match best {
+                    None => true,
+                    Some(b) => {
+                        (hit.distance, hit.collider.to_bits()) < (b.distance, b.collider.to_bits())
+                    }
+                };
+                if better {
+                    *best = Some(hit);
                 }
-                if let Some(hit) = self.ray_hit(e, &r, max) {
-                    let better = match &best {
-                        None => true,
-                        Some(b) => {
-                            (hit.distance, hit.collider.to_bits())
-                                < (b.distance, b.collider.to_bits())
+            }
+        };
+        // The largest coordinate of the ray's origin in the physics frame, for the prune's
+        // margin below.
+        let reach = r.origin.abs().max_element();
+        for tree in self.trees() {
+            match tree.plain_bvh() {
+                // A plain tree is walked directly, and a node whose box the ray enters beyond
+                // the best hit so far is skipped (BEH-23): nothing in it can be nearer. A tie with
+                // the best (where the lower handle wins) must never be skipped for rounding. The
+                // rounding is in space, not in the distance: a node's box is the shape's pose
+                // plus or minus its half extents, rounded to an ulp of its coordinates, while the
+                // hit's own distance is computed in the shape's frame. A face shifted by `e`
+                // moves the entry distance by `e / |dir|` on the entry axis, and a ray running
+                // nearly along a face enters it with `|dir|` as small as it likes, so no margin
+                // on the distance alone covers it. So the node's box is grown by the margin `g`
+                // in space, and the ray is cast to `best + g`. Any box the ray reaches within
+                // that has coordinates of at most `reach + best`, so its rounding is a few ulp of
+                // that, about 4e-7 of it; `g` is 4e-6 of `reach + best + 1 m`, ten times that
+                // (4 mm at 1 km, 4 um at the origin), whatever the ray's angle. The result is the
+                // nearest hit, ties to the lower handle, as the full walk gives
+                // (`the_pruned_ray_walk_is_the_full_walk`).
+                //
+                // The full walk's own test (the box entered within `max`) comes first, so this
+                // walk visits a subset of the nodes the full walk visits and finds the same hit.
+                // The grown box is cast only for a node the plain test puts beyond the bound.
+                Some(Some(bvh)) => bvh.traverse(|node| {
+                    let entry = node.cast_ray(&r, max);
+                    if entry > max {
+                        return TraversalAction::Prune;
+                    }
+                    if let Some(b) = best.as_ref() {
+                        let g = (reach + b.distance + 1.0) * 4e-6;
+                        let bound = (b.distance + g).min(max);
+                        if entry > bound
+                            && node
+                                .aabb()
+                                .loosened(g)
+                                .cast_local_ray(&r, bound, true)
+                                .is_none()
+                        {
+                            return TraversalAction::Prune;
                         }
-                    };
-                    if better {
-                        best = Some(hit);
+                    }
+                    if let Some(e) = node.leaf_data().and_then(|i| tree.entries.get(i as usize)) {
+                        consider(e, &mut best);
+                    }
+                    TraversalAction::Continue
+                }),
+                Some(None) => {}
+                None => {
+                    for e in tree.by_ray(&r, max) {
+                        consider(e, &mut best);
                     }
                 }
             }

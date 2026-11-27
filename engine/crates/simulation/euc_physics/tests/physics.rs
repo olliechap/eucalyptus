@@ -3025,3 +3025,197 @@ fn the_pushes_a_move_reports_are_its_depenetrations_own_bit_for_bit() {
         "{steep_seen} {raw_seen}"
     );
 }
+
+/// The pruned walk `raycast` takes (BEH-23) gives the hit the full walk gives: the first of
+/// every hit along the ray, nearest first with ties to the lower collider, as `raycast_all`
+/// returns them. Scenes sit from the physics origin out to 3.9 km, near the region's 4,096 m
+/// limit (a body farther out is refused), at offsets that are not round, so a box's faces round
+/// in space by thousands of times what they do near the origin. Each has a grid of boxes sharing
+/// faces; walls with odd half extents, each with a dynamic copy and a second static one; and
+/// rotated boxes, spheres and capsules, every fifth shape coincident with a copy in the other
+/// (static or dynamic) tree and a third static one, so hits tie exactly. Rays run along the
+/// grid's shared faces, at its edges and corners, short from inside shapes (distance 0), into a
+/// wall at a shallow angle from a few mm beside it (which magnifies a face's rounding in the
+/// entry distance by 1 / the face's axis of the direction), and at random. With the margin on
+/// the distance alone instead of on the box, or the margin's 4e-6 cut to 4e-8, it fails.
+/// `EUC_RAY_SOAK=<n>` casts n times the rays.
+#[test]
+fn the_pruned_ray_walk_is_the_full_walk() {
+    let soak: usize = std::env::var("EUC_RAY_SOAK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let mut rng = euc_math::Rng::stream(0xbe23, euc_math::StreamId(2));
+    let mut range = move |a: f32, b: f32| a + (b - a) * rng.f32();
+    let (mut rays, mut hits, mut ties, mut at_zero, mut shallow_ties) = (0, 0, 0, 0, 0);
+    for offset in [0.0, 37.31, 300.77, 990.13, 2_500.29, 3_000.53, 4_000.61_f64] {
+        let mut world = PhysicsWorld::new(desc()).unwrap();
+        let at = |x: f32, y: f32, z: f32| {
+            wp(
+                0.8 * offset + f64::from(x),
+                0.1 * offset + f64::from(y),
+                -0.55 * offset + f64::from(z),
+            )
+        };
+        // A 4 x 2 x 2 grid of unit boxes sharing faces, from (0, 0, 0) to (4, 2, 2).
+        for i in 0..16 {
+            let (x, y, z) = ((i % 4) as f32, ((i / 4) % 2) as f32, (i / 8) as f32);
+            add_box(
+                &mut world,
+                BodyKind::Static,
+                at(x + 0.5, y + 0.5, z + 0.5),
+                Vec3::new(0.5, 0.5, 0.5),
+                None,
+            );
+            if i % 2 == 0 {
+                // Its copy in the dynamic tree: a hit on its face, where the box's entry
+                // distance is the hit's, ties the original's exactly.
+                add_box(
+                    &mut world,
+                    BodyKind::Dynamic,
+                    at(x + 0.5, y + 0.5, z + 0.5),
+                    Vec3::new(0.5, 0.5, 0.5),
+                    None,
+                );
+            }
+        }
+        // Walls with odd half extents, each with a copy in the dynamic tree: their faces are
+        // rounded in space (the centre plus or minus a half extent), which a ray entering at a
+        // shallow angle magnifies in its entry distance.
+        let walls: Vec<(Vec3, Vec3)> = (0..6)
+            .map(|i| {
+                let c = Vec3::new(-6.0 + 3.1 * i as f32, range(-2.0, 4.0), range(-6.0, 8.0));
+                (
+                    c,
+                    Vec3::new(range(0.05, 1.3), range(0.3, 2.1), range(0.05, 1.7)),
+                )
+            })
+            .collect();
+        for &(c, h) in &walls {
+            for k in [BodyKind::Static, BodyKind::Dynamic, BodyKind::Static] {
+                add_box(&mut world, k, at(c.x, c.y, c.z), h, None);
+            }
+        }
+        for i in 0..60 {
+            let shape = match i % 3 {
+                0 => ShapeRef::sphere(range(0.2, 1.2)),
+                1 => ShapeRef::capsule(range(0.2, 1.0), range(0.1, 0.6)),
+                _ => ShapeRef::cuboid(Vec3::new(range(0.1, 1.2), range(0.1, 1.2), range(0.1, 1.2))),
+            };
+            let axis = Vec3::new(range(-1.0, 1.0), range(-1.0, 1.0), range(-1.0, 1.0));
+            let rotation = if i % 2 == 0 && axis.length() > 0.1 {
+                Quat::from_axis_angle(axis.normalize_or_zero(), range(0.0, 3.0))
+            } else {
+                Quat::IDENTITY
+            };
+            let pos = at(range(-8.0, 12.0), range(-4.0, 6.0), range(-8.0, 10.0));
+            let kind = if i % 4 == 0 {
+                BodyKind::Dynamic
+            } else {
+                BodyKind::Static
+            };
+            let copies: &[BodyKind] = if i % 5 == 0 {
+                let other = if kind == BodyKind::Static {
+                    BodyKind::Dynamic
+                } else {
+                    BodyKind::Static
+                };
+                &[kind, other, BodyKind::Static]
+            } else {
+                &[kind]
+            };
+            for &k in copies {
+                let body = world
+                    .create_body(&BodyDesc {
+                        rotation,
+                        gravity_scale: 0.0,
+                        ..BodyDesc::new(k, pos)
+                    })
+                    .unwrap();
+                world
+                    .attach_collider(body, &ColliderDesc::new(shape.clone()))
+                    .unwrap();
+            }
+        }
+        let q = world.query();
+        let mut all = Vec::new();
+        for n in 0..20_000 * soak {
+            let ray = match n % 5 {
+                // Along a shared face plane of the grid.
+                0 => {
+                    let y = [0.0, 1.0, 2.0][n % 3];
+                    let from = at(range(-3.0, 7.0), y, range(-3.0, 5.0));
+                    let dir = Vec3::new(range(-1.0, 1.0), 0.0, range(-1.0, 1.0));
+                    Ray::new(from, dir, range(1.0, 20.0))
+                }
+                // At one of the grid's edges or corners.
+                1 => {
+                    let target =
+                        Vec3::new((n % 5) as f32, ((n / 5) % 3) as f32, ((n / 15) % 3) as f32);
+                    let from = Vec3::new(range(-6.0, 10.0), range(-4.0, 6.0), range(-6.0, 8.0));
+                    Ray::new(at(from.x, from.y, from.z), target - from, 30.0)
+                }
+                // Short, often starting inside a shape.
+                2 => {
+                    let from = at(range(-8.0, 12.0), range(-4.0, 6.0), range(-8.0, 10.0));
+                    let dir = Vec3::new(range(-1.0, 1.0), range(-1.0, 1.0), range(-1.0, 1.0));
+                    Ray::new(from, dir, range(0.0, 1.0))
+                }
+                // Starting a few mm outside a wall's face and entering it at a shallow angle (the
+                // face's axis 1e-3 to 0.3 of the direction), as an eye ray running along a wall
+                // does.
+                3 => {
+                    let (c, h) = walls[(n / 5) % walls.len()];
+                    let axis = (n / 30) % 3;
+                    let side = if (n / 90) % 2 == 0 { 1.0 } else { -1.0 };
+                    let (c, h) = ([c.x, c.y, c.z], [h.x, h.y, h.z]);
+                    let mut from = [0.0; 3];
+                    let mut dir = [0.0; 3];
+                    for k in 0..3 {
+                        from[k] = c[k] + h[k] * range(-1.2, 1.2);
+                        dir[k] = range(-1.0, 1.0);
+                    }
+                    from[axis] = c[axis] - side * (h[axis] + range(0.0005, 0.005));
+                    dir[axis] = 0.0;
+                    let across = Vec3::new(dir[0], dir[1], dir[2]).length().max(1e-3);
+                    dir[axis] = side * across * 10f32.powf(range(-3.0, -0.5));
+                    Ray::new(
+                        at(from[0], from[1], from[2]),
+                        Vec3::new(dir[0], dir[1], dir[2]),
+                        range(1.0, 20.0),
+                    )
+                }
+                _ => {
+                    let from = at(range(-12.0, 16.0), range(-6.0, 8.0), range(-12.0, 14.0));
+                    let dir = Vec3::new(range(-1.0, 1.0), range(-1.0, 1.0), range(-1.0, 1.0));
+                    Ray::new(from, dir, range(1.0, 40.0))
+                }
+            };
+            q.raycast_all(&ray, &QueryFilter::default(), &mut all);
+            let best = q.raycast(&ray, &QueryFilter::default());
+            assert_eq!(best, all.first().copied(), "{offset} m out: {ray:?}");
+            rays += 1;
+            if let Some(b) = best {
+                hits += 1;
+                at_zero += usize::from(b.distance == 0.0);
+                let tie = all.get(1).is_some_and(|h| h.distance == b.distance);
+                ties += usize::from(tie);
+                shallow_ties += usize::from(tie && n % 5 == 3);
+            }
+        }
+    }
+    // The cases the test is for happen often enough to mean something.
+    println!(
+        "{rays} rays, {hits} hits, {ties} exact ties ({shallow_ties} entering a wall at a shallow angle), {at_zero} at distance 0"
+    );
+    assert!(hits * 3 > rays, "{hits} of {rays} rays hit something");
+    assert!(ties * 10 > hits, "{ties} of {hits} hits tie exactly");
+    assert!(
+        shallow_ties * 50 > rays / 5,
+        "{shallow_ties} shallow rays tie on a wall"
+    );
+    assert!(
+        at_zero * 20 > hits,
+        "{at_zero} of {hits} hits are at distance 0"
+    );
+}
