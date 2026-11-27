@@ -89,18 +89,7 @@ fn the_report_names_the_executable_without_its_folder() {
     let exe = home.join("crash-fixture");
     std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
     let reports = dir.join("reports");
-    let status = Command::new(&exe)
-        .args([
-            "--exact",
-            "child_segfaults",
-            "--nocapture",
-            "--test-threads",
-            "1",
-        ])
-        .env(CHILD_ENV, "child_segfaults")
-        .env(DIR_ENV, &reports)
-        .status()
-        .unwrap();
+    let status = run_copy(&exe, &reports);
     assert_eq!(status.signal(), Some(libc::SIGSEGV), "{status}");
     let text = std::fs::read_to_string(reports.join("report.json")).unwrap();
     assert!(
@@ -122,6 +111,34 @@ fn the_report_names_the_executable_without_its_folder() {
         .count();
     assert!(inside > 0, "some frame is in the executable: {report:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs the copied test binary as the `child_segfaults` child. Another test spawning a child at
+/// the same moment can hold the copy's write descriptor between its fork and exec, and the
+/// kernel then refuses to run the copy (`ETXTBSY`); that passes in moments, so it is retried
+/// (the known flake under load, PLAT-20).
+fn run_copy(exe: &Path, reports: &Path) -> std::process::ExitStatus {
+    let mut tries = 0;
+    loop {
+        let started = Command::new(exe)
+            .args([
+                "--exact",
+                "child_segfaults",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD_ENV, "child_segfaults")
+            .env(DIR_ENV, reports)
+            .status();
+        match started {
+            Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) && tries < 200 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            started => return started.unwrap(),
+        }
+    }
 }
 
 /// Writes through a null pointer. Never inlined, so the fault is inside this function.
@@ -431,6 +448,123 @@ fn a_fault_inside_the_handler_ends_the_process_at_once() {
         Some(libc::SIGFPE),
         "the nested fault's signal, without waiting: {status}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------- stack overflows on every thread (PLAT-20) ----------
+
+/// Recurses until the thread's stack runs out. Each frame keeps a kilobyte live, so the
+/// overflow comes fast and cannot be turned into a loop.
+#[allow(unconditional_recursion)]
+#[inline(never)]
+fn overflow(depth: u64) -> u64 {
+    let mut pad = [0u8; 1024];
+    pad[0] = depth as u8;
+    std::hint::black_box(&mut pad);
+    overflow(depth + 1).wrapping_add(u64::from(pad[1]))
+}
+
+#[test]
+fn child_overflows_a_guarded_thread() {
+    // The hook is installed on another thread; this one only went through `spawn_guarded`.
+    as_child("child_overflows_a_guarded_thread", || {
+        let _ = euc_platform::spawn_guarded(
+            std::thread::Builder::new().name("overflowing".into()),
+            || overflow(0),
+        )
+        .unwrap()
+        .join();
+    });
+}
+
+#[test]
+fn a_stack_overflow_on_a_guarded_thread_is_reported() {
+    let dir = temp("overflow_guarded");
+    let status = run_child_bounded("child_overflows_a_guarded_thread", &dir);
+    assert_eq!(status.signal(), Some(libc::SIGSEGV), "{status}");
+    let report = only_report(&dir);
+    assert_eq!(report.kind, CrashKind::Signal(libc::SIGSEGV));
+    #[cfg(target_os = "linux")]
+    assert_eq!(report.thread, "overflowing");
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    assert!(!report.frames.is_empty(), "a stack was captured");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A thread no Rust code started: `pthread_create` with a C entry point, so it has no
+/// alternate stack from std. It guards itself when `arg` is not null, then overflows.
+extern "C" fn foreign_thread(arg: *mut libc::c_void) -> *mut libc::c_void {
+    #[cfg(target_os = "linux")]
+    // SAFETY: PR_SET_NAME reads a NUL-terminated name of at most 16 bytes.
+    unsafe {
+        libc::prctl(libc::PR_SET_NAME, c"foreign".as_ptr(), 0, 0, 0)
+    };
+    if !arg.is_null() {
+        euc_platform::guard_current_thread().unwrap();
+    }
+    std::hint::black_box(overflow(0));
+    std::ptr::null_mut()
+}
+
+/// Runs [`foreign_thread`] and waits for it; the process dies while it waits.
+fn run_foreign_thread(guard: bool) {
+    // SAFETY: `pthread_create` writes the new thread's id into the zeroed id; the entry point
+    // matches the C signature and its argument is only compared with null.
+    unsafe {
+        let mut thread: libc::pthread_t = std::mem::zeroed();
+        let arg = if guard {
+            std::ptr::dangling_mut::<libc::c_void>()
+        } else {
+            std::ptr::null_mut()
+        };
+        assert_eq!(
+            libc::pthread_create(&mut thread, std::ptr::null(), foreign_thread, arg),
+            0
+        );
+        libc::pthread_join(thread, std::ptr::null_mut());
+    }
+}
+
+#[test]
+fn child_overflows_a_foreign_thread_that_guards_itself() {
+    as_child(
+        "child_overflows_a_foreign_thread_that_guards_itself",
+        || run_foreign_thread(true),
+    );
+}
+
+#[test]
+fn a_stack_overflow_on_a_foreign_thread_that_guards_itself_is_reported() {
+    let dir = temp("overflow_foreign");
+    let status = run_child_bounded("child_overflows_a_foreign_thread_that_guards_itself", &dir);
+    assert_eq!(status.signal(), Some(libc::SIGSEGV), "{status}");
+    let report = only_report(&dir);
+    assert_eq!(report.kind, CrashKind::Signal(libc::SIGSEGV));
+    #[cfg(target_os = "linux")]
+    assert_eq!(report.thread, "foreign");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn child_overflows_an_unguarded_foreign_thread() {
+    as_child("child_overflows_an_unguarded_foreign_thread", || {
+        run_foreign_thread(false)
+    });
+}
+
+/// What a foreign thread gets without the call: the kernel cannot run the handler on the
+/// overflowed stack, so the process ends of the fault with no report. This pins the
+/// documented behaviour, so a change to it is seen.
+#[test]
+fn a_stack_overflow_on_an_unguarded_foreign_thread_ends_the_process_without_a_report() {
+    let dir = temp("overflow_unguarded");
+    let status = run_child_bounded("child_overflows_an_unguarded_foreign_thread", &dir);
+    assert!(
+        matches!(status.signal(), Some(libc::SIGSEGV | libc::SIGBUS)),
+        "{status}"
+    );
+    let reports = euc_diagnostics::find_crash_reports(&dir).unwrap_or_default();
+    assert!(reports.is_empty(), "no report: {reports:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
