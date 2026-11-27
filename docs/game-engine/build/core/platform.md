@@ -31,6 +31,8 @@
   count as readable), `UdpOptions::reuse_port` (a `SO_REUSEPORT` load-balancing group on Linux and
   Android, `Unsupported` elsewhere; `reuse_port_balances()`), `PlatformUdp::buffer_sizes` and
   `DatagramBuf::fill`.
+- PLAT-20 (review): `guard_current_thread` and `spawn_guarded` in `crash.rs` give a thread a
+  guarded 64 KiB alternate signal stack, so a stack overflow there writes a crash report.
 - **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring`, RIO,
   power and thermal events, VFS mounts, consoles.
   Settings: 13 keys, 6 live.
@@ -816,7 +818,7 @@ executable.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-02 | in_progress |
+| P4 | S | PLAT-02 | review |
 
 **Goal.** A stack overflow on any thread the engine starts writes a crash report, as one on the
 thread that installed the hook does. The crash hook registers its 64 KiB alternate signal stack
@@ -839,9 +841,9 @@ the MCP server's threads (`euc_engine_mcp`).
 **Change.** `euc_platform`: `src/crash.rs` (the guarded stack, the two public calls, `install`
 using them, the doc), `src/lib.rs` (exports), `tests/crash.rs` (the overflow tests; the
 copied-executable test retries `ETXTBSY`); its own threads in `src/pad_sdl.rs`,
-`src/raw_mouse.rs` and `src/watchdog.rs` start through `spawn_guarded`. Callers that are not
-another agent's: `euc_io/src/sched.rs`, `euc_rhi/src/pipeline.rs`, `euc_ui/src/agent_surface.rs`
-start through `spawn_guarded`; `euc_audio/src/device.rs` calls `guard_current_thread` on the
+`src/raw_mouse.rs` and `src/watchdog.rs` start through `spawn_guarded` or call
+`guard_current_thread` first. Callers that are not another agent's: `euc_io/src/sched.rs`,
+`euc_rhi/src/pipeline.rs`, `euc_ui/src/agent_surface.rs` call `guard_current_thread` first; `euc_audio/src/device.rs` calls `guard_current_thread` on the
 callback's first run. `euc_io` and `euc_audio` gain a direct `euc_platform` dependency
 (L1 and L2 on L0; both already reach it through `euc_kernel`). The kernel, transport, MCP and
 online crates are left to their owners (Still open).
@@ -901,10 +903,12 @@ where F: FnOnce() -> T + Send + 'static, T: Send + 'static;
 - `a_stack_overflow_on_an_unguarded_foreign_thread_ends_the_process_without_a_report`: the same
   thread without the call: the child dies of `SIGSEGV` and no report is written. This pins what
   a foreign thread gets, so a change to it is seen.
-- `guarding_a_thread_twice_keeps_one_stack`, `a_big_enough_stack_is_kept` and the
-  thread-end cleanup in `src/crash.rs` unit tests: the second call keeps the first stack, and
-  a thread that ends leaves its stack unmapped (`mincore` / `msync` on the old range fails
-  with `ENOMEM`).
+- In `src/crash.rs`: `guarding_a_thread_twice_keeps_one_stack` (the second call keeps the
+  first stack), `a_big_enough_stack_is_kept` (a thread's own stack of at least the size is not
+  replaced; disabled or smaller ones are), and
+  `a_guarded_threads_stack_is_unmapped_when_it_ends` (the stack is the current one while the
+  thread runs, and its `Drop` unmapped it once the thread ended, read from a test-only record
+  of unmapped mappings rather than probing the address, which another test could map again).
 - The copied-executable test retries `ETXTBSY` (another test's child can hold the copy's write
   descriptor between fork and exec), which was the known flake.
 
@@ -917,6 +921,68 @@ threads get; `cargo run -p xtask -- ci`.
 
 **Review.** A person reads the `unsafe` in the stack set-up and teardown (`mmap`, `mprotect`,
 `sigaltstack`, `munmap`), and the order against std's own teardown in step 4.
+
+**Built (review).** `guard_current_thread()`, `spawn_guarded(builder, f)` and
+`CRASH_SIGNAL_STACK_BYTES` (64 KiB) in `euc_platform/src/crash.rs`, exported from the crate root.
+The stack is one anonymous `mmap` of a page plus 64 KiB with the low page `PROT_NONE`, owned by
+a thread-local whose `Drop` disables it if it is still the thread's current alternate stack (and
+leaks it rather than unmap it if the thread is running on it) and then unmaps it.
+`CrashHook::install` now guards the installing thread the same way; the boxed, unguarded stack
+in the handler's scratch is gone. The signal handler is unchanged. Engine threads guarded: the
+pad, raw input and watchdog threads (platform), the IO threads (`euc_io`), the PSO compile
+thread (`euc_rhi`), the UI agent surface thread (`euc_ui`), and audio's device callback, which
+guards on its first call through a flag in the closure, since cpal makes that thread
+(`euc_audio`). `euc_io` and `euc_audio` now depend on `euc_platform` directly (L1 and L2 on L0;
+both already reached it through `euc_kernel`, so no layer rule changes). The copied-executable
+crash test retries `ETXTBSY`, the known flake under load: another test's child can hold the
+copy's write descriptor between its fork and exec.
+
+Choices. A call each thread makes, not a process-wide hook: POSIX has no thread-creation
+callback, and the threads that matter most are made by code the engine does not own, so the
+same public call serves engine threads, a game's own and a C library's. The size stays 64 KiB,
+PLAT-02's, as a constant: the handler reads no settings and the pages are committed only when
+touched. A thread that already has an enabled alternate stack of at least that size keeps it
+(std's on macOS, where `SIGSTKSZ` is 128 KiB). Std's 8 KiB stack on Linux threads is replaced:
+in the test here the handler fit in it, but glibc's unwinder on a deep or optimised stack is not
+bounded, and 64 KiB is what PLAT-02 sized the handler for. Guarding a thread costs one
+`sigaltstack` read and, the first time, an `mmap` and `mprotect`, never anything in the handler.
+Failure to map leaves the thread running without the stack, as before.
+
+What a foreign thread gets, pinned by a test: without the call, a fault other than an overflow
+is still reported (the handler runs on the thread's own stack), but an overflow cannot be
+delivered, and the kernel ends the process of `SIGSEGV` with no report.
+
+Tests: in `tests/crash.rs`, `a_stack_overflow_on_a_guarded_thread_is_reported`,
+`a_stack_overflow_on_a_foreign_thread_that_guards_itself_is_reported` and
+`a_stack_overflow_on_an_unguarded_foreign_thread_ends_the_process_without_a_report` (a
+`pthread_create` thread); in `src/crash.rs`, `guarding_a_thread_twice_keeps_one_stack`,
+`a_big_enough_stack_is_kept` and `a_guarded_threads_stack_is_unmapped_when_it_ends`. Run:
+`cargo test -p euc_platform -p euc_io`, clippy with `-D warnings` on the five crates touched
+(with `euc_audio/device`), `cargo check -p euc_platform --no-default-features --target
+x86_64-apple-darwin --lib` (the macOS tests cannot be cross-checked here: mimalloc's C build
+needs a macOS compiler), and `xtask ci`. Miri: not run on the new `unsafe`; it is all FFI
+(`mmap`, `mprotect`, `sigaltstack`, `munmap`), which Miri does not model.
+
+Provisional on: nothing (PLAT-02 is `done`).
+
+Still open:
+- Threads in crates another agent owns call nothing yet, and should call
+  `euc_platform::guard_current_thread()` first (or start through `spawn_guarded`): the kernel's
+  job workers (`euc_kernel/src/lib.rs`, `euc-worker-N`) and play in editor's threads
+  (`euc_kernel/src/pie.rs`, `pie/game.rs`); transport's server IO thread
+  (`euc_transport/src/server_io.rs`); the MCP server's threads (`euc_engine_mcp`: `http.rs`,
+  `mcp.rs`, `net_udp.rs`, `studio.rs`, `sync_lane.rs`). The job workers matter most: game code
+  runs there.
+- Tools and services that do not link platform (`euc_telemetry`'s local ingest, `xtask`, the
+  cook's scoped threads in `euc_ddc`, `euc_world_cook`, `euc_terrain_cook`) are not guarded; a
+  stack overflow there ends the tool without a report, which is no worse than a tool's panic.
+- Windows: both calls do nothing; a stack overflow there is `EXCEPTION_STACK_OVERFLOW`, which
+  needs `SetThreadStackGuarantee` per thread. PLAT-21 can put that behind the same call.
+- macOS: the new tests have not run there (as for PLAT-02); the code is checked for the target.
+- Person check: read the `unsafe` in `SignalStack::map`, its `Drop` and `guard_current_thread`
+  (`mmap`, `mprotect`, `sigaltstack`, `munmap`), and the order against std's own teardown
+  (std disables the current alternate stack as its thread start returns, before thread-local
+  destructors run; ours disables it itself if not).
 
 ### PLAT-21 Crash handler on Windows
 
