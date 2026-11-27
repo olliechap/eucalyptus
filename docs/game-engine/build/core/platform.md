@@ -972,7 +972,7 @@ survives a full ring; `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24, VER-31 | doing |
+| P4w | M | PLAT-24, VER-31 | review |
 
 **Goal.** A browser game behaves like a window: the canvas's drawing size follows its CSS size
 times `devicePixelRatio` and the surface resizes with it; fullscreen and pointer lock (for mouse
@@ -1008,7 +1008,8 @@ sketch; `euc_platform/src/lib.rs` (`window_attributes`), `display.rs` (`DisplayS
   target so its tests run natively; on wasm32 with `window`, the browser calls `set_fullscreen`,
   `is_fullscreen`, `set_pointer_lock` and `pointer_locked`, which catch a refusal so the console
   stays clean.
-- `euc_platform/Cargo.toml`: web-sys features `Document`, `Element`, `HtmlCanvasElement`.
+- `euc_platform/Cargo.toml`: web-sys features `Document`, `DomRect`, `Element`,
+  `HtmlCanvasElement`.
 - `euc_client/src/client.rs`: `size` and `resize` use the rule against the device's
   `max_texture_dimension_2d`; window cursor positions are scaled to the drawing size when it was
   fitted; `set_fullscreen` and `fullscreen`; on wasm32 `capture_cursor` and `set_fullscreen` go
@@ -1031,8 +1032,8 @@ sketch; `euc_platform/src/lib.rs` (`window_attributes`), `display.rs` (`DisplayS
 /// device pixel ratio, rounded; scaled down evenly, keeping its shape, so neither side passes
 /// `max_side`; each side at least 1. A ratio that is not finite and positive counts as 1.
 pub fn canvas_drawing_size(css: [f64; 2], ratio: f64, max_side: u32) -> [u32; 2];
-/// `canvas_drawing_size` of the window's inner size and scale factor (in a browser, the canvas's
-/// CSS content box and `devicePixelRatio`, as winit measures them).
+/// `canvas_drawing_size` of the window's logical inner size and scale factor (in a browser, the
+/// canvas's CSS box from `getBoundingClientRect` and `devicePixelRatio`).
 #[cfg(feature = "window")]
 pub fn window_drawing_size(window: &winit::window::Window, max_side: u32) -> [u32; 2];
 
@@ -1071,8 +1072,11 @@ impl Client {
 **Steps.**
 1. The size rule and its tests. `Client::size` returns `window_drawing_size(window, max)` and
    `Client::resize(w, h)` resizes the swapchain to the rule's size of `w` by `h`, so the view and
-   the swapchain agree; `push_input` scales a window `MousePosition` by drawing size over inner
-   size when they differ, so `cursor_canvas` and the UI stay right.
+   the swapchain agree; `push_input` scales a window `MousePosition` by the fitted drawing size
+   over the unfitted one when they differ, so `cursor_canvas` and the UI stay right. In a browser
+   the CSS size is the canvas's `getBoundingClientRect`, not winit's device-pixel measure, which
+   stays at the CSS size where Chromium only emulates the ratio (as the smoke does), and the
+   swapchain follows the size each frame, since a ratio change need not resize the canvas.
 2. `PageRequests`: a want that changes resets what was seen; `observe_fullscreen(false)` after a
    seen fullscreen drops the want; `gesture` asks for each wanted thing the page does not hold.
    Pointer lock is asked before fullscreen, since entering fullscreen uses up the gesture.
@@ -1119,6 +1123,46 @@ nothing; Escape never takes the lock back; a hidden tab's mute does not overwrit
 `snd.mute_unfocused`.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (window, input).
+
+**Built (review).** `euc_platform::canvas_drawing_size` (CSS size times the ratio, rounded,
+scaled down evenly to the texture limit, at least 1 by 1) and `window_drawing_size` (in a
+browser, of the canvas's `getBoundingClientRect` and `devicePixelRatio`); `euc_platform::page`
+with `PageRequests`/`GestureAsk` and, on wasm32, `set_fullscreen`, `is_fullscreen`,
+`set_pointer_lock` (its own `requestPointerLock` binding, whose promise is caught) and
+`pointer_locked`. The client sizes its view, swapchain (at open, on resize, and each frame in a
+browser) and window cursor by the rule; adds `Client::set_fullscreen` and `fullscreen` (native:
+borderless on the current monitor); in a browser `capture_cursor` and `set_fullscreen` ask at
+once and again at the next mouse press, touch end or non-Escape key press (`web::is_gesture`,
+`Client::page_gesture`), `cursor_captured` is true only while the page holds the lock,
+`apply_display` maps the window mode to page fullscreen, and `Occluded` mutes the mixer's master
+at once (`Client::page_hidden`, the player's `snd.mute_unfocused` left as it is) and on return
+restarts the frame clock. Keys: winit's `prevent_default` already keeps them from the browser.
+The smoke (VER-31's, extended; the fixture now asks for mouse look at start) focuses and fronts
+its headless page (Chromium refuses pointer lock otherwise), checks Tab leaves focus on the
+canvas, that a gesture gave the fixture the pointer lock, and at 960 by 540 at ratio 1 and 640 by
+480 at ratio 2 the canvas's drawing size and the marker, saving `shot.png` and
+`shot-640x480@2x.png`. Tests: `tests::drawing_size_is_the_css_size_times_the_ratio`,
+`drawing_size_fits_the_texture_limit_keeping_its_shape`, `drawing_size_is_at_least_one_pixel`,
+`page::tests::a_request_before_a_gesture_is_asked_at_the_next_one`,
+`fullscreen_the_player_left_is_not_asked_again`,
+`a_lost_pointer_lock_is_asked_again_at_the_next_gesture`, `nothing_held_is_asked_again`
+(euc_platform); `client::tests::window_cursor_positions_follow_a_fitted_drawing_size`
+(euc_client); `web::tests::the_drawing_size_check_takes_the_css_size_times_the_ratio` (xtask);
+`cargo run -p xtask -- web --smoke` passed on Windows in Playwright's Chromium. Not run here:
+`cargo run -p xtask -- ci` (Windows cannot; the coordinator runs it on Linux). The AudioContext
+keeps running, silent, while hidden; suspending the device belongs with AUD-19's device control.
+Provisional on: PLAT-24, VER-31.
+
+Still open:
+- Person check: in desktop Chrome, a game that asks for mouse look locks the pointer on the first
+  click, Esc lets it go and the next click takes it back; a fullscreen button enters fullscreen
+  and Esc leaves it for good; F5, Tab and the arrows do nothing to the page while the canvas has
+  focus; switching tabs silences the game and coming back does not jump it forward; zooming the
+  page (Ctrl and +) keeps the canvas sharp.
+- Person check (carried from PLAT-24): Chrome, Firefox and Safari.
+- Person check (carried from VER-31): the fixture's golden and the `browser smoke` step. The
+  fixture draws the same first screenshot as before; the second one (`shot-640x480@2x.png`) has
+  no golden.
 
 ### PLAT-27 Saves in IndexedDB
 

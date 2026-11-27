@@ -2,7 +2,8 @@
 //! canvas with a marker square in the middle. The marker is red until the right arrow reaches the
 //! game, then green, so a screenshot shows both that the game draws and that the page's key
 //! input arrives. Nothing moves with time, so the frame is the same on every machine. It loads
-//! no content. `xtask web --smoke` builds and plays it.
+//! no content, and asks for mouse look at start, so the smoke can see a click lock the pointer.
+//! `xtask web --smoke` builds and plays it.
 
 use std::process::ExitCode;
 
@@ -88,6 +89,13 @@ impl Fixture {
 }
 
 impl Game for Fixture {
+    /// Asks for mouse look at once, before any gesture: the page grants the pointer lock at the
+    /// first click, which the smoke checks (PLAT-26).
+    fn start(&mut self, client: &mut Client) -> Result<(), String> {
+        client.capture_cursor(true);
+        Ok(())
+    }
+
     fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
         client.begin_frame();
         client.input.sample(false);

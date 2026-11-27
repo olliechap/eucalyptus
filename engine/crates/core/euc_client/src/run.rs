@@ -220,9 +220,16 @@ where
         if !raw_mouse && let Some(raw) = raw_from_window_event(&event, now_ns()) {
             client.push_input(raw);
         }
+        // A browser enters fullscreen and locks the pointer only while a gesture is handled.
+        #[cfg(target_arch = "wasm32")]
+        if crate::web::is_gesture(&event) {
+            client.page_gesture();
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => client.resize(size.width, size.height),
+            #[cfg(target_arch = "wasm32")]
+            WindowEvent::Occluded(hidden) => client.page_hidden(hidden),
             WindowEvent::Focused(focused) => {
                 client.input.raw.set_window_focused(focused);
                 if let Some(audio) = &mut client.audio {

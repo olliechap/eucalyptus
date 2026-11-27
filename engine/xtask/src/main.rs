@@ -1153,7 +1153,11 @@ fn web(args: Vec<String>) {
                 for warning in &smoke.warnings {
                     println!("  page warning: {warning}");
                 }
-                println!("web smoke ok: {}", smoke.shot.display());
+                println!(
+                    "web smoke ok: {} and {}",
+                    smoke.shot.display(),
+                    smoke.resized.display()
+                );
             }
             Err(err) => {
                 eprintln!("{err}");

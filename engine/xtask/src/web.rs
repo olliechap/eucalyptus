@@ -452,6 +452,9 @@ fn mime(path: &Path) -> &'static str {
 
 /// The size of the smoke's browser window, in CSS pixels: three canvas pixels per fixture pixel.
 const SMOKE_WINDOW: (u32, u32) = (960, 540);
+/// The second viewport the smoke plays at, in CSS pixels, and its device pixel ratio: another
+/// shape, and a canvas drawn at twice its CSS size (PLAT-26).
+const SMOKE_RESIZED: (u32, u32, u32) = (640, 480, 2);
 /// Frames the smoke waits after the game starts, and after each key event.
 const SMOKE_FRAMES: u32 = 30;
 /// How long the game may take to start in the browser, in milliseconds.
@@ -508,6 +511,8 @@ fn installed_wasm_bindgen() -> Option<String> {
 #[derive(Debug)]
 pub struct Smoke {
     pub shot: PathBuf,
+    /// The screenshot at the second viewport ([`SMOKE_RESIZED`]), beside `shot`.
+    pub resized: PathBuf,
     /// The page's warnings, which do not fail the smoke.
     pub warnings: Vec<String>,
 }
@@ -516,6 +521,11 @@ pub struct Smoke {
 /// presses the right arrow, saves a screenshot to `shot` and fails on any console error, page
 /// error or panic, or on a canvas of one flat colour. With `fixture`, the fixture's marker must
 /// show the key arrived. Nothing is downloaded; the page is served on loopback.
+///
+/// It also checks the page (PLAT-26): Tab leaves focus on the canvas, the canvas draws at its
+/// CSS size times the device pixel ratio, and again after the viewport changes to
+/// [`SMOKE_RESIZED`], where it saves a second screenshot beside `shot` and checks it the same
+/// way. With `fixture`, a gesture gives the fixture the pointer lock it asked for at start.
 pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     let exe = crate::cdp::find_chromium().ok_or("no Chromium: set CHROME or install one")?;
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -530,6 +540,13 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     for domain in ["Runtime.enable", "Log.enable", "Page.enable"] {
         page.call(domain, serde_json::json!({}))?;
     }
+    // A headless page is in no focused, front window, and Chromium grants pointer lock only to
+    // one ("The root document of this element is not valid for pointer lock").
+    page.call(
+        "Emulation.setFocusEmulationEnabled",
+        serde_json::json!({ "enabled": true }),
+    )?;
+    page.call("Page.bringToFront", serde_json::json!({}))?;
     page.call(
         "Page.navigate",
         serde_json::json!({ "url": format!("http://127.0.0.1:{port}/") }),
@@ -549,25 +566,113 @@ pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
         )?;
         evaluate(&mut page, &wait_script(false))?;
     }
+    // Tab would move focus off the canvas if the page took it.
+    for kind in ["keyDown", "keyUp"] {
+        page.call(
+            "Input.dispatchKeyEvent",
+            serde_json::json!({
+                "type": kind, "key": "Tab", "code": "Tab",
+                "windowsVirtualKeyCode": 9, "nativeVirtualKeyCode": 9
+            }),
+        )?;
+    }
+    evaluate(&mut page, &wait_script(false))?;
+    let focused = evaluate(
+        &mut page,
+        "document.activeElement ? document.activeElement.id : ''",
+    )?;
+    if focused != "euc-canvas" {
+        return Err(format!(
+            "web smoke failed: Tab moved focus off the canvas (to {focused})"
+        ));
+    }
+    if fixture {
+        // The fixture asked for mouse look at start, which the browser refuses; the page asks
+        // again at the next gesture (the key press above, or this click).
+        let (w, h) = SMOKE_WINDOW;
+        for kind in ["mousePressed", "mouseReleased"] {
+            page.call(
+                "Input.dispatchMouseEvent",
+                serde_json::json!({
+                    "type": kind, "x": w / 2, "y": h / 2, "button": "left", "clickCount": 1
+                }),
+            )?;
+        }
+        evaluate(&mut page, &wait_script(false))?;
+        let locked = evaluate(
+            &mut page,
+            "document.pointerLockElement ? document.pointerLockElement.id : ''",
+        )?;
+        if locked != "euc-canvas" {
+            return Err(
+                "web smoke failed: no gesture gave the fixture the pointer lock it asked for"
+                    .into(),
+            );
+        }
+    }
+    if let Some(parent) = shot.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+    }
+    let (w, h, ratio) = SMOKE_RESIZED;
+    let resized = shot.with_file_name(format!(
+        "{}-{w}x{h}@{ratio}x.png",
+        shot.file_stem().and_then(|s| s.to_str()).unwrap_or("shot")
+    ));
+    look(&mut page, shot, fixture)?;
+    page.call(
+        "Emulation.setDeviceMetricsOverride",
+        serde_json::json!({ "width": w, "height": h, "deviceScaleFactor": ratio, "mobile": false }),
+    )?;
+    evaluate(&mut page, &wait_script(false))?;
+    look(&mut page, &resized, fixture)?;
+    Ok(Smoke {
+        shot: shot.to_path_buf(),
+        resized,
+        warnings: page_warnings(&page.events),
+    })
+}
+
+/// Checks the page as it is now: the canvas's drawing size, then a screenshot saved to `shot`,
+/// the console, and the screenshot's pixels.
+fn look(page: &mut crate::cdp::Page, shot: &Path, fixture: bool) -> Result<(), String> {
+    let size = evaluate(
+        page,
+        r#"(() => { const c = document.getElementById("euc-canvas"); const r = c.getBoundingClientRect();
+  return [c.width, c.height, r.width, r.height, window.devicePixelRatio]; })()"#,
+    )?;
+    let number = |i: usize| size[i].as_f64().unwrap_or(f64::NAN);
+    check_drawing_size(
+        [number(0) as u32, number(1) as u32],
+        [number(2), number(3)],
+        number(4),
+    )
+    .map_err(|err| format!("web smoke failed: {err}"))?;
     let png = page.call(
         "Page.captureScreenshot",
         serde_json::json!({ "format": "png" }),
     )?;
     let png = base64_decode(png["data"].as_str().unwrap_or_default())
         .ok_or("the screenshot was not base64")?;
-    if let Some(parent) = shot.parent() {
-        fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
-    }
     fs::write(shot, &png).map_err(|err| format!("{}: {err}", shot.display()))?;
     let errors = page_errors(&page.events);
     if !errors.is_empty() {
         return Err(failure("the page logged errors", &errors));
     }
-    check_shot(&png, fixture).map_err(|err| format!("{err} (screenshot: {})", shot.display()))?;
-    Ok(Smoke {
-        shot: shot.to_path_buf(),
-        warnings: page_warnings(&page.events),
-    })
+    check_shot(&png, fixture).map_err(|err| format!("{err} (screenshot: {})", shot.display()))
+}
+
+/// Fails unless a canvas of `drawing` pixels draws at its `css` size times `ratio` (PLAT-26), to
+/// a pixel: a browser measures the canvas in whole device pixels.
+pub fn check_drawing_size(drawing: [u32; 2], css: [f64; 2], ratio: f64) -> Result<(), String> {
+    let want = css.map(|side| side * ratio);
+    let off = |i: usize| (f64::from(drawing[i]) - want[i]).abs() > 1.0;
+    if !ratio.is_finite() || want.iter().any(|w| !w.is_finite()) || off(0) || off(1) {
+        return Err(format!(
+            "the canvas draws at {}x{} but its CSS size {}x{} at ratio {ratio} is {}x{}",
+            drawing[0], drawing[1], css[0], css[1], want[0], want[1]
+        ));
+    }
+    Ok(())
 }
 
 fn failure(what: &str, errors: &[String]) -> String {
@@ -756,6 +861,19 @@ mod tests {
         // Nothing from outside the folder.
         assert!(!page.contains("http"), "{page}");
         assert!(!page.contains("src="), "{page}");
+    }
+
+    #[test]
+    fn the_drawing_size_check_takes_the_css_size_times_the_ratio() {
+        assert!(check_drawing_size([960, 540], [960.0, 540.0], 1.0).is_ok());
+        assert!(check_drawing_size([1280, 960], [640.0, 480.0], 2.0).is_ok());
+        // The browser snaps a fractional box to device pixels.
+        assert!(check_drawing_size([1201, 675], [960.4, 540.0], 1.25).is_ok());
+        // Drawn at the CSS size on a ratio-2 screen: blurry, and caught.
+        let err = check_drawing_size([640, 480], [640.0, 480.0], 2.0).unwrap_err();
+        assert!(err.contains("640x480") && err.contains("1280x960"), "{err}");
+        assert!(check_drawing_size([300, 150], [640.0, 480.0], 1.0).is_err());
+        assert!(check_drawing_size([1, 1], [f64::NAN, 1.0], 1.0).is_err());
     }
 
     #[test]
