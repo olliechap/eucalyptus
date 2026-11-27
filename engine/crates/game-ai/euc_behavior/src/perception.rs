@@ -321,6 +321,8 @@ pub struct Perceiver {
     /// Each observer's wake this tick, the least of its reasons (as the scheduler keeps).
     wakes: Vec<Option<WakeReason>>,
     next: Vec<TargetMemory>,
+    /// The most ray-batch parts the simulation's job pool has been reserved for.
+    reserved_parts: usize,
 }
 
 /// One tick of every observer's senses, in entity order. This is the only code in the crate
@@ -426,35 +428,38 @@ impl Perceiver {
             }
         }
         stats.candidates = self.cands.len() as u32;
-        // Each (observer, target) pair is one candidate, so the order is total and an unstable
-        // sort, which allocates nothing, gives what a stable one would.
-        self.cands.sort_unstable_by(|a, b| {
-            b.0.total_cmp(&a.0)
-                .then(
-                    observers[a.1 as usize]
-                        .entity
-                        .to_bits()
-                        .cmp(&observers[b.1 as usize].entity.to_bits()),
-                )
-                .then(
-                    targets[a.2 as usize]
-                        .entity
-                        .to_bits()
-                        .cmp(&targets[b.2 as usize].entity.to_bits()),
-                )
-        });
-        let n = targets.len();
-        let mut budget = rays_per_tick;
-        self.checks.clear();
-        for &(_, oi, ti, dist) in &self.cands {
-            if budget < 3 {
+        // The budget takes the first `take` candidates by priority, highest first, then observer
+        // and target in entity order. Observers and targets are already in entity order, so
+        // their indices order them as their entities do, and the whole order is one integer key
+        // (BEH-23: comparing through the entities cost more than the rays). Each (observer,
+        // target) pair is one candidate, so keys are unique, and selecting the first `take`
+        // before sorting them gives exactly the prefix a full sort gives, allocating nothing.
+        let key = |c: &(f32, u32, u32, f32)| -> u128 {
+            let bits = c.0.to_bits();
+            // `f32::total_cmp`'s order as an unsigned integer, then flipped: highest first.
+            let ordered = if bits >> 31 == 1 {
+                !bits
+            } else {
+                bits | 0x8000_0000
+            };
+            (u128::from(!ordered) << 64) | (u128::from(c.1) << 32) | u128::from(c.2)
+        };
+        let take = (rays_per_tick / 3) as usize;
+        if self.cands.len() > take {
+            if take > 0 {
+                self.cands.select_nth_unstable_by_key(take - 1, key);
+            }
+            let n = targets.len();
+            for &(_, oi, ti, _) in &self.cands[take..] {
                 stats.deferred += 1;
                 self.sensed[oi as usize * n + ti as usize].deferred = true;
-                continue;
             }
-            budget -= 3;
-            self.checks.push((oi, ti, dist));
+            self.cands.truncate(take);
         }
+        self.cands.sort_unstable_by_key(key);
+        self.checks.clear();
+        self.checks
+            .extend(self.cands.iter().map(|&(_, oi, ti, dist)| (oi, ti, dist)));
     }
 
     /// Every check's three sight rays (head, chest, pelvis), all observers in one batch, each
@@ -483,12 +488,28 @@ impl Perceiver {
         }
         let query = physics.query();
         self.hits.clear();
+        self.hits.resize(self.rays.len(), None);
         let checks = &self.checks;
-        self.hits
-            .extend(self.rays.iter().enumerate().map(|(k, ray)| {
-                let o = &observers[checks[k / 3].0 as usize];
-                query.raycast(ray, &o.filter)
-            }));
+        let filter = |k: usize| observers[checks[k / 3].0 as usize].filter;
+        match world.resource::<euc_physics::SimJobs>() {
+            // The rays go out on the simulation's jobs, `physics.batch_ray_bucket` a job. The
+            // pool is reserved for this batch's parts the first time it needs more, so a warm
+            // tick allocates nothing (BEH-23 on KERN-31). Each ray's hit depends only on the ray,
+            // its filter and the scene, so the result is the same at any worker count.
+            Some(jobs) => {
+                let parts = self.rays.len().div_ceil(query.batch_bucket());
+                if parts > self.reserved_parts {
+                    jobs.0.reserve(parts, 1);
+                    self.reserved_parts = parts;
+                }
+                query.batch_raycast_by(&jobs.0, &self.rays, filter, &mut self.hits);
+            }
+            None => {
+                for (k, (ray, hit)) in self.rays.iter().zip(self.hits.iter_mut()).enumerate() {
+                    *hit = query.raycast(ray, &filter(k));
+                }
+            }
+        }
         stats.rays += self.rays.len() as u32;
         let n = targets.len();
         for (k, &(oi, ti, dist)) in self.checks.iter().enumerate() {

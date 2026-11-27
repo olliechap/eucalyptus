@@ -261,6 +261,74 @@ fn settings_configure_the_ray_budget() {
     );
 }
 
+/// The sight rays go out on the simulation's jobs (BEH-23): what every observer remembers and the
+/// tick's counters are the same with no pool, with a pool of no workers and with three.
+#[test]
+fn sight_is_the_same_at_any_worker_count() {
+    let run = |jobs: Option<usize>| {
+        let mut w = World::new(WorldDesc::default());
+        if let Some(workers) = jobs {
+            w.insert_resource(euc_physics::SimJobs::new(workers));
+        }
+        PhysicsPlugin::new(PhysicsWorldDesc {
+            deterministic: true,
+            ..PhysicsWorldDesc::default()
+        })
+        .install(&mut w)
+        .unwrap();
+        if jobs.is_none() {
+            w.remove_resource::<euc_physics::SimJobs>();
+        }
+        BehaviorPlugin.install(&mut w);
+        let wall = w.spawn();
+        w.insert(wall, WorldTransform::at(wp(0.0, 2.0, 8.0)))
+            .unwrap();
+        w.insert(wall, RigidBody::fixed()).unwrap();
+        w.insert(
+            wall,
+            Collider::new(ShapeRef::cuboid(Vec3::new(0.25, 2.0, 8.0))),
+        )
+        .unwrap();
+        let mut observers = Vec::new();
+        for i in 0..24 {
+            let o = w.spawn();
+            w.insert(o, WorldTransform::at(wp(-30.0, 0.0, f64::from(i) - 12.0)))
+                .unwrap();
+            w.insert(
+                o,
+                Perception {
+                    look_dir: Vec3::new(1.0, 0.0, 0.0),
+                    sight_m: 80.0,
+                    ..Perception::default()
+                },
+            )
+            .unwrap();
+            observers.push(o);
+            target(
+                &mut w,
+                wp(20.0 + f64::from(i % 6), 0.0, f64::from(i / 6) * 3.0 - 6.0),
+            );
+        }
+        w.run_schedule();
+        let mut perceiver = euc_behavior::Perceiver::default();
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            perceiver.run(&mut w);
+            seen.push(*w.resource::<PerceptionStats>().unwrap());
+        }
+        let memories: Vec<_> = observers.iter().map(|&o| memory(&w, o)).collect();
+        (seen, memories)
+    };
+    let alone = run(None);
+    assert!(alone.0.iter().all(|s| s.rays > 0), "{:?}", alone.0);
+    assert!(
+        alone.1.iter().any(|m| !m.records.is_empty()),
+        "something was seen"
+    );
+    assert_eq!(run(Some(0)), alone, "a pool of no workers");
+    assert_eq!(run(Some(3)), alone, "three workers");
+}
+
 #[test]
 #[ignore = "bench: cargo test -p euc_behavior --release --test perception -- --ignored bench_perceive"]
 fn bench_perceive() {
@@ -296,3 +364,70 @@ fn bench_perceive() {
         w.resource::<PerceptionStats>().unwrap().rays
     });
 }
+
+/// The budget takes the same checks in the same order as the comparator sort it replaced
+/// (BEH-23): a digest of every observer's memory after each of 12 ticks, with 256 candidates,
+/// equal priorities among them (targets mirrored about each observer row) and a budget of 50
+/// checks, equals the digest recorded on main before the change (f244ce31).
+#[test]
+fn the_budget_picks_what_main_picked() {
+    let mut w = World::new(WorldDesc::default());
+    PhysicsPlugin::new(PhysicsWorldDesc {
+        deterministic: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .install(&mut w)
+    .unwrap();
+    BehaviorPlugin.install(&mut w);
+    w.resource_mut::<PerceptionConfig>().unwrap().rays_per_tick = 150;
+    let mut observers = Vec::new();
+    for i in 0..16 {
+        let o = w.spawn();
+        w.insert(
+            o,
+            WorldTransform::at(wp(-20.0, 0.0, f64::from(i % 4) * 2.0)),
+        )
+        .unwrap();
+        w.insert(
+            o,
+            Perception {
+                look_dir: Vec3::new(1.0, 0.0, 0.0),
+                sight_m: 80.0,
+                ..Perception::default()
+            },
+        )
+        .unwrap();
+        observers.push(o);
+    }
+    let mut targets = Vec::new();
+    for i in 0..16 {
+        let z = f64::from(i / 2) * if i % 2 == 0 { 1.0 } else { -1.0 };
+        targets.push(target(&mut w, wp(10.0, 0.0, z)));
+    }
+    let mut digest = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |v: u64| {
+        for b in v.to_le_bytes() {
+            digest = (digest ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for _ in 0..12 {
+        w.run_schedule();
+        let s = *w.resource::<PerceptionStats>().unwrap();
+        mix(u64::from(s.candidates) << 32 | u64::from(s.checked));
+        mix(u64::from(s.deferred));
+        for (oi, &o) in observers.iter().enumerate() {
+            for r in &memory(&w, o).records {
+                let ti = targets.iter().position(|&t| t == r.target).unwrap() as u64;
+                mix(oi as u64 * 64 + ti);
+                mix(r.last_checked_tick);
+                mix(r.last_seen_tick);
+                mix(u64::from(r.visible));
+            }
+        }
+    }
+    println!("budget digest {digest:#018x}");
+    assert_eq!(digest, GOLDEN);
+}
+
+/// Recorded on main at f244ce31 (`ci-logs/p4m/beh23-budget-golden-main-f244ce3.log`).
+const GOLDEN: u64 = 0xe1e8_92b4_f62f_5877;
