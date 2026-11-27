@@ -609,15 +609,30 @@ impl LightingHandle {
             let rendered = s.runtime.rendered(id, placed.generation);
             (placed, rendered, s.capture_pool.clone())
         };
-        if let Some(baked) = placed.baked {
-            return Ok((*baked).clone());
+        // A relightable capture (LGT-31) resident in a pool written on the GPU is read from
+        // its slot, as relit; any other baked capture as placed.
+        let relit_slot = placed.baked.as_ref().and_then(|b| {
+            let (array, residency) = pool.as_ref()?;
+            b.terms()?;
+            array
+                .storage
+                .then(|| residency.slot_of(id, placed.generation))
+                .flatten()
+        });
+        if let Some(baked) = &placed.baked
+            && relit_slot.is_none()
+        {
+            return Ok((**baked).clone());
         }
         let not_yet = || LightingError::Capture(format!("capture {} is not rendered yet", id.0));
         let (array, residency) = pool.ok_or_else(not_yet)?;
-        let slot = rendered
-            .map(|r| r.0)
-            .filter(|slot| residency.slot_of(id, placed.generation) == Some(*slot))
-            .ok_or_else(not_yet)?;
+        let slot = match relit_slot {
+            Some(slot) => slot,
+            None => rendered
+                .map(|r| r.0)
+                .filter(|slot| residency.slot_of(id, placed.generation) == Some(*slot))
+                .ok_or_else(not_yet)?,
+        };
         if array.face != placed.desc.face_size {
             return Err(not_yet());
         }
@@ -1460,6 +1475,16 @@ pub struct LightingFeature {
     capture_faces: Vec<(ViewId, ScheduledFace)>,
     /// Run-time captures' pipelines and staging cube, made when the first renders.
     capture_update: Option<CaptureUpdate>,
+    /// The light each relightable capture's slot holds (LGT-31): its generation, its slot and
+    /// the light.
+    relit: BTreeMap<CaptureId, (u64, u32, CaptureLight)>,
+    /// The last frame a capture was relit in: one a frame, as the terms texture holds one.
+    relit_frame: Option<u64>,
+}
+
+/// The generation of `id` among `placed`, if it is there.
+fn placed_generation(placed: &BTreeMap<CaptureId, PlacedCapture>, id: CaptureId) -> Option<u64> {
+    placed.get(&id).map(|c| c.generation)
 }
 
 /// The resident reflection captures: a cube array of `slots` cubes, `face` texels across with
@@ -1534,6 +1559,8 @@ impl LightingFeature {
             pool_views: Vec::new(),
             capture_faces: Vec::new(),
             capture_update: None,
+            relit: BTreeMap::new(),
+            relit_frame: None,
         }
     }
 
@@ -1555,7 +1582,14 @@ impl LightingFeature {
             return Ok(None);
         };
         let (face, mips) = (first.desc.face_size, first.desc.mips());
-        let storage = settings.runtime_captures && placed.values().any(|c| c.baked.is_none());
+        // Written on the GPU: run-time captures render into it (LGT-24), relightable baked
+        // captures are relit into it (LGT-31).
+        let relit = settings.relit_captures
+            && placed
+                .values()
+                .any(|c| c.baked.as_ref().is_some_and(|b| b.terms().is_some()));
+        let storage =
+            relit || (settings.runtime_captures && placed.values().any(|c| c.baked.is_none()));
         let baked = placed.values().find_map(|c| c.baked.as_ref());
         // BC6H blocks go up as they are where the GPU samples BC; elsewhere, decoded (LGT-25).
         // Run-time captures are encoded into a BC6H pool on the GPU (LGT-32).
@@ -1612,6 +1646,85 @@ impl LightingFeature {
         self.capture_array = Some(array);
         self.residency = CaptureResidency::new(slots);
         Ok(Some(array))
+    }
+
+    /// Relights at most one capture this frame (LGT-31): the first of `view`'s captures, in its
+    /// blend order, that has light terms and whose slot holds a light the frame's light has
+    /// moved from by `r.gi.capture_relight_deg` or 1/32 of a colour ([`CaptureLight::moved_from`]).
+    fn relight_captures(
+        &mut self,
+        device: &Device,
+        shaders: &ShaderLibrary,
+        graph: &mut RenderGraph,
+        view: ViewId,
+        settings: &LightingSettings,
+        frame: u64,
+    ) -> Result<(), RenderError> {
+        if !settings.relit_captures || self.relit_frame == Some(frame) {
+            return Ok(());
+        }
+        let Some(array) = self.capture_array.filter(|a| a.storage) else {
+            return Ok(());
+        };
+        let (light, candidates) = {
+            let s = self.shared.lock();
+            let ids = s.view_captures.get(&view).cloned().unwrap_or_default();
+            let candidates: Vec<(CaptureId, u64, Arc<ReflectionCapture>)> = ids
+                .into_iter()
+                .filter_map(|id| {
+                    let c = s.reflection_captures.get(&id)?;
+                    let baked = c.baked.clone().filter(|b| b.terms().is_some())?;
+                    Some((id, c.generation, baked))
+                })
+                .collect();
+            (self.capture_light(&s), candidates)
+        };
+        for (id, generation, baked) in candidates {
+            let Some(slot) = self.residency.slot_of(id, generation) else {
+                continue;
+            };
+            let Some(&(g, s, held)) = self.relit.get(&id) else {
+                continue;
+            };
+            if g != generation
+                || s != slot
+                || !light.moved_from(&held, settings.capture_relight_deg)
+            {
+                continue;
+            }
+            let Some(terms) = baked.terms() else {
+                continue;
+            };
+            let write = if array.format == Format::Bc6hRgbUfloat {
+                SlotWrite::Bc6h
+            } else {
+                SlotWrite::Halves(self.pool_views.clone())
+            };
+            let blocks =
+                device.caps().texture_compression_bc && baked.encoding() == CaptureEncoding::Bc6h;
+            if self.capture_update.is_none() {
+                self.capture_update =
+                    Some(CaptureUpdate::new(device, shaders, self.timer.clone())?);
+            }
+            let update = self.capture_update.as_mut().expect("made above");
+            update.add_relight_pass(
+                device,
+                shaders,
+                graph,
+                &baked,
+                &terms.weights(&light),
+                SlotTarget {
+                    texture: array.texture,
+                    write,
+                    slot,
+                },
+                blocks,
+            )?;
+            self.relit.insert(id, (generation, slot, light));
+            self.relit_frame = Some(frame);
+            break;
+        }
+        Ok(())
     }
 
     /// Shares the pool and its slots with the handle.
@@ -1687,6 +1800,8 @@ impl LightingFeature {
         }
         let (face, mips) = (array.face, array.mips);
         let blocks = array.format == Format::Bc6hRgbUfloat;
+        self.relit
+            .retain(|id, r| placed_generation(&readable, *id) == Some(r.0));
         let mut block = CaptureBlock {
             roughness_correction: settings.capture_roughness_correction,
             ..CaptureBlock::default()
@@ -1700,11 +1815,24 @@ impl LightingFeature {
             let Some((slot, upload)) = self.residency.request(id, c.generation, frame) else {
                 continue;
             };
-            if upload {
+            // A relightable capture's slot holds a relit capture while relighting was on; off,
+            // it goes back to the bake's own mips (LGT-31).
+            let terms = c.baked.as_ref().and_then(|b| b.terms());
+            let unrelit = terms.is_some_and(|t| {
+                !settings.relit_captures
+                    && self
+                        .relit
+                        .get(&id)
+                        .is_some_and(|r| r.1 == slot && r.2 != t.bake_light)
+            });
+            if upload || unrelit {
                 // A run-time capture is only readable while it holds its slot.
                 let Some(baked) = &c.baked else {
                     continue;
                 };
+                if let Some(t) = terms {
+                    self.relit.insert(id, (c.generation, slot, t.bake_light));
+                }
                 for mip in 0..mips {
                     let size = (face >> mip).max(1);
                     let region = TextureRegion {
@@ -1732,14 +1860,16 @@ impl LightingFeature {
         Ok(Some((block, array.texture)))
     }
 
-    /// The light run-time captures are rendered under: the first directional light (as of
-    /// the last prepare) and the sky.
+    /// The light run-time captures are rendered under and relit captures are relit to: the
+    /// first directional light (as of the last prepare) and the sky's two hemispheres.
     fn capture_light(&self, s: &Shared) -> CaptureLight {
         let sun = self.directional.first();
+        let sky = s.ecs_sky.or(s.sky);
         CaptureLight {
             sun_direction: sun.map(|d| d.direction),
             sun: sun.map_or([0.0; 3], |d| d.color.map(|c| c * d.intensity)),
-            sky: s.ecs_sky.or(s.sky).map_or([0.0; 3], |k| k.0),
+            sky: sky.map_or([0.0; 3], |k| k.0),
+            sky_lower: sky.map_or([0.0; 3], |k| k.1),
         }
     }
 
@@ -1755,7 +1885,7 @@ impl LightingFeature {
         frame: u64,
     ) -> Result<(), RenderError> {
         if self.capture_update.is_none() {
-            self.capture_update = Some(CaptureUpdate::new(device, shaders)?);
+            self.capture_update = Some(CaptureUpdate::new(device, shaders, self.timer.clone())?);
         }
         let mut target = None;
         if f.last {
@@ -2688,6 +2818,9 @@ impl LightingFeature {
         let sky_cube = sky_cubemap.map_or(gpu.cube_fallback, |c| c.texture);
         // Reflection captures (LGT-17).
         let view_captures = self.view_captures(device, view, origin, &settings, ctx.frame)?;
+        if view_captures.is_some() {
+            self.relight_captures(device, ctx.shaders, graph, view.id, &settings, ctx.frame)?;
+        }
         let gi_screen = settings.gi_method == GiMethod::Screen;
         let ao_on = settings.ao == AoMethod::Gtao;
         let ssr_on = settings.reflections == ReflectionMethod::Ssr;

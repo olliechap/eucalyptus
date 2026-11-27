@@ -3,7 +3,7 @@
 //! in `verify/baselines/`. On a software rasteriser or an adapter without timestamps they record
 //! nothing, so a CPU's timings never pass or fail a GPU budget.
 
-use euc_lighting::bench::{bench_device, measurable, LightingBench, Unmeasurable};
+use euc_lighting::bench::{bench_device, measurable, CaptureTimes, LightingBench, Unmeasurable};
 use euc_lighting::settings::{CONTACT_SHADOWS, REFLECTION_METHOD};
 use euc_lighting::LightingSettings;
 use euc_reflect::settings::SettingValue;
@@ -178,16 +178,139 @@ fn bench_city_night_signs() {
     }
 }
 
+/// LGT-31's capture rows: the city day at High (1080p main view) with a 128² run-time capture
+/// rendered every frame, all six faces, encoded to BC6H, and a baked capture with seven light
+/// terms relit every frame; each frame's [`CaptureTimes`] on `device`.
+fn capture_frames(device: &Device, samples: usize) -> Vec<CaptureTimes> {
+    let settings = LightingSettings::for_tier(QualityTier::High);
+    let mut bench = LightingBench::city(device, settings, 1920, 1080, DAY_LUX, 0)
+        .expect("the benchmark scene builds");
+    bench.add_runtime_capture().expect("the run-time capture");
+    bench.add_relit_capture().expect("the relit capture");
+    bench
+        .measure_captures(device, samples)
+        .expect("the benchmark renders")
+}
+
+/// One field of every frame's capture times.
+fn column(frames: &[CaptureTimes], field: Field) -> Vec<f64> {
+    frames.iter().filter_map(field).collect()
+}
+
+/// One field of a frame's capture times.
+type Field = fn(&CaptureTimes) -> Option<f64>;
+
+/// The capture rows' bench names and the field each records.
+const CAPTURE_ROWS: [(&str, Field); 4] = [
+    ("euc_lighting::bench_capture_face", |t| t.face),
+    ("euc_lighting::bench_capture_prefilter", |t| t.prefilter),
+    ("euc_lighting::bench_capture_encode", |t| t.encode),
+    ("euc_lighting::bench_capture_relight", |t| t.relight),
+];
+
+/// The capture row `row` of [`CAPTURE_ROWS`], measured on a real GPU and recorded.
+fn capture_row(row: usize) -> Result<Vec<f64>, Unmeasurable> {
+    let device = bench_device()?;
+    let frames = capture_frames(&device, euc_verify_harness::bench::sample_count());
+    let (name, field) = CAPTURE_ROWS[row];
+    let samples = column(&frames, field);
+    euc_verify_harness::bench::record(name, "ms", &samples);
+    Ok(samples)
+}
+
+fn capture_face() -> Result<Vec<f64>, Unmeasurable> {
+    capture_row(0)
+}
+
+fn capture_prefilter() -> Result<Vec<f64>, Unmeasurable> {
+    capture_row(1)
+}
+
+fn capture_encode() -> Result<Vec<f64>, Unmeasurable> {
+    capture_row(2)
+}
+
+fn capture_relight() -> Result<Vec<f64>, Unmeasurable> {
+    capture_row(3)
+}
+
+/// "Run-time capture face render (128², High)": one capture view's every pass.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_capture_face() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    if let Err(why) = capture_face() {
+        println!("euc_lighting::bench_capture_face: not measured: {why}");
+    }
+}
+
+/// "Capture prefilter (128², 256 samples)": the box pyramid and the GGX prefilter.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_capture_prefilter() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    if let Err(why) = capture_prefilter() {
+        println!("euc_lighting::bench_capture_prefilter: not measured: {why}");
+    }
+}
+
+/// "Capture BC6H encode (128², 8,190 blocks)": every mip of one capture.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_capture_encode() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    if let Err(why) = capture_encode() {
+        println!("euc_lighting::bench_capture_encode: not measured: {why}");
+    }
+}
+
+/// "Capture relight (128², 7 terms)": the sum of one capture's terms into its slot.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_capture_relight() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    if let Err(why) = capture_relight() {
+        println!("euc_lighting::bench_capture_relight: not measured: {why}");
+    }
+}
+
+/// The capture rows' medians on any adapter with timestamps, software ones included, printed
+/// and never recorded: how LGT-31's lavapipe samples in the build spec were taken, for a person
+/// to replace with the `bench_capture_*` rows on the reference GPU.
+#[test]
+#[ignore = "prints capture timings on any adapter; records nothing"]
+fn measure_capture_costs_on_any_adapter() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let Some(device) = Device::headless_for_test() else {
+        println!("no adapter");
+        return;
+    };
+    let frames = capture_frames(&device, euc_verify_harness::bench::sample_count());
+    println!("adapter: {}", device.info().name);
+    for (name, field) in CAPTURE_ROWS {
+        let samples = column(&frames, field);
+        println!(
+            "{name}: median {:.4} ms over {} frames",
+            median(samples.clone()),
+            samples.len()
+        );
+    }
+}
+
 /// A benchmark body: its samples, or why this machine records none.
 type Bench = fn() -> Result<Vec<f64>, Unmeasurable>;
 
 #[test]
 fn benchmarks_skip_cleanly_without_hardware() {
-    let benches: [Bench; 4] = [
+    let benches: [Bench; 8] = [
         city_day,
         city_night_rain,
         city_night_rain_competitive,
         city_night_signs,
+        capture_face,
+        capture_prefilter,
+        capture_encode,
+        capture_relight,
     ];
     for bench in benches {
         match Device::headless() {
@@ -260,5 +383,23 @@ fn the_signs_bench_scene_runs_headless() {
         assert!(!frames.is_empty());
     } else {
         assert!(frames.is_empty());
+    }
+}
+
+#[test]
+fn the_capture_bench_scene_runs_headless() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let settings = LightingSettings::for_tier(QualityTier::Medium);
+    let mut bench = LightingBench::city(&device, settings, 64, 64, DAY_LUX, 0).unwrap();
+    bench.add_runtime_capture().unwrap();
+    bench.add_relit_capture().unwrap();
+    let frames = bench.measure_captures(&device, 2).unwrap();
+    if device.caps().timestamps && device.caps().timestamps_in_encoders {
+        assert!(!frames.is_empty());
+        let f = frames[0];
+        assert!(f.prefilter.is_some() && f.relight.is_some(), "{f:?}");
+        assert!(f.face.is_some_and(|ms| ms > 0.0), "{f:?}");
     }
 }

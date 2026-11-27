@@ -30,6 +30,8 @@ euc_reflect = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# LGT-31's golden compares rendered images by FLIP.
+euc_verify = { workspace = true }
 # LGT-30's size budget row records its sample through the perf gate's bench log.
 euc_verify_harness = { workspace = true }
 # The goldens compare bakes with the path-traced reference (LGT-03), which only tests turn on.

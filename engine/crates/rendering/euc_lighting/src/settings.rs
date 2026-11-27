@@ -38,6 +38,7 @@ pub const RUNTIME_CAPTURES: &str = "r.gi.runtime_captures";
 pub const CAPTURE_FACES_PER_FRAME: &str = "r.gi.capture_faces_per_frame";
 pub const CAPTURE_RELIGHT_DEG: &str = "r.gi.capture_relight_deg";
 pub const CAPTURE_BC6H: &str = "r.gi.capture_bc6h";
+pub const RELIT_CAPTURES: &str = "r.gi.relit_captures";
 
 /// Every key [`LightingSettings::apply`] understands.
 pub const KEYS: &[&str] = &[
@@ -76,6 +77,7 @@ pub const KEYS: &[&str] = &[
     CAPTURE_FACES_PER_FRAME,
     CAPTURE_RELIGHT_DEG,
     CAPTURE_BC6H,
+    RELIT_CAPTURES,
 ];
 
 /// How diffuse indirect light is found (`r.gi.method`).
@@ -241,6 +243,9 @@ pub struct LightingSettings {
     /// Run-time captures are encoded to BC6H on the GPU, so the capture pool stays BC6H on a
     /// GPU with BC (LGT-32); off, the pool is halves while run-time captures are placed.
     pub capture_bc6h: bool,
+    /// Baked captures with light terms are relit to the sun and the sky on the GPU when they
+    /// change (LGT-31); off, they keep the light of their bake.
+    pub relit_captures: bool,
 }
 
 impl Default for LightingSettings {
@@ -304,6 +309,7 @@ impl LightingSettings {
             capture_faces_per_frame: pick([1, 1, 2, 3]),
             capture_relight_deg: 2.0,
             capture_bc6h: true,
+            relit_captures: true,
         }
     }
 
@@ -400,6 +406,7 @@ impl LightingSettings {
                 .is_some(),
             CAPTURE_FACES_PER_FRAME => set(&mut self.capture_faces_per_frame, int(0, 6)),
             CAPTURE_BC6H => value.as_bool().map(|on| self.capture_bc6h = on).is_some(),
+            RELIT_CAPTURES => value.as_bool().map(|on| self.relit_captures = on).is_some(),
             CAPTURE_RELIGHT_DEG => value
                 .as_f64()
                 .filter(|v| v.is_finite())
@@ -612,5 +619,9 @@ mod tests {
         assert!(s.apply(CAPTURE_BC6H, &SettingValue::Bool(false)));
         assert!(!s.capture_bc6h);
         assert!(!s.apply(CAPTURE_BC6H, &SettingValue::Int(1)));
+        assert!(s.relit_captures);
+        assert!(s.apply(RELIT_CAPTURES, &SettingValue::Bool(false)));
+        assert!(!s.relit_captures);
+        assert!(!s.apply(RELIT_CAPTURES, &SettingValue::Int(1)));
     }
 }

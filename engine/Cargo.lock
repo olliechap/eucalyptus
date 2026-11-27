@@ -1607,6 +1607,7 @@ dependencies = [
  "euc_reflect",
  "euc_renderer",
  "euc_rhi",
+ "euc_verify",
  "euc_verify_harness",
  "thiserror 2.0.21",
 ]
