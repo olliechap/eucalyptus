@@ -1080,10 +1080,11 @@ mod tests {
         assert!(db > 42.0, "BC7 PSNR {db:.1} dB on smooth content");
         assert!(max <= 8, "max error {max}");
         // Four channels varying independently in two directions is the worst case for
-        // mode 6 alone; partitioned modes are still to do.
+        // mode 6 alone (about 34 dB, worst 32); the other modes hold it better: 41.6 dB,
+        // worst 7, measured for APIPE-14.
         let (_, _, db, max) = bc7_round_trip(&test_image(w, h), w, h);
-        assert!(db > 30.0, "BC7 PSNR {db:.1} dB on independent channels");
-        assert!(max <= 32, "max error {max} on independent channels");
+        assert!(db > 41.0, "BC7 PSNR {db:.1} dB on independent channels");
+        assert!(max <= 8, "max error {max} on independent channels");
         let texture = TextureIr {
             name: "t".into(),
             width: w,
@@ -1110,9 +1111,11 @@ mod tests {
             cook_texture(&texture, TextureUsage::Linear, Compression::Block, true).unwrap(),
             cooked
         );
+        // Every mode decodes (APIPE-14); the reserved mode 8 decodes to zeros.
         let mut other_mode = [0u8; 16];
         other_mode[0] = 1;
-        assert!(bc7_decode_block(&other_mode).is_err());
+        assert!(bc7_decode_block(&other_mode).is_ok());
+        assert_eq!(bc7_decode_block(&[0; 16]).unwrap(), [[0; 4]; 16]);
     }
 
     #[test]
