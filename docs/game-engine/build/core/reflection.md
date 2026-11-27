@@ -563,7 +563,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REFL-02 | doing |
+| P4 | L | REFL-02 | review |
 
 **Goal.** Any crate can mark a free function, or the public methods of an inherent `impl` block,
 as part of the script API without depending on `euc_script`, and a tool reads what was marked
@@ -706,6 +706,73 @@ the name, a trait impl, `#[script_api]` on a private method of an annotated bloc
 `main` and nothing is registered unless asked (no inventory, no global constructor). Every
 refusal names the function and the parameter. The registry's existing type behaviour and every
 existing test are unchanged. No serde type in a public signature (Module rule 4).
+
+**Built (review).** As above: `#[script_api]` and `fn_info!` in `euc_reflect_macros`
+(`src/script_api.rs`), re-exported by `euc_reflect`; `FnInfo`, `ParamInfo`, `Pass`, `Receiver`,
+`Stability`, `Deprecation`, `FnId`, `ScriptMethods`, `FnRegisterError` and `signature_type` in
+`euc_reflect/src/function.rs`; the function half of `TypeRegistry`. Tests: the seventeen in
+`tests/script_api.rs` named under Tests, `two_paths_with_one_id_are_refused_naming_both` and the
+`function.rs` unit tests, the parser's unit tests (every refusal's message names the function and
+the parameter), and ten doctests on `script_api` (one example, nine `compile_fail`: generic,
+`async`, unreflected parameter, unknown stability, `stable` without `since`, a pin that does not
+end in the name, a trait impl, a private marked method, two annotated blocks for one type), each
+checked by hand to fail for its own reason. Provisional on: nothing; REFL-02 is `done`.
+
+Choices and why:
+- **Explicit registration, no global collection.** Types are registered by hand
+  (`register::<T>()`), so functions are too (`register_fn(fn_info!(f))`,
+  `register_methods::<T>()`). No `inventory` or `linkme` (a new crate, and code run before
+  `main`), nothing listed that a build does not ask for, and a function never registered costs
+  one `static`. A per-crate list of everything marked, if a game wants one, can be added later
+  without changing `FnInfo`.
+- **A hidden `static` and `fn_info!` for free functions; a trait for blocks.** A function's name
+  is in the value namespace, so the `FnInfo` cannot share it; `fn_info!` hides the generated
+  name. A block gets `impl ScriptMethods`, so `Self` resolves in the constant and one type has
+  one annotated block (a second is the compiler's conflicting-impl error, not a silent merge).
+- **`pub` only, and every `pub fn` in a marked block.** The script API is public and stable;
+  a block that is marked exposes what it makes public, and `skip` is the explicit way out.
+  A private method marked by itself is an error rather than silently left out.
+- **Paths, not compile order, make ids.** `FnId` is FNV-1a 64 of the path with `LocKey`'s
+  constants (one hash contract in the crate). A method's path follows its owner type's
+  reflected path, so pinning a type pins its methods; `path = "..."` pins one function.
+  The path of a method is built at run time from the owner's `TypeInfo`, so `FnInfo::path`
+  returns a `String`, and the registry keys by it.
+- **Types as functions, as `FieldInfo::type_info`.** `ParamInfo::type_info` is
+  `<T as Reflect>::type_info`, so a constant can hold it and a type that is not reflected is
+  `Reflect`'s own "is not a reflected type" error at the parameter. The module spec's sketch
+  (`&'static TypeInfo` pairs) is the same information.
+- **`stability` and `since` as `Attr`s**, as item 18 says, with typed readers
+  (`FnInfo::stability`, `since`). Reflection checks their spelling because it owns the
+  attribute's grammar; `experimental` is the default so nothing is stable by accident, and
+  `stable` needs `since` (scripting invariant 7 compares stable items by version).
+- **Strict signatures for now.** By value, `&T` or `&mut T` of a reflected `T`; `&str` as
+  `String`. Generic, `async`, `unsafe`, `extern`, `impl Trait`, slice, reference and `Result`
+  returns are refused with the WP that would lift each, so the first bindings are ones every
+  back end (WIT, graph nodes, host shims) can express. Widening later breaks nothing.
+- **Registering a function registers its types**, structs and enums only (as
+  `register_nested`), so bindgen finds every type a signature names in one registry.
+- **`signature()` from type paths**, containers as `Vec<T>` / `Option<T>`, a fixed array as
+  `array<T>` (its length is not in its `TypeInfo`): canonical text for goldens and SCRIPT-05's
+  compat check.
+- **No call thunk.** The scripting spec has bindgen generate the host shims (item 2, (c)), so
+  this crate records and does not call. A type-erased call through `Value`, which the graph
+  interpreter and agent tools would use, is REFL-17.
+
+Still open:
+- No engine crate marks a function yet; the first adopters come with SCRIPT-05's bindgen.
+- Calls through `Value`, fallible (`Result`) returns and host context parameters such as a
+  `&mut World` the host supplies: REFL-17. Async functions and callbacks wait for the WASM
+  sandbox (SCRIPT-07) to say how a script awaits or is called back; overloading needs nothing,
+  since Rust has none and paths differ.
+- `#[script_api]` on types, resources and events: REFL-16. Functions in the schema export and
+  the agent catalogue: REFL-18.
+- Person check: the public API this adds to `euc_reflect` (`FnInfo` and its builders,
+  `TypeRegistry::register_fn`, `register_methods`, `functions`, `function`, `function_by_id`,
+  `resolve_function`, `function_count`), and the id contract: `FnId` is FNV-1a 64 of
+  `FnInfo::path` with `LocKey`'s constants, pinned by a golden in `tests/script_api.rs`.
+- Person check: `euc_reflect_macros` turns on syn's `full` feature (syn is already in the lock
+  with it through other crates; `Cargo.lock` did not change).
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### REFL-08 Schema packages for mods
 
@@ -1306,6 +1373,55 @@ Still open:
   `Reflect` impls of `Vec<T>`, `[T; N]`, `Option<T>` and derived generic types bound
   `T: FromReflect` (module spec, Human review required).
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+### REFL-16 `#[script_api]` on types, resources and events
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REFL-07 | todo |
+
+**Scope.** The module spec's item 18 also marks types, resources and events. `#[script_api]` on
+a struct or enum that derives `Reflect` stores `stability` and `since` (and its `attr`s) where
+the registry can list them (`TypeRegistry::script_types`, in path order), without depending on
+attribute order against `#[derive(Reflect)]` and without a derive helper that clashes with the
+attribute's name; resources and events say which they are. Today the attribute refuses a type.
+Filed by REFL-07.
+
+**Spec.** What to build item 18; scripting spec What to build item 2 and the `ScriptApi`
+sketch. REFL-07's Built paragraph.
+
+### REFL-17 Calling a reflected function through `Value`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REFL-07 | todo |
+
+**Scope.** An optional type-erased call on `FnInfo` (`call(&mut CallFrame) -> Result<Value,
+ReflectError>` or similar) that builds each parameter with `FromReflect`, calls the function and
+returns its `Value`, for the graph interpreter (`script.graph.interpret_in_pie`), the console
+and agent tools, which cannot use generated host shims. With it: `Result` returns (an `Err` is a
+`ReflectError`, the `Ok` type reflected), and host context parameters (a `&mut World` or
+resource the host supplies, marked on the parameter and left out of what a script passes).
+Receivers through `&mut dyn Reflect` and a downcast. Nothing is generated for a function that
+does not ask for it. Filed by REFL-07.
+
+**Spec.** Scripting spec "Visual scripting" and What to build item 2 (host shims); REFL-07's
+Built paragraph (strict signatures).
+
+### REFL-18 Functions in the schema export and the agent catalogue
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REFL-07 | todo |
+
+**Scope.** The registry's functions in the schema export (`FnInfo` as JSON: path, id,
+signature, parameters with their types' schemas, stability, since, docs, deprecation, in path
+order) and the engine-mcp catalogue (a read-only tool or resource listing them), so agents see
+the script API before SCRIPT-05's `script.api` exists. The tool lives in the agent-surface
+crates, not here. Filed by REFL-07.
+
+**Spec.** Module spec item 13 and `SchemaExport`; engine-mcp spec; scripting spec's agent
+surface row `script.api`.
 
 ## Module rules for implementers
 
