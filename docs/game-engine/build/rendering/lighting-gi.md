@@ -57,7 +57,10 @@
   (LGT-24, review).
 - Mesh distance fields (`MSDF`, `euc.lighting.mesh_sdf`; LGT-08, review) and surface cards
   (`MCRD`, `euc.lighting.surface_cards`, with a coverage validator; LGT-29, review) as cook steps.
-- **Missing:** VSM and RT shadows, SDF and HWRT GI, cards and fields for every cooked mesh (LGT-30), the card atlas, ReSTIR,
+- Both cooked beside every static mesh of a cook through the asset pipeline's new
+  `MeshProcessor` hook (`MeshGiProcessor`, `r.gi.mesh_*`, importer setting `gi_mesh`), with a
+  size budget row over an engine-made corpus (4.9% against the 2% target; LGT-30, review).
+- **Missing:** VSM and RT shadows, SDF and HWRT GI, the card atlas, ReSTIR,
   the path-traced reference, run-time captures kept as BC6H and relit baked captures (LGT-32, LGT-31), captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
@@ -3193,18 +3196,284 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-08, LGT-29 | todo |
+| P4 | M | LGT-08, LGT-29 | review |
 
-**Scope.** Split from LGT-08. Every static mesh the asset cook makes gets its distance field and
-cards through the derived-data cache, with the importer's per-asset settings (two-sided meshes,
-voxel density, opt-out) and per-project defaults in the lighting settings; skinned meshes get
-none. A budget row for field and card size against cooked mesh size over a real corpus (the
-spec's "≤ 2% of mesh cooked size on average"), and far-field mips of the distance field if
-LGT-09's tracer needs them. Gate: a cooked cell's meshes all carry fields, the budget row, cook
-determinism.
+**Goal.** Every static mesh the asset cook makes carries its distance field (LGT-08) and its
+surface cards (LGT-29), as sub-assets beside it in the same package, so LGT-09's tracer finds a
+field and cards for any mesh a cell places without a separate bake. The cook stays
+deterministic and cached: the field and cards of a mesh are cook steps on the cook's step
+runner, so a mesh whose bytes and settings are unchanged is a cache hit even when its scene
+recooks for another reason. A project turns the whole thing off or sets its density in the
+lighting settings; an asset opts out, asks for two-sided fields or sets its own density in its
+importer settings; skinned and morphing meshes get none. A budget row records the size of fields
+and cards against their cooked meshes over a corpus of representative engine-made meshes, so the
+spec's "≤ 2% of mesh cooked size on average" is measured, not assumed.
 
-**Spec.** Task slicing step 8; "Data formats and schemas"; asset-pipeline spec, "Cook graph and
-cache keys". LGT-08's Built paragraph.
+**Read first.** Module spec: "Global illumination" items 2 and 3, "Data formats and schemas"
+(surface cards, mesh distance fields), "Performance budgets", Task slicing step 8, Risks (card
+coverage on odd topology). LGT-08's and LGT-29's Built paragraphs (the steps this one runs,
+their size findings). Asset-pipeline spec: "Cook graph and cache keys", "Determinism rules",
+"Processor plugins", and the Done paragraphs of APIPE-09 (`StepRunner`), APIPE-15 (the collider
+step, the built-in per-mesh sub-asset this mirrors) and PROC-22 (`SourceGenerator`, the one
+hook a higher layer has into the cook today). `euc_asset_pipeline/src/cook.rs` (`Ctx`,
+`source_key`, `cook_job`, `process_scene`, `sub_paths`), `src/collider_cook.rs`,
+`src/generate.rs`; `euc_lighting_bake/src/sdf.rs` and `src/cards.rs` (the bakers);
+`euc_verify::budgets` (how a budget row becomes a baseline) and
+`euc_verify_harness::bench::record`.
+
+**Why a new hook, not `SourceGenerator`.** `euc_asset_pipeline` is L1 and `euc_lighting_bake`
+L3, so the pipeline cannot call the bakers; a higher layer has to plug into the cook. PROC-22's
+`SourceGenerator` is the one hook today, but it runs before import and writes *source* files
+into the content folder, recorded in the asset database: a field and cards are derived data of a
+cooked mesh, and writing them as sources would put cook output in the content folder, version it
+as an authored file and run the bake before the mesh is even imported. So this WP adds the
+narrowest form of the spec's processor registry ("Processor plugins": a higher-layer module
+registers a processor over `MeshIr`): a `MeshProcessor`, run by the scene cook after each mesh
+is cooked, whose outputs are sub-assets beside the mesh. It is not the reflected `Processor`
+registry; that stays the spec's design for later.
+
+**Change.** `euc_asset_pipeline`: new `src/mesh_processor.rs` (the trait, its input and output,
+the checks), exported from `lib.rs`; `src/cook.rs` (`Cooker::add_mesh_processor`, the
+processors in `Ctx`, their keys in `source_key` for scenes only and only when one is registered,
+their outputs in `process_scene`); hook tests in `src/cook_tests.rs`. `euc_lighting`: the asset
+type ids of the two outputs (`MESH_SDF_TYPE`, `MESH_CARDS_TYPE`) beside their formats.
+`euc_lighting_bake`: new `src/mesh_cook.rs` (`MeshGiSettings`, `MeshGiAssetSettings`,
+`MeshGiProcessor`), exported from `lib.rs`; `tests/mesh_gi_cook.rs` (the cook, the corpus and
+its `bench_mesh_gi_size`). The bakers' steps, settings encodings and bytes are unchanged, so
+LGT-08's and LGT-29's pins hold. Settings: four `r.gi.mesh_*` keys in
+`lighting-gi.settings.ron`. Budgets: one row in the module spec's "Performance budgets" and its
+baseline in `verify/baselines/reference/euc_lighting.json`. No new crate, dependency or layer
+edge (`euc_lighting_bake` already depends on `euc_asset_pipeline`); no shader, PSO, material
+hash, binding or storage buffer change. Docs: the module spec's Implementation status, the
+asset-pipeline spec's Implementation status and "Processor plugins" table, this build spec,
+`progress.md`.
+
+**API.**
+
+```rust
+// euc_asset_pipeline::mesh_processor
+pub trait MeshProcessor: Send + Sync {
+    /// A short name for reports and errors: `lighting.mesh_gi`.
+    fn name(&self) -> &str;
+    /// What its outputs depend on beyond the mesh and the scene's importer settings: its
+    /// version, its steps' versions, the project settings it reads. Joins every scene's key.
+    fn key(&self) -> Vec<u8>;
+    /// The sub-assets made from one cooked mesh; none for a mesh it skips.
+    fn process(&self, ctx: &MeshProcessorCtx<'_>, mesh: &MeshProcessorInput<'_>)
+        -> Result<Vec<MeshProcessorOutput>, String>;
+}
+pub struct MeshProcessorCtx<'a> { /* the cook's runner */ }
+impl MeshProcessorCtx<'_> { pub fn runner(&self) -> &StepRunner; }
+pub struct MeshProcessorInput<'a> {
+    pub mesh: &'a MeshIr,           // as imported: joints, weights and morph targets intact
+    pub cooked: &'a [u8],           // the mesh's cooked `MSH2` bytes, as its artifact holds them
+    pub importer: &'a ImporterMeta, // the scene's importer and its settings
+}
+pub struct MeshProcessorOutput {
+    pub kind: &'static str,         // the output is the sub-asset `<kind>/<mesh name>`
+    pub type_id: &'static str,
+    pub bytes: Vec<u8>,
+    pub warnings: Vec<String>,
+}
+impl Cooker { pub fn add_mesh_processor(&mut self, processor: Box<dyn MeshProcessor>); }
+
+// euc_lighting
+pub const MESH_SDF_TYPE: &str = "euc.mesh_sdf";      // euc_lighting::mesh_sdf
+pub const MESH_CARDS_TYPE: &str = "euc.mesh_cards";  // euc_lighting::mesh_cards
+
+// euc_lighting_bake::mesh_cook
+pub const MESH_GI_PROCESSOR: &str = "lighting.mesh_gi";
+pub const MESH_GI_PROCESSOR_VERSION: u32 = 1;
+pub const SDF_KIND: &str = "sdf";  pub const CARDS_KIND: &str = "cards";
+pub struct MeshGiSettings {               // the project's r.gi.mesh_* values
+    pub enabled: bool, pub sdf_voxels_per_m: f32, pub sdf_max_resolution: u32,
+    pub card_texels_per_m: f32 }
+impl MeshGiSettings {
+    pub const CONFIG_PATH: &'static str = "config/lighting-gi.ron";
+    pub fn from_values(values: &Values) -> Self;   // clamped to the declared ranges
+    pub fn load(project_root: &Path) -> Result<Self, BakeError>;
+}
+pub enum MeshGiMode { Auto, Off, TwoSided }       // importer setting `gi_mesh`
+pub struct MeshGiAssetSettings { pub mode: MeshGiMode, pub voxels_per_m: Option<f32> }
+impl MeshGiAssetSettings { pub fn from_importer(importer: &ImporterMeta) -> Result<Self, BakeError>; }
+pub struct MeshGiProcessor { /* MeshGiSettings */ }
+impl MeshGiProcessor {
+    pub fn new(settings: MeshGiSettings) -> Self;
+    pub fn load(project_root: &Path) -> Result<Self, BakeError>;
+    pub fn sdf_settings(&self, asset: &MeshGiAssetSettings) -> MeshSdfSettings;
+    pub fn card_settings(&self, asset: &MeshGiAssetSettings) -> SurfaceCardSettings;
+}
+impl MeshProcessor for MeshGiProcessor { .. }
+```
+
+**Steps.**
+1. The hook. `Cooker::add_mesh_processor` keeps processors in the order added. The scene cook
+   runs each over each mesh, after the mesh's own cook and its collider, with the mesh as
+   imported (so a processor sees joints and morph targets) and its cooked bytes. An output is
+   the sub-asset `<kind>/<mesh name>`, its id derived from the scene's as every sub-asset's is
+   (`sub_paths` over every mesh's name, so a mesh's id does not depend on which others a
+   processor skipped). A kind that is not a lowercase word, one of the built-in kinds (`mesh`,
+   `texture`, `material`, `skeleton`, `animation`, `collider`), or one two processors (or one
+   processor twice for a mesh) write fails the source with a reason; so does a processor's
+   error, naming the processor and the mesh. Warnings join the source's.
+2. Keys. A scene's source key gains a `mesh-processors` input, each processor's name and
+   `key()`, only when a processor is registered, so every key of a cooker without one stays as
+   it was. The whole scene record caches the outputs as it caches colliders; the processors'
+   own steps go through the cook's `StepRunner`, so a scene that recooks (a material changed)
+   finds its unchanged meshes' fields and cards in the cache, and the double-cook sample and
+   the shared cache cover them as any step.
+3. Which meshes. A mesh is static unless it has joints or morph targets: skinned and morphing
+   meshes get no field or cards (a rigid field of a moving surface is wrong; LGT-09 lights them
+   from the screen and the probes). The scene's importer setting `gi_mesh` is `auto` (the
+   default), `off` (no field or cards for any mesh of the scene: dynamic props, meshes a game
+   moves by hand) or `two_sided` (an unsigned field and cards on both faces: foliage, cloth,
+   single-sided walls); `gi_voxels_per_m` sets the scene's field density. A mesh with no
+   triangle of any area is skipped with a warning, not refused: the bakers refuse it and a
+   cook should not fail on a degenerate helper mesh.
+4. Settings. The project's `r.gi.mesh_cook` (on), `r.gi.mesh_sdf_voxels_per_m` (8),
+   `r.gi.mesh_sdf_max_resolution` (64) and `r.gi.mesh_card_texels_per_m` (16), read from
+   `config/lighting-gi.ron` and clamped to their declared ranges, give the field and card
+   settings; everything else stays the bakers' defaults. Off, the processor writes nothing for
+   any mesh (and its key says so, so turning it on recooks scenes).
+5. The budget. `bench_mesh_gi_size` cooks a corpus of engine-made meshes that stand for the
+   content a game cooks (a crate, a barrel, a low-poly and a dense sphere, a displaced rock at
+   two densities, a building facade with window insets, a terrain tile, crossed foliage cards
+   cooked two-sided, a dense statue) at the project defaults, and records, as a percentage,
+   the summed bytes of fields and cards over the summed bytes of the cooked meshes; it prints
+   each mesh's numbers and the mean of each mesh's own share too. The row's target is the
+   spec's 2%; the hard limit is set from the measurement and is a person check, as is the
+   target itself.
+
+**Tests.** `euc_asset_pipeline` (`cook_tests.rs`, with a test processor):
+`mesh_processors_write_sub_assets_beside_each_mesh` (ids at `<kind>/<name>`, the skinned
+mesh's input has joints, a second cook is a cache hit), `a_mesh_processor_changes_only_scene_keys`
+(a registered processor changes a scene's key and not a texture's; no processor keeps every key
+as it was), `bad_mesh_processor_outputs_fail_the_source` (a built-in kind, a bad kind, a kind
+twice, an error). `euc_lighting_bake` (`tests/mesh_gi_cook.rs`):
+`every_static_mesh_of_a_cook_carries_a_field_and_cards` (a content folder of several scenes:
+every static mesh has an `sdf/` and a `cards/` sibling whose bytes are the bakers' for its
+cooked bytes and the project settings), `opted_out_and_dynamic_meshes_get_none` (`gi_mesh: off`,
+a skinned mesh, `r.gi.mesh_cook` off), `two_sided_and_density_settings_reach_the_bakers`,
+`the_mesh_cook_is_deterministic_and_cached` (`Cooker::double_cook` clean, a second cook all
+hits, another cache the same bytes, a changed importer setting recooks the scene and hits the
+field and cards steps, a changed density changes the fields and not the cards),
+`bad_settings_are_refused` (a `gi_mesh` value or density out of range),
+`project_settings_load_and_clamp`, `degenerate_meshes_are_skipped_with_a_warning`,
+`the_processor_runs_the_bakers_steps` (the double cook's in-thread bakes equal the cached steps;
+a morphing and a skinned mesh get nothing: the glTF importer reads no blend shapes, so this is
+where a morphing mesh is checked), `the_corpus_cooks_and_reports_its_size` (the small meshes,
+which debug builds bake quickly; prints them, records nothing), and the ignored
+`bench_mesh_gi_size` (the whole corpus), which records the percentage.
+
+**Settings.** `r.gi.mesh_cook`, `r.gi.mesh_sdf_voxels_per_m`, `r.gi.mesh_sdf_max_resolution`,
+`r.gi.mesh_card_texels_per_m` in `lighting-gi.settings.ron`, scope `Project`, `live: true` (the
+processor reads them).
+
+**Done when.** `cargo test -p euc_asset_pipeline --lib cook_tests`, `cargo test -p
+euc_lighting_bake`, `cargo run -p xtask -- budgets-sync --check`, `check-settings`,
+`check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** The pipeline names no lighting type; the processor reads nothing but its input,
+its settings and the runner; no map with a default hasher; the bakers' bytes and their pins are
+unchanged; a cooker without a processor cooks the same keys and bytes as before. Far-field
+mips of the field are not built: LGT-08's empty bricks carry a distance bound a tracer steps
+over, and LGT-09 decides whether it needs more.
+
+**Built (review).** As above: `euc_asset_pipeline::mesh_processor` (`MeshProcessor`,
+`MeshProcessorCtx` with the runner, a `fresh` flag for the double cook and `warn`,
+`MeshProcessorInput`, `MeshProcessorOutput`) and `Cooker::add_mesh_processor`; the asset types
+`euc_lighting::mesh_sdf::MESH_SDF_TYPE` (`euc.mesh_sdf`) and `mesh_cards::MESH_CARDS_TYPE`
+(`euc.mesh_cards`); `euc_lighting_bake::MeshGiProcessor` with `MeshGiSettings` (the project's
+`r.gi.mesh_*`), `MeshGiAssetSettings` and `MeshGiMode` (the importer's `gi_mesh` and
+`gi_voxels_per_m`). The bakers, their steps and their bytes are unchanged (LGT-08's and LGT-29's
+pins hold), and a cooker with no processor keys and cooks exactly as before (the pipeline's
+pinned source keys hold). **No shader, PSO, material hash, binding or storage buffer change.**
+No new crate or third-party dependency; `euc_lighting_bake` now names `euc_asset_db` and
+`euc_reflect` (both L0/L1, already in its tree) and, for its bench, `euc_verify_harness` as a
+dev-dependency; no layer edge. Provisional on: LGT-08 and LGT-29 (review). Choices made here (the
+owner delegated design decisions; no Open section is marked Decided):
+- **A mesh processor hook, not a source generator.** See "Why a new hook" above: fields and cards
+  are derived data, so they are sub-assets beside the mesh in the same package, never files in
+  the content folder. The hook is the spec's processor registry cut to one case (after the mesh
+  cook, outputs beside the mesh); the reflected `Processor` registry stays the spec's design.
+- **Cached twice over.** The scene record caches the outputs with the scene's other sub-assets,
+  and the processor runs LGT-08's and LGT-29's steps on the cook's `StepRunner`, so a scene that
+  recooks for another reason (a changed collider setting, tested) finds its unchanged meshes'
+  fields and cards as step cache hits, and the shared cache and the double-cook sample cover them
+  like any step. `Cooker::double_cook` runs the bakers in-thread past the cache (`fresh`); they
+  are the steps bit for bit (tested).
+- **On by default for static meshes.** Every static mesh gets both: the Medium tier, the
+  engine's default GI, traces them, and a mesh without a field is invisible to it. Skinned and
+  morphing meshes get none (a rigid field of a moving surface is wrong; LGT-09 lights them from
+  the screen and probes). A scene opts out with the importer setting `gi_mesh: "off"` (props a
+  game moves, helper meshes) or asks for unsigned fields and two-sided cards with
+  `"two_sided"` (foliage, cloth); `gi_voxels_per_m` sets its density; a project turns the whole
+  cook off with `r.gi.mesh_cook` (a 2D game, a game on baked GI only). The setting is per scene,
+  as every importer setting is; per-mesh overrides would need a list in the `.meta` and wait for
+  a need.
+- **Project settings are densities and a cap, nothing else.** `r.gi.mesh_sdf_voxels_per_m` (8),
+  `r.gi.mesh_sdf_max_resolution` (64) and `r.gi.mesh_card_texels_per_m` (16) are LGT-08's and
+  LGT-29's defaults; the rest of the bakers' settings (band, sign vote, coverage) are quality
+  knobs that belong to their steps' versions, not to a project. The processor's key holds every
+  value it passes on, so a changed setting recooks scenes (tested).
+- **Degenerate meshes are skipped with a warning**, not refused: the bakers refuse a mesh with
+  no area, and a cook should not fail on a helper line or a collapsed mesh. Coverage under 80%
+  warns, as LGT-29's step does.
+- **Far-field mips are not built.** LGT-08's empty bricks carry a distance bound a tracer steps
+  over; whether LGT-09 needs more is its call.
+- **The budget is bytes over bytes.** The bench records the corpus's summed field and card bytes
+  over its summed cooked mesh bytes (what a package holds), and prints the mean of each mesh's
+  own share beside it, since "on average" reads either way.
+
+Measured here (4 vCPU container, release, `bench_mesh_gi_size`; all meshes made in the test, no
+game content; the engine's own `content/` holds one 12-triangle box and primitive actors, too
+little to measure):
+
+| Mesh | Triangles | Cooked mesh | Field | Cards | Share |
+|---|---|---|---|---|---|
+| crate (1 m box) | 12 | 413 B | 13,999 B | 198 B | 3,438% |
+| foliage (3 crossed quads, two-sided) | 6 | 449 B | 13,999 B | 144 B | 3,150% |
+| barrel (24 sides) | 96 | 2,094 B | 12,463 B | 198 B | 605% |
+| sphere (1 m) | 1,280 | 27,274 B | 13,487 B | 198 B | 50.2% |
+| rock (2 m, displaced) | 5,120 | 109,460 B | 33,155 B | 198 B | 30.5% |
+| pillar (4 m, 64 sides) | 256 | 5,774 B | 12,571 B | 198 B | 221% |
+| terrain tile (64 m, 128²) | 32,768 | 705,158 B | 124,939 B | 171 B | 17.7% |
+| building (20 × 30 × 12 m, 96 windows) | 1,932 | 47,136 B | 248,963 B | 198 B | 529% |
+| dense rock (2 m) | 81,920 | 1,756,654 B | 33,091 B | 198 B | 1.9% |
+| statue (3 m) | 327,680 | 8,995,426 B | 60,323 B | 198 B | 0.7% |
+
+All together: meshes 11.6 MB, fields and cards 569 KB, **4.9%** of the meshes (the bench's
+value); the mean of the shares is 804%. The whole corpus bakes in about 15 s on one thread. So
+the spec's 2% holds only for dense meshes: a field is a shell of bricks around the surface, and
+at the 8-cell floor even a 12-triangle crate stores about 27 bricks (14 KB), while a large,
+simple mesh (the building) hits the 64-cell cap with a large surface. Cards are at most 198
+bytes and never matter. The row's hard limit is 10%, set here from this measurement.
+
+Still open:
+- The 2% target fails on this corpus by bytes (4.9%) and by far per mesh. Not changed here.
+  Levers, each a later WP with a new step version: a smaller floor for small meshes (fewer
+  bricks a field; the floor of 8 cells costs a 12-triangle prop 14 KB), skipping fields for
+  meshes under a size (lit from the global field only), bricks at the field's own resolution
+  rather than a fixed 8³, or compressing the brick payload in the package.
+- Wiring: no engine binary registers the processor yet; the studio (its own repository) and any
+  tool that cooks for SDF GI call `Cooker::add_mesh_processor(Box::new(MeshGiProcessor::load(
+  project)?))`, as source generators are registered today. `eucalyptus-cook` lives in the
+  pipeline (L1) and cannot link the baker.
+- Per-mesh opt-out inside a scene, and `gi_mesh` on FBX and OBJ scenes through the same importer
+  settings (they work, untested here); blend-shape meshes are skipped by the processor, but the
+  glTF importer reads no blend shapes, so only FBX meshes reach that path today.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- The size target: whether the spec's "≤ 2% of mesh cooked size on average" stands, is read
+  over bytes (4.9% here) or per mesh (804% mean here), or is restated per surface area (LGT-08's
+  person check, carried); and whether the row's hard limit of 10% is right.
+- `verify/baselines/reference/euc_lighting.json` gains the row's baseline
+  (`budgets-sync --write`); `verify/baselines` is a path qa-lead approves.
+- On by default: whether every static mesh should get a field and cards unless a scene opts out
+  (chosen here), or only when a project turns it on.
+- Carried from LGT-08 and LGT-29: run `the_field_bytes_are_pinned` and
+  `the_card_bytes_are_pinned` on another platform.
 
 ## Module rules for implementers
 

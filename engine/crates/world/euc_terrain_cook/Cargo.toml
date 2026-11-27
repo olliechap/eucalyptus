@@ -29,6 +29,8 @@ ron = { workspace = true }
 serde = { workspace = true }
 # Each cell's tile, far tile and foliage list is a cached cook step (TERR-23).
 euc_ddc = { workspace = true }
+# Source tiles are written inside their folder and atomically (ADB-10).
+euc_asset_db = { workspace = true }
 euc_math = { workspace = true }
 euc_world = { workspace = true }
 euc_terrain = { workspace = true }
@@ -41,7 +43,6 @@ euc_verify_harness = { workspace = true }
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
 # The payload tests stream cooked tiles through world partition's fake IO.
-euc_asset_db = { workspace = true }
 euc_ecs = { workspace = true }
 euc_world_cook = { workspace = true }
 # The nav integration test (TERR-11) bakes a navmesh from cooked tiles. Dev only: terrain and

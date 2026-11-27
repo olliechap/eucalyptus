@@ -660,22 +660,17 @@ impl Characters {
             return Ok(());
         };
         scene.set_material(entry.instance, first)?;
-        let (position, rotation, scale) = scene
-            .pose(entry.instance)
-            .ok_or(CharacterError::UnknownCharacter(id))?;
         let geometry = state.meshes[entry.mesh.0 as usize].geometry;
         let parts = state.parts.entry(id.0).or_default();
         for (k, &material) in rest.iter().enumerate() {
             match parts.get(k) {
                 Some(&part) => scene.set_material(part, material)?,
-                None => parts.push(scene.spawn(InstanceDesc {
-                    position,
-                    rotation,
-                    scale,
-                    geometry,
-                    material,
-                    flags: FLAG_HIDDEN,
-                })?),
+                // A part of the character's model (REND-38): it shares the character's
+                // transform, previous transform, overrides and joint palette, so the character
+                // moves, snaps and tints with one call and uploads one transform (CHAR-22).
+                None => {
+                    parts.push(scene.spawn_part(entry.instance, geometry, material, FLAG_HIDDEN)?)
+                }
             }
         }
         Ok(())
@@ -696,7 +691,9 @@ impl Characters {
         Ok(id)
     }
 
-    /// The scene instances of a character's later parts, after [`Self::instance`]'s.
+    /// The scene instances of a character's later parts, after [`Self::instance`]'s. They are
+    /// parts of the character instance's model ([`GpuScene::model_parts`]): moving, teleporting
+    /// or overriding one of them does it to the whole character (CHAR-22).
     pub fn part_instances(&self, id: CharacterId) -> Vec<InstanceId> {
         self.lock().parts.get(&id.0).cloned().unwrap_or_default()
     }
@@ -801,10 +798,8 @@ impl Characters {
         let instance = self
             .instance(id)
             .ok_or(CharacterError::UnknownCharacter(id))?;
+        // The parts share the instance's transform (CHAR-22): one call moves them all.
         scene.set_transform(instance, position, rotation, scale)?;
-        for part in self.part_instances(id) {
-            scene.set_transform(part, position, rotation, scale)?;
-        }
         Ok(())
     }
 
@@ -822,10 +817,8 @@ impl Characters {
         let instance = self
             .instance(id)
             .ok_or(CharacterError::UnknownCharacter(id))?;
+        // Every part shares the instance's transforms and palette (CHAR-22).
         scene.teleport(instance, position, rotation, scale)?;
-        for part in self.part_instances(id) {
-            scene.teleport(part, position, rotation, scale)?;
-        }
         Ok(())
     }
 
@@ -1963,23 +1956,9 @@ impl RenderFeature for CharacterFeature {
                 scene.despawn(part);
             }
         }
+        // Parts share the character's overrides (a game's tint and emission, the debug view's
+        // colours) through its model (CHAR-22), so nothing is copied to them.
         self.apply_debug_view(scene, &state);
-        // Parts draw with the character's own overrides (a game's tint and emission, the debug
-        // view's colours), whichever way they were set.
-        for (id, parts) in &state.parts {
-            let Some(own) = state
-                .characters
-                .get(id)
-                .and_then(|e| scene.overrides(e.instance))
-            else {
-                continue;
-            };
-            for &part in parts {
-                if scene.overrides(part).is_some_and(|o| o != own) {
-                    let _ = scene.set_overrides(part, own);
-                }
-            }
-        }
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {

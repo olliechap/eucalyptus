@@ -33,6 +33,8 @@ thiserror = { workspace = true }
 euc_lighting = { workspace = true }
 # The normal-mapped character golden (CHAR-16): PNG goldens compared with FLIP.
 euc_verify = { workspace = true }
+# `bench_character_parts` (CHAR-22): timed with the shared bench harness (VER-26).
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -612,26 +612,35 @@ pub fn write_source_dir(
 ) -> Result<SaveReport, TerrainCookError> {
     let none = SourceMeta::default();
     let mut report = SaveReport::default();
+    // `dir` is the folder the caller names, so it is made first: the checks below resolve
+    // every cell folder against it.
+    std::fs::create_dir_all(dir).map_err(|err| io(dir, err))?;
     for cell in sources.cells() {
         let Some(tile) = sources.tile(cell) else {
             continue;
         };
         let files = encode_source_tile(tile, meta.get(&cell).unwrap_or(&none))?;
         let folder = dir.join(source_cell_dir(cell));
+        // Every file this cell writes or removes stays inside `dir` (ADB-10, #751 review S1):
+        // checked before the folder is made, so a cell folder that is a link out of `dir` is
+        // refused, not written through.
+        for name in [HEIGHT_FILE, WEIGHTS_FILE, HOLES_FILE, META_FILE] {
+            inside(dir, &folder.join(name))?;
+        }
         std::fs::create_dir_all(&folder).map_err(|err| io(&folder, err))?;
         let mut changed = false;
-        changed |= write_if_changed(&folder.join(HEIGHT_FILE), &files.height)?;
-        changed |= write_if_changed(&folder.join(WEIGHTS_FILE), &files.weights)?;
+        changed |= write_if_changed(dir, &folder.join(HEIGHT_FILE), &files.height)?;
+        changed |= write_if_changed(dir, &folder.join(WEIGHTS_FILE), &files.weights)?;
         let holes = folder.join(HOLES_FILE);
         match &files.holes {
-            Some(bytes) => changed |= write_if_changed(&holes, bytes)?,
+            Some(bytes) => changed |= write_if_changed(dir, &holes, bytes)?,
             None if holes.exists() => {
                 std::fs::remove_file(&holes).map_err(|err| io(&holes, err))?;
                 changed = true;
             }
             None => {}
         }
-        changed |= write_if_changed(&folder.join(META_FILE), files.meta.as_bytes())?;
+        changed |= write_if_changed(dir, &folder.join(META_FILE), files.meta.as_bytes())?;
         if changed {
             report.written.push(cell);
         } else {
@@ -642,15 +651,21 @@ pub fn write_source_dir(
 }
 
 /// Writes `bytes` to `path` through a temporary file and a rename, unless `path` holds them.
-fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<bool, TerrainCookError> {
+/// Refuses `path` unless it stays inside `dir`: no link to a folder outside on the way and no
+/// link at the file itself ([`euc_asset_db::content_write_target`]).
+fn inside(dir: &Path, path: &Path) -> Result<(), TerrainCookError> {
+    euc_asset_db::content_write_target(dir, path).map_err(|err| bad_path(path, err.to_string()))
+}
+
+/// Writes `bytes` at `path` in `dir` unless the file already holds them, through
+/// [`euc_asset_db::write_atomic`]: a new temporary file with an unpredictable name, never one a
+/// link was planted at, then a rename (IO-15, ADB-10).
+fn write_if_changed(dir: &Path, path: &Path, bytes: &[u8]) -> Result<bool, TerrainCookError> {
+    inside(dir, path)?;
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(false);
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes).map_err(|err| io(&tmp, err))?;
-    std::fs::rename(&tmp, path).map_err(|err| io(path, err))?;
+    euc_asset_db::write_atomic(path, bytes).map_err(|err| bad_path(path, err.to_string()))?;
     Ok(true)
 }
 
