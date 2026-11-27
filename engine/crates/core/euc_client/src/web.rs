@@ -1,7 +1,20 @@
 //! The browser build's (wasm32) console: a page has no stderr, so the client's errors and a
 //! panic's message go to the console, where a player or a developer sees them.
+//!
+//! The page's loading line (`<p id="euc-status">`, which `xtask web`'s page holds) is the
+//! client's: it shows the content package's download, goes once the game has started, and says
+//! why when the game could not start (IO-16).
 
-use std::sync::Once;
+use std::sync::{Arc, Once};
+
+use euc_asset_pipeline::ContentSource;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+
+use crate::client::ClientDesc;
+
+/// What the loading line starts with when the game could not start; the browser smoke reads it.
+const COULD_NOT_START: &str = "The game could not start: ";
 
 /// Writes `message` to the browser's console as a warning: the client goes on after it.
 pub(crate) fn warn(message: &str) {
@@ -13,20 +26,149 @@ pub(crate) fn error(message: &str) {
     web_sys::console::error_1(&message.into());
 }
 
-/// Sends panic messages to the browser's console, once per page.
+/// The game could not start: says why in the console and on the page's loading line.
+pub(crate) fn fail(message: &str) {
+    error(message);
+    set_status(&format!("{COULD_NOT_START}{message}"));
+}
+
+/// The game has started: the page's loading line goes.
+pub(crate) fn started() {
+    if let Some(status) = status() {
+        status.remove();
+    }
+}
+
+/// Sends panic messages to the browser's console, once per page, and to the loading line while
+/// the game has not started.
 pub(crate) fn install_panic_hook() {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
-        std::panic::set_hook(Box::new(|info| error(&info.to_string())));
+        std::panic::set_hook(Box::new(|info| fail(&info.to_string())));
     });
 }
 
 /// The page's `<canvas id="euc-canvas">`, when it has one.
 pub(crate) fn page_canvas() -> Option<web_sys::HtmlCanvasElement> {
-    use wasm_bindgen::JsCast;
     web_sys::window()?
         .document()?
         .get_element_by_id("euc-canvas")?
         .dyn_into()
         .ok()
+}
+
+/// The page's loading line, while it shows.
+fn status() -> Option<web_sys::Element> {
+    web_sys::window()?
+        .document()?
+        .get_element_by_id("euc-status")
+}
+
+fn set_status(text: &str) {
+    if let Some(status) = status() {
+        status.set_text_content(Some(text));
+    }
+}
+
+/// Starts the game with `start` once its content is in memory (IO-16). A page has no files, so
+/// a [`ContentSource::Package`] names the package's URL, relative to the page: it is fetched
+/// whole, its download shown on the loading line, and the game starts on
+/// [`ContentSource::Memory`] of its bytes, which `Content` checks as it checks a file. Without
+/// content the game starts at once. A content folder cannot be read in a browser, so it is an
+/// error, as is a package the page cannot fetch; an error after the fetch began goes to the
+/// console and the loading line ([`fail`]), and one before is returned.
+pub(crate) fn with_content<S>(mut desc: ClientDesc, start: S) -> Result<(), String>
+where
+    S: FnOnce(ClientDesc) -> Result<(), String> + 'static,
+{
+    let url = match &desc.content {
+        Some(ContentSource::Package(url)) => url.to_string_lossy().into_owned(),
+        Some(ContentSource::Folder(dir)) => {
+            return Err(format!(
+                "a browser build has no files, so it cannot read the content folder {}: it plays the cook's package from beside the page (build it with `xtask web --content <content.mpak>`)",
+                dir.display()
+            ));
+        }
+        _ => return start(desc),
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        let started = fetch_package(&url).await.and_then(|bytes| {
+            desc.content = Some(ContentSource::Memory(bytes));
+            start(desc)
+        });
+        if let Err(e) = started {
+            fail(&e);
+        }
+    });
+    Ok(())
+}
+
+/// The package at `url`, streamed into one buffer with its progress on the loading line.
+async fn fetch_package(url: &str) -> Result<Arc<[u8]>, String> {
+    let failed = |what: &str, e: JsValue| {
+        let why = e
+            .as_string()
+            .or_else(|| {
+                e.dyn_ref::<js_sys::Error>()
+                    .map(|e| String::from(e.message()))
+            })
+            .unwrap_or_else(|| format!("{e:?}"));
+        format!("the content package {url}: {what}: {why}")
+    };
+    let window = web_sys::window().ok_or("a browser build needs the page's window")?;
+    set_status("Loading content...");
+    let response: web_sys::Response = JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(|e| failed("the fetch failed", e))?
+        .dyn_into()
+        .map_err(|e| failed("the fetch gave no response", e))?;
+    if !response.ok() {
+        return Err(format!(
+            "the content package {url} could not be fetched (HTTP {} {}): a browser build plays the cook's package from beside the page (build it with `xtask web --content <content.mpak>`)",
+            response.status(),
+            response.status_text()
+        ));
+    }
+    let total = response
+        .headers()
+        .get("content-length")
+        .ok()
+        .flatten()
+        .and_then(|len| len.parse::<u64>().ok());
+    let body = response
+        .body()
+        .ok_or_else(|| format!("the content package {url}: the response has no body"))?;
+    let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
+    let mut bytes = Vec::with_capacity(total.map_or(0, |len| len as usize));
+    loop {
+        let chunk = JsFuture::from(reader.read())
+            .await
+            .map_err(|e| failed("the download stopped", e))?;
+        let done = js_sys::Reflect::get(&chunk, &"done".into())
+            .ok()
+            .and_then(|done| done.as_bool())
+            .unwrap_or(true);
+        if done {
+            break;
+        }
+        let part: js_sys::Uint8Array = js_sys::Reflect::get(&chunk, &"value".into())
+            .and_then(JsCast::dyn_into)
+            .map_err(|e| failed("the download gave no bytes", e))?;
+        let at = bytes.len();
+        bytes.resize(at + part.length() as usize, 0);
+        part.copy_to(&mut bytes[at..]);
+        set_status(&loading_line(bytes.len() as u64, total));
+    }
+    Ok(bytes.into())
+}
+
+/// "Loading content... 42%" from the bytes read and the response's length, when it gave one
+/// (a compressed response's length is of the compressed bytes, so the share stops at 100%).
+fn loading_line(read: u64, total: Option<u64>) -> String {
+    match total {
+        Some(total) if total > 0 => {
+            format!("Loading content... {}%", (read * 100 / total).min(100))
+        }
+        _ => format!("Loading content... {} KB", read / 1024),
+    }
 }

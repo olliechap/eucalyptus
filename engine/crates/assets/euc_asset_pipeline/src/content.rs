@@ -1,5 +1,6 @@
 //! Content at run time. A game names one [`ContentSource`]: its `content/` folder in
-//! development, or the cook's `content.mpak` in a package. [`Content`] loads scenes, textures,
+//! development, or the cook's `content.mpak` in a package, on disk or, in a browser build,
+//! fetched into memory. [`Content`] loads scenes, textures,
 //! sounds and files from either with the same calls and gives the same IR back, so game code
 //! does not know which it has.
 //!
@@ -10,7 +11,8 @@
 //!   Their reads go out together. Textures decode to 8-bit RGBA (or float for HDR), and clips
 //!   to linear keys at the cook's sample rate.
 //!
-//! Every read goes through `euc_io`'s IO service ([`Io`]) on its own threads, at `Critical`
+//! Every read goes through `euc_io`'s IO service ([`Io`]) on its own threads (inline on the
+//! caller's thread in a browser build, which has none), at `Critical`
 //! priority, with each asset in its streaming category. The calls block until their reads
 //! finish, so a game makes them while it loads, not in a frame. A scene's parts, and the sounds
 //! of [`Content::sounds`], are read together.
@@ -28,7 +30,7 @@ use euc_asset_db::{meta_path_for, types, AssetId, MetaFile, RegistryEntry, Runti
 use euc_io::package::type_code;
 use euc_io::{
     priority, Deadline, DirMount, Io, IoConfig, IoPriority, IoRequest, IoSettings, LoadingScope,
-    PackageMount, RequestHandle, ResidencyManager, StreamCategory, Vfs,
+    PackageMount, PackageReader, RequestHandle, ResidencyManager, StreamCategory, Vfs,
 };
 
 use crate::cook::{
@@ -49,12 +51,26 @@ use crate::{
 use crate::{import_gltf_scene, import_obj, AssetFormat, FbxWorker};
 
 /// Where a game's content comes from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ContentSource {
     /// The source files, as in the project: `content/`.
     Folder(PathBuf),
     /// The cook's package, `content.mpak`.
     Package(PathBuf),
+    /// The cook's package, already in memory: a browser build, which has no files, fetches it
+    /// whole before the game starts (IO-16). It reads as [`ContentSource::Package`] does.
+    Memory(Arc<[u8]>),
+}
+
+impl fmt::Debug for ContentSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Folder(path) => f.debug_tuple("Folder").field(path).finish(),
+            Self::Package(path) => f.debug_tuple("Package").field(path).finish(),
+            // The length, not megabytes of bytes.
+            Self::Memory(bytes) => write!(f, "Memory({} bytes)", bytes.len()),
+        }
+    }
 }
 
 impl ContentSource {
@@ -73,14 +89,17 @@ impl ContentSource {
         }
     }
 
+    /// The folder or package file; for a package in memory, the cook's file name.
     pub fn path(&self) -> &Path {
         match self {
             Self::Folder(path) | Self::Package(path) => path,
+            Self::Memory(_) => Path::new(PACKAGE_FILE),
         }
     }
 
+    /// True for the cook's package, on disk or in memory.
     pub fn is_package(&self) -> bool {
-        matches!(self, Self::Package(_))
+        matches!(self, Self::Package(_) | Self::Memory(_))
     }
 }
 
@@ -89,6 +108,11 @@ impl fmt::Display for ContentSource {
         match self {
             Self::Folder(path) => write!(f, "content folder {}", path.display()),
             Self::Package(path) => write!(f, "package {}", path.display()),
+            Self::Memory(bytes) => write!(
+                f,
+                "package {PACKAGE_FILE} in memory ({} bytes)",
+                bytes.len()
+            ),
         }
     }
 }
@@ -148,13 +172,21 @@ impl Content {
                 }
                 vfs.mount(Box::new(DirMount::new(dir.clone())), priority::DEV_LOOSE);
             }
+            ContentSource::Memory(bytes) => {
+                // The same checks as a package file (`io.verify_blocks`); no registry is beside
+                // it, so it is read by path.
+                let reader = PackageReader::from_shared(
+                    PACKAGE_FILE,
+                    Arc::clone(bytes),
+                    settings.verify_blocks,
+                )?;
+                let mount = PackageMount::new(reader);
+                paths = package_paths(&mount);
+                vfs.mount(Box::new(mount), priority::BASE);
+            }
             ContentSource::Package(file) => {
                 let mount = PackageMount::open(file, settings.verify_blocks)?;
-                for asset in mount.reader().assets() {
-                    if let Some(path) = asset.path {
-                        paths.insert(path, (asset.id, asset.type_code));
-                    }
-                }
+                paths = package_paths(&mount);
                 // The registry beside the package must list the package's build id, so a
                 // registry from another cook is refused rather than read.
                 let beside = file.with_extension("mreg");
@@ -284,7 +316,9 @@ impl Content {
             Some(ContentSource::Folder(dir)) => {
                 euc_io::file_under(dir, path).is_ok_and(|f| f.is_some())
             }
-            Some(ContentSource::Package(_)) => self.paths.contains_key(path),
+            Some(ContentSource::Package(_) | ContentSource::Memory(_)) => {
+                self.paths.contains_key(path)
+            }
             None => false,
         }
     }
@@ -307,7 +341,7 @@ impl Content {
         let missing =
             |why: &str| AssetError::Io(euc_io::IoError::NotFound(format!("asset {id} ({why})")));
         let (registry, package) = match &self.source {
-            Some(ContentSource::Package(_)) => self
+            Some(ContentSource::Package(_) | ContentSource::Memory(_)) => self
                 .registry
                 .as_ref()
                 .ok_or_else(|| missing("the package has no registry beside it"))?,
@@ -579,11 +613,11 @@ impl Content {
                     Err(wrong(type_id))
                 }
             }
-            Some(ContentSource::Package(file)) => {
+            Some(package @ (ContentSource::Package(_) | ContentSource::Memory(_))) => {
                 let (id, code) = self.paths.get(path).copied().ok_or_else(|| {
                     AssetError::Io(euc_io::IoError::NotFound(format!(
                         "{path} in {}",
-                        file.display()
+                        package.path().display()
                     )))
                 })?;
                 if want.iter().any(|type_id| type_code(type_id) == code) {
@@ -811,6 +845,15 @@ impl Content {
 enum Found {
     Folder,
     Asset(AssetId),
+}
+
+/// Each path a package names, with its asset and type code.
+fn package_paths(mount: &PackageMount) -> BTreeMap<String, (AssetId, u32)> {
+    mount
+        .reader()
+        .assets()
+        .filter_map(|asset| Some((asset.path?, (asset.id, asset.type_code))))
+        .collect()
 }
 
 /// An image as a one-level cooked texture: RGBA8 (sRGB for colour) or RGBA16F.

@@ -1183,8 +1183,10 @@ dependencies = [
  "euc_ui",
  "euc_verify",
  "euc_vfx",
+ "js-sys",
  "thiserror 2.0.21",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "winit",
 ]
@@ -6757,7 +6759,10 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "euc_agents",
+ "euc_asset_db",
+ "euc_asset_format",
  "euc_build",
+ "euc_io",
  "euc_knowledge",
  "image",
  "prost-build",

@@ -2711,6 +2711,79 @@ fn content_sprite_sheet_folder_matches_package() {
     }
 }
 
+/// IO-16: a browser build reads the cook's package from memory, fetched whole. The same calls
+/// load the same assets from the bytes as from the file, with the same checks.
+#[test]
+fn a_package_in_memory_loads_what_its_file_does() {
+    use crate::content::{Content, ContentSource};
+    let project = Project::new("memory-content");
+    write_sheet(&project, 60);
+    let texels: Vec<u8> = (0..32 * 32u32)
+        .flat_map(|i| [(i % 32 * 8) as u8, (i / 32 * 8) as u8, 90, 255])
+        .collect();
+    project.write("textures/wall.png", &encode_png(32, 32, &texels).unwrap());
+    project.write("data/tuning.ron", b"(speed: 3)");
+    let out = project.0.join("out");
+    let report = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let file = out.join("pc-client").join(crate::PACKAGE_FILE);
+    let bytes: std::sync::Arc<[u8]> = std::fs::read(&file).unwrap().into();
+    let on_disk = Content::open(ContentSource::Package(file)).unwrap();
+    let source = ContentSource::Memory(bytes.clone());
+    assert!(source.is_package());
+    assert_eq!(source.path(), Path::new(crate::PACKAGE_FILE));
+    assert_eq!(
+        format!("{source:?}"),
+        format!("Memory({} bytes)", bytes.len())
+    );
+    let memory = Content::open(source.clone()).unwrap();
+    assert_eq!(memory.source(), Some(&source));
+    assert!(memory.is_cooked() && !memory.placeholders());
+
+    for path in [
+        "textures/wall.png",
+        "chars/hero.sheet.json",
+        "data/tuning.ron",
+    ] {
+        assert!(memory.exists(path), "{path}");
+    }
+    assert!(!memory.exists("chars/hero.png.meta") && !memory.exists("missing.ron"));
+    assert_eq!(
+        memory.texture("textures/wall.png").unwrap(),
+        on_disk.texture("textures/wall.png").unwrap()
+    );
+    assert_eq!(
+        memory.cooked_texture("textures/wall.png").unwrap(),
+        on_disk.cooked_texture("textures/wall.png").unwrap()
+    );
+    assert_eq!(
+        memory.sprite_sheet("chars/hero.sheet.json").unwrap(),
+        on_disk.sprite_sheet("chars/hero.sheet.json").unwrap()
+    );
+    assert_eq!(memory.read("data/tuning.ron").unwrap(), b"(speed: 3)");
+    // A missing asset is an error naming the package, never a placeholder.
+    let err = memory
+        .texture("textures/missing.png")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(crate::PACKAGE_FILE), "{err}");
+    assert!(memory.placeholders_served().is_empty());
+
+    // Bytes that are not a package do not open.
+    let err = Content::open(ContentSource::Memory(b"<!doctype html>".to_vec().into()))
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains(crate::PACKAGE_FILE), "{err}");
+}
+
 #[test]
 fn plain_json_stays_a_plain_file() {
     use crate::content::{Content, ContentSource};

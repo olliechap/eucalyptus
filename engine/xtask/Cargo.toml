@@ -19,6 +19,10 @@ serde_json = { workspace = true }
 serde = { workspace = true }
 # The browser smoke reads its screenshot (VER-31).
 image = { workspace = true }
+# The browser smoke's fixture package (IO-16): one generated cooked texture in a `.mpak`.
+euc_asset_db = { workspace = true }
+euc_asset_format = { workspace = true }
+euc_io = { workspace = true }
 ron = { workspace = true }
 # `xtask proto` (ONLN-01): protobuf code generation without protoc. xtask is a tool crate, so
 # none of these reach a game.
