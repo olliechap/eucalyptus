@@ -60,6 +60,12 @@ clang` on Debian or Ubuntu, LLVM's installer on Windows (`winget install LLVM.LL
 `C:\Program Files\LLVM\bin` to `PATH`), and on macOS Homebrew's LLVM (`brew install llvm`, put
 first on `PATH`), since Apple's clang has no wasm32 target.
 
+`xtask ci`'s browser smoke (VER-31) builds the engine's 2D fixture that way and plays it in a
+headless Chromium, so the gate needs all of the above and a Chromium: Chrome or Chromium on `PATH`,
+Playwright's (`npx playwright install --with-deps chromium`), or any one named by `CHROME`. It
+needs no GPU (SwiftShader). Without them the step fails; `--allow-missing chromium` skips it, and
+the last line says so.
+
 Build output goes to `engine/target/`. If the repository sits in a synced folder (OneDrive,
 Dropbox), point `CARGO_TARGET_DIR` outside it. Give each checkout or worktree its own target directory: cargo
 can link one checkout's crates into another's build when they share one (NETC-27). `CARGO_PROFILE_DEV_DEBUG=0` and

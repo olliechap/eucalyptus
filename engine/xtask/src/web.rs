@@ -10,7 +10,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--serve [port]]";
+pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--serve [port]] [--smoke [shot.png]]\n       cargo run -p xtask -- web --smoke [shot.png]   (the engine's 2D fixture)";
 
 /// The port `--serve` listens on when none is given.
 pub const DEFAULT_PORT: u16 = 8000;
@@ -27,6 +27,10 @@ pub struct Args {
     pub content: Option<PathBuf>,
     /// The loopback port to serve the folder on once it is built.
     pub serve: Option<u16>,
+    /// Where `--smoke` saves its screenshot: the build is played in headless Chromium (VER-31).
+    pub smoke: Option<PathBuf>,
+    /// The game is the engine's own fixture, whose marker the smoke also checks.
+    pub fixture: bool,
 }
 
 impl Args {
@@ -56,15 +60,46 @@ impl Args {
                     };
                     out.serve = Some(port);
                 }
+                "--smoke" => {
+                    let shot = match args.peek() {
+                        Some(next) if !next.starts_with('-') => args.next().map(PathBuf::from),
+                        _ => None,
+                    };
+                    out.smoke = Some(shot.unwrap_or_default());
+                }
                 other => return Err(format!("unknown argument {other}; usage: {USAGE}")),
             }
+        }
+        if out.smoke.is_some() && manifest.is_none() && dir.is_none() {
+            out.fixture = true;
+            return Ok(out);
         }
         out.manifest_path =
             manifest.ok_or_else(|| format!("name the game's manifest; usage: {USAGE}"))?;
         out.out = dir.ok_or_else(|| format!("name the output folder; usage: {USAGE}"))?;
         Ok(out)
     }
+
+    /// Fills in the fixture's manifest, the output folder and the screenshot's path under the
+    /// engine's target folder, for what the command line left out.
+    pub fn resolve(&mut self, engine: &Path, target: &Path) {
+        let smoke = target.join("web-smoke");
+        if self.fixture {
+            self.manifest_path = engine.join(FIXTURE);
+            self.out = smoke.join("site");
+        }
+        if let Some(shot) = &mut self.smoke
+            && shot.as_os_str().is_empty()
+        {
+            *shot = smoke.join("shot.png");
+        }
+    }
 }
+
+/// The engine's 2D fixture game, which `web --smoke` plays when no game is named.
+pub const FIXTURE: &str = "xtask/fixtures/web_2d/Cargo.toml";
+/// The fixture's approved screenshot, which a person adds; the smoke compares with it by FLIP.
+pub const FIXTURE_GOLDEN: &str = "xtask/fixtures/web_2d/golden.png";
 
 /// What a build wrote, with each file's size in bytes.
 #[derive(Debug)]
@@ -82,13 +117,7 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
         .iter()
         .find_map(|lock| fs::read_to_string(lock).ok().and_then(|t| wasm_bindgen_version(&t)))
         .ok_or("neither the game's Cargo.lock nor the engine's pins wasm-bindgen: does the game depend on euc_client?")?;
-    let installed = Command::new("wasm-bindgen")
-        .arg("--version")
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
-    check_wasm_bindgen(&version, installed.as_deref())?;
+    check_wasm_bindgen(&version, installed_wasm_bindgen().as_deref())?;
 
     println!(
         "== web: {} ({}) for {TARGET} in release",
@@ -282,6 +311,7 @@ const PAGE: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
+<link rel="icon" href="data:,">
 <style>
 html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
 #euc-canvas { display: block; width: 100%; height: 100%; outline: none; }
@@ -319,17 +349,33 @@ pub fn serve(dir: &Path, port: u16) -> Result<(), String> {
         "web: serving {} on http://127.0.0.1:{port}/ (Ctrl+C stops)",
         dir.display()
     );
+    listen(&listener, dir, true);
+    Ok(())
+}
+
+/// Answers every connection `listener` takes, each on its own thread: a browser opens
+/// connections it may never send a request on (preconnects), and one of those must not hold up
+/// the page's requests. A connection that sends nothing for `IDLE` is dropped.
+fn listen(listener: &TcpListener, dir: &Path, report: bool) {
+    const IDLE: std::time::Duration = std::time::Duration::from_secs(10);
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
-                if let Err(err) = answer(stream, dir) {
-                    eprintln!("web: {err}");
-                }
+                let dir = dir.to_path_buf();
+                std::thread::spawn(move || {
+                    let answered = stream
+                        .set_read_timeout(Some(IDLE))
+                        .map_err(|err| err.to_string())
+                        .and_then(|()| answer(stream, &dir));
+                    if let (Err(err), true) = (answered, report) {
+                        eprintln!("web: {err}");
+                    }
+                });
             }
-            Err(err) => eprintln!("web: {err}"),
+            Err(err) if report => eprintln!("web: {err}"),
+            Err(_) => {}
         }
     }
-    Ok(())
 }
 
 /// Answers one request on `stream` with the file it names under `dir`.
@@ -404,6 +450,297 @@ fn mime(path: &Path) -> &'static str {
     }
 }
 
+/// The size of the smoke's browser window, in CSS pixels: three canvas pixels per fixture pixel.
+const SMOKE_WINDOW: (u32, u32) = (960, 540);
+/// Frames the smoke waits after the game starts, and after each key event.
+const SMOKE_FRAMES: u32 = 30;
+/// How long the game may take to start in the browser, in milliseconds.
+const SMOKE_START_MS: u32 = 60_000;
+
+/// What the smoke needs that this machine lacks, or `None`: a Chromium, the wasm32 target,
+/// `clang` and the pinned `wasm-bindgen-cli`. `xtask ci` skips the step for this only with
+/// `--allow-missing chromium`.
+pub fn smoke_missing(engine: &Path) -> Option<String> {
+    let mut missing = Vec::new();
+    if crate::cdp::find_chromium().is_none() {
+        missing.push(
+            "no Chromium (set CHROME, put chromium or google-chrome on PATH, or install Playwright's)"
+                .to_string(),
+        );
+    }
+    let sysroot = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .current_dir(engine)
+        .output()
+        .ok()
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+    if !sysroot.is_some_and(|root| root.join("lib/rustlib").join(TARGET).is_dir()) {
+        missing.push(format!("no {TARGET} target (rustup target add {TARGET})"));
+    }
+    let clang = Command::new("clang")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !clang.is_ok_and(|s| s.success()) {
+        missing.push("no clang on PATH (it compiles libzstd for wasm32)".to_string());
+    }
+    let pinned = fs::read_to_string(engine.join("Cargo.lock"))
+        .ok()
+        .and_then(|lock| wasm_bindgen_version(&lock))
+        .unwrap_or_default();
+    if let Err(err) = check_wasm_bindgen(&pinned, installed_wasm_bindgen().as_deref()) {
+        missing.push(err.replace('\n', " "));
+    }
+    (!missing.is_empty()).then(|| missing.join("; "))
+}
+
+fn installed_wasm_bindgen() -> Option<String> {
+    Command::new("wasm-bindgen")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// What a smoke saw.
+#[derive(Debug)]
+pub struct Smoke {
+    pub shot: PathBuf,
+    /// The page's warnings, which do not fail the smoke.
+    pub warnings: Vec<String>,
+}
+
+/// Plays the built folder `dir` in headless Chromium: waits for the game to start and draw,
+/// presses the right arrow, saves a screenshot to `shot` and fails on any console error, page
+/// error or panic, or on a canvas of one flat colour. With `fixture`, the fixture's marker must
+/// show the key arrived. Nothing is downloaded; the page is served on loopback.
+pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
+    let exe = crate::cdp::find_chromium().ok_or("no Chromium: set CHROME or install one")?;
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .map_err(|err| format!("could not listen on loopback: {err}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let root = dir.to_path_buf();
+    // The server lives as long as the process; the smoke is the last thing `web` does.
+    std::thread::spawn(move || listen(&listener, &root, false));
+    println!("== web smoke: {} in {}", dir.display(), exe.display());
+    let browser = crate::cdp::Browser::launch(&exe, SMOKE_WINDOW)?;
+    let mut page = browser.page()?;
+    for domain in ["Runtime.enable", "Log.enable", "Page.enable"] {
+        page.call(domain, serde_json::json!({}))?;
+    }
+    page.call(
+        "Page.navigate",
+        serde_json::json!({ "url": format!("http://127.0.0.1:{port}/") }),
+    )?;
+    let started = evaluate(&mut page, &wait_script(true));
+    let errors = page_errors(&page.events);
+    if let Err(err) = started {
+        return Err(failure(&format!("the game did not start: {err}"), &errors));
+    }
+    for kind in ["keyDown", "keyUp"] {
+        page.call(
+            "Input.dispatchKeyEvent",
+            serde_json::json!({
+                "type": kind, "key": "ArrowRight", "code": "ArrowRight",
+                "windowsVirtualKeyCode": 39, "nativeVirtualKeyCode": 39
+            }),
+        )?;
+        evaluate(&mut page, &wait_script(false))?;
+    }
+    let png = page.call(
+        "Page.captureScreenshot",
+        serde_json::json!({ "format": "png" }),
+    )?;
+    let png = base64_decode(png["data"].as_str().unwrap_or_default())
+        .ok_or("the screenshot was not base64")?;
+    if let Some(parent) = shot.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+    }
+    fs::write(shot, &png).map_err(|err| format!("{}: {err}", shot.display()))?;
+    let errors = page_errors(&page.events);
+    if !errors.is_empty() {
+        return Err(failure("the page logged errors", &errors));
+    }
+    check_shot(&png, fixture).map_err(|err| format!("{err} (screenshot: {})", shot.display()))?;
+    Ok(Smoke {
+        shot: shot.to_path_buf(),
+        warnings: page_warnings(&page.events),
+    })
+}
+
+fn failure(what: &str, errors: &[String]) -> String {
+    let mut text = format!("web smoke failed: {what}");
+    for error in errors {
+        text.push_str("\n  ");
+        text.push_str(error);
+    }
+    text
+}
+
+/// Runs `script` in the page, waiting for its promise, and returns its value or its rejection.
+fn evaluate(page: &mut crate::cdp::Page, script: &str) -> Result<serde_json::Value, String> {
+    let result = page.call(
+        "Runtime.evaluate",
+        serde_json::json!({ "expression": script, "awaitPromise": true, "returnByValue": true }),
+    )?;
+    if let Some(details) = result.get("exceptionDetails") {
+        let exception = &details["exception"];
+        let why = exception["value"]
+            .as_str()
+            .or_else(|| exception["description"].as_str())
+            .or_else(|| details["text"].as_str())
+            .unwrap_or("the page threw");
+        return Err(why.to_string());
+    }
+    Ok(result["result"]["value"].clone())
+}
+
+/// A promise that resolves after the smoke's frames. With `start`, the frames count only once
+/// the page's loading line is gone (the module started), and it rejects with the page's error
+/// line or after the start limit.
+fn wait_script(start: bool) -> String {
+    format!(
+        r#"new Promise((ok, fail) => {{
+  const begun = performance.now();
+  let frames = 0;
+  const step = () => {{
+    const status = {start} ? document.getElementById("euc-status") : null;
+    if (status && status.textContent.startsWith("The game could not start")) return fail(status.textContent);
+    if (!status) frames += 1;
+    if (frames >= {SMOKE_FRAMES}) return ok(frames);
+    if (performance.now() - begun > {SMOKE_START_MS}) return fail("no frame within {SMOKE_START_MS} ms");
+    requestAnimationFrame(step);
+  }};
+  requestAnimationFrame(step);
+}})"#
+    )
+}
+
+/// The console errors, page errors and error log entries among DevTools events, as text. A
+/// panic reaches the console as an error (`euc_client`'s panic hook), so it is one of these.
+pub fn page_errors(events: &[serde_json::Value]) -> Vec<String> {
+    events.iter().filter_map(|e| event_text(e, true)).collect()
+}
+
+fn page_warnings(events: &[serde_json::Value]) -> Vec<String> {
+    events.iter().filter_map(|e| event_text(e, false)).collect()
+}
+
+fn event_text(event: &serde_json::Value, errors: bool) -> Option<String> {
+    let params = &event["params"];
+    let (level, text) = match event["method"].as_str()? {
+        "Runtime.consoleAPICalled" => {
+            let level = match params["type"].as_str()? {
+                "error" | "assert" => "error",
+                "warning" => "warning",
+                _ => return None,
+            };
+            let text: Vec<String> = params["args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| {
+                    a["value"]
+                        .as_str()
+                        .map(str::to_string)
+                        .or_else(|| a["description"].as_str().map(str::to_string))
+                        .unwrap_or_else(|| a["value"].to_string())
+                })
+                .collect();
+            (level, format!("console: {}", text.join(" ")))
+        }
+        "Runtime.exceptionThrown" => {
+            let details = &params["exceptionDetails"];
+            let text = details["exception"]["description"]
+                .as_str()
+                .or_else(|| details["text"].as_str())
+                .unwrap_or("an uncaught exception");
+            ("error", format!("uncaught: {text}"))
+        }
+        "Log.entryAdded" => {
+            let entry = &params["entry"];
+            let level = match entry["level"].as_str()? {
+                "error" => "error",
+                "warning" => "warning",
+                _ => return None,
+            };
+            let url = entry["url"].as_str().unwrap_or_default();
+            (
+                level,
+                format!("log: {} {url}", entry["text"].as_str().unwrap_or_default()),
+            )
+        }
+        _ => return None,
+    };
+    ((level == "error") == errors).then_some(text)
+}
+
+/// Fails when the screenshot is one flat colour, and for the fixture when its marker (the middle
+/// of the page) is not the green the right arrow turns it.
+pub fn check_shot(png: &[u8], fixture: bool) -> Result<(), String> {
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(|err| format!("the screenshot is not a PNG: {err}"))?
+        .to_rgb8();
+    let first = image.get_pixel(0, 0);
+    if image.pixels().all(|p| p == first) {
+        return Err(format!(
+            "the page is one flat colour {:?}: the game drew nothing",
+            first.0
+        ));
+    }
+    if fixture {
+        let [r, g, b] = image.get_pixel(image.width() / 2, image.height() / 2).0;
+        match (r, g, b) {
+            (0..=60, 200..=255, 0..=60) => {}
+            (200..=255, 0..=60, 0..=60) => {
+                return Err(
+                    "the fixture's marker is still red: the key did not reach the game".into(),
+                );
+            }
+            _ => {
+                return Err(format!(
+                    "the middle of the page is {:?}, not the fixture's marker: the canvas is not where the fixture draws it",
+                    [r, g, b]
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Standard base64 with padding, as DevTools sends screenshots.
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let bytes: Vec<u8> = text.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let pad = chunk.iter().rev().take_while(|&&c| c == b'=').count();
+        if pad > 2 {
+            return None;
+        }
+        let mut n = 0u32;
+        for &c in &chunk[..4 - pad] {
+            n = (n << 6) | u32::from(value(c)?);
+        }
+        n <<= 6 * pad as u32;
+        let decoded = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&decoded[..3 - pad]);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,6 +803,116 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_smoke_plays_the_fixture() {
+        let args = |s: &str| Args::parse(s.split_whitespace().map(String::from).collect());
+        let mut parsed = args("--smoke").unwrap();
+        assert!(parsed.fixture);
+        parsed.resolve(Path::new("engine"), Path::new("target"));
+        assert_eq!(parsed.manifest_path, Path::new("engine").join(FIXTURE));
+        assert_eq!(parsed.out, Path::new("target/web-smoke/site"));
+        assert_eq!(
+            parsed.smoke,
+            Some(PathBuf::from("target/web-smoke/shot.png"))
+        );
+        let mut parsed = args("--manifest-path g/Cargo.toml --out web --smoke s.png").unwrap();
+        assert!(!parsed.fixture);
+        parsed.resolve(Path::new("engine"), Path::new("target"));
+        assert_eq!(parsed.manifest_path, PathBuf::from("g/Cargo.toml"));
+        assert_eq!(parsed.smoke, Some(PathBuf::from("s.png")));
+    }
+
+    fn console(kind: &str, text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "method": "Runtime.consoleAPICalled",
+            "params": { "type": kind, "args": [{ "type": "string", "value": text }] }
+        })
+    }
+
+    #[test]
+    fn a_panic_on_start_fails_the_smoke_with_its_text() {
+        // What euc_client's panic hook and a trapped module leave in the page.
+        let panic = "panicked at src/main.rs:12:5:\nthe fixture panics on start";
+        let events = [
+            console("log", "web-smoke-2d: memory: pc_min budgets"),
+            console("warning", "The AudioContext was not allowed to start."),
+            console("error", panic),
+            serde_json::json!({
+                "method": "Runtime.exceptionThrown",
+                "params": { "exceptionDetails": { "text": "Uncaught",
+                    "exception": { "description": "RuntimeError: unreachable" } } }
+            }),
+            serde_json::json!({
+                "method": "Log.entryAdded",
+                "params": { "entry": { "level": "verbose", "text": "GPU stall due to ReadPixels" } }
+            }),
+        ];
+        let errors = page_errors(&events);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(
+            errors[0].contains("the fixture panics on start"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[1].contains("RuntimeError: unreachable"),
+            "{errors:?}"
+        );
+        let message = failure("the page logged errors", &errors);
+        assert!(message.contains(panic), "{message}");
+        assert_eq!(page_warnings(&events).len(), 1);
+    }
+
+    fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+        let image = image::RgbImage::from_fn(width, height, |x, y| image::Rgb(pixel(x, y)));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn a_flat_page_or_a_red_marker_fails_the_shot() {
+        let flat = png(8, 8, |_, _| [0, 0, 0]);
+        assert!(check_shot(&flat, false).unwrap_err().contains("flat"));
+        let marked = |marker: [u8; 3]| {
+            png(9, 9, move |x, y| {
+                if (x, y) == (4, 4) {
+                    marker
+                } else {
+                    [32, 64, 160]
+                }
+            })
+        };
+        assert!(check_shot(&marked([0, 255, 0]), true).is_ok());
+        assert!(check_shot(&marked([255, 0, 0]), true)
+            .unwrap_err()
+            .contains("did not reach"));
+        assert!(check_shot(&marked([9, 9, 9]), true)
+            .unwrap_err()
+            .contains("not the fixture"));
+        // A game that is not the fixture only has to draw something.
+        assert!(check_shot(&marked([255, 0, 0]), false).is_ok());
+    }
+
+    #[test]
+    fn base64_decodes_what_devtools_sends() {
+        assert_eq!(base64_decode("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(base64_decode("aGVsbG8hIQ==").unwrap(), b"hello!!");
+        assert_eq!(base64_decode("YWJj").unwrap(), b"abc");
+        assert_eq!(base64_decode("").unwrap(), b"");
+        assert!(base64_decode("abc").is_none());
+        assert!(base64_decode("a*bc").is_none());
+    }
+
+    #[test]
+    fn the_wait_script_reports_a_failed_start() {
+        let script = wait_script(true);
+        assert!(script.contains("The game could not start"), "{script}");
+        assert!(
+            script.contains(&format!("frames >= {SMOKE_FRAMES}")),
+            "{script}"
+        );
+    }
+
+    #[test]
     fn the_binary_is_picked_by_name_or_alone() {
         assert_eq!(
             pick_bin("walker", &["walker", "tool"], None).unwrap(),
@@ -507,12 +954,9 @@ mod tests {
         assert!(listener.local_addr().unwrap().ip().is_loopback());
         let port = listener.local_addr().unwrap().port();
         let root = dir.clone();
-        let server = std::thread::spawn(move || {
-            for _ in 0..3 {
-                let (stream, _) = listener.accept().unwrap();
-                answer(stream, &root).unwrap();
-            }
-        });
+        std::thread::spawn(move || listen(&listener, &root, false));
+        // A connection that never sends a request, as a browser's preconnect, holds up nothing.
+        let _idle = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         let wasm = get(port, "/game_bg.wasm");
         assert!(wasm.starts_with("HTTP/1.1 200 OK"), "{wasm}");
         assert!(
@@ -524,7 +968,6 @@ mod tests {
         assert!(index.contains("Content-Type: text/html"), "{index}");
         assert!(index.contains("euc-canvas"), "{index}");
         assert!(get(port, "/../Cargo.toml").starts_with("HTTP/1.1 404"));
-        server.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1335,7 +1335,7 @@ P4 world.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | BUILD-30 | todo |
+| P4w | M | BUILD-30 | review |
 
 **Goal.** `cargo run -p xtask -- web --smoke <shot.png>` opens the built folder in headless
 Chromium, waits for the game's first frames, presses a key, saves a screenshot and fails on any
@@ -1366,6 +1366,41 @@ or prints the skip.
 
 **Review.** The step never downloads a browser; a skip happens only with `--allow-missing
 chromium` and is named on the last line.
+
+**Built (review).** `xtask web --smoke [shot.png]` with no game builds the fixture
+`engine/xtask/fixtures/web_2d` (`web_smoke_2d`, a workspace member, `side = "client"`, `ships =
+false`: four flat quadrants and a marker that turns from red to green when the right arrow
+reaches the game; nothing moves with time and it loads no content) into
+`<target>/web-smoke/site`; with `--manifest-path` and `--out` it smokes that game instead.
+`engine/xtask/src/cdp.rs` drives Chromium with std alone. One deviation from the Steps: it uses
+`--remote-debugging-port=0` (the port read from Chromium's stderr) and a loopback WebSocket rather
+than `--remote-debugging-pipe`, because a pipe needs file descriptors 3 and 4 in the child, which
+std cannot set without `unsafe`, and xtask forbids `unsafe`. Chromium is found from `CHROME`,
+`PATH`, Playwright's folders (`/opt/pw-browsers`, `~/.cache/ms-playwright`,
+`%LOCALAPPDATA%\ms-playwright`), then Chrome's install folder, and runs `--headless=new
+--use-angle=swiftshader` with a throwaway profile. The smoke waits for the module to start and 30
+frames (60 s limit), presses and releases the right arrow, saves the screenshot and fails on a
+console error, an uncaught exception or an error log entry, a flat page, or a marker that is not
+green; warnings are printed. `xtask ci` runs it as `browser smoke`, and a missing Chromium, wasm32
+target, clang or `wasm-bindgen-cli` fails the step unless `--allow-missing chromium` (named on the
+last line). The page server now answers each connection on its own thread with a 10 s idle limit
+(a browser's preconnect held up the page's requests), and the page carries an empty inline icon so
+Chrome asks for no `favicon.ico`. Tests: `web::tests::a_panic_on_start_fails_the_smoke_with_its_text`
+(the events a panicking start leaves, classified, with the panic text in the failure; a real
+panicking build is not built by a unit test), `a_flat_page_or_a_red_marker_fails_the_shot`,
+`a_bare_smoke_plays_the_fixture`, `base64_decodes_what_devtools_sends`,
+`the_wait_script_reports_a_failed_start`, `the_server_sends_wasm_as_application_wasm` (now with an
+idle connection open), and `cdp::tests::the_devtools_line_names_the_port`,
+`frames_round_trip_through_a_loopback_socket`,
+`a_reply_on_a_connection_left_open_is_read_by_its_length`. Run on Windows with Playwright's
+Chromium 1248: `web smoke ok`, marker green, warnings only the AudioContext autoplay one (AUD-19)
+and SwiftShader's "GPU stall due to ReadPixels". Provisional on: BUILD-30, PLAT-24.
+
+Still open:
+- Person check: approve the fixture's golden (`xtask/fixtures/web_2d/golden.png`, from
+  `<target>/web-smoke/shot.png`); until then the FLIP comparison is skipped and says so.
+- Person check: the qa-lead approves the new `browser smoke` step in `engine/ci/pre-merge.ron`
+  (a protected path).
 
 ### VER-32 The 3D slice in headless Chromium on WebGPU
 
