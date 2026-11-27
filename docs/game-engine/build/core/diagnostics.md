@@ -19,6 +19,7 @@
 - `src/kernel.rs`: `TracyProfiler::record_gpu_spans` puts `GpuSpan`s on the CPU timeline as Tracy GPU
   zones and `trace.json` spans with frame numbers; the RHI calls in (DIAG-05, review).
 - `src/capture.rs`: `ProfilerHooks` **struct** wrapping Tracy spans and a `trace.json` writer.
+- `src/session.rs`: capture sessions, their folders, listing and retention (DIAG-07, review).
 - **Missing:** the kernel's `ProfilerHooks` trait (KERN-02) and its implementation here, the
   `CrashReport` schema and folder (telemetry duplicates crash writing), `math.*`/`mem.*` adapters,
   overlay pages, capture sessions.
@@ -182,7 +183,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | DIAG-06 | doing |
+| P4 | M | DIAG-06 | review |
 
 **Goal.** A developer, a test or an agent starts a capture, plays or runs a stretch of frames,
 and stops it; the engine writes one folder holding the stretch's `trace.json`, a metrics CSV
@@ -346,6 +347,43 @@ that writes into `$EUC_DIAG_CAPTURE_DIR`).
 itself, as it does the harness's. Nothing is sampled with no session. No path but file names in
 the manifest; the log cuts. Disk bounded by `keep × max_mb`.
 
+**Built (review).** `euc_diagnostics/src/session.rs`: `CaptureSession` (`start`, `with_profiler`,
+`with_log`, `sample`, `breach`, `frames`, `stop`), `CaptureSettings::from_lookup`, `CaptureInfo`
+(`read`, `path`), `list_captures`, `prune_captures`, `capture_root`, `capture_active`,
+`CaptureError`, and the file-name constants; `TracyProfiler::trace_mark` and a windowed,
+byte-bounded trace writer that shares `trace_json`'s event form. `euc_client`: `start_capture`,
+`stop_capture`, `is_capturing`, sampled in `begin_frame` after the frame's gauges are published.
+`euc_verify`: `EUC_DIAG_CAPTURE_DIR` for each gate (`captures_dir`), named on a failed gate's
+findings when it holds a capture. Four live settings. Tests as listed (11 in `session.rs`,
+`a_capture_samples_each_frame`, `a_gate_writes_its_captures_into_the_run`).
+
+Provisional on: none (DIAG-06 is `done`).
+
+Choices:
+- An owned `CaptureSession`, not the sketch's static `Capture::start(dir) -> CaptureId`: the
+  caller already owns the metrics and registry it samples, and an owned value cannot be
+  stopped twice. One capture per process is still enforced (`Busy`), as the sketch's
+  `CaptureBusy` says.
+- The manifest in each folder is the index: no shared `index.json` to go stale or race between
+  processes; a folder is complete when its manifest is there, since it is renamed in whole.
+- The newest data is kept in every bound, as the log ring and the crash tail do: a capture
+  stopped after a hitch holds the hitch.
+- The log tail adds `log.txt` to the spec's three files; the spec's log export line form is
+  used, with `time_ms` (the ring's stamp) in place of `time_ns`.
+- Field redaction is by name, the same list the spec's PII lint names plus secret-like names;
+  text inside a message is kept as the log has it, except the home folder.
+- The gate runner does not link diagnostics (it names the variable, as it does the harness's),
+  so `layers.ron` does not change; captures follow the run's retention.
+
+Still open:
+- The studio lists captures through `list_captures` (or the manifests); the studio lives in its
+  own repository, so its list is a follow-up there.
+- The `diag.capture_start` and `diag.capture_stop` agent commands: DIAG-11.
+- The boot capture `diag.capture` stays not live; no client installs a `TracyProfiler`, so a
+  client capture's `trace.json` is empty until one does (DIAG-05's still open).
+- Person check: the `diag.capture_*` defaults (20 captures of at most 64 MB, 3,600 rows,
+  2,000 log lines) and the redacted field names.
+
 ### DIAG-08 Rolling capture ring
 
 | Milestone | Size | Depends on | Status |
@@ -397,6 +435,21 @@ tail to time yet.
 **Tests.** The two benches within budget on the reference machine (a VER-20 person check); recorded values unchanged.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (metrics).
+
+### DIAG-11 Capture agent commands
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | DIAG-07 | todo |
+
+**Goal.** Filed by DIAG-07. The spec's agent surface has `diag.capture_start` (`{label}` to
+`{capture_id}`) and `diag.capture_stop` (`{capture_id}` to the file paths), behind the `capture`
+permission and audited. Add them, and a read-only `diag.captures` listing, to this crate's
+`tools` agent surface over `CaptureSession` and `list_captures`, for a headless session's
+metrics and profiler; `euc_engine_mcp` registers them as it does `MemorySurface`.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (Agent surface; What to build
+item 18).
 
 ## Module rules for implementers
 
