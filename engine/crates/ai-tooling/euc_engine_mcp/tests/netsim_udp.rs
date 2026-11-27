@@ -227,9 +227,12 @@ fn a_udp_session_runs_on_real_sockets() {
         json!({ "session": id, "ticks": 30 }),
     )
     .unwrap();
-    assert_eq!(stepped["ticks_run"], 30, "{stepped}");
+    // The server free-runs: the step waits for 30 of its ticks and answers with every tick
+    // that ran meanwhile, more when a late pass ran several at once or the wait woke late.
+    let ran = stepped["ticks_run"].as_u64().unwrap();
+    assert!(ran >= 30, "{stepped}");
     assert_eq!(stepped["truncated"], false);
-    assert!(stepped["tick"].as_u64().unwrap() >= 30, "{stepped}");
+    assert!(stepped["tick"].as_u64().unwrap() >= ran, "{stepped}");
     assert_eq!(stepped["clock"], "wall");
 
     let seen = call(
@@ -747,7 +750,8 @@ fn a_client_drops_and_comes_back_over_udp() {
         json!({ "session": id, "ticks": 30 }),
     )
     .unwrap();
-    assert_eq!(stepped["ticks_run"], 30, "{stepped}");
+    assert!(stepped["ticks_run"].as_u64().unwrap() >= 30, "{stepped}");
+    assert_eq!(stepped["truncated"], false, "{stepped}");
     let log = call(&mut server, "session_call_log", json!({ "session": id })).unwrap();
     let tools: Vec<&str> = log["calls"]
         .as_array()
