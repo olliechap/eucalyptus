@@ -4,6 +4,7 @@
 //! folder works on any static host; `--serve` serves it on loopback for a person to open in
 //! Chrome. The plan is `docs/game-engine/web-play.md`.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -31,6 +32,9 @@ pub struct Args {
     pub smoke: Option<PathBuf>,
     /// The game is the engine's own fixture, whose marker the smoke also checks.
     pub fixture: bool,
+    /// Variables every cargo command of the build runs with (starter-check's target folder and
+    /// no-prompt variables, MCP-34).
+    pub cargo_env: Vec<(String, OsString)>,
 }
 
 impl Args {
@@ -159,9 +163,9 @@ pub struct Built {
 /// Builds the game the arguments name into their folder. `engine` is the engine workspace (the
 /// folder holding its `Cargo.toml`), whose lock is read when the game's names no wasm-bindgen.
 pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let game = Game::read(&cargo, &args.manifest_path, args.bin.as_deref())?;
-    check_tls(&cargo, &args.manifest_path, &game.name)?;
+    let cargo = || cargo_command(&args.cargo_env);
+    let game = Game::read(cargo(), &args.manifest_path, args.bin.as_deref())?;
+    check_tls(cargo(), &args.manifest_path, &game.name)?;
     let version = [game.workspace.join("Cargo.lock"), engine.join("Cargo.lock")]
         .iter()
         .find_map(|lock| fs::read_to_string(lock).ok().and_then(|t| wasm_bindgen_version(&t)))
@@ -172,11 +176,10 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
         "== web: {} ({}) for {TARGET} in release",
         game.name, game.bin
     );
-    let status = Command::new(&cargo)
+    let status = cargo()
         .args(["build", "--release", "--target", TARGET, "--bin", &game.bin])
         .arg("--manifest-path")
         .arg(&args.manifest_path)
-        .stdin(Stdio::null())
         .status()
         .map_err(|err| format!("could not start cargo: {err}"))?;
     if !status.success() {
@@ -247,9 +250,19 @@ struct Game {
     target_dir: PathBuf,
 }
 
+/// A cargo command (`CARGO`, else `cargo`) with no terminal input and `env` set.
+fn cargo_command(env: &[(String, OsString)]) -> Command {
+    let mut command = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    command.stdin(Stdio::null());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command
+}
+
 impl Game {
-    fn read(cargo: &str, manifest: &Path, bin: Option<&str>) -> Result<Self, String> {
-        let output = Command::new(cargo)
+    fn read(mut command: Command, manifest: &Path, bin: Option<&str>) -> Result<Self, String> {
+        let output = command
             .args([
                 "metadata",
                 "--no-deps",
@@ -258,7 +271,6 @@ impl Game {
                 "--manifest-path",
             ])
             .arg(manifest)
-            .stdin(Stdio::null())
             .output()
             .map_err(|err| format!("could not start cargo metadata: {err}"))?;
         if !output.status.success() {
@@ -308,8 +320,8 @@ impl Game {
 
 /// Refuses a game whose browser build links TLS (BUILD-31): its workspace resolved for
 /// [`TARGET`] (`server::web_resolve`), from the game package with its default features.
-fn check_tls(cargo: &str, manifest: &Path, game: &str) -> Result<(), String> {
-    let output = Command::new(cargo)
+fn check_tls(mut command: Command, manifest: &Path, game: &str) -> Result<(), String> {
+    let output = command
         .args([
             "metadata",
             "--format-version",
@@ -319,7 +331,6 @@ fn check_tls(cargo: &str, manifest: &Path, game: &str) -> Result<(), String> {
         ])
         .arg("--manifest-path")
         .arg(manifest)
-        .stdin(Stdio::null())
         .output()
         .map_err(|err| format!("could not start cargo metadata: {err}"))?;
     if !output.status.success() {
@@ -1148,6 +1159,28 @@ mod tests {
         assert!(args("--out web").is_err());
         assert!(args("--manifest-path g/Cargo.toml --out web --serve nine").is_err());
         assert!(args("--manifest-path g/Cargo.toml --out web --upload").is_err());
+    }
+
+    /// MCP-34: starter-check's web build runs in its target folder and never prompts.
+    #[test]
+    fn every_cargo_command_takes_the_callers_variables() {
+        let env = vec![
+            ("CARGO_TARGET_DIR".to_string(), OsString::from("/t")),
+            ("GIT_TERMINAL_PROMPT".to_string(), OsString::from("0")),
+        ];
+        let command = cargo_command(&env);
+        let envs: Vec<(String, Option<OsString>)> = command
+            .get_envs()
+            .map(|(key, value)| (key.to_string_lossy().into_owned(), value.map(Into::into)))
+            .collect();
+        for (key, value) in &env {
+            assert!(
+                envs.iter()
+                    .any(|(k, v)| k == key && v.as_ref() == Some(value)),
+                "{key}: {envs:?}"
+            );
+        }
+        assert!(cargo_command(&[]).get_envs().next().is_none());
     }
 
     #[test]

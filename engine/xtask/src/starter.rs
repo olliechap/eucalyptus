@@ -8,7 +8,14 @@
 //! every engine crate at the working tree, and it starts from the engine's `Cargo.lock`. It is
 //! then tested, linted, run with `--shot`, and its tree checked against the `euc_client` `LEAN`
 //! row, with the features the starter itself turns on.
+//!
+//! With `--web` (MCP-34) it then plays the starter in a browser: its `content/` is cooked as a
+//! game made from it would cook it (the template's settings in `config/`, the working tree's
+//! release cook), since a browser build always fetches `content.mpak` beside the page (IO-16),
+//! and the starter is built with `xtask web` around that package and played by the browser smoke
+//! (VER-31).
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -26,10 +33,16 @@ pub struct Args {
     /// A starter that cannot be fetched is skipped with a message, not failed: for the nightly
     /// pipeline on a machine with no network or credential.
     pub skip_offline: bool,
+    /// Also cook the starter's content, build it for the browser and play it in headless
+    /// Chromium (MCP-34).
+    pub web: bool,
 }
 
-pub const USAGE: &str =
-    "cargo run -p xtask -- starter-check <template id> [--template-git URL] [--template-rev REV] [--skip-offline]";
+pub const USAGE: &str = "cargo run -p xtask -- starter-check <template id> [--template-git URL] [--template-rev REV] [--skip-offline] [--web]";
+
+/// The package the web check cooks and serves, relative to the check folder: where a release
+/// cook for `pc-client` writes it.
+pub const COOKED_PACKAGE: &str = ".eucalyptus/cooked/pc-client/content.mpak";
 
 impl Args {
     pub fn parse(args: Vec<String>) -> Result<Self, String> {
@@ -40,6 +53,7 @@ impl Args {
                 "--template-git" => out.template_git = Some(args.next().ok_or(USAGE)?),
                 "--template-rev" => out.template_rev = Some(args.next().ok_or(USAGE)?),
                 "--skip-offline" => out.skip_offline = true,
+                "--web" => out.web = true,
                 other if other.starts_with('-') || !out.template.is_empty() => {
                     return Err(format!("unknown argument {other}; usage: {USAGE}"));
                 }
@@ -65,15 +79,23 @@ pub enum Outcome {
 pub fn run(engine: &Path, args: &Args) -> Result<Outcome, String> {
     let dir = engine.join("target/starter-check").join(&args.template);
     let game = NewGame::load(&engine.join("..")).map_err(|err| err.to_string())?;
+    if args.web
+        && let Some(missing) = crate::web::smoke_missing(engine)
+    {
+        return Err(format!(
+            "starter-check {}: the web check cannot run here: {missing}",
+            args.template
+        ));
+    }
     if let Some(skipped) = prepare(game, engine, args, &dir)? {
         return Ok(Outcome::Skipped(skipped));
     }
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| engine.join("target"));
-    let cargo = |step: &str, cargo_args: &[&str]| -> Result<String, String> {
+    let run_step = |step: &str, mut command: Command| -> Result<String, String> {
         println!("== starter-check {}: {step}", args.template);
-        let output = cargo_command(&dir, &target, cargo_args)
+        let output = command
             .output()
             .map_err(|err| format!("cargo {step}: {err}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -86,6 +108,8 @@ pub fn run(engine: &Path, args: &Args) -> Result<Outcome, String> {
         }
         Ok(stdout)
     };
+    let cargo =
+        |step: &str, cargo_args: &[&str]| run_step(step, cargo_command(&dir, &target, cargo_args));
     cargo("test", &["test"])?;
     cargo(
         "clippy",
@@ -104,7 +128,98 @@ pub fn run(engine: &Path, args: &Args) -> Result<Outcome, String> {
             found.join(", ")
         ));
     }
+    if args.web {
+        run_step("cook", cook_command(engine, &dir, &target))?;
+        let package = dir.join(COOKED_PACKAGE);
+        if !package.is_file() {
+            return Err(format!(
+                "starter-check {}: the cook wrote no {}",
+                args.template,
+                package.display()
+            ));
+        }
+        println!("== starter-check {}: web", args.template);
+        let web = web_args(&dir, &target);
+        let built = crate::web::run(engine, &web)?;
+        let shot = web.smoke.as_deref().unwrap_or(Path::new("web-shot.png"));
+        let smoke = crate::web::smoke(&built.dir, shot, false)
+            .map_err(|err| format!("starter-check {}: {err}", args.template))?;
+        for warning in &smoke.warnings {
+            println!("  page warning: {warning}");
+        }
+        println!(
+            "starter-check {}: played in the browser: {} and {}",
+            args.template,
+            smoke.shot.display(),
+            smoke.resized.display()
+        );
+    }
     Ok(Outcome::Passed)
+}
+
+/// The working tree's release cook of the check folder's `content/` for `pc-client`, run in the
+/// engine workspace, which writes [`COOKED_PACKAGE`]: the cook a game made from the starter runs
+/// before its web build.
+fn cook_command(engine: &Path, dir: &Path, target: &Path) -> Command {
+    let mut command = cargo_command(
+        engine,
+        target,
+        &[
+            "run",
+            "-q",
+            "-p",
+            "euc_asset_pipeline",
+            "--bin",
+            "eucalyptus-cook",
+            "--",
+            "cook",
+            "--project",
+        ],
+    );
+    command
+        .arg(dir)
+        .args(["--target", "pc-client", "--release"]);
+    command
+}
+
+/// `xtask web`'s arguments for the check folder `dir`: its manifest, the cooked package beside
+/// the page, the smoke's screenshot, and every cargo command in the check's target folder with
+/// no prompt.
+fn web_args(dir: &Path, target: &Path) -> crate::web::Args {
+    crate::web::Args {
+        manifest_path: dir.join("Cargo.toml"),
+        out: dir.join("web"),
+        content: Some(dir.join(COOKED_PACKAGE)),
+        smoke: Some(dir.join("web-shot.png")),
+        cargo_env: step_env(target),
+        ..crate::web::Args::default()
+    }
+}
+
+/// Saves the live settings `template` sets in `new-game.ron` into `dir/config/`, as
+/// `games_create` saves them in a new game; returns the files written.
+pub fn template_config(game: &NewGame, template: &str, dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let config = dir.join("config");
+    let mut written: Vec<PathBuf> = Vec::new();
+    let Some(template) = game.data.templates.iter().find(|t| t.id == template) else {
+        return Ok(written);
+    };
+    for (key, value) in &template.settings {
+        if !game
+            .catalogue
+            .setting(key)
+            .is_some_and(|setting| setting.live)
+        {
+            continue;
+        }
+        let path =
+            euc_knowledge::settings::save_value(&config, &game.catalogue, key, Some(value.clone()))
+                .map_err(|err| format!("{}: {key}: {err}", config.display()))?;
+        if !written.contains(&path) {
+            written.push(path);
+        }
+    }
+    Ok(written)
 }
 
 /// Writes the starter into `dir`, ready to build against the working tree: its files with the
@@ -150,6 +265,7 @@ pub fn prepare(
         .map_err(|err| format!("engine/Cargo.lock: {err}"))?;
     write(&dir.join("Cargo.lock"), &lock)?;
     write(&dir.join(".cargo/config.toml"), CARGO_CONFIG)?;
+    template_config(&game, &args.template, dir)?;
     println!(
         "starter-check {}: {} at {} (pins engine {}), against the working tree in {}",
         args.template,
@@ -172,11 +288,19 @@ fn cargo_command(dir: &Path, target: &Path, cargo_args: &[&str]) -> Command {
     command
         .args(cargo_args)
         .current_dir(dir)
-        .env("CARGO_TARGET_DIR", target)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
+        .envs(step_env(target))
         .stdin(Stdio::null());
     command
+}
+
+/// The variables every cargo step runs with: the check's target folder, and no credential
+/// prompt from git or Git Credential Manager.
+fn step_env(target: &Path) -> Vec<(String, OsString)> {
+    vec![
+        ("CARGO_TARGET_DIR".into(), target.as_os_str().to_owned()),
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+        ("GCM_INTERACTIVE".into(), "never".into()),
+    ]
 }
 
 /// The packages the `euc_client` `LEAN` row says a lean client must not link.
@@ -361,6 +485,7 @@ euc_kernel = { git = "https://example.com/engine", rev = "0123456789abcdef012345
             "--skip-offline".into(),
             "--template-rev".into(),
             "abc".into(),
+            "--web".into(),
         ])
         .unwrap();
         assert_eq!(
@@ -370,8 +495,10 @@ euc_kernel = { git = "https://example.com/engine", rev = "0123456789abcdef012345
                 template_git: None,
                 template_rev: Some("abc".into()),
                 skip_offline: true,
+                web: true,
             }
         );
+        assert!(!Args::parse(vec!["2d_top_down".into()]).unwrap().web);
         assert!(Args::parse(vec![]).is_err());
         assert!(Args::parse(vec!["a".into(), "b".into()]).is_err());
     }
@@ -415,6 +542,7 @@ euc_kernel = { git = "https://example.com/engine", rev = "0123456789abcdef012345
             template_git: Some(file_url(&missing)),
             template_rev: Some("0000000000000000000000000000000000000001".into()),
             skip_offline: false,
+            web: false,
         };
         let err = run(&engine, &args).unwrap_err();
         assert!(err.contains("could not be fetched"), "{err}");
@@ -472,6 +600,7 @@ euc_kernel = { git = "https://example.com/engine", rev = "0123456789abcdef012345
             template_git: Some(file_url(&starter)),
             template_rev: Some(rev.trim().into()),
             skip_offline: false,
+            web: false,
         };
         let dir = base.join("check");
         // The fixture's commit goes into a cache of the test's own, not the project's.
@@ -486,6 +615,8 @@ euc_kernel = { git = "https://example.com/engine", rev = "0123456789abcdef012345
         assert!(manifest.contains("euc_client = { path = "), "{manifest}");
         assert!(dir.join("src/lib.rs").is_file());
         assert!(!dir.join("README.md").exists());
+        // The template's settings, as a game made from it has them (MCP-34).
+        assert!(dir.join("config/audio-engine.ron").is_file());
         assert_eq!(
             fs::read_to_string(dir.join(".cargo/config.toml")).unwrap(),
             CARGO_CONFIG
@@ -527,5 +658,92 @@ euc_kernel = { git = "https://example.com/engine", rev = "0123456789abcdef012345
         };
         let err = run(&engine, &args).unwrap_err();
         assert!(err.contains("no starter repository"), "{err}");
+    }
+
+    fn envs(command: &Command) -> Vec<(String, String)> {
+        command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect()
+    }
+
+    fn no_prompt(envs: &[(String, String)], target: &str) {
+        for (key, value) in [
+            ("CARGO_TARGET_DIR", target),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GCM_INTERACTIVE", "never"),
+        ] {
+            assert!(
+                envs.iter().any(|(k, v)| k == key && v == value),
+                "{key}: {envs:?}"
+            );
+        }
+    }
+
+    /// MCP-34: the check folder gets the template's live settings in `config/`, as a new game
+    /// does, so its cook writes what the game's would.
+    #[test]
+    fn the_template_settings_go_into_the_check_folders_config() {
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let game = NewGame::load(&engine.join("..")).unwrap();
+        let dir = std::env::temp_dir().join(format!("euc_starter_config_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let written = template_config(&game, "2d_top_down", &dir).unwrap();
+        assert_eq!(written.len(), 2, "{written:?}");
+        let audio = fs::read_to_string(dir.join("config/audio-engine.ron")).unwrap();
+        assert!(
+            audio.contains("\"snd.cook_opus\"") && audio.contains("false"),
+            "{audio}"
+        );
+        let cook = fs::read_to_string(dir.join("config/asset-pipeline.ron")).unwrap();
+        assert!(
+            cook.contains("\"cook.color_images\"") && cook.contains("exact"),
+            "{cook}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        let bare = dir.with_extension("bare");
+        assert!(template_config(&game, "3d_fixed", &bare)
+            .unwrap()
+            .is_empty());
+        assert!(!bare.join("config").exists());
+    }
+
+    #[test]
+    fn the_cook_is_the_engines_release_cook_of_the_check_folder() {
+        let command = cook_command(Path::new("/e"), Path::new("/s"), Path::new("/t"));
+        assert_eq!(command.get_current_dir(), Some(Path::new("/e")));
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args.join(" "),
+            "run -q -p euc_asset_pipeline --bin eucalyptus-cook -- cook --project /s --target pc-client --release"
+        );
+        no_prompt(&envs(&command), "/t");
+        // A release cook for pc-client writes its package here (`Cooker::cook`).
+        assert!(COOKED_PACKAGE.ends_with("/pc-client/content.mpak"));
+    }
+
+    #[test]
+    fn the_web_build_uses_the_cooked_package_and_never_prompts() {
+        let dir = Path::new("/s");
+        let args = web_args(dir, Path::new("/t"));
+        assert_eq!(args.manifest_path, dir.join("Cargo.toml"));
+        assert_eq!(args.out, dir.join("web"));
+        assert_eq!(args.content, Some(dir.join(COOKED_PACKAGE)));
+        assert_eq!(args.smoke, Some(dir.join("web-shot.png")));
+        assert!(!args.fixture && args.serve.is_none() && args.bin.is_none());
+        let envs: Vec<(String, String)> = args
+            .cargo_env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_string_lossy().into_owned()))
+            .collect();
+        no_prompt(&envs, "/t");
     }
 }
