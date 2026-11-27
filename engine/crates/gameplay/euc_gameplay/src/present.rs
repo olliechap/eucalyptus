@@ -293,6 +293,8 @@ pub(crate) fn present_rigs(
             .map(|(_, l)| (l.view.yaw, l.view.pitch));
         frame_rig(world, e, look, dt);
     }
+    // The active view after the rigs it may draw from (GAME-23).
+    euc_gameplay_camera::resolve_views(world);
 }
 
 /// Whether `world` presents per frame.
