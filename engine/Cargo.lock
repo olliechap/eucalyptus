@@ -1141,6 +1141,7 @@ dependencies = [
  "euc_renderer",
  "euc_rhi",
  "euc_verify",
+ "euc_verify_harness",
  "serde_json",
  "thiserror 2.0.21",
 ]
