@@ -438,14 +438,75 @@ disc on a 0.1 probe grid; and each error and empty case.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | doing |
 
-**Scope.** `Quat::slerp` in `euc_math`, on the deterministic `det::` functions, in place of the four copies
-(physics' `rewind.rs`, which tick interpolation reuses, and the others the WP lists when it
-starts). Each caller's results stay bit for bit, or its goldens are listed and reviewed. Tests:
-endpoints exact, the short arc, a small-angle pair, and each caller's existing tests unchanged.
+**Goal.** One shortest-arc quaternion slerp, `Quat::slerp` in `euc_math`, built on the `det::`
+functions so strict mode makes it the same on every platform. Physics' rewind and tick
+interpolation, netcode's snapshot interpolation and the asset pipeline's key resampling call it
+instead of keeping copies. Every simulation-side caller gets the same bits as before.
 
-**Spec.** This module's spec; physics spec (REND-17's note on the shared slerp).
+**Read first.** This module's spec: "Deterministic mode", What to build item 15 and the `Quat`
+sketch in the API section. Physics spec on tick interpolation (REND-17's note on the shared
+slerp); the renderer build spec's REND-17 paragraph. `euc_math/src/lib.rs` (`Quat`) and
+`det.rs`. The copies, found by grep for `slerp` and `nlerp` over the workspace:
+
+| Site | Kind | Side | What happens |
+|---|---|---|---|
+| `euc_physics/src/rewind.rs` `slerp` (`[f32; 4]`), also called by `tick_interp.rs` | `det` slerp, nlerp below 0.9995 | simulation (lag-compensated rewind) and render (tick interpolation) | replaced by `Quat::slerp`, bit for bit |
+| `euc_netcode/src/interp.rs` `slerp` (`Blend for Quat`, `blended_at`) | the same algorithm as physics' | client presentation, press views sent for lag compensation | replaced by `Quat::slerp`, bit for bit |
+| `euc_asset_pipeline/src/ir.rs` `pub fn slerp` (`AnimChannelIr::sample`) | platform `acos`/`sin` slerp | offline: resampling linear rotation keys before clip compression | replaced by `Quat::slerp`; bits change within a stated tolerance, `ANIM_PROCESSOR_VERSION` 1 → 2 |
+| `euc_animation/src/math.rs` `slerp` (clip sampling, aim, foot IK) | platform `acos`/`sin` slerp | simulation (the fixed tick, servers, prediction) | kept: unifying it changes pose bits |
+| `euc_animation/src/math.rs` `nlerp`, `euc_iso/src/figure.rs` `nlerp`, `euc_netcode/src/smooth.rs` `toward` | nlerp | various | out of scope: nlerps, each with its own operation order |
+
+**Change.** `euc_math/src/lib.rs` (`Quat::dot`, `Quat::slerp`, tests). `euc_physics/src/rewind.rs`
+and `tick_interp.rs`: the local `slerp` goes. `euc_netcode/src/interp.rs`: the local `slerp` goes.
+`euc_asset_pipeline`: `Cargo.toml` (`euc_math`, a downward edge, no `layers.ron` change),
+`src/ir.rs` (the public `slerp` goes), `src/anim.rs` (`ANIM_PROCESSOR_VERSION` 2).
+`euc_animation/src/math.rs`: a comment on why its slerp stays.
+
+**API.**
+
+```rust
+impl Quat {
+    pub fn dot(self, rhs: Quat) -> f32;
+    /// Shortest arc; nlerp above a 0.9995 cosine; `self` when the blend has no length.
+    pub fn slerp(self, rhs: Quat, t: f32) -> Quat;
+}
+```
+
+**Steps.**
+1. `Quat::slerp`: physics' algorithm with its operation order unchanged (flip `rhs` into
+   `self`'s hemisphere; above a cosine of 0.9995 weights `1 - t` and `t`; else
+   `theta = det::atan2(sqrt(1 - dot²), dot)` and weights `det::sin((1 - t) theta) / sin` and
+   `det::sin(t theta) / sin`; divide by the length, or return `self` when the length is not
+   positive). The endpoints are not special-cased: the result at `t = 0` is `self` renormalised,
+   which is what physics and netcode have drawn and sent so far. A caller that needs the endpoint
+   bit for bit returns it itself, as tick interpolation and rewind do.
+2. Physics and netcode call it. Both crates belong to other P4m/P3b owners, so the change there is
+   mechanical: the local function goes and the call sites convert.
+3. The asset pipeline calls it and bumps `ANIM_PROCESSOR_VERSION`, so cached clip cooks are
+   rebuilt with the new resampling.
+4. Animation keeps its slerp with a comment: it runs on the fixed tick, its pose hashes and
+   predicted root motion are compared across runs, and `Quat::slerp` uses a different formula
+   (`atan2` for `acos`), so moving it changes simulation bits.
+
+**Tests.** In `euc_math`: `slerp_endpoints` (`t = 0` and `t = 1` within 2 ulp of `self` and of
+`rhs` on its hemisphere, over seeded pairs), `slerp_takes_the_short_arc` (`rhs` and `-rhs` give the
+same result; the half-way rotation angle is half the short angle), `slerp_small_angle` (a pair
+1e-4 rad apart stays unit length and between them), `slerp_is_unit_and_monotonic` and
+`slerp_matches_the_old_copies_bit_for_bit` (the removed physics and netcode function kept as a
+test reference, over seeded pairs at small and large angles and `t` in [−0.25, 1.25], in normal
+and strict mode). In `euc_asset_pipeline`: `slerp_resampling_is_within_tolerance_of_the_old_one`
+(the old platform slerp as a test reference; every component within 2e-6 over seeded pairs).
+Every existing test of physics (`tests/rewind.rs`, `tests/tick_interp.rs`), netcode, animation and
+the asset pipeline passes unchanged, and no golden changes.
+
+**Settings.** None.
+
+**Done when.** The tests above pass; `cargo run -p xtask -- ci` passes.
+
+**Review.** The operation order in `Quat::slerp` is the old one; the reference test runs both
+modes; no simulation crate's bits move; the pipeline version bump.
 
 ### MATH-12 SoA batch kernels for culling and bounds
 
