@@ -160,18 +160,34 @@ pub struct HlodRuntime {
     counters: HlodCounters,
     /// Scratch: this tick's proxies in range, with the distance to the nearest source.
     near: BTreeMap<CellId, f64>,
-    /// The cells live last tick (active and still wanted), each with whether it has content.
-    live: BTreeMap<CellId, bool>,
+    /// The cells active last tick, each with whether it has content and whether it was live
+    /// (still wanted).
+    active: BTreeMap<CellId, Tracked>,
     /// For each column with live content below it (keyed by its cell in slab 0, as
     /// [`WorldManifest::descendants`] takes every slab), how many live content cells it has
     /// below, at every lower level. Kept up to date from the cells that change, so whether
     /// everything below a proxy is live is one lookup and not a walk (WPART-32).
     live_below: BTreeMap<CellId, u32>,
-    /// Scratch: this tick's live cells, ascending.
-    live_now: Vec<CellId>,
+    /// Scratch: this tick's active cells, ascending, each with whether it is wanted.
+    active_now: Vec<(CellId, bool)>,
+    /// Scratch: released content cells that may be held.
+    released: Vec<CellId>,
+    /// Cells in range last tick that have no proxy, so they are not looked up again while
+    /// they stay in range; and this tick's, being filled.
+    no_proxy: BTreeSet<CellId>,
+    no_proxy_now: BTreeSet<CellId>,
     /// Manifest records read to learn what is below proxies and whether live cells have
     /// content.
     below_lookups: u64,
+}
+
+/// An active cell the runtime follows.
+#[derive(Clone, Copy, Debug)]
+struct Tracked {
+    /// It has content of its own (looked up once, when it became active).
+    content: bool,
+    /// It is still wanted: active and wanted is live.
+    live: bool,
 }
 
 /// The column `cell` stands in: the same cell in slab 0.
@@ -186,6 +202,13 @@ fn distance_to(cell: CellId, grid: &GridDesc, source: &PlannerSource) -> f64 {
     let dx = (b.min.0.x - x).max(x - b.max.0.x).max(0.0);
     let dz = (b.min.0.z - z).max(z - b.max.0.z).max(0.0);
     (dx * dx + dz * dz).sqrt()
+}
+
+/// Whether `record` has a proxy: what [`proxy_payloads`] answers `Some` for, without listing.
+fn has_proxy_desc<B: AsRef<[u8]>>(manifest: &WorldManifest<B>, record: &CellRecord) -> bool {
+    manifest
+        .payloads(record)
+        .any(|p| p.kind == HLOD_DESC_KIND && p.layer.is_none())
 }
 
 /// The proxy payloads of `record`, descriptor first; `None` when it has no descriptor.
@@ -356,7 +379,7 @@ impl HlodRuntime {
         self.track_live(streamer, grid.levels);
         self.select(streamer, &grid);
         self.step_fades();
-        self.find_held(streamer);
+        self.find_held();
     }
 
     /// Fills `near` with the proxy cells within their level's radius of a source.
@@ -367,10 +390,24 @@ impl HlodRuntime {
         grid: &GridDesc,
     ) {
         self.near.clear();
-        let has_proxy = |cell: CellId| {
-            manifest
-                .find(cell)
-                .is_some_and(|record| proxy_payloads(manifest, &record).is_some())
+        self.no_proxy_now.clear();
+        // A cell the runtime already tracks has a proxy, and one in range last tick without a
+        // proxy still has none: only cells new to the range are looked up (WPART-32).
+        let proxies = &self.proxies;
+        let no_proxy = &self.no_proxy;
+        let no_proxy_now = &mut self.no_proxy_now;
+        let mut has_proxy = |cell: CellId| {
+            if proxies.contains_key(&cell) {
+                return true;
+            }
+            let found = !no_proxy.contains(&cell)
+                && manifest
+                    .find(cell)
+                    .is_some_and(|record| has_proxy_desc(manifest, &record));
+            if !found {
+                no_proxy_now.insert(cell);
+            }
+            found
         };
         if self.always.is_none() {
             // Once: which levels have proxies at all, and the proxies of always-resident
@@ -384,7 +421,7 @@ impl HlodRuntime {
                 for record in manifest
                     .level_range(level)
                     .filter_map(|i| manifest.cell(i))
-                    .filter(|record| proxy_payloads(manifest, record).is_some())
+                    .filter(|record| has_proxy_desc(manifest, record))
                 {
                     self.proxy_levels |= 1 << level;
                     if radius == f32::INFINITY {
@@ -433,6 +470,7 @@ impl HlodRuntime {
                 }
             }
         }
+        std::mem::swap(&mut self.no_proxy, &mut self.no_proxy_now);
     }
 
     /// Asks for proxies that came into range, takes the reads that are back, and drops the
@@ -553,63 +591,59 @@ impl HlodRuntime {
         }
     }
 
-    /// Brings `live` and `live_below` up to this tick's live cells. Only the cells that became
-    /// live or stopped being live are looked at; a tick where none did costs one pass over the
-    /// streamer's tracked cells.
+    /// Brings `active` and `live_below` up to this tick's active cells. Only a cell that
+    /// became active reads the manifest, once; a tick where no cell changed costs one pass
+    /// over the active cells.
     fn track_live<B: AsRef<[u8]>>(&mut self, streamer: &CellStreamer<B>, levels: u8) {
-        self.live_now.clear();
-        self.live_now.extend(streamer.live_cells());
-        if self.live.len() == self.live_now.len() && self.live.keys().eq(self.live_now.iter()) {
-            return;
-        }
-        let mut removed = Vec::new();
-        let mut added = Vec::new();
-        let mut old = self.live.iter().peekable();
-        let mut now = self.live_now.iter().peekable();
-        loop {
-            match (old.peek(), now.peek()) {
-                (Some(&(&was, &content)), Some(&&is)) => match was.cmp(&is) {
-                    std::cmp::Ordering::Less => {
-                        removed.push((was, content));
-                        old.next();
-                    }
-                    std::cmp::Ordering::Greater => {
-                        added.push(is);
-                        now.next();
-                    }
-                    std::cmp::Ordering::Equal => {
-                        old.next();
-                        now.next();
-                    }
-                },
-                (Some(&(&was, &content)), None) => {
-                    removed.push((was, content));
-                    old.next();
+        let manifest = streamer.manifest();
+        let mut now = std::mem::take(&mut self.active_now);
+        now.clear();
+        now.extend(streamer.active_cells());
+        // Cells that stopped being active: count them out.
+        let mut gone = Vec::new();
+        {
+            let mut next = now.iter().peekable();
+            for (&cell, tracked) in &self.active {
+                while next.next_if(|(is, _)| *is < cell).is_some() {}
+                if next.peek().is_none_or(|(is, _)| *is != cell) {
+                    gone.push((cell, *tracked));
                 }
-                (None, Some(&&is)) => {
-                    added.push(is);
-                    now.next();
-                }
-                (None, None) => break,
             }
         }
-        for (cell, content) in removed {
-            self.live.remove(&cell);
-            if content {
+        for (cell, tracked) in gone {
+            self.active.remove(&cell);
+            if tracked.content && tracked.live {
                 self.count_live(cell, levels, false);
             }
         }
-        let manifest = streamer.manifest();
-        for cell in added {
-            self.below_lookups += 1;
-            let content = manifest
-                .find(cell)
-                .is_some_and(|record| has_content(manifest, &record));
-            self.live.insert(cell, content);
-            if content {
-                self.count_live(cell, levels, true);
+        // Cells that became active, and cells whose wanted flag changed.
+        for &(cell, wanted) in &now {
+            let (content, was_live) = match self.active.get_mut(&cell) {
+                Some(tracked) if tracked.live == wanted => continue,
+                Some(tracked) => {
+                    tracked.live = wanted;
+                    (tracked.content, !wanted)
+                }
+                None => {
+                    self.below_lookups += 1;
+                    let content = manifest
+                        .find(cell)
+                        .is_some_and(|record| has_content(manifest, &record));
+                    self.active.insert(
+                        cell,
+                        Tracked {
+                            content,
+                            live: wanted,
+                        },
+                    );
+                    (content, false)
+                }
+            };
+            if content && was_live != wanted {
+                self.count_live(cell, levels, wanted);
             }
         }
+        self.active_now = now;
     }
 
     /// Counts the live content cell `cell` in, or out of, every column above it.
@@ -802,18 +836,20 @@ impl HlodRuntime {
 
     /// Works out which released cells must stay active: those whose nearest proxy above is in
     /// range, usable, and not yet fully faded in.
-    fn find_held<B: AsRef<[u8]>>(&mut self, streamer: &CellStreamer<B>) {
+    fn find_held(&mut self) {
         self.held.clear();
-        let manifest = streamer.manifest();
         let full = self.config.fade_ticks;
-        for cell in streamer.cells_in_state(CellState::Active) {
-            if streamer.is_wanted(cell) {
-                continue;
-            }
-            let has_content = manifest
-                .find(cell)
-                .is_some_and(|record| has_content(manifest, &record));
-            if !has_content || self.covered_by_proxy(cell) {
+        // `track_live` ran this tick: `active` is the streamer's active cells.
+        let mut released = std::mem::take(&mut self.released);
+        released.clear();
+        released.extend(
+            self.active
+                .iter()
+                .filter(|(_, t)| t.content && !t.live)
+                .map(|(&cell, _)| cell),
+        );
+        for &cell in &released {
+            if self.covered_by_proxy(cell) {
                 continue;
             }
             // Walk up the proxies the runtime is tracking that could stand in for the cell.
@@ -846,5 +882,6 @@ impl HlodRuntime {
                 self.counters.held_cell_ticks += 1;
             }
         }
+        self.released = released;
     }
 }

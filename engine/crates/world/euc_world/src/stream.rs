@@ -359,13 +359,13 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
             .map(|(id, _)| *id)
     }
 
-    /// The cells that are active and still wanted, ascending by id: what the HLOD runtime
-    /// calls live (WPART-32).
-    pub(crate) fn live_cells(&self) -> impl Iterator<Item = CellId> + '_ {
+    /// The active cells, ascending by id, each with whether it is still wanted: the HLOD
+    /// runtime's view of which cells are live (WPART-32).
+    pub(crate) fn active_cells(&self) -> impl Iterator<Item = (CellId, bool)> + '_ {
         self.cells
             .iter()
-            .filter(|(_, e)| e.state == CellState::Active && e.wanted)
-            .map(|(id, _)| *id)
+            .filter(|(_, e)| e.state == CellState::Active)
+            .map(|(id, e)| (*id, e.wanted))
     }
 
     /// Cells that hold bytes or live content: every state but `Unloaded` and `Requested`.
