@@ -658,7 +658,7 @@ fn align(offset: u64) -> u64 {
 }
 
 enum Source {
-    Memory(Vec<u8>),
+    Memory(Arc<[u8]>),
     File(Mutex<std::fs::File>),
 }
 
@@ -756,6 +756,12 @@ impl PackageReader {
 
     /// Reads a package held in memory.
     pub fn from_bytes(name: &str, bytes: Vec<u8>, verify: VerifyMode) -> Result<Self, IoError> {
+        Self::from_shared(name, bytes.into(), verify)
+    }
+
+    /// Reads a package held in memory, shared rather than copied: a browser build's package,
+    /// fetched whole (IO-16).
+    pub fn from_shared(name: &str, bytes: Arc<[u8]>, verify: VerifyMode) -> Result<Self, IoError> {
         let len = bytes.len() as u64;
         if len < HEADER_SIZE {
             return Err(IoError::Package(format!("{name}: shorter than its header")));

@@ -47,6 +47,28 @@ fn adapters_report_caps_as_json() {
     assert!(!probe().is_empty());
 }
 
+/// RHI-33: the async constructor a page awaits makes, off the web, the device the blocking one
+/// makes, and it draws.
+#[test]
+fn the_async_device_matches_the_blocking_one() {
+    let Some(blocking) = device() else { return };
+    let made = pollster::block_on(async {
+        let instance = Instance::new_async(&InstanceDesc::default()).await?;
+        let adapter = instance.best_adapter().ok_or(RhiError::NoAdapter)?;
+        instance
+            .create_device_async(adapter, &DeviceDesc::default())
+            .await
+    });
+    let Some(device) = Device::for_test(made) else {
+        return;
+    };
+    assert_eq!(device.info(), blocking.info());
+    assert_eq!(device.caps(), blocking.caps());
+    let buffer = readable(&device, "async", 8);
+    device.write_buffer(buffer, 0, &[9, 8, 7, 6]).unwrap();
+    assert_eq!(device.read_buffer(buffer, 0, 4).unwrap(), [9, 8, 7, 6]);
+}
+
 /// How many times a test waits for the GPU to go idle before it gives up on a readback. Each
 /// wait blocks until the queue is empty, so this counts steps, not time.
 const READBACK_ROUNDS: usize = 8;

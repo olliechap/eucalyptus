@@ -12,12 +12,20 @@
 //!
 //! Allocating takes no lock and touches no atomic until the arena has to commit more pages,
 //! which reserves against the tag's budget (module rule 2).
+//!
+//! A reader that cannot borrow the arena (a world resource, while the arena's owner keeps it)
+//! takes an [`ArenaView`] of what was stored: it keeps the arena's mapping, and the tag's
+//! charge for it, until the last view goes (TERR-29). An arena with no views is freed when it
+//! drops, as before.
 
 use std::alloc::Layout;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
+use std::ops::Deref;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use crate::r#virtual::VirtualRange;
 use crate::{MemTag, MemoryError};
@@ -117,7 +125,8 @@ impl<T> std::fmt::Debug for ArenaSlice<T> {
     }
 }
 
-/// A bump allocator for one cell's data, freed as a whole when it drops.
+/// A bump allocator for one cell's data, freed as a whole when it drops (or, when it has
+/// handed out [`ArenaView`]s, when the last of them drops).
 ///
 /// [`alloc`](Self::alloc) takes `&self`, so many allocations can be live at once, and each
 /// lives as long as the borrow of the arena. Values are never dropped: keep plain data in it,
@@ -128,7 +137,71 @@ pub struct CellArena {
     tag: MemTag,
     /// Unique in the process: what an [`ArenaSlice`] checks it reads from.
     serial: u64,
-    range: VirtualRange,
+    /// Shared with the arena's views, which keep the mapping alive and never call into it.
+    range: Arc<SharedRange>,
+    /// `Arc<SharedRange>` is `Sync`; the arena must not be, since `alloc` moves the range's
+    /// cursor through a `&self`.
+    _not_sync: PhantomData<Cell<()>>,
+}
+
+/// A cell arena's mapping, behind the reference count its views share (TERR-29). Private:
+/// only the arena calls into the range; a view only holds the count.
+struct SharedRange(VirtualRange);
+
+// SAFETY: a `SharedRange` is reached through an `Arc` held by exactly one `CellArena` (not
+// `Sync`, so used by one thread at a time) and by any number of `ArenaView`s, which never call
+// a method of the range or read its cells: they read only the bytes the arena stored before
+// the view was made, which nothing writes again. So the range's `Cell`s are only ever touched
+// by one thread at a time; the last `Arc` to drop runs the range's `Drop` alone, after the
+// `Arc`'s release and acquire ordering has made every earlier write visible to it.
+unsafe impl Sync for SharedRange {}
+
+/// A read-only view of a slice stored in a [`CellArena`], made by [`CellArena::view`]. It
+/// keeps the arena's mapping, and the tag's charge for it, alive while it lives, so a reader
+/// that cannot borrow the arena (such as a world resource) can keep a cell's data for the
+/// cell's life without a second copy (TERR-29). Dropping the arena, or releasing its cell,
+/// does not free pages a view still reads: they go, and the tag is given their charge back,
+/// when the last view of the arena drops. `Send` and `Sync` as `&[T]` is.
+pub struct ArenaView<T> {
+    _keep: Arc<SharedRange>,
+    ptr: NonNull<T>,
+    len: usize,
+}
+
+// SAFETY: a view is a shared borrow of `len` values that nothing writes while it lives (see
+// `CellArena::view`), plus a reference count; sending or sharing it is sending or sharing a
+// `&[T]`, which needs `T: Sync`.
+unsafe impl<T: Sync> Send for ArenaView<T> {}
+// SAFETY: as for `Send`.
+unsafe impl<T: Sync> Sync for ArenaView<T> {}
+
+impl<T> Deref for ArenaView<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        // SAFETY: `CellArena::view` made `ptr` and `len` from a slice the arena stored: `len`
+        // initialised `T`s at `ptr`, aligned for `T` (or a dangling pointer for no bytes). The
+        // mapping stays until `_keep`, the last count of it, drops, and the arena never hands
+        // that region out or writes it again (its cursor only moves forward and it has no
+        // reset), so the values are unchanged for as long as the returned borrow of `self`.
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl<T> Clone for ArenaView<T> {
+    fn clone(&self) -> Self {
+        Self {
+            _keep: Arc::clone(&self._keep),
+            ptr: self.ptr,
+            len: self.len,
+        }
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for ArenaView<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
 }
 
 impl CellArena {
@@ -138,9 +211,16 @@ impl CellArena {
             cell,
             tag: config.tag,
             serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
-            range: VirtualRange::reserve_tagged(config.reserve_bytes, config.tag)?
-                .with_commit_step(config.commit_step_bytes),
+            range: Arc::new(SharedRange(
+                VirtualRange::reserve_tagged(config.reserve_bytes, config.tag)?
+                    .with_commit_step(config.commit_step_bytes),
+            )),
+            _not_sync: PhantomData,
         })
+    }
+
+    fn range(&self) -> &VirtualRange {
+        &self.range.0
     }
 
     pub fn cell(&self) -> u64 {
@@ -156,7 +236,7 @@ impl CellArena {
     // As `Arena::alloc`: each call hands out a fresh region no other borrow covers.
     #[allow(clippy::mut_from_ref)]
     pub fn alloc<T>(&self, value: T) -> Result<&mut T, MemoryError> {
-        let ptr = self.range.alloc(Layout::new::<T>())?.cast::<T>();
+        let ptr = self.range().alloc(Layout::new::<T>())?.cast::<T>();
         // SAFETY: `ptr` is committed, aligned for `T`, sized for it, and covered by no other
         // live allocation: the range's cursor only moves forward, and the range is unmapped
         // only when the arena drops, which cannot happen while the returned borrow of `self`
@@ -177,7 +257,7 @@ impl CellArena {
                 std::slice::from_raw_parts_mut(NonNull::<T>::dangling().as_ptr(), values.len())
             });
         }
-        let ptr = self.range.alloc(Layout::for_value(values))?.cast::<T>();
+        let ptr = self.range().alloc(Layout::for_value(values))?.cast::<T>();
         // SAFETY: `ptr` is committed, aligned for `T` and sized for `values.len()` of them. It
         // cannot overlap `values`: the region was handed out just now, and no slice borrowed
         // from this arena reaches past the cursor. As in `alloc`, nothing else covers the
@@ -196,7 +276,7 @@ impl CellArena {
             0
         } else {
             let stored = self.alloc_slice_copy(values)?;
-            stored.as_ptr() as usize - self.range.base().as_ptr() as usize
+            stored.as_ptr() as usize - self.range().base().as_ptr() as usize
         };
         Ok(ArenaSlice {
             arena: self.serial,
@@ -220,7 +300,7 @@ impl CellArena {
             });
         }
         // Always true for a handle this arena made; checked so a bug cannot read past it.
-        if at.offset.checked_add(bytes)? > self.range.used() {
+        if at.offset.checked_add(bytes)? > self.range().used() {
             return None;
         }
         // SAFETY: the serials match, so `store_slice::<T>` on this arena made `at`: it copied
@@ -232,9 +312,29 @@ impl CellArena {
         // the region exist. `T: Copy`, so the bits copied in are a valid `T` to read.
         Some(unsafe {
             std::slice::from_raw_parts(
-                self.range.base().as_ptr().add(at.offset).cast::<T>(),
+                self.range().base().as_ptr().add(at.offset).cast::<T>(),
                 at.len,
             )
+        })
+    }
+
+    /// A view of what `at` was stored from that does not borrow the arena and keeps its
+    /// mapping while it lives ([`ArenaView`]), or `None` when `at` was made by another arena.
+    pub fn view<T: Copy + Send + Sync>(&self, at: ArenaSlice<T>) -> Option<ArenaView<T>> {
+        let values = self.slice(at)?;
+        let ptr = if std::mem::size_of_val(values) == 0 {
+            NonNull::dangling()
+        } else {
+            // From the range's base, as `slice` reads, rather than from the borrow `slice`
+            // gave, so the view's pointer does not depend on a borrow of `self` that ends here.
+            // SAFETY: `slice` checked that `at.offset + len * size_of::<T>()` is within the
+            // bytes handed out, so the offset is inside the mapping.
+            unsafe { self.range().base().add(at.offset).cast::<T>() }
+        };
+        Some(ArenaView {
+            _keep: Arc::clone(&self.range),
+            ptr,
+            len: at.len,
         })
     }
 
@@ -242,19 +342,19 @@ impl CellArena {
     /// bytes are zero the first time a page is used and are not initialised for Rust: write
     /// before reading. Valid until the arena drops.
     pub fn alloc_layout(&self, layout: Layout) -> Result<NonNull<u8>, MemoryError> {
-        self.range.alloc(layout)
+        self.range().alloc(layout)
     }
 
     pub fn used_bytes(&self) -> usize {
-        self.range.used()
+        self.range().used()
     }
 
     pub fn committed_bytes(&self) -> usize {
-        self.range.committed()
+        self.range().committed()
     }
 
     pub fn reserved_bytes(&self) -> usize {
-        self.range.reserved()
+        self.range().reserved()
     }
 
     /// The arena's row for a report by cell.
@@ -262,9 +362,9 @@ impl CellArena {
         CellMemory {
             cell: self.cell,
             tag: self.tag,
-            used_bytes: self.range.used() as u64,
-            committed_bytes: self.range.committed() as u64,
-            reserved_bytes: self.range.reserved() as u64,
+            used_bytes: self.range().used() as u64,
+            committed_bytes: self.range().committed() as u64,
+            reserved_bytes: self.range().reserved() as u64,
         }
     }
 }
@@ -273,7 +373,7 @@ impl std::fmt::Debug for CellArena {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CellArena")
             .field("cell", &self.cell)
-            .field("range", &self.range)
+            .field("range", self.range())
             .finish()
     }
 }
@@ -330,7 +430,9 @@ impl CellArenas {
     }
 
     /// Frees everything `cell` holds in one call: unmaps its arena and returns the charge to
-    /// the tag. Gives what it held, or `None` for a cell with no arena.
+    /// the tag. Gives what it held, or `None` for a cell with no arena. Pages an
+    /// [`ArenaView`] of the arena still reads stay mapped and charged until the last view
+    /// drops; the set no longer counts them.
     pub fn release(&mut self, cell: u64) -> Option<CellMemory> {
         self.cells.remove(&cell).map(|arena| arena.memory())
     }
@@ -354,7 +456,7 @@ impl CellArenas {
     pub fn committed_bytes(&self) -> u64 {
         self.cells
             .values()
-            .map(|arena| arena.range.committed() as u64)
+            .map(|arena| arena.range().committed() as u64)
             .sum()
     }
 
@@ -362,7 +464,7 @@ impl CellArenas {
     pub fn used_bytes(&self) -> u64 {
         self.cells
             .values()
-            .map(|arena| arena.range.used() as u64)
+            .map(|arena| arena.range().used() as u64)
             .sum()
     }
 
@@ -467,6 +569,82 @@ mod tests {
         // A handle is plain data: copied, compared, kept anywhere.
         let copy = offsets;
         assert_eq!(copy, offsets);
+    }
+
+    #[test]
+    fn a_view_outlives_its_arena_and_keeps_the_charge_until_it_goes() {
+        let _budgets = budgets();
+        let tag = MemTag(225);
+        let before = MemorySystem::reserved_bytes(tag);
+        let mut cells = CellArenas::new(config(tag));
+        let a = cells.open(1).unwrap();
+        let heights = a.store_slice(&[3u16, 1, 4, 1, 5, 9]).unwrap();
+        let pairs = a.store_slice(&[(7u32, 2u16), (9, 4)]).unwrap();
+        let nothing = a.store_slice::<u64>(&[]).unwrap();
+        let view = a.view(heights).unwrap();
+        let other = a.view(pairs).unwrap();
+        let empty = a.view(nothing).unwrap();
+        // Storing more after a view is made leaves what it reads alone.
+        let later = a.store_slice(&[0xAAu8; 40_000]).unwrap();
+        assert_eq!(&*view, &[3u16, 1, 4, 1, 5, 9][..]);
+        assert_eq!(&*other, &[(7u32, 2u16), (9, 4)][..]);
+        assert!(empty.is_empty());
+        let held = cells.get(1).unwrap().memory();
+        assert!(held.committed_bytes > 0);
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            before + held.committed_bytes
+        );
+
+        // The release gives the set's row back and keeps the pages the views read.
+        assert_eq!(cells.release(1), Some(held));
+        assert_eq!(cells.committed_bytes(), 0);
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            before + held.committed_bytes,
+            "the views keep the charge"
+        );
+        let copy = view.clone();
+        drop(view);
+        drop(other);
+        assert_eq!(&*copy, &[3u16, 1, 4, 1, 5, 9][..]);
+        assert_eq!(format!("{copy:?}"), "[3, 1, 4, 1, 5, 9]");
+        drop(copy);
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            before + held.committed_bytes,
+            "an empty view keeps the mapping too"
+        );
+        drop(empty);
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            before,
+            "the charge is back"
+        );
+        // A handle of a released arena gives no view from any arena made since.
+        let again = cells.open(1).unwrap();
+        assert!(again.view(heights).is_none() && again.view(later).is_none());
+    }
+
+    #[test]
+    fn a_view_reads_on_another_thread_while_the_arena_fills() {
+        let _budgets = budgets();
+        let mut cells = CellArenas::new(config(MemTag(226)));
+        let a = cells.open(1).unwrap();
+        let values: Vec<u64> = (0..1_000).collect();
+        let view = a.view(a.store_slice(&values).unwrap()).unwrap();
+        let reader = {
+            let view = view.clone();
+            std::thread::spawn(move || view.iter().sum::<u64>())
+        };
+        // The arena goes on filling (and committing) while the other thread reads.
+        for n in 0..2_000u64 {
+            a.store_slice(&[n; 4]).unwrap();
+        }
+        assert_eq!(reader.join().unwrap(), 499_500);
+        cells.release(1);
+        assert_eq!(view.len(), 1_000);
+        assert_eq!(view[999], 999);
     }
 
     #[test]
@@ -617,7 +795,7 @@ mod tests {
     fn the_commit_step_is_the_callers() {
         let _budgets = budgets();
         let tag = MemTag(238);
-        let page = CellArena::new(1, &config(tag)).unwrap().range.page_size();
+        let page = CellArena::new(1, &config(tag)).unwrap().range().page_size();
         let exact = CellArena::new(
             1,
             &CellArenaConfig {

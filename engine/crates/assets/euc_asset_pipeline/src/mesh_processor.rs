@@ -108,7 +108,7 @@ pub struct MeshProcessorOutput {
 }
 
 /// Why a kind may not be written, if it may not.
-#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+#[cfg_attr(not(mesh), allow(dead_code))]
 pub(crate) fn check_kind(kind: &str) -> Result<(), String> {
     let word = !kind.is_empty()
         && kind.len() <= 32

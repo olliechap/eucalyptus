@@ -28,8 +28,8 @@ pub use budget::{
     PressureScope, SubscriptionId, TagReport, PRESSURE_HYSTERESIS_PCT, REFUSAL_HOLD_FRAMES,
 };
 pub use cells::{
-    ArenaSlice, CellArena, CellArenaConfig, CellArenas, CellMemory, CELL_ARENA_COMMIT_SETTING,
-    CELL_ARENA_RESERVE_SETTING,
+    ArenaSlice, ArenaView, CellArena, CellArenaConfig, CellArenas, CellMemory,
+    CELL_ARENA_COMMIT_SETTING, CELL_ARENA_RESERVE_SETTING,
 };
 pub use global::{
     current_tag, flush_thread_counters, tag_stats, with_tag, AllocReport, CountingAllocator,
@@ -38,9 +38,10 @@ pub use global::{
 pub use leak::{LeakSite, LeakStats, LeakTracker, LEAK_CAPACITY, LEAK_LIMIT, MAX_FRAMES};
 pub use pool::{Pool, PoolHandle};
 pub use profile::{
-    auto_profile, physical_memory_bytes, BudgetProfile, FrameOwner, MemoryConfig, ProfileError,
-    BUDGET_PROFILE_SETTING, BUILTIN_PROFILES, PLATFORM_LIMIT_SETTING, PRESSURE_CRITICAL_SETTING,
-    PRESSURE_HARD_SETTING, PRESSURE_SOFT_SETTING, REFUSAL_HOLD_SETTING,
+    auto_profile, auto_profile_for, linear_memory_bytes, physical_memory_bytes, BudgetProfile,
+    FrameOwner, MemoryConfig, ProfileError, BUDGET_PROFILE_SETTING, BUILTIN_PROFILES,
+    PLATFORM_LIMIT_SETTING, PRESSURE_CRITICAL_SETTING, PRESSURE_HARD_SETTING,
+    PRESSURE_SOFT_SETTING, REFUSAL_HOLD_SETTING,
 };
 pub use r#virtual::VirtualRange;
 pub use tags::TagError;

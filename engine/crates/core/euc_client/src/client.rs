@@ -15,9 +15,12 @@ use euc_kernel::{
 };
 use euc_math::{Quat, WorldPos};
 use euc_memory::{FrameOwner, MemorySystem};
+#[cfg(target_arch = "wasm32")]
+use euc_platform::page::{self, PageRequests};
 use euc_platform::{
-    known_dir, monitors, now_ns, window_attributes, DisplaySettings, KnownDir, MonitorInfo,
-    RawInputEvent, Side, WindowDesc, WindowMode,
+    canvas_drawing_size, known_dir, monitors, now_ns, window_attributes, window_drawing_size,
+    DisplaySettings, KnownDir, MonitorInfo, RawInputEvent, RawInputKind, Side, WindowDesc,
+    WindowMode,
 };
 use euc_reflect::settings::{SettingValue, Tier};
 use euc_renderer::{
@@ -34,7 +37,9 @@ use euc_settings::{
 use euc_telemetry::TelemetryClient;
 use euc_ui::{ReactiveCx, UiFrameOutput, UiTree};
 use winit::event_loop::ActiveEventLoop;
-use winit::window::{CursorGrabMode, Window};
+use winit::window::Window;
+#[cfg(not(target_arch = "wasm32"))]
+use winit::window::{CursorGrabMode, Fullscreen};
 
 use crate::audio::Audio;
 use crate::features::{check_pipeline, Features};
@@ -246,6 +251,65 @@ struct WindowParts {
     swapchain: Swapchain,
 }
 
+/// A client's window and the player's settings, before its GPU device: [`Client::open`]'s first
+/// half, which a page finishes once its device has arrived (RHI-33).
+pub(crate) struct OpenWindow {
+    desc: ClientDesc,
+    program: String,
+    settings: PlayerSettings,
+    /// No saved settings were found: the device's quality pick runs.
+    first_launch: bool,
+    pub(crate) window: Arc<Window>,
+}
+
+impl OpenWindow {
+    /// The rest of [`Client::open`] on the window's `device` and `surface`: the first launch's
+    /// quality pick, the swapchain, the PSO warm-up, the renderer and its features, input, the
+    /// game's content and sound.
+    pub(crate) fn open_on(
+        self,
+        device: Device,
+        surface: euc_rhi::Surface,
+    ) -> Result<Client, String> {
+        let OpenWindow {
+            desc,
+            program,
+            mut settings,
+            first_launch,
+            window,
+        } = self;
+        if first_launch && let Err(e) = settings.first_launch(device_facts(&device).as_ref()) {
+            report!("{program}: settings: {e}");
+        }
+        #[cfg_attr(not(feature = "world"), expect(unused_mut))]
+        let mut swapchain = window_swapchain(&device, surface, &window, &|k| settings.value(k))?;
+        // A package warms its materials' PSO payload (`euc_package::prewarm`), its progress on
+        // the swapchain on a first launch; a 2D client has no materials.
+        #[cfg(feature = "world")]
+        let (warmup, warmup_bar) = launch_warmup(&program, &device, &mut swapchain);
+        let output_format = swapchain.format();
+        let focused = window.has_focus();
+        let parts = WindowParts { window, swapchain };
+        let mut client = Client::finish(desc, settings, &device, output_format, Some(parts))?;
+        #[cfg(feature = "world")]
+        {
+            client.warmup = warmup;
+            client.warmup_bar = warmup_bar;
+        }
+        // Until the first focus event, the window's own answer says whether the game has it.
+        client.input.raw.set_window_focused(focused);
+        Ok(client)
+    }
+
+    /// Awaits the window's GPU device on the page, then opens the client on it (RHI-33).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) async fn open_on_page(self) -> Result<Client, String> {
+        let (device, surface) =
+            window_device_async(&self.program, &self.window, &|k| self.settings.value(k)).await?;
+        self.open_on(device, surface)
+    }
+}
+
 /// A game's client: its window and GPU, the renderer with the standard features, the player's
 /// settings, input and sound. [`crate::run`] opens it and hands it to the game each frame.
 pub struct Client {
@@ -274,6 +338,10 @@ pub struct Client {
     quality: Option<Tier>,
     offscreen: bool,
     captured: bool,
+    /// In a browser, the fullscreen and pointer lock the game wants, which the page grants only
+    /// during a player's gesture (PLAT-26).
+    #[cfg(target_arch = "wasm32")]
+    page: PageRequests,
     pacer: FramePacer,
     pacing: Pacing,
     play: Option<WindowPlay>,
@@ -381,6 +449,18 @@ impl Client {
     /// its progress on the swapchain on a first launch, PKG-19), the renderer and its features,
     /// input, the game's content and sound.
     pub fn open(event_loop: &ActiveEventLoop, desc: ClientDesc) -> Result<Self, String> {
+        let open = Self::open_window(event_loop, desc)?;
+        let (device, surface) =
+            window_device(&open.program, &open.window, &|k| open.settings.value(k))?;
+        open.open_on(device, surface)
+    }
+
+    /// The first half of [`Client::open`]: the player's settings and the window. A page awaits
+    /// its GPU device after this, then calls [`OpenWindow::open_on`] (RHI-33).
+    pub(crate) fn open_window(
+        event_loop: &ActiveEventLoop,
+        desc: ClientDesc,
+    ) -> Result<OpenWindow, String> {
         check_pipeline(desc.pipeline)?;
         let program = desc.program.clone();
         // The player's settings live in the save folder; a screenshot run keeps the defaults.
@@ -389,7 +469,7 @@ impl Client {
         } else {
             known_dir(&program, KnownDir::Saves).ok()
         };
-        let (mut settings, report) =
+        let (settings, report) =
             PlayerSettings::open(desc.settings.clone(), settings_dir.as_deref());
         let window_desc = WindowDesc {
             title: desc.title.clone(),
@@ -423,35 +503,19 @@ impl Client {
             .map_err(|e| format!("could not open a window: {e}"))?;
         let window = Arc::new(window);
         if desc.display
+            && !cfg!(target_arch = "wasm32")
             && display.mode == WindowMode::Exclusive
             && let Err(e) = display.apply(&window)
         {
             report!("{program}: display: {e}");
         }
-        let (device, surface) = window_device(&program, &window, &|k| settings.value(k))?;
-        if report.first_launch
-            && let Err(e) = settings.first_launch(device_facts(&device).as_ref())
-        {
-            report!("{program}: settings: {e}");
-        }
-        #[cfg_attr(not(feature = "world"), expect(unused_mut))]
-        let mut swapchain = window_swapchain(&device, surface, &window, &|k| settings.value(k))?;
-        // A package warms its materials' PSO payload (`euc_package::prewarm`), its progress on
-        // the swapchain on a first launch; a 2D client has no materials.
-        #[cfg(feature = "world")]
-        let (warmup, warmup_bar) = launch_warmup(&program, &device, &mut swapchain);
-        let output_format = swapchain.format();
-        let focused = window.has_focus();
-        let parts = WindowParts { window, swapchain };
-        let mut client = Self::finish(desc, settings, &device, output_format, Some(parts))?;
-        #[cfg(feature = "world")]
-        {
-            client.warmup = warmup;
-            client.warmup_bar = warmup_bar;
-        }
-        // Until the first focus event, the window's own answer says whether the game has it.
-        client.input.raw.set_window_focused(focused);
-        Ok(client)
+        Ok(OpenWindow {
+            desc,
+            program,
+            settings,
+            first_launch: report.first_launch,
+            window,
+        })
     }
 
     /// A client with no window on a headless GPU device, for tests and tools: it always draws
@@ -514,17 +578,20 @@ impl Client {
             input.record();
         }
         match (input.pad_backend(), input.pad_error()) {
+            // A browser reads pads through the page's Gamepad API (PLAT-25); the console hears
+            // only when they are off.
+            (euc_platform::GamepadBackend::Native, _) if cfg!(target_arch = "wasm32") => {}
             (euc_platform::GamepadBackend::Native, _) => report!("{program}: gamepads: SDL3"),
             (euc_platform::GamepadBackend::Gilrs, Some(e)) => {
                 report!("{program}: gamepads: gilrs (SDL: {e})")
             }
             (euc_platform::GamepadBackend::Gilrs, None) => report!("{program}: gamepads: gilrs"),
-            // A browser reads no pads yet (PLAT-25) and has no raw mouse: it says nothing of either.
-            (euc_platform::GamepadBackend::Headless, Some(e)) if !cfg!(target_arch = "wasm32") => {
+            (euc_platform::GamepadBackend::Headless, Some(e)) => {
                 report!("{program}: gamepads are off ({e})")
             }
             (euc_platform::GamepadBackend::Headless, _) => {}
         }
+        // A browser has no raw mouse and says nothing of it.
         if let Some(e) = input
             .raw_mouse_error()
             .filter(|_| !cfg!(target_arch = "wasm32"))
@@ -573,6 +640,8 @@ impl Client {
             quality: None,
             offscreen: desc.offscreen,
             captured: false,
+            #[cfg(target_arch = "wasm32")]
+            page: PageRequests::default(),
             pacer: pacer(desc.pacing),
             pacing: desc.pacing,
             play: desc
@@ -625,15 +694,22 @@ impl Client {
         self.offscreen
     }
 
-    /// The size frames draw at, in physical pixels: the window's inner size, at least 1 by 1.
+    /// The size frames draw at, in physical pixels: the window's inner size (in a browser, the
+    /// canvas's CSS size times `devicePixelRatio`), at least 1 by 1, scaled down evenly to fit
+    /// the GPU's largest texture ([`euc_platform::canvas_drawing_size`]).
     pub fn size(&self) -> (u32, u32) {
         match &self.window {
             Some(parts) => {
-                let size = parts.window.inner_size();
-                (size.width.max(1), size.height.max(1))
+                let [w, h] = window_drawing_size(&parts.window, self.max_side());
+                (w, h)
             }
             None => self.headless_size,
         }
+    }
+
+    /// The GPU's largest texture side, which a frame never passes.
+    fn max_side(&self) -> u32 {
+        self.renderer.device().caps().max_texture_dimension_2d
     }
 
     /// The window's scale factor, 1 with no window.
@@ -641,10 +717,20 @@ impl Client {
         self.window().map_or(1.0, |w| w.scale_factor() as f32)
     }
 
-    /// Resizes the swapchain to the window's new inner size.
+    /// Resizes the swapchain to the window's new inner size, `width` by `height` physical
+    /// pixels, fitted to the GPU's largest texture as [`Client::size`] is. In a browser the
+    /// canvas's CSS box is measured again instead, as [`Client::size`] measures it.
     pub fn resize(&mut self, width: u32, height: u32) {
+        let max_side = self.max_side();
         if let Some(parts) = &mut self.window {
-            let _ = parts.swapchain.resize([width.max(1), height.max(1)]);
+            let size = if cfg!(target_arch = "wasm32") {
+                window_drawing_size(&parts.window, max_side)
+            } else {
+                let ratio = parts.window.scale_factor();
+                let css = [f64::from(width) / ratio, f64::from(height) / ratio];
+                canvas_drawing_size(css, ratio, max_side)
+            };
+            let _ = parts.swapchain.resize(size);
         }
     }
 
@@ -678,6 +764,12 @@ impl Client {
         if let Some(play) = &mut self.play {
             play.poll();
         }
+        // A fullscreen the player left with Esc is not asked for again at the next click.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(parts) = &self.window {
+            let now = page::is_fullscreen(&parts.window);
+            self.page.observe_fullscreen(now);
+        }
         self.time += dt;
         self.frame_dt = Some(dt);
         let gpu_ms = self
@@ -702,8 +794,24 @@ impl Client {
         dt
     }
 
-    /// Hands a window's input event to the game's actions, unless it is the overlay key.
-    pub fn push_input(&mut self, event: RawInputEvent) {
+    /// Hands a window's input event to the game's actions, unless it is the overlay key. A
+    /// key press or click also lets a browser's sound start ([`Audio::gesture`]), and a cursor
+    /// position is moved onto the drawing size when that was fitted to the GPU ([`Client::size`]).
+    pub fn push_input(&mut self, mut event: RawInputEvent) {
+        if let Some(audio) = &mut self.audio
+            && crate::audio::is_gesture(&event.kind)
+        {
+            audio.gesture();
+        }
+        if let RawInputKind::MousePosition { x, y } = &mut event.kind
+            && let Some(parts) = &self.window
+        {
+            // A window cursor is in CSS (logical) pixels times the ratio, the drawing size
+            // before it is fitted.
+            let unfitted = window_drawing_size(&parts.window, u32::MAX);
+            let (w, h) = self.size();
+            [*x, *y] = cursor_on_drawing([*x, *y], unfitted, [w, h]);
+        }
         if !self.overlay.key_event(&event) {
             self.input.push(event);
         }
@@ -970,8 +1078,13 @@ impl Client {
         self.settings_listeners.push(Box::new(listener));
     }
 
-    /// Puts the window in `display`'s mode.
+    /// Puts the window in `display`'s mode. A browser page has no monitors or resolutions: its
+    /// window mode is the page's fullscreen ([`Client::set_fullscreen`]).
     pub fn apply_display(&mut self, display: &DisplaySettings) {
+        if cfg!(target_arch = "wasm32") {
+            self.set_fullscreen(display.mode != WindowMode::Windowed);
+            return;
+        }
         if let Some(window) = self.window()
             && let Err(e) = display.apply(window)
         {
@@ -1058,7 +1171,9 @@ impl Client {
 
     /// Captures the cursor for mouse look (locked, or confined where it cannot lock) and hides
     /// it, or lets it go. Raw mouse motion reaches input only while it is captured. Offscreen
-    /// clients never capture it.
+    /// clients never capture it. In a browser this is the page's pointer lock, which the browser
+    /// grants only during a player's gesture and lets go when the player presses Esc: a lock it
+    /// refused or let go is asked for again at the next click or key press.
     pub fn capture_cursor(&mut self, capture: bool) {
         let grab = capture && !self.offscreen;
         if grab == self.captured {
@@ -1070,6 +1185,12 @@ impl Client {
         self.captured = grab;
         self.input.raw.set_mouse_captured(grab);
         let window = &parts.window;
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.page.set_pointer_lock(grab);
+            page::set_pointer_lock(window, grab);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if grab {
             let _ = window
                 .set_cursor_grab(CursorGrabMode::Locked)
@@ -1080,9 +1201,78 @@ impl Client {
         window.set_cursor_visible(!grab);
     }
 
-    /// Whether the cursor is captured.
+    /// Whether the cursor is captured. In a browser, only while the page holds the pointer
+    /// lock, so mouse motion does not turn the view after the player pressed Esc.
     pub fn cursor_captured(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(window) = self.window() {
+            return self.captured && page::pointer_locked(window);
+        }
         self.captured
+    }
+
+    /// Borderless fullscreen, or back to the window, leaving the player's display rows as they
+    /// are. In a browser the canvas fills the screen: the browser grants that only during a
+    /// player's gesture, so a request it refused is made again at the next click or key press,
+    /// and a fullscreen the player left with Esc is not. Offscreen clients have no window.
+    pub fn set_fullscreen(&mut self, on: bool) {
+        let Some(parts) = self.window.as_ref().filter(|_| !self.offscreen) else {
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.page.set_fullscreen(on);
+            page::set_fullscreen(&parts.window, on);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        parts
+            .window
+            .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+    }
+
+    /// Whether the window (in a browser, the canvas) is fullscreen.
+    pub fn fullscreen(&self) -> bool {
+        self.window().is_some_and(|w| w.fullscreen().is_some())
+    }
+
+    /// A player's gesture in a browser (a click, a touch, or a key other than Escape), during
+    /// which the page may enter fullscreen and lock the pointer: asks for what the game wants
+    /// and the page lacks. The runner calls it as the gesture's event arrives.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn page_gesture(&mut self) {
+        let Some(parts) = &self.window else {
+            return;
+        };
+        let window = &parts.window;
+        let ask = self
+            .page
+            .gesture(page::is_fullscreen(window), page::pointer_locked(window));
+        if ask.pointer_lock {
+            page::set_pointer_lock(window, true);
+        }
+        if ask.fullscreen {
+            page::set_fullscreen(window, true);
+        }
+    }
+
+    /// The page was hidden (another tab, a minimised browser) or shown again. Hidden, its sound
+    /// is muted at once, whatever `snd.mute_unfocused` says, since no frame runs to send it;
+    /// shown, the player's mix and the window's focus come back and the frame clock restarts,
+    /// so the first frame back is one step, not the time away.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn page_hidden(&mut self, hidden: bool) {
+        if let Some(audio) = &mut self.audio {
+            let settings = &self.settings;
+            let mut mix = MixSettings::from_settings(|k| settings.value(k));
+            mix.mute_unfocused |= hidden;
+            audio.engine.set_mix_settings(mix);
+            let focused = !hidden && self.window.as_ref().is_some_and(|p| p.window.has_focus());
+            audio.engine.set_focused(focused);
+            audio.engine.update();
+        }
+        if !hidden {
+            self.restart_clock();
+        }
     }
 
     /// Draws the world from `camera` at [`Client::time`], with the UI the game last submitted
@@ -1112,6 +1302,11 @@ impl Client {
             Some(parts) => {
                 if capture.is_some() {
                     return Err("frames are captured offscreen; open the client offscreen".into());
+                }
+                // A page's ratio can change with no resize event for the canvas (a zoom that
+                // keeps its device pixels), so the swapchain follows the size each frame.
+                if cfg!(target_arch = "wasm32") {
+                    let _ = parts.swapchain.resize([w, h]);
                 }
                 match parts.swapchain.acquire() {
                     Ok(Some(image)) => {
@@ -1371,6 +1566,42 @@ fn window_device(
     Ok((device, surface))
 }
 
+/// The graphics API a page asks for. WebGL2 until RHI-34: every resource creation pops its error
+/// scopes with a blocking wait, which never returns on WebGPU, so a page that took WebGPU would
+/// hang at its first buffer. RHI-34 makes it `Auto`: WebGPU when `navigator.gpu` gives an
+/// adapter, WebGL2 otherwise.
+#[cfg(target_arch = "wasm32")]
+const PAGE_BACKEND: euc_rhi::BackendPreference = euc_rhi::BackendPreference::Gl;
+
+/// [`window_device`] on a page: awaits the instance, the adapter and the device, which a
+/// browser's WebGPU gives only once its task queue runs (RHI-33).
+#[cfg(target_arch = "wasm32")]
+async fn window_device_async(
+    program: &str,
+    window: &Arc<Window>,
+    lookup: SettingLookup<'_>,
+) -> Result<(Device, euc_rhi::Surface), String> {
+    let desc = InstanceDesc {
+        backend: PAGE_BACKEND,
+        ..InstanceDesc::default()
+    };
+    let mut instance = Instance::new_async(&desc)
+        .await
+        .map_err(|e| e.to_string())?;
+    let surface = instance
+        .create_surface(Arc::clone(window))
+        .map_err(|e| e.to_string())?;
+    let adapter = instance
+        .adapter_for_surface_async(&surface)
+        .await
+        .ok_or("no GPU adapter can draw to the page's canvas")?;
+    let device = instance
+        .create_device_async(adapter, &device_desc(program, Some(lookup)))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((device, surface))
+}
+
 /// This launch's PSO warm-up on `device`: the first launch's walk shows its progress on the
 /// swapchain between pipelines (a bar; the window is otherwise blank until the first frame),
 /// and a later launch keeps the bar to draw over frames while its boot walk runs (PKG-19).
@@ -1440,15 +1671,15 @@ fn draw_boot_warmup(
     }
 }
 
-/// The window's swapchain at its inner size, in the player's present mode.
+/// The window's swapchain at its drawing size ([`Client::size`]), in the player's present mode.
 fn window_swapchain(
     device: &Device,
     surface: euc_rhi::Surface,
     window: &Window,
     lookup: SettingLookup<'_>,
 ) -> Result<Swapchain, String> {
-    let size = window.inner_size();
-    let mut desc = SwapchainDesc::new([size.width.max(1), size.height.max(1)]);
+    let size = window_drawing_size(window, device.caps().max_texture_dimension_2d);
+    let mut desc = SwapchainDesc::new(size);
     desc.present_mode = RhiSettings::from_lookup(lookup).present_mode;
     device
         .create_swapchain(surface, &desc)
@@ -1469,6 +1700,16 @@ fn pacer(pacing: Pacing) -> FramePacer {
 
 fn seconds(ns: u64) -> f64 {
     ns as f64 * 1e-9
+}
+
+/// A cursor position in the window's pixels before the drawing size is fitted (`inner`), in
+/// the pixels of the size frames draw at (`drawing`): the same unless it was fitted to the GPU.
+fn cursor_on_drawing(at: [f32; 2], inner: [u32; 2], drawing: [u32; 2]) -> [f32; 2] {
+    if inner == drawing {
+        return at;
+    }
+    let scale = |i: usize| drawing[i] as f32 / inner[i].max(1) as f32;
+    [at[0] * scale(0), at[1] * scale(1)]
 }
 
 /// The device for `program`. With the player's settings (`lookup`), pipelines persist between
@@ -1498,6 +1739,29 @@ mod tests {
     fn settings_and_the_kernel_name_the_same_pacing_rows() {
         assert_eq!(euc_kernel::PACING_KEY, euc_settings::PACING_KEY);
         assert_eq!(euc_kernel::PACING_HZ_KEY, euc_settings::PACING_HZ_KEY);
+    }
+
+    #[test]
+    fn window_cursor_positions_follow_a_fitted_drawing_size() {
+        // Drawn at the window's size: the cursor is untouched.
+        assert_eq!(
+            cursor_on_drawing([100.5, 50.0], [1920, 1080], [1920, 1080]),
+            [100.5, 50.0]
+        );
+        // A 5120 by 2880 canvas drawn at 4096 by 2304: the middle stays the middle.
+        let inner = [5120, 2880];
+        let drawing = canvas_drawing_size([2560.0, 1440.0], 2.0, 4096);
+        assert_eq!(drawing, [4096, 2304]);
+        assert_eq!(
+            cursor_on_drawing([2560.0, 1440.0], inner, drawing),
+            [2048.0, 1152.0]
+        );
+        assert_eq!(
+            cursor_on_drawing([5120.0, 0.0], inner, drawing),
+            [4096.0, 0.0]
+        );
+        // A minimised window (0 by 0, drawn at 1 by 1) does not divide by zero.
+        assert_eq!(cursor_on_drawing([3.0, 4.0], [0, 0], [1, 1]), [3.0, 4.0]);
     }
 
     #[test]

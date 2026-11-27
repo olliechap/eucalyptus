@@ -49,7 +49,10 @@ gameplay-vfx = ["dep:euc_vfx", "dep:euc_gameplay", "dep:euc_ecs"]
 # Animated poses in the character draw (`install_character_poses`, CHAR-18): animation is
 # shared and character rendering client only, so this client crate joins them.
 euc_animation = { workspace = true, optional = true }
-euc_asset_pipeline = { workspace = true }
+# Content, with the image importers so a game run from cargo reads its `content/` folder. A
+# browser build (wasm32) builds no importer whatever it asks for, and reads its cooked package
+# (APIPE-37).
+euc_asset_pipeline = { workspace = true, features = ["import"] }
 euc_audio = { workspace = true, features = ["device"] }
 euc_char_render = { workspace = true, optional = true }
 # The crash folder a lost device's report goes to (`crash_dir`, RHI-08).
@@ -85,10 +88,13 @@ euc_vfx = { workspace = true, optional = true }
 thiserror = { workspace = true }
 winit = { workspace = true }
 
-# The browser build (wasm32): the page's canvas and console.
+# The browser build (wasm32): the page's canvas, console and loading line, the fetch of the
+# game's content package (IO-16), and the task that awaits the GPU device there (RHI-33).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
-web-sys = { workspace = true, features = ["console", "Document", "Element", "HtmlCanvasElement", "Window"] }
+wasm-bindgen-futures = { workspace = true }
+web-sys = { workspace = true, features = ["console", "Document", "Element", "Headers", "HtmlCanvasElement", "Node", "ReadableStream", "ReadableStreamDefaultReader", "Response", "Window"] }
 
 [dev-dependencies]
 # content_plays_cooked_opus writes a sound's .meta and cooks it.

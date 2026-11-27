@@ -20,6 +20,7 @@
                 (value: "pc_high", name: "PC high"),
                 (value: "server", name: "Dedicated server"),
                 (value: "console", name: "Console", phase: 4, live: true),
+                (value: "web", name: "Web browser", phase: 4, live: true),
             ]),
             default: "auto",
             scope: Game,

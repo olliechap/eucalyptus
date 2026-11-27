@@ -443,6 +443,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether this build can start threads. A browser build runs on the page's one thread (KERN-32).
+const THREADS: bool = !cfg!(target_family = "wasm");
+
+/// The workers a pool of `mode` starts when `requested` are asked for.
+fn pool_workers(requested: usize, mode: JobMode, threads: bool) -> usize {
+    match mode {
+        _ if !threads => 0,
+        JobMode::Normal
+        | JobMode::Deterministic {
+            single_thread: false,
+        } => requested,
+        JobMode::Deterministic {
+            single_thread: true,
+        }
+        | JobMode::Shuffle { .. } => 0,
+    }
+}
+
 /// A fixed pool of worker threads. With zero workers every job runs inline on the caller.
 pub struct JobSystem {
     shared: Arc<Shared>,
@@ -455,18 +473,10 @@ impl JobSystem {
     }
 
     /// A pool ordered by `mode`. The single-threaded deterministic mode and the shuffle mode
-    /// start no workers, whatever `workers` says.
+    /// start no workers, whatever `workers` says, and neither does a browser build (wasm32),
+    /// which has only the page's thread: its jobs run inline, in spawn order.
     pub fn with_mode(workers: usize, mode: JobMode) -> Self {
-        let workers = match mode {
-            JobMode::Normal
-            | JobMode::Deterministic {
-                single_thread: false,
-            } => workers,
-            JobMode::Deterministic {
-                single_thread: true,
-            }
-            | JobMode::Shuffle { .. } => 0,
-        };
+        let workers = pool_workers(workers, mode, THREADS);
         let shuffle = match mode {
             JobMode::Shuffle { seed } => {
                 Some(Rng::stream(seed, StreamId::from_name("euc.kernel.shuffle")))
@@ -1730,6 +1740,41 @@ mod tests {
             priority,
             tag: MemTag::Kernel,
         }
+    }
+
+    #[test]
+    fn a_build_without_threads_starts_no_workers() {
+        let modes = [
+            JobMode::Normal,
+            JobMode::Deterministic {
+                single_thread: false,
+            },
+            JobMode::Deterministic {
+                single_thread: true,
+            },
+            JobMode::Shuffle { seed: 7 },
+        ];
+        for mode in modes {
+            assert_eq!(pool_workers(4, mode, false), 0, "{mode:?}");
+        }
+        assert_eq!(pool_workers(4, JobMode::Normal, true), 4);
+        assert_eq!(pool_workers(4, modes[1], true), 4);
+        assert_eq!(pool_workers(4, modes[2], true), 0);
+        assert_eq!(pool_workers(4, modes[3], true), 0);
+    }
+
+    #[cfg(target_family = "wasm")]
+    #[test]
+    fn a_browser_pool_has_no_workers() {
+        let jobs = JobSystem::with_mode(4, JobMode::Normal);
+        assert_eq!(jobs.worker_count(), 0);
+        let ran = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&ran);
+        jobs.spawn(desc(TaskPriority::Normal), move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        })
+        .wait();
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
     }
 
     #[test]

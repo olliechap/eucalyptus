@@ -1,9 +1,15 @@
 //! PNG and EXR decoding into [`TextureIr`], with size limits checked before pixels are
-//! allocated.
+//! allocated. The decoders and the EXR encoder need the `import` feature; without it they
+//! return an error that names it (APIPE-37).
 
+#[cfg(import)]
 use std::io::Cursor;
 
-use crate::ir::{Pixels, TextureIr};
+#[cfg(not(import))]
+use crate::import_off;
+#[cfg(import)]
+use crate::ir::Pixels;
+use crate::ir::TextureIr;
 use crate::AssetError;
 
 /// The largest image the importers accept, in pixels (16384 x 16384): the largest cooked
@@ -15,7 +21,31 @@ pub fn is_exr(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x76, 0x2f, 0x31, 0x01])
 }
 
+/// Decodes a PNG to 8-bit RGBA. Colour PNGs are sRGB. Needs the `import` feature.
+#[cfg(not(import))]
+pub fn decode_png_texture(_bytes: &[u8]) -> Result<TextureIr, AssetError> {
+    Err(import_off("png"))
+}
+
+/// Decodes an EXR. Needs the `import` feature.
+#[cfg(not(import))]
+pub fn decode_exr(_bytes: &[u8]) -> Result<TextureIr, AssetError> {
+    Err(import_off("exr"))
+}
+
+/// Writes an EXR. Needs the `import` feature.
+#[cfg(not(import))]
+pub fn encode_exr(
+    _width: u32,
+    _height: u32,
+    _rgba: &[f32],
+    _half: bool,
+) -> Result<Vec<u8>, AssetError> {
+    Err(import_off("exr"))
+}
+
 /// Decodes a PNG to 8-bit RGBA. Colour PNGs are sRGB.
+#[cfg(import)]
 pub fn decode_png_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
@@ -41,8 +71,10 @@ pub fn decode_png_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {
 
 /// The most an EXR's pixel data can be compressed: deflate tops out near 1032:1, and PIZ's run
 /// codes stay under this.
+#[cfg(import)]
 const EXR_MAX_RATIO: u64 = 4096;
 
+#[cfg(import)]
 pub(crate) fn check_size(width: u64, height: u64) -> Result<(), AssetError> {
     if width == 0 || height == 0 || width.saturating_mul(height) > MAX_IMAGE_PIXELS {
         return Err(AssetError::Texture(format!(
@@ -54,6 +86,7 @@ pub(crate) fn check_size(width: u64, height: u64) -> Result<(), AssetError> {
 
 /// Decodes the first RGBA layer of an EXR (half or float, scanline or tiled) at full
 /// resolution, as linear float RGBA. A missing alpha channel reads as 1.
+#[cfg(import)]
 pub fn decode_exr(bytes: &[u8]) -> Result<TextureIr, AssetError> {
     use exr::prelude::*;
     let fail = |e: exr::error::Error| AssetError::Exr(e.to_string());
@@ -111,6 +144,7 @@ pub fn decode_exr(bytes: &[u8]) -> Result<TextureIr, AssetError> {
 }
 
 /// Writes linear float RGBA as an EXR (half or full float), for tests and tools.
+#[cfg(import)]
 pub fn encode_exr(
     width: u32,
     height: u32,
@@ -208,7 +242,7 @@ pub fn srgb_decode(v: u8) -> f32 {
 pub const MAX_SCENE_IMAGE_BYTES: u64 = 2 << 30;
 
 /// The bytes a decoded image holds: 4 a pixel at 8-bit RGBA, 16 at float RGBA.
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 pub(crate) fn decoded_bytes(texture: &crate::ir::TextureIr) -> u64 {
     match &texture.pixels {
         crate::ir::Pixels::Rgba8(p) => p.len() as u64,
@@ -220,21 +254,21 @@ pub(crate) fn decoded_bytes(texture: &crate::ir::TextureIr) -> u64 {
 /// [`MAX_SCENE_IMAGE_BYTES`]. Once over, nothing more is decoded, so a scene holds at most the
 /// budget plus one image; the importer then refuses the scene with [`ImageBudget::check`]. Only
 /// the scene importers (`mesh`) use it.
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 pub(crate) struct ImageBudget {
     limit: u64,
     used: u64,
     over: bool,
 }
 
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 impl Default for ImageBudget {
     fn default() -> Self {
         Self::new(MAX_SCENE_IMAGE_BYTES)
     }
 }
 
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 impl ImageBudget {
     pub(crate) fn new(limit: u64) -> Self {
         Self {
@@ -278,7 +312,7 @@ impl ImageBudget {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, import))]
 mod tests {
     use super::*;
 
