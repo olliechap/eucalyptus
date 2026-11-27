@@ -78,13 +78,16 @@ fn timed_step(s: &mut Session) -> (f64, f64) {
     let srv = &mut s.server;
     srv.endpoint.poll(now, &mut srv.events).unwrap();
     let started = Instant::now();
-    srv.core
-        .receive(&mut srv.world, &mut srv.endpoint, &srv.events, s.tick)
-        .unwrap();
-    s.last_send = srv
-        .core
-        .send(&mut srv.world, &mut srv.endpoint, s.tick)
-        .unwrap();
+    let tick = s.tick;
+    // One unit of the instruction report (VER-16) once a bench opens its count.
+    s.last_send = euc_verify_harness::bench::counted(|| {
+        srv.core
+            .receive(&mut srv.world, &mut srv.endpoint, &srv.events, tick)
+            .unwrap();
+        srv.core
+            .send(&mut srv.world, &mut srv.endpoint, tick)
+            .unwrap()
+    });
     let took = started.elapsed().as_secs_f64();
     TOOK.with(|t| t.set(t.get() + took));
     srv.endpoint.flush(now).unwrap();
@@ -152,6 +155,7 @@ fn run_16x60(name: &str, budget: Option<(u32, u32)>) {
     let mut bytes = 0u64;
     TOOK.with(|t| t.set(0.0));
     euc_replication::faults::take_gather_ns();
+    euc_verify_harness::bench::count_from_here();
     let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
         .map(|_| {
             let mut total = 0.0;
@@ -169,6 +173,10 @@ fn run_16x60(name: &str, budget: Option<(u32, u32)>) {
             total / 60.0
         })
         .collect();
+    euc_verify_harness::bench::record_counted(
+        &format!("{}::{name}", env!("CARGO_PKG_NAME")),
+        "tick",
+    );
     let mean = TOOK.with(|t| t.get()) * 1e3 / f64::from(ticks);
     let per_tick = |n: u64| n as f64 / f64::from(ticks);
     // Reported, not recorded.
@@ -663,11 +671,16 @@ fn replay_fixture(
             s.server.world.insert(e, Position { x, y }).unwrap();
         }
         s.step();
+        if t == 120 {
+            // The instruction report counts the ticks the bench times, past the warm-up (VER-16).
+            euc_verify_harness::bench::count_from_here();
+        }
         let started = Instant::now();
-        s.server.core.bench_record_tick();
+        euc_verify_harness::bench::counted(|| s.server.core.bench_record_tick());
         took.push(started.elapsed().as_secs_f64());
         keyframes.push(t.is_multiple_of(600));
     }
+    euc_verify_harness::bench::stop_counting();
     let status = s.server.core.replay_status().unwrap();
     assert!(
         status.recording && status.dropped_messages == 0,
@@ -796,6 +809,10 @@ fn run_replay_append(name: &str, heavy: bool) {
             *l = l.min(*a);
         }
     }
+    euc_verify_harness::bench::record_counted(
+        &format!("{}::{name}", env!("CARGO_PKG_NAME")),
+        "tick",
+    );
     let worst_least = least.iter().copied().fold(0.0, f64::max);
     println!("{name}: {} over the three runs", steal.report());
     // Reported: the mean with each tick at its least over the three runs, which leaves out

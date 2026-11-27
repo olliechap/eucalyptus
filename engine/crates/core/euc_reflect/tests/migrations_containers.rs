@@ -2,8 +2,8 @@
 //! variants, a step says which fields it wrote, and drops are judged per value.
 
 use euc_reflect::{
-    decode_versioned, encode_versioned, to_binary, Migration, MigrationSet, Reflect, ReflectError,
-    TypeKind, TypeRegistry, Value, VERSIONED_FORMAT, VERSIONED_MAGIC,
+    decode_versioned, encode_versioned, to_binary, FromReflect, Migration, MigrationSet, Reflect,
+    ReflectError, TypeKind, TypeRegistry, Value, VERSIONED_FORMAT, VERSIONED_MAGIC,
 };
 
 /// Version 1 was `{ pins: i32 }`; version 2 is a text code.
@@ -333,7 +333,7 @@ fn stored_1(versions: &[(&str, u16)], value: &Value) -> Vec<u8> {
     out
 }
 
-fn load<T: Reflect>(bytes: &[u8], migrations: &MigrationSet) -> Result<T, ReflectError> {
+fn load<T: FromReflect>(bytes: &[u8], migrations: &MigrationSet) -> Result<T, ReflectError> {
     let value = decode_versioned(bytes, T::type_info(), &registry(), migrations)?;
     T::from_value(&value)
 }

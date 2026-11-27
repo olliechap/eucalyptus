@@ -21,10 +21,19 @@
 //!     );
 //! }
 //! ```
+//!
+//! **Instruction counts (VER-16).** A hot-path bench can also report the instructions it spends
+//! per measured unit, a figure host noise does not move. It wraps each unit in [`counted`],
+//! opens the count after its warm-up with [`count_from_here`] and closes it with
+//! [`stop_counting`], then calls [`record_counted`]. `cargo run -p xtask -- instr` runs such a
+//! bench alone under valgrind's callgrind, which counts only inside the marker function
+//! [`counted`] enters, and divides by the units [`record_counted`] wrote to
+//! `EUC_VERIFY_INSTR_LOG`. Outside that run [`counted`] is the body and a branch.
 
 use std::cell::Cell;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -36,6 +45,15 @@ pub const BENCH_LOG_ENV: &str = "EUC_VERIFY_BENCH_LOG";
 pub const PERF_SAMPLES_ENV: &str = "EUC_VERIFY_PERF_SAMPLES";
 /// Samples per benchmark when the gate does not say.
 pub const DEFAULT_SAMPLES: usize = 15;
+/// The file [`record_counted`] appends a bench's counted units to, set by `xtask instr`.
+pub const INSTR_LOG_ENV: &str = "EUC_VERIFY_INSTR_LOG";
+/// The marker function callgrind counts inside (`--toggle-collect`), as a symbol pattern.
+pub const COUNTED_REGION_SYMBOL: &str = "*euc_verify_harness*bench*counted_region*";
+
+/// Whether [`counted`] counts: between [`count_from_here`] and [`stop_counting`].
+static COUNTING: AtomicBool = AtomicBool::new(false);
+/// The units [`counted`] ran while counting, since the bench took [`exclusive`].
+static UNITS: AtomicU64 = AtomicU64::new(0);
 
 /// The lock every bench in a process takes for its whole run.
 static EXCLUSIVE: Mutex<()> = Mutex::new(());
@@ -64,6 +82,11 @@ impl Drop for Exclusive {
 pub fn exclusive() -> Exclusive {
     let nested = HELD.with(|held| held.get() > 0);
     let lock = (!nested).then(|| EXCLUSIVE.lock().unwrap_or_else(PoisonError::into_inner));
+    if !nested {
+        // A new bench starts its instruction count from nothing, whatever the last one left.
+        COUNTING.store(false, Ordering::Relaxed);
+        UNITS.store(0, Ordering::Relaxed);
+    }
     HELD.with(|held| held.set(held.get() + 1));
     Exclusive { _lock: lock }
 }
@@ -135,6 +158,72 @@ pub fn record(bench: &str, unit: &str, samples: &[f64]) {
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = file.write_all(line.as_bytes());
     }
+}
+
+/// Runs one measured unit of a bench (a tick, a frame, a batch). While the count is open
+/// ([`count_from_here`]) it counts the unit and runs `body` inside the marker function whose
+/// instructions callgrind counts under `xtask instr`; otherwise it only runs `body`, so a
+/// bench's warm-up and set-up go through it uncounted.
+#[inline]
+pub fn counted<T>(body: impl FnOnce() -> T) -> T {
+    if !COUNTING.load(Ordering::Relaxed) {
+        return body();
+    }
+    UNITS.fetch_add(1, Ordering::Relaxed);
+    let mut body = Some(body);
+    let mut out = None;
+    counted_region(&mut || out = body.take().map(|body| body()));
+    out.expect("the counted region ran its body")
+}
+
+/// The marker: never inlined and not generic, so it is one symbol callgrind can toggle on
+/// ([`COUNTED_REGION_SYMBOL`]). Everything it calls is counted, nothing outside it.
+#[inline(never)]
+fn counted_region(body: &mut dyn FnMut()) {
+    std::hint::black_box(&mut *body)();
+}
+
+/// Opens the count: [`counted`] units from here on are counted. A bench calls it after its
+/// warm-up, so the units measured are the ones its timings judge.
+pub fn count_from_here() {
+    COUNTING.store(true, Ordering::Relaxed);
+}
+
+/// Closes the count, keeping the units counted so far; [`count_from_here`] reopens it, so a
+/// bench that repeats a session counts each session's measured units and not its warm-up.
+pub fn stop_counting() {
+    COUNTING.store(false, Ordering::Relaxed);
+}
+
+/// The units [`counted`] has counted since the bench took [`exclusive`].
+pub fn counted_units() -> u64 {
+    UNITS.load(Ordering::Relaxed)
+}
+
+/// Closes the count and records how many units `bench` counted, each a `unit` (`tick`,
+/// `frame`, ...): one JSON line `{"bench", "unit", "units"}` appended to
+/// `EUC_VERIFY_INSTR_LOG` when it is set, which `xtask instr` divides callgrind's count by.
+/// Prints the count for people. Returns it. Like [`record`], it needs [`exclusive`].
+pub fn record_counted(bench: &str, unit: &str) -> u64 {
+    assert!(
+        is_exclusive(),
+        "{bench} recorded without holding euc_verify_harness::bench::exclusive(): take it first, \
+         for the whole bench"
+    );
+    stop_counting();
+    let units = counted_units();
+    println!("{bench}: {units} {unit}s counted for the instruction report");
+    if let Some(path) = std::env::var_os(INSTR_LOG_ENV) {
+        let line = format!(
+            "{{\"bench\":{},\"unit\":{},\"units\":{units}}}\n",
+            json_string(bench),
+            json_string(unit)
+        );
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+    units
 }
 
 /// Rounds of the calibration loop's fixed work.
@@ -290,6 +379,31 @@ mod tests {
         let samples = measure("euc_verify_harness::bench_noop", || 1 + 1);
         assert_eq!(samples.len(), sample_count());
         assert!(samples.iter().all(|s| *s >= 0.0));
+    }
+
+    #[test]
+    fn counted_counts_only_the_open_window() {
+        let _alone = exclusive();
+        assert_eq!(counted_units(), 0);
+        assert_eq!(counted(|| 7), 7, "a closed count runs the body");
+        count_from_here();
+        let sum: u32 = (0..5).map(|k| counted(|| k * 2)).sum();
+        assert_eq!(sum, 20);
+        stop_counting();
+        counted(|| ());
+        count_from_here();
+        counted(|| ());
+        assert_eq!(
+            record_counted("euc_verify_harness::bench_counted", "tick"),
+            6
+        );
+        // Closed by the record: later units are not counted.
+        counted(|| ());
+        assert_eq!(counted_units(), 6);
+        drop(_alone);
+        // A new bench starts from nothing.
+        let _next = exclusive();
+        assert_eq!(counted_units(), 0);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use euc_reflect::{Reflect, ReflectError, Value};
+use euc_reflect::{FromReflect, Reflect, ReflectError, Value};
 
 use crate::{
     Edge, ExposedParam, GraphMode, NodeInstance, NodeStableId, NodeTypeName, ParamValue, Params,
@@ -240,7 +240,9 @@ impl Reflect for ProcGraph {
             ],
         )
     }
+}
 
+impl FromReflect for ProcGraph {
     fn from_value(value: &Value) -> Result<Self, ReflectError> {
         let version = u32::try_from(whole(field(value, "version")?, "version")?)
             .map_err(|_| ReflectError::Binary("version out of range".into()))?;

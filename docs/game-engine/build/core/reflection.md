@@ -655,7 +655,7 @@ crate reads is reported, and one a crate reads passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-02 | todo |
+| P4 | M | REFL-02 | review |
 
 **Goal.** `Reflect` is object safe, as the module spec's item 1 and API sketch say, so tools can
 hold a `&dyn Reflect` of a live value. Construction moves to `FromReflect`.
@@ -685,6 +685,51 @@ and `Value`, and downcasts. Every existing test, unchanged in meaning.
 
 **Review.** A person reviews: this changes the public `Reflect` trait (module spec, Human review
 required). `Value` stays off the tick (REFL-D4).
+
+**Built (review).** `Reflect` is object safe: `&dyn Reflect` and `Box<dyn Reflect>` hold a live
+value of any reflected type, report its `TypeInfo` (`reflect_type`), name (`type_name`) and
+`Value` (`to_value`), and downcast back (`is`, `downcast_ref`, `downcast_mut` on `dyn Reflect`,
+or `as_any`/`as_any_mut`). `from_value` moved to `FromReflect: Reflect + Sized`, which
+`derive(Reflect)`, the deprecated `derive_reflect!`, the primitives, `String`, `Vec<T>`, `[T; N]`,
+`Option<T>` and every hand-written impl in the workspace now implement. Provisional on: nothing;
+REFL-02 is `done`.
+
+Choices and why:
+- **Saved bytes do not change.** No `to_value` or `from_value` body changed; each `from_value`
+  moved, unedited, into a `FromReflect` impl beside its `Reflect` impl. The existing goldens
+  (REFL-14's `versioned_goldens`, REFL-06's `loc_key_goldens`, the cell-delta, voxel, procgen
+  graph and world-cook tests) pass unchanged, and `object_safe.rs` checks that the bytes of a
+  value read through `&dyn Reflect` are the bytes of the concrete value.
+- **`reflect_type`, `as_any`, `as_any_mut` live on a supertrait, `ReflectAny`, with one blanket
+  impl for every `T: Reflect`,** where the sketch above puts them on `Reflect` itself. Behind a
+  `dyn Reflect` or a `T: Reflect` bound they are called the same way. The blanket impl means no
+  hand-written impl has to repeat three lines of boilerplate, and none can get them wrong:
+  `reflect_type` is always `T::type_info()`, and `ReflectAny` cannot be implemented by hand
+  (it would overlap the blanket impl). `ReflectAny` also gives `as_reflect`/`as_reflect_mut`, so
+  generic code turns a `T` into a `&dyn Reflect` without naming it. A `Debug` impl for
+  `dyn Reflect` prints the type name and its `Value`.
+- **`Send + Sync + 'static` are bounds of `Reflect`.** Every type that implemented `Reflect` in
+  the workspace already met them; no impl had to change and none was dropped.
+- **Generic code that builds values bounds on `FromReflect`.** `World::register_reflect`,
+  `ComponentType::reflect` (ECS) and `args_from_json` (agent surface) now take
+  `T: FromReflect`; everything else that only reads a value keeps `T: Reflect`. A derived
+  generic type gets `T: Reflect` on its `Reflect` impl and `T: FromReflect` on its
+  `FromReflect` impl.
+- **Mechanical changes in other crates** (no behaviour change): the hand-written impls in
+  `euc_ecs` (`Entity`, `EntityGuid`), `euc_asset_db` (`AssetId`), `euc_replication`
+  (`ConditionId`), `euc_world` (`CellDelta`), `euc_procgen` (`ProcGraph`) and `euc_lighting`
+  each split `from_value` into a `FromReflect` impl; call sites of `T::from_value` import
+  `FromReflect` or bound on it.
+
+Still open:
+- The module spec's sketch also lists `get_field`, `set_field`, `as_value` and `apply_patch` on
+  `Reflect`; they are not built (field access goes through `Value` and `Patch`). Adding any of
+  them now is a default method on an object-safe trait, so it no longer needs a trait break.
+- REPL-22's `SinkValue::reflect(&self) -> &dyn Reflect` can now be written; it is replication's
+  change and is not made here.
+- Person check: the public `Reflect` trait changed (module spec, Human review required): the
+  `ReflectAny` supertrait in place of methods on `Reflect`, and `FromReflect` as the construction
+  trait.
 
 > **From REPL-22.** Replication's `SinkValue` gains `reflect(&self) -> &dyn Reflect` once this
 > lands, without changing `ReplicationSink`.

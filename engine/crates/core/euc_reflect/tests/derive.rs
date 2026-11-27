@@ -1,8 +1,10 @@
 //! `#[derive(Reflect)]` over every shape it takes.
 
-use euc_reflect::{from_binary, to_binary, Attr, EditorHint, Reflect, TypeKind, Value};
+use euc_reflect::{
+    from_binary, to_binary, Attr, EditorHint, FromReflect, Reflect, TypeKind, Value,
+};
 
-fn round_trip<T: Reflect + PartialEq + std::fmt::Debug>(value: T) {
+fn round_trip<T: FromReflect + PartialEq + std::fmt::Debug>(value: T) {
     let back = T::from_value(&from_binary(&to_binary(&value.to_value())).unwrap()).unwrap();
     assert_eq!(back, value);
 }
