@@ -852,7 +852,7 @@ command and step list. Print `ci ok (pipeline <id>)` when the pipeline is not th
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24 | todo |
+| P4w | M | PLAT-24 | review |
 
 **Goal.** One command turns a game crate into a folder a browser plays: `cargo run -p xtask -- web
 --manifest-path <game>/Cargo.toml --out <dir>` builds the game for `wasm32-unknown-unknown` in
@@ -891,6 +891,28 @@ game in its own repository); `euc_client/src/run.rs` and `web.rs` (what the page
 
 **Review.** No network fetches from xtask; the server binds loopback only; the template has no
 inline secrets or third-party URLs.
+
+**Built (review).** `engine/xtask/src/web.rs` and the `web` subcommand. `cargo metadata` gives
+the game's name, binary (`--bin`, else the only one, else the one named like the package) and
+target folder; the `wasm-bindgen` version comes from the game's `Cargo.lock`, else the engine's,
+and `wasm-bindgen --version` must match it or the run fails with the `cargo install
+wasm-bindgen-cli --version <v> --locked` line. The page is a template in xtask with the game's
+name escaped into the title, the canvas focused on load and the loading line replaced by the
+error if the module fails to start. `--serve [port]` (default 8000) answers GET and HEAD on
+`127.0.0.1` only, refuses any path that leaves the folder and sends `Cache-Control: no-store`.
+Building libzstd for wasm32 needs `clang` on `PATH`; `CONTRIBUTING.md` says so and a failed build
+names it. Tests: `web::tests::the_page_holds_the_canvas_and_imports_the_module`,
+`a_wasm_bindgen_version_mismatch_names_the_install_line`, `the_server_sends_wasm_as_application_wasm`
+(loopback), and `the_lock_names_the_wasm_bindgen_version`, `the_arguments_parse`,
+`the_binary_is_picked_by_name_or_alone`, `requests_stay_inside_the_folder`. Run by hand on
+Windows: the `2d_top_down` starter (at `new-game.ron`'s rev, patched onto this tree) built in
+16 min from cold to `index.html` 0.8 KiB, `game.js` 160 KiB, `game_bg.wasm` 8.4 MiB; served by
+`--serve` and opened in headless Chrome (SwiftShader), the module loaded and the game's `main` ran,
+then stopped on "content folder … not found", the gap IO-16 fills. Provisional on: PLAT-24.
+
+Still open:
+- Person check: open a `--serve`d starter in desktop Chrome once IO-16 lands, and see it draw and
+  walk.
 
 ### BUILD-31 Browser builds link no TLS and pass the async-runtime check
 

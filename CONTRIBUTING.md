@@ -47,6 +47,19 @@ prebuilt 0.20.2 when the session starts; it does nothing on a local machine.
 valgrind 3.20 or later (`sudo apt-get install valgrind`) and so Linux; `xtask ci` does not run it.
 Without valgrind it prints `n/a` for each bench.
 
+Building a game for the browser (`cargo run -p xtask -- web`, BUILD-30) needs the wasm32 target,
+which `rust-toolchain.toml` installs, and `wasm-bindgen-cli` at exactly the `wasm-bindgen` version
+`Cargo.lock` pins (xtask checks it and prints the line to run when it differs):
+
+```bash
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+```
+
+It also needs `clang` on `PATH`, which compiles libzstd (`zstd-sys`) for wasm32: `apt-get install
+clang` on Debian or Ubuntu, LLVM's installer on Windows (`winget install LLVM.LLVM`, then add
+`C:\Program Files\LLVM\bin` to `PATH`), and on macOS Homebrew's LLVM (`brew install llvm`, put
+first on `PATH`), since Apple's clang has no wasm32 target.
+
 Build output goes to `engine/target/`. If the repository sits in a synced folder (OneDrive,
 Dropbox), point `CARGO_TARGET_DIR` outside it. Give each checkout or worktree its own target directory: cargo
 can link one checkout's crates into another's build when they share one (NETC-27). `CARGO_PROFILE_DEV_DEBUG=0` and

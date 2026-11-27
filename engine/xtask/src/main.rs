@@ -20,6 +20,7 @@ mod sides;
 mod soak;
 mod starter;
 mod target_guard;
+mod web;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -50,6 +51,7 @@ fn main() {
         Some("instr") => verify(&["instr"], args.collect()),
         Some("starter-check") => starter_check(args.collect()),
         Some("soak") => soak(args.collect()),
+        Some("web") => web(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       cargo run -p xtask -- check-deps");
@@ -89,6 +91,7 @@ fn main() {
                 "       cargo run -p xtask -- instr [--repeat N] [--out FILE] [--bench PACKAGE:TEST:NAME]..."
             );
             eprintln!("       {}", starter::USAGE);
+            eprintln!("       {}", web::USAGE);
             std::process::exit(2);
         }
     }
@@ -1098,6 +1101,35 @@ fn starter_check(args: Vec<String>) {
             eprintln!("{err}");
             std::process::exit(1);
         }
+    }
+}
+
+/// Builds a game for the browser into a folder, and with `--serve` serves it on loopback
+/// (BUILD-30).
+fn web(args: Vec<String>) {
+    let args = match web::Args::parse(args) {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
+        }
+    };
+    let built = match web::run(&workspace_root(), &args) {
+        Ok(built) => built,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    };
+    println!("web: built {}", built.dir.display());
+    for (name, len) in &built.files {
+        println!("  {name:<14} {:>10.1} KiB", *len as f64 / 1024.0);
+    }
+    if let Some(port) = args.serve
+        && let Err(err) = web::serve(&built.dir, port)
+    {
+        eprintln!("{err}");
+        std::process::exit(1);
     }
 }
 
