@@ -1,0 +1,469 @@
+//! A headless Chromium driven over the DevTools protocol, for `xtask web --smoke` (VER-31), with
+//! std alone: no Node, no WebSocket crate. Chromium listens on a loopback port it picks
+//! (`--remote-debugging-port=0`) and says which on stderr; a pipe (`--remote-debugging-pipe`)
+//! would need file descriptors 3 and 4 in the child, which std cannot set without `unsafe`.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+/// How long one protocol call or the browser's start may take before the smoke fails.
+const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The Chromium to drive: `CHROME`, then a Chromium or Chrome on `PATH`, then Playwright's
+/// browsers (`/opt/pw-browsers`, `~/.cache/ms-playwright`, `%LOCALAPPDATA%\ms-playwright`), then
+/// Chrome's usual install folders. Nothing is downloaded.
+pub fn find_chromium() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("CHROME").map(PathBuf::from) {
+        return path.is_file().then_some(path);
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["chrome.exe", "chromium.exe"]
+    } else {
+        &[
+            "chromium",
+            "chromium-browser",
+            "google-chrome",
+            "google-chrome-stable",
+            "chrome",
+        ]
+    };
+    let on_path = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    for dir in &on_path {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let mut roots = vec![PathBuf::from("/opt/pw-browsers")];
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(Path::new(&home).join(".cache/ms-playwright"));
+        roots.push(Path::new(&home).join("Library/Caches/ms-playwright"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(Path::new(&local).join("ms-playwright"));
+    }
+    let inner = [
+        "chrome-linux/chrome",
+        "chrome-linux64/chrome",
+        "chrome-win/chrome.exe",
+        "chrome-win64/chrome.exe",
+        "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+    ];
+    for root in &roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("chromium-"))
+            })
+            .collect();
+        // The newest Playwright build first.
+        dirs.sort();
+        for dir in dirs.iter().rev() {
+            for inner in inner {
+                let candidate = dir.join(inner);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    let installed: &[&str] = if cfg!(windows) {
+        &[r"C:\Program Files\Google\Chrome\Application\chrome.exe"]
+    } else if cfg!(target_os = "macos") {
+        &["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+    } else {
+        &[]
+    };
+    installed.iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+/// A headless Chromium with its own throwaway profile. Dropping it ends the process and removes
+/// the profile.
+pub struct Browser {
+    child: Child,
+    profile: PathBuf,
+    port: u16,
+}
+
+impl Browser {
+    /// Starts `exe` headless with SwiftShader for WebGL, so it needs no GPU, with a window of
+    /// `size` CSS pixels.
+    pub fn launch(exe: &Path, size: (u32, u32)) -> Result<Self, String> {
+        let profile =
+            std::env::temp_dir().join(format!("euc-smoke-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        std::fs::create_dir_all(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
+        let mut child = Command::new(exe)
+            .arg("--headless=new")
+            .arg("--remote-debugging-port=0")
+            .arg("--remote-debugging-address=127.0.0.1")
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg(format!("--window-size={},{}", size.0, size.1))
+            .args([
+                "--use-angle=swiftshader",
+                "--enable-unsafe-swiftshader",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-extensions",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-sync",
+                "--mute-audio",
+                "about:blank",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("could not start {}: {e}", exe.display()))?;
+        let stderr = child.stderr.take().ok_or("Chromium gave no stderr")?;
+        let (found, port) = mpsc::channel();
+        // Keep reading stderr for the browser's life, so it never blocks on a full pipe.
+        std::thread::spawn(move || {
+            let mut sent = false;
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if !sent && let Some(port) = devtools_port(&line) {
+                    let _ = found.send(port);
+                    sent = true;
+                }
+            }
+        });
+        let mut browser = Self {
+            child,
+            profile,
+            port: 0,
+        };
+        browser.port = port
+            .recv_timeout(CALL_TIMEOUT)
+            .map_err(|_| "Chromium did not say where its DevTools listen".to_string())?;
+        Ok(browser)
+    }
+
+    /// The first page target (the `about:blank` the browser opened).
+    pub fn page(&self) -> Result<Page, String> {
+        let list = http_get(self.port, "/json/list")?;
+        let targets: Value =
+            serde_json::from_str(&list).map_err(|e| format!("DevTools /json/list: {e}"))?;
+        let url = targets
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|t| t["type"] == "page")
+            .and_then(|t| t["webSocketDebuggerUrl"].as_str())
+            .ok_or("Chromium has no page target")?;
+        let path = url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
+            .ok_or_else(|| format!("odd DevTools address {url}"))?;
+        Ok(Page {
+            socket: WebSocket::connect(self.port, path)?,
+            next_id: 0,
+            events: Vec::new(),
+        })
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
+/// The port in Chromium's "DevTools listening on ws://127.0.0.1:PORT/..." line.
+fn devtools_port(line: &str) -> Option<u16> {
+    let rest = line.split("DevTools listening on ws://").nth(1)?;
+    let host_port = rest.split('/').next()?;
+    host_port.rsplit(':').next()?.parse().ok()
+}
+
+fn http_get(port: u16, path: &str) -> Result<String, String> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(CALL_TIMEOUT))
+        .map_err(|e| e.to_string())?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .map_err(|e| e.to_string())?;
+    // DevTools keeps the connection open whatever the request says, so read the headers, then
+    // exactly the body they announce.
+    let mut reader = BufReader::new(stream);
+    let mut length = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            break;
+        }
+        let header = line.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse::<usize>().ok();
+        }
+    }
+    let length = length.ok_or_else(|| format!("DevTools gave no body length for {path}"))?;
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+    String::from_utf8(body)
+        .map_err(|_| format!("DevTools sent a body that is not UTF-8 for {path}"))
+}
+
+/// One page, driven by protocol calls. Events that arrive between replies are kept in order.
+pub struct Page {
+    socket: WebSocket,
+    next_id: u64,
+    pub events: Vec<Value>,
+}
+
+impl Page {
+    /// Sends `method` with `params` and returns its result, or the protocol's error.
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.next_id += 1;
+        let id = self.next_id;
+        let message = json!({ "id": id, "method": method, "params": params });
+        self.socket
+            .send(&message.to_string())
+            .map_err(|e| format!("{method}: {e}"))?;
+        loop {
+            let text = self
+                .socket
+                .receive()
+                .map_err(|e| format!("{method}: {e}"))?;
+            let reply: Value =
+                serde_json::from_str(&text).map_err(|e| format!("DevTools sent bad JSON: {e}"))?;
+            if reply["id"] == id {
+                if let Some(error) = reply.get("error") {
+                    return Err(format!("{method}: {error}"));
+                }
+                return Ok(reply["result"].clone());
+            }
+            if reply.get("method").is_some() {
+                self.events.push(reply);
+            }
+        }
+    }
+}
+
+/// A WebSocket client for one loopback connection: text frames out (masked, as a client must),
+/// text frames in, pings answered.
+struct WebSocket {
+    reader: BufReader<TcpStream>,
+    mask: u32,
+}
+
+impl WebSocket {
+    fn connect(port: u16, path: &str) -> Result<Self, String> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+        stream
+            .set_read_timeout(Some(CALL_TIMEOUT))
+            .map_err(|e| e.to_string())?;
+        stream.set_nodelay(true).map_err(|e| e.to_string())?;
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n\
+             Connection: Upgrade\r\nSec-WebSocket-Key: ZXVjYWx5cHR1cy1zbW9rZQ==\r\n\
+             Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        .map_err(|e| e.to_string())?;
+        let mut reader = BufReader::new(stream);
+        let mut status = String::new();
+        reader.read_line(&mut status).map_err(|e| e.to_string())?;
+        if !status.contains(" 101 ") {
+            return Err(format!("DevTools refused the WebSocket: {}", status.trim()));
+        }
+        let mut line = String::new();
+        while reader.read_line(&mut line).map_err(|e| e.to_string())? > 2 {
+            line.clear();
+        }
+        Ok(Self {
+            reader,
+            mask: std::process::id() | 1,
+        })
+    }
+
+    fn send(&mut self, text: &str) -> Result<(), String> {
+        self.frame(0x1, text.as_bytes())
+    }
+
+    fn frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), String> {
+        let mut frame = vec![0x80 | opcode];
+        let len = payload.len();
+        if len < 126 {
+            frame.push(0x80 | len as u8);
+        } else if let Ok(len) = u16::try_from(len) {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&len.to_be_bytes());
+        } else {
+            frame.push(0x80 | 127);
+            frame.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+        // A fresh mask per frame (xorshift); it only stops proxies caching, so any value works.
+        self.mask ^= self.mask << 13;
+        self.mask ^= self.mask >> 17;
+        self.mask ^= self.mask << 5;
+        let mask = self.mask.to_be_bytes();
+        frame.extend_from_slice(&mask);
+        frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        self.reader
+            .get_mut()
+            .write_all(&frame)
+            .map_err(|e| format!("DevTools socket: {e}"))
+    }
+
+    /// The next whole text message.
+    fn receive(&mut self) -> Result<String, String> {
+        let mut message = Vec::new();
+        loop {
+            let mut head = [0u8; 2];
+            self.read(&mut head)?;
+            let (fin, opcode) = (head[0] & 0x80 != 0, head[0] & 0x0f);
+            let masked = head[1] & 0x80 != 0;
+            let len = match head[1] & 0x7f {
+                126 => {
+                    let mut ext = [0u8; 2];
+                    self.read(&mut ext)?;
+                    u64::from(u16::from_be_bytes(ext))
+                }
+                127 => {
+                    let mut ext = [0u8; 8];
+                    self.read(&mut ext)?;
+                    u64::from_be_bytes(ext)
+                }
+                len => u64::from(len),
+            };
+            let mut mask = [0u8; 4];
+            if masked {
+                self.read(&mut mask)?;
+            }
+            let len = usize::try_from(len).map_err(|_| "a DevTools frame too large")?;
+            let mut payload = vec![0u8; len];
+            self.read(&mut payload)?;
+            if masked {
+                payload
+                    .iter_mut()
+                    .enumerate()
+                    .for_each(|(i, b)| *b ^= mask[i % 4]);
+            }
+            match opcode {
+                0x0..=0x2 => {
+                    message.extend_from_slice(&payload);
+                    if fin {
+                        return String::from_utf8(message)
+                            .map_err(|_| "DevTools sent text that is not UTF-8".to_string());
+                    }
+                }
+                0x8 => return Err("Chromium closed the DevTools connection".into()),
+                0x9 => self.frame(0xA, &payload)?,
+                _ => {}
+            }
+        }
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> Result<(), String> {
+        self.reader
+            .read_exact(buf)
+            .map_err(|e| format!("DevTools socket: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_devtools_line_names_the_port() {
+        let line = "DevTools listening on ws://127.0.0.1:41235/devtools/browser/0b5e-4c";
+        assert_eq!(devtools_port(line), Some(41235));
+        assert_eq!(
+            devtools_port("[1127/101010.1:ERROR:gpu] nothing here"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_reply_on_a_connection_left_open_is_read_by_its_length() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (done, wait) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            let body = r#"[{"type":"page"}]"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            // Hold the connection open, as DevTools does, until the client has its body.
+            wait.recv().unwrap();
+        });
+        assert_eq!(
+            http_get(port, "/json/list").unwrap(),
+            r#"[{"type":"page"}]"#
+        );
+        done.send(()).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn frames_round_trip_through_a_loopback_socket() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+                .unwrap();
+            let mut server = WebSocket { reader, mask: 0 };
+            // A client frame arrives masked; echo it back unmasked, in two fragments.
+            let got = server.receive().unwrap();
+            let (a, b) = got.as_bytes().split_at(got.len() / 2);
+            let stream = server.reader.get_mut();
+            let head = |first: u8, len: usize| [first, 126, (len >> 8) as u8, len as u8];
+            stream.write_all(&head(0x01, a.len())).unwrap();
+            stream.write_all(a).unwrap();
+            stream.write_all(&[0x89, 0]).unwrap();
+            stream.write_all(&head(0x80, b.len())).unwrap();
+            stream.write_all(b).unwrap();
+        });
+        let mut client = WebSocket::connect(port, "/devtools/page/1").unwrap();
+        let long = "x".repeat(300);
+        client.send(&long).unwrap();
+        assert_eq!(client.receive().unwrap(), long);
+        server.join().unwrap();
+    }
+}

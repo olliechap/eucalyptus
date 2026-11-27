@@ -1,0 +1,26 @@
+[package]
+name = "web_smoke_2d"
+description = "The browser smoke's 2D fixture game (VER-31): a known pattern on the pixel canvas and a marker that turns when a key reaches the game."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "client"
+ships = false
+
+# A 2D game's client: no world features, no Opus, no TLS (KERN-16, KERN-19).
+[dependencies]
+euc_client = { workspace = true }
+euc_input = { workspace = true }
+euc_platform = { workspace = true }
+euc_renderer = { workspace = true }
+
+[[bin]]
+name = "web-smoke-2d"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

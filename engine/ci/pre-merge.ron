@@ -80,6 +80,11 @@
         (name: "build plan check", step: Xtask(["check-plan"])),
         // Every budget row a bench can enforce has its baseline in verify/baselines.
         (name: "budgets check", step: Xtask(["budgets-sync", "--check"])),
+        // The engine's 2D fixture built for the browser and played in headless Chromium on
+        // SwiftShader: it must start, draw, take a key and log no error (VER-31). A missing
+        // Chromium, wasm32 target, clang or wasm-bindgen-cli fails it unless
+        // `--allow-missing chromium`, and the last line then names the skip.
+        (name: "browser smoke", step: Xtask(["web", "--smoke"])),
         (name: "cargo deny", step: Cargo(["deny", "check", "advisories", "licenses", "sources", "bans"]), requires: Some("deny")),
     ],
 )
