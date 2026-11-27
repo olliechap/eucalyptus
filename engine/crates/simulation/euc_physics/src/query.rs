@@ -1127,23 +1127,37 @@ impl SceneQuery {
         for tree in self.trees() {
             match tree.plain_bvh() {
                 // A plain tree is walked directly, and a node whose box the ray enters beyond
-                // the best hit so far is skipped (BEH-23): nothing in it can be nearer. The bound
-                // carries a margin, so a collider whose hit ties the best (where the lower handle
-                // wins) is never skipped for a box distance rounded the other way. A box's entry
-                // distance is `(face - origin) / dir` on the axis the ray enters through, whose
-                // `|dir|` is at least 1/sqrt(3), so its rounding error is a few ulp of the
-                // coordinates it is computed from (at most `reach + best` across), about
-                // 4e-7 of them; the hit's own distance is computed in the shape's frame. The
-                // margin is 4e-6 of `reach + best + 1 m`, ten times that (4 mm at 1 km, 4 um at
-                // the origin), so a tie is never pruned anywhere in the world's extent. The
-                // result is the nearest hit, ties to the lower handle, as the full walk gives
+                // the best hit so far is skipped (BEH-23): nothing in it can be nearer. A tie with
+                // the best (where the lower handle wins) must never be skipped for rounding. The
+                // rounding is in space, not in the distance: a node's box is the shape's pose
+                // plus or minus its half extents, rounded to an ulp of its coordinates, while the
+                // hit's own distance is computed in the shape's frame. A face shifted by `e`
+                // moves the entry distance by `e / |dir|` on the entry axis, and a ray running
+                // nearly along a face enters it with `|dir|` as small as it likes, so no margin
+                // on the distance alone covers it. So the node's box is grown by the margin `g`
+                // in space, and the ray is cast to `best + g`. Any box the ray reaches within
+                // that has coordinates of at most `reach + best`, so its rounding is a few ulp of
+                // that, about 4e-7 of it; `g` is 4e-6 of `reach + best + 1 m`, ten times that
+                // (4 mm at 1 km, 4 um at the origin), whatever the ray's angle. The result is the
+                // nearest hit, ties to the lower handle, as the full walk gives
                 // (`the_pruned_ray_walk_is_the_full_walk`).
+                //
+                // The full walk's own test (the box entered within `max`) comes first, so this
+                // walk visits a subset of the nodes the full walk visits and finds the same hit.
+                // The grown box is cast only for a node the plain test puts beyond the bound.
                 Some(Some(bvh)) => bvh.traverse(|node| {
-                    let bound = best.as_ref().map_or(max, |b| {
-                        (b.distance + (reach + b.distance + 1.0) * 4e-6).min(max)
-                    });
-                    if node.cast_ray(&r, bound) > bound {
+                    let entry = node.cast_ray(&r, max);
+                    if entry > max {
                         return TraversalAction::Prune;
+                    }
+                    if let Some(b) = best.as_ref() {
+                        let g = (reach + b.distance + 1.0) * 4e-6;
+                        let bound = (b.distance + g).min(max);
+                        if entry > bound
+                            && node.aabb().loosened(g).cast_local_ray(&r, bound, true).is_none()
+                        {
+                            return TraversalAction::Prune;
+                        }
                     }
                     if let Some(e) = node.leaf_data().and_then(|i| tree.entries.get(i as usize)) {
                         consider(e, &mut best);

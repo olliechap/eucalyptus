@@ -3029,12 +3029,16 @@ fn the_pushes_a_move_reports_are_its_depenetrations_own_bit_for_bit() {
 /// The pruned walk `raycast` takes (BEH-23) gives the hit the full walk gives: the first of
 /// every hit along the ray, nearest first with ties to the lower collider, as `raycast_all`
 /// returns them. Scenes sit from the physics origin out to 3.9 km, near the region's 4,096 m
-/// limit (a body farther out is refused), where a box's entry distance rounds by thousands of
-/// times what it does near the origin. Each has a grid of boxes sharing faces,
+/// limit (a body farther out is refused), at offsets that are not round, so a box's faces round
+/// in space by thousands of times what they do near the origin. Each has a grid of boxes sharing
+/// faces; walls with odd half extents, each with a dynamic copy and a second static one; and
 /// rotated boxes, spheres and capsules, every fifth shape coincident with a copy in the other
-/// (static or dynamic) tree and a third static one, so hits tie exactly; and rays along the
-/// shared faces, at the grid's edges and corners, short ones starting inside shapes (distance 0)
-/// and random ones. `EUC_RAY_SOAK=<n>` casts n times the rays.
+/// (static or dynamic) tree and a third static one, so hits tie exactly. Rays run along the
+/// grid's shared faces, at its edges and corners, short from inside shapes (distance 0), into a
+/// wall at a shallow angle from a few mm beside it (which magnifies a face's rounding in the
+/// entry distance by 1 / the face's axis of the direction), and at random. With the margin on
+/// the distance alone instead of on the box, or the margin's 4e-6 cut to 4e-8, it fails.
+/// `EUC_RAY_SOAK=<n>` casts n times the rays.
 #[test]
 fn the_pruned_ray_walk_is_the_full_walk() {
     let soak: usize = std::env::var("EUC_RAY_SOAK")
@@ -3043,8 +3047,8 @@ fn the_pruned_ray_walk_is_the_full_walk() {
         .unwrap_or(1);
     let mut rng = euc_math::Rng::stream(0xbe23, euc_math::StreamId(2));
     let mut range = move |a: f32, b: f32| a + (b - a) * rng.f32();
-    let (mut rays, mut hits, mut ties, mut at_zero) = (0, 0, 0, 0);
-    for offset in [0.0, 37.0, 300.0, 990.0, 2_500.0, 4_000.0_f64] {
+    let (mut rays, mut hits, mut ties, mut at_zero, mut shallow_ties) = (0, 0, 0, 0, 0);
+    for offset in [0.0, 37.31, 300.77, 990.13, 2_500.29, 3_000.53, 4_000.61_f64] {
         let mut world = PhysicsWorld::new(desc()).unwrap();
         let at = |x: f32, y: f32, z: f32| {
             wp(
@@ -3073,6 +3077,20 @@ fn the_pruned_ray_walk_is_the_full_walk() {
                     Vec3::new(0.5, 0.5, 0.5),
                     None,
                 );
+            }
+        }
+        // Walls with odd half extents, each with a copy in the dynamic tree: their faces are
+        // rounded in space (the centre plus or minus a half extent), which a ray entering at a
+        // shallow angle magnifies in its entry distance.
+        let walls: Vec<(Vec3, Vec3)> = (0..6)
+            .map(|i| {
+                let c = Vec3::new(-6.0 + 3.1 * i as f32, range(-2.0, 4.0), range(-6.0, 8.0));
+                (c, Vec3::new(range(0.05, 1.3), range(0.3, 2.1), range(0.05, 1.7)))
+            })
+            .collect();
+        for &(c, h) in &walls {
+            for k in [BodyKind::Static, BodyKind::Dynamic, BodyKind::Static] {
+                add_box(&mut world, k, at(c.x, c.y, c.z), h, None);
             }
         }
         for i in 0..60 {
@@ -3119,7 +3137,7 @@ fn the_pruned_ray_walk_is_the_full_walk() {
         let q = world.query();
         let mut all = Vec::new();
         for n in 0..20_000 * soak {
-            let ray = match n % 4 {
+            let ray = match n % 5 {
                 // Along a shared face plane of the grid.
                 0 => {
                     let y = [0.0, 1.0, 2.0][n % 3];
@@ -3140,6 +3158,26 @@ fn the_pruned_ray_walk_is_the_full_walk() {
                     let dir = Vec3::new(range(-1.0, 1.0), range(-1.0, 1.0), range(-1.0, 1.0));
                     Ray::new(from, dir, range(0.0, 1.0))
                 }
+                // Starting a few mm outside a wall's face and entering it at a shallow angle (the
+                // face's axis 1e-3 to 0.3 of the direction), as an eye ray running along a wall
+                // does.
+                3 => {
+                    let (c, h) = walls[(n / 5) % walls.len()];
+                    let axis = (n / 30) % 3;
+                    let side = if (n / 90) % 2 == 0 { 1.0 } else { -1.0 };
+                    let (c, h) = ([c.x, c.y, c.z], [h.x, h.y, h.z]);
+                    let mut from = [0.0; 3];
+                    let mut dir = [0.0; 3];
+                    for k in 0..3 {
+                        from[k] = c[k] + h[k] * range(-1.2, 1.2);
+                        dir[k] = range(-1.0, 1.0);
+                    }
+                    from[axis] = c[axis] - side * (h[axis] + range(0.0005, 0.005));
+                    dir[axis] = 0.0;
+                    let across = Vec3::new(dir[0], dir[1], dir[2]).length().max(1e-3);
+                    dir[axis] = side * across * 10f32.powf(range(-3.0, -0.5));
+                    Ray::new(at(from[0], from[1], from[2]), Vec3::new(dir[0], dir[1], dir[2]), range(1.0, 20.0))
+                }
                 _ => {
                     let from = at(range(-12.0, 16.0), range(-6.0, 8.0), range(-12.0, 14.0));
                     let dir = Vec3::new(range(-1.0, 1.0), range(-1.0, 1.0), range(-1.0, 1.0));
@@ -3153,14 +3191,22 @@ fn the_pruned_ray_walk_is_the_full_walk() {
             if let Some(b) = best {
                 hits += 1;
                 at_zero += usize::from(b.distance == 0.0);
-                ties += usize::from(all.get(1).is_some_and(|h| h.distance == b.distance));
+                let tie = all.get(1).is_some_and(|h| h.distance == b.distance);
+                ties += usize::from(tie);
+                shallow_ties += usize::from(tie && n % 5 == 3);
             }
         }
     }
     // The cases the test is for happen often enough to mean something.
-    println!("{rays} rays, {hits} hits, {ties} exact ties, {at_zero} at distance 0");
+    println!(
+        "{rays} rays, {hits} hits, {ties} exact ties ({shallow_ties} entering a wall at a shallow angle), {at_zero} at distance 0"
+    );
     assert!(hits * 3 > rays, "{hits} of {rays} rays hit something");
     assert!(ties * 10 > hits, "{ties} of {hits} hits tie exactly");
+    assert!(
+        shallow_ties * 50 > rays / 5,
+        "{shallow_ties} shallow rays tie on a wall"
+    );
     assert!(
         at_zero * 20 > hits,
         "{at_zero} of {hits} hits are at distance 0"

@@ -576,11 +576,14 @@ stays open.
 **Landed in part (P4m batch 13): the nearest-hit ray walk.** `SceneQuery::raycast` walks each
 query tree's BVH and prunes nodes the ray enters beyond the nearest hit so far, instead of testing
 every leaf the ray crosses: 1,124 to 619 instructions a ray in `bench_perceive` (Callgrind). A
-node is pruned only when the ray enters it beyond the nearest hit plus a margin that grows with the
-ray's distance from the origin (4 µm near it, 4 mm at 1 km), so a tied or 0-distance hit in another
-leaf is still found; `the_pruned_ray_walk_is_the_full_walk` checks 120,000 seeded rays (face planes,
-edges, corners, 0 to 1 m, random) in scenes up to 3.9 km from the origin (the physics region ends at
-4,096 m) against `raycast_all`, and `EUC_RAY_SOAK` multiplies the count. The `Perceiver` also
+node is pruned only when its box, grown in space by a margin that grows with the ray's distance
+from the origin (4 µm near it, 4 mm at 1 km), is entered beyond the nearest hit plus that margin,
+so a tied or 0-distance hit in another leaf is still found, even by a ray entering a face at a
+shallow angle (which magnifies a face's rounding in the entry distance); the review found a margin
+on the distance alone missed such a tie at 3 km. `the_pruned_ray_walk_is_the_full_walk` checks
+140,000 seeded rays (face planes, edges, corners, 0 to 1 m, shallow entries into walls, random) in
+scenes up to 3.9 km from the origin (the physics region ends at 4,096 m) against `raycast_all`, and
+`EUC_RAY_SOAK` multiplies the count. The `Perceiver` also
 reserves the job pool again when `SimJobs` is replaced; `JobSystem::reserved` reports the largest
 reservation, so `perceive_alloc` checks the new pool was reserved and counts allocations from the
 tick it changes. Three interleaved runs on a quiet 4-vCPU cloud host (steal 0.2 to 0.4%, no other
