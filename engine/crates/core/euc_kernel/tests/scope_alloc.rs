@@ -1,8 +1,9 @@
-//! A warm batch allocates nothing (KERN-31): `parallel_for` and `parallel_chunks_mut` queue
-//! their parts without a box or a completion, and a scope reuses a kept state, so a batch of a
-//! size the pool has run before makes no allocation, at 0 and 3 workers and in the ordered
-//! modes. Exactly one test in its own binary with `harness = false`: the counting allocator
-//! counts every thread (`common::alone`).
+//! A batch on a reserved pool allocates nothing (KERN-31): `parallel_for` and
+//! `parallel_chunks_mut` queue their parts without a box or a completion, a scope reuses a kept
+//! state, and `JobSystem::reserve` sizes the queue lane and the kept states for the batches'
+//! peak queue depth and nesting up front, so no batch allocates however the threads are
+//! scheduled, at 0 and 3 workers and in the ordered modes. Exactly one test in its own binary
+//! with `harness = false`: the counting allocator counts every thread (`common::alone`).
 
 mod common;
 
@@ -18,6 +19,12 @@ fn main() {
         a_warm_batch_allocates_nothing,
     );
 }
+
+/// The most jobs [`batches`] queues at once: 32 parts of one batch, or a nested batch's 4 outer
+/// parts and the 8 inner parts of each.
+const QUEUE_DEPTH: usize = 4 + 4 * 8;
+/// The most scopes [`batches`] has at once: the nested batch's outer scope and one per part.
+const SCOPE_STATES: usize = 1 + 4;
 
 /// 32 parts of each batch kind, as a physics batch of 2,000 items in 32 jobs makes.
 fn batches(jobs: &JobSystem, data: &mut [u32], sums: &[std::sync::atomic::AtomicU32]) {
@@ -56,14 +63,13 @@ fn a_warm_batch_allocates_nothing() {
     let mut report = Vec::new();
     for (name, workers, mode) in modes {
         let jobs = JobSystem::with_mode(workers, mode);
+        jobs.reserve(QUEUE_DEPTH, SCOPE_STATES);
         let mut data = vec![1u32; 2_000];
         let sums: Vec<_> = (0..2_000)
             .map(|_| std::sync::atomic::AtomicU32::new(0))
             .collect();
-        // Warm: the queue's lanes and the kept scope states reach their sizes.
-        for _ in 0..4 {
-            batches(&jobs, &mut data, &sums);
-        }
+        // No warm-up: the reservation sized the lane and the kept states, and every worker
+        // has started, so even the first batch allocates nothing.
         common::alone::wait_for_threads(1 + jobs.worker_count(), name);
         let before = GLOBAL.report().allocations;
         for _ in 0..16 {
@@ -73,7 +79,7 @@ fn a_warm_batch_allocates_nothing() {
         common::alone::assert_threads(1 + jobs.worker_count(), name);
         report.push((name, made));
     }
-    println!("allocations in 16 warm rounds (3 batches each): {report:?}");
+    println!("allocations in 16 rounds on a reserved pool (3 batches each): {report:?}");
     for (name, made) in report {
         assert_eq!(made, 0, "{name}: a warm batch allocated {made} times");
     }

@@ -1283,8 +1283,24 @@ three batches: 0 at 0 and 3 workers, deterministic on 3 workers and on one threa
 batches at 0 and 3 workers (it allowed 65). Tests in `scope.rs`: a panicking part is counted,
 waited for and resumed; states are reused across 2,000 scopes, the pool stays bounded past 72
 nested scopes, and every kept state is idle; nested batches on one pool; a batch's parts run in
-the order the same parts spawned one by one run in, under four shuffle seeds. Miri over seeds
-0 to 7 on the scope tests (`ci-logs/p4m/kern31-miri-seeds.log`).
+the order main ran them in before KERN-31, under four shuffle seeds. Miri over seeds 0 to 7 on
+the scope tests (`ci-logs/p4m/kern31-miri-seeds.log`).
+
+**Review fix (#757 B1).** "Warm" was not enough: on a loaded machine `scope_alloc` saw 1 to 3
+allocations in most runs. Two causes: the queue lane and the kept states grew past what the
+warm-up reached when a later batch queued deeper or nested wider, and a worker thread that had
+not yet started ran the standard library's own thread start (which allocates its name for the
+stack-overflow handler) inside the measured rounds. `JobSystem::reserve(queue_depth,
+scope_states)` now sizes the `Normal` lane and makes the kept states up front, and returns once
+every worker has started. The promise is conditional on it: once the pool is reserved for a
+batch's peak queue depth and nesting, that batch allocates nothing, from the first one on,
+however the threads are scheduled. `scope_alloc` reserves and runs no warm-up;
+`batch_jobs_alloc` reserves too. Both passed 10 of 10 runs under a busy loop on every core
+(`ci-logs/p4m/kern31-alloc-under-load-<head>.log`). The order test compares against literals
+recorded on main (`ci-logs/p4m/kern31-shuffle-golden-main-cc21260.log`).
+
+**Still open.** `Scope::spawn` (the ECS's parallel waves, `join`) still allocates one box a
+job, and `parallel_rows` one boxed job a band: KERN-34.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
 
@@ -1315,6 +1331,25 @@ and the page needs `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Polic
 some hosts cannot set. Decide after the single-threaded 3D slice is measured in Chrome (VER-33).
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs); [web-play.md](../../web-play.md) ("Threads").
+
+### KERN-34 Scoped spawns and row bands without a box
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | KERN-31 | todo |
+
+**Goal.** Filed by the KERN-31 review (`reviews/p4m-b11b-pr757-review.md`, S1). KERN-31 queues
+`parallel_for` and `parallel_chunks_mut` parts with no box, but `Scope::spawn`, which the ECS's
+parallel waves and `join` use, still boxes each job, and `parallel_rows` spawns one boxed job a
+band. Queue those without an allocation on a reserved pool as well: for example a `Part` over a
+batch of row bands built on the caller's stack, and for `Scope::spawn` a closure stored inline
+in a fixed-size job slot, falling back to a box only when it is larger than the slot.
+
+**Tests.** `scope_alloc.rs` adds `Scope::spawn` and `parallel_rows` rounds on a reserved pool and
+reports 0 in every mode; an ECS wave of systems on jobs allocates nothing for its jobs; Miri on
+the new paths; the deterministic and shuffle orders unchanged from main (a golden as KERN-31's).
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
 
 ## Module rules for implementers
 

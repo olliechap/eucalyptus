@@ -1,7 +1,8 @@
 //! PHYS-43, KERN-31: a warm batch on kernel jobs (`sweep_projectiles_on`, `batch_raycast`)
 //! allocates nothing at all: not for its data, and, since KERN-31, not for its jobs, which
 //! the kernel queues without a box or a completion, nor for the scope, whose state the pool
-//! keeps. Its own test binary
+//! keeps. The pool is reserved for one batch's jobs first (`JobSystem::reserve`), so this
+//! holds however the threads are scheduled. Its own test binary
 //! without libtest's harness, so nothing else allocates on another thread while the counting
 //! allocator counts.
 
@@ -62,6 +63,8 @@ fn main() {
     let chunks = COUNT.div_ceil(PhysicsWorldDesc::default().batch_ray_bucket as usize) as u64;
     for workers in [0, 3] {
         let jobs = JobSystem::new(workers);
+        // Room for one batch's jobs and its one scope, and every worker started (KERN-31).
+        jobs.reserve(chunks as usize, 1);
         let filter = QueryFilter::default();
         let mut out = Vec::with_capacity(COUNT);
         let mut hits = vec![None; COUNT];

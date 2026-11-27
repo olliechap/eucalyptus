@@ -60,7 +60,7 @@ use std::any::Any;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -400,6 +400,9 @@ struct Shared {
     profiler: Profiler,
     /// Scope states [`JobSystem::scope`] reuses, at most [`scope::SCOPE_STATES_KEPT`] (KERN-31).
     scope_states: Mutex<Vec<Arc<scope::ScopeState>>>,
+    /// Workers that have started running their loop: past the standard library's own thread
+    /// start, which allocates ([`JobSystem::reserve`] waits for all of them).
+    started: AtomicUsize,
 }
 
 thread_local! {
@@ -485,6 +488,7 @@ impl JobSystem {
                 std::thread::Builder::new()
                     .name(format!("euc-worker-{index}"))
                     .spawn(move || {
+                        shared.started.fetch_add(1, Ordering::Release);
                         worker_loop(&shared);
                         // What the tagged allocator counted on this thread reaches the totals
                         // before it exits (MEM-10).
