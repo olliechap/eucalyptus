@@ -172,8 +172,13 @@ pub enum InteractOutcome {
         taken: Vec<(String, u32)>,
         left: Vec<(String, u32)>,
     },
-    /// Out of range, disabled, missing tags or gone.
+    /// Out of range, disabled, missing tags or gone; or an approach that was blocked or
+    /// interrupted.
     Refused,
+    /// The target has a [`crate::WarpedUse`]: the user plays its approach montage, warped to
+    /// stand at the handle (ANIM-24). The use acts on the montage's cue, and a second
+    /// `Interacted` says what it did (or `Refused` when the approach was blocked).
+    Approaching,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -325,6 +330,41 @@ pub fn run_interaction(world: &mut World) {
 }
 
 fn handle(world: &mut World, user: Entity, target: Entity) -> InteractOutcome {
+    if let Some(use_) = world.get::<crate::WarpedUse>(target).cloned()
+        && world.get::<crate::WarpedMove>(user).is_none()
+        && usable(world, user, target)
+        && let (Some(t), Some(feet)) = (
+            world.get::<WorldTransform>(target).copied(),
+            world.get::<WorldTransform>(user).map(|t| t.position),
+        )
+    {
+        let (at, yaw) = crate::use_stand_point(&t, &use_, feet);
+        let started = crate::start_warped_move(
+            world,
+            user,
+            crate::WarpedMoveKind::Use { target },
+            &use_.approach,
+            at,
+            yaw,
+            Vec3::ZERO,
+            Some(use_.cue.clone()),
+        );
+        if started.is_ok() {
+            return InteractOutcome::Approaching;
+        }
+        // No approach for this user: the use acts at once.
+    }
+    act(world, user, target)
+}
+
+fn usable(world: &World, user: Entity, target: Entity) -> bool {
+    world.get::<Interactable>(target).is_some_and(|it| {
+        it.enabled && in_reach(world, user, target) && has_required(world, user, it)
+    })
+}
+
+/// Uses `target` now: the checks and action of a use without an approach.
+pub(crate) fn act(world: &mut World, user: Entity, target: Entity) -> InteractOutcome {
     let Some(mut it) = world.get::<Interactable>(target).cloned() else {
         return InteractOutcome::Refused;
     };
