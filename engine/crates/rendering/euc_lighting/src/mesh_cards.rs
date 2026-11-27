@@ -14,6 +14,9 @@
 
 use crate::LightingError;
 
+/// The asset type of a mesh's cooked surface cards: the sub-asset `cards/<mesh>` the mesh cook
+/// writes beside each static mesh (LGT-30).
+pub const MESH_CARDS_TYPE: &str = "euc.mesh_cards";
 /// Most cards a mesh: one a signed axis.
 pub const MAX_MESH_CARDS: usize = 6;
 /// Widest card side, as a power of two (4096 texels).

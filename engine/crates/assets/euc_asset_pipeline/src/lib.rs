@@ -36,6 +36,7 @@ mod image_import;
 pub mod impostor_cook;
 pub mod ir;
 mod mesh;
+pub mod mesh_processor;
 #[cfg(feature = "mesh")]
 mod obj_import;
 pub mod placeholder;
@@ -88,6 +89,9 @@ pub use mesh::{
     generate_normals, generate_tangents, MeshStats, Meshlet, Meshlets, SimplifySettings,
     SimplifyStats, MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES,
     MESH_PROCESSOR_VERSION,
+};
+pub use mesh_processor::{
+    MeshProcessor, MeshProcessorCtx, MeshProcessorInput, MeshProcessorOutput,
 };
 #[cfg(feature = "mesh")]
 pub use obj_import::{
