@@ -734,7 +734,7 @@ an error when every name is taken; it fails with a following open) and
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24, VER-31 | todo |
+| P4w | M | PLAT-24, VER-31 | doing |
 
 **Goal.** A browser build loads its cooked content: the page fetches `content.mpak` (with a
 progress line) before the game starts, and the client mounts it from memory. Today the IO threads
@@ -749,6 +749,56 @@ opens a package from bytes; on wasm32 the IO scheduler completes reads from a me
 on the owner's thread (no threads, no files); `euc_client::content_source` on wasm32 returns the
 page-relative package URL, and `euc_client::run` fetches it (`fetch` through `web-sys`, streamed
 into one buffer, progress to the loading line) before it makes the game.
+
+**API.**
+
+```rust
+// euc_asset_pipeline
+pub enum ContentSource {
+    Folder(PathBuf),
+    Package(PathBuf),
+    /// The cook's package, already in memory: a browser build fetches it whole.
+    Memory(Arc<[u8]>),
+}
+
+// euc_io
+impl PackageReader {
+    /// Reads a package held in memory, shared rather than copied.
+    pub fn from_shared(name: &str, bytes: Arc<[u8]>, verify: VerifyMode) -> Result<Self, IoError>;
+}
+impl Vfs {
+    /// `mount_package_verified` for a package held in memory.
+    pub fn mount_package_bytes_verified(&self, name: &str, bytes: Arc<[u8]>, key: &VerifyingKey)
+        -> Result<MountId, IoError>;
+}
+impl Io {
+    /// An IO service with no IO threads: reads are served on the thread that submits or waits
+    /// for them. `Io::new` gives this on wasm32.
+    pub fn inline(vfs: Arc<Vfs>, residency: Arc<ResidencyManager>, config: IoConfig) -> Self;
+}
+```
+
+**Steps.**
+1. `euc_io`: the package reader's memory source holds `Arc<[u8]>`; `from_bytes` calls
+   `from_shared`. `mount_package_verified` and the new bytes form share one check (signature,
+   every block, the Merkle root).
+2. `euc_io` scheduler: split the IO thread's loop into admitting the next read and serving it, so
+   an inline service runs the same admission, coalescing and finishing on the caller's thread
+   from `request`, `resume` and `wait`, and decodes there (no decode jobs). A wait on an inline
+   read that cannot start (paused, or held by `io.max_in_flight_mb`) is an error, never a block.
+   `Io::new` on wasm32 is `Io::inline`.
+3. `euc_asset_pipeline`: `Content` opens `Memory` as it opens `Package` (same `io.verify_blocks`,
+   paths from the package's table, no placeholders), with no registry beside it.
+4. `euc_client`: on wasm32 `content_source` is `Package("content.mpak")`, the page-relative URL.
+   `run` hands the description to `web::with_content`, which fetches a `Package` source with
+   `fetch`, reads its body stream into one buffer with "Loading content… n%" on the page's
+   `euc-status` line, swaps in `Memory` and then starts the event loop. The client removes the
+   line once the game has started; any start error (a missing package, a bad one, a content
+   folder) goes to the console and to that line as "The game could not start: …". `xtask web`'s
+   page leaves the line to the client.
+5. VER-31's fixture reads its texture from its package: `xtask web --smoke` writes a package
+   holding one generated cooked texture (the fixture's colour cells) and serves it beside the
+   page, so the smoke's marker check passes only when the package was fetched, mounted and read.
 
 **Tests.** A package opened from bytes reads the same assets as from its file (native test); a
 memory mount's reads complete with zero IO threads; a missing package on the page is a clear
