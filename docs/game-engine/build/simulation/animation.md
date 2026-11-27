@@ -205,11 +205,84 @@ another peer's never sets `AnimLodViewer`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ANIM-04 | todo |
+| P4 | L | ANIM-04 | doing |
 
-**Scope.** Mount and dismount, rider lean, warp targets for vaults and doors, FABRIK chains.
+**Goal.** The animation side of mounts, vaults and doors, and the general chain solver the spec names (`FabrikIk`). Four pieces, each pure on the fixed tick and allocation-free once built:
+- **FABRIK chains.** A chain of up to 16 joints, parent to child, reaches a model-space target with forward and backward reaching, an optional pole that picks the side the chain bends to, and a weight. For tails, spines, tentacles, cranes and arms with more than two bones; `TwoBoneIk` stays the analytic solver for legs.
+- **Warp targets.** A root-motion montage moves the character so that, at the end of a window of its clip, it stands at a world-space target position and, optionally, facing. A vault lands on the far side of an obstacle whatever its depth; a door's open montage starts from the handle. The warp bends the authored root motion each tick in a closed loop, so the last tick of the window lands on the target exactly.
+- **The mount attachment.** A rider entity sits on a socket of its mount: `anim.mounts` writes its `WorldTransform` from the mount's pose after `anim.evaluate`, easing onto the seat from where the rider was over a blend time, so a mount montage that ends near the seat does not pop.
+- **Rider lean.** A pose layer that tilts the rider's spine joints into the mount's acceleration (into turns, back or forward when it speeds up or slows down), eased, limited and weighted.
 
-**Spec.** Evolution path v1 (P4).
+Mount and dismount are these pieces together: gameplay plays a mount montage warped to the seat (`seat_transform`), then inserts `RiderSeat`; to dismount it removes `RiderSeat` and plays a dismount montage warped to a point beside the mount. The gameplay side (who may mount what, the rider's capsule and movement while seated, input to the mount, vault and door interactions) is ANIM-24 and ANIM-25; replication of mount state and warps on predicted pawns is ANIM-26 (P4m).
+
+**Read first.** Module spec: "Implementation status" (ANIM-03 montages, ANIM-04 look-at and hand IK, ANIM-19 socket followers, ANIM-20a predicted root motion), "Public API sketch" (`FabrikIk { max_iters }`, default 8), Invariants 1 and 2, "Evolution path" v1 (P4). `euc_animation/src/ik.rs` (`TwoBoneIk`, `global`), `aim.rs` (`LookAt`, `HandIk`), `socket.rs`, `instance.rs` (`advance_montages`, `root_motion`), `ecs.rs` (`evaluate_system`, `placement_of`), `clip.rs` (`RootMotionDelta::then`, `AnimClip::root_delta`). `euc_gameplay/src/anim.rs` (`gameplay.root_motion` turns the delta into a world displacement next tick) and `movement.rs` (vaults follow a planned path today). `euc_math::det`.
+
+**Change.** `euc_animation` only: new `src/fabrik.rs`, `src/warp.rs`, `src/mount.rs`, and `tests/fabrik.rs`, `tests/warp.rs`, `tests/mount.rs`; `MotionWarp` in the evaluation job and `anim.mounts` in `AnimationPlugin` (`src/ecs.rs`); two `pub(crate)` accessors in `src/instance.rs`; exports in `src/lib.rs`. No new crate or crate edge, no settings key, no change to gameplay, physics, ECS or networking crates.
+
+**API.**
+
+```rust
+pub const MAX_FABRIK_JOINTS: usize = 16;
+pub struct FabrikIk { pub max_iters: u8 /* 8 */, pub tolerance_m: f32 /* 1e-4 */,
+    pub pole: Option<Vec3>, pub weight: f32, /* chain */ }
+impl FabrikIk {
+    pub fn new(skeleton: &Skeleton, root: u16, tip: u16) -> Result<Self, AnimError>;
+    pub fn from_names(skeleton: &Skeleton, root: &str, tip: &str) -> Result<Self, AnimError>;
+    pub fn chain(&self) -> &[u16];
+    pub fn solve(&self, pose: &mut Pose, skeleton: &Skeleton, target: Vec3)
+        -> Result<FabrikReport, AnimError>;          // target in model space
+}
+pub struct FabrikReport { pub iterations: u8, pub error_m: f32, pub reached: bool }
+
+pub struct WarpTarget { pub position: WorldPos, pub yaw: Option<f32> }   // entity yaw, radians
+pub struct MotionWarp { pub montage: String, pub window_s: [f32; 2], pub target: WarpTarget,
+    pub max_scale: f32 /* 4 */ }                                         // Component
+impl MotionWarp {
+    pub fn new(montage: impl Into<String>, window_s: [f32; 2], target: WarpTarget) -> Self;
+    pub fn is_done(&self, instance: &AnimGraphInstance) -> bool;
+}
+pub fn warp_delta(tick: RootMotionDelta, rest: RootMotionDelta, target: Vec3,
+    target_yaw: Option<f32>, share: f32, max_scale: f32) -> RootMotionDelta;
+impl AnimGraphInstance {
+    pub fn montage_time(&self, montage: &str) -> Option<f32>;
+    pub fn warp_root_motion(&mut self, warp: &MotionWarp, before_s: Option<f32>,
+        target: Vec3, target_yaw: Option<f32>) -> Option<f32>;        // the share, when warped
+}
+
+pub const MOUNTS: &str = "anim.mounts";                                 // after EVALUATE, before SOCKETS
+pub struct RiderSeat { pub mount: Entity, pub seat: SocketAttach, pub offset: Transform,
+    pub blend_s: f32, /* state */ }                                     // Component
+impl RiderSeat { pub fn new(mount: Entity, seat: SocketAttach) -> Self; pub fn seated(&self) -> bool; }
+pub fn seat_transform(world: &World, mount: Entity, seat: &SocketAttach, offset: &Transform)
+    -> Option<WorldTransform>;
+pub struct RiderLean { pub forward: Vec3, pub roll_per_g: f32, pub pitch_per_g: f32,
+    pub max_angle: f32, pub ease_s: f32, pub weight: f32, /* joints, state */ }   // Component
+impl RiderLean {
+    pub fn new(skeleton: &Skeleton, joints: &[(&str, f32)]) -> Result<Self, AnimError>;
+    pub fn step(&mut self, accel_model: Vec3, dt_s: f32);
+    pub fn tilt(&self) -> Vec3;
+    pub fn apply(&self, pose: &mut Pose, skeleton: &Skeleton) -> Result<(), AnimError>;
+}
+```
+
+**Steps.**
+1. `FabrikIk`: chain from tip up to root (refuses a tip not under the root, more than 16 joints, fewer than 2, a zero-length bone); positions in model space; an unreachable target straightens the chain toward it; otherwise backward and forward passes until the tip is within `tolerance_m` or `max_iters`; the pole turns each inner joint about the line through its neighbours toward the pole; rotations from each bone's old direction to its new one, parent to child, so bone lengths and twist are kept. Only `+ - * /` and `sqrt`, so the result has the same bits on every platform.
+2. `warp_delta`: the remaining authored motion `tick.then(rest)` mapped onto the target: horizontally by the rotation and uniform scale that takes it there (scale clamped to `1/max_scale..=max_scale`, the rest added by `share`), vertically and in yaw by adding `share` of the difference. With `share` 1 and nothing left the tick lands on the target.
+3. `warp_root_motion`: from the named montage's clip time before and after the tick, the share of the window the tick covers and the clip's root motion from the tick's end to the window's end; replaces the instance's root motion. Windows inside one section run; section jumps are not followed.
+4. `anim.evaluate`: an entity with a `MotionWarp` (and no `AnimExternalStep`) gets its target in its model frame before the job and is warped in the job after evaluation.
+5. `RiderSeat` and `anim.mounts`: the seat's world transform from the mount's placement, its pose's model transforms and the socket or joint, then `offset`; the rider eases from its transform at insertion with `nlerp` and a linear blend over `blend_s`. Riders in entity order; an error counts in `AnimStats::mount_errors` and keeps the rider where it was.
+6. `RiderLean`: the mount's acceleration from its last two velocities (finite differences of its seat-free `WorldTransform`), in the rider's model frame; the tilt is `roll_per_g` and `pitch_per_g` of it over g, clamped to `max_angle`, eased with `1 - det::exp(-dt / ease_s)`; applied to the joints by their shares, parent to child, about the horizontal axis that tilts the top toward the acceleration (`det::sin` and `det::cos`).
+7. Docs: module spec Implementation status, Still to do and lib docs; `progress.md`; new outlines ANIM-24, ANIM-25 (P4) and ANIM-26 (P4m).
+
+**Tests.** `tests/fabrik.rs`: `fabrik_reaches_target_within_1mm` (a 5-joint chain), `fabrik_keeps_bone_lengths`, `fabrik_straightens_toward_an_unreachable_target`, `fabrik_pole_picks_the_bend_side`, `fabrik_weight_zero_leaves_the_pose`, `fabrik_refuses_bad_chains`, `fabrik_solve_allocates_nothing` is covered by fixed arrays (no heap in `solve`). `tests/warp.rs`: `warp_lands_on_the_target_at_window_end` (pure: a curved authored path warped to a farther, turned target, within 1 mm and 1 mrad), `warp_outside_the_window_changes_nothing`, `a_montage_warps_onto_a_world_target` (ECS: a root-motion montage on the biped, the test applying each tick's delta to the transform as gameplay does, lands within 1 mm and 1 mrad of a target 0.6 m farther and 30° turned), `warp_is_deterministic_across_worker_counts`. `tests/mount.rs`: `rider_follows_the_seat_socket`, `rider_blends_onto_the_seat`, `rider_leans_into_a_turn` (a mount on a circle: the rider's head moves toward the centre, within the limit), `a_mount_error_keeps_the_rider_and_counts`, `mounts_are_deterministic_across_worker_counts`.
+
+**Settings.** None. The tunings are per component (`max_iters`, `max_scale`, lean gains), as foot IK's are; no world-wide key.
+
+**Done when.** `cargo test -p euc_animation`; `cargo run -p xtask -- check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** No physics or ECS calls inside a solve; warps and mounts in entity order; new transcendentals go through `euc_math::det`; the gameplay half is filed, not half-built.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Evolution path v1, P4).
 
 ### ANIM-10 Motion matching
 
@@ -631,6 +704,42 @@ Review of PR #704 (`reviews/anim20-pr704-review.md`):
 **Tests.** A counting-allocator run of an owned pawn over 600 predicted ticks on a clean link adds no allocations after warm-up.
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (root motion, ANIM-08).
+
+### ANIM-24 Warped vaults and door interactions in gameplay
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ANIM-09 | todo |
+
+**Goal.** Filed by ANIM-09, which built the animation side. Gameplay's vaults and mantles follow a planned path (`euc_gameplay/src/movement.rs`, `LedgePath`) and play no montage. Let a game author a vault or mantle as a root-motion montage with a `MotionWarp` whose target is the path's landing point, so the body's motion and the capsule's agree; the pawn follows the warped root motion in a movement mode that does not add gravity or ground snapping to it, and falls back to the path when the warp cannot be placed. Doors: an interaction that plays a door montage warped to a point and facing in front of the handle, and fires the door's open on a notify. Generic test rigs only.
+
+**Tests.** A pawn vaults obstacles 0.6 m and 1.2 m deep with one montage and lands within 1 cm of the planned landing point; a door montage starts within 1 cm and 1° of the handle point from three approach angles; a blocked warp (a wall in the way) ends the montage without tunnelling.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (warp targets, ANIM-09), [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md).
+
+### ANIM-25 Mount and dismount in gameplay
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ANIM-09, ANIM-24 | todo |
+
+**Goal.** Filed by ANIM-09. A pawn mounts a mountable entity: an interaction checks the seat is free, plays the rider's mount montage warped to `seat_transform`, then inserts `RiderSeat` and `RiderLean`; while seated the rider's capsule is out of the physics scene (or kinematic) and its movement mode is `External`, and the rider's movement input drives the mount's controller. Dismount removes `RiderSeat`, restores the capsule at a free point beside the mount (a shape cast for space), and plays a dismount montage warped there. A mount that dies or is despawned throws its rider off the same way. The rider's foot IK is off while seated. Generic rigs only.
+
+**Tests.** Mount, ride a circle and dismount on both sides; the rider never overlaps the mount's collider and the capsule comes back where the dismount montage ends; the mount's despawn dismounts the rider; a saved game with a seated rider loads seated.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (mount attachment and rider lean, ANIM-09), [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md).
+
+### ANIM-26 Replicated mounts and predicted warps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | ANIM-09, ANIM-20b, ANIM-25 | todo |
+
+**Goal.** Filed by ANIM-09. `RiderSeat` and `MotionWarp` are local components: no side replicates them, and `gameplay_net.anim_predict` steps a predicted pawn's graph with `advance_logic`, which applies no warp. Replicate a rider's seat (mount entity, seat, blend) as a snapshot component so remote clients seat riders the server seated; apply a predicted pawn's `MotionWarp` inside the prediction step after `advance_logic` and before the root delta is quantised, with the warp target part of the predicted input so a correction re-simulates the same warp; and keep the lean's eased tilt out of the predicted state (it is cosmetic) or store it, by a decision recorded here.
+
+**Tests.** A networked vault with a warp predicts bit for bit on a clean link and corrects without a pop under loss; a remote client sees a rider seated on the right mount and seat within one snapshot.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (prediction and replication; ANIM-09), [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md).
 
 ## Module rules for implementers
 
