@@ -73,9 +73,10 @@ pub(crate) fn start(capacity: usize) -> Result<PadLink, String> {
     }
     let (sink, mut link) = pad_channel(capacity);
     let (opened_tx, opened_rx) = mpsc::channel();
-    let handle = std::thread::Builder::new()
-        .name("euc-pad-input".into())
-        .spawn(move || run(sink, opened_tx));
+    let handle = crate::spawn_guarded(
+        std::thread::Builder::new().name("euc-pad-input".into()),
+        move || run(sink, opened_tx),
+    );
     let handle = match handle {
         Ok(handle) => handle,
         Err(err) => {

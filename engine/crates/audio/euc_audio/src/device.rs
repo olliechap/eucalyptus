@@ -112,6 +112,16 @@ fn build_stream(
     mut render: impl FnMut(&mut [f32]) + Send + 'static,
     shared: Arc<RtShared>,
 ) -> Result<cpal::Stream, AudioError> {
+    // PLAT-20: cpal makes the audio thread, so it guards itself once, on its first callback,
+    // and an overflow there is reported too. Later callbacks only test the flag.
+    let mut guarded = false;
+    let mut render = move |buf: &mut [f32]| {
+        if !guarded {
+            guarded = true;
+            let _ = euc_platform::guard_current_thread();
+        }
+        render(buf)
+    };
     let errors = move |_err: cpal::Error| {
         shared.device_errors.fetch_add(1, Ordering::Relaxed);
     };

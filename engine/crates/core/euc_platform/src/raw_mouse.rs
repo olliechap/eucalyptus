@@ -362,6 +362,8 @@ impl RawMouseThread {
         let handle = std::thread::Builder::new()
             .name("euc-raw-input".into())
             .spawn(move || {
+                // PLAT-20: an overflow on this thread is reported too.
+                let _ = crate::guard_current_thread();
                 let mut source = match open() {
                     Ok(source) => {
                         let _ = opened_tx.send(Ok(()));
