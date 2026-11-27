@@ -713,6 +713,8 @@ where today's decoder refuses every mode but 6.
 - `bc7_encode_is_deterministic`: a hash of the bytes of 400 generated blocks per quality is
   pinned, and an encode on eight threads gives the same bytes as on one.
 - `bc7_quality_setting_reads`, and a key test: `cook.bc7_quality` changes texture keys only.
+- `blocks_encode_alike_on_any_worker_count`: a level's blocks over a pool give one thread's
+  bytes; `bench_bc7_4k` records the budget row's seconds.
 - The cook goldens whose BC7 bytes move are re-pinned, each listed as a Person check.
 
 **Settings.** `cook.bc7_quality` (Choice `fast`, `balanced`, `thorough`; default `balanced`;
@@ -768,7 +770,18 @@ is at review and nothing here depends on it).
   a worst texel of 32 with mode 6, now 41.6 dB and 7 (bounds raised to 41 dB and 8).
 - **Speed** (release, one thread, µs a block; `fast` / `balanced` / `thorough`): gradient
   5.4 / 5.5 / 332; independent 8.1 / 73 / 116; shapes 7.2 / 30 / 233; cutout 6.2 / 52 / 175;
-  mask 6.1 / 41 / 55; normals 5.9 / 71 / 128. The new tests take about 3.5 s in a debug build.
+  mask 6.1 / 41 / 55; normals 5.9 / 71 / 128. The new tests take about 5 s in a debug build.
+- **One texture over the cook's pool.** `TextureCookOptions::jobs` (an `Arc<JobSystem>`; the
+  cook passes its own, which `Cooker` now holds in an `Arc`) spreads a level's BC7, BC5 and
+  BC6H blocks over the pool with `JobSystem::parallel_chunks_mut`, 1,024 blocks a job; each
+  block is encoded from its own texels into its own slot, so the bytes are the same on any
+  worker count (`blocks_encode_alike_on_any_worker_count`: no pool, one worker and four, for
+  BC7 at each quality, BC5 and BC6H, with eight-block jobs in test builds so small images
+  split). The pool helps with nested waits, so a texture cooking inside a cook job cannot
+  deadlock it. No new dependency; `euc_verify_harness` is a dev-dependency for the bench.
+- **Bench.** `tests/bench_bc7.rs::bench_bc7_4k` (ignored; run with `--release -- --ignored`)
+  takes `euc_verify_harness::bench::exclusive()` and records seconds for the existing budget
+  row; `budgets-sync --check` passes.
 - **Setting.** `cook.bc7_quality` (`fast`, `balanced`, `thorough`; default `balanced`; `live`)
   reads into `PipelineSettings::bc7_quality`, reaches both texture cooks (standalone and a
   scene's embedded images) through `TextureCookOptions`, and enters the keys of textures and
@@ -792,11 +805,13 @@ Still open:
   `bc7_meets_its_error_bound`'s raised bounds.
 - Person check: `GOOD_ENOUGH` (128, about 45 dB a block) trades invisible quality on smooth
   content for cook time in `balanced`; `thorough` has no such cut.
-- The `bench_bc7_4k` budget row (1.5 s for a 4K texture with mips on 16 cores) has no bench
-  yet. At `balanced` a 4K texture with mips is about 1.4 million blocks, so about 8 s of one
-  core on smooth content and up to 100 s on hard content, and the cook encodes a texture on one
-  thread. Meeting the row needs the blocks of one texture spread over cores (each block is
-  independent, so the bytes would not change); that and the bench are follow-ups.
+- `bench_bc7_4k` is over its 1.5 s target, under its 4 s hard limit by scaling: on this
+  container (4 cores) a 4096 x 4096 texture-like image with all 13 levels cooks at `balanced`
+  in a median of 8.0 s over 5 samples; scaled to the budget's 16 cores that is about 2.0 s.
+  Content harder than it (every block an edge or independent channels, 30 to 73 µs a block)
+  would take up to about 100 core-seconds, 6 s on 16 cores, over the hard limit; `fast` stays
+  near 0.5 s on 16 cores. A sample on 16 cores, and faster fitting for hard blocks, are
+  follow-ups.
 - The lightmap bake (`euc_lighting_bake`) and the impostor step still call mode 6
   (`bc7_encode_block`); moving them to `bc7_encode_block_with` changes their bytes and is their
   owners' change, with their step versions.

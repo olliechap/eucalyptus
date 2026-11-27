@@ -13,6 +13,10 @@ pub use euc_asset_format::{
     bc4_decode_block, bc6h_decode_block, bc7_decode_block, CookedTexture, TextureFormat,
 };
 
+use std::sync::Arc;
+
+use euc_kernel::JobSystem;
+
 use crate::bc7::{bc7_encode_block_with, Bc7Quality};
 use crate::ir::{Pixels, TextureIr, TextureUsage};
 use crate::raster::{srgb_decode, srgb_encode};
@@ -34,10 +38,55 @@ pub enum Compression {
 }
 
 /// Encoder choices a cook makes beyond the target's compression (APIPE-14).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Default)]
 pub struct TextureCookOptions {
     /// `cook.bc7_quality`: how hard the BC7 encoder searches.
     pub bc7: Bc7Quality,
+    /// A pool to spread a level's blocks over; `None` encodes them on the calling thread. Each
+    /// block is encoded on its own into its own slot, so the bytes are the same either way and
+    /// on any number of workers.
+    pub jobs: Option<Arc<JobSystem>>,
+}
+
+impl std::fmt::Debug for TextureCookOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextureCookOptions")
+            .field("bc7", &self.bc7)
+            .field("jobs", &self.jobs.as_ref().map(|j| j.worker_count()))
+            .finish()
+    }
+}
+
+/// Blocks a pool job encodes at once: enough to outweigh a job's cost, few enough to spread
+/// a 512 x 512 level over sixteen workers. Tests split small images too.
+#[cfg(not(test))]
+const BLOCKS_PER_JOB: usize = 1024;
+#[cfg(test)]
+const BLOCKS_PER_JOB: usize = 8;
+
+/// Encodes `count` 16-byte blocks, block `i` from `encode(i)`, on `jobs` when there is one.
+/// Each result goes to its own index, so the order the jobs run in never shows.
+fn encode_blocks(
+    count: usize,
+    jobs: Option<&JobSystem>,
+    encode: impl Fn(usize) -> [u8; 16] + Sync,
+) -> Vec<u8> {
+    let mut blocks = vec![[0u8; 16]; count];
+    match jobs {
+        Some(jobs) if count > BLOCKS_PER_JOB => {
+            jobs.parallel_chunks_mut(&mut blocks, BLOCKS_PER_JOB, |offset, part| {
+                for (k, block) in part.iter_mut().enumerate() {
+                    *block = encode(offset + k);
+                }
+            });
+        }
+        _ => {
+            for (i, block) in blocks.iter_mut().enumerate() {
+                *block = encode(i);
+            }
+        }
+    }
+    blocks.into_iter().flatten().collect()
 }
 
 /// [`cook_texture_with`] with the default options.
@@ -219,40 +268,38 @@ fn encode_level(
         TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => level.iter().flat_map(to8).collect(),
         TextureFormat::Bc6h => {
             let (w, h) = (w as usize, h as usize);
-            let mut out = Vec::with_capacity(format.level_bytes(w as u32, h as u32).unwrap_or(0));
-            for by in 0..h.div_ceil(4) {
-                for bx in 0..w.div_ceil(4) {
-                    let texels: [[f32; 3]; 16] = std::array::from_fn(|i| {
-                        let x = (bx * 4 + i % 4).min(w - 1);
-                        let y = (by * 4 + i / 4).min(h - 1);
-                        let p = level[y * w + x];
-                        [p[0], p[1], p[2]]
-                    });
-                    out.extend(bc6h_encode_block(&texels));
-                }
-            }
-            out
+            let across = w.div_ceil(4);
+            encode_blocks(across * h.div_ceil(4), options.jobs.as_deref(), |b| {
+                let (bx, by) = (b % across, b / across);
+                let texels: [[f32; 3]; 16] = std::array::from_fn(|i| {
+                    let x = (bx * 4 + i % 4).min(w - 1);
+                    let y = (by * 4 + i / 4).min(h - 1);
+                    let p = level[y * w + x];
+                    [p[0], p[1], p[2]]
+                });
+                bc6h_encode_block(&texels)
+            })
         }
         TextureFormat::Bc7 | TextureFormat::Bc7Srgb | TextureFormat::Bc5 => {
             let rgba8: Vec<[u8; 4]> = level.iter().map(to8).collect();
             let (w, h) = (w as usize, h as usize);
-            let mut out = Vec::with_capacity(format.level_bytes(w as u32, h as u32).unwrap_or(0));
-            for by in 0..h.div_ceil(4) {
-                for bx in 0..w.div_ceil(4) {
-                    let texels: [[u8; 4]; 16] = std::array::from_fn(|i| {
-                        let x = (bx * 4 + i % 4).min(w - 1);
-                        let y = (by * 4 + i / 4).min(h - 1);
-                        rgba8[y * w + x]
-                    });
-                    if format == TextureFormat::Bc5 {
-                        out.extend(bc4_encode_block(&texels.map(|t| t[0])));
-                        out.extend(bc4_encode_block(&texels.map(|t| t[1])));
-                    } else {
-                        out.extend(bc7_encode_block_with(&texels, options.bc7));
-                    }
+            let across = w.div_ceil(4);
+            encode_blocks(across * h.div_ceil(4), options.jobs.as_deref(), |b| {
+                let (bx, by) = (b % across, b / across);
+                let texels: [[u8; 4]; 16] = std::array::from_fn(|i| {
+                    let x = (bx * 4 + i % 4).min(w - 1);
+                    let y = (by * 4 + i / 4).min(h - 1);
+                    rgba8[y * w + x]
+                });
+                if format == TextureFormat::Bc5 {
+                    let mut out = [0u8; 16];
+                    out[..8].copy_from_slice(&bc4_encode_block(&texels.map(|t| t[0])));
+                    out[8..].copy_from_slice(&bc4_encode_block(&texels.map(|t| t[1])));
+                    out
+                } else {
+                    bc7_encode_block_with(&texels, options.bc7)
                 }
-            }
-            out
+            })
         }
     }
 }
@@ -1116,6 +1163,90 @@ mod tests {
         other_mode[0] = 1;
         assert!(bc7_decode_block(&other_mode).is_ok());
         assert_eq!(bc7_decode_block(&[0; 16]).unwrap(), [[0; 4]; 16]);
+    }
+
+    /// APIPE-14: a level's blocks spread over a pool give the bytes one thread does, for
+    /// every block format and BC7 quality, on any worker count.
+    #[test]
+    fn blocks_encode_alike_on_any_worker_count() {
+        let (w, h) = (42u32, 30u32);
+        let ldr = TextureIr {
+            name: "t".into(),
+            width: w,
+            height: h,
+            pixels: Pixels::Rgba8(test_image(w, h)),
+            srgb: false,
+        };
+        let hdr = TextureIr {
+            name: "hdr".into(),
+            width: w,
+            height: h,
+            pixels: Pixels::RgbaF32(
+                (0..w * h)
+                    .flat_map(|i| {
+                        let (x, y) = ((i % w) as f32, (i / w) as f32);
+                        [0.05 * (x + 1.0), 4.0 / (y + 1.0), (x * y) / 64.0, 1.0]
+                    })
+                    .collect(),
+            ),
+            srgb: false,
+        };
+        let pools = [
+            None,
+            Some(Arc::new(JobSystem::new(1))),
+            Some(Arc::new(JobSystem::new(4))),
+        ];
+        let cases = [
+            (
+                &ldr,
+                TextureUsage::Color,
+                Bc7Quality::Fast,
+                TextureFormat::Bc7Srgb,
+            ),
+            (
+                &ldr,
+                TextureUsage::Linear,
+                Bc7Quality::Balanced,
+                TextureFormat::Bc7,
+            ),
+            (
+                &ldr,
+                TextureUsage::Linear,
+                Bc7Quality::Thorough,
+                TextureFormat::Bc7,
+            ),
+            (
+                &ldr,
+                TextureUsage::Normal,
+                Bc7Quality::Balanced,
+                TextureFormat::Bc5,
+            ),
+            (
+                &hdr,
+                TextureUsage::Linear,
+                Bc7Quality::Balanced,
+                TextureFormat::Bc6h,
+            ),
+        ];
+        for (image, usage, bc7, format) in cases {
+            let cooks: Vec<CookedTexture> = pools
+                .iter()
+                .map(|jobs| {
+                    let options = TextureCookOptions {
+                        bc7,
+                        jobs: jobs.clone(),
+                    };
+                    cook_texture_with(image, usage, Compression::Block, true, &options).unwrap()
+                })
+                .collect();
+            assert_eq!(cooks[0].format, format);
+            assert!(
+                cooks[0].mips[0].len() / 16 > 2 * BLOCKS_PER_JOB,
+                "split over jobs"
+            );
+            assert_eq!(cooks[0], cooks[1], "{format:?} {bc7:?}: one worker");
+            assert_eq!(cooks[0], cooks[2], "{format:?} {bc7:?}: four workers");
+        }
     }
 
     #[test]

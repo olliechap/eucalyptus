@@ -502,7 +502,8 @@ pub struct Cooker {
     settings: PipelineSettings,
     /// Why `ddc.shared_url` is set but not in use (a read-only machine that cannot reach it).
     shared_warning: Option<String>,
-    jobs: JobSystem,
+    /// Shared with each cook's `Ctx`, so a texture spreads its blocks over the same pool.
+    jobs: Arc<JobSystem>,
     gate: Arc<MemoryGate>,
     #[cfg(mesh)]
     fbx: Option<FbxWorker>,
@@ -541,6 +542,8 @@ struct Ctx {
     color_images: ColorImages,
     /// `cook.bc7_quality`, from the pipeline settings (APIPE-14).
     bc7_quality: Bc7Quality,
+    /// The cook's pool, for the blocks of one texture (APIPE-14).
+    jobs: Arc<JobSystem>,
     /// The mesh processors, in the order added, and the runner their steps run on (LGT-30).
     mesh_processors: Vec<Arc<dyn MeshProcessor>>,
     runner: Arc<StepRunner>,
@@ -551,6 +554,7 @@ impl Ctx {
     fn texture_options(&self) -> TextureCookOptions {
         TextureCookOptions {
             bc7: self.bc7_quality,
+            jobs: Some(Arc::clone(&self.jobs)),
         }
     }
 }
@@ -695,7 +699,7 @@ impl Cooker {
             content_root: content_root.to_path_buf(),
             ddc: Arc::new(ddc),
             shared_warning,
-            jobs: JobSystem::new(settings.workers()),
+            jobs: Arc::new(JobSystem::new(settings.workers())),
             gate: Arc::new(MemoryGate::new(settings.memory_cap_bytes())),
             settings,
             #[cfg(mesh)]
@@ -999,6 +1003,7 @@ impl Cooker {
             colliders: self.colliders,
             color_images: self.settings.color_images,
             bc7_quality: self.settings.bc7_quality,
+            jobs: Arc::clone(&self.jobs),
             mesh_processors: self.mesh_processors.clone(),
             runner: Arc::new(self.step_runner()),
         }
@@ -1463,6 +1468,7 @@ impl Ctx {
             colliders: ctx.colliders,
             color_images: ctx.color_images,
             bc7_quality: ctx.bc7_quality,
+            jobs: Arc::clone(&ctx.jobs),
             mesh_processors: ctx.mesh_processors.clone(),
             runner: Arc::clone(&ctx.runner),
         }
