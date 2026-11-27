@@ -31,6 +31,7 @@
 #![forbid(unsafe_code)]
 
 mod foreign;
+mod script_api;
 
 use foreign::Place;
 use proc_macro2::TokenStream;
@@ -46,6 +47,28 @@ use syn::{
 pub fn derive_reflect(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     expand(input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Marks a public function, or the public methods of an inherent `impl` block, as part of the
+/// script API and records an `euc_reflect::FnInfo` for each (REFL-07). See
+/// `euc_reflect::script_api` for the arguments and the rules.
+#[proc_macro_attribute]
+pub fn script_api(
+    args: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    script_api::expand(args.into(), item.into())
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// `fn_info!(path::to::function)`: the `&'static euc_reflect::FnInfo` that `#[script_api]`
+/// wrote beside a free function.
+#[proc_macro]
+pub fn fn_info(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    script_api::fn_info(input.into())
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }
@@ -233,13 +256,19 @@ fn is_path_segment(segment: &str) -> bool {
 
 /// Checks a `#[reflect(path = "...")]` pin (ECS-22) against the type's unraw ident.
 fn check_path(pin: &LitStr, ident: &str) -> Result<()> {
+    check_path_of(pin, ident, "the type's name", "reflect")
+}
+
+/// [`check_path`] for any item: `noun` names what the path must end in, and `which` names the
+/// attribute in messages.
+fn check_path_of(pin: &LitStr, ident: &str, noun: &str, which: &str) -> Result<()> {
     let text = pin.value();
     let segments: Vec<&str> = text.split("::").collect();
     if segments.len() < 2 {
         return Err(Error::new_spanned(
             pin,
             format!(
-                "the reflect path `{text}` needs two or more `::`-separated segments, such as \
+                "the {which} path `{text}` needs two or more `::`-separated segments, such as \
                  `my_game::{ident}`"
             ),
         ));
@@ -248,7 +277,7 @@ fn check_path(pin: &LitStr, ident: &str) -> Result<()> {
         return Err(Error::new_spanned(
             pin,
             format!(
-                "the reflect path `{text}` has an empty segment at position {}",
+                "the {which} path `{text}` has an empty segment at position {}",
                 at + 1
             ),
         ));
@@ -257,7 +286,7 @@ fn check_path(pin: &LitStr, ident: &str) -> Result<()> {
         return Err(Error::new_spanned(
             pin,
             format!(
-                "the reflect path `{text}` has segment `{bad}`, which is not an ASCII Rust \
+                "the {which} path `{text}` has segment `{bad}`, which is not an ASCII Rust \
                  identifier (without `r#`)"
             ),
         ));
@@ -266,9 +295,7 @@ fn check_path(pin: &LitStr, ident: &str) -> Result<()> {
     if last != ident {
         return Err(Error::new_spanned(
             pin,
-            format!(
-                "the reflect path `{text}` must end in the type's name `{ident}`, not `{last}`"
-            ),
+            format!("the {which} path `{text}` must end in {noun} `{ident}`, not `{last}`"),
         ));
     }
     Ok(())
