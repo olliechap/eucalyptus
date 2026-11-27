@@ -236,8 +236,26 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    /// Tops the scratch word up to at least 57 bits, or to every bit left in the input.
+    ///
+    /// Away from the end it loads eight bytes as one little-endian word and keeps the whole
+    /// bytes that fit (MATH-13); the bits of the next, partial byte land above `scratch_bits`
+    /// too. They are the stream's own next bits, so the next refill ORs the same values over
+    /// them, and `pull` never returns a bit at or above `scratch_bits`. Within eight bytes of
+    /// the end it reads byte by byte, as the reader always did.
     #[inline]
     fn refill(&mut self) {
+        if let Some(word) = self
+            .buf
+            .get(self.next_byte..)
+            .and_then(<[u8]>::first_chunk::<8>)
+        {
+            let whole = (64 - self.scratch_bits) / 8;
+            self.scratch |= u64::from_le_bytes(*word) << self.scratch_bits;
+            self.scratch_bits += whole * 8;
+            self.next_byte += whole as usize;
+            return;
+        }
         while self.scratch_bits <= 56 {
             let Some(&b) = self.buf.get(self.next_byte) else {
                 return;
@@ -248,12 +266,15 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    /// Takes `bits` (1 to 32) bits the caller has checked are left.
     #[inline]
     fn pull(&mut self, bits: u32) -> u64 {
         if bits == 0 {
             return 0;
         }
-        self.refill();
+        if self.scratch_bits < bits {
+            self.refill();
+        }
         let v = self.scratch & mask(bits);
         self.scratch >>= bits;
         self.scratch_bits -= bits;
@@ -444,6 +465,261 @@ mod tests {
             let mut r = BitReader::new(&bytes);
             let _ = r.read_ranged_u32(5, 9);
             let _ = r.read_quat(QuatBits::W47);
+        }
+    }
+
+    /// The reader as it was before MATH-13, refilling one byte at a time: the reference the
+    /// word refill must match bit for bit, results, errors and `bits_remaining` alike.
+    mod byte_reader {
+        use super::*;
+
+        pub struct ByteReader<'a> {
+            buf: &'a [u8],
+            next_byte: usize,
+            scratch: u64,
+            scratch_bits: u32,
+            remaining: u64,
+        }
+
+        impl<'a> ByteReader<'a> {
+            pub fn new(buf: &'a [u8]) -> Self {
+                Self {
+                    buf,
+                    next_byte: 0,
+                    scratch: 0,
+                    scratch_bits: 0,
+                    remaining: buf.len() as u64 * 8,
+                }
+            }
+
+            fn refill(&mut self) {
+                while self.scratch_bits <= 56 {
+                    let Some(&b) = self.buf.get(self.next_byte) else {
+                        return;
+                    };
+                    self.scratch |= u64::from(b) << self.scratch_bits;
+                    self.scratch_bits += 8;
+                    self.next_byte += 1;
+                }
+            }
+
+            fn pull(&mut self, bits: u32) -> u64 {
+                if bits == 0 {
+                    return 0;
+                }
+                self.refill();
+                let v = self.scratch & mask(bits);
+                self.scratch >>= bits;
+                self.scratch_bits -= bits;
+                self.remaining -= u64::from(bits);
+                v
+            }
+
+            pub fn read_bits(&mut self, bits: u32) -> Result<u64, BitError> {
+                if bits > 64 {
+                    return Err(BitError::OutOfRange);
+                }
+                if u64::from(bits) > self.remaining {
+                    return Err(BitError::Overrun);
+                }
+                if bits > 32 {
+                    let lo = self.pull(32);
+                    let hi = self.pull(bits - 32);
+                    Ok(lo | (hi << 32))
+                } else {
+                    Ok(self.pull(bits))
+                }
+            }
+
+            pub fn read_bool(&mut self) -> Result<bool, BitError> {
+                Ok(self.read_bits(1)? != 0)
+            }
+
+            pub fn read_ranged_u32(&mut self, min: u32, max: u32) -> Result<u32, BitError> {
+                if min > max {
+                    return Err(BitError::OutOfRange);
+                }
+                let raw = self.read_bits(bits_for(u64::from(max - min)))?;
+                let v = u64::from(min) + raw;
+                if v > u64::from(max) {
+                    return Err(BitError::OutOfRange);
+                }
+                Ok(v as u32)
+            }
+
+            pub fn read_varuint(&mut self) -> Result<u64, BitError> {
+                let mut v = 0u64;
+                for group in 0..10u32 {
+                    let bits = self.read_bits(7)?;
+                    let shift = group * 7;
+                    if shift == 63 && bits > 1 {
+                        return Err(BitError::OutOfRange);
+                    }
+                    v |= bits << shift;
+                    if !self.read_bool()? {
+                        return Ok(v);
+                    }
+                }
+                Err(BitError::OutOfRange)
+            }
+
+            pub fn read_varint(&mut self) -> Result<i64, BitError> {
+                Ok(unzigzag(self.read_varuint()?))
+            }
+
+            pub fn read_quantized_f32(
+                &mut self,
+                min: f32,
+                max: f32,
+                bits: u32,
+            ) -> Result<f32, BitError> {
+                if bits == 0 || bits > 32 {
+                    return Err(BitError::OutOfRange);
+                }
+                let q = self.read_bits(bits)? as u32;
+                Ok(dequantize_f32(q, min, max, bits))
+            }
+
+            pub fn read_quat(&mut self, width: QuatBits) -> Result<QuantizedQuat, BitError> {
+                Ok(QuantizedQuat {
+                    bits: self.read_bits(width.total_bits())?,
+                    width,
+                })
+            }
+
+            pub fn align_to_byte(&mut self) -> Result<(), BitError> {
+                let consumed = self.buf.len() as u64 * 8 - self.remaining;
+                let pad = ((8 - (consumed % 8)) % 8) as u32;
+                self.read_bits(pad).map(|_| ())
+            }
+
+            pub fn read_bytes(&mut self, out: &mut [u8]) -> Result<(), BitError> {
+                self.align_to_byte()?;
+                if out.len() as u64 * 8 > self.remaining {
+                    return Err(BitError::Overrun);
+                }
+                for b in out {
+                    *b = self.pull(8) as u8;
+                }
+                Ok(())
+            }
+
+            pub fn bits_remaining(&self) -> u64 {
+                self.remaining
+            }
+        }
+    }
+
+    use byte_reader::ByteReader;
+
+    fn random_bytes(rng: &mut Rng, len: usize) -> Vec<u8> {
+        (0..len).map(|_| rng.next_u32() as u8).collect()
+    }
+
+    #[test]
+    fn every_width_at_every_offset_matches_the_byte_reader() {
+        // Every read width (0 to 64, and the out-of-range 65) after every prefix of 0 to 127
+        // bits, over inputs of every length up to 24 bytes, so reads start and end inside the
+        // word path, across its edge into the byte tail, inside the tail and past the end.
+        let mut rng = Rng::stream(13, StreamId::from_name("bits_offsets"));
+        for len in 0..=24usize {
+            let bytes = random_bytes(&mut rng, len);
+            for offset in 0..128u32 {
+                for width in 0..=65u32 {
+                    let mut new = BitReader::new(&bytes);
+                    let mut old = ByteReader::new(&bytes);
+                    // The prefix in reads of up to 64 bits, then the read under test, then
+                    // reads of the same width until both readers fail.
+                    let mut left = offset;
+                    while left > 0 {
+                        let step = left.min(64);
+                        assert_eq!(new.read_bits(step), old.read_bits(step));
+                        left -= step;
+                    }
+                    loop {
+                        let got = new.read_bits(width);
+                        assert_eq!(got, old.read_bits(width), "len {len} at {offset} w {width}");
+                        assert_eq!(new.bits_remaining(), old.bits_remaining());
+                        if got.is_err() || width == 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn random_read_sequences_match_the_byte_reader() {
+        // Seeded sequences of every read on random input of 0 to 80 bytes (well-formed and
+        // garbage alike), and on real writer output cut short at every length: each result,
+        // each error and the bits left after every call agree.
+        let mut rng = Rng::stream(17, StreamId::from_name("bits_sequences"));
+        let mut inputs: Vec<Vec<u8>> = Vec::new();
+        for _ in 0..3_000 {
+            let len = rng.range_u32(0..81) as usize;
+            inputs.push(random_bytes(&mut rng, len));
+        }
+        for _ in 0..40 {
+            let mut buf = [0u8; 96];
+            let mut w = BitWriter::new(&mut buf);
+            for _ in 0..rng.range_u32(1..40) {
+                match rng.range_u32(0..4) {
+                    0 => w.write_varint(rng.next_u64() as i64 >> rng.range_u32(0..64)),
+                    1 => w.write_bytes(&[rng.next_u32() as u8; 3]),
+                    2 => w.write_ranged_u32(rng.range_u32(0..100), 0, 99),
+                    _ => {
+                        let bits = rng.range_u32(0..65);
+                        w.write_bits(rng.next_u64() & mask(bits), bits)
+                    }
+                }
+                .ok();
+            }
+            let used = w.finish();
+            for cut in 0..=used {
+                inputs.push(buf[..cut].to_vec());
+            }
+        }
+        for bytes in &inputs {
+            let seed = rng.next_u64();
+            let mut new = BitReader::new(bytes);
+            let mut old = ByteReader::new(bytes);
+            let mut ops = Rng::stream(seed, StreamId::from_name("bits_ops"));
+            for _ in 0..200 {
+                let op = ops.range_u32(0..9);
+                match op {
+                    0 => {
+                        let bits = ops.range_u32(0..67);
+                        assert_eq!(new.read_bits(bits), old.read_bits(bits));
+                    }
+                    1 => assert_eq!(new.read_bool(), old.read_bool()),
+                    2 => assert_eq!(new.read_varuint(), old.read_varuint()),
+                    3 => assert_eq!(new.read_varint(), old.read_varint()),
+                    4 => {
+                        let (a, b) = (ops.next_u32() >> ops.range_u32(0..32), ops.next_u32());
+                        assert_eq!(new.read_ranged_u32(a, b), old.read_ranged_u32(a, b));
+                    }
+                    5 => {
+                        let bits = ops.range_u32(0..34);
+                        let got = new.read_quantized_f32(-2.0, 3.0, bits).map(f32::to_bits);
+                        let want = old.read_quantized_f32(-2.0, 3.0, bits).map(f32::to_bits);
+                        assert_eq!(got, want);
+                    }
+                    6 => {
+                        let width = [QuatBits::W29, QuatBits::W32, QuatBits::W47]
+                            [ops.range_u32(0..3) as usize];
+                        assert_eq!(new.read_quat(width), old.read_quat(width));
+                    }
+                    7 => assert_eq!(new.align_to_byte(), old.align_to_byte()),
+                    _ => {
+                        let n = ops.range_u32(0..12) as usize;
+                        let (mut a, mut b) = ([0xa5u8; 12], [0xa5u8; 12]);
+                        assert_eq!(new.read_bytes(&mut a[..n]), old.read_bytes(&mut b[..n]));
+                        assert_eq!(a, b);
+                    }
+                }
+                assert_eq!(new.bits_remaining(), old.bits_remaining(), "op {op}");
+            }
         }
     }
 
