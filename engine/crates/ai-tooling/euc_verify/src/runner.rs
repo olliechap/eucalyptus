@@ -310,7 +310,11 @@ impl GateRunner {
         };
         result.command = command.clone();
         let bench_log = dir.join(format!("{}.bench.jsonl", gate.id));
-        let mut env = Vec::new();
+        // A capture a gate's process writes lands in the run, and is kept with it (DIAG-07).
+        let mut env = vec![(
+            CAPTURE_DIR_ENV.to_string(),
+            captures_dir(dir, gate).display().to_string(),
+        )];
         if gate.kind == GateKind::Perf {
             env.push((BENCH_LOG_ENV.to_string(), bench_log.display().to_string()));
             env.push((
@@ -547,11 +551,18 @@ impl GateRunner {
             .and_then(|path| fs::read_to_string(path).ok())
             .unwrap_or_default();
         let evidence: Vec<String> = log_path.iter().map(|path| self.relative(path)).collect();
-        let drafts = if drafted.is_empty() {
+        let mut drafts = if drafted.is_empty() {
             findings_for(gate, result, &log_text, &self.registry, evidence)
         } else {
             drafted
         };
+        let captures = captures_dir(dir, gate);
+        if holds_capture(&captures) {
+            let captures = self.relative(&captures);
+            for draft in &mut drafts {
+                draft.evidence.push(captures.clone());
+            }
+        }
         let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
         let mut ids = Vec::new();
         for mut draft in drafts {
@@ -762,6 +773,26 @@ fn rerun(command: &[String], expected_runtime_s: u64) -> ReproBundle {
     }
 }
 
+/// Diagnostics' capture folder variable (`euc_diagnostics::CAPTURE_DIR_ENV`), named here so
+/// this crate does not link diagnostics.
+pub const CAPTURE_DIR_ENV: &str = "EUC_DIAG_CAPTURE_DIR";
+/// Diagnostics' capture manifest (`euc_diagnostics::CAPTURE_MANIFEST`).
+const CAPTURE_MANIFEST: &str = "capture.json";
+
+/// Where a gate's captures go in a run: `<run>/<gate>.captures/`.
+pub fn captures_dir(run: &Path, gate: &Gate) -> PathBuf {
+    run.join(format!("{}.captures", gate.id))
+}
+
+/// Whether `dir` holds at least one finished capture.
+fn holds_capture(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .any(|entry| entry.path().join(CAPTURE_MANIFEST).is_file())
+    })
+}
+
 /// The harness's test log variable, named here so this crate does not link the harness.
 fn euc_verify_harness_env() -> &'static str {
     "EUC_VERIFY_TEST_LOG"
@@ -941,6 +972,44 @@ mod tests {
         };
         let drafts = findings_for(&gate, &timed_out, log, &registry, Vec::new());
         assert_eq!(drafts[0].kind, FindingKind::GateFailure);
+    }
+
+    /// A gate's process finds the capture folder in its environment, and what it writes there
+    /// stays in the run and is named on the gate's findings (DIAG-07).
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_writes_its_captures_into_the_run() {
+        let root = temp("captures");
+        let registry = gates(
+            r#"[(id: "gate.capture", kind: Perf, scope: (always: true), triggers: [Nightly],
+                 owner: "qa", timeout_s: 60, flake_policy: (retries: Some(0)),
+                 run: Exec(program: "sh", args: ["-c",
+                   "mkdir -p \"$EUC_DIAG_CAPTURE_DIR/1-gate\" && echo '{}' > \"$EUC_DIAG_CAPTURE_DIR/1-gate/capture.json\" && exit 3"]))]"#,
+        );
+        let store = FindingStore::for_project(&root, 50).unwrap();
+        let runner =
+            GateRunner::new(&root, registry, VerifySettings::default()).with_findings(store);
+        let report = runner
+            .run(
+                &TestSuite::all(Trigger::Nightly, runner.registry()),
+                &BuildRef::default(),
+            )
+            .unwrap();
+        assert_eq!(report.results[0].outcome, GateOutcome::Fail);
+        let run = root.join(RUNS_DIR).join(&report.run_id);
+        assert!(run
+            .join("gate.capture.captures/1-gate/capture.json")
+            .is_file());
+        let findings = FindingStore::for_project(&root, 50)
+            .unwrap()
+            .list()
+            .unwrap();
+        let wanted = format!("{RUNS_DIR}/{}/gate.capture.captures", report.run_id);
+        assert!(
+            findings.iter().any(|f| f.evidence.contains(&wanted)),
+            "{findings:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

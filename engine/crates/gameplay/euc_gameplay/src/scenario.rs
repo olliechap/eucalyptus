@@ -297,7 +297,8 @@ pub fn run_scenario(
                 Expect::ReachesHeight(y) => (max_y >= y, format!("highest y {max_y:.3}")),
                 Expect::StaysBelow(y) => (max_y < y, format!("highest y {max_y:.3}")),
                 Expect::EndsNear { x, y, z, radius } => {
-                    let d = ((p.x - x).powi(2) + (p.y - y).powi(2) + (p.z - z).powi(2)).sqrt();
+                    let (dx, dy, dz) = (p.x - x, p.y - y, p.z - z);
+                    let d = (dx * dx + dy * dy + dz * dz).sqrt();
                     (d <= radius, format!("ends {d:.3} m away at {p:?}"))
                 }
             };

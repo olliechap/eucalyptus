@@ -519,3 +519,29 @@ fn a_settings_listener_hears_every_apply() {
         .iter()
         .all(|(master, music)| *master && music.is_none()));
 }
+
+/// A capture started on the client takes a row of its metrics each frame and writes its folder
+/// when stopped (DIAG-07).
+#[test]
+fn a_capture_samples_each_frame() {
+    let root = temp("capture");
+    let mut client = Client::headless(desc()).unwrap();
+    assert!(!client.is_capturing());
+    assert!(client.stop_capture().is_none());
+    client
+        .start_capture(&root, "client", euc_diagnostics::CaptureSettings::default())
+        .unwrap();
+    assert!(client.is_capturing());
+    for _ in 0..3 {
+        client.begin_frame();
+    }
+    let info = client.stop_capture().unwrap().unwrap();
+    assert!(!client.is_capturing());
+    assert_eq!(info.frames, 3);
+    assert_eq!(info.metric_rows, 3);
+    let csv = std::fs::read_to_string(info.path(euc_diagnostics::CAPTURE_METRICS)).unwrap();
+    let header = csv.lines().next().unwrap();
+    assert!(header.contains("euc.frame.time_us"), "{header}");
+    assert_eq!(euc_diagnostics::list_captures(&root).unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&root);
+}

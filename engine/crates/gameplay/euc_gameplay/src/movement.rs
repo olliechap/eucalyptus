@@ -6,7 +6,7 @@
 
 use euc_ecs::Component;
 use euc_gameplay_stamina::{Stamina, StaminaParams};
-use euc_math::{Quat, Transform, Vec3, WorldPos};
+use euc_math::{det, Quat, Transform, Vec3, WorldPos};
 use euc_physics::{
     move_and_slide, serde_math, BodyHandle, CharacterShape, Collider, MoveResult, OverlapHit,
     QueryFilter, Ray, SceneQuery, ShapeRef,
@@ -391,6 +391,21 @@ fn body_velocity(s: &PawnStep, body: Option<BodyHandle>, at: WorldPos) -> Vec3 {
     }
 }
 
+/// `Quat::from_axis_angle` with its sine and cosine through [`det`], so the rotations the tick
+/// writes are the same bits on every platform in strict mode (GAME-48). Outside strict mode the
+/// bits equal `Quat::from_axis_angle`'s, operation for operation.
+pub(crate) fn rotation_about(axis: Vec3, radians: f32) -> Quat {
+    let axis = axis.normalize_or_zero();
+    let half = radians * 0.5;
+    let s = det::sin(half);
+    Quat {
+        x: axis.x * s,
+        y: axis.y * s,
+        z: axis.z * s,
+        w: det::cos(half),
+    }
+}
+
 /// `a` in (-pi, pi].
 pub(crate) fn wrap_angle(a: f32) -> f32 {
     let wrapped =
@@ -436,7 +451,7 @@ fn rate(amount: f32, time: f32) -> f32 {
 }
 
 fn yaw_of(dir: Vec3) -> f32 {
-    (-dir.x).atan2(-dir.z)
+    det::atan2(-dir.x, -dir.z)
 }
 
 fn with_y(p: WorldPos, y: f64) -> WorldPos {
@@ -1052,7 +1067,7 @@ fn plan_ledge(s: &PawnStep, feet: WorldPos, dir: Vec3, use_: Ledge) -> Option<Ma
     let top = s
         .query
         .raycast(&Ray::new(above, DOWN, max_rise + 0.1), &s.filter)?;
-    if top.distance < 1e-3 || top.normal.y < p.max_slope_deg.to_radians().cos() {
+    if top.distance < 1e-3 || top.normal.y < det::cos(p.max_slope_deg.to_radians()) {
         return None;
     }
     let y_top = top.position.0.y;
