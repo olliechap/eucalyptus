@@ -1278,7 +1278,7 @@ and 3 workers; a scope test with a counting allocator in `euc_kernel`; Miri on t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | PLAT-24 | todo |
+| P4w | XS | PLAT-24 | doing |
 
 **Goal.** A browser build has one thread, so `JobSystem` starts no workers there whatever
 `kernel.workers` says (today a game that sets it panics in `thread::spawn`), and jobs run inline in
