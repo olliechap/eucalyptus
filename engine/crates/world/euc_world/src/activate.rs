@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 
 use euc_ecs::{Entity, World};
-use euc_memory::{ArenaSlice, CellArena, CellArenaConfig, CellArenas, CellMemory};
+use euc_memory::{ArenaSlice, ArenaView, CellArena, CellArenaConfig, CellArenas, CellMemory};
 
 mod instances;
 mod layers;
@@ -169,6 +169,90 @@ impl<'a> CellStaging<'a> {
     /// an earlier arena of this cell) or there is no arena.
     pub fn read<T: Copy>(&self, at: ArenaSlice<T>) -> Option<&'a [T]> {
         self.arena?.slice(at)
+    }
+
+    /// Moves decoded `values` into the cell's arena for as long as the kind, or a world
+    /// resource it hands them to, keeps the result (TERR-29): the [`StagedSlice`] reads the
+    /// arena's copy through an [`ArenaView`], which keeps the cell's pages, and their charge,
+    /// until it drops. With no arena (a data layer switched on later) the values stay on the
+    /// heap. A store the arena refuses is [`WorldError::Budget`], as [`Self::store`]'s is.
+    pub fn stage<T: Copy + Send + Sync>(
+        &self,
+        values: Vec<T>,
+    ) -> Result<StagedSlice<T>, WorldError> {
+        let Some(arena) = self.arena else {
+            return Ok(StagedSlice::from(values));
+        };
+        let stored = self
+            .store(&values)?
+            .expect("the cell has an arena, so a store gives a handle");
+        let view = arena
+            .view(stored)
+            .expect("a handle reads back from the arena that made it");
+        Ok(StagedSlice(Staged::Arena(view)))
+    }
+}
+
+/// Values a payload kind staged ([`CellStaging::stage`]): in the cell's arena, read through
+/// a view that keeps the arena's pages while it lives, or on the heap (TERR-29). Reads as a
+/// slice either way, so a reader does not know or care where the values are. Equal when the
+/// values are, wherever each lives.
+#[derive(Clone)]
+pub struct StagedSlice<T>(Staged<T>);
+
+#[derive(Clone)]
+enum Staged<T> {
+    Heap(Box<[T]>),
+    Arena(ArenaView<T>),
+}
+
+impl<T: Copy> StagedSlice<T> {
+    /// Whether the values are in a cell's arena rather than on the heap.
+    pub fn in_arena(&self) -> bool {
+        matches!(self.0, Staged::Arena(_))
+    }
+
+    /// The values on the heap: moved when they are there, copied out of the arena otherwise.
+    pub fn into_vec(self) -> Vec<T> {
+        match self.0 {
+            Staged::Heap(values) => values.into_vec(),
+            Staged::Arena(view) => view.to_vec(),
+        }
+    }
+}
+
+impl<T> From<Vec<T>> for StagedSlice<T> {
+    fn from(values: Vec<T>) -> Self {
+        StagedSlice(Staged::Heap(values.into_boxed_slice()))
+    }
+}
+
+impl<T> Default for StagedSlice<T> {
+    fn default() -> Self {
+        StagedSlice(Staged::Heap(Box::default()))
+    }
+}
+
+impl<T> std::ops::Deref for StagedSlice<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        match &self.0 {
+            Staged::Heap(values) => values,
+            Staged::Arena(view) => view,
+        }
+    }
+}
+
+impl<T: PartialEq> PartialEq for StagedSlice<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for StagedSlice<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
     }
 }
 

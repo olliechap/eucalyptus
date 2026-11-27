@@ -10,7 +10,7 @@ use euc_memory::{ArenaSlice, CellArenaConfig};
 use euc_world::{
     payload_kind_hash, Activation, CellId, CellPayloadKind, CellStaging, CellState, CellStreamer,
     DataLayerId, GridDesc, LayerState, ManifestLayer, PartitionRole, PayloadRecord, ScriptedIo,
-    StreamConfig, WorldError, WorldManifest,
+    StagedSlice, StreamConfig, WorldError, WorldManifest,
 };
 use euc_world_cook::ManifestBuilder;
 
@@ -400,4 +400,40 @@ fn a_store_the_arena_refuses_fails_the_cell_with_nothing_left() {
         .take_log()
         .iter()
         .any(|line| line.starts_with("activate")));
+}
+
+/// TERR-29: `stage` moves decoded values into the cell's arena for as long as the result is
+/// kept, and keeps them on the heap with no arena.
+#[test]
+fn staged_values_live_in_the_arena_and_outlive_the_callback() {
+    let c = cell(2, 2);
+    let mut arenas = euc_memory::CellArenas::new(CellArenaConfig::default());
+    let arena = arenas.open(c.to_bits()).unwrap();
+    let staging = CellStaging::new(c, Some(arena));
+    let heights: Vec<u32> = (0..10_000).collect();
+    let staged = staging.stage(heights.clone()).unwrap();
+    assert!(staged.in_arena());
+    assert_eq!(&*staged, &heights[..]);
+    // The arena's row grew by the values.
+    let row = arenas.get(c.to_bits()).unwrap().memory();
+    assert!(row.used_bytes >= 40_000, "{row:?}");
+    // Kept past the callback and the release: still the same values.
+    let kept = staged.clone();
+    arenas.release(c.to_bits());
+    assert_eq!(kept, StagedSlice::from(heights.clone()));
+    assert_eq!(kept.into_vec(), heights);
+
+    let heap = CellStaging::heap(c).stage(vec![1u16, 2, 3]).unwrap();
+    assert!(!heap.in_arena());
+    assert_eq!(&*heap, &[1u16, 2, 3][..]);
+
+    // A store the arena refuses is a budget error, as `store`'s is.
+    let mut small = euc_memory::CellArenas::new(CellArenaConfig {
+        reserve_bytes: 4 << 10,
+        commit_step_bytes: 0,
+        ..CellArenaConfig::default()
+    });
+    let arena = small.open(c.to_bits()).unwrap();
+    let refused = CellStaging::new(c, Some(arena)).stage(vec![0u8; 64 << 10]);
+    assert!(matches!(refused, Err(WorldError::Budget(_))), "{refused:?}");
 }

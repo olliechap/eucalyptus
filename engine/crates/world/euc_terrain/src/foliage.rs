@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use euc_ecs::Resource;
 use euc_math::{QuantizedQuat, Quat, QuatBits, Vec3};
-use euc_world::CellId;
+use euc_world::{CellId, StagedSlice};
 
 use crate::foliage_removal::{FoliageKey, FoliageRemoved};
 use crate::{FoliageInstanceId, TerrainError};
@@ -227,7 +227,9 @@ impl FoliageCellData {
 /// World-level resource: the persistent foliage of the active cells.
 #[derive(Clone, Debug, Default)]
 pub struct FoliageInstances {
-    cells: BTreeMap<CellId, FoliageCellData>,
+    /// Each resident cell's instances: in the cell's arena for a list a cell streamed in
+    /// (TERR-29), on the heap otherwise.
+    cells: BTreeMap<CellId, StagedSlice<FoliageInstance>>,
     /// Each resident cell's generation ([`FoliageInstances::generation`]).
     generations: BTreeMap<CellId, u64>,
     /// The removed instances of resident cells, by index (TERR-10). A cell with none has no
@@ -247,13 +249,29 @@ impl FoliageInstances {
     /// list starts with nothing removed: its removals are applied again by key
     /// ([`crate::apply_foliage_removals`]), since its indices may not be the old list's.
     pub fn insert(&mut self, data: FoliageCellData) -> Option<FoliageCellData> {
-        self.clear_removed(data.cell);
-        self.total += data.instances.len();
+        let cell = data.cell;
+        self.insert_staged(cell, data.instances.into())
+            .map(|instances| FoliageCellData {
+                cell,
+                instances: instances.into_vec(),
+            })
+    }
+
+    /// [`Self::insert`] for a list already staged ([`euc_world::CellStaging::stage`]), kept
+    /// where it is: the `"foliage"` payload kind hands over a list in its cell's arena
+    /// (TERR-29). Returns the list it replaced.
+    pub fn insert_staged(
+        &mut self,
+        cell: CellId,
+        instances: StagedSlice<FoliageInstance>,
+    ) -> Option<StagedSlice<FoliageInstance>> {
+        self.clear_removed(cell);
+        self.total += instances.len();
         self.generations
-            .insert(data.cell, NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
-        let replaced = self.cells.insert(data.cell, data);
+            .insert(cell, NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
+        let replaced = self.cells.insert(cell, instances);
         if let Some(old) = &replaced {
-            self.total -= old.instances.len();
+            self.total -= old.len();
         }
         replaced
     }
@@ -263,8 +281,17 @@ impl FoliageInstances {
         let removed = self.cells.remove(&cell)?;
         self.generations.remove(&cell);
         self.clear_removed(cell);
-        self.total -= removed.instances.len();
-        Some(removed)
+        self.total -= removed.len();
+        Some(FoliageCellData {
+            cell,
+            instances: removed.into_vec(),
+        })
+    }
+
+    /// Whether a resident cell's instances are in its arena (TERR-29). False for a cell that
+    /// is not resident.
+    pub fn in_cell_arena(&self, cell: CellId) -> bool {
+        self.cells.get(&cell).is_some_and(StagedSlice::in_arena)
     }
 
     fn clear_removed(&mut self, cell: CellId) {
@@ -276,7 +303,7 @@ impl FoliageInstances {
     /// A resident cell's instances, in id order, removed ones included (ids are indices).
     /// Empty for a cell that is not resident. [`Self::live`] leaves the removed ones out.
     pub fn cell(&self, cell: CellId) -> &[FoliageInstance] {
-        self.cells.get(&cell).map_or(&[], |data| &data.instances)
+        self.cells.get(&cell).map_or(&[], |instances| instances)
     }
 
     pub fn instance(&self, id: FoliageInstanceId) -> Option<&FoliageInstance> {

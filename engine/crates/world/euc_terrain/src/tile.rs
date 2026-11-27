@@ -1,7 +1,7 @@
 //! The cooked heightfield tile of one leaf cell.
 
 use euc_math::{OctNormal16, Vec3};
-use euc_world::CellId;
+use euc_world::{CellId, CellStaging, StagedSlice, WorldError};
 
 use crate::{TerrainError, TerrainLayerId};
 
@@ -61,11 +61,12 @@ pub struct HeightfieldTile {
     scale_m: f64,
     offset_m: f64,
     inv_spacing: f64,
-    heights: Box<[u16]>,
-    normals: Box<[OctNormal16]>,
-    weights: Box<[[u8; 4]]>,
-    holes: Box<[u8]>,
-    quad_material: Box<[u8]>,
+    // On the heap, or in the cell's arena for a tile a cell streamed in (TERR-29).
+    heights: StagedSlice<u16>,
+    normals: StagedSlice<OctNormal16>,
+    weights: StagedSlice<[u8; 4]>,
+    holes: StagedSlice<u8>,
+    quad_material: StagedSlice<u8>,
 }
 
 /// The surface of a tile at a point inside it.
@@ -145,16 +146,43 @@ impl HeightfieldTile {
             scale_m,
             offset_m: f64::from(parts.height_offset_steps) * scale_m,
             inv_spacing: 1.0 / f64::from(parts.spacing_m),
-            heights: parts.heights.into_boxed_slice(),
-            normals: parts.normals.into_boxed_slice(),
-            weights: parts.weights.into_boxed_slice(),
-            holes: parts.holes.into_boxed_slice(),
-            quad_material: parts.quad_material.into_boxed_slice(),
+            heights: parts.heights.into(),
+            normals: parts.normals.into(),
+            weights: parts.weights.into(),
+            holes: parts.holes.into(),
+            quad_material: parts.quad_material.into(),
         })
     }
 
     pub fn cell(&self) -> CellId {
         self.cell
+    }
+
+    /// Whether the tile's arrays are in its cell's arena (TERR-29), rather than on the heap.
+    pub fn in_cell_arena(&self) -> bool {
+        self.heights.in_arena()
+    }
+
+    /// The tile with its arrays moved into the cell's arena through `staging`, or left on the
+    /// heap when there is none (TERR-29). Its values, and so every sample, are unchanged.
+    pub(crate) fn staged(self, staging: &CellStaging<'_>) -> Result<HeightfieldTile, WorldError> {
+        fn stage<T: Copy + Send + Sync>(
+            staging: &CellStaging<'_>,
+            values: StagedSlice<T>,
+        ) -> Result<StagedSlice<T>, WorldError> {
+            if values.in_arena() {
+                return Ok(values);
+            }
+            staging.stage(values.into_vec())
+        }
+        Ok(HeightfieldTile {
+            heights: stage(staging, self.heights)?,
+            normals: stage(staging, self.normals)?,
+            weights: stage(staging, self.weights)?,
+            holes: stage(staging, self.holes)?,
+            quad_material: stage(staging, self.quad_material)?,
+            ..self
+        })
     }
 
     /// The tile taken apart again, as [`HeightfieldTile::new`] takes it.

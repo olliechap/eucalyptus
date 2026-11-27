@@ -61,7 +61,7 @@
   `MeshProcessor` hook (`MeshGiProcessor`, `r.gi.mesh_*`, importer setting `gi_mesh`), with a
   size budget row over an engine-made corpus (4.9% against the 2% target; LGT-30, review).
 - **Missing:** VSM and RT shadows, SDF and HWRT GI, the card atlas, ReSTIR,
-  the path-traced reference, run-time captures kept as BC6H and relit baked captures (LGT-32, LGT-31), captures from
+  the path-traced reference, relit baked captures (LGT-31), two-region BC6H (LGT-33), captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, bake scenes from cooked content (LGT-22), most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
@@ -1429,13 +1429,188 @@ prefilter on a real GPU. Filed by LGT-24.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-24 | todo |
+| P4 | M | LGT-24 | review |
 
-**Scope (outline).** LGT-24 writes run-time captures as halves, so while one is placed the pool
-is `Rgba16Float` and baked BC6H captures are decoded at upload (8× their memory). A GPU BC6H
-encoder (mode 11, then two-region modes, as the texture cook's) after the prefilter writes
-blocks into a buffer copied into a `Bc6hRgbUfloat` slot, so the pool stays compressed; held to
-the CPU encoder's error bounds and to LGT-17's golden. Filed by LGT-24.
+**Scope (outline, as filed).** LGT-24 writes run-time captures as halves, so while one is placed
+the pool is `Rgba16Float` and baked BC6H captures are decoded at upload (8× their memory). A GPU
+BC6H encoder (mode 11, then two-region modes, as the texture cook's) after the prefilter writes
+blocks into a buffer copied into a `Bc6hRgbUfloat` slot, so the pool stays compressed; held to the
+CPU encoder's error bounds and to LGT-17's golden. Filed by LGT-24.
+
+**Split.** The outline holds two encoders: mode 11 (the texture cook's only mode today) and the
+two-region modes. Two-region modes need an encoder *and a decoder* in the asset pipeline first:
+`euc_asset_format::bc6h_decode_block` decodes mode 11 only, and the CPU twin, `read_reflection_
+capture` and the BC fallback all decode a slot's blocks through it. Writing modes 1 to 10 on the GPU
+before the CPU can read them would break the twin and the read-back. This WP builds the mode 11
+GPU encoder into the slot; two-region modes on both sides are filed as LGT-33.
+
+**Goal.** While run-time captures are placed on a GPU with BC, the capture pool stays
+`Bc6hRgbUfloat`: a run-time capture's prefiltered mips are encoded to BC6H on the GPU, by the same
+algorithm as the texture cook's `bc6h_encode_block`, and copied into its slot, so the pool costs an
+eighth of LGT-24's halves and baked BC6H captures go up as they are. A GPU without BC, or a handle
+whose baked captures are halves, keeps LGT-24's `Rgba16Float` pool.
+
+**Read first.** Module spec: "Reflections", "Baked fallback". LGT-17's, LGT-24's and LGT-25's work
+packages and Built paragraphs (above and below). Code: `euc_lighting/src/runtime_captures.rs`
+(`CaptureUpdate`, `SlotTarget`), `src/feature.rs` (`capture_array`, `view_captures`,
+`add_capture_face`, `read_reflection_capture`), `src/shaders.rs` (`CAPTURE_*_WGSL`),
+`tests/runtime_captures.rs`; `euc_asset_pipeline/src/texture.rs` (`bc6h_encode_block`, its
+candidates, least squares and endpoint nudges); `euc_asset_format/src/bc.rs` (`bc6h_palette`,
+`bc6h_unquantize`, `bc6h_decode_block`); `euc_rhi` `copy_buffer_to_texture` (256-byte rows),
+`DeviceCaps::texture_compression_bc`, `DeviceDesc::compressed_textures`.
+
+**Change.**
+- `euc_lighting::runtime_captures`: `SlotTarget` says how the slot is written: storage views of
+  halves (LGT-24) or BC6H. For BC6H, the prefilter writes into an *encode source* (a half cube of
+  the capture's size and mips, kept with the staging cube) instead of the pool; a new compute pass,
+  `capture_encode`, encodes each mip of the staging cube's mip 0 and the encode source's mips 1
+  and up into a storage buffer of blocks laid out for `copy_buffer_to_texture` (rows padded to
+  256 bytes); then one copy per mip into the slot's six layers. All of it in the last face's pass,
+  as before, so a slot still never holds half a capture.
+- `#[doc(hidden)] pub fn gpu_bc6h_encode`: the same pipeline on texels the caller gives, for the
+  tests to hold the GPU encoder to the CPU's.
+- WGSL (`src/shaders.rs`): `CAPTURE_ENCODE_WGSL`, `capture_encode`: one thread a block, the CPU
+  encoder's steps in its order. The steps WGSL does not pin down are done in integers so they are
+  exact on every GPU: the half patterns (read from a half texture, so exact), the 64/31 scale (a
+  correctly rounded integer division), Rust's round-half-away, and the 64-bit error sums.
+- `euc_lighting::feature`: the pool is `Bc6hRgbUfloat` with `COPY_SRC` while run-time captures
+  are placed when the GPU has BC, `r.gi.capture_bc6h` is on and the baked captures are BC6H (or
+  none is placed); otherwise LGT-24's halves. `read_reflection_capture` reads a BC6H slot back as
+  blocks (`ReflectionCapture::from_bc6h`).
+- Settings: `r.gi.capture_bc6h`.
+- **PSO.** One new compute pipeline, `lighting.capture_encode`, with a storage buffer in its own
+  pass (not the visbuffer cull). `lighting.capture_prefilter` is unchanged (it writes the encode
+  source, a texture of the same format, through the same binding). No existing shader, binding,
+  block or material changes: no existing PSO or material hash changes.
+
+**Decisions** (why, for review):
+- **Same algorithm, not a GPU-friendly one.** A faster GPU encoder (bounding box only, no
+  nudges) would be cheaper but would not match the cook; matching it keeps one error model for
+  baked and run-time captures, lets the tests compare block for block, and keeps the encode cost
+  where it is paid once per capture render. Mode 11 only, so every reader still decodes it.
+- **Bit-exact where the spec allows.** Add, subtract and multiply are correctly rounded in WGSL;
+  division and `sqrt` are not, and compilers may fuse a multiply and an add. The power iteration
+  and least squares keep the CPU's float steps; elsewhere integers make it exact. The test states
+  how many blocks match bit for bit and holds the others to the CPU block's error.
+- **Encode source, not the pool.** A BC6H texture cannot be a storage target, so the prefilter
+  writes halves into a texture the encoder reads; mip 0 is read from the staging cube itself.
+- **When BC6H.** The device decides (BC sampling), then the baked captures (one encoding per
+  handle, LGT-25), then `r.gi.capture_bc6h` (on), which keeps the halves path one key away for a
+  comparison or a driver problem.
+
+**API.**
+
+```rust
+// euc_lighting (hidden, for tests)
+#[doc(hidden)]
+pub fn gpu_bc6h_encode(device: &Device, shaders: &ShaderLibrary, width: u32, height: u32,
+    texels: &[[f32; 3]]) -> Result<Vec<[u8; 16]>, RenderError>;   // blocks row-major
+```
+
+**Steps.**
+1. The WGSL encoder and `gpu_bc6h_encode`; held to `bc6h_encode_block` on random HDR blocks,
+   flat, grey, saturated and painted-environment blocks.
+2. The slot path: the encode source, the block buffer, the copies; the pool format rule and the
+   read-back.
+3. The goldens and the memory: LGT-17's golden with the capture rendered at run time into a BC6H
+   pool; the slot read back against the CPU encoder of the same halves.
+
+**Tests.**
+- `euc_lighting` GPU (`tests/runtime_captures.rs`): `gpu_bc6h_matches_the_cpu_encoder` (blocks
+  of several kinds: the share bit for bit, stated; every block's error within the CPU block's
+  error × 1.05 + one half step², and every block decodes);
+  `runtime_capture_meets_lgt17s_golden_as_bc6h` (LGT-17's off-screen scene and path-traced
+  reference with the capture rendered at run time into a BC6H pool: FLIP within 0.09, and within
+  0.005 of LGT-24's halves); `bc6h_slot_is_the_cpu_encoding_of_the_halves` (the same capture
+  rendered with `r.gi.capture_bc6h` off and on: each BC6H mip against `bc6h_encode_block` of the
+  half slot's texels); `the_pool_stays_bc6h` (format and slot bytes while a run-time capture is
+  placed); `without_bc_the_pool_is_halves` (a device made without compressed textures).
+- Settings parse.
+
+**Settings.** Live: `r.gi.capture_bc6h` (toggle, on, every tier).
+
+**Done when.** `cargo test -p euc_lighting`; `cargo run -p xtask -- ci`.
+
+**Review.** The new pipeline (listed above); the bit-exact share and tolerance, measured on
+lavapipe only; the encode's cost per capture render.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
+fallback").
+
+**Built (review).** As above, with these results and choices:
+- **Split.** Mode 11 on the GPU (this WP); two-region modes on both sides are LGT-33, because
+  every reader (the CPU twin, `read_reflection_capture`, the BC fallback) decodes slots through
+  `bc6h_decode_block`, which decodes mode 11 only, and the decoder and cook encoder are the asset
+  pipeline's.
+- **The cook's algorithm, on the GPU.** `CAPTURE_ENCODE_WGSL` is `bc6h_encode_block` step for
+  step (one thread a block): the principal axis by eight power iterations, its two insets and the
+  box's four diagonals as candidates, two least-squares refits, endpoint nudges of ±1 and ±2, the
+  first-index swap, mode 11's bit layout. Integers where WGSL does not pin floats down: the half
+  patterns (the source is a half texture), 64/31 as a correctly rounded integer division, Rust's
+  round-half-away, 64-bit error sums as two words, the first of equal errors. **Bit for bit on
+  lavapipe:** 2,304 of 2,304 test blocks (random HDR over six decades, saturated, grey ramps,
+  flat, part black, a painted environment) and 2,046 of 2,046 blocks of a rendered capture's
+  slot (every mip) equal `bc6h_encode_block` of the same halves. The stated tolerance, for GPUs
+  that round a division or `sqrt` differently or fuse a multiply-add in the power iteration or
+  least squares: at least 90% of blocks bit for bit, and every block's error (squared, in half
+  steps) within 1.05 × the CPU block's + 48.
+- **The slot path.** The prefilter writes mips 1 and up into an *encode source* (a half cube kept
+  with the staging cube; a BC6H texture cannot be a storage target), `capture_encode` reads mip 0
+  from the staging cube and the rest from the source and writes a block buffer laid out for
+  buffer-to-texture copies (rows padded to 256 bytes), and one copy a mip fills the slot's six
+  layers, all in the last face's pass, so a slot still never holds half a capture.
+- **When BC6H.** While run-time captures are placed and read, the pool is `Bc6hRgbUfloat` when
+  the GPU samples BC, `r.gi.capture_bc6h` is on (the default) and the baked captures are BC6H or
+  none is placed; otherwise LGT-24's halves (with storage use). The pool gains `COPY_SRC` while
+  run-time captures write it, and `read_reflection_capture` reads a BC6H slot back as blocks
+  (`ReflectionCapture::from_bc6h`), through a buffer copy, since the RHI reads back no compressed
+  texture.
+- **Memory.** A 128² slot is 131,040 bytes instead of 1,048,320; the encode keeps a 128² encode
+  source (1,048,320 bytes) and a block buffer (145,920 bytes) once, made when a capture first goes
+  into a BC6H pool. At medium's 16 slots the pool falls from 16.8 MB to 2.1 MB plus 1.2 MB.
+- **Results** (lavapipe). `runtime_capture_meets_lgt17s_golden` now renders the capture both
+  ways: as BC6H full FLIP 0.0716 and ROI 0.1064, the same as the halves to four places (bound
+  0.09, and within 0.005 of the halves), and the floor's reflection of B 1.0000 of the halves'.
+  `gpu_bc6h_matches_the_cpu_encoder`, `bc6h_slot_is_the_cpu_encoding_of_the_halves` (which also
+  checks a device made without compressed textures keeps the halves, texel for texel the halves
+  path's), `baked_bc6h_and_runtime_captures_share_a_bc6h_pool` (a baked BC6H capture and a
+  run-time one read from one BC6H pool; with a baked capture of halves the pool is halves). LGT-24's
+  `gpu_prefilter_matches_the_cpu_prefilter` pins `r.gi.capture_bc6h` off, as it measures the
+  halves the prefilter writes.
+- **PSO.** **One new compute pipeline, `lighting.capture_encode`** (a uniform record, a half
+  2D-array texture and a read-write storage buffer, in its own compute pass; not the visbuffer
+  cull), made when a capture first goes into a BC6H pool. `lighting.capture_prefilter` is
+  unchanged (the same binding, pointed at the encode source). No existing shader, binding, block
+  or material changes, so no existing PSO or material hash changes.
+- **Settings.** Live: `r.gi.capture_bc6h` (on, every tier).
+
+Provisional on: LGT-24, LGT-25 and LGT-17 (review), whose run-time path, BC6H slots and goldens
+this builds on; APIPE-21 (done), the encoder this matches.
+
+Still open:
+- LGT-33 (two-region BC6H in the asset pipeline's decoder and encoder, then here) is filed below.
+- The encode's GPU time per capture render is not measured: each block tries about a hundred
+  endpoint pairs (as the cook does); a 128² capture is 8,190 blocks once per render. The bench
+  rows for run-time captures on a real GPU are LGT-31's.
+- Person check: the new `lighting.capture_encode` pipeline (above).
+- Person check: bit-exactness and the tolerance (≥ 90% of blocks bit for bit, error within
+  1.05 × + 48) were measured on lavapipe only; a run on real GPU hardware.
+- Person check: `r.gi.capture_bc6h` on by default for every tier.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+### LGT-33 Two-region BC6H for captures and lightmaps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-32 | todo |
+
+**Scope (outline).** The texture cook's BC6H encoder writes mode 11 only (one colour line a
+block), which LGT-25 measured shifts hue in small strongly coloured mips (worst 34% of a channel).
+Add the two-region modes (1 to 10: 32 partitions, endpoint deltas) to `euc_asset_format`'s decoder
+and the cook's encoder (mode 11 kept where it is better), then to LGT-32's GPU encoder with the
+same rules, so baked and run-time captures and LGT-20's lightmaps gain them together. It changes
+the cooked bytes of every BC6H texture, lightmap and capture (step versions) and LGT-25's and
+LGT-32's error bounds. The decoder and the CPU encoder are the asset pipeline's. Filed by LGT-32.
 
 ### LGT-25 BC6H reflection captures
 

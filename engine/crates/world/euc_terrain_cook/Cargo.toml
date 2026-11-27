@@ -45,6 +45,8 @@ serde_json = { workspace = true }
 # The payload tests stream cooked tiles through world partition's fake IO.
 euc_ecs = { workspace = true }
 euc_world_cook = { workspace = true }
+# The arena test reads the world tag's charge and sets its budget (TERR-29).
+euc_memory = { workspace = true }
 # The nav integration test (TERR-11) bakes a navmesh from cooked tiles. Dev only: terrain and
 # navigation have no crate edge.
 euc_nav = { workspace = true }
