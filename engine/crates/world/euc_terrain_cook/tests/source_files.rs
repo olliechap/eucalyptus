@@ -491,3 +491,37 @@ fn a_source_folder_is_checked() {
     refused(&dir, "outside the grid");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ADB-10 (#751 review S1): a cell folder that is a link out of the source folder is refused
+/// and nothing is written through it; a link planted at a file is not written through either.
+#[cfg(unix)]
+#[test]
+fn source_tiles_are_never_written_through_a_link() {
+    let forest = forest_document(1);
+    let only = forest.sources().cells().next().unwrap();
+    let base = scratch("link_out");
+    let dir = base.join("terrain");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join(source_cell_dir(only))).unwrap();
+    assert!(matches!(
+        write_source_dir(&dir, forest.sources(), &BTreeMap::new()),
+        Err(TerrainCookError::SourceFile { .. })
+    ));
+    assert_eq!(
+        std::fs::read_dir(&outside).unwrap().count(),
+        0,
+        "nothing written outside"
+    );
+
+    // A link where a tile file goes, to a file outside: refused, and the file keeps its bytes.
+    std::fs::remove_file(dir.join(source_cell_dir(only))).unwrap();
+    std::fs::create_dir_all(dir.join(source_cell_dir(only))).unwrap();
+    let victim = outside.join("victim");
+    std::fs::write(&victim, b"keep").unwrap();
+    std::os::unix::fs::symlink(&victim, dir.join(source_cell_dir(only)).join(HEIGHT_FILE)).unwrap();
+    assert!(write_source_dir(&dir, forest.sources(), &BTreeMap::new()).is_err());
+    assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+    let _ = std::fs::remove_dir_all(&base);
+}
