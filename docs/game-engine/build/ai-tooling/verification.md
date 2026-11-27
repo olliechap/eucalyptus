@@ -786,7 +786,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-15 | in_progress |
+| P4 | M | VER-15 | review |
 
 **Goal.** A report, not a gate: the instructions a hot-path bench spends per measured unit (for
 example `Recorder::tick` per delta tick past the warm-up), on CI hosts, so code changes and
@@ -854,14 +854,19 @@ pub fn counted_units() -> u64;
 pub fn record_counted(bench: &str, unit: &str) -> u64; // needs exclusive(), like record
 
 // euc_verify::instr
-pub struct InstrBench { pub package: &'static str, pub test: &'static str, pub name: &'static str }
-pub const COVERED: &[InstrBench];                 // bench_replay_append, bench_repl_16x60
+pub struct InstrBench { pub package: String, pub test: String, pub name: String }
+impl InstrBench { pub fn parse(spec: &str) -> Option<Self>; pub fn label(&self) -> String; }
+pub const COVERED: &[(&str, &str, &str)];         // bench_replay_append, bench_repl_16x60
+pub fn covered() -> Vec<InstrBench>;
 pub const REPEAT_TOLERANCE_PCT: f64 = 1.0;
 pub struct InstrRun { pub instructions: u64, pub units: u64, pub unit: String }
 pub enum InstrOutcome { Counted(Vec<InstrRun>), NoValgrind, Failed(String) }
+pub struct InstrResult { pub bench: InstrBench, pub outcome: InstrOutcome }
+pub struct InstrReport { pub valgrind: Option<String>, pub results: Vec<InstrResult> }
 pub fn callgrind_total(text: &str) -> Option<u64>;
-pub fn run(root: &Path, benches: &[InstrBench], repeat: usize, out: Option<&Path>)
-    -> Result<InstrReport, VerifyError>;
+pub fn logged_units(text: &str) -> Option<(u64, String)>;
+pub fn run(root: &Path, benches: &[InstrBench], repeat: usize, out: Option<&Path>,
+    progress: impl FnMut(&str)) -> Result<InstrReport, VerifyError>;
 ```
 
 `cargo run -p xtask -- instr [--repeat N] [--out FILE] [--bench PACKAGE:TEST:NAME]...` builds
