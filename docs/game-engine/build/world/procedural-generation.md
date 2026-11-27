@@ -1461,7 +1461,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-08, PROC-09, PROC-10 | in_progress |
+| P4 | M | PROC-08, PROC-09, PROC-10 | doing |
 
 **Goal.** One reference world, engine test content with no game's names, lore or assets, that
 runs every P4 open-world feature of this module end to end and pins the result: a graph

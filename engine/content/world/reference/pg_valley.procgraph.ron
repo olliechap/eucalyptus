@@ -1,0 +1,419 @@
+// The procedural generation reference graph `pg_valley` (PROC-11): engine test content that
+// names nothing of any game. fBm minus ridged noise for a valley network, thermal and hydraulic
+// erosion, lakes and rivers, slope, temperature and moisture into five biomes (meadow, forest,
+// alpine, rock, water), highways between four towns kept off the water, and trees and boulders
+// scattered off the roads and water. Built-in nodes and euc_procgen_nodes_offline only.
+(
+    version: 1,
+    mode: OfflineOnly,
+    params: [
+        (
+            name: "tree_density",
+            default: Float(0.8),
+            range: Some((0.0, 1.0)),
+            unit: "",
+        ),
+    ],
+    nodes: [
+        (
+            stable_id: 1,
+            node_type: "terrain.noise@1",
+            params: {
+                "amplitude_m": Float(50.0),
+                "octaves": Int(5),
+                "warp_m": Float(80.0),
+                "warp_wavelength_m": Float(1200.0),
+                "wavelength_m": Float(1200.0),
+            },
+        ),
+        (
+            stable_id: 2,
+            node_type: "terrain.noise@1",
+            params: {
+                "amplitude_m": Float(35.0),
+                "fractal": Text("ridged"),
+                "octaves": Int(3),
+                "wavelength_m": Float(500.0),
+            },
+        ),
+        (
+            stable_id: 3,
+            node_type: "terrain.blend@1",
+            params: {
+                "mode": Text("subtract"),
+            },
+        ),
+        (
+            stable_id: 4,
+            node_type: "terrain.erode_thermal@1",
+            params: {
+                "iterations": Int(6),
+                "talus_deg": Float(38.0),
+            },
+        ),
+        (
+            stable_id: 5,
+            node_type: "terrain.erode_hydraulic@1",
+            params: {
+                "iterations": Int(16),
+            },
+        ),
+        (
+            stable_id: 6,
+            node_type: "terrain.hydrology@1",
+            params: {
+                "depth_m": Float(1.0),
+                "lake_min_depth_m": Float(2.0),
+                "max_depth_m": Float(3.0),
+                "max_width_m": Float(16.0),
+                "river_area_m2": Float(60000.0),
+                "width_m": Float(4.0),
+            },
+        ),
+        (
+            stable_id: 7,
+            node_type: "mask.slope@1",
+            params: {
+                "max_deg": Float(26.0),
+                "min_deg": Float(12.0),
+            },
+        ),
+        (
+            stable_id: 8,
+            node_type: "climate.temperature@1",
+            params: {
+                "base_c": Float(10.0),
+                "lapse_c_per_km": Float(40.0),
+                "north_c_per_km": Float(-20.0),
+            },
+        ),
+        (
+            stable_id: 9,
+            node_type: "mask.blend@1",
+            params: {
+                "mode": Text("max"),
+            },
+        ),
+        (
+            stable_id: 10,
+            node_type: "climate.moisture@1",
+            params: {
+                "base": Float(0.4),
+                "rain_weight": Float(0.8),
+            },
+        ),
+        (
+            stable_id: 25,
+            node_type: "mask.noise@1",
+            params: {
+                "octaves": Int(3),
+                "wavelength_m": Float(300.0),
+            },
+        ),
+        (
+            stable_id: 11,
+            node_type: "biome.classify@1",
+            params: {
+                "biomes": List([
+                    List([
+                        Text("meadow"),
+                        Float(0.4),
+                        Float(1.0),
+                        Float(0.0),
+                        Float(0.45),
+                    ]),
+                    List([
+                        Text("forest"),
+                        Float(0.4),
+                        Float(1.0),
+                        Float(0.45),
+                        Float(1.0),
+                    ]),
+                    List([
+                        Text("alpine"),
+                        Float(0.0),
+                        Float(0.4),
+                        Float(0.0),
+                        Float(1.0),
+                    ]),
+                ]),
+                "rock_slope": Float(0.6),
+            },
+        ),
+        (
+            stable_id: 12,
+            node_type: "biome.weight@1",
+            params: {
+                "index": Int(0),
+            },
+        ),
+        (
+            stable_id: 13,
+            node_type: "biome.weight@1",
+            params: {
+                "index": Int(1),
+            },
+        ),
+        (
+            stable_id: 14,
+            node_type: "biome.weight@1",
+            params: {
+                "index": Int(2),
+            },
+        ),
+        (
+            stable_id: 15,
+            node_type: "biome.weight@1",
+            params: {
+                "index": Int(3),
+            },
+        ),
+        (
+            stable_id: 16,
+            node_type: "biome.weight@1",
+            params: {
+                "index": Int(4),
+            },
+        ),
+        (
+            stable_id: 17,
+            node_type: "points.anchors@1",
+            params: {
+                "points": List([
+                    List([
+                        Float(-380.0),
+                        Float(-300.0),
+                    ]),
+                    List([
+                        Float(360.0),
+                        Float(-340.0),
+                    ]),
+                    List([
+                        Float(-20.0),
+                        Float(60.0),
+                    ]),
+                    List([
+                        Float(300.0),
+                        Float(380.0),
+                    ]),
+                ]),
+            },
+        ),
+        (
+            stable_id: 18,
+            node_type: "road.highway@2",
+            params: {
+                "max_grade": Float(0.08),
+                "min_radius_m": Float(150.0),
+                "width_m": Float(12.0),
+            },
+        ),
+        (
+            stable_id: 19,
+            node_type: "mask.splines@1",
+            params: {
+                "falloff_m": Float(6.0),
+                "widen_m": Float(3.0),
+            },
+        ),
+        (
+            stable_id: 20,
+            node_type: "mask.blend@1",
+            params: {
+                "mode": Text("max"),
+            },
+        ),
+        (
+            stable_id: 21,
+            node_type: "scatter.poisson@1",
+            params: {
+                "cluster_max": Int(2),
+                "cluster_radius_m": Float(4.0),
+                "density": Exposed("tree_density"),
+                "scale_max": Float(1.3),
+                "scale_min": Float(0.8),
+                "spacing_m": Float(9.0),
+                "variants": Int(2),
+            },
+        ),
+        (
+            stable_id: 22,
+            node_type: "scatter.poisson@1",
+            params: {
+                "avoid_radius_m": Float(3.0),
+                "density": Float(0.6),
+                "scale_max": Float(1.5),
+                "scale_min": Float(0.5),
+                "spacing_m": Float(12.0),
+            },
+        ),
+        (
+            stable_id: 23,
+            node_type: "scatter.place@1",
+            params: {
+                "sink_m": Float(0.2),
+                "templates": List([
+                    Text("broadleaf"),
+                    Text("conifer"),
+                ]),
+            },
+        ),
+        (
+            stable_id: 24,
+            node_type: "scatter.place@1",
+            params: {
+                "align_to_normal": Float(1.0),
+                "sink_m": Float(0.3),
+                "templates": List([
+                    Text("boulder"),
+                ]),
+            },
+        ),
+    ],
+    edges: [
+        (
+            from: (1, "height"),
+            to: (3, "a"),
+        ),
+        (
+            from: (2, "height"),
+            to: (3, "b"),
+        ),
+        (
+            from: (3, "height"),
+            to: (4, "height"),
+        ),
+        (
+            from: (4, "height"),
+            to: (5, "height"),
+        ),
+        (
+            from: (5, "height"),
+            to: (6, "height"),
+        ),
+        (
+            from: (6, "height"),
+            to: (7, "height"),
+        ),
+        (
+            from: (6, "height"),
+            to: (8, "height"),
+        ),
+        (
+            from: (6, "rivers"),
+            to: (9, "a"),
+        ),
+        (
+            from: (6, "lakes"),
+            to: (9, "b"),
+        ),
+        (
+            from: (9, "mask"),
+            to: (10, "water"),
+        ),
+        (
+            from: (6, "height"),
+            to: (10, "height"),
+        ),
+        (
+            from: (25, "mask"),
+            to: (10, "rain"),
+        ),
+        (
+            from: (8, "mask"),
+            to: (11, "temperature"),
+        ),
+        (
+            from: (10, "mask"),
+            to: (11, "moisture"),
+        ),
+        (
+            from: (7, "mask"),
+            to: (11, "slope"),
+        ),
+        (
+            from: (9, "mask"),
+            to: (11, "water"),
+        ),
+        (
+            from: (11, "biome"),
+            to: (12, "biome"),
+        ),
+        (
+            from: (11, "biome"),
+            to: (13, "biome"),
+        ),
+        (
+            from: (11, "biome"),
+            to: (14, "biome"),
+        ),
+        (
+            from: (11, "biome"),
+            to: (15, "biome"),
+        ),
+        (
+            from: (11, "biome"),
+            to: (16, "biome"),
+        ),
+        (
+            from: (6, "height"),
+            to: (18, "height"),
+        ),
+        (
+            from: (17, "points"),
+            to: (18, "anchors"),
+        ),
+        (
+            from: (9, "mask"),
+            to: (18, "avoid"),
+        ),
+        (
+            from: (18, "splines"),
+            to: (19, "splines"),
+        ),
+        (
+            from: (19, "mask"),
+            to: (20, "a"),
+        ),
+        (
+            from: (9, "mask"),
+            to: (20, "b"),
+        ),
+        (
+            from: (13, "mask"),
+            to: (21, "density"),
+        ),
+        (
+            from: (20, "mask"),
+            to: (21, "exclude"),
+        ),
+        (
+            from: (7, "mask"),
+            to: (22, "density"),
+        ),
+        (
+            from: (20, "mask"),
+            to: (22, "exclude"),
+        ),
+        (
+            from: (21, "points"),
+            to: (22, "avoid"),
+        ),
+        (
+            from: (21, "points"),
+            to: (23, "points"),
+        ),
+        (
+            from: (6, "height"),
+            to: (23, "height"),
+        ),
+        (
+            from: (22, "points"),
+            to: (24, "points"),
+        ),
+        (
+            from: (6, "height"),
+            to: (24, "height"),
+        ),
+    ],
+)

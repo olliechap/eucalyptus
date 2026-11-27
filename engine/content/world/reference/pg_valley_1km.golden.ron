@@ -1,0 +1,23 @@
+// Golden hashes of the reference world pg_valley_1km (PROC-11). A change needs a
+// person's approval: review what moved, then rewrite this file with
+// `EUC_BLESS=1 cargo test -p euc_procgen_bake --test reference`.
+(
+    files: [
+        ("height.procfield", "0390159fae988366ce062dd6d116b95b040298908ed612a3e24a92ab73239e9b"),
+        ("meadow.procfield", "b0ff2c18cb3bdd7582ac0570fe45d51139dfff693aaccddee08144ad9097c288"),
+        ("forest.procfield", "32de0b1baccca83f7345df67c86440db33bbae544a86a3c29fa4b1bcb9e782cb"),
+        ("alpine.procfield", "793a95ff54b9a3d5036b6783cf033de43b8aeb1491e3fe2ffd8ce5e3f47790b4"),
+        ("rock.procfield", "146410236364aa9ee70dad786b8f50d1133efb5be7d053fa8ab052996aaaac7d"),
+        ("water.procfield", "5aa4a47e13c5015504e336b96c13ba926d23673a96c8614cf47c5bfb978fccea"),
+        ("towns.procset.ron", "3738a9fe044941147e0321d7fd2de1ab21c175d20dbef8040eca8bd411ef0ef7"),
+        ("highways.procset.ron", "198ba05db9686ec3195834b4d646f253d0d7d0980b503bd15d48e455ace8fecc"),
+        ("trees.procset.ron", "da1f1b55fd3d59855ac382764369b1f3802adbfb909689038aebf20b5397d04f"),
+        ("boulders.procset.ron", "18244a6e1d41b7528ba01c5c644e9d7501b50c6b1707ffc89ccf1c162ac25c2c"),
+        ("bake.manifest.ron", "dd31ac373038e592bb31a301e3d2c7700cbb3574bc3dff12309860d61bb6a891"),
+    ],
+    terrain_record: "0fa698e6bba0c8a8a7192d680589b43782bec07fffa6450aed9f155862875430",
+    tiles: (cells: 64, hash: "357859d36d04236421db77f64080caadc5efcda6209b828c9e17e47db8372bb4"),
+    far: (cells: 16, hash: "d06c75edeef0101b146c615082c319e4e7d85612c8551c5731ecd5ad303b3a0c"),
+    roads: (splines: 3, junctions: 2, cells: 18, hash: "c5b1e9c00bca125182449d5dfc65169a79231351ae49400ed7104ea46e372124"),
+    foliage: (cells: 62, instances: 8218, hash: "1b1d2c19c5e10e7ffa59485b9bc37672c770f1098cae5643bb2a24be365257d6"),
+)
