@@ -196,12 +196,7 @@ pub fn request_use(world: &mut World, user: Entity, target: Entity) {
 }
 
 fn view_dir(input: &PawnInput) -> Vec3 {
-    let (yaw, pitch) = (input.0.look_yaw, input.0.look_pitch);
-    Vec3::new(
-        -yaw.sin() * pitch.cos(),
-        pitch.sin(),
-        -yaw.cos() * pitch.cos(),
-    )
+    crate::look_dir(input.0.look_yaw, input.0.look_pitch)
 }
 
 fn in_reach(world: &World, user: Entity, target: Entity) -> bool {
