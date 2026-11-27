@@ -31,7 +31,7 @@ use crate::LIT_HDR;
 pub const RUNTIME_CAPTURE_VIEW: ViewId = ViewId(0x4C52_4330);
 
 /// GGX samples per texel of a prefiltered mip.
-pub const PREFILTER_SAMPLES: u32 = 64;
+pub const PREFILTER_SAMPLES: u32 = 256;
 
 /// The parameter records' stride: the GPU's largest uniform offset alignment.
 const PARAM_STRIDE: u64 = 256;

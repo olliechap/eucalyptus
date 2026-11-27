@@ -1292,7 +1292,7 @@ sky (`set_sky`, the ECS sky).
   (low to ultra): a 128² capture refreshes in 6/6/3/2 frames. The bench rows for it are LGT-31's.
 - **Prefilter on the GPU.** Mip 0 is the radiance; mip `m` is GGX of roughness
   `m / (mips − 1)` with n = v = r as LGT-17's `Prefilter`, but by filtered importance sampling
-  (64 Hammersley GGX samples, each read from the staging cube's box pyramid at the mip its
+  (256 Hammersley GGX samples, each read from the staging cube's box pyramid at the mip its
   solid angle covers) rather than the full convolution the offline bake affords. Held to the
   CPU `Prefilter` of the same mip 0.
 

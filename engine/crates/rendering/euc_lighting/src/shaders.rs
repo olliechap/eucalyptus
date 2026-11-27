@@ -2546,7 +2546,7 @@ fn capture_prefilter(@builtin(global_invocation_id) gid: vec3<u32>) {
         let k = cos_h * cos_h * (a2 - 1.0) + 1.0;
         let pdf = a2 / (CAPTURE_PI * k * k) * 0.25;
         let sample_angle = 1.0 / (f32(count) * pdf + 1e-6);
-        let lod = clamp(0.5 * log2(sample_angle / texel) + 1.0, 0.0, top);
+        let lod = clamp(0.5 * log2(sample_angle / texel), 0.0, top);
         sum = sum + textureSampleLevel(pre_src, pre_sampler, l, lod).rgb * nl;
         weight = weight + nl;
     }

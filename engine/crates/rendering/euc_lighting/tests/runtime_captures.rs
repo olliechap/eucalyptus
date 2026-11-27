@@ -1,0 +1,444 @@
+//! LGT-24's run-time reflection captures on the GPU: a capture rendered at run time as six
+//! capture views of the scene and prefiltered on the GPU, held to LGT-17's golden (its
+//! off-screen scene and path-traced reference, its bound); the slot read back against the CPU
+//! `Prefilter` of its own mip 0 and against the radiance a bake would see; faces under the
+//! budget; and nothing changed with run-time captures off. Every test returns early when there
+//! is no adapter.
+//!
+//! The off-screen scene has no light but its emitters, a black sky and a mirror floor, so a
+//! capture rendered by the rasteriser sees what the CPU tracer's bake sees: the panels'
+//! emission and black.
+
+use std::sync::Arc;
+
+use euc_lighting::captures::{capture_specular, cube_texel_dir, prefilter_ggx, CAPTURE_FACES};
+use euc_lighting::settings::{CAPTURE_FACES_PER_FRAME, REFLECTION_METHOD, RUNTIME_CAPTURES};
+use euc_lighting::units::luminance;
+use euc_lighting::{
+    CaptureBox, CaptureDesc, CaptureId, CaptureRefresh, LightingSettings, ReflectionCapture,
+};
+use euc_math::Vec3;
+use euc_reflect::settings::SettingValue;
+use euc_verify::image::{flip, DEFAULT_PPD};
+
+mod common;
+
+use common::*;
+
+/// The radiance seen from `from` along unit `d` in `setup`: the emission of the first block
+/// hit, else 0.
+fn scene_radiance(setup: &Setup, from: Vec3, d: Vec3) -> [f32; 3] {
+    let mut best = (f32::MAX, [0.0; 3]);
+    for b in &setup.blocks {
+        if let Some(t) = b.hit(from, d)
+            && t < best.0
+        {
+            best = (t, b.surface.emissive);
+        }
+    }
+    best.1
+}
+
+/// LGT-04 test 3's scene, as LGT-17's golden: a mirror floor, a glowing panel A in view and B
+/// above the camera, out of view.
+fn offscreen_scene() -> Setup {
+    Setup {
+        blocks: vec![
+            Block {
+                centre: Vec3::new(0.0, -0.5, 0.0),
+                size: Vec3::new(40.0, 1.0, 40.0),
+                surface: Surface::new(0.9, 0.05, 1.0),
+            },
+            Block {
+                centre: Vec3::new(0.0, 1.0, -4.0),
+                size: Vec3::new(1.0, 1.0, 0.1),
+                surface: Surface::glow([4.0; 3]),
+            },
+            Block {
+                centre: Vec3::new(0.0, 5.0, -1.0),
+                size: Vec3::new(4.0, 0.1, 4.0),
+                surface: Surface::glow([4.0; 3]),
+            },
+        ],
+        sun: None,
+        lamp: None,
+        sky: 0.0,
+        eye: Vec3::new(0.0, 2.0, 3.0),
+        target: Vec3::new(0.0, 0.0, -1.0),
+        fov: 1.0,
+        probes: None,
+        tilted_floor: None,
+        areas: Vec::new(),
+        emitters: Vec::new(),
+    }
+}
+
+const POSITION: Vec3 = Vec3::new(0.0, 1.0, -1.0);
+
+/// LGT-17's capture of the off-screen scene: seen from 1 m above the floor, its box from under
+/// the floor to B's lower face.
+fn offscreen_desc(setup: &Setup, face: u32) -> CaptureDesc {
+    let top = setup.blocks[2].min().y;
+    CaptureDesc::new(
+        at(POSITION),
+        CaptureBox::axis_aligned(
+            at(Vec3::new(0.0, 0.5 * (top - 1.0), -1.0)),
+            Vec3::new(10.0, 0.5 * (top + 1.0), 10.0),
+        ),
+    )
+    .with_face_size(face)
+    .with_blend(0.5)
+}
+
+/// The capture LGT-17's bake gives for `desc`: rays cast at the scene's blocks.
+fn baked(setup: &Setup, desc: CaptureDesc) -> ReflectionCapture {
+    let s = desc.face_size;
+    let faces = std::array::from_fn(|f| {
+        (0..s * s)
+            .map(|t| {
+                let d = cube_texel_dir(f, t % s, t / s, s).normalize_or_zero();
+                scene_radiance(setup, POSITION, d)
+            })
+            .collect()
+    });
+    ReflectionCapture::from_faces(desc, faces).expect("capture")
+}
+
+fn faces(n: i64) -> (&'static str, SettingValue) {
+    (CAPTURE_FACES_PER_FRAME, SettingValue::Int(n))
+}
+
+/// Floor pixels of a `size` view whose mirror ray hits one of `targets` before `avoid`.
+fn mirror_hits(
+    setup: &Setup,
+    depth: &[f32],
+    size: u32,
+    targets: &[Block],
+    avoid: &[Block],
+) -> Vec<(u32, u32)> {
+    let view = setup.view(size);
+    let mut out = Vec::new();
+    for y in 0..size {
+        for x in 0..size {
+            let d = depth[(y * size + x) as usize];
+            if d <= 0.0 {
+                continue;
+            }
+            let p = world_at(&view, x, y, d);
+            if p.y.abs() > 0.02 {
+                continue;
+            }
+            let v = (p - setup.eye).normalize_or_zero();
+            let r = Vec3::new(v.x, -v.y, v.z);
+            let first = |blocks: &[Block]| {
+                blocks
+                    .iter()
+                    .filter_map(|b| b.hit(p, r))
+                    .fold(f32::MAX, f32::min)
+            };
+            let (hit, blocked) = (first(targets), first(avoid));
+            if hit < f32::MAX && hit < blocked {
+                out.push((x, y));
+            }
+        }
+    }
+    out
+}
+
+/// LGT-17's golden with the capture rendered at run time: FLIP against the path-traced
+/// reference over the image and over the floor that reflects B (off screen, so only the
+/// capture shows it), within LGT-17's bound, and beside the baked capture's.
+#[test]
+fn runtime_capture_meets_lgt17s_golden() {
+    let setup = offscreen_scene();
+    let exposure = 1.0 / 4.0;
+    let Some(first) = reference(&setup, 1) else {
+        return;
+    };
+    let reference_image = to_image(&first, GOLDEN, exposure);
+    let desc = offscreen_desc(&setup, 128);
+    let ssr = with(
+        base_settings(),
+        &[(REFLECTION_METHOD, text("ssr")), faces(6)],
+    );
+    let shoot = |runtime: bool, bake: Option<Arc<ReflectionCapture>>| {
+        let mut rig = Rig::new(&setup, ssr, RENDER, None).unwrap();
+        if runtime {
+            rig.lighting
+                .set_runtime_capture(CaptureId(1), Some((desc, CaptureRefresh::OnChange)))
+                .unwrap();
+        }
+        if bake.is_some() {
+            rig.lighting
+                .set_reflection_capture(CaptureId(1), bake)
+                .unwrap();
+        }
+        let shot = rig.shoot(FRAMES, AVERAGED);
+        assert!(rig.r.device().take_validation_errors().is_empty());
+        let read = rig.lighting.view_captures(rig.view.id);
+        (shot, read)
+    };
+    let (runtime, read) = shoot(true, None);
+    assert_eq!(read, [CaptureId(1)]);
+    let bake = Arc::new(baked(&setup, desc));
+    let (with_bake, _) = shoot(false, Some(bake.clone()));
+    let (without, read) = shoot(false, None);
+    assert!(read.is_empty());
+
+    // Where SSR misses, the floor shows the run-time capture as it shows the baked one.
+    let (a, b) = (setup.blocks[1], setup.blocks[2]);
+    let r_off = mirror_hits(&setup, &runtime.depth, RENDER, &[b], &[a]);
+    assert!(r_off.len() >= 200, "R_off has {}", r_off.len());
+    let lum = |shot: &Shot| {
+        r_off
+            .iter()
+            .map(|&(x, y)| luminance(shot.hdr[shot.at(x, y)]))
+            .sum::<f32>()
+    };
+    let (got, want, dark) = (lum(&runtime), lum(&with_bake), lum(&without));
+    let ratio = got / want.max(1e-6);
+    eprintln!(
+        "R_off: {} pixels, run-time {got:.1}, baked {want:.1}, none {dark:.3}, ratio {ratio:.4}",
+        r_off.len()
+    );
+    assert!((0.95..=1.05).contains(&ratio), "{ratio}");
+    assert!(got > 50.0 * dark.max(1e-6));
+    // The twin over the same pixels: the baked capture's blend as the resolve computes it.
+    let view = setup.view(RENDER);
+    let twin = r_off
+        .iter()
+        .map(|&(x, y)| {
+            let p = world_at(&view, x, y, runtime.depth[runtime.at(x, y)]);
+            let v = (p - setup.eye).normalize_or_zero();
+            luminance(capture_specular(
+                &[bake.as_ref()],
+                at(p),
+                Vec3::new(v.x, -v.y, v.z),
+                0.0,
+                [0.0; 3],
+                true,
+            ))
+        })
+        .sum::<f32>();
+    assert!(
+        got > 0.8 * twin && got < 0.95 * twin,
+        "{got} against the twin's {twin}"
+    );
+
+    // The golden: FLIP against the reference, over the image and over R_off at golden size.
+    let golden_depth: Vec<f32> = (0..GOLDEN * GOLDEN)
+        .map(|i| {
+            let (x, y) = (i % GOLDEN, i / GOLDEN);
+            runtime.depth[(2 * y * RENDER + 2 * x) as usize]
+        })
+        .collect();
+    let region = mirror_hits(&setup, &golden_depth, GOLDEN, &[b], &[a]);
+    let flip_with = |shot: &Shot| {
+        let test = to_image(&shot.half(), GOLDEN, exposure);
+        let result = flip(&reference_image, &test, DEFAULT_PPD, &[]).expect("flip");
+        let roi = region
+            .iter()
+            .map(|&(x, y)| result.error[(y * GOLDEN + x) as usize])
+            .sum::<f32>()
+            / region.len().max(1) as f32;
+        (result.mean, roi)
+    };
+    let (full, roi) = flip_with(&runtime);
+    let (baked_full, baked_roi) = flip_with(&with_bake);
+    let (plain_full, plain_roi) = flip_with(&without);
+    eprintln!(
+        "golden: full {full:.4} (baked {baked_full:.4}, none {plain_full:.4}), ROI {roi:.4} \
+         (baked {baked_roi:.4}, none {plain_roi:.4}) over {} pixels",
+        region.len()
+    );
+    // LGT-17's bound, measured there on lavapipe: 0.0715 × 1.3.
+    let bound = 0.093;
+    assert!(full <= bound, "{full}");
+    assert!(
+        roi <= 0.5 * plain_roi,
+        "ROI {roi} without a capture {plain_roi}"
+    );
+    assert!(
+        (full - baked_full).abs() <= 0.005,
+        "{full} baked {baked_full}"
+    );
+    assert!(
+        (roi - baked_roi).abs() <= 0.02,
+        "ROI {roi} baked {baked_roi}"
+    );
+}
+
+/// Relative L1 difference of `a` from `b`.
+fn l1(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    let (mut d, mut t) = (0.0f32, 0.0f32);
+    for (p, q) in a.iter().zip(b) {
+        for c in 0..3 {
+            d += (p[c] - q[c]).abs();
+            t += q[c].abs();
+        }
+    }
+    d / t.max(1e-6)
+}
+
+/// The slot read back: its mip 0 is the radiance a bake sees from the capture's position
+/// (the faces in the GPU's cube convention), and every other mip is the CPU `Prefilter` of
+/// that mip 0 within the importance sampler's error.
+#[test]
+fn gpu_prefilter_matches_the_cpu_prefilter() {
+    let setup = offscreen_scene();
+    let Some(mut rig) = Rig::new(&setup, with(base_settings(), &[faces(6)]), 64, None) else {
+        return;
+    };
+    let desc = offscreen_desc(&setup, 64);
+    rig.lighting
+        .set_runtime_capture(CaptureId(3), Some((desc, CaptureRefresh::OnChange)))
+        .unwrap();
+    assert!(rig
+        .lighting
+        .read_reflection_capture(rig.r.device(), CaptureId(3))
+        .is_err());
+    rig.render();
+    rig.render();
+    assert!(rig.r.device().take_validation_errors().is_empty());
+    let got = rig
+        .lighting
+        .read_reflection_capture(rig.r.device(), CaptureId(3))
+        .expect("rendered");
+    assert_eq!(got.desc, desc);
+    assert_eq!(got.mips(), desc.mips());
+
+    // Mip 0 against the bake's rays: texels agree but where a panel's edge crosses them.
+    let bake = baked(&setup, desc);
+    let (gpu0, cpu0) = (got.level(0), bake.level(0));
+    let agree = gpu0
+        .iter()
+        .zip(&cpu0)
+        .filter(|(g, c)| (luminance(**g) - luminance(**c)).abs() <= 0.05 * luminance(**c).max(1.0))
+        .count();
+    let lit = cpu0.iter().filter(|c| luminance(**c) > 0.0).count();
+    eprintln!(
+        "mip 0: {agree} of {} texels agree with the bake ({lit} lit), L1 {:.4}",
+        gpu0.len(),
+        l1(&gpu0, &cpu0)
+    );
+    assert!(lit > 500, "{lit}");
+    assert!(agree * 100 >= gpu0.len() * 98, "{agree}");
+
+    // Every other mip against the CPU prefilter of the GPU's own mip 0.
+    let s = desc.face_size as usize;
+    let base: [Vec<[f32; 3]>; 6] =
+        std::array::from_fn(|f| gpu0[f * s * s..(f + 1) * s * s].to_vec());
+    let cpu = prefilter_ggx(desc.face_size, &base);
+    for mip in 1..got.mips() {
+        let e = l1(&got.level(mip), &cpu[mip as usize]);
+        let energy = |l: &[[f32; 3]]| l.iter().map(|t| luminance(*t)).sum::<f32>() / l.len() as f32;
+        let (eg, ec) = (energy(&got.level(mip)), energy(&cpu[mip as usize]));
+        eprintln!("mip {mip}: L1 {e:.4}, mean {eg:.4} against {ec:.4}");
+        // Measured on lavapipe (64² faces, 256 samples): L1 at most 0.0373 and the mean
+        // within 3.5%, both at the roughest mip; bounds 1.3 times those.
+        assert!(e <= 0.049, "mip {mip}: {e}");
+        assert!(
+            (eg / ec - 1.0).abs() <= 0.045,
+            "mip {mip}: {eg} against {ec}"
+        );
+    }
+}
+
+/// One face a frame: nothing is read until the sixth face is in, and from the frame after it
+/// is; a refresh keeps it readable while it renders again; a budget of 0 pauses it.
+#[test]
+fn faces_follow_the_budget() {
+    let setup = offscreen_scene();
+    let Some(mut rig) = Rig::new(&setup, with(base_settings(), &[faces(1)]), 32, None) else {
+        return;
+    };
+    let desc = offscreen_desc(&setup, 16);
+    rig.lighting
+        .set_runtime_capture(CaptureId(5), Some((desc, CaptureRefresh::OnChange)))
+        .unwrap();
+    let view = rig.view.id;
+    // Frames 0 to 5 render one face each; the sixth goes into the slot in frame 5.
+    for frame in 0..CAPTURE_FACES {
+        rig.render();
+        assert!(rig.lighting.view_captures(view).is_empty(), "frame {frame}");
+    }
+    rig.render();
+    assert_eq!(rig.lighting.view_captures(view), [CaptureId(5)]);
+    let first = rig
+        .lighting
+        .read_reflection_capture(rig.r.device(), CaptureId(5))
+        .unwrap();
+    rig.lighting.refresh_reflection_capture(CaptureId(5));
+    for frame in 0..CAPTURE_FACES + 1 {
+        rig.render();
+        assert_eq!(
+            rig.lighting.view_captures(view),
+            [CaptureId(5)],
+            "frame {frame}"
+        );
+    }
+    // The same scene renders the same capture.
+    let again = rig
+        .lighting
+        .read_reflection_capture(rig.r.device(), CaptureId(5))
+        .unwrap();
+    assert!(l1(&again.level(0), &first.level(0)) < 1e-6);
+    // Replaced, with no budget: nothing renders and nothing is read.
+    let mut paused = with(base_settings(), &[faces(0)]);
+    rig.lighting.set_settings(paused);
+    rig.lighting
+        .set_runtime_capture(
+            CaptureId(5),
+            Some((desc.with_blend(0.25), CaptureRefresh::Always)),
+        )
+        .unwrap();
+    for _ in 0..3 {
+        rig.render();
+        assert!(rig.lighting.view_captures(view).is_empty());
+    }
+    paused.capture_faces_per_frame = 6;
+    rig.lighting.set_settings(paused);
+    rig.render();
+    rig.render();
+    assert_eq!(rig.lighting.view_captures(view), [CaptureId(5)]);
+    assert!(rig.r.device().take_validation_errors().is_empty());
+}
+
+/// With `r.gi.runtime_captures` off a run-time capture is neither rendered nor read: the image
+/// is the one without it, bit for bit.
+#[test]
+fn runtime_captures_off_change_nothing() {
+    const SIZE: u32 = 64;
+    let setup = offscreen_scene();
+    let off = with(
+        base_settings(),
+        &[(RUNTIME_CAPTURES, SettingValue::Bool(false)), faces(6)],
+    );
+    let Some(plain) = run(&setup, off, SIZE, 3, 1, None) else {
+        return;
+    };
+    let mut rig = Rig::new(&setup, off, SIZE, None).unwrap();
+    rig.lighting
+        .set_runtime_capture(
+            CaptureId(1),
+            Some((offscreen_desc(&setup, 32), CaptureRefresh::Always)),
+        )
+        .unwrap();
+    let shot = rig.shoot(3, 1);
+    assert!(rig.lighting.view_captures(rig.view.id).is_empty());
+    assert!(rig
+        .lighting
+        .read_reflection_capture(rig.r.device(), CaptureId(1))
+        .is_err());
+    let same = plain
+        .hdr
+        .iter()
+        .zip(&shot.hdr)
+        .all(|(p, q)| (0..3).all(|k| p[k].to_bits() == q[k].to_bits()));
+    assert!(same);
+    // On, it is rendered and read.
+    let on: LightingSettings = with(off, &[(RUNTIME_CAPTURES, SettingValue::Bool(true))]);
+    rig.lighting.set_settings(on);
+    rig.shoot(2, 1);
+    assert_eq!(rig.lighting.view_captures(rig.view.id), [CaptureId(1)]);
+}
