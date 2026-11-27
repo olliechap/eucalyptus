@@ -605,6 +605,10 @@ pub(crate) fn read_source_cell(
 /// folders as needed. A file whose bytes are already these is left alone; any other is written
 /// to a temporary file beside it and renamed over it. A cell with no holes loses a stale
 /// `holes.bits`. Nothing else under `dir` is touched.
+///
+/// `dir` itself is trusted as a root: each cell's files are checked against it, but `dir` is
+/// not checked against a content folder. A caller saving under a game's content checks `dir`
+/// first (TERR-28).
 pub fn write_source_dir(
     dir: &Path,
     sources: &SourceSet,
