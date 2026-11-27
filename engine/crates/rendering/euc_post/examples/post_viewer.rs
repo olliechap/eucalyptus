@@ -44,6 +44,9 @@ use winit::window::{Window, WindowId};
 /// The 4K budgets the timing run checks, in GPU milliseconds.
 const DOF_BUDGET_MS: f64 = 0.8;
 const MBLUR_BUDGET_MS: f64 = 1.2;
+/// The camera's distance to the spinning cube (camera at z = +2, cube at z = -5, 0.6 m lower),
+/// so depth of field keeps the cube sharp.
+const FOCUS_M: f32 = 7.0;
 /// The most frames `--time-4k` renders.
 const MAX_FRAMES: usize = 1000;
 
@@ -138,7 +141,7 @@ impl Scene {
                 Vec3::new(0.06, 0.06, 0.06),
             )?;
         }
-        // The spinning cube and bar, at the focus distance (5 m).
+        // The spinning cube and bar, at the focus distance (`FOCUS_M`, about 7 m from the camera).
         let white = material(r, [0.9, 0.9, 0.9], 0.0);
         let glow = material(r, [1.0, 0.8, 0.3], 8.0);
         let cube_id = spawn(r, cube, white, at(0.0, 1.0, -5.0), Vec3::new(0.6, 0.6, 0.6))?;
@@ -221,6 +224,7 @@ struct Effects {
 impl Effects {
     fn apply(&self, s: &mut PostStack) {
         s.dof.enabled = self.dof;
+        s.dof.focus_distance_m = FOCUS_M;
         s.motion_blur.enabled = self.mblur;
         s.lens.chromatic_aberration = self.chromatic;
         s.lens.vignette = self.vignette;
@@ -582,6 +586,7 @@ fn time_4k(frames: usize) -> Result<bool, String> {
         s.set_profile(PostProfile::Cinematic);
         s.dof.enabled = true;
         s.dof.quality = DofQuality::Bokeh;
+        s.dof.focus_distance_m = FOCUS_M;
         s.motion_blur.enabled = true;
         s.lens.chromatic_aberration = true;
         s.lens.vignette = true;
@@ -628,10 +633,10 @@ fn time_4k(frames: usize) -> Result<bool, String> {
         started.elapsed().as_secs_f64()
     );
     println!(
-        "depth of field (post.dof.*, bokeh): median {dof_med:.3} ms, p95 {dof_p95:.3} ms, budget {DOF_BUDGET_MS} ms"
+        "depth of field (post.dof.*, bokeh): median {dof_med:.3} ms, p95 {dof_p95:.3} ms, budget {DOF_BUDGET_MS} ms (spec target)"
     );
     println!(
-        "motion blur (post.mblur.*): median {mblur_med:.3} ms, p95 {mblur_p95:.3} ms, budget {MBLUR_BUDGET_MS} ms"
+        "motion blur (post.mblur.*): median {mblur_med:.3} ms, p95 {mblur_p95:.3} ms, budget {MBLUR_BUDGET_MS} ms (ruling D2; the spec has no motion blur row)"
     );
     println!("lens (post.lens, no budget): median {lens_med:.3} ms, p95 {lens_p95:.3} ms");
     if dof_med == 0.0 || mblur_med == 0.0 {
