@@ -1,4 +1,4 @@
-//! Block decoders for the formats the cook writes (BC7 mode 6, BC6H unsigned in every mode, BC4
+//! Block decoders for the formats the cook writes (BC7 and BC6H unsigned in every mode, BC4
 //! and so BC5), and the palettes and bit reader the cook's encoders share with them.
 
 use crate::FormatError;
@@ -16,33 +16,6 @@ pub fn bc7_palette(a: [u8; 4], b: [u8; 4]) -> [[u8; 4]; 16] {
     })
 }
 
-/// Decodes a BC7 block. Only mode 6 (what [`bc7_encode_block`] writes) is supported.
-pub fn bc7_decode_block(block: &[u8; 16]) -> Result<[[u8; 4]; 16], FormatError> {
-    let mode = block[0].trailing_zeros();
-    if mode != 6 {
-        return Err(FormatError::Texture(format!(
-            "BC7 mode {mode} blocks are not decoded; only mode 6 is"
-        )));
-    }
-    let mut bits = BitReader {
-        value: u128::from_le_bytes(*block),
-        at: 7,
-    };
-    let mut q = [[0u8; 4]; 2];
-    let (q0, q1) = q.split_at_mut(1);
-    for (e0, e1) in q0[0].iter_mut().zip(q1[0].iter_mut()) {
-        *e0 = bits.get(7) as u8;
-        *e1 = bits.get(7) as u8;
-    }
-    let p = [bits.get(1) as u8, bits.get(1) as u8];
-    let a = q[0].map(|v| (v << 1) | p[0]);
-    let b = q[1].map(|v| (v << 1) | p[1]);
-    let palette = bc7_palette(a, b);
-    Ok(std::array::from_fn(|i| {
-        palette[bits.get(if i == 0 { 3 } else { 4 }) as usize]
-    }))
-}
-
 #[doc(hidden)]
 pub struct BitReader {
     pub value: u128,
@@ -55,6 +28,404 @@ impl BitReader {
         self.at += n;
         v
     }
+}
+
+// --- BC7 (APIPE-14: every mode) ---
+//
+// A BC7 block is the mode (mode `m` is `m` zero bits and a one), the partition, rotation and
+// index selector where the mode has them, the endpoints (red of every endpoint of every subset,
+// then green, blue and alpha), the p-bits (one an endpoint, or one a subset where shared), the
+// primary indices and, in modes 4 and 5, the secondary ones. Each subset's anchor texel stores
+// one index bit fewer: its top bit is 0. Modes 0 to 3 have no alpha, which decodes as 255.
+// Rotation swaps alpha with red, green or blue after decoding. The Khronos Data Format
+// Specification's BC7 section and D3D11's "BC7 Format" give the same tables.
+
+/// One BC7 mode's fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bc7Mode {
+    /// Subsets (1 to 3).
+    pub subsets: u8,
+    pub partition_bits: u8,
+    pub rotation_bits: u8,
+    /// The index selector bit (mode 4): which index set colour reads.
+    pub selector_bits: u8,
+    /// Bits a colour channel of an endpoint, before its p-bit.
+    pub color_bits: u8,
+    /// Bits an alpha channel of an endpoint, before its p-bit; 0 where alpha is 255.
+    pub alpha_bits: u8,
+    /// One p-bit an endpoint.
+    pub endpoint_pbits: bool,
+    /// One p-bit a subset, shared by its two endpoints.
+    pub shared_pbits: bool,
+    /// Bits of a primary index.
+    pub index_bits: u8,
+    /// Bits of a secondary index (modes 4 and 5); 0 where there is none.
+    pub index2_bits: u8,
+}
+
+/// One argument a field, in the order of the format's mode table.
+#[allow(clippy::too_many_arguments)]
+const fn bc7_mode(
+    subsets: u8,
+    partition_bits: u8,
+    rotation_bits: u8,
+    selector_bits: u8,
+    color_bits: u8,
+    alpha_bits: u8,
+    endpoint_pbits: bool,
+    shared_pbits: bool,
+    index_bits: u8,
+    index2_bits: u8,
+) -> Bc7Mode {
+    Bc7Mode {
+        subsets,
+        partition_bits,
+        rotation_bits,
+        selector_bits,
+        color_bits,
+        alpha_bits,
+        endpoint_pbits,
+        shared_pbits,
+        index_bits,
+        index2_bits,
+    }
+}
+
+/// The eight BC7 modes.
+pub const BC7_MODES: [Bc7Mode; 8] = [
+    bc7_mode(3, 4, 0, 0, 4, 0, true, false, 3, 0),
+    bc7_mode(2, 6, 0, 0, 6, 0, false, true, 3, 0),
+    bc7_mode(3, 6, 0, 0, 5, 0, false, false, 2, 0),
+    bc7_mode(2, 6, 0, 0, 7, 0, true, false, 2, 0),
+    bc7_mode(1, 0, 2, 1, 5, 6, false, false, 2, 3),
+    bc7_mode(1, 0, 2, 0, 7, 8, false, false, 2, 2),
+    bc7_mode(1, 0, 0, 0, 7, 7, true, false, 4, 0),
+    bc7_mode(2, 6, 0, 0, 5, 5, true, false, 2, 0),
+];
+
+/// The weights of 2-bit indices.
+pub const BC7_WEIGHTS2: [u32; 4] = [0, 21, 43, 64];
+/// The weights of 3-bit indices.
+pub const BC7_WEIGHTS3: [u32; 8] = [0, 9, 18, 27, 37, 46, 55, 64];
+
+/// The weights of `bits`-bit indices (2, 3 or 4).
+pub fn bc7_weights(bits: u8) -> &'static [u32] {
+    match bits {
+        2 => &BC7_WEIGHTS2,
+        3 => &BC7_WEIGHTS3,
+        _ => &BC7_WEIGHTS4,
+    }
+}
+
+/// `((64 - w) * a + w * b + 32) >> 6`, BC7's interpolation of one 8-bit channel.
+pub fn bc7_interpolate(a: u8, b: u8, w: u32) -> u8 {
+    (((64 - w) * u32::from(a) + w * u32::from(b) + 32) >> 6) as u8
+}
+
+/// The 64 two-subset partitions: bit `i` set puts texel `i` in subset 1. The first 32 are
+/// BC6H's ([`BC6H_PARTITIONS`]).
+pub const BC7_PARTITIONS2: [u16; 64] = [
+    0xcccc, 0x8888, 0xeeee, 0xecc8, 0xc880, 0xfeec, 0xfec8, 0xec80, //
+    0xc800, 0xffec, 0xfe80, 0xe800, 0xffe8, 0xff00, 0xfff0, 0xf000, //
+    0xf710, 0x008e, 0x7100, 0x08ce, 0x008c, 0x7310, 0x3100, 0x8cce, //
+    0x088c, 0x3110, 0x6666, 0x366c, 0x17e8, 0x0ff0, 0x718e, 0x399c, //
+    0xaaaa, 0xf0f0, 0x5a5a, 0x33cc, 0x3c3c, 0x55aa, 0x9696, 0xa55a, //
+    0x73ce, 0x13c8, 0x324c, 0x3bdc, 0x6996, 0xc33c, 0x9966, 0x0660, //
+    0x0272, 0x04e4, 0x4e40, 0x2720, 0xc936, 0x936c, 0x39c6, 0x639c, //
+    0x9336, 0x9cc6, 0x817e, 0xe718, 0xccf0, 0x0fcc, 0x7744, 0xee22, //
+];
+
+/// The 64 three-subset partitions: bits `2i` and `2i + 1` hold texel `i`'s subset.
+pub const BC7_PARTITIONS3: [u32; 64] = [
+    0xaa685050, 0x6a5a5040, 0x5a5a4200, 0x5450a0a8, 0xa5a50000, 0xa0a05050, //
+    0x5555a0a0, 0x5a5a5050, 0xaa550000, 0xaa555500, 0xaaaa5500, 0x90909090, //
+    0x94949494, 0xa4a4a4a4, 0xa9a59450, 0x2a0a4250, 0xa5945040, 0x0a425054, //
+    0xa5a5a500, 0x55a0a0a0, 0xa8a85454, 0x6a6a4040, 0xa4a45000, 0x1a1a0500, //
+    0x0050a4a4, 0xaaa59090, 0x14696914, 0x69691400, 0xa08585a0, 0xaa821414, //
+    0x50a4a450, 0x6a5a0200, 0xa9a58000, 0x5090a0a8, 0xa8a09050, 0x24242424, //
+    0x00aa5500, 0x24924924, 0x24499224, 0x50a50a50, 0x500aa550, 0xaaaa4444, //
+    0x66660000, 0xa5a0a5a0, 0x50a050a0, 0x69286928, 0x44aaaa44, 0x66666600, //
+    0xaa444444, 0x54a854a8, 0x95809580, 0x96969600, 0xa85454a8, 0x80959580, //
+    0xaa141414, 0x96960000, 0xaaaa1414, 0xa05050a0, 0xa0a5a5a0, 0x96000000, //
+    0x40804080, 0xa9a8a9a8, 0xaaaaaa44, 0x2a4a5254, //
+];
+
+/// Subset 1's anchor texel in each two-subset partition. The first 32 are BC6H's.
+pub const BC7_ANCHORS2: [u8; 64] = [
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, //
+    15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2, //
+    15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6, //
+    6, 2, 6, 8, 15, 15, 2, 2, 15, 15, 15, 15, 15, 2, 2, 15, //
+];
+
+/// Subsets 1 and 2's anchor texels in each three-subset partition.
+pub const BC7_ANCHORS3: [[u8; 2]; 64] = [
+    [3, 15],
+    [3, 8],
+    [15, 8],
+    [15, 3],
+    [8, 15],
+    [3, 15],
+    [15, 3],
+    [15, 8], //
+    [8, 15],
+    [8, 15],
+    [6, 15],
+    [6, 15],
+    [6, 15],
+    [5, 15],
+    [3, 15],
+    [3, 8], //
+    [3, 15],
+    [3, 8],
+    [8, 15],
+    [15, 3],
+    [3, 15],
+    [3, 8],
+    [6, 15],
+    [10, 8], //
+    [5, 3],
+    [8, 15],
+    [8, 6],
+    [6, 10],
+    [8, 15],
+    [5, 15],
+    [15, 10],
+    [15, 8], //
+    [8, 15],
+    [15, 3],
+    [3, 15],
+    [5, 10],
+    [6, 10],
+    [10, 8],
+    [8, 9],
+    [15, 10], //
+    [15, 6],
+    [3, 15],
+    [15, 8],
+    [5, 15],
+    [15, 3],
+    [15, 6],
+    [15, 6],
+    [15, 8], //
+    [3, 15],
+    [15, 3],
+    [5, 15],
+    [5, 15],
+    [5, 15],
+    [8, 15],
+    [5, 15],
+    [10, 15], //
+    [5, 15],
+    [10, 15],
+    [8, 15],
+    [13, 15],
+    [15, 3],
+    [12, 15],
+    [3, 15],
+    [3, 8], //
+];
+
+/// The subset of `texel` in `partition` of a mode with `subsets` subsets.
+pub fn bc7_subset(subsets: u8, partition: u8, texel: usize) -> usize {
+    match subsets {
+        2 => usize::from((BC7_PARTITIONS2[usize::from(partition & 63)] >> texel) & 1),
+        3 => ((BC7_PARTITIONS3[usize::from(partition & 63)] >> (2 * texel)) & 3) as usize,
+        _ => 0,
+    }
+}
+
+/// The anchor texel of `subset` in `partition`.
+pub fn bc7_anchor(subsets: u8, partition: u8, subset: usize) -> usize {
+    match (subsets, subset) {
+        (_, 0) => 0,
+        (2, _) => usize::from(BC7_ANCHORS2[usize::from(partition & 63)]),
+        (_, s) => usize::from(BC7_ANCHORS3[usize::from(partition & 63)][(s - 1).min(1)]),
+    }
+}
+
+/// Whether `texel` is an anchor (stores one index bit fewer) in a mode with `subsets` subsets.
+fn bc7_is_anchor(subsets: u8, partition: u8, texel: usize) -> bool {
+    (0..usize::from(subsets)).any(|s| bc7_anchor(subsets, partition, s) == texel)
+}
+
+/// An endpoint channel of `bits` bits (p-bit included) widened to 8 bits.
+pub fn bc7_unquantize(v: u8, bits: u8) -> u8 {
+    if bits >= 8 {
+        return v;
+    }
+    let v = u32::from(v) << (8 - bits);
+    (v | v >> bits) as u8
+}
+
+/// One BC7 block's fields, as stored. Endpoint channels hold their stored bits without the
+/// p-bit; channels and subsets a mode does not have are 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bc7Block {
+    pub mode: u8,
+    pub partition: u8,
+    /// 0 none; 1, 2 or 3 swap alpha with red, green or blue after decoding (modes 4 and 5).
+    pub rotation: u8,
+    /// Mode 4: 0 colour reads the 2-bit primary indices and alpha the 3-bit secondary; 1 the
+    /// other way round.
+    pub selector: u8,
+    /// `[subset][endpoint][channel]`, RGBA.
+    pub endpoints: [[[u8; 4]; 2]; 3],
+    /// `[subset][endpoint]`; with shared p-bits both endpoints hold the subset's.
+    pub pbits: [[u8; 2]; 3],
+    pub indices: [u8; 16],
+    pub indices2: [u8; 16],
+}
+
+impl Bc7Block {
+    /// The mode's fields.
+    pub fn layout(&self) -> &'static Bc7Mode {
+        &BC7_MODES[usize::from(self.mode & 7)]
+    }
+
+    /// Writes the block's bits. Fields wider than the mode stores are cut to its widths.
+    pub fn pack(&self) -> [u8; 16] {
+        let m = self.layout();
+        let (mut value, mut at) = (0u128, 0u32);
+        let mut put = |v: u32, n: u8| {
+            let n = u32::from(n);
+            if n > 0 {
+                value |= u128::from(v & ((1 << n) - 1)) << at;
+                at += n;
+            }
+        };
+        put(1 << self.mode, self.mode + 1);
+        put(u32::from(self.partition), m.partition_bits);
+        put(u32::from(self.rotation), m.rotation_bits);
+        put(u32::from(self.selector), m.selector_bits);
+        let ns = usize::from(m.subsets);
+        for c in 0..4 {
+            let bits = if c < 3 { m.color_bits } else { m.alpha_bits };
+            for s in 0..ns {
+                for e in 0..2 {
+                    put(u32::from(self.endpoints[s][e][c]), bits);
+                }
+            }
+        }
+        for s in 0..ns {
+            if m.endpoint_pbits {
+                put(u32::from(self.pbits[s][0]), 1);
+                put(u32::from(self.pbits[s][1]), 1);
+            } else if m.shared_pbits {
+                put(u32::from(self.pbits[s][0]), 1);
+            }
+        }
+        for (i, index) in self.indices.iter().enumerate() {
+            let anchor = bc7_is_anchor(m.subsets, self.partition, i);
+            put(u32::from(*index), m.index_bits - u8::from(anchor));
+        }
+        if m.index2_bits > 0 {
+            for (i, index) in self.indices2.iter().enumerate() {
+                put(u32::from(*index), m.index2_bits - u8::from(i == 0));
+            }
+        }
+        value.to_le_bytes()
+    }
+
+    /// Reads a block's fields; `None` for the reserved mode 8 (a first byte of 0).
+    pub fn unpack(block: &[u8; 16]) -> Option<Self> {
+        if block[0] == 0 {
+            return None;
+        }
+        let mode = block[0].trailing_zeros() as u8;
+        let m = &BC7_MODES[usize::from(mode)];
+        let mut bits = BitReader {
+            value: u128::from_le_bytes(*block),
+            at: u32::from(mode) + 1,
+        };
+        let mut get = |n: u8| bits.get(u32::from(n)) as u8;
+        let mut out = Bc7Block {
+            mode,
+            ..Bc7Block::default()
+        };
+        out.partition = get(m.partition_bits);
+        out.rotation = get(m.rotation_bits);
+        out.selector = get(m.selector_bits);
+        let ns = usize::from(m.subsets);
+        for c in 0..4 {
+            let n = if c < 3 { m.color_bits } else { m.alpha_bits };
+            for s in 0..ns {
+                for e in 0..2 {
+                    out.endpoints[s][e][c] = get(n);
+                }
+            }
+        }
+        for s in 0..ns {
+            if m.endpoint_pbits {
+                out.pbits[s] = [get(1), get(1)];
+            } else if m.shared_pbits {
+                let p = get(1);
+                out.pbits[s] = [p, p];
+            }
+        }
+        for i in 0..16 {
+            let anchor = bc7_is_anchor(m.subsets, out.partition, i);
+            out.indices[i] = get(m.index_bits - u8::from(anchor));
+        }
+        if m.index2_bits > 0 {
+            for i in 0..16 {
+                out.indices2[i] = get(m.index2_bits - u8::from(i == 0));
+            }
+        }
+        Some(out)
+    }
+
+    /// Endpoint `e` of `subset` widened to 8 bits a channel, alpha 255 where the mode has none.
+    pub fn endpoint(&self, subset: usize, e: usize) -> [u8; 4] {
+        let m = self.layout();
+        let pbit = m.endpoint_pbits || m.shared_pbits;
+        std::array::from_fn(|c| {
+            let bits = if c < 3 { m.color_bits } else { m.alpha_bits };
+            if bits == 0 {
+                return 255;
+            }
+            let v = self.endpoints[subset][e][c];
+            if pbit {
+                bc7_unquantize(v << 1 | self.pbits[subset][e], bits + 1)
+            } else {
+                bc7_unquantize(v, bits)
+            }
+        })
+    }
+
+    /// The block's 16 texels, row-major RGBA8.
+    pub fn decode(&self) -> [[u8; 4]; 16] {
+        let m = self.layout();
+        let ends: [[[u8; 4]; 2]; 3] =
+            std::array::from_fn(|s| [self.endpoint(s, 0), self.endpoint(s, 1)]);
+        std::array::from_fn(|i| {
+            let s = bc7_subset(m.subsets, self.partition, i);
+            let [a, b] = ends[s];
+            let primary = bc7_weights(m.index_bits)[usize::from(self.indices[i])];
+            let (wc, wa) = if m.index2_bits == 0 {
+                (primary, primary)
+            } else {
+                let secondary = bc7_weights(m.index2_bits)[usize::from(self.indices2[i])];
+                if self.selector == 0 {
+                    (primary, secondary)
+                } else {
+                    (secondary, primary)
+                }
+            };
+            let mut t: [u8; 4] =
+                std::array::from_fn(|c| bc7_interpolate(a[c], b[c], if c < 3 { wc } else { wa }));
+            if self.rotation > 0 {
+                t.swap(3, usize::from(self.rotation - 1));
+            }
+            t
+        })
+    }
+}
+
+/// Decodes a BC7 block in any mode. The reserved mode 8 decodes to zeros in every channel, as
+/// the format specifies and GPUs do.
+pub fn bc7_decode_block(block: &[u8; 16]) -> Result<[[u8; 4]; 16], FormatError> {
+    Ok(Bc7Block::unpack(block).map_or([[0; 4]; 16], |b| b.decode()))
 }
 
 // --- BC6H unsigned (LGT-33: every mode) ---
@@ -514,6 +885,129 @@ mod tests {
             seed ^= seed >> 7;
             seed ^= seed << 17;
             seed
+        }
+    }
+
+    /// A random block of `mode` with every field in range.
+    fn random_bc7(next: &mut impl FnMut() -> u64, mode: u8) -> Bc7Block {
+        let m = BC7_MODES[usize::from(mode)];
+        let mask = |n: u8| ((1u32 << n) - 1) as u64;
+        let mut b = Bc7Block {
+            mode,
+            partition: (next() & mask(m.partition_bits)) as u8,
+            rotation: (next() & mask(m.rotation_bits)) as u8,
+            selector: (next() & mask(m.selector_bits)) as u8,
+            ..Bc7Block::default()
+        };
+        for s in 0..usize::from(m.subsets) {
+            for e in 0..2 {
+                for c in 0..4 {
+                    let n = if c < 3 { m.color_bits } else { m.alpha_bits };
+                    b.endpoints[s][e][c] = (next() & mask(n)) as u8;
+                }
+                if m.endpoint_pbits || m.shared_pbits {
+                    b.pbits[s][e] = (next() & 1) as u8;
+                }
+            }
+            if m.shared_pbits {
+                b.pbits[s][1] = b.pbits[s][0];
+            }
+        }
+        for i in 0..16 {
+            let anchor = bc7_is_anchor(m.subsets, b.partition, i);
+            b.indices[i] = (next() & mask(m.index_bits - u8::from(anchor))) as u8;
+            if m.index2_bits > 0 {
+                b.indices2[i] = (next() & mask(m.index2_bits - u8::from(i == 0))) as u8;
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn bc7_tables_hold() {
+        for (n, m) in BC7_MODES.iter().enumerate() {
+            let ns = u32::from(m.subsets);
+            let endpoints = 2 * ns * (3 * u32::from(m.color_bits) + u32::from(m.alpha_bits));
+            let pbits = if m.endpoint_pbits {
+                2 * ns
+            } else {
+                u32::from(m.shared_pbits) * ns
+            };
+            let indices = 16 * u32::from(m.index_bits) - ns
+                + if m.index2_bits > 0 {
+                    16 * u32::from(m.index2_bits) - 1
+                } else {
+                    0
+                };
+            let total = n as u32
+                + 1
+                + u32::from(m.partition_bits + m.rotation_bits + m.selector_bits)
+                + endpoints
+                + pbits
+                + indices;
+            assert_eq!(total, 128, "mode {n}");
+        }
+        for p in 0..64u8 {
+            for subsets in [2u8, 3] {
+                assert_eq!(bc7_subset(subsets, p, 0), 0);
+                for s in 0..usize::from(subsets) {
+                    let anchor = bc7_anchor(subsets, p, s);
+                    assert_eq!(bc7_subset(subsets, p, anchor), s, "partition {p}");
+                    assert!((0..16).any(|i| bc7_subset(subsets, p, i) == s));
+                }
+            }
+        }
+        assert_eq!(BC7_PARTITIONS2[..32], BC6H_PARTITIONS);
+        assert_eq!(BC7_ANCHORS2[..32], BC6H_ANCHORS);
+        assert_eq!(
+            (0..=255u8)
+                .map(|v| bc7_unquantize(v, 8))
+                .collect::<Vec<_>>(),
+            (0..=255u8).collect::<Vec<_>>()
+        );
+        assert_eq!(bc7_unquantize(0b11111, 5), 255);
+        assert_eq!(bc7_unquantize(0b10000, 5), 0b1000_0100);
+    }
+
+    #[test]
+    fn bc7_blocks_round_trip() {
+        let mut next = rng(0x05ee_dbc7);
+        for mode in 0..8u8 {
+            for _ in 0..500 {
+                let b = random_bc7(&mut next, mode);
+                let packed = b.pack();
+                assert_eq!(Bc7Block::unpack(&packed), Some(b), "mode {mode}");
+                assert_eq!(bc7_decode_block(&packed).unwrap(), b.decode());
+            }
+        }
+        // The reserved mode decodes to zeros, alpha too.
+        assert_eq!(bc7_decode_block(&[0; 16]).unwrap(), [[0; 4]; 16]);
+        assert_eq!(Bc7Block::unpack(&[0; 16]), None);
+        // Mode 6 decodes as the mode 6 decoder before APIPE-14 did: one palette between the
+        // two endpoints, p-bits as each endpoint's low bit.
+        for _ in 0..200 {
+            let b = random_bc7(&mut next, 6);
+            let a = b.endpoint(0, 0);
+            let z = b.endpoint(0, 1);
+            assert_eq!(a[0], b.endpoints[0][0][0] << 1 | b.pbits[0][0]);
+            let palette = bc7_palette(a, z);
+            let want: [[u8; 4]; 16] = std::array::from_fn(|i| palette[usize::from(b.indices[i])]);
+            assert_eq!(b.decode(), want);
+        }
+        // Modes without alpha decode it as 255; rotation swaps it in.
+        let mut opaque = random_bc7(&mut next, 1);
+        opaque.endpoints = [[[0; 4]; 2]; 3];
+        assert!(opaque.decode().iter().all(|t| t[3] == 255));
+        let mut rotated = random_bc7(&mut next, 5);
+        rotated.rotation = 0;
+        let plain = rotated.decode();
+        for r in 1..4u8 {
+            rotated.rotation = r;
+            for (p, q) in plain.iter().zip(rotated.decode()) {
+                let mut p = *p;
+                p.swap(3, usize::from(r - 1));
+                assert_eq!(p, q);
+            }
         }
     }
 
