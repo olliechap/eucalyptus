@@ -10,6 +10,8 @@ mod adapters;
 mod agent_surface;
 mod capture;
 mod crash;
+#[cfg(feature = "debuginfo")]
+pub mod debuginfo;
 mod kernel;
 mod memory_config;
 mod metrics;
