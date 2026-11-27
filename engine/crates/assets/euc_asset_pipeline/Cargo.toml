@@ -38,12 +38,20 @@ name = "cluster_cook"
 required-features = ["mesh"]
 
 [features]
-default = ["opus", "mesh"]
+default = ["opus", "mesh", "import"]
+# Source images: PNG, JPEG, EXR and KTX2 decoding and encoding through image, exr and ktx2
+# (APIPE-37). Without it, a source image is a cook and load error that names this feature.
+# Cooked textures and sprite sheets still decode. A browser build (wasm32) builds neither this
+# nor `mesh` whatever it asks for: their dependencies are native-only below, and `build.rs` sets
+# `cfg(import)` and `cfg(mesh)` only on other targets, so a browser client reads its cooked
+# package and links no importer.
+import = ["dep:image", "dep:exr", "dep:ktx2"]
 # Mesh and scene sources: the glTF, FBX and OBJ importers, mesh optimisation and meshlets, the
 # collider cook (KERN-18), the impostor step (GEOM-05) and the cluster step (GEOM-14). Without it, a mesh or scene source is a cook and load error that names
 # this feature, and a 2D build links none of gltf, ufbx, meshopt or parry3d. Cooked scenes still
-# decode.
+# decode. The scene importers decode their embedded images, so it turns on `import`.
 mesh = [
+    "import",
     "dep:gltf",
     "dep:ufbx",
     "dep:meshopt",
@@ -69,28 +77,32 @@ euc_ddc = { workspace = true }
 # Cooks sounds to EAM1 media: PCM16, IMA ADPCM and, with `opus`, Opus with the 48 kHz resampler
 # (APIPE-08).
 euc_audio_codec = { workspace = true }
-# Cooks mesh colliders to .mphys (APIPE-15, PHYS-04 decision), with `mesh`.
-euc_physics_cook = { workspace = true, optional = true }
 euc_physics_format = { workspace = true }
-# Bakes impostors (GEOM-05) and builds cluster meshes and fallbacks (GEOM-14): geometry's
-# builders and the cooked `MIMP`, `MCLM` and `MFBK` formats, with `mesh`.
-euc_geometry_build = { workspace = true, optional = true }
-euc_geometry_format = { workspace = true, optional = true }
 euc_io = { workspace = true }
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
 euc_reflect = { workspace = true }
-image = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+
+# The importers and mesh tools `import` and `mesh` turn on, for every target but a browser
+# (wasm32), which reads only cooked content (APIPE-37).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+image = { workspace = true, optional = true }
+exr = { workspace = true, optional = true }
+ktx2 = { workspace = true, optional = true }
 gltf = { workspace = true, optional = true }
-exr = { workspace = true }
-ktx2 = { workspace = true }
 ufbx = { workspace = true, optional = true }
 meshopt = { workspace = true, optional = true }
+# Cooks mesh colliders to .mphys (APIPE-15, PHYS-04 decision), with `mesh`.
+euc_physics_cook = { workspace = true, optional = true }
+# Bakes impostors (GEOM-05) and builds cluster meshes and fallbacks (GEOM-14): geometry's
+# builders and the cooked `MIMP`, `MCLM` and `MFBK` formats, with `mesh`.
+euc_geometry_build = { workspace = true, optional = true }
+euc_geometry_format = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The surface's tests call it through a registry, as a host does.

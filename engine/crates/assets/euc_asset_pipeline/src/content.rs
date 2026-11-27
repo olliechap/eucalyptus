@@ -47,7 +47,7 @@ use crate::{
     f16_to_f32, f32_to_f16, import_sprite_sheet, AssetError, CompressedClip, PcmWav, Pixels,
     SceneIr, SpriteSheetIr, TextureIr, TextureUsage,
 };
-#[cfg(feature = "mesh")]
+#[cfg(mesh)]
 use crate::{import_gltf_scene, import_obj, AssetFormat, FbxWorker};
 
 /// Where a game's content comes from.
@@ -666,7 +666,7 @@ impl Content {
     }
 
     /// At most `max` bytes from the start of `path`: a loose file is read only that far.
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     fn fetch_path_prefix(
         &self,
         path: &str,
@@ -719,7 +719,7 @@ impl Content {
 
     /// The OBJ import's `.mtl` reader: each read is at most `limit + 1` bytes, through the IO
     /// service (APIPE-36).
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     fn mtl_reader<'a>(
         &'a self,
         scope: &'a LoadingScope,
@@ -730,7 +730,7 @@ impl Content {
     }
 
     /// Imports a source scene, reading its buffers and images through the IO service.
-    #[cfg(feature = "mesh")]
+    #[cfg(mesh)]
     fn import_scene(&self, path: &str, scope: &LoadingScope) -> Result<SceneIr, AssetError> {
         let bytes = self.fetch_path(path, StreamCategory::World, scope)?;
         let format = AssetFormat::of(Path::new(path));
@@ -747,7 +747,7 @@ impl Content {
     }
 
     /// A build without `mesh` has no scene importers: a source scene is an error naming it.
-    #[cfg(not(feature = "mesh"))]
+    #[cfg(not(mesh))]
     fn import_scene(&self, path: &str, _scope: &LoadingScope) -> Result<SceneIr, AssetError> {
         Err(crate::scene_import::mesh_off(path))
     }
@@ -990,7 +990,7 @@ impl SoundMedia {
     }
 }
 
-#[cfg(all(test, feature = "mesh"))]
+#[cfg(all(test, mesh))]
 mod tests {
     use super::*;
 
@@ -1035,6 +1035,163 @@ mod tests {
         let scope = LoadingScope::begin("test");
         let bytes = content.mtl_reader(&scope)("big.mtl", 100).unwrap();
         assert_eq!(bytes.len(), 101);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// APIPE-37: a build without `import` links no image codec, refuses source images by naming the
+/// feature, and loads everything a cooked package holds.
+#[cfg(all(test, not(import)))]
+mod without_import {
+    use euc_io::package::{PackageAsset, PackageWriter};
+    use serde_json::Value;
+
+    use super::*;
+    use crate::sprite_sheet::tests::{aseprite, frame};
+    use crate::{
+        decode_exr, decode_jpeg_texture, decode_ktx2, decode_png, decode_png_texture, encode_exr,
+        encode_jpeg, encode_png, ClipIr, ClipMode, SheetLayout,
+    };
+
+    /// The start of a PNG: enough for every sniffing path to take it for one.
+    const PNG: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0,
+        0, 2, 0, 0, 0, 1, 8, 6, 0, 0, 0,
+    ];
+    const EXR: &[u8] = &[0x76, 0x2f, 0x31, 0x01, 2, 0, 0, 0];
+    const JPEG: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 0, 16];
+    const KTX2: &[u8] = &[
+        0xab, b'K', b'T', b'X', b' ', b'2', b'0', 0xbb, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
+    ];
+
+    #[track_caller]
+    fn names_the_feature<T: fmt::Debug>(result: Result<T, AssetError>) {
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("`import` feature"), "{err}");
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("euc-no-import-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn source_images_are_refused_naming_the_feature() {
+        names_the_feature(decode_png(PNG));
+        names_the_feature(encode_png(1, 1, &[0; 4]));
+        names_the_feature(decode_png_texture(PNG));
+        names_the_feature(decode_exr(EXR));
+        names_the_feature(encode_exr(1, 1, &[0.0; 4], true));
+        names_the_feature(decode_jpeg_texture(JPEG));
+        names_the_feature(encode_jpeg(1, 1, &[0; 4], 90));
+        names_the_feature(decode_ktx2(KTX2));
+        for bytes in [PNG, EXR, JPEG, KTX2] {
+            names_the_feature(decode_texture(bytes));
+        }
+        names_the_feature(decode_pixel_texture(PNG));
+        names_the_feature(decode_data_texture(PNG));
+
+        let dir = folder("source");
+        std::fs::create_dir_all(dir.join("chars")).unwrap();
+        std::fs::write(dir.join("chars/hero.png"), PNG).unwrap();
+        let sheet = aseprite(vec![frame([0, 0, 2, 1], [0, 0], [2, 1], 100)], Value::Null);
+        std::fs::write(
+            dir.join("chars/hero.sheet.json"),
+            serde_json::to_vec(&sheet).unwrap(),
+        )
+        .unwrap();
+        let mut content = Content::open(ContentSource::Folder(dir.clone())).unwrap();
+        content.set_placeholders(false);
+        names_the_feature(content.texture("chars/hero.png"));
+        names_the_feature(content.cooked_texture("chars/hero.png"));
+        names_the_feature(content.sprite_sheet("chars/hero.sheet.json"));
+        // In development the texture draws its placeholder instead, as a broken one does.
+        content.set_placeholders(true);
+        let placeholder = content.texture("chars/hero.png").unwrap();
+        assert_eq!(placeholder.name, "hero");
+        assert_eq!(
+            content.placeholders_served(),
+            [(PlaceholderKind::Texture, "chars/hero.png".to_string())]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cooked_package_loads_without_importers() {
+        let texture = CookedTexture {
+            name: "tiles".into(),
+            format: TextureFormat::Rgba8Srgb,
+            usage: TextureUsage::Color,
+            width: 2,
+            height: 1,
+            mips: vec![vec![10, 20, 30, 255, 40, 50, 60, 255]],
+        };
+        let sheet = SpriteSheetIr {
+            rgba: vec![1, 2, 3, 255, 4, 5, 6, 255],
+            texture_size: [2, 1],
+            directions: 1,
+            first: 0.0,
+            clockwise: true,
+            layout: SheetLayout::Grid {
+                frame: [1, 1],
+                anchor: [0, 1],
+            },
+            clips: vec![ClipIr {
+                name: "walk".into(),
+                durations_ms: vec![100, 100],
+                mode: ClipMode::Forward,
+                repeat: None,
+                events: Vec::new(),
+            }],
+        };
+        let sound = euc_audio_codec::encode_media(
+            euc_audio_codec::MediaCodec::Pcm16,
+            &[0.0, 0.5, -0.5, 0.25],
+            1,
+            48_000,
+        )
+        .unwrap();
+        let assets = [
+            ("art/tiles.png", types::TEXTURE, texture.encode()),
+            ("chars/hero.sheet.json", types::SPRITE_SHEET, sheet.encode()),
+            ("sounds/step.wav", types::AUDIO, sound),
+            ("config/game.ron", types::DATA, b"(speed: 3)".to_vec()),
+        ];
+        let mut writer = PackageWriter::new(7, 0);
+        for (path, type_name, bytes) in assets {
+            writer
+                .add(PackageAsset {
+                    id: AssetId::derive(AssetId::default(), path),
+                    type_name: type_name.into(),
+                    path: Some(path.into()),
+                    locality: 0,
+                    levels: vec![bytes],
+                })
+                .unwrap();
+        }
+        let dir = folder("package");
+        let file = dir.join(PACKAGE_FILE);
+        writer.write_to(&file).unwrap();
+
+        let content = Content::open(ContentSource::Package(file)).unwrap();
+        assert_eq!(content.cooked_texture("art/tiles.png").unwrap(), texture);
+        let image = content.texture("art/tiles.png").unwrap();
+        assert_eq!(image.pixels, Pixels::Rgba8(texture.mips[0].clone()));
+        assert!(image.srgb);
+        assert_eq!(
+            content.sprite_sheet("chars/hero.sheet.json").unwrap(),
+            sheet
+        );
+        match &content.sounds_media(&["sounds/step.wav"]).unwrap()[0] {
+            SoundMedia::Encoded { codec, .. } => {
+                assert_eq!(*codec, euc_audio_codec::MediaCodec::Pcm16)
+            }
+            other => panic!("cooked sound is not media: {other:?}"),
+        }
+        assert_eq!(content.read("config/game.ron").unwrap(), b"(speed: 3)");
+        assert!(content.placeholders_served().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
