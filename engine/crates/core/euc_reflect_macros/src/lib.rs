@@ -622,6 +622,77 @@ fn variant_name(variant: &syn::Variant) -> Result<String> {
     Ok(name)
 }
 
+/// The binding a variant's field takes in a pattern, with `prefix` before its name.
+fn binding(prefix: &str, field: &Field) -> syn::Ident {
+    match &field.member {
+        syn::Member::Named(ident) => format_ident!("{}{}", prefix, ident),
+        syn::Member::Unnamed(index) => format_ident!("{}{}", prefix, index.index),
+    }
+}
+
+/// A pattern for a variant that binds its reflected fields to `prefix`-named bindings.
+fn variant_pattern(shape: &Fields, fields: &[Field], prefix: &str) -> TokenStream {
+    match shape {
+        Fields::Named(_) => {
+            let binds = fields.iter().filter(|f| !f.skip).map(|field| {
+                let member = &field.member;
+                let b = binding(prefix, field);
+                quote!(#member: #b)
+            });
+            quote!({ #(#binds,)* .. })
+        }
+        Fields::Unnamed(_) => {
+            let binds = fields.iter().map(|field| {
+                if field.skip {
+                    quote!(_)
+                } else {
+                    let b = binding(prefix, field);
+                    quote!(#b)
+                }
+            });
+            quote!(( #(#binds),* ))
+        }
+        Fields::Unit => quote!(),
+    }
+}
+
+/// `match name { "a" => Some(a), .. }` over reflected fields, each reached by `reach(field)`.
+fn field_match(fields: &[Field], reach: impl Fn(&Field) -> TokenStream) -> TokenStream {
+    let arms = fields.iter().filter(|f| !f.skip).map(|field| {
+        let name = &field.name;
+        let reached = reach(field);
+        quote!(#name => ::core::option::Option::Some(#reached))
+    });
+    quote! {
+        match name {
+            #(#arms,)*
+            _ => ::core::option::Option::None,
+        }
+    }
+}
+
+/// Writes each reflected field in place from `fields` (a slice of `(String, Value)`), with the
+/// checked build's field as the fallback (REFL-15).
+fn assign_fields(
+    fields: &[Field],
+    slot: impl Fn(&Field) -> TokenStream,
+    built: impl Fn(&Field) -> TokenStream,
+) -> TokenStream {
+    let steps = fields.iter().filter(|f| !f.skip).map(|field| {
+        let name = &field.name;
+        let slot = slot(field);
+        let built = built(field);
+        quote! {
+            ::euc_reflect::__derive::assign(
+                #slot,
+                #built,
+                ::euc_reflect::__derive::field(fields, #name),
+            )?;
+        }
+    });
+    quote!(#(#steps)*)
+}
+
 fn expand(input: DeriveInput) -> Result<TokenStream> {
     let ident = &input.ident;
     let type_name = ident.to_string();
@@ -643,7 +714,8 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
         }
     }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
-    // Building the type builds its parameters, so they are `FromReflect` there (REFL-11).
+    // Building the type builds its parameters, so they are `FromReflect` there (REFL-11), and
+    // in `Reflect` too, whose `set_value` builds the new value before writing it (REFL-15).
     let mut from_generics = input.generics.clone();
     for param in &mut from_generics.params {
         if let GenericParam::Type(param) = param {
@@ -668,7 +740,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             .collect(),
     };
 
-    let (kind, info_fields, info_variants, to_value, from_value) = match &input.data {
+    let (kind, info_fields, info_variants, to_value, from_value, access) = match &input.data {
         Data::Struct(data) => {
             let parsed = fields(&data.fields)?;
             let kind = match data.fields {
@@ -680,6 +752,50 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 quote!(&self.#member)
             });
             let build = from_fields(&data.fields, &parsed);
+            let get = field_match(&parsed, |field| {
+                let member = &field.member;
+                quote!(&self.#member as &dyn ::euc_reflect::Reflect)
+            });
+            let get_mut = field_match(&parsed, |field| {
+                let member = &field.member;
+                quote!(&mut self.#member as &mut dyn ::euc_reflect::Reflect)
+            });
+            let assign = assign_fields(
+                &parsed,
+                |field| {
+                    let member = &field.member;
+                    quote!(&mut self.#member)
+                },
+                |field| {
+                    let member = &field.member;
+                    quote!(&mut built.#member)
+                },
+            );
+            let access = quote! {
+                #[allow(unused_variables)]
+                fn reflect_field(&self, name: &str) -> ::core::option::Option<&dyn ::euc_reflect::Reflect> {
+                    #get
+                }
+
+                #[allow(unused_variables)]
+                fn reflect_field_mut(
+                    &mut self,
+                    name: &str,
+                ) -> ::core::option::Option<&mut dyn ::euc_reflect::Reflect> {
+                    #get_mut
+                }
+
+                #[allow(unused_variables, unused_mut)]
+                fn set_value(
+                    &mut self,
+                    value: &::euc_reflect::Value,
+                ) -> ::core::result::Result<(), ::euc_reflect::ReflectError> {
+                    let mut built = <Self as ::euc_reflect::FromReflect>::from_value(value)?;
+                    let fields = ::euc_reflect::__derive::struct_fields(value, #type_name)?;
+                    #assign
+                    ::core::result::Result::Ok(())
+                }
+            };
             (
                 kind,
                 field_infos(&parsed, &holder),
@@ -694,12 +810,16 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     let fields = ::euc_reflect::__derive::struct_fields(value, #type_name)?;
                     ::core::result::Result::Ok(Self #build)
                 },
+                access,
             )
         }
         Data::Enum(data) => {
             let mut infos = Vec::new();
             let mut to_arms = Vec::new();
             let mut from_arms = Vec::new();
+            let mut get_arms = Vec::new();
+            let mut get_mut_arms = Vec::new();
+            let mut set_arms = Vec::new();
             let mut v_names: Vec<(String, String)> = Vec::new();
             for variant in &data.variants {
                 let v_ident = &variant.ident;
@@ -717,10 +837,6 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 let parsed = fields(&variant.fields)?;
                 let v_fields = field_infos(&parsed, &holder);
                 infos.push(quote!(::euc_reflect::VariantInfo::new(#v_name, #v_fields)));
-                let binding = |field: &Field| match &field.member {
-                    syn::Member::Named(ident) => format_ident!("__{}", ident),
-                    syn::Member::Unnamed(index) => format_ident!("__{}", index.index),
-                };
                 let pattern = match &variant.fields {
                     Fields::Named(_) => {
                         let binds = parsed.iter().map(|field| {
@@ -728,7 +844,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                             if field.skip {
                                 quote!(#member: _)
                             } else {
-                                let b = binding(field);
+                                let b = binding("__", field);
                                 quote!(#member: #b)
                             }
                         });
@@ -739,7 +855,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                             if field.skip {
                                 quote!(_)
                             } else {
-                                let b = binding(field);
+                                let b = binding("__", field);
                                 quote!(#b)
                             }
                         });
@@ -751,7 +867,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     quote!(::euc_reflect::Value::Unit)
                 } else {
                     let to = to_fields(&parsed, |field| {
-                        let b = binding(field);
+                        let b = binding("__", field);
                         quote!(#b)
                     });
                     quote! {
@@ -767,6 +883,39 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                         payload: ::std::boxed::Box::new(#payload),
                     }
                 });
+                let mine = variant_pattern(&variant.fields, &parsed, "__");
+                let theirs = variant_pattern(&variant.fields, &parsed, "__new_");
+                let get = field_match(&parsed, |field| {
+                    let b = binding("__", field);
+                    quote!(#b as &dyn ::euc_reflect::Reflect)
+                });
+                let get_mut = field_match(&parsed, |field| {
+                    let b = binding("__", field);
+                    quote!(#b as &mut dyn ::euc_reflect::Reflect)
+                });
+                get_arms.push(quote!(Self::#v_ident #mine => #get));
+                get_mut_arms.push(quote!(Self::#v_ident #mine => #get_mut));
+                let assign = assign_fields(
+                    &parsed,
+                    |field| {
+                        let b = binding("__", field);
+                        quote!(#b)
+                    },
+                    |field| {
+                        let b = binding("__new_", field);
+                        quote!(#b)
+                    },
+                );
+                set_arms.push(if parsed.iter().all(|f| f.skip) {
+                    quote!((Self::#v_ident #mine, Self::#v_ident #theirs) => {})
+                } else {
+                    quote! {
+                        (Self::#v_ident #mine, Self::#v_ident #theirs) => {
+                            let fields = ::euc_reflect::__derive::struct_fields(payload, #v_name)?;
+                            #assign
+                        }
+                    }
+                });
                 let build = from_fields(&variant.fields, &parsed);
                 from_arms.push(if matches!(variant.fields, Fields::Unit) {
                     quote!(#v_name => ::core::result::Result::Ok(Self::#v_ident))
@@ -779,6 +928,65 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     }
                 });
             }
+            let access = if data.variants.is_empty() {
+                quote! {
+                    #[allow(unused_variables)]
+                    fn reflect_field(&self, name: &str) -> ::core::option::Option<&dyn ::euc_reflect::Reflect> {
+                        match *self {}
+                    }
+
+                    #[allow(unused_variables)]
+                    fn reflect_field_mut(
+                        &mut self,
+                        name: &str,
+                    ) -> ::core::option::Option<&mut dyn ::euc_reflect::Reflect> {
+                        match *self {}
+                    }
+
+                    fn set_value(
+                        &mut self,
+                        value: &::euc_reflect::Value,
+                    ) -> ::core::result::Result<(), ::euc_reflect::ReflectError> {
+                        *self = <Self as ::euc_reflect::FromReflect>::from_value(value)?;
+                        ::core::result::Result::Ok(())
+                    }
+                }
+            } else {
+                quote! {
+                    #[allow(unused_variables)]
+                    fn reflect_field(&self, name: &str) -> ::core::option::Option<&dyn ::euc_reflect::Reflect> {
+                        match self { #(#get_arms,)* }
+                    }
+
+                    #[allow(unused_variables)]
+                    fn reflect_field_mut(
+                        &mut self,
+                        name: &str,
+                    ) -> ::core::option::Option<&mut dyn ::euc_reflect::Reflect> {
+                        match self { #(#get_mut_arms,)* }
+                    }
+
+                    #[allow(unused_variables, unreachable_patterns)]
+                    fn set_value(
+                        &mut self,
+                        value: &::euc_reflect::Value,
+                    ) -> ::core::result::Result<(), ::euc_reflect::ReflectError> {
+                        let mut built = <Self as ::euc_reflect::FromReflect>::from_value(value)?;
+                        // Another variant is taken whole; the same one is written field by
+                        // field, so its skipped fields keep their values.
+                        if ::core::mem::discriminant(self) != ::core::mem::discriminant(&built) {
+                            *self = built;
+                            return ::core::result::Result::Ok(());
+                        }
+                        let (_, payload) = ::euc_reflect::__derive::enum_parts(value, #type_name)?;
+                        match (self, &mut built) {
+                            #(#set_arms,)*
+                            _ => {}
+                        }
+                        ::core::result::Result::Ok(())
+                    }
+                }
+            };
             (
                 quote!(Enum),
                 quote!(&[]),
@@ -797,6 +1005,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                         ),
                     }
                 },
+                access,
             )
         }
         Data::Union(data) => {
@@ -808,7 +1017,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     };
 
     Ok(quote! {
-        impl #impl_generics ::euc_reflect::Reflect for #ident #ty_generics #where_clause {
+        impl #from_impl_generics ::euc_reflect::Reflect for #ident #ty_generics #from_where_clause {
             fn type_name(&self) -> &'static str {
                 #type_name
             }
@@ -827,6 +1036,8 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             fn to_value(&self) -> ::euc_reflect::Value {
                 #to_value
             }
+
+            #access
         }
 
         impl #from_impl_generics ::euc_reflect::FromReflect for #ident #ty_generics #from_where_clause {
