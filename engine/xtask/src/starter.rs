@@ -376,13 +376,43 @@ euc_kernel = { git = "https://example.com/engine", rev = "0123456789abcdef012345
         assert!(Args::parse(vec!["a".into(), "b".into()]).is_err());
     }
 
+    /// The `file://` URL of the absolute folder `dir`, as `template_git` takes it: forward
+    /// slashes, `file:///C:/...` on Windows, and other bytes than a URL's plain ones
+    /// percent-encoded.
+    fn file_url(dir: &Path) -> String {
+        let path = dir.to_string_lossy().replace('\\', "/");
+        let mut url = String::from("file://");
+        if !path.starts_with('/') {
+            url.push('/');
+        }
+        for b in path.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
+                url.push(char::from(b));
+            } else {
+                url.push_str(&format!("%{b:02X}"));
+            }
+        }
+        url
+    }
+
+    #[test]
+    fn a_folder_is_named_by_a_file_url() {
+        assert_eq!(file_url(Path::new("/tmp/a b")), "file:///tmp/a%20b");
+        if cfg!(windows) {
+            assert_eq!(
+                file_url(Path::new(r"C:\Users\x\starter")),
+                "file:///C:/Users/x/starter"
+            );
+        }
+    }
+
     #[test]
     fn a_starter_that_cannot_be_fetched_fails_or_is_skipped() {
         let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let missing = std::env::temp_dir().join(format!("euc_no_starter_{}", std::process::id()));
         let mut args = Args {
             template: "2d_top_down".into(),
-            template_git: Some(format!("file://{}", missing.display())),
+            template_git: Some(file_url(&missing)),
             template_rev: Some("0000000000000000000000000000000000000001".into()),
             skip_offline: false,
         };
@@ -439,7 +469,7 @@ euc_kernel = { git = "https://example.com/engine", rev = "0123456789abcdef012345
         .unwrap();
         let args = Args {
             template: "2d_top_down".into(),
-            template_git: Some(format!("file://{}", starter.display())),
+            template_git: Some(file_url(&starter)),
             template_rev: Some(rev.trim().into()),
             skip_offline: false,
         };
