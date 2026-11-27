@@ -3297,6 +3297,30 @@ Still open:
 - The `eucalyptus` MCP server does not connect in this container, so the board was not
   updated. cargo-deny and Miri are not installed here.
 
+### TERR-28 Terrain saves under a content folder stay inside it
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | TERR-20, ADB-10 | todo |
+
+**Goal.** The first production caller that saves terrain source tiles under a game's content
+folder (the studio, or an MCP tool) cannot be led out of it. Filed by the ADB-10 review of #751
+(`reviews/p4m-b11a-pr751-review.md` N3). Today `TerrainDocument::save` and `write_source_dir`
+are called only from tests, and `write_source_dir` trusts the `dir` it is given as a root: it
+checks each cell's files against `dir`, not `dir` against the content folder.
+- The save takes the content root (or is called through a function that does) and checks `dir`
+  with `euc_asset_db::content_write_target` before it writes, so a `dir` whose parent is a link
+  out of the content folder, or that leads out through `..`, is refused with nothing written.
+- This WP's acceptance goes with whichever WP first adds a production terrain save; if that WP
+  is planned first, its acceptance carries these points and this one is closed into it.
+
+**Tests.** `a_terrain_save_through_a_linked_parent_is_refused` (unix): a `dir` whose parent
+folder links out of the content root is refused and nothing appears outside;
+`a_terrain_save_through_dot_dot_is_refused` on every platform.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (source tiles on disk);
+[asset-database.md](../../modules/assets/asset-database.md) (content writes, ADB-10).
+
 ## Module rules for implementers
 
 1. Terrain sampling is deterministic on CPU and agrees across tile edges.
