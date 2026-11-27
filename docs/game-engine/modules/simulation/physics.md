@@ -147,7 +147,7 @@ Two hard requirements shape the design and distinguish it from off-the-shelf eng
 - Constraint solver: TGS (temporal Gauss-Seidel) with substeps for rigid contacts and joints; XPBD for cloth, soft bodies and rope.
 - Joints: fixed, revolute, prismatic, spherical, distance, D6 (generic 6-DOF with limits, drives, breakable thresholds).
 - Character-controller primitives: kinematic capsule sweep with step-up, slope limit, depenetration, ground probing, moving-platform velocity.
-- Scene queries: raycast, sweep, overlap, closest point; batched variants (`batch_raycast`) for hitscan, AI sensors and audio occlusion.
+- Scene queries: raycast, sweep, overlap, closest point; batched variants (`batch_raycast`, and `batch_raycast_by` with a filter per ray, BEH-23) for hitscan, AI sensors and audio occlusion.
 - Continuous collision detection (CCD) for fast projectiles, vehicles and thin geometry.
 - Physical materials (friction, restitution, surface type ID used by VFX/audio/footsteps).
 - Cloth and soft bodies via XPBD (`ClothSim`), ragdoll rigs (bodies + joints from a skeleton description).

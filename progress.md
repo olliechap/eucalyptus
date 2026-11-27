@@ -1023,6 +1023,7 @@ Roadmap: P1 — · P2 S · P3 **v1** combat bots · P4 ↑ · P5 v2 perception, 
 - The `ai_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (BEH-19, done).
 - A brain's transition log keeps its 16 latest changes (BEH-22, review).
 - A warm `perceive` allocates nothing, its memories included, and casts the tick's rays in one serial pass across observers; `bench_perceive` with the wall in physics 0.81 to 0.84 ms on a 4-vCPU host (1.01 to 1.07 before), still over the 0.5 ms limit: BEH-23 (BEH-20, review).
+- Sight rays go out on the simulation's jobs as one `batch_raycast_by` (a filter per ray) on a pool reserved for them, and the ray budget picks its candidates by an integer key; `bench_perceive` 0.54 to 0.82 ms against main's 0.96 to 1.67 ms in one interleaved run, still over the limit (BEH-23, in part).
 - The ten-minute bot soak runs in the nightly and release gate `gate.bot_soak` (BEH-21, review; gate approved by qa-lead 2026-11-24).
 
 **To do**
