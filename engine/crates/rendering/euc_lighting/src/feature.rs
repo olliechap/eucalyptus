@@ -60,8 +60,9 @@ use euc_rhi::{
 };
 
 use crate::captures::{
-    select_view_captures, CaptureEncoding, CaptureId, CaptureResidency, PlacedCapture,
-    ReflectionCapture,
+    capture_coverage, select_view_captures, CaptureDesc, CaptureEncoding, CaptureId, CaptureLight,
+    CaptureRefresh, CaptureResidency, PlacedCapture, ReflectionCapture, RuntimeCaptures,
+    ScheduledFace, CAPTURE_FACES,
 };
 use crate::cluster::{ClusterConfig, ClusterGrid};
 use crate::components::{
@@ -78,8 +79,9 @@ use crate::lightmap::{Lightmap, LightmapId, LightmapReceiver};
 use crate::lightmap_pass::{self, LightmapFrame, LightmapGpu, LightmapStore};
 use crate::lights::{GpuLight, LightKey, LightList, LIGHT_STRIDE};
 use crate::ltc::{LTC_SIZE, LTC_TABLE};
-use crate::probes::{ProbeVolume, ShL2};
+use crate::probes::{cube_face_rotation, ProbeVolume, ShL2};
 use crate::reflections::{add_ssr_pass, SsrPass};
+use crate::runtime_captures::{mip_views, CaptureUpdate, SlotTarget, RUNTIME_CAPTURE_VIEW};
 use crate::settings::{
     AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod, KEYS,
 };
@@ -328,6 +330,47 @@ struct Shared {
     next_capture_generation: u64,
     /// The captures each view's block listed in its last build, in blend order.
     view_captures: BTreeMap<ViewId, Vec<CaptureId>>,
+    /// Which run-time captures render which faces (LGT-24).
+    runtime: RuntimeCaptures,
+    /// The capture pool and what its slots hold, as of the last view built, for
+    /// [`LightingHandle::read_reflection_capture`].
+    capture_pool: Option<(CaptureArray, CaptureResidency)>,
+}
+
+impl Shared {
+    /// Places `id` with a new generation, once its face size matches the other captures'.
+    fn place_capture(
+        &mut self,
+        id: CaptureId,
+        desc: CaptureDesc,
+        baked: Option<Arc<ReflectionCapture>>,
+    ) -> Result<(), LightingError> {
+        let face = desc.face_size;
+        if let Some((other, _)) = self
+            .reflection_captures
+            .iter()
+            .find(|(k, c)| **k != id && c.desc.face_size != face)
+        {
+            return Err(LightingError::BadCapture(format!(
+                "capture {} has another face size than {face}",
+                other.0
+            )));
+        }
+        if baked.is_some() {
+            self.runtime.remove(id);
+        }
+        self.next_capture_generation += 1;
+        let generation = self.next_capture_generation;
+        self.reflection_captures.insert(
+            id,
+            PlacedCapture {
+                desc,
+                baked,
+                generation,
+            },
+        );
+        Ok(())
+    }
 }
 
 impl Default for Shared {
@@ -364,6 +407,8 @@ impl Default for Shared {
             reflection_captures: BTreeMap::new(),
             next_capture_generation: 0,
             view_captures: BTreeMap::new(),
+            runtime: RuntimeCaptures::default(),
+            capture_pool: None,
             lightmaps: LightmapStore::default(),
         }
     }
@@ -487,48 +532,105 @@ impl LightingHandle {
         let mut s = self.lock();
         let Some(capture) = capture else {
             s.reflection_captures.remove(&id);
+            s.runtime.remove(id);
             return Ok(());
         };
         capture.desc.check()?;
-        let face = capture.desc.face_size;
-        let encoding = capture.encoding();
         if capture.mips() != capture.desc.mips() {
             return Err(LightingError::BadCapture(
                 "the capture's mips do not match its face size".into(),
             ));
         }
-        if let Some((other, _)) = s
-            .reflection_captures
-            .iter()
-            .find(|(k, c)| **k != id && c.capture.desc.face_size != face)
-        {
-            return Err(LightingError::BadCapture(format!(
-                "capture {} has another face size than {face}",
-                other.0
-            )));
-        }
+        let encoding = capture.encoding();
         if let Some((other, c)) = s
             .reflection_captures
             .iter()
-            .find(|(k, c)| **k != id && c.capture.encoding() != encoding)
+            .find(|(k, c)| **k != id && c.baked.as_ref().is_some_and(|b| b.encoding() != encoding))
         {
+            let other_encoding = c.baked.as_ref().map_or("", |b| b.encoding().as_str());
             return Err(LightingError::BadCapture(format!(
-                "capture {} is {}, not {}",
+                "capture {} is {other_encoding}, not {}",
                 other.0,
-                c.capture.encoding().as_str(),
                 encoding.as_str()
             )));
         }
-        s.next_capture_generation += 1;
+        let desc = capture.desc;
+        s.place_capture(id, desc, Some(capture))
+    }
+
+    /// Places, replaces (`Some`) or removes (`None`) the run-time reflection capture `id`
+    /// (LGT-24): a capture with no baked texels, rendered from `desc`'s position as six capture
+    /// views of the scene through the renderer, a few faces a frame under
+    /// `r.gi.capture_faces_per_frame`, prefiltered on the GPU and written into a slot of the
+    /// same pool baked captures use, so every reader reads it as it reads them. It is read only
+    /// once all six faces are in its slot, and rendered again as `refresh` says
+    /// ([`CaptureRefresh`]). Its face size must be that of the other captures; while one is
+    /// placed the pool holds halves and BC6H captures are decoded at upload.
+    pub fn set_runtime_capture(
+        &self,
+        id: CaptureId,
+        capture: Option<(CaptureDesc, CaptureRefresh)>,
+    ) -> Result<(), LightingError> {
+        let mut s = self.lock();
+        let Some((desc, refresh)) = capture else {
+            s.reflection_captures.remove(&id);
+            s.runtime.remove(id);
+            return Ok(());
+        };
+        desc.check()?;
+        s.place_capture(id, desc, None)?;
         let generation = s.next_capture_generation;
-        s.reflection_captures.insert(
-            id,
-            PlacedCapture {
-                capture,
-                generation,
-            },
-        );
+        s.runtime.place(id, desc, refresh, generation);
         Ok(())
+    }
+
+    /// Renders the run-time capture `id` again (LGT-24), for a scene that changed; it keeps
+    /// being read as it is until its new faces are in. Nothing for a baked capture.
+    pub fn refresh_reflection_capture(&self, id: CaptureId) {
+        self.lock().runtime.refresh(id);
+    }
+
+    /// The capture `id` as it is read: a baked capture as placed; a run-time capture (LGT-24)
+    /// read back from its slot as a capture of halves, every mip, so a tool can save it as a
+    /// baked one. An error for a run-time capture whose faces are not all in its slot yet.
+    pub fn read_reflection_capture(
+        &self,
+        device: &Device,
+        id: CaptureId,
+    ) -> Result<ReflectionCapture, LightingError> {
+        let (placed, rendered, pool) = {
+            let s = self.lock();
+            let placed = s.reflection_captures.get(&id).cloned().ok_or_else(|| {
+                LightingError::BadCapture(format!("no capture {} is placed", id.0))
+            })?;
+            let rendered = s.runtime.rendered(id, placed.generation);
+            (placed, rendered, s.capture_pool.clone())
+        };
+        if let Some(baked) = placed.baked {
+            return Ok((*baked).clone());
+        }
+        let not_yet = || LightingError::Capture(format!("capture {} is not rendered yet", id.0));
+        let (array, residency) = pool.ok_or_else(not_yet)?;
+        let slot = rendered
+            .map(|r| r.0)
+            .filter(|slot| residency.slot_of(id, placed.generation) == Some(*slot))
+            .ok_or_else(not_yet)?;
+        if array.format != Format::Rgba16Float || array.face != placed.desc.face_size {
+            return Err(not_yet());
+        }
+        let mut levels = Vec::with_capacity(array.mips as usize);
+        for mip in 0..array.mips {
+            let mut level = Vec::new();
+            for face in 0..CAPTURE_FACES {
+                let data = device.read_texture(array.texture, mip, CAPTURE_FACES * slot + face)?;
+                let texels = data
+                    .to_f32()
+                    .ok_or_else(|| LightingError::Capture("the capture is not float".into()))?;
+                level.extend(texels.iter().map(|t| [t[0], t[1], t[2]]));
+            }
+            levels.push(level);
+        }
+        ReflectionCapture::from_levels(placed.desc, levels)
     }
 
     /// The placed reflection captures, by id.
@@ -1341,6 +1443,12 @@ pub struct LightingFeature {
     /// The reflection captures' cube array and what each slot holds (LGT-17).
     capture_array: Option<CaptureArray>,
     residency: CaptureResidency,
+    /// A storage view of each mip of the cube array while run-time captures write it (LGT-24).
+    pool_views: Vec<TextureView>,
+    /// The run-time capture faces this frame renders, by the capture view rendering each.
+    capture_faces: Vec<(ViewId, ScheduledFace)>,
+    /// Run-time captures' pipelines and staging cube, made when the first renders.
+    capture_update: Option<CaptureUpdate>,
 }
 
 /// The resident reflection captures: a cube array of `slots` cubes, `face` texels across with
@@ -1353,6 +1461,8 @@ struct CaptureArray {
     mips: u32,
     slots: u32,
     format: Format,
+    /// Run-time captures are written into it (LGT-24): `Rgba16Float` with storage use.
+    storage: bool,
 }
 
 impl Default for LightingFeature {
@@ -1409,15 +1519,92 @@ impl LightingFeature {
             models: (0, Vec::new()),
             capture_array: None,
             residency: CaptureResidency::default(),
+            pool_views: Vec::new(),
+            capture_faces: Vec::new(),
+            capture_update: None,
         }
     }
 
     /// Group 3 of the resolve for `models`, and the resolve on it: the shadow maps, the LTC
     /// table, then each model resource (CHAR-02).
+    /// The capture pool for `placed` (LGT-17): their face size and mips; `Rgba16Float` with
+    /// storage use while a run-time capture is placed and read (LGT-24), BC6H blocks where the
+    /// baked captures are BC6H and the GPU samples BC (LGT-25), else `Rgba16Float`. Made, or
+    /// made again (every slot emptied), when that changes; `None` with nothing placed.
+    fn capture_array(
+        &mut self,
+        device: &Device,
+        settings: &LightingSettings,
+        placed: &BTreeMap<CaptureId, PlacedCapture>,
+    ) -> Result<Option<CaptureArray>, RenderError> {
+        let Some(first) = placed.values().next() else {
+            return Ok(None);
+        };
+        let (face, mips) = (first.desc.face_size, first.desc.mips());
+        let storage = settings.runtime_captures && placed.values().any(|c| c.baked.is_none());
+        let baked = placed.values().find_map(|c| c.baked.as_ref());
+        // BC6H blocks go up as they are where the GPU samples BC; elsewhere, decoded (LGT-25).
+        let blocks = !storage
+            && device.caps().texture_compression_bc
+            && baked.is_some_and(|b| b.encoding() == CaptureEncoding::Bc6h);
+        let format = if blocks {
+            Format::Bc6hRgbUfloat
+        } else {
+            Format::Rgba16Float
+        };
+        let slots = settings.capture_slots.clamp(2, 256);
+        if let Some(a) = self.capture_array
+            && a.face == face
+            && a.mips == mips
+            && a.slots == slots
+            && a.format == format
+            && a.storage == storage
+        {
+            return Ok(Some(a));
+        }
+        if let Some(a) = self.capture_array.take() {
+            for v in self.pool_views.drain(..) {
+                device.destroy_texture_view(v);
+            }
+            device.destroy_texture(a.texture);
+        }
+        let mut usage = TextureUsage::SAMPLED | TextureUsage::COPY_DST;
+        if format == Format::Rgba16Float {
+            usage |= TextureUsage::COPY_SRC;
+        }
+        if storage {
+            usage |= TextureUsage::STORAGE;
+        }
+        let mut desc = TextureDesc::d2("lighting.reflection_captures", face, face, format, usage)
+            .with_mips(mips as u16);
+        desc.dimension = TextureDimension::Cube;
+        desc.array_layers = (6 * slots) as u16;
+        let array = CaptureArray {
+            texture: device.create_texture(&desc)?,
+            face,
+            mips,
+            slots,
+            format,
+            storage,
+        };
+        if storage {
+            self.pool_views = mip_views(device, array.texture, mips)?;
+        }
+        self.capture_array = Some(array);
+        self.residency = CaptureResidency::new(slots);
+        Ok(Some(array))
+    }
+
+    /// Shares the pool and its slots with the handle.
+    fn publish_pool(&self) {
+        self.shared.lock().capture_pool = self.capture_array.map(|a| (a, self.residency.clone()));
+    }
+
     /// This frame's reflection captures for `view` (LGT-17): picks those in its frustum that
-    /// cover most of it (LGT-26), makes them resident (uploading the ones that are not) and
-    /// returns the view's block and the capture array, or `None` while captures are off, being
-    /// baked over, or none is placed.
+    /// cover most of it (LGT-26), makes them resident (uploading the baked ones that are not)
+    /// and returns the view's block and the capture array, or `None` while captures are off,
+    /// being baked over, or none is placed. A run-time capture (LGT-24) is read once all six
+    /// faces are in the slot it still holds, from the frame after they first went in.
     fn view_captures(
         &mut self,
         device: &Device,
@@ -1429,80 +1616,76 @@ impl LightingFeature {
         let (view, eye) = (render_view.id, render_view.position);
         // The view's frustum, relative to its eye.
         let planes = render_view.view_proj(eye).frustum_planes();
-        let placed = {
+        let (placed, runtime) = {
             let mut s = self.shared.lock();
             if !settings.reflection_captures || s.baking || s.reflection_captures.is_empty() {
                 s.view_captures.remove(&view);
                 return Ok(None);
             }
-            s.reflection_captures.clone()
+            (s.reflection_captures.clone(), s.runtime.clone())
         };
+        let Some(array) = self.capture_array(device, settings, &placed)? else {
+            return Ok(None);
+        };
+        self.residency
+            .retain(|id, g| placed.get(&id).is_some_and(|c| c.generation == g));
+        let mut lost = Vec::new();
+        let readable: BTreeMap<CaptureId, PlacedCapture> = placed
+            .into_iter()
+            .filter(|(id, c)| {
+                if c.baked.is_some() {
+                    return true;
+                }
+                match runtime.rendered(*id, c.generation) {
+                    Some((slot, since))
+                        if self.residency.slot_of(*id, c.generation) == Some(slot) =>
+                    {
+                        settings.runtime_captures && array.storage && since < frame
+                    }
+                    Some(_) => {
+                        lost.push(*id);
+                        false
+                    }
+                    None => false,
+                }
+            })
+            .collect();
+        if !lost.is_empty() {
+            let mut s = self.shared.lock();
+            for id in lost {
+                s.runtime.forget_slot(id);
+            }
+        }
         let picked = select_view_captures(
-            &placed,
+            &readable,
             eye,
             Some(&planes),
             settings.captures_per_view as usize,
         );
-        let Some(first) = picked.first().map(|id| &placed[id].capture) else {
+        if picked.is_empty() {
+            self.shared.lock().view_captures.insert(view, Vec::new());
             return Ok(None);
-        };
-        let (face, mips, encoding) = (first.desc.face_size, first.mips(), first.encoding());
-        let slots = settings.capture_slots.clamp(2, 256);
-        // BC6H blocks go up as they are where the GPU samples BC; elsewhere, decoded (LGT-25).
-        let blocks = encoding == CaptureEncoding::Bc6h && device.caps().texture_compression_bc;
-        let format = if blocks {
-            Format::Bc6hRgbUfloat
-        } else {
-            Format::Rgba16Float
-        };
-        let array = match self.capture_array {
-            Some(a)
-                if a.face == face && a.mips == mips && a.slots == slots && a.format == format =>
-            {
-                a
-            }
-            old => {
-                if let Some(a) = old {
-                    device.destroy_texture(a.texture);
-                }
-                let mut desc = TextureDesc::d2(
-                    "lighting.reflection_captures",
-                    face,
-                    face,
-                    format,
-                    TextureUsage::SAMPLED | TextureUsage::COPY_DST,
-                )
-                .with_mips(mips as u16);
-                desc.dimension = TextureDimension::Cube;
-                desc.array_layers = (6 * slots) as u16;
-                let array = CaptureArray {
-                    texture: device.create_texture(&desc)?,
-                    face,
-                    mips,
-                    slots,
-                    format,
-                };
-                self.capture_array = Some(array);
-                self.residency = CaptureResidency::new(slots);
-                array
-            }
-        };
-        self.residency
-            .retain(|id, g| placed.get(&id).is_some_and(|c| c.generation == g));
+        }
+        let (face, mips) = (array.face, array.mips);
+        let blocks = array.format == Format::Bc6hRgbUfloat;
         let mut block = CaptureBlock {
             roughness_correction: settings.capture_roughness_correction,
             ..CaptureBlock::default()
         };
         let mut ids = Vec::with_capacity(picked.len());
         for id in picked {
-            let c = &placed[&id];
-            if c.capture.desc.face_size != face || c.capture.encoding() != encoding {
+            let c = &readable[&id];
+            if c.desc.face_size != face {
                 continue;
             }
             let Some((slot, upload)) = self.residency.request(id, c.generation, frame) else {
                 continue;
             };
             if upload {
+                // A run-time capture is only readable while it holds its slot.
+                let Some(baked) = &c.baked else {
+                    continue;
+                };
                 for mip in 0..mips {
                     let size = (face >> mip).max(1);
                     let region = TextureRegion {
@@ -1511,22 +1694,84 @@ impl LightingFeature {
                         extent: [size, size, 6],
                         ..TextureRegion::full(size, size)
                     };
-                    match c.capture.bc6h(mip).filter(|_| blocks) {
+                    match baked.bc6h(mip).filter(|_| blocks) {
                         Some(bytes) => device.write_texture(array.texture, &region, bytes, None)?,
                         None => device.write_texture(
                             array.texture,
                             &region,
-                            &c.capture.rgba16f(mip),
+                            &baked.rgba16f(mip),
                             None,
                         )?,
                     }
                 }
             }
-            block.captures.push(c.capture.desc.gpu(origin, slot));
+            block.captures.push(c.desc.gpu(origin, slot));
             ids.push(id);
         }
         self.shared.lock().view_captures.insert(view, ids);
+        self.publish_pool();
         Ok(Some((block, array.texture)))
+    }
+
+    /// The light run-time captures are rendered under: the first directional light (as of
+    /// the last prepare) and the sky.
+    fn capture_light(&self, s: &Shared) -> CaptureLight {
+        let sun = self.directional.first();
+        CaptureLight {
+            sun_direction: sun.map(|d| d.direction),
+            sun: sun.map_or([0.0; 3], |d| d.color.map(|c| c * d.intensity)),
+            sky: s.ecs_sky.or(s.sky).map_or([0.0; 3], |k| k.0),
+        }
+    }
+
+    /// Adds the pass that writes run-time capture face `f` from `view` (LGT-24), and after its
+    /// last face prefilters it into the slot it takes in the pool.
+    fn add_capture_face(
+        &mut self,
+        device: &Device,
+        shaders: &ShaderLibrary,
+        graph: &mut RenderGraph,
+        view: &View,
+        f: &ScheduledFace,
+        frame: u64,
+    ) -> Result<(), RenderError> {
+        if self.capture_update.is_none() {
+            self.capture_update = Some(CaptureUpdate::new(device, shaders)?);
+        }
+        let mut target = None;
+        if f.last {
+            let (settings, placed) = {
+                let s = self.shared.lock();
+                (s.settings, s.reflection_captures.clone())
+            };
+            if placed
+                .get(&f.id)
+                .is_some_and(|c| c.generation == f.generation)
+                && let Some(array) = self.capture_array(device, &settings, &placed)?
+                && array.storage
+                && array.face == f.desc.face_size
+            {
+                self.residency
+                    .retain(|id, g| placed.get(&id).is_some_and(|c| c.generation == g));
+                if let Some((slot, _)) = self.residency.request(f.id, f.generation, frame) {
+                    target = Some(SlotTarget {
+                        texture: array.texture,
+                        mips: self.pool_views.clone(),
+                        slot,
+                    });
+                }
+            }
+        }
+        let update = self.capture_update.as_mut().expect("made above");
+        update.add_pass(device, graph, view, f, target.clone())?;
+        if let Some(t) = target {
+            self.shared
+                .lock()
+                .runtime
+                .finished(f.id, f.generation, t.slot, frame, f.light);
+            self.publish_pool();
+        }
+        Ok(())
     }
 
     fn resolve_pipeline(
@@ -2224,6 +2469,64 @@ impl RenderFeature for LightingFeature {
         Ok(())
     }
 
+    /// The faces of run-time reflection captures this frame renders (LGT-24), as capture views
+    /// from each capture's position: the capture in flight, else the stale capture the frame's
+    /// main and editor views would read that covers most of them, at most
+    /// `r.gi.capture_faces_per_frame` faces.
+    fn extra_views(&mut self, views: &[View], _frame: u64, out: &mut Vec<View>) {
+        self.capture_faces.clear();
+        if self.gpu.is_none() {
+            return;
+        }
+        let mut s = self.shared.lock();
+        let settings = s.settings;
+        if s.baking
+            || !settings.reflection_captures
+            || !settings.runtime_captures
+            || s.runtime.is_empty()
+        {
+            return;
+        }
+        // The run-time captures the frame's cameras would read, each at its largest coverage.
+        let mut wanted: BTreeMap<CaptureId, f32> = BTreeMap::new();
+        for v in views
+            .iter()
+            .filter(|v| matches!(v.kind, ViewKind::Main | ViewKind::Editor))
+        {
+            let picked = select_view_captures(
+                &s.reflection_captures,
+                v.position,
+                None,
+                settings.captures_per_view as usize,
+            );
+            for id in picked.into_iter().filter(|id| s.runtime.contains(*id)) {
+                let coverage =
+                    capture_coverage(&s.reflection_captures[&id].desc.bounds, v.position);
+                let e = wanted.entry(id).or_insert(0.0);
+                *e = e.max(coverage);
+            }
+        }
+        let wanted: Vec<(CaptureId, f32)> = wanted.into_iter().collect();
+        let light = self.capture_light(&s);
+        let plan = s.runtime.plan(
+            &wanted,
+            light,
+            settings.capture_faces_per_frame,
+            settings.capture_relight_deg,
+        );
+        drop(s);
+        for f in plan {
+            let id = ViewId(RUNTIME_CAPTURE_VIEW.0 + f.face);
+            let size = f.desc.face_size;
+            let mut view =
+                View::perspective(id, f.desc.position, std::f32::consts::FRAC_PI_2, size, size)
+                    .with_kind(ViewKind::Capture);
+            view.rotation = cube_face_rotation(f.face as usize);
+            out.push(view);
+            self.capture_faces.push((id, f));
+        }
+    }
+
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
         if view.kind == ViewKind::Shadow || graph.texture(GBUFFER_DEPTH).is_none() {
             return;
@@ -2306,7 +2609,7 @@ impl LightingFeature {
         let model_names = self.models.1.clone();
         let origin = ctx.scene.origin();
         let (w, h) = (view.width, view.height);
-        let (settings, config, debug, sky, probes, captures, baking, probe_lights) = {
+        let (mut settings, config, debug, sky, probes, captures, baking, probe_lights) = {
             let s = self.shared.lock();
             let probes = s
                 .probes
@@ -2337,6 +2640,21 @@ impl LightingFeature {
                 probe_lights,
             )
         };
+        // A run-time capture's face renders as the bake does: GI from the probes, no AO, SSR or
+        // contact shadows (they depend on the view and break at the cube's seams), and no
+        // capture read (LGT-24).
+        let capture_face = self
+            .capture_faces
+            .iter()
+            .find(|(v, _)| *v == view.id)
+            .map(|(_, f)| *f);
+        if capture_face.is_some() {
+            settings.gi_method = GiMethod::Baked;
+            settings.ao = AoMethod::Off;
+            settings.reflections = ReflectionMethod::Probes;
+            settings.contact_shadows = false;
+            settings.reflection_captures = false;
+        }
         let sun_occlusion = self.shared.lock().sun_occlusion;
         let occlusion = sun_occlusion.map_or(gpu.occlusion_fallback, |o| o.texture);
         let (sky_sh, sky_cubemap) = {
@@ -3748,6 +4066,11 @@ impl LightingFeature {
                     })
                 },
             );
+        }
+
+        // 9b. A run-time capture's face into its staging cube, and its prefilter after the last.
+        if let Some(f) = capture_face {
+            self.add_capture_face(device, ctx.shaders, graph, view, &f, ctx.frame)?;
         }
 
         // 10. Timestamps.
