@@ -21,7 +21,7 @@
   world, register, restore; rollback on a panicking `register`), tested on a fixture crate.
 - SCRIPT-02 (done): `src/migrate.rs` migrates reflected components on a swap (renames, added
   defaults, declared removals, `script.migration_policy`) and reports lossy ones.
-- **Missing:** WASM, `#[script_api]` and bindgen, the Rust back end, the `HotReload` watcher and
+- **Missing:** WASM, WIT (SCRIPT-20), the engine's own script API (SCRIPT-21), the Rust back end, the `HotReload` watcher and
   builder, the 2 s edit-to-running target on a game. Migration across a library build of the
   fixture game crate is SCRIPT-16 (review). Settings: 13 keys, 5 live.
 - SCRIPT-03 (review): `DiagnosticSite` on every diagnostic, `script.graph.interpret_in_pie` read
@@ -31,6 +31,8 @@
   protocol through `ScriptHost::debug`. No agent tool serves it yet.
 - SCRIPT-18 (review): `src/reflected.rs`, `HostBindings::add_reflected` and `add_registry`:
   graphs call `#[script_api(call)]` functions through `FnInfo::call`, keyed by path.
+- SCRIPT-05 (review): `euc_script_bindgen` writes the schema export, a Markdown reference and
+  `host.call` node descriptors from a registry; a game's test keeps its checked-in copy fresh.
 
 ## Work packages
 
@@ -118,7 +120,7 @@ view and agents use.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REFL-07 | doing |
+| P4 | L | REFL-07 | review |
 
 **Goal.** A game, or the engine, turns everything it marked `#[script_api]` and registered in a
 `TypeRegistry` into checked-in, reviewable files with one library call: the JSON Schemas of the
@@ -175,7 +177,7 @@ impl<'r> Bindgen<'r> {
     pub fn nodes(&self) -> String;    // canonical JSON, `euc.script.node_descriptors` v1
     pub fn generate(&self) -> Generated;
 }
-pub struct Refusal { pub path: String, pub reason: String }
+pub struct Refusal { pub path: String, pub id: String, pub reason: String }
 pub struct Generated { /* files in name order */ }
 impl Generated {
     pub const SCHEMAS: &'static str = "script_api.schema.json";
@@ -248,6 +250,59 @@ Markdown cell escaping.
 for any registration order; schemas are REFL-18's bytes; no new third-party crate and no change
 to `euc_script` or a reflection crate; the goldens hold no game content; a game can run it from
 its own workspace with no engine checkout.
+
+**Built (review).** As above: `crates/gameplay/euc_script_bindgen` with `Bindgen`, `Refusal`,
+`Generated`, `Stale`, `StaleFile`, `StaleWhy` and the `BANNER`, `NODES_FORMAT` and
+`NODES_VERSION` constants; `src/nodes.rs`, `src/docs.rs`, `src/json.rs`; the twelve tests in
+`tests/bindgen.rs` named under Tests and three unit tests (canonical JSON, cell escaping, the
+differing line); goldens `tests/goldens/script_api.{md,nodes.json,schema.json}`. Rows in
+`engine/Cargo.toml` and `engine/layers.ron` (layer 4, peer edge to `euc_script`); side `tool`,
+`ships = false`. No change to `euc_script` or a reflection crate, no new third-party crate (only
+`serde_json`, already in the workspace). Provisional on: REFL-16, REFL-17, REFL-18 and SCRIPT-18
+(review); REFL-07 is `done`.
+
+Choices and why:
+- **A library a game's test calls, not an xtask command or a build script.** Registration is
+  explicit (REFL-07: no `inventory`, nothing before `main`), so the registry exists only when
+  the game's own code runs. A build script cannot run its crate's code and the engine's xtask
+  cannot link a game, but a `#[test]` in the game's workspace can, with no engine checkout.
+  `Generated::sync` is the freshness check (it fails on a stale file and names the line) and
+  `EUC_BLESS=1` rewrites, the convention the engine's other checked-in outputs use. An
+  `xtask codegen` that wraps it for the engine's own registry can come with SCRIPT-21.
+- **Schemas are REFL-18's document, byte for byte.** One writer, so the agent catalogue
+  (MCP-35) and the checked-in file cannot drift; bindgen adds no schema of its own.
+- **Node pins come from the type checker.** Each descriptor is `node_signature` over the stored
+  `host.call` node against the catalogue `ApiItem::from_reflected` builds, with
+  `add_registry`'s rule for what is in it, so the palette shows exactly what compiles; a new pin
+  type (vector pins) reaches descriptors with no change here. A test rebuilds every node from
+  its descriptor alone and compares, and another compiles a graph wired from them.
+- **Refused functions are listed, with SCRIPT-18's reason**, in the descriptors and the docs,
+  so a game sees why a function is missing from the palette instead of guessing.
+- **No host shims.** Module spec item 2 (c) is met by REFL-17's `call` thunks, generated in the
+  item's own crate by `#[script_api(call)]`.
+- **Three fixed file names** (`script_api.schema.json`, `script_api.md`,
+  `script_api.nodes.json`) in a directory the caller chooses; other files there are left alone.
+- **Layer 4 with a peer edge**, beside `euc_script` in the module that specifies it, rather
+  than layer 5; side `tool`, since only tests and tools link it.
+- **Canonical text everywhere** (REFL-18's JSON rules, LF, one trailing newline); the docs'
+  table cells escape `|` and line breaks, so a doc comment cannot break a table.
+
+Still open:
+- WIT: SCRIPT-20 (capability groups per item, and a WIT validator decision).
+- The engine's own adopters, its checked-in API and any `xtask codegen`: SCRIPT-21.
+- Script types reach the docs and schemas but not the palette: an `event` script type could
+  become an event node, and a `component` one get/set nodes, once graphs carry structs.
+- `ScriptApi::check_compat` still compares catalogue items, not `FnInfo::signature` or
+  `since`; a compat gate over the checked-in schema export would read them.
+- Reflection (found here, not changed): `#[script_api(call)]` on a `#[deprecated]` function
+  emits a call thunk that names it, which warns under `-D warnings`; the fixture allows
+  `deprecated` for it. `#[derive(Reflect)]` already allows it on its impls (REFL-16).
+- Person check: `engine/layers.ron` (protected): the new crate at layer 4 and the peer edge
+  `("euc_script_bindgen", "euc_script")`.
+- Person check: the public API of `euc_script_bindgen` and the node descriptors document at
+  `euc.script.node_descriptors` version 1 (keys, pin type names from `PinType::name`, hex ids).
+- Person check: the new goldens under `euc_script_bindgen/tests/goldens/`.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### SCRIPT-06 Rust back end for graphs
 
