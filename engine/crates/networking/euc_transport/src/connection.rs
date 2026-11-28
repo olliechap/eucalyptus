@@ -125,7 +125,7 @@ const _: () =
 /// Server: `Connected`'s round trip (TRAN-24, TRAN-31). An explicit state, so no count of
 /// sends can close it (ruling R5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConnectedRtt {
+pub(crate) enum HandshakeRtt {
     /// No `Connected` sent: a client, or a server before its first.
     Unsent,
     /// Sent, and no packet from the client has closed it: the first and last sends' times and
@@ -409,11 +409,11 @@ pub struct Connection {
     /// Server: when `Connected` was first and last sent and how many times (TRAN-24). The
     /// first packet the client authenticates after it gives the handshake's round-trip sample:
     /// exact if it went out once, bounded otherwise (J7, J9).
-    pub(crate) connected_rtt: ConnectedRtt,
+    pub(crate) handshake_rtt: HandshakeRtt,
     /// The last [`CONNECTED_SENDS`] `Connected` sends, by sequence and time, written at
     /// `cursor` (TRAN-31). Unwritten entries hold `u64::MAX`, which no sent packet has.
-    connected_ring: [(u64, NetInstant); CONNECTED_SENDS],
-    connected_cursor: usize,
+    handshake_ring: [(u64, NetInstant); CONNECTED_SENDS],
+    handshake_cursor: usize,
     /// The last loss scan was held by the handshake (TRAN-32): the next one that is not says
     /// whether the hold ended on its cap.
     handshake_holding: bool,
@@ -560,9 +560,9 @@ impl Connection {
             recv_rate: Window::new(100_000),
             loss: Window::new(250_000),
             rtt_over_since: None,
-            connected_rtt: ConnectedRtt::Unsent,
-            connected_ring: [(u64::MAX, NetInstant::ZERO); CONNECTED_SENDS],
-            connected_cursor: 0,
+            handshake_rtt: HandshakeRtt::Unsent,
+            handshake_ring: [(u64::MAX, NetInstant::ZERO); CONNECTED_SENDS],
+            handshake_cursor: 0,
             handshake_holding: false,
             peer_ack_delay: MaxWindow::default(),
             stats,
@@ -658,9 +658,9 @@ impl Connection {
         self.rtt = RttEstimator::default();
         self.seed_lower_us = None;
         self.data_sampled = false;
-        self.connected_rtt = ConnectedRtt::Unsent;
-        self.connected_ring = [(u64::MAX, NetInstant::ZERO); CONNECTED_SENDS];
-        self.connected_cursor = 0;
+        self.handshake_rtt = HandshakeRtt::Unsent;
+        self.handshake_ring = [(u64::MAX, NetInstant::ZERO); CONNECTED_SENDS];
+        self.handshake_cursor = 0;
         self.peer_ack_delay = MaxWindow::default();
         self.stats.handshake_seed_exact = false;
     }
@@ -669,7 +669,7 @@ impl Connection {
     #[cfg(test)]
     pub(crate) fn test_connected_copy(&mut self, now: NetInstant) -> u64 {
         let seq = self.next_seq;
-        self.note_connected_sent(seq, now);
+        self.note_handshake_sent(seq, now);
         self.next_seq += 1;
         seq
     }
@@ -698,8 +698,8 @@ impl Connection {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_connected_rtt(&self) -> ConnectedRtt {
-        self.connected_rtt
+    pub(crate) fn test_handshake_rtt(&self) -> HandshakeRtt {
+        self.handshake_rtt
     }
 
     /// Whether the handshake's loss hold is on at `now` (TRAN-24's `handshake_open`).
@@ -843,13 +843,13 @@ impl Connection {
     fn handshake_unclosed(&self) -> bool {
         !handshake_seed_off()
             && !self.rtt.has_sample()
-            && matches!(self.connected_rtt, ConnectedRtt::Open { .. })
+            && matches!(self.handshake_rtt, HandshakeRtt::Open { .. })
     }
 
     /// Microseconds since `Connected` first went out (0 before it does).
     fn connected_since(&self, now: NetInstant) -> u64 {
-        match self.connected_rtt {
-            ConnectedRtt::Open { first, .. } => now.since(first),
+        match self.handshake_rtt {
+            HandshakeRtt::Open { first, .. } => now.since(first),
             _ => 0,
         }
     }
@@ -857,31 +857,31 @@ impl Connection {
     /// Server: notes a `Connected` sealed as `seq` at `now` (TRAN-24's times and count, and
     /// TRAN-31's ring). Called only after `seal` succeeded. A copy after the round trip closed
     /// changes nothing.
-    pub(crate) fn note_connected_sent(&mut self, seq: u64, now: NetInstant) {
-        self.connected_rtt = match self.connected_rtt {
-            ConnectedRtt::Unsent => ConnectedRtt::Open {
+    pub(crate) fn note_handshake_sent(&mut self, seq: u64, now: NetInstant) {
+        self.handshake_rtt = match self.handshake_rtt {
+            HandshakeRtt::Unsent => HandshakeRtt::Open {
                 first: now,
                 last: now,
                 sends: 1,
             },
-            ConnectedRtt::Open { first, sends, .. } => ConnectedRtt::Open {
+            HandshakeRtt::Open { first, sends, .. } => HandshakeRtt::Open {
                 first,
                 last: now,
                 sends: sends.saturating_add(1),
             },
-            ConnectedRtt::Closed => return,
+            HandshakeRtt::Closed => return,
         };
         if !connected_ack_off() {
-            self.connected_ring[self.connected_cursor] = (seq, now);
-            self.connected_cursor = (self.connected_cursor + 1) % CONNECTED_SENDS;
+            self.handshake_ring[self.handshake_cursor] = (seq, now);
+            self.handshake_cursor = (self.handshake_cursor + 1) % CONNECTED_SENDS;
         }
     }
 
     /// Server: while `Connected`'s round trip is open, the send time of the `Connected` copy a
     /// packet's newest ack names, if the ring holds it (TRAN-31, R4): only the newest ack, with
     /// the ack flag set, rebuilt as `on_payload` rebuilds it. `ack_bits` never name one.
-    fn named_connected(&self, flags: u8, ack16: u16) -> Option<NetInstant> {
-        if !matches!(self.connected_rtt, ConnectedRtt::Open { .. })
+    fn named_handshake(&self, flags: u8, ack16: u16) -> Option<NetInstant> {
+        if !matches!(self.handshake_rtt, HandshakeRtt::Open { .. })
             || connected_ack_off()
             || flags & FLAG_ACK_VALID == 0
             || self.next_seq == 0
@@ -889,7 +889,7 @@ impl Connection {
             return None;
         }
         let acked = wire::reconstruct_ack(ack16, self.next_seq - 1)?;
-        self.connected_ring
+        self.handshake_ring
             .iter()
             .find(|(seq, _)| *seq == acked)
             .map(|(_, at)| *at)
@@ -907,10 +907,10 @@ impl Connection {
         at: NetInstant,
         exact: Option<(NetInstant, u64)>,
     ) {
-        let ConnectedRtt::Open { first, last, sends } = self.connected_rtt else {
+        let HandshakeRtt::Open { first, last, sends } = self.handshake_rtt else {
             return;
         };
-        self.connected_rtt = ConnectedRtt::Closed;
+        self.handshake_rtt = HandshakeRtt::Closed;
         match exact {
             Some((sent, ack_delay_us)) => {
                 if handshake_seed_off() || self.rtt.has_sample() {
@@ -1564,7 +1564,7 @@ impl Connection {
         // TRAN-24, TRAN-31: the client's first well-formed packet closes `Connected`'s round
         // trip, exactly when its newest ack names a `Connected` copy, before its acks are
         // taken, so a data sample in the same packet follows J13.
-        let named = self.named_connected(flags, ack16);
+        let named = self.named_handshake(flags, ack16);
         self.close_handshake(
             now,
             arrived,

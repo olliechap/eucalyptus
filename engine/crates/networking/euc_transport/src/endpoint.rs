@@ -1162,7 +1162,7 @@ impl Endpoint {
             // TRAN-24: the first and last sends' times, and the count, for the handshake's
             // sample (J9); TRAN-31: this copy's sequence and time, so the client's first packet
             // can name it. Copies are paced by the client's repeated responses.
-            conn.note_connected_sent(seq, now);
+            conn.note_handshake_sent(seq, now);
             self.send_raw(now, remote, &out);
         }
         self.out_buf = out;
@@ -1839,7 +1839,7 @@ mod tests {
         );
     }
     use crate::channel::{Channel, ChannelId};
-    use crate::connection::{ConnectedRtt, CONNECTED_SENDS};
+    use crate::connection::{HandshakeRtt, CONNECTED_SENDS};
     use crate::token::{TokenMinter, TokenParams};
     use crate::wire::{ACK_HEADER_BYTES, FLAG_ACK_VALID};
     use crate::{BitWriter, SendError};
@@ -3450,7 +3450,7 @@ mod tests {
         let conn = server.connection_mut(sid).unwrap();
         conn.test_keepalive(at, at, 50, FLAG_ACK_VALID, seq, 30_000)
             .unwrap();
-        assert_eq!(conn.test_connected_rtt(), ConnectedRtt::Closed);
+        assert_eq!(conn.test_handshake_rtt(), HandshakeRtt::Closed);
         assert_eq!(conn.test_srtt_us(), 170_000.0);
         assert!(conn.stats().handshake_seed_exact);
         // T1: named just after it went out, with 16 s claimed: the claim is clamped to the
@@ -3483,7 +3483,7 @@ mod tests {
         let at = t0.add_millis(300);
         conn.test_keepalive(at, at, 60, FLAG_ACK_VALID, first + 2, 0)
             .unwrap();
-        assert_eq!(conn.test_connected_rtt(), ConnectedRtt::Closed);
+        assert_eq!(conn.test_handshake_rtt(), HandshakeRtt::Closed);
         assert!(!conn.stats().handshake_seed_exact, "a bound: two sends");
         // T4: 17 copies, the first named: evicted, so the bound.
         let first = reopened(&mut server, sid, t0);
@@ -3510,7 +3510,7 @@ mod tests {
         let conn = server.connection_mut(sid).unwrap();
         let at = t0.add_millis(90);
         conn.test_keepalive(at, at, 63, 0, seq, 0).unwrap();
-        assert_eq!(conn.test_connected_rtt(), ConnectedRtt::Closed);
+        assert_eq!(conn.test_handshake_rtt(), HandshakeRtt::Closed);
         assert_eq!(conn.test_srtt_us(), 90_000.0);
     }
 
@@ -3525,8 +3525,8 @@ mod tests {
             conn.test_connected_copy(t0.add_millis(10 * k));
         }
         assert!(matches!(
-            conn.test_connected_rtt(),
-            ConnectedRtt::Open { sends: 300, .. }
+            conn.test_handshake_rtt(),
+            HandshakeRtt::Open { sends: 300, .. }
         ));
         assert_eq!(conn.test_srtt_us(), 0.0);
         assert_eq!(
@@ -3565,11 +3565,11 @@ mod tests {
             )
             .is_err());
         assert!(matches!(
-            conn.test_connected_rtt(),
-            ConnectedRtt::Open { .. }
+            conn.test_handshake_rtt(),
+            HandshakeRtt::Open { .. }
         ));
         conn.close_handshake(at, at, None);
-        assert_eq!(conn.test_connected_rtt(), ConnectedRtt::Closed);
+        assert_eq!(conn.test_handshake_rtt(), HandshakeRtt::Closed);
         assert!(!conn.stats().handshake_seed_exact, "a bound: two sends");
     }
 
@@ -3905,9 +3905,9 @@ mod tests {
     /// The handshake's round trip on `conn` is still open with no sample.
     fn still_open(conn: &Connection, what: &str) {
         assert!(
-            matches!(conn.test_connected_rtt(), ConnectedRtt::Open { .. }),
+            matches!(conn.test_handshake_rtt(), HandshakeRtt::Open { .. }),
             "{what}: {:?}",
-            conn.test_connected_rtt()
+            conn.test_handshake_rtt()
         );
         assert_eq!(conn.test_rtt_samples(), 0, "{what}: a sample");
         assert!(!conn.stats().handshake_seed_exact, "{what}");
@@ -3964,7 +3964,7 @@ mod tests {
                 c.test_srtt_us(),
                 c.test_unit_rto_us(at),
                 c.test_peer_ack_delay(at),
-                c.test_connected_rtt(),
+                c.test_handshake_rtt(),
                 c.stats().clone(),
             )
         };
@@ -4057,8 +4057,8 @@ mod tests {
         let mut kept = good;
         server.handle(later, later, from, &mut kept, &mut ev);
         assert_eq!(
-            server.connection_mut(sid).unwrap().test_connected_rtt(),
-            ConnectedRtt::Closed
+            server.connection_mut(sid).unwrap().test_handshake_rtt(),
+            HandshakeRtt::Closed
         );
     }
 
