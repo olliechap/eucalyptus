@@ -250,6 +250,20 @@
             spec: "Text",
         ),
         (
+            // UI-18. Not a player choice: a game with many fonts, or no large Latin text, turns
+            // it off.
+            key: "ui.msdf.prewarm",
+            name: "Prewarm sharp text",
+            help: "Make each font's distance-field glyphs for printable ASCII in the background as it loads, so large Latin text never waits for them.",
+            section: "Text",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            phase: 2,
+            live: true,
+            spec: "Text",
+        ),
+        (
             key: "ui.debug.layout",
             name: "Layout debug view",
             help: "Draws widget layout boxes over the interface.",

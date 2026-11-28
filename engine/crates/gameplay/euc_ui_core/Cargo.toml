@@ -12,12 +12,18 @@ ships = true
 
 [dependencies]
 euc_input = { workspace = true }
+# Distance fields are made on the kernel's job pool (UI-18).
+euc_kernel = { workspace = true }
+euc_memory = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 serde = { workspace = true }
 swash = { workspace = true }
 taffy = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

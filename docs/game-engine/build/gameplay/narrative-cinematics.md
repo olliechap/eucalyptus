@@ -5,7 +5,7 @@
 | Module spec | [gameplay/narrative-cinematics.md](../../modules/gameplay/narrative-cinematics.md) |
 | Crates | `euc_narrative` (L4) |
 | Level now | S: camera sequences and text-box dialogue |
-| Next level | dialogue choices (M1), missions, journal and the sequencer for the 3D slice (P3a), replication hints (P3b), races (P4: NARR-08 done, NARR-16 at review), v2 (P5), v3 (P7) |
+| Next level | dialogue choices (M1), missions, journal and the sequencer for the 3D slice (P3a), replication hints (P3b), races (P4: NARR-08 done, NARR-16 and NARR-19 at review), v2 (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -36,6 +36,8 @@
 - `challenge` routes, points, pickups and score challenges, ghosts recorded beside a result and
   raced as a slot, ghosts kept with the best result, the scripted racer, and the challenge
   tools behind `NarrativeSurface::with_challenge_tools` (NARR-16, review).
+- `challenge` cylinder gates taken by a racer passing right through in one tick, and points
+  standings that rank finishers not yet placed by score, then time (NARR-19, review).
 - **Missing:** game-defined tracks. Settings: 11 keys, 4 live.
 
 ## Work packages
@@ -834,7 +836,7 @@ bytes a tick (108 KB a minute at 60 Hz).
   spec's Agent surface table) is NARR-18.
 - Still open: a cylinder gate (NARR-08) counts only a segment that ends inside it, so a racer
   passing right through one in a tick misses it; pickups do not have this. Changing gates
-  changes NARR-08's results, so it is noted here, not changed.
+  changes NARR-08's results, so it is noted here, not changed. Filed and built as NARR-19.
 - Still open: ghost orientation (a game can face a ghost along its motion), replicated ghosts
   and online leaderboards (P4m follow-ups, not filed here).
 - Person check: the result golden `tests/golden/time_trial.mchr` written again at
@@ -873,6 +875,118 @@ Agent surface table so the DocFreshness gap does not grow. Whether the opt-in st
 project without races might not want the tools listed) or the default flips is that WP's call.
 
 **Spec.** Agent surface; NARR-16's Built paragraph.
+
+### NARR-19 Cylinder gates catch a pass within one tick, and points standings rank pending finishers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NARR-08, NARR-16 | review |
+
+**Goal.** Two fixes NARR-16 noted outside its scope. A cylinder gate is taken by a racer whose
+tick passes right through it: the segment starts and ends outside but crosses the cylinder, as
+a fast racer's often does. It is taken at the segment's entry point, at the same sub-tick
+precision as plane gates and pickups. And in a points challenge, `ChallengeRun::standings` ranks
+finishers not yet placed by score (higher first), then time, then slot, which is how they will
+be placed when the run ends, instead of by slot.
+
+**Read first.** Module spec: Implementation status (NARR-08, NARR-16), invariants (determinism).
+NARR-08's step 2 (gates) and NARR-16's step 2 (points) and Built paragraphs above. The code:
+`Gate::crossing` and `Pickup::crossing` in `src/challenge.rs`; `ChallengeRun::step_racer`,
+`place_by_score` and `standings` in `src/challenge/run.rs`; ghost snapping in `prepare_inputs`.
+
+**Change.** `euc_narrative` only:
+- `src/challenge.rs`: the segment-against-cylinder test that `Pickup::crossing` held moves into a
+  private `cylinder_entry`, unchanged; `Pickup::crossing` calls it. `Gate::crossing` for a
+  cylinder: a segment starting inside is still not a crossing; one ending inside keeps NARR-08's
+  arithmetic exactly; one ending outside is taken at `cylinder_entry`'s fraction, if any.
+- `src/challenge/run.rs`: `standings` keys a points challenge's finishers by score, then time.
+- New `tests/challenge_gates.rs`.
+- No format, version, hash or setting change: the course, result and ghost bytes are as before.
+
+**API.** No new public API. Behaviour:
+
+```rust
+impl Gate {
+    /// A cylinder: a segment that starts outside and enters it, ending inside or passing
+    /// through; the fraction of its first point inside.
+    pub fn crossing(&self, a: [f64; 3], b: [f64; 3]) -> Option<f64>;
+}
+impl ChallengeRun {
+    /// Finishers (in a points challenge by score, then time; otherwise by place), then racers
+    /// going, then those out; ties by slot.
+    pub fn standings(&self, out: &mut Vec<Standing>);
+}
+```
+
+**Steps.**
+1. Crossing. For a segment `a` to `b` that starts outside the cylinder (radius `r`, half height
+   `h`, both closed) and ends outside it, clip the segment's fraction `[0, 1]` to the circle in
+   the ground plane (the quadratic's roots; no crossing if the discriminant is negative, or if
+   the segment is vertical and outside the circle) and to the slab `|y| <= h` (no crossing if the
+   segment is level and outside it). If what is left is not empty, its start is the entry
+   fraction; the time is the tick's start plus that fraction of a tick in `RaceTime` units, as
+   for every gate. A segment touching only the rim touches it, as the closed inside test says.
+   Only `+ - * /` and `sqrt`.
+2. Existing results. A segment ending inside is judged by NARR-08's code, unchanged, so every
+   crossing NARR-08 found keeps its fraction to the bit; the fix adds crossings only where none
+   was found. A course a racer crosses as before gives the same events and bytes, and no golden
+   changes. A ghost's racer is judged on its snapped positions on both the recording and the
+   replay, so replays still reproduce their splits.
+3. Standings. In a points challenge a finisher's key is (score, higher first; time; slot), the
+   same order `place_by_score` gives, so the standings neither change at the run's end nor
+   between a finisher's tick and the end. A time challenge's finishers stay by place. Racers
+   still going and racers out keep NARR-08's order.
+
+**Tests.** `tests/challenge_gates.rs`: `a_fast_pass_through_a_cylinder_is_taken_from_any_angle`
+(24 headings, five offsets from the axis, the time against the analytic entry
+`(20 - sqrt(r² - o²)) / 40` within one unit), `a_cylinder_off_the_origin_is_entered_at_the_analytic_point`,
+`grazing_the_rim_takes_it_only_from_inside` (1 µm either side of the rim),
+`passing_over_or_under_is_not_a_crossing` (level above and below, and climbing over the top),
+`the_top_and_the_side_give_the_later_entry` (down through the top, climbing in through the
+side, diving in through the top), `leaving_or_staying_inside_is_not_a_crossing`,
+`a_segment_ending_inside_is_judged_as_before`, `several_cylinders_in_one_tick_are_taken_in_order`
+(sequential and any order), `points_standings_rank_pending_finishers_by_score_then_time` (finished
+and pending, racing and out; the places at the end agree), `time_standings_still_go_by_place`,
+`fast_racers_finish_cylinder_courses_the_same_way_twice` (300 seeded cylinder courses, three
+scripted racers at up to 60 m a tick, run twice: the same events, result and ghost bytes; every
+racer finishes; over a thousand gates taken on a tick that ended outside them),
+`a_ghost_through_cylinders_replays_its_splits` (40 seeded courses). NARR-08's and NARR-16's
+tests and goldens pass unchanged.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_narrative --all-features`; `cargo run -p xtask --
+check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** The crossing uses only `+ - * /` and `sqrt` and reads no clock, RNG or hash map. A
+segment ending inside a cylinder gives the same bits as before. No byte format, version, course
+hash or golden changes. Standings in a time challenge are unchanged.
+
+**Built (review).** As above, in `euc_narrative` (`src/challenge.rs`, `src/challenge/run.rs`),
+with the 12 tests in the new `tests/challenge_gates.rs`; run against the code before the fix,
+9 of them fail. Every existing narrative test passes unchanged, the goldens
+(`time_trial.mchr`, `time_trial_v1.mchr`, `slalom.mcgh`) included.
+- Provisional on: NARR-16 (`review`). NARR-08 is `done`.
+- Choices. The pass-through test is the one pickups already used (moved into a shared private
+  function, not rewritten), so gates and pickups agree on what touching a cylinder is. A
+  segment ending inside keeps NARR-08's own arithmetic rather than going through the shared
+  function: the two agree analytically, but not necessarily to the last bit, and keeping it
+  means no crossing NARR-08 found moves by even one `RaceTime` unit, so no existing result,
+  record or golden changes. The fix only adds crossings that were missed; a run whose racers
+  never passed through a cylinder in one tick gives the same bytes as before. No version or
+  hash moves, because the course format is unchanged; results recorded before the fix on a
+  course where a racer missed a cylinder stay as they were (the racer did not finish then).
+  A segment that only touches the rim counts, as the closed inside test and pickups say. In
+  the standings, a points challenge's finishers are ranked by the key `place_by_score` uses,
+  so the order never jumps when places are given at the end; racers still going stay after
+  every finisher, as NARR-08's standings say, even when their score is higher.
+- Still open: a points challenge's racers still going are ranked by gates taken and distance,
+  not score, and after every finisher; a live points leaderboard may want them mixed by score.
+  That is a design call for whoever builds one, so it is noted, not changed.
+- Person check (carried from NARR-16, which is at `review`): the result golden
+  `tests/golden/time_trial.mchr` at `CHALLENGE_RESULT_VERSION` 2 and the ghost golden
+  `tests/golden/slalom.mcgh`; this WP changes neither, nor any other golden.
+- The board was not updated: the `eucalyptus` MCP server does not connect in this container.
 
 ## Module rules for implementers
 
