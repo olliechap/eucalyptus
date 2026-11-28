@@ -314,3 +314,38 @@ fn type_info_and_access_taken_from_a_library_plugins_world_outlive_the_library()
     assert_eq!(lines[8], format!("unloaded again {access}"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn each_reload_leaks_only_the_copies_of_one_load() {
+    // SCRIPT-17 (review S1): the copies' dedup sets are the library's own statics, so every
+    // load makes, and leaks, one more copy of what the plugin registers. Measured here and
+    // recorded in the scripting spec; a host-side interner (SCRIPT-23) bounds it across loads.
+    let _turn = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("euc_plugin_leak_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = dir.join(format!("fixture_1{}", std::env::consts::DLL_SUFFIX));
+    build("1", &lib);
+    let output = Command::new(host_exe())
+        .args(["--leak", "200"])
+        .arg(&lib)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{:?}\n{text}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    println!("{text}");
+    let line = text.lines().next().unwrap();
+    let copies: usize = line
+        .strip_prefix("copies ")
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{line}"));
+    // The fixture registers one reflected struct with two fields, three components and one
+    // system: a few hundred bytes, the same every load.
+    assert!((100..4_096).contains(&copies), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

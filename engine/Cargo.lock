@@ -1159,6 +1159,7 @@ dependencies = [
 name = "euc_build"
 version = "0.1.0"
 dependencies = [
+ "euc_package",
  "euc_reflect",
  "ron",
  "serde",
@@ -1841,7 +1842,6 @@ dependencies = [
  "euc_anticheat_integrity",
  "euc_anticheat_server",
  "euc_asset_db",
- "euc_build",
  "euc_compress",
  "euc_diagnostics",
  "euc_io",

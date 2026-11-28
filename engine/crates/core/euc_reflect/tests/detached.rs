@@ -145,5 +145,6 @@ fn a_type_that_holds_itself_is_copied_once() {
     // The same description again gives the same copy, so registering a type in many worlds
     // keeps one copy.
     assert!(std::ptr::eq(detached(info), copy));
-    assert!(std::ptr::eq(detached(copy), copy) || detached(copy) == copy);
+    // And a copy's own description is the original's, so copying a copy gives that copy.
+    assert!(std::ptr::eq(detached(copy), copy));
 }

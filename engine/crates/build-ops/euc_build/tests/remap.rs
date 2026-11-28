@@ -98,7 +98,7 @@ fn a_c_fixture_built_with_the_prefix_map_names_no_folder() {
 /// folder in `__FILE__` or in its CodeView debug info; without them it does. It cross-compiles
 /// a COFF object for `x86_64-pc-windows-msvc`, which needs no Windows headers or linker, so it
 /// runs wherever `clang-cl` is installed. Linking a whole Windows shipping client is a Windows
-/// runner's (VER-20).
+/// runner's (VER-23).
 #[test]
 fn an_msvc_c_fixture_built_by_clang_cl_with_the_prefix_map_names_no_folder() {
     // `clang-cl`, or Clang's own driver in its MSVC mode, which is the same compiler.

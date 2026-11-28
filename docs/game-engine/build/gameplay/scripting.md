@@ -509,6 +509,8 @@ gains a reflected component whose field is renamed, added and removed between bu
 
 **Built (review).** Copied at registration, as SCRIPT-15 did for names.
 - **Type info.** `euc_reflect::detached(info)` copies a description and every type it reaches through fields, variant fields and its element, with each name, attribute, hint and doc on the heap. A type that holds itself through a container names its own copy. A field's type and a container's element were `fn() -> &'static TypeInfo`, which can only name code; they are now `euc_reflect::TypeRef` (a function, as the derive and `with_type_info`/`with_element` record it, or a copy). `field_type` and `element_type` read them as before; replication's two direct reads now call `field_type`. The world's `register_reflect` and `register_reflect_resource` store the copy, so `reflected_info` and `reflected_resource_info` never call into a library. Copies are kept until the process exits, one per distinct description (keyed by every type's `Debug` and how they nest). A library carries its own copy of that set, so each library load adds one more.
+- **What a reload leaks** (review S1; `plugin_host --leak N`, `each_reload_leaks_only_the_copies_of_one_load`). The fixture's copies (one struct of two fields, three component names, one system's access) are 774 bytes per load, the same every load. The process's resident memory grows 17.9 KB per reload over 2,000 reloads; on main before SCRIPT-17 the same load, run and unload cycle grows it 15.1 KB, so SCRIPT-17 adds about 2.7 KB per reload, the copies with the allocator's overhead for their many small blocks. Hot reload is a development path, so the cost is filed, not fixed: SCRIPT-23 makes the sets the host's and looks into the 15.1 KB that was there before.
+- **Layout and allocator.** The library's compiled `euc_reflect` builds the copies and the host's reads them, which relies on the same compiler and identical layouts, the assumption SCRIPT-14 already makes for `World`. The copies come from the library's global allocator, the system allocator, and survive its unload; a plugin library must not install its own `#[global_allocator]`, which could release them with it (SCRIPT-14's rule, `tests/plugin_allocator.rs`).
 - **System access.** `SystemDesc::reads` and `writes` are interned on registration (one copy per distinct list), and so are a system's `before`/`after` anchors and its query access's type names. `World::system_desc(name)` returns a system's description, those copies, for tools.
 - **Not changed:** `ReflectReg`'s `get`, `set` and `stamp` and a system's body are still the library's code; the host replaces the world before it unloads a library (SCRIPT-14), so nothing calls them after.
 - **Tests.**
@@ -865,6 +867,24 @@ gameplay types"). Each adopting crate's owner reviews what it marks `Stable`.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Definition of done" (P2), "Golden"
 row of "Testing and acceptance criteria".
+
+### SCRIPT-23 Plugin copies deduplicated across library loads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | SCRIPT-17 | todo |
+
+**Scope.** Filed by the review of PR #804 (`reviews/p4m-b13a-pr804-review.md` S1). SCRIPT-15's
+names and SCRIPT-17's type info copies and access lists are deduplicated by sets that are statics
+of the library's own `euc_reflect` and `euc_ecs`, so every hot reload leaks one more copy of
+everything the plugin registers (774 bytes for the fixture, about 2.7 KB of resident memory a
+reload). The host's `World::new` stores function pointers to its own interner and `detached` in
+the world, and registration from a library calls through them, so copies are shared across
+loads and bounded by the distinct descriptions. Also find where the 15.1 KB a reload that main
+already grew by goes (the loader, thread-locals or the host's own per-load state), and fix or
+record it. Test: `plugin_host --leak` reports no growth of the copies after the first load.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
 
 ## Module rules for implementers
 

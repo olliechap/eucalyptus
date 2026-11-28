@@ -112,8 +112,6 @@ euc_telemetry = { workspace = true }
 # The PSO warm-up tests run the materials cook's payload through `PsoWarmup` on a real device.
 euc_materials = { workspace = true }
 euc_rhi = { workspace = true }
-# PKG-23: tests/c_build_script.rs builds a C fixture with a shipping plan's environment.
-euc_build = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -1,6 +1,7 @@
 //! PKG-23 (S5 of the #706 review): C code a build script compiles with `cc`, as ring and zstd's
-//! is (and libopus and SDL3's through the `cmake` crate, which takes its compiler and flags from
-//! `cc`), built with a shipping plan's environment, names no build folder, so the pack check
+//! is (and libopus and SDL3's through the `cmake` crate, which takes its flags from `cc`, and its
+//! compiler too on a Windows host under the plan's Ninja generator), built with a shipping plan's
+//! environment, names no build folder, so the pack check
 //! passes; without the plan's C flags it names one, and the pack check refuses it. The fixture
 //! crate is `tests/fixtures/c_build_script`, built offline against the engine lock's `cc`.
 

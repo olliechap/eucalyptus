@@ -23,6 +23,10 @@
 //! nested type of one of its fields and the access names of V1's system from the world,
 //! unloads V1, prints them, loads V1 again, unloads it again and prints them once more: they
 //! are the world's own copies, so they must still be readable each time.
+//!
+//! With `--leak N V1` (SCRIPT-17, review S1) the host loads and unloads V1 N times and prints
+//! what each reload leaks: the bytes of the world's copies of V1's reflected types, names and
+//! access lists, and the process's resident growth per reload (Linux), after a warm-up.
 
 use std::path::{Path, PathBuf};
 
@@ -229,6 +233,110 @@ fn type_info(v1: &Path) {
     print("unloaded again");
 }
 
+/// The bytes a detached copy of `info` holds, and every type it reaches once each (`seen`):
+/// the descriptions themselves, their slices, their text and one cell per nested type.
+fn copy_bytes(info: &'static euc_reflect::TypeInfo, seen: &mut Vec<usize>) -> usize {
+    use std::mem::size_of;
+    let at = std::ptr::from_ref(info) as usize;
+    if seen.contains(&at) {
+        return 0;
+    }
+    seen.push(at);
+    let attrs = |attrs: &[euc_reflect::Attr]| -> usize {
+        attrs
+            .iter()
+            .map(|a| size_of::<euc_reflect::Attr>() + a.key.len() + a.value.map_or(0, str::len))
+            .sum()
+    };
+    let cell = size_of::<std::sync::OnceLock<&'static euc_reflect::TypeInfo>>();
+    let fields = |fields: &'static [euc_reflect::FieldInfo], seen: &mut Vec<usize>| -> usize {
+        fields
+            .iter()
+            .map(|f| {
+                size_of::<euc_reflect::FieldInfo>()
+                    + f.name.len()
+                    + f.type_name.len()
+                    + f.doc.len()
+                    + attrs(f.attrs)
+                    + std::mem::size_of_val(f.editor_hints)
+                    + f.field_type().map_or(0, |t| cell + copy_bytes(t, seen))
+            })
+            .sum()
+    };
+    let mut bytes = size_of::<euc_reflect::TypeInfo>()
+        + info.name.len()
+        + info.path.len()
+        + attrs(info.attrs)
+        + fields(info.fields, seen);
+    for v in info.variants {
+        bytes += size_of::<euc_reflect::VariantInfo>() + v.name.len() + fields(v.fields, seen);
+    }
+    if let Some(element) = info.element_type() {
+        bytes += cell + copy_bytes(element, seen);
+    }
+    bytes
+}
+
+/// This process's resident bytes, where the platform says (Linux).
+fn resident() -> Option<u64> {
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+    Some(pages * 4096)
+}
+
+/// What one reload of `v1` leaks (SCRIPT-17, review S1): the copies' bytes, counted from the
+/// world's descriptions, and the resident growth per reload over `n` reloads after a warm-up.
+fn leak(n: usize, v1: &Path) {
+    let mut host = ScriptHost::new();
+    host.set_world_setup(|| World::new(WorldDesc::default()));
+    let mut cycle = || -> usize {
+        let mut world = World::new(WorldDesc::default());
+        host.load_plugin(v1, &mut world).expect("load v1");
+        world.run_schedule();
+        let mut seen = Vec::new();
+        let mut bytes = 0;
+        let reflected: Vec<&'static str> = world.reflected_names().collect();
+        for name in &reflected {
+            bytes += name.len();
+            if let Ok(info) = world.reflected_info(name) {
+                bytes += copy_bytes(info, &mut seen);
+            }
+        }
+        let systems: Vec<&'static str> = world.system_names().collect();
+        for system in systems {
+            bytes += system.len();
+            if let Some(desc) = world.system_desc(system) {
+                let list = |names: &[&str]| -> usize {
+                    std::mem::size_of_val(names) + names.iter().map(|n| n.len()).sum::<usize>()
+                };
+                bytes += list(desc.reads) + list(desc.writes);
+            }
+        }
+        bytes += (0..u16::MAX)
+            .map_while(|id| world.component_name(ComponentId(id)))
+            .map(str::len)
+            .sum::<usize>();
+        host.unload_plugin(&mut world).expect("unload");
+        drop(world);
+        bytes
+    };
+    let copies = cycle();
+    for _ in 0..10 {
+        assert_eq!(cycle(), copies, "every load makes the same copies");
+    }
+    let before = resident();
+    for _ in 0..n {
+        cycle();
+    }
+    match (before, resident()) {
+        (Some(before), Some(after)) => println!(
+            "copies {copies} bytes per reload; resident {} bytes per reload over {n}",
+            after.saturating_sub(before) / n as u64
+        ),
+        _ => println!("copies {copies} bytes per reload; resident unknown"),
+    }
+}
+
 fn main() {
     let paths: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     if let [flag, late, v1] = paths.as_slice()
@@ -251,11 +359,20 @@ fn main() {
     {
         return type_info(v1);
     }
+    if let [flag, n, v1] = paths.as_slice()
+        && flag.as_os_str() == "--leak"
+    {
+        let n = n
+            .to_str()
+            .and_then(|n| n.parse().ok())
+            .expect("--leak N V1");
+        return leak(n, v1);
+    }
     let [v1, v2, bad] = paths.as_slice() else {
         eprintln!(
             "usage: plugin_host V1 V2 BAD | plugin_host --first-load LATE V1 \
              | plugin_host --setup-panics LATE V1 | plugin_host --names V1 \
-             | plugin_host --type-info V1"
+             | plugin_host --type-info V1 | plugin_host --leak N V1"
         );
         std::process::exit(2);
     };

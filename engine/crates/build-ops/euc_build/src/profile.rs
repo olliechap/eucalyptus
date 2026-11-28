@@ -151,6 +151,12 @@ pub struct BuildHost {
 /// LLVM's Windows installer puts on `PATH`. It must be on `PATH` for such a build.
 pub const MSVC_C_COMPILER: &str = "clang-cl";
 
+/// The CMake generator a shipping build of an MSVC target uses (PKG-23): the `cmake` crate
+/// hands CMake the `clang-cl` of `CC` on a Windows host only under Ninja, so libopus and SDL3
+/// build with it. Ninja must be on `PATH` for such a build; Visual Studio's CMake component
+/// installs it.
+pub const MSVC_CMAKE_GENERATOR: &str = "Ninja";
+
 /// The build machine's folders that would otherwise end up in a binary's panic and
 /// `#[track_caller]` locations, and in the `__FILE__` of C code built by build scripts
 /// (libopus, SDL3, zstd, ring): `strip` removes neither, and on a person's machine the home
@@ -469,10 +475,14 @@ impl BuildProfile {
                 None => cfg!(target_env = "msvc"),
             };
             let c_flags = if msvc {
-                // `cc` reads `CC` and `CXX`, and the `cmake` crate takes its compiler from
-                // `cc`, so ring, zstd, libopus and SDL3 all build with it.
+                // `cc` reads `CC` and `CXX` (ring, zstd). The `cmake` crate passes `cc`'s
+                // compiler to CMake on a Windows host only under Ninja: its default there is the
+                // Visual Studio generator, which builds with the toolset's `cl.exe` whatever
+                // `CC` says, so libopus and SDL3 would keep their folders. Ninja must be on
+                // `PATH` (Visual Studio's CMake component ships it).
                 env.push(("CC".into(), MSVC_C_COMPILER.into()));
                 env.push(("CXX".into(), MSVC_C_COMPILER.into()));
+                env.push(("CMAKE_GENERATOR".into(), MSVC_CMAKE_GENERATOR.into()));
                 host.paths.msvc_c_flags()
             } else {
                 host.paths.c_flags()
@@ -733,6 +743,11 @@ mod tests {
         // takes the prefix map.
         assert!(plan.env.contains(&("CC".into(), "clang-cl".into())));
         assert!(plan.env.contains(&("CXX".into(), "clang-cl".into())));
+        // And CMake builds (libopus, SDL3) get it too: under the Visual Studio generator the
+        // `cmake` crate would leave CMake on `cl.exe` (review B1).
+        assert!(plan
+            .env
+            .contains(&("CMAKE_GENERATOR".into(), "Ninja".into())));
         let cflags = plan.env.iter().find(|(key, _)| key == "CFLAGS").unwrap();
         assert!(cflags
             .1
@@ -745,7 +760,10 @@ mod tests {
             .contains(&("CC_SHELL_ESCAPED_FLAGS".into(), "1".into())));
         let linux = profile("client-ship").plan(&[], &BuildSettings::default(), &host);
         assert!(
-            !linux.env.iter().any(|(key, _)| key == "CC" || key == "CXX"),
+            !linux
+                .env
+                .iter()
+                .any(|(key, _)| key == "CC" || key == "CXX" || key == "CMAKE_GENERATOR"),
             "GCC and Clang keep the machine's compiler"
         );
         assert!(!plan.env.iter().any(|(key, _)| key == "RUSTFLAGS"));

@@ -1511,7 +1511,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 - `xtask ci` tests the debug-sensitive crates with the profiles' own debug info in a target directory it deletes afterwards, and its report names the main run's debug setting (BUILD-20, review).
 - one test-only feature rule (`euc_build::is_test_only_feature`) for `check-test-hooks` and the shipping checks; `xtask check-ship-features` refuses a test-only or dev-only feature in a game's shipped build from the game's own workspace, naming the crate or feature that turned it on, and `xtask package` runs it first (BUILD-24, review).
 - Shipping profiles remap the build machine's home, rustup, Cargo, workspace and target folders for rustc (`--remap-path-prefix`) and C build scripts (`-ffile-prefix-map`) (PKG-15, done).
-- An MSVC target's shipping C and C++ code builds with `clang-cl`, which takes Clang's `-ffile-prefix-map` through its `/clang:` pass-through and leaves the command line out of CodeView (PKG-23, review; the Windows run is VER-20's).
+- An MSVC target's shipping C and C++ code builds with `clang-cl`, which takes Clang's `-ffile-prefix-map` through its `/clang:` pass-through and leaves the command line out of CodeView ; CMake builds use Ninja so libopus and SDL3 get it too (PKG-23, review; the Windows run is VER-23's).
 
 **To do**
 - **P1 debt:** the layer map checked against `cargo metadata`; the editor, console and cook-worker profiles; the build-time baseline; the schema, cvar and bindgen tools the codegen driver runs; advisories and `cargo-vet`; forge hook; agent surface.
