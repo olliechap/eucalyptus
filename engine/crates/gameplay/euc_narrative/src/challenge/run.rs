@@ -920,20 +920,26 @@ impl ChallengeRun {
     }
 
     /// The standings: finishers by place, then racers still going by gates taken and distance
-    /// to their next gate, then those out, each tie by slot.
+    /// to their next gate, then those out, each tie by slot. In a points challenge finishers are
+    /// ranked as their places will be (score, higher first, then time), so a finisher not yet
+    /// placed already stands where it will be placed (NARR-19).
     pub fn standings(&self, out: &mut Vec<Standing>) {
         out.clear();
-        let mut keyed: Vec<(u8, u64, u32, f64, u16)> = self
+        let points = self.challenge.scoring() == Scoring::Points;
+        let mut keyed: Vec<(u8, u64, u64, f64, u16)> = self
             .racers
             .iter()
             .enumerate()
             .map(|(i, r)| {
                 let slot = i as u16;
                 match r.status {
+                    RacerStatus::Finished { time, .. } if points => {
+                        (0, u64::from(u32::MAX - r.score), time.0, 0.0, slot)
+                    }
                     RacerStatus::Finished { place, .. } => (0, u64::from(place), 0, 0.0, slot),
                     RacerStatus::Racing => {
                         let d = self.target(r).map_or(0.0, |t| t.1);
-                        (1, 0, u32::MAX - r.gates_done, d, slot)
+                        (1, 0, u64::from(u32::MAX - r.gates_done), d, slot)
                     }
                     RacerStatus::Out { .. } => (2, 0, 0, 0.0, slot),
                 }
