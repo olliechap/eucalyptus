@@ -808,7 +808,7 @@ impl Field {
             (v * 255.0 + 0.5) as u8
         };
         let mut out = vec![0u8; self.texels.len() * 4];
-        for (o, t) in out.chunks_exact_mut(4).zip(&self.texels) {
+        for (o, t) in out.as_chunks_mut::<4>().0.iter_mut().zip(&self.texels) {
             o[0] = byte(t[0]);
             o[1] = byte(t[1]);
             o[2] = byte(t[2]);
