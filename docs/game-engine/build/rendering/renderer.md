@@ -1989,7 +1989,7 @@ removed the normal stream draws, which the old code dropped. The RHI test device
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-17 | review |
+| P4 | S | REND-17 | done |
 
 **Goal.** When a tracked entity snaps (`PreviousTransform::snap`, or a `shift` with `teleport`:
 a teleport, a respawn, a correction past netcode's snap distance), the instance that draws it
@@ -2102,6 +2102,8 @@ Still open:
   `drawn_snaps` itself; there is no generic ECS mesh-instance feature yet.
 - `hand_over` copies the count with the pose, so the entity taking another's place teleports
   when the two counts differ, and not when they happen to match.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-REND-28.md`), and the scene filter in `ci-logs/done-sweep/extra-b28.log` (23 passed); record `reviews/done-sweep/REND-28.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### REND-29 Tick interpolation for 2D entities
 

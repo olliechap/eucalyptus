@@ -1101,6 +1101,19 @@ Still open:
 - Person check: MAT-16: run `cargo test -p euc_materials --test volume` on real GPU hardware.
 - Person check: MAT-22/MAT-23: run `cargo test -p euc_materials --test visbuffer` on at least one hardware adapter per vendor.
 - Person check: PHYS-36: `bench_projectile_sweeps` on the reference runner, against the 0.5 ms target.
+- Person check: ENV-17: the fog budget (0.6 ms, hard 0.9 ms) on the reference GPU with the history's read and write
+- Person check: VFX-26: `euc_vfx` `tests/translucent.rs` and the `euc_vfx` suite on real GPU hardware
+- Person check: ENV-19: the fog sample's cost per translucent and particle fragment on the reference GPU, and the env and VFX translucent tests on real hardware
+- Person check: ENV-26: `a_cloud_shadow_dims_translucent_surfaces_as_it_dims_opaque_ones` on real GPU hardware
+- Person check: ENV-14: the sky cube pass's cost a face, and `tests/atmosphere.rs`, on real GPU hardware
+- Person check: LGT-17: `euc_lighting` `tests/captures.rs` on real GPU hardware against the golden bound 0.093
+- Person check: LGT-25: the BC6H twin bound 0.09 on real GPU hardware
+- Person check: LGT-28: `rough_floor_reads_the_capture_corrected` on real GPU hardware against 0.145 full and 0.110 over the reflection
+- Person check: LGT-26: the cluster pass with up to 64 capture boxes a froxel, and the masked walk, timed on the reference GPU in a many-rooms scene
+- Person check: LGT-24: `tests/runtime_captures.rs` goldens on real GPU hardware
+- Person check: LGT-32: `bc6h_slot_is_the_cpu_encoding_of_the_halves` on real GPU hardware (at least 90% of blocks bit for bit, error within 1.05× + 48)
+- Person check: LGT-33: `bc6h_every_mode_matches_the_gpu` (`euc_renderer` tests/texture.rs) on real GPU hardware
+- Person check: APIPE-14/APIPE-39: `bench_bc7_4k` on a 16-core reference machine against the 4K cook row (1.5 s target, 4 s hard limit); 4.14 s median on 4 cores here (`ci-logs/done-sweep/extra-b27-benches.log`:34)
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -1228,6 +1241,9 @@ Still open:
 - Person check: PLAT-24: open a game's web build in Chrome, Firefox and Safari; it draws, takes the keyboard and mouse, plays sound after the first click, and a save survives a reload.
 - Person check: POST-06: run FSR on a real GPU at 1080p to 4K and compare it with TAAU at 67% and 50%; approve or restate the CPU-reference bound (1% plus a half-float step; the sharpened case used 87% of it on lavapipe) and the FLIP comparison.
 - Person check: PROC-09: after PROC-12's preview exists, look at highways on a reference terrain in it and tune `grade_weight`, `step_m` and `min_radius_m`.
+- Person check: ENV-17: the spec's Temporal row on real hardware (no visible ghost trails under a 300 km/h camera, at most 2% of pixels flagged), and a bright sun shaft in a dark room: is its edge visibly coarser than ENV-05's?
+- Person check: LGT-20/LGT-23: run `the_lightmap_bytes_are_pinned` and `the_bake_bytes_are_pinned` (`euc_lighting_bake`) on an ARM machine and on Windows; the pinned bytes must hold there
+- Person check: ANIM-16: in a windowed client at 120 Hz or more on a 60 Hz tick, watch a walking character and a respawn; limbs move every frame and a respawn does not smear
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
