@@ -14,6 +14,7 @@ mod call;
 mod field;
 mod function;
 mod loc;
+mod math;
 mod migrate;
 pub mod patch;
 mod registry;
@@ -570,8 +571,8 @@ pub use euc_reflect_macros::fn_info;
 #[doc(hidden)]
 pub mod __call {
     pub use crate::call::{
-        __arg, __ret, __ret_result, __ret_result_unit, __write_back, CallParts, ContextPart,
-        ReceiverPart,
+        __arg, __ret, __ret_result, __ret_result_unit, __ret_unit, __write_back, CallParts,
+        ContextPart, ReceiverPart, ResultPart,
     };
 }
 pub use field::{value_encodes, FieldError};
@@ -841,6 +842,15 @@ pub trait Reflect: ReflectAny + Send + Sync {
     /// The value as a [`Value`]: the hook each type implements. Callers outside a `Reflect`
     /// impl use [`Reflect::as_value`], which is counted.
     fn to_value(&self) -> Value;
+
+    /// Writes the value into `out`, reusing `out`'s storage where its shape already matches: the
+    /// hook behind a call's reused argument and result values (REFL-19). The default is
+    /// `*out = self.to_value()`; the math types override it, so writing one over a value of the
+    /// same type changes only its numbers and allocates nothing. Callers outside a `Reflect`
+    /// impl count it as they would [`Reflect::as_value`].
+    fn to_value_in(&self, out: &mut Value) {
+        *out = self.to_value();
+    }
 
     /// What the type is made of. A hand-written impl that does not override it is
     /// [`TypeKind::Opaque`]. Behind a `&dyn Reflect`, [`ReflectAny::reflect_type`] returns it.

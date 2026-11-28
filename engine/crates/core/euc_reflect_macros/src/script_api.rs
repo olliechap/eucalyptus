@@ -820,20 +820,21 @@ fn thunk_tokens(
     let finish = match ret {
         Ret::Unit => quote!({
             let () = __euc_out;
-            ::core::result::Result::Ok(::euc_reflect::Value::Unit)
+            ::euc_reflect::__call::__ret_unit(__euc_result)
         }),
-        Ret::Value => quote!(::euc_reflect::__call::__ret(__euc_out)),
+        Ret::Value => quote!(::euc_reflect::__call::__ret(__euc_result, __euc_out)),
         Ret::Result { ok: None, err } => {
             let span = err.span();
             let err = concrete(err.to_token_stream());
             quote_spanned!(span=>
-                ::euc_reflect::__call::__ret_result_unit::<#err>(__euc_info, __euc_out))
+                ::euc_reflect::__call::__ret_result_unit::<#err>(__euc_info, __euc_result, __euc_out))
         }
         Ret::Result { ok: Some(ok), err } => {
             let span = err.span();
             let err = concrete(err.to_token_stream());
             quote_spanned!(span=>
-                ::euc_reflect::__call::__ret_result::<#ok, #err>(__euc_info, __euc_out))
+                ::euc_reflect::__call::__ret_result::<#ok, #err>(
+                    __euc_info, __euc_result, __euc_out))
         }
     };
     quote!({
@@ -845,6 +846,7 @@ fn thunk_tokens(
             let ::euc_reflect::__call::CallParts {
                 receiver: __euc_receiver,
                 args: __euc_args,
+                result: __euc_result,
                 context: [#(#context_names),*],
             } = __euc_frame.__parts::<#context_count>(__euc_info)?;
             #(#prepare)*
@@ -1574,7 +1576,10 @@ mod tests {
         .to_string();
         // In the nested thunk `Self` is the block's type.
         assert!(block.contains("as_ref :: < S >"), "{block}");
-        assert!(block.contains("__ret (__euc_out)"), "{block}");
+        assert!(
+            block.contains("__ret (__euc_result , __euc_out)"),
+            "{block}"
+        );
     }
 
     #[test]
