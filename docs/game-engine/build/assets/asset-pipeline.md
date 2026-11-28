@@ -597,7 +597,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | APIPE-06, LGT-33 | review |
+| P4 | L | APIPE-06, LGT-33 | done |
 
 **Scope (as outlined).** In-house encoders for BC6H's two-region (partitioned) modes and BC7's
 other modes, and a decoder for all 14 BC6H modes so imported KTX2 BC6H levels decode on the CPU.
@@ -607,7 +607,7 @@ Mode 11 alone roughly matches `intel_tex_2`'s very fast profile (APIPE-06 review
 modes and the two-region encoder for captures and lightmaps, and its target here: on the
 crossed-channel image in `bc6h_round_trip_error_bound` a mean of 0.0278 stops against the
 target's 0.029. Its worst texel (0.217 stops) is above the target's 0.18; LGT-33 records that as
-its own still-open item, and this WP does not reopen it. What remains here is multi-mode BC7.
+an open item, now APIPE-40, and this WP does not reopen it. What remains here is multi-mode BC7.
 
 **Goal.** BC7 textures cook with every mode that pays for colour, colour with alpha, and packed
 linear data, chosen per block by error, in an in-house encoder that gives the same bytes on every
@@ -798,7 +798,6 @@ is at review and nothing here depends on it).
   outputs and keys are unchanged.
 
 Still open:
-- Held (Decision Maker, 2026-11-28, reviews/done-sweep/batch27-ruling-A.md): until LGT-33, which built the BC6H half, is marked done. When marked, carry `bench_bc7_4k` to VER-20.
 - Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-A.md P7 (ship it in a release note for projects with large cooked caches). Every BC7 texture re-cooks with `TEXTURE_PROCESSOR_VERSION` 5, and its bytes
   and artifact hash change; every cache entry from version 4 misses once.
 - Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch27-ruling-A.md P8. The re-pinned goldens: `a_png_key_is_pinned_and_sheets_key_on_their_own_input`
@@ -818,9 +817,11 @@ Still open:
 - The lightmap bake (`euc_lighting_bake`) and the impostor step still call mode 6
   (`bc7_encode_block`); moving them to `bc7_encode_block_with` changes their bytes and is their
   owners' change, with their step versions.
-- BC6H: LGT-33's worst texel on the crossed channels (0.217 stops against 0.18) stays its own
-  open item.
+- Carried to APIPE-40 (delegated review, Decision Maker, 2026-11-28, reviews/done-sweep/batch28-ruling.md row 16): BC6H's worst texel on the crossed
+  channels (0.217 stops against 0.18).
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md` and `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-APIPE-14.md`); held until LGT-33 was marked, which this change does; P7 and P9 met, P8 approved; carries: `bench_bc7_4k` to VER-20, the BC6H worst case to APIPE-40; record `reviews/done-sweep/APIPE-14.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`) and at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`), both "ci ok". Every dependency is `done`.
 
 ### APIPE-15 Cook colliders
 
@@ -2274,6 +2275,27 @@ Still open:
   content; making it cheaper needs a non-exhaustive index search, which would move `fast`'s
   bytes and with them the lightmap bake's and the impostor step's, so it is left.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+### APIPE-40 BC6H two-region encoder meets the 0.18-stop worst case on crossed channels
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | LGT-33, APIPE-14 | todo |
+
+**Goal.** Filed by the LGT-33 done ruling (`reviews/done-sweep/batch28-ruling.md` row 16; `reviews/done-sweep/retro-LGT-33.md` S1
+and N1). On the crossed-channel image in `bc6h_round_trip_error_bound` the two-region encoder's
+mean meets APIPE-14's target (0.0278 stops against 0.029), but its worst texel is 0.217 stops
+against 0.18. LGT-33 and APIPE-14 each left it to the other; this WP owns it. Try a wider search
+(both ends' insets, more modes nudged) or modes 12 to 14. In the same change, write the cook
+encoder's `.powi(2)` in its error sums (`euc_asset_pipeline` `texture.rs`) as `x * x`, so the
+determinism claim holds by construction rather than by codegen.
+
+**Tests.** `bc6h_round_trip_error_bound` holds the worst texel on the crossed channels within
+0.18 stops; `bc6h_encode_is_deterministic` still passes. Any key or golden that moves is re-pinned
+and listed as a person check.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (texture compression),
+APIPE-14, LGT-33.
 
 ## Module rules for implementers
 

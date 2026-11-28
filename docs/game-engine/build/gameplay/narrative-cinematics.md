@@ -5,7 +5,7 @@
 | Module spec | [gameplay/narrative-cinematics.md](../../modules/gameplay/narrative-cinematics.md) |
 | Crates | `euc_narrative` (L4) |
 | Level now | S: camera sequences and text-box dialogue |
-| Next level | dialogue choices (M1), missions, journal and the sequencer for the 3D slice (P3a), replication hints (P3b), races (P4, NARR-08 at review), v2 (P5), v3 (P7) |
+| Next level | dialogue choices (M1), missions, journal and the sequencer for the 3D slice (P3a), replication hints (P3b), races (P4: NARR-08 done, NARR-16 at review), v2 (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -32,7 +32,10 @@
 - `challenge`: races and challenges as data (`.mchal`: gates in order or any order, laps, a
   grid, a countdown, a time limit gates extend, a leash, win conditions, tiers and reward hooks),
   `ChallengeRun` on the fixed tick, `ChallengeResult` bytes and `ChallengeRecords` in saves, and
-  the `narrative.challenge` system; `stream`: sequences as streaming sources (NARR-08, review).
+  the `narrative.challenge` system; `stream`: sequences as streaming sources (NARR-08, done).
+- `challenge` routes, points, pickups and score challenges, ghosts recorded beside a result and
+  raced as a slot, ghosts kept with the best result, the scripted racer, and the challenge
+  tools behind `NarrativeSurface::with_challenge_tools` (NARR-16, review).
 - **Missing:** game-defined tracks. Settings: 11 keys, 4 live.
 
 ## Work packages
@@ -591,18 +594,285 @@ Filed by the NARR-01 done ruling (`reviews/done-sweep/batch2-ruling-a.md` A9).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NARR-08 | todo |
+| P4 | M | NARR-08 | review |
 
-**Scope.** What NARR-08 left out of the race and challenge assets:
-- The `narrative_*` tools for challenges: validate every `.mchal` under `content/`, and run one
-  headless with scripted racers and read its result.
-- Ghosts: record a racer's positions on the tick beside a `ChallengeResult` and play them back
-  as a slot of a later run.
-- Branching routes (a gate with more than one next gate) and score or collectible challenges
-  (points per gate or pickup rather than a time).
-- Saving a run part way, for long open-world events.
+**Goal.** What NARR-08 left out of races and challenges, except saving a run part way (split
+into NARR-17): branching routes, score and collectible challenges, ghosts recorded beside a
+`ChallengeResult` and raced as a slot of a later run, and two `narrative_*` tools that check
+every `.mchal` under `content/` and run one headless with scripted racers. Everything stays on
+the fixed tick and deterministic: the same positions give the same events, result bytes and
+ghost bytes on every machine.
 
-**Spec.** Evolution path S (P4); NARR-08's Built paragraph.
+**Read first.** Module spec: Evolution path S (P4), invariants, Agent surface. NARR-08 above (its
+API, steps and Built paragraph) and its code: `src/challenge.rs`, `src/challenge/run.rs`,
+`result.rs`, `system.rs`; `tests/challenge.rs`, `tests/challenge_result.rs`. The narrative agent
+surface `src/agent_surface.rs` (NARR-06) and how `euc_engine_mcp` registers it
+(`NarrativeSurface`); `euc_engine_mcp_client`'s `catalogue.json` and its `REFRESH` command;
+`euc_verify`'s DocFreshness gate (`src/freshness.rs`, `verify/doc_freshness.ron`).
+
+**Change.** `euc_narrative` only:
+- `src/challenge.rs`: `CHALLENGE_VERSION` 2; `GateSource::next` and `points`; `PickupSource` and
+  `ChallengeSource::pickups`; `Scoring` and `ChallengeSource::scoring`; `WinCondition::Score`;
+  `Tier::points`; the cook's checks; the course hash grows only for what a version 1 course
+  cannot have, so a version 1 course hashes as before.
+- `src/challenge/run.rs`: candidate next gates, pickups and points, places for a points
+  challenge, ghost recording and playback, `ChallengeEvent::Score`.
+- `src/challenge/result.rs`: `CHALLENGE_RESULT_VERSION` 2 (the scoring, each racer's score and
+  the gate of every split); version 1 bytes still load. `ChallengeRecords` keeps a ghost beside
+  each best result; the records blob is version 2 and version 1 blobs still load.
+- New `src/challenge/ghost.rs`: `Ghost`, its bytes.
+- `src/challenge/system.rs`: the system offers the subject's ghost with its result.
+- `src/agent_surface.rs`: `narrative_validate_challenges` and `narrative_run_challenge`, offered
+  by a surface built `NarrativeSurface::with_challenge_tools`, and the scripted racer they use
+  (new `src/challenge/bot.rs`, public, so games and tests share it).
+- Tests: new `tests/challenge_routes.rs`, `tests/challenge_ghost.rs`,
+  `tests/challenge_tools.rs`; the existing tests take the new fields; the result golden is
+  written again as version 2 and the version 1 bytes are kept as `tests/golden/time_trial_v1.mchr`.
+- No MCP crate changes. `euc_engine_mcp` registers the whole narrative surface, but its own
+  test pins the surface's tool count, so serving the two tools is an MCP crate edit: NARR-18.
+  Until then the catalogue, the module spec's Agent surface table and the DocFreshness
+  baseline do not change.
+
+**API.**
+
+```rust
+pub const CHALLENGE_VERSION: u16 = 2;     // 1 still loads; branches, points, pickups need 2
+pub const MAX_BRANCHES: usize = 8;        // next gates one gate may name
+pub const MAX_PICKUPS: usize = 4096;
+
+pub struct GateSource {
+    pub position: [f64; 3], pub shape: GateShape, pub bonus_s: f64,
+    /// The gates that may come next (later gates only); empty is the gate after it. The last
+    /// gate closes a lap and names none.
+    #[serde(default)] pub next: Vec<u32>,
+    #[serde(default)] pub points: u32,
+}
+/// A collectible: an upright cylinder each racer takes once, at any time, in any order.
+pub struct PickupSource { pub position: [f64; 3], pub radius_m: f64, pub half_height_m: f64,
+    #[serde(default)] pub points: u32, #[serde(default)] pub bonus_s: f64 }
+#[derive(Default)] pub enum Scoring { #[default] Time, Points }
+pub enum WinCondition { Finish, Place { at_most: u32 }, Time { under_s: f64 },
+    Score { at_least: u32 } }
+pub struct Tier { pub name: QuestKey, #[serde(default)] pub time_s: f64,
+    #[serde(default)] pub points: u32 }        // time_s for Time, points for Points
+pub struct ChallengeSource { /* NARR-08's fields */
+    #[serde(default)] pub scoring: Scoring, #[serde(default)] pub pickups: Vec<PickupSource> }
+impl Challenge {
+    pub fn next_gates(&self, gate: u32) -> &[u32];   // empty after the last gate
+    pub fn pickups(&self) -> &[Pickup];
+    pub fn branches(&self) -> bool;
+    pub fn scoring(&self) -> Scoring;
+}
+
+pub enum ChallengeEvent { /* NARR-08's */ ,
+    /// `slot` scored `points` (a gate's or a pickup's), `total` so far.
+    Score { slot: u16, points: u32, total: u32, pickup: Option<u32> } }
+impl ChallengeRun {
+    pub fn next_gates(&self, slot: u16, out: &mut Vec<u32>);   // the candidates, authored order
+    pub fn score(&self, slot: u16) -> Option<u32>;
+    pub fn frame(&self) -> u64;                       // ticks since the run began, countdown in
+    pub fn record_ghost(&mut self, slot: u16) -> Result<(), NarrativeError>;  // before tick 1
+    pub fn ghost(&self, slot: u16) -> Option<Ghost>;
+    pub fn race_ghost(&mut self, slot: u16, ghost: Arc<Ghost>) -> Result<(), NarrativeError>;
+}
+
+pub const CHALLENGE_RESULT_VERSION: u16 = 2;
+pub struct RacerResult { pub slot: u16, pub status: ResultStatus, pub laps: Vec<RaceTime>,
+    pub splits: Vec<RaceTime>,
+    /// The gate taken at each split (the route); empty in a version 1 result.
+    pub gates: Vec<u32>, pub score: u32 }
+pub struct ChallengeResult { /* NARR-08's */ , pub scoring: Scoring }
+impl ChallengeRecords {
+    pub fn offer_with_ghost(&mut self, result: ChallengeResult, ghost: Option<Ghost>) -> bool;
+    pub fn ghost(&self, id: ChallengeId) -> Option<&Ghost>;
+}
+
+pub const GHOST_VERSION: u16 = 1;
+pub const GHOST_STEPS_PER_M: i64 = 1024;              // positions on a 1/1024 m grid
+pub const MAX_GHOST_FRAMES: usize = 1 << 22;          // over 19 hours at 60 Hz
+pub struct Ghost { /* challenge, course hash, tick rate, slot, frames */ }
+impl Ghost {
+    pub fn challenge(&self) -> ChallengeId; pub fn course_hash(&self) -> [u8; 32];
+    pub fn tick_hz(&self) -> u32; pub fn frames(&self) -> usize;
+    pub fn position(&self, frame: u64) -> Option<WorldPos>;   // the last frame after the end
+    pub fn to_bytes(&self) -> Vec<u8>;
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, NarrativeError>;   // never panics
+}
+
+pub struct ScriptedRacer { pub speed_mps: f64, pub branch: u32 }   // bot.rs
+pub fn scripted_positions(run: &ChallengeRun, racers: &[ScriptedRacer],
+    positions: &mut Vec<WorldPos>);
+pub fn scripted_start(challenge: &Challenge, slot: u16) -> WorldPos;
+```
+
+**Steps.**
+1. Routes. A gate's `next` names later gates, 1 to `MAX_BRANCHES`, no repeats; empty is the gate
+   after it, and the last gate closes a lap. The cook refuses a `next` on the last gate, a name
+   at or before its own gate or past the end, and a gate no route from gate 0 reaches. Names
+   only point forward, so every route ends at the last gate and a lap always terminates. On
+   the tick a racer heading for several candidates takes the one its segment crosses first;
+   a tie goes to the earlier in `next`. The leash and `next_gate` use the nearest candidate.
+   Branches need `order: Sequential`.
+2. Points. `scoring: Points` adds each gate's and pickup's points to the racer's score (a
+   `Score` event each). Pickups are taken once per racer, on the segment as gates are, any
+   time while racing, and carry a time bonus like gates. In a points challenge the time limit
+   running out finishes a racer rather than failing it; places wait for the run's end and go
+   by score (higher first), then time, then slot, and `Finished` events come at the end in
+   place order. `Score { at_least }` wins on reaching the score; tiers are reached by points
+   (best first, `points` strictly falling). In a time challenge points are kept but do not
+   rank, and pickups still give their bonus. `RewardOn::Tier` and the reward machinery are
+   unchanged.
+3. The course hash. `CHALLENGE_VERSION` 2 is what the source carries; the hash keeps its own
+   layout tag (1) and adds a section only when the course has branches, points, pickups or
+   points scoring, so every version 1 course keeps its hash and its records. A version 1 source
+   that uses any of them is refused (it would load silently on an older build otherwise).
+4. Results. Version 2 bytes add the scoring after the tier, and per racer its score and the gate
+   of every split (`u16`, as many as the splits). Version 1 bytes load with time scoring, score
+   0 and no gates. `beats` in a points challenge goes win, finish, higher score, faster time.
+5. Ghosts. `record_ghost(slot)` before the first tick keeps that slot's position on every tick
+   from the countdown on, snapped to the 1/1024 m grid, and the run judges that slot on the
+   snapped position, so a replay reproduces its splits and times exactly. Recording stops on
+   the tick the racer stops racing. The bytes are magic `MCGH`, the version, the challenge id,
+   course hash, tick rate, slot and frame count, then per frame and axis the residual against
+   a linear prediction from the last two frames (the first frame absolute, the second against
+   the first) as zigzag LEB128, then the blake3 of the body; `from_bytes` refuses damage, a
+   newer version, a hash mismatch, a frame count over the bound or not matching the data, and
+   trailing bytes, and never panics. `race_ghost(slot, ghost)` before the first tick, for a
+   ghost of the same challenge, course hash and tick rate, puts the ghost's frame in place of
+   that slot's position each tick (the last frame after its end), so it races as a slot.
+6. Records and the system. `ChallengeRecords::offer_with_ghost` keeps the ghost with the
+   result it came with and drops a kept ghost when a result without one replaces it. The
+   records blob version 2 writes each ghost's bytes after its result (length 0 for none);
+   version 1 blobs load with no ghosts. The `narrative.challenge` system offers
+   `run.ghost(subject)` with the result when the subject's slot was recorded.
+7. The scripted racer. Each tick it steers straight at its next gate's centre (the candidate
+   at index `branch`, clamped, at a branch) at `speed_mps`, and carries on through the centre
+   in the same direction with the step left over. `scripted_start` is the grid slot, or with no
+   grid a spot 5 m behind gate 0 (behind its plane, or outside its cylinder on +X).
+8. Tools. `narrative_validate_challenges` (asset read) cooks every `.mchal` under `content/`
+   and returns `{checked, ok, findings: [{path, message}]}`. `narrative_run_challenge`
+   (session manage) takes `challenge_asset` or `challenge` (RON text), `racers` (each
+   `{speed_mps, branch}`, default one at 20 m/s), `subject`, `tick_hz` (default 60) and
+   `max_ticks` (default 36,000; the run is ended there), records the subject's ghost, and
+   returns the outcome, every racer's status, place, time in seconds, laps, splits, route and
+   score, the ticks run, the result bytes' length and blake3, and the ghost's size. It keeps
+   nothing between calls. Both live in the narrative surface, which `euc_engine_mcp`
+   already registers whole.
+
+**Tests.** `tests/challenge_routes.rs`: `a_branch_takes_whichever_gate_is_crossed_first`,
+`a_tie_between_branches_goes_to_the_first_named`, `routes_rejoin_and_the_last_gate_closes_the_lap`
+(two laps, a different branch each lap, the result's gates), `the_leash_follows_the_nearest_branch`,
+`the_cook_refuses_bad_routes` (backwards, past the end, repeated, too many, unreachable, on the
+last gate, with `AnyOrder`, in a version 1 source), `routes_and_points_change_the_course_hash`,
+`points_from_gates_and_pickups`, `a_points_challenge_places_by_score_when_it_ends`,
+`the_time_limit_finishes_a_points_racer`, `score_wins_and_point_tiers_give_rewards`,
+`pickups_extend_the_time_limit`, `same_positions_give_the_same_bytes_on_branching_courses`
+(300 seeded random branching, scored courses and paths, run twice).
+`tests/challenge_ghost.rs`: `a_ghost_round_trips`, `a_ghost_replays_its_recorded_times_exactly`
+(record a run, race the ghost alone and against a live racer, the ghost's splits match),
+`the_ghost_golden` (`tests/golden/slalom.mcgh`), `damaged_ghosts_never_panic` (every
+truncation and 10,000 seeded damages), `a_ghost_of_another_course_is_refused`,
+`a_minute_at_speed_fits_the_size_bound` (60 Hz, 30 m/s through turns: under 16 KiB a minute),
+`records_keep_the_ghost_beside_the_best_result` (and through gameplay's saves),
+`the_system_offers_the_subjects_ghost`. `tests/challenge_result.rs`: the golden written again as
+version 2; `a_version_1_result_still_loads` (`tests/golden/time_trial_v1.mchr`);
+`version_1_records_still_load`. `version_1_courses_keep_their_hash` (the hash in the version 1 golden).
+`tests/challenge_tools.rs` (feature `tools`, which the crate's dev-dependency on itself turns
+on): `validate_challenges_finds_broken_ones`, `run_challenge_reports_the_result_and_route`,
+`run_challenge_is_the_same_twice`, `run_challenge_refuses_bad_input`,
+`the_challenge_tools_are_offered_only_when_asked_for` (and their examples keep their schemas).
+
+**Settings.** None: race tuning is per asset, and the tools' defaults are arguments.
+
+**Done when.** `cargo test -p euc_narrative --all-features`; `cargo test -p euc_engine_mcp --test
+narrative` (unchanged: the engine server serves the same tools); `cargo run -p xtask --
+check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** Nothing on the tick reads a clock, an unseeded RNG or a hash map. Result, records and
+ghost bytes are versioned, checksummed, load their older versions and never panic. Branch
+choice, pickups and places are fixed by crossing fraction, authored order and slot. No new
+dependency or crate edge; no MCP crate source change; no game content (generated courses).
+
+**Built (review).** As the API above, in `euc_narrative`: `src/challenge.rs`, `run.rs`,
+`result.rs`, `system.rs`, the new `ghost.rs` and `bot.rs`, and `src/agent_surface.rs`, with
+every test listed (12 in `tests/challenge_routes.rs`, 8 in `tests/challenge_ghost.rs`, 5 in
+`tests/challenge_tools.rs`, 3 new in `tests/challenge_result.rs`); NARR-08's 22 challenge tests
+pass unchanged but for the new fields in their literals. A minute of driving at 30 m/s through
+turns at 60 Hz is a ghost of 11,073 bytes (about 3 bytes a tick); the format's worst case is 30
+bytes a tick (108 KB a minute at 60 Hz).
+- Provisional on: nothing; NARR-08 is `done`.
+- Choices. Routes name later gates only, so a lap cannot loop and one pass in index order
+  checks that every gate is reachable; the last gate always closes the lap. The first crossing
+  on the tick's segment picks the branch and a tie goes to the earlier named, so the choice is
+  fixed by positions and authored order. The result records the route as the gate of every
+  split (`u16`, since `MAX_GATES` is 4096), which also says which gates an any-order racer took.
+  Pickups are cylinders taken on the segment like gates, but by a segment passing right through
+  as well as one ending inside, so a fast racer cannot skip one. In a points challenge running
+  out of time (or the game ending the run) finishes a racer with its score, because the score is
+  what counts, and places wait for the end, so `Finished` events come at the end in place order
+  and a `Finished { place: 0 }` status means "done, not yet placed"; points are kept, and
+  announced, in time challenges too. Tiers and rewards reuse NARR-08's machinery (a tier is
+  reached by `time_s` or by `points`). The course hash keeps its own layout tag at 1 and grows a
+  section only for what a version 1 course cannot have, so every version 1 course keeps its
+  hash and its records (a test checks it against NARR-08's golden). A version 1 source that
+  uses a version 2 field is refused, because an older build would read it and ignore the field.
+  Ghosts keep positions on a 1/1024 m grid, and a recorded slot is judged on the snapped
+  position, so a ghost's replay reproduces its result's splits and times exactly (bit for bit,
+  with no float error between the recording and the replay); the cost is that recording moves
+  a racer by under half a millimetre. Frames are residuals against a linear prediction from the
+  two before, zigzag LEB128, since a vehicle's velocity changes slowly; orientation is not kept.
+  A ghost starts at the run's first tick, countdown included, so the same course and tick rate
+  line it up with any later run, and it holds its last frame after its end. Records keep the
+  ghost of the best run, and a better run without one drops the old ghost so a record never
+  pairs a result with another run's ghost. The scripted racer steers straight at its next
+  gate's centre; it is enough to check a course end to end, not to drive one well.
+- Not built (split into NARR-17): saving a run part way.
+- Not built (split into NARR-18): serving the two tools from the engine server. They live in the
+  narrative surface behind `NarrativeSurface::with_challenge_tools`; `euc_engine_mcp`'s
+  `tests/narrative.rs` pins the surface's tool count, and that crate belongs to other work, so
+  turning them on there (one call, the count, the catalogue, the namespace row and the module
+  spec's Agent surface table) is NARR-18.
+- Still open: a cylinder gate (NARR-08) counts only a segment that ends inside it, so a racer
+  passing right through one in a tick misses it; pickups do not have this. Changing gates
+  changes NARR-08's results, so it is noted here, not changed.
+- Still open: ghost orientation (a game can face a ghost along its motion), replicated ghosts
+  and online leaderboards (P4m follow-ups, not filed here).
+- Person check: the result golden `tests/golden/time_trial.mchr` written again at
+  `CHALLENGE_RESULT_VERSION` 2 (NARR-08's bytes kept as `tests/golden/time_trial_v1.mchr`, which
+  still loads), and the new ghost golden `tests/golden/slalom.mcgh`.
+- Person check: `CHALLENGE_VERSION`, `CHALLENGE_RESULT_VERSION` and the records version all go
+  to 2; each loads its version 1.
+- The board was not updated: the `eucalyptus` MCP server does not connect in this container.
+
+### NARR-17 Saving a challenge run part way
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NARR-16 | todo |
+
+**Scope.** Split from NARR-16. A `ChallengeRun` saved part way and loaded again, for long
+open-world events: the run's whole state (phase, countdown, ticks, every racer's progress,
+route, score, pickups taken, leash grace and bonuses, and any ghost being recorded or raced) as
+versioned, checksummed bytes keyed by the course hash, refused on another course; and a
+`SaveParticipant` for `ActiveChallenge` beside `ChallengeRecordSaves`.
+
+**Spec.** Evolution path S (P4); NARR-16's Built paragraph.
+
+### NARR-18 Serve the challenge tools
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NARR-16 | todo |
+
+**Scope.** Split from NARR-16. `euc_engine_mcp` registers the narrative surface built
+`NarrativeSurface::with_challenge_tools`, so the engine server serves
+`narrative_validate_challenges` and `narrative_run_challenge`: the narrative tool count in
+`euc_engine_mcp/tests/narrative.rs`, its namespace row in `src/lib.rs`, `catalogue.json`
+regenerated with the client's `REFRESH` command, and the two tools named in the module spec's
+Agent surface table so the DocFreshness gap does not grow. Whether the opt-in stays (a
+project without races might not want the tools listed) or the default flips is that WP's call.
+
+**Spec.** Agent surface; NARR-16's Built paragraph.
 
 ## Module rules for implementers
 

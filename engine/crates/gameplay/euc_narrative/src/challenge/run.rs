@@ -12,8 +12,9 @@ use std::sync::Arc;
 use euc_math::WorldPos;
 use serde::{Deserialize, Serialize};
 
+use super::ghost::{self, Ghost};
 use super::{
-    dot, lerp, sub, v3, Challenge, ChallengeResult, GateOrder, RacerResult, ResultStatus,
+    dot, lerp, sub, v3, Challenge, ChallengeResult, GateOrder, RacerResult, ResultStatus, Scoring,
     WinCondition, MAX_RACERS, V3,
 };
 use crate::quest::QuestKey;
@@ -122,6 +123,13 @@ pub enum ChallengeEvent {
         slot: u16,
         reason: OutReason,
     },
+    /// `slot` scored `points`, `total` so far: from a gate, or from pickup `pickup` (NARR-16).
+    Score {
+        slot: u16,
+        points: u32,
+        total: u32,
+        pickup: Option<u32>,
+    },
     /// Every racer is done. The subject's outcome: whether it won and the tier it reached.
     Ended {
         won: bool,
@@ -145,8 +153,9 @@ pub struct Standing {
 #[derive(Clone, Debug)]
 struct RacerState {
     last: Option<V3>,
-    /// The next gate in a sequential course.
-    next: u32,
+    /// The last gate taken this lap in a sequential course; none at a lap's start, when the
+    /// racer heads for gate 0.
+    from: Option<u32>,
     laps_done: u32,
     /// Gates taken, for a course in any order.
     taken: Vec<bool>,
@@ -155,9 +164,23 @@ struct RacerState {
     lap_start: RaceTime,
     laps: Vec<RaceTime>,
     splits: Vec<RaceTime>,
+    /// The gate of each split.
+    route: Vec<u32>,
+    /// Pickups taken, by index.
+    picked: Vec<bool>,
+    score: u32,
     status: RacerStatus,
     /// The tick the racer went beyond the leash.
     leash_since: Option<u64>,
+}
+
+/// A slot whose positions are kept as a ghost.
+#[derive(Clone, Debug)]
+struct Recording {
+    slot: u16,
+    frames: Vec<[i64; 3]>,
+    /// Still recording: the racer has not stopped racing.
+    live: bool,
 }
 
 /// One run of a challenge.
@@ -177,7 +200,13 @@ pub struct ChallengeRun {
     outcome: Option<(bool, Option<u8>)>,
     finished: u32,
     scratch: Vec<(f64, u32)>,
+    pickups_crossed: Vec<(f64, u32)>,
     finishing: Vec<(RaceTime, u16)>,
+    /// Ticks taken since the run began, the countdown in.
+    frame: u64,
+    recordings: Vec<Recording>,
+    ghosts: Vec<(u16, Arc<Ghost>)>,
+    inputs: Vec<V3>,
 }
 
 impl ChallengeRun {
@@ -212,7 +241,7 @@ impl ChallengeRun {
         let gates = challenge.gates().len();
         let state = RacerState {
             last: None,
-            next: 0,
+            from: None,
             laps_done: 0,
             taken: if any { vec![false; gates] } else { Vec::new() },
             gates_done: 0,
@@ -220,6 +249,9 @@ impl ChallengeRun {
             lap_start: RaceTime::ZERO,
             laps: Vec::new(),
             splits: Vec::new(),
+            route: Vec::new(),
+            picked: vec![false; challenge.pickups().len()],
+            score: 0,
             status: RacerStatus::Racing,
             leash_since: None,
         };
@@ -238,9 +270,112 @@ impl ChallengeRun {
             outcome: None,
             finished: 0,
             scratch: Vec::new(),
+            pickups_crossed: Vec::new(),
             finishing: Vec::new(),
+            frame: 0,
+            recordings: Vec::new(),
+            ghosts: Vec::new(),
+            inputs: Vec::with_capacity(count),
             challenge,
         })
+    }
+
+    /// Ticks taken since the run began, the countdown in: the frame a ghost is at.
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    fn before_first_tick(&self, slot: u16) -> Result<(), NarrativeError> {
+        if self.frame != 0 {
+            return Err(NarrativeError::Invalid(
+                "ghosts are set before the run's first tick".into(),
+            ));
+        }
+        if usize::from(slot) >= self.racers.len() {
+            return Err(NarrativeError::Invalid(format!("no slot {slot}")));
+        }
+        if self.recordings.iter().any(|r| r.slot == slot) || self.ghosts.iter().any(|g| g.0 == slot)
+        {
+            return Err(NarrativeError::Invalid(format!(
+                "slot {slot} already records or races a ghost"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Keeps `slot`'s position on every tick, from the countdown until it stops racing, as a
+    /// ghost (NARR-16). The slot is judged on the position the ghost keeps (snapped to
+    /// 1/[`super::GHOST_STEPS_PER_M`] m), so a replay of the ghost takes its gates at the same
+    /// times. Call before the first tick.
+    pub fn record_ghost(&mut self, slot: u16) -> Result<(), NarrativeError> {
+        self.before_first_tick(slot)?;
+        self.recordings.push(Recording {
+            slot,
+            frames: Vec::new(),
+            live: true,
+        });
+        Ok(())
+    }
+
+    /// The ghost recorded for `slot` so far.
+    pub fn ghost(&self, slot: u16) -> Option<Ghost> {
+        let r = self.recordings.iter().find(|r| r.slot == slot)?;
+        Ghost::new(
+            self.challenge.id(),
+            self.challenge.course_hash(),
+            self.tick_hz,
+            slot,
+            r.frames.clone(),
+        )
+        .ok()
+    }
+
+    /// Races `ghost` as `slot`: each tick its frame takes the place of the position the game
+    /// gives for that slot (its last frame after its end). The ghost must be of this challenge,
+    /// course and tick rate. Call before the first tick.
+    pub fn race_ghost(&mut self, slot: u16, ghost: Arc<Ghost>) -> Result<(), NarrativeError> {
+        self.before_first_tick(slot)?;
+        if ghost.challenge() != self.challenge.id()
+            || ghost.course_hash() != self.challenge.course_hash()
+            || ghost.tick_hz() != self.tick_hz
+        {
+            return Err(NarrativeError::Invalid(
+                "the ghost is of another challenge, course or tick rate".into(),
+            ));
+        }
+        self.ghosts.push((slot, ghost));
+        Ok(())
+    }
+
+    /// The position the run takes for `slot` this tick: a ghost's frame, or the game's
+    /// position snapped when the slot is recorded.
+    fn prepare_inputs(&mut self, positions: &[WorldPos]) {
+        self.inputs.clear();
+        self.inputs.extend(positions.iter().map(|p| v3(*p)));
+        for (slot, g) in &self.ghosts {
+            if let Some(p) = g.position(self.frame) {
+                self.inputs[usize::from(*slot)] = v3(p);
+            }
+        }
+        for r in &mut self.recordings {
+            if !r.live {
+                continue;
+            }
+            let q = ghost::snap(self.inputs[usize::from(r.slot)]);
+            self.inputs[usize::from(r.slot)] = ghost::unsnap(q);
+            if r.frames.len() < super::MAX_GHOST_FRAMES {
+                r.frames.push(q);
+            }
+        }
+    }
+
+    fn after_tick(&mut self) {
+        self.frame += 1;
+        for r in &mut self.recordings {
+            if r.live && self.racers[usize::from(r.slot)].status != RacerStatus::Racing {
+                r.live = false;
+            }
+        }
     }
 
     pub fn challenge(&self) -> &Arc<Challenge> {
@@ -279,14 +414,42 @@ impl ChallengeRun {
         Some(RaceTime(limit.0.saturating_sub(self.elapsed().0)))
     }
 
-    /// The gate `slot` is heading for: the next in order, or in any order the nearest not yet
-    /// taken. None once it is done.
+    /// The gate `slot` is heading for: the next in order (the nearest of them at a branch), or
+    /// in any order the nearest not yet taken. None once it is done.
     pub fn next_gate(&self, slot: u16) -> Option<u32> {
         let racer = self.racers.get(usize::from(slot))?;
         if racer.status != RacerStatus::Racing {
             return None;
         }
         self.target(racer).map(|(g, _)| g)
+    }
+
+    /// The gates `slot` may take next: in order, the next gate or every branch of it in
+    /// authored order; in any order, every gate not yet taken by index. Empty once it is done.
+    pub fn next_gates(&self, slot: u16, out: &mut Vec<u32>) {
+        out.clear();
+        let Some(racer) = self.racers.get(usize::from(slot)) else {
+            return;
+        };
+        if racer.status != RacerStatus::Racing {
+            return;
+        }
+        match self.challenge.order() {
+            GateOrder::Sequential => out.extend_from_slice(candidates(&self.challenge, racer.from)),
+            GateOrder::AnyOrder => out.extend(
+                racer
+                    .taken
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| !**t)
+                    .map(|(g, _)| g as u32),
+            ),
+        }
+    }
+
+    /// `slot`'s score so far: points from gates and pickups.
+    pub fn score(&self, slot: u16) -> Option<u32> {
+        self.racers.get(usize::from(slot)).map(|r| r.score)
     }
 
     /// The next gate and the squared distance to it from the racer's last position.
@@ -300,8 +463,14 @@ impl ChallengeRun {
         };
         match self.challenge.order() {
             GateOrder::Sequential => {
-                let g = racer.next as usize;
-                Some((racer.next, dist2(g)))
+                let mut best: Option<(u32, f64)> = None;
+                for &g in candidates(&self.challenge, racer.from) {
+                    let d = dist2(g as usize);
+                    if best.is_none_or(|(_, b)| d < b) {
+                        best = Some((g, d));
+                    }
+                }
+                best
             }
             GateOrder::AnyOrder => {
                 let mut best: Option<(u32, f64)> = None;
@@ -335,11 +504,16 @@ impl ChallengeRun {
         {
             return Err(NarrativeError::Invalid("a position is not finite".into()));
         }
+        if self.phase == RunPhase::Ended {
+            return Ok(());
+        }
+        self.prepare_inputs(positions);
+        let inputs = std::mem::take(&mut self.inputs);
         match self.phase {
-            RunPhase::Ended => Ok(()),
+            RunPhase::Ended => {}
             RunPhase::Countdown => {
-                for (racer, p) in self.racers.iter_mut().zip(positions) {
-                    racer.last = Some(v3(*p));
+                for (racer, p) in self.racers.iter_mut().zip(&inputs) {
+                    racer.last = Some(*p);
                 }
                 let left = self.countdown_left;
                 let hz = u64::from(self.tick_hz);
@@ -354,18 +528,19 @@ impl ChallengeRun {
                     }
                     self.countdown_left -= 1;
                 }
-                Ok(())
             }
             RunPhase::Running => {
                 self.ticks += 1;
-                for (slot, p) in positions.iter().enumerate() {
-                    self.step_racer(slot, v3(*p));
+                for (slot, p) in inputs.iter().enumerate() {
+                    self.step_racer(slot, *p);
                 }
                 self.place_finishers();
                 self.check_end();
-                Ok(())
             }
         }
+        self.inputs = inputs;
+        self.after_tick();
+        Ok(())
     }
 
     fn step_racer(&mut self, slot: usize, b: V3) {
@@ -378,19 +553,43 @@ impl ChallengeRun {
         let time_at = |f: f64| RaceTime(start.0 + (f * SUB as f64).round() as u64);
         let challenge = self.challenge.clone();
         let gates = challenge.gates();
+        // Pickups on this segment, taken in turn with the gates: at the same point, the
+        // pickup first.
+        let mut pickups = std::mem::take(&mut self.pickups_crossed);
+        pickups.clear();
+        for (i, pickup) in challenge.pickups().iter().enumerate() {
+            if !self.racers[slot].picked[i]
+                && let Some(f) = pickup.crossing(a, b)
+            {
+                pickups.push((f, i as u32));
+            }
+        }
+        pickups.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        let mut next_pickup = 0;
         match challenge.order() {
             GateOrder::Sequential => {
                 let mut from = 0.0;
                 let mut at = a;
                 loop {
-                    let next = self.racers[slot].next as usize;
-                    let Some(f) = gates[next].crossing(at, b) else {
+                    // The candidate this segment crosses first; a tie goes to the earlier named.
+                    let mut best: Option<(f64, u32)> = None;
+                    for &g in candidates(&challenge, self.racers[slot].from) {
+                        if let Some(f) = gates[g as usize].crossing(at, b)
+                            && best.is_none_or(|(bf, _)| f < bf)
+                        {
+                            best = Some((f, g));
+                        }
+                    }
+                    let Some((f, next)) = best else {
                         break;
                     };
                     let t = from + (1.0 - from) * f;
+                    if !self.pickups_until(slot, &pickups, &mut next_pickup, t, &time_at) {
+                        break;
+                    }
                     at = lerp(a, b, t);
                     from = t;
-                    if !self.take(slot, next as u32, time_at(t)) {
+                    if !self.take(slot, next, time_at(t)) {
                         break;
                     }
                 }
@@ -407,6 +606,9 @@ impl ChallengeRun {
                 }
                 crossed.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
                 for &(f, g) in &crossed {
+                    if !self.pickups_until(slot, &pickups, &mut next_pickup, f, &time_at) {
+                        break;
+                    }
                     if !self.take(slot, g, time_at(f)) {
                         break;
                     }
@@ -414,6 +616,10 @@ impl ChallengeRun {
                 self.scratch = crossed;
             }
         }
+        if self.racers[slot].status == RacerStatus::Racing {
+            self.pickups_until(slot, &pickups, &mut next_pickup, 1.0, &time_at);
+        }
+        self.pickups_crossed = pickups;
         self.racers[slot].last = Some(b);
         if self.racers[slot].status != RacerStatus::Racing {
             return;
@@ -422,7 +628,7 @@ impl ChallengeRun {
         if let Some(limit) = self.limit {
             let limit = limit.plus(self.racers[slot].bonus);
             if now > limit {
-                self.out(slot, OutReason::TimeLimit, limit);
+                self.time_up(slot, limit);
                 return;
             }
         }
@@ -451,22 +657,88 @@ impl ChallengeRun {
         }
     }
 
-    /// `slot` takes `gate` at `time`. Returns whether it is still racing.
-    fn take(&mut self, slot: usize, gate: u32, time: RaceTime) -> bool {
+    /// `slot`'s time ran out at `limit`: out in a time challenge, finished in a points one.
+    fn time_up(&mut self, slot: usize, limit: RaceTime) {
+        match self.challenge.scoring() {
+            Scoring::Time => self.out(slot, OutReason::TimeLimit, limit),
+            Scoring::Points => self.finish(slot, limit),
+        }
+    }
+
+    fn finish(&mut self, slot: usize, time: RaceTime) {
+        // Placed once every racer has moved this tick, or in a points challenge at the end.
+        self.racers[slot].status = RacerStatus::Finished { place: 0, time };
+        self.finishing.push((time, slot as u16));
+    }
+
+    /// Whether `time` is past `slot`'s limit; if so its time is up.
+    fn past_limit(&mut self, slot: usize, time: RaceTime) -> bool {
         if let Some(limit) = self.limit {
             let limit = limit.plus(self.racers[slot].bonus);
             if time > limit {
-                self.out(slot, OutReason::TimeLimit, limit);
-                return false;
+                self.time_up(slot, limit);
+                return true;
             }
         }
-        let bonus =
-            RaceTime::from_secs(self.challenge.gates()[gate as usize].bonus_s, self.tick_hz);
+        false
+    }
+
+    fn add_points(&mut self, slot: usize, points: u32, pickup: Option<u32>) {
+        if points == 0 {
+            return;
+        }
+        let racer = &mut self.racers[slot];
+        racer.score = racer.score.saturating_add(points);
+        self.events.push(ChallengeEvent::Score {
+            slot: slot as u16,
+            points,
+            total: racer.score,
+            pickup,
+        });
+    }
+
+    /// Takes the pickups in `crossed` from `*next` up to fraction `until`. Returns whether the
+    /// racer is still racing.
+    fn pickups_until(
+        &mut self,
+        slot: usize,
+        crossed: &[(f64, u32)],
+        next: &mut usize,
+        until: f64,
+        time_at: &dyn Fn(f64) -> RaceTime,
+    ) -> bool {
+        while let Some(&(f, i)) = crossed.get(*next) {
+            if f > until {
+                break;
+            }
+            *next += 1;
+            let time = time_at(f);
+            if self.past_limit(slot, time) {
+                return false;
+            }
+            let pickup = self.challenge.pickups()[i as usize];
+            let bonus = RaceTime::from_secs(pickup.bonus_s, self.tick_hz);
+            let racer = &mut self.racers[slot];
+            racer.picked[i as usize] = true;
+            racer.bonus = racer.bonus.plus(bonus);
+            self.add_points(slot, pickup.points, Some(i));
+        }
+        true
+    }
+
+    /// `slot` takes `gate` at `time`. Returns whether it is still racing.
+    fn take(&mut self, slot: usize, gate: u32, time: RaceTime) -> bool {
+        if self.past_limit(slot, time) {
+            return false;
+        }
+        let g = self.challenge.gates()[gate as usize];
+        let bonus = RaceTime::from_secs(g.bonus_s, self.tick_hz);
         let gate_count = self.challenge.gates().len() as u32;
         let laps = self.challenge.laps();
         let order = self.challenge.order();
         let racer = &mut self.racers[slot];
         racer.splits.push(time);
+        racer.route.push(gate);
         racer.gates_done += 1;
         racer.bonus = racer.bonus.plus(bonus);
         self.events.push(ChallengeEvent::Gate {
@@ -475,13 +747,15 @@ impl ChallengeRun {
             lap: racer.laps_done,
             time,
         });
+        self.add_points(slot, g.points, None);
+        let racer = &mut self.racers[slot];
         let finished = match order {
             GateOrder::Sequential => {
-                racer.next += 1;
-                if racer.next < gate_count {
+                if gate + 1 < gate_count {
+                    racer.from = Some(gate);
                     false
                 } else {
-                    racer.next = 0;
+                    racer.from = None;
                     racer.laps_done += 1;
                     let lap_time = RaceTime(time.0 - racer.lap_start.0);
                     racer.laps.push(lap_time);
@@ -511,15 +785,18 @@ impl ChallengeRun {
             }
         };
         if finished {
-            // Placed once every racer has moved this tick.
-            racer.status = RacerStatus::Finished { place: 0, time };
-            self.finishing.push((time, slot as u16));
+            self.finish(slot, time);
         }
         !finished
     }
 
     fn place_finishers(&mut self) {
         if self.finishing.is_empty() {
+            return;
+        }
+        if self.challenge.scoring() == Scoring::Points {
+            // Placed by score when the run ends.
+            self.finishing.clear();
             return;
         }
         self.finishing.sort_unstable();
@@ -568,18 +845,48 @@ impl ChallengeRun {
         self.check_end();
     }
 
-    /// Ends the run now: racers still going are out as unfinished.
+    /// Ends the run now: racers still going are out as unfinished (in a points challenge,
+    /// finished with the score they have).
     pub fn end(&mut self) {
         if self.phase == RunPhase::Ended {
             return;
         }
         let at = self.elapsed();
+        let points = self.challenge.scoring() == Scoring::Points;
         for i in 0..self.racers.len() {
             if self.racers[i].status == RacerStatus::Racing {
-                self.out(i, OutReason::Unfinished, at);
+                if points {
+                    self.finish(i, at);
+                } else {
+                    self.out(i, OutReason::Unfinished, at);
+                }
             }
         }
+        self.finishing.clear();
         self.check_end();
+    }
+
+    /// A points challenge's places, once nobody races: by score (higher first), then time,
+    /// then slot; each `Finished` event in place order.
+    fn place_by_score(&mut self) {
+        let mut order: Vec<(std::cmp::Reverse<u32>, RaceTime, u16)> = self
+            .racers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| match r.status {
+                RacerStatus::Finished { time, .. } => {
+                    Some((std::cmp::Reverse(r.score), time, i as u16))
+                }
+                _ => None,
+            })
+            .collect();
+        order.sort_unstable();
+        for (k, (_, time, slot)) in order.into_iter().enumerate() {
+            let place = k as u32 + 1;
+            self.racers[usize::from(slot)].status = RacerStatus::Finished { place, time };
+            self.events
+                .push(ChallengeEvent::Finished { slot, place, time });
+        }
     }
 
     fn check_end(&mut self) {
@@ -589,7 +896,12 @@ impl ChallengeRun {
             return;
         }
         self.phase = RunPhase::Ended;
-        let (won, tier) = match self.racers[usize::from(self.subject)].status {
+        if self.challenge.scoring() == Scoring::Points {
+            self.place_by_score();
+        }
+        let subject = &self.racers[usize::from(self.subject)];
+        let score = subject.score;
+        let (won, tier) = match subject.status {
             RacerStatus::Finished { place, time } => {
                 let won = match self.challenge.source().win {
                     WinCondition::Finish => true,
@@ -597,8 +909,9 @@ impl ChallengeRun {
                     WinCondition::Time { under_s } => {
                         time < RaceTime::from_secs(under_s, self.tick_hz)
                     }
+                    WinCondition::Score { at_least } => score >= at_least,
                 };
-                (won, self.challenge.tier_for(time, self.tick_hz))
+                (won, self.challenge.tier_for(time, score, self.tick_hz))
             }
             _ => (false, None),
         };
@@ -669,6 +982,8 @@ impl ChallengeRun {
                 },
                 laps: r.laps.clone(),
                 splits: r.splits.clone(),
+                gates: r.route.clone(),
+                score: r.score,
             })
             .collect();
         Some(ChallengeResult {
@@ -679,6 +994,15 @@ impl ChallengeRun {
             won,
             tier,
             racers,
+            scoring: self.challenge.scoring(),
         })
+    }
+}
+
+/// The gates a sequential racer may take next, having last taken `from` this lap.
+fn candidates(challenge: &Challenge, from: Option<u32>) -> &[u32] {
+    match from {
+        None => &[0],
+        Some(g) => challenge.next_gates(g),
     }
 }

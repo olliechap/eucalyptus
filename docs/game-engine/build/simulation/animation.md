@@ -382,7 +382,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-17, REND-28 | review |
+| P4 | M | REND-17, REND-28 | done |
 
 **Goal.** A skinned character's pose is drawn between its last two tick poses at the frame's
 `TickAlpha`, so its limbs move at the frame rate as its root already does (REND-17). The
@@ -546,11 +546,12 @@ Still open:
   their interpolated net states is P4m.
 - `anim.palette` still lists its entities with `entities_with` each frame; a kept query
   is ECS-02's sweep.
-- Held (Decision Maker, 2026-11-28, reviews/done-sweep/batch27-ruling-A.md): until REND-28 is marked done, since `anim.palette` uses its `drawn_snaps`.
-- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23 when ANIM-16 is marked, reviews/done-sweep/batch27-ruling-A.md P6. Watch a walking character at a high refresh rate on a 60 Hz tick (and a
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch27-ruling-A.md P6. Watch a walking character at a high refresh rate on a 60 Hz tick (and a
   respawn) in a windowed client; the tests check the numbers, not the look.
 
 **Spec.** This module's spec; renderer spec, Implementation status (REND-17).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md` and `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-ANIM-16.md`); held until REND-28 was marked, which this change does; carry: the look at a high refresh rate to VER-23 (P6); record `reviews/done-sweep/ANIM-16.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`) and at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`), both "ci ok". Every dependency is `done`.
 
 ### ANIM-17 Skeleton rigs and retarget bakes in the cook
 

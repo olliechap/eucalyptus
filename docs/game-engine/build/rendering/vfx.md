@@ -1447,7 +1447,7 @@ Item 3 (tiles) is not built: the cap stays 64.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-14 | review |
+| P4 | M | REND-14 | done |
 
 **Goal.** Particles and glass are drawn in one back-to-front order. Today `vfx.draw` is its own
 pass after the renderer's translucency pass, so every particle draws over every pane: a particle
@@ -1603,12 +1603,14 @@ Still open:
 - With the renderer's translucency feature disabled, particles are not drawn (counted late), where
   before they drew in their own pass.
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
-- Person check: run `tests/translucent.rs` and the `euc_vfx` suite on real GPU hardware. No golden
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch28-ruling.md P1. Run `tests/translucent.rs` and the `euc_vfx` suite on real GPU hardware. No golden
   is added.
-- Person check: the renderer hook (`submit_ordered`) in `euc_renderer` and the particle depth
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P2. The renderer hook (`submit_ordered`) in `euc_renderer` and the particle depth
   state in `euc_materials` are outside the VFX crates; confirm both.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md); renderer build spec REND-14.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-VFX-26.md`); P2 approved; carry: a real GPU run to VER-20 (P1); record `reviews/done-sweep/VFX-26.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### VFX-27 Lit particles read the lighting volume
 
