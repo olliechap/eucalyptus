@@ -28,7 +28,7 @@
 //! }
 //! ```
 //!
-//! WIT for the WASM sandbox is SCRIPT-20. Rust host shims are not generated: a function marked
+//! WIT for the WASM sandbox is SCRIPT-21. Rust host shims are not generated: a function marked
 //! `#[script_api(call)]` carries its own call thunk (REFL-17).
 
 use std::fmt;

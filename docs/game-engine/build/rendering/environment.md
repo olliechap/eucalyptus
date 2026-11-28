@@ -764,7 +764,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-04 | review |
+| P4 | M | ENV-04 | done |
 
 **Goal.** With sky capture on, lighting is lit by the sky the atmosphere draws, not by two flat
 hemispheres: diffuse ambient from the captured L2 SH (so a low sun lights the side of a wall
@@ -926,12 +926,14 @@ Still open:
 - ENV-16: clouds in the sky capture (an overcast sky still lights and reflects the clear sky).
 - The forward-lighting contract (translucent surfaces, the fog's and clouds' ambient) still
   reads the two hemispheres; it could take the SH with the renderer owner.
-- Person check: the lighting hook (`set_sky_sh`, `SkyCubemap`, `set_sky_cubemap`; 144 bytes of
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P8. The lighting hook (`set_sky_sh`, `SkyCubemap`, `set_sky_cubemap`; 144 bytes of
   uniform, two flags, the cube in the resolve's group 3 moving `MODEL_RESOURCE_BINDING` from 7 to
   8, and the cube and a sampler in the SSGI and SSR group) with the lighting owner.
-- Person check: a run on real GPU hardware and the pass's cost (not measured: lavapipe only). No
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch28-ruling.md P9. A run on real GPU hardware and the pass's cost (not measured: lavapipe only). No
   golden was added.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-ENV-14.md`); the lighting hook approved (P8); carry: a real GPU run and the pass's cost to VER-20 (P9); record `reviews/done-sweep/ENV-14.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### ENV-05 Volumetric fog and dust
 
@@ -1325,7 +1327,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-05 | review |
+| P4 | M | ENV-05 | done |
 
 **Goal.** The spec's step 3 of the volumetric fog: each frame the light pass samples every
 froxel at a jittered point inside it and blends the result with last frame's lit volume,
@@ -1456,16 +1458,17 @@ Still open:
   ten frames.
 - Where the sun's in-scatter is more than about 7 times the ambient's (a bright shaft in a dark
   room), a sample that crosses the shaft's edge rejects the history, and that edge stays as
-  coarse as ENV-05's. A ratio on the extinction alone, or a per-light test, would keep it; the
-  module owner should pick.
+  coarse as ENV-05's. A ratio on the extinction alone, or a per-light test, would keep it.
+  Decided (Decision Maker, 2026-11-28, reviews/done-sweep/batch28-ruling.md Q2): keep the ratio on both terms; the VER-23 look decides whether a
+  per-light test WP is filed.
 - The material volumes' inject stage samples the jittered point too; a material that varies
   faster than a froxel is supersampled the same way.
-
-Person checks:
-- The spec's "Temporal" test row (no visible ghost trails under a 300 km/h camera, at most 2% of
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch28-ruling.md Q2. The spec's "Temporal" test row (no visible ghost trails under a 300 km/h camera, at most 2% of
   pixels flagged) needs a real scene and GPU; not measured here.
-- The fog budget (0.6 ms, hard 0.9 ms) on the reference GPU with the history's read and write.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch28-ruling.md row 2. The fog budget (0.6 ms, hard 0.9 ms) on the reference GPU with the history's read and write.
+- Not a person check: the agent board was not updated; the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-ENV-17.md`); its choices accepted (Q2), which clears its Provisional; carries: the Temporal row and the shaft-edge look to VER-23, the fog budget to VER-20; record `reviews/done-sweep/ENV-17.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### ENV-18 VFX smoke in the fog
 
@@ -1678,7 +1681,7 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-05, REND-14 | review |
+| P4 | M | ENV-05, REND-14, ENV-17, VFX-26 | done |
 
 **Goal.** Translucent surfaces take the fog in front of them the way opaque surfaces do. Today
 `env.fog_apply` lays the integrated volume over the opaque scene at `Lighting`, and everything
@@ -1876,17 +1879,18 @@ Still open:
   alpha, so fogging the paint would fog half of it. It wants the fog at the smoke's depth in the
   composite, with the VFX owner.
 - Water (ENV-07, ENV-08) and hair call `fwd_fog_apply` when they are built.
-
-Person checks:
-- **Every Translucent-domain and Particle-domain material module's WGSL changes, so their hashes
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P3 (ship the re-cook note with the release). **Every Translucent-domain and Particle-domain material module's WGSL changes, so their hashes
   change, and the translucent and particle PSO records change with their layouts: a game's cooked
   translucent and particle PSOs must be cooked again.** No opaque, masked, decal, terrain, foliage,
   volume, post or UI module changes.
-- The renderer hook (bindings 10..=12, `ForwardFogReads`, three fallbacks) and the materials and
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P4. The renderer hook (bindings 10..=12, `ForwardFogReads`, three fallbacks) and the materials and
   VFX changes are outside the environment crates; their owners should confirm them.
-- A run on real GPU hardware (all tests ran on lavapipe), and the cost of the extra texture sample
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch28-ruling.md P5. A run on real GPU hardware (all tests ran on lavapipe), and the cost of the extra texture sample
   a translucent or particle fragment on the reference GPU. No golden was added.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- Carried to ENV-29 (delegated review, Decision Maker, 2026-11-28, reviews/done-sweep/batch28-ruling.md row 4): the `forward` buffer this adds is part of the fog-off leak `retro-ENV-05.md` S1 found; ENV-29 frees it too.
+- Not a person check: the agent board was not updated; the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-ENV-19.md`); P3 and P4 approved; carries: a real GPU run and the sample's cost to VER-20 (P5), its `forward` buffer to ENV-29; record `reviews/done-sweep/ENV-19.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### ENV-06 Clouds v1 and cloud shadows
 
@@ -3128,7 +3132,7 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ENV-06, ENV-19 | review |
+| P4 | S | ENV-06, ENV-19 | done |
 
 **Scope.** Split from ENV-22. Glass and Translucent-domain materials take the sun through the
 renderer's `fwd_direct`, which multiplies it by the cascades but not by lighting's sun
@@ -3250,9 +3254,11 @@ Still open:
   again.
 - Particles lit through lighting's volume already took the cloud shadow (LGT-16); unlit
   particles take none, as before.
-- Person check: a run on real GPU hardware (lavapipe only), and the renderer, lighting and
+- Person check (delegated, Decision Maker, 2026-11-28): the contract change approved, reviews/done-sweep/batch28-ruling.md P6; the real GPU run carried to VER-20, P7. A run on real GPU hardware (lavapipe only), and the renderer, lighting and
   materials owners' read of the contract change.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-ENV-26.md`); the contract change approved (P6); carry: a real GPU run to VER-20 (P7); record `reviews/done-sweep/ENV-26.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### ENV-07 Ocean
 

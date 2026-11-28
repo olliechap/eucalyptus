@@ -5,6 +5,10 @@
 //! blake3 of the body. Reading them refuses damage, a newer version, a hash mismatch, trailing
 //! bytes, lists over their bounds and anything out of order, and never panics: a result comes
 //! back from a save or a leaderboard as the one encoding of its content.
+//!
+//! Version 2 (NARR-16) adds the scoring, each racer's score and the gate of every split (the
+//! route it took); version 1 bytes still load, with time scoring, no points and no gates. The
+//! records keep a [`Ghost`] beside each best result.
 
 use std::collections::BTreeMap;
 
@@ -12,18 +16,20 @@ use euc_ecs::{Resource, World};
 use euc_gameplay::{SaveError, SaveParticipant};
 use serde::{Deserialize, Serialize};
 
+use super::ghost::Ghost;
 use super::run::{OutReason, RaceTime};
-use super::{Challenge, ChallengeId, MAX_RACERS, MAX_TIERS};
+use super::{Challenge, ChallengeId, Scoring, MAX_GATES, MAX_RACERS, MAX_TIERS};
 use crate::quest::{QuestEffect, QuestKey};
 use crate::NarrativeError;
 
-/// The result format this build writes.
-pub const CHALLENGE_RESULT_VERSION: u16 = 1;
+/// The result format this build writes. Version 1 still loads.
+pub const CHALLENGE_RESULT_VERSION: u16 = 2;
 const MAGIC: &[u8; 4] = b"MCHR";
 
 /// The records' key in a save file.
 pub const RECORDS_SAVE_KEY: &str = "narrative.challenge_records";
-const RECORDS_VERSION: u32 = 1;
+/// Version 2 keeps a ghost beside each result (NARR-16); version 1 still loads.
+pub const RECORDS_VERSION: u32 = 2;
 /// The most records one save holds.
 const MAX_RECORDS: usize = 1 << 16;
 
@@ -43,6 +49,12 @@ pub struct RacerResult {
     pub laps: Vec<RaceTime>,
     /// The time since "go" at every gate taken, in order.
     pub splits: Vec<RaceTime>,
+    /// The gate taken at each split: the route. Empty in a version 1 result.
+    #[serde(default)]
+    pub gates: Vec<u32>,
+    /// Points from gates and pickups.
+    #[serde(default)]
+    pub score: u32,
 }
 
 impl RacerResult {
@@ -66,6 +78,9 @@ pub struct ChallengeResult {
     pub won: bool,
     pub tier: Option<u8>,
     pub racers: Vec<RacerResult>,
+    /// What ranked the racers. Time in a version 1 result.
+    #[serde(default)]
+    pub scoring: Scoring,
 }
 
 mod challenge_id {
@@ -137,10 +152,28 @@ impl ChallengeResult {
     }
 
     /// Whether this run is better for the subject than `other`: a win beats a loss, then a
-    /// finish beats none, then the faster time. Runs on different courses do not compare.
+    /// finish beats none, then (in a points challenge) the higher score, then the faster time.
+    /// Runs on different courses do not compare.
     pub fn beats(&self, other: &ChallengeResult) -> bool {
         if self.challenge != other.challenge || self.course_hash != other.course_hash {
             return false;
+        }
+        if self.scoring == Scoring::Points && other.scoring == Scoring::Points {
+            let won_finished = |r: &ChallengeResult| {
+                let finished = r
+                    .subject_result()
+                    .and_then(RacerResult::finish_time)
+                    .is_some();
+                (r.won, finished)
+            };
+            let (a, b) = (won_finished(self), won_finished(other));
+            if a != b {
+                return a > b;
+            }
+            let score = |r: &ChallengeResult| r.subject_result().map_or(0, |s| s.score);
+            if score(self) != score(other) {
+                return score(self) > score(other);
+            }
         }
         let key = |r: &ChallengeResult| {
             let time = r.subject_result().and_then(RacerResult::finish_time);
@@ -182,6 +215,10 @@ impl ChallengeResult {
         body.extend_from_slice(&self.subject.to_le_bytes());
         body.push(u8::from(self.won));
         body.push(self.tier.unwrap_or(u8::MAX));
+        body.push(match self.scoring {
+            Scoring::Time => 0,
+            Scoring::Points => 1,
+        });
         body.extend_from_slice(&(self.racers.len() as u16).to_le_bytes());
         for r in &self.racers {
             body.extend_from_slice(&r.slot.to_le_bytes());
@@ -214,6 +251,12 @@ impl ChallengeResult {
             r.splits
                 .iter()
                 .for_each(|t| body.extend_from_slice(&t.0.to_le_bytes()));
+            body.extend_from_slice(&r.score.to_le_bytes());
+            // The route: as many gates as splits, or none.
+            body.extend_from_slice(&(r.gates.len() as u32).to_le_bytes());
+            r.gates
+                .iter()
+                .for_each(|g| body.extend_from_slice(&(*g as u16).to_le_bytes()));
         }
         let mut out = Vec::with_capacity(body.len() + 38);
         out.extend_from_slice(MAGIC);
@@ -251,6 +294,15 @@ impl ChallengeResult {
             u8::MAX => None,
             t if usize::from(t) < MAX_TIERS => Some(t),
             _ => return Err(bad("tier out of range")),
+        };
+        let scoring = if version >= 2 {
+            match r.u8()? {
+                0 => Scoring::Time,
+                1 => Scoring::Points,
+                _ => return Err(bad("unknown scoring")),
+            }
+        } else {
+            Scoring::Time
         };
         let count = usize::from(r.u16()?);
         if tick_hz == 0 || count == 0 || count > MAX_RACERS || usize::from(subject) >= count {
@@ -293,11 +345,32 @@ impl ChallengeResult {
             let laps = r.times(laps)?;
             let splits = r.u32()? as usize;
             let splits = r.times(splits)?;
+            let (mut score, mut gates) = (0, Vec::new());
+            if version >= 2 {
+                score = r.u32()?;
+                let count = r.u32()? as usize;
+                if count != 0 && count != splits.len() {
+                    return Err(bad("a route that does not match the splits"));
+                }
+                if count > r.bytes.len() / 2 {
+                    return Err(bad("list longer than the data"));
+                }
+                gates.reserve(count);
+                for _ in 0..count {
+                    let g = r.u16()?;
+                    if usize::from(g) >= MAX_GATES {
+                        return Err(bad("gate out of range"));
+                    }
+                    gates.push(u32::from(g));
+                }
+            }
             racers.push(RacerResult {
                 slot,
                 status,
                 laps,
                 splits,
+                gates,
+                score,
             });
         }
         if !r.bytes.is_empty() {
@@ -311,14 +384,17 @@ impl ChallengeResult {
             won,
             tier,
             racers,
+            scoring,
         })
     }
 }
 
-/// The subject's best result per challenge: what the game's saves keep.
+/// The subject's best result per challenge, with the ghost of that run when there is one:
+/// what the game's saves keep.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChallengeRecords {
     best: BTreeMap<ChallengeId, ChallengeResult>,
+    ghosts: BTreeMap<ChallengeId, Ghost>,
 }
 
 impl Resource for ChallengeRecords {}
@@ -331,18 +407,35 @@ impl ChallengeRecords {
     /// Keeps `result` when there is no record for its challenge, the record is from another
     /// cut of the course, or `result` beats it. Returns whether it was kept.
     pub fn offer(&mut self, result: ChallengeResult) -> bool {
+        self.offer_with_ghost(result, None)
+    }
+
+    /// As [`Self::offer`], keeping `ghost` (the subject's run) beside the result when it is
+    /// kept. A ghost of another challenge, course or tick rate is not kept; a kept result with
+    /// no ghost drops the one before.
+    pub fn offer_with_ghost(&mut self, result: ChallengeResult, ghost: Option<Ghost>) -> bool {
         let keep = self
             .best
             .get(&result.challenge)
             .is_none_or(|old| old.course_hash != result.course_hash || result.beats(old));
         if keep {
-            self.best.insert(result.challenge, result);
+            let id = result.challenge;
+            match ghost.filter(|g| ghost_fits(&result, g)) {
+                Some(g) => self.ghosts.insert(id, g),
+                None => self.ghosts.remove(&id),
+            };
+            self.best.insert(id, result);
         }
         keep
     }
 
     pub fn best(&self, id: ChallengeId) -> Option<&ChallengeResult> {
         self.best.get(&id)
+    }
+
+    /// The ghost of the best run, if it was kept.
+    pub fn ghost(&self, id: ChallengeId) -> Option<&Ghost> {
+        self.ghosts.get(&id)
     }
 
     /// By challenge id.
@@ -358,26 +451,38 @@ impl ChallengeRecords {
         self.best.is_empty()
     }
 
-    /// The count, then each result's length and bytes, by challenge id.
+    /// [`RECORDS_VERSION`]: the count, then by challenge id each result's length and bytes and
+    /// its ghost's length and bytes (length 0 for none).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&(self.best.len() as u32).to_le_bytes());
-        for result in self.best.values() {
+        for (id, result) in &self.best {
             let bytes = result.to_bytes();
             out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             out.extend_from_slice(&bytes);
+            let ghost = self.ghosts.get(id).map(Ghost::to_bytes).unwrap_or_default();
+            out.extend_from_slice(&(ghost.len() as u32).to_le_bytes());
+            out.extend_from_slice(&ghost);
         }
         out
     }
 
     /// Reads [`Self::to_bytes`]. Never panics.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, NarrativeError> {
+        Self::from_bytes_version(bytes, RECORDS_VERSION)
+    }
+
+    /// Reads records written at `version`: 1 has no ghosts. Never panics.
+    pub fn from_bytes_version(bytes: &[u8], version: u32) -> Result<Self, NarrativeError> {
+        if version == 0 || version > RECORDS_VERSION {
+            return Err(bad("unknown records version"));
+        }
         let mut r = Reader { bytes };
         let count = r.u32()? as usize;
         if count > MAX_RECORDS {
             return Err(bad("too many records"));
         }
-        let mut best = BTreeMap::new();
+        let mut records = Self::default();
         let mut last: Option<ChallengeId> = None;
         for _ in 0..count {
             let len = r.u32()? as usize;
@@ -386,13 +491,31 @@ impl ChallengeRecords {
                 return Err(bad("records out of order"));
             }
             last = Some(result.challenge);
-            best.insert(result.challenge, result);
+            if version >= 2 {
+                let len = r.u32()? as usize;
+                if len > 0 {
+                    let ghost = Ghost::from_bytes(r.take(len)?)?;
+                    if !ghost_fits(&result, &ghost) {
+                        return Err(bad("a ghost of another run"));
+                    }
+                    records.ghosts.insert(result.challenge, ghost);
+                }
+            }
+            records.best.insert(result.challenge, result);
         }
         if !r.bytes.is_empty() {
             return Err(bad("trailing bytes"));
         }
-        Ok(Self { best })
+        Ok(records)
     }
+}
+
+/// Whether `ghost` can be the subject's run of `result`.
+fn ghost_fits(result: &ChallengeResult, ghost: &Ghost) -> bool {
+    ghost.challenge() == result.challenge
+        && ghost.course_hash() == result.course_hash
+        && ghost.tick_hz() == result.tick_hz
+        && ghost.slot() == result.subject
 }
 
 /// Saves the [`ChallengeRecords`] resource through gameplay's saves. No records save as an empty
@@ -430,7 +553,7 @@ impl SaveParticipant for ChallengeRecordSaves {
         let records = if data.is_empty() {
             ChallengeRecords::new()
         } else {
-            ChallengeRecords::from_bytes(data).map_err(|e| error(e.to_string()))?
+            ChallengeRecords::from_bytes_version(data, version).map_err(|e| error(e.to_string()))?
         };
         world.insert_resource(records);
         Ok(())
