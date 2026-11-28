@@ -1,0 +1,14 @@
+# PKG-23 (S5 of the #706 review): a crate whose build script compiles C with `cc`, as ring and
+# zstd do, for `tests/c_build_script.rs`. Not a member of the engine workspace; no game content.
+[package]
+name = "c_build_script_fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[build-dependencies]
+# The version the engine's lock holds; the test copies that lock in, so it builds offline.
+cc = "=1.10.0"

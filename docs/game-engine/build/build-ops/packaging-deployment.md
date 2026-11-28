@@ -587,7 +587,7 @@ maker's two notes on #574; they are outside PKG-21's threat model, so not securi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PKG-15 | todo |
+| P4m | S | PKG-15 | review |
 
 **Goal.** Filed by the #706 review (`reviews/p4m-b6a-pr706-review-pkg.md`, S2). PKG-15 remaps C and C++ build scripts with `-ffile-prefix-map`, which MSVC (`cl.exe`) does not take, so an `-msvc` target's C code (libopus, SDL3, zstd, ring) keeps its `__FILE__` and debug paths. The pack check refuses such a binary, so until this lands a Windows shipping pack may be refused. Give MSVC builds a supported remap (`/pathmap` through `CFLAGS`, or building the C code under clang-cl with `-ffile-prefix-map`), choosing the documented route; `/d1trimfile` is undocumented and is not used.
 
@@ -597,6 +597,21 @@ compiles C with `cc` under the plan's environment, whose output `check_no_machin
 refuses, on Linux and macOS as well as Windows.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md); build system's shipping profiles.
+
+**Built (review).** The documented route is `clang-cl`. Microsoft documents `/pathmap` only for the C# and Visual Basic compilers, not `cl.exe`, and `/d1trimfile` is not documented. Clang documents `-ffile-prefix-map`, and `clang-cl` documents `/clang:<arg>`, which passes an argument to the Clang driver.
+- **The plan.** A shipping plan for an `-msvc` target (`BuildProfile::plan`, the target's triple, or the host's when there is none) sets `CC` and `CXX` to `clang-cl` (`euc_build::MSVC_C_COMPILER`) and `CMAKE_GENERATOR` to `Ninja` (`euc_build::MSVC_CMAKE_GENERATOR`). `cc` reads `CC` and `CXX` (ring, zstd). The `cmake` crate (0.1.58) passes `cc`'s compiler to CMake on a Windows host only under Ninja: its default there is the Visual Studio generator, which builds with the toolset's `cl.exe` whatever `CC` says, and `cl.exe` ignores the `/clang:` flags (D9002). So libopus and SDL3 need Ninja to build with `clang-cl` (review B1).
+- **The flags.** `CFLAGS` and `CXXFLAGS` get `BuildPaths::msvc_c_flags`, shell-quoted under `CC_SHELL_ESCAPED_FLAGS=1` as for GCC and Clang. That is each mapping as `/clang:-ffile-prefix-map=<from>=<to>`, plus `/clang:-gno-codeview-command-line`. With `/Z7`, CodeView otherwise records the compiler's whole command line, folders and all.
+- **What it needs.** A Windows shipping build needs `clang-cl` on `PATH`, from Visual Studio's "C++ Clang tools for Windows" component or LLVM's installer, and Ninja on `PATH`, which Visual Studio's CMake component ships. Dev builds are unchanged.
+- **The pack check and debug info.** The pack check reads the executable. CodeView in the objects (the object's own name among it) goes to the PDB, which `euc-package` publishes to the symbol store and does not ship.
+- **Tests.**
+  - `euc_build`:
+    - `a_shipping_build_remaps_the_build_machines_folders`: an MSVC target's plan sets `CC`/`CXX`, `CMAKE_GENERATOR=Ninja` and the quoted `/clang:` flags; a Linux one sets none of them.
+    - `tests/remap.rs` `an_msvc_c_fixture_built_by_clang_cl_with_the_prefix_map_names_no_folder`: it cross-compiles a C file's COFF object for `x86_64-pc-windows-msvc` with `/Z7`, so it needs no Windows headers or linker. It uses `clang-cl`, or `clang --driver-mode=cl` where only that is installed (this host). Without the flags the object names the workspace; with them it names `/build/src/codec.c` and no home or workspace folder.
+  - `euc_build` `tests/c_build_script.rs` (S5, carried from PKG-15; in `euc_build`, which takes `euc_package` for the pack check, so `euc_package` does not dev-depend on `euc_build` and widen what `ci --affected` reaches): `tests/fixtures/c_build_script`, a crate outside the workspace whose `build.rs` compiles `src/where.c` by its absolute path with `cc` (the lock's 1.10.0, offline), is copied into a fake home and built with `client-ship`'s plan environment.
+    - With the plan's environment, `check_no_machine_paths` passes on the binary.
+    - With the same plan minus its C flags, it is refused, and the error names `where.c`.
+- **Still open:**
+  - Person check (VER-23, with the other Windows runs): run both tests natively on a Windows runner with `clang-cl` and Ninja, and pack a `client-ship` game client: the pack check passes on that MSVC host, and the SDL3 and libopus objects name no folder. This host cannot run MSVC or link a Windows binary.
 
 ### PKG-24 A web package for static hosts
 

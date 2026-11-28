@@ -978,7 +978,7 @@ fn entity_ref_field(
             } else {
                 format!("{path}.{}", field.name)
             };
-            let Some(nested) = field.type_info.map(|t| t()) else {
+            let Some(nested) = field.field_type() else {
                 continue;
             };
             if nested.path == entity {

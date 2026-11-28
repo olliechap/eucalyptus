@@ -495,7 +495,7 @@ ever bound to a live game's store, `settings_locks` is refused, or needs a permi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | SET-01 | todo |
+| P4 | S | SET-01 | review |
 
 **Goal.** Filed by the TERR-19 done ruling (`reviews/done-sweep/batch27-ruling-C.md` P11). `check-settings` counts a setting as read
 only in its owning module's crates, so `gameplay.competitive`, which `euc_rhi` and terrain ground
@@ -503,10 +503,102 @@ cover read, cannot be `live`. Count a reader of a key in any engine crate, and g
 `gameplay.competitive` `live: true` in the same change. Fix the "(live)" wording on `COMPETITIVE`
 (`euc_terrain_render` `ground_cover.rs`:125) here too.
 
-**Tests.** A key read only outside its owning module's crates passes the check as `live`;
-`gameplay.competitive` is `live: true`.
+**Read first.** `docs/game-engine/settings.md` §6 ("Live or not yet") and §7 ("Checks"); the
+module spec's settings files paragraph; `euc_knowledge::settings::check_project` and its tests;
+`xtask` `check_settings`; the TERR-19 record in
+[terrain-foliage.md](../world/terrain-foliage.md) (the P11 person check).
+
+**Change.** `euc_knowledge`: `src/settings.rs` (the check) and a new `src/settings/readers.rs`
+(the source index). `xtask`: `check_settings` prints the cross-module readers.
+`docs/game-engine/modules/gameplay/gameplay-framework.settings.ron`: `gameplay.competitive`
+gets `live: true`. `euc_terrain_render` `ground_cover.rs`: the doc on `COMPETITIVE`.
+`docs/game-engine/settings.md` §6 and §7.
+
+**API.**
+
+```rust
+// euc_knowledge::settings
+pub fn check(root: &Path) -> io::Result<Report>;          // check_project's problems + reads
+pub struct Report { pub problems: Vec<Problem>, pub reads: Vec<LiveRead> }
+pub struct LiveRead { pub module: String, pub key: String, pub readers: Vec<String>, pub outside: bool }
+
+// euc_knowledge::settings::readers
+pub struct SourceIndex;                                    // every crate's src/, read once
+impl SourceIndex {
+    pub fn load(root: &Path) -> io::Result<Self>;
+    pub fn readers(&self, key: &str) -> Vec<&str>;
+    pub fn setting_constants(&self) -> Vec<SettingConstant>;
+}
+```
+
+**Steps.**
+1. Read every `engine/crates/<group>/<crate>/src/**/*.rs` once into a set of key-shaped string
+   literals per crate (the same match as `text.contains("\"key\"")`, found at every quote).
+2. A live setting passes when any crate names its key; record its readers, and whether none of
+   them is a crate of the declaring module.
+3. A setting constant (`/// \`key\` …` over `const NAME: &str = "key";`) under a declared prefix
+   whose key no settings file declares is a problem.
+4. `check-settings` prints `<module>: <key>: read outside its module by <crates>`.
+5. `gameplay.competitive` gets `live: true`; the `COMPETITIVE` doc says whose setting it is.
+
+**Tests.** `euc_knowledge` `settings::tests`: a fixture key read only by another module's crate
+passes as live and its reader is named
+(`a_setting_read_only_by_another_modules_crate_is_live_and_its_reader_named`); a live key with no
+reader fails (`a_live_session_setting_needs_a_crate_that_reads_it`); a setting constant naming an
+undeclared key fails (`a_setting_constant_naming_an_undeclared_key_fails`);
+`gameplay.competitive` is live and read outside its module by `euc_rhi` and
+`euc_terrain_render` (`gameplay_competitive_is_live_and_read_by_other_modules`);
+`settings::readers::tests` for the literal and constant scanners.
+
+**Settings.** `gameplay.competitive` becomes `live: true`. No new setting.
+
+**Done when.** `cargo test -p euc_knowledge`, `cargo run -p xtask -- check-settings` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** The check stays strict: a key is still declared in exactly one settings file
+(`Catalogue::problems`), a live key no crate names still fails, and a reader cannot make an
+undeclared key pass. The scan reads each source file once, not once per key.
 
 **Spec.** [player-settings.md](../../modules/gameplay/player-settings.md), `docs/game-engine/settings.md`.
+
+**Built (review).** As above. `check-settings` now reports
+`gameplay-framework: gameplay.competitive: read outside its module by euc_lighting, euc_rhi,
+euc_settings, euc_telemetry, euc_terrain_render`, the only live setting read only outside its
+module.
+
+Provisional on: the TERR-19 ruling (P11) that a reader in any engine crate counts.
+
+Choices and why:
+- **Any crate under `engine/crates`, `src/` only.** A test or a fixture is not a reader, as
+  before. `xtask` and the tools outside `engine/crates` are not engine crates a game links.
+- **One pass, a literal set per crate.** The old check walked the owning crates per key; walking
+  every crate per key would read the tree hundreds of times. Finding `"key"` at every quote gives
+  the same answer as the old `contains`, so no key that passed before fails now.
+- **Readers are named only when they are all outside the module.** A key read by its own crate
+  and also elsewhere is the usual case and would bury the one line worth reading.
+- **An undeclared key is caught at setting constants, not at every literal.** About 490
+  key-shaped literals under declared prefixes are metric, profiler and pass names, not settings,
+  so refusing every undeclared literal would be noise. The engine names the settings it reads in
+  `&str` constants whose doc opens with the key (103 today, none undeclared); one with no
+  declaration fails. Reading a key nobody declares by a bare literal is still refused at run
+  time (`SessionValues`, the resolved values have no row).
+- **No other key flipped.** Counting any crate makes these non-live keys named only outside
+  their module's crates; each is a mention (a menu row, a locked-cvar list, a rule, a test
+  catalogue), not a demonstrated read, and is its module owner's call: `ui.text_scale`,
+  `ui.color_vision`, `ui.high_contrast`, `ui.narration`, `r.light.ray_tracing`,
+  `r.gi.debug_view` (named by `euc_settings`), `netcode.max_rewind_ms` (`euc_telemetry`'s
+  `LOCKED_CVARS`), `mem.leak_sample_rate` (`euc_diagnostics`), `r.gi.probe_spacing`
+  (`euc_reflect`), `snd.propagation` (`euc_knowledge`).
+
+Still open:
+- "Names the key" is still a text match: a doc comment quoting `On("gameplay.competitive")` or a
+  list of locked cvars counts as a read, which is why `euc_settings` and `euc_telemetry` appear
+  above. A typed reader (a reader that registers the keys it reads) would close it.
+- A setting constant with a misspelt prefix (`"gamplay.x"`) is not caught; only keys under a
+  declared prefix are checked.
+
+Person check: that a reader outside the declaring module is enough for `live` with the
+cross-module readers printed, rather than also requiring the owning module to list them.
 
 ## Module rules for implementers
 

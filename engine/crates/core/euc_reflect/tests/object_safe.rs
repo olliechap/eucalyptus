@@ -84,9 +84,9 @@ fn a_primitive_and_a_container_behind_dyn_report_their_type_and_value() {
     assert_eq!(reflected.reflect_type().kind, TypeKind::List);
     let element = reflected
         .reflect_type()
-        .element
+        .element_type()
         .expect("a list names its element");
-    assert_eq!(element().name, "u16");
+    assert_eq!(element.name, "u16");
     assert_eq!(
         reflected.to_value(),
         Value::List(vec![Value::I64(3), Value::I64(4)])

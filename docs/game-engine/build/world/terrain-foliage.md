@@ -3311,7 +3311,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | TERR-20, ADB-10 | todo |
+| P4m | XS | TERR-20, ADB-10 | review |
 
 **Goal.** The first production caller that saves terrain source tiles under a game's content
 folder (the studio, or an MCP tool) cannot be led out of it. Filed by the ADB-10 review of #751
@@ -3327,6 +3327,23 @@ checks each cell's files against `dir`, not `dir` against the content folder.
 **Tests.** `a_terrain_save_through_a_linked_parent_is_refused` (unix): a `dir` whose parent
 folder links out of the content root is refused and nothing appears outside;
 `a_terrain_save_through_dot_dot_is_refused` on every platform.
+
+**Built (review).** No production terrain save exists yet, so this WP adds the content form now
+and the first one calls it. `TerrainDocument::save_in_content(content_root, dir)` and
+`write_source_dir_in_content(content_root, dir, sources, meta)` check `dir` with
+`euc_asset_db::content_write_target(content_root, dir)` before anything is written: the nearest
+folder of `dir` that exists must resolve inside the content folder, every part of `dir` below it
+must be a plain name (no `..`), and `dir` must not itself be a link. Then they write as `save` and
+`write_source_dir` do, which keep checking each cell's files against `dir`. `save` and
+`write_source_dir` still trust `dir` as a root; their docs name the content form.
+- `tests/source_files.rs` `a_terrain_save_through_a_linked_parent_is_refused` (unix): a `dir`
+  under a parent that links out of the content folder, through the document and the free
+  function, and a `dir` that is itself a link out, are refused with `SourceFile` errors and
+  nothing appears outside; a plain folder under the content folder saves and opens to the same
+  tiles.
+- `a_terrain_save_through_dot_dot_is_refused`: four folders that lead out (`content/..`,
+  through an existing and a missing folder, and one beside the content folder) are refused, and
+  no folder is made on the way.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (source tiles on disk);
 [asset-database.md](../../modules/assets/asset-database.md) (content writes, ADB-10).

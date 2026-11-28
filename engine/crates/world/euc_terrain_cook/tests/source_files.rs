@@ -12,9 +12,9 @@ use euc_terrain::TerrainLayerId;
 use euc_terrain_cook::forest::forest_document;
 use euc_terrain_cook::{
     decode_source_tile, encode_source_tile, read_source_dir, source_cell_dir, write_source_dir,
-    BrushOp, BrushStroke, SourceLayer, SourceMeta, SourceSet, SourceTile, SourceTileFiles,
-    StrokeSample, TerrainCookError, TerrainDocument, TerrainEdit, HEIGHT_FILE, HOLES_FILE,
-    MAX_SOURCE_HEIGHT_M, META_FILE, WEIGHTS_FILE,
+    write_source_dir_in_content, BrushOp, BrushStroke, SourceLayer, SourceMeta, SourceSet,
+    SourceTile, SourceTileFiles, StrokeSample, TerrainCookError, TerrainDocument, TerrainEdit,
+    HEIGHT_FILE, HOLES_FILE, MAX_SOURCE_HEIGHT_M, META_FILE, WEIGHTS_FILE,
 };
 use euc_world::{CellId, GridDesc};
 
@@ -756,4 +756,78 @@ fn the_meta_holds_each_files_hash() {
             other => panic!("{to}: {other:?}"),
         }
     }
+}
+
+/// TERR-28 (#751 review N3): a save under a game's content folder whose source folder's parent
+/// links out of it is refused, and nothing appears outside.
+#[cfg(unix)]
+#[test]
+fn a_terrain_save_through_a_linked_parent_is_refused() {
+    let forest = forest_document(1);
+    let base = scratch("content_link");
+    let content = base.join("content");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&content).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, content.join("levels")).unwrap();
+    let dir = content.join("levels").join("terrain");
+    let refused = |result: Result<_, TerrainCookError>| {
+        assert!(
+            matches!(result, Err(TerrainCookError::SourceFile { .. })),
+            "{result:?}"
+        );
+    };
+    refused(forest.save_in_content(&content, &dir));
+    refused(write_source_dir_in_content(
+        &content,
+        &dir,
+        forest.sources(),
+        &BTreeMap::new(),
+    ));
+    // The source folder itself a link out of the content folder: refused too.
+    std::os::unix::fs::symlink(&outside, content.join("terrain")).unwrap();
+    refused(forest.save_in_content(&content, &content.join("terrain")));
+    assert_eq!(
+        std::fs::read_dir(&outside).unwrap().count(),
+        0,
+        "nothing written outside"
+    );
+
+    // A plain folder under the content folder saves and opens as before.
+    let good = content.join("world").join("terrain");
+    let report = forest.save_in_content(&content, &good).unwrap();
+    assert_eq!(report.written.len(), forest.sources().cells().count());
+    let (opened, _) = read_source_dir(&good, GridDesc::default()).unwrap();
+    for cell in forest.sources().cells() {
+        assert_eq!(opened.tile(cell), forest.sources().tile(cell));
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// TERR-28: a source folder that leads out of the content folder through `..` is refused with
+/// nothing written, on every platform.
+#[test]
+fn a_terrain_save_through_dot_dot_is_refused() {
+    let forest = forest_document(1);
+    let base = scratch("content_dot_dot");
+    let content = base.join("content");
+    std::fs::create_dir_all(&content).unwrap();
+    for dir in [
+        content.join("..").join("escaped"),
+        content.join("levels").join("..").join("..").join("escaped"),
+        content.join("new").join("..").join("..").join("escaped"),
+        base.join("escaped"),
+    ] {
+        assert!(
+            matches!(
+                forest.save_in_content(&content, &dir),
+                Err(TerrainCookError::SourceFile { .. })
+            ),
+            "{}",
+            dir.display()
+        );
+    }
+    assert!(!base.join("escaped").exists(), "nothing written outside");
+    assert!(!content.join("levels").exists() && !content.join("new").exists());
+    let _ = std::fs::remove_dir_all(&base);
 }

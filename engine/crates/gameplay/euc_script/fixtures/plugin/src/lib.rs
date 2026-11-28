@@ -87,7 +87,14 @@ impl GamePlugin for Fixture {
         } else {
             world.register_reflect::<lap_v1::Lap>();
         }
-        world.add_system("fixture.play", move |world: &mut World| {
+        // The access names come from this library, so a host can check it keeps its own
+        // copies of them (SCRIPT-17).
+        let desc = euc_ecs::SystemDesc {
+            name: "fixture.play",
+            reads: &["script_fixture_plugin::Lap"],
+            writes: &["Score", "Spin"],
+        };
+        world.add_system_with(desc, move |world: &mut World| {
             if world.alive_count() == 0 {
                 for n in 0..3 {
                     let e = world.spawn();

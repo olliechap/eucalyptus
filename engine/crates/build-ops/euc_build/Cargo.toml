@@ -16,6 +16,13 @@ ron = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+# PKG-23: tests/c_build_script.rs runs the pack check (`tools`) on a C fixture built with a
+# shipping plan's environment. Here rather than in euc_package, whose dev-dependency on
+# euc_build would make most of the workspace reach euc_build through dev edges (xtask
+# `affected`).
+euc_package = { workspace = true, features = ["tools"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 

@@ -49,6 +49,24 @@ impl Access {
         Self::default()
     }
 
+    /// The same access with every type name interned (SCRIPT-17): a world keeps this copy of
+    /// a system's access, so the names stay readable after a plugin library that registered
+    /// the system is unloaded.
+    pub(crate) fn interned(mut self) -> Self {
+        for list in [
+            &mut self.reads,
+            &mut self.writes,
+            &mut self.filter_reads,
+            &mut self.res_reads,
+            &mut self.res_writes,
+        ] {
+            for (_, name) in list.iter_mut() {
+                *name = crate::intern(name);
+            }
+        }
+        self
+    }
+
     pub fn read<T: 'static>(&mut self) {
         self.reads.push(named::<T>());
     }

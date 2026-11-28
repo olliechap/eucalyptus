@@ -19,7 +19,7 @@ pub use ci::{
 };
 pub use profile::{
     BuildHost, BuildPaths, BuildProfile, BuildSettings, CargoPlan, DebugInfo, Lto, OptLevel,
-    ProfileSide, DEV_ONLY_FEATURES, PROFILES,
+    ProfileSide, DEV_ONLY_FEATURES, MSVC_CMAKE_GENERATOR, MSVC_C_COMPILER, PROFILES,
 };
 pub use ship::{check_shipped_features, enablers, forbidden_features, ShipTree};
 pub use test_features::{is_test_only_feature, TEST_FEATURE_PREFIX, TEST_ONLY_FIXTURES};
