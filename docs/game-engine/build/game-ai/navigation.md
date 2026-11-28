@@ -1268,6 +1268,7 @@ the full gate is green.
   junction 0's disc, so its arms on roads 0 and 2 have no lanes and road 1 joins nothing without
   U-turns. This is terrain's junction finding (`find_junctions` keeps overlapping junctions), not
   the lane cook; a person should file it against terrain. The test does not assert on it.
+  Filed and built as TERR-32 (review), which now asserts it.
 - Person check: approve the re-blessed lane golden `euc_nav_build/tests/golden/lane_block.txt`
   (one connector removed, the bus lane's left turn at junction 0).
 - Person check: U-turns, when on, are made from the inside lane only.

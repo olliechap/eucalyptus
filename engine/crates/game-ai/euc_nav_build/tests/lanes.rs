@@ -515,6 +515,97 @@ fn no_connector_crosses_another_it_should_not() {
     assert!(!fallback_crossings(&chunks).is_empty());
 }
 
+/// A Y in cell A: a stem from the east forks into two branches 20 degrees apart to the west,
+/// every road two lanes each way, the junction at (64, 64) with its arms 42 m out.
+fn fork() -> Vec<LaneCellInput> {
+    const STEM: u32 = 10;
+    const NORTH: u32 = 11;
+    const SOUTH: u32 = 12;
+    const MOUTH: f32 = 42.0;
+    let mut cells = vec![LaneCellInput {
+        chunk: CELL_A,
+        origin: origin(CELL_A),
+        runs: Vec::new(),
+        junctions: Vec::new(),
+    }];
+    use LaneTravel::*;
+    let four = [
+        car(-5.25, Backward),
+        car(-1.75, Backward),
+        car(1.75, Forward),
+        car(5.25, Forward),
+    ];
+    // Each road is drawn out of the junction.
+    let (c, s) = (
+        60.0 * 10f32.to_radians().cos(),
+        60.0 * 10f32.to_radians().sin(),
+    );
+    for (road, end) in [
+        (STEM, (124.0, 64.0)),
+        (NORTH, (64.0 - c, 64.0 + s)),
+        (SOUTH, (64.0 - c, 64.0 - s)),
+    ] {
+        runs(
+            road,
+            (64.0, 64.0),
+            end,
+            0.0,
+            (MOUTH, 60.0),
+            &four,
+            &mut cells,
+        );
+    }
+    let arm = |road| JunctionArmInput { road, s_m: MOUTH };
+    cells[0].junctions.push(JunctionInput {
+        id: 7,
+        pos: Vec3::ZERO,
+        radius_m: MOUTH,
+        arms: vec![arm(STEM), arm(NORTH), arm(SOUTH)],
+    });
+    cells
+}
+
+/// TERR-32: where a road forks into two arms close together, its lanes split between them, so
+/// the left lanes take the left branch and the right lanes the right one; and a near U-turn
+/// into the branch on its right is made from the rightmost lane. Before, every stem lane went
+/// down both branches and the hairpin left from the leftmost lane, and both crossed.
+#[test]
+fn a_fork_splits_its_lanes_and_a_hairpin_turns_from_its_own_side() {
+    for u_turns in [false, true] {
+        let settings = LaneSettings {
+            u_turns,
+            ..LaneSettings::default()
+        };
+        let chunks = cook_lane_chunks(&fork(), &settings).unwrap();
+        assert_eq!(crossing_connectors(&chunks), vec![], "u-turns {u_turns}");
+        let connectors = &chunks[0].connectors;
+        // The stem's two lanes towards the fork (lanes 0 and 1, against the way the stem is
+        // drawn) take one branch each, and not the same one.
+        let from_stem = |lane: u8| -> Vec<u32> {
+            let mut to: Vec<u32> = connectors
+                .iter()
+                .filter(|x| x.from.road == 10 && x.from.lane == lane && x.to.road != 10)
+                .map(|x| x.to.road)
+                .collect();
+            to.dedup();
+            to
+        };
+        let (outer, inner) = (from_stem(0), from_stem(1));
+        assert_eq!(outer.len(), 1, "{outer:?}");
+        assert_eq!(inner.len(), 1, "{inner:?}");
+        assert_ne!(outer, inner);
+        // The hairpins between the branches: each from one lane, the one on its own side.
+        for (from, to) in [(11, 12), (12, 11)] {
+            let lanes: Vec<u8> = connectors
+                .iter()
+                .filter(|x| x.from.road == from && x.to.road == to)
+                .map(|x| x.from.lane)
+                .collect();
+            assert_eq!(lanes.len(), 1, "{from} -> {to}: {lanes:?}");
+        }
+    }
+}
+
 /// A seeded shuffle, so the test needs no RNG crate.
 fn shuffle<T>(v: &mut [T], seed: &mut u64) {
     for i in (1..v.len()).rev() {
