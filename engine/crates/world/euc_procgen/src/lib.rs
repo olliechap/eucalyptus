@@ -50,7 +50,7 @@ pub use compile::{
 pub use context::{EvalMode, GenContext};
 pub use ddc::{ProcDdc, ProcDdcStats, PROC_DDC_STEP, PROC_DDC_VERSION};
 pub use domain::{GridRect, TileKey};
-pub use error::ProcError;
+pub use error::{AnchorProblem, ProcError};
 pub use evaluator::{
     CancelToken, EvalConfig, EvalRequest, Evaluator, GenOutput, GenStats, NodeStats, ProcCache,
     TILE_SIZE_M,
