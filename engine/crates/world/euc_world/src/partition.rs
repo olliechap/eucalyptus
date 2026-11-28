@@ -248,6 +248,15 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         self.activation.register_payload_kind(kind)
     }
 
+    /// Payloads of the kind named `name` are never read with their cell: their reader requests
+    /// them itself through the game's [`crate::CellIo`], when it wants them (LGT-37: a cell's baked
+    /// lighting keys, of which only the ones the sun wants are read). Do it before the first
+    /// `update`. A kind deferred and also registered is never handed bytes.
+    pub fn defer_payload_kind(&mut self, name: &str) {
+        self.streamer
+            .defer_kind(crate::manifest::payload_kind_hash(name));
+    }
+
     /// Registers what places one component of a level instance's entities
     /// ([`Activation::register_instance_placer`]). Do it before the first `update`.
     pub fn register_instance_placer(

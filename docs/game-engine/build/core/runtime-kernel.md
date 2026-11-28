@@ -1258,7 +1258,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | | review |
+| P4m | S | | done |
 
 **Goal.** Filed by the PHYS-43 review (`reviews/p4m-b9-pr731-review.md`, S4).
 `JobSystem::scope` and `parallel_chunks_mut` allocate two per job (the job's `Box` and its
@@ -1303,6 +1303,8 @@ recorded on main (`ci-logs/p4m/kern31-shuffle-golden-main-cc21260.log`).
 job, and `parallel_rows` one boxed job a band: KERN-34.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #14; the Still open line is KERN-34's; record `reviews/done-sweep/KERN-31.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
 
 ### KERN-32 The job pool has no workers in a browser
 

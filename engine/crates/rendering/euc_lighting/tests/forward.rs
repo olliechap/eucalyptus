@@ -15,7 +15,7 @@ use euc_lighting::units::{
 };
 use euc_lighting::{
     ltc, ClusterGrid, GpuLight, LightDesc, LightingFeature, LightingHandle, LightingSettings,
-    ProbeVolume, SunOcclusion, LIT_HDR,
+    ProbeCellDesc, ProbeVolume, SunOcclusion, LIT_HDR,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
@@ -191,6 +191,7 @@ fn forward_probe_twin_matches_probe_volume_sample() {
             origin: vol.origin.relative_to(WorldPos::ORIGIN),
             spacing_m: vol.spacing_m,
             dims: vol.dims,
+            paged: false,
         }),
         ..ForwardViewLight::default()
     };
@@ -317,6 +318,8 @@ struct Run {
     cascades: u32,
     /// A sun occlusion map ([`OCCLUSION_SIZE`]², [`occlusion_texel`]) over the scene (ENV-26).
     occluded: bool,
+    /// The probes are four streamed cells' pages, not one volume (LGT-37).
+    paged: bool,
 }
 
 const A: Run = Run {
@@ -326,6 +329,7 @@ const A: Run = Run {
     locals: true,
     cascades: 0,
     occluded: false,
+    paged: false,
 };
 
 const OCCLUSION_SIZE: u32 = 8;
@@ -500,7 +504,39 @@ fn shoot(run: Run) -> Option<Shot> {
                 4.0,
             ),
         );
-        h.set_probes(Some(probes([3, 3, 3], at(-2.0, -0.5, -3.0), 2.0)));
+        if run.paged {
+            // Four 4 m cells meeting under the pane, at two spacings, each its own light.
+            for (i, (x0, z0)) in [(-4.0, -4.0), (0.0, -4.0), (-4.0, 0.0), (0.0, 0.0)]
+                .into_iter()
+                .enumerate()
+            {
+                let spacing = if i % 2 == 0 { 1.0 } else { 2.0 };
+                let n = (4.0 / spacing) as u32;
+                let half = spacing * 0.5;
+                let mut vol = probes(
+                    [n, (4.0 / spacing) as u32, n],
+                    at(x0 + half, -0.5 + half, z0 + half),
+                    spacing,
+                );
+                for (k, p) in vol.probes.iter_mut().enumerate() {
+                    p.coeffs[0] = [0.2 + 0.05 * i as f32 + 0.002 * k as f32, 0.22, 0.18];
+                }
+                let key = i as u64;
+                h.set_probe_cell(
+                    key,
+                    ProbeCellDesc {
+                        footprint_min: at(x0, 0.0, z0),
+                        footprint_max: at(x0 + 4.0, 0.0, z0 + 4.0),
+                        keys: vec![Vec3::Y],
+                        points: Vec::new(),
+                    },
+                )
+                .unwrap();
+                h.set_probe_cell_key(key, 0, Some(vol)).unwrap();
+            }
+        } else {
+            h.set_probes(Some(probes([3, 3, 3], at(-2.0, -0.5, -3.0), 2.0)));
+        }
     }
     if run.occluded {
         let n = OCCLUSION_SIZE;
@@ -678,6 +714,73 @@ fn translucent_at_full_opacity_matches_its_opaque_twin() {
         (a.errors, b.errors, b_sun.errors, c.errors, d.errors),
         (0, 0, 0, 0, 0)
     );
+}
+
+/// The tight and loose comparison of test 12 between an opaque and a translucent shot.
+fn translucent_matches(a: &Shot, b: &Shot, pixels: &[(usize, bool)]) {
+    let mut tight = 0;
+    let mut worst = (0.0f32, 0);
+    for &(i, _) in pixels {
+        let (av, bv) = (a.hdr[i], b.hdr[i]);
+        let excess = |slack: f32, rel: f32| {
+            (0..3)
+                .map(|ch| (bv[ch] - av[ch]).abs() - (slack + rel * av[ch].abs()))
+                .fold(f32::NEG_INFINITY, f32::max)
+        };
+        if excess(3e-3, 2e-2) <= 0.0 {
+            tight += 1;
+        }
+        let e = excess(1e-2, 0.1);
+        if e > worst.0 || worst.1 == 0 {
+            worst = (e, i);
+        }
+    }
+    println!(
+        "{tight} of {} within the tight bound; worst {:?}",
+        pixels.len(),
+        worst
+    );
+    assert!(
+        tight * 100 >= pixels.len() * 98,
+        "{tight} of {}",
+        pixels.len()
+    );
+    assert!(worst.0 <= 0.0, "pixel {} exceeds the loose bound", worst.1);
+}
+
+/// LGT-37: with the probes paged over four streamed cells, the resolve's reads (`probe_sh`)
+/// and the forward ones (`fwd_probe_sh`) still agree: the pane across the cells' borders
+/// drawn translucent at full opacity matches its opaque twin. A paged run differs from the
+/// flat one, so the pages are what is read.
+#[test]
+fn paged_probes_match_between_resolve_and_forward() {
+    let run = Run { paged: true, ..A };
+    let Some(a) = shoot(run) else { return };
+    let b = shoot(Run {
+        translucent: true,
+        ..run
+    })
+    .unwrap();
+    let flat = shoot(A).unwrap();
+    let pixels = compared(&pane_view());
+    translucent_matches(&a, &b, &pixels);
+    let differs = pixels
+        .iter()
+        .filter(|p| (lum(a.hdr[p.0]) - lum(flat.hdr[p.0])).abs() > 1e-3)
+        .count();
+    assert!(
+        differs * 2 >= pixels.len(),
+        "{differs} of {} differ",
+        pixels.len()
+    );
+    let grid = a
+        .view_light
+        .as_ref()
+        .and_then(|v| v.probes)
+        .expect("probes");
+    assert!(grid.paged);
+    assert_eq!(grid.dims, [2, 1, 2]);
+    assert_eq!((a.errors, b.errors), (0, 0));
 }
 
 #[test]

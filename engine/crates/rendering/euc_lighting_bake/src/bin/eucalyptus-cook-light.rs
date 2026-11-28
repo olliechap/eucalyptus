@@ -3,19 +3,20 @@
 //!
 //! ```text
 //! eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--content DIR]
-//!     [--cell L/X/Y/S]... [--out DIR]
+//!     [--cell L/X/Y/S]... [--out DIR] [--payloads DIR]
 //! ```
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
-  eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--content DIR] [--cell L/X/Y/S]... [--out DIR]
+  eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--content DIR] [--cell L/X/Y/S]... [--out DIR] [--payloads DIR]
 
 bake bakes the leaf cells of the cooked world in DIR (manifest.mwm and its payloads and meshes,
 each named by its asset id) through the project's cook cache: per time key of the bake FILE a
 probe volume and a lightmap, and the cell's reflection captures. --cell bakes only that cell
-(repeat it for more); --out writes each result there.";
+(repeat it for more); --out writes each result there; --payloads writes each cell's streamed
+baked lighting payloads there (the bake FILE's `world` names the world's asset id).";
 
 fn main() -> ExitCode {
     let all: Vec<String> = std::env::args().skip(1).collect();
@@ -32,6 +33,7 @@ fn main() -> ExitCode {
     }
     let mut project = PathBuf::from(".");
     let (mut content, mut world, mut bake, mut out) = (None, None, None, None);
+    let mut payloads = None;
     let mut cells = Vec::new();
     let mut it = all[1..].iter();
     while let Some(flag) = it.next() {
@@ -45,6 +47,7 @@ fn main() -> ExitCode {
             "--world" => world = Some(PathBuf::from(value)),
             "--bake" => bake = Some(PathBuf::from(value)),
             "--out" => out = Some(PathBuf::from(value)),
+            "--payloads" => payloads = Some(PathBuf::from(value)),
             "--cell" => match euc_lighting_bake::parse_cell(value) {
                 Some(cell) => cells.push(cell),
                 None => {
@@ -70,6 +73,7 @@ fn main() -> ExitCode {
         &bake,
         &cells,
         out.as_deref(),
+        payloads.as_deref(),
     ) {
         Ok(report) => {
             for line in report.lines() {

@@ -97,6 +97,7 @@ pub fn published(origin: WorldPos) -> Published {
             origin: rel(-2.0, -1.0, -3.0),
             spacing_m: 4.0,
             dims: [2, 2, 2],
+            paged: false,
         }),
         sun_occlusion: None,
         probe_sun_shadow: false,

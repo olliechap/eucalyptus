@@ -59,6 +59,10 @@
 - Baked time keys blended at run time: a keyed probe volume and keyed lightmap atlases read as
   the two keys nearest the sun by LGT-31's rule, probes through `lighting.probe_blend` and
   lightmaps in the lightmap pass, with only the pair on the GPU (LGT-36, review).
+- Baked lighting streamed from cooked cells: `baked_lighting` and `baked_lighting_key` payloads
+  written by the bake, each active cell's probes a page of one paged probe buffer found by
+  position and blended across borders, its atlas and receivers placed, only the sun's pair of
+  keys read (LGT-37, review).
 - Mesh distance fields (`MSDF`, `euc.lighting.mesh_sdf`; LGT-08, review) and surface cards
   (`MCRD`, `euc.lighting.surface_cards`, with a coverage validator; LGT-29, review) as cook steps.
 - Both cooked beside every static mesh of a cook through the asset pipeline's new
@@ -69,7 +73,7 @@
 - **Missing:** VSM and RT shadows, SDF and HWRT GI, the card atlas, ReSTIR,
   the path-traced reference, two-region BC6H on the GPU (LGT-34), captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
-  aggregation, half-res GTAO, runtime probe relighting, baked keys streamed as cell payloads (LGT-37), most of the agent surface,
+  aggregation, half-res GTAO, runtime probe relighting, most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
 ## Work packages
@@ -3870,21 +3874,374 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-22, LGT-36 | todo |
+| P4 | M | LGT-22, LGT-36 | review |
 
-**Scope (outline).** LGT-22's per-key probe volumes and lightmaps written by the world cook as
-cell payloads (a kind each, keyed by cell and time key), with the receivers' `LightmapReceiver`
-placements (each lightmapped instance's rect), and placed at run time through world partition's
-public API as cells activate: the payload kind hands each cell's keys to LGT-36's keyed sets and
-removes them as the cell deactivates. The run time holds one probe volume today; streaming many
-cells needs a volume per cell (or an atlas of cells) that the resolve and the other readers
-find by position, which this package decides. Only the keys LGT-36's pair names are loaded; the
-next key along the arc may be prefetched. Gate: cook determinism over a generated world; a
-streamed walk keeps no more than two keys a cell resident and renders each cell as its bake.
-Filed by LGT-36 (LGT-22's other "Still open" item; captures are LGT-27).
+**Goal.** A game whose world is baked by LGT-22 streams its baked lighting with its cells: as a
+cell activates, its probe volumes and lightmap atlases come up with it, its lightmapped static
+instances are placed in its atlas, and they go when it deactivates. Many cells are lit at once,
+each by its own probes, found by position, with no visible seam where two cells meet. Only the
+time keys LGT-36's pair names are read from disk and held. A game with one hand-placed volume,
+one key or no streaming renders exactly as today. Filed by LGT-36 (LGT-22's other "Still open"
+item; captures are LGT-27's).
+
+**Read first.** Module spec: "Baked fallback", "Global illumination", "Data formats and schemas"
+(baked GI per cell and time key), Integration points (world partition), Implementation status
+(LGT-21, LGT-22, LGT-23, LGT-36). In this spec: the Built paragraphs of LGT-07 (`ProbeVolume`,
+`MPRB`), LGT-21 (`Lightmap`, `MLMP`, `LightmapReceiver`, the lightmap pass), LGT-22 (`CellBake`,
+`CellScene::receiver_instances`, the probe grid: probe centres half a spacing inside the cell's
+footprint), LGT-23 (the probes' shadow channels and the lights they name) and LGT-36 (keys named
+by the direction toward the sun, `held_key_blend` over the keys `present` says are loaded,
+`lighting.probe_blend`, keyed atlases). World partition: `CellPayloadKind` (WPART-02),
+`CellStreamer`'s reads (WPART-03: every payload of a cell is read before it activates),
+`CellIo` and `PayloadRequest`, `HlodRuntime`'s own reads of proxy payloads (WPART-09, WPART-32:
+a subsystem reading payloads the cell does not), `ManifestBuilder::add_payload` and
+`HlodBuild::add_to_manifest` (the pattern for a bake adding payloads). Renderer:
+`euc_world_render::statics` (`WorldStatics`, the pattern for a payload kind that stages and a
+`sync` that applies), `forward_light` (`ForwardProbeGrid`, the twin `probe_sh`) and
+`FORWARD_LIGHT_WGSL` (`fwd_probe_sh`, `fwd_probe_sun`). Code: `euc_lighting` `src/probes.rs`,
+`src/probe_keys.rs`, `src/lightmap_pass.rs`, `src/feature.rs` (the probe upload, the uniform),
+`src/shaders.rs` (`probe_sh`, `probe_shadow`).
+
+**The readers.** LGT-36 counted five readers of the probe buffer: the resolve, SSGI's fallback,
+the lighting volume and run-time capture faces (all through lighting's `probe_sh` and
+`probe_shadow`), and forward surfaces (the renderer's `fwd_probe_sh` and `fwd_probe_sun`, which
+the fog, VFX, translucent and character shaders include). Two WGSL functions in each crate and
+the renderer's CPU twin are the whole read side.
+
+**Decision: a volume per cell, paged in one buffer, found by a table at its head.** Three
+layouts were weighed:
+- **One volume over the union of active cells** (what the readers read today), resampled to the
+  finest spacing. Memory grows with the box around the active cells, not with the cells: a
+  512 m × 512 m × 64 m active area at 2 m is 2.1 M probes, 302 MB, most of it air or cells
+  baked at 8 m. Rejected for large worlds.
+- **A buffer or texture per cell.** Every reader would bind a variable number of resources:
+  a pipeline layout change in five readers across four crates, bounded by binding limits (and
+  WebGPU has no bindless). Rejected.
+- **Paged (chosen).** Each cell keeps its own grid and spacing and is placed in a page of the
+  one probe buffer the readers already bind. The buffer's head is a table over the leaf-cell
+  grid of the active area; each table entry names its cell's page, and each page starts with a
+  three-entry header (origin, spacing, dims, the shadow channels' lights). A reader finds the
+  page by position (one read), reads its header (three reads) and samples its grid as today.
+  Memory is the active cells' probes plus 16 bytes a table entry and 48 a page; no pipeline
+  layout changes (same bindings, a flag in the existing uniform words), only shader text. A
+  single volume keeps today's flat layout bit for bit.
+
+**Seams.** A cell's probe centres sit half a spacing inside its footprint (LGT-22), so a point
+in the border band is outside its own grid's interpolation range. In the paged layout a point
+up to half a spacing outside its page's grid along x or z blends its page's clamped sample with
+the neighbouring page's clamped sample, by the distance from the border (half and half on it);
+a missing neighbour gives its weight back. Both sides compute the same mixture at the border,
+so the lighting is continuous across it; the cost is up to four page samples only in the band.
+Vertically, a page clamps within half a spacing of its grid and gives no probes beyond, as the
+flat volume does. The shadow channels blend the neighbour's visibility of the same light (1
+where the neighbour has no channel for it), in the channels of the point's own page.
+
+**Decision: payloads.** Two cell payload kinds, both written by the bake beside the cell's other
+payloads:
+- `baked_lighting` (`MBLC`), one per baked cell, small, read with the cell: the cell's key
+  directions, its probe grid (origin, spacing, dims, shadow channels), its atlas layout (size,
+  rects, mask channels), its receivers (each lightmapped instance's index in the cell's
+  `static_meshes` payload and its rect) and casters (the cell's other static instances), the
+  static lights its channels name (cell and index in that cell's `static_lighting`, and
+  position), and per key the asset of that key's payload.
+- `baked_lighting_key` (`MBLK`), one per cell and key: that key's `MPRB` volume and `MLMP` atlas.
+  World partition does not read it with the cell: a new `WorldPartition::defer_payload_kind`
+  names kinds whose payloads their reader requests itself through the game's `CellIo`, as the
+  HLOD runtime reads its proxies. The streamer requests only the keys the pair names.
+
+One key payload holds both halves because the pair rule is shared: the probes and the atlas of a
+key are always wanted together, so one read serves both.
+
+**Decision: where it runs.** The streaming runtime is `euc_world_render::baked_lighting`, beside
+`WorldStatics` (it needs the statics' instance ids to place receivers, world partition's API and
+lighting's handle): a new peer edge `("euc_world_render", "euc_lighting")` (a Person check).
+The payloads' codecs are in `euc_lighting` (`baked_cells.rs`), which the bake already depends
+on; `euc_lighting` gains no dependency.
+
+**Residency.** Per active cell: the index always; on the CPU the keys of the pair the sun names
+(over every key) and, while the new pair loads, the keys the blend still reads; the blend picks
+among loaded keys (`present`), so it never reads a key that is not there. On the GPU lighting
+keeps at most the pair (LGT-36). A key leaves the CPU once neither the wanted pair nor the
+blend names it. A deactivating cell's page, atlas, receivers and outstanding reads go in the
+same sync; GPU buffers are freed through the device, which keeps them until the frames that
+read them finish, and a page freed this frame is written for another cell only by a later
+write, which the queue orders after the passes already submitted.
+
+**Change.**
+- `euc_lighting`: new `src/baked_cells.rs` (the two payloads); new `src/probe_pages.rs` (the
+  paged layout, its CPU twin, the page allocator, each page's keys); `src/feature.rs` (cell
+  probe sets in the handle, the paged upload, the uniform flag, per-page blends);
+  `src/probe_keys.rs` (a blend writes at a page's offset); `src/lightmap_pass.rs` (a keyed atlas
+  whose keys load and unload); `src/shaders.rs` (`probe_sh` and `probe_shadow` read pages;
+  `PROBE_BLEND_WGSL` takes the offset); `src/lib.rs`.
+- `euc_renderer`: `forward_light.rs` (`ForwardProbeGrid::paged`, the flag, the twin reads pages);
+  `shaders.rs` (`fwd_probe_sh`, `fwd_probe_sun` read pages).
+- `euc_world`: `WorldPartition::defer_payload_kind`; the streamer skips deferred kinds.
+- `euc_world_render`: new `src/baked_lighting.rs`; `WorldStatics::instance` (an instance by its
+  payload index); `Cargo.toml` gains `euc_lighting`.
+- `euc_lighting_bake`: new `src/cell_payloads.rs` (`baked_cell_payloads`); `CellScene` and
+  `CellBake` keep the channel lights' sources; `eucalyptus-cook light bake --payloads` writes the
+  payloads into the world directory; the bake file's keys take `to_sun`.
+- `engine/layers.ron`: the peer edge above. Settings in `lighting-gi.settings.ron`.
+
+**API.**
+
+```rust
+// euc_lighting::baked_cells
+pub const BAKED_LIGHTING_NAME: &str = "baked_lighting";
+pub const BAKED_LIGHTING_KEY_NAME: &str = "baked_lighting_key";
+pub struct BakedChannelLight { pub cell: u64, pub index: u32, pub position: WorldPos }
+pub struct BakedReceiver { pub instance: u32, pub rect: u32 }
+pub struct BakedCellLighting {
+    pub keys: Vec<Vec3>,                    // toward the sun at each key's time
+    pub key_assets: Vec<u128>,              // each key's `baked_lighting_key` payload
+    pub probes: Option<BakedProbeGrid>,     // origin, spacing, dims, validity, channels
+    pub lightmap: Option<BakedAtlasLayout>, // size, rects, mask channels
+    pub receivers: Vec<BakedReceiver>, pub casters: Vec<u32>,
+    pub channel_lights: Vec<BakedChannelLight>,
+}
+pub struct BakedKeyLighting { pub probes: Option<ProbeVolume>, pub lightmap: Option<Lightmap> }
+// encode/decode on both; decode checks a key against its cell (`BakedCellLighting::check_key`).
+
+// euc_lighting::LightingHandle
+pub fn set_probe_cell(&self, cell: u64, desc: ProbeCellDesc) -> Result<(), LightingError>;
+pub fn set_probe_cell_key(&self, cell: u64, key: usize, volume: Option<ProbeVolume>)
+    -> Result<(), LightingError>;
+pub fn remove_probe_cell(&self, cell: u64);
+pub fn add_streamed_lightmap(&self, keys: &[Vec3], layout: Lightmap, points: &[LightKey])
+    -> Result<LightmapId, LightingError>;    // no key loaded yet
+pub fn set_lightmap_key(&self, id: LightmapId, key: usize, lightmap: Option<Lightmap>)
+    -> Result<(), LightingError>;
+pub fn probe_page_stats(&self) -> ProbePageStats;
+pub fn probe_cell_keys(&self, cell: u64) -> Option<Vec<bool>>;
+pub fn probe_cell_volume(&self, cell: u64, key: usize) -> Option<ProbeVolume>;
+// TimeKeyStats gains `to_sun`, the direction the keys followed last frame.
+// euc_lighting::probe_pages: PageTable, PagedCell, PagedProbes (the layout built at once and
+// its CPU read, through the renderer's twin); Lightmap::layout (an atlas without texels).
+pub struct ProbeCellDesc {
+    pub footprint_min: WorldPos, pub footprint_max: WorldPos, // the leaf cell on x and z
+    pub keys: Vec<Vec3>, pub points: Vec<LightKey>,
+}
+
+// euc_renderer::forward_light
+pub struct ForwardProbeGrid { pub origin: Vec3, pub spacing_m: f32, pub dims: [u32; 3],
+                              pub paged: bool }
+
+// euc_world
+impl WorldPartition<B> { pub fn defer_payload_kind(&mut self, name: &str); }
+
+// euc_world_render::baked_lighting
+pub struct WorldBakedLighting; // Clone: the kind and the client's copy share it
+impl WorldBakedLighting {
+    pub fn new() -> Self;
+    /// Registers the index kind and defers the key kind.
+    pub fn register<B>(&self, partition: &mut WorldPartition<B>) -> Result<(), WorldError>;
+    /// Once a tick after the partition's update and `WorldStatics::sync`: reads and drops keys,
+    /// places and removes pages, atlases and receivers.
+    pub fn sync<B>(&self, partition: &WorldPartition<B>, io: &mut dyn CellIo,
+                   lighting: &LightingHandle, statics: &WorldStatics,
+                   lights: &mut dyn FnMut(&BakedChannelLight) -> Option<LightKey>);
+    pub fn counters(&self) -> BakedLightingCounters;
+}
+pub fn receiver_key(cell: CellId, instance: u32) -> u64; // top bit set: the streamer's keys
+impl WorldStatics {
+    /// The instance of payload mesh `index` once spawned, and the set's generation.
+    pub fn instance(&self, cell: CellId, layer: Option<DataLayerId>, index: u32)
+        -> Option<(InstanceId, u64)>;
+}
+
+// euc_lighting_bake::cell_payloads
+pub struct CellPayload { pub cell: CellId, pub record: PayloadRecord, pub bytes: Vec<u8> }
+pub fn baked_cell_payloads(world: AssetId, bake: &CellBake, keys: &[Vec3])
+    -> Result<Vec<CellPayload>, BakeError>;
+pub fn key_directions(keys: &[TimeKey], to_sun: &[Option<Vec3>]) -> Result<Vec<Vec3>, BakeError>;
+// CellScene gains caster_instances and point_sources; CellBake caster_instances and
+// channel_lights.
+```
+
+**Steps.**
+1. `baked_cells.rs`: both layouts (version 1, magic and version first, little endian), one
+   valid encoding, damaged bytes refused without panicking; `check_key` refuses a key whose grid,
+   validity, channels, size or rects differ from the cell's.
+2. `cell_payloads.rs`: per baked cell an index and a key payload per key, asset ids derived from
+   the world's (`baked_lighting/<cell>` and `baked_lighting/<cell>/<key>`), in cell then key
+   order; `light bake --payloads` writes them as `<asset id>.mblc` and `.mblk`.
+3. `defer_payload_kind`: the streamer never requests a deferred kind's payloads; the HLOD
+   runtime's content counts ignore them as they ignore proxies.
+4. `probe_pages.rs`: the table over the leaf grid of the cells' footprints (all the same size,
+   on one lattice; refused otherwise), first-fit pages in the probe buffer, the buffer grown (and
+   the pages packed again) when a page does not fit; the CPU twin `ProbePages::sample` and
+   `sample_shadow` as the shaders read; per page the keys loaded, the held pair and a blend at
+   the page's offset (`lighting.probe_blend`, one dispatch a page that moved).
+5. Shaders and the renderer's twin: the paged branch of `probe_sh`, `probe_shadow` (returning
+   the page's lights), `fwd_probe_sh`, `fwd_probe_sun`, behind a new flag; the flat branch is
+   the old text.
+6. Keyed atlases whose keys load and unload: the pair over every key for residency, the blend
+   over loaded keys; an atlas with no key loaded draws nothing (probes light its receivers).
+7. `baked_lighting.rs`: the kind stages decoded indexes; `sync` places a page (`set_probe_cell`)
+   and an atlas (`add_streamed_lightmap`) per active cell, requests the wanted keys through the
+   `CellIo` (at most `r.gi.stream_key_reads` outstanding), hands each loaded key to both, places
+   receivers once the statics' instances exist (`set_receiver`, keys from the cell and index),
+   and takes all of it out as the cell deactivates (cancelling its reads).
+8. Settings, stats, docs.
+
+**Tests.**
+- `euc_lighting` unit: `baked_cells.rs` (`payloads_read_back_and_refuse_damage`,
+  `a_key_must_match_its_cell`); `probe_pages.rs` (`table_finds_each_cells_page`,
+  `a_single_page_samples_as_its_volume` (the twin against `ProbeVolume::sample` inside the
+  grid), `the_border_is_continuous` (both sides of a border and a four-cell corner agree at the
+  border; without the band blend they differ by the step), `pages_pack_and_free`,
+  `shadow_channels_follow_the_pages_lights`). The twin is the renderer's
+  `forward_light::twin` (`probe_sh`, `probe_sun`, `paged_visibility`), which `PagedProbes` reads
+  through.
+- GPU (`euc_lighting/tests/probe_pages.rs`, a reader that runs `fwd_probe_sh` and `fwd_probe_sun`
+  at given points through the forward contract): `the_paged_reader_matches_its_twin` (three
+  cells at three spacings, seams on and off, the sun channel live under baked casters, against
+  `PagedProbes` of the same volumes), `cells_come_go_and_blend_their_keys` (no key, one key each,
+  a blend at the midpoint against `blend_probe_entries`, blending off, a cell removed and placed
+  again in the freed room, twelve more cells forcing a repack, and back to the flat volume),
+  `a_key_must_match_its_cell`. `euc_lighting/tests/forward.rs`:
+  `paged_probes_match_between_resolve_and_forward` (the pane over four pages at two spacings
+  drawn translucent matches its opaque twin, so the resolve's `probe_sh` reads pages as forward
+  does); the flat tests unchanged.
+- `euc_world` (`tests/activation.rs`): `a_deferred_kind_is_not_read_with_its_cell`.
+- `euc_world_render` (`tests/baked_lighting.rs`, a generated world of four 16 m leaf cells in a
+  row: ground tiles, a lightmapped wall crossing a border, a lamp; baked at three keys by
+  `CellBaker` through a scratch cache and written by `baked_cell_payloads` into a
+  `ManifestBuilder` world, streamed through `ScriptedIo`):
+  `cook_to_runtime_round_trip` (every active cell's page samples as its bake's volume for the
+  pair's key; its atlas and receivers are placed); `cells_load_and_unload_their_keys` (a source
+  walked along the row: active cells hold pages and atlases, inactive ones nothing; the reads
+  are only of active cells' pair keys); `a_sun_sweep_keeps_two_keys_resident` (never more than
+  two keys on the GPU a cell, at most three on the CPU during a swap, every key read once a
+  sweep); `eviction_mid_read_and_mid_blend_is_safe` (the sun jumps, the source leaves while the
+  reads are in flight: they are cancelled and the cells' lighting removed; back again, the cells
+  blend their new pair); `lookup_at_cell_borders` (the twin over the baked cells is continuous
+  across each border, and the step without the blend is printed);
+  `the_cook_is_the_same_bytes_on_any_worker_count` (1 and 4 workers, every payload and the
+  manifest byte for byte).
+- `euc_lighting_bake` (`tests/light_command.rs`): `--payloads` writes the payloads, twice the
+  same bytes.
+- `measure_probe_pages` (ignored, `bench::exclusive()`): memory against the union volume, and
+  the resolve's time flat against paged over the same probes, printed for the Built paragraph.
+
+**Settings.** New, section "Baked lighting", `live: true`: `r.gi.stream_key_reads` (outstanding
+key reads, 8), `r.gi.probe_page_seams` (toggle, on: blend across cell borders).
+
+**Done when.** `cargo test -p euc_lighting -p euc_lighting_bake -p euc_renderer -p euc_world
+-p euc_world_render`, `cargo run -p xtask -- check-deps`, `check-server`, `check-settings`,
+`check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.** The storage decision and its numbers; **the shader changes** (`probe_sh`,
+`probe_shadow`, `fwd_probe_sh`, `fwd_probe_sun`, `PROBE_BLEND_WGSL`): no pipeline layout
+changes, but every PSO that includes them recompiles, and modules that include
+`FORWARD_LIGHT_WGSL` change hash; the payload layouts (version 1); no bake step's version or
+bytes change; the new peer edge; a flat volume and a one-key set are bit for bit today's.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", "Data
 formats and schemas").
+
+**Built (review).** As above. `euc_lighting`: new `src/baked_cells.rs` (`MBLC`, `MBLK`) and
+`src/probe_pages.rs` (the table, `PagedProbes`, the run-time `ProbePages`: allocator, per-page
+keys and blends); `src/feature.rs` (`set_probe_cell`, `set_probe_cell_key`, `remove_probe_cell`,
+`probe_cell_keys`, `probe_cell_volume`, `probe_page_stats`, `add_streamed_lightmap`,
+`set_lightmap_key`; the paged upload and uniform), `src/lightmap_pass.rs` (keys that load and
+unload), `src/lightmap.rs` (`Lightmap::layout`), `src/time_keys.rs` (`TimeKeyStats::to_sun`),
+`src/shaders.rs`, `src/settings.rs`. `euc_renderer`: `forward_light.rs` (`ForwardProbeGrid::paged`,
+`FORWARD_FLAG_PROBES_PAGED`, the page constants, the twin's paged reads) and `shaders.rs`.
+`euc_world`: `WorldPartition::defer_payload_kind`, `CellStreamer::defer_kind`. `euc_world_render`:
+new `src/baked_lighting.rs`, `WorldStatics::instance`. `euc_lighting_bake`: new
+`src/cell_payloads.rs`, `CellScene`/`CellBake` keep casters and the channel lights' sources,
+`light bake --payloads` and the bake file's `world` and per-key `to_sun`. Tests: 7 new unit tests
+in `euc_lighting` (`baked_cells.rs` 2, `probe_pages.rs` 5), 3 GPU tests in
+`euc_lighting/tests/probe_pages.rs` and the ignored `measure_probe_pages`, 1 in
+`tests/forward.rs`, 1 in `euc_world/tests/activation.rs`, 6 in
+`euc_world_render/tests/baked_lighting.rs` and a unit test in `baked_lighting.rs`, 1 in
+`euc_lighting_bake/tests/light_command.rs`.
+
+Provisional on: LGT-22 and LGT-36 (both `review`): the cell bake whose results are written, and
+the keyed blend the pages and atlases follow; through them LGT-07, LGT-20, LGT-21, LGT-23 and
+LGT-31 (`review`).
+
+Choices made here, each for the long term of an open-source engine used by small and huge games:
+
+- **A volume per cell, paged in the one probe buffer, found by a table at its head** (the
+  decision above). Measured: 25 cells of 128 m with 32 m of content height, the middle nine at
+  2 m (LGT-22's budget, 32,768 probes a cell) and the rest at 8 m, take 45.4 MB paged against
+  250.7 MB for one volume over their union at 2 m (and the union grows with the box around the
+  active cells, not the cells). The table is 16 bytes a leaf cell of the active area and a page's
+  header 48 bytes. The lookup is one table read and three header reads before the corners a flat
+  volume reads; on lavapipe (llvmpipe, a software rasteriser on a shared CPU: a comparison, not a
+  budget figure) `lighting.resolve` over a 256² view of ground lit by one 16 m cell took a median
+  1.95 ms flat and 3.59 ms paged (before a single-page fast path 2.03 and 4.39 ms). A small
+  single-level game that places one volume with `set_probes` keeps the flat layout and its
+  shaders' flat branch, bit for bit as before.
+- **Seams: the neighbour blended within half a spacing of a border.** A cell's probe centres
+  sit half a spacing inside its footprint, so without the blend each cell holds its edge probes
+  and the light steps at the border; with it both sides read the same mixture there. On the
+  test world (16 rays a probe, cells at 4 m and 8 m) the largest step in irradiance across a
+  border is 65.2% of the light without the blend and 0.033% with it (the residue is the 1 mm the
+  test steps across). `r.gi.probe_page_seams` turns it off. Shadow channels blend the
+  neighbour's visibility of the same light (1 where it has no channel for it), in the channels
+  of the point's own page, since cells name different lights in their channels.
+- **Two payload kinds**, an index read with the cell and a payload a key read only when wanted,
+  not a kind for probes and another for lightmaps: the pair rule is shared, so a key's probes
+  and atlas are always wanted together and one read serves both; the index (a few hundred bytes)
+  says which keys exist and how they are named before any key is read.
+- **Deferred kinds in world partition** (`defer_payload_kind`), a generic mechanism rather than
+  lighting reading files of its own: the key payloads stay manifest payloads (counted, packaged,
+  addressed by asset like every other), and the streamer reads them through the game's `CellIo`
+  as the HLOD runtime reads its proxies. Module rule 5 holds: `euc_world` names no lighting type.
+- **The streamer lives in `euc_world_render`**, beside `WorldStatics`, whose instances it places
+  as receivers (`WorldStatics::instance` maps a payload index to its instance and generation, so
+  receivers follow a respawned set). A new peer edge, `euc_world_render → euc_lighting`;
+  `euc_lighting` gains no dependency and knows no cell type (cells are its caller's `u64` keys).
+- **Residency**: the CPU holds the pair the sun names over every key and, while a key of a new
+  pair is being read, the keys it has, so lighting's blend (over loaded keys, LGT-36's `present`)
+  never reads a key that is gone; once the pair is in, the rest go. On the sweep test a cell
+  never held more than three keys on the CPU or two on the GPU, and read each key once. Lighting
+  writes a page that sits on one key straight from the CPU (no GPU key buffers), so between
+  blends a cell holds nothing on the GPU beyond its page. A deactivating cell's reads are
+  cancelled and its page, atlas and receivers removed in the same sync; GPU buffers go through
+  the device, and a freed page is written for another cell only by a later queue write.
+- **Receivers under keys with the top bit set** (`receiver_key`: a mix of the cell and the
+  instance index), in the handle's caller-keyed receiver map; a game's own keys keep the top
+  bit clear.
+- **Channel lights are named by their source** (the cell and index in its `static_lighting`
+  payload, and the position), and the game maps them to its run-time lights in `sync`'s
+  callback; an unknown light gets a key no light has, so its channel shadows nothing and the
+  light keeps its dynamic shadow.
+- **Determinism**: the payloads are a pure function of the bake's results, which the cache keys
+  and the double-cook checks; no cook step was added, and **no cook step's version or bytes
+  changed** (`euc.lighting.probe_bake`, `lightmap_bake`, `capture_bake` as before). The two
+  layouts are version 1 (`BAKED_CELLS_VERSION`), with one valid encoding each. The manifest
+  format is unchanged; a client that registers no baked lighting reads the key payloads as
+  unknown kinds (as before for any unregistered kind).
+
+Still open:
+
+- The table is over the ground plane; vertical slabs (WPART-18) would need a table layer a
+  slab. Data layers carry no baked lighting (LGT-22 bakes base content only).
+- A real-GPU number for the paged lookup; on lavapipe it is 1.8× the flat read over a page.
+- The prefetch of the next key along the arc (the outline's "may"): the streamer loads the pair
+  only, and a new pair blends in once read (a few ticks of the old pair).
+- No budget row: the cost is in the resolve's existing time and the key reads.
+- The CPU copy of a key could be dropped once its page is written (LGT-36's note); kept, so a
+  pair that comes back needs no read.
+- Person check: **PSO changes (listed loudly)**. The shader text of every pipeline that
+  includes lighting's `probe_sh`/`probe_shadow` (the resolve, SSGI, the lighting volume, run-time
+  capture faces) or the renderer's `FORWARD_LIGHT_WGSL` (translucent surfaces, fog, VFX,
+  characters' translucent pass and forward material modules) changes, and
+  `lighting.probe_blend`'s shader reads an offset word; **no pipeline layout or binding
+  changes**. **Material hashes: Translucent and Particle material modules include `FORWARD_LIGHT_WGSL`, so their hashes change and their cooked PSO payloads must be cooked again; opaque Surface and Decal modules do not change (`other_modules_hash_as_before` passes).**
+- Person check: the new peer edge `("euc_world_render", "euc_lighting")` in `engine/layers.ron`
+  (protected), named in the lighting spec's Integration points.
+- Person check: the new payload kinds `baked_lighting` (`MBLC`) and `baked_lighting_key`
+  (`MBLK`) and their layouts; `WorldPartition::defer_payload_kind` in world partition's API.
+- Person check: the defaults of `r.gi.probe_page_seams` (on) and `r.gi.stream_key_reads` (8).
+- Person check: the costs were measured on lavapipe only.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
 
 ### LGT-23 Baked shadows for every receiver
 

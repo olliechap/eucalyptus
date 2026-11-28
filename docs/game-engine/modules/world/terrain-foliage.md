@@ -72,7 +72,7 @@ cell, stay on the heap (`HeightfieldTile::in_cell_arena`, `FoliageInstances::in_
 `FoliageInstances::insert_staged` takes a staged list. Test: `euc_terrain_cook`'s
 `tests/arena_memory.rs`.
 
-Persistent foliage cook (TERR-08, review): `FoliageType`, `ScatterRule` (density with layer,
+Persistent foliage cook (TERR-08, done): `FoliageType`, `ScatterRule` (density with layer,
 slope, altitude, noise and spline-distance `DensityCurve`s) and `FoliagePlacement` are plain data
 in `euc_terrain`; `euc_terrain_cook::FoliageScatter` scatters each persistent rule on a lattice in
 world metres, drops candidates by density, holes, missing ground and exclusion zones, keeps hand
@@ -95,7 +95,7 @@ ones their impostors'. There are no CPU impostor groups and no per-frame CPU wor
 instance of `forest_dense` in view is drawn once, as a mesh or as an impostor, exactly as a CPU
 twin says; `bench_forest_dense` times the budget row on hardware.
 
-Ground cover (TERR-09, review): `euc_terrain`'s `GroundCoverRules` bakes a world's
+Ground cover (TERR-09, done): `euc_terrain`'s `GroundCoverRules` bakes a world's
 `GroundCover` rules into integer words, `GroundCoverTile` packs a leaf tile as plain words (heights,
 weights, a slope and hole word per quad), and `scatter_ground_cover` scatters a 64 m chunk from a
 fixed toroidal blue-noise point tile (`GroundCoverPoints`, about 15,000 points) with integer
@@ -137,7 +137,7 @@ tufts, each mesh type with its own material (`GroundCoverHandle::set_type_materi
 is unchanged; on the test adapter every chunk's list equals the CPU scatter's instances of each
 mesh type.
 
-Editing (TERR-12, review): `euc_terrain_cook::TerrainDocument` holds a world's authored
+Editing (TERR-12, done): `euc_terrain_cook::TerrainDocument` holds a world's authored
 inputs (float source tiles, the layer table, the splines and the persistent foliage's types,
 rules, placements and exclusions) and takes `TerrainEdit`s, plain data commands: a
 `BrushStroke` (raise, lower, smooth, flatten, paint, cut or fill holes, dabbed along samples with
@@ -153,7 +153,7 @@ foliage density, on a grid of points) and `draw_tiles` and `draw_splines` as `De
 The `terrain_*` agent surface (`TerrainSurface`, the `tools` feature, registered in
 `euc_engine_mcp`) gives a headless session the forest test world as a document and drives it.
 
-Source tiles on disk (TERR-20, review): a document opens from and saves to a folder of source
+Source tiles on disk (TERR-20, done): a document opens from and saves to a folder of source
 tiles (`TerrainDocument::open` and `save`, `read_source_dir` and `write_source_dir`), one
 `<x>_<y>` folder per level-0 cell holding the four files Data formats lays out. The bytes are a
 function of the tile alone; a save leaves a file whose bytes are unchanged alone and writes the

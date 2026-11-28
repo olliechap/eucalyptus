@@ -40,6 +40,7 @@
 mod capture;
 mod cards;
 mod cell;
+mod cell_payloads;
 mod command;
 mod lighting_payload;
 mod lightmap;
@@ -70,6 +71,10 @@ pub use cards::{
 pub use cell::{
     cell_scene, keys as cell_bake_keys, BakeContent, CellBake, CellBakeSettings, CellBaker,
     CellScene, TimeKey, MAX_TIME_KEYS,
+};
+pub use cell_payloads::{
+    baked_cell_payloads, baked_lighting_asset, baked_lighting_key_asset, key_directions,
+    CellPayload,
 };
 pub use command::{cook_light_bake, parse_cell, LightBakeReport, WORLD_MANIFEST_FILE};
 pub use lighting_payload::{

@@ -735,6 +735,35 @@
             spec: "Baked fallback",
         ),
         (
+            // LGT-37: a streamed cell's probes blend with the neighbouring cell's within half a
+            // spacing of the border, so baked light has no seam where cells meet.
+            key: "r.gi.probe_page_seams",
+            name: "Blend baked probes across cells",
+            help: "In a streamed world each cell keeps its own baked light probes. On, a point near the border between two cells blends both cells' probes, so the baked light has no visible step there. Off, each cell's light stops at its border; it is a little cheaper.",
+            section: "Baked lighting",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            cost: [Gpu],
+            phase: 4,
+            live: true,
+            spec: "Baked fallback",
+        ),
+        (
+            // LGT-37: reads of time-key payloads in flight at once, across every streamed cell.
+            key: "r.gi.stream_key_reads",
+            name: "Baked lighting reads in flight",
+            help: "How many baked times of day a streamed world may be reading from disk at once, across all of its cells. More brings a newly active cell's baked light up sooner and puts more reads in the queue at once.",
+            section: "Baked lighting",
+            kind: Int(min: 1, max: 64),
+            default: 8,
+            scope: Game,
+            cost: [Latency],
+            phase: 4,
+            live: true,
+            spec: "Baked fallback",
+        ),
+        (
             // LGT-22: the cell bake places a cell's probes at the finest spacing its budget
             // allows, from this up to the widest. The spec gives 1 probe per 2 to 8 m.
             key: "r.gi.bake_probe_min_spacing_m",
