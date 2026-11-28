@@ -9,7 +9,8 @@ use euc_math::{DVec3, Rng, StreamId, WorldPos};
 use euc_narrative::challenge::{
     ChallengeId, ChallengeRecordSaves, ChallengeRecords, ChallengeResult, ChallengeRun,
     ChallengeSource, GateOrder, GateShape, GateSource, OutReason, RaceTime, RacerResult,
-    ResultStatus, RunPhase, Scoring, WinCondition, CHALLENGE_RESULT_VERSION, CHALLENGE_VERSION, RECORDS_VERSION,
+    ResultStatus, RunPhase, Scoring, WinCondition, CHALLENGE_RESULT_VERSION, CHALLENGE_VERSION,
+    RECORDS_VERSION,
 };
 use euc_narrative::quest::QuestKey;
 use euc_narrative::NarrativeError;
@@ -310,7 +311,10 @@ fn a_version_1_result_still_loads() {
     assert_eq!(back, now);
     // Written again it is version 2, and reads back the same.
     let bytes = back.to_bytes();
-    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), CHALLENGE_RESULT_VERSION);
+    assert_eq!(
+        u16::from_le_bytes([bytes[4], bytes[5]]),
+        CHALLENGE_RESULT_VERSION
+    );
     assert_eq!(ChallengeResult::from_bytes(&bytes).unwrap(), back);
 }
 

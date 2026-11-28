@@ -284,18 +284,40 @@ pub struct Pickup {
 }
 
 impl Pickup {
-    /// Where the segment from `a` to `b` enters the pickup, as a cylinder gate is entered.
+    /// Where the segment from `a` to `b` first touches the pickup, as the fraction along it, if
+    /// it starts outside: a racer passing right through it in one tick takes it too.
     pub fn crossing(&self, a: [f64; 3], b: [f64; 3]) -> Option<f64> {
-        Gate {
-            centre: self.centre,
-            kind: GateKind::Cylinder {
-                radius_m: self.radius_m,
-                half_height_m: self.half_height_m,
-            },
-            bonus_s: 0.0,
-            points: 0,
+        let (r, h) = (self.radius_m, self.half_height_m);
+        let pa = sub(a, self.centre);
+        if pa[0] * pa[0] + pa[2] * pa[2] <= r * r && pa[1].abs() <= h {
+            return None;
         }
-        .crossing(a, b)
+        let d = sub(b, a);
+        let (mut lo, mut hi): (f64, f64) = (0.0, 1.0);
+        // The circle, in the ground plane.
+        let qa = d[0] * d[0] + d[2] * d[2];
+        let qc = pa[0] * pa[0] + pa[2] * pa[2] - r * r;
+        if qa > 0.0 {
+            let qb = 2.0 * (pa[0] * d[0] + pa[2] * d[2]);
+            let disc = qb * qb - 4.0 * qa * qc;
+            if disc < 0.0 {
+                return None;
+            }
+            let root = disc.sqrt();
+            lo = lo.max((-qb - root) / (2.0 * qa));
+            hi = hi.min((-qb + root) / (2.0 * qa));
+        } else if qc > 0.0 {
+            return None;
+        }
+        // The slab between its top and bottom.
+        if d[1] != 0.0 {
+            let (t1, t2) = ((-h - pa[1]) / d[1], (h - pa[1]) / d[1]);
+            lo = lo.max(t1.min(t2));
+            hi = hi.min(t1.max(t2));
+        } else if pa[1].abs() > h {
+            return None;
+        }
+        (lo <= hi).then_some(lo)
     }
 }
 
