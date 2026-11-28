@@ -33,6 +33,7 @@ pub const TIME_SCALE_SETTING: &str = "env.time_scale";
 /// `time_scale` to `0..=`[`MAX_TIME_SCALE`] (NaN reads as 0), so a bad write cannot produce a
 /// calendar value out of range.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[euc_reflect::script_api(resource)]
 pub struct WorldClock {
     /// Game seconds since the epoch, midnight at the start of day 1 of year 0. Never negative.
     pub game_seconds: f64,
@@ -205,6 +206,7 @@ fn clean_scale(scale: f64) -> f64 {
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Reflect,
 )]
+#[euc_reflect::script_api]
 pub enum Season {
     Spring,
     Summer,

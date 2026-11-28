@@ -216,6 +216,10 @@
         // (reviews/p4m-b6a-plan-ruling.md, addendum).
         "euc_anticheat_server": 4,
         "euc_telemetry": 5,
+        // The engine's own script API: every engine crate's #[script_api] items in one registry,
+        // and its checked-in bindgen output (scripting spec; SCRIPT-22). Side "tool"; never
+        // shipped.
+        "euc_script_engine_api": 5,
         // The online client SDK and the proto wire types; no async runtime (KERNEL-D8); reaches
         // services over gRPC-Web on euc_tls (online services spec, Crate(s); ONLN-01, delegated
         // review 2026-11-01).
