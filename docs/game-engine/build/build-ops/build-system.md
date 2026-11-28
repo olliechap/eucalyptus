@@ -746,7 +746,7 @@ when xtask itself is reached.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the Decision Maker's ruling on PR #538
 (`reviews/plat02-plat05-pr538-review.md` Q6, Q13). `xtask check-test-hooks` refuses test-only cargo
@@ -756,10 +756,100 @@ build, but nothing checks a game's own build: a game crate could turn one on and
   the build being packaged and refuse any test-only feature, naming the crate that turned it on.
 - Keep the list of test-only features in one place, read by both checks.
 
+**Read first.** The module spec's crate sides, profiles and `check-test-hooks` paragraphs;
+[`docs/games.md`](../../../games.md) (a game is its own workspace and depends on the engine by
+git); `engine/xtask/src/soak.rs` (`check-test-hooks`); `engine/xtask/src/build.rs` and
+`euc_build::BuildProfile::check_feature_tree` (BUILD-16, the shipping profiles' dev-only feature
+check); `xtask package` in `engine/xtask/src/main.rs` and `build_release` in
+`euc_package/src/bin/euc-package.rs`; `euc_package::server_image::is_test_only_feature` (PKG-18).
+
+**Change.**
+- `euc_build::test_features`: the one test-only rule (`TEST_FEATURE_PREFIX`, `TEST_ONLY_FIXTURES`,
+  `is_test_only_feature`), read by `check-test-hooks` and the shipping checks.
+- `euc_build::ship`: the shipping feature rule for any build, from `cargo tree` output the caller
+  runs, refusing a dev-only or test-only feature of an engine or workspace crate and naming what
+  turned each on. `BuildProfile::check_feature_tree` becomes `check_features` over it.
+- `xtask check-ship-features`: the rule for one build in any workspace (`--manifest-path`), so it
+  runs on a game's own workspace; `xtask package` runs it before the packer.
+- A fixture game workspace under `engine/xtask/tests/fixtures/ship_features` (not a member).
+
+**API.** `euc_build::{ShipTree, check_shipped_features, forbidden_features, enablers,
+is_test_only_feature, TEST_FEATURE_PREFIX, TEST_ONLY_FIXTURES}`;
+`BuildProfile::check_features(&ShipTree, cargo_tree)`;
+`cargo run -p xtask -- check-ship-features [--manifest-path <Cargo.toml>] -p <crate>...
+[--features <a,b>] [--no-default-features] [--target <triple>|all]`.
+
+**Steps.** Move the rule into `euc_build`; point `soak.rs` at it; write `ship.rs` with fixture-text
+tests; switch `xtask build` to it; add the command and the `package` hook; the fixture workspace and
+its tests; the docs.
+
+**Settings.** None.
+
 **Tests.** A fixture game crate that turns on a test-only feature is refused; one that does not
 passes.
 
+**Done when.** `cargo test -p euc_build -p xtask`; `cargo run -p xtask -- check-ship-features
+--manifest-path xtask/tests/fixtures/ship_features/Cargo.toml -p fixture_game_test_net` fails
+naming `fixture_game_test_net`; `cargo run -p xtask -- ci`.
+
+**Review.** The rule lives in one place for the xtask checks; a game's own default feature and the
+build's `--features` are caught, not only a dependency edge; the fixture has no game content and is
+not a workspace member.
+
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md).
+
+**Built (review).**
+- **One rule.** `euc_build::is_test_only_feature` (`euc_build/src/test_features.rs`): a feature
+  named `test-*`, or one of `TEST_ONLY_FIXTURES` (`determinism-fixture`, `cross-build-fixture`,
+  `euc_ecs`'s, which predate the prefix). The prefix is the marker where a feature is declared, so a
+  new engine or game crate is covered with nothing to register; it was already the convention
+  every engine test feature follows, and a name is visible in `cargo tree` from any workspace,
+  where `[package.metadata]` of a git dependency would need a second `cargo metadata` read per
+  check. `check-test-hooks` (`xtask/src/soak.rs`) now reads it from `euc_build` instead of its own
+  copy; its pin test still holds `euc_package::server_image`'s copy to it word for word.
+- **The shipping rule, for any build.** `euc_build::check_shipped_features(&ShipTree, cargo_tree)`
+  (`euc_build/src/ship.rs`) takes the build (manifest, crates, target, features) and a closure that
+  runs `cargo`, so `euc_build` still runs nothing itself. It reads `cargo tree -e normal --prefix
+  none -f "{p}|{f}"`, the features cargo turns on for each package, and refuses a dev-only
+  (`DEV_ONLY_FEATURES`) or test-only feature on any crate listed with a path or named `euc_*` from
+  any source (so an engine crate reached by git counts, and a registry crate's own `test-util`
+  does not). Only when it finds one does it run the inverted feature graph of those crates
+  (`-e normal,features -i name@version`), whose edges name what turned each on: a crate, a crate's
+  own feature (`my_game/default`) or the build's `--features`.
+- **BUILD-16's gap.** The plain feature graph BUILD-16 read never shows a feature the root crate's
+  own features turn on, so a game with `default = ["euc_diagnostics/tools"]`, or a profile's
+  `--features`, passed the shipping check. `BuildProfile::check_feature_tree` is now
+  `check_features`, over the same rule, and catches both.
+- **Where a game build is made.** `xtask build --profile <shipping>` (this workspace) applies it as
+  before. `xtask check-ship-features` applies it to any workspace through `--manifest-path`, with
+  `--locked` when the workspace has a `Cargo.lock`, and the target `all` by default, so a feature a
+  game turns on for one platform is refused whatever it ships for. `xtask package --game <crate>`
+  runs it on the packer's `--engine` workspace and `--features` before it starts `euc-package`; a
+  server image (`--target`) is left to `euc_package::server_image`, which proves its own features
+  (PKG-18). A game's own xtask or CI calls `euc_build::check_shipped_features` with its own runner,
+  or runs the command from an engine checkout ([docs/games.md](../../../games.md)).
+- **Tests.** `ship_features::tests::a_game_that_turns_on_a_test_only_feature_is_refused_by_name`
+  (a dependency edge, the game's own `default`, and `--features`) and
+  `a_game_with_no_test_only_feature_passes` run `cargo tree` on the fixture workspace
+  `xtask/tests/fixtures/ship_features` (an engine-like crate with `test-net`, `test-crash-gate`,
+  `determinism-fixture` and `render`, and three games; not a workspace member, no game content).
+  `euc_build`: `every_dev_or_test_feature_of_an_engine_crate_is_found`,
+  `a_refused_feature_names_what_turned_it_on`, `a_clean_build_runs_one_listing`,
+  `the_listing_is_the_build_as_one_invocation`, `only_a_shipping_profile_runs_the_feature_check`,
+  `the_prefix_and_the_fixtures_are_test_only`. xtask: `the_arguments_parse`,
+  `packaging_a_game_checks_its_build_but_a_server_image_proves_its_own`.
+- Provisional on: nothing (no dependencies).
+- Still open:
+  - The packer's own hook: `euc_package`'s `build_release` (`src/bin/euc-package.rs`) should call
+    `euc_build::check_shipped_features` on the build it is about to make, so `euc-package package`
+    run directly (not through `xtask package`) is checked too, and `server_image` should read
+    `euc_build::is_test_only_feature` instead of its copy (then the pin test goes). That needs an
+    `euc_package` → `euc_build` edge (both L5 tool crates, so a `peers` entry in `layers.ron`), so
+    it is left to `euc_package`'s owner.
+  - `euc_ecs`'s two fixtures could be renamed `test-*`, so `TEST_ONLY_FIXTURES` goes; left to the
+    ECS owner.
+  - Person check: `engine/layers.ron` is protected; the `euc_package` → `euc_build` peer edge
+    above needs the architect's yes before the packer hook lands. This WP adds no edge.
 
 ### BUILD-25 A peer edge joins two crates on one layer
 

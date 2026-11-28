@@ -9,6 +9,8 @@ mod ci;
 pub mod codegen;
 pub mod hot;
 mod profile;
+mod ship;
+mod test_features;
 
 pub use ci::{
     affected_crates, debug_setting, install_hint, run_pipeline, tool_floor, tool_missing,
@@ -19,6 +21,8 @@ pub use profile::{
     BuildHost, BuildPaths, BuildProfile, BuildSettings, CargoPlan, DebugInfo, Lto, OptLevel,
     ProfileSide, DEV_ONLY_FEATURES, PROFILES,
 };
+pub use ship::{check_shipped_features, enablers, forbidden_features, ShipTree};
+pub use test_features::{is_test_only_feature, TEST_FEATURE_PREFIX, TEST_ONLY_FIXTURES};
 
 pub fn required_checks() -> &'static [&'static str] {
     &["cargo test", "cargo run -p xtask -- check-deps"]
