@@ -14,11 +14,16 @@ ships = true
 # The `mem_*` agent surface (MEM-05, DIAG-D10) with the leak sampler it reports on. Tools builds
 # only; a shipping profile refuses it.
 tools = ["dep:euc_agent_surface", "euc_memory/leak-sampling"]
+# File and line in symbolicated crashes, read from a build's stored debuginfo file (TELE-20): an
+# ELF section reader and DWARF line programs through gimli. Ingest and the packer's tools only;
+# no shipping build turns it on (`xtask check-server`'s LEAN rows).
+debuginfo = ["dep:gimli"]
 
 [dependencies]
 # `Instant` and `SystemTime` that work in a browser too (wasm32); std's own on native.
 web-time = { workspace = true }
 euc_agent_surface = { workspace = true, optional = true }
+gimli = { workspace = true, optional = true }
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
 # The `mem.*` and `math.*` cvars, read on memory's and math's behalf (DIAG-03).
@@ -52,3 +57,9 @@ unsafe_code = "forbid"
 # a lookup-only one takes a local allow (BUILD-22).
 disallowed_methods = "allow"
 disallowed_types = "deny"
+
+# File and line from a fixture compiled at test time (TELE-20); run by the `test diagnostics
+# debuginfo` pre-merge step, since no workspace crate turns the feature on.
+[[test]]
+name = "debuginfo"
+required-features = ["debuginfo"]

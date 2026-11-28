@@ -19,6 +19,11 @@ https = ["dep:euc_tls"]
 # by default and turned on by no workspace crate: without it telemetry links no networking
 # crate (`xtask check-server`). A game's client or server that reports its links turns it on.
 net = ["dep:euc_transport", "dep:euc_netcode"]
+# File and line in symbolicated crashes (TELE-20): `SymbolIndex` reads a module's stored
+# debuginfo file beside its table. For ingest; off by default and turned on by no workspace
+# crate, so no client links the DWARF reader (`xtask check-server`). Tested by the `test telemetry
+# debuginfo` pre-merge step.
+debuginfo = ["euc_diagnostics/debuginfo"]
 
 [dependencies]
 # `Instant` and `SystemTime` that work in a browser too (wasm32); std's own on native.
@@ -42,6 +47,11 @@ thiserror = { workspace = true }
 euc_tls = { workspace = true, features = ["client", "server"] }
 # bench_emit takes the benches' process-wide guard (VER-26).
 euc_verify_harness = { workspace = true }
+
+# File and line from a fixture compiled at test time, through the store and the loopback ingest.
+[[test]]
+name = "debuginfo"
+required-features = ["debuginfo"]
 
 # The adapters on a real loopback link; run by the `test telemetry net` pre-merge step.
 [[test]]

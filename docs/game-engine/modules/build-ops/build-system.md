@@ -174,12 +174,12 @@ on the same key is a cache-corruption finding, not a silent recompute.
 |---|---|---|---|
 | `dev` | `client`, `editor`, `tools` | `opt-level = 1` for dependencies, `0` for local crates | Laptops, agent self-check |
 | `editor` | `client`, `editor`, `tools` | thin LTO off, debug info on | Editor you ship to the team |
-| `client-ship` | `client` | thin LTO, symbols kept for the packer, single codegen-unit for the game crate | Store builds |
-| `server-ship` | `server` | thin LTO, symbols kept for the packer | Dedicated server |
+| `client-ship` | `client` | thin LTO, symbols and line tables kept for the packer, single codegen-unit for the game crate | Store builds |
+| `server-ship` | `server` | thin LTO, symbols and line tables kept for the packer | Dedicated server |
 | `headless` | `server`, `tools` | `opt-level = 3`, no strip | Agent sessions, CI scenarios |
 | `cook` | `tools` | `opt-level = 3` | Cook workers |
 
-A shipping profile does not strip at link time for Linux, and `BuildProfile::check` refuses one that sets `strip` (TELE-06): the linker's strip gives the binary another build id and leaves no symbol table. For any other target (the profile's, or the host's when it has none) the plan strips at link time anyway (`BuildProfile::strips_at_link`), since the packer publishes and strips only ELF binaries until TELE-19. `xtask build --profile client-ship` alone is therefore not a shipping artifact. `euc-package` publishes the binary's symbols and then strips it.
+A shipping profile does not strip at link time for Linux, and `BuildProfile::check` refuses one that sets `strip` (TELE-06): the linker's strip gives the binary another build id and leaves no symbol table. For any other target (the profile's, or the host's when it has none) the plan strips at link time anyway (`BuildProfile::strips_at_link`), since the packer publishes and strips only ELF binaries until TELE-19. `xtask build --profile client-ship` alone is therefore not a shipping artifact. `euc-package` publishes the binary's symbols and then strips it. Both shipping profiles build with `debug: LineTables` (`-C debuginfo=line-tables-only`, TELE-20), so the stored `debuginfo` file gives a crash's frames a file and a line; `--strip-all` removes the line tables with the symbols, so the shipped binary is the same size.
 
 `editor` and `tools` are absent from `client-ship` and `server-ship`. CI builds both shipping
 profiles on every merge to `main` from P2 onward (P1 builds `dev` and `headless` only).

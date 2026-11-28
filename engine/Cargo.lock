@@ -1222,6 +1222,7 @@ dependencies = [
  "euc_memory",
  "euc_reflect",
  "euc_verify_harness",
+ "gimli",
  "ron",
  "serde",
  "serde_json",
@@ -2822,6 +2823,12 @@ dependencies = [
  "web-sys",
  "windows",
 ]
+
+[[package]]
+name = "gimli"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 
 [[package]]
 name = "gl_generator"
