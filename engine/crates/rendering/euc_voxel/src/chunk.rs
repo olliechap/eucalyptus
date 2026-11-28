@@ -38,6 +38,10 @@ pub const REBUILD_COLUMNS: &str = "voxel.rebuild_columns";
 pub const CHUNK_LODS: &str = "voxel.chunk_lods";
 /// The most coarse levels a chunk has: with the fine mesh, the renderer's `MAX_LODS`.
 pub const MAX_CHUNK_LODS: u32 = 3;
+/// The chunk size a [`ChunkEdits`] written before it recorded its size (VOX-11) was made at:
+/// `voxel.chunk_size`'s default then. Pinned here, not read from the setting's default, so a
+/// later change of that default does not move old saves onto other pixels.
+pub const UNRECORDED_CHUNK_SIZE: u32 = 32;
 
 /// A chunk by its column and row. Chunks order row by row, then by column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -103,7 +107,7 @@ impl ChunkParams {
 }
 
 /// The edits of one chunk against its base, as a world-partition cell delta or a save holds
-/// them: `chunk` is the chunk's column and row, and each entry of `columns` is a pixel's index
+/// them: `chunk` is the chunk's column and row at `chunk_size` pixels a side, and each entry of `columns` is a pixel's index
 /// in the chunk (row by row, at the chunk's own width) and its height, or -1 for a hole,
 /// ascending by index. Each entry of `texels` is a pixel's index and its painted RGBA, ascending
 /// by index. Empty lists are an unedited chunk.
@@ -116,9 +120,29 @@ pub struct ChunkEdits {
     /// existed have no such field and load with none.
     #[reflect(default)]
     pub texels: Vec<[i32; 5]>,
+    /// `voxel.chunk_size` when the edits were taken (VOX-11): the chunk coordinate and the
+    /// indices mean pixels only at this size, so [`VoxelChunks::load_chunk_edits`] refuses edits
+    /// taken at another. [`VoxelChunks::chunk_edits`] records it whenever there is an edit and
+    /// leaves it 0 for an unedited chunk, which holds nothing that depends on the size; so a
+    /// cooked chunk holds 0, and every edited chunk's cell delta carries the size. Values written
+    /// before VOX-11 have no such field and load as 0: with edits, they were taken at
+    /// [`UNRECORDED_CHUNK_SIZE`].
+    #[reflect(default)]
+    pub chunk_size: i32,
 }
 
 impl ChunkEdits {
+    /// The chunk size the edits must load at: `None` for an unedited chunk that records none,
+    /// which loads at any size; [`UNRECORDED_CHUNK_SIZE`] for edits that record none.
+    /// `Err` holds a negative size.
+    pub fn saved_chunk_size(&self) -> Result<Option<u32>, i32> {
+        match self.chunk_size {
+            0 if self.is_empty() => Ok(None),
+            0 => Ok(Some(UNRECORDED_CHUNK_SIZE)),
+            size => u32::try_from(size).map(Some).map_err(|_| size),
+        }
+    }
+
     /// No pixel's height or texel differs from the base.
     pub fn is_empty(&self) -> bool {
         self.columns.is_empty() && self.texels.is_empty()
@@ -637,7 +661,8 @@ impl VoxelChunks {
 
     /// What `chunk` holds that differs from its base, heights and texels. The same state gives
     /// the same value whatever order the edits were made in; a pixel or texel put back as it
-    /// was is not listed.
+    /// was is not listed. It records the chunk size when anything is listed (VOX-11), and an
+    /// unedited chunk gives the same value at every size.
     pub fn chunk_edits(&self, chunk: ChunkCoord) -> ChunkEdits {
         let [x0, y0, w, _] = self.chunk_rect(chunk).unwrap_or_default();
         let at = |i: u32| (x0 + i % w.max(1), y0 + i / w.max(1));
@@ -661,10 +686,16 @@ impl VoxelChunks {
                 })
                 .collect()
         });
+        let chunk_size = if columns.is_empty() && texels.is_empty() {
+            0
+        } else {
+            self.size as i32
+        };
         ChunkEdits {
             chunk: [chunk.x as i32, chunk.y as i32],
             columns,
             texels,
+            chunk_size,
         }
     }
 
@@ -681,10 +712,29 @@ impl VoxelChunks {
 
     /// Makes the chunk `edits` names hold its base with `edits` on top, as when its cell loads
     /// again: the chunk's current edits are put back first, so loading the same edits twice is
-    /// loading them once. Texels are put back and laid on the same way. Refuses a chunk past the
-    /// field, an index past the chunk, indices out of order, heights outside -1 to 65,535,
+    /// loading them once. Texels are put back and laid on the same way. Refuses edits taken at
+    /// another chunk size ([`VoxelError::ChunkSize`]; see [`ChunkEdits::saved_chunk_size`]), a
+    /// chunk past the field, an index past the chunk, indices out of order, heights outside -1 to 65,535,
     /// channels outside 0 to 255, and texels when the chunks hold none, changing nothing.
     pub fn load_chunk_edits(&mut self, edits: &ChunkEdits) -> Result<EditReceipt, VoxelError> {
+        // VOX-11: the coordinate and indices mean pixels only at the size they were taken at.
+        match edits.saved_chunk_size() {
+            Err(size) => {
+                return Err(VoxelError::Params(format!(
+                    "chunk edits for {:?} record chunk size {size}",
+                    edits.chunk
+                )))
+            }
+            Ok(Some(saved)) if saved != self.size => {
+                return Err(VoxelError::ChunkSize {
+                    chunk: edits.chunk,
+                    saved,
+                    recorded: edits.chunk_size != 0,
+                    current: self.size,
+                })
+            }
+            Ok(_) => {}
+        }
         let [cx, cy] = edits.chunk;
         let chunk = (u32::try_from(cx).ok())
             .zip(u32::try_from(cy).ok())

@@ -554,6 +554,7 @@ fn loading_texel_edits_twice_is_loading_them_once() {
     loaded
         .load_chunk_edits(&ChunkEdits {
             chunk: [chunk.x as i32, chunk.y as i32],
+            chunk_size: 16,
             ..Default::default()
         })
         .unwrap();
@@ -569,6 +570,7 @@ fn texel_edits_need_held_texels() {
         chunk: [0, 0],
         columns: vec![],
         texels: vec![[0, 1, 2, 3, 4]],
+        chunk_size: 16,
     };
     assert!(bare.load_chunk_edits(&paint).is_err());
     let mut c = chunks(2);
@@ -586,6 +588,7 @@ fn texel_edits_need_held_texels() {
             chunk: [0, 0],
             columns: vec![],
             texels,
+            chunk_size: 16,
         };
         assert!(c.load_chunk_edits(&bad).is_err(), "{bad:?}");
     }

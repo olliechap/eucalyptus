@@ -4,12 +4,12 @@
 use std::collections::BTreeMap;
 
 use euc_reflect::settings::SettingValue;
-use euc_reflect::{FromReflect, Reflect};
+use euc_reflect::{FromReflect, Reflect, Value};
 use euc_renderer::MeshData;
 use euc_voxel::{
     decode_edits, encode_edits, heightfield_mesh, ChunkCoord, ChunkEdits, ChunkParams, EditOp,
-    EditShape, HeightField, UvMap, VoxelChunks, VoxelEdit, VoxelParams, CHUNK_SIZE,
-    REBUILD_COLUMNS,
+    EditShape, HeightField, UvMap, VoxelChunks, VoxelEdit, VoxelError, VoxelParams, CHUNK_SIZE,
+    REBUILD_COLUMNS, UNRECORDED_CHUNK_SIZE,
 };
 
 /// A seeded stream, so the tests are the same on every run and machine.
@@ -626,6 +626,7 @@ fn loading_chunk_edits_twice_is_loading_them_once() {
         .load_chunk_edits(&ChunkEdits {
             chunk: [c.x as i32, c.y as i32],
             columns: Vec::new(),
+            chunk_size: 16,
             ..Default::default()
         })
         .unwrap();
@@ -638,36 +639,43 @@ fn loading_chunk_edits_twice_is_loading_them_once() {
         ChunkEdits {
             chunk: [5, 0],
             columns: vec![],
+            chunk_size: 16,
             ..Default::default()
         },
         ChunkEdits {
             chunk: [-1, 0],
             columns: vec![],
+            chunk_size: 16,
             ..Default::default()
         },
         ChunkEdits {
             chunk: [0, 0],
             columns: vec![[3, 1], [2, 1]],
+            chunk_size: 16,
             ..Default::default()
         },
         ChunkEdits {
             chunk: [0, 0],
             columns: vec![[256, 1]],
+            chunk_size: 16,
             ..Default::default()
         },
         ChunkEdits {
             chunk: [4, 2],
             columns: vec![[6 * 13, 1]],
+            chunk_size: 16,
             ..Default::default()
         },
         ChunkEdits {
             chunk: [0, 0],
             columns: vec![[0, -2]],
+            chunk_size: 16,
             ..Default::default()
         },
         ChunkEdits {
             chunk: [0, 0],
             columns: vec![[0, 65_536]],
+            chunk_size: 16,
             ..Default::default()
         },
     ] {
@@ -711,4 +719,125 @@ fn chunk_settings_apply() {
     }
     assert_eq!((p.chunk_size, p.rebuild_columns), (64, 10_000));
     assert!(VoxelChunks::new(ground(), 0).is_err());
+}
+
+/// A 128 by 128 field.
+fn sized_base() -> HeightField {
+    HeightField::from_fn(128, 128, |x, y| Some(((x / 3 + y / 7) % 6) as u16 + 1))
+}
+
+/// [`sized_base`] cut at `size`, with a few edits.
+fn sized_edits(size: u32) -> VoxelChunks {
+    let mut chunks = VoxelChunks::new(sized_base(), size).unwrap();
+    chunks.apply_all(&[
+        VoxelEdit::set(70, 70, Some(40)),
+        VoxelEdit::set(40, 90, None),
+        VoxelEdit::set(100, 10, Some(3)),
+    ]);
+    chunks
+}
+
+#[test]
+fn chunk_edits_saved_at_one_size_are_refused_at_another() {
+    // VOX-11: a save made at 32 does not land on other pixels at 64.
+    let at32 = sized_edits(32);
+    let saved: Vec<ChunkEdits> = at32.edited_chunks().map(|c| at32.chunk_edits(c)).collect();
+    assert!(saved.iter().all(|e| e.chunk_size == 32));
+    let mut at64 = VoxelChunks::new(sized_base(), 64).unwrap();
+    let before = at64.clone();
+    for e in &saved {
+        let err = at64.load_chunk_edits(e).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                VoxelError::ChunkSize {
+                    saved: 32,
+                    current: 64,
+                    recorded: true,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        let text = err.to_string();
+        assert!(text.contains("32") && text.contains("64"), "{text}");
+    }
+    assert_eq!(at64, before);
+
+    // At the same size the edits round-trip, through reflection as a save holds them, onto the
+    // same pixels, and give the same value back.
+    let mut again = VoxelChunks::new(sized_base(), 32).unwrap();
+    for e in &saved {
+        let back = ChunkEdits::from_value(&e.to_value()).unwrap();
+        assert_eq!(&back, e);
+        again.load_chunk_edits(&back).unwrap();
+    }
+    assert_eq!(again.field(), at32.field());
+    for c in at32.chunks() {
+        assert_eq!(again.chunk_edits(c), at32.chunk_edits(c));
+    }
+    // An unedited chunk records no size, so a cooked chunk is the same value at every size.
+    assert_eq!(at32.chunk_edits(ChunkCoord::new(0, 0)).chunk_size, 0);
+    assert_eq!(
+        at32.chunk_edits(ChunkCoord::new(0, 0)),
+        before.chunk_edits(ChunkCoord::new(0, 0))
+    );
+    // A negative size is refused, not taken as unrecorded.
+    let mut bad = saved[0].clone();
+    bad.chunk_size = -32;
+    assert!(matches!(
+        again.load_chunk_edits(&bad),
+        Err(VoxelError::Params(_))
+    ));
+}
+
+#[test]
+fn chunk_edits_that_record_no_size_load_only_at_the_old_default() {
+    // A value written before VOX-11 has no `chunk_size` field; its edits were taken at 32.
+    let at32 = sized_edits(32);
+    let c = at32.edited_chunks().next().unwrap();
+    let old = match at32.chunk_edits(c).to_value() {
+        Value::Struct { name, fields } => Value::Struct {
+            name,
+            fields: fields
+                .into_iter()
+                .filter(|(n, _)| n != "chunk_size")
+                .collect(),
+        },
+        other => panic!("{other:?}"),
+    };
+    let old = ChunkEdits::from_value(&old).unwrap();
+    assert_eq!(old.chunk_size, 0);
+    assert_eq!(old.saved_chunk_size(), Ok(Some(UNRECORDED_CHUNK_SIZE)));
+    let base = sized_base;
+    // At the old default it loads as before.
+    let mut same = VoxelChunks::new(base(), 32).unwrap();
+    same.load_chunk_edits(&old).unwrap();
+    assert_eq!(same.chunk_bytes(c), at32.chunk_bytes(c));
+    // At any other size it is refused, since it cannot be told from a save made at that size.
+    for size in [16, 64] {
+        let mut other = VoxelChunks::new(base(), size).unwrap();
+        let err = other.load_chunk_edits(&old).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                VoxelError::ChunkSize {
+                    saved: 32,
+                    recorded: false,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("not recorded"), "{err}");
+    }
+    // Nothing to lay on, recorded size or not, loads at any size: it puts the chunk back to its
+    // base, which holds nothing that depends on the size.
+    let mut other = VoxelChunks::new(base(), 16).unwrap();
+    let empty = ChunkEdits {
+        chunk: [1, 1],
+        ..Default::default()
+    };
+    assert_eq!(empty.saved_chunk_size(), Ok(None));
+    other.load_chunk_edits(&empty).unwrap();
 }
