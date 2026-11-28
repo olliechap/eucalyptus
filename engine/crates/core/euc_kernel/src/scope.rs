@@ -150,6 +150,147 @@ impl Part {
     }
 }
 
+/// The bytes a scoped closure may take to be held in its job rather than in a box (KERN-34).
+/// The ECS wave's closure (a name, two `&mut`, the system's box and the timing function) is
+/// about 56.
+pub const INLINE_JOB_BYTES: usize = 64;
+
+/// Whether a closure of type `F` goes in an [`InlineJob`]'s slot.
+const fn fits_inline<F>() -> bool {
+    std::mem::size_of::<F>() <= INLINE_JOB_BYTES && std::mem::align_of::<F>() <= 16
+}
+
+/// The slot: bytes, never `u8`s, so moving the job that holds it (the queue moves every job)
+/// carries the closure's pointers with their provenance, and so the bytes left after the closure
+/// was read out are assumed to hold nothing.
+#[repr(C, align(16))]
+struct Slot([MaybeUninit<u8>; INLINE_JOB_BYTES]);
+
+/// A scoped job whose closure is held in the job (KERN-34): `Scope::spawn` with no box. Like
+/// [`Part`], it holds its scope's state and lowers the count itself once the closure has run.
+///
+/// The obligations it keeps, each tested in this file's tests (`xtask miri` runs them):
+/// - `new` writes the closure into the slot once, for a type that [`fits_inline`]. Its `F: Send`
+///   bound is what makes the job `Send`: the job opts out of the automatic `Send` (`not_send`)
+///   and states it below, so a later constructor without the bound cannot make it `Send`
+///   silently.
+/// - `run` reads the closure out once through `call`, which runs it, so it is dropped inside
+///   `call`, and only then lowers the count, outside `call`. After that the job touches only
+///   owned values, and the slot, being `MaybeUninit`, is not assumed to hold anything, so what
+///   the closure borrowed may be freed (the argument `MaybeDangling` makes for the boxed path).
+/// - A job dropped unrun drops its closure through `drop`, as the boxed path drops its box: it
+///   is dropped while its scope still waits (its count never came down), so what the closure
+///   borrows is alive. The pool runs every job, so this is for completeness.
+pub(crate) struct InlineJob {
+    slot: Slot,
+    /// Reads an `F` out of the slot and calls it.
+    call: unsafe fn(*mut u8),
+    /// Drops the `F` in the slot, for a job that never ran.
+    drop: unsafe fn(*mut u8),
+    /// True once `call` has taken the closure, so `Drop` leaves the slot alone.
+    taken: bool,
+    state: Arc<ScopeState>,
+    /// Not `Send` by itself: the bytes would be, whatever closure they hold.
+    not_send: PhantomData<*mut ()>,
+}
+
+#[allow(unsafe_code)]
+// SAFETY: the only closure an `InlineJob` holds is the one `new` wrote, and `new` requires `F:
+// Send` (as do `Scope::spawn` and `Scope::spawn_inline`, its only callers), so moving the job to
+// a worker moves a `Send` closure; the other fields are `Send` (fn pointers, a bool, an `Arc` of
+// a `Sync` state). Nothing requires `Sync`: a queue lane owns its jobs.
+unsafe impl Send for InlineJob {}
+
+/// Reads the `F` out of `slot` and runs it.
+///
+/// # Safety
+///
+/// `slot` holds an initialised `F` that nothing reads again.
+#[allow(unsafe_code)]
+unsafe fn call_inline<F: FnOnce()>(slot: *mut u8) {
+    // SAFETY: the caller's promise; the slot is aligned for `F` (`fits_inline`).
+    let f = unsafe { slot.cast::<F>().read() };
+    f();
+}
+
+/// Drops the `F` in `slot`.
+///
+/// # Safety
+///
+/// As [`call_inline`].
+#[allow(unsafe_code)]
+unsafe fn drop_inline<F>(slot: *mut u8) {
+    // SAFETY: the caller's promise.
+    unsafe { slot.cast::<F>().drop_in_place() };
+}
+
+impl InlineJob {
+    /// Holds `f` in a new job of the scope whose state is `state`.
+    ///
+    /// # Safety
+    ///
+    /// The job forgets `F`'s lifetime. The caller raised the scope's count for it, and the scope
+    /// does not return until the count is back to zero, which `run` does only after `f` has run
+    /// and been dropped; the job must go to the pool, which runs it.
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn new<F: FnOnce() + Send>(f: F, state: Arc<ScopeState>) -> Self {
+        // Not a `const` check: `spawn` instantiates this for every closure type and only calls it
+        // for one that fits. A constant, so it folds away.
+        assert!(fits_inline::<F>(), "an inline job's closure fits its slot");
+        let mut slot = Slot([MaybeUninit::uninit(); INLINE_JOB_BYTES]);
+        // SAFETY: the slot is at least `size_of::<F>()` bytes and aligned to 16, which is at
+        // least `align_of::<F>()` (`fits_inline`); it is written once, here.
+        unsafe { slot.0.as_mut_ptr().cast::<F>().write(f) };
+        Self {
+            slot,
+            call: call_inline::<F>,
+            drop: drop_inline::<F>,
+            taken: false,
+            state,
+            not_send: PhantomData,
+        }
+    }
+
+    /// Runs the closure, keeps its panic for the scope, and lowers the scope's count. It never
+    /// unwinds.
+    pub(crate) fn run(mut self, shared: &Shared, name: &'static str) {
+        let call = self.call;
+        // Before the call: once `call` starts, the closure is out of the slot, even if it panics.
+        self.taken = true;
+        let slot = self.slot.0.as_mut_ptr().cast::<u8>();
+        #[allow(unsafe_code)]
+        // SAFETY: `new` wrote an `F` that `call` reads, and `taken` (now true, and checked by
+        // `Drop`) keeps anything else from reading it. The scope still waits, since the count
+        // is not yet lowered, so what `F` borrows lives.
+        let ran = catch_unwind(AssertUnwindSafe(|| unsafe { call(slot) }));
+        if let Err(payload) = ran {
+            self.state.keep_panic(shared, payload);
+        }
+        // `call` has returned and the closure was dropped in it: no reference it held is in use.
+        self.state.lower();
+        // At once, with the state's clone: the scope's end waits for it (`keep_scope_state`).
+        drop(self);
+        #[cfg(test)]
+        tests::after_count_lowered(name);
+        #[cfg(not(test))]
+        let _ = name;
+    }
+}
+
+impl Drop for InlineJob {
+    fn drop(&mut self) {
+        if !self.taken {
+            #[allow(unsafe_code)]
+            // SAFETY: `new` wrote an `F`, and `run` did not take it, or `taken` would be true.
+            // A job dropped unrun is dropped while its scope still waits, so what it borrows is
+            // alive.
+            unsafe {
+                (self.drop)(self.slot.0.as_mut_ptr().cast::<u8>());
+            }
+        }
+    }
+}
+
 /// Spawns jobs that may borrow anything that outlives the scope. Made by [`JobSystem::scope`].
 pub struct Scope<'scope, 'env: 'scope> {
     jobs: &'scope JobSystem,
@@ -163,8 +304,22 @@ pub struct Scope<'scope, 'env: 'scope> {
 impl<'scope> Scope<'scope, '_> {
     /// Runs `f` as a job. It may borrow data the scope's caller owns, and may spawn more jobs on
     /// this scope. With no workers it runs now, on this thread.
-    pub fn spawn(&'scope self, desc: JobDesc, f: impl FnOnce() + Send + 'scope) {
+    ///
+    /// The closure is held in the job itself when it fits the inline slot
+    /// ([`INLINE_JOB_BYTES`] bytes, aligned to at most 16), so a warm, reserved pool queues it
+    /// without allocating (KERN-34). A larger closure goes in a box, counted in
+    /// [`JobStats::boxed_spawns`](crate::JobStats::boxed_spawns); [`Scope::spawn_inline`]
+    /// refuses one at compile time instead.
+    pub fn spawn<F: FnOnce() + Send + 'scope>(&'scope self, desc: JobDesc, f: F) {
         *lock(&self.state.pending) += 1;
+        if fits_inline::<F>() {
+            self.enqueue_inline(desc, f);
+            return;
+        }
+        self.jobs
+            .shared
+            .boxed_spawns
+            .fetch_add(1, Ordering::Relaxed);
         let state = Arc::clone(&self.state);
         let shared = Arc::clone(&self.jobs.shared);
         // `f`'s borrows end when the count below reaches zero, which is before this closure
@@ -226,6 +381,35 @@ impl<'scope> Scope<'scope, '_> {
         });
     }
 
+    /// [`Scope::spawn`] for a closure that must never be boxed: one larger than
+    /// [`INLINE_JOB_BYTES`] bytes, or aligned to more than 16, is a compile error, so a capture
+    /// that grows past the slot is caught where it is written (KERN-34). The ECS's waves use it.
+    pub fn spawn_inline<F: FnOnce() + Send + 'scope>(&'scope self, desc: JobDesc, f: F) {
+        const {
+            assert!(
+                fits_inline::<F>(),
+                "the closure is larger than the inline job slot or aligned to more than 16"
+            );
+        }
+        *lock(&self.state.pending) += 1;
+        self.enqueue_inline(desc, f);
+    }
+
+    /// Queues `f`, which fits the slot, as an inline job of this scope. Its count is raised.
+    fn enqueue_inline<F: FnOnce() + Send + 'scope>(&'scope self, desc: JobDesc, f: F) {
+        // SAFETY: as `spawn`'s boxed path argues for the transmute there (the scope does not
+        // return until the count raised above is back to zero, and the job lowers it only after
+        // `f` has run and been dropped); see `InlineJob` for the slot's own obligations.
+        #[allow(unsafe_code)]
+        let job = unsafe { InlineJob::new(f, Arc::clone(&self.state)) };
+        self.jobs.enqueue(Job {
+            work: Work::Inline(job),
+            name: desc.name,
+            priority: desc.priority,
+            completion: None,
+        });
+    }
+
     /// Queues parts `0..count` of `batch` as jobs that allocate nothing: part `i` runs
     /// `call(batch, i)` (KERN-31). They go in the queue in index order, as `count` jobs from
     /// [`Scope::spawn`] would, so every mode orders them as it orders those.
@@ -259,6 +443,24 @@ impl<'scope> Scope<'scope, '_> {
             });
         }
     }
+}
+
+/// The most bytes [`JobSystem::reserve`] reserves for the queue lane (KERN-34): 16 MiB.
+pub const MAX_RESERVED_QUEUE_BYTES: usize = 16 << 20;
+
+/// The deepest queue [`JobSystem::reserve`] grants: [`MAX_RESERVED_QUEUE_BYTES`] of jobs.
+fn max_reserved_depth() -> usize {
+    MAX_RESERVED_QUEUE_BYTES / std::mem::size_of::<Job>()
+}
+
+/// What [`JobSystem::reserve`] sizes a pool for, with the two counts named so they cannot be
+/// swapped (KERN-34).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reservation {
+    /// The most jobs queued at once in the `Normal` lane.
+    pub queue_depth: usize,
+    /// The most scopes that run at once.
+    pub scope_states: usize,
 }
 
 /// [`JobSystem::parallel_for`]'s batch: `f` over `start..end`, `chunk` indices a part.
@@ -330,20 +532,66 @@ fn chunk_part<T: Send, F: Fn(usize, &mut [T]) + Sync>(
     run_chunk_part::<T, F>
 }
 
+/// [`JobSystem::parallel_rows`]'s batch: buffers in `band`-element parts (whole rows of
+/// `width`), each given to `f` with its first row (KERN-34).
+struct RowsBatch<'f, B: RowBuffers, F> {
+    base: B::Base,
+    len: usize,
+    band: usize,
+    width: usize,
+    f: &'f F,
+    /// The buffers given up for `base`, with their lifetime.
+    buffers: PhantomData<B>,
+}
+
+#[allow(unsafe_code)]
+// SAFETY: parts share `f`, which is `Sync`, and each part cuts its own disjoint band from
+// `base`, which `B: Send` lets another thread have.
+unsafe impl<B: RowBuffers, F: Sync> Sync for RowsBatch<'_, B, F> {}
+
+/// Runs part `index` of a [`RowsBatch<B, F>`].
+///
+/// # Safety
+///
+/// `batch` points at a live `RowsBatch<B, F>` whose `base` came from `into_base` of buffers of
+/// `len` elements each, still borrowed, `band` is at least 1, `index < len.div_ceil(band)`, and
+/// no other call takes the same `index`.
+#[allow(unsafe_code)]
+unsafe fn run_rows_part<B: RowBuffers, F: Fn(usize, B) + Sync>(batch: *const (), index: usize) {
+    // SAFETY: the caller's promise; the reference ends when this returns.
+    let batch = unsafe { &*batch.cast::<RowsBatch<'_, B, F>>() };
+    let start = index * batch.band;
+    debug_assert!(start < batch.len, "part {index} starts past the buffers");
+    let end = start.saturating_add(batch.band).min(batch.len);
+    // SAFETY: `start < len`, so `start..end` is inside every buffer, and only this index's call
+    // cuts this band, so no two overlap; the buffers are borrowed for the whole batch.
+    let bands = unsafe { B::band(batch.base, start, end - start) };
+    (batch.f)(start / batch.width, bands);
+}
+
+/// The part runner for `batch`'s types (its closure's type has no name to write).
+fn rows_part<B: RowBuffers, F: Fn(usize, B) + Sync>(
+    _batch: &RowsBatch<'_, B, F>,
+) -> unsafe fn(*const (), usize) {
+    run_rows_part::<B, F>
+}
+
 impl JobSystem {
     /// Sizes the pool so that batches up to these sizes allocate nothing from the first one on
     /// (KERN-31), however the threads are scheduled: the queue lane that batches use gets room
-    /// for `queue_depth` jobs at once, and `scope_states` scope states (at most
-    /// [`SCOPE_STATES_KEPT`], 64) are made and kept ready.
+    /// for `want.queue_depth` jobs at once, and `want.scope_states` scope states (at most
+    /// [`SCOPE_STATES_KEPT`], 64) are made and kept ready. Returns what it granted, which
+    /// [`JobSystem::reserved`] reports too.
     ///
     /// `queue_depth` is the most jobs queued at once in the `Normal` lane: every part that
-    /// `parallel_for` and `parallel_chunks_mut` queue while they overlap, and every other job
-    /// queued at `Normal` priority meanwhile (`parallel_rows`, `Scope::spawn` and `spawn`, which
-    /// still box each job). `scope_states` is the most scopes that
-    /// run at once, one per batch, so a batch in a batch's part takes two, and a batch whose
-    /// `n` parts each run a batch takes up to `n + 1`. With no workers nothing is queued
-    /// except in the shuffle mode, where the inner parts of a nested batch queue beside the
-    /// outer ones.
+    /// `parallel_for`, `parallel_chunks_mut` and `parallel_rows` queue while they overlap, and
+    /// every other job queued at `Normal` priority meanwhile (`Scope::spawn`, whose closures are
+    /// held in the job when they fit its slot, and `spawn`, which boxes each job). It is clamped
+    /// so the lane takes at most [`MAX_RESERVED_QUEUE_BYTES`] (16 MiB, about 130,000 jobs).
+    /// `scope_states` is the most scopes that run at once, one per batch, so a batch in a
+    /// batch's part takes two, and a batch whose `n` parts each run a batch takes up to `n + 1`.
+    /// With no workers nothing is queued except in the shuffle mode, where the inner parts of a
+    /// nested batch queue beside the outer ones.
     ///
     /// It returns once every worker thread has started: the standard library allocates as a
     /// thread starts (the name its stack-overflow handler keeps), and on a busy machine a
@@ -352,36 +600,46 @@ impl JobSystem {
     /// Without a reservation the lane and the kept states grow to the peaks the pool has met,
     /// and a later batch that queues deeper, or nests wider, than any before it allocates for
     /// the growth. Calling this again only grows; the lane never shrinks.
-    pub fn reserve(&self, queue_depth: usize, scope_states: usize) {
+    ///
+    /// # Panics
+    ///
+    /// Never: the clamps keep any request, `usize::MAX` included, within what the lane can hold.
+    /// Failing to allocate the room aborts the process, as any allocation that fails does.
+    pub fn reserve(&self, want: Reservation) -> Reservation {
+        let granted = Reservation {
+            queue_depth: want.queue_depth.min(max_reserved_depth()),
+            scope_states: want.scope_states.min(SCOPE_STATES_KEPT),
+        };
         self.shared
             .reserved_depth
-            .fetch_max(queue_depth, Ordering::Relaxed);
+            .fetch_max(granted.queue_depth, Ordering::Relaxed);
         self.shared
             .reserved_states
-            .fetch_max(scope_states, Ordering::Relaxed);
+            .fetch_max(granted.scope_states, Ordering::Relaxed);
         while self.shared.started.load(Ordering::Acquire) < self.workers.len() {
             std::thread::yield_now();
         }
         {
             let mut queue = lock(&self.shared.queue);
             let lane = &mut queue.lanes[TaskPriority::Normal as usize];
-            lane.reserve(queue_depth.saturating_sub(lane.len()));
+            lane.reserve(granted.queue_depth.saturating_sub(lane.len()));
         }
         let mut kept = lock(&self.shared.scope_states);
-        let want = scope_states.min(SCOPE_STATES_KEPT).min(kept.capacity());
+        let want = granted.scope_states.min(kept.capacity());
         while kept.len() < want {
             kept.push(Arc::default());
         }
+        granted
     }
 
-    /// The largest `queue_depth` and `scope_states` [`JobSystem::reserve`] has been asked for on
-    /// this pool, `(0, 0)` if it never has: what a caller that keeps a pool reserved can check
-    /// it did (BEH-23).
-    pub fn reserved(&self) -> (usize, usize) {
-        (
-            self.shared.reserved_depth.load(Ordering::Relaxed),
-            self.shared.reserved_states.load(Ordering::Relaxed),
-        )
+    /// The largest queue depth and scope states [`JobSystem::reserve`] has granted on this pool,
+    /// both 0 if it never has: what a caller that keeps a pool reserved can check it did
+    /// (BEH-23).
+    pub fn reserved(&self) -> Reservation {
+        Reservation {
+            queue_depth: self.shared.reserved_depth.load(Ordering::Relaxed),
+            scope_states: self.shared.reserved_states.load(Ordering::Relaxed),
+        }
     }
 
     /// Runs `f` with a [`Scope`] whose jobs may borrow local data, then waits for every job it
@@ -547,17 +805,27 @@ impl JobSystem {
             }
             return;
         }
-        let f = &f;
+        let count = len.div_ceil(band);
+        // `len` is read before the buffers are given up for their base pointers, and they are
+        // not touched again: the bands are cut from those pointers (KERN-34).
+        let batch = RowsBatch::<B, _> {
+            base: buffers.into_base(),
+            len,
+            band,
+            width,
+            f: &f,
+            buffers: PhantomData,
+        };
         self.scope(|scope| {
-            let mut rest = buffers;
-            let mut row = 0;
-            while rest.row_len() > band {
-                let (head, tail) = rest.split_at(band);
-                scope.spawn(PARALLEL_DESC, move || f(row, head));
-                row += band / width;
-                rest = tail;
+            #[allow(unsafe_code)]
+            // SAFETY: `rows_part` gives `run_rows_part::<B, F>`, which reads a
+            // `RowsBatch<B, F>`, which `batch` is, and keeps no reference once it returns.
+            // `base` came from `into_base` of buffers of `len` elements each, borrowed by this
+            // call (`B` carries their lifetime) until the scope returns; `band >= 1`, and each
+            // of the `count = len.div_ceil(band)` indices cuts its own band of them, once.
+            unsafe {
+                scope.spawn_parts(&batch, count, rows_part(&batch));
             }
-            scope.spawn(PARALLEL_DESC, move || f(row, rest));
         });
     }
 
@@ -659,15 +927,53 @@ impl Drop for WaitForJobs<'_> {
     }
 }
 
+mod sealed {
+    /// The raw side of [`super::RowBuffers`] (KERN-34): the buffers' base pointers, taken once
+    /// by consuming the buffers, and a band cut from them. Private, so no type outside this
+    /// crate implements `RowBuffers` and the band's contract stays in this file.
+    pub trait RawRows: Send + Sized {
+        /// Each buffer's first element, as a raw pointer.
+        type Base: Copy;
+        /// Gives up the buffers for their base pointers, taken from the `&mut` slices
+        /// themselves (`as_mut_ptr`), so each band below is derived from the original borrow.
+        fn into_base(self) -> Self::Base;
+        /// Elements `start..start + len` of every buffer.
+        ///
+        /// # Safety
+        ///
+        /// `base` came from `into_base` of buffers of at least `start + len` elements each,
+        /// whose borrow lasts as long as `'a` of the returned bands, and no other band in use at
+        /// the same time overlaps `start..start + len`.
+        #[allow(unsafe_code)]
+        unsafe fn band(base: Self::Base, start: usize, len: usize) -> Self;
+    }
+}
+
 /// Buffers that [`JobSystem::parallel_rows`] splits into row bands together: a `&mut [T]`, or
-/// a tuple of two to four of them with the same length.
-pub trait RowBuffers: Send + Sized {
+/// a tuple of two to four of them with the same length. Sealed (KERN-34): it is implemented for
+/// those types only.
+pub trait RowBuffers: sealed::RawRows {
     /// Elements in the first buffer.
     fn row_len(&self) -> usize;
     /// True when every buffer holds `len` elements.
     fn lens_match(&self, len: usize) -> bool;
     /// Every buffer split at element `at`.
     fn split_at(self, at: usize) -> (Self, Self);
+}
+
+impl<T: Send> sealed::RawRows for &mut [T] {
+    type Base = *mut T;
+
+    fn into_base(self) -> *mut T {
+        self.as_mut_ptr()
+    }
+
+    #[allow(unsafe_code)]
+    unsafe fn band(base: *mut T, start: usize, len: usize) -> Self {
+        // SAFETY: the caller's promise: `start..start + len` is inside the buffer `base` came
+        // from, still borrowed, and no other live band overlaps it.
+        unsafe { std::slice::from_raw_parts_mut(base.add(start), len) }
+    }
 }
 
 impl<T: Send> RowBuffers for &mut [T] {
@@ -686,6 +992,23 @@ impl<T: Send> RowBuffers for &mut [T] {
 
 macro_rules! row_buffers_tuple {
     ($($name:ident),+) => {
+        impl<$($name: RowBuffers),+> sealed::RawRows for ($($name,)+) {
+            type Base = ($($name::Base,)+);
+
+            #[allow(non_snake_case)]
+            fn into_base(self) -> Self::Base {
+                let ($($name,)+) = self;
+                ($($name.into_base(),)+)
+            }
+
+            #[allow(non_snake_case, unsafe_code)]
+            unsafe fn band(base: Self::Base, start: usize, len: usize) -> Self {
+                let ($($name,)+) = base;
+                // SAFETY: the caller's promise holds for every buffer of the tuple.
+                ($(unsafe { $name::band($name, start, len) },)+)
+            }
+        }
+
         impl<$($name: RowBuffers),+> RowBuffers for ($($name,)+) {
             fn row_len(&self) -> usize {
                 self.0.row_len()
@@ -749,12 +1072,16 @@ mod tests {
     #[test]
     fn reserved_reports_the_largest_reservation() {
         let jobs = JobSystem::new(1);
-        assert_eq!(jobs.reserved(), (0, 0));
-        jobs.reserve(5, 2);
-        jobs.reserve(3, 1);
-        assert_eq!(jobs.reserved(), (5, 2));
-        jobs.reserve(4, 3);
-        assert_eq!(jobs.reserved(), (5, 3));
+        let r = |queue_depth, scope_states| Reservation {
+            queue_depth,
+            scope_states,
+        };
+        assert_eq!(jobs.reserved(), Reservation::default());
+        assert_eq!(jobs.reserve(r(5, 2)), r(5, 2));
+        jobs.reserve(r(3, 1));
+        assert_eq!(jobs.reserved(), r(5, 2));
+        jobs.reserve(r(4, 3));
+        assert_eq!(jobs.reserved(), r(5, 3));
     }
 
     #[test]
@@ -1445,6 +1772,250 @@ mod tests {
                 order,
                 "parallel_chunks_mut, seed {seed}"
             );
+            // KERN-34: on main these were boxed `Scope::spawn` jobs too (`parallel_rows` spawned
+            // one a band), so the same orders hold for inline jobs and row bands.
+            let by_spawn = Mutex::new(Vec::new());
+            JobSystem::with_mode(0, JobMode::Shuffle { seed }).scope(|scope| {
+                for i in 0..10 {
+                    let by_spawn = &by_spawn;
+                    scope.spawn(desc(), move || lock(by_spawn).push(i));
+                }
+            });
+            let by_rows = Mutex::new(Vec::new());
+            let mut rows = [0u8; 40];
+            JobSystem::with_mode(0, JobMode::Shuffle { seed }).parallel_rows(
+                4,
+                1,
+                &mut rows[..],
+                |row, _| lock(&by_rows).push(row),
+            );
+            assert_eq!(by_spawn.into_inner().unwrap(), order, "spawn, seed {seed}");
+            assert_eq!(
+                by_rows.into_inner().unwrap(),
+                order,
+                "parallel_rows, seed {seed}"
+            );
         }
+    }
+
+    /// KERN-34: in the deterministic modes inline jobs and row bands run in spawn order, at any
+    /// worker count, as boxed jobs did.
+    #[test]
+    fn deterministic_inline_jobs_and_bands_run_in_order() {
+        for (workers, single_thread) in [(0, true), (3, false)] {
+            let jobs = JobSystem::with_mode(workers, JobMode::Deterministic { single_thread });
+            let spawned = Mutex::new(Vec::new());
+            jobs.scope(|scope| {
+                for i in 0..10 {
+                    let spawned = &spawned;
+                    scope.spawn(desc(), move || lock(spawned).push(i));
+                }
+            });
+            let banded = Mutex::new(Vec::new());
+            let mut rows = [0u8; 40];
+            jobs.parallel_rows(4, 1, &mut rows[..], |row, _| lock(&banded).push(row));
+            let want: Vec<usize> = (0..10).collect();
+            assert_eq!(spawned.into_inner().unwrap(), want, "{workers} workers");
+            assert_eq!(banded.into_inner().unwrap(), want, "{workers} workers");
+            assert_eq!(jobs.stats().boxed_spawns, 0);
+        }
+    }
+
+    /// KERN-34: a closure that fits the slot is held inline, borrows the caller's data, and
+    /// runs once; nothing is boxed.
+    #[test]
+    fn a_small_scoped_closure_is_held_inline() {
+        for jobs in every_mode() {
+            let mut hits = [0u32; 6];
+            jobs.scope(|scope| {
+                for (i, hit) in hits.iter_mut().enumerate() {
+                    scope.spawn(desc(), move || *hit += i as u32 + 1);
+                }
+            });
+            assert_eq!(hits, [1, 2, 3, 4, 5, 6], "{:?}", jobs.mode());
+            assert_eq!(jobs.stats().boxed_spawns, 0, "{:?}", jobs.mode());
+        }
+    }
+
+    /// KERN-34: a closure larger than the slot, or aligned to more than 16, goes in a box and is
+    /// counted; it still runs once and drops what it owns.
+    #[test]
+    fn a_large_or_overaligned_closure_is_boxed_and_counted() {
+        #[repr(align(32))]
+        struct Wide(u8);
+        for jobs in every_mode() {
+            let big = [7u8; 128];
+            let wide = Wide(3);
+            let owned = Arc::new(());
+            let sum = AtomicUsize::new(0);
+            jobs.scope(|scope| {
+                let (sum, held) = (&sum, Arc::clone(&owned));
+                scope.spawn(desc(), move || {
+                    sum.fetch_add(big.iter().map(|b| *b as usize).sum(), Ordering::Relaxed);
+                    drop(held);
+                });
+                scope.spawn(desc(), move || {
+                    // The whole `Wide`, not only its field (a closure captures the field alone).
+                    let wide = wide;
+                    sum.fetch_add(usize::from(wide.0), Ordering::Relaxed);
+                });
+            });
+            assert_eq!(sum.load(Ordering::Relaxed), 7 * 128 + 3);
+            assert_eq!(jobs.stats().boxed_spawns, 2, "{:?}", jobs.mode());
+            assert_eq!(
+                Arc::strong_count(&owned),
+                1,
+                "the boxed closure's capture was dropped"
+            );
+        }
+    }
+
+    /// KERN-34: a panic in an inline job reaches the scope after the others finish, and the
+    /// closure's captures are dropped once.
+    #[test]
+    fn an_inline_jobs_panic_reaches_the_scope() {
+        for jobs in every_mode() {
+            let owned = Arc::new(());
+            let ran = AtomicUsize::new(0);
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                jobs.scope(|scope| {
+                    let held = Arc::clone(&owned);
+                    scope.spawn(desc(), move || {
+                        let _held = held;
+                        panic!("inline job panics");
+                    });
+                    for _ in 0..4 {
+                        let ran = &ran;
+                        scope.spawn(desc(), move || {
+                            ran.fetch_add(1, Ordering::Relaxed);
+                        });
+                    }
+                });
+            }));
+            assert!(caught.is_err(), "{:?}", jobs.mode());
+            assert_eq!(ran.load(Ordering::Relaxed), 4, "{:?}", jobs.mode());
+            assert_eq!(Arc::strong_count(&owned), 1, "{:?}", jobs.mode());
+        }
+    }
+
+    /// KERN-34: an inline job spawns more inline jobs on its own scope.
+    #[test]
+    fn an_inline_job_spawns_on_its_scope() {
+        for jobs in every_mode() {
+            let total = AtomicUsize::new(0);
+            jobs.scope(|scope| {
+                for _ in 0..3 {
+                    let total = &total;
+                    scope.spawn(desc(), move || {
+                        for _ in 0..3 {
+                            scope.spawn(desc(), move || {
+                                total.fetch_add(1, Ordering::Relaxed);
+                            });
+                        }
+                    });
+                }
+            });
+            assert_eq!(total.load(Ordering::Relaxed), 9, "{:?}", jobs.mode());
+            assert_eq!(jobs.stats().boxed_spawns, 0, "{:?}", jobs.mode());
+        }
+    }
+
+    /// KERN-34: an inline job dropped without running drops its closure, once, and a run job's
+    /// drop leaves the slot alone.
+    #[test]
+    fn an_unrun_inline_job_drops_its_closure() {
+        let owned = Arc::new(());
+        let state = Arc::new(ScopeState::default());
+        let held = Arc::clone(&owned);
+        #[allow(unsafe_code)]
+        // SAFETY: `held` is owned, so nothing the closure holds can end before it.
+        let job = unsafe { InlineJob::new(move || drop(held), Arc::clone(&state)) };
+        assert_eq!(Arc::strong_count(&owned), 2);
+        drop(job);
+        assert_eq!(
+            Arc::strong_count(&owned),
+            1,
+            "the unrun closure was dropped"
+        );
+
+        let jobs = JobSystem::new(0);
+        let held = Arc::clone(&owned);
+        *lock(&state.pending) += 1;
+        #[allow(unsafe_code)]
+        // SAFETY: as above.
+        let job = unsafe { InlineJob::new(move || drop(held), Arc::clone(&state)) };
+        job.run(&jobs.shared, desc().name);
+        assert_eq!(*lock(&state.pending), 0, "the job lowered its count");
+        assert_eq!(
+            Arc::strong_count(&owned),
+            1,
+            "the closure ran and dropped once"
+        );
+    }
+
+    /// KERN-34: `parallel_rows` cuts every band once, from one, two and four buffers, with the
+    /// last band shorter, in every mode.
+    #[test]
+    fn parallel_rows_cuts_every_band_once() {
+        for jobs in every_mode() {
+            let (width, rows) = (3, 11);
+            let mut a = vec![0u32; width * rows];
+            let mut b = vec![0u8; width * rows];
+            let mut c = vec![0u16; width * rows];
+            let mut d = vec![0i64; width * rows];
+            jobs.parallel_rows(width, 4, &mut a[..], |row, band| {
+                for (i, v) in band.iter_mut().enumerate() {
+                    *v = (row * width + i) as u32;
+                }
+            });
+            jobs.parallel_rows(width, 2, (&mut b[..], &mut c[..]), |row, (b, c)| {
+                assert_eq!(b.len(), c.len());
+                b.iter_mut().for_each(|v| *v += 1 + row as u8);
+                c.iter_mut().for_each(|v| *v += 1);
+            });
+            jobs.parallel_rows(
+                width,
+                3,
+                (&mut a[..], &mut b[..], &mut c[..], &mut d[..]),
+                |row, (_, _, c, d)| {
+                    for (i, v) in d.iter_mut().enumerate() {
+                        *v = (row * width + i) as i64;
+                    }
+                    c.iter_mut().for_each(|v| *v += 1);
+                },
+            );
+            assert!(a.iter().enumerate().all(|(i, v)| *v == i as u32));
+            assert!(b
+                .iter()
+                .enumerate()
+                .all(|(i, v)| *v == 1 + (i / width / 2 * 2) as u8));
+            assert!(c.iter().all(|v| *v == 2), "{:?}", jobs.mode());
+            assert!(d.iter().enumerate().all(|(i, v)| *v == i as i64));
+            assert_eq!(jobs.stats().boxed_spawns, 0, "{:?}", jobs.mode());
+        }
+    }
+
+    /// KERN-34: `reserve` clamps a request it could not hold to [`MAX_RESERVED_QUEUE_BYTES`] of
+    /// jobs and [`SCOPE_STATES_KEPT`] states, never panics, and reports what it granted.
+    #[test]
+    fn reserve_clamps_an_impossible_request() {
+        let jobs = JobSystem::new(1);
+        let granted = jobs.reserve(Reservation {
+            queue_depth: usize::MAX,
+            scope_states: usize::MAX,
+        });
+        let depth = MAX_RESERVED_QUEUE_BYTES / std::mem::size_of::<Job>();
+        assert_eq!(
+            granted,
+            Reservation {
+                queue_depth: depth,
+                scope_states: SCOPE_STATES_KEPT,
+            }
+        );
+        assert_eq!(jobs.reserved(), granted);
+        println!(
+            "Job is {} bytes; the clamp grants {depth} jobs",
+            std::mem::size_of::<Job>()
+        );
     }
 }
