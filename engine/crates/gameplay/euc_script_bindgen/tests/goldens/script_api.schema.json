@@ -1,0 +1,747 @@
+{
+  "format": "euc.reflect.schema_export",
+  "functions": [
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": null,
+      "doc": "Fills the meter.",
+      "fallible": false,
+      "id": "635f2e5884776536",
+      "name": "fill",
+      "owner": "fixture::Meter",
+      "params": [
+        {
+          "name": "amount",
+          "pass": "value",
+          "schema": {
+            "type": "number"
+          },
+          "type": "f32"
+        }
+      ],
+      "path": "fixture::Meter::fill",
+      "receiver": "mut",
+      "returns": null,
+      "signature": "fixture::Meter::fill(&mut self, amount: f32)",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": null,
+      "doc": "Emits a signal.",
+      "fallible": false,
+      "id": "8feb86991ce1aae8",
+      "name": "emit",
+      "owner": null,
+      "params": [
+        {
+          "name": "signal",
+          "pass": "value",
+          "schema": {
+            "$ref": "euc://schema/fixture::Signal/1"
+          },
+          "type": "fixture::Signal"
+        }
+      ],
+      "path": "fixture::events::emit",
+      "receiver": "none",
+      "returns": null,
+      "signature": "fixture::events::emit(signal: fixture::Signal)",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "host",
+          "pass": "mut",
+          "type": "Host"
+        }
+      ],
+      "deprecated": null,
+      "doc": "Counts a call on the host.",
+      "fallible": false,
+      "id": "5c84980f9430c433",
+      "name": "count",
+      "owner": null,
+      "params": [
+        {
+          "name": "target",
+          "pass": "value",
+          "schema": {},
+          "type": "Entity"
+        }
+      ],
+      "path": "fixture::host::count",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "payload": {},
+                "variant": {
+                  "const": "Some"
+                }
+              },
+              "required": [
+                "variant",
+                "payload"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "payload": {
+                  "type": "null"
+                },
+                "variant": {
+                  "const": "None"
+                }
+              },
+              "required": [
+                "variant",
+                "payload"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "type": "Option<Entity>"
+      },
+      "signature": "fixture::host::count(target: Entity) -> Option<Entity>",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "internal"
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": null,
+      "doc": "",
+      "fallible": false,
+      "id": "9d4713b2a5ba229a",
+      "name": "debug_dump",
+      "owner": null,
+      "params": [],
+      "path": "fixture::host::debug_dump",
+      "receiver": "none",
+      "returns": null,
+      "signature": "fixture::host::debug_dump()",
+      "since": null,
+      "stability": "internal"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "since",
+          "value": "0.9"
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": {
+        "note": "use count",
+        "since": "1.1.0"
+      },
+      "doc": "Forgets an entity.",
+      "fallible": false,
+      "id": "0ab3b4505bca748d",
+      "name": "forget",
+      "owner": null,
+      "params": [
+        {
+          "name": "target",
+          "pass": "value",
+          "schema": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "payload": {},
+                  "variant": {
+                    "const": "Some"
+                  }
+                },
+                "required": [
+                  "variant",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "payload": {
+                    "type": "null"
+                  },
+                  "variant": {
+                    "const": "None"
+                  }
+                },
+                "required": [
+                  "variant",
+                  "payload"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "Option<Entity>"
+        },
+        {
+          "name": "flag",
+          "pass": "value",
+          "schema": {
+            "type": "boolean"
+          },
+          "type": "bool"
+        }
+      ],
+      "path": "fixture::host::forget",
+      "receiver": "none",
+      "returns": null,
+      "signature": "fixture::host::forget(target: Option<Entity>, flag: bool)",
+      "since": "0.9",
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "stable"
+        },
+        {
+          "key": "since",
+          "value": "1.0"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": null,
+      "doc": "Adds two numbers.",
+      "fallible": false,
+      "id": "e27b901edd6ff61b",
+      "name": "add",
+      "owner": null,
+      "params": [
+        {
+          "name": "a",
+          "pass": "value",
+          "schema": {
+            "type": "integer"
+          },
+          "type": "i64"
+        },
+        {
+          "name": "b",
+          "pass": "value",
+          "schema": {
+            "type": "integer"
+          },
+          "type": "i32"
+        }
+      ],
+      "path": "fixture::math::add",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "integer"
+        },
+        "type": "i64"
+      },
+      "signature": "fixture::math::add(a: i64, b: i32) -> i64",
+      "since": "1.0",
+      "stability": "stable"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": null,
+      "doc": "",
+      "fallible": false,
+      "id": "f3f4a878ee9ed8ec",
+      "name": "bump",
+      "owner": null,
+      "params": [
+        {
+          "name": "v",
+          "pass": "mut",
+          "schema": {
+            "type": "integer"
+          },
+          "type": "i64"
+        }
+      ],
+      "path": "fixture::math::bump",
+      "receiver": "none",
+      "returns": null,
+      "signature": "fixture::math::bump(v: &mut i64)",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": null,
+      "doc": "Divides, or fails on zero.",
+      "fallible": true,
+      "id": "fbaeed1eeb7c9f93",
+      "name": "div",
+      "owner": null,
+      "params": [
+        {
+          "name": "a",
+          "pass": "value",
+          "schema": {
+            "type": "integer"
+          },
+          "type": "i64"
+        },
+        {
+          "name": "b",
+          "pass": "value",
+          "schema": {
+            "type": "integer"
+          },
+          "type": "i64"
+        }
+      ],
+      "path": "fixture::math::div",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "integer"
+        },
+        "type": "i64"
+      },
+      "signature": "fixture::math::div(a: i64, b: i64) -> Result<i64>",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": null,
+      "doc": "Whether a small count is even.",
+      "fallible": false,
+      "id": "91fae590aa9bd984",
+      "name": "even",
+      "owner": null,
+      "params": [
+        {
+          "name": "n",
+          "pass": "value",
+          "schema": {
+            "type": "integer"
+          },
+          "type": "u8"
+        }
+      ],
+      "path": "fixture::math::even",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "boolean"
+        },
+        "type": "bool"
+      },
+      "signature": "fixture::math::even(n: u8) -> bool",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "callable": false,
+      "context": [],
+      "deprecated": null,
+      "doc": "Listed for tools, not callable.",
+      "fallible": false,
+      "id": "f0ea1ee57a9ec751",
+      "name": "listed",
+      "owner": null,
+      "params": [
+        {
+          "name": "a",
+          "pass": "value",
+          "schema": {
+            "type": "integer"
+          },
+          "type": "i64"
+        }
+      ],
+      "path": "fixture::math::listed",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "integer"
+        },
+        "type": "i64"
+      },
+      "signature": "fixture::math::listed(a: i64) -> i64",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": null,
+      "doc": "Scales by a factor.",
+      "fallible": false,
+      "id": "7c4f44f8c8d464ea",
+      "name": "scale",
+      "owner": null,
+      "params": [
+        {
+          "name": "x",
+          "pass": "value",
+          "schema": {
+            "type": "number"
+          },
+          "type": "f64"
+        },
+        {
+          "name": "by",
+          "pass": "value",
+          "schema": {
+            "type": "number"
+          },
+          "type": "f32"
+        }
+      ],
+      "path": "fixture::math::scale",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "number"
+        },
+        "type": "f64"
+      },
+      "signature": "fixture::math::scale(x: f64, by: f32) -> f64",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": null,
+      "doc": "A name no pin carries.",
+      "fallible": false,
+      "id": "ba778996a31e7386",
+      "name": "named",
+      "owner": null,
+      "params": [
+        {
+          "name": "name",
+          "pass": "value",
+          "schema": {
+            "type": "string"
+          },
+          "type": "String"
+        }
+      ],
+      "path": "fixture::text::named",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "integer"
+        },
+        "type": "i64"
+      },
+      "signature": "fixture::text::named(name: String) -> i64",
+      "since": null,
+      "stability": "experimental"
+    }
+  ],
+  "script_types": [
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "deprecated": null,
+      "doc": "The fixed clock.",
+      "id": "d9cd9a307084a878",
+      "kind": "resource",
+      "path": "fixture::Clock",
+      "schema": {
+        "$ref": "euc://schema/fixture::Clock/1"
+      },
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "since",
+          "value": "0.9"
+        }
+      ],
+      "deprecated": {
+        "note": "use Meter",
+        "since": "1.1.0"
+      },
+      "doc": "",
+      "id": "ffd7e1b6c7026fed",
+      "kind": "value",
+      "path": "fixture::Gauge",
+      "schema": {
+        "$ref": "euc://schema/fixture::Gauge/1"
+      },
+      "since": "0.9",
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "stable"
+        },
+        {
+          "key": "since",
+          "value": "1.0"
+        }
+      ],
+      "deprecated": null,
+      "doc": "A level between two bounds.",
+      "id": "77aabf7d52c48b2f",
+      "kind": "component",
+      "path": "fixture::Meter",
+      "schema": {
+        "$ref": "euc://schema/fixture::Meter/1"
+      },
+      "since": "1.0",
+      "stability": "stable"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "internal"
+        }
+      ],
+      "deprecated": null,
+      "doc": "",
+      "id": "5c06d6d9df72aa8e",
+      "kind": "event",
+      "path": "fixture::Signal",
+      "schema": {
+        "$ref": "euc://schema/fixture::Signal/1"
+      },
+      "since": null,
+      "stability": "internal"
+    }
+  ],
+  "types": [
+    {
+      "attrs": [],
+      "kind": "struct",
+      "name": "Clock",
+      "path": "fixture::Clock",
+      "schema": {
+        "$id": "euc://schema/fixture::Clock/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "ticks": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ticks"
+        ],
+        "title": "Clock",
+        "type": "object"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "tuple_struct",
+      "name": "Gauge",
+      "path": "fixture::Gauge",
+      "schema": {
+        "$id": "euc://schema/fixture::Gauge/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "0": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "0"
+        ],
+        "title": "Gauge",
+        "type": "object"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "struct",
+      "name": "Meter",
+      "path": "fixture::Meter",
+      "schema": {
+        "$id": "euc://schema/fixture::Meter/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "The most it holds | a bar in a doc.",
+            "type": "number"
+          },
+          "value": {
+            "description": "How full the meter is.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "limit"
+        ],
+        "title": "Meter",
+        "type": "object"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "enum",
+      "name": "Signal",
+      "path": "fixture::Signal",
+      "schema": {
+        "$id": "euc://schema/fixture::Signal/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "type": "null"
+              },
+              "variant": {
+                "const": "Started"
+              }
+            },
+            "required": [
+              "variant",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "additionalProperties": false,
+                "properties": {
+                  "code": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code"
+                ],
+                "type": "object"
+              },
+              "variant": {
+                "const": "Stopped"
+              }
+            },
+            "required": [
+              "variant",
+              "payload"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "Signal"
+      },
+      "version": 1
+    }
+  ],
+  "version": 1
+}

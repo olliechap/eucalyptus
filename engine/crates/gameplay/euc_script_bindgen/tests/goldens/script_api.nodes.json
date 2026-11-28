@@ -1,0 +1,270 @@
+{
+  "api_version": "1.2",
+  "format": "euc.script.node_descriptors",
+  "nodes": [
+    {
+      "category": "fixture::host",
+      "deprecated": null,
+      "doc": "Counts a call on the host.",
+      "id": "5c84980f9430c433",
+      "inputs": [
+        {
+          "name": "in",
+          "type": "Exec"
+        },
+        {
+          "name": "target",
+          "type": "Entity"
+        }
+      ],
+      "kind": "host.call",
+      "name": "count",
+      "outputs": [
+        {
+          "name": "then",
+          "type": "Exec"
+        },
+        {
+          "name": "result",
+          "type": "Entity"
+        }
+      ],
+      "params": {
+        "item": "fixture::host::count"
+      },
+      "path": "fixture::host::count",
+      "pure": false,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "fixture::host",
+      "deprecated": null,
+      "doc": "",
+      "id": "9d4713b2a5ba229a",
+      "inputs": [
+        {
+          "name": "in",
+          "type": "Exec"
+        }
+      ],
+      "kind": "host.call",
+      "name": "debug_dump",
+      "outputs": [
+        {
+          "name": "then",
+          "type": "Exec"
+        }
+      ],
+      "params": {
+        "item": "fixture::host::debug_dump"
+      },
+      "path": "fixture::host::debug_dump",
+      "pure": false,
+      "since": null,
+      "stability": "internal"
+    },
+    {
+      "category": "fixture::host",
+      "deprecated": {
+        "note": "use count",
+        "since": "1.1.0"
+      },
+      "doc": "Forgets an entity.",
+      "id": "0ab3b4505bca748d",
+      "inputs": [
+        {
+          "name": "in",
+          "type": "Exec"
+        },
+        {
+          "name": "target",
+          "type": "Entity"
+        },
+        {
+          "name": "flag",
+          "type": "Bool"
+        }
+      ],
+      "kind": "host.call",
+      "name": "forget",
+      "outputs": [
+        {
+          "name": "then",
+          "type": "Exec"
+        }
+      ],
+      "params": {
+        "item": "fixture::host::forget"
+      },
+      "path": "fixture::host::forget",
+      "pure": false,
+      "since": "0.9",
+      "stability": "experimental"
+    },
+    {
+      "category": "fixture::math",
+      "deprecated": null,
+      "doc": "Adds two numbers.",
+      "id": "e27b901edd6ff61b",
+      "inputs": [
+        {
+          "name": "a",
+          "type": "Int"
+        },
+        {
+          "name": "b",
+          "type": "Int"
+        }
+      ],
+      "kind": "host.call",
+      "name": "add",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Int"
+        }
+      ],
+      "params": {
+        "item": "fixture::math::add"
+      },
+      "path": "fixture::math::add",
+      "pure": true,
+      "since": "1.0",
+      "stability": "stable"
+    },
+    {
+      "category": "fixture::math",
+      "deprecated": null,
+      "doc": "Divides, or fails on zero.",
+      "id": "fbaeed1eeb7c9f93",
+      "inputs": [
+        {
+          "name": "in",
+          "type": "Exec"
+        },
+        {
+          "name": "a",
+          "type": "Int"
+        },
+        {
+          "name": "b",
+          "type": "Int"
+        }
+      ],
+      "kind": "host.call",
+      "name": "div",
+      "outputs": [
+        {
+          "name": "then",
+          "type": "Exec"
+        },
+        {
+          "name": "result",
+          "type": "Int"
+        }
+      ],
+      "params": {
+        "item": "fixture::math::div"
+      },
+      "path": "fixture::math::div",
+      "pure": false,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "fixture::math",
+      "deprecated": null,
+      "doc": "Whether a small count is even.",
+      "id": "91fae590aa9bd984",
+      "inputs": [
+        {
+          "name": "n",
+          "type": "Int"
+        }
+      ],
+      "kind": "host.call",
+      "name": "even",
+      "outputs": [
+        {
+          "name": "result",
+          "type": "Bool"
+        }
+      ],
+      "params": {
+        "item": "fixture::math::even"
+      },
+      "path": "fixture::math::even",
+      "pure": true,
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "category": "fixture::math",
+      "deprecated": null,
+      "doc": "Scales by a factor.",
+      "id": "7c4f44f8c8d464ea",
+      "inputs": [
+        {
+          "name": "in",
+          "type": "Exec"
+        },
+        {
+          "name": "x",
+          "type": "Float"
+        },
+        {
+          "name": "by",
+          "type": "Float"
+        }
+      ],
+      "kind": "host.call",
+      "name": "scale",
+      "outputs": [
+        {
+          "name": "then",
+          "type": "Exec"
+        },
+        {
+          "name": "result",
+          "type": "Float"
+        }
+      ],
+      "params": {
+        "item": "fixture::math::scale"
+      },
+      "path": "fixture::math::scale",
+      "pure": false,
+      "since": null,
+      "stability": "experimental"
+    }
+  ],
+  "refused": [
+    {
+      "id": "635f2e5884776536",
+      "path": "fixture::Meter::fill",
+      "reason": "it is a method with `self`, and a graph has no pin for a receiver"
+    },
+    {
+      "id": "8feb86991ce1aae8",
+      "path": "fixture::events::emit",
+      "reason": "parameter `signal` is a fixture::Signal, which no pin carries"
+    },
+    {
+      "id": "f3f4a878ee9ed8ec",
+      "path": "fixture::math::bump",
+      "reason": "parameter `v` is `&mut`, and a graph has no pin that writes back"
+    },
+    {
+      "id": "f0ea1ee57a9ec751",
+      "path": "fixture::math::listed",
+      "reason": "it is not marked `#[script_api(call)]`, so it is listed but cannot be called"
+    },
+    {
+      "id": "ba778996a31e7386",
+      "path": "fixture::text::named",
+      "reason": "parameter `name` is a String, which no pin carries"
+    }
+  ],
+  "version": 1
+}
