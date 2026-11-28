@@ -28,6 +28,7 @@ pub mod ir;
 pub mod migrate;
 pub mod nodes;
 mod plugin;
+pub mod reflected;
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -55,6 +56,7 @@ pub use plugin::{
     GamePlugin, PluginHeader, PluginReport, BUILD_FINGERPRINT, HOST_PLUGIN_HEADER, PLUGIN_ABI,
     PLUGIN_CREATE_SYMBOL, PLUGIN_HEADER_SYMBOL, PLUGIN_MAGIC, PLUGIN_TYPE_NAME_SYMBOL,
 };
+pub use reflected::{lend_self, reflected_pin_type, LendContext};
 
 /// Setting key: hot reload on or off.
 pub const HOT_RELOAD_KEY: &str = "script.hot_reload";

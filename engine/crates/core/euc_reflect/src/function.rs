@@ -76,16 +76,22 @@ pub struct FnId(pub u64);
 impl FnId {
     /// The id of a function whose path is `path`.
     pub const fn of_path(path: &str) -> FnId {
-        let bytes = path.as_bytes();
-        let mut hash = LocKey::OFFSET_BASIS;
-        let mut i = 0;
-        while i < bytes.len() {
-            hash ^= bytes[i] as u64;
-            hash = hash.wrapping_mul(LocKey::PRIME);
-            i += 1;
-        }
-        FnId(hash)
+        FnId(fnv1a_64(path))
     }
+}
+
+/// FNV-1a 64 of `text`'s UTF-8 bytes with [`LocKey`]'s constants: the one hash contract behind
+/// [`FnId`] and [`crate::ScriptTypeId`].
+pub(crate) const fn fnv1a_64(text: &str) -> u64 {
+    let bytes = text.as_bytes();
+    let mut hash = LocKey::OFFSET_BASIS;
+    let mut i = 0;
+    while i < bytes.len() {
+        hash ^= bytes[i] as u64;
+        hash = hash.wrapping_mul(LocKey::PRIME);
+        i += 1;
+    }
+    hash
 }
 
 impl std::fmt::Display for FnId {
