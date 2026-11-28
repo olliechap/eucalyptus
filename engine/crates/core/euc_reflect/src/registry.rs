@@ -73,7 +73,7 @@ pub struct FieldInfo {
     /// with [`FieldInfo::field_type`]. `None` for a field described by hand, and for a
     /// derived field whose type names a generic parameter or a lifetime of its holder (which
     /// is marked `type_unrecorded`).
-    pub type_info: Option<fn() -> &'static TypeInfo>,
+    pub type_info: Option<TypeRef>,
     /// A derived field whose type the derive could not record, because it names a generic
     /// parameter or a lifetime of its holder. The versioned encoding refuses such a field: it
     /// cannot tell what the field holds, and it never guesses from `type_name`.
@@ -136,14 +136,14 @@ impl FieldInfo {
     /// encoding its type. A function is stored, not the `TypeInfo`, so a type that holds itself
     /// through a container still has a constant description.
     pub const fn with_type_info(mut self, type_info: fn() -> &'static TypeInfo) -> Self {
-        self.type_info = Some(type_info);
+        self.type_info = Some(TypeRef::of(type_info));
         self
     }
 
     /// The field's type, when the derive recorded it. This is the type itself, however the
     /// source spelt it (`Lock`, `locks::Lock`, an alias), so it needs no lookup by name.
     pub fn field_type(&self) -> Option<&'static TypeInfo> {
-        self.type_info.map(|type_info| type_info())
+        self.type_info.map(TypeRef::get)
     }
 
     pub const fn with_attrs(mut self, attrs: &'static [Attr]) -> Self {
@@ -190,6 +190,202 @@ impl VariantInfo {
     }
 }
 
+/// Where a field's or an element's [`TypeInfo`] is: the type's `Reflect::type_info`, as the
+/// derive and the `with_*` builders record it, or a copy [`detached`] made. Read it with
+/// [`TypeRef::get`] (or [`FieldInfo::field_type`] and [`TypeInfo::element_type`]).
+#[derive(Clone, Copy)]
+pub struct TypeRef(TypeRefKind);
+
+#[derive(Clone, Copy)]
+enum TypeRefKind {
+    Fn(fn() -> &'static TypeInfo),
+    Static(&'static TypeInfo),
+    /// Set once, as soon as the copy it names is built; a type that holds itself through a
+    /// container names its own copy before that copy is finished.
+    Detached(&'static std::sync::OnceLock<&'static TypeInfo>),
+}
+
+impl TypeRef {
+    /// The type `type_info` returns.
+    pub const fn of(type_info: fn() -> &'static TypeInfo) -> Self {
+        Self(TypeRefKind::Fn(type_info))
+    }
+
+    /// `info` itself, as [`detached`] returns it.
+    pub const fn to(info: &'static TypeInfo) -> Self {
+        Self(TypeRefKind::Static(info))
+    }
+
+    /// The type this names.
+    pub fn get(self) -> &'static TypeInfo {
+        match self.0 {
+            TypeRefKind::Fn(type_info) => type_info(),
+            TypeRefKind::Static(info) => info,
+            TypeRefKind::Detached(cell) => cell.get().copied().unwrap_or(&OPAQUE_INFO),
+        }
+    }
+}
+
+/// A copy of `info`, and of every type it reaches through its fields, variants and element,
+/// that holds nothing of the code that described it: every name, attribute, hint and doc is on
+/// the heap, and every nested type is named by its copy, not by a function (SCRIPT-17). A
+/// plugin library's descriptions point into the library, which is unmapped when it unloads;
+/// a world keeps this copy instead, so a `TypeInfo` taken from it stays readable after.
+///
+/// Copies are kept until the process exits, one per distinct description (two descriptions
+/// that read the same, nested types included, share one), so they are bounded by the types the
+/// process has seen and, in development, once more per library load, since a library carries
+/// its own copy of this function's set.
+pub fn detached(info: &'static TypeInfo) -> &'static TypeInfo {
+    static COPIES: std::sync::Mutex<BTreeMap<String, &'static TypeInfo>> =
+        std::sync::Mutex::new(BTreeMap::new());
+
+    /// Every type `info` reaches, in the order a walk first meets it, by address. The walk
+    /// stops at a type it has met, so a type that holds itself ends.
+    fn reach(
+        info: &'static TypeInfo,
+        order: &mut Vec<&'static TypeInfo>,
+        at: &mut BTreeMap<usize, usize>,
+    ) {
+        let mut stack = vec![info];
+        while let Some(next) = stack.pop() {
+            let key = std::ptr::from_ref(next) as usize;
+            if at.contains_key(&key) {
+                continue;
+            }
+            at.insert(key, order.len());
+            order.push(next);
+            let nested = next
+                .fields
+                .iter()
+                .chain(next.variants.iter().flat_map(|variant| variant.fields))
+                .filter_map(FieldInfo::field_type)
+                .chain(next.element_type());
+            let mut found: Vec<&'static TypeInfo> = nested.collect();
+            found.reverse();
+            stack.extend(found);
+        }
+    }
+    let mut order = Vec::new();
+    let mut at = BTreeMap::new();
+    reach(info, &mut order, &mut at);
+    let index = |info: &'static TypeInfo| at[&(std::ptr::from_ref(info) as usize)];
+    let ref_index = |r: Option<TypeRef>| r.map(|r| index(r.get()));
+
+    // What the copies are keyed by: every type's `Debug` (all but its functions) and the
+    // index of each nested type in `order`, so two keys are equal only when the graphs are.
+    let mut key = String::new();
+    for info in &order {
+        use std::fmt::Write;
+        let fields: Vec<Option<usize>> = info
+            .fields
+            .iter()
+            .chain(info.variants.iter().flat_map(|variant| variant.fields))
+            .map(|field| ref_index(field.type_info))
+            .collect();
+        let unrecorded: Vec<bool> = info
+            .fields
+            .iter()
+            .chain(info.variants.iter().flat_map(|variant| variant.fields))
+            .map(|field| field.type_unrecorded)
+            .collect();
+        let _ = writeln!(
+            key,
+            "{info:?} {fields:?} {unrecorded:?} {:?}",
+            ref_index(info.element)
+        );
+    }
+    let mut copies = COPIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(found) = copies.get(&key) {
+        return found;
+    }
+
+    fn text(text: &'static str) -> &'static str {
+        if text.is_empty() {
+            ""
+        } else {
+            Box::leak(Box::from(text))
+        }
+    }
+    fn slice<T>(items: Vec<T>) -> &'static [T] {
+        if items.is_empty() {
+            &[]
+        } else {
+            Box::leak(items.into_boxed_slice())
+        }
+    }
+    let cells: Vec<&'static std::sync::OnceLock<&'static TypeInfo>> = order
+        .iter()
+        .map(|_| &*Box::leak(Box::new(std::sync::OnceLock::new())))
+        .collect();
+    let named =
+        |r: Option<TypeRef>| r.map(|r| TypeRef(TypeRefKind::Detached(cells[index(r.get())])));
+    let attrs = |attrs: &'static [Attr]| {
+        slice(
+            attrs
+                .iter()
+                .map(|attr| Attr {
+                    key: text(attr.key),
+                    value: attr.value.map(text),
+                })
+                .collect(),
+        )
+    };
+    let fields = |fields: &'static [FieldInfo]| {
+        slice(
+            fields
+                .iter()
+                .map(|field| FieldInfo {
+                    name: text(field.name),
+                    type_name: text(field.type_name),
+                    attrs: attrs(field.attrs),
+                    editor_hints: slice(
+                        field
+                            .editor_hints
+                            .iter()
+                            .map(|hint| match *hint {
+                                EditorHint::Unit(unit) => EditorHint::Unit(text(unit)),
+                                EditorHint::Tooltip(tip) => EditorHint::Tooltip(text(tip)),
+                                other => other,
+                            })
+                            .collect(),
+                    ),
+                    optional: field.optional,
+                    doc: text(field.doc),
+                    type_info: named(field.type_info),
+                    type_unrecorded: field.type_unrecorded,
+                })
+                .collect(),
+        )
+    };
+    for (info, cell) in order.iter().zip(&cells) {
+        let copy: &'static TypeInfo = Box::leak(Box::new(TypeInfo {
+            name: text(info.name),
+            path: text(info.path),
+            kind: info.kind,
+            fields: fields(info.fields),
+            variants: slice(
+                info.variants
+                    .iter()
+                    .map(|variant| VariantInfo {
+                        name: text(variant.name),
+                        fields: fields(variant.fields),
+                    })
+                    .collect(),
+            ),
+            attrs: attrs(info.attrs),
+            version: info.version,
+            element: named(info.element),
+        }));
+        let _ = cell.set(copy);
+    }
+    let copy = cells[0].get().copied().expect("every copy is set above");
+    copies.insert(key, copy);
+    copy
+}
+
 /// What a reflected type is made of. Built with [`TypeInfo::leaf`] and the `with_*` builders;
 /// `#[non_exhaustive]`, so a new field does not break code outside this crate (ECS-22).
 #[derive(Clone, Copy)]
@@ -215,7 +411,7 @@ pub struct TypeInfo {
     /// [`FieldInfo::type_info`], so a type that holds itself through a container still has a
     /// constant description. `None` for other kinds and for a container described by hand
     /// without [`TypeInfo::with_element`].
-    pub element: Option<fn() -> &'static TypeInfo>,
+    pub element: Option<TypeRef>,
 }
 
 /// Everything but `element`, which is a function and prints as an address that differs from
@@ -271,13 +467,13 @@ impl TypeInfo {
     /// (REFL-14). `Vec<T>`, `[T; N]` and `Option<T>` call it; a container written by hand
     /// should too, or the versioned encoding cannot reach what it holds.
     pub const fn with_element(mut self, element: fn() -> &'static TypeInfo) -> Self {
-        self.element = Some(element);
+        self.element = Some(TypeRef::of(element));
         self
     }
 
     /// A list's or an option's element type, when it was recorded.
     pub fn element_type(&self) -> Option<&'static TypeInfo> {
-        self.element.map(|element| element())
+        self.element.map(TypeRef::get)
     }
 
     /// The same type at `version`. 0 is not a version and is kept as 1.

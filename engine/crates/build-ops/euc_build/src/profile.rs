@@ -146,6 +146,17 @@ pub struct BuildHost {
     pub paths: BuildPaths,
 }
 
+/// The C and C++ compiler a shipping build of an MSVC target uses (PKG-23): Clang's MSVC
+/// driver, which Visual Studio installs with its "C++ Clang tools for Windows" component and
+/// LLVM's Windows installer puts on `PATH`. It must be on `PATH` for such a build.
+pub const MSVC_C_COMPILER: &str = "clang-cl";
+
+/// The CMake generator a shipping build of an MSVC target uses (PKG-23): the `cmake` crate
+/// hands CMake the `clang-cl` of `CC` on a Windows host only under Ninja, so libopus and SDL3
+/// build with it. Ninja must be on `PATH` for such a build; Visual Studio's CMake component
+/// installs it.
+pub const MSVC_CMAKE_GENERATOR: &str = "Ninja";
+
 /// The build machine's folders that would otherwise end up in a binary's panic and
 /// `#[track_caller]` locations, and in the `__FILE__` of C code built by build scripts
 /// (libopus, SDL3, zstd, ring): `strip` removes neither, and on a person's machine the home
@@ -183,6 +194,23 @@ impl BuildPaths {
         self.mappings()
             .map(|(from, to)| format!("-ffile-prefix-map={from}={to}"))
             .collect()
+    }
+
+    /// The same mappings for an MSVC target's C and C++ code, which the plan builds with
+    /// `clang-cl` (PKG-23): `cl.exe` has no documented prefix map (`/d1trimfile` is
+    /// undocumented, and `/pathmap` is documented only for the .NET compilers), while `clang-cl`
+    /// takes Clang's documented `-ffile-prefix-map` through its documented `/clang:` pass-through.
+    /// With debug info (`/Z7`) CodeView also records the compiler's whole command line, folders
+    /// and all, so `-gno-codeview-command-line` leaves it out. Empty when nothing is mapped.
+    pub fn msvc_c_flags(&self) -> Vec<String> {
+        let mut flags: Vec<String> = self
+            .mappings()
+            .map(|(from, to)| format!("/clang:-ffile-prefix-map={from}={to}"))
+            .collect();
+        if !flags.is_empty() {
+            flags.push("/clang:-gno-codeview-command-line".into());
+        }
+        flags
     }
 
     /// Each folder and its fixed name, least specific first.
@@ -439,25 +467,35 @@ impl BuildProfile {
             // Encoded, so a folder with a space in its name stays one flag.
             let flags: Vec<String> = self.rustflags.iter().cloned().chain(remap).collect();
             env.push(("CARGO_ENCODED_RUSTFLAGS".into(), flags.join("\x1f")));
-            // GCC and Clang only: MSVC has no prefix map, and the packer's path check refuses
-            // a binary whose C code still names a folder.
+            // `cl.exe` has no documented prefix map, so an MSVC target's C and C++ code is built
+            // with `clang-cl`, which takes Clang's (PKG-23); the packer's path check refuses a
+            // binary whose C code still names a folder.
             let msvc = match &self.target {
                 Some(triple) => triple.ends_with("-msvc"),
                 None => cfg!(target_env = "msvc"),
             };
-            if !msvc {
-                // Shell-quoted, read back by `cc` under `CC_SHELL_ESCAPED_FLAGS`.
-                let quoted: Vec<String> = host
-                    .paths
-                    .c_flags()
-                    .iter()
-                    .map(|flag| format!("'{}'", flag.replace('\'', "'\\''")))
-                    .collect();
-                let quoted = quoted.join(" ");
-                env.push(("CFLAGS".into(), quoted.clone()));
-                env.push(("CXXFLAGS".into(), quoted));
-                env.push(("CC_SHELL_ESCAPED_FLAGS".into(), "1".into()));
-            }
+            let c_flags = if msvc {
+                // `cc` reads `CC` and `CXX` (ring, zstd). The `cmake` crate passes `cc`'s
+                // compiler to CMake on a Windows host only under Ninja: its default there is the
+                // Visual Studio generator, which builds with the toolset's `cl.exe` whatever
+                // `CC` says, so libopus and SDL3 would keep their folders. Ninja must be on
+                // `PATH` (Visual Studio's CMake component ships it).
+                env.push(("CC".into(), MSVC_C_COMPILER.into()));
+                env.push(("CXX".into(), MSVC_C_COMPILER.into()));
+                env.push(("CMAKE_GENERATOR".into(), MSVC_CMAKE_GENERATOR.into()));
+                host.paths.msvc_c_flags()
+            } else {
+                host.paths.c_flags()
+            };
+            // Shell-quoted, read back by `cc` under `CC_SHELL_ESCAPED_FLAGS`.
+            let quoted: Vec<String> = c_flags
+                .iter()
+                .map(|flag| format!("'{}'", flag.replace('\'', "'\\''")))
+                .collect();
+            let quoted = quoted.join(" ");
+            env.push(("CFLAGS".into(), quoted.clone()));
+            env.push(("CXXFLAGS".into(), quoted));
+            env.push(("CC_SHELL_ESCAPED_FLAGS".into(), "1".into()));
         } else if !self.rustflags.is_empty() {
             env.push(("RUSTFLAGS".into(), self.rustflags.join(" ")));
         }
@@ -701,9 +739,32 @@ mod tests {
         let mut windows = profile("client-ship");
         windows.target = Some("x86_64-pc-windows-msvc".into());
         let plan = windows.plan(&[], &BuildSettings::default(), &host);
+        // PKG-23: an MSVC target's C code is built with clang-cl, whose `/clang:` pass-through
+        // takes the prefix map.
+        assert!(plan.env.contains(&("CC".into(), "clang-cl".into())));
+        assert!(plan.env.contains(&("CXX".into(), "clang-cl".into())));
+        // And CMake builds (libopus, SDL3) get it too: under the Visual Studio generator the
+        // `cmake` crate would leave CMake on `cl.exe` (review B1).
+        assert!(plan
+            .env
+            .contains(&("CMAKE_GENERATOR".into(), "Ninja".into())));
+        let cflags = plan.env.iter().find(|(key, _)| key == "CFLAGS").unwrap();
+        assert!(cflags
+            .1
+            .starts_with("'/clang:-ffile-prefix-map=/home/ana=/home' "));
+        assert!(cflags
+            .1
+            .contains("'/clang:-ffile-prefix-map=/home/ana/my game=/build'"));
+        assert!(plan
+            .env
+            .contains(&("CC_SHELL_ESCAPED_FLAGS".into(), "1".into())));
+        let linux = profile("client-ship").plan(&[], &BuildSettings::default(), &host);
         assert!(
-            !plan.env.iter().any(|(key, _)| key == "CFLAGS"),
-            "MSVC has no prefix map"
+            !linux
+                .env
+                .iter()
+                .any(|(key, _)| key == "CC" || key == "CXX" || key == "CMAKE_GENERATOR"),
+            "GCC and Clang keep the machine's compiler"
         );
         assert!(!plan.env.iter().any(|(key, _)| key == "RUSTFLAGS"));
         // A profile's own flags come first.

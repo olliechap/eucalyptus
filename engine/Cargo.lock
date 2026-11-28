@@ -1159,6 +1159,7 @@ dependencies = [
 name = "euc_build"
 version = "0.1.0"
 dependencies = [
+ "euc_package",
  "euc_reflect",
  "ron",
  "serde",

@@ -329,7 +329,7 @@ fn personal_fields(
         };
         for field in fields {
             let path = format!("{here}.{}", field.name);
-            let nested = field.type_info.map(|f| f());
+            let nested = field.field_type();
             // The type as written (`Option<UserId>`) and, where reflected, its own name.
             if reads_as_personal(field.name)
                 || reads_as_personal(field.type_name)
