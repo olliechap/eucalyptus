@@ -2253,10 +2253,11 @@ Implementation status and the Performance budgets row.
   scalar bits by construction (and Rust never reassociates or fuses floats), so there is no
   `unsafe` and no runtime dispatch; Miri was not run, as nothing here is `unsafe`.
 - **Measured** on this container (4 cores, Xeon at 2.1 GHz, release, median of 5; before is
-  `origin/main` at 0936898 with the same bench file): `bench_bc7_4k` 6.43 s → 3.95 s, about
-  0.99 s scaled to 16 cores, under the 1.5 s target; `measure_bc7_4k_hard` (every block three
-  independent channels with noise, so none is good enough for mode 6) 26.9 s → 12.2 s, about
-  3.05 s on 16 cores, under the 4 s hard limit.
+  `origin/main` at 0936898 with the same bench file): `bench_bc7_4k` 6.43 s → 4.12 s, about
+  1.03 s scaled to 16 cores, under the 1.5 s target; `measure_bc7_4k_hard` (every block three
+  independent channels with noise, so none is good enough for mode 6) 26.9 s → 12.5 s, about
+  3.13 s on 16 cores, under the 4 s hard limit. Two runs of the final code gave 3.95 and
+  4.12 s, and 12.2 and 12.5 s; the slower are recorded.
 - **Bench.** `bench_bc7_4k` still takes `bench::exclusive()` and records the budget row;
   `measure_bc7_4k_hard` shares its cook loop and prints its median for this record without
   recording a budget sample.
@@ -2264,7 +2265,7 @@ Implementation status and the Performance budgets row.
 Still open:
 - Person check: both 16-core figures are this container's 4-core times divided by four; a run
   on the 16-core reference workstation (`cargo test --release -p euc_asset_pipeline --test
-  bench_bc7 -- --ignored --nocapture`) replaces the scaling. Hard content keeps about 25 % headroom under the hard limit by scaling,
+  bench_bc7 -- --ignored --nocapture`) replaces the scaling. Hard content keeps about 22 % headroom under the hard limit by scaling,
   less if 16 cores share memory bandwidth or turbo worse than 4.
 - The mode 6 base (every block starts with it) is now the largest single cost on typical
   content; making it cheaper needs a non-exhaustive index search, which would move `fast`'s
