@@ -29,6 +29,8 @@
 - SCRIPT-04 (done): `src/debug.rs`, breakpoints on nodes, pause and step on the tick boundary,
   pin values from `GraphProgram::pin_registers`, and the serde `DebugRequest`/`DebugResponse`
   protocol through `ScriptHost::debug`. No agent tool serves it yet.
+- SCRIPT-18 (review): `src/reflected.rs`, `HostBindings::add_reflected` and `add_registry`:
+  graphs call `#[script_api(call)]` functions through `FnInfo::call`, keyed by path.
 
 ## Work packages
 
@@ -332,7 +334,7 @@ gains a reflected component whose field is renamed, added and removed between bu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-17 | doing |
+| P4 | M | REFL-17 | review |
 
 **Goal.** A game adds a function it marked `#[script_api(call)]` to its `HostBindings` in one
 call, and graphs call it through `host.call` with no hand-written `HostFn` closure: the node's
@@ -431,6 +433,40 @@ ticks of a graph that calls one).
 **Review.** No per-call allocation for number arguments; refusals at add time, not at call
 time; the graph names the function by path; no panic on any call failure; nothing in a
 reflection crate.
+
+**Built (review).** `src/reflected.rs` holds the one type map (`reflected_pin_type`) and a
+converter per parameter and return, chosen when the function is added; `HostBindings` gains
+`add_reflected` (lends `C` itself through `lend_self`), `add_reflected_with` (the host's own
+`LendContext<C>`, a plain `fn` that calls the frame's closure once with the slots it lends, so a
+host lends a world, resources or parts of `C` without allocating) and `add_registry` (every
+`call` function of a `TypeRegistry`, in its path order, returning the refused ones);
+`ApiItem::from_reflected` builds the catalogue item alone, for tools that check graphs without
+bindings. The item is named by `FnInfo::path`, so a graph's `host.call` node stores the stable
+path (`FnId` is its hash) and nothing positional: the binding index is resolved by name when a
+module loads, as for closures. Choices: (1) the functions go on `HostBindings`, not
+`ScriptApi`, because the call needs the bound thunk and lender, and `ScriptApi` stays the
+serializable catalogue; (2) refused at add time: not `call`, a method with `self`, a `&mut`
+parameter, a parameter named `in`, a type no pin carries, and `attr(pure)` with no return;
+(3) `attr(pure)` marks a pure node, since `#[script_api]` has no `pure` argument and adding one
+would touch the reflection crates; (4) `u8`, `u16`, `u32` and `i32` ride on `Int` and an
+out-of-range value faults before the function runs, rather than being refused, since games use
+them for counts and ids; (5) every op error now starts `node <id>: ` from the source map,
+closures and properties included, so a reflected call's `CallError` reaches the fault policy
+with its location; `CallError::Failed` contributes only the function's own message. Tests:
+`tests/reflected_calls.rs` (11, as listed) and `tests/reflected_alloc.rs` (100 ticks with a
+reflected call taking an `Int`, a `Float` and a `&mut` context allocate nothing). No micro-bench:
+the allocation test covers the per-call cost that matters.
+
+Provisional on: REFL-17 (review).
+
+Still open:
+- `Vec3` has no `Reflect` impl, so a reflected function cannot take or return one yet; text,
+  lists and structs have no pin type at all. Either grows the map in `reflected.rs` only.
+- Methods with `self` and `&mut` parameters are refused: a receiver pin type and write-back
+  output pins are follow-ups if games need them.
+- An `Entity` argument allocates its text id on each call (that is how reflection carries one).
+- `ScriptApi::check_compat` compares reflected items like any other; it does not yet read
+  `FnInfo::signature` or `since`.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting"; reflection
 build spec REFL-17.
