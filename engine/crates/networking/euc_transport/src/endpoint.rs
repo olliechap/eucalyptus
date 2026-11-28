@@ -20,8 +20,8 @@ use euc_diagnostics::{MetricRegistry, Metrics};
 use crate::channel::ChannelLayout;
 use crate::config::{IoBackend, TransportConfig};
 use crate::connection::{
-    Connection, ConnectionId, ConnectionInit, ConnectionState, DisconnectReason, Keys, MessageId,
-    ReceivedMessage, MAX_PACKETS_PER_FLUSH,
+    response_ack_off, Connection, ConnectionId, ConnectionInit, ConnectionState, DisconnectReason,
+    Keys, MessageId, ReceivedMessage, MAX_PACKETS_PER_FLUSH,
 };
 use crate::crypto::{xopen, xseal, Direction, Key, PacketKey, TAG_BYTES};
 use crate::limiter::SourceLimiter;
@@ -726,6 +726,7 @@ impl Endpoint {
                         hs.response_sent_at = None;
                         hs.response_last_at = None;
                         hs.responses_sent = 0;
+                        conn.reset_handshake_ring();
                     }
                     None => expired.push((conn.id, DisconnectReason::Timeout)),
                 }
@@ -777,7 +778,7 @@ impl Endpoint {
                     self.counters.rate_limited_drops += 1;
                     return;
                 }
-                self.on_response(now, from, &header, data)
+                self.on_response(now, at, from, &header, data)
             }
             (EndpointRole::Client, PacketType::Challenge) => self.on_challenge(from, &header, data),
             (EndpointRole::Client, PacketType::Connected) => {
@@ -962,10 +963,12 @@ impl Endpoint {
         }
     }
 
-    /// Server: a challenge response.
+    /// Server: a challenge response. `at` is its arrival, which the ack of it is timed from
+    /// (TRAN-33, ruling C1).
     fn on_response(
         &mut self,
         now: NetInstant,
+        at: NetInstant,
         from: SocketAddr,
         header: &Header,
         data: &mut [u8],
@@ -1068,6 +1071,11 @@ impl Endpoint {
             .map(|c| (c.id, c.remote))
         {
             if existing.1 == from {
+                // TRAN-33 (ruling C2-C6): replay-checked and marked, and acked while no data
+                // has come; `Connected` is sent as before whatever the check says.
+                if let Some(conn) = self.connection_mut(existing.0) {
+                    conn.track_repeated_response(at, header.seq_low);
+                }
                 self.send_connected(now, existing.0);
             } else {
                 self.counters.tokens_refused += 1;
@@ -1134,6 +1142,7 @@ impl Endpoint {
         });
         // The response's sequence is spent; the client's payloads continue after it.
         conn.replay.mark(seq);
+        conn.track_response(at, seq);
         self.slots[slot] = Some(conn);
         self.counters.connections_opened += 1;
         self.pending_connected.push(conn_id);
@@ -1202,6 +1211,10 @@ impl Endpoint {
         }
         let first = conn.state == ConnectionState::Connecting;
         conn.state = ConnectionState::Challenged;
+        // TRAN-33 (ruling D1): with TRAN-24's times below, the responses' ring starts again.
+        if first {
+            conn.reset_handshake_ring();
+        }
         if let Some(hs) = self.client.as_mut() {
             hs.cookie = Some(data[HEADER_BYTES..tag_at].to_vec());
             hs.last_sent = None;
@@ -1270,9 +1283,14 @@ impl Endpoint {
         conn.state = ConnectionState::Connected;
         conn.note_connected(at);
         conn.last_recv = now;
-        // TRAN-24: the response's round trip, by the datagram's arrival.
-        if let Some((sent, last, once)) = response_sent {
+        // TRAN-24: the response's round trip, by the datagram's arrival. After a resend
+        // (TRAN-33, ruling D6) it is held instead, until the server's first packet names the
+        // response it answered, or the hold's cap: then exact, or this bound.
+        if let Some((sent, last, once)) = response_sent
+            && (once || !conn.handshake_resent())
+        {
             conn.seed_rtt(now, sent, last, at, once);
+            conn.close_handshake_at_connected();
         }
         // TRAN-31 (S1): the first packet's ack names this `Connected`.
         conn.track_handshake(at, seq);
@@ -1527,6 +1545,7 @@ impl Endpoint {
         }
         let mut out = Vec::with_capacity(REQUEST_BYTES);
         let responding = conn.state == ConnectionState::Challenged;
+        let mut response_seq = None;
         match conn.state {
             ConnectionState::Connecting => {
                 out.resize(HEADER_BYTES, 0);
@@ -1576,6 +1595,7 @@ impl Endpoint {
                 };
                 out.extend_from_slice(&body);
                 out.extend_from_slice(&tag);
+                response_seq = Some(seq);
             }
             _ => return,
         }
@@ -1584,6 +1604,13 @@ impl Endpoint {
             hs.response_sent_at.get_or_insert(now);
             hs.response_last_at = Some(now);
             hs.responses_sent = hs.responses_sent.saturating_add(1);
+            // TRAN-33 (ruling D1): the response's sequence and time, sealed, for the server's
+            // first ack to name.
+            if let Some(seq) = response_seq
+                && !response_ack_off()
+            {
+                conn.note_handshake_sent(seq, now);
+            }
         }
         let to = conn.remote;
         self.send_raw(now, to, &out);

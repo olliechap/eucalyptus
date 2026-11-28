@@ -12,6 +12,7 @@ thread_local! {
     static SEED_CAP_OFF: Cell<bool> = const { Cell::new(false) };
     static CONNECTED_ACK_OFF: Cell<bool> = const { Cell::new(false) };
     static PROBE_GATE_OFF: Cell<bool> = const { Cell::new(false) };
+    static RESPONSE_ACK_OFF: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Restores transport's behaviour before TRAN-21 on this thread (`true`), or turns it back off:
@@ -106,4 +107,19 @@ pub fn set_probe_gate_off(off: bool) {
 
 pub(crate) fn probe_gate_off() -> bool {
     PROBE_GATE_OFF.with(Cell::get)
+}
+
+/// Restores the client's handshake seed before TRAN-33 on this thread (`true`), or turns it
+/// back off: the server does not ack the response it accepted or record repeated ones, and the
+/// client keeps no ring of its responses, so after a resent response it seeds TRAN-24's bound
+/// at `Connected` again. The replay check on a repeated response stays: it has no timing
+/// effect (ruling C8). Only for the pin proofs that show what TRAN-33 moved; with
+/// [`set_connected_ack_off`] and [`set_probe_gate_off`] too, the handshake is main's before
+/// TRAN-31.
+pub fn set_response_ack_off(off: bool) {
+    RESPONSE_ACK_OFF.with(|c| c.set(off));
+}
+
+pub(crate) fn response_ack_off() -> bool {
+    RESPONSE_ACK_OFF.with(Cell::get)
 }

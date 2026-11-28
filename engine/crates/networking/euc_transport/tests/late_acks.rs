@@ -181,9 +181,12 @@ fn the_handshake_seeds_the_round_trip_on_both_ends() {
 
 /// TRAN-24: on a round trip over the 100 ms response resend the client sends more than one
 /// response, so `Connected` may answer any of them: timed from the first, the sample is an upper
-/// bound. The estimator takes it and the min window does not (Karn).
+/// bound. The estimator takes it and the min window does not (Karn). With TRAN-33 the server's
+/// first packet names the response instead (the test below); this is the bound it falls back
+/// to, with TRAN-33's switch on.
 #[test]
 fn a_resent_handshake_seeds_an_upper_bound_and_not_the_min_window() {
+    faults::set_response_ack_off(true);
     // 80 ms each way: the client's response is resent before `Connected` arrives.
     let mut w = connect_on(link_with(80.0, 0.0, 0.0, 6), 80.0);
     w.run(4, 4);
@@ -191,6 +194,21 @@ fn a_resent_handshake_seeds_an_upper_bound_and_not_the_min_window() {
     assert_eq!(c.packets_acked, 0, "{c:?}");
     assert!(c.srtt_ms >= 160.0, "an upper bound: {} ms", c.srtt_ms);
     assert_eq!(c.min_rtt_ms, 0.0, "the min window is not seeded: {c:?}");
+    assert!(!c.handshake_seed_exact, "{c:?}");
+    faults::set_response_ack_off(false);
+}
+
+/// TRAN-33: the same resent response, now named by the server's first packet: the client's
+/// seed is that response's round trip, exact, and seeds the min window too.
+#[test]
+fn a_resent_response_seeds_exactly_from_the_one_the_server_names() {
+    let mut w = connect_on(link_with(80.0, 0.0, 0.0, 6), 80.0);
+    w.run(4, 4);
+    let c = w.client_conn(0).stats().clone();
+    assert_eq!(c.packets_acked, 0, "{c:?}");
+    assert!(c.handshake_seed_exact, "{c:?}");
+    assert!(within(c.srtt_ms, 160.0, 0.01), "exact: {} ms", c.srtt_ms);
+    assert!(within(c.min_rtt_ms, 160.0, 0.01), "{c:?}");
 }
 
 /// TRAN-24: with the seed off a connection has no sample until data is acked, as before.
