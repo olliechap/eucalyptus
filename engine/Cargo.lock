@@ -1416,6 +1416,7 @@ dependencies = [
  "euc_physics",
  "euc_platform",
  "euc_reflect",
+ "euc_verify_harness",
  "euc_vfx",
  "euc_world",
  "euc_world_cook",
@@ -2129,6 +2130,7 @@ dependencies = [
  "euc_memory",
  "euc_platform",
  "euc_reflect",
+ "euc_verify_harness",
  "euc_weather",
  "serde",
  "serde_json",
@@ -2142,6 +2144,7 @@ dependencies = [
  "euc_ecs",
  "euc_reflect",
  "euc_script",
+ "euc_verify_harness",
  "serde_json",
 ]
 
@@ -2624,6 +2627,7 @@ dependencies = [
  "euc_renderer",
  "euc_rhi",
  "euc_verify",
+ "euc_verify_harness",
  "euc_world",
  "euc_world_cook",
 ]

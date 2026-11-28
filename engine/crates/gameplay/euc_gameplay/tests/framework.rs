@@ -212,8 +212,7 @@ fn older_schemas_are_migrated() {
 
 #[test]
 fn dir_storage_replaces_files_whole() {
-    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("euc_gameplay_saves");
-    let _ = std::fs::remove_dir_all(&root);
+    let root = euc_verify_harness::scratch_dir("euc_gameplay_saves");
     let storage = DirSaveStorage::new(&root);
     let codec = SaveCodec::default();
     let first = codec.encode(&sample_game()).unwrap();

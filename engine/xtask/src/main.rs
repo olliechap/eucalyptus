@@ -16,6 +16,7 @@ mod manifest;
 mod plan;
 mod proto;
 mod provenance;
+mod scratch_guard;
 mod server;
 mod ship_features;
 mod sides;
@@ -184,6 +185,11 @@ fn check_deps() {
         (
             "bench guard check",
             bench_guard::check_bench_guards(&root.join("crates")).map(|_| ()),
+        ),
+        // No two tests share a scratch folder (VER-35).
+        (
+            "scratch path check",
+            scratch_guard::check_scratch_paths(&root).map(|_| ()),
         ),
         // No game content in the engine (BUILD-26), over the whole repository.
         (

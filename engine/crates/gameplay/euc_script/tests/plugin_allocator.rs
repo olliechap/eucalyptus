@@ -27,7 +27,8 @@ fn a_host_on_the_engine_allocator_refuses_plugin_libraries() {
     let mut host = ScriptHost::new();
     let mut world = World::new(WorldDesc::default());
     // Refused before the path is opened, so a missing file shows the check comes first.
-    let path = std::env::temp_dir().join("euc_no_such_plugin_library.so");
+    let missing = euc_verify_harness::scratch_dir("euc_no_such_plugin");
+    let path = missing.join("euc_no_such_plugin_library.so");
     let err = host.load_plugin(&path, &mut world).unwrap_err();
     let text = err.to_string();
     assert!(text.contains("EucAllocator"), "{text}");
