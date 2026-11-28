@@ -434,7 +434,11 @@ pub fn apply_damage(world: &mut World) {
 
 /// Brings a downed or dead target back with `health`. False when it takes no damage, has no
 /// attribute set, or `health` is not a finite number.
-#[euc_reflect::script_api(call, path = "euc_gameplay::damage::revive")]
+#[euc_reflect::script_api(
+    call,
+    path = "euc_gameplay::damage::revive",
+    attr(capability = "ecs-write")
+)]
 pub fn revive(#[script_api(context)] world: &mut World, target: Entity, health: f32) -> bool {
     let Some(mut taker) = world.get::<DamageTaker>(target).cloned() else {
         return false;

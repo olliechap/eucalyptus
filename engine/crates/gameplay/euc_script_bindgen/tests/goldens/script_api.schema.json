@@ -38,6 +38,10 @@
         {
           "key": "stability",
           "value": "experimental"
+        },
+        {
+          "key": "capability",
+          "value": "events"
         }
       ],
       "callable": true,
@@ -70,6 +74,10 @@
         {
           "key": "stability",
           "value": "experimental"
+        },
+        {
+          "key": "capability",
+          "value": "ecs-write"
         }
       ],
       "callable": true,
@@ -142,6 +150,10 @@
         {
           "key": "stability",
           "value": "internal"
+        },
+        {
+          "key": "capability",
+          "value": "log"
         }
       ],
       "callable": true,
@@ -169,6 +181,10 @@
         {
           "key": "since",
           "value": "0.9"
+        },
+        {
+          "key": "capability",
+          "value": "ecs-write"
         }
       ],
       "callable": true,
@@ -251,6 +267,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -296,6 +316,10 @@
         {
           "key": "stability",
           "value": "experimental"
+        },
+        {
+          "key": "capability",
+          "value": "ecs-write"
         }
       ],
       "callable": true,
@@ -328,6 +352,10 @@
         {
           "key": "stability",
           "value": "experimental"
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -377,6 +405,10 @@
         {
           "key": "pure",
           "value": null
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -414,6 +446,10 @@
         {
           "key": "stability",
           "value": "experimental"
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": false,
@@ -451,6 +487,10 @@
         {
           "key": "stability",
           "value": "experimental"
+        },
+        {
+          "key": "capability",
+          "value": "ecs-read"
         }
       ],
       "callable": true,
@@ -496,6 +536,10 @@
         {
           "key": "stability",
           "value": "experimental"
+        },
+        {
+          "key": "capability",
+          "value": "ui"
         }
       ],
       "callable": true,
