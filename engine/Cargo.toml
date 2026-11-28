@@ -88,6 +88,7 @@ members = [
     "crates/gameplay/euc_gameplay_net",
     "crates/gameplay/euc_script",
     "crates/gameplay/euc_script/fixtures/plugin",
+    "crates/gameplay/euc_script_bindgen",
     "crates/gameplay/euc_narrative",
     "crates/game-ai/euc_nav",
     "crates/game-ai/euc_nav_build",
@@ -201,6 +202,7 @@ euc_gameplay_camera = { path = "crates/gameplay/euc_gameplay_camera" }
 euc_gameplay_weapons = { path = "crates/gameplay/euc_gameplay_weapons" }
 euc_gameplay_net = { path = "crates/gameplay/euc_gameplay_net" }
 euc_script = { path = "crates/gameplay/euc_script" }
+euc_script_bindgen = { path = "crates/gameplay/euc_script_bindgen" }
 euc_narrative = { path = "crates/gameplay/euc_narrative" }
 euc_nav = { path = "crates/game-ai/euc_nav" }
 euc_nav_build = { path = "crates/game-ai/euc_nav_build" }
