@@ -21,13 +21,15 @@ required-features = ["opus", "mesh"]
 name = "importers"
 required-features = ["mesh"]
 
+# It runs the FBX worker in the eucalyptus-cook binary, which needs `opus` too (APIPE-41).
 [[test]]
 name = "robustness"
-required-features = ["mesh"]
+required-features = ["mesh", "opus"]
 
+# It runs the FBX worker in the eucalyptus-cook binary, which needs `opus` too (APIPE-41).
 [[test]]
 name = "fbx_worker"
-required-features = ["mesh"]
+required-features = ["mesh", "opus"]
 
 [[test]]
 name = "impostor_cook"
@@ -36,6 +38,11 @@ required-features = ["mesh"]
 [[test]]
 name = "cluster_cook"
 required-features = ["mesh"]
+
+# It runs the eucalyptus-cook binary, which needs both (APIPE-41).
+[[test]]
+name = "record_links"
+required-features = ["opus", "mesh"]
 
 [features]
 default = ["opus", "mesh", "import"]
