@@ -1646,7 +1646,7 @@ mover's proof.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | — | review |
+| P4m | M | — | done |
 
 **Scope.** `bench_projectile_sweeps` measures about 24 ms on the 4-vCPU CI machine against the
 module spec's row (2,000 sweeps in 0.5 ms, hard limit 1.0 ms), and the nightly `gate.perf`
@@ -1697,7 +1697,9 @@ budget row), PHYS-03.
 - The baseline file keeps its existing row; samples come from the reference runner.
 
 Still open:
-- Person check: `bench_projectile_sweeps` on the reference runner, against the 0.5 ms target.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-B.md P-PHYS-36. `bench_projectile_sweeps` on the reference runner, against the 0.5 ms target.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #713's B1 resolved by PHYS-43 and the VFX benches passing (`ci-logs/done-sweep/extra-b27-benches.log`); carry: `bench_projectile_sweeps` to VER-20; record `reviews/done-sweep/PHYS-36.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### PHYS-37 The character-pair collision policy
 
@@ -1747,7 +1749,7 @@ must match across OSes. Use `euc_math::det::atan2`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-34 | review |
+| P4m | S | PHYS-34 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PHYS-34 done ruling (`reviews/done-sweep/batch22-ruling-b.md` B4), from its two
 follow-ups.
@@ -1779,9 +1781,12 @@ digest is pinned.
 - The gap is PHYS-34's, not this change's: the review timed `phys34_time` at this head and at
   main e3c2c08c (after PHYS-34) interleaved five times, ball medians 252 and 247 ns, within the
   host's noise (`reviews/p4m-b6b2-pr713-review.md`, check 1).
+- N8 moves wholly to PHYS-42 (reviews/done-sweep/batch27-ruling-B.md C3).
 - `phys34_time` times one class alone under `EUC_PHYS41_ONLY`.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (queries).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with `phys41_production_golden` run in release (`ci-logs/done-sweep/extra-b27-benches-2.log`); N8 moves wholly to PHYS-42 (C3); record `reviews/done-sweep/PHYS-41.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### PHYS-42 The precise ball query's wall time
 

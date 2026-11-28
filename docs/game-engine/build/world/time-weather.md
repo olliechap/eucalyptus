@@ -989,7 +989,7 @@ competitive sessions, snapshot cost inside the 12 ms tick. Gate: the client-set 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-03 | review |
+| P4 | S | WTHR-03 | done |
 
 **Goal.** Write `bench_regions` against `verify/baselines/reference/euc_weather.json`; its budget
 row is in the module spec and has a target in the baselines (VER-12), and no WP owned it. The row
@@ -1037,9 +1037,11 @@ Still open:
   `bench_wind_batch` (0.16 ms: over its 0.12 ms hard limit) for a field that follows the
   weather (an epoch draw, two while the wind turns, and the region factors blended per
   query). Not changed here: filed as WTHR-13.
-- Person check: a run on the reference runner to fill `samples` in
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-C.md P23. A run on the reference runner to fill `samples` in
   `verify/baselines/reference/euc_weather.json` (baselines are a protected area; not written).
-- Person check: restate the `bench_regions` row's "sliced across the 1 Hz bucket" wording.
+- Person check (delegated, Decision Maker, 2026-11-28): decided and made, reviews/done-sweep/batch27-ruling-C.md P24: "Region update, 256 near regions, worst tick (every region deciding in one update)". Restate the `bench_regions` row's "sliced across the 1 Hz bucket" wording.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, with #594 retro-reviewed and clear (`reviews/done-sweep/retro-WTHR-12.md`) and all six benches in `ci-logs/done-sweep/extra-b27-benches-2.log`; P24 decided and made here; carry: the reference run to VER-20 (P23); record `reviews/done-sweep/WTHR-12.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### WTHR-13 Wind sampling within its budget
 

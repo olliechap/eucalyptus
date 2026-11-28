@@ -238,7 +238,7 @@ and the `.mui` template form.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | UI-05 | review |
+| P4 | M | UI-05 | done |
 
 **Goal.** Text at or above `ui.msdf.min_px` (and text a style asks to keep its shape) is drawn
 from distance-field glyphs, so it stays sharp when a `transform` scales it, at any display scale
@@ -384,15 +384,17 @@ Still open:
   `size / FIELD_EM_PX`; none is built. Rotation is not drawn yet (no rotating text command).
 - Edges near a stem junction move by up to about 0.6 px at 200 px (the median's known
   rounding at concave corners); no hole or blot at any tested size.
-
-Person check:
-- Approve the changed `session_browser` golden (title in field glyphs).
-- Run `cargo test -p euc_ui --test fields --test goldens` on a real GPU: field glyphs must
+- Carried to UI-18 (delegated review, Decision Maker, 2026-11-28): `reviews/done-sweep/retro-UI-10.md` S1, field generation over its hard limit on the painting thread.
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch27-ruling-C.md P14. Approve the changed `session_browser` golden (title in field glyphs).
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-C.md P15. Run `cargo test -p euc_ui --test fields --test goldens` on a real GPU: field glyphs must
   match the canvas there as on lavapipe.
-- Look at large field text (`text-rendering: geometricPrecision` under `transform: scale(5)`)
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch27-ruling-C.md P16. Look at large field text (`text-rendering: geometricPrecision` under `transform: scale(5)`)
   and its soft shadow, and accept the look against hinted text at 24 px.
+- Person check (delegated, Decision Maker, 2026-11-28): accepted, reviews/done-sweep/batch27-ruling-C.md P17. The provisional choices: MTSDF over single-channel SDF, the em size (48 px) and range (12) as constants rather than settings, no new crate, and the `text-rendering` mapping.
 
 **Spec.** Task slicing step 4.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, with #662 retro-reviewed (`reviews/done-sweep/retro-UI-10.md`, no B; S1 filed as UI-18); the golden approved (P14) and its provisional choices accepted (P17); carries: UI-18, a real GPU run to VER-20 (P15), the look to VER-23 (P16); record `reviews/done-sweep/UI-10.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### UI-11 Localisation for 10 languages
 
@@ -447,7 +449,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | UI-02 | review |
+| P4m | XS | UI-02 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the UI-02 done ruling (`reviews/done-sweep/batch17-ruling-b.md` B5). `TextInput::edits`
 treats any held Ctrl as a shortcut, and Windows reports AltGr as Ctrl+Alt, so AltGr characters (`@`,
@@ -459,6 +461,8 @@ are held.
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (text fields).
 
 **Built (review).** `TextInput` tracks Alt as well as Ctrl. Ctrl and Alt held together (AltGr on Windows) pass characters through as text and make no shortcut. Test: `tests/text_field.rs::altgr_characters_are_text_not_shortcuts`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, clear in `reviews/p4m-b2-pr589-review.md` (S6 filed as UI-17); record `reviews/done-sweep/UI-15.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### UI-16 Session browser: party cue and leader label
 
@@ -508,6 +512,26 @@ are released once each, in the order they went down; a released key, a released 
 repeat are not); `euc_ui` `tests/text_field.rs::modifiers_clear_when_focus_is_lost` (Alt down,
 focus lost and back, then Ctrl+A selects all; without the focus loss the stuck Alt makes it no
 shortcut).
+
+### UI-18 Distance-field glyphs within their budget, off the painting thread
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | UI-10 | todo |
+
+**Scope.** Filed by the UI-10 done ruling (`reviews/done-sweep/batch27-ruling-C.md`; `reviews/done-sweep/retro-UI-10.md` S1). Field
+generation costs about 0.4 ms a glyph in release against the module's 60 µs target and 150 µs
+hard limit, on the painting thread, and on by default (`ui.msdf.min_px` 24), so the first frame
+showing a 20-glyph title spends about 8 ms making fields. Atlas pages are cleared whole when either
+kind runs out (four of each), which sends every visible field glyph through generation again.
+Build `bench_msdf` against the module's row; make fields off the painting thread (on a kernel job,
+drawing hinted bitmaps until a field is ready) and/or prewarm a font's Latin set at load; and
+address the whole-page clear.
+
+**Tests.** `bench_msdf` records against the module's row. A frame that first shows a 24 px title
+does not make fields on the painting thread.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (text rendering), UI-10.
 
 ## Module rules for implementers
 

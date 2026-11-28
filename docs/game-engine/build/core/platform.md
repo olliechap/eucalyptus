@@ -831,7 +831,7 @@ refreshes after it loads and after it unloads; the export), `tests/crash.rs` (th
 tests). `euc_diagnostics`: `rebase_used` in `src/symbols.rs`. `euc_telemetry`: an upload names
 only the modules its frames point into (`src/crash.rs`). `euc_package`: one assertion in
 `tests/symbols.rs` that pinned a report to one module; no change to its code (the packing side is
-PKG-25).
+PKG-26).
 
 **API.**
 
@@ -882,7 +882,7 @@ pub fn rebase_used(frames: &[String], modules: &[CrashModule]) -> (Vec<ModuleRef
 8. macOS (dyld's image list, Mach-O UUIDs) is PLAT-16 and Windows (PE debug directory) is
    PLAT-15 and PLAT-21: `refresh_crash_modules` does nothing there.
 9. Packaging: the packer neither publishes nor strips runtime shared libraries in a shipping
-   pack (TELE-06 PR review). That is PKG-25 in the packaging build spec, for the packaging
+   pack (TELE-06 PR review). That is PKG-26 in the packaging build spec, for the packaging
    owner.
 
 **Tests.**
@@ -965,7 +965,7 @@ Provisional on: nothing (PLAT-02 is `done`).
 Still open:
 - Packaging: the packer neither publishes nor strips the runtime shared libraries in a shipping
   pack, so a frame in a game's own `.so` is rebased but has no table in the store. That is
-  PKG-25 in the packaging build spec, for the packaging owner.
+  PKG-26 in the packaging build spec, for the packaging owner.
 - macOS (dyld's image list and Mach-O UUIDs) is PLAT-16, and Windows (each loaded PE's
   CodeView id) is PLAT-15 and PLAT-21: `refresh_crash_modules` does nothing there.
 - A library loaded by code that does not call `refresh_crash_modules` is listed only after the
@@ -1213,7 +1213,7 @@ reason.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
+| P4 | M | — | done |
 
 **Goal.** A 2D game built on the engine runs in a browser: `wasm32-unknown-unknown` through
 wasm-bindgen, drawing with WebGL2, playing sound through Web Audio, reading the keyboard and
@@ -1239,8 +1239,10 @@ of the browser build. `xtask ci` runs clippy on the 2D client for wasm32, which
 `rust-toolchain.toml` installs.
 
 Still open:
-- Person check: open a game's web build in Chrome, Firefox and Safari; it draws, takes the keyboard
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch27-ruling-B.md P-PLAT-24. Open a game's web build in Chrome, Firefox and Safari; it draws, takes the keyboard
   and mouse, plays sound after the first click, and a save survives a reload.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #598 retro-reviewed and its protected `euc_memory`, `euc_rhi` and `pre-merge.ron` changes approved (A6, `reviews/done-sweep/retro-PLAT-24.md`; S1 filed as MEM-19); carry: the three-browser check to VER-23; record `reviews/done-sweep/PLAT-24.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### PLAT-25 Gamepads in a browser
 

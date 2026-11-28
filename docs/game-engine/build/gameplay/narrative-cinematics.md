@@ -221,7 +221,7 @@ that plays a sample mission headless with bots.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NARR-02, WPART-04 | review |
+| P4 | M | NARR-02, WPART-04 | done |
 
 **Goal.** A race or challenge is a data asset, evaluated deterministically on the fixed tick: a
 course of gates (crossed in order over laps, or collected in any order), a start grid, a
@@ -487,9 +487,11 @@ its seeded racers finish courses so finishes are covered).
   countdown, writing `Racer` positions and calling `fail` on a false start or a wreck.
 - Still open: `start_source` streams the grid at `SourcePriority::Player`; a game that teleports
   its player to a race spawns it before the teleport.
-- Person check: the new downward edge `euc_narrative` → `euc_world` (L4 → L3; no `layers.ron`
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch27-ruling-B.md A4. The new downward edge `euc_narrative` → `euc_world` (L4 → L3; no `layers.ron`
   change, and the module spec already lists world-partition among narrative's dependencies).
-- Person check: the result golden `tests/golden/time_trial.mchr` (new bytes, blessed once).
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch27-ruling-B.md P-NARR-08b (a later change to the bytes bumps `CHALLENGE_RESULT_VERSION` or says why not). The result golden `tests/golden/time_trial.mchr` (new bytes, blessed once).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #786 retro-reviewed and clear (`reviews/done-sweep/retro-NARR-08.md`); the downward edge approved (A4) and the result golden approved (P-NARR-08b); record `reviews/done-sweep/NARR-08.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### NARR-09 Branching dialogue, overrides and VO
 

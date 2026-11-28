@@ -108,7 +108,7 @@ that shrink and drop out between 60 % and 100 % of the cull distance and lean wi
 velocity or the environment's wind volume, given through `GroundCoverHandle`). The GPU's instances
 equal the CPU twin's bit for bit on the test adapter.
 
-Ground cover by splines and clamps (TERR-19, review): a rule can carry a spline-distance curve
+Ground cover by splines and clamps (TERR-19, done): a rule can carry a spline-distance curve
 (the eighth curve, up to 63.75 m); `GroundCoverSplines` (from `euc_terrain_cook::ground_cover_splines`
 over the roads) gives each tile view a byte a spline kind a sample, the distance from the nearest
 edge in quarter metres, computed once on the CPU, and both scatters blend it like a layer weight.

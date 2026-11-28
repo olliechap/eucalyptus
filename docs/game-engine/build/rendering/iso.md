@@ -273,7 +273,7 @@ reference: each part is checked against it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-02 | review |
+| P3c | M | ISO-02 | done |
 
 **Scope.** A WGSL pipeline in `euc_iso::gpu` that draws boxes, roofs, spheres, capsules and
 cylinders as instanced quads over each primitive's pixel bounds. The fragment shader traces the
@@ -307,6 +307,8 @@ Differences from the scope:
 - `IsoGpu::draw` clears the frame first, since the depth mapping is per frame; it does not add
   onto an earlier draw as `IsoFrame::draw` can.
 - The targets are offscreen; the canvas pass is ISO-07c (built: `IsoGpuCanvas`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, with #351 (`b5fbbbcf`, built as ISO-07 before the split) retro-reviewed and clear (`reviews/done-sweep/retro-ISO-07a.md`); record `reviews/done-sweep/ISO-07a.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### ISO-07b Upright sprites on the GPU
 
@@ -802,7 +804,7 @@ sampling with `sample_over`, unchanged in result. Tests as listed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ISO-10, ISO-14, ISO-15, ISO-18 | review |
+| P4 | L | ISO-10, ISO-14, ISO-15, ISO-18 | done |
 
 **Goal.** A game on the GPU path gets the per-pixel features of the third round that need no
 second layer: gabled roofs with wall-coloured ends, a ground pass with moving water, rough
@@ -979,6 +981,8 @@ Person check:
 - The surface target's fourth word now carries the texel's flags above bit 0. A reader outside
   this crate that tested it for exactly 1 would see drawn ground as something else; none does in
   this repository.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, with #356 and #696 retro-reviewed and clear (`reviews/done-sweep/retro-ISO-13.md`); record `reviews/done-sweep/ISO-13.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ## From the third round of feedback (ISO-14 to ISO-19)
 

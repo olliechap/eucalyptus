@@ -592,7 +592,7 @@ pub const WORKSPACE_ROOTS: &[&str] = &["", "engine/", "engine/fuzz/"];
 
 /// Whether a path has a `src`, `tests`, `benches` or `examples` folder in it, at any depth and
 /// in any letter case.
-fn in_source_folder(path: &str) -> bool {
+pub(crate) fn in_source_folder(path: &str) -> bool {
     let mut folders = path.split('/');
     folders.next_back();
     folders.any(|f| {

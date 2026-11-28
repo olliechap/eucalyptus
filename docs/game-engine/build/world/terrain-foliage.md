@@ -3531,7 +3531,7 @@ file. A clean save and reload round-trips to the same bytes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-09 | review |
+| P4 | M | TERR-09 | done |
 
 **Goal.** Ground-cover rules can keep grass off roads, rivers, paths and rails (or grow stones
 along them) by their spline-distance curve, decided in integers like the rest of the scatter so
@@ -3640,16 +3640,18 @@ has no float type; a spline kind's byte blends bilinearly across the quad like a
 the feature views every near tile again when its splines change, not only the tiles they touch.
 On lavapipe (llvmpipe) the gate's GPU set equals the CPU's; `bench_ground_cover` declines a
 software rasteriser and measures nothing here.
-- Person check: run `the_determinism_gate_scatters_to_a_fixed_set_on_this_adapter` on two GPU
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch27-ruling-C.md P8. Run `the_determinism_gate_scatters_to_a_fixed_set_on_this_adapter` on two GPU
   vendors and wgpu backends (Testing determinism row). It is also TERR-09's cross-vendor check (`reviews/done-sweep/batch26-ruling.md` P4).
-- Person check: run `bench_ground_cover` on reference hardware against the ground-cover budget
+- Person check (delegated, Decision Maker, 2026-11-28): already in VER-20, reviews/done-sweep/batch27-ruling-C.md P9. Run `bench_ground_cover` on reference hardware against the ground-cover budget
   and add its baseline (`budgets-sync`). One sample serves TERR-09 too; it is listed in VER-20.
-- Person check: review the gate scene and its checksum, and the competitive clamps (80 m,
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-C.md P10. Review the gate scene and its checksum, and the competitive clamps (80 m,
   density 1).
-- Person check: `gameplay.competitive` is read by `euc_rhi` and now ground cover, but the settings
+- Person check (delegated, Decision Maker, 2026-11-28): decided, reviews/done-sweep/batch27-ruling-C.md P11: the check should count readers in any engine crate; filed as SET-13, which also fixes the "(live)" wording on `COMPETITIVE`. `gameplay.competitive` is read by `euc_rhi` and now ground cover, but the settings
   check counts readers only in the gameplay framework's crates, so it is not `live`; decide
   whether the check should accept readers in other modules or a gameplay crate should read it.
 - Still open: meshes, the grass material and shadows (TERR-21).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, on a code read of #636 (no B or S); P10 met, P11 decided with SET-13 filed; carries: the cross-vendor gate to VER-23 (P8), `bench_ground_cover` already in VER-20 (P9), SET-13; record `reviews/done-sweep/TERR-19.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### TERR-21 Ground cover drawn by a foliage material, with shadows
 

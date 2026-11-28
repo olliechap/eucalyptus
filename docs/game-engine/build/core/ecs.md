@@ -1874,7 +1874,7 @@ when all of them decode.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | review |
+| P4m | S | — | done |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` S5, `reviews/p4m-b5-pr695-review-b.md` N2). `World::pack` (`euc_ecs/src/lib.rs`) puts each system, in topological order, into the first wave whose members it does not conflict with, and never checks the waves after it. A system can land in a wave before its ordering predecessors, and before a system it conflicts with. With A writing `x`, B reading `x` and writing `y`, and C reading `y`, `ExecutorMode::Parallel` runs A, C, B while `Deterministic` runs A, B, C, against the spec's "the two modes leave the same world". Every anchor in the engine has the same exposure (ANIM-21's `anim.evaluate` after `physics.sync_out` among them). Latent: no engine world runs `Parallel` outside tests and benches. Place each system no earlier than one past the latest wave holding one of its predecessors or a system it conflicts with. A person may promote this if P4 games are meant to run `Parallel`.
 
@@ -1883,6 +1883,8 @@ when all of them decode.
 **Built (review).** `World::pack` in Parallel mode places each system at one past the latest wave holding one of its ordering predecessors (`order_edges`) or an earlier system in `order` it conflicts with. Tests: `tests/waves.rs` (the A/B/C case gives `[[a],[b],[c]]` and both modes agree; a system added after another runs in a later wave; an unconstrained system keeps its parallelism), the headless fixture already compares the two modes, and `euc_gameplay/tests/animation.rs` checks `animation_runs_after_physics_sync_out` under both executors.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, reviewed in batches 5 and 6a (`reviews/p4m-b5-pr695-review-a.md`, `-b.md`, `reviews/p4m-b6a-pr706-review-ecs.md`), B1 fixed on main and B2 answered by the full ci; the four ignored batch 5 tests passed in release (`ci-logs/done-sweep/extra-b27-benches.log`); record `reviews/done-sweep/ECS-32.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ## Module rules for implementers
 

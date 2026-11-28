@@ -382,7 +382,7 @@ target's build is not checked here, because mimalloc's C build needs a cross com
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MEM-03, MEM-04, MEM-09 | review |
+| P4 | L | MEM-03, MEM-04, MEM-09 | done |
 
 **Goal.** A streamer keeps each world cell's data in an arena of its own and gives it all back
 in one call when the cell unloads, and can list what every cell holds. Pressure has a scope: a
@@ -560,13 +560,13 @@ Checks: `cargo test -p euc_memory -p euc_world -p euc_diagnostics`, `xtask miri`
 nightly (installed for this run) and `xtask ci --allow-missing deny`.
 
 Still open:
-- Person check: protected-area review of `euc_memory` by the `architect` role or a delegated
+- Person check (delegated, Decision Maker, 2026-11-28): done and approved, reviews/done-sweep/batch27-ruling-B.md A3 (`reviews/done-sweep/retro-MEM-06.md`). Protected-area review of `euc_memory` by the `architect` role or a delegated
   reviewer: every `unsafe` line in `src/cells.rs`, the `cfg(miri)` `sys` in `src/virtual.rs`
   and the lock order in `end_frame` (`FRAME`, then the state lock, released before any
   callback; `DELIVERY` and the subscriber lock are never held with either).
-- Person check: `cargo test -p euc_memory` on a Windows machine. The cell arena runs on
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch27-ruling-B.md P-MEM-06b. `cargo test -p euc_memory` on a Windows machine. The cell arena runs on
   `VirtualAlloc` there, which has only been type-checked (MEM-03's open check).
-- Person check: `cargo deny check` was not run here; no dependency changed.
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-B.md P-MEM-06c (deny ran in the ci at 1d9f28ee). `cargo deny check` was not run here; no dependency changed.
 - Nothing calls `MemorySystem::end_frame` yet, so in the engine a refusal still clears only by
   MEM-09's rule. MEM-13 decides who owns the process frame (several kernels can run in one
   process, and a server steps ticks, not frames).
@@ -576,6 +576,8 @@ Still open:
   tool lists cells; the rows are the owner's to publish (the `world_*` surface, WPART-22).
 - An arena's mapping is not reused across cells, and a cell cannot give back pages while it
   stays loaded (MEM-07).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #494 retro-reviewed and its protected `euc_memory` change approved (A3, `reviews/done-sweep/retro-MEM-06.md`); Miri met by the ci's miri step; carry: the Windows run to VER-23; record `reviews/done-sweep/MEM-06.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### MEM-13 Budget profiles per subsystem
 
@@ -1126,6 +1128,27 @@ Still open:
 - Not in scope: pressure is measured against reservations, not the linear memory's size, so a
   browser heap that grows without reserving does not raise pressure; and `mem.platform_limit_gb`
   accepts more than wasm32's 4 GiB in a browser build.
+
+### MEM-19 Cell arenas on the web take what they use
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MEM-06, PLAT-24 | todo |
+
+**Goal.** Filed by the PLAT-24 done ruling (`reviews/done-sweep/batch27-ruling-B.md` A6; `reviews/done-sweep/retro-PLAT-24.md` S1). Memory, with platform. A
+browser has no virtual memory, so on wasm32 `sys::reserve` allocates a `VirtualRange`'s whole
+reserve zeroed, `commit` does nothing, and the tag is charged only for commits: budgets and pressure
+see a fraction of what the page holds. A cell arena reserves 64 MB by default
+(`mem.cell_arena_reserve_mb`), so a web game that streams cells (P4w's 3D slice) holds 64 MB of
+linear memory per open cell, under a 4 GiB (often lower) ceiling. On wasm32, cap or scale down
+reservations (a smaller web default, or a heap-backed range that grows by reallocation before
+anything is handed out), and charge the tag for what is taken from linear memory. Due before a web
+build streams world cells.
+
+**Tests.** A wasm32-gated test: opening a cell arena does not take its whole reserve, and the tag's
+charge equals the linear memory taken.
+
+**Spec.** [memory.md](../../modules/core/memory.md) (cell arenas), [platform.md](../../modules/core/platform.md) (web).
 
 ## Module rules for implementers
 

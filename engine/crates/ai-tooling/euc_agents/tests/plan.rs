@@ -185,7 +185,7 @@ fn protected_without_gate() {
 fn never_written() {
     let p = plan(
         vec![
-            leaf("T-1", &["engine/Cargo.lock"]),
+            leaf("T-1", &["verify/baselines/perf.ron"]),
             leaf("T-2", &["verify/gates/engine.ron"]),
             leaf("T-3", &["engine/crates/gameplay/euc_ui"]),
         ],
@@ -196,7 +196,7 @@ fn never_written() {
         [
             PlanProblem::NeverWritten {
                 task: "T-1".into(),
-                path: "engine/Cargo.lock".into()
+                path: "verify/baselines".into()
             },
             PlanProblem::NeverWritten {
                 task: "T-2".into(),
@@ -204,6 +204,92 @@ fn never_written() {
             },
         ]
     );
+    assert!(!euc_agents::NEVER_WRITTEN
+        .iter()
+        .any(|p| p.ends_with("Cargo.lock")));
+}
+
+/// AGENT-16: a leaf may write a workspace's lock together with a manifest of that workspace.
+#[test]
+fn a_lock_with_its_manifest_passes() {
+    for (i, manifest) in [
+        "engine/crates/gameplay/euc_ui/Cargo.toml",
+        "engine/Cargo.toml",
+        "engine/crates/gameplay/euc_ui",
+        "engine/crates/*/euc_ui/Cargo.toml",
+        "engine/crates/gameplay/euc_ui/*.toml",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = plan(vec![leaf("T-1", &["engine/Cargo.lock", manifest])], &[]);
+        assert_eq!(check(&p), [], "case {i}: {manifest}");
+    }
+    let p = plan(
+        vec![leaf("T-1", &["Cargo.lock", "tools/x/Cargo.toml"])],
+        &[],
+    );
+    assert_eq!(check(&p), [], "the root workspace's lock");
+    let p = plan(
+        vec![leaf(
+            "T-1",
+            &["engine/fuzz/Cargo.lock", "engine/fuzz/Cargo.toml"],
+        )],
+        &[],
+    );
+    assert_eq!(check(&p), [], "the fuzz workspace's lock");
+    assert_eq!(
+        euc_agents::lockfiles(),
+        ["Cargo.lock", "engine/Cargo.lock", "engine/fuzz/Cargo.lock"]
+    );
+}
+
+/// AGENT-16: a lock with no manifest of its workspace is a lock-only change, which no leaf may
+/// make; the problem says why.
+#[test]
+fn a_lock_alone_is_refused() {
+    for (i, others) in [
+        &[][..],
+        &["engine/crates/gameplay/euc_ui/src"][..],
+        &["engine/crates/gameplay/euc_ui/tests/**"][..],
+        &["engine/crates/gameplay/euc_ui/src/x/Cargo.toml"][..],
+        &["engine/fuzz/Cargo.toml"][..],
+        &["engine/fuzz"][..],
+        &["docs/Cargo.toml"][..],
+        &["engine/README.md"][..],
+        &["engine/crates/gameplay/euc_ui/Cargo.toml.bak"][..],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut write = vec!["engine/Cargo.lock"];
+        write.extend_from_slice(others);
+        let p = plan(vec![leaf("T-1", &write)], &[]);
+        assert_eq!(
+            check(&p),
+            [PlanProblem::LockWithoutManifest {
+                task: "T-1".into(),
+                lock: "engine/Cargo.lock".into()
+            }],
+            "case {i}: {write:?}"
+        );
+    }
+    // A pattern that reaches the lock alone counts too.
+    let p = plan(vec![leaf("T-1", &["**/Cargo.lock"])], &[]);
+    let locks: Vec<PlanProblem> = check(&p)
+        .into_iter()
+        .filter(|p| matches!(p, PlanProblem::LockWithoutManifest { .. }))
+        .collect();
+    assert_eq!(locks.len(), 3, "{locks:?}");
+    let text = PlanProblem::LockWithoutManifest {
+        task: "T-1".into(),
+        lock: "engine/Cargo.lock".into(),
+    }
+    .to_string();
+    assert!(text.contains("engine/Cargo.lock"), "{text}");
+    assert!(text.contains("Cargo.toml"), "{text}");
+    assert!(text.contains("cargo update"), "{text}");
+    assert!(text.contains("person"), "{text}");
 }
 
 #[test]
