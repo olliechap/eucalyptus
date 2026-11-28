@@ -149,7 +149,9 @@ changed, the prior spline, the placements removed), so undo puts the sources bac
 and redo applies the same command again. An edit marks stale the tiles within two cells and the
 foliage within the scatter's reach; `recook` cooks just those, with the roads applied to a copy
 of the sources, into a `Terrain` and `FoliageInstances` with the same bytes a whole-world cook
-gives. The history serialises as the `MTED` edit log (`encode_edits`, `decode_edits`). Debug
+gives. The history serialises as the `MTED` edit log (`encode_edits`, `decode_edits`); its
+reader refuses a count its bytes cannot hold at 5 bytes an edit and reserves no more memory than
+its input holds (TERR-30, review). Debug
 views: `Terrain::debug_grid` (height, slope, dominant layer, one layer's weight, surface, holes,
 foliage density, on a grid of points) and `draw_tiles` and `draw_splines` as `DebugDraw` lines.
 The `terrain_*` agent surface (`TerrainSurface`, the `tools` feature, registered in

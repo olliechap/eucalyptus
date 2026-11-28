@@ -56,7 +56,9 @@ version, parameters, the keys upstream, seed, tile, rectangle, global domains); 
 outputs with fields split into byte planes, in 64 KiB zstd blocks. Before running, the evaluator
 looks pieces up from the requested outputs upstream, so a node whose readers found all they need
 in a cache is not run or loaded: a warm run reads only the requested outputs. Runtime runs never
-touch the DDC, and a damaged entry is a miss.
+touch the DDC, and a damaged entry is a miss. An entry whose stated length its blocks cannot head
+is refused before anything is reserved, and its raw bytes grow a block at a time (TERR-30,
+review).
 
 The node library's first batch (PROC-05, done) is in `euc_procgen::nodes`: `terrain.noise@1` and
 `mask.noise@1` (fBm, ridged and billow over perlin, simplex or value noise, with domain warp),

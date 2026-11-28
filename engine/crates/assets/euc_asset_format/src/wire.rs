@@ -139,6 +139,12 @@ impl<'a> Reader<'a> {
         }
         Ok(n)
     }
+    /// How many `T`s to reserve for a checked length `n`: no more than the bytes left would
+    /// hold as `T`s, so a length of small encoded items never reserves more memory than the
+    /// input has bytes. A vector that needs more grows as its items decode (TERR-30).
+    pub fn capacity<T>(&self, n: usize) -> usize {
+        n.min(self.remaining() / size_of::<T>().max(1))
+    }
     pub fn str(&mut self) -> Result<String, FormatError> {
         let n = self.len(1)?;
         let bytes = self.take(n)?;
@@ -227,7 +233,9 @@ impl<T: Wire> Wire for Vec<T> {
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
         let n = r.len(T::MIN)?;
-        let mut out = Vec::with_capacity(n);
+        // `MIN` is a floor that is often far below a value's size in memory (1 byte for a
+        // struct by default), so the reservation is capped (TERR-30).
+        let mut out = Vec::with_capacity(r.capacity::<T>(n));
         for _ in 0..n {
             out.push(T::get(r)?);
         }
@@ -254,6 +262,39 @@ impl<T: Wire + Copy + Default, const N: usize> Wire for [T; N] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A value that takes one byte on the wire and 256 in memory, with the default `MIN`.
+    #[derive(Debug)]
+    struct Big([u64; 32]);
+
+    impl Wire for Big {
+        fn put(&self, w: &mut Writer) {
+            w.u8(self.0[0] as u8);
+        }
+        fn get(r: &mut Reader<'_>) -> Result<Self, FormatError> {
+            let mut v = [0; 32];
+            v[0] = u64::from(r.u8()?);
+            Ok(Big(v))
+        }
+    }
+
+    /// TERR-30: a length that claims one large value per byte left reserves no more than the
+    /// bytes left would hold, and the values still decode, growing the vector as they do.
+    #[test]
+    fn a_length_of_small_encodings_reserves_no_more_than_the_input_holds() {
+        let left = 1 << 20;
+        let mut bytes = (left as u32).to_le_bytes().to_vec();
+        bytes.resize(4 + left, 7);
+        let r = Reader::new(&bytes[4..], "test");
+        assert_eq!(r.capacity::<Big>(left), left / size_of::<Big>());
+        assert!(r.capacity::<Big>(left) * size_of::<Big>() <= left);
+        assert_eq!(r.capacity::<u8>(10), 10);
+        let mut r = Reader::new(&bytes, "test");
+        let values: Vec<Big> = r.get().unwrap();
+        assert_eq!(values.len(), left);
+        assert!(values.iter().all(|b| b.0[0] == 7));
+        r.end().unwrap();
+    }
 
     #[test]
     fn values_round_trip_and_hostile_lengths_error() {
