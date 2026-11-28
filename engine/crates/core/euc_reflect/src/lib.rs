@@ -10,6 +10,7 @@
 // The derive names this crate as `::euc_reflect`, which must resolve inside it too.
 extern crate self as euc_reflect;
 
+mod call;
 mod field;
 mod function;
 mod loc;
@@ -403,6 +404,15 @@ pub use euc_reflect_macros::Reflect;
 /// `fn_info!(path::to::function)`: the `&'static FnInfo` that [`script_api`] wrote for a free
 /// function, to give to [`TypeRegistry::register_fn`].
 pub use euc_reflect_macros::fn_info;
+pub use call::{CallError, CallFn, CallFrame, ContextInfo, ContextSlot};
+/// What the thunk `#[script_api(call)]` generates calls. Not part of the public API.
+#[doc(hidden)]
+pub mod __call {
+    pub use crate::call::{
+        CallParts, ContextPart, ReceiverPart, __arg, __ret, __ret_result, __ret_result_unit,
+        __write_back,
+    };
+}
 pub use field::{value_encodes, FieldError};
 pub use function::{
     signature_type, Deprecation, FnId, FnInfo, FnRegisterError, ParamInfo, Pass, Receiver,
@@ -457,6 +467,8 @@ pub enum ReflectError {
     /// A field path that does not fit a live value, or a value that does not fit the field
     /// (REFL-15).
     Field(FieldError),
+    /// A call through [`FnInfo::call`] that did not return a value (REFL-17).
+    Call(CallError),
 }
 
 impl std::fmt::Display for ReflectError {
@@ -489,6 +501,7 @@ impl std::fmt::Display for ReflectError {
             ),
             Self::Migration(msg) => write!(f, "migration: {msg}"),
             Self::Field(err) => write!(f, "field: {err}"),
+            Self::Call(err) => write!(f, "call: {err}"),
         }
     }
 }
