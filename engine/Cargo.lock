@@ -2338,6 +2338,7 @@ dependencies = [
  "euc_input",
  "euc_math",
  "euc_reflect",
+ "euc_verify_harness",
  "serde",
  "swash",
  "taffy",
