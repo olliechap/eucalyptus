@@ -93,7 +93,7 @@ fn shots(world: &mut World) -> Vec<(euc_ecs::Entity, ProjectileShot)> {
 #[test]
 fn projectile_fates_are_the_same_on_jobs() {
     let mut reference = Vec::new();
-    for workers in [0, 1, 3] {
+    for workers in [0, 1, 3, 13] {
         let mut world = scene(workers);
         let shots = shots(&mut world);
         let mut fates = Vec::new();
