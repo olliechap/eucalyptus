@@ -295,6 +295,66 @@ struct Edge {
     /// The unit tangents at the start and the end, for pseudo-distances.
     unit0: P,
     unit1: P,
+    /// A box along the chord holding the edge: a tighter bound than `bounds` for slanted
+    /// edges, and the segment itself for a line.
+    chord: ChordBox,
+}
+
+/// A box with sides along an edge's chord and across it: its control points' extent along
+/// the chord from its start (`s`) and across it (`h`).
+#[derive(Clone, Debug)]
+struct ChordBox {
+    origin: P,
+    along: P,
+    across: P,
+    s: [f64; 2],
+    h: [f64; 2],
+}
+
+/// Absolute slack, in squared texels, on the chord box's distance: the box is rotated, so its
+/// rounding can put a point on an edge a hair outside it, which must never cull an edge
+/// that ties exactly (two edges meeting at a corner).
+const CHORD_SLACK: f64 = 1e-12;
+
+impl ChordBox {
+    fn new(seg: &Seg) -> Self {
+        let (a, b) = (seg.start(), seg.end());
+        let along = normalize(sub(b, a));
+        let across = (-along.1, along.0);
+        let pts: &[P] = match seg {
+            Seg::Line(a, b) => &[*a, *b],
+            Seg::Quad(a, c, b) => &[*a, *c, *b],
+        };
+        let (mut s, mut h) = ([f64::MAX, -f64::MAX], [f64::MAX, -f64::MAX]);
+        for q in pts {
+            let d = sub(*q, a);
+            let (u, v) = (dot(d, along), dot(d, across));
+            s = [s[0].min(u), s[1].max(u)];
+            h = [h[0].min(v), h[1].max(v)];
+        }
+        if along == (0.0, 0.0) {
+            // A closed edge: no chord, so no bound beyond the edge's box.
+            s = [-f64::MAX, f64::MAX];
+            h = [-f64::MAX, f64::MAX];
+        }
+        Self {
+            origin: a,
+            along,
+            across,
+            s,
+            h,
+        }
+    }
+
+    /// The squared distance from `p` to the box.
+    #[inline(always)]
+    fn distance2(&self, p: P) -> f64 {
+        let d = sub(p, self.origin);
+        let (u, v) = (dot(d, self.along), dot(d, self.across));
+        let du = fmax(fmax(self.s[0] - u, u - self.s[1]), 0.0);
+        let dv = fmax(fmax(self.h[0] - v, v - self.h[1]), 0.0);
+        du * du + dv * dv
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -315,6 +375,7 @@ impl Edge {
             },
             unit0: normalize(seg.direction(0.0)),
             unit1: normalize(seg.direction(1.0)),
+            chord: ChordBox::new(&seg),
         }
     }
 
@@ -741,9 +802,10 @@ struct FillEdges {
     edges: Vec<FillEdge>,
     /// The edges whose y range meets each band `b..b + 1` of whole texels from 0, as ranges of
     /// `band_edges` (`band_start[b]..band_start[b + 1]`), so a fill test reads only the edges
-    /// of its row. A point outside the bands reads every edge.
+    /// of its row. A point outside the bands reads `every` edge.
     band_start: Vec<u32>,
     band_edges: Vec<u32>,
+    every: Vec<u32>,
 }
 
 struct FillEdge {
@@ -753,11 +815,13 @@ struct FillEdge {
     hi: f64,
     /// 1 going down.
     dir: i32,
-    /// The rightmost control point: no crossing lies to its right.
+    /// The leftmost and rightmost control points, less and plus a slack: every crossing lies
+    /// between them.
+    left: f64,
     right: f64,
 }
 
-/// Slack on the rightmost control point, so rounding in a crossing never skips it.
+/// Slack on the outermost control points, so rounding in a crossing never steps past them.
 const RIGHT_SLACK: f64 = 1e-9;
 
 impl FillEdges {
@@ -767,12 +831,14 @@ impl FillEdges {
             .map(|seg| {
                 let (a, b) = (seg.start(), seg.end());
                 let (lo, hi) = if a.1 < b.1 { (a.1, b.1) } else { (b.1, a.1) };
+                let bounds = seg.bounds();
                 FillEdge {
                     seg,
                     lo,
                     hi,
                     dir: if b.1 > a.1 { 1 } else { -1 },
-                    right: seg.bounds()[2] + RIGHT_SLACK,
+                    left: bounds[0] - RIGHT_SLACK,
+                    right: bounds[2] + RIGHT_SLACK,
                 }
             })
             .collect::<Vec<FillEdge>>();
@@ -790,64 +856,72 @@ impl FillEdges {
             }
             band_start[b + 1] = band_edges.len() as u32;
         }
+        let every = (0..edges.len() as u32).collect();
         Self {
             edges,
             band_start,
             band_edges,
+            every,
         }
     }
 
     /// The edges a fill test at height `y` must read: those of its band, or all of them.
-    fn near_row(&self, y: f64) -> impl Iterator<Item = &FillEdge> {
+    fn near_row(&self, y: f64) -> &[u32] {
         let bands = self.band_start.len() - 1;
-        let (from, to) = if y >= 0.0 && y < bands as f64 {
+        if y >= 0.0 && y < bands as f64 {
             let b = y as usize;
-            (self.band_start[b] as usize, self.band_start[b + 1] as usize)
+            &self.band_edges[self.band_start[b] as usize..self.band_start[b + 1] as usize]
         } else {
-            (0, 0)
-        };
-        let all = !(y >= 0.0 && y < bands as f64);
-        let banded = self.band_edges[from..to]
-            .iter()
-            .map(|&k| &self.edges[k as usize]);
-        let every = self.edges[..if all { self.edges.len() } else { 0 }].iter();
-        banded.chain(every)
+            &self.every
+        }
     }
 
     /// Where the row at height `y` crosses the edges, with each edge's direction there. An end
     /// counts on the edge whose upper end it is, so a vertex counts once.
     fn crossings(&self, y: f64, out: &mut Vec<(f64, i32)>) {
         out.clear();
-        for e in self.near_row(y) {
+        for &k in self.near_row(y) {
+            let e = &self.edges[k as usize];
             if y >= e.lo && y < e.hi {
                 out.push((crossing_x(&e.seg, y), e.dir));
             }
         }
     }
 
-    /// The non-zero fill at `p`: the winding of the edges crossing the ray to its right.
+    /// The non-zero fill at `p`: the winding of the edges crossing the ray to its right. An
+    /// edge wholly to the right of `p` crosses it without working out where.
     fn filled(&self, p: P) -> bool {
         let mut winding = 0;
-        for e in self.near_row(p.1) {
-            if p.1 >= e.lo && p.1 < e.hi && e.right > p.0 && crossing_x(&e.seg, p.1) > p.0 {
+        for &k in self.near_row(p.1) {
+            let e = &self.edges[k as usize];
+            if p.1 >= e.lo
+                && p.1 < e.hi
+                && e.right > p.0
+                && (e.left > p.0 || crossing_x(&e.seg, p.1) > p.0)
+            {
                 winding += e.dir;
             }
         }
         winding != 0
     }
 
-    /// The non-zero fill at each texel centre of row `y`.
+    /// The non-zero fill at each texel centre of row `y`: the crossings from the right, summed
+    /// as the texels are passed.
     fn row(&self, y: f64, width: u32, crossings: &mut Vec<(f64, i32)>, out: &mut Vec<bool>) {
         self.crossings(y, crossings);
+        // A crossing that is not a number lies right of no texel.
+        crossings.retain(|c| !c.0.is_nan());
+        crossings.sort_by(|a, b| b.0.total_cmp(&a.0));
         out.clear();
-        for i in 0..width {
+        out.resize(width as usize, false);
+        let (mut next, mut winding) = (0, 0);
+        for i in (0..width).rev() {
             let cx = f64::from(i) + 0.5;
-            let winding: i32 = crossings
-                .iter()
-                .filter(|(x, _)| *x > cx)
-                .map(|(_, d)| d)
-                .sum();
-            out.push(winding != 0);
+            while next < crossings.len() && crossings[next].0 > cx {
+                winding += crossings[next].1;
+                next += 1;
+            }
+            out[i as usize] = winding != 0;
         }
     }
 }
@@ -1091,7 +1165,8 @@ fn texel_distances(
         let b = &edge.bounds;
         let dx = fmax(fmax(b[0] - p.0, p.0 - b[2]), 0.0);
         let dy = fmax(fmax(b[1] - p.1, p.1 - b[3]), 0.0);
-        if dx * dx + dy * dy > reach * reach * CULL_MARGIN {
+        let within = reach * reach * CULL_MARGIN;
+        if dx * dx + dy * dy > within || edge.chord.distance2(p) > within + CHORD_SLACK {
             continue;
         }
         let (d, param) = edge.signed_distance(p);
@@ -1297,43 +1372,38 @@ fn on_outline(edges: &[Edge], fill: &FillEdges, p: P) -> bool {
     left != right
 }
 
-/// What the clash test reads of a texel: whether two channels or more are inside, and whether
-/// all three agree (inside or outside).
-#[derive(Clone, Copy)]
-struct Sides {
-    inside: bool,
-    agree: bool,
+/// What the clash test reads of a texel: which channels are above zero (bits 0 to 2) and which
+/// below (bits 4 to 6).
+fn signs(t: &[f64; 4]) -> u8 {
+    let mut m = 0;
+    for c in 0..3 {
+        m |= u8::from(t[c] > 0.0) << c | u8::from(t[c] < 0.0) << (c + 4);
+    }
+    m
 }
 
-impl Sides {
-    fn of(t: &[f64; 4]) -> Self {
-        Self {
-            inside: u8::from(t[0] > 0.0) + u8::from(t[1] > 0.0) + u8::from(t[2] > 0.0) >= 2,
-            agree: (t[0] > 0.0 && t[1] > 0.0 && t[2] > 0.0)
-                || (t[0] < 0.0 && t[1] < 0.0 && t[2] < 0.0),
-        }
-    }
+/// Two channels or more above zero.
+fn inside(signs: u8) -> bool {
+    (signs & 7).count_ones() >= 2
+}
+
+/// All three channels on one side of zero.
+fn agree(signs: u8) -> bool {
+    signs & 7 == 7 || signs >> 4 == 7
 }
 
 /// Whether texels `a` and `b`, neighbours, would interpolate two channels across each other
 /// into a false edge; only the one of the pair farther from the outline counts.
-fn clash(a: &[f64; 4], sa: Sides, b: &[f64; 4], sb: Sides) -> bool {
-    if sa.inside != sb.inside || sa.agree || sb.agree {
+fn clash(a: &[f64; 4], sa: u8, b: &[f64; 4], sb: u8) -> bool {
+    // The channels whose signs are strictly opposite.
+    let flips = ((sa & (sb >> 4)) | ((sa >> 4) & sb)) & 7;
+    if flips.count_ones() < 2 || inside(sa) != inside(sb) || agree(sa) || agree(sb) {
         return false;
     }
-    let flips = |c: usize| (a[c] > 0.0) != (b[c] > 0.0) && (a[c] < 0.0) != (b[c] < 0.0);
-    let (x, y, z) = if flips(0) {
-        if flips(1) {
-            (0, 1, 2)
-        } else if flips(2) {
-            (0, 2, 1)
-        } else {
-            return false;
-        }
-    } else if flips(1) && flips(2) {
-        (1, 2, 0)
-    } else {
-        return false;
+    let (x, y, z) = match flips {
+        0b011 | 0b111 => (0, 1, 2),
+        0b101 => (0, 2, 1),
+        _ => (1, 2, 0),
     };
     (a[x] - b[x]).abs() >= CLASH_THRESHOLD
         && (a[y] - b[y]).abs() >= CLASH_THRESHOLD
@@ -1343,12 +1413,16 @@ fn clash(a: &[f64; 4], sa: Sides, b: &[f64; 4], sb: Sides) -> bool {
 /// Sets every clashing texel's three channels to their median.
 fn correct_clashes(texels: &mut [[f64; 4]], width: u32, height: u32) {
     let at = |x: u32, y: u32| (y * width + x) as usize;
-    let sides: Vec<Sides> = texels.iter().map(Sides::of).collect();
+    let sides: Vec<u8> = texels.iter().map(signs).collect();
     let mut clashes = Vec::new();
     for y in 0..height {
         for x in 0..width {
             let (i, t) = (at(x, y), &texels[at(x, y)]);
             let s = sides[i];
+            // A texel whose channels agree never clashes.
+            if agree(s) {
+                continue;
+            }
             let with = |j: usize| clash(t, s, &texels[j], sides[j]);
             if (x > 0 && with(at(x - 1, y)))
                 || (x + 1 < width && with(at(x + 1, y)))
