@@ -339,3 +339,16 @@ fn version_1_records_still_load() {
     ChallengeRecordSaves.load(&mut world, 1, &blob).unwrap();
     assert_eq!(world.resource::<ChallengeRecords>(), Some(&records));
 }
+
+/// NARR-16: the course hash a version 1 course had under NARR-08 (in the version 1 golden) is
+/// the hash it has now, read as version 1 or 2, so records made on it still compare.
+#[test]
+fn version_1_courses_keep_their_hash() {
+    let old = golden_v1();
+    let recorded = &old[6 + 8..6 + 40];
+    let mut src = trial("test.trial", 4);
+    for version in [1, CHALLENGE_VERSION] {
+        src.version = version;
+        assert_eq!(&src.cook().unwrap().course_hash()[..], recorded, "{version}");
+    }
+}

@@ -5,7 +5,7 @@
 | Module spec | [gameplay/narrative-cinematics.md](../../modules/gameplay/narrative-cinematics.md) |
 | Crates | `euc_narrative` (L4) |
 | Level now | S: camera sequences and text-box dialogue |
-| Next level | dialogue choices (M1), missions, journal and the sequencer for the 3D slice (P3a), replication hints (P3b), races (P4, NARR-08 at review), v2 (P5), v3 (P7) |
+| Next level | dialogue choices (M1), missions, journal and the sequencer for the 3D slice (P3a), replication hints (P3b), races (P4: NARR-08 done, NARR-16 at review), v2 (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -32,7 +32,10 @@
 - `challenge`: races and challenges as data (`.mchal`: gates in order or any order, laps, a
   grid, a countdown, a time limit gates extend, a leash, win conditions, tiers and reward hooks),
   `ChallengeRun` on the fixed tick, `ChallengeResult` bytes and `ChallengeRecords` in saves, and
-  the `narrative.challenge` system; `stream`: sequences as streaming sources (NARR-08, review).
+  the `narrative.challenge` system; `stream`: sequences as streaming sources (NARR-08, done).
+- `challenge` routes, points, pickups and score challenges, ghosts recorded beside a result and
+  raced as a slot, ghosts kept with the best result, the scripted racer, and the challenge
+  tools behind `NarrativeSurface::with_challenge_tools` (NARR-16, review).
 - **Missing:** game-defined tracks. Settings: 11 keys, 4 live.
 
 ## Work packages
@@ -591,7 +594,7 @@ Filed by the NARR-01 done ruling (`reviews/done-sweep/batch2-ruling-a.md` A9).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NARR-08 | doing |
+| P4 | M | NARR-08 | review |
 
 **Goal.** What NARR-08 left out of races and challenges, except saving a run part way (split
 into NARR-17): branching routes, score and collectible challenges, ghosts recorded beside a
@@ -619,15 +622,16 @@ surface `src/agent_surface.rs` (NARR-06) and how `euc_engine_mcp` registers it
   each best result; the records blob is version 2 and version 1 blobs still load.
 - New `src/challenge/ghost.rs`: `Ghost`, its bytes.
 - `src/challenge/system.rs`: the system offers the subject's ghost with its result.
-- `src/agent_surface.rs`: `narrative_validate_challenges` and `narrative_run_challenge`, and the
-  scripted racer they use (new `src/challenge/bot.rs`, public, so games and tests share it).
+- `src/agent_surface.rs`: `narrative_validate_challenges` and `narrative_run_challenge`, offered
+  by a surface built `NarrativeSurface::with_challenge_tools`, and the scripted racer they use
+  (new `src/challenge/bot.rs`, public, so games and tests share it).
 - Tests: new `tests/challenge_routes.rs`, `tests/challenge_ghost.rs`,
   `tests/challenge_tools.rs`; the existing tests take the new fields; the result golden is
   written again as version 2 and the version 1 bytes are kept as `tests/golden/time_trial_v1.mchr`.
-- `euc_engine_mcp_client/catalogue.json` regenerated with its `REFRESH` command (a generated
-  file; no MCP crate source changes, because `euc_engine_mcp` registers the whole surface).
-- Docs: the module spec's Agent surface table names the two tools, so the DocFreshness gap
-  does not grow and its baseline does not change.
+- No MCP crate changes. `euc_engine_mcp` registers the whole narrative surface, but its own
+  test pins the surface's tool count, so serving the two tools is an MCP crate edit: NARR-18.
+  Until then the catalogue, the module spec's Agent surface table and the DocFreshness
+  baseline do not change.
 
 **API.**
 
@@ -759,7 +763,7 @@ pub fn scripted_start(challenge: &Challenge, slot: u16) -> WorldPos;
 `a_tie_between_branches_goes_to_the_first_named`, `routes_rejoin_and_the_last_gate_closes_the_lap`
 (two laps, a different branch each lap, the result's gates), `the_leash_follows_the_nearest_branch`,
 `the_cook_refuses_bad_routes` (backwards, past the end, repeated, too many, unreachable, on the
-last gate, with `AnyOrder`, in a version 1 source), `version_1_courses_keep_their_hash`,
+last gate, with `AnyOrder`, in a version 1 source), `routes_and_points_change_the_course_hash`,
 `points_from_gates_and_pickups`, `a_points_challenge_places_by_score_when_it_ends`,
 `the_time_limit_finishes_a_points_racer`, `score_wins_and_point_tiers_give_rewards`,
 `pickups_extend_the_time_limit`, `same_positions_give_the_same_bytes_on_branching_courses`
@@ -772,20 +776,73 @@ truncation and 10,000 seeded damages), `a_ghost_of_another_course_is_refused`,
 `records_keep_the_ghost_beside_the_best_result` (and through gameplay's saves),
 `the_system_offers_the_subjects_ghost`. `tests/challenge_result.rs`: the golden written again as
 version 2; `a_version_1_result_still_loads` (`tests/golden/time_trial_v1.mchr`);
-`version_1_records_still_load`. `tests/challenge_tools.rs` (feature `tools`):
-`validate_challenges_finds_broken_ones`, `run_challenge_reports_the_result_and_route`,
-`run_challenge_is_the_same_twice`, `run_challenge_refuses_bad_input`.
+`version_1_records_still_load`. `version_1_courses_keep_their_hash` (the hash in the version 1 golden).
+`tests/challenge_tools.rs` (feature `tools`, which the crate's dev-dependency on itself turns
+on): `validate_challenges_finds_broken_ones`, `run_challenge_reports_the_result_and_route`,
+`run_challenge_is_the_same_twice`, `run_challenge_refuses_bad_input`,
+`the_challenge_tools_are_offered_only_when_asked_for` (and their examples keep their schemas).
 
 **Settings.** None: race tuning is per asset, and the tools' defaults are arguments.
 
-**Done when.** `cargo test -p euc_narrative --all-features`; `cargo test -p euc_engine_mcp_client`
-(the catalogue); `cargo test -p euc_verify --test doc_freshness`; `cargo run -p xtask --
+**Done when.** `cargo test -p euc_narrative --all-features`; `cargo test -p euc_engine_mcp --test
+narrative` (unchanged: the engine server serves the same tools); `cargo run -p xtask --
 check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
 
 **Review.** Nothing on the tick reads a clock, an unseeded RNG or a hash map. Result, records and
 ghost bytes are versioned, checksummed, load their older versions and never panic. Branch
 choice, pickups and places are fixed by crossing fraction, authored order and slot. No new
 dependency or crate edge; no MCP crate source change; no game content (generated courses).
+
+**Built (review).** As the API above, in `euc_narrative`: `src/challenge.rs`, `run.rs`,
+`result.rs`, `system.rs`, the new `ghost.rs` and `bot.rs`, and `src/agent_surface.rs`, with
+every test listed (12 in `tests/challenge_routes.rs`, 8 in `tests/challenge_ghost.rs`, 5 in
+`tests/challenge_tools.rs`, 3 new in `tests/challenge_result.rs`); NARR-08's 22 challenge tests
+pass unchanged but for the new fields in their literals. A minute of driving at 30 m/s through
+turns at 60 Hz is a ghost of 11,073 bytes (about 3 bytes a tick); the format's worst case is 30
+bytes a tick (108 KB a minute at 60 Hz).
+- Provisional on: nothing; NARR-08 is `done`.
+- Choices. Routes name later gates only, so a lap cannot loop and one pass in index order
+  checks that every gate is reachable; the last gate always closes the lap. The first crossing
+  on the tick's segment picks the branch and a tie goes to the earlier named, so the choice is
+  fixed by positions and authored order. The result records the route as the gate of every
+  split (`u16`, since `MAX_GATES` is 4096), which also says which gates an any-order racer took.
+  Pickups are cylinders taken on the segment like gates, but by a segment passing right through
+  as well as one ending inside, so a fast racer cannot skip one. In a points challenge running
+  out of time (or the game ending the run) finishes a racer with its score, because the score is
+  what counts, and places wait for the end, so `Finished` events come at the end in place order
+  and a `Finished { place: 0 }` status means "done, not yet placed"; points are kept, and
+  announced, in time challenges too. Tiers and rewards reuse NARR-08's machinery (a tier is
+  reached by `time_s` or by `points`). The course hash keeps its own layout tag at 1 and grows a
+  section only for what a version 1 course cannot have, so every version 1 course keeps its
+  hash and its records (a test checks it against NARR-08's golden). A version 1 source that
+  uses a version 2 field is refused, because an older build would read it and ignore the field.
+  Ghosts keep positions on a 1/1024 m grid, and a recorded slot is judged on the snapped
+  position, so a ghost's replay reproduces its result's splits and times exactly (bit for bit,
+  with no float error between the recording and the replay); the cost is that recording moves
+  a racer by under half a millimetre. Frames are residuals against a linear prediction from the
+  two before, zigzag LEB128, since a vehicle's velocity changes slowly; orientation is not kept.
+  A ghost starts at the run's first tick, countdown included, so the same course and tick rate
+  line it up with any later run, and it holds its last frame after its end. Records keep the
+  ghost of the best run, and a better run without one drops the old ghost so a record never
+  pairs a result with another run's ghost. The scripted racer steers straight at its next
+  gate's centre; it is enough to check a course end to end, not to drive one well.
+- Not built (split into NARR-17): saving a run part way.
+- Not built (split into NARR-18): serving the two tools from the engine server. They live in the
+  narrative surface behind `NarrativeSurface::with_challenge_tools`; `euc_engine_mcp`'s
+  `tests/narrative.rs` pins the surface's tool count, and that crate belongs to other work, so
+  turning them on there (one call, the count, the catalogue, the namespace row and the module
+  spec's Agent surface table) is NARR-18.
+- Still open: a cylinder gate (NARR-08) counts only a segment that ends inside it, so a racer
+  passing right through one in a tick misses it; pickups do not have this. Changing gates
+  changes NARR-08's results, so it is noted here, not changed.
+- Still open: ghost orientation (a game can face a ghost along its motion), replicated ghosts
+  and online leaderboards (P4m follow-ups, not filed here).
+- Person check: the result golden `tests/golden/time_trial.mchr` written again at
+  `CHALLENGE_RESULT_VERSION` 2 (NARR-08's bytes kept as `tests/golden/time_trial_v1.mchr`, which
+  still loads), and the new ghost golden `tests/golden/slalom.mcgh`.
+- Person check: `CHALLENGE_VERSION`, `CHALLENGE_RESULT_VERSION` and the records version all go
+  to 2; each loads its version 1.
+- The board was not updated: the `eucalyptus` MCP server does not connect in this container.
 
 ### NARR-17 Saving a challenge run part way
 
@@ -800,6 +857,22 @@ versioned, checksummed bytes keyed by the course hash, refused on another course
 `SaveParticipant` for `ActiveChallenge` beside `ChallengeRecordSaves`.
 
 **Spec.** Evolution path S (P4); NARR-16's Built paragraph.
+
+### NARR-18 Serve the challenge tools
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NARR-16 | todo |
+
+**Scope.** Split from NARR-16. `euc_engine_mcp` registers the narrative surface built
+`NarrativeSurface::with_challenge_tools`, so the engine server serves
+`narrative_validate_challenges` and `narrative_run_challenge`: the narrative tool count in
+`euc_engine_mcp/tests/narrative.rs`, its namespace row in `src/lib.rs`, `catalogue.json`
+regenerated with the client's `REFRESH` command, and the two tools named in the module spec's
+Agent surface table so the DocFreshness gap does not grow. Whether the opt-in stays (a
+project without races might not want the tools listed) or the default flips is that WP's call.
+
+**Spec.** Agent surface; NARR-16's Built paragraph.
 
 ## Module rules for implementers
 
