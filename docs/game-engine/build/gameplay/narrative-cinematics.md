@@ -766,7 +766,7 @@ last gate, with `AnyOrder`, in a version 1 source), `version_1_courses_keep_thei
 (300 seeded random branching, scored courses and paths, run twice).
 `tests/challenge_ghost.rs`: `a_ghost_round_trips`, `a_ghost_replays_its_recorded_times_exactly`
 (record a run, race the ghost alone and against a live racer, the ghost's splits match),
-`the_ghost_golden` (`tests/golden/sprint.mcgh`), `damaged_ghosts_never_panic` (every
+`the_ghost_golden` (`tests/golden/slalom.mcgh`), `damaged_ghosts_never_panic` (every
 truncation and 10,000 seeded damages), `a_ghost_of_another_course_is_refused`,
 `a_minute_at_speed_fits_the_size_bound` (60 Hz, 30 m/s through turns: under 16 KiB a minute),
 `records_keep_the_ghost_beside_the_best_result` (and through gameplay's saves),
