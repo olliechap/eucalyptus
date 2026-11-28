@@ -1349,7 +1349,7 @@ some hosts cannot set. Decide after the single-threaded 3D slice is measured in 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-31 | todo |
+| P4m | S | KERN-31 | review |
 
 **Goal.** Filed by the KERN-31 review (`reviews/p4m-b11b-pr757-review.md`, S1). KERN-31 queues
 `parallel_for` and `parallel_chunks_mut` parts with no box, but `Scope::spawn`, which the ECS's
@@ -1366,6 +1366,13 @@ caller can swap without a compile error, become named fields of a small struct o
 **Tests.** `scope_alloc.rs` adds `Scope::spawn` and `parallel_rows` rounds on a reserved pool and
 reports 0 in every mode; a test for whatever `reserve` does at `usize::MAX`; an ECS wave of systems on jobs allocates nothing for its jobs; Miri on
 the new paths; the deterministic and shuffle orders unchanged from main (a golden as KERN-31's).
+
+**Built (review).** Plan and ruling: `plans/p4m-b14-plan.md`, `reviews/p4m-b14-plan-ruling.md` (K1 to K9).
+- `Scope::spawn` holds a closure of at most `INLINE_JOB_BYTES` (64) bytes, aligned to at most 16, in the job itself (`Work::Inline`): a 16-aligned slot of `MaybeUninit<u8>` with a call and a drop function and the scope's state, run as `Part` runs (the closure is read out and dropped inside `call`, and the count is lowered after it returns). A job dropped unrun drops its closure. A larger or over-aligned closure is boxed as before and counted in `JobStats::boxed_spawns`. `Scope::spawn_inline` refuses one at compile time; the ECS's waves use it.
+- `parallel_rows` queues its bands as one batch on the caller's stack through `spawn_parts`, cutting each band from base pointers taken once by consuming the buffers. `RowBuffers` is sealed (an API change: no type outside `euc_kernel` implements it).
+- `JobSystem::reserve` takes a `Reservation { queue_depth, scope_states }` and returns what it granted, which `reserved` reports. The depth is clamped to `MAX_RESERVED_QUEUE_BYTES` (16 MiB) of jobs and the states to 64, so no request panics.
+- `Job` grows from 64 to 128 bytes. The interleaved before-and-after measurements (`bench_projectile_sweeps` and a `parallel_for` and `Scope::spawn` round) are in `ci-logs/p4m/kern34-k2-bench.log`.
+- Tests: `scope_alloc.rs` adds `Scope::spawn` and `parallel_rows` rounds and asserts 0 allocations and 0 boxed spawns in every mode; `scope.rs` tests the inline path (borrows, a panic, nested spawns, an unrun job's drop), the boxed fallback for a 128-byte and a 32-aligned closure, `parallel_rows` over one, two and four buffers, the clamp at `usize::MAX`, and the shuffle golden (seeds 1, 7, 42 and 9001 from main) and deterministic orders for spawned jobs and bands; `euc_ecs/tests/wave_alloc.rs` shows a wave's jobs allocate nothing. Miri runs `scope.rs`'s tests (`ci-logs/p4m/kern34-miri-*.log`). The ECS's own wave allocations are ECS-33.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs).
 
