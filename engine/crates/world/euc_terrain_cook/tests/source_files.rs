@@ -1,6 +1,9 @@
 //! TERR-20: source tiles on disk. A tile's files round-trip bit for bit and are the same bytes
 //! every time; a document saves and opens to the same sources and cooks; a save writes only the
 //! cells that changed; damaged files and folders are refused without panicking.
+//!
+//! TERR-31: a cell whose files do not match the hashes in its meta, as a save that stopped part
+//! way leaves it, is refused as torn, naming the cell and the files.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -79,6 +82,33 @@ fn bits(heights: &[f32]) -> Vec<u32> {
     heights.iter().map(|h| h.to_bits()).collect()
 }
 
+/// `files` with the meta's file hashes set to the files' own, so a damaged file reaches the
+/// decoder's check of it instead of the torn-save check (TERR-31).
+fn restamp(files: &SourceTileFiles) -> SourceTileFiles {
+    let hex = |bytes: &[u8]| blake3::hash(bytes).to_hex().to_string();
+    let mut out = files.clone();
+    out.meta = files
+        .meta
+        .lines()
+        .map(|line| {
+            if line.starts_with("    height_blake3: ") {
+                format!("    height_blake3: \"{}\",", hex(&files.height))
+            } else if line.starts_with("    weights_blake3: ") {
+                format!("    weights_blake3: \"{}\",", hex(&files.weights))
+            } else if line.starts_with("    holes_blake3: ") {
+                match &files.holes {
+                    Some(holes) => format!("    holes_blake3: Some(\"{}\"),", hex(holes)),
+                    None => "    holes_blake3: None,".to_string(),
+                }
+            } else {
+                line.to_string()
+            }
+        })
+        .map(|line| line + "\n")
+        .collect();
+    out
+}
+
 fn hash_of(byte: char) -> Option<String> {
     Some(byte.to_string().repeat(64))
 }
@@ -151,13 +181,15 @@ fn a_tile_the_files_cannot_hold_is_refused() {
 fn damaged_files_are_refused_without_panicking() {
     let t = tile(129, 2, true, 7);
     let good = encode_source_tile(&t, &SourceMeta::default()).unwrap();
-    let refused = |files: &SourceTileFiles, want: &str| match decode_source_tile(files) {
+    // Each damaged file is re-hashed into the meta, so the check under test is reached.
+    let refused = |files: &SourceTileFiles, want: &str| match decode_source_tile(&restamp(files)) {
         Err(TerrainCookError::SourceFile { path, reason }) => {
             assert_eq!(path, want, "{reason}");
             reason
         }
         other => panic!("{want}: {other:?}"),
     };
+    assert_eq!(restamp(&good), good);
 
     // Every truncation of the start, then every seventh one, of each binary file.
     for which in 0..3 {
@@ -200,7 +232,12 @@ fn damaged_files_are_refused_without_panicking() {
         };
         let at = (rng.next() % file.len() as u64) as usize;
         file[at] ^= 1 << (rng.next() % 8);
-        let _ = decode_source_tile(&files);
+        // Unstamped, the flip is a torn file; stamped, the decoder still never panics.
+        assert!(matches!(
+            decode_source_tile(&files),
+            Err(TerrainCookError::TornSource { ref files, .. }) if files.len() == 1
+        ));
+        let _ = decode_source_tile(&restamp(&files));
     }
 
     // Header fields.
@@ -524,4 +561,199 @@ fn source_tiles_are_never_written_through_a_link() {
     assert!(write_source_dir(&dir, forest.sources(), &BTreeMap::new()).is_err());
     assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The files of the one cell of `set` saved under a fresh folder `name`.
+fn saved(name: &str, set: &SourceSet) -> PathBuf {
+    let dir = scratch(name);
+    write_source_dir(&dir, set, &BTreeMap::new()).unwrap();
+    dir
+}
+
+/// TERR-31: a save renames heights, weights, holes and then the meta. A save that stopped after
+/// any of the first three leaves files of two saves under the old meta, and the cell is refused
+/// as torn, naming it and exactly the files that changed.
+#[test]
+fn a_save_that_stopped_part_way_is_refused_as_torn() {
+    let grid = GridDesc::default();
+    let forest = forest_document(1);
+    let only = forest.sources().cells().next().unwrap();
+    let mut old = forest.sources().tile(only).unwrap().clone();
+    old.layers.push(SourceLayer {
+        id: TerrainLayerId(200),
+        weights: vec![10; 129 * 129],
+    });
+    old.holes = vec![false; 128 * 128];
+    old.holes[300] = true;
+    let mut new = old.clone();
+    for h in &mut new.heights {
+        *h += 1.5;
+    }
+    for layer in &mut new.layers {
+        for w in &mut layer.weights {
+            *w = w.wrapping_add(1);
+        }
+    }
+    new.holes[301] = true;
+    let old_set = SourceSet::new(grid, vec![old.clone()]).unwrap();
+    let new_set = SourceSet::new(grid, vec![new.clone()]).unwrap();
+    let old_dir = saved("torn_old", &old_set);
+    let new_dir = saved("torn_new", &new_set);
+    let folder = source_cell_dir(only);
+    let order = [HEIGHT_FILE, WEIGHTS_FILE, HOLES_FILE];
+    for name in order.into_iter().chain([META_FILE]) {
+        assert_ne!(
+            std::fs::read(old_dir.join(&folder).join(name)).unwrap(),
+            std::fs::read(new_dir.join(&folder).join(name)).unwrap(),
+            "{name} differs between the saves"
+        );
+    }
+
+    // The old save with the first `k` renames of the new one done.
+    let torn = |name: &str, k: usize| {
+        let dir = saved(name, &old_set);
+        for file in &order[..k] {
+            std::fs::copy(
+                new_dir.join(&folder).join(file),
+                dir.join(&folder).join(file),
+            )
+            .unwrap();
+        }
+        dir
+    };
+    let refused_as_torn = |dir: &Path, want: &[&str]| match read_source_dir(dir, grid) {
+        Err(TerrainCookError::TornSource { cell, path, files }) => {
+            assert_eq!(cell, only);
+            assert!(path.ends_with(META_FILE), "{path}");
+            assert!(path.contains(&folder), "{path}");
+            assert_eq!(files, want);
+            let text = TerrainCookError::TornSource { cell, path, files }.to_string();
+            assert!(
+                text.contains(&only.to_string()) && text.contains(want[0]),
+                "{text}"
+            );
+        }
+        other => panic!("{want:?}: {other:?}"),
+    };
+    for k in 1..=3 {
+        let dir = torn(&format!("torn_{k}"), k);
+        refused_as_torn(&dir, &order[..k]);
+        // The document refuses it too, and the cached cook reads cells the same way.
+        assert!(matches!(
+            TerrainDocument::open(
+                &dir,
+                grid,
+                forest.layers().to_vec(),
+                forest.splines().cloned().collect(),
+                None
+            ),
+            Err(TerrainCookError::TornSource { .. })
+        ));
+        // Finishing the save (the remaining renames, the meta's last) heals it.
+        for file in order[k..].iter().chain(&[META_FILE]) {
+            std::fs::copy(
+                new_dir.join(&folder).join(file),
+                dir.join(&folder).join(file),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            read_source_dir(&dir, grid).unwrap().0.tile(only),
+            Some(&new)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A save that drops the holes: removed after the new heights and weights, before the meta.
+    let mut bare = new.clone();
+    bare.holes.clear();
+    let bare_dir = saved(
+        "torn_bare",
+        &SourceSet::new(grid, vec![bare.clone()]).unwrap(),
+    );
+    assert!(!bare_dir.join(&folder).join(HOLES_FILE).exists());
+    let dir = torn("torn_drop", 2);
+    std::fs::remove_file(dir.join(&folder).join(HOLES_FILE)).unwrap();
+    refused_as_torn(&dir, &order);
+    // And the reverse: a holes file the old meta does not name.
+    let dir2 = saved("torn_add", &SourceSet::new(grid, vec![bare]).unwrap());
+    std::fs::copy(
+        old_dir.join(&folder).join(HOLES_FILE),
+        dir2.join(&folder).join(HOLES_FILE),
+    )
+    .unwrap();
+    refused_as_torn(&dir2, &[HOLES_FILE]);
+
+    // A clean save opens, and opens to bytes that save again unchanged.
+    let (set, _) = read_source_dir(&old_dir, grid).unwrap();
+    assert_eq!(set.tile(only), Some(&old));
+    assert_eq!(
+        write_source_dir(&old_dir, &set, &BTreeMap::new())
+            .unwrap()
+            .unchanged,
+        1
+    );
+    for dir in [old_dir, new_dir, bare_dir, dir, dir2] {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// TERR-31: the meta's hashes are a function of the tile, and a meta whose hash is wrong,
+/// malformed or missing is refused.
+#[test]
+fn the_meta_holds_each_files_hash() {
+    let t = tile(129, 2, true, 31);
+    let files = encode_source_tile(&t, &SourceMeta::default()).unwrap();
+    assert_eq!(
+        files.meta,
+        encode_source_tile(&t, &SourceMeta::default()).unwrap().meta
+    );
+    let hex = |bytes: &[u8]| blake3::hash(bytes).to_hex().to_string();
+    for want in [
+        format!("    height_blake3: \"{}\",\n", hex(&files.height)),
+        format!("    weights_blake3: \"{}\",\n", hex(&files.weights)),
+        format!(
+            "    holes_blake3: Some(\"{}\"),\n)\n",
+            hex(files.holes.as_deref().unwrap())
+        ),
+    ] {
+        assert!(files.meta.contains(&want), "{want}{}", files.meta);
+    }
+    let bare = tile(129, 1, false, 31);
+    assert!(encode_source_tile(&bare, &SourceMeta::default())
+        .unwrap()
+        .meta
+        .contains("    holes_blake3: None,\n"));
+    assert!(files.meta.contains("version: 1,"), "still version 1");
+
+    let wrong = |from: &str, to: &str| {
+        let mut f = files.clone();
+        assert!(f.meta.contains(from));
+        f.meta = f.meta.replace(from, to);
+        decode_source_tile(&f)
+    };
+    let weights = hex(&files.weights);
+    let flipped = format!(
+        "{}{}",
+        if weights.starts_with('0') { "1" } else { "0" },
+        &weights[1..]
+    );
+    assert!(matches!(
+        wrong(&weights, &flipped),
+        Err(TerrainCookError::TornSource { ref files, ref path, .. })
+            if files == &[WEIGHTS_FILE] && path == META_FILE
+    ));
+    for (from, to) in [
+        (weights.clone(), weights.to_uppercase()),
+        (weights.clone(), weights[..62].to_string()),
+        (
+            format!("    weights_blake3: \"{weights}\",\n"),
+            String::new(),
+        ),
+    ] {
+        match wrong(&from, &to) {
+            Err(TerrainCookError::SourceFile { path, .. }) => assert_eq!(path, META_FILE),
+            other => panic!("{to}: {other:?}"),
+        }
+    }
 }

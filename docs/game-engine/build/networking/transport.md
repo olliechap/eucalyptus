@@ -944,7 +944,7 @@ validators is ACHT-10's, now built.)
     but every source gets a fresh bucket, the inbox fills (3.62 million inbox drops) and **the
     honest peers on that thread are starved: 0 of 4,000 inputs on time** in those ticks. The
     weakness exists on main without TRAN-17; TRAN-18 owns it.
-- **Not done here.** Wiring the counters into anti-cheat's validators was ACHT-10's (review):
+- **Not done here.** Wiring the counters into anti-cheat's validators was ACHT-10's (done):
   `Info` once per `anticheat.event_interval_s`, no threshold.
 - **Fixed in the done sweep** (`reviews/done-sweep/batch14-ruling-a.md` A5.1 and A5.2):
   - `SourceBudget` hashed a source with unkeyed FNV-1a, so a connected client could compute 8

@@ -397,7 +397,7 @@ the index, and the built-in snapshot column, as `reviews/ecs09-design-decision.m
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ECS-09, ECS-16, ECS-19 | review |
+| P3b | M | ECS-09, ECS-16, ECS-19 | done |
 
 **Goal.** Prediction captures the predicted components of the entities it predicts every tick,
 and puts them back on a misprediction, within the module spec's budgets. The copies are typed:
@@ -685,7 +685,7 @@ updated:
   ids are unchanged instead; the id rule belongs to ECS-23.
 
 **Still open:**
-- Person check: `bench_rollback_restore`, `bench_rollback_capture_10k_x8` and
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch29-ruling.md P1. `bench_rollback_restore`, `bench_rollback_capture_10k_x8` and
   `bench_rollback_restore_10k_x8` on the reference machine against their rows. The container
   measured capture at 0.32 to 0.38 ms against the 0.25 ms target.
 
@@ -696,6 +696,8 @@ panicked the restore. Only live captured entities are written now, and the other
 `ColumnRestore::dead` as the doc says. Tests:
 `a_restore_after_the_world_shrank_counts_the_vanished_entities_dead` and
 `a_restore_after_a_rebind_to_a_reserved_id_counts_it_dead`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 1, with the qa-lead's `verify/baselines/reference/euc_ecs.json` sign-off cited from `reviews/ecs10-pr327-review.md`:14 to :16 and :184 to :188; batch 11's hold (the `pos_of` panic) fixed in #539 (`reviews/b11-fixes-pr539-review.md` E1); carry: the three rollback benches to VER-20 (P1); record `reviews/done-sweep/ECS-10.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
 
 ### ECS-11 Change iteration for replication
 

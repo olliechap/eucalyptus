@@ -7,13 +7,13 @@
 //! checked when a function is added: a function a graph cannot call is refused then, never at
 //! call time. Each parameter's conversion is chosen once, so a call does no lookups. The
 //! arguments are written over values the interpreter keeps between calls, and the result into a
-//! result slot it keeps too (REFL-19), so a call with number or `Vec3` arguments and results
-//! allocates nothing once warm.
+//! result slot it keeps too (REFL-19), so a call with number, vector, `Quat` or `Transform`
+//! arguments and results allocates nothing once warm (SCRIPT-20).
 
 use std::any::Any;
 
 use euc_ecs::Entity;
-use euc_math::Vec3;
+use euc_math::{Quat, Transform, Vec2, Vec3, Vec4, WorldPos};
 use euc_reflect::{
     CallError, CallFrame, ContextSlot, FnInfo, FromReflect, Pass, Receiver, Reflect, ReflectError,
     TypeInfo, TypeKind, Value as RValue,
@@ -44,9 +44,18 @@ pub(crate) enum Conv {
     U32,
     F32,
     F64,
+    Vec2,
     Vec3,
+    Vec4,
+    Quat,
+    Transform,
     Entity,
     OptionEntity,
+}
+
+/// Whether `info` is the reflected math type `T`, by its pinned path.
+fn is<T: Reflect>(info: &TypeInfo) -> bool {
+    info.path == T::type_info().path
 }
 
 impl Conv {
@@ -65,9 +74,11 @@ impl Conv {
                 "Entity" => Conv::Entity,
                 _ => return None,
             }),
-            TypeKind::Struct if info.path == <Vec3 as Reflect>::type_info().path => {
-                Some(Conv::Vec3)
-            }
+            TypeKind::Struct if is::<Vec3>(info) => Some(Conv::Vec3),
+            TypeKind::Struct if is::<Vec2>(info) => Some(Conv::Vec2),
+            TypeKind::Struct if is::<Vec4>(info) => Some(Conv::Vec4),
+            TypeKind::Struct if is::<Quat>(info) => Some(Conv::Quat),
+            TypeKind::Struct if is::<Transform>(info) => Some(Conv::Transform),
             TypeKind::Option => match info.element_type() {
                 Some(element) if Conv::of(element) == Some(Conv::Entity) => {
                     Some(Conv::OptionEntity)
@@ -83,13 +94,18 @@ impl Conv {
             Conv::Bool => PinType::Bool,
             Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32 => PinType::Int,
             Conv::F32 | Conv::F64 => PinType::Float,
+            Conv::Vec2 => PinType::Vec2,
             Conv::Vec3 => PinType::Vec3,
+            Conv::Vec4 => PinType::Vec4,
+            Conv::Quat => PinType::Quat,
+            Conv::Transform => PinType::Transform,
             Conv::Entity | Conv::OptionEntity => PinType::Entity,
         }
     }
 
     /// Writes the argument a pin value makes over `slot`. Only an `Entity` allocates (its id is
-    /// text); a `Vec3` written over the `Vec3` a slot already holds changes only its numbers.
+    /// text); a math value written over one of its type a slot already holds changes only its
+    /// numbers.
     fn write_reflect(self, value: Value, slot: &mut RValue) -> Result<(), String> {
         let wrong = || {
             format!(
@@ -107,8 +123,24 @@ impl Conv {
             }
         };
         *slot = match self {
+            Conv::Vec2 => {
+                value.as_vec2().ok_or_else(wrong)?.to_value_in(slot);
+                return Ok(());
+            }
             Conv::Vec3 => {
                 value.as_vec3().ok_or_else(wrong)?.to_value_in(slot);
+                return Ok(());
+            }
+            Conv::Vec4 => {
+                value.as_vec4().ok_or_else(wrong)?.to_value_in(slot);
+                return Ok(());
+            }
+            Conv::Quat => {
+                value.as_quat().ok_or_else(wrong)?.to_value_in(slot);
+                return Ok(());
+            }
+            Conv::Transform => {
+                value.as_transform().ok_or_else(wrong)?.to_value_in(slot);
                 return Ok(());
             }
             Conv::Bool => RValue::Bool(value.as_bool().ok_or_else(wrong)?),
@@ -156,9 +188,11 @@ impl Conv {
             }
             (Conv::F32 | Conv::F64, RValue::F32(v)) => Value::Float(f64::from(*v)),
             (Conv::F32 | Conv::F64, RValue::F64(v)) => Value::Float(*v),
-            (Conv::Vec3, _) => {
-                Value::Vec3(Vec3::from_value(value).map_err(|err| format!("{}: {err}", wrong()))?)
-            }
+            (Conv::Vec2, _) => Value::Vec2(math(value, wrong)?),
+            (Conv::Vec3, _) => Value::Vec3(math(value, wrong)?),
+            (Conv::Vec4, _) => Value::Vec4(math(value, wrong)?),
+            (Conv::Quat, _) => Value::Quat(math(value, wrong)?),
+            (Conv::Transform, _) => Value::Transform(math(value, wrong)?),
             (Conv::Entity, _) => Value::Entity(Some(
                 Entity::from_value(value).map_err(|err| format!("{}: {err}", wrong()))?,
             )),
@@ -170,15 +204,34 @@ impl Conv {
     }
 }
 
+/// A math value read from a reflection value, or the conversion's message.
+fn math<T: FromReflect>(value: &RValue, wrong: impl Fn() -> String) -> Result<T, String> {
+    T::from_value(value).map_err(|err| format!("{}: {err}", wrong()))
+}
+
 /// The pin type a reflected type is carried on in a graph; `None` for a type no graph can carry.
 ///
 /// `bool` is `Bool`; `i32`, `i64`, `u8`, `u16` and `u32` are `Int` (an `Int` that does not fit
 /// the parameter faults the call before it runs); `f32` and `f64` are `Float`; `Entity` and
-/// `Option<Entity>` are `Entity`; `euc_math::Vec3` is `Vec3`. Text, lists, maps, other structs
-/// (`Quat`, `Transform` and the other math types among them), enums and every other type are
-/// not carried.
+/// `Option<Entity>` are `Entity`; `euc_math`'s `Vec2`, `Vec3`, `Vec4`, `Quat` and `Transform`
+/// are the pins of those names. Text, lists, maps, other structs (`WorldPos`, which stays
+/// host-side, and `DVec3` among them), enums and every other type are not carried.
 pub fn reflected_pin_type(info: &TypeInfo) -> Option<PinType> {
     Conv::of(info).map(Conv::pin_type)
+}
+
+/// Why no pin carries `ty`, for a refusal.
+fn no_pin(ty: &TypeInfo) -> String {
+    if is::<WorldPos>(ty) {
+        "a WorldPos, which stays host-side: a graph works in local f32, so take a Vec3 relative \
+         to an origin the host chooses"
+            .to_string()
+    } else {
+        format!(
+            "a {}, which no pin carries",
+            euc_reflect::signature_type(ty)
+        )
+    }
 }
 
 fn refuse(info: &FnInfo, why: String) -> ScriptError {
@@ -236,11 +289,7 @@ pub(crate) fn plan(info: &'static FnInfo) -> Result<Plan, ScriptError> {
         let conv = Conv::of(ty).ok_or_else(|| {
             refuse(
                 info,
-                format!(
-                    "parameter `{}` is a {}, which no pin carries",
-                    param.name,
-                    euc_reflect::signature_type(ty)
-                ),
+                format!("parameter `{}` is {}", param.name, no_pin(ty)),
             )
         })?;
         params.push(conv);
@@ -250,15 +299,7 @@ pub(crate) fn plan(info: &'static FnInfo) -> Result<Plan, ScriptError> {
         None => None,
         Some(ret) => {
             let ty = ret.param_type();
-            Some(Conv::of(ty).ok_or_else(|| {
-                refuse(
-                    info,
-                    format!(
-                        "returns a {}, which no pin carries",
-                        euc_reflect::signature_type(ty)
-                    ),
-                )
-            })?)
+            Some(Conv::of(ty).ok_or_else(|| refuse(info, format!("returns {}", no_pin(ty))))?)
         }
     };
     let pure = info.attr("pure").is_some();

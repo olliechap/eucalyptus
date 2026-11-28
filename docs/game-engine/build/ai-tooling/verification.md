@@ -30,7 +30,7 @@
   player path, 22 with hand-worked outcomes.
 - VER-12 (review): `budgets-sync` reads budget targets by unit and scales `k`/`M` counts; an
   unread target is a printed note and the hard limit stays enforced.
-- VER-05 (review): `euc_verify_bots::net_soak`, the deterministic 16-client soak, as a short test
+- VER-05 (done): `euc_verify_bots::net_soak`, the deterministic 16-client soak, as a short test
   and as the nightly `gate.net_soak` (`xtask soak net`).
 - **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), fuzz and mutation workers, hidden variants,
   a command to lift a quarantine. Settings: 40 keys, 22 live.
@@ -176,7 +176,7 @@ built: the cases as files under `verify/scenarios/` and the networked run (P3b, 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | MCP-10, VER-11, ACHT-10 | review |
+| P3b | L | MCP-10, VER-11, ACHT-10 | done |
 
 **Scope.** A soak driver that runs a server and 16 bot clients on a networked session with 100 ms RTT
 and 1% loss for the roadmap P3 → P4 gate, recording bandwidth, tick and correction metrics.
@@ -184,7 +184,7 @@ and 1% loss for the roadmap P3 → P4 gate, recording bandwidth, tick and correc
 **Spec.** Task slicing step 9.
 
 **Built.** Plan and rulings: `reviews/mcp10-ver05-plan-review.md` (C5 to C12, and section 8 on
-two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
+two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `done`).
 
 - **The driver.** `euc_verify_bots::net_soak`: `run(&SoakConfig, &SoakBudgets) -> SoakReport`
   and `judge`. One server and N predicted network clients on `LoopbackNet` in one process, on
@@ -251,7 +251,7 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   sat 9 or 10 ticks from their late frame).
 - **Report-only.** Server tick time (p50, p95, p99 of the server `App`'s tick only,
   `judged: false`; the verdict is a person check on reference hardware with MCP-23's real-UDP
-  run and TRAN-19), interpolation starvation, re-simulated tick share, upstream bytes, bytes
+  run and TRAN-19, carried to VER-18 (Decision Maker, 2026-11-28, reviews/done-sweep/batch29-ruling.md P6)), interpolation starvation, re-simulated tick share, upstream bytes, bytes
   by component and by relevant entity (from `ReplicationServer::client_stats`).
 - **The short form** (C5): `tests/net_soak.rs`,
   `sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same`: 16 clients, the gate's
@@ -341,6 +341,8 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   - The soak drives the harness library, not an MCP `Networked` session: MCP-10's sessions
     run the same harness, and `net_stats` keeps no history the soak reads.
   - The hit-registration cases as files under `verify/scenarios/`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 18 and Q3, with the qa-lead's `verify/gates/engine.ron` `gate.net_soak` sign-off cited from `reviews/ver05-pr424-review.md`:134 to :154; carry: the server tick-time verdict to VER-18 (P6); `gate.net_soak` and `gate.net_soak_udp` stay red, their failing rows owned by the WPs its entry lists; record `reviews/done-sweep/VER-05.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
 
 ### VER-06 Streaming gates
 
@@ -1114,6 +1116,7 @@ Still open:
 - Person check: LGT-32: `bc6h_slot_is_the_cpu_encoding_of_the_halves` on real GPU hardware (at least 90% of blocks bit for bit, error within 1.05× + 48)
 - Person check: LGT-33: `bc6h_every_mode_matches_the_gpu` (`euc_renderer` tests/texture.rs) on real GPU hardware
 - Person check: APIPE-14/APIPE-39: `bench_bc7_4k` on a 16-core reference machine against the 4K cook row (1.5 s target, 4 s hard limit); 4.14 s median on 4 cores here (`ci-logs/done-sweep/extra-b27-benches.log`:34)
+- Person check: ECS-10: run `bench_rollback_restore` (0.1 ms / 0.2 ms), `bench_rollback_capture_10k_x8` (0.25 ms / 0.5 ms) and `bench_rollback_restore_10k_x8` (1 ms / 2 ms) on the reference machine against their rows (`verify/baselines/reference/euc_ecs.json`). The container measured 0.048 ms, 0.32 to 0.38 ms and 0.55 ms. A result over a hard limit reopens ECS-10 as a defect; one over its target goes to a person as a budget question (a budget change or a layout WP).
 
 ### VER-21 GPU tests fail when an adapter is required
 
