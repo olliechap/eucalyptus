@@ -27,7 +27,7 @@ use euc_math::{det, Quat, Transform, Vec3, WorldPos};
 use euc_physics::{PhysicsWorld, WorldTransform};
 
 use crate::ik::global;
-use crate::math::{compose, nlerp, qmul, qnorm, vfinite};
+use crate::math::{compose, nlerp, qnorm, vfinite};
 use crate::pose::Placement;
 use crate::{placement_of, AnimError, AnimGraphInstance, AnimStats, BoneFlag, ModelFacing, Pose};
 use crate::{Skeleton, SocketAttach};
@@ -121,7 +121,7 @@ fn seat_in(
     let placement = placement_of(world, mount);
     Some(Placement::new(
         placement.to_world(local.translation),
-        qnorm(qmul(placement.rotation, local.rotation)),
+        qnorm(placement.rotation * local.rotation),
     ))
 }
 
@@ -280,7 +280,7 @@ impl RiderLean {
             let parent = skeleton
                 .parent(j)
                 .map_or(skeleton.origin, |p| global(pose, skeleton, p));
-            let local = qnorm(qmul(parent.rotation.inverse(), qmul(turn, g.rotation)));
+            let local = qnorm(parent.rotation.inverse() * (turn * g.rotation));
             if !(local.x.is_finite() && local.w.is_finite()) {
                 return Err(AnimError::IkDiverged);
             }
@@ -352,7 +352,7 @@ impl Mounts {
             let unturn = Quat::from_axis_angle(Vec3::UP, -facing);
             let want = WorldTransform {
                 position: on_seat.position,
-                rotation: qnorm(qmul(on_seat.rotation, unturn)),
+                rotation: qnorm(on_seat.rotation * unturn),
             };
             let from = *from
                 .get_or_insert_with(|| world.get::<WorldTransform>(rider).copied().unwrap_or(want));

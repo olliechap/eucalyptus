@@ -7,7 +7,7 @@
 use euc_ecs::Component;
 use euc_math::{Quat, Transform, Vec3, WorldPos};
 
-use crate::math::{qfrom_to, qmul, qnorm, vfinite};
+use crate::math::{qfrom_to, qnorm, vfinite};
 use crate::pose::Placement;
 use crate::{AnimError, BoneFlag, Pose, Skeleton};
 
@@ -113,8 +113,8 @@ impl IkSolver for TwoBoneIk {
         let r0 = Quat::from_axis_angle(local_axis(ga.rotation, axis0), ac_ab_1 - ac_ab_0);
         let r1 = Quat::from_axis_angle(local_axis(gb.rotation, axis0), ba_bc_1 - ba_bc_0);
         let r2 = Quat::from_axis_angle(local_axis(ga.rotation, axis1), ac_at_0);
-        let ra = qnorm(qmul(pose.rotation[a as usize], qmul(r2, r0)));
-        let rb = qnorm(qmul(pose.rotation[b as usize], r1));
+        let ra = qnorm(pose.rotation[a as usize] * (r2 * r0));
+        let rb = qnorm(pose.rotation[b as usize] * r1);
         if !(ra.x.is_finite() && ra.w.is_finite() && rb.x.is_finite() && rb.w.is_finite()) {
             return Err(AnimError::IkDiverged);
         }
@@ -582,7 +582,7 @@ impl FootIk {
                     } else {
                         limited
                     };
-                    want_rot = qnorm(qmul(limited, foot_rotation));
+                    want_rot = qnorm(limited * foot_rotation);
                 }
             }
             // Where the ball ends up for an ankle at `at`: it turns with the foot.
@@ -628,7 +628,7 @@ impl FootIk {
             if moved || tilted {
                 let knee = global(pose, skeleton, leg.knee);
                 let ankle = leg.ankle as usize;
-                pose.rotation[ankle] = qnorm(qmul(knee.rotation.inverse(), want_rot));
+                pose.rotation[ankle] = qnorm(knee.rotation.inverse() * want_rot);
                 pose.flags[ankle] = BoneFlag::Ik;
             }
         }

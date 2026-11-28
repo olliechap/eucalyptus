@@ -264,7 +264,7 @@ fn compose(transform: &WorldTransform, offset: &Transform) -> (WorldPos, Quat) {
     let position = transform
         .position
         .offset(transform.rotation.rotate(offset.translation));
-    (position, quat_mul(transform.rotation, offset.rotation))
+    (position, transform.rotation * offset.rotation)
 }
 
 /// The rotation `b` then `a`.
@@ -276,15 +276,6 @@ fn target_pose(world: &World, target: Entity, occluding: bool) -> Option<WorldTr
         world.get::<WorldTransform>(target).copied()
     } else {
         euc_physics::drawn_transform(world, target)
-    }
-}
-
-fn quat_mul(a: Quat, b: Quat) -> Quat {
-    Quat {
-        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
     }
 }
 

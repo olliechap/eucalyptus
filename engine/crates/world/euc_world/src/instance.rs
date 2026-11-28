@@ -101,29 +101,6 @@ impl Default for InstanceTransform {
     }
 }
 
-fn quat_mul(a: Quat, b: Quat) -> Quat {
-    Quat {
-        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
-        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-    }
-}
-
-fn quat_normalised(q: Quat) -> Quat {
-    let n = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
-    if n > 0.0 && n.is_finite() {
-        Quat {
-            x: q.x / n,
-            y: q.y / n,
-            z: q.z / n,
-            w: q.w / n,
-        }
-    } else {
-        Quat::IDENTITY
-    }
-}
-
 impl InstanceTransform {
     pub const IDENTITY: Self = Self {
         position: WorldPos::ORIGIN,
@@ -175,7 +152,7 @@ impl InstanceTransform {
 
     /// An orientation of the level in the world.
     pub fn orientation(&self, local: Quat) -> Quat {
-        quat_normalised(quat_mul(self.rotation, local))
+        (self.rotation * local).normalize_or_identity()
     }
 
     /// A length of the level in the world.

@@ -103,7 +103,7 @@ fn with_strict(strict: bool, f: impl FnOnce()) {
 }
 
 fn rng(stream: u64) -> Rng {
-    Rng::stream(0x4d41_5448_2d31_35, StreamId(stream))
+    Rng::stream(0x004d_4154_482d_3135, StreamId(stream))
 }
 
 fn signed(rng: &mut Rng, max: f32) -> f32 {
