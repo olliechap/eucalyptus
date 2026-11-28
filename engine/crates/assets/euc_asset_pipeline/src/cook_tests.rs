@@ -3174,6 +3174,59 @@ fn a_nondeterministic_processor_is_caught() {
     assert!(runner.run(&Honest, &inputs).unwrap().cache_hit);
 }
 
+/// APIPE-30: the cooker's step runner keys per-host steps on the full host triple and a maths
+/// fingerprint that every build has, `opus` or not (this test runs in both).
+#[test]
+fn step_runner_keys_per_host_steps_on_the_full_triple_and_maths() {
+    use crate::{CookCtx, CookStep, Determinism, StepInputs, StepRunner};
+
+    struct PerHost;
+    impl CookStep for PerHost {
+        fn name(&self) -> &'static str {
+            "test.per_host"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn determinism(&self) -> Determinism {
+            Determinism::PerHost
+        }
+        fn run(&self, _: &mut CookCtx<'_>) -> Result<Vec<u8>, String> {
+            Ok(vec![1])
+        }
+    }
+
+    let tag = std::str::from_utf8(euc_ddc::host_tag()).unwrap();
+    let triple = crate::audio_cook::host_triple();
+    assert_eq!(triple, euc_ddc::host_triple());
+    assert_eq!(triple.split('-').count(), 3, "{triple}");
+    assert!(tag.starts_with(&format!("{triple}; math ")), "{tag}");
+    let math = tag.rsplit_once("math ").unwrap().1;
+    assert_eq!(math.len(), 64, "{tag}");
+    assert_ne!(math, "none");
+
+    let project = Project::new("per-host-tag");
+    let cooker = project.cooker();
+    let inputs = StepInputs::new().with("mesh", b"abc");
+    let ours = cooker.step_runner().key(&PerHost, &inputs);
+    // The same host gives the same key, through the cooker or any runner on its cache.
+    assert_eq!(ours, cooker.step_runner().key(&PerHost, &inputs));
+    let tagged = |tag: &str| {
+        StepRunner::new(std::sync::Arc::clone(cooker.step_runner().ddc()))
+            .with_host_tag(tag.as_bytes())
+            .key(&PerHost, &inputs)
+    };
+    assert_eq!(ours, tagged(tag));
+    // APIPE-09's tag, which left out the C runtime, is not this one.
+    let old = format!(
+        "{}-{} {}",
+        std::env::consts::ARCH,
+        std::env::consts::OS,
+        crate::audio_cook::host_math_hex()
+    );
+    assert_ne!(ours, tagged(&old));
+}
+
 #[test]
 fn an_unknown_texture_usage_is_refused() {
     let project = Project::new("usage-typo");
