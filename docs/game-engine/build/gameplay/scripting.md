@@ -944,8 +944,9 @@ pub enum ScriptApiError { Function(FnRegisterError), Type(ScriptTypeError) } // 
 pub const ENGINE_API_VERSION: ApiVersion;          // 0.1
 pub const ENGINE_API_TITLE: &str;                  // "Eucalyptus engine script API"
 pub const API_DIR: &str;                           // "api", beside Cargo.toml
+pub type RegisterFn = fn(&mut TypeRegistry) -> Result<(), ScriptApiError>;
 /// Each adopting crate's registration function, by crate name.
-pub const ADOPTERS: &[(&str, fn(&mut TypeRegistry) -> Result<(), ScriptApiError>)];
+pub const ADOPTERS: &[(&str, RegisterFn)];
 /// Every engine crate's script API, in one registry.
 pub fn engine_registry() -> TypeRegistry;
 /// Bindgen's files for it.

@@ -27,9 +27,12 @@ pub const ENGINE_API_TITLE: &str = "Eucalyptus engine script API";
 /// Where the generated files live, relative to this crate's `Cargo.toml`.
 pub const API_DIR: &str = "api";
 
+/// A crate's `register_script_api`.
+pub type RegisterFn = fn(&mut TypeRegistry) -> Result<(), ScriptApiError>;
+
 /// Each adopting crate's registration function, in crate name order. Add a crate here when it
 /// marks its first `#[script_api]` item.
-pub const ADOPTERS: &[(&str, fn(&mut TypeRegistry) -> Result<(), ScriptApiError>)] = &[
+pub const ADOPTERS: &[(&str, RegisterFn)] = &[
     ("euc_gameplay", euc_gameplay::register_script_api),
     ("euc_weather", euc_weather::register_script_api),
 ];
