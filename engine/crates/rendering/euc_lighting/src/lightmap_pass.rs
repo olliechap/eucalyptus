@@ -199,14 +199,8 @@ impl LightmapStore {
             };
             let present = vec![true; keyed.keys.len()];
             let sun = to_sun.unwrap_or(Vec3::ZERO);
-            let mut pair = held_key_blend(
-                keyed.blend,
-                &keyed.keys,
-                &present,
-                sun,
-                hysteresis_deg,
-            )
-            .unwrap_or(KeyBlend::single(0));
+            let mut pair = held_key_blend(keyed.blend, &keyed.keys, &present, sun, hysteresis_deg)
+                .unwrap_or(KeyBlend::single(0));
             if !blend {
                 pair = pair.nearest();
             }
