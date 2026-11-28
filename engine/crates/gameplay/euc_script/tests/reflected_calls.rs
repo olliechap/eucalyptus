@@ -584,12 +584,7 @@ pub mod vectors {
     /// `q` turned by `by`, as a quaternion product.
     #[euc_reflect::script_api(call, path = "fixture::spin", attr(pure))]
     pub fn spin(q: Quat, by: Quat) -> Quat {
-        Quat {
-            x: by.w * q.x + by.x * q.w + by.y * q.z - by.z * q.y,
-            y: by.w * q.y - by.x * q.z + by.y * q.w + by.z * q.x,
-            z: by.w * q.z + by.x * q.y - by.y * q.x + by.z * q.w,
-            w: by.w * q.w - by.x * q.x - by.y * q.y - by.z * q.z,
-        }
+        by * q
     }
 
     /// `t` moved by `by`.
