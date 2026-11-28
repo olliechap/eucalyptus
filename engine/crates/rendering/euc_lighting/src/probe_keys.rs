@@ -126,7 +126,7 @@ impl ProbeKeys {
                 .flat_map(|v| v.to_le_bytes())
                 .collect();
             let buffer = device.create_buffer(&BufferDesc::new(
-                &format!("lighting.probe_key{k}"),
+                format!("lighting.probe_key{k}"),
                 (bytes.len() as u64).max(16),
                 BufferUsage::STORAGE | BufferUsage::COPY_DST,
             ))?;

@@ -201,8 +201,8 @@ pub fn blend_lightmap_texel(
         for c in 0..3 {
             lit[c] += l[c] * weight;
         }
-        for c in 0..4 {
-            mask[c] += b.mask[c] * weight;
+        for (m, v) in mask.iter_mut().zip(b.mask) {
+            *m += v * weight;
         }
     }
     (lit, mask)
