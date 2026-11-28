@@ -170,7 +170,11 @@ pub fn bc7_encode_block_with(texels: &[[u8; 4]; 16], quality: Bc7Quality) -> [u8
             }
             let scalar = fit(&rotated, all, &part(3..4, 0, 6, PBits::None, ai), search);
             let error = colour.error + scalar.error;
-            best.offer(texels, single(4, rotation, selector, &colour, &scalar), error);
+            best.offer(
+                texels,
+                single(4, rotation, selector, &colour, &scalar),
+                error,
+            );
         }
     }
 
@@ -394,7 +398,12 @@ struct Moments {
 }
 
 /// The lane of each product `sq(i, j)` in [`Moments::m`].
-const SQ: [[usize; 4]; 4] = [[5, 6, 7, 8], [6, 9, 10, 11], [7, 10, 12, 13], [8, 11, 13, 14]];
+const SQ: [[usize; 4]; 4] = [
+    [5, 6, 7, 8],
+    [6, 9, 10, 11],
+    [7, 10, 12, 13],
+    [8, 11, 13, 14],
+];
 
 impl Moments {
     /// One texel, channels outside `lo..hi` zeroed.
@@ -446,8 +455,6 @@ impl Moments {
         })
     }
 
-    /// The texels' squared distance from their best line: the scatter's trace less its
-    /// largest eigenvalue, as far as six steps of power iteration find it.
     /// The scatter over channels `0..C`, `n * sq - sum * sum`, exact in integers, and its
     /// trace.
     fn scatter<const C: usize>(&self) -> ([[i64; C]; C], i64) {
@@ -492,6 +499,8 @@ impl Moments {
         (((trace as f64 - largest * 1.000_02) / f64::from(self.n())).max(0.0)) as f32
     }
 
+    /// The texels' squared distance from their best line: the scatter's trace less its
+    /// largest eigenvalue, as far as six steps of power iteration find it.
     fn line_residual(&self) -> f32 {
         if self.n() < 2 {
             return 0.0;
@@ -621,7 +630,10 @@ fn quantize_fit(pts: &Points, p: &Part, e0: [f32; 4], e1: [f32; 4], search: Sear
         let mut miss = [[0.0f32; 2]; 2];
         for (e, end) in [e0, e1].iter().enumerate() {
             for pbit in 0..2u8 {
-                let (q, miss) = (&mut q[e][usize::from(pbit)], &mut miss[e][usize::from(pbit)]);
+                let (q, miss) = (
+                    &mut q[e][usize::from(pbit)],
+                    &mut miss[e][usize::from(pbit)],
+                );
                 for c in p.lo..p.hi {
                     q[c] = p.quantize(c, end[c], pbit);
                     let d = f32::from(p.expand(c, q[c], pbit)) - end[c];
@@ -783,8 +795,9 @@ struct Ranking {
     channels: usize,
     single: [Moments; 16],
     all: Moments,
-    /// `floor.to_bits() << 8 | partition` of every partition's coarse floor, ascending: floors are never
-    /// negative, -0 or NaN, so their bits order them as numbers, ties the lower partition.
+    /// `floor.to_bits() << 8 | partition` of every partition's coarse floor, ascending:
+    /// floors are never negative, -0 or NaN, so their bits order them as numbers, ties the
+    /// lower partition.
     order: [u64; 64],
 }
 
@@ -886,7 +899,10 @@ impl Ranking {
             // last one kept once its floor does. Estimates are never negative, -0 or NaN
             // either, so `total_cmp` orders them as numbers.
             let after = |floor: f32, last: (f32, u8)| {
-                floor.total_cmp(&last.0).then(partition.cmp(&last.1)).is_gt()
+                floor
+                    .total_cmp(&last.0)
+                    .then(partition.cmp(&last.1))
+                    .is_gt()
             };
             if top.len() == keep {
                 let last = top[keep - 1];
@@ -904,9 +920,8 @@ impl Ranking {
                 .map(Moments::line_residual)
                 .sum();
             let entry = (estimate, partition);
-            let at = top.partition_point(|t| {
-                t.0.total_cmp(&entry.0).then(t.1.cmp(&entry.1)).is_lt()
-            });
+            let at =
+                top.partition_point(|t| t.0.total_cmp(&entry.0).then(t.1.cmp(&entry.1)).is_lt());
             if at < keep {
                 top.insert(at, entry);
                 top.truncate(keep);
@@ -1095,7 +1110,7 @@ mod tests {
 
     /// The generated test images, each 64 x 64 RGBA8, from integer arithmetic (and one
     /// correctly rounded square root), so the same on every machine.
-    pub(super) fn images() -> Vec<(&'static str, Vec<[u8; 4]>)> {
+    fn images() -> Vec<(&'static str, Vec<[u8; 4]>)> {
         let mut next = rng(0xbc7_1a6e);
         let mut noise = move |n: u64| (next() % (2 * n + 1)) as i32 - n as i32;
         let at = |f: &mut dyn FnMut(usize, usize) -> [u8; 4]| -> Vec<[u8; 4]> {
@@ -1195,7 +1210,7 @@ mod tests {
     }
 
     /// The 4x4 blocks of a square image.
-    pub(super) fn blocks(image: &[[u8; 4]]) -> Vec<[[u8; 4]; 16]> {
+    fn blocks(image: &[[u8; 4]]) -> Vec<[[u8; 4]; 16]> {
         let side = (1..=SIDE).find(|s| s * s == image.len()).expect("square");
         let mut out = Vec::new();
         for by in 0..side / 4 {
@@ -1505,51 +1520,5 @@ mod tests {
         }
         assert_eq!(Bc7Quality::parse("best"), None);
         assert_eq!(Bc7Quality::default(), Bc7Quality::Balanced);
-    }
-}
-
-#[cfg(test)]
-mod profile_tmp {
-    use super::*;
-    use super::tests::*;
-
-    #[test]
-    #[ignore]
-    #[allow(clippy::disallowed_methods)]
-    fn measure_profile_tmp() {
-        let _alone = euc_verify_harness::bench::exclusive();
-        for (name, image) in images() {
-            let bl = blocks(&image);
-            for q in [Bc7Quality::Fast, Bc7Quality::Balanced] {
-                let t = std::time::Instant::now();
-                let mut h = 0u64;
-                for _ in 0..4 {
-                    for b in &bl {
-                        h = h.wrapping_add(u64::from(bc7_encode_block_with(b, q)[3]));
-                    }
-                }
-                let us = t.elapsed().as_secs_f64() * 1e6 / (4 * bl.len()) as f64;
-                eprintln!("{name:12} {:9} {us:7.2} us/block {h}", q.as_str());
-            }
-            let t = std::time::Instant::now();
-            for b in &bl { std::hint::black_box(Ranking::new(b, 2, 0..3).best(2, 64)); }
-            let r2 = t.elapsed().as_secs_f64() * 1e6 / bl.len() as f64;
-            let t = std::time::Instant::now();
-            for b in &bl { let r = Ranking::new(b, 3, 0..3); std::hint::black_box((r.best(2, 16), r.best(2, 64))); }
-            let r3 = t.elapsed().as_secs_f64() * 1e6 / bl.len() as f64;
-            eprintln!("{name:12} rank2 {r2:.2} rank3 {r3:.2}");
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn measure_profile_one() {
-        let _alone = euc_verify_harness::bench::exclusive();
-        let want = std::env::var("PROFILE_IMAGE").unwrap_or_default();
-        for (name, image) in images() {
-            if !want.is_empty() && name != want { continue; }
-            let bl = blocks(&image);
-            for _ in 0..5 { for b in &bl { std::hint::black_box(bc7_encode_block_with(b, Bc7Quality::Balanced)); } }
-        }
     }
 }

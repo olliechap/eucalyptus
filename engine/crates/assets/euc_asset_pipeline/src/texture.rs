@@ -362,14 +362,15 @@ fn bc7_fit(texels: &[[u8; 4]; 16], e0: [f32; 4], e1: [f32; 4]) -> Bc7Fit {
                         *e += d * d;
                     }
                 }
-                let mut pick = (errors[0], 0);
-                for (k, e) in errors.iter().enumerate().skip(1) {
-                    if *e < pick.0 {
-                        pick = (*e, k);
-                    }
+                // The least error and, among equals, the lowest entry: the least of
+                // `error * 16 + entry` (errors are below 2^19, so it fits).
+                let mut key = [0i32; 16];
+                for (k, (key, e)) in key.iter_mut().zip(&errors).enumerate() {
+                    *key = e << 4 | k as i32;
                 }
-                indices[i] = pick.1 as u8;
-                error += pick.0 as u32;
+                let pick = key.into_iter().min().expect("16 entries");
+                indices[i] = (pick & 15) as u8;
+                error += (pick >> 4) as u32;
             }
             if error < best.error {
                 best = Bc7Fit {
