@@ -170,8 +170,10 @@ struct Slot([MaybeUninit<u8>; INLINE_JOB_BYTES]);
 /// [`Part`], it holds its scope's state and lowers the count itself once the closure has run.
 ///
 /// The obligations it keeps, each tested in this file's tests (`xtask miri` runs them):
-/// - `new` writes the closure into the slot once, for a type that [`fits_inline`], and `F:
-///   Send` there is what makes the job `Send` (the slot's bytes are `Send` whatever they hold).
+/// - `new` writes the closure into the slot once, for a type that [`fits_inline`]. Its `F: Send`
+///   bound is what makes the job `Send`: the job opts out of the automatic `Send` (`not_send`)
+///   and states it below, so a later constructor without the bound cannot make it `Send`
+///   silently.
 /// - `run` reads the closure out once through `call`, which runs it, so it is dropped inside
 ///   `call`, and only then lowers the count, outside `call`. After that the job touches only
 ///   owned values, and the slot, being `MaybeUninit`, is not assumed to hold anything, so what
@@ -188,7 +190,16 @@ pub(crate) struct InlineJob {
     /// True once `call` has taken the closure, so `Drop` leaves the slot alone.
     taken: bool,
     state: Arc<ScopeState>,
+    /// Not `Send` by itself: the bytes would be, whatever closure they hold.
+    not_send: PhantomData<*mut ()>,
 }
+
+#[allow(unsafe_code)]
+// SAFETY: the only closure an `InlineJob` holds is the one `new` wrote, and `new` requires `F:
+// Send` (as do `Scope::spawn` and `Scope::spawn_inline`, its only callers), so moving the job to
+// a worker moves a `Send` closure; the other fields are `Send` (fn pointers, a bool, an `Arc` of
+// a `Sync` state). Nothing requires `Sync`: a queue lane owns its jobs.
+unsafe impl Send for InlineJob {}
 
 /// Reads the `F` out of `slot` and runs it.
 ///
@@ -236,6 +247,7 @@ impl InlineJob {
             drop: drop_inline::<F>,
             taken: false,
             state,
+            not_send: PhantomData,
         }
     }
 
