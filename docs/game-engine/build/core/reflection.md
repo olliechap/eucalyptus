@@ -1378,17 +1378,130 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-07 | todo |
+| P4 | M | REFL-07 | doing |
 
-**Scope.** The module spec's item 18 also marks types, resources and events. `#[script_api]` on
-a struct or enum that derives `Reflect` stores `stability` and `since` (and its `attr`s) where
-the registry can list them (`TypeRegistry::script_types`, in path order), without depending on
-attribute order against `#[derive(Reflect)]` and without a derive helper that clashes with the
-attribute's name; resources and events say which they are. Today the attribute refuses a type.
-Filed by REFL-07.
+**Goal.** Scripting's bindgen, the graph editor's node palette and the agent catalogue need to
+know which reflected types are part of the script API, at what stability and since which
+version, and which of them are ECS components, resources or events, so a script can read a
+resource or handle an event by name. `#[script_api]` on a public struct or enum that derives
+`Reflect` records that in a `'static` `ScriptTypeInfo`, and `TypeRegistry::script_types` lists
+the registered ones in path order. The attribute works the same written above or below
+`#[derive(Reflect)]`, and neither macro reads the other's output. Filed by REFL-07.
 
-**Spec.** What to build item 18; scripting spec What to build item 2 and the `ScriptApi`
-sketch. REFL-07's Built paragraph.
+**Read first.** Module spec: What to build item 18, Module rules 2 to 4. Scripting spec: What
+to build items 2 and 3 (bindgen marks "functions, components, resources and events"; stability
+levels) and the `ScriptApi` sketch. This spec: REFL-07 and REFL-17 (their Built paragraphs:
+explicit registration, ids from paths, `stability`/`since` as `Attr`s). ECS: `euc_ecs`'s
+`Component`, `Resource` and `Event` traits (plain marker traits implemented by hand; `euc_ecs`
+depends on `euc_reflect`, so reflection cannot name them). Code: `euc_reflect/src/function.rs`,
+`src/registry.rs`, `euc_reflect_macros/src/script_api.rs` and `src/lib.rs` (`doc_text`,
+`deprecation`).
+
+**Change.** `euc_reflect`: new `src/script_type.rs` (`ScriptTypeInfo`, `ScriptTypeKind`,
+`ScriptTypeId`, `ScriptType`, `ScriptTypeError`), the script-type half of `TypeRegistry`, the
+exports and the `script_api` docs in `src/lib.rs`, and `tests/script_types.rs`.
+`euc_reflect_macros` (`src/script_api.rs`): the struct and enum arm of `#[script_api]` and its
+refusals. No other crate changes, no new dependency, no setting; the ECS crate is not touched.
+
+**API.**
+
+```rust
+// euc_reflect
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum ScriptTypeKind {
+    Value,      // plain data: parameters, returns, fields (the default)
+    Component,  // `#[script_api(component)]`
+    Resource,   // `#[script_api(resource)]`
+    Event,      // `#[script_api(event)]`
+}
+impl ScriptTypeKind { pub const fn as_str(self) -> &'static str; pub fn parse(&str) -> Option<Self>; }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ScriptTypeId(pub u64);            // FNV-1a 64 of the type's path, as `FnId`
+impl ScriptTypeId { pub const fn of_path(path: &str) -> Self; }
+
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct ScriptTypeInfo {
+    pub type_info: fn() -> &'static TypeInfo,  // `<T as Reflect>::type_info`
+    pub kind: ScriptTypeKind,
+    pub attrs: &'static [Attr],                // `stability`, `since`, then `attr(..)`s
+    pub doc: &'static str,
+    pub deprecated: Option<Deprecation>,
+}
+impl ScriptTypeInfo {
+    pub const fn new(type_info: fn() -> &'static TypeInfo) -> Self;
+    pub const fn with_kind / with_attrs / with_doc / with_deprecated(..) -> Self;
+    pub fn reflected(&self) -> &'static TypeInfo;
+    pub fn path(&self) -> &'static str;        // the type's reflected path
+    pub fn id(&self) -> ScriptTypeId;
+    pub fn stability(&self) -> Stability;
+    pub fn since(&self) -> Option<&'static str>;
+    pub fn attr(&self, key: &str) -> Option<Option<&'static str>>;
+}
+
+pub trait ScriptType: Reflect {              // `#[script_api]` implements it
+    const SCRIPT_TYPE: &'static ScriptTypeInfo;
+}
+
+#[non_exhaustive]
+pub enum ScriptTypeError { DuplicatePath { path }, IdCollision { id, first, second } }
+
+impl TypeRegistry {
+    pub fn register_script_type<T: ScriptType>(&mut self) -> Result<ScriptTypeId, ScriptTypeError>;
+    pub fn register_script_info(&mut self, info: &'static ScriptTypeInfo) -> Result<ScriptTypeId, ScriptTypeError>;
+    pub fn script_types(&self) -> impl Iterator<Item = &'static ScriptTypeInfo> + '_; // path order
+    pub fn script_types_of(&self, kind: ScriptTypeKind) -> impl Iterator<..> + '_;    // path order
+    pub fn script_type(&self, path: &str) -> Option<&'static ScriptTypeInfo>;
+    pub fn script_type_by_id(&self, id: ScriptTypeId) -> Option<&'static ScriptTypeInfo>;
+    pub fn resolve_script_type(&self, name: &str) -> Result<&'static ScriptTypeInfo, NameError>;
+    pub fn script_type_count(&self) -> usize;
+}
+```
+
+**Steps.**
+1. `#[script_api(..)]` on a struct or enum takes `stability`, `since` and `attr(..)` with
+   REFL-07's grammar and defaults (`experimental`; `stable` needs `since`), and at most one of
+   `component`, `resource` and `event`. `path`, `call`, `skip` and `context` are refused with
+   the reason (a type's path is pinned with `#[reflect(path)]`). A type that is not `pub`, a
+   generic type and a union are refused, naming the type.
+2. The attribute emits the item unchanged and `impl euc_reflect::ScriptType for T` whose
+   constant holds `<T as Reflect>::type_info`, the kind, `stability` and `since` as `Attr`s
+   ahead of the `attr(..)`s, the doc comment and Rust's `#[deprecated]`. It reads only the item's
+   own tokens and the derive reads nothing of it, so the order of the two attributes does not
+   matter and the derive declares no `script_api` helper (which would clash with the attribute's
+   name). A type without `Reflect` fails `ScriptType`'s supertrait bound at the type.
+3. `TypeRegistry::register_script_type::<T>()` adds `T` with `register_nested` and lists its
+   `ScriptTypeInfo` by path in a `BTreeMap`; the same info twice keeps one entry, a different
+   info at a registered path is `DuplicatePath` and two paths with one id `IdCollision`, both
+   leaving the registry as it was. Nothing is registered before `main`.
+4. `script_types()` and `script_types_of(kind)` iterate in path order; `script_type`,
+   `script_type_by_id` and `resolve_script_type` (`resolve_name`'s rule) look one up.
+5. The type's `TypeInfo`, its `Reflect` behaviour and every function-side API are unchanged.
+
+**Tests.** `euc_reflect/tests/script_types.rs`, over generic fixture types:
+`a_marked_type_is_listed_with_its_attrs` (the gate), `the_attribute_works_above_or_below_the_derive`,
+`script_types_list_in_path_order_whatever_the_registration_order`,
+`resources_events_and_components_say_which_they_are`, `an_unmarked_kind_is_a_value`,
+`registering_a_type_twice_keeps_one_entry`, `a_different_info_at_a_registered_path_is_refused`,
+`registering_a_script_type_registers_what_it_reaches`, `a_pinned_path_names_the_script_type`,
+`ids_are_fnv1a_of_the_path_and_pinned_by_a_golden`, `deprecation_and_docs_are_read`,
+`resolve_script_type_takes_a_path_or_a_unique_short_name`,
+`an_enum_and_a_tuple_struct_can_be_marked`, `the_type_still_reflects_as_written`. A unit test of
+the id-collision path in `registry.rs` and parser unit tests in `script_api.rs` (every refusal
+names the type). Compile-fail doctests on `script_api`: a type without `Reflect`, a generic
+type, two kinds, `path` on a type, a private type; REFL-07's and REFL-17's doctests stay.
+
+**Settings.** None. Nothing here runs on the tick or has a value a person tunes.
+
+**Done when.** From `engine/`: `cargo test -p euc_reflect -p euc_reflect_macros`,
+`cargo run -p xtask -- check-plan`, and `cargo run -p xtask -- ci`.
+
+**Review.** Ids and order do not depend on compile, link or hasher order. Neither macro depends
+on the other's output or order. Every refusal names the type. No ECS type or trait in
+`euc_reflect`. The registry's type and function behaviour and every existing test are
+unchanged. No serde type in a public signature (Module rule 4).
 
 ### REFL-17 Calling a reflected function through `Value`
 
