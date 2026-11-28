@@ -4,7 +4,8 @@
 //! - `height.r32f.zst`: the float heights.
 //! - `weights.layers.zst`: the layer ids and one `u8` weight plane per layer.
 //! - `holes.bits`: the hole flags, only for a tile that has them.
-//! - `meta.ron`: `(version, cell, resolution, layers, procgen_source, last_stroke_hash)`.
+//! - `meta.ron`: `(version, cell, resolution, layers, procgen_source, last_stroke_hash,
+//!   height_blake3, weights_blake3, holes_blake3)`.
 //!
 //! The bytes are a function of the tile alone, so two machines that save the same sources write
 //! the same files. Little-endian throughout. The two `.zst` files share one layout:
@@ -31,6 +32,14 @@
 //!
 //! The reader checks every size before it allocates, refuses trailing bytes, and
 //! checks that the meta agrees with the other files and with its folder's name.
+//!
+//! **Torn saves (TERR-31).** A save renames a cell's files one at a time, the meta last, so the
+//! meta holds the BLAKE3 hash (64 lowercase hex digits) of each other file as written:
+//! `holes_blake3` is `None` exactly when the cell has no `holes.bits`. The reader compares every
+//! file with its hash before it decodes anything and refuses a cell that differs with
+//! [`TerrainCookError::TornSource`], so a save that stopped after the heights, the weights or
+//! the holes never opens as a mix of two saves. The hashes catch a crash, not a forger: anyone
+//! who edits a file can edit its hash.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -212,14 +221,18 @@ pub fn encode_source_tile(
         Some(s) => format!("Some({})", ron::to_string(s).unwrap_or_default()),
         None => "None".to_string(),
     };
+    let holes_hash = holes.as_deref().map(file_hash);
     let meta = format!(
-        "(\n    version: {SOURCE_FILE_VERSION},\n    cell: (x: {}, y: {}),\n    resolution: {},\n    layers: [{}],\n    procgen_source: {},\n    last_stroke_hash: {},\n)\n",
+        "(\n    version: {SOURCE_FILE_VERSION},\n    cell: (x: {}, y: {}),\n    resolution: {},\n    layers: [{}],\n    procgen_source: {},\n    last_stroke_hash: {},\n    height_blake3: \"{}\",\n    weights_blake3: \"{}\",\n    holes_blake3: {},\n)\n",
         tile.cell.x(),
         tile.cell.y(),
         tile.resolution,
         layers.join(", "),
         text(&meta.procgen_source),
         text(&meta.last_stroke_hash),
+        file_hash(&height),
+        file_hash(&weights),
+        text(&holes_hash),
     );
     Ok(SourceTileFiles {
         height,
@@ -227,6 +240,11 @@ pub fn encode_source_tile(
         holes,
         meta,
     })
+}
+
+/// The BLAKE3 hash of a file's bytes as 64 lowercase hex digits, as the meta holds it.
+fn file_hash(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
 }
 
 fn header(magic: [u8; 4], resolution: u16) -> Vec<u8> {
@@ -355,9 +373,15 @@ struct MetaFile {
     layers: Vec<u16>,
     procgen_source: Option<String>,
     last_stroke_hash: Option<String>,
+    height_blake3: String,
+    weights_blake3: String,
+    holes_blake3: Option<String>,
 }
 
 /// Reads a tile's files. The tile is not checked against a grid; [`SourceSet::new`] does that.
+/// Files that do not match the hashes in the meta are refused with
+/// [`TerrainCookError::TornSource`] (naming the meta's cell and [`META_FILE`]) before anything
+/// is decoded.
 pub fn decode_source_tile(
     files: &SourceTileFiles,
 ) -> Result<(SourceTile, SourceMeta), TerrainCookError> {
@@ -396,6 +420,33 @@ pub fn decode_source_tile(
             META_FILE,
             "the stroke hash is not 64 lowercase hex digits",
         ));
+    }
+    if !check_hash(&meta.height_blake3)
+        || !check_hash(&meta.weights_blake3)
+        || meta.holes_blake3.as_deref().is_some_and(|h| !check_hash(h))
+    {
+        return Err(bad(
+            META_FILE,
+            "a file hash is not 64 lowercase hex digits",
+        ));
+    }
+    // Every file against its hash, in the order a save writes them, before any is decoded.
+    let mut torn = Vec::new();
+    if file_hash(&files.height) != meta.height_blake3 {
+        torn.push(HEIGHT_FILE);
+    }
+    if file_hash(&files.weights) != meta.weights_blake3 {
+        torn.push(WEIGHTS_FILE);
+    }
+    if files.holes.as_deref().map(file_hash) != meta.holes_blake3 {
+        torn.push(HOLES_FILE);
+    }
+    if !torn.is_empty() {
+        return Err(TerrainCookError::TornSource {
+            cell,
+            path: META_FILE.to_string(),
+            files: torn,
+        });
     }
 
     let mut r = Reader {
@@ -590,6 +641,12 @@ pub(crate) fn read_source_cell(
     };
     let (tile, meta) = decode_source_tile(&files).map_err(|err| match err {
         TerrainCookError::SourceFile { path: file, reason } => bad_path(&path.join(file), reason),
+        // The folder names the cell; a meta copied in from another folder still names this one.
+        TerrainCookError::TornSource { files, .. } => TerrainCookError::TornSource {
+            cell,
+            path: path.join(META_FILE).display().to_string(),
+            files,
+        },
         other => other,
     })?;
     if tile.cell != cell {
@@ -605,6 +662,9 @@ pub(crate) fn read_source_cell(
 /// folders as needed. A file whose bytes are already these is left alone; any other is written
 /// to a temporary file beside it and renamed over it. A cell with no holes loses a stale
 /// `holes.bits`. Nothing else under `dir` is touched.
+///
+/// The meta is always written last: it holds the other files' hashes, so a save that stops
+/// part way leaves a cell the reader refuses as torn (TERR-31), never one that opens mixed.
 ///
 /// `dir` itself is trusted as a root: each cell's files are checked against it, but `dir` is
 /// not checked against a content folder. A caller saving under a game's content checks `dir`
