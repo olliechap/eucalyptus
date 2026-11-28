@@ -82,6 +82,21 @@ Mesa's lavapipe (`mesa-vulkan-drivers`) is a software Vulkan device. It is enoug
 GPU tests and offscreen screenshots on a machine without a GPU. Windows and macOS need what
 `CONTRIBUTING.md` lists for them.
 
+## Check a shipped build
+
+A build that ships turns on no test-only feature (any feature named `test-*`, and `euc_ecs`'s
+determinism fixtures) and no dev-only one (`editor`, `tools`, `leak-sampling`, `fuzzing`) of an
+engine or game crate. From an engine checkout, check the game's build in its own workspace:
+
+```bash
+cargo run -p xtask -- check-ship-features --manifest-path <game>/Cargo.toml -p <game crate> [--features <a,b>]
+```
+
+It fails naming each such feature and what turned it on: a crate, one of the game's own features,
+or `--features`. `xtask package --game` runs it before it packages. A game's own build tooling can
+call `euc_build::check_shipped_features` instead. Name a game's own test-only features `test-*`,
+so the same check keeps them out of its shipped builds.
+
 ## 2D games
 
 A 2D game leaves out the 3D world: it depends on `euc_client` with `default-features = false`,

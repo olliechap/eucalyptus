@@ -1,0 +1,11 @@
+[package]
+name = "fixture_game_by_default"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["fixture_engine/determinism-fixture"]
+
+[dependencies]
+fixture_engine = { path = "../engine_part" }

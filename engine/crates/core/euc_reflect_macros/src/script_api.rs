@@ -1,0 +1,825 @@
+//! `#[script_api]` and `fn_info!` (REFL-07): records an `euc_reflect::FnInfo` for a public free
+//! function, or for each public method of an inherent `impl` block, and changes nothing about
+//! the function itself.
+//!
+//! A free function gains a hidden `static __EUC_SCRIPT_FN_<name>` beside it, which `fn_info!`
+//! names. A block gains `impl euc_reflect::ScriptMethods`. Every refusal names the function and,
+//! where there is one, the parameter.
+
+use proc_macro2::{Span, TokenStream, TokenTree};
+use quote::{format_ident, quote, quote_spanned, ToTokens};
+use syn::ext::IdentExt;
+use syn::parse::Parser;
+use syn::spanned::Spanned;
+use syn::{Attribute, Error, FnArg, ImplItem, Item, Lit, LitStr, Result, ReturnType, Type};
+
+use crate::{attr_tokens, check_path_of, doc_text, parse_attr_list, AttrArg};
+
+/// The prefix of the hidden static beside a free function.
+const STATIC_PREFIX: &str = "__EUC_SCRIPT_FN_";
+
+/// What one `#[script_api(...)]` says.
+#[derive(Default)]
+struct Args {
+    stability: Option<(String, Span)>,
+    since: Option<LitStr>,
+    path: Option<LitStr>,
+    attrs: Vec<AttrArg>,
+    skip: Option<Span>,
+}
+
+const STABILITIES: [&str; 3] = ["stable", "experimental", "internal"];
+
+/// `MAJOR.MINOR` or `MAJOR.MINOR.PATCH`, each a run of ASCII digits.
+fn is_version(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    (2..=3).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn parse_args(tokens: TokenStream, what: &str) -> Result<Args> {
+    let mut args = Args::default();
+    let parser = syn::meta::parser(|meta| {
+        let key = crate::path_text(&meta.path);
+        match key.as_str() {
+            "stability" => {
+                let lit: LitStr = meta.value()?.parse()?;
+                if args.stability.is_some() {
+                    return Err(Error::new_spanned(
+                        &lit,
+                        format!("{what} has `stability` twice"),
+                    ));
+                }
+                let text = lit.value();
+                if !STABILITIES.contains(&text.as_str()) {
+                    return Err(Error::new_spanned(
+                        &lit,
+                        format!(
+                            "{what} has stability `{text}`; it is one of `stable`, \
+                             `experimental` and `internal`"
+                        ),
+                    ));
+                }
+                args.stability = Some((text, lit.span()));
+            }
+            "since" => {
+                let lit: LitStr = meta.value()?.parse()?;
+                if args.since.is_some() {
+                    return Err(Error::new_spanned(
+                        &lit,
+                        format!("{what} has `since` twice"),
+                    ));
+                }
+                if !is_version(&lit.value()) {
+                    return Err(Error::new_spanned(
+                        &lit,
+                        format!(
+                            "{what} has since `{}`; it is a version `MAJOR.MINOR` or \
+                             `MAJOR.MINOR.PATCH`, such as \"0.4\"",
+                            lit.value()
+                        ),
+                    ));
+                }
+                args.since = Some(lit);
+            }
+            "path" => {
+                let lit: LitStr = meta.value()?.parse()?;
+                if args.path.is_some() {
+                    return Err(Error::new_spanned(&lit, format!("{what} has `path` twice")));
+                }
+                args.path = Some(lit);
+            }
+            "attr" => {
+                let before = args.attrs.len();
+                parse_attr_list(&meta, &mut args.attrs)?;
+                if let Some(reserved) = args.attrs[before..]
+                    .iter()
+                    .find(|a| a.key == "stability" || a.key == "since")
+                {
+                    return Err(meta.error(format!(
+                        "`{}` is an argument of `#[script_api]` itself, not an `attr` key",
+                        reserved.key
+                    )));
+                }
+            }
+            "skip" => args.skip = Some(meta.path.span()),
+            other => {
+                return Err(meta.error(format!(
+                    "{what} has unknown `#[script_api]` argument `{other}`; the arguments are \
+                     `stability`, `since`, `path`, `attr(...)` and, on a method, `skip`"
+                )))
+            }
+        }
+        Ok(())
+    });
+    parser.parse2(tokens)?;
+    Ok(args)
+}
+
+/// The stability, `since` and `attr`s a function ends with: the block's, overridden key by key
+/// by its own.
+struct Merged {
+    stability: String,
+    since: Option<String>,
+    attrs: Vec<AttrArg>,
+}
+
+fn merge(block: Option<&Args>, own: &Args, what: &str, span: Span) -> Result<Merged> {
+    let stability = own
+        .stability
+        .as_ref()
+        .or(block.and_then(|b| b.stability.as_ref()))
+        .map(|(text, _)| text.clone())
+        .unwrap_or_else(|| "experimental".to_string());
+    let since = own
+        .since
+        .as_ref()
+        .or(block.and_then(|b| b.since.as_ref()))
+        .map(LitStr::value);
+    if stability == "stable" && since.is_none() {
+        return Err(Error::new(
+            span,
+            format!("{what} is `stable` and needs `since = \"MAJOR.MINOR\"`, the version it was added in"),
+        ));
+    }
+    let mut attrs: Vec<AttrArg> = Vec::new();
+    for attr in block.map(|b| b.attrs.as_slice()).unwrap_or(&[]) {
+        if !own.attrs.iter().any(|o| o.key == attr.key) {
+            attrs.push(AttrArg {
+                key: attr.key.clone(),
+                value: attr.value.clone(),
+            });
+        }
+    }
+    for attr in &own.attrs {
+        attrs.push(AttrArg {
+            key: attr.key.clone(),
+            value: attr.value.clone(),
+        });
+    }
+    Ok(Merged {
+        stability,
+        since,
+        attrs,
+    })
+}
+
+/// `#[deprecated]`, `#[deprecated = "note"]` or `#[deprecated(since = "..", note = "..")]`.
+fn deprecation(attrs: &[Attribute]) -> Result<TokenStream> {
+    let Some(attr) = attrs.iter().find(|a| a.path().is_ident("deprecated")) else {
+        return Ok(quote!());
+    };
+    let (mut since, mut note): (Option<String>, Option<String>) = (None, None);
+    match &attr.meta {
+        syn::Meta::Path(_) => {}
+        syn::Meta::NameValue(nv) => {
+            if let syn::Expr::Lit(syn::ExprLit {
+                lit: Lit::Str(s), ..
+            }) = &nv.value
+            {
+                note = Some(s.value());
+            }
+        }
+        syn::Meta::List(_) => attr.parse_nested_meta(|meta| {
+            let lit: LitStr = meta.value()?.parse()?;
+            if meta.path.is_ident("since") {
+                since = Some(lit.value());
+            } else if meta.path.is_ident("note") {
+                note = Some(lit.value());
+            }
+            Ok(())
+        })?,
+    }
+    let opt = |v: Option<String>| match v {
+        Some(v) => quote!(::core::option::Option::Some(#v)),
+        None => quote!(::core::option::Option::None),
+    };
+    let (since, note) = (opt(since), opt(note));
+    Ok(quote!(.with_deprecated(::euc_reflect::Deprecation { since: #since, note: #note })))
+}
+
+/// `tokens` with every `Self` replaced by `self_ty`, for a type's text.
+fn replace_self(tokens: TokenStream, self_ty: &TokenStream) -> TokenStream {
+    tokens
+        .into_iter()
+        .flat_map(|tree| match tree {
+            TokenTree::Ident(ident) if ident == "Self" => self_ty.clone(),
+            TokenTree::Group(group) => {
+                let mut out = proc_macro2::Group::new(
+                    group.delimiter(),
+                    replace_self(group.stream(), self_ty),
+                );
+                out.set_span(group.span());
+                TokenTree::Group(out).into_token_stream()
+            }
+            other => other.into_token_stream(),
+        })
+        .collect()
+}
+
+fn type_text(ty: &Type, self_ty: Option<&TokenStream>) -> String {
+    let tokens = ty.to_token_stream();
+    let tokens = match self_ty {
+        Some(self_ty) => replace_self(tokens, self_ty),
+        None => tokens,
+    };
+    tokens.to_string().replace(' ', "")
+}
+
+/// Refuses a type no script can hold, naming `what` (the function and the parameter).
+fn check_type(ty: &Type, what: &str) -> Result<()> {
+    let refuse = |why: &str| Err(Error::new_spanned(ty, format!("{what} {why}")));
+    match ty {
+        Type::ImplTrait(_) => refuse("is `impl Trait`; a script API type is one reflected type"),
+        Type::TraitObject(_) => {
+            refuse("is a trait object; a script API type is one reflected type")
+        }
+        Type::Slice(_) => refuse("is a slice; take a `Vec<T>` or `&Vec<T>`"),
+        Type::Ptr(_) => refuse("is a raw pointer; scripts cannot pass one"),
+        Type::BareFn(_) => refuse("is a function pointer; callbacks are not in the script API yet"),
+        Type::Never(_) => refuse("is `!`; a script API function returns"),
+        Type::Reference(_) => refuse("is a reference to a reference; pass `&T` or `&mut T`"),
+        Type::Infer(_) | Type::Macro(_) | Type::Verbatim(_) => {
+            refuse("is not a type the script API can name")
+        }
+        Type::Paren(inner) => check_type(&inner.elem, what),
+        Type::Group(inner) => check_type(&inner.elem, what),
+        Type::Path(path) => {
+            let last = path.path.segments.last().map(|s| s.ident.to_string());
+            if last.as_deref() == Some("Result") {
+                return refuse(
+                    "is a `Result`; fallible script API functions are not supported yet \
+                     (REFL-17)",
+                );
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The reflected type a script sees for `ty` and how it is passed.
+struct ParamType {
+    pass: TokenStream,
+    /// The type `type_info` comes from.
+    reflected: TokenStream,
+    text: String,
+    span: Span,
+}
+
+fn param_type(ty: &Type, what: &str, self_ty: Option<&TokenStream>) -> Result<ParamType> {
+    let (pass, inner) = match ty {
+        Type::Reference(r) => {
+            let pass = if r.mutability.is_some() {
+                quote!(::euc_reflect::Pass::Mut)
+            } else {
+                quote!(::euc_reflect::Pass::Ref)
+            };
+            (pass, &*r.elem)
+        }
+        other => (quote!(::euc_reflect::Pass::Value), other),
+    };
+    check_type(inner, what)?;
+    let is_str = matches!(inner, Type::Path(p) if p.qself.is_none() && p.path.is_ident("str"));
+    if is_str && !matches!(ty, Type::Reference(r) if r.mutability.is_none()) {
+        return Err(Error::new_spanned(
+            ty,
+            format!("{what} takes `str` other than as `&str`"),
+        ));
+    }
+    let reflected = if is_str {
+        quote!(::std::string::String)
+    } else {
+        inner.to_token_stream()
+    };
+    Ok(ParamType {
+        pass,
+        reflected,
+        text: type_text(inner, self_ty),
+        span: inner.span(),
+    })
+}
+
+fn param_info(name: &str, ty: ParamType) -> TokenStream {
+    let ParamType {
+        pass,
+        reflected,
+        text,
+        span,
+    } = ty;
+    // Spanned at the type, so a type that is not reflected is reported there with
+    // `Reflect`'s own "is not a reflected type" message.
+    let type_info = quote_spanned!(span=> <#reflected as ::euc_reflect::Reflect>::type_info);
+    quote!(::euc_reflect::ParamInfo::new(#name, #text, #pass, #type_info))
+}
+
+/// The `FnInfo` expression for `sig`. `self_ty` is the block's type for a method.
+fn fn_info_tokens(
+    sig: &syn::Signature,
+    attrs: &[Attribute],
+    merged: Merged,
+    pin: Option<&LitStr>,
+    self_ty: Option<&TokenStream>,
+) -> Result<TokenStream> {
+    let name = sig.ident.unraw().to_string();
+    let what = match self_ty {
+        Some(ty) => format!(
+            "script API method `{}::{name}`",
+            ty.to_string().replace(' ', "")
+        ),
+        None => format!("script API function `{name}`"),
+    };
+    if let Some(constness) = &sig.asyncness {
+        return Err(Error::new_spanned(
+            constness,
+            format!("{what} is `async`; script API functions are not yet"),
+        ));
+    }
+    if let Some(unsafety) = &sig.unsafety {
+        return Err(Error::new_spanned(
+            unsafety,
+            format!("{what} is `unsafe`; a script cannot uphold its contract"),
+        ));
+    }
+    if let Some(abi) = &sig.abi {
+        return Err(Error::new_spanned(
+            abi,
+            format!("{what} has an `extern` ABI; script API functions are Rust functions"),
+        ));
+    }
+    if let Some(variadic) = &sig.variadic {
+        return Err(Error::new_spanned(variadic, format!("{what} is variadic")));
+    }
+    if !sig.generics.params.is_empty() || sig.generics.where_clause.is_some() {
+        return Err(Error::new_spanned(
+            &sig.generics,
+            format!("{what} is generic; a script calls one concrete function"),
+        ));
+    }
+    if let Some(pin) = pin {
+        check_path_of(pin, &name, "the function's name", "script_api")?;
+    }
+
+    let mut receiver = quote!(::euc_reflect::Receiver::None);
+    let mut params = Vec::new();
+    for arg in &sig.inputs {
+        match arg {
+            FnArg::Receiver(r) => {
+                if self_ty.is_none() {
+                    return Err(Error::new_spanned(
+                        r,
+                        format!("{what} has `self`; put `#[script_api]` on its `impl` block"),
+                    ));
+                }
+                if r.colon_token.is_some() {
+                    return Err(Error::new_spanned(
+                        r,
+                        format!("{what} takes a typed `self`; take `self`, `&self` or `&mut self`"),
+                    ));
+                }
+                receiver = match (&r.reference, &r.mutability) {
+                    (Some(_), Some(_)) => quote!(::euc_reflect::Receiver::Mut),
+                    (Some(_), None) => quote!(::euc_reflect::Receiver::Ref),
+                    (None, _) => quote!(::euc_reflect::Receiver::Value),
+                };
+            }
+            FnArg::Typed(pt) => {
+                let pname = match &*pt.pat {
+                    syn::Pat::Ident(pi) if pi.by_ref.is_none() && pi.subpat.is_none() => {
+                        pi.ident.unraw().to_string()
+                    }
+                    other => {
+                        return Err(Error::new_spanned(
+                            other,
+                            format!(
+                                "{what} has a pattern parameter; script API parameters are \
+                                 plain names, so a script can name them"
+                            ),
+                        ))
+                    }
+                };
+                let pwhat = format!("{what}: parameter `{pname}`");
+                let ty = param_type(&pt.ty, &pwhat, self_ty)?;
+                params.push(param_info(&pname, ty));
+            }
+        }
+    }
+
+    let ret = match &sig.output {
+        ReturnType::Default => quote!(),
+        ReturnType::Type(_, ty) => match &**ty {
+            Type::Tuple(t) if t.elems.is_empty() => quote!(),
+            Type::Reference(_) => {
+                return Err(Error::new_spanned(
+                    ty,
+                    format!("{what} returns a reference; a script cannot hold a borrow"),
+                ))
+            }
+            other => {
+                let rwhat = format!("{what}: the return type");
+                check_type(other, &rwhat)?;
+                let ret = param_info(
+                    "return",
+                    ParamType {
+                        pass: quote!(::euc_reflect::Pass::Value),
+                        reflected: other.to_token_stream(),
+                        text: type_text(other, self_ty),
+                        span: other.span(),
+                    },
+                );
+                quote!(.with_ret(#ret))
+            }
+        },
+    };
+
+    let mut stored = vec![AttrArg {
+        key: "stability".into(),
+        value: Some(merged.stability),
+    }];
+    if let Some(since) = merged.since {
+        stored.push(AttrArg {
+            key: "since".into(),
+            value: Some(since),
+        });
+    }
+    stored.extend(merged.attrs);
+    let attrs_tokens = attr_tokens(&stored);
+    let doc = doc_text(attrs);
+    let deprecated = deprecation(attrs)?;
+    let pin = pin.map(|pin| quote!(.with_path_pin(#pin)));
+    let owner = self_ty.map(|_| {
+        quote!(
+            .with_owner(<Self as ::euc_reflect::Reflect>::type_info)
+            .with_receiver(#receiver)
+        )
+    });
+    Ok(quote! {
+        ::euc_reflect::FnInfo::new(#name, ::core::module_path!())
+            #pin
+            #owner
+            .with_params(&[#(#params),*])
+            #ret
+            .with_attrs(#attrs_tokens)
+            .with_doc(#doc)
+            #deprecated
+    })
+}
+
+fn is_pub(vis: &syn::Visibility) -> bool {
+    matches!(vis, syn::Visibility::Public(_))
+}
+
+/// Takes the `#[script_api(...)]` attributes off a method, returning what they say.
+fn take_method_args(attrs: &mut Vec<Attribute>, what: &str) -> Result<Option<Args>> {
+    let mut found: Option<Args> = None;
+    let mut kept = Vec::with_capacity(attrs.len());
+    for attr in attrs.drain(..) {
+        let is_ours = attr
+            .path()
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "script_api");
+        if !is_ours {
+            kept.push(attr);
+            continue;
+        }
+        if found.is_some() {
+            return Err(Error::new_spanned(
+                &attr,
+                format!("{what} has `#[script_api]` twice"),
+            ));
+        }
+        let tokens = match &attr.meta {
+            syn::Meta::Path(_) => TokenStream::new(),
+            syn::Meta::List(list) => list.tokens.clone(),
+            syn::Meta::NameValue(nv) => {
+                return Err(Error::new_spanned(nv, "write `#[script_api(...)]`"))
+            }
+        };
+        found = Some(parse_args(tokens, what)?);
+    }
+    *attrs = kept;
+    Ok(found)
+}
+
+pub(crate) fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream> {
+    let item: Item = syn::parse2(item)?;
+    match item {
+        Item::Fn(func) => expand_fn(args, func),
+        Item::Impl(block) => expand_impl(args, block),
+        other => Err(Error::new_spanned(
+            other,
+            "`#[script_api]` goes on a public function or an inherent `impl` block; marking \
+             types, resources and events is REFL-16",
+        )),
+    }
+}
+
+fn expand_fn(args: TokenStream, func: syn::ItemFn) -> Result<TokenStream> {
+    let name = func.sig.ident.unraw().to_string();
+    let what = format!("script API function `{name}`");
+    let args = parse_args(args, &what)?;
+    if let Some(skip) = args.skip {
+        return Err(Error::new(
+            skip,
+            format!("{what}: `skip` is for a method in a `#[script_api]` block"),
+        ));
+    }
+    if !is_pub(&func.vis) {
+        return Err(Error::new_spanned(
+            &func.sig.ident,
+            format!("{what} is not `pub`; the script API is public"),
+        ));
+    }
+    let merged = merge(None, &args, &what, func.sig.ident.span())?;
+    let info = fn_info_tokens(&func.sig, &func.attrs, merged, args.path.as_ref(), None)?;
+    let vis = &func.vis;
+    let static_name = format_ident!("{STATIC_PREFIX}{name}");
+    let doc = format!("The script API's `FnInfo` for [`{name}`]; name it with `fn_info!`.");
+    Ok(quote! {
+        #func
+
+        #[doc = #doc]
+        #[doc(hidden)]
+        #[allow(non_upper_case_globals)]
+        #vis static #static_name: ::euc_reflect::FnInfo = #info;
+    })
+}
+
+fn expand_impl(args: TokenStream, mut block: syn::ItemImpl) -> Result<TokenStream> {
+    let self_ty = block.self_ty.to_token_stream();
+    let ty_text = self_ty.to_string().replace(' ', "");
+    let what = format!("script API block `impl {ty_text}`");
+    if let Some((_, path, _)) = &block.trait_ {
+        return Err(Error::new_spanned(
+            path,
+            format!("{what} is a trait impl; `#[script_api]` goes on an inherent `impl` block"),
+        ));
+    }
+    if !block.generics.params.is_empty() || block.generics.where_clause.is_some() {
+        return Err(Error::new_spanned(
+            &block.generics,
+            format!("{what} is generic; a script calls one concrete type's methods"),
+        ));
+    }
+    if let Some(unsafety) = &block.unsafety {
+        return Err(Error::new_spanned(unsafety, format!("{what} is `unsafe`")));
+    }
+    let block_args = parse_args(args, &what)?;
+    if let Some(skip) = block_args.skip {
+        return Err(Error::new(
+            skip,
+            format!("{what}: `skip` is for one method; leave the block unmarked instead"),
+        ));
+    }
+    if let Some(path) = &block_args.path {
+        return Err(Error::new_spanned(
+            path,
+            format!("{what}: `path` pins one method; a block's methods follow the type's reflected path"),
+        ));
+    }
+
+    let mut infos = Vec::new();
+    for item in &mut block.items {
+        let ImplItem::Fn(method) = item else { continue };
+        let name = method.sig.ident.unraw().to_string();
+        let mwhat = format!("script API method `{ty_text}::{name}`");
+        let own = take_method_args(&mut method.attrs, &mwhat)?;
+        if !is_pub(&method.vis) {
+            if own.is_some() {
+                return Err(Error::new_spanned(
+                    &method.sig.ident,
+                    format!("{mwhat} is not `pub`; the script API is public"),
+                ));
+            }
+            continue;
+        }
+        let own = own.unwrap_or_default();
+        if own.skip.is_some() {
+            continue;
+        }
+        let merged = merge(Some(&block_args), &own, &mwhat, method.sig.ident.span())?;
+        infos.push(fn_info_tokens(
+            &method.sig,
+            &method.attrs,
+            merged,
+            own.path.as_ref(),
+            Some(&self_ty),
+        )?);
+    }
+
+    let self_ty_tokens = &block.self_ty;
+    Ok(quote! {
+        #block
+
+        impl ::euc_reflect::ScriptMethods for #self_ty_tokens {
+            const SCRIPT_METHODS: &'static [::euc_reflect::FnInfo] = &[#(#infos),*];
+        }
+    })
+}
+
+/// `fn_info!(a::b::name)` → `&a::b::__EUC_SCRIPT_FN_name`.
+pub(crate) fn fn_info(input: TokenStream) -> Result<TokenStream> {
+    let mut path: syn::Path = syn::parse2(input)?;
+    let Some(last) = path.segments.last_mut() else {
+        return Err(Error::new(
+            Span::call_site(),
+            "`fn_info!` takes a function's path",
+        ));
+    };
+    if !last.arguments.is_none() {
+        return Err(Error::new_spanned(
+            &last.arguments,
+            "`fn_info!` takes a function's path without generic arguments",
+        ));
+    }
+    let name = last.ident.unraw().to_string();
+    last.ident = syn::Ident::new(&format!("{STATIC_PREFIX}{name}"), last.ident.span());
+    Ok(quote!(&#path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn error(args: TokenStream, item: TokenStream) -> String {
+        expand(args, item).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn versions_are_major_minor_with_an_optional_patch() {
+        for good in ["0.4", "1.2.3", "10.0"] {
+            assert!(is_version(good), "{good}");
+        }
+        for bad in ["1", "1.", "1.2.3.4", "v1.2", "1.x", ""] {
+            assert!(!is_version(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn refusals_name_the_function_and_the_parameter() {
+        let generic = error(
+            quote!(),
+            quote!(
+                pub fn pick<T>(x: T) {}
+            ),
+        );
+        assert!(generic.contains("`pick` is generic"), "{generic}");
+        let pattern = error(
+            quote!(),
+            quote!(
+                pub fn add((a, b): (i32, i32)) {}
+            ),
+        );
+        assert!(
+            pattern.contains("`add` has a pattern parameter"),
+            "{pattern}"
+        );
+        let slice = error(
+            quote!(),
+            quote!(
+                pub fn sum(xs: &[i32]) {}
+            ),
+        );
+        assert!(
+            slice.contains("`sum`: parameter `xs` is a slice"),
+            "{slice}"
+        );
+        let result = error(
+            quote!(),
+            quote!(
+                pub fn load() -> Result<i32, ()> {
+                    Ok(1)
+                }
+            ),
+        );
+        assert!(
+            result.contains("`load`: the return type is a `Result`"),
+            "{result}"
+        );
+        let private = error(
+            quote!(),
+            quote!(
+                fn hidden() {}
+            ),
+        );
+        assert!(private.contains("`hidden` is not `pub`"), "{private}");
+        let stable = error(
+            quote!(stability = "stable"),
+            quote!(
+                pub fn go() {}
+            ),
+        );
+        assert!(
+            stable.contains("`go` is `stable` and needs `since"),
+            "{stable}"
+        );
+        let unknown = error(
+            quote!(stability = "beta"),
+            quote!(
+                pub fn go() {}
+            ),
+        );
+        assert!(unknown.contains("stability `beta`"), "{unknown}");
+        let reserved = error(
+            quote!(attr(since = "1.0")),
+            quote!(
+                pub fn go() {}
+            ),
+        );
+        assert!(reserved.contains("`since` is an argument"), "{reserved}");
+        let pin = error(
+            quote!(path = "game::other"),
+            quote!(
+                pub fn go() {}
+            ),
+        );
+        assert!(
+            pin.contains("must end in the function's name `go`"),
+            "{pin}"
+        );
+        let selfish = error(
+            quote!(),
+            quote!(
+                pub fn go(&self) {}
+            ),
+        );
+        assert!(
+            selfish.contains("put `#[script_api]` on its `impl` block"),
+            "{selfish}"
+        );
+        let r#struct = error(
+            quote!(),
+            quote!(
+                pub struct S;
+            ),
+        );
+        assert!(r#struct.contains("REFL-16"), "{}", r#struct);
+    }
+
+    #[test]
+    fn block_refusals_name_the_method() {
+        let tr = error(
+            quote!(),
+            quote!(impl Clone for S { fn clone(&self) -> S { S } }),
+        );
+        assert!(tr.contains("`impl S` is a trait impl"), "{tr}");
+        let generic = error(
+            quote!(),
+            quote!(
+                impl<T> W<T> {}
+            ),
+        );
+        assert!(generic.contains("is generic"), "{generic}");
+        let private = error(
+            quote!(),
+            quote!(impl S {
+                #[script_api(stability = "internal")]
+                fn hidden(&self) {}
+            }),
+        );
+        assert!(private.contains("`S::hidden` is not `pub`"), "{private}");
+        let typed = error(quote!(), quote!(impl S { pub fn take(self: Box<Self>) {} }));
+        assert!(typed.contains("`S::take` takes a typed `self`"), "{typed}");
+        let borrowed = error(
+            quote!(),
+            quote!(impl S { pub fn get(&self) -> &i32 { &1 } }),
+        );
+        assert!(
+            borrowed.contains("`S::get` returns a reference"),
+            "{borrowed}"
+        );
+    }
+
+    #[test]
+    fn method_args_override_the_block_key_by_key() {
+        let block = parse_args(
+            quote!(
+                stability = "stable",
+                since = "1.0",
+                attr(group = "a"),
+                attr(x)
+            ),
+            "b",
+        )
+        .unwrap();
+        let own = parse_args(quote!(stability = "internal", attr(group = "b")), "m").unwrap();
+        let merged = merge(Some(&block), &own, "m", Span::call_site()).unwrap();
+        assert_eq!(merged.stability, "internal");
+        assert_eq!(merged.since.as_deref(), Some("1.0"));
+        let keys: Vec<(&str, Option<&str>)> = merged
+            .attrs
+            .iter()
+            .map(|a| (a.key.as_str(), a.value.as_deref()))
+            .collect();
+        assert_eq!(keys, [("x", None), ("group", Some("b"))]);
+    }
+
+    #[test]
+    fn fn_info_names_the_hidden_static() {
+        let out = fn_info(quote!(a::b::r#apply)).unwrap().to_string();
+        assert_eq!(out, "& a :: b :: __EUC_SCRIPT_FN_apply");
+    }
+}
