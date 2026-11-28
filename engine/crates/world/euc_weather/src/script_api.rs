@@ -60,7 +60,12 @@ pub mod wind {
 
     /// Wind velocity in m/s, world axes, at `position` (world metres) `altitude_m` above the
     /// ground, at the world clock's game time. Zero without a wind field.
-    #[script_api(call, path = "euc_weather::wind::velocity", attr(pure))]
+    #[script_api(
+        call,
+        path = "euc_weather::wind::velocity",
+        attr(pure),
+        attr(capability = "ecs-read")
+    )]
     pub fn velocity(
         #[script_api(context)] world: &World,
         position: Vec3,
@@ -71,7 +76,12 @@ pub mod wind {
 
     /// Wind speed in m/s (the length of [`velocity`]) at `position` `altitude_m` above the
     /// ground, now. Zero without a wind field.
-    #[script_api(call, path = "euc_weather::wind::speed", attr(pure))]
+    #[script_api(
+        call,
+        path = "euc_weather::wind::speed",
+        attr(pure),
+        attr(capability = "ecs-read")
+    )]
     pub fn speed(
         #[script_api(context)] world: &World,
         position: Vec3,
@@ -82,7 +92,12 @@ pub mod wind {
 
     /// Gust offset at `position` `altitude_m` above the ground, now, as a fraction of the mean
     /// speed: positive in a gust, negative in a lull. Zero without a wind field.
-    #[script_api(call, path = "euc_weather::wind::gust", attr(pure))]
+    #[script_api(
+        call,
+        path = "euc_weather::wind::gust",
+        attr(pure),
+        attr(capability = "ecs-read")
+    )]
     pub fn gust(
         #[script_api(context)] world: &World,
         position: Vec3,
@@ -102,6 +117,7 @@ pub mod time {
         call,
         path = "euc_weather::time::seconds",
         attr(pure),
+        attr(capability = "ecs-read"),
         stability = "stable",
         since = "0.1"
     )]
@@ -110,19 +126,34 @@ pub mod time {
     }
 
     /// The hour of the game day, in `[0, 24)`.
-    #[script_api(call, path = "euc_weather::time::hour", attr(pure))]
+    #[script_api(
+        call,
+        path = "euc_weather::time::hour",
+        attr(pure),
+        attr(capability = "ecs-read")
+    )]
     pub fn hour(#[script_api(context)] world: &World) -> Result<f32, EnvError> {
         Ok(clock(world)?.hour())
     }
 
     /// The day of the game year, `1..=365`.
-    #[script_api(call, path = "euc_weather::time::day_of_year", attr(pure))]
+    #[script_api(
+        call,
+        path = "euc_weather::time::day_of_year",
+        attr(pure),
+        attr(capability = "ecs-read")
+    )]
     pub fn day_of_year(#[script_api(context)] world: &World) -> Result<u16, EnvError> {
         Ok(clock(world)?.day_of_year())
     }
 
     /// Whole game years since the epoch, from 0.
-    #[script_api(call, path = "euc_weather::time::year", attr(pure))]
+    #[script_api(
+        call,
+        path = "euc_weather::time::year",
+        attr(pure),
+        attr(capability = "ecs-read")
+    )]
     pub fn year(#[script_api(context)] world: &World) -> Result<u32, EnvError> {
         Ok(clock(world)?.year())
     }

@@ -1,6 +1,7 @@
 //! The engine's script API (SCRIPT-22): the checked-in bindgen output is fresh, the same for
 //! any registration order, and every engine function is callable from a graph; the reflected
-//! wind functions give the `world.wind` node's bits.
+//! wind functions give the `world.wind` node's bits; the WIT package (SCRIPT-21) holds every
+//! engine function in its capability group and passes the checker.
 
 use std::path::PathBuf;
 
@@ -12,7 +13,7 @@ use euc_script::{
     lend_self, GraphCompiler, HostBindings, Literal, PinType, ScriptGraph, ScriptHost,
     ScriptModuleId, TickEnv, Value,
 };
-use euc_script_bindgen::{Bindgen, Generated};
+use euc_script_bindgen::{check_wit, wit_name, Bindgen, Generated, CAPABILITY_ATTR};
 use euc_script_engine_api::{
     engine_registry, generate, ADOPTERS, API_DIR, ENGINE_API_TITLE, ENGINE_API_VERSION,
 };
@@ -33,6 +34,41 @@ fn generate_from(registry: &TypeRegistry) -> Generated {
 fn the_checked_in_api_is_fresh() {
     if let Err(stale) = generate().sync(&api_dir()) {
         panic!("{stale}");
+    }
+}
+
+#[test]
+fn the_wit_package_passes_the_checker() {
+    let checked_in = std::fs::read_to_string(api_dir().join(Generated::WIT)).unwrap();
+    if let Err(e) = check_wit(&checked_in) {
+        panic!("{}: {e}", Generated::WIT);
+    }
+    assert!(checked_in.contains("package euc:game@0.1.0;"));
+}
+
+#[test]
+fn every_engine_function_is_in_the_wit_package() {
+    let registry = engine_registry();
+    let bindgen = Bindgen::new(&registry, ENGINE_API_VERSION);
+    let refused = bindgen.wit_refused();
+    assert!(refused.is_empty(), "{refused:?}");
+    let wit = bindgen.wit();
+    for info in registry.functions() {
+        let group = info
+            .attr(CAPABILITY_ATTR)
+            .flatten()
+            .unwrap_or_else(|| panic!("{} has no capability group", info.path()));
+        let name = wit_name(&info.path()).unwrap();
+        // The function is declared inside its group's interface.
+        let start = wit
+            .find(&format!("\ninterface {group} {{"))
+            .unwrap_or_else(|| panic!("no interface {group}"));
+        let end = start + wit[start..].find("\n}\n").unwrap();
+        assert!(
+            wit[start..end].contains(&format!("    {name}: func(")),
+            "{} is not in `{group}`",
+            info.path()
+        );
     }
 }
 
