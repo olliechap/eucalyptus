@@ -591,7 +591,10 @@ fn an_anchor_beside_a_thin_wall_is_not_joined_through_it() {
     let set = splines(&out);
     assert_eq!(set.len(), 1);
     let spline = &set.splines()[0];
-    let mut got = [ground_xz(spline, 0), ground_xz(spline, spline.points.len() - 1)];
+    let mut got = [
+        ground_xz(spline, 0),
+        ground_xz(spline, spline.points.len() - 1),
+    ];
     got.sort_by(|a, b| a[0].total_cmp(&b[0]));
     assert_eq!(got, [ends[1], ends[0]]);
     assert!(spline.length_m() > 1000.0, "{} m", spline.length_m());
@@ -745,7 +748,7 @@ fn meets_inside(a: [f64; 2], b: [f64; 2], r: [f64; 4]) -> bool {
 
 #[test]
 fn seeded_highways_never_cross_blocked_ground() {
-    let mut cases = Cases(0x5052_4f43_2d32_36);
+    let mut cases = Cases(0x0050_524f_432d_3236);
     let (mut joined, mut refused) = (0, 0);
     for case in 0..40 {
         // Blocks with corners on samples, two to thirty samples a side.
