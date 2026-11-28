@@ -25,7 +25,7 @@
   `VoxelChunks` cuts a field into chunks that `VoxelEdit`s change and that mesh again a budgeted
   number a frame, nearest first; `encode_edits` gives an edit list one byte encoding,
   `ChunkEdits` holds a chunk's edits for cell deltas and saves, and `ChunkGeometries` swaps
-  rebuilt meshes in the renderer (VOX-05, review).
+  rebuilt meshes in the renderer (VOX-05, done).
   `VoxelChunks::with_lods` gives each chunk coarse levels that close on their own, so neighbours
   at any two levels show no crack; `rebuild_lods` rebuilds every level of a chunk in one frame,
   charged every level's columns, and writes the levels' texels into the atlas;
@@ -125,7 +125,7 @@ and `voxel.figure_depth` sets sprite figure depth.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VOX-03 | review |
+| P4 | L | VOX-03 | done |
 
 **Goal.** A game changes a height field while it runs (digs a hole, raises a wall, fills a
 ditch) with plain edit commands, and only the chunks an edit touched are meshed again, a few
@@ -332,13 +332,15 @@ Choices, each made here:
   already names no renderer type, so it moves as it is.
 
 Still open:
+- Carried to VOX-11 (delegated review, Decision Maker, 2026-11-28): `reviews/done-sweep/retro-689.md` S1, the chunk size in `ChunkEdits`; due before any game ships a release whose saves hold `ChunkEdits`.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-28): VOX-05: the bench samples.
 - Chunk LODs: an edited chunk has one LOD; VOX-03's LODs are for whole fields (VOX-07).
 - Edits change heights only, not texels (VOX-07).
 - Replication and a server-linkable crate (VOX-08, P4m).
 - Rebuilds run on the calling thread; a game with many edits a frame may want them on the job
   pool, which `VoxelChunks::chunk_mesh` (`&self`) already allows.
 
-Person check:
+Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/batch25-ruling.md` P5 to P7; the bench samples are carried to VER-20 (`reviews/done-sweep/batch26-ruling.md` #6):
 - `euc_voxel` gains dev-dependencies on `euc_world`, `euc_world_cook`, `euc_ecs`,
   `euc_asset_db`, `euc_math` and `euc_verify_harness` for its tests; dev-dependencies are not
   layer edges, and no normal dependency or `layers.ron` entry changed.
@@ -348,6 +350,8 @@ Person check:
   the reference machine.
 - The board was not updated: the `eucalyptus` MCP server does not connect in these
   containers.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch26-ruling.md` #6, with its person checks decided in `reviews/done-sweep/batch25-ruling.md` P5 to P7; carries: the bench samples to VER-20, and VOX-11, due before any game ships saves holding `ChunkEdits` (C1); record `reviews/done-sweep/VOX-05.md`, on the ci at 488f5297 that batch 25 accepted (`ci-logs/done-sweep/main-ci-488f5297.log` and `-tail.log`; no file of its crates changed up to df3cce6e). Every dependency is `done`.
 
 ### VOX-06 Bake processor
 
@@ -1099,10 +1103,12 @@ another package, to settle, and is expanded against it then.
 `ChunkEdits` is `{ chunk, columns: [local index, height], texels }`, and `voxel.chunk_size` is a
 `Game`-scope setting a game can change between releases: a save made at 32 loads at 64 onto other
 pixels with no error whenever the indices fit the new area. Carry `chunk_size` in `ChunkEdits`,
-`#[reflect(default)]` as `texels` is, and have `load_chunk_edits` refuse a mismatch.
+`#[reflect(default)]` as `texels` is, and have `load_chunk_edits` refuse a mismatch. It must land before any game
+ships a release whose saves hold voxel edits (`reviews/done-sweep/batch26-ruling.md` C1).
 
 **Tests.** Edits saved at one `voxel.chunk_size` and loaded at another are refused, naming both sizes;
-a save without the field loads at the default as before.
+a save without the field loads as before when the build's `chunk_size` is the default, and is refused
+when it is not, since it cannot be told from a save made at another size (`reviews/done-sweep/batch26-ruling.md` C1).
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (persistence).
 
