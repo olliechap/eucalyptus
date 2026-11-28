@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use euc_build::BuildPaths;
+use euc_build::{BuildPaths, MSVC_C_COMPILER};
 
 /// A fresh folder standing in for a workspace inside a person's home.
 fn workspace(name: &str) -> PathBuf {
@@ -92,4 +92,67 @@ fn a_c_fixture_built_with_the_prefix_map_names_no_folder() {
     let mapped = build("mapped.o", &paths(&dir).c_flags());
     assert!(!holds(&mapped, &dir));
     assert!(holds(&mapped, Path::new("/build/src/codec.c")));
+}
+
+/// PKG-23: an MSVC target's C code, built with `clang-cl` and the plan's MSVC flags, names no
+/// folder in `__FILE__` or in its CodeView debug info; without them it does. It cross-compiles
+/// a COFF object for `x86_64-pc-windows-msvc`, which needs no Windows headers or linker, so it
+/// runs wherever `clang-cl` is installed. Linking a whole Windows shipping client is a Windows
+/// runner's (VER-20).
+#[test]
+fn an_msvc_c_fixture_built_by_clang_cl_with_the_prefix_map_names_no_folder() {
+    // `clang-cl`, or Clang's own driver in its MSVC mode, which is the same compiler.
+    let runs = |program: &str, args: &[&str]| {
+        Command::new(program)
+            .args(args)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    let (clang_cl, mode): (&str, &[&str]) = if runs(MSVC_C_COMPILER, &[]) {
+        (MSVC_C_COMPILER, &[])
+    } else if runs("clang", &["--driver-mode=cl"]) {
+        ("clang", &["--driver-mode=cl"])
+    } else {
+        // A Windows shipping build needs it; a machine without it cannot make one, and the
+        // plan's flags are checked by `profile.rs`'s tests.
+        eprintln!("skipped: neither clang-cl nor clang is on PATH");
+        return;
+    };
+    let dir = workspace("msvc");
+    let source = dir.join("src/codec.c");
+    std::fs::write(
+        &source,
+        "const char *where_am_i(void) { return __FILE__; }\n",
+    )
+    .unwrap();
+    // The object goes outside the workspace, as a build script's goes to `OUT_DIR` in the
+    // target folder: CodeView names the object file itself, and the linker keeps that in the
+    // PDB, which is published to the symbol store, not shipped.
+    let objects = dir.parent().unwrap().parent().unwrap().join("target");
+    std::fs::create_dir_all(&objects).unwrap();
+    let build = |name: &str, flags: &[String]| {
+        let out = objects.join(name);
+        let output = Command::new(clang_cl)
+            .args(mode)
+            .args(["--target=x86_64-pc-windows-msvc", "/c", "/O2", "/Z7"])
+            .args(flags)
+            .arg(&source)
+            .arg(format!("/Fo{}", out.display()))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::read(out).unwrap()
+    };
+    let plain = build("plain.obj", &[]);
+    assert!(holds(&plain, &dir), "the fixture would show a leak");
+    let mapped = build("mapped.obj", &paths(&dir).msvc_c_flags());
+    assert!(!holds(&mapped, &dir));
+    assert!(!holds(&mapped, dir.parent().unwrap()));
+    assert!(holds(&mapped, Path::new("/build/src/codec.c")));
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap());
 }

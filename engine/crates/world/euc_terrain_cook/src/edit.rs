@@ -28,9 +28,9 @@ use euc_terrain::{
 use euc_world::{CellId, GridDesc};
 
 use crate::{
-    encode_edits, erode_sources, read_source_dir, write_source_dir, FoliageScatter, RoadCurve,
-    SaveReport, ScatterExclusion, SourceLayer, SourceMeta, SourceSet, SourceTile, TerrainCook,
-    TerrainCookError, TerrainCooker, MAX_SOURCE_HEIGHT_M,
+    encode_edits, erode_sources, read_source_dir, write_source_dir, write_source_dir_in_content,
+    FoliageScatter, RoadCurve, SaveReport, ScatterExclusion, SourceLayer, SourceMeta, SourceSet,
+    SourceTile, TerrainCook, TerrainCookError, TerrainCooker, MAX_SOURCE_HEIGHT_M,
 };
 use crate::{ErodeRegion, Erosion};
 
@@ -419,10 +419,28 @@ impl TerrainDocument {
     /// unchanged alone. Each cell keeps its procgen source; its stroke hash becomes
     /// [`TerrainDocument::stroke_hash`] when the history has edits, and stays as opened when it
     /// has none. The history is kept: saving is not an edit.
+    ///
+    /// `dir` is trusted as a root; a save under a game's content folder is
+    /// [`TerrainDocument::save_in_content`].
     pub fn save(&self, dir: &Path) -> Result<SaveReport, TerrainCookError> {
+        write_source_dir(dir, &self.sources, &self.save_meta())
+    }
+
+    /// [`TerrainDocument::save`] under the game's content folder `content_root`, through
+    /// [`write_source_dir_in_content`]: a `dir` that leads out of the content folder, through a
+    /// linked parent or `..`, is refused with nothing written (TERR-28).
+    pub fn save_in_content(
+        &self,
+        content_root: &Path,
+        dir: &Path,
+    ) -> Result<SaveReport, TerrainCookError> {
+        write_source_dir_in_content(content_root, dir, &self.sources, &self.save_meta())
+    }
+
+    /// Each cell's meta as a save writes it.
+    fn save_meta(&self) -> BTreeMap<CellId, SourceMeta> {
         let hash = self.stroke_hash();
-        let meta = self
-            .sources
+        self.sources
             .cells()
             .map(|cell| {
                 let mut meta = self.source_meta.get(&cell).cloned().unwrap_or_default();
@@ -431,8 +449,7 @@ impl TerrainDocument {
                 }
                 (cell, meta)
             })
-            .collect();
-        write_source_dir(dir, &self.sources, &meta)
+            .collect()
     }
 
     /// The meta a cell's files were opened with, if the document was opened from files.

@@ -18,6 +18,11 @@
 //!
 //! With `--names V1` (SCRIPT-15) the host takes the names V1 registered from the world, unloads
 //! V1 and then prints the names, which must still be readable.
+//!
+//! With `--type-info V1` (SCRIPT-17) the host takes the type info of V1's reflected `Lap`, the
+//! nested type of one of its fields and the access names of V1's system from the world,
+//! unloads V1, prints them, loads V1 again, unloads it again and prints them once more: they
+//! are the world's own copies, so they must still be readable each time.
 
 use std::path::{Path, PathBuf};
 
@@ -160,6 +165,70 @@ fn names(v1: &Path) {
     println!("reflected [{}]", reflected.join(","));
 }
 
+/// One line describing a type: its path, kind, version and each field with its type name, the
+/// nested type's path and its attributes.
+fn describe(info: &euc_reflect::TypeInfo) -> String {
+    let fields: Vec<String> = info
+        .fields
+        .iter()
+        .map(|field| {
+            let nested = field.field_type().map_or("-", |nested| nested.path);
+            format!("{}:{}={nested}", field.name, field.type_name)
+        })
+        .collect();
+    format!(
+        "{} {:?} v{} [{}]",
+        info.path,
+        info.kind,
+        info.version,
+        fields.join(",")
+    )
+}
+
+/// Type info and system access taken from a library plugin's world, read after the library
+/// is unloaded, and again after it has been loaded and unloaded once more (SCRIPT-17).
+fn type_info(v1: &Path) {
+    let take = |host: &mut ScriptHost| {
+        let mut world = World::new(WorldDesc::default());
+        host.load_plugin(v1, &mut world).expect("load v1");
+        world.run_schedule();
+        let info = world.reflected_info("Lap").expect("Lap is reflected");
+        let desc = world
+            .system_desc("fixture.play")
+            .expect("the fixture's system");
+        (world, info, desc)
+    };
+    let mut host = ScriptHost::new();
+    host.set_world_setup(|| World::new(WorldDesc::default()));
+    let (mut world, info, desc) = take(&mut host);
+    let nested = info
+        .field("label")
+        .and_then(euc_reflect::FieldInfo::field_type)
+        .expect("label's type is recorded");
+    host.unload_plugin(&mut world).expect("unload");
+    drop(world);
+    println!("v1 mapped {}", mapped(v1));
+    // Were these still pointers into V1, they would read unmapped memory here.
+    let print = |when: &str| {
+        println!("{when} type {}", describe(info));
+        println!("{when} nested {}", describe(nested));
+        println!(
+            "{when} access {} reads [{}] writes [{}]",
+            desc.name,
+            desc.reads.join(","),
+            desc.writes.join(",")
+        );
+    };
+    print("unloaded");
+    let (mut again, info_again, _) = take(&mut host);
+    // A library carries its own copy of the copies' set, so a new load makes a new copy.
+    println!("reloaded {}", describe(info_again));
+    host.unload_plugin(&mut again).expect("unload again");
+    drop(again);
+    println!("v1 mapped {}", mapped(v1));
+    print("unloaded again");
+}
+
 fn main() {
     let paths: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     if let [flag, late, v1] = paths.as_slice()
@@ -177,10 +246,16 @@ fn main() {
     {
         return names(v1);
     }
+    if let [flag, v1] = paths.as_slice()
+        && flag.as_os_str() == "--type-info"
+    {
+        return type_info(v1);
+    }
     let [v1, v2, bad] = paths.as_slice() else {
         eprintln!(
             "usage: plugin_host V1 V2 BAD | plugin_host --first-load LATE V1 \
-             | plugin_host --setup-panics LATE V1 | plugin_host --names V1"
+             | plugin_host --setup-panics LATE V1 | plugin_host --names V1 \
+             | plugin_host --type-info V1"
         );
         std::process::exit(2);
     };

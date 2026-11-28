@@ -275,3 +275,42 @@ fn names_taken_from_a_library_plugins_world_outlive_the_library() {
     assert_eq!(lines[3], "reflected [script_fixture_plugin::Lap]");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn type_info_and_access_taken_from_a_library_plugins_world_outlive_the_library() {
+    // SCRIPT-17: the world keeps its own copies of a library's type info (nested types and
+    // all) and of its systems' access names, so ones taken from it are still readable once the
+    // library is unloaded, and again after it is loaded and unloaded once more.
+    let _turn = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("euc_plugin_type_info_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib = dir.join(format!("fixture_1{}", std::env::consts::DLL_SUFFIX));
+    build("1", &lib);
+    let output = Command::new(host_exe())
+        .arg("--type-info")
+        .arg(&lib)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{:?}\n{text}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].starts_with("v1 mapped "), "{}", lines[0]);
+    assert_unloaded(lines[0], "the unloaded v1 library");
+    let ty = "type script_fixture_plugin::Lap Struct v1 [count:i64=i64,label:String=String]";
+    let nested = "nested String Primitive v1 []";
+    let access = "access fixture.play reads [script_fixture_plugin::Lap] writes [Score,Spin]";
+    assert_eq!(lines[1], format!("unloaded {ty}"));
+    assert_eq!(lines[2], format!("unloaded {nested}"));
+    assert_eq!(lines[3], format!("unloaded {access}"));
+    assert_eq!(lines[4], format!("reloaded {}", &ty["type ".len()..]));
+    assert_unloaded(lines[5], "the v1 library unloaded again");
+    assert_eq!(lines[6], format!("unloaded again {ty}"));
+    assert_eq!(lines[7], format!("unloaded again {nested}"));
+    assert_eq!(lines[8], format!("unloaded again {access}"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

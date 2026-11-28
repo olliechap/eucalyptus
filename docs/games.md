@@ -222,7 +222,8 @@ pinned toolchain, so the game's shipping build sets three things itself:
   line tables cost the shipped binary nothing: `euc-package` publishes them and strips them.
 - **The remap.** Every build-machine folder rustc or a C build script sees goes through
   `--remap-path-prefix` (in `CARGO_ENCODED_RUSTFLAGS`) and `-ffile-prefix-map` (in `CFLAGS` and
-  `CXXFLAGS`, with `CC_SHELL_ESCAPED_FLAGS=1`): the home folder to `/home`, `RUSTUP_HOME` to
+  `CXXFLAGS`, with `CC_SHELL_ESCAPED_FLAGS=1`; for an MSVC target, as `/clang:-ffile-prefix-map`
+  with `CC` and `CXX` set to `clang-cl`, which must be on `PATH`): the home folder to `/home`, `RUSTUP_HOME` to
   `/rustup`, `CARGO_HOME` to `/cargo`, the game's workspace to `/build` and a set
   `CARGO_TARGET_DIR` to `/target`, least specific first. The folders differ per machine, so the
   flags are worked out at build time, not written in `.cargo/config.toml`.
