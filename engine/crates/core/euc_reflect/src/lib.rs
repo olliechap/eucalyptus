@@ -17,6 +17,7 @@ mod loc;
 mod migrate;
 pub mod patch;
 mod registry;
+mod schema;
 mod script_type;
 pub mod settings;
 
@@ -589,6 +590,7 @@ pub use registry::{
     resolve_name, short_name, Attr, EditorHint, FieldInfo, NameError, TypeInfo, TypeKind,
     TypeRegistry, VariantInfo, OPAQUE_INFO,
 };
+pub use schema::{SchemaExport, JSON_SCHEMA_DIALECT};
 pub use script_type::{ScriptType, ScriptTypeError, ScriptTypeId, ScriptTypeInfo, ScriptTypeKind};
 
 use std::any::Any;

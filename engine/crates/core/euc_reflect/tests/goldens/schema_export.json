@@ -1,0 +1,607 @@
+{
+  "format": "euc.reflect.schema_export",
+  "functions": [
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": null,
+      "doc": "Counts a tree's nodes.",
+      "fallible": false,
+      "id": "9897947c9e8dc9bd",
+      "name": "count",
+      "owner": null,
+      "params": [
+        {
+          "name": "root",
+          "pass": "ref",
+          "schema": {
+            "$ref": "euc://schema/schema_export::fixture::Node/1"
+          },
+          "type": "schema_export::fixture::Node"
+        },
+        {
+          "name": "label",
+          "pass": "ref",
+          "schema": {
+            "type": "string"
+          },
+          "type": "String"
+        }
+      ],
+      "path": "fixture::tree::count",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "integer"
+        },
+        "type": "i64"
+      },
+      "signature": "fixture::tree::count(root: &schema_export::fixture::Node, label: &String) -> i64",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "stable"
+        },
+        {
+          "key": "since",
+          "value": "0.4"
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": null,
+      "doc": "Fills the meter by `amount`, up to its limit.",
+      "fallible": false,
+      "id": "2c84ed3833c7189a",
+      "name": "fill",
+      "owner": "schema_export::fixture::Meter",
+      "params": [
+        {
+          "name": "amount",
+          "pass": "value",
+          "schema": {
+            "type": "number"
+          },
+          "type": "f32"
+        }
+      ],
+      "path": "schema_export::fixture::Meter::fill",
+      "receiver": "mut",
+      "returns": null,
+      "signature": "schema_export::fixture::Meter::fill(&mut self, amount: f32)",
+      "since": "0.4",
+      "stability": "stable"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "since",
+          "value": "0.4"
+        }
+      ],
+      "callable": true,
+      "context": [],
+      "deprecated": null,
+      "doc": "How full, from 0 to 1.",
+      "fallible": false,
+      "id": "b7b573e9f48c74ce",
+      "name": "ratio",
+      "owner": "schema_export::fixture::Meter",
+      "params": [],
+      "path": "schema_export::fixture::Meter::ratio",
+      "receiver": "ref",
+      "returns": {
+        "schema": {
+          "type": "number"
+        },
+        "type": "f32"
+      },
+      "signature": "schema_export::fixture::Meter::ratio(&self) -> f32",
+      "since": "0.4",
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "stable"
+        },
+        {
+          "key": "since",
+          "value": "0.4"
+        },
+        {
+          "key": "pure",
+          "value": null
+        }
+      ],
+      "callable": false,
+      "context": [],
+      "deprecated": null,
+      "doc": "Adds two numbers.",
+      "fallible": false,
+      "id": "4f935d8afeacdc71",
+      "name": "add",
+      "owner": null,
+      "params": [
+        {
+          "name": "a",
+          "pass": "value",
+          "schema": {
+            "type": "integer"
+          },
+          "type": "i64"
+        },
+        {
+          "name": "b",
+          "pass": "value",
+          "schema": {
+            "type": "integer"
+          },
+          "type": "i64"
+        }
+      ],
+      "path": "schema_export::fixture::add",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "type": "integer"
+        },
+        "type": "i64"
+      },
+      "signature": "schema_export::fixture::add(a: i64, b: i64) -> i64",
+      "since": "0.4",
+      "stability": "stable"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "callable": false,
+      "context": [],
+      "deprecated": null,
+      "doc": "",
+      "fallible": false,
+      "id": "24242b5237dc2f7d",
+      "name": "emit",
+      "owner": null,
+      "params": [
+        {
+          "name": "signal",
+          "pass": "value",
+          "schema": {
+            "$ref": "euc://schema/schema_export::fixture::Signal/1"
+          },
+          "type": "schema_export::fixture::Signal"
+        }
+      ],
+      "path": "schema_export::fixture::emit",
+      "receiver": "none",
+      "returns": null,
+      "signature": "schema_export::fixture::emit(signal: schema_export::fixture::Signal)",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "callable": true,
+      "context": [
+        {
+          "name": "host",
+          "pass": "mut",
+          "type": "Host"
+        }
+      ],
+      "deprecated": null,
+      "doc": "",
+      "fallible": true,
+      "id": "cc43e6d178bf925d",
+      "name": "parse",
+      "owner": null,
+      "params": [
+        {
+          "name": "text",
+          "pass": "value",
+          "schema": {
+            "type": "string"
+          },
+          "type": "String"
+        }
+      ],
+      "path": "schema_export::fixture::parse",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "$ref": "euc://schema/schema_export::fixture::Pair/1"
+        },
+        "type": "schema_export::fixture::Pair"
+      },
+      "signature": "schema_export::fixture::parse(text: String) -> Result<schema_export::fixture::Pair>",
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        },
+        {
+          "key": "since",
+          "value": "0.2"
+        }
+      ],
+      "callable": false,
+      "context": [],
+      "deprecated": {
+        "note": "use add",
+        "since": "0.5.0"
+      },
+      "doc": "",
+      "fallible": false,
+      "id": "ca51928b449db705",
+      "name": "sum",
+      "owner": null,
+      "params": [
+        {
+          "name": "values",
+          "pass": "value",
+          "schema": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "type": "Vec<i64>"
+        }
+      ],
+      "path": "schema_export::fixture::sum",
+      "receiver": "none",
+      "returns": {
+        "schema": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "payload": {
+                  "type": "integer"
+                },
+                "variant": {
+                  "const": "Some"
+                }
+              },
+              "required": [
+                "variant",
+                "payload"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "payload": {
+                  "type": "null"
+                },
+                "variant": {
+                  "const": "None"
+                }
+              },
+              "required": [
+                "variant",
+                "payload"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "type": "Option<i64>"
+      },
+      "signature": "schema_export::fixture::sum(values: Vec<i64>) -> Option<i64>",
+      "since": "0.2",
+      "stability": "experimental"
+    }
+  ],
+  "script_types": [
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "experimental"
+        }
+      ],
+      "deprecated": null,
+      "doc": "",
+      "id": "d9cd9a307084a878",
+      "kind": "resource",
+      "path": "fixture::Clock",
+      "schema": {
+        "$ref": "euc://schema/fixture::Clock/2"
+      },
+      "since": null,
+      "stability": "experimental"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "stable"
+        },
+        {
+          "key": "since",
+          "value": "0.4"
+        },
+        {
+          "key": "group",
+          "value": "meters"
+        }
+      ],
+      "deprecated": null,
+      "doc": "A level between two bounds.",
+      "id": "2a62350b9536a30b",
+      "kind": "value",
+      "path": "schema_export::fixture::Meter",
+      "schema": {
+        "$ref": "euc://schema/schema_export::fixture::Meter/1"
+      },
+      "since": "0.4",
+      "stability": "stable"
+    },
+    {
+      "attrs": [
+        {
+          "key": "stability",
+          "value": "internal"
+        }
+      ],
+      "deprecated": null,
+      "doc": "",
+      "id": "5bdb50c9259a002a",
+      "kind": "event",
+      "path": "schema_export::fixture::Signal",
+      "schema": {
+        "$ref": "euc://schema/schema_export::fixture::Signal/1"
+      },
+      "since": null,
+      "stability": "internal"
+    }
+  ],
+  "types": [
+    {
+      "attrs": [],
+      "kind": "primitive",
+      "name": "f32",
+      "path": "f32",
+      "schema": {
+        "$id": "euc://schema/f32/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "f32",
+        "type": "number"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "struct",
+      "name": "Clock",
+      "path": "fixture::Clock",
+      "schema": {
+        "$id": "euc://schema/fixture::Clock/2",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "ticks": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ticks"
+        ],
+        "title": "Clock",
+        "type": "object"
+      },
+      "version": 2
+    },
+    {
+      "attrs": [],
+      "kind": "struct",
+      "name": "Meter",
+      "path": "schema_export::fixture::Meter",
+      "schema": {
+        "$id": "euc://schema/schema_export::fixture::Meter/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Upper bound",
+            "readOnly": true,
+            "type": "number"
+          },
+          "value": {
+            "description": "How full the meter is.",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "type": "number",
+            "x-euc-step": 5.0,
+            "x-euc-unit": "pct"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "Meter",
+        "type": "object"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "struct",
+      "name": "Node",
+      "path": "schema_export::fixture::Node",
+      "schema": {
+        "$id": "euc://schema/schema_export::fixture::Node/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "children": {
+            "items": {
+              "$ref": "euc://schema/schema_export::fixture::Node/1"
+            },
+            "type": "array"
+          },
+          "label": {
+            "type": "string"
+          },
+          "weight": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "payload": {
+                    "type": "number"
+                  },
+                  "variant": {
+                    "const": "Some"
+                  }
+                },
+                "required": [
+                  "variant",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "payload": {
+                    "type": "null"
+                  },
+                  "variant": {
+                    "const": "None"
+                  }
+                },
+                "required": [
+                  "variant",
+                  "payload"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "children",
+          "weight"
+        ],
+        "title": "Node",
+        "type": "object"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "tuple_struct",
+      "name": "Pair",
+      "path": "schema_export::fixture::Pair",
+      "schema": {
+        "$id": "euc://schema/schema_export::fixture::Pair/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "0": {
+            "type": "boolean"
+          },
+          "1": {
+            "$ref": "euc://schema/schema_export::fixture::Node/1"
+          }
+        },
+        "required": [
+          "0",
+          "1"
+        ],
+        "title": "Pair",
+        "type": "object"
+      },
+      "version": 1
+    },
+    {
+      "attrs": [],
+      "kind": "enum",
+      "name": "Signal",
+      "path": "schema_export::fixture::Signal",
+      "schema": {
+        "$id": "euc://schema/schema_export::fixture::Signal/1",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "type": "null"
+              },
+              "variant": {
+                "const": "Started"
+              }
+            },
+            "required": [
+              "variant",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "additionalProperties": false,
+                "properties": {
+                  "code": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "code"
+                ],
+                "type": "object"
+              },
+              "variant": {
+                "const": "Stopped"
+              }
+            },
+            "required": [
+              "variant",
+              "payload"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "Signal"
+      },
+      "version": 1
+    }
+  ],
+  "version": 1
+}
