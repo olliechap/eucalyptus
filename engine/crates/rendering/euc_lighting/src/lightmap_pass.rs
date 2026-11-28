@@ -200,7 +200,7 @@ impl LightmapStore {
             let present = vec![true; keyed.keys.len()];
             let sun = to_sun.unwrap_or(Vec3::ZERO);
             let mut pair = held_key_blend(
-                keyed.blend.filter(|_| blend),
+                keyed.blend,
                 &keyed.keys,
                 &present,
                 sun,

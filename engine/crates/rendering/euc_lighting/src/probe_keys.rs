@@ -95,7 +95,7 @@ impl ProbeKeys {
         }
         let present = vec![true; set.keys.len()];
         let mut pair = held_key_blend(
-            self.held.filter(|_| settings.time_key_blend),
+            self.held,
             &set.keys,
             &present,
             to_sun.unwrap_or(Vec3::ZERO),
