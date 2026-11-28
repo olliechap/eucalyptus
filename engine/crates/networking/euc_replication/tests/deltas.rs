@@ -1243,9 +1243,12 @@ fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
     assert_eq!(by_value, [BEFORE_TRAN_21[0], BEFORE_TRAN_21[2]]);
 }
 
+/// A fault switch: `faults::set_*_off`.
+type Switch = fn(bool);
+
 /// The pinned runs, the runs with REPL-33's rule off and the by-value runs, with `off` set on
 /// this thread's transport switches for the whole of them.
-fn pins_with(off: &[fn(bool)]) -> ([u64; 3], [u64; 3], [u64; 2]) {
+fn pins_with(off: &[Switch]) -> ([u64; 3], [u64; 3], [u64; 2]) {
     for set in off {
         set(true);
     }
@@ -1306,7 +1309,7 @@ fn with_tran31_off_the_payloads_are_as_before_tran_31() {
 /// printed; all three off is `BEFORE_TRAN_31`, as the TRAN-31 proof shows.
 #[test]
 fn with_tran33_off_the_payloads_are_as_before_tran_33() {
-    let switches: [(&str, fn(bool)); 3] = [
+    let switches: [(&str, Switch); 3] = [
         ("response ack", euc_transport::faults::set_response_ack_off),
         (
             "connected ack",
@@ -1315,7 +1318,7 @@ fn with_tran33_off_the_payloads_are_as_before_tran_33() {
         ("probe gate", euc_transport::faults::set_probe_gate_off),
     ];
     for mask in 0..8u32 {
-        let off: Vec<fn(bool)> = (0..3)
+        let off: Vec<Switch> = (0..3)
             .filter(|i| mask & (1 << i) != 0)
             .map(|i| switches[i].1)
             .collect();
