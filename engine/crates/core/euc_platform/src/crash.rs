@@ -809,8 +809,9 @@ mod unix {
             /// The writing thread reads one byte from here before it builds the report. -1
             /// for none.
             pub hold_fd: i32,
-            /// The writing thread raises this signal once the report is built, before it is
-            /// written. 0 for none.
+            /// The writing thread faults with this signal once the report is built, before it
+            /// is written: `SIGILL` is a real illegal instruction on x86-64 and aarch64, as a
+            /// bug in the handler would be, and any other signal is raised. 0 for none.
             pub nested_signal: i32,
             /// How long a waiting thread waits, in place of `CONCURRENT_CRASH_WAIT_MS`.
             pub wait_ms: u64,
@@ -843,6 +844,17 @@ mod unix {
 
         pub(super) fn nested_fault() {
             let signal = NESTED_SIGNAL.load(Ordering::SeqCst);
+            #[cfg(target_arch = "x86_64")]
+            if signal == libc::SIGILL {
+                // SAFETY: `ud2` traps at once with SIGILL, the synchronous fault the test wants
+                // inside the handler; it never returns.
+                unsafe { std::arch::asm!("ud2", options(noreturn)) };
+            }
+            #[cfg(target_arch = "aarch64")]
+            if signal == libc::SIGILL {
+                // SAFETY: `udf #0` traps at once with SIGILL, as `ud2` does on x86-64.
+                unsafe { std::arch::asm!("udf #0", options(noreturn)) };
+            }
             if signal != 0 {
                 // SAFETY: raising a signal is how the test faults inside the handler.
                 unsafe { libc::raise(signal) };
@@ -908,14 +920,23 @@ mod unix {
         let _ = guard_current_thread();
         for signal in SIGNALS {
             // SAFETY: `sigaction` is given a zeroed struct with a valid handler of the
-            // `SA_SIGINFO` shape and an empty mask; the old action is not needed.
+            // `SA_SIGINFO` shape and a mask of the crash signals; the old action is not needed.
             unsafe {
                 let mut action: libc::sigaction = std::mem::zeroed();
                 action.sa_sigaction = handle
                     as extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void)
                     as *const () as usize;
                 action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+                // Every crash signal is blocked while the handler runs, on the faulting thread
+                // only. A fault inside the handler is then a fault on a blocked signal, which
+                // the kernel ends the process with at once, rather than a second handler frame
+                // on the signal stack: on a thread whose signal stack std made (8 KiB), two
+                // kernel signal frames and the handler do not fit, and the process died of a
+                // fault in the nested handler instead (PLAT-02's nested-fault case).
                 libc::sigemptyset(&mut action.sa_mask);
+                for blocked in SIGNALS {
+                    libc::sigaddset(&mut action.sa_mask, blocked);
+                }
                 libc::sigaction(signal, &action, std::ptr::null_mut());
             }
         }

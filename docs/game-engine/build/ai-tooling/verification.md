@@ -1278,7 +1278,7 @@ default parallel form, logged; and one logged run of `gate.perf`'s command over 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MCP-09 | todo |
+| P4 | M | MCP-09 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-09 done ruling (`reviews/done-sweep/batch14-ruling-b.md` B1). The engine-mcp spec's
 item 16 makes each tool's examples "tests run by verification (`surface-contract` gate)", and
@@ -1290,8 +1290,69 @@ agent-surface table against `catalogue.json`.
 **Tests.** A tool whose example's output breaks its output schema fails the gate; a module spec
 whose agent-surface table names a tool not in `catalogue.json` fails `DocFreshness`.
 
+**Read first.** The module spec's gate model, gate kinds and pre-merge tier (surface contract
+tests and freshness are pre-merge, within 15 minutes p90); engine-mcp's item 15 (catalogue export),
+item 16 (contract-test generator), "Data formats" (`catalogue.json`) and MCP-09's Done paragraph;
+`euc_agent_surface`'s `contract_examples`, `validate` and `Registry::export_catalogue`;
+`euc_engine_mcp::engine_registry`; `euc_engine_mcp_client/catalogue.json` and the test that keeps it
+equal to the server; `src/gate.rs` and `verify/gates/engine.ron`.
+
+**Change.** Two modules in `euc_verify`, each with a checked-in ratchet baseline and an integration
+test that is the gate's command:
+- `surface`: run every example of every tool on a registry of its own (`run_surface_contract`),
+  with fixtures for what the examples name (a fresh `session_open` before an example naming `s1`),
+  and check each output against the tool's output schema, read from the catalogue export.
+  `tests/surface_contract.rs` runs it over `euc_engine_mcp::engine_registry` on an empty project
+  folder per example, held to `verify/surface_contract.ron`.
+- `freshness`: read the tool names in each module spec's `## Agent surface` tables (a dot reads as
+  an underscore, EMCP-D9) and compare them with the catalogue in both directions.
+  `tests/doc_freshness.rs` checks the specs against the committed `catalogue.json`, held to
+  `verify/doc_freshness.ron`.
+- `gate.doc_freshness` (`DocFreshness`, SelfCheck to Release) and `gate.surface_contract`
+  (`SurfaceContract`, PreMerge to Release) in `verify/gates/engine.ron`.
+
+**API.** `surface::{Fixture, Outcome, ExampleRun, ContractReport, ContractFailure,
+ContractBaseline, ExpectedRefusal, run_surface_contract, run_example, catalogue_output_schemas}`;
+`freshness::{SpecSurface, Gaps, FreshnessBaseline, FreshnessFailure, surface_tools, spec_surfaces,
+catalogue_tools, catalogue_name, find_gaps, check_surfaces}`.
+
+**Steps.** (1) The two modules with unit tests on a fake surface and a fake spec. (2) The two
+integration tests and their baselines, written with `EUC_BLESS=1`. (3) Fix the spec tables whose
+drift is a plain rename of a built tool; list the rest for their owners. (4) The two gate entries.
+(5) Docs.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_verify`; `cargo run -p xtask -- check-plan`; `cargo run -p xtask
+-- ci`.
+
+**Review.** Neither gate passes in silence: the surface gate's log line counts outputs checked
+against a schema, outputs with none, refusals and bad calls; a baseline entry that no longer
+applies fails. Both gates are deterministic (no wall time or random state in an outcome) and fit
+the pre-merge tier. No edit to an MCP crate.
+
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md);
 [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (item 16).
+
+**Built (review).**
+- Provisional on: nothing; MCP-09 is `done`.
+- **SurfaceContract (`euc_verify::surface`).** `run_surface_contract(fresh, fixtures, output_schema)` takes a closure that makes a registry, since verification takes `euc_engine_mcp` only as a dev-dependency (the server depends on `euc_verify`). Each example of each tool (`contract_examples`, so an all-optional tool runs the empty call) runs on a registry of its own, after the fixtures its arguments name, inside `catch_unwind`. Outcomes: `Checked` (output passes its schema, `euc_agent_surface::validate`), `Unchecked` (no output schema), `Refused` (`not_found`, `failed`, `outcome_unknown`), `FixtureRefused`, `BadExample` (`invalid_input`, `unknown_tool` and the permission and token codes: the tool refuses its own example), `BrokeSchema` and `Panicked`. `BrokeSchema` and `Panicked` always fail. Refusals and bad calls are held to `verify/surface_contract.ron` by tool, example title and code: an unlisted one fails, and a listed one that no longer happens fails, so the list only shrinks.
+- **Why a baseline for bad calls.** Six examples are refused by their own tools today (below), and the fixes are in `euc_engine_mcp`'s surfaces, which this WP does not edit; listing them keeps the gate green while a seventh fails it.
+- **Output schemas.** `ToolDesc` has none yet, so no output is checked against one today, and the gate's log line says so (`0 outputs checked against an output schema, 105 ran with no output schema to check`). The test reads each tool's schema from the `output` field of `Registry::export_catalogue`'s tool entries (`catalogue_output_schemas`), so the gate checks them the day engine-mcp exports them, with no change here. The WP's test, an output that breaks its schema failing the gate, runs on a fake surface that declares one (`an_output_that_breaks_its_schema_fails_the_gate`).
+- **The run.** `tests/surface_contract.rs` builds `euc_engine_mcp::engine_registry(root, Grants::all())` on a new empty folder under the system temp folder for every example, so no example writes into the repository (`games_create`, `tasks_create` and `asset_cook` would), and deletes them after. Fixtures: `session_open {}` before an example whose `session` starts with `s`, and `netsim_open {clients: 4, seed: 7}` before one starting with `n`; a fresh registry numbers from 1, so the examples' `s1` and `n1` are the ones opened. 255 examples: 105 ran, 144 refused in a fresh session (137 `not_found`: entities, assets and missions the examples name), 6 bad calls, no panic; 52 s in a debug build on four cores, the same outcomes on two runs.
+- **DocFreshness (`euc_verify::freshness`).** `surface_tools` reads the first backticked name in the first cell of each table row under `## Agent surface`, outside code fences, and spells it as the catalogue does (`ecs.query` → `ecs_query`; EMCP-D9). `find_gaps` lists tools a spec names that `catalogue.json` lacks (`unbuilt`, by spec) and catalogue tools no spec names (`undocumented`); `check_surfaces` fails on a gap `verify/doc_freshness.ron` does not list and on a listed gap that has closed. The test reads the committed `catalogue.json`, which `euc_engine_mcp_client`'s own test keeps equal to the server, so it needs no server build and runs in milliseconds. Today: 48 specs name 489 tools; 347 are not built (most are design written ahead of the code) and 95 catalogue tools are in no spec's table.
+- **Drift fixed in the docs.** Transport's table named its tools `net.transport.*`, which TRAN-06 built as `net_*` (its Done paragraph names them): the nine rows now read `net_list_connections` and so on, and the namespace sentence says `net`. engine-mcp's `surface.list_namespaces` is built as `surface_namespaces`; the row now reads `surface.namespaces`.
+- **The gates.** `gate.doc_freshness` (kind `DocFreshness`, scope the module specs, `catalogue.json` and its baseline, SelfCheck to Release) and `gate.surface_contract` (kind `SurfaceContract`, every crate and its baseline, PreMerge to Release): the module spec puts both pre-merge, and both fit it. Both tests also run in `xtask ci`'s test step, so they hold before the gates are approved.
+- **Baselines.** `EUC_BLESS=1 cargo test -p euc_verify --test surface_contract` (or `--test doc_freshness`) rewrites a baseline from the run, keeping the reasons already written; an added entry in the diff is a regression or new drift for the reviewer to judge. Both files are in `verify/` but not under its protected folders.
+- Still open:
+  - Person check: `verify/gates/engine.ron` is protected; the two gate entries need the qa-lead's approval.
+  - Person check: the qa-lead decides whether `verify/surface_contract.ron` and `verify/doc_freshness.ron` belong under protection (adding an entry relaxes a gate) or stay open so that a WP that builds a tool can take its entry off.
+  - For the MCP owner: `ToolDesc` has no output schema (the spec's `mcp.validate_output`), so the surface gate checks none; export it as each tool entry's `output` in the catalogue and the gate reads it.
+  - For the MCP owner: six examples their own tools refuse: `ai_spawn_brain` "A brain from a behaviour asset" (a missing asset path is read as RON text: `invalid_input`, not `not_found`), `input_inject` "Jump and move right" (the action is `sandbox.jump`, not `jump`), `session_set` "Add lag to a session" (`net.lag_ms` is not in an empty project's catalogue), and `gameplay_run_scenario`, `mat_compile` and `narrative_run_mission`, whose arguments are all optional but need exactly one, so their empty call is refused (each needs an example).
+  - For the MCP owner: most of the 144 refusals are examples naming entities (`3v1`), assets and runs a fresh session lacks. A fixture hook per tool (an example's setup calls, such as `ai_spawn_brain` before `ai_inspect`), on `ToolExample` or the surface, would let them run; the gate takes `Fixture`s from its caller today.
+  - For module owners: the `unbuilt` lists in `verify/doc_freshness.ron` hold likely renames as well as unbuilt design. Pairs that look like one tool under two names: `ecs.schedule_graph`/`ecs_schedule`, `session.create`/`session_open`, `terrain.apply_stroke`/`terrain_stroke`, `terrain.spline_create`/`terrain_spline_place`, `narrative.journal`/`narrative_read_journal`, `narrative.validate`/`narrative_validate_missions`, `narrative.skip`/`narrative_skip_to_checkpoint`, `script.compile_graph`/`script_compile`, `script.hot_reload`/`script_reload`, `ui.tree`/`ui_dump`, `anim.pose`/`anim_dump_pose`. Their inputs differ from the built tools', so each owner decides whether the row is renamed or the tool is still to come. The `engine`, `games`, `netsim`, `settings` and `tasks` namespaces have no spec table at all.
+  - Not built: the rest of the spec's DocFreshness (the API sketch, cvars, links and Depends on against `cargo metadata`; budget rows are `gate.budgets`, settings `gate.settings`), checking a table's Input column against the input schema (spec tables write `world` where the tools take `session`), and a `module_doc` per namespace in the export, which would let the gate tie a namespace to its spec instead of to the tables that name it.
+  - Machine dependence: the capture tools that ran here (`render_capture_frame`, `post_capture`, `vfx_capture`, `char_capture`) ran in a container with lavapipe installed; whether one refuses on a machine with no adapter, which would read as a new refusal there, was not checked.
 
 ### VER-28 A nightly gate for the full-length streaming cases
 

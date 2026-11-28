@@ -427,16 +427,62 @@ fn a_stuck_first_thread_cannot_hang_the_process() {
 #[test]
 fn child_faults_again_while_reporting() {
     as_child("child_faults_again_while_reporting", || {
-        // The writing thread raises SIGFPE once its report is built. A waiter would wait a
-        // minute; the parent gives the child 30 s.
+        // `first` crashes with SIGSEGV, and its handler then executes an illegal instruction
+        // once the report is built, as a bug in the handler would. A waiter would wait a minute;
+        // the parent gives the child 30 s. `first` is not the thread that installed the
+        // handler, so the handler runs on that thread's own signal stack, which here, like the
+        // one std gives every thread, has room for one kernel signal frame and the handler but
+        // not a second frame: a nested handler overflowed it and the child died of SIGSEGV.
         euc_platform::set_crash_test_gate(euc_platform::CrashTestGate {
             entered_fd: -1,
             hold_fd: -1,
-            nested_signal: libc::SIGFPE,
+            nested_signal: libc::SIGILL,
             wait_ms: 60_000,
         });
-        let _ = crash_on_a_thread("first", libc::SIGSEGV).join();
+        let _ = crash_on_a_tight_signal_stack("first", libc::SIGSEGV).join();
     });
+}
+
+/// The bytes a thread's signal stack gives the handler beyond one kernel signal frame.
+const HANDLER_ROOM: usize = 3072;
+
+/// Starts a named thread that raises `signal` on a signal stack of one kernel signal frame and
+/// [`HANDLER_ROOM`] bytes, so a second signal frame on it cannot fit.
+fn crash_on_a_tight_signal_stack(name: &str, signal: i32) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let size = signal_frame_bytes() + HANDLER_ROOM;
+            let stack: &'static mut [u8] = Box::leak(vec![0u8; size].into_boxed_slice());
+            let alt = libc::stack_t {
+                ss_sp: stack.as_mut_ptr().cast(),
+                ss_flags: 0,
+                ss_size: size,
+            };
+            // SAFETY: the stack is leaked, so it outlives the thread; `sigaltstack` only records
+            // it for this thread. Raising a signal is how the test crashes on purpose.
+            unsafe {
+                assert_eq!(libc::sigaltstack(&alt, std::ptr::null_mut()), 0);
+                libc::raise(signal);
+            }
+        })
+        .unwrap()
+}
+
+/// The size of one kernel signal frame on this machine: the kernel's `AT_MINSIGSTKSZ` on Linux,
+/// which grows with the CPU's register state, else `MINSIGSTKSZ`.
+fn signal_frame_bytes() -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        // Linux's auxv tag for the minimum signal stack size (uapi `auxvec.h`, x86-64 and arm64).
+        const AT_MINSIGSTKSZ: libc::c_ulong = 51;
+        // SAFETY: `getauxval` reads the process's auxiliary vector; 0 means the tag is absent.
+        let bytes = unsafe { libc::getauxval(AT_MINSIGSTKSZ) } as usize;
+        if bytes > 0 {
+            return bytes;
+        }
+    }
+    libc::MINSIGSTKSZ
 }
 
 #[test]
@@ -445,8 +491,13 @@ fn a_fault_inside_the_handler_ends_the_process_at_once() {
     let status = run_child_bounded("child_faults_again_while_reporting", &dir);
     assert_eq!(
         status.signal(),
-        Some(libc::SIGFPE),
+        Some(libc::SIGILL),
         "the nested fault's signal, without waiting: {status}"
+    );
+    let reports = euc_diagnostics::find_crash_reports(&dir).unwrap_or_default();
+    assert!(
+        reports.is_empty(),
+        "the report the fault interrupted is not written"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

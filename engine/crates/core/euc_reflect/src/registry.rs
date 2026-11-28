@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::function::{FnId, FnInfo, FnRegisterError, ScriptMethods};
 use crate::Reflect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,7 +367,7 @@ impl TypeInfo {
     }
 }
 
-fn find_attr(attrs: &'static [Attr], key: &str) -> Option<Option<&'static str>> {
+pub(crate) fn find_attr(attrs: &'static [Attr], key: &str) -> Option<Option<&'static str>> {
     attrs
         .iter()
         .find(|attr| attr.key == key)
@@ -430,10 +431,13 @@ pub fn resolve_name<'a>(
     }
 }
 
-/// Reflected types by path, in path order.
+/// Reflected types by path, in path order, and the script API's functions (REFL-07) by path,
+/// in path order.
 #[derive(Clone, Debug, Default)]
 pub struct TypeRegistry {
     types: BTreeMap<&'static str, &'static TypeInfo>,
+    functions: BTreeMap<String, &'static FnInfo>,
+    function_ids: BTreeMap<FnId, String>,
 }
 
 impl TypeRegistry {
@@ -456,6 +460,12 @@ impl TypeRegistry {
     pub fn register_nested<T: Reflect>(&mut self) {
         let root = T::type_info();
         self.types.insert(root.path, root);
+        self.add_reachable(root);
+    }
+
+    /// Adds the structs, tuple structs and enums reachable from `root` (not `root` itself)
+    /// through fields, variant fields and elements.
+    fn add_reachable(&mut self, root: &'static TypeInfo) {
         let mut seen = std::collections::BTreeSet::from([root.path]);
         let mut open = vec![root];
         while let Some(info) = open.pop() {
@@ -481,6 +491,92 @@ impl TypeRegistry {
                 }
             }
         }
+    }
+
+    /// Adds a function of the script API (REFL-07), and the structs, tuple structs and enums
+    /// its owner, parameters and return reach, as [`TypeRegistry::register_nested`] does, so
+    /// every type a binding names is in the same registry. The same `FnInfo` twice keeps one
+    /// entry. A different function at a path already registered is
+    /// [`FnRegisterError::DuplicatePath`], and two paths with one id
+    /// [`FnRegisterError::IdCollision`]; either leaves the registry as it was.
+    pub fn register_fn(&mut self, info: &'static FnInfo) -> Result<FnId, FnRegisterError> {
+        self.insert_fn(info.path(), info.id(), info)
+    }
+
+    /// Adds every method of `T`'s `#[script_api] impl` block, each as
+    /// [`TypeRegistry::register_fn`]. Stops at the first refusal; the methods before it stay.
+    pub fn register_methods<T: ScriptMethods>(&mut self) -> Result<(), FnRegisterError> {
+        for info in T::SCRIPT_METHODS {
+            self.register_fn(info)?;
+        }
+        Ok(())
+    }
+
+    /// `register_fn` with the path and id given, so a test can make two ids collide.
+    fn insert_fn(
+        &mut self,
+        path: String,
+        id: FnId,
+        info: &'static FnInfo,
+    ) -> Result<FnId, FnRegisterError> {
+        if let Some(existing) = self.functions.get(&path) {
+            if std::ptr::eq(*existing, info) || **existing == *info {
+                return Ok(id);
+            }
+            return Err(FnRegisterError::DuplicatePath { path });
+        }
+        if let Some(first) = self.function_ids.get(&id) {
+            return Err(FnRegisterError::IdCollision {
+                id,
+                first: first.clone(),
+                second: path,
+            });
+        }
+        let reached = info.owner_type().into_iter().chain(
+            info.params
+                .iter()
+                .chain(info.ret.iter())
+                .map(|p| p.param_type()),
+        );
+        for ty in reached {
+            if matches!(
+                ty.kind,
+                TypeKind::Struct | TypeKind::TupleStruct | TypeKind::Enum
+            ) {
+                self.types.insert(ty.path, ty);
+            }
+            self.add_reachable(ty);
+        }
+        self.function_ids.insert(id, path.clone());
+        self.functions.insert(path, info);
+        Ok(id)
+    }
+
+    /// Every registered function, in path order.
+    pub fn functions(&self) -> impl Iterator<Item = &'static FnInfo> + '_ {
+        self.functions.values().copied()
+    }
+
+    /// The function registered under exactly this path.
+    pub fn function(&self, path: &str) -> Option<&'static FnInfo> {
+        self.functions.get(path).copied()
+    }
+
+    /// The function with this id.
+    pub fn function_by_id(&self, id: FnId) -> Option<&'static FnInfo> {
+        self.function_ids
+            .get(&id)
+            .and_then(|path| self.function(path))
+    }
+
+    /// The function a path or a unique last segment names ([`resolve_name`]).
+    pub fn resolve_function(&self, name: &str) -> Result<&'static FnInfo, NameError> {
+        let path = resolve_name(name, self.functions.keys().map(String::as_str))?;
+        Ok(self.functions[path])
+    }
+
+    pub fn function_count(&self) -> usize {
+        self.functions.len()
     }
 
     /// The type registered under exactly this path.
@@ -612,6 +708,34 @@ mod tests {
             }
             .to_string(),
             "`Health` names more than one reflected type: a::Health, b::Health"
+        );
+    }
+
+    #[test]
+    fn two_paths_with_one_id_are_refused_naming_both() {
+        static FIRST: FnInfo = FnInfo::new("first", "fixture");
+        static SECOND: FnInfo = FnInfo::new("second", "fixture");
+        let mut registry = TypeRegistry::new();
+        let id = FnId(7);
+        assert_eq!(registry.insert_fn(FIRST.path(), id, &FIRST), Ok(id));
+        assert_eq!(
+            registry.insert_fn(SECOND.path(), id, &SECOND),
+            Err(FnRegisterError::IdCollision {
+                id,
+                first: "fixture::first".into(),
+                second: "fixture::second".into(),
+            })
+        );
+        assert_eq!(registry.function_count(), 1);
+        assert_eq!(registry.function_by_id(id).unwrap().name, "first");
+        assert_eq!(
+            FnRegisterError::IdCollision {
+                id,
+                first: "a::f".into(),
+                second: "b::g".into(),
+            }
+            .to_string(),
+            "functions `a::f` and `b::g` have the same id 0000000000000007"
         );
     }
 

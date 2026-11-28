@@ -14,6 +14,8 @@ pub const CHUNK_AVG_KEY: &str = "package.chunk_avg_kib";
 /// The base image a dynamically linked dedicated server is assembled onto; empty means none, so
 /// the server image is `FROM scratch` and its binary must be static (PKG-03).
 pub const SERVER_BASE_IMAGE_KEY: &str = "package.server_base_image";
+/// The largest wasm a web release may have, in MB of 1,000,000 bytes, before compression (PKG-24).
+pub const WEB_MAX_WASM_KEY: &str = "package.web_max_wasm_mb";
 /// The project values file, relative to the project root.
 pub const SETTINGS_FILE: &str = "config/packaging-deployment.ron";
 
@@ -24,6 +26,8 @@ pub struct PackageSettings {
     pub chunk_avg_kib: u32,
     /// `package.server_base_image`: `name` or `name@sha256:<hex>`, or empty.
     pub server_base_image: String,
+    /// `package.web_max_wasm_mb`: the web release's wasm limit in MB.
+    pub web_max_wasm_mb: u32,
 }
 
 impl Default for PackageSettings {
@@ -32,6 +36,7 @@ impl Default for PackageSettings {
             jobs: 0,
             chunk_avg_kib: ChunkParams::DEFAULT_AVG_KIB,
             server_base_image: String::new(),
+            web_max_wasm_mb: 16,
         }
     }
 }
@@ -67,6 +72,9 @@ impl PackageSettings {
                     PackageError::Invalid(format!("{SERVER_BASE_IMAGE_KEY} must be text"))
                 })?
                 .to_string();
+        }
+        if let Some(value) = values.get(WEB_MAX_WASM_KEY) {
+            settings.web_max_wasm_mb = int_in(value, WEB_MAX_WASM_KEY, 1, 512)?;
         }
         Ok(settings)
     }
@@ -120,5 +128,23 @@ mod tests {
             PackageSettings::load(&missing).unwrap(),
             PackageSettings::default()
         );
+    }
+
+    #[test]
+    fn the_web_wasm_limit_is_read_and_checked() {
+        assert_eq!(PackageSettings::default().web_max_wasm_mb, 16);
+        let values = Values::from_ron("{\"package.web_max_wasm_mb\": 6}").unwrap();
+        assert_eq!(
+            PackageSettings::from_values(&values)
+                .unwrap()
+                .web_max_wasm_mb,
+            6
+        );
+        for bad in ["0", "513", "2.5", "\"big\""] {
+            let values =
+                Values::from_ron(&format!("{{\"package.web_max_wasm_mb\": {bad}}}")).unwrap();
+            let err = PackageSettings::from_values(&values).unwrap_err();
+            assert!(err.to_string().contains(WEB_MAX_WASM_KEY), "{bad}: {err}");
+        }
     }
 }

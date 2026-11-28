@@ -82,6 +82,21 @@ Mesa's lavapipe (`mesa-vulkan-drivers`) is a software Vulkan device. It is enoug
 GPU tests and offscreen screenshots on a machine without a GPU. Windows and macOS need what
 `CONTRIBUTING.md` lists for them.
 
+## Check a shipped build
+
+A build that ships turns on no test-only feature (any feature named `test-*`, and `euc_ecs`'s
+determinism fixtures) and no dev-only one (`editor`, `tools`, `leak-sampling`, `fuzzing`) of an
+engine or game crate. From an engine checkout, check the game's build in its own workspace:
+
+```bash
+cargo run -p xtask -- check-ship-features --manifest-path <game>/Cargo.toml -p <game crate> [--features <a,b>]
+```
+
+It fails naming each such feature and what turned it on: a crate, one of the game's own features,
+or `--features`. `xtask package --game` runs it before it packages. A game's own build tooling can
+call `euc_build::check_shipped_features` instead. Name a game's own test-only features `test-*`,
+so the same check keeps them out of its shipped builds.
+
 ## 2D games
 
 A 2D game leaves out the 3D world: it depends on `euc_client` with `default-features = false`,
@@ -194,6 +209,33 @@ client.on_settings_applied(move |get| feed.publish_from(get));
 
 The client then publishes at start and after every settings change, and the next frame draws the
 new shake (GAME-52). A game that applies settings itself calls `ShakeSettingsFeed::publish_resolved`.
+
+## Shipping builds
+
+A shipped binary keeps no folder of the machine that built it, and its crashes read as a
+function, a file and a line once ingest has the build's symbols (TELE-06, TELE-20). Cargo
+profiles do not pass from the engine to a game, and Cargo's `trim-paths` is not stable on the
+pinned toolchain, so the game's shipping build sets three things itself:
+
+- **The profile.** Build in release with the engine's `client-ship` or `server-ship` settings
+  (`engine/ci/profiles.ron`): thin LTO, `debug = "line-tables-only"` and `strip = false`. The
+  line tables cost the shipped binary nothing: `euc-package` publishes them and strips them.
+- **The remap.** Every build-machine folder rustc or a C build script sees goes through
+  `--remap-path-prefix` (in `CARGO_ENCODED_RUSTFLAGS`) and `-ffile-prefix-map` (in `CFLAGS` and
+  `CXXFLAGS`, with `CC_SHELL_ESCAPED_FLAGS=1`): the home folder to `/home`, `RUSTUP_HOME` to
+  `/rustup`, `CARGO_HOME` to `/cargo`, the game's workspace to `/build` and a set
+  `CARGO_TARGET_DIR` to `/target`, least specific first. The folders differ per machine, so the
+  flags are worked out at build time, not written in `.cargo/config.toml`.
+  `euc_build::BuildProfile::plan` with `BuildPaths` gives exactly these flags and arguments; a
+  game's own build tool can call it, or copy what `cargo run -p xtask -- build --profile
+  client-ship --dry-run` prints in the engine. With the remap, a panic names the game's files
+  as `crates/game/src/lib.rs` and the engine's as paths under `/cargo/git/checkouts/`.
+- **The pack.** `euc-package package ... --symbols <store> --debuginfo` publishes the symbol
+  table and the unstripped file to the store before it strips the binary. Without
+  `--debuginfo` a crash still reads as function names, but not as files and lines. The pack
+  refuses a binary that still holds a folder of the build machine.
+
+Ingest reads the lines with telemetry's `debuginfo` feature (`SymbolIndex::from_store`).
 
 ## Engine changes a game needs
 

@@ -17,6 +17,7 @@ mod plan;
 mod proto;
 mod provenance;
 mod server;
+mod ship_features;
 mod sides;
 mod soak;
 mod starter;
@@ -31,6 +32,7 @@ fn main() {
         Some("check-lockfile") => check_lockfile(),
         Some("check-server") => check_server(),
         Some("check-test-hooks") => check_test_hooks(),
+        Some("check-ship-features") => check_ship_features(args.collect()),
         Some("check-settings") => check_settings(args.next()),
         Some("ci") => ci(args.collect()),
         Some("debug-test") => debug_test(),
@@ -61,6 +63,7 @@ fn main() {
                 "       cargo run -p xtask -- soak net [--transport loopback|udp] [--minutes N] [--clients N] [--seed S] [--flood RATE[:PAYLOAD]] [--scratch]"
             );
             eprintln!("       cargo run -p xtask -- check-test-hooks");
+            eprintln!("       {}", ship_features::USAGE);
             eprintln!("       cargo run -p xtask -- check-lockfile");
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
@@ -1044,6 +1047,17 @@ fn package(mut args: Vec<String>) {
         args.push("--engine".into());
         args.push(workspace_root().display().to_string());
     }
+    // The game's build turns on no dev-only or test-only feature (BUILD-24), checked before the
+    // packer builds or packs it; a server image proves its own features (PKG-18).
+    if let Some(check) = ship_features::package_args(&args) {
+        match ship_features::check(&workspace_root(), &check) {
+            Ok(line) => println!("{line}"),
+            Err(err) => {
+                eprintln!("package: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = std::process::Command::new(cargo)
         .args(["run", "-q", "--release", "--manifest-path"])
@@ -1111,6 +1125,20 @@ fn check_test_hooks() {
     }
 }
 
+/// A shipped build of a game, in this workspace or the game's own (`--manifest-path`), turns
+/// on no dev-only or test-only feature of an engine or workspace crate (BUILD-24).
+fn check_ship_features(args: Vec<String>) {
+    let result = ship_features::Args::parse(args)
+        .and_then(|args| ship_features::check(&workspace_root(), &args));
+    match result {
+        Ok(line) => println!("{line}"),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// Builds and tests a starter template against the engine working tree (MCP-21).
 fn starter_check(args: Vec<String>) {
     let args = match starter::Args::parse(args) {
@@ -1131,7 +1159,7 @@ fn starter_check(args: Vec<String>) {
 }
 
 /// Builds a game for the browser into a folder, and with `--serve` serves it on loopback
-/// (BUILD-30).
+/// (BUILD-30); with `--package`, writes its web release and serves or smokes that (PKG-24).
 fn web(args: Vec<String>) {
     let root = workspace_root();
     let mut args = match web::Args::parse(args) {
@@ -1159,8 +1187,19 @@ fn web(args: Vec<String>) {
     for (name, len) in &built.files {
         println!("  {name:<14} {:>10.1} KiB", *len as f64 / 1024.0);
     }
+    // With --package, the web release is what is served and smoked (PKG-24).
+    let site = match &args.package {
+        Some(release) => {
+            if let Err(err) = web::package(&root, &args, &built, release) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+            release.clone()
+        }
+        None => built.dir.clone(),
+    };
     if let Some(shot) = &args.smoke {
-        match web::smoke(&built.dir, shot, args.fixture) {
+        match web::smoke(&site, shot, args.fixture) {
             Ok(smoke) => {
                 for warning in &smoke.warnings {
                     println!("  page warning: {warning}");
@@ -1181,7 +1220,7 @@ fn web(args: Vec<String>) {
         }
     }
     if let Some(port) = args.serve
-        && let Err(err) = web::serve(&built.dir, port)
+        && let Err(err) = web::serve(&site, port)
     {
         eprintln!("{err}");
         std::process::exit(1);

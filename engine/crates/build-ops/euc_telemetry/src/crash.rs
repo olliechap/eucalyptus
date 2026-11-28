@@ -23,6 +23,10 @@ pub const MAX_SPANS: usize = 50;
 pub const MAX_MODULES: usize = 64;
 /// The largest symbol table ingest reads from a store, in bytes, before it is decompressed.
 pub const MAX_SYMBOL_TABLE_BYTES: u64 = 256 * 1024 * 1024;
+/// The largest debuginfo file ingest reads from a store for file and line, in bytes (TELE-20).
+/// A larger one gives names without lines.
+#[cfg(feature = "debuginfo")]
+pub const MAX_DEBUGINFO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Finds every crash report under `dir` (a `crashes` folder, one folder per session), oldest
 /// first, with its path. Files that are not reports are skipped.
@@ -137,6 +141,11 @@ pub struct SymbolicatedCrash {
 /// rebased frame resolves to the function that holds it, written `name+0xoffset`; the format
 /// and the lookup are diagnostics' ([`euc_diagnostics::symbols`]). An upload with no modules
 /// (an older build's, or another platform's) is passed through as it is.
+///
+/// With the `debuginfo` feature, a module whose store also holds its unstripped file
+/// (`buildid/<id>/debuginfo`, published with `--debuginfo`) gets file and line too:
+/// `name+0xoffset at crates/x/src/lib.rs:42` (TELE-20). A missing, oversized, malformed or
+/// other build's file gives names without lines.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SymbolIndex {
     tables: BTreeMap<ModuleId, SymbolTable>,
@@ -203,13 +212,85 @@ impl SymbolIndex {
                 None => self.read_store(&module.id),
             })
             .collect();
-        let (frames, _) =
-            symbols::symbolicate(&upload.frames, |i| loaded.get(i).and_then(Option::as_ref));
+        let lines = self.locate(upload, &loaded);
+        let (frames, _) = symbols::symbolicate_located(
+            &upload.frames,
+            |i| loaded.get(i).and_then(Option::as_ref),
+            |module, offset| {
+                lines
+                    .iter()
+                    .find(|(m, o, _)| *m == module && *o == offset)
+                    .map(|(_, _, location)| location.clone())
+            },
+        );
         SymbolicatedCrash {
             upload: upload.clone(),
             frames,
             symbolicated: loaded.iter().any(Option::is_some),
         }
+    }
+}
+
+impl SymbolIndex {
+    /// The source location of each frame of `upload` inside a module whose table is loaded
+    /// and whose store holds its debuginfo file, as `(module, offset, location)`. Each file is
+    /// read once, for all of its module's frames.
+    #[cfg(feature = "debuginfo")]
+    fn locate(
+        &self,
+        upload: &CrashUpload,
+        loaded: &[Option<SymbolTable>],
+    ) -> Vec<(usize, u64, symbols::SourceLocation)> {
+        let mut found = Vec::new();
+        let Some(store) = self.store.as_ref() else {
+            return found;
+        };
+        for (module, table) in loaded.iter().enumerate() {
+            let Some(table) = table else {
+                continue;
+            };
+            let offsets: Vec<u64> = upload
+                .frames
+                .iter()
+                .filter_map(|frame| symbols::parse_module_frame(frame))
+                .filter(|&(m, _)| m == module)
+                .map(|(_, offset)| offset)
+                .collect();
+            if offsets.is_empty() {
+                continue;
+            }
+            let path = store.join(symbols::store_debuginfo_path(table.module()));
+            let Some(bytes) = std::fs::metadata(&path)
+                .ok()
+                .filter(|meta| meta.len() <= MAX_DEBUGINFO_BYTES)
+                .and_then(|_| std::fs::read(&path).ok())
+            else {
+                continue;
+            };
+            let Ok(tables) = euc_diagnostics::debuginfo::LineTables::parse(&bytes, table.module())
+            else {
+                continue;
+            };
+            let Ok(locations) = tables.locate_return_addresses(&offsets) else {
+                continue;
+            };
+            for (offset, location) in offsets.into_iter().zip(locations) {
+                if let Some(location) = location {
+                    found.push((module, offset, location));
+                }
+            }
+        }
+        found
+    }
+
+    /// Without the `debuginfo` feature there are no lines.
+    #[cfg(not(feature = "debuginfo"))]
+    fn locate(
+        &self,
+        _upload: &CrashUpload,
+        _loaded: &[Option<SymbolTable>],
+    ) -> Vec<(usize, u64, symbols::SourceLocation)> {
+        Vec::new()
     }
 }
 

@@ -1,0 +1,8 @@
+[package]
+name = "fixture_game_test_net"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fixture_engine = { path = "../engine_part", features = ["test-net"] }

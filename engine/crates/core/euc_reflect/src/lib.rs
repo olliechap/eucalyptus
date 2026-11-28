@@ -11,12 +11,155 @@
 extern crate self as euc_reflect;
 
 mod field;
+mod function;
 mod loc;
 mod migrate;
 pub mod patch;
 mod registry;
 pub mod settings;
 
+/// `#[script_api]`: marks a public function, or the public methods of an inherent `impl` block,
+/// as part of the script API, and records an [`FnInfo`] for each (REFL-07). Scripting's bindgen
+/// reads them from a [`TypeRegistry`]; nothing is registered until a registry is given them, and
+/// the function itself is unchanged.
+///
+/// Arguments, all optional: `stability = "stable" | "experimental" | "internal"`
+/// (`experimental` when not given; `stable` needs `since`), `since = "MAJOR.MINOR[.PATCH]"`,
+/// `path = "crate::module::name"` (pins the function's path, as `#[reflect(path)]` pins a
+/// type's), and `attr(key)` / `attr(key = "value")` as in `#[reflect]`. On a block they apply to
+/// every `pub fn` in it; a method's own `#[script_api(...)]` overrides them key by key, may pin
+/// its `path`, and `#[script_api(skip)]` leaves a public method out. A method's path is its owner
+/// type's reflected path, then `::name`. One type has one annotated block.
+///
+/// A parameter is passed by value, `&T` or `&mut T`, and `T` implements [`Reflect`]; `&str`
+/// is recorded as a `String` by reference. The return type implements `Reflect`, or is `()`.
+/// Rust's `#[deprecated]` and the doc comment are recorded.
+///
+/// ```
+/// use euc_reflect::{fn_info, script_api, Reflect, ScriptMethods, Stability, TypeRegistry};
+///
+/// #[derive(Reflect)]
+/// #[reflect(path = "demo::Gauge")]
+/// pub struct Gauge {
+///     pub level: f32,
+/// }
+///
+/// /// Clamps a level to 0..=1.
+/// #[script_api(stability = "stable", since = "0.4")]
+/// pub fn clamp_level(level: f32) -> f32 {
+///     level.clamp(0.0, 1.0)
+/// }
+///
+/// #[script_api(stability = "experimental")]
+/// impl Gauge {
+///     pub fn fill(&mut self, by: f32) {
+///         self.level += by;
+///     }
+/// }
+///
+/// let mut registry = TypeRegistry::new();
+/// registry.register_fn(fn_info!(clamp_level)).unwrap();
+/// registry.register_methods::<Gauge>().unwrap();
+/// let fill = registry.function("demo::Gauge::fill").unwrap();
+/// assert_eq!(fill.signature(), "demo::Gauge::fill(&mut self, by: f32)");
+/// assert_eq!(registry.resolve_function("clamp_level").unwrap().stability(), Stability::Stable);
+/// assert!(registry.get("demo::Gauge").is_some());
+/// ```
+///
+/// A generic function is refused (a script calls one concrete function):
+///
+/// ```compile_fail
+/// #[euc_reflect::script_api]
+/// pub fn pick<T>(value: T) -> T {
+///     value
+/// }
+/// ```
+///
+/// and so are `async` functions:
+///
+/// ```compile_fail
+/// #[euc_reflect::script_api]
+/// pub async fn wait() {}
+/// ```
+///
+/// A parameter whose type is not reflected is "`T` is not a reflected type":
+///
+/// ```compile_fail
+/// pub struct Handle(u32);
+///
+/// #[euc_reflect::script_api]
+/// pub fn close(handle: Handle) {}
+/// ```
+///
+/// An unknown stability, and `stable` without `since`, are refused:
+///
+/// ```compile_fail
+/// #[euc_reflect::script_api(stability = "beta")]
+/// pub fn go() {}
+/// ```
+///
+/// ```compile_fail
+/// #[euc_reflect::script_api(stability = "stable")]
+/// pub fn go() {}
+/// ```
+///
+/// A `path` pin ends in the function's name:
+///
+/// ```compile_fail
+/// #[euc_reflect::script_api(path = "demo::stop")]
+/// pub fn go() {}
+/// ```
+///
+/// A trait impl is refused; the attribute goes on an inherent block:
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect, Default)]
+/// pub struct Gauge {
+///     pub level: f32,
+/// }
+///
+/// #[euc_reflect::script_api]
+/// impl Clone for Gauge {
+///     fn clone(&self) -> Self {
+///         Gauge { level: self.level }
+///     }
+/// }
+/// ```
+///
+/// A method marked `#[script_api]` must be `pub`:
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// pub struct Gauge {
+///     pub level: f32,
+/// }
+///
+/// #[euc_reflect::script_api]
+/// impl Gauge {
+///     #[script_api(stability = "internal")]
+///     fn reset(&mut self) {}
+/// }
+/// ```
+///
+/// and a type has one annotated block:
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// pub struct Gauge {
+///     pub level: f32,
+/// }
+///
+/// #[euc_reflect::script_api]
+/// impl Gauge {
+///     pub fn empty(&mut self) {}
+/// }
+///
+/// #[euc_reflect::script_api]
+/// impl Gauge {
+///     pub fn full(&mut self) {}
+/// }
+/// ```
+pub use euc_reflect_macros::script_api;
 /// `#[derive(Reflect)]`: see `euc_reflect_macros` for the attributes.
 ///
 /// ```
@@ -256,7 +399,15 @@ pub mod settings;
 /// }
 /// ```
 pub use euc_reflect_macros::Reflect;
+
+/// `fn_info!(path::to::function)`: the `&'static FnInfo` that [`script_api`] wrote for a free
+/// function, to give to [`TypeRegistry::register_fn`].
+pub use euc_reflect_macros::fn_info;
 pub use field::{value_encodes, FieldError};
+pub use function::{
+    signature_type, Deprecation, FnId, FnInfo, FnRegisterError, ParamInfo, Pass, Receiver,
+    ScriptMethods, Stability,
+};
 pub use loc::{LocIdError, LocIdSite, LocKey, LocKeyCollision, LocKeySet};
 pub use migrate::{
     decode_versioned, encode_versioned, FieldWrites, Migration, MigrationSet, VERSIONED_FORMAT,

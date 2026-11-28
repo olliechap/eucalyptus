@@ -62,6 +62,8 @@
 
 **Done (browser builds link no TLS and no async runtime, BUILD-31, review).** `xtask check-server` (the ci "server check" step) also resolves the workspace for `wasm32-unknown-unknown` (`cargo metadata --filter-platform`, with each dependency declaration's `cfg` evaluated against `rustc --print cfg` for that target, as Cargo does) and fails a browser build (`WEB_BUILDS`: the client with no default features, and with `world` and `online`) whose tree reaches `rustls`, `rustls-platform-verifier` or `webpki-root-certs` (the page does TLS for `fetch` and WebTransport; `ring` stays allowed for the transport's AEAD) or an async runtime in `NO_ASYNC_RUNTIME`, with the path; on wasm32 the edges only WebAssembly asks for are followed. `xtask web` refuses, before it builds, a game whose wasm32 tree links TLS, naming the paths and `euc_client`'s default `https` feature. Whether `wasm-bindgen-futures`, which the browser builds link through winit, wgpu and cpal, counts as an async runtime is a person's check.
 
+**Done (test-only features never ship, BUILD-24, review).** One rule says which features exist only for tests: `euc_build::is_test_only_feature`, a name starting `test-` or one of `euc_ecs`'s two determinism fixtures; `xtask check-test-hooks` and every shipping check read it (`euc_package::server_image` keeps a copy a test pins to it). `euc_build::check_shipped_features` applies the shipping rule to any build: from `cargo tree`'s per-package feature listing it refuses a dev-only or test-only feature on any crate listed with a path or named `euc_*`, and names what turned each on (a crate, a crate's own feature such as a game's `default`, or the build's `--features`) from the inverted feature graph. `xtask build --profile <shipping>` uses it (so a feature a game's own features turn on is caught too, which the BUILD-16 graph missed); `cargo run -p xtask -- check-ship-features --manifest-path <game>/Cargo.toml -p <crate>` runs it on a game's own workspace, on every target by default; `xtask package --game` runs it before the packer. `euc-package` run directly does not check it yet.
+
 **Still to do.** The RON layer map checked against `cargo metadata`, the editor, console and cook-worker profiles, a remote sccache, the codegen tools the driver execs, the hot-build benchmark, cook and verify steps, `cargo-vet`, warm snapshots, the forge hook and the agent surface. Remote execution is v2.
 
 ## Purpose and scope
@@ -172,12 +174,12 @@ on the same key is a cache-corruption finding, not a silent recompute.
 |---|---|---|---|
 | `dev` | `client`, `editor`, `tools` | `opt-level = 1` for dependencies, `0` for local crates | Laptops, agent self-check |
 | `editor` | `client`, `editor`, `tools` | thin LTO off, debug info on | Editor you ship to the team |
-| `client-ship` | `client` | thin LTO, symbols kept for the packer, single codegen-unit for the game crate | Store builds |
-| `server-ship` | `server` | thin LTO, symbols kept for the packer | Dedicated server |
+| `client-ship` | `client` | thin LTO, symbols and line tables kept for the packer, single codegen-unit for the game crate | Store builds |
+| `server-ship` | `server` | thin LTO, symbols and line tables kept for the packer | Dedicated server |
 | `headless` | `server`, `tools` | `opt-level = 3`, no strip | Agent sessions, CI scenarios |
 | `cook` | `tools` | `opt-level = 3` | Cook workers |
 
-A shipping profile does not strip at link time for Linux, and `BuildProfile::check` refuses one that sets `strip` (TELE-06): the linker's strip gives the binary another build id and leaves no symbol table. For any other target (the profile's, or the host's when it has none) the plan strips at link time anyway (`BuildProfile::strips_at_link`), since the packer publishes and strips only ELF binaries until TELE-19. `xtask build --profile client-ship` alone is therefore not a shipping artifact. `euc-package` publishes the binary's symbols and then strips it.
+A shipping profile does not strip at link time for Linux, and `BuildProfile::check` refuses one that sets `strip` (TELE-06): the linker's strip gives the binary another build id and leaves no symbol table. For any other target (the profile's, or the host's when it has none) the plan strips at link time anyway (`BuildProfile::strips_at_link`), since the packer publishes and strips only ELF binaries until TELE-19. `xtask build --profile client-ship` alone is therefore not a shipping artifact. `euc-package` publishes the binary's symbols and then strips it. Both shipping profiles build with `debug: LineTables` (`-C debuginfo=line-tables-only`, TELE-20), so the stored `debuginfo` file gives a crash's frames a file and a line; `--strip-all` removes the line tables with the symbols, so the shipped binary is the same size.
 
 `editor` and `tools` are absent from `client-ship` and `server-ship`. CI builds both shipping
 profiles on every merge to `main` from P2 onward (P1 builds `dev` and `headless` only).

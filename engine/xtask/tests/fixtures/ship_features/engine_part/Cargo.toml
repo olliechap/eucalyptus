@@ -1,0 +1,12 @@
+[package]
+name = "fixture_engine"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[features]
+default = []
+render = []
+test-net = []
+test-crash-gate = []
+determinism-fixture = []
