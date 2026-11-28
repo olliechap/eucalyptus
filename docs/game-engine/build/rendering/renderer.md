@@ -485,7 +485,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-06 | review |
+| P4 | M | REND-06 | done |
 
 **Goal.** A frame whose graph has the same shape as the last one reuses the last compile: the
 order, culling, lifetimes, aliasing, barriers and the graph dump are worked out once per
@@ -628,10 +628,12 @@ Still open:
 - The parallel path's `close_splits_across` copies a shared schedule once a frame when a split
   crosses lists; caching per list count would avoid it.
 
-Person check:
+Person check (delegated, Decision Maker, 2026-11-28): the baselines are carried to VER-20, reviews/done-sweep/batch27-ruling-C.md P4; the second line needs nothing:
 - No baseline is written for the two rows (the VM is not the reference class); the medians
   above are on the record.
 - No shader, pipeline or settings change.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, on a code read of #697 (no B or S) and the release benches in `ci-logs/done-sweep/extra-b27-benches-2.log` (cached 0.127 ms, cold 1.069 ms); carry: the reference baselines to VER-20 (P4); record `reviews/done-sweep/REND-11.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### REND-12 v3: GPU-generated passes
 
@@ -679,7 +681,7 @@ of the determinant.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-07 | review |
+| P4 | M | REND-07 | done |
 
 **Goal.** Translucent work from every feature is ordered per object in one place. Today each
 feature draws its own translucent pass at `Translucency`, so the order between features is the
@@ -846,9 +848,11 @@ Still open:
 - Items are per object, so two intersecting translucent objects still sort as wholes; per-pixel
   order is OIT's (VFX-13).
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
-- Person check: run `tests/translucency.rs` on real GPU hardware. No golden is added.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-C.md P5. Run `tests/translucency.rs` on real GPU hardware. No golden is added.
 
 **Spec.** Renderer spec, translucency; `reviews/rend07-translucency-forward.md` planning note 4.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, on a code read of #634 (no B or S); carry: a real GPU run to VER-20 (P5); record `reviews/done-sweep/REND-14.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### REND-15 Extended G-buffer target
 
@@ -2507,7 +2511,7 @@ benchmark, independent of both.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-10 | review |
+| P4 | M | REND-10 | done |
 
 **Goal.** Every shader in the engine reads a GPU scene instance through accessor functions in
 `SCENE_WGSL`, never through the per-instance bindings, so the scene can change how it stores an
@@ -2622,13 +2626,15 @@ Still open:
 - REND-34 (below): records read in place, the expansion removed, the bytes per static
   instance measured before and after (built).
 - The `eucalyptus` board was not updated: its MCP server does not connect in this container.
-- Person check: every material module's hash changed (the standard opaque module's is pinned
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-C.md P6 (a game's repository re-cooks its PSO payload, `euc-materials pso-payload`, when it moves to this commit or later). Every material module's hash changed (the standard opaque module's is pinned
   again in `euc_materials`): cooked PSO payloads must be cooked again before they are used.
-- Person check: a run on real GPU hardware; the tests ran on lavapipe only. No golden is added
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-C.md P7. A run on real GPU hardware; the tests ran on lavapipe only. No golden is added
   or changed.
 
 **Split.** The outline is two WPs: this one (the shaders read through accessors) and REND-34
 (the scene stores a static instance as its record alone, read in place).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, with #648 retro-reviewed and clear (`reviews/done-sweep/retro-REND-32.md`); P6 met (a game re-cooks its PSO payload when it moves to this commit); carry: a real GPU run to VER-20 (P7); record `reviews/done-sweep/REND-32.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### REND-34 Compact static instances stored and read in place
 
@@ -3000,7 +3006,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** Filed from a game's engine request. A mesh drew with one material, so a model with a
 painted body and glass windows had to be split by hand. Let one mesh carry its material ranges
@@ -3030,6 +3036,8 @@ Still open:
 - Parts are one-LOD geometries: multi-material models have no LOD chain yet.
 - One shared model transform for a model's parts is REND-38.
 - One instance per part costs a GPU-scene slot each; a model with many materials uses many.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, reviewed in `reviews/look-pr721-review.md` (recheck clear); record `reviews/done-sweep/REND-37.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### REND-38 One model transform shared by a multi-material model's parts
 

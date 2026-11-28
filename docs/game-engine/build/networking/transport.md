@@ -443,7 +443,7 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-02 | review |
+| P3b | M | TRAN-02 | done |
 
 **Goal.** The per-datagram rows (`bench_seal_send`, `bench_recv_open`) have benches. Packets are
 sealed and opened through ring's ChaCha20-Poly1305 behind `euc_tls`, with the wire unchanged.
@@ -511,11 +511,13 @@ tick (`poll` 0.032, `flush` 0.050; real UDP 0.11 ms). The real-UDP tick still mi
 reviews/tran11-row-proposal.md proposes one for a person, after a reference-VM run.
 
 Still open:
-- Person check: on the dedicated-server reference VM, run `cargo test --release -p euc_transport -- --ignored bench_` and record the medians in reviews/tran11-row-proposal.md before the row is decided.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20 with T23's run and the row decision, reviews/done-sweep/batch27-ruling-C.md P13. On the dedicated-server reference VM, run `cargo test --release -p euc_transport -- --ignored bench_` and record the medians in reviews/tran11-row-proposal.md before the row is decided.
 - From TRAN-23's ruling (T23): the same reference-VM run also runs `cargo test --release -p euc_replication --test bench -- --ignored bench_replay_append --exact --nocapture`, the first reference sample for `verify/baselines/reference/euc_replication.json` (its `samples` are `[]`).
 - The row decision (a person, after that run; reviews/tran11-pr304-review.md recommends ≤ 0.1 ms, hard limit 0.2 ms, under the conditions it states).
 - AES-GCM, which would cut seal and open by a further 3× on CPUs with AES instructions, but is a wire and crypto change for a person.
 - An upstream report of RustCrypto `poly1305`'s slow autodetected AVX2 path.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, approved in `reviews/tran11-pr304-review.md`, with every Done-when command passing (`ci-logs/done-sweep/extra-b27.log`, `extra-b27-benches.log`); carry: the reference-VM run and then the row decision to VER-20 (P13); record `reviews/done-sweep/TRAN-11.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### TRAN-12 Zero allocations on the send and receive hot path
 

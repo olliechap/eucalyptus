@@ -739,7 +739,7 @@ a protected area: the plan goes to review first.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** `euc_verify_harness::bench::host_header()` adds the CPU family, model and stepping from
 `/proc/cpuinfo` (a cloud model line such as "Intel(R) Xeon(R) Processor @ 2.10GHz" does not name
@@ -778,9 +778,11 @@ Still open:
 - The perf gate still does not read the header or the steal; TRAN-23's validity rule is
   applied by a person reading the log.
 
-Person check:
+Person check (delegated, Decision Maker, 2026-11-28): none beyond the review, which is the code read in reviews/done-sweep/batch27-ruling-C.md (P18).
 - None beyond the review. The `eucalyptus` MCP server did not connect in this container, so
   the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, on a code read of #726's VER-15 part (no B or S), which is the review its person check names (P18); record `reviews/done-sweep/VER-15.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### VER-16 An instruction-count report for hot-path benches
 
@@ -1080,7 +1082,13 @@ Still open:
 - Person check: BEH-23: `bench_perceive` on the reference runner against 0.35 / 0.5 ms; a miss there goes to a person as a budget question, with the floor split above.
 - Person check: PHYS-43: `bench_projectile_sweeps` (`cargo test --release -p euc_physics --test projectiles -- --ignored --exact bench_projectile_sweeps --nocapture`) on the reference runner, on the default path, against the `sweep_projectiles` row (1.0 ms hard limit); the 4-vCPU host's slowest round was 0.984 ms.
 - Person check: TERR-09/TERR-19: run `bench_ground_cover` on reference hardware; `foliage.scatter` plus `foliage.ground_cover` at 80 m in a dense meadow, at most 1.2 ms.
-- Person check: VOX-05: `cargo test --release -p euc_voxel --test bench_rebuild -- --ignored bench_` on the reference machine; record the samples of `bench_voxel_rebuild_frame` (≤ 1 ms, limit 2 ms) and `bench_voxel_chunk_rebuild_32` (≤ 0.3 ms, limit 0.6 ms) in `verify/baselines/reference/euc_voxel.json`.
+- Person check: VOX-05: `cargo test --release -p euc_voxel --test bench_rebuild -- --ignored bench_` on the reference machine; record the samples of `bench_voxel_rebuild_frame` (≤ 1 ms, limit 2 ms) and `bench_voxel_chunk_rebuild_32` (≤ 0.3 ms, limit 0.6 ms), and VOX-07's `bench_voxel_rebuild_frame_lods` (≤ 1 ms, limit 2 ms), in `verify/baselines/reference/euc_voxel.json`.
+- Person check: REND-11: run `bench_graph_compile_cached` and `bench_graph_compile_cold` on the reference machine and record their samples in `verify/baselines/reference/euc_renderer.json` (≤ 50 µs, limit 150 µs; ≤ 0.8 ms, limit 2 ms). A hit over 50 µs files the storage-reuse follow-up in REND-11's Still open.
+- Person check: REND-14: run `cargo test -p euc_renderer --test translucency` on real GPU hardware; it ran on lavapipe only, and no golden is added.
+- Person check: REND-32: run `cargo test -p euc_renderer -p euc_geometry -p euc_materials` on real GPU hardware; it ran on lavapipe only.
+- Person check: TRAN-11: on the dedicated-server reference VM, run `cargo test --release -p euc_transport -- --ignored bench_` and record the medians in `reviews/tran11-row-proposal.md`; the same run also runs T23's `cargo test --release -p euc_replication --test bench -- --ignored bench_replay_append --exact --nocapture` for `euc_replication.json`; then a person decides the P3 load row (`reviews/tran11-pr304-review.md` recommends ≤ 0.1 ms, hard limit 0.2 ms).
+- Person check: UI-10: run `cargo test -p euc_ui --test fields --test goldens` on a real GPU: field glyphs must match the canvas there as on lavapipe.
+- Person check: WTHR-12: run `cargo test --release -p euc_weather --test bench -- --ignored bench_ --test-threads=1` on the reference runner and record samples for `bench_celestial`, `bench_fronts`, `bench_regions`, `bench_wind_one` and `bench_wind_batch` in `verify/baselines/reference/euc_weather.json`. Leave `bench_wetness` without samples until the P5 clipmap exists (`reviews/done-sweep/retro-WTHR-12.md` N1).
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -1196,6 +1204,9 @@ Still open:
 - Person check: WPART-20: once GEOM-05 bakes impostors, cook a world whose objects name them and look at a level 2 proxy in WPART-09's runtime; nothing draws an impostor yet.
 - Person check: POST-03: run the TAAU and native thin-feature lock bounds on a real GPU; the bounds in `euc_post/tests/gpu.rs` are lavapipe measurements (POST-03 and POST-14).
 - Person check: TERR-09: look at ground-cover tufts in a lit scene with wind on real hardware (sway, the fade between 60 and 100% of the cull distance, no popping); no golden judges it.
+- Person check: TERR-19/TERR-09: run `the_determinism_gate_scatters_to_a_fixed_set_on_this_adapter` (`euc_terrain_render` tests/ground_cover.rs) on two GPU vendors and two wgpu backends; the GPU set must equal the checksum `(34_471_878_904_926_925, 158_098)`.
+- Person check: UI-10: look at `text-rendering: geometricPrecision` text under `transform: scale(5)` and its soft shadow, against hinted text at 24 px; note any edge wobble near stem junctions.
+- Person check: VOX-07: run `the_same_edits_give_the_same_lods_and_atlas` (`euc_voxel` tests/chunk_lods.rs) on an ARM machine and on Windows; `GOLDEN_MESHES` and `GOLDEN_ATLAS` must hold.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

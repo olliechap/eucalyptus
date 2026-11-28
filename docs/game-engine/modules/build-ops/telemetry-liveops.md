@@ -48,7 +48,7 @@
 
 **Resolution (delegated review, 2026-11-13).** A build has two ids with a fixed mapping, because no single id can do both jobs. Code identity is the binary's GNU build-id: symbols are keyed by it and by nothing else, and a crash report names it for each module. Release identity is packaging's `BuildId(u128)`: the manifest records its binary's GNU id, and the symbol store's `builds/<release id>.json` lists a release's binaries. `EUC_BUILD_ID` and telemetry's `BuildId(u64)` stay as they are, and symbolication does not depend on them. PKG-14 brings the run-time id to the release id (reviews/tele06-plan-review.md, R12). A person may revisit this.
 
-**Done (refused batches are dropped, TELE-21, review).** A batch the ingest refuses (400, 413) is dropped and counted, not retried forever from the spool.
+**Done (refused batches are dropped, TELE-21, done).** A batch the ingest refuses (400, 413) is dropped and counted, not retried forever from the spool.
 
 **Built (one refusal a flush, TELE-22, review).** After ingest refuses a batch, nothing more is sent in that flush: what is held, spooled or still in the sink waits for the next flush (spooled, or kept in memory without a spool). So an ingest or proxy that wrongly answers 400 to everything drops at most one batch a flush, and the spool drains only as fast as flushes come, not in one go.
 

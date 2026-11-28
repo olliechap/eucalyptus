@@ -491,6 +491,23 @@ ever bound to a live game's store, `settings_locks` is refused, or needs a permi
 
 **Built (review).** `SettingsSurface::with_game_store` binds the surface to a running game's player settings; there `settings_locks` is refused, so an agent cannot lift the game's locks and then write. Test: `agent_surface::tests::a_game_stores_locks_cannot_be_lifted_by_an_agent`.
 
+### SET-13 The settings check counts a reader in any engine crate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | SET-01 | todo |
+
+**Goal.** Filed by the TERR-19 done ruling (`reviews/done-sweep/batch27-ruling-C.md` P11). `check-settings` counts a setting as read
+only in its owning module's crates, so `gameplay.competitive`, which `euc_rhi` and terrain ground
+cover read, cannot be `live`. Count a reader of a key in any engine crate, and give
+`gameplay.competitive` `live: true` in the same change. Fix the "(live)" wording on `COMPETITIVE`
+(`euc_terrain_render` `ground_cover.rs`:125) here too.
+
+**Tests.** A key read only outside its owning module's crates passes the check as `live`;
+`gameplay.competitive` is `live: true`.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md), `docs/game-engine/settings.md`.
+
 ## Module rules for implementers
 
 1. A bad settings file never stops a boot; safe video always works.
