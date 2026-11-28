@@ -29,6 +29,7 @@ pub mod migrate;
 pub mod nodes;
 mod plugin;
 pub mod reflected;
+mod rotation;
 
 use std::collections::VecDeque;
 use std::path::Path;

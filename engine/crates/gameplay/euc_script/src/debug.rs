@@ -16,7 +16,8 @@ use crate::host::ScriptModuleId;
 use crate::interp::RawHit;
 use crate::{ScriptError, ScriptHost};
 
-/// A value on the protocol. Entities are their bits.
+/// A value on the protocol. Entities are their bits; vectors and quaternions are their
+/// components in order (a quaternion `[x, y, z, w]`), as graph literals write them.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DebugValue {
@@ -25,6 +26,14 @@ pub enum DebugValue {
     Float(f64),
     Vec3([f32; 3]),
     Entity(Option<u64>),
+    Vec2([f32; 2]),
+    Vec4([f32; 4]),
+    Quat([f32; 4]),
+    Transform {
+        translation: [f32; 3],
+        rotation: [f32; 4],
+        scale: [f32; 3],
+    },
 }
 
 impl From<Value> for DebugValue {
@@ -35,6 +44,14 @@ impl From<Value> for DebugValue {
             Value::Float(v) => Self::Float(v),
             Value::Vec3(v) => Self::Vec3([v.x, v.y, v.z]),
             Value::Entity(v) => Self::Entity(v.map(|e| e.to_bits())),
+            Value::Vec2(v) => Self::Vec2([v.x, v.y]),
+            Value::Vec4(v) => Self::Vec4(v.to_array()),
+            Value::Quat(q) => Self::Quat([q.x, q.y, q.z, q.w]),
+            Value::Transform(t) => Self::Transform {
+                translation: [t.translation.x, t.translation.y, t.translation.z],
+                rotation: [t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w],
+                scale: [t.scale.x, t.scale.y, t.scale.z],
+            },
         }
     }
 }

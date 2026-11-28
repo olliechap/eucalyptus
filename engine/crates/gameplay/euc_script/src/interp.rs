@@ -3,15 +3,16 @@
 use std::collections::VecDeque;
 
 use euc_ecs::Entity;
-use euc_math::{DVec3, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, Transform, Vec2, Vec3, Vec4, WorldPos};
 use euc_weather::WindField;
 
 use crate::api::{Binding, HostBindings};
 use crate::graph::{NodeId, Value};
 use crate::ir::{
-    BinaryOp, BlockId, EntryEvent, GateAction, GraphProgram, IrLoc, IrOp, IrTerm, NodeStateKind,
-    Reg, TernaryOp, UnaryOp,
+    BinaryOp, BlockId, Compound, EntryEvent, GateAction, GraphProgram, IrLoc, IrOp, IrTerm,
+    NodeStateKind, Reg, TernaryOp, UnaryOp,
 };
+use crate::rotation;
 
 /// What the host passes to one fixed tick.
 #[derive(Clone, Copy, Debug)]
@@ -165,10 +166,27 @@ impl GraphState {
 pub(crate) struct Scratch {
     pub stack: Vec<Option<BlockId>>,
     pub args: Vec<Value>,
-    /// A reflected call's arguments (SCRIPT-18), reused so a call does not allocate.
-    pub reflect_args: Vec<euc_reflect::Value>,
-    /// A reflected call's result slot (REFL-19), reused so a `Vec3` result does not allocate.
-    pub reflect_ret: euc_reflect::Value,
+    /// Each host item's reflected-call arguments (SCRIPT-18) and result slot (REFL-19), by
+    /// [`GraphProgram::host_items`] index. One pair per item, not one shared, so two functions
+    /// with differently shaped math arguments or results (a `Quat` and a `Transform`, say) each
+    /// keep their shapes and neither call allocates once warm (SCRIPT-20).
+    pub reflected: Vec<ReflectSlots>,
+}
+
+/// One reflected call site's reused values.
+#[derive(Debug)]
+pub(crate) struct ReflectSlots {
+    pub args: Vec<euc_reflect::Value>,
+    pub ret: euc_reflect::Value,
+}
+
+impl Default for ReflectSlots {
+    fn default() -> Self {
+        Self {
+            args: Vec::new(),
+            ret: euc_reflect::Value::Unit,
+        }
+    }
 }
 
 impl Default for Scratch {
@@ -176,8 +194,7 @@ impl Default for Scratch {
         Self {
             stack: Vec::new(),
             args: Vec::new(),
-            reflect_args: Vec::new(),
-            reflect_ret: euc_reflect::Value::Unit,
+            reflected: Vec::new(),
         }
     }
 }
@@ -187,9 +204,20 @@ impl Scratch {
         Self {
             stack: Vec::with_capacity(32),
             args: Vec::with_capacity(program.max_args),
-            reflect_args: Vec::with_capacity(program.max_args),
-            reflect_ret: euc_reflect::Value::Unit,
+            reflected: (0..program.host_items.len())
+                .map(|_| ReflectSlots::default())
+                .collect(),
         }
+    }
+
+    /// The reused values of host item `item`, made on first use when the scratch was not
+    /// sized for the program.
+    fn reflected(&mut self, item: u32) -> &mut ReflectSlots {
+        let item = item as usize;
+        if self.reflected.len() <= item {
+            self.reflected.resize_with(item + 1, ReflectSlots::default);
+        }
+        &mut self.reflected[item]
     }
 }
 
@@ -254,6 +282,77 @@ impl<C> Run<'_, C> {
 
     fn vec3(&self, reg: Reg) -> Vec3 {
         self.get(reg).as_vec3().unwrap_or(Vec3::ZERO)
+    }
+
+    fn vec2(&self, reg: Reg) -> Vec2 {
+        self.get(reg).as_vec2().unwrap_or(Vec2::ZERO)
+    }
+
+    fn vec4(&self, reg: Reg) -> Vec4 {
+        self.get(reg).as_vec4().unwrap_or(Vec4::ZERO)
+    }
+
+    fn quat(&self, reg: Reg) -> Quat {
+        self.get(reg).as_quat().unwrap_or(Quat::IDENTITY)
+    }
+
+    fn transform(&self, reg: Reg) -> Transform {
+        self.get(reg).as_transform().unwrap_or(Transform::IDENTITY)
+    }
+
+    /// A `Float` register as an `f32` part of a vector or quaternion.
+    fn part(&self, reg: Reg) -> f32 {
+        self.float(reg) as f32
+    }
+
+    fn make(&self, what: Compound, p: [Reg; 4]) -> Value {
+        match what {
+            Compound::Vec2 => Value::Vec2(Vec2::new(self.part(p[0]), self.part(p[1]))),
+            Compound::Vec4 => Value::Vec4(Vec4::new(
+                self.part(p[0]),
+                self.part(p[1]),
+                self.part(p[2]),
+                self.part(p[3]),
+            )),
+            Compound::Quat => Value::Quat(rotation::normalize(Quat {
+                x: self.part(p[0]),
+                y: self.part(p[1]),
+                z: self.part(p[2]),
+                w: self.part(p[3]),
+            })),
+            Compound::Transform => Value::Transform(Transform {
+                translation: self.vec3(p[0]),
+                rotation: self.quat(p[1]),
+                scale: self.vec3(p[2]),
+            }),
+        }
+    }
+
+    fn break_into(&mut self, what: Compound, src: Reg, p: [Reg; 4]) {
+        let floats = |v: [f32; 4]| v.map(|x| Value::Float(f64::from(x)));
+        let parts = match what {
+            Compound::Vec2 => {
+                let v = self.vec2(src);
+                floats([v.x, v.y, 0.0, 0.0])
+            }
+            Compound::Vec4 => floats(self.vec4(src).to_array()),
+            Compound::Quat => {
+                let q = self.quat(src);
+                floats([q.x, q.y, q.z, q.w])
+            }
+            Compound::Transform => {
+                let t = self.transform(src);
+                [
+                    Value::Vec3(t.translation),
+                    Value::Quat(t.rotation),
+                    Value::Vec3(t.scale),
+                    Value::Float(0.0),
+                ]
+            }
+        };
+        for (reg, value) in p.into_iter().zip(parts).take(what.parts()) {
+            self.set(reg, value);
+        }
     }
 
     fn charge(&mut self) -> Result<(), String> {
@@ -398,6 +497,13 @@ impl<C> Run<'_, C> {
                     UnaryOp::EntityValid => {
                         Value::Bool(matches!(self.get(*a), Value::Entity(Some(_))))
                     }
+                    UnaryOp::Vec2Length => Value::Float(f64::from(self.vec2(*a).length())),
+                    UnaryOp::Vec4Length => Value::Float(f64::from(self.vec4(*a).length())),
+                    UnaryOp::QuatInverse => Value::Quat(self.quat(*a).inverse()),
+                    UnaryOp::QuatFromEuler => {
+                        Value::Quat(rotation::from_euler_degrees(self.vec3(*a)))
+                    }
+                    UnaryOp::TransformInverse => Value::Transform(self.transform(*a).inverse()),
                 };
                 self.set(*dst, v);
             }
@@ -406,18 +512,8 @@ impl<C> Run<'_, C> {
                 self.set(*dst, v);
             }
             IrOp::Ternary { op, dst, a, b, c } => {
-                let (a, b, c) = (self.float(*a), self.float(*b), self.float(*c));
-                let v = match op {
-                    TernaryOp::FloatClamp => {
-                        if b <= c {
-                            a.clamp(b, c)
-                        } else {
-                            a.clamp(c, b)
-                        }
-                    }
-                    TernaryOp::FloatLerp => a + (b - a) * c,
-                };
-                self.set(*dst, Value::Float(if v.is_nan() { 0.0 } else { v }));
+                let v = self.ternary(*op, *a, *b, *c);
+                self.set(*dst, v);
             }
             IrOp::MakeVec3 { dst, x, y, z } => {
                 let v = Vec3::new(
@@ -433,6 +529,11 @@ impl<C> Run<'_, C> {
                 self.set(*y, Value::Float(f64::from(v.y)));
                 self.set(*z, Value::Float(f64::from(v.z)));
             }
+            IrOp::Make { what, dst, parts } => {
+                let v = self.make(*what, *parts);
+                self.set(*dst, v);
+            }
+            IrOp::Break { what, src, parts } => self.break_into(*what, *src, *parts),
             IrOp::Widen { dst, src } => {
                 let v = self.float(*src);
                 self.set(*dst, Value::Float(v));
@@ -492,12 +593,13 @@ impl<C> Run<'_, C> {
                 let scratch = &mut *self.scratch;
                 let result = match self.bindings.binding_mut(index) {
                     Some(Binding::Function(call)) => call(self.ctx, &scratch.args),
-                    Some(Binding::Reflected(call)) => call.call(
-                        self.ctx,
-                        &scratch.args,
-                        &mut scratch.reflect_args,
-                        &mut scratch.reflect_ret,
-                    ),
+                    Some(Binding::Reflected(call)) => {
+                        let args = std::mem::take(&mut scratch.args);
+                        let slots = scratch.reflected(*item);
+                        let result = call.call(self.ctx, &args, &mut slots.args, &mut slots.ret);
+                        scratch.args = args;
+                        result
+                    }
                     _ => return Err(self.item_error(*item, "is not a function")),
                 };
                 let result =
@@ -549,6 +651,20 @@ impl<C> Run<'_, C> {
         Ok(())
     }
 
+    fn ternary(&self, op: TernaryOp, a: Reg, b: Reg, c: Reg) -> Value {
+        let fff = |f: fn(f64, f64, f64) -> f64| {
+            let v = f(self.float(a), self.float(b), self.float(c));
+            Value::Float(if v.is_nan() { 0.0 } else { v })
+        };
+        match op {
+            TernaryOp::FloatClamp => {
+                fff(|a, b, c| if b <= c { a.clamp(b, c) } else { a.clamp(c, b) })
+            }
+            TernaryOp::FloatLerp => fff(|a, b, c| a + (b - a) * c),
+            TernaryOp::QuatSlerp => Value::Quat(self.quat(a).slerp(self.quat(b), self.part(c))),
+        }
+    }
+
     fn binary(&self, op: BinaryOp, a: Reg, b: Reg) -> Value {
         let ff = |f: fn(f64, f64) -> f64| {
             let v = f(self.float(a), self.float(b));
@@ -585,6 +701,26 @@ impl<C> Run<'_, C> {
             BinaryOp::BoolOr => bb(|a, b| a || b),
             BinaryOp::BoolXor => bb(|a, b| a ^ b),
             BinaryOp::EntityEq => Value::Bool(self.get(a) == self.get(b)),
+            BinaryOp::Vec2Add => Value::Vec2(self.vec2(a) + self.vec2(b)),
+            BinaryOp::Vec2Sub => Value::Vec2(self.vec2(a) - self.vec2(b)),
+            BinaryOp::Vec2Scale => Value::Vec2(self.vec2(a) * self.part(b)),
+            BinaryOp::Vec2Dot => Value::Float(f64::from(self.vec2(a).dot(self.vec2(b)))),
+            BinaryOp::Vec4Add => Value::Vec4(self.vec4(a) + self.vec4(b)),
+            BinaryOp::Vec4Sub => Value::Vec4(self.vec4(a) - self.vec4(b)),
+            BinaryOp::Vec4Scale => Value::Vec4(self.vec4(a) * self.part(b)),
+            BinaryOp::Vec4Dot => Value::Float(f64::from(self.vec4(a).dot(self.vec4(b)))),
+            BinaryOp::QuatMul => Value::Quat(rotation::mul(self.quat(a), self.quat(b))),
+            BinaryOp::QuatRotate => Value::Vec3(self.quat(a).rotate(self.vec3(b))),
+            BinaryOp::QuatFromAxisAngle => {
+                Value::Quat(rotation::from_axis_degrees(self.vec3(a), self.part(b)))
+            }
+            BinaryOp::TransformMul => Value::Transform(rotation::transform_mul(
+                &self.transform(a),
+                &self.transform(b),
+            )),
+            BinaryOp::TransformPoint => {
+                Value::Vec3(self.transform(a).transform_point(self.vec3(b)))
+            }
         }
     }
 
