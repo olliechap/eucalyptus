@@ -75,6 +75,16 @@ pub(crate) fn page_canvas() -> Option<web_sys::HtmlCanvasElement> {
         .ok()
 }
 
+/// The content package URL the page names in `<meta name="euc-content" content="...">`, which a
+/// web release writes for its content-hashed package (PKG-24).
+pub(crate) fn page_content_url() -> Option<String> {
+    web_sys::window()?
+        .document()?
+        .query_selector("meta[name=\"euc-content\"]")
+        .ok()??
+        .get_attribute("content")
+}
+
 /// The page's loading line, while it shows.
 fn status() -> Option<web_sys::Element> {
     web_sys::window()?

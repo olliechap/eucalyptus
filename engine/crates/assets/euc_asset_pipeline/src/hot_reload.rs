@@ -38,11 +38,19 @@ pub struct AssetChanged {
     pub errors: Vec<String>,
 }
 
+/// How long after its modified time a file's size and modified time are trusted to change
+/// when its bytes do. File systems stamp a write with the time of a clock tick, or rounded to
+/// one or two seconds, so a file written again soon after a scan read it may keep both.
+const RACY: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileState {
     len: u64,
     modified: Option<SystemTime>,
     hash: ContentHash,
+    /// Modified more than [`RACY`] before the scan that hashed it: a later write moves the
+    /// modified time, so an unchanged size and time mean unchanged bytes.
+    settled: bool,
 }
 
 /// Polls a folder for changed files. A change is reported once the file has stayed the same
@@ -68,6 +76,9 @@ impl ContentWatch {
     }
 
     fn scan(&self, previous: &BTreeMap<String, FileState>) -> BTreeMap<String, FileState> {
+        // Modified times are wall-clock dates; the watcher runs in the editor, never on a tick.
+        #[allow(clippy::disallowed_methods)]
+        let started = SystemTime::now();
         let mut out = BTreeMap::new();
         let mut stack = vec![self.root.clone()];
         while let Some(dir) = stack.pop() {
@@ -94,12 +105,14 @@ impl ContentWatch {
                 };
                 let (len, modified) = (meta.len(), meta.modified().ok());
                 let state = match previous.get(&rel) {
-                    Some(old) if old.len == len && old.modified == modified => *old,
+                    Some(old) if old.settled && old.len == len && old.modified == modified => *old,
                     _ => match std::fs::read(&path) {
                         Ok(bytes) => FileState {
                             len,
                             modified,
                             hash: ContentHash::of(&bytes),
+                            settled: modified
+                                .is_some_and(|m| m.checked_add(RACY).is_some_and(|m| m < started)),
                         },
                         Err(_) => continue,
                     },
@@ -113,26 +126,31 @@ impl ContentWatch {
     /// Changes that have been still for the debounce time, sorted by path.
     pub fn poll(&mut self, now: Instant) -> Vec<(String, ChangeKind)> {
         let current = self.scan(&self.files);
-        let paths: BTreeSet<&String> = current.keys().chain(self.files.keys()).collect();
+        let paths: BTreeSet<String> = current.keys().chain(self.files.keys()).cloned().collect();
         let mut seen = Vec::new();
         for path in paths {
-            let (old, new) = (self.files.get(path), current.get(path));
-            let differs = match (old, new) {
+            let new = current.get(&path);
+            let differs = match (self.files.get(&path), new) {
                 (Some(a), Some(b)) => a.hash != b.hash,
                 (None, None) => false,
                 _ => true,
             };
             if !differs {
-                self.pending.remove(path);
+                // Same bytes: keep the new size, time and settledness so the next scan can
+                // trust them.
+                if let Some(new) = new {
+                    self.files.insert(path.clone(), *new);
+                }
+                self.pending.remove(&path);
                 continue;
             }
-            match self.pending.get(path) {
+            match self.pending.get(&path) {
                 Some((state, _)) if state.as_ref().map(|s| s.hash) == new.map(|s| s.hash) => {}
                 _ => {
                     self.pending.insert(path.clone(), (new.copied(), now));
                 }
             }
-            seen.push(path.clone());
+            seen.push(path);
         }
         let mut ready = Vec::new();
         for path in seen {
