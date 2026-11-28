@@ -202,7 +202,7 @@
         ),
         (
             stable_id: 18,
-            node_type: "road.highway@2",
+            node_type: "road.highway@3",
             params: {
                 "max_grade": Float(0.08),
                 "min_radius_m": Float(150.0),

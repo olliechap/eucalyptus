@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes), `euc_procgen_bake` (tool side, the bake) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review) with one height per anchor (PROC-24, review), the bake with provenance and overrides (PROC-10, review), bake writers into terrain (PROC-21, review), source inputs, field deltas and lock regions (PROC-23, review), the P4 reference world `pg_valley_1km` with goldens (PROC-11, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review) with one height per anchor (PROC-24, review) and end stretches checked against avoid (PROC-26, review), the bake with provenance and overrides (PROC-10, review), bake writers into terrain (PROC-21, review), source inputs, field deltas and lock regions (PROC-23, review), the P4 reference world `pg_valley_1km` with goldens (PROC-11, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1562,8 +1562,8 @@ pub fn golden_text(bake: &BakeResult, cook: &ReferenceCook) -> String;
    a valley network; thermal then hydraulic erosion (few iterations: CI); hydrology (lakes,
    rivers, carved height); slope, temperature (cooler north and up), moisture (near water,
    from a rain noise), `biome.classify@1` with a three-row table (meadow, forest, alpine) plus
-   rock and water, and a weight mask per biome; four towns as anchors and `road.highway@2`
-   kept off the water; the highways drawn into a mask, joined with the water as the scatter's
+   rock and water, and a weight mask per biome; four towns as anchors and `road.highway@3`
+   (`@2` until PROC-26) kept off the water; the highways drawn into a mask, joined with the water as the scatter's
    exclude mask; trees (density from forest weight and an exposed `tree_density`, clustered)
    and boulders (density from slope, kept off the trees), placed on the ground. Every
    parameter is a plain number: no game's names.
@@ -2877,21 +2877,183 @@ cache, the remedy is a per-step policy in `euc_ddc`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-09 | todo |
+| P4 | S | PROC-09 | review |
 
-**Goal.** Filed by the PROC-09 done ruling (`reviews/done-sweep/batch27-ruling-B.md`; `reviews/done-sweep/retro-PROC-09.md` S1). After routing, `evaluate` moves
-the first and last points onto the anchors (`highway.rs`, `line[0] = [pa.x, pa.z]`), and that
-stretch (up to `step_m / √2`, 11 m at the default) is never passed to `Blocker::clear`; nor does
-`Lattice::route` check the start cell's own `avoid`. So an anchor beside a thin wall can be joined
-through it, and an anchor on blocked ground gives a road on it. Refuse an anchor where `avoid` is 1,
-with the anchor in the reason; check each end stretch with the blocker, and when it is blocked,
-route from the anchor's nearest clear cell or fail with the reason. Due before PROC-20 consumes
-highways.
+**Goal.** Filed by the PROC-09 done ruling (`reviews/done-sweep/batch27-ruling-B.md`;
+`reviews/done-sweep/retro-PROC-09.md` S1). After routing, `evaluate` moves the first and last
+points onto the anchors (`highway.rs`, `line[0] = [pa.x, pa.z]`), and that stretch (up to
+`step_m / √2`, 11 m at the default) is never passed to `Blocker::clear`; nor does
+`Lattice::route` check the start cell's own `avoid`. So an anchor beside a thin wall can be
+joined through it, and an anchor on blocked ground gives a road on it. Refuse an anchor where
+`avoid` is 1, with the anchor in the reason; check each end stretch with the blocker, and when it
+is blocked, route from the anchor's nearest clear cell or fail with the reason. Due before
+PROC-20 consumes highways. Gate: no stretch of any highway, its ends included, crosses ground
+where `avoid` is 1, on hand-made walls and on seeded random blocks and anchors.
 
-**Tests.** An anchor half a step from a one-sample wall is not joined through it; an anchor on
-blocked ground is refused.
+**Read first.** Module spec: "Road networks" (step 1), invariants 1 and 5, "Known traps for
+agents" (bump `@version` when the output changes). PROC-09 above (the routing, `Blocker`, the
+smoothing that never puts the line on blocked ground) and its done ruling and retro; PROC-24
+above (the last version bump and how it was recorded); PROC-11 above (the reference world
+`pg_valley_1km`, whose highways are kept off the water by `avoid`, and its goldens).
+`euc_procgen_nodes_offline/src/highway.rs` (`Blocker`, `Lattice::route`, `evaluate`),
+`euc_procgen/src/error.rs`.
 
-**Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (splines), PROC-09.
+**Change.**
+- `euc_procgen`: `src/error.rs` (`ProcError::Anchor` and `AnchorProblem`), `src/lib.rs` (the
+  export), `src/nodes/roads.rs` (a doc comment names the node).
+- `euc_procgen_nodes_offline`: `src/highway.rs` (the refusal, end cells, ends that keep every
+  stretch clear, the blocker's sample-line crossings, the node becomes `road.highway@3`),
+  `src/lib.rs` (docs), `tests/highway.rs` (new tests and a `test.blocks@1` mask node; the graph
+  names `@3`), `tests/erosion.rs` (the registry list names `@3`).
+- `euc_procgen_bake`: `src/reference.rs` (`OFFLINE_NODE_TYPES` names `@3`), `tests/roads.rs`
+  (the graph names `@3`).
+- `engine/content/world/reference/`: `pg_valley.procgraph.ron` (names `@3`) and
+  `pg_valley_1km.golden.ron` (re-blessed, below).
+- The module spec's Implementation status, `progress.md`.
+No new crate, dependency, layer edge or setting.
+
+**API.**
+
+```rust
+// euc_procgen, error.rs
+pub enum ProcError {
+    // …
+    /// An anchor no road can end at: its id and where it is in world metres.
+    Anchor { node: NodeTypeName, anchor: OutputElementId, x: f64, z: f64, problem: AnchorProblem },
+}
+#[non_exhaustive]
+pub enum AnchorProblem {
+    OnBlockedGround, // the anchor stands where avoid, read between samples, is 1
+    Walled,          // no routing cell within two steps is reached by a clear straight stretch
+}
+// euc_procgen_nodes_offline::highway: `Highway` is `road.highway@3`; `@2` is no longer registered.
+```
+
+**Steps.**
+1. **Anchors first, in anchor order.** An anchor where the avoid mask read between samples is 1
+   is refused (`AnchorProblem::OnBlockedGround`). Otherwise its **end cell** is its nearest
+   routing cell (as before) when that cell is not blocked and the straight stretch from the
+   anchor to it is clear; else, of the cells within `2 · step_m` of the anchor that are, the
+   nearest, ties by lower row and then lower column (the lower cell index); none gives
+   `AnchorProblem::Walled`. Every anchor is checked before any link is routed, so which anchor
+   is reported does not depend on the spanning tree.
+2. **Routes between end cells.** A* runs from one end cell to the other as before; every move
+   is checked by the blocker.
+3. **Ends on the anchors, every stretch clear.** The anchor takes its end cell's place in the
+   line where the stretch from it to the next cell is clear (as before), and comes before its
+   end cell otherwise. The stretch to the end cell is clear by step 1 and every move by step 2,
+   so every stretch of the line is. A route of one cell (both anchors share an end cell) is the
+   two anchors where the stretch between them is clear, else the anchors with the cell between.
+   Simplification and relaxation already keep every stretch they make clear; a debug assertion
+   checks the final line.
+4. **A blocker that sees thin walls.** `Blocker::clear` read a stretch at points at most
+   `min(res / 2, step_m / 4)` apart; the mask read between samples is 1 on a wall one sample
+   thick only along its own sample column, so those points saw it only when one landed exactly
+   on it (knight moves stepped over such walls). It now also reads the stretch wherever it
+   crosses a sample row or column, with the crossed coordinate set exactly on it in sample
+   units, so a crossing of any blocked sample edge is seen. These reads only add to the old
+   ones: anything blocked before is still blocked.
+5. **Version.** The output changes for some inputs, so the node is `road.highway@3` and `@2` is
+   dropped from the registry, as PROC-24 did with `@1`: every node key from the highway down
+   changes, so no proc DDC or bake cache entry made by `@2` is reused.
+
+**Tests.** `euc_procgen_nodes_offline/tests/highway.rs`:
+- `an_anchor_beside_a_thin_wall_is_not_joined_through_it`: a one-sample wall at x = 500 with a
+  gap, one anchor 3 m east of it whose nearest cell is west of it and the other far west. Before
+  this WP the road ran 403 m straight through the wall; now it leaves east and crosses x = 500
+  once, in the gap.
+- `an_anchor_on_blocked_ground_is_refused_with_its_name`: the error is exactly
+  `ProcError::Anchor` with the anchor's id, position and `OnBlockedGround`, and the text names
+  the position.
+- `an_anchor_walled_in_beyond_reach_is_refused`: a ring of blocked ground 4 m to 12 m round the
+  anchor gives `Walled`.
+- `an_anchor_whose_nearest_cell_is_blocked_starts_from_the_nearest_clear_one`: the anchor's
+  nearest cell is under a block (before, the link failed: no move leaves blocked ground); the
+  road is built and no stretch meets the block.
+- `seeded_highways_never_cross_blocked_ground`: 40 seeded cases of three to eight sample-aligned
+  blocks, two to five anchors (every other one just outside a block's edge), `step_m` 8, 16 or 32
+  and `min_radius_m` 0, 60 or 250. Each run either refuses with a typed anchor error or "cannot be
+  joined", or gives highways none of whose stretches meets a block shrunk by `res / 4` (the
+  depth the blocker's spacing guarantees it sees, computed exactly by clipping); at least 25 of
+  the 40 are built.
+- The existing grade, radius, wall-gap, no-way, tiling, reseed and shared-height tests pass
+  unchanged but for the version. The four anchor tests and the property test fail on the old
+  code.
+
+`euc_procgen_bake/tests/reference.rs` passes against the re-blessed goldens.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_procgen -p euc_procgen_nodes_offline -p euc_procgen_bake`,
+`cargo run -p xtask -- check-plan`, `check-deps` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No stretch of a highway crosses ground where `avoid` is 1, its ends included; an
+anchor on such ground is refused with its id; the end cell is chosen by a stated rule with no
+hashed container, clock or transcendental function; inputs whose stretches were all clear get
+the same bytes as before (only the version in the keys moves); the version is bumped and nothing
+else names `road.highway@2`.
+
+**Built (review).** As above. Provisional on: PROC-09 (done) and PROC-24 (review), whose node
+this changes, and through them PROC-10, PROC-11, PROC-20 and PROC-21, whose outputs downstream
+of the highway move with it. Choices made here, for a person to confirm:
+- **Refuse an anchor on blocked ground; do not move it.** An anchor is a designer's town; a
+  town on water or in a protected area is a contradiction in the inputs, and quietly moving
+  the road's end off it would leave the town unjoined where the designer put it and hide the
+  fault. The error names the anchor's id and position so the list can be fixed.
+- **Reroute from the nearest clear cell, rather than fail, when only the end stretch is
+  blocked.** An anchor beside a wall is legitimate (a town on a river bank); its nearest cell
+  being across the wall is an accident of the lattice. The search is bounded to `2 · step_m`, so
+  an end stretch stays short and no anchor is joined by a long straight line that skipped the
+  grade costs; beyond that the anchor is refused as `Walled`. The anchor's own nearest cell is
+  tried first, exactly as before, so a clean anchor gets the same cell and the same bytes; ties
+  among the fallback cells go to the lower row, then the lower column.
+- **The anchor keeps the old place in the line where it can.** It replaces its end cell when
+  the stretch to the next cell is clear (the old behaviour), and is put before the end cell
+  only when it is not, so every stretch is clear without changing clean routes.
+- **The blocker reads sample-line crossings too.** Without it the end-stretch check, and every
+  move and smoothing check, missed walls one sample thick (and the edges of blocked areas) wherever
+  no read landed exactly on them; the thin-wall test needs it. Exact crossing points are plain
+  `f64` arithmetic in sample units. It only adds reads, so routes change only where a stretch
+  crossed blocked ground before.
+- **Typed errors.** `ProcError::Anchor` with `AnchorProblem` (non-exhaustive) instead of a
+  `NodeFailed` string, so a tool can point at the anchor. "Cannot be joined" stays a
+  `NodeFailed` reason, as PROC-09 tested it.
+- **Version 3, version 2 dropped**, per the module's trap and PROC-24's precedent: `@2` routes
+  through blocked ground, nothing in the repository names it after this change, and a graph
+  that does fails to compile with an unknown node type.
+- **The reference world re-blessed.** `pg_valley_1km`'s towns are not on the water and their
+  nearest cells were all clear (checked: no end cell fell back and no anchor was put before its
+  end cell), so the new end handling changed nothing there. But three
+  stretches of the old highways touched ground where the water mask is exactly 1, at about
+  (125, 118), (−336, −121) and (−49, 49), which the old point reads missed. With the stricter
+  blocker those moves are refused and A* finds another cheapest path, so two of the three
+  highways take a different line, one from its first control point (ends unchanged, the same
+  three splines; two junctions before TERR-32, one after it merged them). Moved: `highways.procset.ron`, and from it the
+  highway mask the scatter excludes, so `trees.procset.ron` (2242 to 2220 elements),
+  `boulders.procset.ron`, `bake.manifest.ron` (also the node version), the terrain record,
+  tiles, far tiles, road data and foliage (8653 to 8659 instances); `height.procfield`, the five
+  biome fields and `towns.procset.ron` did not move. Re-blessed again on top of TERR-32
+  (#827), which had re-blessed the road line for its merged junction: the same lines moved,
+  the road data still has one junction.
+
+Still open:
+- "Cannot be joined" is still a `NodeFailed` reason naming both anchors' positions; a typed
+  variant with both ids would let a tool point at them.
+- The blocker reads a stretch at sample-line crossings and spaced points, not exactly: a
+  blocked area thinner than a sample that is not on a sample line cannot exist (the mask read
+  between samples is 1 only on lines and cells of 1-samples), but touching a single isolated
+  1-sample exactly at its corner, or running exactly along a blocked edge, is a measure-zero case
+  the reads can miss.
+- Person check: the reference world's re-blessed goldens (`pg_valley_1km.golden.ron`), above:
+  two highways move where they touched the water's edge, and the trees and boulders beside them
+  with the highway mask.
+- Person check: refusing an anchor on blocked ground rather than moving it; the `2 · step_m`
+  bound and the tie-break for the fallback end cell; dropping `road.highway@2` from the registry.
+- Person check: `cargo-deny` and Miri were not run in the container (or say which ran, in the
+  PR); the eucalyptus MCP server did not connect, so the task board was not updated.
+
+**Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Road
+networks, step 1), PROC-09.
 
 ## Module rules for implementers
 
