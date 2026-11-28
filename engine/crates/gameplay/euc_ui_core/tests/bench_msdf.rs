@@ -40,7 +40,8 @@ fn bench_msdf() {
         let started = Instant::now();
         let mut made = 0;
         for &(font, id) in &ids {
-            made += usize::from(sys.field_glyph(font, id).is_some());
+            let field = euc_verify_harness::bench::counted(|| sys.field_glyph(font, id));
+            made += usize::from(field.is_some());
         }
         let per = started.elapsed().as_secs_f64() * 1e6 / ids.len() as f64;
         assert!(
@@ -51,9 +52,16 @@ fn bench_msdf() {
         per
     };
     std::hint::black_box(run());
+    // Instructions per glyph under `xtask instr` (callgrind), which do not move with the
+    // container's load as the times do.
+    euc_verify_harness::bench::count_from_here();
     let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
         .map(|_| run())
         .collect();
+    euc_verify_harness::bench::record_counted(
+        concat!(env!("CARGO_PKG_NAME"), "::bench_msdf"),
+        "glyph",
+    );
     euc_verify_harness::bench::record(
         concat!(env!("CARGO_PKG_NAME"), "::bench_msdf"),
         "µs",

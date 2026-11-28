@@ -57,6 +57,17 @@ fn normalize(a: P) -> P {
     }
 }
 
+/// The larger of two distances. No distance here is NaN, so this is `f64::max` without its
+/// NaN handling (one comparison where `max` takes six instructions); the field is the same.
+#[inline(always)]
+fn fmax(a: f64, b: f64) -> f64 {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
 fn non_zero_sign(v: f64) -> f64 {
     if v > 0.0 {
         1.0
@@ -309,6 +320,7 @@ impl Edge {
 
     /// The true signed distance from `p` and the parameter of the nearest point (outside
     /// 0..1 when an end is nearest and lies beyond it).
+    #[inline(always)]
     fn signed_distance(&self, p: P) -> (SignedDistance, f64) {
         match &self.terms {
             Terms::Quad(q) => q.signed_distance(p),
@@ -727,6 +739,11 @@ impl Field {
 /// Edges monotonic in y, for the non-zero fill, with what the fill test reads of each.
 struct FillEdges {
     edges: Vec<FillEdge>,
+    /// The edges whose y range meets each band `b..b + 1` of whole texels from 0, as ranges of
+    /// `band_edges` (`band_start[b]..band_start[b + 1]`), so a fill test reads only the edges
+    /// of its row. A point outside the bands reads every edge.
+    band_start: Vec<u32>,
+    band_edges: Vec<u32>,
 }
 
 struct FillEdge {
@@ -758,15 +775,50 @@ impl FillEdges {
                     right: seg.bounds()[2] + RIGHT_SLACK,
                 }
             })
-            .collect();
-        Self { edges }
+            .collect::<Vec<FillEdge>>();
+        let top = edges.iter().fold(0.0f64, |m, e| fmax(m, e.hi));
+        let bands = (top.ceil() as usize).min(1 << 16);
+        let mut band_start = vec![0u32; bands + 1];
+        let mut band_edges = Vec::new();
+        for b in 0..bands {
+            let (y0, y1) = (b as f64, (b + 1) as f64);
+            for (k, e) in edges.iter().enumerate() {
+                // `y >= lo && y < hi` for some `y` in `y0..y1`.
+                if e.lo < y1 && e.hi > y0 {
+                    band_edges.push(k as u32);
+                }
+            }
+            band_start[b + 1] = band_edges.len() as u32;
+        }
+        Self {
+            edges,
+            band_start,
+            band_edges,
+        }
+    }
+
+    /// The edges a fill test at height `y` must read: those of its band, or all of them.
+    fn near_row(&self, y: f64) -> impl Iterator<Item = &FillEdge> {
+        let bands = self.band_start.len() - 1;
+        let (from, to) = if y >= 0.0 && y < bands as f64 {
+            let b = y as usize;
+            (self.band_start[b] as usize, self.band_start[b + 1] as usize)
+        } else {
+            (0, 0)
+        };
+        let all = !(y >= 0.0 && y < bands as f64);
+        let banded = self.band_edges[from..to]
+            .iter()
+            .map(|&k| &self.edges[k as usize]);
+        let every = self.edges[..if all { self.edges.len() } else { 0 }].iter();
+        banded.chain(every)
     }
 
     /// Where the row at height `y` crosses the edges, with each edge's direction there. An end
     /// counts on the edge whose upper end it is, so a vertex counts once.
     fn crossings(&self, y: f64, out: &mut Vec<(f64, i32)>) {
         out.clear();
-        for e in &self.edges {
+        for e in self.near_row(y) {
             if y >= e.lo && y < e.hi {
                 out.push((crossing_x(&e.seg, y), e.dir));
             }
@@ -776,7 +828,7 @@ impl FillEdges {
     /// The non-zero fill at `p`: the winding of the edges crossing the ray to its right.
     fn filled(&self, p: P) -> bool {
         let mut winding = 0;
-        for e in &self.edges {
+        for e in self.near_row(p.1) {
             if p.1 >= e.lo && p.1 < e.hi && e.right > p.0 && crossing_x(&e.seg, p.1) > p.0 {
                 winding += e.dir;
             }
@@ -1033,12 +1085,12 @@ fn texel_distances(
         let mut reach = best[3].d.abs();
         for c in 0..3 {
             if edge.color & (1 << c) != 0 {
-                reach = reach.max(best[c].d.abs());
+                reach = fmax(reach, best[c].d.abs());
             }
         }
         let b = &edge.bounds;
-        let dx = (b[0] - p.0).max(p.0 - b[2]).max(0.0);
-        let dy = (b[1] - p.1).max(p.1 - b[3]).max(0.0);
+        let dx = fmax(fmax(b[0] - p.0, p.0 - b[2]), 0.0);
+        let dy = fmax(fmax(b[1] - p.1, p.1 - b[3]), 0.0);
         if dx * dx + dy * dy > reach * reach * CULL_MARGIN {
             continue;
         }
@@ -1061,7 +1113,10 @@ fn texel_distances(
             best[3] = d;
             near[3] = (k, param);
         }
-        farthest = best.iter().fold(0.0, |m, b| m.max(b.d.abs()));
+        farthest = fmax(
+            fmax(best[0].d.abs(), best[1].d.abs()),
+            fmax(best[2].d.abs(), best[3].d.abs()),
+        );
     }
     let mut out = [0.0; 4];
     for c in 0..4 {
@@ -1133,12 +1188,12 @@ pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
             let centre = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
             for (k, edge) in edges.iter().enumerate() {
                 let b = &edge.bounds;
-                let dx = (b[0] - x1).max(x0 - b[2]).max(0.0);
-                let dy = (b[1] - y1).max(y0 - b[3]).max(0.0);
+                let dx = fmax(fmax(b[0] - x1, x0 - b[2]), 0.0);
+                let dy = fmax(fmax(b[1] - y1, y0 - b[3]), 0.0);
                 if dx * dx + dy * dy <= limit * limit * CULL_MARGIN {
                     // Nearest the cell's centre first, so the rest are mostly culled.
-                    let cx = (b[0] - centre.0).max(centre.0 - b[2]).max(0.0);
-                    let cy = (b[1] - centre.1).max(centre.1 - b[3]).max(0.0);
+                    let cx = fmax(fmax(b[0] - centre.0, centre.0 - b[2]), 0.0);
+                    let cy = fmax(fmax(b[1] - centre.1, centre.1 - b[3]), 0.0);
                     near_cell.push(((cx * cx + cy * cy).sqrt(), k as u32));
                 }
             }
