@@ -159,7 +159,9 @@ tiles (`TerrainDocument::open` and `save`, `read_source_dir` and `write_source_d
 function of the tile alone; a save leaves a file whose bytes are unchanged alone and writes the
 rest through a temporary file and a rename; the reader checks every size before it allocates.
 Each cell's `meta.ron` keeps its procgen source, and a save stamps it with the BLAKE3 hash of the
-history's `MTED` edit log.
+history's `MTED` edit log. The meta also holds each other file's BLAKE3 and is written last, so a
+save that stopped part way is refused as a torn cell (`TerrainCookError::TornSource`, naming the
+cell and files) instead of opening as a mix of two saves (TERR-31, review).
 
 Writes from generators (PROC-21, procedural generation's build spec, review): the
 `TerrainSourceWriter` the procedural-generation row of Integration points asks for, in
@@ -673,7 +675,11 @@ pub enum TerrainError {
   split into four byte planes; the weights', the layer planes in order. `holes.bits` (magic
   `MTSB`, version, resolution, the flags as bits, lowest first) is written only for a tile with
   hole flags. `meta.ron` is `(version, cell: (x, y), resolution, layers, procgen_source,
-  last_stroke_hash)`, the hash being 64 hex digits of BLAKE3 over the history's `MTED` log.
+  last_stroke_hash, height_blake3, weights_blake3, holes_blake3)`, the stroke hash being 64 hex
+  digits of BLAKE3 over the history's `MTED` log and the other three the BLAKE3 of each file's
+  bytes (`holes_blake3` is `None` exactly when there is no `holes.bits`; added in place to
+  version 1 by TERR-31 before any project held tiles). A save writes the meta last, and the
+  reader refuses a cell whose files do not match it before decoding them.
   Exact layout: `euc_terrain_cook/src/source_files.rs`.
 - **Brush stroke log**: RON list of `BrushStroke` per editing session, kept for collaboration
   replay and as the undo stack's persistent form; squashed into source tiles on save. As built

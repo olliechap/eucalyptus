@@ -197,6 +197,17 @@ pub enum TerrainCookError {
     /// A source tile file (TERR-20) that cannot be read or written, or does not decode.
     #[error("source tile file {path}: {reason}")]
     SourceFile { path: String, reason: String },
+    /// A cell's files do not match the BLAKE3 hashes its `meta.ron` holds (TERR-31): most
+    /// likely a save that stopped part way, since a save renames the meta last. `files` are the
+    /// mismatched files in write order (`holes.bits` too when it is present but the meta names
+    /// none, or missing but named); `path` is the meta's. Nothing of the cell is decoded, so a
+    /// tool can offer to restore the cell from version control or the last good save.
+    #[error("source tiles of cell {cell} are torn: {} do not match {path}", files.join(", "))]
+    TornSource {
+        cell: CellId,
+        path: String,
+        files: Vec<&'static str>,
+    },
     /// A cached cook step (TERR-23) that failed, was not deterministic or could not reach the
     /// cache; the reason names the step.
     #[error("cell {cell}: {reason}")]
