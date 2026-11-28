@@ -80,6 +80,39 @@
         flake_policy: (retries: Some(0)),
         run: Cargo(["run", "-q", "-p", "xtask", "--", "budgets-sync", "--check"]),
     ),
+    // Added in VER-27, waiting for the qa-lead's approval at its review. DocFreshness's agent-surface
+    // check: every module spec's "Agent surface" table against engine-mcp's checked-in catalogue
+    // export (euc_engine_mcp_client/catalogue.json, which that crate's own test keeps equal to the
+    // server). Fails on a gap verify/doc_freshness.ron does not list and on a listed gap that has
+    // closed. Reads files only: under a second.
+    (
+        id: "gate.doc_freshness",
+        kind: DocFreshness,
+        scope: (paths: ["docs/game-engine/modules/**", "engine/crates/ai-tooling/euc_engine_mcp_client/catalogue.json", "verify/doc_freshness.ron"], crates: ["euc_verify"]),
+        triggers: [SelfCheck, PreMerge, MergeQueue, Nightly, Release],
+        owner: "qa-lead",
+        timeout_s: 600,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["test", "-p", "euc_verify", "--test", "doc_freshness"]),
+    ),
+    // Added in VER-27, waiting for the qa-lead's approval at its review. SurfaceContract: every
+    // example of every tool euc_engine_mcp serves, run on a registry of its own over an empty
+    // project folder (a fresh session opened first for an example naming `s1`, a network
+    // simulation for `n1`), each output checked against the tool's output schema from the
+    // catalogue export. Fails on a panic, an output that breaks its schema, and a refusal or bad
+    // call verify/surface_contract.ron does not list (or lists and no longer happens). Measured
+    // on 2026-11-28: 255 examples in 52 s in a debug build on four cores. The module spec puts
+    // surface contract tests pre-merge; every surface crate reaches euc_engine_mcp.
+    (
+        id: "gate.surface_contract",
+        kind: SurfaceContract,
+        scope: (crates: ["*"], paths: ["verify/surface_contract.ron"]),
+        triggers: [PreMerge, MergeQueue, Nightly, Release],
+        owner: "qa-lead",
+        timeout_s: 1800,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["test", "-p", "euc_verify", "--test", "surface_contract"]),
+    ),
     // Benchmarks are ignored tests named bench_* that record samples through
     // euc_verify_harness::bench; the runner judges them against verify/baselines/ (hard limit,
     // then Mann-Whitney against main's samples). Optimised builds, so nightly only. One test at
