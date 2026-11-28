@@ -148,7 +148,7 @@ row.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ADB-02 | review |
+| P4 | M | ADB-02 | done |
 
 **Goal.** A task whose harness generates thousands of props and foliage sources (meshes,
 textures) stays reviewable and cheap to check. The database knows each source's current bytes
@@ -272,12 +272,14 @@ Still open:
 - `asset.merge` and redirect fix-up for removing copies; duplicates by perceptual hash (v3).
 - Budget classes per quality tier and per batch totals.
 
-Person check:
-- The seven budget classes and their numbers (`builtin_budget_profiles`).
-- `content.duplicate` at warning by default rather than error.
-- The new cache file `.eucalyptus/assetdb/sources.bin` (git-ignored like the index cache).
+Still open:
+- Person check (delegated, Decision Maker, 2026-11-28): met as provisional defaults, reviews/done-sweep/batch27-ruling-A.md P1. The seven budget classes and their numbers (`builtin_budget_profiles`); revisit them per tier.
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-A.md P2. `content.duplicate` at warning by default rather than error.
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-A.md P3. The new cache file `.eucalyptus/assetdb/sources.bin` (git-ignored like the index cache); a game repository's template ignores `.eucalyptus/` too.
 
 **Spec.** [Evolution path](../../modules/assets/asset-database.md#evolution-path) v1 → v2.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, with #685 retro-reviewed and clear (`reviews/done-sweep/retro-ADB-06.md`); person checks met (P1 to P3); record `reviews/done-sweep/ADB-06.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### ADB-07 v2 index at scale
 

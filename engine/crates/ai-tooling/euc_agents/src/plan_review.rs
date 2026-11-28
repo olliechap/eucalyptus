@@ -89,6 +89,11 @@ impl fmt::Display for PlanProblem {
             PlanProblem::NeverWritten { task, path } => {
                 write!(f, "{task} writes {path}, which only a person changes")
             }
+            PlanProblem::LockWithoutManifest { task, lock } => write!(
+                f,
+                "{task} writes {lock} without a Cargo.toml of its workspace: a lock changes only \
+                 with its manifest, and a lock-only change (cargo update) is a person's task"
+            ),
             PlanProblem::TooManyLeaves(n) => write!(f, "{n} leaves is more than a plan may have"),
             PlanProblem::TooManyCrates { task, crates } => {
                 write!(f, "{task} changes {crates} crates, more than a leaf may")
@@ -148,6 +153,7 @@ pub fn plan_view(plan: &TaskPlan, problems: &[PlanProblem]) -> PlanView {
             PlanProblem::WriteOverlap { a, b, .. } => vec![a, b],
             PlanProblem::ProtectedWithoutGate { task, .. }
             | PlanProblem::NeverWritten { task, .. }
+            | PlanProblem::LockWithoutManifest { task, .. }
             | PlanProblem::TooManyCrates { task, .. } => vec![task],
             PlanProblem::UpwardEdge { from, to } => plan
                 .leaves

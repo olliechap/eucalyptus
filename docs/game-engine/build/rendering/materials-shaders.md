@@ -469,7 +469,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-07 | review |
+| P4 | M | MAT-07 | done |
 
 **Goal.** Fog, smoke and clouds can be authored as materials. A Volume-domain graph says what
 the medium is at one point in space: how dense it is, what colour it scatters, what light it
@@ -609,12 +609,14 @@ Still open:
 - The consumer: environment's volumetric fog (ENV-05) and clouds register stages and dispatch
   volume materials; nothing in the engine does yet. Its froxel layout, lighting and temporal
   blend are environment's.
-- Person check: run `cargo test -p euc_materials --test volume` on real GPU hardware; here it ran
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-B.md P-MAT-16. Run `cargo test -p euc_materials --test volume` on real GPU hardware; here it ran
   on lavapipe only.
 - Coloured extinction; 3D texture parameters for noise; a phase function in the domain (the
   caller's light term carries it now); `mat_permutation_report`'s volume count.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
   container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #612 retro-reviewed and clear (`reviews/done-sweep/retro-MAT-16.md`); carry: a real GPU run to VER-20; record `reviews/done-sweep/MAT-16.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### MAT-17 Post-process domain
 
@@ -1143,7 +1145,7 @@ order are those of the old search, which the unit test keeps as its reference.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** Filed from a game's engine request. `MaterialRuntime::upload_texture` wrote one mip
 level and the default sampler had no anisotropy, so any repeating texture on far ground or
@@ -1179,13 +1181,15 @@ Still open:
 - On lavapipe, anisotropic filtering differs between `textureSampleGrad` (the visibility-buffer
   resolve) and implicit samples (the raster path), by up to about 30 steps of albedo on a
   grazing textured floor; check on real hardware whether resolved and raster materials agree
-  under `r.mat.anisotropy` 8 (MAT-23). MAT-22 is not done until that check runs.
+  under `r.mat.anisotropy` 8 (MAT-23). That gate is superseded by MAT-23's finding (reviews/done-sweep/batch27-ruling-B.md C2); the check is carried to VER-20 with MAT-23's.
 - An alpha-cut texture keeps its coverage only when uploaded with `TextureOptions::masked`;
   `upload_texture`'s defaults build plain mips, which thin a `Mask` card out with distance.
 - Cooked PSO payloads made before the 60-byte vertex (REND-35) are not misread but miss: those
   pipelines compile on first use, a hitch until the payload is cooked again (`pso.misses`).
 - GPU mip generation for textures written at run time, if a caller needs it.
-- Person check: a run on real GPU hardware.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20 with MAT-23's per-vendor check, reviews/done-sweep/batch27-ruling-B.md P-MAT-22. A run on real GPU hardware.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, approved in `reviews/look-pr720-review.md` with its S1 in; the hardware gate superseded by MAT-23's finding (C2); carry: the per-vendor run to VER-20 with MAT-23; record `reviews/done-sweep/MAT-22.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### MAT-23 Visibility-buffer resolve within the parity ceilings under anisotropy
 

@@ -380,7 +380,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | POST-03 | review |
+| P4 | L | POST-03 | done |
 
 **Goal.** Every way of rebuilding the output from a lower render size sits behind one
 `Upscaler` trait with the same inputs, post's TAAU built in and always there, and an FSR
@@ -567,15 +567,17 @@ Differences from the text and limits:
 - Measured at 64 pixels on lavapipe only; no timing against a budget (the spec has no FSR row).
 
 Still open:
-- Person check: run FSR on a real GPU at 1080p to 4K and compare it with TAAU at 67% and 50%,
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch27-ruling-B.md P-POST-06a. Run FSR on a real GPU at 1080p to 4K and compare it with TAAU at 67% and 50%,
   and approve or change the CPU-reference bound (1% plus a half-float step: the sharpened case
   used 87% of it on lavapipe) and the FLIP comparison; no stored picture was approved.
-- Person check: the licence read: FSR 1 is MIT (AMD, 2021), ported with its notice in
+- Person check (delegated, Decision Maker, 2026-11-28): the licence confirmed; the packaging half fails and is PKG-25, a release blocker, reviews/done-sweep/batch27-ruling-B.md P-POST-06b and C1. The licence read: FSR 1 is MIT (AMD, 2021), ported with its notice in
   `fsr.rs` and `engine/licence_texts/fidelityfx-fsr.txt`; no crate or binary was added. Confirm
   the notice ships with packaged games (`euc-package --licence-texts`).
-- Person check: the choice of FSR 1 for "the FSR plugin" and the split of FSR 2/3 (POST-19)
+- Person check (delegated, Decision Maker, 2026-11-28): accepted, reviews/done-sweep/batch27-ruling-B.md P-POST-06c. The choice of FSR 1 for "the FSR plugin" and the split of FSR 2/3 (POST-19)
   and of DLSS and XeSS (POST-20, a licence decision for a person).
-- Person check: the board was not updated; the `eucalyptus` MCP server did not connect.
+- Not a person check (reviews/done-sweep/batch27-ruling-B.md P-POST-06d): the board was not updated; the `eucalyptus` MCP server did not connect.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #627 retro-reviewed (`reviews/done-sweep/retro-POST-06.md`); the FSR 1 choice accepted (P-POST-06c); S1 filed as PKG-25, a release blocker for any game linking `euc_post` (C1); carry: the real GPU comparison to VER-23; record `reviews/done-sweep/POST-06.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### POST-07 Depth of field, motion blur and lens effects
 

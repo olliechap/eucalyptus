@@ -2407,7 +2407,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | GAME-32 | review |
+| P4m | XS | GAME-32 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-32 done ruling (`reviews/done-sweep/batch13-ruling-c.md` C3). Add one predicate in
 `euc_math` (for example `SightVolume::is_valid`): finite centre, size and `core_depth`, no
@@ -2425,6 +2425,8 @@ in `perceive`, the EQS test or `sight_blocked`, and `smoke_volumes_at` gives it 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (sight blockers).
 
 **Built (review).** `euc_math::SightVolume::is_valid` (finite centre, size and `core_depth` from 0 to `SIGHT_MAX_SIZE` (100 km, added in review so no size squared overflows to infinity or NaN), unit rotation within `SIGHT_ROTATION_TOLERANCE` 1e-3) is the one rule. `smoke_volume` returns `None` for a spawn that fails it (`SmokeSpawn::is_valid`), and `NetSightBlocker::spawn` too. `blocking_depth` uses `det::ln`. VFX-22 uses the same predicate. Tests: `tests/sight.rs::an_invalid_spawn_blocks_nothing_and_draws_nothing` (an infinite depth, a skewed box, a radius of 2e19 and a depth past the bound), `tests/sight_strict.rs::the_blocking_depth_goes_through_det_ln` (fails on the old code), and the net round trip.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, clear in `reviews/p4m-b2-pr589-review.md`, with its protected `euc_rhi/src/queue.rs` change (`5102dee6`) approved; that review wrongly said no protected path was touched; record `reviews/done-sweep/GAME-47.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### GAME-48 Movement on the tick through `euc_math::det`
 

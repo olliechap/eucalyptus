@@ -71,8 +71,9 @@ impl CrashUpload {
             message.truncate(cut);
         }
         let skip = recent_spans.len().saturating_sub(MAX_SPANS);
-        let known = &report.modules[..report.modules.len().min(MAX_MODULES)];
-        let (modules, frames) = symbols::rebase(&report.frames, known);
+        // Only the modules the stack touched: a report lists every loaded library (PLAT-17),
+        // and an upload need not carry which system libraries a player has.
+        let (modules, frames) = symbols::rebase_used(&report.frames, &report.modules, MAX_MODULES);
         CrashUpload {
             build_id: report.build_id.clone(),
             session: report.session.parse().ok(),
@@ -424,6 +425,57 @@ mod tests {
         let s = index.symbolicate(&old);
         assert!(!s.symbolicated);
         assert_eq!(s.frames, ["0x2010"]);
+    }
+
+    /// PLAT-17: a frame inside a shared library is named from that library's table, and an
+    /// upload lists only the modules its frames are in.
+    #[test]
+    fn a_frame_in_a_shared_library_is_named_from_its_own_table() {
+        let mut report = report_with_module();
+        let library = |byte: u8, base: u64| euc_diagnostics::CrashModule {
+            name: format!("lib{byte:x}.so"),
+            id: module_id(byte),
+            base,
+            start: 0x1000,
+            size: 0x2000,
+        };
+        // A library no frame is in, and a plugin the innermost frame is in.
+        report.modules.push(library(0xb2, 0x7e00_0000_0000));
+        report.modules.push(library(0xb3, 0x7f10_0000_0000));
+        report.frames.insert(0, "0x7f1000001008".into());
+        let mut index = SymbolIndex::new();
+        index.add_table(table(0xb1));
+        index.add_table(SymbolTable::new(
+            module_id(0xb3),
+            vec![symbols::SymbolRow {
+                offset: 0x1000,
+                size: 0x100,
+                name: "plugin::update".into(),
+            }],
+        ));
+        let upload = CrashUpload::from_report(&report, "test", &[]);
+        assert_eq!(
+            upload
+                .modules
+                .iter()
+                .map(|m| m.id.clone())
+                .collect::<Vec<_>>(),
+            [module_id(0xb3), module_id(0xb1)],
+            "the unused library is not uploaded"
+        );
+        assert!(upload.modules_are_valid());
+        assert_eq!(upload.frames[0], "m0+0x1008");
+        let s = index.symbolicate(&upload);
+        assert_eq!(
+            s.frames,
+            [
+                "plugin::update+0x8",
+                "game::tick+0x10",
+                "euc_kernel::step+0x4",
+                "main",
+                "0x7f0000000010"
+            ]
+        );
     }
 
     #[test]

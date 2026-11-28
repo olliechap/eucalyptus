@@ -49,7 +49,7 @@ same bits for any tile size, worker count and job order, and equals plain loops 
 adding an unrelated node changes no output. A node that panics, returns the wrong pins or reads
 beyond its declared halo fails the run with the reason.
 
-The proc DDC (PROC-04, review): `Evaluator::with_ddc` puts a `ProcDdc` over the asset
+The proc DDC (PROC-04, done): `Evaluator::with_ddc` puts a `ProcDdc` over the asset
 pipeline's `DerivedDataCache` behind the memory cache. Offline runs read a piece from it before
 computing it and write every piece they compute, keyed by the piece's memo key (node type and
 version, parameters, the keys upstream, seed, tile, rectangle, global domains); entries are the
@@ -98,7 +98,7 @@ read from); `scatter.poisson@1`'s `cluster_min`, `cluster_max`, `cluster_radius_
 exclude mask and the avoid set, with ids from the parent's lattice cell and the child's index, the
 same for any tiling. The proc DDC's entry format carries the up axis (`PROC_DDC_VERSION` 2).
 
-Highways (PROC-09, review). `SplineSet` holds generated splines (`GenSpline`: control
+Highways (PROC-09, done). `SplineSet` holds generated splines (`GenSpline`: control
 points with width and bank, a class matching terrain's spline kinds, a tag, lanes and speed),
 whole and in id order; any node reading them sees every spline that reaches its piece, uncut.
 `road.highway@2` (offline crate, global) joins anchor points by a minimum spanning tree, routes

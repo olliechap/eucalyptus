@@ -1160,7 +1160,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MCP-05 | review |
+| P4m | S | MCP-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-05 done ruling (`reviews/done-sweep/batch6-ruling-a.md` A5a).
 - A call can run after its caller was told it timed out. `SyncTicket::wait`
@@ -1180,6 +1180,8 @@ timed-out calls with no frame running leave the queue bounded.
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sync lane).
 
 **Built (review).** Each queued call has one state word (queued, claimed, withdrawn) that the drain and the waiter change by compare-exchange. A drain runs only a call it claimed; a waiter that times out withdraws a call no drain has claimed, and otherwise waits for the claimed call's real outcome, so a call that started never reports a timeout and a retry never applies it twice. A drain that panics in a call drops its reply, and the waiter reports that the world stopped. `submit` prunes withdrawn calls first, so with no frame running the queue holds only calls someone still waits for. `SyncTicket::wait`'s doc and the module doc say which calls never run. Tests in `sync_lane.rs`: `a_call_running_across_its_timeout_reports_its_outcome_and_runs_once` (the call blocks past a 20 ms timeout; the caller gets its value, and it ran once) and `timed_out_calls_with_no_frame_running_leave_the_queue_bounded` (100 timed-out calls leave at most one entry). `abandoned_calls_never_run` now counts one abandoned call, since the second submit pruned the first.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #522 retro-reviewed and clear (`reviews/done-sweep/retro-MCP-28.md`); record `reviews/done-sweep/MCP-28.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### MCP-29 HTTP: read requests off the serving thread
 
@@ -1254,7 +1256,7 @@ alongside MCP-04's M2 by its reviewer.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MCP-07 | review |
+| P4m | S | MCP-07 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-07 ruling (`reviews/done-sweep/batch12-ruling-a.md` A4). `read_range` seeks and
 reads the range, not `fs::read` of the whole file per page; file names keep a per-kind name rather
@@ -1268,6 +1270,8 @@ directory survive each other's sweep; a page cut inside a UTF-8 sequence still a
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (resources).
 
 **Built (review).** `Resources::read_range` seeks to the range and reads only it from a store on disk; a store in memory slices as before. A resource's file is named by its kind, hex-encoded, and its hash, so two kinds with one hash keep their own files. A store on disk holds `.lock` in its directory locked (`File::try_lock`) while it lives: `sweep_stale` skips a directory whose lock is held, however old, and `on_disk` refuses a directory another live store holds. `resource_read`'s `offset` is a 64-bit count (`i64`, refused below 0). A text page ends on a character boundary by `valid_up_to`; a limit shorter than the first character takes that character whole, an offset inside a character starts at the next one, and bytes that are not UTF-8 advance one at a time, so every page moves on. Tests: `euc_agent_surface/tests/resource_pages.rs::a_large_resource_is_read_one_page_at_a_time` (64 pages of a 64 MiB resource, with `CountingAllocator`: the largest allocation is at most two pages), `resources::tests::two_kinds_with_one_hash_keep_their_own_files`, `a_live_store_survives_another_servers_sweep` (Unix), and in `euc_engine_mcp` `resources::tests::a_page_cut_inside_a_character_still_advances` (limits 1, 2 and 3 over a, é, €, an emoji and b) and `an_offset_past_u32_is_taken`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, reviewed in batch 4a (`reviews/p4m-b4a-pr608-review.md`, recheck 5c12f53e), with its protected files approved of record (A5); record `reviews/done-sweep/MCP-31.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### MCP-32 The typed client bounds a server's replies
 

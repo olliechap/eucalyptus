@@ -1312,7 +1312,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-05, GEOM-13 | review |
+| P4 | M | GEOM-05, GEOM-13 | done |
 
 **Goal.** Cooked impostors (`MIMP`, GEOM-05) are drawn: a placed impostor is one quad that
 looks like the object from wherever the camera is, written to the G-buffer so it is lit,
@@ -1424,7 +1424,9 @@ on every compared direction (3,002 of 4,000; the rest lie within 0.001 of a grid
 - Still open: GEOM-22 (shadow casting), GEOM-23 (GPU culling at volume), GEOM-24 (the instance
   switch at an impostor distance with a cross-fade); BC planes are uploaded but the tests bake RGBA8 (the BC7
   encoder is the asset pipeline's); impostors draw no shadows yet.
-- Person check: GEOM-05: look at a baked atlas of a real tree and a real building (the three planes at each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh in GEOM-05 is a generated sphere, box or sheet. Now that it draws, look at a real tree's and building's impostor in a viewport against the mesh at the switch distance, and run `tests/impostor.rs` on real GPU hardware.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23 with a real GPU run to VER-20, reviews/done-sweep/batch27-ruling-A.md P22. GEOM-05: look at a baked atlas of a real tree and a real building (the three planes at each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh in GEOM-05 is a generated sphere, box or sheet. Now that it draws, look at a real tree's and building's impostor in a viewport against the mesh at the switch distance, and run `tests/impostor.rs` on real GPU hardware.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-A.md`, with #595 retro-reviewed and clear (`reviews/done-sweep/retro-GEOM-16.md`); carries: the look to VER-23 (P22), a real GPU run to VER-20; record `reviews/done-sweep/GEOM-16.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; no later commit touches its crates, per the ruling). Every dependency is `done`.
 
 ### GEOM-22 Impostor shadows
 

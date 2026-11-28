@@ -30,7 +30,7 @@
     },
     {
       "bench": "euc_weather::bench_regions",
-      "metric": "Region update, 256 near regions, sliced across the 1 Hz bucket",
+      "metric": "Region update, 256 near regions, worst tick (every region deciding in one update)",
       "unit": "s",
       "dimension": "time",
       "target": 0.00005,

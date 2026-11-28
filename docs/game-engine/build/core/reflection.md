@@ -563,7 +563,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REFL-02 | review |
+| P4 | L | REFL-02 | done |
 
 **Goal.** Any crate can mark a free function, or the public methods of an inherent `impl` block,
 as part of the script API without depending on `euc_script`, and a tool reads what was marked
@@ -766,13 +766,15 @@ Still open:
   since Rust has none and paths differ.
 - `#[script_api]` on types, resources and events: REFL-16. Functions in the schema export and
   the agent catalogue: REFL-18.
-- Person check: the public API this adds to `euc_reflect` (`FnInfo` and its builders,
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-C.md P1. The public API this adds to `euc_reflect` (`FnInfo` and its builders,
   `TypeRegistry::register_fn`, `register_methods`, `functions`, `function`, `function_by_id`,
   `resolve_function`, `function_count`), and the id contract: `FnId` is FNV-1a 64 of
   `FnInfo::path` with `LocKey`'s constants, pinned by a golden in `tests/script_api.rs`.
-- Person check: `euc_reflect_macros` turns on syn's `full` feature (syn is already in the lock
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-C.md P2. `euc_reflect_macros` turns on syn's `full` feature (syn is already in the lock
   with it through other crates; `Cargo.lock` did not change).
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, on a code read of #794 against its Review line (no B or S); person checks met (P1, P2); record `reviews/done-sweep/REFL-07.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### REFL-08 Schema packages for mods
 
@@ -860,7 +862,7 @@ crate reads is reported, and one a crate reads passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-02 | review |
+| P4 | M | REFL-02 | done |
 
 **Goal.** `Reflect` is object safe, as the module spec's item 1 and API sketch say, so tools can
 hold a `&dyn Reflect` of a live value. Construction moves to `FromReflect`.
@@ -932,7 +934,7 @@ Still open:
   them now is a default method on an object-safe trait, so it no longer needs a trait break.
 - REPL-22's `SinkValue::reflect(&self) -> &dyn Reflect` can now be written; it is replication's
   change and is not made here.
-- Person check: the public `Reflect` trait changed (module spec, Human review required): the
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-C.md P3. The public `Reflect` trait changed (module spec, Human review required): the
   `ReflectAny` supertrait in place of methods on `Reflect`, and `FromReflect` as the construction
   trait.
 
@@ -942,6 +944,8 @@ Still open:
 > **From REPL-08.** Reflection has no `u64` (`Value::U64` is in the spec, not built);
 > `OwnerChange { at_tick: u64 }` is therefore not `Reflect` and is registered by name. It becomes
 > `Reflect` when `u64` lands.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, on a code read of #767 (no B or S); the `Reflect` trait change approved (P3); record `reviews/done-sweep/REFL-11.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### REFL-12 `derive(Reflect)` refuses duplicate reflected names
 

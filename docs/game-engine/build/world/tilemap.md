@@ -88,7 +88,7 @@ check-settings`; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TILE-01, TILE-06 | review |
+| P4 | M | TILE-01, TILE-06 | done |
 
 **Goal.** A 2D map carries more than tiles: spawn points, trigger areas, doors, patrol corners
 and the slopes and odd shapes of its walls. A `TileMap` holds named object layers of points,
@@ -316,13 +316,15 @@ Still open:
 - Objects are static data: a game that moves a solid object calls `move_blocker` or
   `move_convex` on its ids itself.
 
-Person check:
+Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-C.md P12:
 - `CollisionWorld` gains convex polygon blockers beside boxes (`collision.rs`'s `Piece`), a
   change to a `done` package's code (TILE-06, TILE-07): every earlier collision test passes
   unchanged.
 - The 8-point cap on a convex piece and the 256-point cap on a fed polygon.
 - No game names in the API: kinds and property keys are the game's strings.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, on a code read of #677 (no B or S) and its clippy in `ci-logs/done-sweep/extra-b27.log`; person checks met (P12); record `reviews/done-sweep/TILE-02.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### TILE-03 Tiled and LDtk import
 

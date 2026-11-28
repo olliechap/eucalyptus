@@ -184,7 +184,7 @@ list, for floodlights and signage.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | APIPE-09 | review |
+| P4 | M | APIPE-09 | done |
 
 **Goal.** Baked lighting is cooked, not rendered at run time: a new tool-side crate,
 `euc_lighting_bake`, bakes L2 SH probe volumes by path tracing a static scene on the CPU, as a
@@ -361,12 +361,14 @@ Still open:
   workers. A budget row belongs with LGT-22, when real cells are baked.
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
-Person check:
-- `engine/layers.ron` gains the row `euc_lighting_bake: 3` and the peer edge
+Still open:
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch27-ruling-B.md A1. `engine/layers.ron` gains the row `euc_lighting_bake: 3` and the peer edge
   `("euc_lighting_bake", "euc_lighting")` (protected file).
-- The golden tolerances (5%, 3%, 4% of the brightest irradiance) against the reference.
-- Run `the_bake_bytes_are_pinned` on another platform (Windows or macOS, another CPU) to confirm
+- Person check (delegated, Decision Maker, 2026-11-28): accepted (the Decision Maker's answer on part B): the bake's bytes are pinned exactly here, so the tolerances bound only the comparison against the analytic reference; if another platform's bytes differ, re-check them against that run. The golden tolerances (5%, 3%, 4% of the brightest irradiance) against the reference.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23. Run `the_bake_bytes_are_pinned` on another platform (Windows or macOS, another CPU) to confirm
   the bake's bytes are the same there.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #676 retro-reviewed and clear (`reviews/done-sweep/retro-LGT-07.md`) and its `engine/layers.ron` rows approved (A1); the golden tolerances accepted; carry: the pinned bake bytes on another platform to VER-23; record `reviews/done-sweep/LGT-07.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### LGT-08 Surface cards and mesh SDFs
 
@@ -701,7 +703,7 @@ bound.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-14 | review |
+| P4 | M | LGT-14 | done |
 
 **Goal.** Per view, lighting writes a coarse lighting volume on its own light grid: in every
 cell, the light arriving there as L1 spherical harmonics (the local lights in the cell's
@@ -978,13 +980,15 @@ Still open:
 - The light grid's last slice is open-ended, so the volume's last slices of cells are far apart;
   distant weather reads them.
 
-Person checks:
-- The binding numbers 13..=15 beside ENV-19's 10..=12, and the renderer hook in
+Still open:
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch27-ruling-B.md P-LGT-16a. The binding numbers 13..=15 beside ENV-19's 10..=12, and the renderer hook in
   `forward_light.rs` and `shaders.rs`, with the renderer owner.
-- The default (`r.light.volume` on; detail 2 on High) and the pass's cost on the reference GPU at
+- Person check (delegated, Decision Maker, 2026-11-28): the default accepted and the cost carried to VER-20, reviews/done-sweep/batch27-ruling-B.md P-LGT-16b. The default (`r.light.volume` on; detail 2 on High) and the pass's cost on the reference GPU at
   1440p (about 235,000 cells at detail 2); lavapipe timings are not budgets.
-- A run on real GPU hardware; the tests ran on lavapipe only. No golden was added.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch27-ruling-B.md P-LGT-16c. A run on real GPU hardware; the tests ran on lavapipe only. No golden was added.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #647 retro-reviewed and clear (`reviews/done-sweep/retro-LGT-16.md`); the bindings approved and the default accepted (P-LGT-16a, P-LGT-16b); carries: the pass's cost and a real GPU run to VER-20; record `reviews/done-sweep/LGT-16.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### LGT-17 Reflection captures
 

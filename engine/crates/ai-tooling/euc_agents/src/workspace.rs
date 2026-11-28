@@ -23,7 +23,20 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::gates::in_source_folder;
 use crate::plan::{components, wildcard};
+
+/// A workspace's lock file name.
+const LOCK: &str = "Cargo.lock";
+
+/// Why a lock the write set allows is still refused (AGENT-16).
+pub const UNPAIRED_LOCK: &str = "a lock changes only with a Cargo.toml of its workspace; a \
+     lock-only change (cargo update) is a person's task, not an implementation task";
+
+/// The last component of a path as git prints it.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
 
 /// Where worktrees go, from the repository root. `.eucalyptus/` is git-ignored.
 pub const WORKTREE_DIR: &str = ".eucalyptus/worktrees";
@@ -311,19 +324,35 @@ impl Workspace {
     /// The paths changed since the base commit that `allowed` does not allow, sorted. `Err` holds
     /// them, or what went wrong when the diff could not be read: either way the submission is
     /// refused.
+    ///
+    /// A changed `Cargo.lock` the set allows is still refused unless the diff also changes a
+    /// manifest of the same workspace ([`Self::lock_paired`]): a lock changes only with its
+    /// `Cargo.toml`, and a lock-only change (`cargo update`) is a person's task, not an
+    /// implementation task (AGENT-16). Its entry is `<path>: ` and the reason, so the person sees
+    /// why.
     pub fn check_write_set(&self, allowed: &[String]) -> Result<(), Vec<String>> {
         let changes = self.changes().map_err(|e| vec![e.to_string()])?;
+        let paths: Vec<&str> = changes
+            .iter()
+            .filter_map(|(raw, _)| std::str::from_utf8(raw).ok())
+            .collect();
         let mut offending: Vec<String> = changes
-            .into_iter()
+            .iter()
             .filter_map(|(raw, special)| {
-                let Ok(path) = std::str::from_utf8(&raw) else {
-                    return Some(String::from_utf8_lossy(&raw).into_owned());
+                let Ok(path) = std::str::from_utf8(raw) else {
+                    return Some(String::from_utf8_lossy(raw).into_owned());
                 };
-                let refused = special
+                let refused = *special
                     || path_problem(path).is_some()
                     || !allowed.iter().any(|pattern| covers(pattern, path))
                     || self.through_symlink(path);
-                refused.then(|| path.to_string())
+                if refused {
+                    Some(path.to_string())
+                } else if file_name(path) == LOCK && !self.lock_paired(path, &paths) {
+                    Some(format!("{path}: {UNPAIRED_LOCK}"))
+                } else {
+                    None
+                }
             })
             .collect();
         offending.sort();
@@ -333,6 +362,29 @@ impl Workspace {
         } else {
             Err(offending)
         }
+    }
+
+    /// Whether `changed` holds a manifest of the workspace whose lock is `lock`: a `Cargo.toml`
+    /// under the lock's folder, outside a `src`, `tests`, `benches` or `examples` folder (where
+    /// the gates read no manifest), with no `Cargo.lock` in the worktree in a folder between the
+    /// two (which would make it another workspace's).
+    fn lock_paired(&self, lock: &str, changed: &[&str]) -> bool {
+        let root = &lock[..lock.len() - LOCK.len()];
+        changed.iter().any(|manifest| {
+            let Some(inner) = manifest.strip_prefix(root) else {
+                return false;
+            };
+            if file_name(manifest) != "Cargo.toml" || in_source_folder(manifest) {
+                return false;
+            }
+            let mut folder = self.path.join(root);
+            let mut parts: Vec<&str> = inner.split('/').collect();
+            parts.pop();
+            !parts.iter().any(|part| {
+                folder.push(part);
+                folder.join(LOCK).exists()
+            })
+        })
     }
 
     /// Deletes the worktree, with any work in it, and its branch.
