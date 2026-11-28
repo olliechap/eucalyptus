@@ -579,7 +579,7 @@ pub mod __call {
 pub use field::{value_encodes, FieldError};
 pub use function::{
     signature_type, Deprecation, FnId, FnInfo, FnRegisterError, ParamInfo, Pass, Receiver,
-    ScriptMethods, Stability,
+    ScriptApiError, ScriptMethods, Stability,
 };
 pub use loc::{LocIdError, LocIdSite, LocKey, LocKeyCollision, LocKeySet};
 pub use migrate::{
