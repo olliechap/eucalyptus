@@ -11,14 +11,23 @@
 //! What a run produced is a [`ChallengeResult`]: compact versioned bytes a save
 //! ([`ChallengeRecordSaves`]) and a later leaderboard can carry. Results compare only when their
 //! [`Challenge::course_hash`] matches.
+//!
+//! NARR-16 added branching routes (a gate naming more than one next gate), points from gates
+//! and pickups for score challenges, ghosts ([`Ghost`]) recorded beside a result and raced as a
+//! slot of a later run, and the scripted racer ([`ScriptedRacer`]) the agent tools drive.
 
+mod bot;
+mod ghost;
 mod result;
 mod run;
 mod system;
 
+pub use bot::{scripted_start, scripted_step, ScriptedRacer};
+pub use ghost::{Ghost, GHOST_STEPS_PER_M, GHOST_VERSION, MAX_GHOST_FRAMES};
+
 pub use result::{
     ChallengeRecordSaves, ChallengeRecords, ChallengeResult, RacerResult, ResultStatus,
-    CHALLENGE_RESULT_VERSION, RECORDS_SAVE_KEY,
+    CHALLENGE_RESULT_VERSION, RECORDS_SAVE_KEY, RECORDS_VERSION,
 };
 pub use run::{ChallengeEvent, ChallengeRun, OutReason, RaceTime, RacerStatus, RunPhase, Standing};
 pub use system::{add_challenge_system, start_challenge, ActiveChallenge, Racer, CHALLENGE_SYSTEM};
@@ -32,8 +41,12 @@ use serde::{Deserialize, Serialize};
 use crate::quest::{QuestEffect, QuestKey};
 use crate::NarrativeError;
 
-/// The challenge format this build reads.
-pub const CHALLENGE_VERSION: u16 = 1;
+/// The challenge format this build reads. Version 2 added routes, points, pickups and score
+/// challenges (NARR-16); version 1 files have none of them and still load.
+pub const CHALLENGE_VERSION: u16 = 2;
+/// The layout of [`Challenge::course_hash`]: kept at 1 so every version 1 course keeps its
+/// hash (and the records made on it) under a later source version.
+const COURSE_HASH_LAYOUT: u16 = 1;
 /// The most racers one run holds. A data limit, not a setting.
 pub const MAX_RACERS: usize = 64;
 /// The most gates one course holds.
@@ -41,6 +54,10 @@ pub const MAX_GATES: usize = 4096;
 /// The most tiers and rewards one challenge holds.
 pub const MAX_TIERS: usize = 16;
 pub const MAX_REWARDS: usize = 64;
+/// The most next gates one gate may name.
+pub const MAX_BRANCHES: usize = 8;
+/// The most pickups one challenge holds.
+pub const MAX_PICKUPS: usize = 4096;
 
 /// A challenge's id: its authored name, hashed as quest names are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -80,13 +97,47 @@ pub enum GateShape {
 }
 
 /// One gate as authored.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GateSource {
     pub position: [f64; 3],
     pub shape: GateShape,
     /// Seconds added to the racer's time limit when it takes this gate.
     #[serde(default)]
     pub bonus_s: f64,
+    /// The gates that may come next, by index: later gates only, at most [`MAX_BRANCHES`].
+    /// Empty is the gate after this one. The last gate closes a lap and names none. A racer
+    /// takes whichever named gate it crosses first (NARR-16).
+    #[serde(default)]
+    pub next: Vec<u32>,
+    /// Points the racer scores when it takes this gate.
+    #[serde(default)]
+    pub points: u32,
+}
+
+/// A collectible: an upright cylinder each racer takes once, entering it from outside, at any
+/// time while it races and in any order. It does not count as progress through the course.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PickupSource {
+    pub position: [f64; 3],
+    pub radius_m: f64,
+    pub half_height_m: f64,
+    #[serde(default)]
+    pub points: u32,
+    /// Seconds added to the racer's time limit.
+    #[serde(default)]
+    pub bonus_s: f64,
+}
+
+/// What ranks the racers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scoring {
+    /// The faster finish places higher.
+    #[default]
+    Time,
+    /// The higher score places higher, then the faster time. The time limit running out (or
+    /// the game ending the run) finishes a racer instead of putting it out, and places are
+    /// given when the run ends.
+    Points,
 }
 
 /// A place on the start grid.
@@ -115,13 +166,19 @@ pub enum WinCondition {
     Place { at_most: u32 },
     /// Finish in under this many seconds.
     Time { under_s: f64 },
+    /// Finish with at least this score (a points challenge).
+    Score { at_least: u32 },
 }
 
-/// A time tier (a medal): finishing in under `time_s` reaches it.
+/// A tier (a medal): in a time challenge finishing in under `time_s` reaches it, in a points
+/// challenge finishing with at least `points`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tier {
     pub name: QuestKey,
+    #[serde(default)]
     pub time_s: f64,
+    #[serde(default)]
+    pub points: u32,
 }
 
 /// When a reward is given to the subject.
@@ -165,7 +222,7 @@ pub struct ChallengeSource {
     pub leash: Option<Leash>,
     #[serde(default)]
     pub win: WinCondition,
-    /// Fastest first.
+    /// Best first: the fastest time, or the most points.
     #[serde(default)]
     pub tiers: Vec<Tier>,
     #[serde(default)]
@@ -175,6 +232,10 @@ pub struct ChallengeSource {
     pub on_win: Option<QuestKey>,
     #[serde(default)]
     pub on_lose: Option<QuestKey>,
+    #[serde(default)]
+    pub scoring: Scoring,
+    #[serde(default)]
+    pub pickups: Vec<PickupSource>,
 }
 
 fn one() -> u32 {
@@ -209,6 +270,55 @@ pub struct Gate {
     pub centre: [f64; 3],
     pub kind: GateKind,
     pub bonus_s: f64,
+    pub points: u32,
+}
+
+/// A cooked pickup.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pickup {
+    pub centre: [f64; 3],
+    pub radius_m: f64,
+    pub half_height_m: f64,
+    pub points: u32,
+    pub bonus_s: f64,
+}
+
+impl Pickup {
+    /// Where the segment from `a` to `b` first touches the pickup, as the fraction along it, if
+    /// it starts outside: a racer passing right through it in one tick takes it too.
+    pub fn crossing(&self, a: [f64; 3], b: [f64; 3]) -> Option<f64> {
+        let (r, h) = (self.radius_m, self.half_height_m);
+        let pa = sub(a, self.centre);
+        if pa[0] * pa[0] + pa[2] * pa[2] <= r * r && pa[1].abs() <= h {
+            return None;
+        }
+        let d = sub(b, a);
+        let (mut lo, mut hi): (f64, f64) = (0.0, 1.0);
+        // The circle, in the ground plane.
+        let qa = d[0] * d[0] + d[2] * d[2];
+        let qc = pa[0] * pa[0] + pa[2] * pa[2] - r * r;
+        if qa > 0.0 {
+            let qb = 2.0 * (pa[0] * d[0] + pa[2] * d[2]);
+            let disc = qb * qb - 4.0 * qa * qc;
+            if disc < 0.0 {
+                return None;
+            }
+            let root = disc.sqrt();
+            lo = lo.max((-qb - root) / (2.0 * qa));
+            hi = hi.min((-qb + root) / (2.0 * qa));
+        } else if qc > 0.0 {
+            return None;
+        }
+        // The slab between its top and bottom.
+        if d[1] != 0.0 {
+            let (t1, t2) = ((-h - pa[1]) / d[1], (h - pa[1]) / d[1]);
+            lo = lo.max(t1.min(t2));
+            hi = hi.min(t1.max(t2));
+        } else if pa[1].abs() > h {
+            return None;
+        }
+        (lo <= hi).then_some(lo)
+    }
 }
 
 /// A cooked gate's shape: unit axes for a plane, measures for a cylinder.
@@ -293,6 +403,9 @@ pub struct Challenge {
     id: ChallengeId,
     source: ChallengeSource,
     gates: Vec<Gate>,
+    /// Each gate's next gates; empty after the last.
+    routes: Vec<Vec<u32>>,
+    pickups: Vec<Pickup>,
     grid: Vec<(V3, f32)>,
     course_hash: [u8; 32],
 }
@@ -338,6 +451,11 @@ impl ChallengeSource {
         if self.name.trim().is_empty() {
             return Err(invalid("challenge has no name"));
         }
+        if self.version < 2 && self.uses_version_2() {
+            return Err(invalid(
+                "routes, points, pickups and score challenges need version 2",
+            ));
+        }
         if self.gates.is_empty() || self.gates.len() > MAX_GATES {
             return Err(invalid(format!(
                 "a course has 1 to {MAX_GATES} gates, not {}",
@@ -370,23 +488,38 @@ impl ChallengeSource {
                 "leash distance must be above 0 and grace not negative",
             ));
         }
+        let points = self.scoring == Scoring::Points;
         match self.win {
             WinCondition::Finish => {}
             WinCondition::Place { at_most } if at_most >= 1 => {}
             WinCondition::Time { under_s } if under_s.is_finite() && under_s > 0.0 => {}
+            WinCondition::Score { at_least } if points && at_least >= 1 => {}
             _ => return Err(invalid("bad win condition")),
         }
         if self.tiers.len() > MAX_TIERS || self.rewards.len() > MAX_REWARDS {
             return Err(invalid("too many tiers or rewards"));
         }
-        let mut last = 0.0;
-        for (i, tier) in self.tiers.iter().enumerate() {
-            if !(tier.time_s.is_finite() && tier.time_s > 0.0) || (i > 0 && tier.time_s <= last) {
-                return Err(invalid(format!(
-                    "tier {i}: times must be above 0 and slower than the tier before"
-                )));
+        if points {
+            let mut last = u32::MAX;
+            for (i, tier) in self.tiers.iter().enumerate() {
+                if tier.points == 0 || (i > 0 && tier.points >= last) {
+                    return Err(invalid(format!(
+                        "tier {i}: points must be above 0 and fewer than the tier before"
+                    )));
+                }
+                last = tier.points;
             }
-            last = tier.time_s;
+        } else {
+            let mut last = 0.0;
+            for (i, tier) in self.tiers.iter().enumerate() {
+                if !(tier.time_s.is_finite() && tier.time_s > 0.0) || (i > 0 && tier.time_s <= last)
+                {
+                    return Err(invalid(format!(
+                        "tier {i}: times must be above 0 and slower than the tier before"
+                    )));
+                }
+                last = tier.time_s;
+            }
         }
         for (i, reward) in self.rewards.iter().enumerate() {
             match reward.on {
@@ -448,6 +581,31 @@ impl ChallengeSource {
                 centre: g.position,
                 kind,
                 bonus_s: g.bonus_s,
+                points: g.points,
+            });
+        }
+        let routes = self.routes()?;
+        if self.pickups.len() > MAX_PICKUPS {
+            return Err(invalid(format!(
+                "a challenge has at most {MAX_PICKUPS} pickups"
+            )));
+        }
+        let mut pickups = Vec::with_capacity(self.pickups.len());
+        for (i, p) in self.pickups.iter().enumerate() {
+            if !finite(&p.position)
+                || !finite(&[p.radius_m, p.half_height_m, p.bonus_s])
+                || p.radius_m <= 0.0
+                || p.half_height_m <= 0.0
+                || p.bonus_s < 0.0
+            {
+                return Err(invalid(format!("pickup {i}")));
+            }
+            pickups.push(Pickup {
+                centre: p.position,
+                radius_m: p.radius_m,
+                half_height_m: p.half_height_m,
+                points: p.points,
+                bonus_s: p.bonus_s,
             });
         }
         let mut grid = Vec::with_capacity(self.grid.len());
@@ -461,11 +619,81 @@ impl ChallengeSource {
             id: ChallengeId::from_name(&self.name),
             source: self.clone(),
             gates,
+            routes,
+            pickups,
             grid,
             course_hash: [0; 32],
         };
         challenge.course_hash = challenge.hash_course();
         Ok(challenge)
+    }
+}
+
+impl ChallengeSource {
+    /// Whether the source uses anything a version 1 file cannot hold.
+    fn uses_version_2(&self) -> bool {
+        self.scoring != Scoring::Time
+            || !self.pickups.is_empty()
+            || matches!(self.win, WinCondition::Score { .. })
+            || self.tiers.iter().any(|t| t.points != 0)
+            || self
+                .gates
+                .iter()
+                .any(|g| !g.next.is_empty() || g.points != 0)
+    }
+
+    /// Each gate's next gates, checked: later gates only, no repeats, none on the last gate,
+    /// and every gate on some route from gate 0. Names point forward only, so every route ends
+    /// at the last gate and a lap always ends.
+    fn routes(&self) -> Result<Vec<Vec<u32>>, NarrativeError> {
+        let count = self.gates.len();
+        let branches = self.gates.iter().any(|g| !g.next.is_empty());
+        if branches && self.order != GateOrder::Sequential {
+            return Err(invalid("routes need gates in order"));
+        }
+        let mut routes = Vec::with_capacity(count);
+        for (i, g) in self.gates.iter().enumerate() {
+            let bad = |why: &str| invalid(format!("gate {i}: {why}"));
+            if i + 1 == count {
+                if !g.next.is_empty() {
+                    return Err(bad("the last gate closes the lap and names no next gate"));
+                }
+                routes.push(Vec::new());
+                continue;
+            }
+            if g.next.is_empty() {
+                routes.push(vec![i as u32 + 1]);
+                continue;
+            }
+            if g.next.len() > MAX_BRANCHES {
+                return Err(bad("too many next gates"));
+            }
+            for (k, &n) in g.next.iter().enumerate() {
+                if n as usize <= i || n as usize >= count {
+                    return Err(bad("a next gate must be a later gate of the course"));
+                }
+                if g.next[..k].contains(&n) {
+                    return Err(bad("a next gate is named twice"));
+                }
+            }
+            routes.push(g.next.clone());
+        }
+        // Forward edges only: one pass in index order finds every reachable gate.
+        let mut reached = vec![false; count];
+        reached[0] = true;
+        for i in 0..count {
+            if reached[i] {
+                for &n in &routes[i] {
+                    reached[n as usize] = true;
+                }
+            }
+        }
+        if let Some(i) = reached.iter().position(|r| !r) {
+            return Err(invalid(format!(
+                "gate {i}: no route from gate 0 reaches it"
+            )));
+        }
+        Ok(routes)
     }
 }
 
@@ -494,6 +722,25 @@ impl Challenge {
 
     pub fn order(&self) -> GateOrder {
         self.source.order
+    }
+
+    /// The gates that may follow `gate`, in authored order; empty after the last gate (it closes
+    /// the lap) and for a gate out of range.
+    pub fn next_gates(&self, gate: u32) -> &[u32] {
+        self.routes.get(gate as usize).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether any gate names more than one next gate.
+    pub fn branches(&self) -> bool {
+        self.routes.iter().any(|r| r.len() > 1)
+    }
+
+    pub fn pickups(&self) -> &[Pickup] {
+        &self.pickups
+    }
+
+    pub fn scoring(&self) -> Scoring {
+        self.source.scoring
     }
 
     /// Where grid slot `slot` stands and which way it faces (yaw in radians).
@@ -546,13 +793,16 @@ impl Challenge {
         }
     }
 
-    /// The best tier `time` reaches, by index (0 is the fastest).
-    pub(crate) fn tier_for(&self, time: RaceTime, tick_hz: u32) -> Option<u8> {
-        self.source
-            .tiers
-            .iter()
-            .position(|t| time < RaceTime::from_secs(t.time_s, tick_hz))
-            .map(|i| i as u8)
+    /// The best tier a finish at `time` with `score` reaches, by index (0 is the best).
+    pub(crate) fn tier_for(&self, time: RaceTime, score: u32, tick_hz: u32) -> Option<u8> {
+        let tiers = self.source.tiers.iter();
+        match self.source.scoring {
+            Scoring::Time => tiers
+                .clone()
+                .position(|t| time < RaceTime::from_secs(t.time_s, tick_hz)),
+            Scoring::Points => tiers.clone().position(|t| score >= t.points),
+        }
+        .map(|i| i as u8)
     }
 
     fn hash_course(&self) -> [u8; 32] {
@@ -561,7 +811,7 @@ impl Challenge {
             h.update(&v.to_bits().to_le_bytes());
         };
         h.update(b"MCHC");
-        h.update(&CHALLENGE_VERSION.to_le_bytes());
+        h.update(&COURSE_HASH_LAYOUT.to_le_bytes());
         h.update(&self.id.0 .0.to_le_bytes());
         h.update(&[match self.source.order {
             GateOrder::Sequential => 0,
@@ -615,6 +865,38 @@ impl Challenge {
         opt(&mut h, self.source.time_limit_s);
         opt(&mut h, self.source.leash.map(|l| l.distance_m));
         opt(&mut h, self.source.leash.map(|l| l.grace_s));
+        // NARR-16: only what a version 1 course cannot have, so its hash stays as it was.
+        let routed = self.routes.iter().enumerate().any(|(i, r)| {
+            let plain = if i + 1 == self.routes.len() {
+                r.is_empty()
+            } else {
+                r.as_slice() == [i as u32 + 1]
+            };
+            !plain
+        });
+        let scored = self.gates.iter().any(|g| g.points != 0);
+        if routed || scored || !self.pickups.is_empty() || self.source.scoring != Scoring::Time {
+            h.update(b"NARR16");
+            h.update(&[match self.source.scoring {
+                Scoring::Time => 0,
+                Scoring::Points => 1,
+            }]);
+            for (g, route) in self.gates.iter().zip(&self.routes) {
+                h.update(&g.points.to_le_bytes());
+                h.update(&(route.len() as u32).to_le_bytes());
+                route.iter().for_each(|n| {
+                    h.update(&n.to_le_bytes());
+                });
+            }
+            h.update(&(self.pickups.len() as u32).to_le_bytes());
+            for p in &self.pickups {
+                p.centre.iter().for_each(|&v| f(&mut h, v));
+                f(&mut h, p.radius_m);
+                f(&mut h, p.half_height_m);
+                f(&mut h, p.bonus_s);
+                h.update(&p.points.to_le_bytes());
+            }
+        }
         *h.finalize().as_bytes()
     }
 }

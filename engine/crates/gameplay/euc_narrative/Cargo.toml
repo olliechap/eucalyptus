@@ -43,6 +43,9 @@ tracing = { workspace = true }
 # bench_sequence (NARR-05).
 euc_verify_harness = { workspace = true }
 euc_agent_surface = { workspace = true, features = ["host"] }
+# tests/challenge_tools.rs calls the `narrative_*` tools the `tools` feature builds (NARR-16).
+euc_narrative = { path = ".", features = ["tools"] }
+serde_json = { workspace = true }
 # tests/journal_net_alloc.rs counts allocations (NARR-07).
 euc_memory = { workspace = true }
 
