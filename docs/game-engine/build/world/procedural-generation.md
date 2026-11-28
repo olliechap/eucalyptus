@@ -488,7 +488,7 @@ the API block says. Choices and differences from the module spec's sketch:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-03, APIPE-09 | review |
+| P4 | S | PROC-03, APIPE-09 | done |
 
 **Goal.** An offline run reads node results another process, machine or cook-farm job already
 computed from the asset pipeline's derived-data cache instead of computing them, and writes
@@ -613,12 +613,15 @@ Still open:
   hash in its parameters so it reaches the key; there is no such node yet (PROC-10).
 - Sampled re-cooks of DDC hits (`cook.verify_sample_pct`) for procgen pieces.
 
-Person check:
-- The entry format and `PROC_DDC_VERSION = 1` are a cache format: a change empties every proc
+Still open:
+- Carried to PROC-25 (delegated review, Decision Maker, 2026-11-28): `reviews/done-sweep/retro-PROC-04.md` S1, remove `procgen.cache_remote`.
+- Person check (delegated, Decision Maker, 2026-11-28): accepted, reviews/done-sweep/batch27-ruling-B.md P-PROC-04a. The entry format and `PROC_DDC_VERSION = 1` are a cache format: a change empties every proc
   entry, local and shared.
-- Agree that a warm run's stats list only the nodes it touched.
-- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+- Person check (delegated, Decision Maker, 2026-11-28): agreed, reviews/done-sweep/batch27-ruling-B.md P-PROC-04b. Agree that a warm run's stats list only the nodes it touched.
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-B.md P-PROC-04c (deny passed in the ci; `euc_procgen` forbids `unsafe`). `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
   connect, so the task board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #585 retro-reviewed (`reviews/done-sweep/retro-PROC-04.md`; S1 filed as PROC-25); person checks decided (P-PROC-04a to P-PROC-04c); record `reviews/done-sweep/PROC-04.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### PROC-05 Noise and mask nodes
 
@@ -1065,7 +1068,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-05, TERR-07 | review |
+| P4 | M | PROC-05, TERR-07 | done |
 
 **Goal.** A graph routes highways between anchor points over its height field and returns them
 as splines that carry what a terrain spline is drawn through (control points with a width and a
@@ -1204,11 +1207,14 @@ Still open:
 - Arterials and streets (tensor fields, module spec step 5f) are PROC-13's city layout.
 - Rivers as splines from `terrain.hydrology@1` are not built.
 
-Person check:
-- Look at highways on a reference terrain once a preview exists (PROC-12) and tune the defaults
+Still open:
+- Carried to PROC-26 (delegated review, Decision Maker, 2026-11-28): `reviews/done-sweep/retro-PROC-09.md` S1, the end stretches to the anchors are not checked against `avoid`.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23 after PROC-12's preview exists, reviews/done-sweep/batch27-ruling-B.md P-PROC-09a. Look at highways on a reference terrain once a preview exists (PROC-12) and tune the defaults
   (`grade_weight`, `step_m`, `min_radius_m`).
-- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-B.md P-PROC-09b. `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
   connect, so the task board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #588 retro-reviewed (`reviews/done-sweep/retro-PROC-09.md`; S1 filed as PROC-26); cargo-deny and Miri met (P-PROC-09b); carry: the highway look to VER-23 after PROC-12; record `reviews/done-sweep/PROC-09.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### PROC-10 Bake pipeline, provenance and overrides
 
@@ -2850,6 +2856,42 @@ Still open:
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Road
 networks, step 1).
+
+### PROC-25 Procgen follows the DDC's shared-cache settings
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PROC-04 | todo |
+
+**Goal.** Filed by the PROC-04 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-PROC-04c; `reviews/done-sweep/retro-PROC-04.md` S1). Remove
+`procgen.cache_remote` from `procedural-generation.settings.ron` and the module spec's settings
+table, and say in the spec that procgen follows `ddc.shared_url` and `ddc.shared_write`. A second
+switch for one step's entries would let the two disagree; if proc pieces later flood the shared
+cache, the remedy is a per-step policy in `euc_ddc`.
+
+**Tests.** `check-settings` passes with the key gone; the proc DDC tests pass unchanged.
+
+**Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (DDC), PROC-04.
+
+### PROC-26 Highway end stretches are checked against avoid
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PROC-09 | todo |
+
+**Goal.** Filed by the PROC-09 done ruling (`reviews/done-sweep/batch27-ruling-B.md`; `reviews/done-sweep/retro-PROC-09.md` S1). After routing, `evaluate` moves
+the first and last points onto the anchors (`highway.rs`, `line[0] = [pa.x, pa.z]`), and that
+stretch (up to `step_m / √2`, 11 m at the default) is never passed to `Blocker::clear`; nor does
+`Lattice::route` check the start cell's own `avoid`. So an anchor beside a thin wall can be joined
+through it, and an anchor on blocked ground gives a road on it. Refuse an anchor where `avoid` is 1,
+with the anchor in the reason; check each end stretch with the blocker, and when it is blocked,
+route from the anchor's nearest clear cell or fail with the reason. Due before PROC-20 consumes
+highways.
+
+**Tests.** An anchor half a step from a one-sample wall is not joined through it; an anchor on
+blocked ground is refused.
+
+**Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (splines), PROC-09.
 
 ## Module rules for implementers
 

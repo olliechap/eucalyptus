@@ -1096,6 +1096,11 @@ Still open:
 - Person check: ENV-06: `tests/clouds.rs` on real GPU hardware, and clouds at quarter resolution with temporal reprojection (ENV-16) against 0.8 ms.
 - Person check: ENV-12: the following-wind test in `euc_env_render` tests/gpu.rs on real GPU hardware (here lavapipe only).
 - Person check: GEOM-16: `cargo test -p euc_geometry --test impostor` on real GPU hardware.
+- Person check: LGT-16: the `lighting.volume` pass's cost on the reference GPU at 1440p, detail 2 (about 235,000 cells), with `r.light.volume` on by default.
+- Person check: LGT-16: `cargo test -p euc_lighting --test volume` on real GPU hardware.
+- Person check: MAT-16: run `cargo test -p euc_materials --test volume` on real GPU hardware.
+- Person check: MAT-22/MAT-23: run `cargo test -p euc_materials --test visbuffer` on at least one hardware adapter per vendor.
+- Person check: PHYS-36: `bench_projectile_sweeps` on the reference runner, against the 0.5 ms target.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -1218,6 +1223,11 @@ Still open:
 - Person check: ENV-05: the look of fog and dust in a game across the weather's range.
 - Person check: ENV-06: the look of clouds across a day, and the cover and rain mapping, in a game.
 - Person check: GEOM-05/GEOM-16: look at a real tree's and a real building's impostor in a viewport against the mesh at the switch distance, and at a baked atlas's three planes at each level.
+- Person check: LGT-07: run `the_bake_bytes_are_pinned` (`euc_lighting_bake`) on another platform (Windows or macOS, another CPU); the bake's bytes must equal x86-64 Linux's, and if they differ the golden tolerances are re-checked against that run.
+- Person check: MEM-06: `cargo test -p euc_memory` on a Windows machine; the cell arena runs on `VirtualAlloc` there, which has only been type-checked (MEM-03's open check).
+- Person check: PLAT-24: open a game's web build in Chrome, Firefox and Safari; it draws, takes the keyboard and mouse, plays sound after the first click, and a save survives a reload.
+- Person check: POST-06: run FSR on a real GPU at 1080p to 4K and compare it with TAAU at 67% and 50%; approve or restate the CPU-reference bound (1% plus a half-float step; the sharpened case used 87% of it on lavapipe) and the FLIP comparison.
+- Person check: PROC-09: after PROC-12's preview exists, look at highways on a reference terrain in it and tune `grade_weight`, `step_m` and `min_radius_m`.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
