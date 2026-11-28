@@ -101,6 +101,8 @@ struct Live {
     /// Indices of the payload's meshes not spawned yet, ascending.
     pending: Vec<u32>,
     instances: Vec<InstanceId>,
+    /// Each payload mesh's instance once spawned, by its index in the payload.
+    by_index: Vec<Option<InstanceId>>,
     compact: u32,
 }
 
@@ -200,6 +202,7 @@ impl WorldStatics {
                     payload: staged.payload.clone(),
                     pending: (0..staged.payload.meshes.len() as u32).collect(),
                     instances: Vec::new(),
+                    by_index: vec![None; staged.payload.meshes.len()],
                     compact: 0,
                 },
             );
@@ -229,7 +232,7 @@ impl WorldStatics {
                 };
                 match scene.spawn_static(cell, desc) {
                     Ok(id) => {
-                        spawned.push(id);
+                        spawned.push((index, id));
                         false
                     }
                     Err(_) => {
@@ -238,11 +241,12 @@ impl WorldStatics {
                     }
                 }
             });
-            for id in spawned {
+            for (index, id) in spawned {
                 if scene.is_compact(id) == Some(true) {
                     live.compact += 1;
                 }
                 live.instances.push(id);
+                live.by_index[index as usize] = Some(id);
             }
         }
         state.refused += refused;
@@ -261,6 +265,24 @@ impl WorldStatics {
             .get(&(cell, layer))
             .map(|live| live.instances.clone())
             .unwrap_or_default()
+    }
+
+    /// The instance of mesh `index` of a set's payload, once spawned, and the set's generation,
+    /// which moves each time the set is loaded again (its instances then are new). Baked
+    /// lighting places its receivers by it (LGT-37).
+    pub fn instance(
+        &self,
+        cell: CellId,
+        layer: Option<DataLayerId>,
+        index: u32,
+    ) -> Option<(InstanceId, u64)> {
+        let state = self.lock();
+        let live = state.live.get(&(cell, layer))?;
+        live.by_index
+            .get(index as usize)
+            .copied()
+            .flatten()
+            .map(|id| (id, live.generation))
     }
 
     pub fn counters(&self) -> StaticCounters {

@@ -17,6 +17,11 @@
 //! layer), and hands the partition's local origin to the renderer
 //! ([`WorldStatics::sync`]).
 //!
+//! Baked lighting (LGT-37): [`WorldBakedLighting`] streams each cell's baked probe volumes and
+//! lightmaps (the `baked_lighting` and deferred `baked_lighting_key` payloads the cell bake
+//! writes) into lighting as the cell activates, reading only the time keys the sun wants, and
+//! places the cell's lightmapped static instances as receivers.
+//!
 //! A client wires it as:
 //!
 //! ```ignore
@@ -37,14 +42,22 @@
 //! let statics = WorldStatics::new();
 //! partition.register_payload_kind(Box::new(statics.payload_kind()))?;
 //! statics.sync(&partition, &mut renderer, &mut static_assets);
+//! // Baked lighting: register once, sync once a tick after the statics.
+//! let baked = WorldBakedLighting::new();
+//! baked.register(&mut partition)?;
+//! baked.sync(&partition, &mut io, &lighting_handle, &statics, &mut |light| keys.get(light));
 //! ```
 
 #![forbid(unsafe_code)]
 
+mod baked_lighting;
 mod feature;
 mod proxies;
 mod statics;
 
+pub use baked_lighting::{
+    receiver_key, BakedLightingCounters, BakedLightingKind, WorldBakedLighting,
+};
 pub use feature::{HlodFeature, HlodFeatureCounters, HLOD_DRAW, HLOD_PASS, HLOD_SHADOWS};
 pub use proxies::{
     drawn_opacity, interpolate_opacity, HlodAssets, HlodDrawCounters, HlodProxies, NoHlodAssets,

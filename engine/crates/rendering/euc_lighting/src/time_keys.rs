@@ -221,6 +221,9 @@ pub struct TimeKeyStats {
     pub key_uploads: u64,
     /// The most keys any keyed set holds on the GPU now.
     pub resident_keys: u32,
+    /// The direction toward the sun the keys followed last frame (`set_key_sun`'s, else the
+    /// first directional light's): what a streamer picks the keys to load by (LGT-37).
+    pub to_sun: Option<euc_math::Vec3>,
 }
 
 #[cfg(test)]

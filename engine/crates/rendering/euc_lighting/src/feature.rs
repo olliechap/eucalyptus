@@ -1022,6 +1022,14 @@ impl LightingHandle {
             .map(|c| c.volumes.iter().map(Option::is_some).collect())
     }
 
+    /// A placed cell's key `key` volume, while it is loaded (a copy).
+    pub fn probe_cell_volume(&self, cell: u64, key: usize) -> Option<ProbeVolume> {
+        self.lock()
+            .probe_cells
+            .get(&cell)
+            .and_then(|c| c.volumes.get(key).cloned().flatten())
+    }
+
     /// What the streamed cells' pages did, as of the last frame (LGT-37).
     pub fn probe_page_stats(&self) -> ProbePageStats {
         self.lock().probe_pages
@@ -2832,6 +2840,7 @@ impl RenderFeature for LightingFeature {
             stats.lightmap_keys = lightmap_keys;
             stats.resident_keys = atlas_resident.max(self.probe_keys.resident());
             stats.probe_keys = self.probe_keys.pair();
+            stats.to_sun = to_sun;
             let baked_shadows = settings.shadow_method == ShadowMethod::Baked;
             self.lightmap_frame = if baked_shadows || settings.gi_method == GiMethod::Baked {
                 let sun = self.directional.first().is_some_and(|d| d.casts_shadows);
