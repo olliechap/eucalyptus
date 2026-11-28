@@ -54,13 +54,15 @@
         (name: "test 2d client", step: Cargo(["test", "-p", "euc_client", "--no-default-features", "--test", "client_2d"])),
         // The client's smoke bridge against the gameplay-net scene (GAME-44).
         (name: "test client gameplay-vfx", step: Cargo(["test", "-p", "euc_client", "--features", "gameplay-vfx", "--test", "smoke"])),
-        (name: "test no opus cook", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--lib", "--", "opus"])),
-        // The whole cook library without mesh or Opus: hot reload, sprite sheets and folder
-        // content as a native 2D build has them, with the image importers (APIPE-17, APIPE-37).
-        (name: "test no mesh cook", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--features", "import", "--lib"])),
-        // Without any importer, as a browser build has it: source images are refused naming the
-        // feature, and a cooked package still loads (APIPE-37).
-        (name: "test no import", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--lib", "--", "without_import"])),
+        // The cook library and its integration tests in the builds a game trims it to: without
+        // mesh (a native 2D game, with and without Opus) and without any importer or Opus (a
+        // browser build). The tests that need what a build leaves out are cfg-gated, so each
+        // build runs all the rest (AUD-12, APIPE-17, APIPE-37, APIPE-41).
+        (name: "test no mesh cook", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--features", "import", "--tests"])),
+        (name: "test no mesh cook with opus", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--features", "import,opus", "--tests"])),
+        (name: "test no import", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--tests"])),
+        // The test harness without its ECS fixtures, as the crates below the ECS take it (APIPE-41).
+        (name: "test harness without fixtures", step: Cargo(["test", "-p", "euc_verify_harness", "--no-default-features"])),
         // The same, tested: dev sign-in, its refusals and the login integration on loopback
         // (ONLN-02). Doc tests already ran in "test".
         (name: "test online dev auth", step: Cargo(["test", "-p", "euc_online", "-p", "euc_online_svc", "--features", "euc_online/tools,euc_online_svc/tools", "--tests"])),
