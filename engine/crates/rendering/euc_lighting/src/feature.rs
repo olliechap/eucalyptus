@@ -2852,6 +2852,7 @@ impl RenderFeature for LightingFeature {
                 self.probe_pages.clear(device);
             }
             s.probe_pages = self.probe_pages.stats;
+            s.probe_pages.cells = s.probe_cells.len() as u32;
             self.lightmap_frame.skipped
         };
         let keep_after = ctx.frame.saturating_sub(2);

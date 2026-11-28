@@ -368,6 +368,12 @@ impl ProbePages {
         self.free.clear();
         self.end = 0;
         self.pending.clear();
+        self.stats = ProbePageStats {
+            key_uploads: self.stats.key_uploads,
+            blends: self.stats.blends,
+            repacks: self.stats.repacks,
+            ..ProbePageStats::default()
+        };
     }
 
     fn release(&mut self, device: &Device, cell: u64) {
@@ -448,6 +454,7 @@ impl ProbePages {
             })
             .map(|(id, _)| *id)
             .collect();
+        let removed = !gone.is_empty();
         for id in gone {
             self.release(device, id);
         }
@@ -639,7 +646,7 @@ impl ProbePages {
             }
         }
         // The table, whenever it or a page moved.
-        if table_changed || rewrite || added {
+        if table_changed || rewrite || added || removed {
             let mut entries = vec![PROBE_NO_PAGE; table.len()];
             for (id, cell) in &live {
                 entries[table.slot(cell.desc.footprint_min)] = self.pages[id].offset;
