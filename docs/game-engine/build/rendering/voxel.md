@@ -631,7 +631,7 @@ No shader, material, PSO or setting changes. No third-party crate added.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VOX-05 | review |
+| P4 | M | VOX-05 | done |
 
 **Goal.** An edited chunked field keeps distance LODs. Each chunk is one renderer geometry with
 its own coarse levels (VOX-03's 2x2 and 4x4 blocks, made from the chunk's pixels), so far
@@ -837,15 +837,17 @@ Still open:
   chunks on the job pool and write their texels after.
 - A field whose sides are not multiples of the chunk size loses levels on its east and south
   border chunks; a game that wants them everywhere sizes its field to whole chunks.
-- Person check: the budget row (1 ms target, 2 ms hard limit) wants samples from the reference
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20 with VOX-05's line, reviews/done-sweep/batch27-ruling-C.md P19. The budget row (1 ms target, 2 ms hard limit) wants samples from the reference
   machine; the container's medians are above the target.
-- Person check: the two new golden hashes (`GOLDEN_MESHES`, `GOLDEN_ATLAS`) were taken on
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch27-ruling-C.md P20. The two new golden hashes (`GOLDEN_MESHES`, `GOLDEN_ATLAS`) were taken on
   x86-64 Linux; another platform must match them.
-- Person check: the new setting and its range, `voxel.chunk_lods` (0 to 3, default 2).
-- Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch27-ruling-C.md P21. The new setting and its range, `voxel.chunk_lods` (0 to 3, default 2).
+- Not a person check (reviews/done-sweep/batch27-ruling-C.md P22): the board was not updated; the `eucalyptus` MCP server does not connect in
   these containers.
 
 No shader, material, PSO or material hash changes. No dependency or `layers.ron` change.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, on a code read of #692 (no B or S) and the release bench in `ci-logs/done-sweep/extra-b27-benches-2.log` (1.13 ms median); the protected baseline row approved; P21 met; carries: the reference samples to VER-20 (P19), the golden hashes on other platforms to VER-23 (P20); record `reviews/done-sweep/VOX-07.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### VOX-09 Texel edits
 

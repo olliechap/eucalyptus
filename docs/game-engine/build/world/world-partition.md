@@ -3206,7 +3206,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WPART-06 | review |
+| P4 | XS | WPART-06 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-06 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B1). `activate` calls
 `parse_entities` again on every tick while a cell is Activating and then skips to `live.next.1`,
@@ -3249,6 +3249,8 @@ level at 3 entities a tick, one parse per level payload).
 
 Still open:
 - none. The activation bench stays WPART-14's.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-C.md`, on a code read of #591 (no B or S); record `reviews/done-sweep/WPART-24.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### WPART-25 HLOD cook: an empty level range that cannot panic
 
