@@ -332,15 +332,105 @@ gains a reflected component whose field is renamed, added and removed between bu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-17 | todo |
+| P4 | M | REFL-17 | doing |
 
-**Scope.** Filed by REFL-17. `ScriptApi` gains a way to add a registered `#[script_api(call)]`
-function as a host function (for example `ScriptApi::add_reflected(&'static FnInfo)`): its
-node's pins come from `FnInfo::params` and `ret`, the type check reads their `TypeInfo`, and the
-interpreter's `HostCall` runs `FnInfo::call` with the host context `C` (and whatever else the
-host lends) as `ContextSlot`s, so `script.graph.interpret_in_pie` reaches every callable script
-API function without a hand-written `HostFn` closure. A fallible function's `CallError::Failed`
-goes through the fault policy like a `HostFn`'s `Err`. Generic fixtures only.
+**Goal.** A game adds a function it marked `#[script_api(call)]` to its `HostBindings` in one
+call, and graphs call it through `host.call` with no hand-written `HostFn` closure: the node's
+pins come from the function's `FnInfo`, the compiler's type check reads them, and the
+interpreter runs `FnInfo::call` with the host context lent as `ContextSlot`s. A graph keys the
+node by the function's stable path, so it loads across rebuilds and registration orders. With
+that, `script.graph.interpret_in_pie` reaches every callable script API function whose
+parameters a graph can carry. Filed by REFL-17.
+
+**Read first.** Module spec "Visual scripting" and "API surface"; this build spec's SCRIPT-03
+and SCRIPT-04. Reflection build spec REFL-07 and REFL-17 (Built paragraphs);
+`euc_reflect/src/function.rs` (`FnInfo`, `ParamInfo`, `Pass`, `Receiver`, `FnId`, `path`),
+`euc_reflect/src/call.rs` (`CallFrame`, `ContextSlot`, `CallError`, `FnInfo::call`),
+`euc_reflect/src/registry.rs` (`TypeRegistry::functions`, path order), and the primitive and
+`Option` `Reflect` impls in `euc_reflect/src/lib.rs`; `Entity`'s in `euc_ecs/src/lib.rs`.
+`euc_script/src/api.rs` (`ScriptApi`, `ApiItem`, `HostBindings`, `Binding`),
+`src/nodes.rs` (the `host.call` shape), `src/compile.rs` (`host_call`, the source map),
+`src/interp.rs` (`IrOp::HostCall`, `Scratch`, `item_error`).
+
+**Change.** `euc_script` only: new `src/reflected.rs` (the type mapping, the converters, the
+bound function), `Binding::Reflected` and the `add_reflected*` calls in `src/api.rs`, the call
+path and node location of op errors in `src/interp.rs`, the exports in `src/lib.rs`, and
+`tests/reflected_calls.rs` and `tests/reflected_alloc.rs` (its own binary: it installs a counting
+allocator). No reflection crate changes: everything goes through `euc_reflect`'s public API.
+The agent tool is SCRIPT-19.
+
+**API.**
+
+```rust
+/// The one map from a reflected type to a pin type; `None` is a type no graph can carry.
+pub fn reflected_pin_type(info: &TypeInfo) -> Option<PinType>;
+
+/// Lends the host's values to one reflected call: calls `call` once with the slots.
+pub type LendContext<C> = fn(&mut C, &mut dyn FnMut(&mut [ContextSlot<'_>]));
+
+impl ApiItem {
+    /// The catalogue entry of a reflected function, named by its path; refused as below.
+    pub fn from_reflected(info: &'static FnInfo) -> Result<ApiItem, ScriptError>;
+}
+
+impl<C> HostBindings<C> {
+    /// Adds a `#[script_api(call)]` function, lending `C` itself as the one context slot.
+    pub fn add_reflected(&mut self, info: &'static FnInfo) -> Result<(), ScriptError>
+    where C: 'static;
+    /// The same, with the host's own lender (a world, resources, `C`'s parts).
+    pub fn add_reflected_with(&mut self, info: &'static FnInfo, lend: LendContext<C>)
+        -> Result<(), ScriptError>;
+    /// Every callable function in `registry`, in path order; returns the refused ones.
+    pub fn add_registry(&mut self, registry: &TypeRegistry, lend: LendContext<C>)
+        -> Vec<(String, ScriptError)>;
+}
+pub fn lend_self<C: Any>(ctx: &mut C, call: &mut dyn FnMut(&mut [ContextSlot<'_>]));
+```
+
+**Steps.**
+1. Pin types, in one place (`reflected_pin_type`): `bool` is `Bool`; `i32`, `i64`, `u8`,
+   `u16`, `u32` are `Int`; `f32`, `f64` are `Float`; `Entity` and `Option<Entity>` are
+   `Entity`. Every other type (text, lists, structs, enums, `Vec3`, which is not reflected) is
+   refused. Each parameter and the return get a converter chosen once, when the function is
+   added, so a call does no lookups.
+2. Adding refuses, with `ScriptError::Binding` naming the function and the reason: a function
+   not marked `call`; a method with `self` (a graph has no pin for a receiver); a `&mut T`
+   parameter (no pin writes back); a parameter or return of an unmapped type; a parameter
+   named `in` (the exec pin). Nothing is added on a refusal.
+3. The catalogue item: named by `FnInfo::path` (the stable name; `FnId` is its hash), stability
+   from the `stability` attr, docs from the doc comment, a pure node (no exec pins) when the
+   function carries `attr(pure)`. Replacing an item of the same name works as for `function`.
+4. The call: the interpreter's `HostCall` converts each argument into the reused scratch
+   buffer of reflection values, has the binding's lender lend the slots, builds a `CallFrame`
+   over them and calls `FnInfo::call`, then converts the result to the node's pin type. An
+   `Int` that does not fit an `i32`, `u8`, `u16` or `u32`, and no entity for an `Entity`
+   parameter, are errors before the function runs; a `CallError` becomes the error's text
+   (for `Failed`, the function's own message). Both go through the fault policy like a
+   `HostFn`'s `Err`, never a panic.
+5. Node location: an op that fails reports `node <id>:` first, from the program's source map,
+   for every op (a reflected call, a closure, a property).
+6. `add_registry` walks `TypeRegistry::functions` (a `BTreeMap` by path), so the catalogue's
+   order follows the registry's path order and does not depend on registration order.
+   Functions not marked `call` are skipped silently (they are listed, not callable); every
+   other refusal is returned.
+
+**Tests.** `tests/reflected_calls.rs` over generic fixtures: `a_reflected_function_runs_in_a_graph`,
+`pins_come_from_the_fn_info`, `a_pure_reflected_function_has_no_exec_pins`,
+`the_type_check_refuses_a_wrong_pin`, `unsupported_functions_are_refused_when_added`,
+`a_failed_call_faults_with_the_node`, `an_int_out_of_range_faults_before_the_call`,
+`context_is_lent_by_the_host`, `entities_cross_the_call`,
+`a_saved_graph_loads_across_registration_orders` (RON round trip, bindings built in another
+order with other functions around), `the_registry_adds_in_path_order`.
+`tests/reflected_alloc.rs`: `a_reflected_call_with_numbers_allocates_nothing` (steady-state
+ticks of a graph that calls one).
+
+**Settings.** None. `script.graph.interpret_in_pie` is unchanged.
+
+**Done when.** `cargo test -p euc_script`; `cargo run -p xtask -- ci`.
+
+**Review.** No per-call allocation for number arguments; refusals at add time, not at call
+time; the graph names the function by path; no panic on any call failure; nothing in a
+reflection crate.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting"; reflection
 build spec REFL-17.
