@@ -462,6 +462,7 @@ Provisional on: REFL-17 (review).
 Still open:
 - `Vec3` has no `Reflect` impl, so a reflected function cannot take or return one yet; text,
   lists and structs have no pin type at all. Either grows the map in `reflected.rs` only.
+  (REFL-19, review, adds `Vec3`; rotation and transform pins are SCRIPT-20.)
 - Methods with `self` and `&mut` parameters are refused: a receiver pin type and write-back
   output pins are follow-ups if games need them.
 - An `Entity` argument allocates its text id on each call (that is how reflection carries one).
@@ -487,6 +488,26 @@ as JSON or the `CallError`. Write access (`world.write`); only functions marked 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) agent surface;
 [engine-mcp](../../modules/ai-tooling/engine-mcp.md) "Where module surfaces live"; reflection
 build spec REFL-17.
+
+### SCRIPT-20 Rotation and transform pins
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REFL-19 | todo |
+
+**Scope.** Filed by REFL-19. Graphs have one vector pin (`Vec3`) and no rotation or transform
+pin, so a reflected function that takes or returns an `euc_math::Quat` or `Transform` is refused
+when added, though both now reflect. Decide which pins the graph gains (a `Quat` pin, a
+`Transform` pin, `Vec2`/`Vec4`, and whether a `WorldPos` in `f64` ever reaches a graph or stays
+host-side), then build each: `PinType`, `Value`, `Literal` (a RON tuple, `(x, y, z, w)` for a
+quaternion, as the math spec's text form says), conversions, the debugger's `DebugValue`, core
+nodes to make, break and combine them (compose, rotate a vector, from axis and angle, from Euler
+degrees), and the entries in `reflected_pin_type`, with the zero-allocation call path REFL-19
+set up. Graph files written before it load unchanged.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting" and What to
+build item 14; [math.md](../../modules/core/math.md) Data formats; reflection build spec
+REFL-19.
 
 ## Module rules for implementers
 

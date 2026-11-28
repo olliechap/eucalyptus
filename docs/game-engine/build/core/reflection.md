@@ -1797,7 +1797,7 @@ surface row `script.api`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-07, REFL-17, SCRIPT-18 | doing |
+| P4 | M | REFL-07, REFL-17, SCRIPT-18 | review |
 
 **Goal.** The core `euc_math` value types reflect: `Vec2`, `Vec3`, `Vec4`, `Quat`, `Transform`,
 `DVec3` and `WorldPos` implement `Reflect` and `FromReflect` with stable paths
@@ -1822,7 +1822,7 @@ spec SCRIPT-18 (its Built paragraph and "Still open": `Vec3` has no `Reflect` im
 
 **Change.** `euc_reflect`: depends on `euc_math` (`Cargo.toml`); new `src/math.rs` (the impls);
 `Reflect::to_value_in`; `CallFrame::with_result` and the result slot in `src/call.rs`;
-`tests/math.rs`. `euc_reflect_macros` (`src/script_api.rs`): the thunk passes the frame's result
+`tests/math.rs` and `tests/math_alloc.rs`. `euc_reflect_macros` (`src/script_api.rs`): the thunk passes the frame's result
 slot to `__ret`, `__ret_result` and `__ret_result_unit`. `euc_script`: `Vec3` in the map in
 `src/reflected.rs`, arguments and the result written into reused values, the result slot in
 `src/interp.rs`'s `Scratch`; tests in `tests/reflected_calls.rs` and `tests/reflected_alloc.rs`.
@@ -1878,19 +1878,20 @@ impl<'a, 'c> CallFrame<'a, 'c> {
    `Transform`, `Vec2`, `Vec4` and `WorldPos` reflect but have no pin, so a function that takes
    one is refused when added, naming the type, as now. Adding pins for them is its own WP.
 
-**Tests.** `euc_reflect/tests/math.rs`: `each_math_type_round_trips_through_value` (value,
-binary and JSON, with values chosen to have no short decimal form), `math_types_have_stable_paths_and_fields`,
-`fields_are_read_and_written_by_path`, `a_patch_reaches_a_math_field`,
-`a_wrong_shape_is_refused_naming_the_type`, `world_pos_keeps_full_f64_precision`,
-`to_value_in_reuses_a_matching_value` (with `euc_memory::CountingAllocator`, its own binary is not
-needed: measured with the allocator in `tests/math_alloc.rs`),
-`a_registry_resolves_math_types_by_short_name`. `euc_reflect/tests/script_call.rs`:
-`a_result_slot_receives_the_return`, `a_vec3_function_is_called_through_values`.
-`euc_script/tests/reflected_calls.rs`: `vec3_maps_to_the_vec3_pin`,
-`a_vec3_function_runs_in_a_graph`, `a_quat_parameter_is_refused_naming_its_type`,
-`a_saved_graph_with_vec3_defaults_round_trips` (RON bytes equal after a second save, every
-float's bits equal). `euc_script/tests/reflected_alloc.rs`:
-`a_reflected_vec3_call_allocates_nothing`.
+**Tests.** `euc_reflect/tests/math.rs`: `each_math_type_round_trips_through_value` (value
+and binary, reflected twice to the same bytes, with values chosen to have no short decimal form;
+JSON as objects), `math_types_have_stable_paths_and_fields`, `fields_are_read_and_written_by_path`,
+`a_patch_reaches_a_math_field`, `a_wrong_shape_is_refused_naming_the_type`,
+`world_pos_keeps_full_f64_precision`, `to_value_in_writes_over_any_value`,
+`a_registry_resolves_math_types_by_short_name`, `a_vec3_function_is_called_through_values`,
+`a_result_slot_receives_the_return`. `euc_reflect/tests/math_alloc.rs` (its own binary, with
+`euc_memory::CountingAllocator`): `to_value_in_reuses_a_matching_value`,
+`a_vec3_call_with_a_result_slot_allocates_nothing`. `euc_script/tests/reflected_calls.rs`:
+`vec3_maps_to_the_vec3_pin`, `a_vec3_function_runs_in_a_graph`,
+`a_quat_parameter_is_refused_naming_its_type`, `a_saved_graph_with_vec3_defaults_round_trips`
+(RON bytes equal after a second save, every float's bits equal, the same results).
+`euc_script/tests/reflected_alloc.rs`: `a_reflected_vec3_call_allocates_nothing`. The macro's
+`call_generates_a_thunk_and_only_call_does` checks the thunk passes the result slot.
 
 **Settings.** None.
 
@@ -1901,6 +1902,69 @@ float's bits equal). `euc_script/tests/reflected_alloc.rs`:
 call path without a result slot returns what it did. Number calls still allocate nothing;
 `Vec3` calls allocate nothing once warm. Graph files are unchanged in format: a `Vec3` default is
 still `Literal::Vec3` written by `ron`, whose float text is Rust's shortest round-trip form.
+
+**Built (review).** As above. `euc_reflect/src/math.rs` holds the impls (a `macro_rules!` for
+the six types whose reflected fields are their own, and `WorldPos` by hand); `Reflect` gains
+`to_value_in`; `src/call.rs` gains `CallFrame::with_result`, the hidden `ResultPart` in
+`CallParts` and `__ret_unit`, and `__ret`, `__ret_result` and `__ret_result_unit` take the slot;
+`__write_back` writes through `to_value_in`. `euc_reflect_macros`' thunk destructures `result`
+from `__parts` and hands it to the return helpers. `euc_script`'s `Conv::Vec3` maps
+`euc_math::Vec3` to `PinType::Vec3`; `ReflectedFn::call` writes arguments over the values its
+buffer already holds (`resize`, not `clear` and `push`) and reads the result from
+`Scratch::reflect_ret`. A mutation check (clearing the argument buffer each call) makes
+`a_reflected_vec3_call_allocates_nothing` fail, so the test sees the reuse. No `euc_math` file
+changed, and no graph file format changed. Provisional on: REFL-07, REFL-17 and SCRIPT-18
+(review).
+
+Choices and why:
+- **The impls live in `euc_reflect`, which depends on `euc_math`.** Both module specs already
+  say so (reflection: Depends on math, "Crates that cannot depend on us"; math: Depends on none,
+  its `Reflect` impls in reflection), and diagnostics' `math.*` cvars follow the same rule
+  (DIAG-D10). The other direction would give math its first dependency. A plain dependency, not
+  a feature: math has no dependencies of its own, every crate that reflects a component with a
+  vector needs it, and a feature would only make the impls depend on feature unification.
+- **Structs with named fields, as the derive would write them.** Agents read
+  `{"x": 1.0, "y": 2.0, "z": 3.0}`, an editor patch names `/translation/x`, the schema lists
+  the fields, and `to_value` is what `#[derive(Reflect)]` on the same struct would produce, so
+  nothing changes if math ever derives. The RON tuple text form the math spec names is a graph
+  literal's (`Literal::Vec3`, unchanged), not a reflected `Value`'s, which has no RON form of its
+  own.
+- **Paths pinned to `euc_math::<Name>`** rather than one-segment leaf paths like `Entity`'s:
+  `Vec3` is a common name a game may reuse, and the short name still resolves while only one
+  type has it (`resolve_name`).
+- **`WorldPos` as `{ x, y, z }` in `f64`**, not a newtype holding a `DVec3`: what a position is
+  matters to its readers, not its Rust layout, and every field keeps full `f64` precision
+  (binary and JSON hold the bits; no float is formatted to text on this path).
+- **Zero allocation by reuse, not by a new `Value` variant.** A `Value::Struct` costs a name,
+  a field list and field names. A dedicated inline variant (`Value::Vec3`) would give the same
+  data two forms that equality, patches, migrations and every codec would have to reconcile.
+  Instead `to_value_in` writes over a value of the same shape in place, and a call can be given
+  a result slot; the interpreter keeps both its argument values and its result slot between
+  calls. A caller that does not use the slot sees `FnInfo::call` return its `Value` as before.
+- **Only `Vec3` gets a pin.** The scripting spec says pin types come from reflection but lists
+  none, and the graph's set is `Exec`, `Bool`, `Int`, `Float`, `Vec3`, `Entity`. A rotation or
+  transform pin grows the graph format, the debugger protocol and the node set, so it is its own
+  WP (SCRIPT-20), not a side effect of this one. Until then such a function is refused when
+  added, naming the type.
+
+Still open:
+- Rotation, transform, `Vec2`/`Vec4` and world-position pins: SCRIPT-20 (filed).
+- `Mat3`, `Mat4`, `Vec3A`, `Aabb`, `DAabb`, `Sphere`, `Plane` and the quantised wire types are
+  not reflected; each is the same macro line when something needs it.
+- The math spec's editor display hints (Euler degrees for quaternions, colour pickers for a
+  `Vec4` tagged as colour) need `EditorHint` kinds that do not exist yet (studio inspector work).
+- An `Entity` argument still allocates its text id per call, and `Option<Entity>` its variant
+  name (SCRIPT-18's note).
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+- Person check: the new edge `("euc_reflect", "euc_math")` in `engine/layers.ron` (protected).
+  Both module specs name it; it adds no third-party crate and `euc_math` depends on nothing.
+- Person check: the public API this adds: `Reflect::to_value_in` (a provided method on the
+  core trait), `CallFrame::with_result` and its meaning (the result goes to the slot and `call`
+  returns `Value::Unit`), and the reflected shape and paths of the seven math types, which
+  saves, agents and patches will depend on.
+- Person check: the hidden thunk helpers changed shape (`CallParts::result`, `__ret*` take the
+  slot, `__ret_unit`), so code generated by an older `euc_reflect_macros` does not build against
+  this `euc_reflect`; both are workspace crates released together.
 
 ## Module rules for implementers
 
