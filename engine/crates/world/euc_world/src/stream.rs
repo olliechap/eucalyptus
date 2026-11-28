@@ -270,6 +270,9 @@ pub struct CellStreamer<B = Vec<u8>> {
     counters: StreamCounters,
     /// Scratch: the order cells are visited in this tick.
     order: Vec<(u64, CellId)>,
+    /// Payload kinds (by [`crate::payload_kind_hash`]) never read with their cell: their
+    /// reader requests them itself ([`Self::defer_kind`]).
+    deferred: std::collections::BTreeSet<u64>,
 }
 
 impl<B: AsRef<[u8]>> CellStreamer<B> {
@@ -285,7 +288,21 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
             transitions: Vec::new(),
             counters: StreamCounters::default(),
             order: Vec::new(),
+            deferred: std::collections::BTreeSet::new(),
         }
+    }
+
+    /// Payloads of `kind` (a [`crate::payload_kind_hash`]) are never read with their cell, in
+    /// its base content or a data layer: their reader requests them itself through the game's
+    /// [`CellIo`], as the HLOD runtime reads its proxies (LGT-37's baked lighting keys, of
+    /// which only the ones the sun wants are read).
+    pub fn defer_kind(&mut self, kind: u64) {
+        self.deferred.insert(kind);
+    }
+
+    /// Whether payloads of `kind` are deferred.
+    pub fn is_deferred(&self, kind: u64) -> bool {
+        self.deferred.contains(&kind)
     }
 
     pub fn manifest(&self) -> &WorldManifest<B> {
@@ -450,6 +467,10 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
                 for payload in self.manifest.payloads(&record) {
                     // A proxy's payloads are the HLOD runtime's to read, not the cell's.
                     if crate::hlod_runtime::is_hlod_kind(payload.kind) {
+                        continue;
+                    }
+                    // A deferred kind's reader asks for it when it wants it.
+                    if self.deferred.contains(&payload.kind) {
                         continue;
                     }
                     // Base content always; a layer's while the layer is loaded or active.

@@ -19,8 +19,15 @@
 //!     lightmaps: true,          // optional
 //!     capture_samples: 64,      // optional; 0 bakes no captures
 //!     seed: 0,                  // optional
+//!     world: "e0c41157",        // the world's asset id, hex; needed for --payloads
 //! )
 //! ```
+//!
+//! A key without a sun (a night key) gives `to_sun: Some((x, y, z))`, the direction toward the
+//! sun at its time, which names it at run time (LGT-36); a sunlit key may give one too. With
+//! `--payloads DIR` the command writes each baked cell's streamed payloads there (LGT-37):
+//! `<asset id, 32 hex>.mblc` (the cell's `baked_lighting` index) and `.mblk` (a key's
+//! `baked_lighting_key`), for the world cook to list in the manifest.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -50,6 +57,8 @@ struct BakeFile {
     capture_samples: u32,
     #[serde(default)]
     seed: u32,
+    #[serde(default)]
+    world: String,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +68,8 @@ struct KeyFile {
     sun: Option<SunFile>,
     sky_upper: V3,
     sky_lower: V3,
+    #[serde(default)]
+    to_sun: Option<V3>,
 }
 
 #[derive(Deserialize)]
@@ -165,7 +176,8 @@ impl LightBakeReport {
 /// Bakes the leaf cells `cells` (every leaf cell when empty) of the world in `world_dir` for the
 /// project at `project`, whose content is at `content`, with `bake_file`'s keys and materials.
 /// With `out`, writes each result there: `<cell bits, 16 hex>.<key>.probes` (`MPRB`),
-/// `.<key>.lightmap` (the cooked lightmap) and `.<n>.capture` (`MRCP`).
+/// `.<key>.lightmap` (the cooked lightmap) and `.<n>.capture` (`MRCP`). With `payloads`, writes
+/// each cell's streamed payloads there (LGT-37): `<asset id, 32 hex>.mblc` and `.mblk`.
 pub fn cook_light_bake(
     project: &Path,
     content: &Path,
@@ -173,6 +185,7 @@ pub fn cook_light_bake(
     bake_file: &Path,
     cells: &[CellId],
     out: Option<&Path>,
+    payloads: Option<&Path>,
 ) -> Result<LightBakeReport, String> {
     let text =
         std::fs::read_to_string(bake_file).map_err(|e| format!("{}: {e}", bake_file.display()))?;
@@ -202,6 +215,24 @@ pub fn cook_light_bake(
             },
         );
     }
+    let to_sun: Vec<Option<euc_math::Vec3>> = file
+        .keys
+        .iter()
+        .map(|k| k.to_sun.map(|(x, y, z)| euc_math::Vec3::new(x, y, z)))
+        .collect();
+    let world_id = match (Some(&file.world).filter(|w| !w.is_empty()), payloads) {
+        (Some(w), _) => {
+            Some(hex_id(w).ok_or_else(|| format!("world {w:?} is not a hex asset id"))?)
+        }
+        (None, Some(_)) => {
+            return Err("--payloads needs the bake file's `world`, the world's asset id".into())
+        }
+        (None, None) => None,
+    };
+    let directions = payloads
+        .map(|_| crate::cell_payloads::key_directions(&keys, &to_sun))
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let mut settings = CellBakeSettings::load(keys, project).map_err(|e| e.to_string())?;
     if !file.lightmaps {
         settings.lightmap = None;
@@ -272,6 +303,24 @@ pub fn cook_light_bake(
             }
             for (n, capture) in cell.captures.iter().enumerate() {
                 write(format!("{bits:016x}.{n}.capture"), &capture.bytes)?;
+            }
+        }
+    }
+    if let (Some(dir), Some(world), Some(directions)) = (payloads, world_id, &directions) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for cell in &baked {
+            for p in crate::cell_payloads::baked_cell_payloads(world, cell, directions)
+                .map_err(|e| e.to_string())?
+            {
+                let ext = if p.record.kind
+                    == euc_world::payload_kind_hash(euc_lighting::BAKED_LIGHTING_NAME)
+                {
+                    "mblc"
+                } else {
+                    "mblk"
+                };
+                let path = dir.join(format!("{:032x}.{ext}", p.record.asset.0));
+                std::fs::write(&path, &p.bytes).map_err(|e| format!("{}: {e}", path.display()))?;
             }
         }
     }

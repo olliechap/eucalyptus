@@ -1,5 +1,6 @@
 //! LGT-22: `eucalyptus-cook light bake` on a cooked world written to disk. A second run reads
 //! every step from the project's cache and writes the same files; bad input is refused.
+//! LGT-37: `--payloads` writes each cell's streamed payloads, the same bytes every run.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -220,6 +221,77 @@ fn a_second_bake_reads_every_step_from_the_cache() {
             .contains("1 cells, 1 steps, 1 cached"),
         "{text}"
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn payloads_are_written_and_the_same_each_run() {
+    let root = scratch("payloads");
+    let (project, world) = (root.join("project"), root.join("world"));
+    std::fs::create_dir_all(project.join("content")).unwrap();
+    std::fs::create_dir_all(project.join("config")).unwrap();
+    std::fs::write(project.join("config/lighting-gi.ron"), QUICK).unwrap();
+    std::fs::create_dir_all(&world).unwrap();
+    write_world(&world);
+    let bake = root.join("bake.ron");
+    let two_keys = BAKE.replace("    materials:", "    world: \"e0c41157\",\n    materials:");
+    let two_keys = two_keys.replacen(
+        "keys: [(",
+        "keys: [(sun: Some((direction: (0.0, 0.8, -0.6), illuminance: (0.1, 0.1, 0.1))), \
+         sky_upper: (0.01, 0.01, 0.02), sky_lower: (0.0, 0.0, 0.0), \
+         to_sun: Some((0.0, -0.8, 0.6))), (",
+        1,
+    );
+    std::fs::write(&bake, &two_keys).unwrap();
+    let call = |dir: &str| {
+        let a = [
+            "bake".to_string(),
+            "--world".into(),
+            world.display().to_string(),
+            "--bake".into(),
+            bake.display().to_string(),
+            "--project".into(),
+            project.display().to_string(),
+            "--payloads".into(),
+            root.join(dir).display().to_string(),
+        ];
+        run(&a.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let (ok, text, err) = call("p1");
+    assert!(ok, "{text}{err}");
+    let (ok, text, err) = call("p2");
+    assert!(ok, "{text}{err}");
+    let (a, b) = (listing(&root.join("p1")), listing(&root.join("p2")));
+    assert_eq!(a, b);
+    // Two cells: an index and two keys each.
+    assert_eq!(a.keys().filter(|k| k.ends_with(".mblc")).count(), 2);
+    assert_eq!(a.keys().filter(|k| k.ends_with(".mblk")).count(), 4);
+    let world_id = AssetId(0xe0c41157);
+    let index = euc_lighting_bake::baked_lighting_asset(world_id, cell(8));
+    let bytes = &a[&format!("{:032x}.mblc", index.0)];
+    let decoded = euc_lighting::BakedCellLighting::decode(bytes).unwrap();
+    assert_eq!(decoded.keys.len(), 2);
+    assert!(decoded.keys[0].y < 0.0 && decoded.keys[1].y > 0.0);
+    assert_eq!(decoded.receivers.len(), 1);
+    assert_eq!(decoded.casters, vec![0]);
+    // A night key baked with the moon as its sun is named by the sun's direction; a sunless
+    // key needs a direction, and --payloads the world's id.
+    let sunless = two_keys.replace(
+        "sun: Some((direction: (0.0, 0.8, 0.6)",
+        "to_sun: None, sun: Some((direction: (0.0, 0.8, 0.6)",
+    );
+    let sunless = sunless.replacen(
+        "sun: Some((direction: (0.0, 0.8, -0.6), illuminance: (0.1, 0.1, 0.1)))",
+        "sun: None",
+        1,
+    );
+    let sunless = sunless.replacen("to_sun: Some((0.0, -0.8, 0.6))", "to_sun: None", 1);
+    std::fs::write(&bake, sunless).unwrap();
+    let (ok, _, err) = call("p3");
+    assert!(!ok && err.contains("no sun"), "{err}");
+    std::fs::write(&bake, BAKE).unwrap();
+    let (ok, _, err) = call("p4");
+    assert!(!ok && err.contains("world"), "{err}");
     let _ = std::fs::remove_dir_all(root);
 }
 

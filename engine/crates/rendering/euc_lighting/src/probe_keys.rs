@@ -210,9 +210,9 @@ impl ProbeKeys {
     }
 }
 
-/// `lighting.probe_blend`: a record (entries, weight), the two keys' entries and the probe
-/// buffer.
-fn blend_pipeline(
+/// `lighting.probe_blend`: a record (entries, weight, offset), the two keys' entries and the
+/// probe buffer.
+pub(crate) fn blend_pipeline(
     device: &Device,
     shaders: &ShaderLibrary,
 ) -> Result<(PipelineHandle, BindGroupLayout, Buffer), RenderError> {

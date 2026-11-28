@@ -18,6 +18,8 @@ euc_asset_pipeline = { workspace = true }
 euc_ecs = { workspace = true }
 # The descriptor's impostors draw through geometry's `Impostors` (GEOM-16).
 euc_geometry = { workspace = true }
+# A streamed world's baked probes and lightmaps are placed in lighting (LGT-37).
+euc_lighting = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
@@ -25,6 +27,10 @@ euc_rhi = { workspace = true }
 euc_world = { workspace = true }
 
 [dev-dependencies]
+# The baked lighting round trip bakes a generated world's cells through a scratch cache and
+# writes their payloads (LGT-37).
+euc_lighting_bake = { workspace = true }
+euc_ddc = { workspace = true }
 # Proxies cooked from generated boxes, and the manifest they stream from.
 euc_world_cook = { workspace = true }
 # A baked impostor for the descriptor's placements.
@@ -32,8 +38,6 @@ euc_geometry_build = { workspace = true }
 euc_geometry_format = { workspace = true }
 # PNG goldens and FLIP.
 euc_verify = { workspace = true }
-# Lighting's shadow maps the proxies cast into (WPART-31).
-euc_lighting = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

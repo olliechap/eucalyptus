@@ -58,6 +58,35 @@ pub fn rect_scale_offset(rect: [u32; 3], width: u32, height: u32) -> [f32; 4] {
 }
 
 impl Lightmap {
+    /// An atlas of this size, rects and mask channels with no texels: a streamed atlas's layout
+    /// before any key is loaded (LGT-37).
+    pub fn layout(
+        width: u32,
+        height: u32,
+        rects: Vec<[u32; 3]>,
+        shadow_sun: bool,
+        shadow_points: u32,
+    ) -> Self {
+        let texture = |format| CookedTexture {
+            name: "layout".into(),
+            format,
+            usage: euc_asset_format::TextureUsage::Linear,
+            width,
+            height,
+            mips: vec![Vec::new()],
+        };
+        Self {
+            width,
+            height,
+            rects,
+            shadow_sun,
+            shadow_points,
+            irradiance: texture(TextureFormat::Bc6h),
+            direction: texture(TextureFormat::Bc7),
+            shadow: texture(TextureFormat::Bc7),
+        }
+    }
+
     /// `[scale_u, scale_v, offset_u, offset_v]`: an instance's lightmap UV `uv` is at
     /// `uv × scale + offset` in the atlas.
     pub fn scale_offset(&self, instance: usize) -> [f32; 4] {
