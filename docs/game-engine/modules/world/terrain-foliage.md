@@ -37,6 +37,8 @@ priority), `find_junctions` (crossings and road ends, clustered, with arms and a
 `extrude_roads` (profile extrusion and junction pads, chunked per cell) and `cook_road_data`
 with the `MTRD` payload (lane runs with their centre lines, and junctions, per cell) that
 navigation reads as data. Its decoder refuses every non-finite float (TERR-17, review).
+Junctions whose discs overlap at one height are merged into one, in the smallest disc that
+holds them, with mouths where each road leaves it (TERR-32, review).
 
 Drawing (TERR-04, done), in `euc_terrain_render`: `TerrainFeature`, a render feature that
 mirrors resident tiles into a GPU tile pool (texture arrays of heights, normals and quad flags)
