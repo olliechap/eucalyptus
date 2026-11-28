@@ -353,6 +353,166 @@ fn the_block_is_wired_as_drawn() {
     assert_eq!(a.lanes[usize::from(l2)].left, None);
     // Lanes the other way are not neighbours of these.
     assert!(a.lanes[usize::from(l2)].left.is_none());
+    // No two connectors of one arm joining one kind cross (NAV-19).
+    assert_eq!(crossing_connectors(&chunks), vec![]);
+}
+
+/// The kind of every lane in `chunks`, by key and entry distance in centimetres.
+fn kinds_of(chunks: &[LaneChunk]) -> Vec<(LaneKey, i64, LaneKind)> {
+    chunks
+        .iter()
+        .flat_map(|c| &c.lanes)
+        .map(|l| (l.key, (l.s_entry_m * 100.0).round() as i64, l.kind))
+        .collect()
+}
+
+/// The connectors that leave a bus or bike lane for a lane of another kind (NAV-19), as
+/// (chunk index, connector index).
+fn fallback_connectors(chunks: &[LaneChunk]) -> Vec<(usize, usize)> {
+    let kinds = kinds_of(chunks);
+    let kind = |k: LaneKey, s_m: f32| {
+        let s = (s_m * 100.0).round() as i64;
+        kinds
+            .iter()
+            .find(|(key, at, _)| *key == k && (at - s).abs() <= 5)
+            .map(|(_, _, kind)| *kind)
+    };
+    let mut out = Vec::new();
+    for (ci, c) in chunks.iter().enumerate() {
+        for (xi, x) in c.connectors.iter().enumerate() {
+            // A connector leaves its lane at the lane's exit; the lane is found by its key.
+            let from = c
+                .lanes
+                .iter()
+                .find(|l| l.key == x.from && (l.s_exit_m - x.from_s_m).abs() < 0.01);
+            let from = from.map(|l| l.kind);
+            let to = kind(x.to, x.to_s_m);
+            if matches!(from, Some(LaneKind::Bus | LaneKind::Bike)) && to.is_some() && from != to {
+                out.push((ci, xi));
+            }
+        }
+    }
+    out
+}
+
+/// Every crossing of a fallback connector with any other connector of its arm: the check of
+/// `crossing_connectors` with every lane counted as one kind.
+fn fallback_crossings(chunks: &[LaneChunk]) -> Vec<ConnectorCrossing> {
+    let fallback = fallback_connectors(chunks);
+    let mut one_kind = chunks.to_vec();
+    for c in &mut one_kind {
+        for l in &mut c.lanes {
+            l.kind = LaneKind::Car;
+        }
+    }
+    crossing_connectors(&one_kind)
+        .into_iter()
+        .filter(|x| {
+            let ci = chunks.iter().position(|c| c.key == x.chunk).unwrap();
+            fallback.contains(&(ci, x.a)) || fallback.contains(&(ci, x.b))
+        })
+        .collect()
+}
+
+#[test]
+fn a_fallback_bus_lane_turns_only_from_its_own_side() {
+    let chunks = cook();
+    let from_bus_to = |road: u32, lane: u8, reverse: bool| {
+        chunks[0]
+            .connectors
+            .iter()
+            .filter(|x| {
+                x.junction == JunctionId(J_FOUR)
+                    && x.arm_in == 0
+                    && x.from
+                        == LaneKey {
+                            road: AVENUE,
+                            lane: 4,
+                            reverse: false,
+                        }
+                    && x.to
+                        == LaneKey {
+                            road,
+                            lane,
+                            reverse,
+                        }
+            })
+            .count()
+    };
+    // The kerbside bus lane joins the car lanes of the cross street. Ranked with the avenue's
+    // car lanes, it is the rightmost: it turns right, and the left turn is the inside car
+    // lane's alone.
+    assert_eq!(from_bus_to(CROSS, 0, true), 0, "the bus lane turns left");
+    assert_eq!(from_bus_to(CROSS, 1, false), 1, "the bus lane turns right");
+    assert_eq!(from_bus_to(AVENUE, 4, false), 1, "the bus lane goes on");
+    // The car lanes keep their turns.
+    let car_turns = chunks[0]
+        .connectors
+        .iter()
+        .filter(|x| x.junction == JunctionId(J_FOUR) && x.arm_in == 0 && x.to.road == CROSS)
+        .filter(|x| x.from.lane == 2 || x.from.lane == 3)
+        .count();
+    assert_eq!(car_turns, 2);
+    assert!(!fallback_connectors(&chunks).is_empty());
+}
+
+#[test]
+fn no_connector_crosses_another_it_should_not() {
+    for u_turns in [false, true] {
+        let settings = LaneSettings {
+            u_turns,
+            ..LaneSettings::default()
+        };
+        let chunks = cook_lane_chunks(&block(), &settings).unwrap();
+        // Connectors joining one kind never cross; a fallback lane counts with the car lanes.
+        assert_eq!(crossing_connectors(&chunks), vec![], "u-turns {u_turns}");
+        // A fallback connector crosses no connector of its arm, of any kind.
+        assert_eq!(fallback_crossings(&chunks), vec![], "u-turns {u_turns}");
+    }
+    // The left turn the cook gave the bus lane before NAV-19 is caught: a chord from the bus
+    // lane's mouth to the cross street's southbound lane crosses the car lanes' straight-on
+    // connectors.
+    let mut chunks = cook();
+    let a = &mut chunks[0];
+    let bus = LaneKey {
+        road: AVENUE,
+        lane: 4,
+        reverse: false,
+    };
+    let south = LaneKey {
+        road: CROSS,
+        lane: 0,
+        reverse: true,
+    };
+    let start = a
+        .lanes
+        .iter()
+        .find(|l| l.key == bus && (l.s_exit_m - (64.0 - R)).abs() < 0.01)
+        .map(|l| *l.points.last().unwrap())
+        .unwrap();
+    let end = a
+        .lanes
+        .iter()
+        .find(|l| l.key == south && (l.s_entry_m - (64.0 - R)).abs() < 0.01)
+        .map(|l| l.points[0])
+        .unwrap();
+    a.connectors.push(ChunkConnector {
+        from: bus,
+        from_s_m: 64.0 - R,
+        to: south,
+        to_s_m: 64.0 - R,
+        junction: JunctionId(J_FOUR),
+        arm_in: 0,
+        min_radius_m: 10.0,
+        points: vec![start, end],
+    });
+    let added = a.connectors.len() - 1;
+    let caught = crossing_connectors(&chunks);
+    assert!(
+        caught.iter().filter(|x| x.b == added).count() >= 2,
+        "{caught:?}"
+    );
+    assert!(!fallback_crossings(&chunks).is_empty());
 }
 
 /// A seeded shuffle, so the test needs no RNG crate.

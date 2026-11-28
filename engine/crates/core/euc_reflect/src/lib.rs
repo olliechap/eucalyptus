@@ -588,8 +588,8 @@ pub use migrate::{
 };
 pub use patch::{Patch, PatchOp, Path, PathSeg};
 pub use registry::{
-    resolve_name, short_name, Attr, EditorHint, FieldInfo, NameError, TypeInfo, TypeKind,
-    TypeRegistry, VariantInfo, OPAQUE_INFO,
+    detached, resolve_name, short_name, Attr, EditorHint, FieldInfo, NameError, TypeInfo, TypeKind,
+    TypeRef, TypeRegistry, VariantInfo, OPAQUE_INFO,
 };
 pub use schema::{SchemaExport, JSON_SCHEMA_DIALECT};
 pub use script_type::{ScriptType, ScriptTypeError, ScriptTypeId, ScriptTypeInfo, ScriptTypeKind};
