@@ -9,6 +9,9 @@
 //!
 //! `shared` crates may be linked by a dedicated server, so they and `server` crates must not
 //! depend on a `client` (presentation), `tool` or `service` crate (README §7.1 rule 5).
+//! `server` crates are never in a client: a `client` or `shared` crate must not depend on one,
+//! and a `client` crate must not reach one through `tool` crates (BUILD-28). Dev and build
+//! dependencies are not checked: a client's tests may start a server.
 //! `service` crates are the online services (ONLN-02): deployed processes with an async
 //! runtime, never in a game package. They may depend only on `shared` and `service` crates,
 //! must not ship, and no other crate may depend on one, not even through a dev or build
@@ -70,7 +73,8 @@ pub struct CrateSide {
 }
 
 /// Fails a crate with no side, an unknown side or `ships` value, a shared or server crate that
-/// depends on a client, tool or service crate, a service crate that depends on anything but
+/// depends on a client, tool or service crate, a client or shared crate that depends on a server
+/// crate (a client also through tool crates), a service crate that depends on anything but
 /// shared and service crates or ships, and any other crate that depends on a service crate.
 pub fn check_sides(root: &Path) -> Result<(), String> {
     let manifests = workspace_manifests(root)?;
@@ -127,6 +131,9 @@ fn side_errors(manifests: &BTreeMap<String, String>) -> Vec<String> {
                 }
             }
         }
+        if from.side == Side::Client {
+            errors.extend(client_server_errors(name, text, manifests, &sides));
+        }
         if !from.side.server_safe() {
             continue;
         }
@@ -134,6 +141,11 @@ fn side_errors(manifests: &BTreeMap<String, String>) -> Vec<String> {
             let Some(to) = sides.get(&dep) else {
                 continue;
             };
+            if from.side == Side::Shared && to.side == Side::Server {
+                errors.push(format!(
+                    "{name} is shared but depends on {dep}, which is server; every client links a shared crate, and a server crate is never in a client"
+                ));
+            }
             if !to.side.server_safe() && to.side != Side::Service {
                 errors.push(format!(
                     "{name} is {} but depends on {dep}, which is {}; a server build would link it",
@@ -144,6 +156,73 @@ fn side_errors(manifests: &BTreeMap<String, String>) -> Vec<String> {
         }
     }
     errors
+}
+
+/// BUILD-28: a client crate's normal dependency on a server crate, and a path from it to one
+/// through tool crates only. A path through a shared or client crate is that crate's own edge,
+/// reported once from there; a path through a service crate is already refused.
+fn client_server_errors(
+    name: &str,
+    text: &str,
+    manifests: &BTreeMap<String, String>,
+    sides: &BTreeMap<String, CrateSide>,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for dep in normal_deps(text) {
+        match sides.get(&dep).map(|to| to.side) {
+            Some(Side::Server) => errors.push(format!(
+                "{name} is client but depends on {dep}, which is server; a server crate is never in a client"
+            )),
+            Some(Side::Tool) => {
+                if let Some(path) = server_through_tools(&dep, manifests, sides) {
+                    errors.push(format!(
+                        "{name} is client but reaches {}, which is server, through tool crates: {name} -> {}; a server crate is never in a client",
+                        path.last().map(String::as_str).unwrap_or_default(),
+                        path.join(" -> ")
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    errors
+}
+
+/// The shortest normal-dependency path from the tool crate `start` to a server crate that
+/// passes only through tool crates, `start` first and the server crate last.
+fn server_through_tools(
+    start: &str,
+    manifests: &BTreeMap<String, String>,
+    sides: &BTreeMap<String, CrateSide>,
+) -> Option<Vec<String>> {
+    let mut parent: BTreeMap<String, String> = BTreeMap::new();
+    let mut queue = std::collections::VecDeque::from([start.to_string()]);
+    parent.insert(start.to_string(), String::new());
+    while let Some(at) = queue.pop_front() {
+        let Some(text) = manifests.get(&at) else {
+            continue;
+        };
+        for dep in normal_deps(text) {
+            if parent.contains_key(&dep) {
+                continue;
+            }
+            let side = sides.get(&dep).map(|to| to.side);
+            if !matches!(side, Some(Side::Tool | Side::Server)) {
+                continue;
+            }
+            parent.insert(dep.clone(), at.clone());
+            if side == Some(Side::Server) {
+                let mut path = vec![dep];
+                while let Some(up) = parent.get(path.last()?).filter(|up| !up.is_empty()) {
+                    path.push(up.clone());
+                }
+                path.reverse();
+                return Some(path);
+            }
+            queue.push_back(dep);
+        }
+    }
+    None
 }
 
 /// The shared crates that own real time, the clocks and randomness the method lint names, so
@@ -532,6 +611,107 @@ mod tests {
             svc(),
             sim(),
             ships(manifest("euc_svc2", Some("service"), &["euc_svc"]), false),
+            manifest("euc_tool", Some("tool"), &[]),
+        ]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// BUILD-28: a client crate on disk that depends on a server crate fails the check
+    /// `check-deps` runs, naming both; as a dev-dependency it passes.
+    #[test]
+    fn a_client_crate_depending_on_a_server_crate_fails_check_deps() {
+        let root = std::env::temp_dir().join(format!("euc-sides-build28-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let lints =
+            "\n[lints.clippy]\ndisallowed_methods = \"deny\"\ndisallowed_types = \"deny\"\n";
+        write("Cargo.toml", "[workspace]\nmembers = [\"srv\", \"app\"]\n");
+        write(
+            "srv/Cargo.toml",
+            &format!("[package]\nname = \"euc_srv\"\n\n[package.metadata.euc]\nside = \"server\"\nships = true\n{lints}"),
+        );
+        let app = |table: &str| {
+            format!("[package]\nname = \"euc_app\"\n\n[package.metadata.euc]\nside = \"client\"\nships = true\n\n[{table}]\neuc_srv = {{ path = \"../srv\" }}\n")
+        };
+        write("app/Cargo.toml", &app("dependencies"));
+        let normal = check_sides(&root);
+        write("app/Cargo.toml", &app("dev-dependencies"));
+        let dev = check_sides(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        let err = normal.unwrap_err();
+        assert_eq!(
+            err,
+            "euc_app is client but depends on euc_srv, which is server; a server crate is never in a client"
+        );
+        dev.unwrap();
+    }
+
+    #[test]
+    fn client_or_shared_to_server_edge_is_rejected() {
+        let srv = || manifest("euc_srv", Some("server"), &[]);
+        let tool = || manifest("euc_tool", Some("tool"), &[]);
+        let errors = check(&[
+            manifest("euc_app", Some("client"), &["euc_srv"]),
+            srv(),
+            tool(),
+        ]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("euc_app is client but depends on euc_srv, which is server"));
+        let errors = check(&[
+            manifest("euc_sim", Some("shared"), &["euc_srv"]),
+            srv(),
+            tool(),
+        ]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].contains("euc_sim is shared but depends on euc_srv, which is server"),
+            "{errors:?}"
+        );
+        // A client reaching a server only through a shared crate is reported once, at the
+        // shared crate's edge.
+        let errors = check(&[
+            manifest("euc_app", Some("client"), &["euc_sim"]),
+            manifest("euc_sim", Some("shared"), &["euc_srv"]),
+            srv(),
+            tool(),
+        ]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].starts_with("euc_sim is shared"), "{errors:?}");
+        // Server and tool crates may depend on a server crate; a client's dev-dependency may.
+        let errors = check(&[
+            manifest("euc_srv2", Some("server"), &["euc_srv"]),
+            manifest("euc_cook", Some("tool"), &["euc_srv"]),
+            with_dev(manifest("euc_app", Some("client"), &[]), "euc_srv"),
+            srv(),
+            tool(),
+        ]);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn a_client_reaching_a_server_through_tool_crates_is_rejected() {
+        let errors = check(&[
+            manifest("euc_app", Some("client"), &["euc_cook"]),
+            manifest("euc_cook", Some("tool"), &["euc_bake"]),
+            manifest("euc_bake", Some("tool"), &["euc_srv"]),
+            manifest("euc_srv", Some("server"), &[]),
+            manifest("euc_tool", Some("tool"), &[]),
+        ]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].contains(
+                "euc_app is client but reaches euc_srv, which is server, through tool crates: euc_app -> euc_cook -> euc_bake -> euc_srv"
+            ),
+            "{errors:?}"
+        );
+        // Without the server crate at the end the path is fine.
+        let errors = check(&[
+            manifest("euc_app", Some("client"), &["euc_cook"]),
+            manifest("euc_cook", Some("tool"), &[]),
             manifest("euc_tool", Some("tool"), &[]),
         ]);
         assert!(errors.is_empty(), "{errors:?}");

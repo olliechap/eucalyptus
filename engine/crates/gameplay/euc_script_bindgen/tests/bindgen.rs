@@ -1,6 +1,7 @@
 //! SCRIPT-05: bindgen's schemas, docs and node descriptors over generic fixtures. The goldens
 //! are in `tests/goldens/`; `EUC_BLESS=1` rewrites them.
 
+use euc_verify_harness::ScratchDir;
 use std::path::{Path, PathBuf};
 
 use euc_reflect::{fn_info, FnId, TypeRegistry};
@@ -239,14 +240,13 @@ fn goldens() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens")
 }
 
-/// A fresh, empty directory under cargo's per-test scratch space.
-fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("euc_script_bindgen")
-        .join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A fresh, empty directory of this call's own under cargo's per-test scratch space, removed
+/// when it drops (VER-35).
+fn scratch(name: &str) -> ScratchDir {
+    euc_verify_harness::scratch_dir_in(
+        &Path::new(env!("CARGO_TARGET_TMPDIR")).join("euc_script_bindgen"),
+        name,
+    )
 }
 
 fn nodes_json(bindgen: &Bindgen<'_>) -> Json {
@@ -488,7 +488,8 @@ fn check_reports_missing_and_differing_files() {
 fn write_then_check_is_clean() {
     let registry = registry(false);
     let generated = Bindgen::new(&registry, API).generate();
-    let dir = scratch("clean").join("nested");
+    let base = scratch("clean");
+    let dir = base.join("nested");
     generated.write(&dir).unwrap();
     generated.check(&dir).unwrap();
     for (name, text) in generated.files() {

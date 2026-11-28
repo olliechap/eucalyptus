@@ -8,7 +8,6 @@
 //! in CI) and returns early without one; the cook test needs none.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use euc_asset_db::AssetId;
@@ -55,12 +54,6 @@ fn leaf(x: u32) -> CellId {
 fn corner(cell: CellId) -> WorldPos {
     let b = cell.bounds(&grid());
     WorldPos(DVec3::new(b.min.0.x, 0.0, b.min.0.z))
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("euc-baked-stream-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
 }
 
 #[derive(Default)]
@@ -230,7 +223,8 @@ struct Cooked {
 fn cook(workers: usize) -> Cooked {
     let (mut manifest, content) = world();
     let before = WorldManifest::open(manifest.finish().unwrap()).unwrap();
-    let dir = scratch(&format!("cache{workers}"));
+    // A cache folder of this call's own: several tests cook at once (VER-35).
+    let dir = euc_verify_harness::scratch_dir(&format!("euc-baked-stream-cache{workers}"));
     let runner = StepRunner::new(Arc::new(DerivedDataCache::open(&dir, 1 << 32).unwrap()))
         .with_workers(workers);
     let bakes = CellBaker {
@@ -248,7 +242,8 @@ fn cook(workers: usize) -> Cooked {
         manifest.add_payload(p.cell, p.record);
         payloads.insert(p.record.asset, p.bytes.clone());
     }
-    let _ = std::fs::remove_dir_all(dir);
+    drop(runner);
+    drop(dir);
     Cooked {
         manifest: manifest.finish().unwrap(),
         payloads,

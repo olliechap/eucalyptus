@@ -210,7 +210,7 @@ fn the_erosion_nodes_register_as_offline_only() {
     assert_eq!(
         names,
         [
-            "road.highway@2",
+            "road.highway@3",
             "terrain.erode_hydraulic@1",
             "terrain.erode_thermal@1",
             "terrain.hydrology@1"

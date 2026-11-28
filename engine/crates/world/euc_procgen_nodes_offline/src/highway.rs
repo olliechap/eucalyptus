@@ -1,5 +1,5 @@
-//! Highways (PROC-09, PROC-24): `road.highway@2` joins anchor points with least-cost routes over the
-//! height field and returns each route as a road spline.
+//! Highways (PROC-09, PROC-24, PROC-26): `road.highway@3` joins anchor points with least-cost
+//! routes over the height field and returns each route as a road spline.
 //!
 //! 1. **Which anchors.** The anchors are joined by a minimum spanning tree on straight-line
 //!    distance (Kruskal, ties by anchor order), so every anchor is reached and no two routes
@@ -10,9 +10,17 @@
 //!    `1 + grade_weight · (grade / max_grade)² + avoid_weight · avoid`, and a cell whose
 //!    `avoid` mask is 1 cannot be entered. The heuristic is the straight-line distance, which
 //!    never overestimates, so the route is the cheapest on the lattice.
+//!
+//!    A route leaves each anchor from its **end cell** (PROC-26): the anchor's nearest cell when
+//!    the straight stretch to it stays off blocked ground, otherwise the nearest cell within two
+//!    steps whose stretch does (ties by lower row, then lower column). An anchor where `avoid`
+//!    is 1, or with no such cell, is refused with [`ProcError::Anchor`] naming it. The anchor
+//!    takes its end cell's place in the line only where the stretch to the next cell is clear,
+//!    so no stretch of a highway, its ends included, crosses blocked ground.
 //! 3. **Smoothing.** The lattice route is simplified (Douglas-Peucker, half a cell), resampled
 //!    to control points `spacing_m` apart, and relaxed where three points in a row turn on a
-//!    circle tighter than `min_radius_m`. The ends stay on the anchors.
+//!    circle tighter than `min_radius_m`. The ends stay on the anchors. Simplifying and relaxing
+//!    never put a stretch on blocked ground.
 //! 4. **Anchor heights.** Every anchor gets one height, which every highway ending at it ends
 //!    at exactly, so highways that share a town meet there (PROC-24). It is the anchor's
 //!    ground height wherever each link can climb between its two anchors' ground at
@@ -33,9 +41,9 @@ use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use euc_procgen::{
-    Field, GenContext, GenSpline, GridRect, NodeDesc, NodeInputs, NodeOutputs, NodeScope,
-    NodeTypeName, OutputElementId, ParamDesc, ParamValue, Params, PinData, PinDesc, PinType,
-    ProcError, ProcNode, SplineClass, SplineSet, SplineVertex,
+    AnchorProblem, Field, GenContext, GenSpline, GridRect, NodeDesc, NodeInputs, NodeOutputs,
+    NodeScope, NodeTypeName, OutputElementId, ParamDesc, ParamValue, Params, PinData, PinDesc,
+    PinType, ProcError, ProcNode, SplineClass, SplineSet, SplineVertex,
 };
 
 /// The most routing cells one run may lay out. A larger region needs a larger `step_m`.
@@ -45,8 +53,10 @@ pub const MAX_HIGHWAY_POINTS: usize = 4096;
 /// Relaxation passes for the turning radius, at most.
 const RELAX_PASSES: usize = 512;
 
-/// `road.highway@2`. Global and offline only. Version 2 (PROC-24) gives each anchor one
-/// height for every highway that ends at it; version 1 is no longer registered.
+/// `road.highway@3`. Global and offline only. Version 2 (PROC-24) gives each anchor one
+/// height for every highway that ends at it; version 3 (PROC-26) checks the stretches to the
+/// anchors against `avoid` and refuses an anchor on blocked ground. Earlier versions are no
+/// longer registered.
 pub struct Highway;
 
 /// The 16 moves: `(dx, dz)` in cells.
@@ -113,10 +123,15 @@ impl Settings {
 
 /// A field read between samples, in world metres; outside the field the nearest edge.
 fn bilinear(field: &Field, x_m: f64, z_m: f64, res: f64) -> f64 {
+    bilinear_samples(field, x_m / res, z_m / res)
+}
+
+/// A field read between samples, at `(u, v)` in samples; outside the field the nearest edge.
+fn bilinear_samples(field: &Field, u: f64, v: f64) -> f64 {
     let rect = field.rect();
     let (x1, z1) = rect.end();
-    let u = (x_m / res).clamp(rect.x as f64, (x1 - 1) as f64);
-    let v = (z_m / res).clamp(rect.z as f64, (z1 - 1) as f64);
+    let u = u.clamp(rect.x as f64, (x1 - 1) as f64);
+    let v = v.clamp(rect.z as f64, (z1 - 1) as f64);
     let (ix, iz) = (u.floor() as i64, v.floor() as i64);
     let (fx, fz) = (u - ix as f64, v - iz as f64);
     let at = |x: i64, z: i64| f64::from(field.at(x.min(x1 - 1), z.min(z1 - 1)));
@@ -140,16 +155,51 @@ impl Blocker<'_> {
             .is_some_and(|field| bilinear(field, p[0], p[1], self.res) >= 1.0)
     }
 
-    /// Whether the straight segment from `a` to `b` stays off blocked ground.
+    /// Whether the straight segment from `a` to `b` stays off blocked ground: it is read at
+    /// points at most `every` apart, ends included, and wherever it crosses a row or column of
+    /// samples (PROC-26). On a row or column the mask is read between two samples only, so a
+    /// wall one sample thick, which is blocked only along its own row or column, is seen
+    /// wherever a segment crosses it.
     fn clear(&self, a: [f64; 2], b: [f64; 2]) -> bool {
-        if self.avoid.is_none() {
+        let Some(field) = self.avoid else {
             return true;
-        }
+        };
         let steps = (distance(a, b) / self.every).ceil().max(1.0) as usize;
-        (0..=steps).all(|k| {
+        let sampled = (0..=steps).all(|k| {
             let t = k as f64 / steps as f64;
             !self.blocked([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])
-        })
+        });
+        if !sampled {
+            return false;
+        }
+        // The crossings, in samples, with the crossed coordinate exactly on its row or column.
+        let (ua, ub) = (
+            [a[0] / self.res, a[1] / self.res],
+            [b[0] / self.res, b[1] / self.res],
+        );
+        for axis in 0..2 {
+            let other = 1 - axis;
+            let d = ub[axis] - ua[axis];
+            if d == 0.0 {
+                continue;
+            }
+            let (lo, hi) = (ua[axis].min(ub[axis]), ua[axis].max(ub[axis]));
+            let mut line = lo.ceil();
+            while line <= hi {
+                let t = (line - ua[axis]) / d;
+                let across = ua[other] + (ub[other] - ua[other]) * t;
+                let (u, v) = if axis == 0 {
+                    (line, across)
+                } else {
+                    (across, line)
+                };
+                if bilinear_samples(field, u, v) >= 1.0 {
+                    return false;
+                }
+                line += 1.0;
+            }
+        }
+        true
     }
 }
 
@@ -218,6 +268,33 @@ impl Lattice {
 
     fn index(&self, i: i64, j: i64) -> usize {
         (j * self.nx + i) as usize
+    }
+
+    /// The cell a route from `anchor` starts or ends at: the anchor's nearest cell when the
+    /// straight stretch to it stays off blocked ground; otherwise, of the cells within two steps
+    /// of the anchor whose stretch does, the nearest, ties by lower row and then lower column
+    /// (the lower cell index). `None` when there is no such cell.
+    fn end_cell(&self, anchor: [f64; 2], blocker: &Blocker<'_>) -> Option<(i64, i64)> {
+        let open = |(i, j): (i64, i64)| {
+            self.avoid[self.index(i, j)] < 1.0 && blocker.clear(anchor, self.world(i, j))
+        };
+        let near = self.nearest(anchor);
+        if open(near) {
+            return Some(near);
+        }
+        let reach = 2.0 * self.step;
+        let mut best: Option<(u64, i64, i64)> = None;
+        for j in (near.1 - 2).max(0)..=(near.1 + 2).min(self.nz - 1) {
+            for i in (near.0 - 2).max(0)..=(near.0 + 2).min(self.nx - 1) {
+                let d = distance(anchor, self.world(i, j));
+                // Distances are finite and not negative, so their bits sort as they do.
+                let key = (d.to_bits(), j, i);
+                if d <= reach && best.is_none_or(|b| key < b) && open((i, j)) {
+                    best = Some(key);
+                }
+            }
+        }
+        best.map(|(_, j, i)| (i, j))
     }
 
     /// The cheapest route between two cells, as cells from `from` to `to`; `None` when every
@@ -506,7 +583,7 @@ impl ProcNode for Highway {
                 .unit(unit)
         };
         NodeDesc {
-            name: NodeTypeName::new("road.highway", 2).expect("a well-formed name"),
+            name: NodeTypeName::new("road.highway", 3).expect("a well-formed name"),
             category: "roads".into(),
             inputs: vec![
                 PinDesc::new("height", PinType::Heightfield),
@@ -616,8 +693,28 @@ impl ProcNode for Highway {
             every: (res * 0.5).min(s.step_m * 0.25),
         };
 
-        // The spanning tree, shortest links first; ties by anchor order.
+        // Every anchor a road can end at, and the cell its routes leave from, in anchor order.
         let points = anchors.items();
+        let mut ends = Vec::with_capacity(points.len());
+        for p in points {
+            let refuse = |problem| ProcError::Anchor {
+                node: self.desc().name,
+                anchor: p.id,
+                x: p.x,
+                z: p.z,
+                problem,
+            };
+            if blocker.blocked([p.x, p.z]) {
+                return Err(refuse(AnchorProblem::OnBlockedGround));
+            }
+            ends.push(
+                lattice
+                    .end_cell([p.x, p.z], &blocker)
+                    .ok_or_else(|| refuse(AnchorProblem::Walled))?,
+            );
+        }
+
+        // The spanning tree, shortest links first; ties by anchor order.
         let mut links: Vec<(u64, usize, usize)> = Vec::new();
         for a in 0..points.len() {
             for b in a + 1..points.len() {
@@ -637,25 +734,41 @@ impl ProcNode for Highway {
             }
             parent[ra.max(rb)] = ra.min(rb);
             let (pa, pb) = (&points[a], &points[b]);
-            let (from, to) = (lattice.nearest([pa.x, pa.z]), lattice.nearest([pb.x, pb.z]));
-            let cells =
-                lattice
-                    .route(from, to, &s, &blocker)
-                    .ok_or_else(|| ProcError::NodeFailed {
-                        node: self.desc().name,
-                        reason: format!(
-                    "anchors at ({}, {}) and ({}, {}) cannot be joined: every way is blocked",
-                    pa.x, pa.z, pb.x, pb.z
-                ),
-                    })?;
+            let cells = lattice
+                .route(ends[a], ends[b], &s, &blocker)
+                .ok_or_else(|| ProcError::NodeFailed {
+                    node: self.desc().name,
+                    reason: format!(
+                        "anchors at ({}, {}) and ({}, {}) cannot be joined: every way is blocked",
+                        pa.x, pa.z, pb.x, pb.z
+                    ),
+                })?;
             let mut line: Vec<[f64; 2]> = cells.iter().map(|&(i, j)| lattice.world(i, j)).collect();
-            // The ends sit on the anchors themselves, so routes that share one meet there.
-            if line.len() < 2 {
-                line.push(line[0]);
+            // The ends sit on the anchors themselves, so routes that share one meet there. An
+            // anchor takes its end cell's place where the stretch from it to the next point is
+            // clear, and comes before the end cell otherwise: the stretch to the end cell is
+            // clear (`end_cell`) and so is every move of the route, so every stretch is.
+            let (ea, eb) = ([pa.x, pa.z], [pb.x, pb.z]);
+            if line.len() == 1 {
+                line = if blocker.clear(ea, eb) {
+                    vec![ea, eb]
+                } else {
+                    vec![ea, line[0], eb]
+                };
+            } else {
+                if blocker.clear(ea, line[1]) {
+                    line[0] = ea;
+                } else {
+                    line.insert(0, ea);
+                }
+                let last = line.len() - 1;
+                if blocker.clear(line[last - 1], eb) {
+                    line[last] = eb;
+                } else {
+                    line.push(eb);
+                }
             }
             let last = line.len() - 1;
-            line[0] = [pa.x, pa.z];
-            line[last] = [pb.x, pb.z];
             if distance(line[0], line[last]) == 0.0 && line.len() == 2 {
                 // Two anchors in one place need no road, and share a height.
                 tree.push((a, b, 0.0));
@@ -665,6 +778,10 @@ impl ProcNode for Highway {
             relax(&mut line, s.min_radius_m, &blocker);
             // Terrain refuses two control points in a row in one place.
             line.dedup();
+            debug_assert!(
+                line.windows(2).all(|w| blocker.clear(w[0], w[1])),
+                "a highway stretch crosses blocked ground"
+            );
             if line.len() > MAX_HIGHWAY_POINTS {
                 return Err(ProcError::NodeFailed {
                     node: self.desc().name,

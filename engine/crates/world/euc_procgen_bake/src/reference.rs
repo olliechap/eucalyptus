@@ -42,7 +42,7 @@ pub const REFERENCE_GOLDEN: &str = "world/reference/pg_valley_1km.golden.ron";
 /// The node types the graph uses that live in `euc_procgen_nodes_offline`: a caller registers
 /// that crate's nodes beside `euc_procgen::nodes` before baking.
 pub const OFFLINE_NODE_TYPES: [&str; 4] = [
-    "road.highway@2",
+    "road.highway@3",
     "terrain.erode_hydraulic@1",
     "terrain.erode_thermal@1",
     "terrain.hydrology@1",
