@@ -494,7 +494,8 @@ pub struct CookReport { /* … */ pub shared_cache: Option<(String, bool)>,
 - The moved cache is unchanged: same frame, same layout, same key bytes.
 - No clock, environment or file system reaches a step through `CookCtx`.
 - Nothing in `euc_ddc` iterates a `HashMap`; inputs are a `BTreeMap`.
-- The double-cook writes no cache entry and no database record.
+- The double-cook writes no cache entry and no cook record; it registers sources first
+  (`register_sources`), so it may write source records.
 - `layers.ron` gains one row and no peer edge.
 
 **Follow-ups (named, not in this WP).**
@@ -1732,7 +1733,7 @@ allocates.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | APIPE-09 | todo |
+| P4 | XS | APIPE-09 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-09 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B4). `Cooker::step_runner`
 builds the `PerHost` tag as `ARCH-OS host_math_hex()`, but its comment claims the host's triple and
@@ -1743,10 +1744,90 @@ fingerprint that does not depend on the `opus` feature, and fix the comment.
 - Doc nit for the same change: `double_cook` calls `register_sources`, so "writes no database
   record" holds for cook records only.
 
+**Read first.** Module spec: "Implementation status" (APIPE-08, APIPE-15 and APIPE-09
+paragraphs), the determinism row for third-party float encoders and PIPE-D9. APIPE-09's Built
+paragraph and Review list above. `euc_ddc/src/step.rs` (`StepRunner::new`, `with_host_tag`,
+`key`); `euc_asset_pipeline/src/cook.rs` (`Cooker::step_runner`), `audio_cook.rs`
+(`host_triple`, `host_math_hex`, `audio_host_key`) and `collider_cook.rs` (`collider_key`,
+`collider_host_math_hex`); `euc_audio_codec::host_math_fingerprint` and
+`euc_physics_cook::host_math_fingerprint`.
+
+**Change.** `euc_ddc`: new `src/host.rs` (the triple, the fingerprint and the tag) and its
+exports in `src/lib.rs`; `StepRunner::new` defaults its host tag to `host_tag()`.
+`euc_asset_pipeline`: `audio_cook::host_triple` re-exports `euc_ddc::host_triple`;
+`Cooker::step_runner` passes `euc_ddc::host_tag()`; one test in `src/cook_tests.rs`.
+
+**API.**
+
+```rust
+// euc_ddc
+pub fn host_triple() -> String;                 // "x86_64-linux-gnu": arch, OS, C runtime
+pub const HOST_MATH_FUNCTIONS: [&str; 15];      // each in f32 and f64
+pub fn host_math_fingerprint() -> [u8; 32];     // blake3 of their bits over fixed inputs
+pub fn host_math_hex() -> &'static str;         // once per process
+pub fn host_tag() -> &'static [u8];             // "<triple>; math <hex>", once per process
+```
+
+**Steps.**
+1. Move `host_triple` to `euc_ddc`, where every per-host key can reach it; the pipeline
+   re-exports it, so the audio and collider keys keep the same bytes.
+2. A maths fingerprint in `euc_ddc` that needs no feature: the libm calls a geometry,
+   lighting or signal cook is most likely to make, in both precisions, over fixed inputs passed
+   through `black_box` so the compiler cannot fold them with the build machine's maths, hashed
+   after a domain string that names its version.
+3. `StepRunner::new` keys per-host steps on `host_tag()` unless given another, and
+   `Cooker::step_runner` passes it, with its comment saying what the tag holds.
+4. The doc nit in APIPE-09's Review list.
+
 **Tests.** The per-host tag names the C runtime, and its maths fingerprint is not `none` in a
-build without `opus`.
+build without `opus`. In `euc_ddc`: `the_triple_names_architecture_os_and_c_runtime`,
+`the_fingerprint_is_real_and_stable_in_process`, `the_tag_is_the_full_triple_and_the_fingerprint`,
+`a_per_host_key_follows_the_triple_and_the_maths_fingerprint` (the same host gives the same key;
+another C runtime or another fingerprint gives another). In the pipeline:
+`step_runner_keys_per_host_steps_on_the_full_triple_and_maths`, which runs with and without
+default features.
+
+**Done when.**
+- `cargo test -p euc_ddc`, `cargo test -p euc_asset_pipeline` and
+  `cargo test -p euc_asset_pipeline --no-default-features --lib`
+- `cargo tree -p euc_ddc -e normal --prefix none | grep -c '^euc_'` prints 1
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- Cache key composition is on the module spec's "Human review required" list: check the tag's
+  bytes in `StepRunner::key` and that a strict step's key does not change.
+- Per-host step outputs cooked before this miss once; the audio and collider keys do not move.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (shared cache).
+
+**Built (review).** Provisional on: none (APIPE-09 is done). `euc_ddc::host` holds
+`host_triple` (moved from `audio_cook`, which re-exports it; it now also names the `uclibc`,
+`newlib`, `ohos`, `sgx`, `p1` and `p2` runtimes, which were `none`), `host_math_fingerprint`,
+`host_math_hex` and `host_tag`. `StepRunner::new` uses `host_tag()` by default and
+`Cooker::step_runner` passes it, so the tag is `x86_64-linux-gnu; math <64 hex digits>` in every
+build. The doc nit is fixed in APIPE-09's Review list. Tests as listed; `euc_ddc` still depends on
+no engine crate.
+
+Choices:
+- The fingerprint lives in `euc_ddc`, the L0 crate every per-host step's runner is in, so one
+  function serves every step; neither existing fingerprint could: the audio one is behind
+  `opus` in `euc_audio_codec`, the collider one is two `f32` functions in `euc_physics_cook`,
+  and the step runner may link neither.
+- The audio and collider keys keep their own fingerprints, which cover what their encoders
+  call; changing them would re-cook every Opus sound and hull with nothing gained. They share
+  the triple function.
+- `StepRunner::new` defaults to the real tag rather than an empty one, so a runner made outside
+  the cooker (a world cook, a tool) cannot key per-host steps without the host. Tests that stand
+  in for another host still pass their own.
+- No version bump: the tag's bytes are in every per-host key, so the change re-keys exactly those
+  steps; `DDC_LAYOUT_VERSION` is the on-disk layout, which did not change, and strict steps keep
+  their keys.
+
+Still open:
+- Person check: the per-host key composition (`StepRunner::key` with `host_tag`), on the module
+  spec's "Human review required" list as cache key composition.
+- A fingerprint can only show maths that differ on the inputs it samples; a cook whose results
+  differ elsewhere is still caught by the double-cook on the farm (APIPE-10).
 
 ### APIPE-31 Bounded cooked texture decode
 
@@ -1936,7 +2017,7 @@ With `limit as u64 + 1` replaced by `u64::MAX` in all three, all three fail. The
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24 | review |
+| P4w | M | PLAT-24 | done |
 
 **Scope.** The 2D web client links `image`, `exr`, `zune-jpeg` and the other source-format
 importers through `euc_asset_pipeline`, and the 3D one fails to build on wasm32 because `ufbx`
@@ -2116,15 +2197,19 @@ full `cargo run -p xtask -- ci` (Windows cannot run it), so the coordinator's Li
 check of the whole workspace.
 
 Still open:
-- Person check: the new `test no import` step and the changed `test no mesh cook` step in
+- Person check (delegated, Decision Maker, 2026-11-28): met, the qa-lead sign-off below, reviews/done-sweep/batch30-ruling.md P3. The new `test no import` step and the changed `test no mesh cook` step in
   `ci/pre-merge.ron`.
-- Person check: carried forward from PLAT-24, open a game's web build in a browser; this WP's
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch30-ruling.md P1. Carried forward from PLAT-24, open a game's web build in a browser; this WP's
   build was measured, not opened in a browser.
 - Out of scope, noticed: the browser build still compiles C through `zstd-sys` (`euc_compress`,
   via `euc_io`), which needs clang for wasm32; and the client's `opus` feature still turns on the
   pipeline's Opus encoder, which a browser never cooks with (AUD-20's area).
 
 Provisional on: PLAT-24.
+
+QA-lead sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `engine/ci/pre-merge.ron` `test no mesh cook` and `test no import` (7bc6ebb4), approved, reviews/done-sweep/retro-APIPE-37.md.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 15; the world wasm32 check run in `ci-logs/done-sweep/extra-b30.log` L38 to L40; carry: PLAT-24's browser check to VER-23 (P1); record `reviews/done-sweep/APIPE-37.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### APIPE-38 Cook for the web
 

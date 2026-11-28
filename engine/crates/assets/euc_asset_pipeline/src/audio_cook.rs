@@ -380,8 +380,9 @@ pub fn audio_host_key() -> &'static str {
     })
 }
 
-/// The host math fingerprint, in hex; computed once per process. A build without the `opus`
-/// feature encodes no Opus, so the host's maths cannot change its output: `none`.
+/// The Opus encoder's host math fingerprint, in hex; computed once per process. A build without
+/// the `opus` feature encodes no Opus, so the host's maths cannot change its output: `none`. It
+/// keys the audio steps only; other per-host steps use `euc_ddc::host_tag` (APIPE-30).
 pub fn host_math_hex() -> &'static str {
     static HEX: OnceLock<String> = OnceLock::new();
     HEX.get_or_init(|| {
@@ -396,16 +397,6 @@ pub fn host_math_hex() -> &'static str {
     })
 }
 
-/// The target this cook runs on, as architecture, OS and C runtime.
-pub fn host_triple() -> String {
-    let env = if cfg!(target_env = "gnu") {
-        "gnu"
-    } else if cfg!(target_env = "musl") {
-        "musl"
-    } else if cfg!(target_env = "msvc") {
-        "msvc"
-    } else {
-        "none"
-    };
-    format!("{}-{}-{env}", std::env::consts::ARCH, std::env::consts::OS)
-}
+/// The target this cook runs on, as architecture, OS and C runtime: the one triple every per-host
+/// key uses (APIPE-30).
+pub use euc_ddc::host_triple;

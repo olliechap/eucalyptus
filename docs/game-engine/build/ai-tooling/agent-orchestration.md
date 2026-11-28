@@ -752,6 +752,23 @@ and `doc-in-capital-src` each raise `unsafe` and the path's API gate (all missed
 (250) added whole as a one-file change raises the same gates as at 42efa7f6, 104 files, all crate
 `Cargo.toml` files whose `[lints]` say `unsafe_code` (`ci-logs/p4m/agent22-known-kinds-measure.log`).
 
+### AGENT-23 `plan --accept-order` reads a bare "Person check:" list
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** Filed by the batch 30 done ruling (`reviews/done-sweep/batch30-ruling.md`, addendum). `plan --accept-order` lists a WP's
+open person checks only from `- Person check: …` bullets. Entries that write a bare
+`Person check:` heading with bullets under it (PROC-10, GEOM-25 and LGT-08 among them) were
+listed with none, so a batch could miss them. Read that form too, the bullets up to the next
+blank line or heading, and treat a bullet that is marked met, decided or carried as closed.
+
+**Tests.** A fixture WP with a bare `Person check:` list shows each bullet under
+`--accept-order`; a bullet marked carried does not show.
+
+**Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (`plan --accept-order`), AGENT-15.
+
 ## Module rules for implementers
 
 1. No engine or tooling crate calls, routes or hosts a model, and no provider credential is in the

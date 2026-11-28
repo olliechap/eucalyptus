@@ -988,7 +988,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24 | review |
+| P4w | M | PLAT-24 | done |
 
 **Goal.** One command turns a game crate into a folder a browser plays: `cargo run -p xtask -- web
 --manifest-path <game>/Cargo.toml --out <dir>` builds the game for `wasm32-unknown-unknown` in
@@ -1047,8 +1047,10 @@ Windows: the `2d_top_down` starter (at `new-game.ron`'s rev, patched onto this t
 then stopped on "content folder … not found", the gap IO-16 fills. Provisional on: PLAT-24.
 
 Still open:
-- Person check: open a `--serve`d starter in desktop Chrome once IO-16 lands, and see it draw and
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch30-ruling.md P1. Open a `--serve`d starter in desktop Chrome once IO-16 lands, and see it draw and
   walk.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 2; carry: the starter in desktop Chrome to VER-23 (P1); record `reviews/done-sweep/BUILD-30.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### BUILD-31 Browser builds link no TLS and pass the async-runtime check
 
@@ -1199,6 +1201,29 @@ Still open:
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md); [web-play.md](../../web-play.md)
 ("Decisions it touches").
+
+### BUILD-32 Every commit on main is reviewed or accounted for
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** Filed by the batch 30 done ruling (`reviews/done-sweep/batch30-ruling.md` Q8 and F3). Eighteen commits reached main with
+no PR (`Harness: opencode`), so they skipped `xtask ci`, the only gate, and their protected paths
+lost their owners. `xtask check-provenance` reads `git log` from a recorded base. Every commit
+must be one of:
+- a PR merge or squash (a `(#N)` subject or a merge parent);
+- a done-sweep marking commit;
+- a commit listed in a checked-in `reviews/direct-commits.ron` with the retro-review that covers it.
+
+The done-sweep record generator runs it and refuses to list a WP for marking whose building
+commit fails it. It runs in `xtask ci` (a docs-only listing keeps it green). P3b on purpose: the
+P3b → P4 gate is only as good as the guarantee that code passed it. Repository branch protection
+for `main` is an owner action, not this WP's.
+
+**Tests.** A fixture history with a bare commit fails; listing it with a review passes.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md).
 
 ## Module rules for implementers
 

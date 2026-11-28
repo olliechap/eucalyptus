@@ -1250,6 +1250,14 @@ Still open:
 - Person check: LGT-20/LGT-23: run `the_lightmap_bytes_are_pinned` and `the_bake_bytes_are_pinned` (`euc_lighting_bake`) on an ARM machine and on Windows; the pinned bytes must hold there
 - Person check: ANIM-16: in a windowed client at 120 Hz or more on a 60 Hz tick, watch a walking character and a respawn; limbs move every frame and a respawn does not smear
 - Person check: PKG-23: on a Windows runner with `clang-cl` on `PATH` (Visual Studio's "C++ Clang tools for Windows", or LLVM) and Ninja on `PATH` (Visual Studio's CMake component), run `cargo test -p euc_build --test remap` and `cargo test -p euc_build --test c_build_script` natively (the C fixture built with the plan's flags names no build folder), then build the game client with `cargo run -p xtask -- build --profile client-ship` and pack it: the pack check must pass on that MSVC host, with libopus and SDL3 built by `clang-cl` under the Ninja generator, and their objects naming no build folder. Record the Visual Studio, `clang-cl` and Ninja versions.
+- Person check: BUILD-30, IO-16, APIPE-37 (carried from PLAT-24): build the `2d_top_down` starter with `xtask web --content <its cooked content.mpak> --serve`, open it in desktop Chrome on a machine with a real GPU, and confirm the loading line shows, then the game draws with its content and walks on the arrow keys; record the Chrome version and the OS.
+- Person check: RHI-33: in the same run, confirm the page drew through the async device path on WebGL2 (`PAGE_BACKEND`), and that an error before the first frame (serve the page without its `content.mpak`) reaches the console and the loading line.
+- Person check: AUD-19: in desktop Chrome on real hardware, sound starts after the first click or key press and not before, with no autoplay warning in the console; on a phone, a touch's end starts it, on Android Chrome and on iOS Safari. If iOS Safari stays silent, file a WP that opens the output inside the event that carries the gesture (reviews/done-sweep/retro-AUD-19.md S1).
+- Person check: GEOM-22: look at a real tree's and a real building's impostor shadow on the ground in a viewport against its mesh's.
+- Person check: GEOM-22, GEOM-23, GEOM-24: run `euc_geometry` `tests/impostor.rs` and `euc_terrain_render` `far_trees_cast_their_impostors_shadow` on real GPU hardware; GEOM-23's byte-for-byte GPU and CPU comparisons must hold.
+- Person check: LGT-08, LGT-29: run `euc_lighting_bake` `the_field_bytes_are_pinned` and `the_card_bytes_are_pinned` on an ARM machine and on Windows; the pinned bytes must hold there (if the field's differ, see reviews/done-sweep/retro-b30-prs.md LGT-08 N1).
+- Person check: DIAG-05: connect the Tracy 0.11 GUI to a client that installs `TracyProfiler` and `Device::use_profiler_clock`, and confirm the GPU zones sit on the CPU timeline under their frames.
+- Person check: GEOM-25: on real GPU hardware with TAA on, watch the impostor cross-fade for screen-door shimmer under TAA jitter, check whether the 8 m fade suits real content, and run `euc_geometry` `tests/impostor.rs` there.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -1514,7 +1522,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | BUILD-30 | review |
+| P4w | M | BUILD-30 | done |
 
 **Goal.** `cargo run -p xtask -- web --smoke <shot.png>` opens the built folder in headless
 Chromium, waits for the game's first frames, presses a key, saves a screenshot and fails on any
@@ -1576,10 +1584,14 @@ Chromium 1248: `web smoke ok`, marker green, warnings only the AudioContext auto
 and SwiftShader's "GPU stall due to ReadPixels". Provisional on: BUILD-30, PLAT-24.
 
 Still open:
-- Person check: approve the fixture's golden (`xtask/fixtures/web_2d/golden.png`, from
+- Person check (delegated, Decision Maker, 2026-11-28): filed as VER-36 (the ruling's VER-35; renumbered because main took VER-35), reviews/done-sweep/batch30-ruling.md F1. Approve the fixture's golden (`xtask/fixtures/web_2d/golden.png`, from
   `<target>/web-smoke/shot.png`); until then the FLIP comparison is skipped and says so.
-- Person check: the qa-lead approves the new `browser smoke` step in `engine/ci/pre-merge.ron`
+- Person check (delegated, Decision Maker, 2026-11-28): met, the qa-lead sign-off below, reviews/done-sweep/batch30-ruling.md P3. The qa-lead approves the new `browser smoke` step in `engine/ci/pre-merge.ron`
   (a protected path).
+
+QA-lead sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `engine/ci/pre-merge.ron` `browser smoke` (9ea294f9, #773), approved, reviews/done-sweep/retro-VER-31.md.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch30-ruling.md` row 3; filing: VER-36 (the ruling's VER-35), the smoke's golden under `goldens/` (F1); record `reviews/done-sweep/VER-31.md`, on the full ci at 48fbb704 (`ci-logs/done-sweep/main-ci-48fbb704.log`, every step through the determinism double run, and `ci-logs/done-sweep/main-ci-48fbb704-tail.log`, miri to cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips) and the full ci at the marking PR's head, which the PR cites. Every dependency is `done`.
 
 ### VER-32 The 3D slice in headless Chromium on WebGPU
 
@@ -1779,6 +1791,23 @@ that the check stays fast (it reads the workspace in about 0.3 s in a debug buil
   that a text check in `check-deps` is the right home (it is not a layer rule, but it rides the
   ci "layer check" step as VER-26's does). The `eucalyptus` MCP server did not connect, so the
   board was not updated.
+
+### VER-36 The browser smoke's golden
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | VER-31 | todo |
+
+**Goal.** Filed by the VER-31 done ruling (`reviews/done-sweep/batch30-ruling.md` Q2 and F1; `reviews/done-sweep/retro-VER-31.md`
+S1). Run the browser smoke on the gate host. The qa-lead approves `shot.png`. Store it under
+`goldens/` (for example `goldens/web/web_2d.png`) and point `FIXTURE_GOLDEN` there. Once that
+path is recorded, a missing golden fails the step. Record the FLIP threshold across Chromium
+versions. Carries VER-31's and IO-16's golden checks.
+
+**Tests.** The smoke compares against the stored golden; with the golden missing, the step fails
+and names the path.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, IO-16.
 
 ## Module rules for implementers
 
