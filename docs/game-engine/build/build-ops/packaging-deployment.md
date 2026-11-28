@@ -850,6 +850,26 @@ refuses one that does not. A `check-licences` (or deny-step) line fails when a f
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (notices), POST-06.
 
+### PKG-26 Publish and strip the shared libraries a pack ships
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PLAT-17 | todo |
+
+**Scope.** Since PLAT-17 a Linux crash report lists every loaded shared library with its GNU
+build-id, so a frame in a game's plugin or an engine `.so` is rebased to that library. The packer
+publishes symbols for and strips only the executable today (TELE-06 PR review): a runtime shared
+library in a shipping pack (`pack`, `build_server_image`) ships with its symbols and has no table
+in the store, so its frames are never named. Publish each shipped ELF shared library's table
+(and debuginfo with `--debuginfo`) under its own build-id and strip it, with the same checks as
+the executable (same id after the strip, no `.symtab` or `.debug_*`, no build-machine paths),
+before hashing and signing. A library with no build-id is refused unless `--no-symbols`. Test: a
+pack with a fixture `.so` publishes its table and ships it stripped, and a crash inside it is
+named through `symbolicate_report`.
+
+**Spec.** Module spec, symbols and crash reports; PLAT-17's Built paragraph in the platform build
+spec.
+
 ## Module rules for implementers
 
 1. Signing keys and store credentials are never read from, or written to, the repository.

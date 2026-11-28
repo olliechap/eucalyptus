@@ -193,6 +193,48 @@ pub fn rebase(frames: &[String], modules: &[CrashModule]) -> (Vec<ModuleRef>, Ve
     (refs, frames)
 }
 
+/// [`rebase`], listing only the modules a frame points into (PLAT-17): a report lists every
+/// loaded library, and an upload names only those its stack touched, in the order the frames
+/// first reach them. At most `max_modules` are listed; a frame inside a module past that is
+/// kept as it is, as is one outside every module.
+pub fn rebase_used(
+    frames: &[String],
+    modules: &[CrashModule],
+    max_modules: usize,
+) -> (Vec<ModuleRef>, Vec<String>) {
+    let mut used: Vec<usize> = Vec::new();
+    let frames = frames
+        .iter()
+        .map(|frame| {
+            let Some((module, offset)) = parse_address_frame(frame).and_then(|addr| {
+                modules
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, m)| m.offset_of(addr).map(|offset| (i, offset)))
+            }) else {
+                return frame.clone();
+            };
+            let index = match used.iter().position(|&m| m == module) {
+                Some(index) => index,
+                None if used.len() < max_modules => {
+                    used.push(module);
+                    used.len() - 1
+                }
+                None => return frame.clone(),
+            };
+            module_frame(index, offset)
+        })
+        .collect();
+    let refs = used
+        .iter()
+        .map(|&m| ModuleRef {
+            id: modules[m].id.clone(),
+            size: modules[m].size,
+        })
+        .collect();
+    (refs, frames)
+}
+
 /// One function.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SymbolRow {
@@ -588,6 +630,53 @@ mod tests {
             SymbolTable::decode(&lying),
             Err(SymbolError::BadTable("more rows than the bytes can hold"))
         );
+    }
+
+    #[test]
+    fn an_upload_lists_only_the_modules_its_frames_use() {
+        let module = |byte: u8, base: u64| CrashModule {
+            name: format!("lib{byte}.so"),
+            id: id(byte),
+            base,
+            start: 0x1000,
+            size: 0x1000,
+        };
+        // The executable, a library no frame is in, and a library two frames are in.
+        let modules = [
+            module(1, 0x5555_0000_0000),
+            module(2, 0x7f00_0000_0000),
+            module(3, 0x7f10_0000_0000),
+        ];
+        let frames: Vec<String> = [
+            "0x7f1000001010",
+            "0x555500001020",
+            "0x7f1000001030",
+            "0x10",
+            "main",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let (refs, rebased) = rebase_used(&frames, &modules, 64);
+        assert_eq!(
+            refs.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+            [id(3), id(1)],
+            "first reached first, the unused library left out"
+        );
+        assert_eq!(
+            rebased,
+            ["m0+0x1010", "m1+0x1020", "m0+0x1030", "0x10", "main"]
+        );
+        // Past the cap, a frame is kept as it is rather than naming a module not listed.
+        let (refs, rebased) = rebase_used(&frames, &modules, 1);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(
+            rebased,
+            ["m0+0x1010", "0x555500001020", "m0+0x1030", "0x10", "main"]
+        );
+        // Every module used: the same frames as `rebase` gives, by other indices.
+        let (all, _) = rebase(&frames, &modules);
+        assert_eq!(all.len(), 3);
     }
 
     #[test]
