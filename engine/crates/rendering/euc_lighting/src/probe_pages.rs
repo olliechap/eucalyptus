@@ -325,6 +325,10 @@ impl Page {
     }
 }
 
+/// Grows the probe buffer to a size in bytes: the buffer, and whether it is new (empty).
+pub(crate) type GrowBuffer<'a> =
+    dyn FnMut(&Device, u64) -> Result<(Buffer, bool), RenderError> + 'a;
+
 /// What the readers' uniform needs from the pages this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PagedFrame {
@@ -389,11 +393,11 @@ impl ProbePages {
                     _ => merged.push((s, l)),
                 }
             }
-            if let Some((s, l)) = merged.last().copied() {
-                if s + l == self.end {
-                    self.end = s;
-                    merged.pop();
-                }
+            if let Some((s, l)) = merged.last().copied()
+                && s + l == self.end
+            {
+                self.end = s;
+                merged.pop();
             }
             self.free = merged;
         }
@@ -440,7 +444,7 @@ impl ProbePages {
         to_sun: Option<Vec3>,
         settings: &LightingSettings,
         lights: &dyn Fn(&ProbeCell, &ProbeVolume) -> [u32; 4],
-        buffer: &mut dyn FnMut(&Device, u64) -> Result<(Buffer, bool), RenderError>,
+        buffer: &mut GrowBuffer<'_>,
     ) -> Result<Option<PagedFrame>, RenderError> {
         self.pending.clear();
         // Pages whose cell went, was placed again or has no key loaded go first.
@@ -468,10 +472,7 @@ impl ProbePages {
             .collect();
         // The handle checked each cell; a set that disagrees (cells of two grids) keeps the
         // first lattice's cells.
-        let table = match PageTable::covering(&footprints) {
-            Ok(t) => t,
-            Err(_) => None,
-        };
+        let table = PageTable::covering(&footprints).unwrap_or_default();
         let Some(table) = table else {
             self.clear(device);
             self.stats = ProbePageStats {

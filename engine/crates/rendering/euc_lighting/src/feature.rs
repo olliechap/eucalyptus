@@ -981,10 +981,10 @@ impl LightingHandle {
         volume: Option<ProbeVolume>,
     ) -> Result<(), LightingError> {
         let bad = |why: String| LightingError::BadProbeVolume(format!("cell {cell:#x}: {why}"));
-        if let Some(v) = &volume {
-            if v.is_empty() || v.spacing_m <= 0.0 {
-                return Err(bad("an empty volume".into()));
-            }
+        if let Some(v) = &volume
+            && (v.is_empty() || v.spacing_m <= 0.0)
+        {
+            return Err(bad("an empty volume".into()));
         }
         let mut s = self.lock();
         let Some(entry) = s.probe_cells.get(&cell) else {
