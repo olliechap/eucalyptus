@@ -22,7 +22,11 @@ fn every_agent_surface_table_matches_the_catalogue() {
     let tools = catalogue_tools(&catalogue);
     assert!(tools.len() > 100, "{} tools in catalogue.json", tools.len());
     let specs = spec_surfaces(&root.join("docs/game-engine/modules")).unwrap();
-    assert!(specs.len() > 40, "{} specs with an agent-surface table", specs.len());
+    assert!(
+        specs.len() > 40,
+        "{} specs with an agent-surface table",
+        specs.len()
+    );
 
     let baseline_path = root.join("verify/doc_freshness.ron");
     let baseline = FreshnessBaseline::load(&baseline_path).unwrap();

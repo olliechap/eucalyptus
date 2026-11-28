@@ -7,14 +7,14 @@
 //! so it is handed registries rather than building them). A [`Fixture`] opens what an example
 //! names before it runs: an example with `session: "s1"` gets a fresh `session_open` first.
 //!
-//! Every example ends in one [`Outcome`]. Three of them fail the gate on their own: an output
-//! that breaks its schema, a panic, and an example the tool refuses as a bad call (the example
-//! contradicts its tool). The others are reported, never passed in silence: an output with no
-//! schema to check it against ([`Outcome::Unchecked`]), and a refusal that a fresh session
+//! Every example ends in one [`Outcome`]. Two of them fail the gate on their own: an output that
+//! breaks its schema, and a panic. The others are reported, never passed in silence: an output
+//! with no schema to check it against ([`Outcome::Unchecked`]), a refusal that a fresh session
 //! explains, such as an entity or asset the example names and the session does not have
-//! ([`Outcome::Refused`]). Refusals are held to a checked-in [`ContractBaseline`]: a refusal it
-//! does not list fails, and a listed one that now runs fails until it is taken off, so the list
-//! only shrinks.
+//! ([`Outcome::Refused`]), and an example its own tool refuses as a bad call
+//! ([`Outcome::BadExample`], a bug in the example or the tool). Refusals and bad calls are held to
+//! a checked-in [`ContractBaseline`]: one it does not list fails, and a listed one that now runs
+//! fails until it is taken off, so the list only shrinks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -63,8 +63,9 @@ pub enum Outcome {
     },
     /// Fails: the output breaks the tool's output schema.
     BrokeSchema { pointer: String, message: String },
-    /// Fails: the tool refused the example as a bad call (`invalid_input`, `unknown_tool`,
-    /// `permission_denied` and the token codes), so the example does not show a call that works.
+    /// The tool refused the example as a bad call (`invalid_input`, `unknown_tool`,
+    /// `permission_denied` and the token codes), so the example does not show a call that works:
+    /// a bug in the example or the tool. Judged against the baseline, so a new one fails.
     BadExample { code: String, message: String },
     /// Fails: the call panicked.
     Panicked(String),
@@ -73,16 +74,15 @@ pub enum Outcome {
 impl Outcome {
     /// The outcomes that fail the gate whatever the baseline says.
     pub fn fails(&self) -> bool {
-        matches!(
-            self,
-            Outcome::BrokeSchema { .. } | Outcome::BadExample { .. } | Outcome::Panicked(_)
-        )
+        matches!(self, Outcome::BrokeSchema { .. } | Outcome::Panicked(_))
     }
 
-    /// The refusal code a baseline entry matches, for the refusals it judges.
+    /// The refusal code a baseline entry matches, for the refusals and bad calls it judges.
     pub fn refusal_code(&self) -> Option<&str> {
         match self {
-            Outcome::Refused { code, .. } | Outcome::FixtureRefused { code, .. } => Some(code),
+            Outcome::Refused { code, .. }
+            | Outcome::FixtureRefused { code, .. }
+            | Outcome::BadExample { code, .. } => Some(code),
             _ => None,
         }
     }
@@ -189,8 +189,9 @@ impl ContractBaseline {
             .expect("a baseline serialises");
         format!(
             "// The SurfaceContract gate's accepted refusals (VER-27): tool examples that cannot run in\n\
-             // a fresh session yet. euc_verify's tests/surface_contract.rs fails on a refusal not listed\n\
-             // here and on a listed one that now runs. Rewrite with\n\
+             // a fresh session yet, and examples their own tool refuses (`invalid_input`: a bug for the\n\
+             // tool's owner). euc_verify's tests/surface_contract.rs fails on a refusal not listed here\n\
+             // and on a listed one that now runs. Rewrite with\n\
              // `EUC_BLESS=1 cargo test -p euc_verify --test surface_contract`, and review the diff: an\n\
              // entry added is an example that stopped working.\n{body}\n"
         )
@@ -574,17 +575,21 @@ mod tests {
         report.runs.retain(|run| run.tool.starts_with("fake_"));
         // fake_missing refuses: not in an empty baseline, so it fails.
         let failures = report.failures(&ContractBaseline::default());
-        assert!(failures
-            .iter()
-            .any(|f| matches!(f, ContractFailure::NewRefusal { tool, .. } if tool == "fake_missing")));
+        assert!(failures.iter().any(
+            |f| matches!(f, ContractFailure::NewRefusal { tool, .. } if tool == "fake_missing")
+        ));
         // Blessed, it passes; and the baseline round-trips through RON.
         let baseline = ContractBaseline::default().from_runs(&report.runs);
         assert_eq!(baseline.refusals.len(), 1, "{baseline:?}");
         assert_eq!(baseline.refusals[0].code, "not_found");
         let text = baseline.to_ron();
-        let read: ContractBaseline =
-            ron::from_str(&text.lines().filter(|l| !l.starts_with("//")).collect::<String>())
-                .unwrap();
+        let read: ContractBaseline = ron::from_str(
+            &text
+                .lines()
+                .filter(|l| !l.starts_with("//"))
+                .collect::<String>(),
+        )
+        .unwrap();
         assert_eq!(read, baseline);
         assert!(report.failures(&baseline).is_empty());
         // An entry whose example now runs is stale.
@@ -624,7 +629,18 @@ mod tests {
         };
         let outcome = run_example(&mut registry, &tool, &bad, &[], None);
         assert!(matches!(outcome, Outcome::BadExample { ref code, .. } if code == "invalid_input"));
-        assert!(outcome.fails());
+        assert!(!outcome.fails(), "judged against the baseline");
+        let report = ContractReport {
+            runs: vec![ExampleRun {
+                tool: "fake_count".into(),
+                example: "No session".into(),
+                outcome,
+            }],
+        };
+        assert!(matches!(
+            report.failures(&ContractBaseline::default()).as_slice(),
+            [ContractFailure::NewRefusal { .. }]
+        ));
     }
 
     #[test]

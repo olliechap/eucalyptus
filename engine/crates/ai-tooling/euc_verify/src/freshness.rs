@@ -150,7 +150,10 @@ impl FreshnessBaseline {
     pub fn from_gaps(gaps: &Gaps) -> Self {
         let mut unbuilt: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (spec, tool, _) in &gaps.unbuilt {
-            unbuilt.entry(spec.clone()).or_default().insert(tool.clone());
+            unbuilt
+                .entry(spec.clone())
+                .or_default()
+                .insert(tool.clone());
         }
         Self {
             unbuilt,

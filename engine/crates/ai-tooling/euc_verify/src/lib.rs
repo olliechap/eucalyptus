@@ -17,6 +17,10 @@
 //!   engine-mcp session on a tool registry ([`scenario::McpSession`]).
 //! - [`shots`]: a gate's screenshots (`{shots}`) compared with per-test image goldens on this
 //!   machine's platform and GPU class.
+//! - [`surface`]: the `SurfaceContract` gate: every tool example run in a fresh session, its
+//!   output checked against the tool's output schema.
+//! - [`freshness`]: the `DocFreshness` gate's check of each module spec's agent-surface table
+//!   against engine-mcp's catalogue export.
 //! - [`VerifyError`]: every failure, as a value.
 //!
 //! The `euc-verify` binary is the command line over all of it (`euc-verify help`).

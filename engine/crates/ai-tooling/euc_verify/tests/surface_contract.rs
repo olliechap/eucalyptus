@@ -16,8 +16,9 @@ fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..")
 }
 
-/// What the examples name and a fresh registry opens first: `s1`, `n1` and `m1` are the first
-/// session, network simulation and mission run a registry opens.
+/// What the examples name and a fresh registry opens first: `s1` and `n1` are the first session
+/// and network simulation a registry opens. The narrative examples' `m1` has no fixture: a
+/// mission run needs a mission, which an empty project does not have.
 fn fixtures() -> Vec<Fixture> {
     vec![
         Fixture {
@@ -31,12 +32,6 @@ fn fixtures() -> Vec<Fixture> {
             prefix: "n",
             tool: "netsim_open",
             args: json!({"clients": 4, "seed": 7}),
-        },
-        Fixture {
-            arg: "run",
-            prefix: "m",
-            tool: "narrative_run_mission",
-            args: json!({}),
         },
     ]
 }
@@ -65,14 +60,14 @@ fn every_tool_example_runs_in_a_fresh_session() {
 
     let baseline_path = repo().join("verify/surface_contract.ron");
     let baseline = ContractBaseline::load(&baseline_path).unwrap();
-    if std::env::var("EUC_BLESS").as_deref() == Ok("1") {
-        std::fs::write(&baseline_path, baseline.from_runs(&report.runs).to_ron()).unwrap();
-    }
-    let failures = report.failures(&if std::env::var("EUC_BLESS").as_deref() == Ok("1") {
-        baseline.from_runs(&report.runs)
+    let baseline = if std::env::var("EUC_BLESS").as_deref() == Ok("1") {
+        let blessed = baseline.from_runs(&report.runs);
+        std::fs::write(&baseline_path, blessed.to_ron()).unwrap();
+        blessed
     } else {
         baseline
-    });
+    };
+    let failures = report.failures(&baseline);
     assert!(
         failures.is_empty(),
         "{} SurfaceContract failures:\n{}",
