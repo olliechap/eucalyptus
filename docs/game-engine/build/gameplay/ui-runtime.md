@@ -28,8 +28,10 @@
   the `materials` feature; their tint without it.
 - Distance-field glyphs (UI-10, review): MTSDF fields made in the engine from swash outlines
   for text at `ui.msdf.min_px` and up or `text-rendering: geometricPrecision`.
+- Fields on kernel jobs with hinted bitmaps until a run's fields land, ASCII prewarm, per-page
+  LRU eviction and `bench_msdf` (UI-18, review).
 - **Missing:** style inheritance, box shadows, `em`
-  units, field generation on a job, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
+  units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
   beyond the sample menu and HUD, most of the agent surface (`ui_dump`, `ui_focus`, `ui_press`,
   `ui_text` and `ui_open` are built over the sample screens and `UiDriver`). Settings: 26 keys, 16 live.
@@ -517,21 +519,210 @@ shortcut).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | UI-10 | todo |
+| P4 | M | UI-10 | review |
 
-**Scope.** Filed by the UI-10 done ruling (`reviews/done-sweep/batch27-ruling-C.md`; `reviews/done-sweep/retro-UI-10.md` S1). Field
-generation costs about 0.4 ms a glyph in release against the module's 60 µs target and 150 µs
-hard limit, on the painting thread, and on by default (`ui.msdf.min_px` 24), so the first frame
-showing a 20-glyph title spends about 8 ms making fields. Atlas pages are cleared whole when either
-kind runs out (four of each), which sends every visible field glyph through generation again.
-Build `bench_msdf` against the module's row; make fields off the painting thread (on a kernel job,
-drawing hinted bitmaps until a field is ready) and/or prewarm a font's Latin set at load; and
-address the whole-page clear.
+**Goal.** A frame never makes a distance field on the painting thread when the UI has a job
+pool: a glyph whose field is not ready draws as a hinted bitmap, its field is made on a kernel
+job, and the text run swaps to fields in one frame once every field it needs has landed. The
+generator is profiled and made faster without changing a byte of its output, and `bench_msdf`
+records its cost per glyph against the module's row. A font's printable ASCII fields are made
+on jobs as it loads, so most Latin text never waits. The atlas evicts the least recently used
+page of a kind instead of clearing every page, so running out of room regenerates one page's
+glyphs, not every visible field.
 
-**Tests.** `bench_msdf` records against the module's row. A frame that first shows a 24 px title
-does not make fields on the painting thread.
+**Read first.** Module spec: "Text" (the MSDF atlas, "generated on demand into atlas pages (GPU
+compute or CPU job)"), "Data formats" (glyph atlas: "LRU per page"; MSDF pages "pre-baked for
+Latin UI sets"), the budget row `bench_msdf` (60 µs on a job, 150 µs), "Risks" (MSDF on CJK),
+module rule 1 (the canvas stays the reference). UI-10 above, its **Built** paragraph and Still
+open list. `euc_ui_core/src/field.rs` (`generate`), `text.rs` (`GlyphAtlas::insert`, the
+whole-atlas clear, `TextSystem::field_glyph`, `make_field`, `prepare_fields`), `widget.rs`
+(`PaintCx::text_px`), `tree.rs` (`update`, `repaint`, `paint_nodes`); `euc_ui/src/gpu.rs`
+(`UiFrameHandle::submit_layers`, page uploads by `changed_since`); `euc_ui/src/lib.rs`
+(`UiSettings`). Kernel: `JobSystem::spawn`, `JobHandle::{is_done, wait, panicked}`, `JobMode`
+(a pool with no workers runs a job inline; a shuffle pool runs a job only when waited for).
+`euc_client::Client::{jobs, update_ui}`. APIPE-14 and APIPE-39 (#790, #800) for a CPU encoder
+made faster and parallel with its bytes pinned. `euc_verify_harness::bench`.
 
-**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (text rendering), UI-10.
+**Change.** `euc_ui_core`: `field.rs` (the generator's speed: edges gathered per cell of texels
+and taken nearest first, the terms of each edge worked out once, only the minima of the
+distance's cubic solved, from the chord's crossing, the fill test without allocation, the clash
+pass reading each texel's sides once), `text.rs` (fields on jobs, `FieldState`,
+`request_field`, `collect_fields`, `wait_fields`, prewarm, per-page LRU eviction, the atlas
+`epoch`), `tree.rs` (landing fields before painting, repainting the runs that waited, touching
+the pages a frame draws, `set_field_jobs`, `wait_fields`, `set_field_prewarm`), `widget.rs`
+(`text_px` draws a run from bitmaps while any of its fields is pending), `Cargo.toml`
+(`euc_kernel`, an L0 crate, so no new layer edge; `euc_verify_harness` as a dev-dependency),
+`tests/bench_msdf.rs` (new: the bench and the pinned bytes of the Latin fields),
+`tests/field_jobs.rs` (new: the text system on jobs, eviction). `euc_ui`: `lib.rs`
+(`UiSettings::field_prewarm`, `FIELD_PREWARM_KEY`), `Cargo.toml` (`euc_kernel` for tests),
+`tests/field_jobs.rs` (new: the tree, the swap on the canvas). `euc_client`: `client.rs`
+(`update_ui` hands the client's job pool to the tree). `ui-runtime.settings.ron`:
+`ui.msdf.prewarm`, live. `verify/baselines/reference/euc_ui_core.json` is not changed: its
+`bench_msdf` row already holds the module's numbers.
+
+**API.**
+
+```rust
+// euc_ui_core::text
+pub const FIELD_JOB: &str = "euc.ui.field";
+pub enum FieldState { Ready(AtlasGlyph), Pending, Missing }
+pub struct FieldStats {
+    pub inline: u64,      // fields made on the calling thread
+    pub on_jobs: u64,     // fields made on jobs and landed
+    pub pending: usize,   // fields on jobs not yet landed
+    pub evictions: u64,   // atlas pages evicted
+}
+impl TextSystem {
+    pub fn set_field_jobs(&mut self, jobs: Option<Arc<JobSystem>>);
+    pub fn has_field_jobs(&self) -> bool;
+    pub fn request_field(&mut self, font: FontId, id: u16) -> FieldState;  // never waits
+    pub fn field_glyph(&mut self, font: FontId, id: u16) -> Option<AtlasGlyph>; // waits
+    pub fn collect_fields(&mut self) -> usize;   // lands the finished ones, in request order
+    pub fn wait_fields(&mut self) -> usize;      // waits for and lands every pending one
+    pub fn pending_fields(&self) -> usize;
+    pub fn set_field_prewarm(&mut self, on: bool);
+    pub fn prewarm_fields(&mut self, font: FontId) -> usize;  // printable ASCII, on jobs
+    pub fn field_stats(&self) -> FieldStats;
+    pub fn begin_frame(&mut self);                     // the atlas's use clock
+    pub fn touch_pages(&mut self, cmds: &[DrawCmd]);   // pages a frame draws from
+}
+impl GlyphAtlas {
+    pub fn epoch(&self) -> u64;      // bumps when a page is evicted: earlier UVs may be stale
+    pub fn evictions(&self) -> u64;
+}
+impl UiTree {
+    pub fn set_field_jobs(&mut self, jobs: Option<Arc<JobSystem>>);
+    pub fn wait_fields(&mut self) -> usize;
+    pub fn set_field_prewarm(&mut self, on: bool);
+}
+// euc_ui: UiSettings::field_prewarm, FIELD_PREWARM_KEY = "ui.msdf.prewarm"
+```
+
+**Steps.**
+1. `bench_msdf` (ignored, `bench::exclusive()` first): the engine font's printable ASCII
+   fields made from nothing on one thread, the time per glyph in µs. A plain test pins the
+   bytes of those fields (a hash of each field's size, offsets and RGBA8 texels), so a change
+   to the generator that moves a byte fails until the hash is updated on purpose.
+2. Profile `generate` (callgrind instruction counts per glyph, because wall time on a shared
+   container moves by a third) and make it faster without moving a byte. Which edge wins a
+   texel depends only on distances, with ties to the lower index, so the order edges are
+   looked at is free: gather edges per 4-texel cell, nearest the cell's centre first, and stop
+   once the next box is farther than any channel still looks. Work out each edge's terms
+   once (the same operations, so the same bits). Solve the distance's cubic only where its
+   slope turns from falling to rising (a maximum is never nearest), starting Newton from the
+   chord's crossing and stopping at 1e-8 in the parameter (the distance moves with its
+   square). The fill test and the clash pass stop allocating and recomputing.
+3. Fields on jobs. With a pool set, `request_field` takes the glyph's outline on the calling
+   thread (a few µs), spawns `generate` and the byte conversion as a job named `FIELD_JOB`
+   at `TaskPriority::Normal` (prewarm at `Background`), and answers `Pending`. Finished fields
+   land in the atlas when `collect_fields` runs, in the order they were asked for; after
+   `wait_fields` the field pages are the ones made without jobs, byte for byte. A job that
+   panics lands as `Missing` (the glyph keeps its bitmap). Without a pool, or with a pool that
+   has no workers (its jobs run inline), fields are made where they are asked for, as before.
+   `field_glyph` keeps its meaning: it waits for a pending field.
+4. The swap. `text_px` asks for every field a run needs first. If any is pending, the whole run
+   draws from hinted bitmaps at the drawn size (with their shadows), and the node is marked as
+   waiting. `UiTree::update` lands finished fields before painting and repaints the nodes that
+   waited once anything landed; a run swaps from bitmaps to fields in one frame, every glyph at
+   once. The swap moves each glyph by under half a pixel (bitmaps sit on whole pixels, fields
+   keep their fractional pen) and changes hinted shapes for unhinted ones; nothing else moves.
+5. Prewarm. With `ui.msdf.prewarm` on and a pool set, adding a vector font (or setting the pool
+   with fonts loaded) asks for its printable ASCII fields at background priority. Without a
+   pool nothing is prewarmed: making 94 fields inline would stall a load.
+6. Eviction. Each atlas page keeps the use clock of its last use: a glyph looked up or placed
+   on it, or a draw command of an emitted frame that reads it (`touch_pages`, from
+   `UiTree::repaint`). When a kind is full (four pages), the page of that kind used least
+   recently (ties: the lowest index) is emptied and reused, its glyphs dropped from the map;
+   `epoch` bumps and the tree repaints, so only that page's glyphs are made again. The page's
+   whole box goes to the renderer as one upload (`changed_since` sees it as new); other pages
+   and the GPU's textures stay. `generation` no longer bumps.
+7. Determinism for tests and loading screens: `UiTree::wait_fields` (and `TextSystem::wait_fields`)
+   waits for every pending field and marks the waiting nodes, so the next `update` draws the
+   same frame as a tree without jobs. A shuffle pool runs a field only when it is waited for.
+8. `euc_client::Client::update_ui` gives the tree the client's job pool the first time it sees
+   the tree without one, so games drawing through the client get fields on jobs and prewarm by
+   default.
+
+**Tests.** `field.rs` tests unchanged and passing (the generator's bytes did not move; the
+pinned hash proves it on the whole Latin set). `tests/field_jobs.rs`: with a two-worker pool, a
+tree whose first frame shows a 24 px title makes no field on the painting thread
+(`FieldStats::inline` stays 0), draws the title from bitmaps, and after `wait_fields` and one
+update draws it from fields; the canvas image then equals that of a tree without jobs; a run
+never mixes bitmaps and fields; after `wait_fields` the field pages hold the same bytes
+whichever pool made them (normal, deterministic) and the same as inline; a font added with prewarm on
+has its ASCII fields pending and then landed with no request; prewarm off asks for none;
+eviction: filling the field pages past four evicts only the least recently used page, the
+glyphs on the others keep their entries, the epoch bumps, and the next frame redraws the
+evicted text correctly; a pool with no workers makes fields inline; `field_glyph` waits for a
+pending field. `euc_ui/tests/field_jobs.rs`: the tree's side of the above, with the canvas
+image after `wait_fields` equal to the inline tree's. `bench_msdf` records against the
+module's row.
+
+**Settings.** `ui.msdf.prewarm` (bool, on by default, live): a game with many fonts, or none of
+its large text in Latin, turns it off. Whether fields go on jobs is not a setting: it follows
+whether the tree has a pool, which the client always gives it.
+
+**Done when.** `cargo test -p euc_ui_core -p euc_ui -p euc_client`, `cargo test --release -p
+euc_ui_core --test bench_msdf -- --include-ignored`, `cargo run -p xtask -- check-settings`,
+`check-plan`, `check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No new crate; the `euc_kernel` edge goes down four layers, so `layers.ron` is not
+touched. The field bytes do not change (the pinned hash and UI-10's tests), so no golden moves.
+The painting thread never waits on a field while a pool with workers is set. The before and
+after numbers of `bench_msdf` on the same container are in the Built paragraph.
+
+**Built (review).** As above, with these choices:
+- **Bytes kept, not changed.** Every speed-up leaves the generator's output alone: which edge
+  wins a texel depends only on the distances (ties to the lower index), so culling and order
+  are free, and the terms worked out once are made by the same operations. The hash of the
+  engine font's printable ASCII fields (`tests/bench_msdf.rs`) is the one UI-10's generator
+  gives, so no golden moved. Solving only the cubic's minima and stopping Newton at 1e-8 could
+  in principle move a last bit; the hash says no byte moved on the whole Latin set.
+- **Profiled by instruction counts.** Wall time on this container moves by a third between
+  runs, so callgrind's counts per glyph decided each step: 5.78 M instructions a glyph before,
+  2.36 M after. `bench_msdf` (31 samples, release, here): 551 µs a glyph before (UI-10's
+  generator, same container, same day), 325 µs after. Still over the 60 µs target and the
+  150 µs limit: about 1,600 exact quadratic distances a glyph remain, each a cubic solve of
+  70 to 100 ns here, and they are needed (nearly nine in ten win a channel). Reaching the limit needs
+  a cheaper exact solver or the GPU fill of v3; neither moves bytes less than this did.
+- **Off the painting thread is what the frame needed.** The first frame of a 13-glyph 24 px
+  title costs about 0.5 ms with a pool against about 5 ms inline (release, here). With
+  prewarm a Latin title usually finds its fields made.
+- **A run swaps whole.** Mixing bitmaps and fields within a word would show two weights side by
+  side for a frame; the defined swap is one frame for the whole run, moving each glyph by under
+  half a pixel. A run with a ligature (`fi`) that prewarm does not make waits for one job.
+- **Landing in request order**, so the field pages after `wait_fields` are the inline ones,
+  whatever pool or worker count made them; a frame that lands only some lands them in that
+  order too.
+- **No pool, no change.** A tree without a pool (tools, tests, goldens) makes fields where they
+  are asked for, as UI-10 did, so every golden draws the same. The client gives its pool to a
+  tree the first time `update_ui` sees it without one; a pool with no workers (two cores or
+  fewer) makes them inline.
+- **Per-page LRU, not per-glyph.** The shelf packer cannot reuse a single glyph's hole, and the
+  module spec's atlas is "LRU per page". A page's use is stamped when a glyph on it is looked
+  up or placed and when an emitted frame's draw list reads it, so pages the last frame drew
+  from outlast pages nothing has used since. When a frame needs more than four pages of a
+  kind, it repaints (at most three times) and may evict what it drew: the module's open CJK
+  risk. `generation` no longer moves, so the renderer keeps
+  its textures and re-uploads the evicted page alone.
+- **Prewarm on by default, only with a pool.** 94 fields a font on background jobs (about
+  750 KB of a 4 MB field page); without a pool it would stall the load, so it does nothing.
+
+Provisional on: none (UI-10 is `done`).
+
+Still open:
+- `bench_msdf` is over the module's row (325 µs against 60 µs and 150 µs here). Field
+  generation on the GPU (v3) or a cheaper exact distance to quadratics is the next step.
+- `K` and `N` of Ubuntu Light have no field (`Field::suspect`, since UI-10) and draw from
+  bitmaps at every size; a title in capitals shows two hinted letters among field ones.
+- `euc_client::Client::update_ui` hands its pool over untested (no test opens a client and
+  draws a tree); the tree's side is tested with its own pool.
+- Fields are made for every font in the chain on prewarm, fallback fonts included.
+- Person check: accept `bench_msdf` over its target and hard limit for now (325 µs a glyph on
+  this container), with the work off the painting thread, or hold UI-18 open until the
+  generator meets 150 µs.
+- Person check: look at a 24 px title in a running game as its fields land (hinted bitmaps,
+  then one frame later fields) and accept the swap.
 
 ## Module rules for implementers
 

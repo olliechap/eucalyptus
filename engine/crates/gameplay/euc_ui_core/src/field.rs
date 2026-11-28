@@ -190,109 +190,15 @@ impl Seg {
             self.piece(2.0 / 3.0, 1.0),
         ]
     }
-
-    /// The true signed distance from `p` and the parameter of the nearest point (outside
-    /// 0..1 when an end is nearest and lies beyond it).
-    fn signed_distance(&self, p: P) -> (SignedDistance, f64) {
-        match *self {
-            Seg::Line(a, b) => {
-                let aq = sub(p, a);
-                let ab = sub(b, a);
-                let param = dot(aq, ab) / dot(ab, ab);
-                let eq = sub(if param > 0.5 { b } else { a }, p);
-                let end_distance = len(eq);
-                if param > 0.0 && param < 1.0 {
-                    let l = len(ab);
-                    let ortho = dot((ab.1 / l, -ab.0 / l), aq);
-                    if ortho.abs() < end_distance {
-                        return (SignedDistance { d: ortho, dot: 0.0 }, param);
-                    }
-                }
-                (
-                    SignedDistance {
-                        d: non_zero_sign(cross(aq, ab)) * end_distance,
-                        dot: dot(normalize(ab), normalize(eq)).abs(),
-                    },
-                    param,
-                )
-            }
-            Seg::Quad(p0, p1, p2) => {
-                let qa = sub(p0, p);
-                let ab = sub(p1, p0);
-                let br = sub(sub(p2, p1), ab);
-                let a = dot(br, br);
-                let b = 3.0 * dot(ab, br);
-                let c = 2.0 * dot(ab, ab) + dot(qa, br);
-                let d = dot(qa, ab);
-                let mut ep_dir = self.direction(0.0);
-                let mut min = non_zero_sign(cross(ep_dir, qa)) * len(qa);
-                let mut param = -dot(qa, ep_dir) / dot(ep_dir, ep_dir);
-                {
-                    ep_dir = self.direction(1.0);
-                    let to_end = sub(p2, p);
-                    let distance = len(to_end);
-                    if distance < min.abs() {
-                        min = non_zero_sign(cross(ep_dir, to_end)) * distance;
-                        param = dot(sub(p, p1), ep_dir) / dot(ep_dir, ep_dir);
-                    }
-                }
-                for t in cubic_roots_in_unit(a, b, c, d) {
-                    let qe = add(add(qa, mul(ab, 2.0 * t)), mul(br, t * t));
-                    let distance = len(qe);
-                    if distance <= min.abs() {
-                        min = non_zero_sign(cross(add(ab, mul(br, t)), qe)) * distance;
-                        param = t;
-                    }
-                }
-                let dot_end = if (0.0..=1.0).contains(&param) {
-                    0.0
-                } else if param < 0.5 {
-                    dot(normalize(self.direction(0.0)), normalize(qa)).abs()
-                } else {
-                    dot(normalize(self.direction(1.0)), normalize(sub(p2, p))).abs()
-                };
-                (
-                    SignedDistance {
-                        d: min,
-                        dot: dot_end,
-                    },
-                    param,
-                )
-            }
-        }
-    }
-
-    /// Turns a true distance found at `param` into a pseudo-distance: beyond an end, the
-    /// distance to the edge's tangent line there, when that is nearer.
-    fn pseudo_distance(&self, distance: &mut SignedDistance, p: P, param: f64) {
-        if param < 0.0 {
-            let dir = normalize(self.direction(0.0));
-            let aq = sub(p, self.start());
-            if dot(aq, dir) < 0.0 {
-                let pseudo = cross(aq, dir);
-                if pseudo.abs() <= distance.d.abs() {
-                    distance.d = pseudo;
-                    distance.dot = 0.0;
-                }
-            }
-        } else if param > 1.0 {
-            let dir = normalize(self.direction(1.0));
-            let bq = sub(p, self.end());
-            if dot(bq, dir) > 0.0 {
-                let pseudo = cross(bq, dir);
-                if pseudo.abs() <= distance.d.abs() {
-                    distance.d = pseudo;
-                    distance.dot = 0.0;
-                }
-            }
-        }
-    }
 }
 
-/// The roots in `0..1` of `a t^3 + b t^2 + c t + d`, found on each stretch where it is
-/// monotonic by Newton's method kept inside a shrinking bracket, so only `+ - * /` and `sqrt`
-/// are used.
-fn cubic_roots_in_unit(a: f64, b: f64, c: f64, d: f64) -> impl Iterator<Item = f64> {
+/// The roots in `0..1` of `a t^3 + b t^2 + c t + d` where it turns from negative to positive
+/// (with `a >= 0`, the derivative of a squared distance: its minima; a maximum is never the
+/// nearest point), plus a root at a stretch's start. Each is found on its stretch, where the
+/// cubic is monotonic, by Newton's method from the chord's crossing, kept inside a shrinking
+/// bracket, so only `+ - * /` and `sqrt` are used. A parameter within 1e-8 is plenty: the
+/// distance at a minimum moves with the square of the parameter's error.
+fn cubic_minima_in_unit(a: f64, b: f64, c: f64, d: f64) -> impl Iterator<Item = f64> {
     let f = move |t: f64| ((a * t + b) * t + c) * t + d;
     // Where the slope 3a t^2 + 2b t + c is zero.
     let mut cuts = [0.0, 1.0, 1.0, 1.0];
@@ -327,11 +233,15 @@ fn cubic_roots_in_unit(a: f64, b: f64, c: f64, d: f64) -> impl Iterator<Item = f
             found += 1;
             continue;
         }
-        if (flo < 0.0) == (fhi < 0.0) || fhi == 0.0 {
+        if (flo < 0.0) == (fhi < 0.0) || fhi == 0.0 || flo > 0.0 {
             continue;
         }
         let slope = |t: f64| (3.0 * a * t + 2.0 * b) * t + c;
-        let mut t = 0.5 * (lo + hi);
+        // Start where the chord between the bracket's ends crosses zero.
+        let mut t = lo + (hi - lo) * (flo / (flo - fhi));
+        if !(t > lo && t < hi) {
+            t = 0.5 * (lo + hi);
+        }
         for _ in 0..40 {
             let ft = f(t);
             if ft == 0.0 {
@@ -349,7 +259,7 @@ fn cubic_roots_in_unit(a: f64, b: f64, c: f64, d: f64) -> impl Iterator<Item = f
             } else {
                 0.5 * (lo + hi)
             };
-            if (next - t).abs() <= 1e-13 || hi - lo <= 1e-13 {
+            if (next - t).abs() <= 1e-8 || hi - lo <= 1e-13 {
                 t = next;
                 break;
             }
@@ -369,6 +279,203 @@ struct Edge {
     seg: Seg,
     color: u8,
     bounds: [f64; 4],
+    /// What every texel's distance to the edge reads, worked out once.
+    terms: Terms,
+    /// The unit tangents at the start and the end, for pseudo-distances.
+    unit0: P,
+    unit1: P,
+}
+
+#[derive(Clone, Debug)]
+enum Terms {
+    Line(LineTerms),
+    Quad(QuadTerms),
+}
+
+impl Edge {
+    fn new(seg: Seg, color: u8) -> Self {
+        Self {
+            seg,
+            color,
+            bounds: seg.bounds(),
+            terms: match seg {
+                Seg::Quad(p0, p1, p2) => Terms::Quad(QuadTerms::new(p0, p1, p2, &seg)),
+                Seg::Line(a, b) => Terms::Line(LineTerms::new(a, b)),
+            },
+            unit0: normalize(seg.direction(0.0)),
+            unit1: normalize(seg.direction(1.0)),
+        }
+    }
+
+    /// The true signed distance from `p` and the parameter of the nearest point (outside
+    /// 0..1 when an end is nearest and lies beyond it).
+    fn signed_distance(&self, p: P) -> (SignedDistance, f64) {
+        match &self.terms {
+            Terms::Quad(q) => q.signed_distance(p),
+            Terms::Line(l) => l.signed_distance(p),
+        }
+    }
+
+    /// Turns a true distance found at `param` into a pseudo-distance: beyond an end, the
+    /// distance to the edge's tangent line there, when that is nearer.
+    fn pseudo_distance(&self, distance: &mut SignedDistance, p: P, param: f64) {
+        if param < 0.0 {
+            let dir = self.unit0;
+            let aq = sub(p, self.seg.start());
+            if dot(aq, dir) < 0.0 {
+                let pseudo = cross(aq, dir);
+                if pseudo.abs() <= distance.d.abs() {
+                    distance.d = pseudo;
+                    distance.dot = 0.0;
+                }
+            }
+        } else if param > 1.0 {
+            let dir = self.unit1;
+            let bq = sub(p, self.seg.end());
+            if dot(bq, dir) > 0.0 {
+                let pseudo = cross(bq, dir);
+                if pseudo.abs() <= distance.d.abs() {
+                    distance.d = pseudo;
+                    distance.dot = 0.0;
+                }
+            }
+        }
+    }
+}
+
+/// What a texel's distance to a straight edge reads that does not depend on the texel.
+#[derive(Clone, Debug)]
+struct LineTerms {
+    a: P,
+    b: P,
+    ab: P,
+    dd: f64,
+    /// The unit normal and the unit direction.
+    normal: P,
+    unit: P,
+}
+
+impl LineTerms {
+    fn new(a: P, b: P) -> Self {
+        let ab = sub(b, a);
+        let l = len(ab);
+        Self {
+            a,
+            b,
+            ab,
+            dd: dot(ab, ab),
+            normal: (ab.1 / l, -ab.0 / l),
+            unit: normalize(ab),
+        }
+    }
+
+    fn signed_distance(&self, p: P) -> (SignedDistance, f64) {
+        let aq = sub(p, self.a);
+        let param = dot(aq, self.ab) / self.dd;
+        let eq = sub(if param > 0.5 { self.b } else { self.a }, p);
+        let end_distance = len(eq);
+        if param > 0.0 && param < 1.0 {
+            let ortho = dot(self.normal, aq);
+            if ortho.abs() < end_distance {
+                return (SignedDistance { d: ortho, dot: 0.0 }, param);
+            }
+        }
+        (
+            SignedDistance {
+                d: non_zero_sign(cross(aq, self.ab)) * end_distance,
+                dot: dot(self.unit, normalize(eq)).abs(),
+            },
+            param,
+        )
+    }
+}
+
+/// What a texel's distance to a quadratic edge reads that does not depend on the texel.
+#[derive(Clone, Debug)]
+struct QuadTerms {
+    p0: P,
+    p1: P,
+    p2: P,
+    ab: P,
+    br: P,
+    /// The cubic's `a` and `b`, and the part of `c` that does not depend on the texel.
+    a: f64,
+    b: f64,
+    c0: f64,
+    /// The tangents at the ends, their squared lengths and their unit vectors.
+    dir0: P,
+    dir1: P,
+    dd0: f64,
+    dd1: f64,
+    unit0: P,
+    unit1: P,
+}
+
+impl QuadTerms {
+    fn new(p0: P, p1: P, p2: P, seg: &Seg) -> Self {
+        let ab = sub(p1, p0);
+        let br = sub(sub(p2, p1), ab);
+        let (dir0, dir1) = (seg.direction(0.0), seg.direction(1.0));
+        Self {
+            p0,
+            p1,
+            p2,
+            ab,
+            br,
+            a: dot(br, br),
+            b: 3.0 * dot(ab, br),
+            c0: 2.0 * dot(ab, ab),
+            dir0,
+            dir1,
+            dd0: dot(dir0, dir0),
+            dd1: dot(dir1, dir1),
+            unit0: normalize(dir0),
+            unit1: normalize(dir1),
+        }
+    }
+
+    fn signed_distance(&self, p: P) -> (SignedDistance, f64) {
+        let (ab, br) = (self.ab, self.br);
+        let qa = sub(self.p0, p);
+        let c = self.c0 + dot(qa, br);
+        let d = dot(qa, ab);
+        let to_end = sub(self.p2, p);
+        let start2 = dot(qa, qa);
+        let end2 = dot(to_end, to_end);
+        let start = start2.sqrt();
+        let mut min = non_zero_sign(cross(self.dir0, qa)) * start;
+        let mut param = -dot(qa, self.dir0) / self.dd0;
+        // The far end only when it may be nearer: sqrt never orders two values the other way.
+        if end2 < start2 {
+            let distance = end2.sqrt();
+            if distance < min.abs() {
+                min = non_zero_sign(cross(self.dir1, to_end)) * distance;
+                param = dot(sub(p, self.p1), self.dir1) / self.dd1;
+            }
+        }
+        for t in cubic_minima_in_unit(self.a, self.b, c, d) {
+            let qe = add(add(qa, mul(ab, 2.0 * t)), mul(br, t * t));
+            let distance = len(qe);
+            if distance <= min.abs() {
+                min = non_zero_sign(cross(add(ab, mul(br, t)), qe)) * distance;
+                param = t;
+            }
+        }
+        let dot_end = if (0.0..=1.0).contains(&param) {
+            0.0
+        } else if param < 0.5 {
+            dot(self.unit0, normalize(qa)).abs()
+        } else {
+            dot(self.unit1, normalize(to_end)).abs()
+        };
+        (
+            SignedDistance {
+                d: min,
+                dot: dot_end,
+            },
+            param,
+        )
+    }
 }
 
 /// An outline in texel space (x right, y down): closed contours of straight and quadratic
@@ -606,83 +713,122 @@ impl Field {
     /// RGBA8 texels: each distance over `range` (the full width, in texels, the bytes cover)
     /// plus a half, so 128 is on the outline and 255 is `range / 2` inside.
     pub fn to_rgba8(&self, range: f64) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.texels.len() * 4);
-        for t in &self.texels {
-            for d in t {
-                let v = (f64::from(*d) / range + 0.5).clamp(0.0, 1.0);
-                out.push((v * 255.0 + 0.5) as u8);
-            }
-        }
-        out
-    }
-}
-
-/// Where the row at height `y` crosses `monotone` edges, with each edge's direction there (1
-/// going down). An end counts on the edge whose upper end it is, so a vertex counts once.
-fn crossings(monotone: &[Seg], y: f64) -> Vec<(f64, i32)> {
-    let mut crossings: Vec<(f64, i32)> = Vec::new();
-    for seg in monotone {
-        let (a, b) = (seg.start(), seg.end());
-        let (lo, hi) = if a.1 < b.1 { (a.1, b.1) } else { (b.1, a.1) };
-        if !(y >= lo && y < hi) {
-            continue;
-        }
-        let dir = if b.1 > a.1 { 1 } else { -1 };
-        let x = match *seg {
-            Seg::Line(a, b) => a.0 + (b.0 - a.0) * ((y - a.1) / (b.1 - a.1)),
-            Seg::Quad(a, c, b) => {
-                // Monotonic in y: the one root in 0..1 of y(t) = y, in the stable form.
-                let qa = a.1 - 2.0 * c.1 + b.1;
-                let qb = 2.0 * (c.1 - a.1);
-                let qc = a.1 - y;
-                let t = if qa.abs() < 1e-12 {
-                    if qb != 0.0 {
-                        -qc / qb
-                    } else {
-                        0.0
-                    }
-                } else {
-                    let disc = (qb * qb - 4.0 * qa * qc).max(0.0).sqrt();
-                    let q = -0.5 * (qb + if qb < 0.0 { -disc } else { disc });
-                    let r1 = q / qa;
-                    let r2 = if q != 0.0 { qc / q } else { r1 };
-                    let off = |r: f64| (r.clamp(0.0, 1.0) - r).abs();
-                    if off(r1) <= off(r2) {
-                        r1
-                    } else {
-                        r2
-                    }
-                };
-                seg.point(t.clamp(0.0, 1.0)).0
-            }
-        };
-        crossings.push((x, dir));
-    }
-    crossings
-}
-
-/// The non-zero fill at `p`: the winding of the edges crossing the ray to its right.
-fn filled(monotone: &[Seg], p: P) -> bool {
-    crossings(monotone, p.1)
-        .iter()
-        .filter(|(x, _)| *x > p.0)
-        .map(|(_, d)| d)
-        .sum::<i32>()
-        != 0
-}
-
-/// The non-zero fill at each texel centre of row `y`.
-fn row_fill(monotone: &[Seg], y: f64, width: u32, out: &mut Vec<bool>) {
-    let crossings = crossings(monotone, y);
-    out.clear();
-    for i in 0..width {
-        let cx = f64::from(i) + 0.5;
-        let winding: i32 = crossings
+        self.texels
             .iter()
-            .filter(|(x, _)| *x > cx)
-            .map(|(_, d)| d)
-            .sum();
-        out.push(winding != 0);
+            .flatten()
+            .map(|d| {
+                let v = (f64::from(*d) / range + 0.5).clamp(0.0, 1.0);
+                (v * 255.0 + 0.5) as u8
+            })
+            .collect()
+    }
+}
+
+/// Edges monotonic in y, for the non-zero fill, with what the fill test reads of each.
+struct FillEdges {
+    edges: Vec<FillEdge>,
+}
+
+struct FillEdge {
+    seg: Seg,
+    /// The edge's y range, `lo..hi`.
+    lo: f64,
+    hi: f64,
+    /// 1 going down.
+    dir: i32,
+    /// The rightmost control point: no crossing lies to its right.
+    right: f64,
+}
+
+/// Slack on the rightmost control point, so rounding in a crossing never skips it.
+const RIGHT_SLACK: f64 = 1e-9;
+
+impl FillEdges {
+    fn new(monotone: Vec<Seg>) -> Self {
+        let edges = monotone
+            .into_iter()
+            .map(|seg| {
+                let (a, b) = (seg.start(), seg.end());
+                let (lo, hi) = if a.1 < b.1 { (a.1, b.1) } else { (b.1, a.1) };
+                FillEdge {
+                    seg,
+                    lo,
+                    hi,
+                    dir: if b.1 > a.1 { 1 } else { -1 },
+                    right: seg.bounds()[2] + RIGHT_SLACK,
+                }
+            })
+            .collect();
+        Self { edges }
+    }
+
+    /// Where the row at height `y` crosses the edges, with each edge's direction there. An end
+    /// counts on the edge whose upper end it is, so a vertex counts once.
+    fn crossings(&self, y: f64, out: &mut Vec<(f64, i32)>) {
+        out.clear();
+        for e in &self.edges {
+            if y >= e.lo && y < e.hi {
+                out.push((crossing_x(&e.seg, y), e.dir));
+            }
+        }
+    }
+
+    /// The non-zero fill at `p`: the winding of the edges crossing the ray to its right.
+    fn filled(&self, p: P) -> bool {
+        let mut winding = 0;
+        for e in &self.edges {
+            if p.1 >= e.lo && p.1 < e.hi && e.right > p.0 && crossing_x(&e.seg, p.1) > p.0 {
+                winding += e.dir;
+            }
+        }
+        winding != 0
+    }
+
+    /// The non-zero fill at each texel centre of row `y`.
+    fn row(&self, y: f64, width: u32, crossings: &mut Vec<(f64, i32)>, out: &mut Vec<bool>) {
+        self.crossings(y, crossings);
+        out.clear();
+        for i in 0..width {
+            let cx = f64::from(i) + 0.5;
+            let winding: i32 = crossings
+                .iter()
+                .filter(|(x, _)| *x > cx)
+                .map(|(_, d)| d)
+                .sum();
+            out.push(winding != 0);
+        }
+    }
+}
+
+/// Where a monotone edge crosses height `y`, inside its y range.
+fn crossing_x(seg: &Seg, y: f64) -> f64 {
+    match *seg {
+        Seg::Line(a, b) => a.0 + (b.0 - a.0) * ((y - a.1) / (b.1 - a.1)),
+        Seg::Quad(a, c, b) => {
+            // Monotonic in y: the one root in 0..1 of y(t) = y, in the stable form.
+            let qa = a.1 - 2.0 * c.1 + b.1;
+            let qb = 2.0 * (c.1 - a.1);
+            let qc = a.1 - y;
+            let t = if qa.abs() < 1e-12 {
+                if qb != 0.0 {
+                    -qc / qb
+                } else {
+                    0.0
+                }
+            } else {
+                let disc = (qb * qb - 4.0 * qa * qc).max(0.0).sqrt();
+                let q = -0.5 * (qb + if qb < 0.0 { -disc } else { disc });
+                let r1 = q / qa;
+                let r2 = if q != 0.0 { qc / q } else { r1 };
+                let off = |r: f64| (r.clamp(0.0, 1.0) - r).abs();
+                if off(r1) <= off(r2) {
+                    r1
+                } else {
+                    r2
+                }
+            };
+            seg.point(t.clamp(0.0, 1.0)).0
+        }
     }
 }
 
@@ -693,11 +839,11 @@ const SIDE_STEP: f64 = 1e-3;
 const SIDE_SAMPLES_PER_TEXEL: f64 = 2.0;
 
 /// The fill on either side of the point of `seg` at `t`: `(left, right)` of its direction.
-fn sides(monotone: &[Seg], seg: &Seg, t: f64) -> (bool, bool) {
+fn sides(fill: &FillEdges, seg: &Seg, t: f64) -> (bool, bool) {
     let p = seg.point(t);
     let d = normalize(seg.direction(t));
     let n = (-d.1 * SIDE_STEP, d.0 * SIDE_STEP);
-    (filled(monotone, add(p, n)), filled(monotone, sub(p, n)))
+    (fill.filled(add(p, n)), fill.filled(sub(p, n)))
 }
 
 fn reversed(seg: Seg) -> Seg {
@@ -715,9 +861,9 @@ fn reversed(seg: Seg) -> Seg {
 /// whether the fill is on the left of the edges kept.
 type Outline = (Option<Vec<Vec<Seg>>>, bool);
 
-fn outline_of_fill(contours: &[Vec<Seg>], monotone: &[Seg]) -> Result<Outline, ()> {
+fn outline_of_fill(contours: &[Vec<Seg>], fill: &FillEdges) -> Result<Outline, ()> {
     // Each sample: 0 off the outline, 1 with the fill on its left, 2 on its right.
-    let state = |seg: &Seg, t: f64| match sides(monotone, seg, t) {
+    let state = |seg: &Seg, t: f64| match sides(fill, seg, t) {
         (true, false) => 1u8,
         (false, true) => 2,
         _ => 0,
@@ -851,11 +997,86 @@ fn monotone(segs: &[Seg]) -> Vec<Seg> {
     out
 }
 
-/// The distance from `p` to the box `b`, 0 inside it.
-fn box_distance(b: &[f64; 4], p: P) -> f64 {
-    let dx = (b[0] - p.0).max(p.0 - b[2]).max(0.0);
-    let dy = (b[1] - p.1).max(p.1 - b[3]).max(0.0);
-    (dx * dx + dy * dy).sqrt()
+/// Texels a side of the cells edges are gathered for.
+const CELL: u32 = 4;
+
+/// Slack on squared box distances, so rounding never culls an edge that measures within reach.
+const CULL_MARGIN: f64 = 1.0 + 1e-9;
+
+/// Slack, in texels, on the distance from a texel to its cell's centre, for the same reason.
+const CULL_SLACK: f64 = 1e-6;
+
+/// One texel's four distances: each channel's nearest edge of its colour, as a pseudo-distance,
+/// and the nearest edge of all, as a true distance, over the `candidates` (in index order).
+#[allow(clippy::needless_range_loop)] // Channels index several arrays together.
+fn texel_distances(
+    edges: &[Edge],
+    candidates: &[(f64, u32)],
+    off: f64,
+    p: P,
+    limit: f64,
+    orient: f64,
+    side: f64,
+) -> [f64; 4] {
+    let mut best = [SignedDistance { d: limit, dot: 1.0 }; 4];
+    // Each channel's nearest edge and the parameter of its nearest point; `usize::MAX` for none.
+    let mut near: [(usize, f64); 4] = [(usize::MAX, 0.0); 4];
+    // The farthest any channel still looks: once the candidates' boxes are farther, no later
+    // one (they are in order of that distance) can win anything.
+    let mut farthest = limit;
+    for &(centre, k) in candidates {
+        if centre - off > farthest {
+            break;
+        }
+        let k = k as usize;
+        let edge = &edges[k];
+        let mut reach = best[3].d.abs();
+        for c in 0..3 {
+            if edge.color & (1 << c) != 0 {
+                reach = reach.max(best[c].d.abs());
+            }
+        }
+        let b = &edge.bounds;
+        let dx = (b[0] - p.0).max(p.0 - b[2]).max(0.0);
+        let dy = (b[1] - p.1).max(p.1 - b[3]).max(0.0);
+        if dx * dx + dy * dy > reach * reach * CULL_MARGIN {
+            continue;
+        }
+        let (d, param) = edge.signed_distance(p);
+        if d.d.abs() > limit {
+            continue;
+        }
+        // Exact ties go to the lower edge index, so the order edges are measured in never
+        // changes the field.
+        let better = |best: SignedDistance, (b, _): (usize, f64)| {
+            b == usize::MAX || d.less(best) || (!best.less(d) && k < b)
+        };
+        for c in 0..3 {
+            if edge.color & (1 << c) != 0 && better(best[c], near[c]) {
+                best[c] = d;
+                near[c] = (k, param);
+            }
+        }
+        if better(best[3], near[3]) {
+            best[3] = d;
+            near[3] = (k, param);
+        }
+        farthest = best.iter().fold(0.0, |m, b| m.max(b.d.abs()));
+    }
+    let mut out = [0.0; 4];
+    for c in 0..4 {
+        let (k, param) = near[c];
+        out[c] = if k == usize::MAX {
+            // Nothing of this colour within the limit.
+            side
+        } else {
+            if c < 3 {
+                edges[k].pseudo_distance(&mut best[c], p, param);
+            }
+            (orient * best[c].d).clamp(-limit, limit)
+        };
+    }
+    out
 }
 
 /// The MTSDF of `shape` on a `width` by `height` grid of texels, texel `(i, j)` centred at
@@ -867,7 +1088,7 @@ fn box_distance(b: &[f64; 4], p: P) -> f64 {
 pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
     let original = shape.closed();
     let all: Vec<Seg> = original.iter().flatten().copied().collect();
-    let fill_edges = monotone(&all);
+    let fill_edges = FillEdges::new(monotone(&all));
     // Edges inside the fill (overlaps, self-crossings) would draw false edges: keep the
     // outline of the fill only.
     let mut suspect = 0;
@@ -884,11 +1105,7 @@ pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
     let mut edges: Vec<Edge> = Vec::new();
     for contour in &contours {
         for (seg, color) in color_contour(contour) {
-            edges.push(Edge {
-                seg,
-                color,
-                bounds: seg.bounds(),
-            });
+            edges.push(Edge::new(seg, color));
         }
     }
 
@@ -896,84 +1113,51 @@ pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
     let mut texels = vec![[0.0f64; 4]; count];
     let mut fills = vec![false; count];
     let mut row = Vec::with_capacity(width as usize);
+    let mut crossings = Vec::new();
     for j in 0..height {
-        row_fill(&fill_edges, f64::from(j) + 0.5, width, &mut row);
+        fill_edges.row(f64::from(j) + 0.5, width, &mut crossings, &mut row);
         fills[(j * width) as usize..((j + 1) * width) as usize].copy_from_slice(&row);
     }
 
-    // The edges nearest the last texel go first: their distances bound the rest, so most
-    // edges are passed over by their boxes alone.
-    let mut hint: [usize; 4] = [0; 4];
-    let mut order: Vec<usize> = Vec::with_capacity(edges.len() + 4);
-    for j in 0..height {
-        for i in 0..width {
-            let p = (f64::from(i) + 0.5, f64::from(j) + 0.5);
-            // Nearest edge per channel, then over all edges.
-            let mut best = [SignedDistance { d: limit, dot: 1.0 }; 4];
-            let mut near: [Option<(usize, f64)>; 4] = [None; 4];
-            order.clear();
-            for k in hint {
-                if k < edges.len() && !order.contains(&k) {
-                    order.push(k);
+    // Edges are looked at per cell of texels: only those whose boxes come within `limit` of
+    // the cell can be measured at any of its texels. Which edge wins a texel depends only on
+    // the distances (ties go to the lower index), never on the order edges are looked at.
+    let cols = width.div_ceil(CELL);
+    let mut near_cell: Vec<(f64, u32)> = Vec::with_capacity(edges.len());
+    for cj in 0..height.div_ceil(CELL) {
+        for ci in 0..cols {
+            let (x0, y0) = (f64::from(ci * CELL) + 0.5, f64::from(cj * CELL) + 0.5);
+            let x1 = f64::from(((ci + 1) * CELL).min(width) - 1) + 0.5;
+            let y1 = f64::from(((cj + 1) * CELL).min(height) - 1) + 0.5;
+            near_cell.clear();
+            let centre = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
+            for (k, edge) in edges.iter().enumerate() {
+                let b = &edge.bounds;
+                let dx = (b[0] - x1).max(x0 - b[2]).max(0.0);
+                let dy = (b[1] - y1).max(y0 - b[3]).max(0.0);
+                if dx * dx + dy * dy <= limit * limit * CULL_MARGIN {
+                    // Nearest the cell's centre first, so the rest are mostly culled.
+                    let cx = (b[0] - centre.0).max(centre.0 - b[2]).max(0.0);
+                    let cy = (b[1] - centre.1).max(centre.1 - b[3]).max(0.0);
+                    near_cell.push(((cx * cx + cy * cy).sqrt(), k as u32));
                 }
             }
-            order.extend((0..edges.len()).filter(|k| !hint.contains(k)));
-            for &k in &order {
-                let edge = &edges[k];
-                let mut reach = best[3].d.abs();
-                for c in 0..3 {
-                    if edge.color & (1 << c) != 0 {
-                        reach = reach.max(best[c].d.abs());
-                    }
-                }
-                if box_distance(&edge.bounds, p) > reach {
-                    continue;
-                }
-                let (d, param) = edge.seg.signed_distance(p);
-                if d.d.abs() > limit {
-                    continue;
-                }
-                // Exact ties go to the lower edge index, so the order edges are measured in
-                // never changes the field.
-                let better = |best: SignedDistance, near: Option<(usize, f64)>| match near {
-                    None => true,
-                    Some((b, _)) => d.less(best) || (!best.less(d) && k < b),
-                };
-                for c in 0..3 {
-                    if edge.color & (1 << c) != 0 && better(best[c], near[c]) {
-                        best[c] = d;
-                        near[c] = Some((k, param));
-                    }
-                }
-                if better(best[3], near[3]) {
-                    best[3] = d;
-                    near[3] = Some((k, param));
+            near_cell.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            for j in cj * CELL..((cj + 1) * CELL).min(height) {
+                for i in ci * CELL..((ci + 1) * CELL).min(width) {
+                    let p = (f64::from(i) + 0.5, f64::from(j) + 0.5);
+                    let side = if fills[(j * width + i) as usize] {
+                        limit
+                    } else {
+                        -limit
+                    };
+                    // No edge is nearer the texel than its box is to the cell's centre, less
+                    // the texel's distance from the centre.
+                    let off = len(sub(p, centre)) + CULL_SLACK;
+                    texels[(j * width + i) as usize] =
+                        texel_distances(&edges, &near_cell, off, p, limit, orient, side);
                 }
             }
-            for c in 0..4 {
-                if let Some((k, _)) = near[c] {
-                    hint[c] = k;
-                }
-            }
-            let mut out = [0.0; 4];
-            let side = if fills[(j * width + i) as usize] {
-                limit
-            } else {
-                -limit
-            };
-            for c in 0..4 {
-                out[c] = match near[c] {
-                    Some((k, param)) => {
-                        if c < 3 {
-                            edges[k].seg.pseudo_distance(&mut best[c], p, param);
-                        }
-                        (orient * best[c].d).clamp(-limit, limit)
-                    }
-                    // Nothing of this colour within the limit.
-                    None => side,
-                };
-            }
-            texels[(j * width + i) as usize] = out;
         }
     }
 
@@ -1027,18 +1211,28 @@ pub fn generate(shape: &Shape, width: u32, height: u32, limit: f64) -> Field {
     }
 }
 
+/// What the clash test reads of a texel: whether two channels or more are inside, and whether
+/// all three agree (inside or outside).
+#[derive(Clone, Copy)]
+struct Sides {
+    inside: bool,
+    agree: bool,
+}
+
+impl Sides {
+    fn of(t: &[f64; 4]) -> Self {
+        Self {
+            inside: u8::from(t[0] > 0.0) + u8::from(t[1] > 0.0) + u8::from(t[2] > 0.0) >= 2,
+            agree: (t[0] > 0.0 && t[1] > 0.0 && t[2] > 0.0)
+                || (t[0] < 0.0 && t[1] < 0.0 && t[2] < 0.0),
+        }
+    }
+}
+
 /// Whether texels `a` and `b`, neighbours, would interpolate two channels across each other
 /// into a false edge; only the one of the pair farther from the outline counts.
-fn clash(a: &[f64; 4], b: &[f64; 4]) -> bool {
-    let inside =
-        |t: &[f64; 4]| u8::from(t[0] > 0.0) + u8::from(t[1] > 0.0) + u8::from(t[2] > 0.0) >= 2;
-    if inside(a) != inside(b) {
-        return false;
-    }
-    let all_same = |t: &[f64; 4]| {
-        (t[0] > 0.0 && t[1] > 0.0 && t[2] > 0.0) || (t[0] < 0.0 && t[1] < 0.0 && t[2] < 0.0)
-    };
-    if all_same(a) || all_same(b) {
+fn clash(a: &[f64; 4], sa: Sides, b: &[f64; 4], sb: Sides) -> bool {
+    if sa.inside != sb.inside || sa.agree || sb.agree {
         return false;
     }
     let flips = |c: usize| (a[c] > 0.0) != (b[c] > 0.0) && (a[c] < 0.0) != (b[c] < 0.0);
@@ -1063,16 +1257,19 @@ fn clash(a: &[f64; 4], b: &[f64; 4]) -> bool {
 /// Sets every clashing texel's three channels to their median.
 fn correct_clashes(texels: &mut [[f64; 4]], width: u32, height: u32) {
     let at = |x: u32, y: u32| (y * width + x) as usize;
+    let sides: Vec<Sides> = texels.iter().map(Sides::of).collect();
     let mut clashes = Vec::new();
     for y in 0..height {
         for x in 0..width {
-            let t = &texels[at(x, y)];
-            if (x > 0 && clash(t, &texels[at(x - 1, y)]))
-                || (x + 1 < width && clash(t, &texels[at(x + 1, y)]))
-                || (y > 0 && clash(t, &texels[at(x, y - 1)]))
-                || (y + 1 < height && clash(t, &texels[at(x, y + 1)]))
+            let (i, t) = (at(x, y), &texels[at(x, y)]);
+            let s = sides[i];
+            let with = |j: usize| clash(t, s, &texels[j], sides[j]);
+            if (x > 0 && with(at(x - 1, y)))
+                || (x + 1 < width && with(at(x + 1, y)))
+                || (y > 0 && with(at(x, y - 1)))
+                || (y + 1 < height && with(at(x, y + 1)))
             {
-                clashes.push(at(x, y));
+                clashes.push(i);
             }
         }
     }

@@ -168,6 +168,8 @@ pub const DEBUG_LAYOUT_KEY: &str = "ui.debug.layout";
 pub const REDUCED_MOTION_KEY: &str = "ui.reduced_motion";
 /// The size at and above which text draws from distance-field glyphs (UI-10).
 pub const FIELD_MIN_PX_KEY: &str = "ui.msdf.min_px";
+/// Whether a font's printable ASCII fields are made on jobs as it loads (UI-18).
+pub const FIELD_PREWARM_KEY: &str = "ui.msdf.prewarm";
 
 /// The live `ui.*` settings the runtime reads.
 #[derive(Clone, Debug, PartialEq)]
@@ -183,6 +185,9 @@ pub struct UiSettings {
     /// `ui.msdf.min_px`, clamped to 8..=64: `text-rendering: auto` text at or above this
     /// many pixels draws from distance-field glyphs.
     pub field_min_px: f32,
+    /// `ui.msdf.prewarm`: with a job pool, each font's printable ASCII fields are made on jobs
+    /// as it loads.
+    pub field_prewarm: bool,
 }
 
 impl Default for UiSettings {
@@ -193,6 +198,7 @@ impl Default for UiSettings {
             debug_layout: false,
             reduced_motion: false,
             field_min_px: FIELD_MIN_PX,
+            field_prewarm: true,
         }
     }
 }
@@ -218,18 +224,23 @@ impl UiSettings {
         if let Some(v) = get(FIELD_MIN_PX_KEY).and_then(|v| v.as_f64()) {
             s.field_min_px = (v as f32).clamp(8.0, 64.0);
         }
+        if let Some(v) = get(FIELD_PREWARM_KEY).and_then(|v| v.as_bool()) {
+            s.field_prewarm = v;
+        }
         s
     }
 
     /// Applies the settings to a tree: the scale (times the display's own `display_scale`),
-    /// the layout debug view, reduced motion, the distance-field threshold and the locale. An
-    /// unknown locale is an error and leaves the locale unchanged.
+    /// the layout debug view, reduced motion, the distance-field threshold and prewarm (for
+    /// fonts loaded from now on) and the locale. An unknown locale is an error and leaves the
+    /// locale unchanged.
     pub fn apply(&self, ui: &mut UiTree, display_scale: f32) -> Result<(), UiError> {
         let d = ui.desc();
         ui.set_viewport(d.width, d.height, self.scale * display_scale.max(0.1));
         ui.set_debug_layout(self.debug_layout);
         ui.set_reduced_motion(self.reduced_motion);
         ui.set_field_min_px(self.field_min_px);
+        ui.set_field_prewarm(self.field_prewarm);
         ui.strings_mut().set_locale(&self.locale)
     }
 }
@@ -320,11 +331,14 @@ mod menu_tests {
             "ui.scale" => Some(euc_reflect::settings::SettingValue::Float(3.0)),
             "ui.locale" => Some(euc_reflect::settings::SettingValue::Text("fr".into())),
             "ui.msdf.min_px" => Some(euc_reflect::settings::SettingValue::Int(100)),
+            "ui.msdf.prewarm" => Some(euc_reflect::settings::SettingValue::Bool(false)),
             _ => None,
         });
         assert_eq!(s.scale, 2.0);
         assert_eq!(s.locale, "fr");
         assert_eq!(s.field_min_px, 64.0);
+        assert!(!s.field_prewarm);
         assert_eq!(UiSettings::default().field_min_px, 24.0);
+        assert!(UiSettings::default().field_prewarm);
     }
 }
