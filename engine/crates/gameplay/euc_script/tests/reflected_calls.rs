@@ -557,3 +557,172 @@ fn the_registry_adds_in_path_order() {
     );
     assert_eq!(names[0], names[1]);
 }
+
+// REFL-19: `euc_math::Vec3` crosses on the `Vec3` pin; the other math types have no pin.
+
+/// Where the vector fixtures put their result.
+#[derive(Debug, Default)]
+pub struct Spots(pub Vec<euc_math::Vec3>);
+
+pub mod vectors {
+    use euc_math::{Quat, Transform, Vec3};
+
+    use super::Spots;
+
+    /// `at` moved along `by`, `scale` times.
+    #[euc_reflect::script_api(call, path = "fixture::offset", attr(pure))]
+    pub fn offset(at: Vec3, by: &Vec3, scale: f32) -> Vec3 {
+        at + *by * scale
+    }
+
+    #[euc_reflect::script_api(call, path = "fixture::put")]
+    pub fn put(at: Vec3, #[script_api(context)] spots: &mut Spots) {
+        spots.0.push(at);
+    }
+
+    #[euc_reflect::script_api(call, path = "fixture::spin")]
+    pub fn spin(q: Quat) -> Quat {
+        q
+    }
+
+    #[euc_reflect::script_api(call, path = "fixture::origin_of")]
+    pub fn origin_of(t: Transform) -> Vec3 {
+        t.translation
+    }
+}
+
+/// A tick that moves a point along a vector and puts the result, with every input a default.
+fn offset_and_put(at: [f32; 3], by: [f32; 3], scale: f64) -> ScriptGraph {
+    let mut g = ScriptGraph::new(API);
+    let t = g.add("event.tick");
+    let offset = g.add_with("host.call", &[("item", text("fixture::offset"))]);
+    let put = g.add_with("host.call", &[("item", text("fixture::put"))]);
+    g.set_default(offset, "at", Literal::Vec3(at));
+    g.set_default(offset, "by", Literal::Vec3(by));
+    g.set_default(offset, "scale", Literal::Float(scale));
+    g.connect(t, "then", put, "in");
+    g.connect(offset, "result", put, "at");
+    g
+}
+
+fn vector_bindings() -> HostBindings<Spots> {
+    let mut b = HostBindings::<Spots>::new(API);
+    b.add_reflected(fn_info!(vectors::offset)).unwrap();
+    b.add_reflected(fn_info!(vectors::put)).unwrap();
+    b
+}
+
+#[test]
+fn vec3_maps_to_the_vec3_pin() {
+    assert_eq!(
+        reflected_pin_type(<euc_math::Vec3 as Reflect>::type_info()),
+        Some(PinType::Vec3)
+    );
+    for info in [
+        <euc_math::Quat as Reflect>::type_info(),
+        <euc_math::Transform as Reflect>::type_info(),
+        <euc_math::Vec2 as Reflect>::type_info(),
+        <euc_math::Vec4 as Reflect>::type_info(),
+        <euc_math::WorldPos as Reflect>::type_info(),
+    ] {
+        assert_eq!(reflected_pin_type(info), None, "{}", info.path);
+    }
+    let b = vector_bindings();
+    let mut g = ScriptGraph::new(API);
+    let offset = g.add_with("host.call", &[("item", text("fixture::offset"))]);
+    let sig = node_signature(g.node(offset).unwrap(), b.api(), &[]).unwrap();
+    assert_eq!(
+        sig.inputs,
+        vec![
+            ("at".to_string(), PinType::Vec3),
+            ("by".to_string(), PinType::Vec3),
+            ("scale".to_string(), PinType::Float),
+        ]
+    );
+    assert_eq!(sig.outputs, vec![("result".to_string(), PinType::Vec3)]);
+}
+
+#[test]
+fn a_vec3_function_runs_in_a_graph() {
+    let mut b = vector_bindings();
+    let program = GraphCompiler::compile(
+        &offset_and_put([1.0, 2.0, 3.0], [0.5, 0.0, -1.0], 2.0),
+        b.api(),
+    )
+    .unwrap();
+    let mut host = ScriptHost::new();
+    host.load_graph(&program).unwrap();
+    let mut spots = Spots::default();
+    for n in 0..2 {
+        let report = tick(&mut host, &mut spots, &mut b, n);
+        assert!(report.faults.is_empty(), "{:?}", report.faults);
+    }
+    assert_eq!(spots.0, vec![euc_math::Vec3::new(2.0, 2.0, 1.0); 2]);
+}
+
+#[test]
+fn a_quat_parameter_is_refused_naming_its_type() {
+    let mut b = HostBindings::<Spots>::new(API);
+    let err = b.add_reflected(fn_info!(vectors::spin)).unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("fixture::spin"), "{text}");
+    assert!(text.contains("Quat"), "{text}");
+    let err = b.add_reflected(fn_info!(vectors::origin_of)).unwrap_err();
+    assert!(err.to_string().contains("Transform"), "{err}");
+    assert!(
+        b.api().item("fixture::spin").is_none(),
+        "nothing is added on a refusal"
+    );
+}
+
+#[test]
+fn a_saved_graph_with_vec3_defaults_round_trips() {
+    // Values with no short decimal form, a negative zero, a subnormal and a large exponent.
+    let at = [0.1, -2.7182817, -0.0];
+    let by = [1.0e-7, f32::MIN_POSITIVE / 4.0, 3.4e38];
+    let graph = offset_and_put(at, by, 1.0 / 3.0);
+    let saved = graph.to_ron().unwrap();
+    let loaded = ScriptGraph::from_ron(&saved).unwrap();
+    // Saved again, the same bytes.
+    assert_eq!(loaded.to_ron().unwrap(), saved);
+    // Every float comes back with the same bits.
+    let bits = |g: &ScriptGraph| -> Vec<u32> {
+        g.nodes
+            .iter()
+            .flat_map(|n| n.pin_defaults.values())
+            .filter_map(|l| match l {
+                Literal::Vec3(v) => Some(v.map(f32::to_bits)),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    let want: Vec<u32> = at.iter().chain(&by).map(|v| v.to_bits()).collect();
+    let mut found = bits(&loaded);
+    found.sort_unstable();
+    let mut sorted = want.clone();
+    sorted.sort_unstable();
+    assert_eq!(found, sorted);
+    assert_eq!(bits(&graph), bits(&loaded));
+    // A default stays a graph literal, not a reflected struct.
+    assert!(!saved.contains("x:"), "{saved}");
+    // And the loaded graph computes what the original does.
+    let mut results = Vec::new();
+    for g in [&graph, &loaded] {
+        let mut b = vector_bindings();
+        let program = GraphCompiler::compile(g, b.api()).unwrap();
+        let mut host = ScriptHost::new();
+        host.load_graph(&program).unwrap();
+        let mut spots = Spots::default();
+        let report = tick(&mut host, &mut spots, &mut b, 0);
+        assert!(report.faults.is_empty(), "{:?}", report.faults);
+        results.push(
+            spots
+                .0
+                .iter()
+                .map(|v| [v.x, v.y, v.z].map(f32::to_bits))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(results[0], results[1]);
+}

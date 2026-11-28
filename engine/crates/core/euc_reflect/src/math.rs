@@ -56,16 +56,17 @@ macro_rules! reflect_math {
             }
 
             fn to_value_in(&self, out: &mut Value) {
-                if let Value::Struct { name, fields } = out {
-                    if name == stringify!($ty) && same_fields(fields, &[$(stringify!($field)),+]) {
-                        let mut slots = fields.iter_mut();
-                        $(
-                            if let Some((_, slot)) = slots.next() {
-                                self.$field.to_value_in(slot);
-                            }
-                        )+
-                        return;
-                    }
+                if let Value::Struct { name, fields } = out
+                    && name == stringify!($ty)
+                    && same_fields(fields, &[$(stringify!($field)),+])
+                {
+                    let mut slots = fields.iter_mut();
+                    $(
+                        if let Some((_, slot)) = slots.next() {
+                            self.$field.to_value_in(slot);
+                        }
+                    )+
+                    return;
                 }
                 *out = self.to_value();
             }
@@ -141,13 +142,14 @@ impl Reflect for WorldPos {
     }
 
     fn to_value_in(&self, out: &mut Value) {
-        if let Value::Struct { name, fields } = out {
-            if name == "WorldPos" && same_fields(fields, &["x", "y", "z"]) {
-                for ((_, slot), v) in fields.iter_mut().zip([self.0.x, self.0.y, self.0.z]) {
-                    *slot = Value::F64(v);
-                }
-                return;
+        if let Value::Struct { name, fields } = out
+            && name == "WorldPos"
+            && same_fields(fields, &["x", "y", "z"])
+        {
+            for ((_, slot), v) in fields.iter_mut().zip([self.0.x, self.0.y, self.0.z]) {
+                *slot = Value::F64(v);
             }
+            return;
         }
         *out = self.to_value();
     }

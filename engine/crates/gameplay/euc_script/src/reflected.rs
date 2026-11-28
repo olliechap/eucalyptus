@@ -5,16 +5,18 @@
 //!
 //! Which reflected types a graph can carry is decided here, in [`reflected_pin_type`], and
 //! checked when a function is added: a function a graph cannot call is refused then, never at
-//! call time. Each parameter's conversion is chosen once, so a call does no lookups, and the
-//! arguments go into a buffer the interpreter reuses, so a call with number arguments allocates
-//! nothing.
+//! call time. Each parameter's conversion is chosen once, so a call does no lookups. The
+//! arguments are written over values the interpreter keeps between calls, and the result into a
+//! result slot it keeps too (REFL-19), so a call with number or `Vec3` arguments and results
+//! allocates nothing once warm.
 
 use std::any::Any;
 
 use euc_ecs::Entity;
+use euc_math::Vec3;
 use euc_reflect::{
-    CallError, CallFrame, ContextSlot, FnInfo, FromReflect, Pass, Receiver, ReflectError, TypeInfo,
-    TypeKind, Value as RValue,
+    CallError, CallFrame, ContextSlot, FnInfo, FromReflect, Pass, Receiver, Reflect, ReflectError,
+    TypeInfo, TypeKind, Value as RValue,
 };
 
 use crate::api::{ApiItem, ApiItemKind, Stability};
@@ -42,6 +44,7 @@ pub(crate) enum Conv {
     U32,
     F32,
     F64,
+    Vec3,
     Entity,
     OptionEntity,
 }
@@ -62,6 +65,9 @@ impl Conv {
                 "Entity" => Conv::Entity,
                 _ => return None,
             }),
+            TypeKind::Struct if info.path == <Vec3 as Reflect>::type_info().path => {
+                Some(Conv::Vec3)
+            }
             TypeKind::Option => match info.element_type() {
                 Some(element) if Conv::of(element) == Some(Conv::Entity) => {
                     Some(Conv::OptionEntity)
@@ -77,12 +83,14 @@ impl Conv {
             Conv::Bool => PinType::Bool,
             Conv::I32 | Conv::I64 | Conv::U8 | Conv::U16 | Conv::U32 => PinType::Int,
             Conv::F32 | Conv::F64 => PinType::Float,
+            Conv::Vec3 => PinType::Vec3,
             Conv::Entity | Conv::OptionEntity => PinType::Entity,
         }
     }
 
-    /// The argument a pin value makes. Only an `Entity` allocates (its id is text).
-    fn to_reflect(self, value: Value) -> Result<RValue, String> {
+    /// Writes the argument a pin value makes over `slot`. Only an `Entity` allocates (its id is
+    /// text); a `Vec3` written over the `Vec3` a slot already holds changes only its numbers.
+    fn write_reflect(self, value: Value, slot: &mut RValue) -> Result<(), String> {
         let wrong = || {
             format!(
                 "is a {}, not a {}",
@@ -98,7 +106,11 @@ impl Conv {
                 Err(format!("{n} does not fit a {name}"))
             }
         };
-        Ok(match self {
+        *slot = match self {
+            Conv::Vec3 => {
+                value.as_vec3().ok_or_else(wrong)?.to_value_in(slot);
+                return Ok(());
+            }
             Conv::Bool => RValue::Bool(value.as_bool().ok_or_else(wrong)?),
             Conv::I64 => RValue::I64(value.as_int().ok_or_else(wrong)?),
             Conv::I32 => RValue::I32(int("i32", i32::MIN.into(), i32::MAX.into())? as i32),
@@ -121,7 +133,8 @@ impl Conv {
                     payload: Box::new(RValue::Unit),
                 },
             },
-        })
+        };
+        Ok(())
     }
 
     /// The pin value a returned reflection value makes.
@@ -143,6 +156,9 @@ impl Conv {
             }
             (Conv::F32 | Conv::F64, RValue::F32(v)) => Value::Float(f64::from(*v)),
             (Conv::F32 | Conv::F64, RValue::F64(v)) => Value::Float(*v),
+            (Conv::Vec3, _) => {
+                Value::Vec3(Vec3::from_value(value).map_err(|err| format!("{}: {err}", wrong()))?)
+            }
             (Conv::Entity, _) => Value::Entity(Some(
                 Entity::from_value(value).map_err(|err| format!("{}: {err}", wrong()))?,
             )),
@@ -158,7 +174,8 @@ impl Conv {
 ///
 /// `bool` is `Bool`; `i32`, `i64`, `u8`, `u16` and `u32` are `Int` (an `Int` that does not fit
 /// the parameter faults the call before it runs); `f32` and `f64` are `Float`; `Entity` and
-/// `Option<Entity>` are `Entity`. Text, lists, maps, structs, enums and every other type are
+/// `Option<Entity>` are `Entity`; `euc_math::Vec3` is `Vec3`. Text, lists, maps, other structs
+/// (`Quat`, `Transform` and the other math types among them), enums and every other type are
 /// not carried.
 pub fn reflected_pin_type(info: &TypeInfo) -> Option<PinType> {
     Conv::of(info).map(Conv::pin_type)
@@ -276,14 +293,16 @@ pub(crate) struct ReflectedFn<C> {
 }
 
 impl<C> ReflectedFn<C> {
-    /// Calls the function with `args` (in parameter order), building the reflection arguments
-    /// in `buf`, which the caller reuses. Every failure is an `Err` with a message; the
-    /// conversions are checked before the function runs.
+    /// Calls the function with `args` (in parameter order), writing the reflection arguments
+    /// over `buf` and the result into `ret`, both of which the caller keeps between calls so
+    /// their storage is reused. Every failure is an `Err` with a message; the conversions are
+    /// checked before the function runs.
     pub(crate) fn call(
         &self,
         ctx: &mut C,
         args: &[Value],
         buf: &mut Vec<RValue>,
+        ret: &mut RValue,
     ) -> Result<Option<Value>, String> {
         if args.len() != self.params.len() {
             return Err(format!(
@@ -292,36 +311,36 @@ impl<C> ReflectedFn<C> {
                 self.params.len()
             ));
         }
-        buf.clear();
-        for (index, (conv, value)) in self.params.iter().zip(args).enumerate() {
-            match conv.to_reflect(*value) {
-                Ok(arg) => buf.push(arg),
-                Err(message) => {
-                    let name = self.info.params.get(index).map_or("?", |p| p.name);
-                    buf.clear();
-                    return Err(format!("argument `{name}` {message}"));
-                }
+        // Keep the values already there: writing over them reuses their storage.
+        buf.resize(self.params.len(), RValue::Unit);
+        for (index, ((conv, value), slot)) in
+            self.params.iter().zip(args).zip(buf.iter_mut()).enumerate()
+        {
+            if let Err(message) = conv.write_reflect(*value, slot) {
+                let name = self.info.params.get(index).map_or("?", |p| p.name);
+                return Err(format!("argument `{name}` {message}"));
             }
         }
         let info = self.info;
         let mut outcome = None;
         (self.lend)(ctx, &mut |slots| {
-            let mut frame = CallFrame::new(buf.as_mut_slice()).with_context(slots);
+            let mut frame = CallFrame::new(buf.as_mut_slice())
+                .with_context(slots)
+                .with_result(ret);
             outcome = Some(info.call(&mut frame));
         });
-        buf.clear();
-        let value = match outcome {
+        match outcome {
             None => return Err("the host's context lender did not make the call".into()),
-            Some(Ok(value)) => value,
+            Some(Ok(_)) => {}
             Some(Err(ReflectError::Call(CallError::Failed { message, .. }))) => {
                 return Err(message);
             }
             Some(Err(ReflectError::Call(err))) => return Err(err.to_string()),
             Some(Err(err)) => return Err(err.to_string()),
-        };
+        }
         match self.ret {
             None => Ok(None),
-            Some(conv) => conv.to_pin(&value).map(Some),
+            Some(conv) => conv.to_pin(ret).map(Some),
         }
     }
 }
