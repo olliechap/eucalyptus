@@ -1,5 +1,6 @@
-//! A batch on a reserved pool allocates nothing (KERN-31): `parallel_for` and
-//! `parallel_chunks_mut` queue their parts without a box or a completion, a scope reuses a kept
+//! A batch on a reserved pool allocates nothing (KERN-31, KERN-34): `parallel_for`,
+//! `parallel_chunks_mut` and `parallel_rows` queue their parts without a box or a completion,
+//! `Scope::spawn` holds a closure that fits in the job itself, a scope reuses a kept
 //! state, and `JobSystem::reserve` sizes the queue lane and the kept states for the batches'
 //! peak queue depth and nesting up front, so no batch allocates however the threads are
 //! scheduled, at 0 and 3 workers and in the ordered modes. Exactly one test in its own binary
@@ -9,7 +10,7 @@
 
 mod common;
 
-use euc_kernel::{JobMode, JobSystem};
+use euc_kernel::{JobDesc, JobMode, JobSystem, Reservation, TaskPriority};
 use euc_memory::CountingAllocator;
 
 #[global_allocator]
@@ -22,8 +23,8 @@ fn main() {
     );
 }
 
-/// The most jobs [`batches`] queues at once: 32 parts of one batch, or a nested batch's 4 outer
-/// parts and the 8 inner parts of each.
+/// The most jobs [`batches`] queues at once: 32 parts of one batch, 32 scoped jobs, or a nested
+/// batch's 4 outer parts and the 8 inner parts of each.
 const QUEUE_DEPTH: usize = 4 + 4 * 8;
 /// The most scopes [`batches`] has at once: the nested batch's outer scope and one per part.
 const SCOPE_STATES: usize = 1 + 4;
@@ -40,6 +41,25 @@ fn batches(jobs: &JobSystem, data: &mut [u32], sums: &[std::sync::atomic::Atomic
     });
     // A nested batch takes a second kept state while the first is in use.
     jobs.parallel_for(0..4, 1, |_| jobs.parallel_for(0..64, 8, |_| {}));
+    // KERN-34: 32 row bands of two buffers, and 32 scoped jobs that borrow the caller's data.
+    let (colour, rest) = data.split_at_mut(32 * 31);
+    let depth = &mut rest[..32 * 31];
+    jobs.parallel_rows(31, 1, (colour, depth), |row, (c, d)| {
+        c[0] = c[0].wrapping_add(row as u32);
+        d[0] = d[0].wrapping_add(1);
+    });
+    let desc = JobDesc {
+        name: "scope_alloc.spawn",
+        priority: TaskPriority::Normal,
+        tag: euc_memory::MemTag::Kernel,
+    };
+    jobs.scope(|scope| {
+        for (i, sum) in sums.iter().enumerate().step_by(62).take(32) {
+            scope.spawn(desc, move || {
+                sum.fetch_add(i as u32, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
+    });
 }
 
 fn a_warm_batch_allocates_nothing() {
@@ -65,7 +85,10 @@ fn a_warm_batch_allocates_nothing() {
     let mut report = Vec::new();
     for (name, workers, mode) in modes {
         let jobs = JobSystem::with_mode(workers, mode);
-        jobs.reserve(QUEUE_DEPTH, SCOPE_STATES);
+        jobs.reserve(Reservation {
+            queue_depth: QUEUE_DEPTH,
+            scope_states: SCOPE_STATES,
+        });
         let mut data = vec![1u32; 2_000];
         let sums: Vec<_> = (0..2_000)
             .map(|_| std::sync::atomic::AtomicU32::new(0))
@@ -79,11 +102,17 @@ fn a_warm_batch_allocates_nothing() {
         }
         let made = GLOBAL.report().allocations - before;
         threads::assert(1 + jobs.worker_count(), name);
-        report.push((name, made));
+        report.push((name, made, jobs.stats().boxed_spawns));
     }
-    println!("allocations in 16 rounds on a reserved pool (3 batches each): {report:?}");
-    for (name, made) in report {
+    println!(
+        "allocations and boxed spawns in 16 rounds on a reserved pool (5 batches each): {report:?}"
+    );
+    for (name, made, boxed) in report {
         assert_eq!(made, 0, "{name}: a warm batch allocated {made} times");
+        assert_eq!(
+            boxed, 0,
+            "{name}: {boxed} scoped closures did not fit the inline slot"
+        );
     }
 }
 
