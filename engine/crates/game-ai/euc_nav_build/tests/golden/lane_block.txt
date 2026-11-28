@@ -18,7 +18,6 @@ chunk 0xa origin (64, 0, 64)
   lane 16 r2.1f Car w 3.50 v 13.9 s 0.00 -> 50.00 len 50.00 points 8 left - right -
   lane 17 r2.1f Car w 3.50 v 13.9 s 78.00 -> 128.00 len 50.00 points 8 left - right -
   connector j0 arm 0 r1.2f @ 50.00 -> r2.0b @ 50.00 radius 15.19 len 24.83 points 26
-  connector j0 arm 0 r1.4f @ 50.00 -> r2.0b @ 50.00 radius 12.48 len 30.88 points 32
   connector j0 arm 0 r1.2f @ 50.00 -> r1.2f @ 78.00 radius 10000.00 len 28.00 points 29
   connector j0 arm 0 r1.3f @ 50.00 -> r1.3f @ 78.00 radius 10000.00 len 28.00 points 29
   connector j0 arm 0 r1.4f @ 50.00 -> r1.4f @ 78.00 radius 10000.00 len 28.00 points 29

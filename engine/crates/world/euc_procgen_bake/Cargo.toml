@@ -42,6 +42,10 @@ euc_procgen_nodes_offline = { workspace = true }
 # The reference world's gate (PROC-11) streams its cooked cells through world partition.
 euc_ecs = { workspace = true }
 euc_world_cook = { workspace = true }
+# The reference world's junctions go through navigation's lane cook (NAV-19), as the world's
+# lane cook copies them; dev only, so procgen and navigation have no crate edge.
+euc_nav = { workspace = true }
+euc_nav_build = { workspace = true, default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -9,6 +9,11 @@ use euc_asset_db::AssetId;
 use euc_ddc::{DerivedDataCache, StepRunner};
 use euc_ecs::{World, WorldDesc};
 use euc_math::{DVec3, WorldPos};
+use euc_nav::{LaneChunkKey, LaneKind as NavLaneKind, LaneSettings};
+use euc_nav_build::{
+    cook_lane_chunks, crossing_connectors, JunctionArmInput, JunctionInput, LaneCellInput,
+    LaneRunInput, LaneTravel,
+};
 use euc_procgen::{EvalConfig, NodeRegistry, ProcGraph};
 use euc_procgen_bake::reference::{
     golden_text, reference_files, ReferenceCook, ReferenceWorld, LAYER_ALPINE, LAYER_FOREST,
@@ -330,4 +335,90 @@ fn the_reference_files_read_back_and_name_each_other() {
         OverrideSet::from_ron(&overrides.to_ron()).expect("reads"),
         overrides
     );
+}
+
+/// What a world's lane cook does with terrain's road data (as `euc_terrain_cook`'s
+/// `lane_export.rs` does).
+fn lane_input(data: &euc_terrain::RoadCellData, grid: &euc_world::GridDesc) -> LaneCellInput {
+    use euc_terrain::{LaneDirection, LaneKind};
+    LaneCellInput {
+        chunk: LaneChunkKey(data.cell.to_bits()),
+        origin: euc_terrain::RoadCellData::origin(data.cell, grid),
+        runs: data
+            .lanes
+            .iter()
+            .map(|l| LaneRunInput {
+                road: l.spline_id,
+                lane: l.lane,
+                kind: match l.kind {
+                    LaneKind::Car => NavLaneKind::Car,
+                    LaneKind::Bus => NavLaneKind::Bus,
+                    LaneKind::Bike => NavLaneKind::Bike,
+                    LaneKind::Tram => NavLaneKind::Tram,
+                    LaneKind::Rail => NavLaneKind::Rail,
+                    LaneKind::Sidewalk => NavLaneKind::Sidewalk,
+                    LaneKind::Parking => NavLaneKind::Parking,
+                },
+                travel: match l.direction {
+                    LaneDirection::Forward => LaneTravel::Forward,
+                    LaneDirection::Backward => LaneTravel::Backward,
+                    LaneDirection::Both => LaneTravel::Both,
+                },
+                width_m: l.width_m,
+                speed_limit_mps: l.speed_limit_mps,
+                s_start_m: l.s_start_m,
+                s_end_m: l.s_end_m,
+                points: l
+                    .points
+                    .iter()
+                    .map(|p| euc_math::Vec3::new(p[0], p[1], p[2]))
+                    .collect(),
+            })
+            .collect(),
+        junctions: data
+            .junctions
+            .iter()
+            .map(|j| JunctionInput {
+                id: j.id,
+                pos: euc_math::Vec3::new(j.pos[0], j.pos[1], j.pos[2]),
+                radius_m: j.radius_m,
+                arms: j
+                    .arms
+                    .iter()
+                    .map(|a| JunctionArmInput {
+                        road: a.spline_id,
+                        s_m: a.s_m,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+/// NAV-19: every junction of the reference world goes through the lane cook with no two
+/// connectors of one arm joining one kind crossing, U-turns on or off.
+#[test]
+fn the_reference_junctions_cook_with_no_crossing_connectors() {
+    let Shared { world, cook, .. } = shared();
+    let cells: Vec<LaneCellInput> = cook
+        .road_data
+        .iter()
+        .map(|d| lane_input(d, &world.grid))
+        .collect();
+    assert_eq!(cook.junctions.len(), 2);
+    for u_turns in [false, true] {
+        let settings = LaneSettings {
+            u_turns,
+            ..LaneSettings::default()
+        };
+        let chunks = cook_lane_chunks(&cells, &settings).expect("the lanes cook");
+        let junctions: usize = chunks.iter().map(|c| c.junctions.len()).sum();
+        assert_eq!(junctions, cook.junctions.len(), "u-turns {u_turns}");
+        // Junction 1 lies inside junction 0, so only one of its arms has lanes and it joins
+        // nothing without U-turns (terrain's junctions, NAV-19 Still open); junction 0 joins
+        // its roads.
+        let connectors: usize = chunks.iter().map(|c| c.connectors.len()).sum();
+        assert!(connectors > 0, "u-turns {u_turns}");
+        assert_eq!(crossing_connectors(&chunks), vec![], "u-turns {u_turns}");
+    }
 }
