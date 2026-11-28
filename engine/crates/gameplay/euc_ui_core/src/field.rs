@@ -1376,8 +1376,8 @@ fn on_outline(edges: &[Edge], fill: &FillEdges, p: P) -> bool {
 /// below (bits 4 to 6).
 fn signs(t: &[f64; 4]) -> u8 {
     let mut m = 0;
-    for c in 0..3 {
-        m |= u8::from(t[c] > 0.0) << c | u8::from(t[c] < 0.0) << (c + 4);
+    for (c, d) in t[..3].iter().enumerate() {
+        m |= u8::from(*d > 0.0) << c | u8::from(*d < 0.0) << (c + 4);
     }
     m
 }
