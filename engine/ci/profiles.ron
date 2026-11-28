@@ -39,7 +39,9 @@
             opt_level: Three,
             lto: Thin,
             codegen_units: 1,
-            debug: None,
+            // Line tables, for file and line in symbolicated crashes (TELE-20). The packer
+            // strips them with the symbols, and keeps them in the store with `--debuginfo`.
+            debug: LineTables,
             // Kept for the packer, which publishes the symbols and then strips (TELE-06).
             strip: false,
         ),
@@ -52,7 +54,9 @@
             opt_level: Three,
             lto: Thin,
             codegen_units: 16,
-            debug: None,
+            // Line tables, for file and line in symbolicated crashes (TELE-20). The packer
+            // strips them with the symbols, and keeps them in the store with `--debuginfo`.
+            debug: LineTables,
             // Kept for the packer, which publishes the symbols and then strips (TELE-06).
             strip: false,
         ),

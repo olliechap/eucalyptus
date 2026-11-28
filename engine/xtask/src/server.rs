@@ -57,7 +57,9 @@ pub const WEB_BUILDS: &[(&str, &[&str])] =
 /// networking crate through it, and only telemetry's `net` feature, which no workspace crate
 /// turns on, adds the adapters from transport and netcode (TELE-04). Neither links
 /// `rustc-demangle`, which only the packer's `tools` build uses to name symbols (TELE-06; std
-/// carries its own demangler, which is not a Cargo package).
+/// carries its own demangler, which is not a Cargo package), nor `gimli`, which only
+/// diagnostics' and telemetry's `debuginfo` features use to read file and line at ingest
+/// (TELE-20; std's backtrace carries its own copy, which is not a Cargo package).
 /// Neither the client nor the cook
 /// links libopus without default features (AUD-12), or the mesh and scene importers and the
 /// collider cook (KERN-18), and the cook links no image codec without them (APIPE-37). The renderer reads cooked records from `euc_asset_format` and links
@@ -92,6 +94,7 @@ pub const LEAN: &[(&str, &[&str])] = &[
             "euc_netcode",
             "euc_replication",
             "rustc-demangle",
+            "gimli",
         ],
     ),
     (
@@ -103,6 +106,7 @@ pub const LEAN: &[(&str, &[&str])] = &[
             "euc_online",
             "euc_physics",
             "rustc-demangle",
+            "gimli",
         ],
     ),
     (
