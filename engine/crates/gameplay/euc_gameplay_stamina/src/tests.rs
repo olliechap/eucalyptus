@@ -98,3 +98,25 @@ fn stamina_spend_and_bad_input() {
         assert_eq!(s.fraction(&bad), 0.0);
     }
 }
+
+#[test]
+fn stamina_round_trips_through_its_parts() {
+    let p = stamina_params();
+    let mut s = Stamina::full(&p);
+    // A rested meter's `since_use_s` is `INFINITY`, and it comes back exactly.
+    assert_eq!(s.parts(), (1.0, f32::INFINITY, false));
+    let (v, since, ex) = s.parts();
+    assert_eq!(Stamina::from_parts(v, since, ex), s);
+    // Through a drain, an exhaustion, the delay and a recovery, every meter comes back exactly.
+    for i in 0..600 {
+        s.step(&p, i < 300, STAMINA_DT);
+        let (v, since, ex) = s.parts();
+        assert_eq!(Stamina::from_parts(v, since, ex), s, "tick {i}");
+    }
+    // Out-of-range parts are held as `step` holds them.
+    let bad = Stamina::from_parts(f32::NAN, f32::NAN, true);
+    assert_eq!(bad.parts(), (0.0, 0.0, true));
+    let bad = Stamina::from_parts(-2.0, -1.0, false);
+    assert_eq!(bad.parts(), (0.0, 0.0, false));
+    assert_eq!(Stamina::from_parts(f32::INFINITY, 0.5, false).value(), 0.0);
+}

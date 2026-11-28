@@ -20,7 +20,7 @@
 use euc_ecs::Component;
 use euc_gameplay::{
     AimPose, AimRig, AimStance, CharacterMovement, LadderGrip, Mantle, MovementMode,
-    MovementParams, PawnEye, Shoulder, WallGrip,
+    MovementParams, PawnEye, Shoulder, SprintStamina, Stamina, StaminaParams, WallGrip,
 };
 use std::ops::RangeInclusive;
 
@@ -652,6 +652,111 @@ movement_params_mirror!(
 
 impl Component for NetMovementParams {}
 
+/// A pawn's sprint `StaminaParams` on the wire (GAME-53), beside [`NetSprint`]: sent reliably as
+/// snapshot state and only when it changes, as [`NetMovementParams`] is, and predicted, so a
+/// rollback that crosses a change re-simulates each tick with its own params. Every field
+/// travels exactly (raw `f32` bits): the server gates sprint with these values.
+///
+/// Only the owner predicts the meter, so only the owner is sent its params (`OwnerOnly`, as
+/// [`NetSprint`]); every other client takes a pawn's mode from [`NetPawn`]. The server writes it
+/// from the pawn's `SprintStamina`, which stays the source there; on the owner's client the
+/// mirror is the source. [`capture`](Self::capture) and [`load`](Self::load) name every field
+/// with no `..`, so a field added to `StaminaParams` and not carried here is a compile error.
+#[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
+#[replicated(stream = snapshot, condition = OwnerOnly)]
+#[predicted]
+pub struct NetSprintParams {
+    pub max: f32,
+    pub drain: f32,
+    pub regen: f32,
+    pub regen_delay_s: f32,
+    pub recover_fraction: f32,
+}
+
+impl Component for NetSprintParams {}
+
+impl NetSprintParams {
+    pub fn capture(p: &StaminaParams) -> Self {
+        let StaminaParams {
+            max,
+            drain,
+            regen,
+            regen_delay_s,
+            recover_fraction,
+        } = *p;
+        Self {
+            max,
+            drain,
+            regen,
+            regen_delay_s,
+            recover_fraction,
+        }
+    }
+
+    pub fn load(&self) -> StaminaParams {
+        let Self {
+            max,
+            drain,
+            regen,
+            regen_delay_s,
+            recover_fraction,
+        } = *self;
+        StaminaParams {
+            max,
+            drain,
+            regen,
+            regen_delay_s,
+            recover_fraction,
+        }
+    }
+}
+
+/// A pawn's sprint stamina meter on the wire (GAME-53): the parts of its `SprintStamina`'s
+/// [`Stamina`]. Every field gates the sprint branch, so all three are lossless (raw `f32` bits
+/// and a bool) and compared exactly, on the grid both sides share as [`NetPawnMotion`]'s fields
+/// are. A rested meter's `since_use_s` is `INFINITY`, which travels exactly.
+///
+/// Predicted, so netcode's history rolls the meter back with the pawn's other mirrors and a
+/// correction restores it, and sent to the owner only (`OwnerOnly`): only the owner predicts it.
+/// The server captures it from the pawn's `SprintStamina` each time prediction takes the pawn
+/// over (the hand-over removes it when prediction gives the pawn back to `gameplay.movement`),
+/// so a bot's meter carries on when a player takes the pawn and back again.
+#[derive(
+    Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, Default, PartialEq,
+)]
+#[replicated(stream = snapshot, condition = OwnerOnly)]
+#[predicted]
+pub struct NetSprint {
+    pub value: f32,
+    pub since_use_s: f32,
+    pub exhausted: bool,
+}
+
+impl Component for NetSprint {}
+
+impl NetSprint {
+    pub fn capture(meter: &Stamina) -> Self {
+        let (value, since_use_s, exhausted) = meter.parts();
+        Self {
+            value,
+            since_use_s,
+            exhausted,
+        }
+    }
+
+    pub fn load(&self) -> Stamina {
+        Stamina::from_parts(self.value, self.since_use_s, self.exhausted)
+    }
+
+    /// The pawn's `SprintStamina` from this meter and `params`' mirror.
+    pub fn sprint(&self, params: &NetSprintParams) -> SprintStamina {
+        SprintStamina {
+            params: params.load(),
+            meter: self.load(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -744,6 +849,77 @@ mod tests {
         let net = NetMovementParams::capture(&params);
         assert_eq!(net.load(), params);
         assert_eq!(on_grid(&net), net, "every field travels exactly");
+    }
+
+    #[test]
+    fn sprint_stamina_round_trips_exactly() {
+        let params = StaminaParams {
+            max: 1.0 / 3.0,
+            drain: 0.1 + 0.2,
+            regen: 0.7,
+            regen_delay_s: 1.25,
+            recover_fraction: 0.3,
+        };
+        let net = NetSprintParams::capture(&params);
+        assert_eq!(net.load(), params);
+        assert_eq!(on_grid(&net), net, "every param travels exactly");
+        // A rested meter: `since_use_s` is `INFINITY`, and the wire carries it exactly.
+        let mut meter = Stamina::full(&params);
+        let rested = NetSprint::capture(&meter);
+        assert_eq!(rested.since_use_s, f32::INFINITY);
+        assert_eq!(on_grid(&rested), rested);
+        assert_eq!(on_grid(&rested).load(), meter);
+        // Through a drain to empty, the exhausted walk and the refill, every meter travels and
+        // loads back exactly.
+        let mut exhausted = false;
+        for i in 0..400 {
+            meter.step(&params, i < 120, 1.0 / 60.0);
+            exhausted |= meter.exhausted();
+            let net = NetSprint::capture(&meter);
+            assert_eq!(on_grid(&net), net, "tick {i}");
+            assert_eq!(on_grid(&net).load(), meter, "tick {i}");
+            assert!(NetSprint::matches(&net, &on_grid(&net)));
+        }
+        assert!(
+            exhausted && !meter.exhausted(),
+            "the meter emptied and recovered"
+        );
+        let sprint = NetSprint::capture(&meter).sprint(&net);
+        assert_eq!((sprint.params, sprint.meter), (params, meter));
+    }
+
+    #[test]
+    fn the_sprint_mirrors_cost_what_the_spec_reports() {
+        // Three raw fields: 32 + 32 + 1 bits in full; a delta is a changed bit per field and
+        // each changed field in full.
+        assert_eq!(NetSprint::MAX_BITS, 65);
+        assert_eq!(NetSprintParams::MAX_BITS, 5 * 32);
+        let rest = NetSprint {
+            value: 0.5,
+            since_use_s: 2.0,
+            exhausted: false,
+        };
+        let bits = |t: &NetSprint, b: &NetSprint| {
+            let mut buf = [0u8; 32];
+            let mut w = BitWriter::new(&mut buf);
+            t.encode_delta(b, &mut w).unwrap();
+            w.bits_written()
+        };
+        // Regenerating after the delay: the value and the time move, the flag does not.
+        let regen = NetSprint {
+            value: 0.6,
+            since_use_s: 2.5,
+            ..rest
+        };
+        assert_eq!(bits(&regen, &rest), 3 + 64);
+        // Waiting out the delay (or sprinting with `since_use_s` held at 0): one field moves.
+        let waiting = NetSprint {
+            since_use_s: 2.5,
+            ..rest
+        };
+        assert_eq!(bits(&waiting, &rest), 3 + 32);
+        assert_eq!(bits(&rest, &rest), 3);
+        assert!(u64::from(NetSprint::MAX_DELTA_BITS) <= 3 + 65);
     }
 
     #[test]

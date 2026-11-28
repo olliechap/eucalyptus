@@ -18,7 +18,7 @@ use euc_gameplay::{
 };
 use euc_gameplay_net::{
     make_networked, GameplayNetPlugin, NetAimStance, NetIntent, NetLoadout, NetPawn, NetPawnMotion,
-    NetProjectile, NetProjectileSpec, NetSide, NetWeapon, NetWeaponBinding, NetWeaponOf,
+    NetProjectile, NetProjectileSpec, NetSide, NetSprint, NetWeapon, NetWeaponBinding, NetWeaponOf,
 };
 use euc_input::{ActionId, ActionMap, InputAction, InputFrame, InputFrameAssembler};
 use euc_kernel::{App, AppDesc, AppMode, FramePhase};
@@ -97,6 +97,9 @@ pub fn plugin(side: NetSide) -> GameplayNetPlugin {
 
 /// Each side's mirrors after every tick it simulated (a re-simulated tick keeps its last).
 pub type Record = Arc<Mutex<BTreeMap<u64, Vec<(NetPawn, Option<NetPawnMotion>, NetAimStance)>>>>;
+/// Each side's predicted pawns' sprint meters (GAME-53) after every tick it simulated, in the
+/// order of [`Record`]'s rows: `None` for a pawn without one.
+pub type SprintRecord = Arc<Mutex<BTreeMap<u64, Vec<Option<NetSprint>>>>>;
 /// Each side's predicted weapons' mirrors (in slot order) and pawns' loadouts after every tick
 /// it simulated.
 pub type WeaponRecord = Arc<Mutex<BTreeMap<u64, (Vec<NetWeapon>, Vec<NetLoadout>)>>>;
@@ -147,6 +150,7 @@ impl ReplicationSink for ReceiptSink {
 #[derive(Clone, Default)]
 pub struct Records {
     pub pawns: Record,
+    pub sprint: SprintRecord,
     pub weapons: WeaponRecord,
     pub projectiles: ProjectileRecord,
 }
@@ -249,6 +253,7 @@ pub fn prediction(side: NetSide, records: &Records) -> Prediction {
     p.interpolate_only::<TestNpc>();
     let weapon_record = Arc::clone(&records.weapons);
     let record = Arc::clone(&records.pawns);
+    let sprint = Arc::clone(&records.sprint);
     let projectiles = Arc::clone(&records.projectiles);
     let server = side == NetSide::Server;
     p.add_after_physics(
@@ -277,6 +282,14 @@ pub fn prediction(side: NetSide, records: &Records) -> Prediction {
                 .iter(world)
                 .collect();
             pawns.sort_unstable_by_key(|e| e.to_bits());
+            let rows: Vec<_> = pawns
+                .iter()
+                .filter(|e| {
+                    world.get::<NetPawn>(**e).is_some() && world.get::<NetAimStance>(**e).is_some()
+                })
+                .map(|&e| world.get::<NetSprint>(e).copied())
+                .collect();
+            sprint.lock().unwrap().insert(cx.tick, rows);
             let rows = pawns
                 .into_iter()
                 .filter_map(|e| {
@@ -596,6 +609,7 @@ pub struct Client {
     pub replication: Arc<Mutex<euc_replication::ReplicationClient>>,
     pub start: ScriptStart,
     pub record: Record,
+    pub sprint: SprintRecord,
     pub weapons: WeaponRecord,
     pub projectiles: ProjectileRecord,
     pub receipts: Receipts,
@@ -1098,6 +1112,7 @@ impl ClientPart {
             replication: replication.client().unwrap(),
             start,
             record: records.pawns,
+            sprint: records.sprint,
             weapons: records.weapons,
             projectiles: records.projectiles,
             receipts,
@@ -1113,6 +1128,7 @@ pub struct Scene {
     pub server_world: Arc<Mutex<World>>,
     pub server_endpoint: Arc<Mutex<Endpoint>>,
     pub server_record: Record,
+    pub server_sprint: SprintRecord,
     pub server_weapons: WeaponRecord,
     pub server_projectiles: ProjectileRecord,
     pub clients: Vec<Client>,
@@ -1179,6 +1195,7 @@ impl Scene {
             server_world: server.world,
             server_endpoint: server.endpoint,
             server_record: server.records.pawns,
+            server_sprint: server.records.sprint,
             server_weapons: server.records.weapons,
             server_projectiles: server.records.projectiles,
             clients: out,
@@ -1350,6 +1367,23 @@ impl Scene {
 }
 
 pub type PawnRow = (NetPawn, Option<NetPawnMotion>, NetAimStance);
+
+impl Scene {
+    /// The ticks both client `i` and the server simulated, with each side's sprint meter of the
+    /// client's pawn (GAME-53).
+    pub fn shared_sprint(&self, i: usize) -> Vec<(u64, Option<NetSprint>, Option<NetSprint>)> {
+        let client = self.clients[i].sprint.lock().unwrap();
+        let server = self.server_sprint.lock().unwrap();
+        client
+            .iter()
+            .filter_map(|(tick, rows)| {
+                let c = *rows.first()?;
+                let s = *server.get(tick)?.get(i)?;
+                Some((*tick, c, s))
+            })
+            .collect()
+    }
+}
 
 /// Runs the script and the idle after it.
 pub fn run_script(scene: &mut Scene) {

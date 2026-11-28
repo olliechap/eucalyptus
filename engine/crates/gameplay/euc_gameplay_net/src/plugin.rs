@@ -6,7 +6,7 @@ use euc_ecs::{Entity, SystemDesc, With, World};
 use euc_gameplay::{
     intent_from_frame, pawn_capsule, step_movement, AimRig, AimStance, CharacterMovement,
     ExternalStep, IntentBindings, MoveIntent, MovementParams, PawnEye, PawnInput, PawnStep,
-    GAMEPLAY_ACCESS, MOVEMENT,
+    SprintStamina, GAMEPLAY_ACCESS, MOVEMENT,
 };
 use euc_input::InputFrameAssembler;
 use euc_math::Vec3;
@@ -18,7 +18,8 @@ use euc_physics::{
 use euc_replication::{NetClass, NetReplicate, Owner, RegistryError, ReplicationRegistryBuilder};
 
 use crate::mirror::{
-    load_movement, NetAimStance, NetMovementParams, NetPawn, NetPawnMotion, NetPawnRig,
+    load_movement, NetAimStance, NetMovementParams, NetPawn, NetPawnMotion, NetPawnRig, NetSprint,
+    NetSprintParams,
 };
 use crate::weapon::{NetLoadout, NetWeapon, NetWeaponBinding, NetWeaponSeed};
 
@@ -121,6 +122,8 @@ impl GameplayNetPlugin {
         builder.register::<NetAimStance>()?;
         builder.register::<NetPawnRig>()?;
         builder.register::<NetMovementParams>()?;
+        builder.register::<NetSprintParams>()?;
+        builder.register::<NetSprint>()?;
         builder.register::<NetWeaponBinding>()?;
         builder.register::<NetWeaponSeed>()?;
         builder.register::<NetWeapon>()?;
@@ -156,6 +159,8 @@ impl GameplayNetPlugin {
         prediction.register::<NetPawnMotion>();
         prediction.register::<NetAimStance>();
         prediction.register::<NetMovementParams>();
+        prediction.register::<NetSprintParams>();
+        prediction.register::<NetSprint>();
         prediction.register::<NetLoadout>();
         prediction.register::<NetWeapon>();
         prediction.interpolate::<crate::NetProjectile>();
@@ -198,8 +203,7 @@ impl GameplayNetPlugin {
     /// params (GAME-14), and feeding replication's interest management (`NetOrigin`, and each
     /// owner's view and team in `NetViews`, GAME-41); on a client, giving replicated pawns their
     /// gameplay components, following the ones it does not predict, opting in to `euc_gameplay`'s
-    /// animation LOD viewer and pinning predicted characters at Full (ANIM-18); on both, warning
-    /// once per predicted pawn that carries `SprintStamina` (GAME-51). Install it after
+    /// animation LOD viewer and pinning predicted characters at Full (ANIM-18). Install it after
     /// `euc_physics::PhysicsPlugin` and `euc_gameplay::GameplayPlugin`.
     pub fn install(&self, world: &mut World) {
         world.insert_resource(self.intent.clone());
@@ -229,14 +233,6 @@ impl GameplayNetPlugin {
         match self.side {
             NetSide::Server => {
                 world.add_system_before(MOVEMENT, desc(HAND_OVER), hand_over);
-                // After the hand-over gives an owned pawn its `ExternalStep` (GAME-51, B-S3).
-                let mut stamina = crate::stamina::StaminaWarning::new(true);
-                world.add_system_between(
-                    HAND_OVER,
-                    MOVEMENT,
-                    desc(crate::stamina::STAMINA_UNPREDICTED),
-                    move |world: &mut World| stamina.run(world),
-                );
                 // Before movement, and so before netcode's prediction systems and anti-cheat's
                 // validators (GAME-14).
                 world.add_system_before(
@@ -288,13 +284,6 @@ impl GameplayNetPlugin {
                 // It moves the pawns a client does not predict, so it runs before colliders are
                 // posed from them (NETC-20); the sight blockers keep the same side of the marker.
                 world.add_system_before(POSE_COLLIDERS, desc(FOLLOW_PAWNS), follow_pawns);
-                // A predicted pawn carrying `SprintStamina` warns once (GAME-51, B-S3).
-                let mut stamina = crate::stamina::StaminaWarning::new(false);
-                world.add_system_after(
-                    FOLLOW_PAWNS,
-                    desc(crate::stamina::STAMINA_UNPREDICTED),
-                    move |world: &mut World| stamina.run(world),
-                );
                 world.add_system_before(
                     POSE_COLLIDERS,
                     desc(crate::sight::FOLLOW_SIGHT_BLOCKERS),
@@ -418,8 +407,9 @@ fn probe_ground(
     query.raycast(&ray, filter).map(|hit| hit.body)
 }
 
-/// `gameplay_net.pawn`: each predicted pawn loads its mirrors, advances its aim stance and runs
-/// movement's step with its owner's input, then stores the result in its mirrors and caches.
+/// `gameplay_net.pawn`: each predicted pawn loads its mirrors, advances its aim stance, gates its
+/// owner's sprint through its stamina meter (GAME-53) and runs movement's step with the gated
+/// input, then stores the result in its mirrors and caches.
 fn step_pawns(
     world: &mut World,
     cx: &PredictionContext<'_>,
@@ -466,6 +456,14 @@ fn step_pawns(
             filter = filter.exclude_body(body);
         }
         let mut m = load_movement(&pawn, Some(&motion), &params);
+        // The meter gates the intent where `gameplay.movement` gates it offline: from the state
+        // before the step, with the same call (GAME-53). `PawnInput` keeps the owner's input, as
+        // offline, and only the step takes the gated intent.
+        let mut sprint = sprint_of(world, e, server);
+        let move_intent = match &mut sprint {
+            Some(s) => s.gate(&m, &frame_intent, dt),
+            None => frame_intent,
+        };
         let feet = pawn.feet();
         m.ground_body = probe_ground(&query, &filter, &m, feet);
         let was = world
@@ -480,7 +478,7 @@ fn step_pawns(
         // The root delta the pawn's predicted graph made on the tick before (ANIM-20b, R12);
         // zero for every pawn whose graph prediction does not step (R2).
         let (root, root_yaw) = crate::anim::root_motion_of(world, e, &pawn);
-        let feet = step_movement(&step, &mut m, feet, &frame_intent, root);
+        let feet = step_movement(&step, &mut m, feet, &move_intent, root);
         // A turn lands after the move, as `gameplay.movement` applies it offline.
         if root_yaw != 0.0 && m.mode != euc_gameplay::MovementMode::Mantling {
             m.facing_yaw = wrap_angle(m.facing_yaw + root_yaw);
@@ -491,7 +489,48 @@ fn step_pawns(
         let reshape = reshaped(before.as_ref(), &params, m.crouched);
         write_caches(world, e, &stored, m, &params, was, reshape);
         let _ = world.insert(e, PawnInput(frame_intent));
+        if let Some(s) = sprint {
+            // The pawn's own `SprintStamina` follows, so a pawn handed back to
+            // `gameplay.movement` carries on from where prediction left its meter.
+            let _ = world.insert(e, NetSprint::capture(&s.meter));
+            let _ = world.insert(e, s);
+        }
     }
+}
+
+/// The sprint meter a predicted pawn steps with this tick (GAME-53), or `None` for a pawn
+/// without one, which steps exactly as before.
+///
+/// On the server the pawn's `SprintStamina` is the source of the params: its `NetSprintParams`
+/// is written from it only when it differs, so it is sent only then. The meter is the pawn's
+/// `NetSprint`, captured from `SprintStamina` when absent: `gameplay_net.hand_over` captures it
+/// each time prediction takes the pawn over and removes it when prediction gives the pawn back,
+/// so a stale meter never survives a hand-over. A pawn that lost its `SprintStamina` loses both
+/// mirrors. On a client both mirrors at the tick being simulated are the source.
+fn sprint_of(world: &mut World, e: Entity, server: bool) -> Option<SprintStamina> {
+    if !server {
+        let meter = world.get::<NetSprint>(e)?;
+        let params = world.get::<NetSprintParams>(e)?;
+        return Some(meter.sprint(params));
+    }
+    let Some(own) = world.get::<SprintStamina>(e).copied() else {
+        if world.get::<NetSprint>(e).is_some() {
+            let _ = world.remove::<NetSprint>(e);
+        }
+        if world.get::<NetSprintParams>(e).is_some() {
+            let _ = world.remove::<NetSprintParams>(e);
+        }
+        return None;
+    };
+    let params = NetSprintParams::capture(&own.params);
+    if world.get::<NetSprintParams>(e) != Some(&params) {
+        let _ = world.insert(e, params);
+    }
+    let meter = world.get::<NetSprint>(e).map_or(own.meter, NetSprint::load);
+    Some(SprintStamina {
+        params: own.params,
+        meter,
+    })
 }
 
 /// The params a pawn steps with this tick, and the ones it stepped with before (GAME-40).
@@ -567,6 +606,9 @@ fn stepped_by_prediction(world: &World, pawn: Entity) -> bool {
 /// The server's `gameplay_net.hand_over`: a pawn that gained an owner gets `ExternalStep` (its
 /// mirrors already hold its state, `gameplay_net.publish_rigs` wrote them last frame), and one
 /// that lost its owner loses it, so `gameplay.movement` steps it from its gameplay components.
+/// A sprint meter goes with the pawn each way (GAME-53): taken over, its `NetSprint` is captured
+/// from the `SprintStamina` `gameplay.movement` stepped; given back, its `NetSprint` is removed,
+/// and `SprintStamina` holds the meter prediction left.
 fn hand_over(world: &mut World) {
     let pawns: Vec<Entity> = sorted(
         world
@@ -579,10 +621,17 @@ fn hand_over(world: &mut World) {
         match (stepped_by_prediction(world, e), external) {
             (true, false) => {
                 publish_mirrors(world, e);
+                if let Some(s) = world.get::<SprintStamina>(e) {
+                    let meter = NetSprint::capture(&s.meter);
+                    let _ = world.insert(e, meter);
+                }
                 let _ = world.insert(e, ExternalStep);
             }
             (false, true) => {
                 let _ = world.remove::<ExternalStep>(e);
+                if world.get::<NetSprint>(e).is_some() {
+                    let _ = world.remove::<NetSprint>(e);
+                }
             }
             _ => {}
         }
