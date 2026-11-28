@@ -710,7 +710,7 @@ changes again (reviews/tele04-plan-review.md, R13).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | TELE-04 | review |
+| P4m | M | TELE-04 | done |
 
 **Scope.** TELE-04 built the reporters and nothing in the engine calls them. Wire them in:
 
@@ -733,6 +733,8 @@ No new event and no change to a shipped one (TELE-16). The async-runtime and lay
 **Spec.** Module spec, "Network and session events" (reviews/tele04-pr414-review.md, C4).
 
 **Built (review).** `ProfileRoaming` remembers the last online call it made, and `step_reported` (or `report_error` after `step`) sends a failed call as `online.error` through the client's `TelemetryClient` (`report_online_error`); a refused write after a conflict reports as `PutProfileBytes` with `Aborted`, and roaming off or a settings error sends nothing. A dedicated server's telemetry session is `SessionId::for_this_run()`: random per process run, made once, and never taken from the online session. The reporters gate on `Consent::allows(EventClass::Session | Perf)`, not a level comparison, and `net.server` below five connections zeroes `loss_pct` and its byte sums as it does its percentiles (module spec updated). The networked client and server host is not wired in the engine: no engine crate runs a networked client loop or a dedicated server with telemetry, and `euc_gameplay_net` (L4) cannot depend on `euc_telemetry` (L5), so the host that owns both, a game today, calls `NetReporter` and `ServerNetReporter`; `docs/games.md` ("Network telemetry") says what it wires. The `net` feature stays off by default and no async runtime is added. Tests: `tests/net_events.rs::a_servers_session_is_its_runs_and_never_the_online_session` and the floor and bots tests extended for loss and bytes; `euc_client` `tests/roaming.rs::reported::a_failed_write_is_reported_as_online_error` and `a_start_that_fails_is_reported_and_roaming_off_is_not`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #13, with #700 retro-reviewed (`reviews/done-sweep/retro-700.md`, clear); record `reviews/done-sweep/TELE-17.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
 
 ### TELE-18 Platform minidumps
 

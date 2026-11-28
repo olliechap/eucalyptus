@@ -10,6 +10,7 @@
 // The derive names this crate as `::euc_reflect`, which must resolve inside it too.
 extern crate self as euc_reflect;
 
+mod call;
 mod field;
 mod function;
 mod loc;
@@ -32,8 +33,41 @@ pub mod settings;
 /// type's reflected path, then `::name`. One type has one annotated block.
 ///
 /// A parameter is passed by value, `&T` or `&mut T`, and `T` implements [`Reflect`]; `&str`
-/// is recorded as a `String` by reference. The return type implements `Reflect`, or is `()`.
-/// Rust's `#[deprecated]` and the doc comment are recorded.
+/// is recorded as a `String` by reference. The return type implements `Reflect`, or is `()`,
+/// or is `Result<T, E>` with both arguments written, where `T` is one of those: the function
+/// is then recorded as `fallible` with `T` as its return (REFL-17). Rust's `#[deprecated]` and
+/// the doc comment are recorded.
+///
+/// `call` (on a function or a block) also generates the thunk behind [`FnInfo::call`], so a
+/// tool can call the function with [`Value`]s in a [`CallFrame`]; then each parameter type
+/// implements [`FromReflect`] and a `Result`'s error implements `Display`. Without `call`,
+/// nothing is generated beyond the `FnInfo`. `#[script_api(context)]` on a `&T` or `&mut T`
+/// parameter makes it a host context parameter: recorded in [`FnInfo::context`], not passed by
+/// a script, and found by type among the frame's [`ContextSlot`]s; `T` need not be reflected.
+///
+/// ```
+/// use euc_reflect::{fn_info, script_api, CallFrame, ContextSlot, Reflect, Value};
+///
+/// pub struct Score(pub i64); // a host value, not reflected
+///
+/// #[script_api(call)]
+/// pub fn award(points: i64, #[script_api(context)] score: &mut Score) -> Result<i64, String> {
+///     if points < 0 {
+///         return Err(format!("{points} is negative"));
+///     }
+///     score.0 += points;
+///     Ok(score.0)
+/// }
+///
+/// let mut score = Score(10);
+/// let mut slots = [ContextSlot::new(&mut score)];
+/// let mut args = [5i64.as_value()];
+/// let out = fn_info!(award)
+///     .call(&mut CallFrame::new(&mut args).with_context(&mut slots))
+///     .unwrap();
+/// assert_eq!(out, 15i64.as_value());
+/// assert!(fn_info!(award).signature().ends_with("award(points: i64) -> Result<i64>"));
+/// ```
 ///
 /// ```
 /// use euc_reflect::{fn_info, script_api, Reflect, ScriptMethods, Stability, TypeRegistry};
@@ -157,6 +191,35 @@ pub mod settings;
 /// #[euc_reflect::script_api]
 /// impl Gauge {
 ///     pub fn full(&mut self) {}
+/// }
+/// ```
+///
+/// A context parameter is lent, so it is a reference:
+///
+/// ```compile_fail
+/// pub struct Score(pub i64);
+///
+/// #[euc_reflect::script_api]
+/// pub fn award(points: i64, #[script_api(context)] score: Score) {}
+/// ```
+///
+/// A `Result` names its error type, so an alias with one argument is refused:
+///
+/// ```compile_fail
+/// #[euc_reflect::script_api]
+/// pub fn load(name: &str) -> std::io::Result<i64> {
+///     Ok(1)
+/// }
+/// ```
+///
+/// and with `call`, the error is `Display`, so the call can report it:
+///
+/// ```compile_fail
+/// pub struct Opaque;
+///
+/// #[euc_reflect::script_api(call)]
+/// pub fn load(n: i64) -> Result<i64, Opaque> {
+///     Ok(n)
 /// }
 /// ```
 pub use euc_reflect_macros::script_api;
@@ -400,9 +463,18 @@ pub use euc_reflect_macros::script_api;
 /// ```
 pub use euc_reflect_macros::Reflect;
 
+pub use call::{CallError, CallFn, CallFrame, ContextInfo, ContextSlot};
 /// `fn_info!(path::to::function)`: the `&'static FnInfo` that [`script_api`] wrote for a free
 /// function, to give to [`TypeRegistry::register_fn`].
 pub use euc_reflect_macros::fn_info;
+/// What the thunk `#[script_api(call)]` generates calls. Not part of the public API.
+#[doc(hidden)]
+pub mod __call {
+    pub use crate::call::{
+        __arg, __ret, __ret_result, __ret_result_unit, __write_back, CallParts, ContextPart,
+        ReceiverPart,
+    };
+}
 pub use field::{value_encodes, FieldError};
 pub use function::{
     signature_type, Deprecation, FnId, FnInfo, FnRegisterError, ParamInfo, Pass, Receiver,
@@ -457,6 +529,8 @@ pub enum ReflectError {
     /// A field path that does not fit a live value, or a value that does not fit the field
     /// (REFL-15).
     Field(FieldError),
+    /// A call through [`FnInfo::call`] that did not return a value (REFL-17).
+    Call(CallError),
 }
 
 impl std::fmt::Display for ReflectError {
@@ -489,6 +563,7 @@ impl std::fmt::Display for ReflectError {
             ),
             Self::Migration(msg) => write!(f, "migration: {msg}"),
             Self::Field(err) => write!(f, "field: {err}"),
+            Self::Call(err) => write!(f, "call: {err}"),
         }
     }
 }

@@ -23,6 +23,8 @@
   `PerHost` with a host math fingerprint.
 - APIPE-14 (review): multi-mode BC7 in `bc7.rs`, every mode decoded in `euc_asset_format`,
   `cook.bc7_quality`.
+- APIPE-39 (review): `balanced` BC7 ranks partitions by a floor and checks candidates by
+  their fits' errors, the same bytes; `bench_bc7_4k` within its target by scaling.
 - **Missing:** ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, an object-store shared DDC (APIPE-22), cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
@@ -811,7 +813,7 @@ Still open:
   Content harder than it (every block an edge or independent channels, 30 to 73 µs a block)
   would take up to about 100 core-seconds, 6 s on 16 cores, over the hard limit; `fast` stays
   near 0.5 s on 16 cores. A sample on 16 cores, and faster fitting for hard blocks, are
-  follow-ups.
+  follow-ups (APIPE-39).
 - The lightmap bake (`euc_lighting_bake`) and the impostor step still call mode 6
   (`bc7_encode_block`); moving them to `bc7_encode_block_with` changes their bytes and is their
   owners' change, with their step versions.
@@ -2132,6 +2134,143 @@ in chunks sized for HTTP range reads, a layout IO-17's reader then follows. Soun
 one cooked format every platform shares; the browser decodes it through AUD-20.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets).
+
+### APIPE-39 BC7 `balanced` meets its 4K cook budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | APIPE-14 | review |
+
+**Goal.** A 4096 × 4096 texture with every mip cooks to BC7 at the default quality
+(`balanced`) within the budget row's 1.5 s target on typical content and under its 4 s hard
+limit on content that is hard for the encoder, both on 16 cores. APIPE-14 left it at about
+2.0 s scaled to 16 cores on typical content and about 6 s on hard content, past the hard limit.
+The encoder stays deterministic: the same texels give the same bytes on every machine, worker
+count and CPU feature set.
+
+**Read first.** APIPE-14 above, its Built paragraph and Still open; `euc_asset_pipeline/src/bc7.rs`
+(the search: `bc7_encode_block_with`, `rank`, `partitioned`, `fit`, `quantize_fit`, `evaluate`,
+`GOOD_ENOUGH`) and `texture.rs` (`bc7_encode_block`, the mode 6 encoder every block starts with,
+and `encode_blocks`, which spreads blocks over the cook's `JobSystem`);
+`tests/bench_bc7.rs::bench_bc7_4k` and this module spec's Performance budgets row for it.
+
+**Change.** `euc_asset_pipeline/src/bc7.rs` (the ranking, the fits, the candidate check, tests),
+`src/texture.rs` (the mode 6 fit, a rounding helper), `tests/bench_bc7.rs` (a hard-content
+measurement). This module's spec and `progress.md` row 8. No public API, setting or dependency
+changes.
+
+**API.** None changes. Internally:
+
+```rust
+// bc7.rs
+struct Ranking { /* each texel's moments, the partitions in order of a floor under their estimates */ }
+impl Ranking {
+    fn new(texels: &[[u8; 4]; 16], subsets: u8, chans: Range<usize>) -> Self;
+    fn best(&self, keep: usize, count: u8) -> Vec<(f32, u8)>; // = rank(..)[..keep], bit for bit
+}
+// texture.rs
+pub(crate) fn round_half_away(v: f32) -> f32; // f32::round without the library call
+```
+
+**Steps.**
+1. Measure where `balanced` spends a hard block (callgrind instruction counts, which are
+   repeatable where wall time in a shared container is not): partition ranking, the fits, the
+   mode 6 base, the candidate decodes.
+2. Rank partitions without estimating most of them: a floor under each partition's estimate
+   that needs no power iteration, partitions visited in floor order, the visit stopped once a
+   floor ranks after the last estimate kept. The kept partitions must be exactly the first of
+   the full ranking, so bytes do not move.
+3. Take a candidate block's error from its fits rather than packing and decoding it, and stop
+   fitting a candidate once its error so far loses.
+4. Integer and allocation-free inner loops in the fits and the mode 6 encoder, written so the
+   compiler can vectorise them; any arch-gated intrinsic must give the scalar path's bits and be
+   tested against it.
+5. If bytes move: bump `TEXTURE_PROCESSOR_VERSION`, re-pin each moved golden as a Person check,
+   and hold `balanced`'s PSNR on APIPE-14's generated images within 0.1 dB.
+6. Record the bench before and after, on this container's cores, and the hard content's time.
+
+**Tests.**
+- `ranking_keeps_the_full_rankings_best`: on random blocks of every kind and blocks of each
+  generated image, `Ranking::best` gives the full ranking's first 1, 2 and 8 entries bit for bit,
+  for two subsets over RGB and RGBA and three over RGB, from 16 and 64 partitions.
+- `round_matches_the_library`: `round_half_away` equals `f32::round` on every half point within
+  ±70,000 and its neighbours, and on a million random values below 2^31.
+- Debug builds assert, for every candidate the encoder offers, that its fits' error equals the
+  error of its packed decode, so every encoder test checks step 3.
+- `bc7_encode_is_deterministic` and `bc7_multi_mode_quality` keep their pins: the bytes and
+  quality of every quality level are unchanged.
+- `measure_bc7_4k_hard` (ignored, takes `bench::exclusive()`): the hard-content time.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo test --release -p euc_asset_pipeline
+--test bench_bc7 -- --ignored --nocapture` shows `bench_bc7_4k` within the target and the hard
+content under the hard limit, scaled to 16 cores; `cargo run -p xtask -- budgets-sync --check`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Check the floor's soundness argument (the floor must be at or under the f32 estimate
+as computed, rounding included, or the ranking can drop a partition): the equivalence test is
+its evidence. No `unsafe`, no runtime CPU dispatch. If bytes do not move there is no version bump
+and no re-cook.
+
+**Spec.** [asset-pipeline](../../modules/assets/asset-pipeline.md), the BC7 paragraphs in
+Implementation status and the Performance budgets row.
+
+**Built (review).** Provisional on: APIPE-14 (review; merged to main).
+
+- **Same bytes.** Every change keeps every quality's output byte for byte, so
+  `TEXTURE_PROCESSOR_VERSION` stays 5, no golden moves and nothing re-cooks:
+  `bc7_encode_is_deterministic`'s hashes for `fast`, `balanced` and `thorough` and every
+  `bc7_multi_mode_quality` pin pass unchanged. So `balanced`'s PSNR on APIPE-14's images is what
+  it was: gradient 47.36, independent 26.17, shapes 51.64, cutout 42.11 (alpha 50.34), mask
+  30.92 (alpha 29.08), normals 38.34 dB, a loss of 0.00 dB.
+- **Where the time went** (release wall time per block on the independent-channel image,
+  before): 72 µs, of which ranking the 64 two-subset and 64 three-subset partitions took 44
+  (each estimate is six steps of power iteration per subset); callgrind then split the rest
+  between the fits (about two thirds) and the mode 6 base.
+- **Ranking.** `Ranking` keeps each texel's moments and orders the partitions by a coarse
+  floor: the subset scatter's trace less its Frobenius norm (which bounds its largest
+  eigenvalue), over the count, from the exact integer scatter in f64. Partitions are visited in
+  that order; the visit stops when a floor ranks after the last estimate kept (estimate then
+  partition, as the full sort orders them), and a partition whose fine floor (the trace less
+  `sqrt(|S²|)`, a tighter eigenvalue bound) ranks after it is passed over. Each ceiling is
+  raised by 2e-5 of itself, several times what rounding moves the f32 estimate (its trace sum
+  and the power iteration's Rayleigh quotient, each within about 1e-6 of the Frobenius norm),
+  so a floor is under the estimate as computed; floors of subsets sum in the estimate's order,
+  and rounding is monotone, so the sums keep the order. Moments are packed into sixteen i32
+  lanes (count, four sums, ten distinct products) so a sum is four vector adds, and subset
+  membership comes from const masks.
+- **Candidates.** A candidate's error is the sum of its fits' errors, which already compare each
+  texel with the palette the decoder builds; it is packed only if it wins (debug builds assert
+  the sum against a decode). Modes 4 and 5 skip the scalar fit when the colour fit alone loses,
+  and partitioned modes stop at the first subset whose running error loses.
+- **Inner loops.** The mode 6 fit compares a texel with all 16 entries channel by channel in
+  i32 and takes the least `error * 16 + entry` (lowest entry on ties, as before), with no heap
+  allocation; `evaluate` builds only the palette's entries, in i32, and projects in i32 where
+  it divided in i64; the balanced p-bit choice quantises each endpoint once per p-bit, where it
+  quantised up to three times; `round_half_away` replaces `f32::round`, a library call on
+  baseline x86-64. SIMD is left to the compiler on plain integer code, whose lanes give the
+  scalar bits by construction (and Rust never reassociates or fuses floats), so there is no
+  `unsafe` and no runtime dispatch; Miri was not run, as nothing here is `unsafe`.
+- **Measured** on this container (4 cores, Xeon at 2.1 GHz, release, median of 5; before is
+  `origin/main` at 0936898 with the same bench file): `bench_bc7_4k` 6.43 s → 4.12 s, about
+  1.03 s scaled to 16 cores, under the 1.5 s target; `measure_bc7_4k_hard` (every block three
+  independent channels with noise, so none is good enough for mode 6) 26.9 s → 12.5 s, about
+  3.13 s on 16 cores, under the 4 s hard limit. Two runs of the final code gave 3.95 and
+  4.12 s, and 12.2 and 12.5 s; the slower are recorded.
+- **Bench.** `bench_bc7_4k` still takes `bench::exclusive()` and records the budget row;
+  `measure_bc7_4k_hard` shares its cook loop and prints its median for this record without
+  recording a budget sample.
+
+Still open:
+- Person check: both 16-core figures are this container's 4-core times divided by four; a run
+  on the 16-core reference workstation (`cargo test --release -p euc_asset_pipeline --test
+  bench_bc7 -- --ignored --nocapture`) replaces the scaling. Hard content keeps about 22 % headroom under the hard limit by scaling,
+  less if 16 cores share memory bandwidth or turbo worse than 4.
+- The mode 6 base (every block starts with it) is now the largest single cost on typical
+  content; making it cheaper needs a non-exhaustive index search, which would move `fast`'s
+  bytes and with them the lightmap bake's and the impostor step's, so it is left.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ## Module rules for implementers
 

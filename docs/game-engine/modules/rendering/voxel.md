@@ -65,7 +65,7 @@ Pixel art is drawn flat. A game that wants the same art in 3D (a voxel take on a
 3. Oblique boxes. Built.
 4. Extruded sprite figures and sheet frames. Built.
 5. Index-shared vertices and merging across heights; LODs for far areas.
-6. Run-time edits with chunked rebuilds (v2). Built (VOX-05, review); chunk LODs built (VOX-07, review); texel edits built (VOX-09, review); replication is VOX-08.
+6. Run-time edits with chunked rebuilds (v2). Built (VOX-05, done); chunk LODs built (VOX-07, review); texel edits built (VOX-09, review); replication is VOX-08.
 7. An asset processor that bakes meshes (VOX-06, review), and the agent surface (VOX-10).
 
 ## Public API sketch

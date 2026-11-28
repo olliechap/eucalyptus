@@ -281,7 +281,7 @@ PR may do both WPs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-13 | review |
+| P4m | S | SCRIPT-13 | done |
 
 **Goal.** Filed by the review of PR #559 (`reviews/p3b-batch1-pr559-review.md` P4). SCRIPT-13 made
 `LoadedPlugin::plugin()` and `snapshot_names` borrow, but `GamePlugin::name` and the `World`
@@ -296,6 +296,8 @@ unloaded.
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
 
 **Built (review).** The world copies each name into the heap when it is registered, and the five accessors keep their `&'static str`: `euc_ecs`'s private `intern` keeps one leaked copy per distinct text, in a `Mutex<BTreeSet>`, and the registry, reflected-component, reflected-resource, snapshot-codec and system entries store that copy (`register_component`, `register_reflected`, `register_reflect`, `register_reflect_resource`, `push_system` and `add_system_between`). A library calls its own copy of `euc_ecs`, so its copies come from its own set, but they live on the heap, which an unload does not unmap; each library load adds at most one copy per name. Copying was chosen over borrowed or owned returns because those accessors, `reflected_path`, `reflected_resource_path` and `last_plan` hand names to about 25 callers across nine crates, some of which keep them, and a borrowed name would have changed every signature while the copies are bounded and paid once per name. `GamePlugin::name` now returns `&str`, borrowed from the plugin (an implementation may still return `&'static str`); this change went in with SCRIPT-14's commit. Tests: `names_taken_from_a_library_plugins_world_outlive_the_library` (`tests/plugin_reload.rs`: the example host takes the system name, its timing name and every component name from v1's world, unloads v1, checks it is unmapped on Linux, then prints them; it fails with the copy disabled) and `euc_ecs`'s `registered_names_are_the_worlds_own_copies`. Not covered, being outside the five accessors: `reflected_info` and `reflected_resource_info` return the library's `&'static TypeInfo`, `SystemDesc::reads`/`writes` and the system anchors stay library slices, and query access names come from `type_name` in the library.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch25-ruling.md` #12; record `reviews/done-sweep/SCRIPT-15.md`, on `main` 488f5297 (`ci-logs/done-sweep/main-ci-488f5297.log`, every step to budgets, no skips, and `main-ci-488f5297-tail.log` for the browser smoke and cargo deny at the same sha, both exit 0; the ruling read the later commits to ac4870e4). Every dependency is `done`.
 
 ### SCRIPT-16 Migrations across a dylib fixture crate
 
@@ -325,6 +327,40 @@ gains a reflected component whose field is renamed, added and removed between bu
 **Tests.** A `TypeInfo` and a system's access names taken from a library plugin's world are still readable after the library is unloaded.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
+### SCRIPT-18 Graph host calls through reflected functions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REFL-17 | todo |
+
+**Scope.** Filed by REFL-17. `ScriptApi` gains a way to add a registered `#[script_api(call)]`
+function as a host function (for example `ScriptApi::add_reflected(&'static FnInfo)`): its
+node's pins come from `FnInfo::params` and `ret`, the type check reads their `TypeInfo`, and the
+interpreter's `HostCall` runs `FnInfo::call` with the host context `C` (and whatever else the
+host lends) as `ContextSlot`s, so `script.graph.interpret_in_pie` reaches every callable script
+API function without a hand-written `HostFn` closure. A fallible function's `CallError::Failed`
+goes through the fault policy like a `HostFn`'s `Err`. Generic fixtures only.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting"; reflection
+build spec REFL-17.
+
+### SCRIPT-19 An agent tool that calls a script API function
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REFL-17 | todo |
+
+**Scope.** Filed by REFL-17. A `script_call` tool in `euc_script`'s agent surface (beside the
+`script_*` tools SCRIPT-12 moved there) calls a function registered in a headless session's
+`TypeRegistry` by path or id, with JSON arguments built into `Value`s by each parameter's
+`TypeInfo`, the session's world and resources lent as context, and returns the result's `Value`
+as JSON or the `CallError`. Write access (`world.write`); only functions marked `call`, and only
+`Stable` or `Experimental` ones unless the session allows `Internal`.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) agent surface;
+[engine-mcp](../../modules/ai-tooling/engine-mcp.md) "Where module surfaces live"; reflection
+build spec REFL-17.
 
 ## Module rules for implementers
 
