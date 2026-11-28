@@ -1394,7 +1394,7 @@ sketch. REFL-07's Built paragraph.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-07 | doing |
+| P4 | M | REFL-07 | review |
 
 **Goal.** A tool that holds only an `FnInfo` and some `Value`s can call the function: the graph
 interpreter (`script.graph.interpret_in_pie`), agent tools and a console, none of which can use
@@ -1522,6 +1522,79 @@ and the parameter; every run-time failure is a `CallError` naming the function's
 there is one, the parameter, and leaves the function unrun. No `unsafe` (the crate forbids it).
 The registry's behaviour, `signature()` for infallible functions, and every REFL-07 test are
 unchanged. No ECS type in `euc_reflect`. No serde type in a public signature.
+
+**Built (review).** As above. `euc_reflect/src/call.rs` holds `CallFrame`, `ContextSlot`,
+`ContextInfo`, `CallError`, `CallFn`, `FnInfo::call` and `is_callable`, and the hidden helpers
+the thunk calls (exported as `euc_reflect::__call`, `#[doc(hidden)]`); `FnInfo` gains
+`context`, `fallible` and `call` with `with_context`, `with_fallible` and `with_call`;
+`ReflectError::Call(CallError)` is new. `#[script_api]` takes `call`, reads
+`#[script_api(context)]` off parameters, records `Result<T, E>` returns as fallible, and with
+`call` emits the thunk as a nested `fn` in the `FnInfo` constant. Tests: the sixteen in
+`tests/script_call.rs` named under Tests, `tests/call_alloc.rs` (a hundred calls of a
+`&mut self` method with a context parameter and a number argument allocate nothing), the parser
+tests (`refusals_name_the_function_and_the_parameter` gains the new refusals,
+`call_generates_a_thunk_and_only_call_does`), a runnable doctest on `script_api` and three new
+`compile_fail` doctests (a context parameter by value, `io::Result<T>`, `call` with an error
+that is not `Display`), each checked by hand to fail for its own reason with the error on the
+type. The nine REFL-07 doctests and every REFL-07 test are unchanged. Provisional on: REFL-07
+(review).
+
+Choices and why:
+- **`call` is opt-in, per function or per block.** The outline asks for nothing generated
+  unless asked; a thunk is code in the caller's crate and a `FromReflect` bound on every
+  parameter, which a function bindgen alone reads does not need. A method can ask by itself;
+  a block's `call` covers all its methods (no per-method opt-out: none is needed yet).
+- **The thunk takes its own `FnInfo`** (`fn(&FnInfo, &mut CallFrame)`), so it needs no way to
+  name itself (a method's `FnInfo` is an element of a trait constant) and errors carry the
+  function's path without a second copy.
+- **Context by `TypeId` in borrowed slots.** `ContextSlot::new(&mut world)` lends any `'static`
+  value, mutable or shared; the thunk finds each context parameter's first slot of its type
+  with a linear scan and splits the slice with `get_disjoint_mut`, so two context parameters
+  are two distinct borrows with no `unsafe` and no allocation, and a frame can be called again.
+  Reflection never names `World`: the ECS side needs no trait or hook, it lends its `World`.
+  Two context parameters of one type are refused at run time (`ContextOverlap`), since a
+  macro cannot compare types.
+- **`CallFrame` has two lifetimes** (`'a` for the borrows of the arguments, receiver and slot
+  slice, `'c` for what the slots lend). `&mut [ContextSlot<'c>]` is invariant in `'c`, so one
+  lifetime would lock the slots for their whole life; both are elided at every use.
+- **Arguments are `&mut [Value]` and `&mut T` arguments are written back.** A script that
+  passes a value to a `&mut T` parameter sees what the function did to it, which is the only
+  meaning a value-passing caller can give `&mut`; a `&T` argument is not touched.
+- **Receivers.** `with_receiver(&mut dyn Reflect)` or `with_receiver_ref(&dyn Reflect)`;
+  `&self` takes either, `&mut self` refuses a shared one, and the downcast failing is
+  `ReceiverType` naming both type paths. A `self` receiver is rebuilt from its `Value`
+  (`FromReflect`), not cloned or moved: no `Clone` bound and the host keeps its value.
+- **`Result` returns everywhere, `E: Display` only with `call`.** Recording a function as
+  fallible needs nothing of `E`; turning an `Err` into `CallError::Failed` needs its text.
+  `Result` is recognised by its last path segment with exactly two type arguments; an alias
+  with one is refused, so the error type is always written. `signature()` gains
+  `-> Result<T>` only for fallible functions, so no existing signature changes.
+- **Everything is checked before the call:** receiver, argument count, every context slot,
+  then every argument; the first failure is returned and the function does not run. A panic
+  in the function is not caught (the crate has no `catch_unwind`, and a Rust caller would not
+  catch it either).
+- **`as_value` for the return, write-backs and a rebuilt receiver**, so calls count in
+  `value_encodes()` as the slow path they are.
+
+Still open:
+- Wiring: the graph interpreter's host calls through `FnInfo::call` (SCRIPT-18, filed) and an
+  agent tool that calls a registered function (SCRIPT-19, filed). The engine has no console
+  module; a console that calls functions is a follow-up for whichever module owns it.
+- Named arguments: the frame takes arguments in `params` order; a tool that has names maps
+  them through `FnInfo::params`. A helper can be added without changing the frame.
+- A context parameter of a trait-object type (`&mut dyn Commands`) cannot be found by
+  downcast from `dyn Any`; a host that needs one lends a concrete type that holds it.
+- A method on a component that also wants `&mut World` as context cannot be called with the
+  component borrowed out of that world; an ECS-side helper (take the component out, call, put
+  it back, or a command buffer as context) is ECS's change.
+- Person check: the public API this adds to `euc_reflect` (`CallFrame`, `ContextSlot`,
+  `ContextInfo`, `CallError`, `CallFn`, `FnInfo::call`, `is_callable`, `FnInfo::context`,
+  `fallible`, `call` and their builders, `ReflectError::Call`), the `#[script_api(call)]` and
+  `#[script_api(context)]` spellings, and `signature()`'s `-> Result<T>` form for fallible
+  functions (a compat checker's input).
+- Person check: `ReflectError` is not `#[non_exhaustive]` and gains a variant; no crate in the
+  workspace matches it exhaustively.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### REFL-18 Functions in the schema export and the agent catalogue
 
