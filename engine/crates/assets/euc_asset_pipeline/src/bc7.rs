@@ -386,13 +386,15 @@ impl Points {
 }
 
 /// Integer moments of a set of texels whose channels outside the part are zeroed: their
-/// count, sums and sums of products, all exact.
+/// count, sums and sums of products, all exact. Packed in sixteen lanes (the count, four
+/// sums, the ten distinct products, a spare) so adding two is a few vector adds.
 #[derive(Clone, Copy, Default)]
 struct Moments {
-    n: i32,
-    sum: [i32; 4],
-    sq: [[i32; 4]; 4],
+    m: [i32; 16],
 }
+
+/// The lane of each product `sq(i, j)` in [`Moments::m`].
+const SQ: [[usize; 4]; 4] = [[5, 6, 7, 8], [6, 9, 10, 11], [7, 10, 12, 13], [8, 11, 13, 14]];
 
 impl Moments {
     /// One texel, channels outside `lo..hi` zeroed.
@@ -401,36 +403,38 @@ impl Moments {
         for c in lo..hi {
             v[c] = i32::from(t[c]);
         }
-        let mut out = Moments {
-            n: 1,
-            sum: v,
-            sq: [[0; 4]; 4],
-        };
+        let mut out = Moments::default();
+        out.m[0] = 1;
+        out.m[1..5].copy_from_slice(&v);
         for i in 0..4 {
-            for j in 0..4 {
-                out.sq[i][j] = v[i] * v[j];
+            for j in i..4 {
+                out.m[SQ[i][j]] = v[i] * v[j];
             }
         }
         out
     }
 
+    fn n(&self) -> i32 {
+        self.m[0]
+    }
+
+    fn sum(&self, c: usize) -> i32 {
+        self.m[1 + c]
+    }
+
+    fn sq(&self, i: usize, j: usize) -> i32 {
+        self.m[SQ[i][j]]
+    }
+
     fn add(&mut self, o: &Moments) {
-        self.n += o.n;
-        for i in 0..4 {
-            self.sum[i] += o.sum[i];
-            for j in 0..4 {
-                self.sq[i][j] += o.sq[i][j];
-            }
+        for (a, b) in self.m.iter_mut().zip(&o.m) {
+            *a += b;
         }
     }
 
     fn sub(&mut self, o: &Moments) {
-        self.n -= o.n;
-        for i in 0..4 {
-            self.sum[i] -= o.sum[i];
-            for j in 0..4 {
-                self.sq[i][j] -= o.sq[i][j];
-            }
+        for (a, b) in self.m.iter_mut().zip(&o.m) {
+            *a -= b;
         }
     }
 
@@ -438,50 +442,64 @@ impl Moments {
     /// conversion to f32 (zero outside the part's channels).
     fn scaled_scatter(&self) -> [[f32; 4]; 4] {
         std::array::from_fn(|i| {
-            std::array::from_fn(|j| (self.n * self.sq[i][j] - self.sum[i] * self.sum[j]) as f32)
+            std::array::from_fn(|j| (self.n() * self.sq(i, j) - self.sum(i) * self.sum(j)) as f32)
         })
     }
 
     /// The texels' squared distance from their best line: the scatter's trace less its
     /// largest eigenvalue, as far as six steps of power iteration find it.
-    /// A floor under [`line_residual`](Self::line_residual) over channels `0..C`, without
-    /// power iteration. The largest eigenvalue of the scatter `S` (symmetric, positive
-    /// semi-definite) is at most `sqrt(|S²|)`, the square root of the Frobenius norm of its
-    /// square, so the trace less that is at most the residual. The scatter is exact in
-    /// integers and the rest is in f64; the bound is raised by 2e-5 of itself, several times
-    /// what rounding moves `line_residual`'s f32 steps (its power iteration's eigenvalue and
-    /// its trace), so the floor is below the residual as computed, not only as it is exactly.
-    fn line_floor<const C: usize>(&self) -> f32 {
-        if self.n < 2 {
+    /// The scatter over channels `0..C`, `n * sq - sum * sum`, exact in integers, and its
+    /// trace.
+    fn scatter<const C: usize>(&self) -> ([[i64; C]; C], i64) {
+        let s: [[i64; C]; C] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| i64::from(self.n() * self.sq(i, j) - self.sum(i) * self.sum(j)))
+        });
+        let trace = (0..C).map(|i| s[i][i]).sum();
+        (s, trace)
+    }
+
+    /// Floors under [`line_residual`](Self::line_residual) over channels `0..C`, without
+    /// power iteration: the trace of the scatter `S` less a ceiling on its largest
+    /// eigenvalue, over the count. `S` is symmetric and positive semi-definite, so its largest
+    /// eigenvalue is at most its Frobenius norm `|S|` (the coarse floor) and at most
+    /// `sqrt(|S²|)` (the fine one, never below the coarse). `S` and `|S|²` are exact in
+    /// integers and the rest is in f64; each ceiling is raised by 2e-5 of itself, several
+    /// times what rounding moves `line_residual`'s f32 steps (its power iteration's
+    /// eigenvalue and its trace), so the floors are below the residual as computed, not only
+    /// as it is exactly.
+    fn line_floor<const C: usize>(&self, fine: bool) -> f32 {
+        if self.n() < 2 {
             return 0.0;
         }
-        let s: [[f64; C]; C] = std::array::from_fn(|i| {
-            std::array::from_fn(|j| f64::from(self.n * self.sq[i][j] - self.sum[i] * self.sum[j]))
-        });
-        let mut trace = 0.0f64;
-        let mut square = 0.0f64;
-        for i in 0..C {
-            trace += s[i][i];
-            for j in 0..C {
-                let mut v = 0.0f64;
-                for k in 0..C {
-                    v += s[i][k] * s[k][j];
+        let (s, trace) = self.scatter::<C>();
+        let largest = if fine {
+            let s = s.map(|row| row.map(|v| v as f64));
+            let mut square = 0.0f64;
+            for i in 0..C {
+                for j in 0..C {
+                    let mut v = 0.0f64;
+                    for k in 0..C {
+                        v += s[i][k] * s[k][j];
+                    }
+                    square += v * v;
                 }
-                square += v * v;
             }
-        }
-        let largest = square.sqrt().sqrt() * 1.000_02;
-        (((trace - largest) / f64::from(self.n)).max(0.0)) as f32
+            square.sqrt().sqrt()
+        } else {
+            let square: i64 = s.iter().flatten().map(|v| v * v).sum();
+            (square as f64).sqrt()
+        };
+        (((trace as f64 - largest * 1.000_02) / f64::from(self.n())).max(0.0)) as f32
     }
 
     fn line_residual(&self) -> f32 {
-        if self.n < 2 {
+        if self.n() < 2 {
             return 0.0;
         }
         let m = self.scaled_scatter();
         let (_, largest) = dominant(&m);
         let trace = m[0][0] + m[1][1] + m[2][2] + m[3][3];
-        ((trace - largest) / self.n as f32).max(0.0)
+        ((trace - largest) / self.n() as f32).max(0.0)
     }
 }
 
@@ -527,8 +545,8 @@ fn fit(texels: &[[u8; 4]; 16], members: u16, p: &Part, search: Search) -> Fit {
             moments.add(&Moments::of(t, lo, hi));
         }
     }
-    let n = moments.n.max(1) as f32;
-    let mean: [f32; 4] = std::array::from_fn(|c| moments.sum[c] as f32 / n);
+    let n = moments.n().max(1) as f32;
+    let mean: [f32; 4] = std::array::from_fn(|c| moments.sum(c) as f32 / n);
     let (axis, _) = dominant(&moments.scaled_scatter());
     let (mut tmin, mut tmax) = (f32::MAX, f32::MIN);
     for (_, v) in pts.iter() {
@@ -665,11 +683,12 @@ fn evaluate(pts: &Points, p: &Part, ends: [[u8; 4]; 2], pbits: [u8; 2]) -> Fit {
         a[c] = i32::from(p.expand(c, ends[0][c], pbits[0]));
         b[c] = i32::from(p.expand(c, ends[1][c], pbits[1]));
     }
-    let mut palette = [[0u8; 4]; 16];
+    // The palette the decoder builds, each entry in 0..=255 (channels outside the part 0).
+    let mut pal = [[0i32; 4]; 16];
     for (k, w) in weights.iter().enumerate() {
         let w = *w as i32;
         for c in lo..hi {
-            palette[k][c] = (((64 - w) * a[c] + w * b[c] + 32) >> 6) as u8;
+            pal[k][c] = ((64 - w) * a[c] + w * b[c] + 32) >> 6;
         }
     }
     let nearest = match p.index_bits {
@@ -677,12 +696,11 @@ fn evaluate(pts: &Points, p: &Part, ends: [[u8; 4]; 2], pbits: [u8; 2]) -> Fit {
         _ => &NEAREST4,
     };
     let mut d = [0i32; 4];
-    let mut len2 = 0i64;
+    let mut len2 = 0i32;
     for c in lo..hi {
         d[c] = b[c] - a[c];
-        len2 += i64::from(d[c] * d[c]);
+        len2 += d[c] * d[c];
     }
-    let pal: [[i32; 4]; 16] = std::array::from_fn(|k| palette[k].map(i32::from));
     let mut error = 0u32;
     let mut indices = [0u8; 16];
     for j in 0..pts.n {
@@ -690,9 +708,10 @@ fn evaluate(pts: &Points, p: &Part, ends: [[u8; 4]; 2], pbits: [u8; 2]) -> Fit {
         let range = if count <= 4 || len2 == 0 {
             0..count
         } else {
-            let mut dot = 0i64;
+            // At most 4 * 255 * 255 in magnitude, so 128 times it fits an i32.
+            let mut dot = 0i32;
             for c in 0..4 {
-                dot += i64::from((t[c] - a[c]) * d[c]);
+                dot += (t[c] - a[c]) * d[c];
             }
             // The nearest weight to 64 * dot / len2, rounded half up, in 0..=64.
             let w = (128 * dot + len2).div_euclid(2 * len2).clamp(0, 64) as usize;
@@ -755,13 +774,16 @@ fn least_squares(pts: &Points, p: &Part, indices: &[u8; 16]) -> Option<([f32; 4]
 /// through them over the ranking's channels, summed over the subsets: a bound no palette on a
 /// line beats ([`Moments::line_residual`]). Finding each subset's line takes power iteration,
 /// which most of the 64 partitions never need: [`Moments::line_floor`] is below the estimate
-/// without it, so partitions are visited in the order of their floors and the visit stops once
-/// a floor passes the last estimate kept.
+/// without it, so partitions are visited in the order of their coarse floors, the visit stops
+/// once a coarse floor passes the last estimate kept, and a partition whose fine floor does is
+/// passed over.
 struct Ranking {
     subsets: u8,
+    /// Ranked over channels `0..channels`: 3 or 4.
+    channels: usize,
     single: [Moments; 16],
     all: Moments,
-    /// `floor.to_bits() << 8 | partition` of every partition, ascending: floors are never
+    /// `floor.to_bits() << 8 | partition` of every partition's coarse floor, ascending: floors are never
     /// negative, -0 or NaN, so their bits order them as numbers, ties the lower partition.
     order: [u64; 64],
 }
@@ -800,26 +822,34 @@ impl Ranking {
         }
         let mut ranking = Ranking {
             subsets,
+            channels: hi,
             single,
             all,
             order: [0; 64],
         };
-        let line_floor = if hi - lo == 4 {
-            Moments::line_floor::<4>
-        } else {
-            Moments::line_floor::<3>
-        };
         assert!(lo == 0 && (3..=4).contains(&hi), "ranked over RGB or RGBA");
         for partition in 0..64u8 {
-            let floor: f32 = ranking.moments(partition)[..usize::from(subsets)]
-                .iter()
-                .map(line_floor)
-                .sum();
+            let floor = ranking.floor(partition, false);
             ranking.order[usize::from(partition)] =
                 u64::from(floor.to_bits()) << 8 | u64::from(partition);
         }
         ranking.order.sort_unstable();
         ranking
+    }
+
+    /// The coarse or fine floor under `partition`'s estimate: its subsets' floors summed in
+    /// the order the estimate sums their residuals, so a floor under each residual gives one
+    /// under the estimate.
+    fn floor(&self, partition: u8, fine: bool) -> f32 {
+        let floor = if self.channels == 4 {
+            Moments::line_floor::<4>
+        } else {
+            Moments::line_floor::<3>
+        };
+        self.moments(partition)[..usize::from(self.subsets)]
+            .iter()
+            .map(|m| floor(m, fine))
+            .sum()
     }
 
     /// The moments of each subset of `partition`: subsets 1 and 2 summed texel by texel,
@@ -855,10 +885,18 @@ impl Ranking {
             // Every later partition's estimate is at least its floor, so it ranks after the
             // last one kept once its floor does. Estimates are never negative, -0 or NaN
             // either, so `total_cmp` orders them as numbers.
+            let after = |floor: f32, last: (f32, u8)| {
+                floor.total_cmp(&last.0).then(partition.cmp(&last.1)).is_gt()
+            };
             if top.len() == keep {
                 let last = top[keep - 1];
-                if floor.total_cmp(&last.0).then(partition.cmp(&last.1)).is_gt() {
+                if after(floor, last) {
                     break;
+                }
+                // Visits stay in coarse order; a partition whose fine floor already ranks
+                // after the last one kept is passed over.
+                if after(self.floor(partition, true), last) {
+                    continue;
                 }
             }
             let estimate: f32 = self.moments(partition)[..usize::from(self.subsets)]
