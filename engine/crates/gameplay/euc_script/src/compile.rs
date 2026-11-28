@@ -829,6 +829,16 @@ impl<'a> Lower<'a> {
                 y: outs[1],
                 z: outs[2],
             },
+            NodeOp::Make(what) => IrOp::Make {
+                what,
+                dst: outs[0],
+                parts: four(&ins),
+            },
+            NodeOp::Break(what) => IrOp::Break {
+                what,
+                src: ins[0],
+                parts: four(&outs),
+            },
             NodeOp::VarGet(var) => IrOp::LoadVar { dst: outs[0], var },
             NodeOp::HostGet(name) => {
                 self.caps.insert(HostCapability::ReadProperty(name.clone()));
@@ -856,6 +866,13 @@ impl<'a> Lower<'a> {
         };
         ops.push((ir, node));
     }
+}
+
+/// The first four registers of `regs`, padded with the first: a compound uses only as many as
+/// it has parts.
+fn four(regs: &[Reg]) -> [Reg; 4] {
+    let at = |i: usize| regs.get(i).or(regs.first()).copied().unwrap_or(Reg(0));
+    [at(0), at(1), at(2), at(3)]
 }
 
 /// Inserts `key` unless it is already there. Returns whether it was inserted.

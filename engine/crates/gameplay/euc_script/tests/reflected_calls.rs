@@ -558,14 +558,15 @@ fn the_registry_adds_in_path_order() {
     assert_eq!(names[0], names[1]);
 }
 
-// REFL-19: `euc_math::Vec3` crosses on the `Vec3` pin; the other math types have no pin.
+// REFL-19: `euc_math::Vec3` crosses on the `Vec3` pin. SCRIPT-20: `Vec2`, `Vec4`, `Quat` and
+// `Transform` cross on their own pins; `WorldPos` stays host-side.
 
 /// Where the vector fixtures put their result.
 #[derive(Debug, Default)]
 pub struct Spots(pub Vec<euc_math::Vec3>);
 
 pub mod vectors {
-    use euc_math::{Quat, Transform, Vec3};
+    use euc_math::{Quat, Transform, Vec3, WorldPos};
 
     use super::Spots;
 
@@ -580,14 +581,46 @@ pub mod vectors {
         spots.0.push(at);
     }
 
-    #[euc_reflect::script_api(call, path = "fixture::spin")]
-    pub fn spin(q: Quat) -> Quat {
-        q
+    /// `q` turned by `by`, as a quaternion product.
+    #[euc_reflect::script_api(call, path = "fixture::spin", attr(pure))]
+    pub fn spin(q: Quat, by: Quat) -> Quat {
+        Quat {
+            x: by.w * q.x + by.x * q.w + by.y * q.z - by.z * q.y,
+            y: by.w * q.y - by.x * q.z + by.y * q.w + by.z * q.x,
+            z: by.w * q.z + by.x * q.y - by.y * q.x + by.z * q.w,
+            w: by.w * q.w - by.x * q.x - by.y * q.y - by.z * q.z,
+        }
+    }
+
+    /// `t` moved by `by`.
+    #[euc_reflect::script_api(call, path = "fixture::shift", attr(pure))]
+    pub fn shift(t: Transform, by: Vec3) -> Transform {
+        Transform {
+            translation: t.translation + by,
+            ..t
+        }
+    }
+
+    #[euc_reflect::script_api(call, path = "fixture::put_transform")]
+    pub fn put_transform(t: Transform, #[script_api(context)] spots: &mut Spots) {
+        spots.0.push(t.translation);
+        spots.0.push(t.scale);
+    }
+
+    #[euc_reflect::script_api(call, path = "fixture::put_quat")]
+    pub fn put_quat(q: Quat, #[script_api(context)] spots: &mut Spots) {
+        spots.0.push(Vec3::new(q.x, q.y, q.z));
+        spots.0.push(Vec3::new(q.w, 0.0, 0.0));
     }
 
     #[euc_reflect::script_api(call, path = "fixture::origin_of")]
-    pub fn origin_of(t: Transform) -> Vec3 {
-        t.translation
+    pub fn origin_of(p: WorldPos) -> Vec3 {
+        Vec3::new(p.0.x as f32, p.0.y as f32, p.0.z as f32)
+    }
+
+    #[euc_reflect::script_api(call, path = "fixture::place")]
+    pub fn place(at: Vec3) -> WorldPos {
+        WorldPos(euc_math::DVec3::new(at.x.into(), at.y.into(), at.z.into()))
     }
 }
 
@@ -613,17 +646,22 @@ fn vector_bindings() -> HostBindings<Spots> {
 }
 
 #[test]
-fn vec3_maps_to_the_vec3_pin() {
-    assert_eq!(
-        reflected_pin_type(<euc_math::Vec3 as Reflect>::type_info()),
-        Some(PinType::Vec3)
-    );
+fn math_types_map_to_their_pins() {
+    for (info, pin) in [
+        (<euc_math::Vec2 as Reflect>::type_info(), PinType::Vec2),
+        (<euc_math::Vec3 as Reflect>::type_info(), PinType::Vec3),
+        (<euc_math::Vec4 as Reflect>::type_info(), PinType::Vec4),
+        (<euc_math::Quat as Reflect>::type_info(), PinType::Quat),
+        (
+            <euc_math::Transform as Reflect>::type_info(),
+            PinType::Transform,
+        ),
+    ] {
+        assert_eq!(reflected_pin_type(info), Some(pin), "{}", info.path);
+    }
     for info in [
-        <euc_math::Quat as Reflect>::type_info(),
-        <euc_math::Transform as Reflect>::type_info(),
-        <euc_math::Vec2 as Reflect>::type_info(),
-        <euc_math::Vec4 as Reflect>::type_info(),
         <euc_math::WorldPos as Reflect>::type_info(),
+        <euc_math::DVec3 as Reflect>::type_info(),
     ] {
         assert_eq!(reflected_pin_type(info), None, "{}", info.path);
     }
@@ -661,18 +699,84 @@ fn a_vec3_function_runs_in_a_graph() {
 }
 
 #[test]
-fn a_quat_parameter_is_refused_naming_its_type() {
+fn a_world_pos_is_refused_as_host_side() {
     let mut b = HostBindings::<Spots>::new(API);
-    let err = b.add_reflected(fn_info!(vectors::spin)).unwrap_err();
-    let text = err.to_string();
-    assert!(text.contains("fixture::spin"), "{text}");
-    assert!(text.contains("Quat"), "{text}");
-    let err = b.add_reflected(fn_info!(vectors::origin_of)).unwrap_err();
-    assert!(err.to_string().contains("Transform"), "{err}");
-    assert!(
-        b.api().item("fixture::spin").is_none(),
-        "nothing is added on a refusal"
+    for (f, path) in [
+        (fn_info!(vectors::origin_of), "fixture::origin_of"),
+        (fn_info!(vectors::place), "fixture::place"),
+    ] {
+        let text = b.add_reflected(f).unwrap_err().to_string();
+        assert!(text.contains(path), "{text}");
+        assert!(text.contains("WorldPos, which stays host-side"), "{text}");
+        assert!(
+            b.api().item(path).is_none(),
+            "nothing is added on a refusal"
+        );
+    }
+}
+
+#[test]
+fn quat_and_transform_functions_run_in_a_graph() {
+    let mut b = HostBindings::<Spots>::new(API);
+    for f in [
+        fn_info!(vectors::spin),
+        fn_info!(vectors::shift),
+        fn_info!(vectors::put_quat),
+        fn_info!(vectors::put_transform),
+    ] {
+        b.add_reflected(f).unwrap();
+    }
+    let mut g = ScriptGraph::new(API);
+    let node = g.add_with("host.call", &[("item", text("fixture::shift"))]);
+    let sig = node_signature(g.node(node).unwrap(), b.api(), &[]).unwrap();
+    assert_eq!(
+        sig.inputs,
+        vec![
+            ("t".to_string(), PinType::Transform),
+            ("by".to_string(), PinType::Vec3),
+        ]
     );
+    assert_eq!(
+        sig.outputs,
+        vec![("result".to_string(), PinType::Transform)]
+    );
+    g = ScriptGraph::new(API);
+    let t = g.add("event.tick");
+    let spin = g.add_with("host.call", &[("item", text("fixture::spin"))]);
+    let shift = g.add_with("host.call", &[("item", text("fixture::shift"))]);
+    let put_q = g.add_with("host.call", &[("item", text("fixture::put_quat"))]);
+    let put_t = g.add_with("host.call", &[("item", text("fixture::put_transform"))]);
+    // 90 degrees about Y, twice.
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    g.set_default(spin, "q", Literal::Vec4([0.0, h, 0.0, h]));
+    g.set_default(spin, "by", Literal::Vec4([0.0, h, 0.0, h]));
+    g.set_default(
+        shift,
+        "t",
+        Literal::Transform([1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0], [2.0, 2.0, 2.0]),
+    );
+    g.set_default(shift, "by", Literal::Vec3([0.5, 0.0, -1.0]));
+    g.connect(t, "then", put_q, "in");
+    g.connect(spin, "result", put_q, "q");
+    g.connect(put_q, "then", put_t, "in");
+    g.connect(shift, "result", put_t, "t");
+    let program = GraphCompiler::compile(&g, b.api()).unwrap();
+    let mut host = ScriptHost::new();
+    host.load_graph(&program).unwrap();
+    let mut spots = Spots::default();
+    let report = tick(&mut host, &mut spots, &mut b, 0);
+    assert!(report.faults.is_empty(), "{:?}", report.faults);
+    let [q, w, at, scale] = spots.0[..] else {
+        panic!("{:?}", spots.0)
+    };
+    // 180 degrees about Y: (0, 1, 0, 0) up to rounding.
+    assert!(
+        (q.y - 1.0).abs() < 1e-6 && q.x == 0.0 && q.z == 0.0,
+        "{q:?}"
+    );
+    assert!(w.x.abs() < 1e-6, "{w:?}");
+    assert_eq!(at, euc_math::Vec3::new(1.5, 2.0, 2.0));
+    assert_eq!(scale, euc_math::Vec3::new(2.0, 2.0, 2.0));
 }
 
 #[test]

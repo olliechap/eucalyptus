@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use euc_asset_db::AssetId;
 use euc_ecs::Entity;
-use euc_math::Vec3;
+use euc_math::{Quat, Transform, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 use crate::api::ApiVersion;
@@ -53,6 +53,10 @@ pub struct GraphLink {
 }
 
 /// The type of a pin. `Exec` pins carry control flow; the rest carry values.
+///
+/// The vector, rotation and transform pins are `f32`, in a local frame, as `euc_math`'s types
+/// are. A `WorldPos` (`f64`) has no pin: it stays host-side, and a host hands a graph a `Vec3`
+/// relative to an origin it chooses (SCRIPT-20).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum PinType {
     Exec,
@@ -61,6 +65,12 @@ pub enum PinType {
     Float,
     Vec3,
     Entity,
+    Vec2,
+    Vec4,
+    /// A unit quaternion, `euc_math::Quat`.
+    Quat,
+    /// Translation, rotation and scale, `euc_math::Transform`.
+    Transform,
 }
 
 impl PinType {
@@ -77,12 +87,23 @@ impl PinType {
             PinType::Float => "Float",
             PinType::Vec3 => "Vec3",
             PinType::Entity => "Entity",
+            PinType::Vec2 => "Vec2",
+            PinType::Vec4 => "Vec4",
+            PinType::Quat => "Quat",
+            PinType::Transform => "Transform",
         }
     }
 }
 
 /// A literal in a graph file: a node parameter, a pin default or a variable's start value.
-/// RON writes it bare: `true`, `3`, `0.5`, `(1.0, 2.0, 3.0)`, `"name"`.
+/// RON writes it bare: `true`, `3`, `0.5`, `(1.0, 2.0)`, `(1.0, 2.0, 3.0)`,
+/// `(1.0, 2.0, 3.0, 4.0)`, `((1.0, 2.0, 3.0), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0))`,
+/// `"name"`.
+///
+/// A four-number tuple is a `Vec4` or, written `(x, y, z, w)` as the math spec's text form has
+/// it, a `Quat`: the pin it feeds says which. A transform is translation, rotation and scale.
+/// A quaternion literal must be a unit one (within `Quat::is_normalized`'s 1e-4); one that is
+/// not fits no pin, so the type checker reports it rather than a graph rotating by it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Literal {
@@ -90,7 +111,24 @@ pub enum Literal {
     Int(i64),
     Float(f64),
     Vec3([f32; 3]),
+    Vec2([f32; 2]),
+    Vec4([f32; 4]),
+    Transform([f32; 3], [f32; 4], [f32; 3]),
     Text(String),
+}
+
+fn unit_quat(q: [f32; 4]) -> Option<Quat> {
+    let q = Quat {
+        x: q[0],
+        y: q[1],
+        z: q[2],
+        w: q[3],
+    };
+    q.is_normalized().then_some(q)
+}
+
+fn vec3(v: [f32; 3]) -> Vec3 {
+    Vec3::new(v[0], v[1], v[2])
 }
 
 impl Literal {
@@ -122,7 +160,19 @@ impl Literal {
             (Literal::Int(v), PinType::Int) => Some(Value::Int(*v)),
             (Literal::Int(v), PinType::Float) => Some(Value::Float(*v as f64)),
             (Literal::Float(v), PinType::Float) => Some(Value::Float(*v)),
-            (Literal::Vec3(v), PinType::Vec3) => Some(Value::Vec3(Vec3::new(v[0], v[1], v[2]))),
+            (Literal::Vec3(v), PinType::Vec3) => Some(Value::Vec3(vec3(*v))),
+            (Literal::Vec2(v), PinType::Vec2) => Some(Value::Vec2(Vec2::new(v[0], v[1]))),
+            (Literal::Vec4(v), PinType::Vec4) => {
+                Some(Value::Vec4(Vec4::new(v[0], v[1], v[2], v[3])))
+            }
+            (Literal::Vec4(q), PinType::Quat) => unit_quat(*q).map(Value::Quat),
+            (Literal::Transform(t, r, s), PinType::Transform) => {
+                Some(Value::Transform(Transform {
+                    translation: vec3(*t),
+                    rotation: unit_quat(*r)?,
+                    scale: vec3(*s),
+                }))
+            }
             _ => None,
         }
     }
@@ -137,6 +187,10 @@ pub enum Value {
     Vec3(Vec3),
     /// `None` is "no entity".
     Entity(Option<Entity>),
+    Vec2(Vec2),
+    Vec4(Vec4),
+    Quat(Quat),
+    Transform(Transform),
 }
 
 impl Value {
@@ -148,6 +202,10 @@ impl Value {
             PinType::Float => Value::Float(0.0),
             PinType::Vec3 => Value::Vec3(Vec3::ZERO),
             PinType::Entity => Value::Entity(None),
+            PinType::Vec2 => Value::Vec2(Vec2::ZERO),
+            PinType::Vec4 => Value::Vec4(Vec4::ZERO),
+            PinType::Quat => Value::Quat(Quat::IDENTITY),
+            PinType::Transform => Value::Transform(Transform::IDENTITY),
         }
     }
 
@@ -158,6 +216,10 @@ impl Value {
             Value::Float(_) => PinType::Float,
             Value::Vec3(_) => PinType::Vec3,
             Value::Entity(_) => PinType::Entity,
+            Value::Vec2(_) => PinType::Vec2,
+            Value::Vec4(_) => PinType::Vec4,
+            Value::Quat(_) => PinType::Quat,
+            Value::Transform(_) => PinType::Transform,
         }
     }
 
@@ -196,6 +258,34 @@ impl Value {
     pub fn as_vec3(self) -> Option<Vec3> {
         match self {
             Value::Vec3(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_vec2(self) -> Option<Vec2> {
+        match self {
+            Value::Vec2(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_vec4(self) -> Option<Vec4> {
+        match self {
+            Value::Vec4(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_quat(self) -> Option<Quat> {
+        match self {
+            Value::Quat(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub fn as_transform(self) -> Option<Transform> {
+        match self {
+            Value::Transform(v) => Some(v),
             _ => None,
         }
     }

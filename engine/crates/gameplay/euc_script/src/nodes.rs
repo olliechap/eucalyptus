@@ -2,7 +2,7 @@
 
 use crate::api::{ApiItemKind, ScriptApi};
 use crate::graph::{GraphNode, GraphVariable, Literal, PinType};
-use crate::ir::{BinaryOp, EntryEvent, TernaryOp, UnaryOp};
+use crate::ir::{BinaryOp, Compound, EntryEvent, TernaryOp, UnaryOp};
 
 /// Most outputs a `flow.sequence` node may have.
 pub const MAX_SEQUENCE_OUTPUTS: i64 = 16;
@@ -80,6 +80,54 @@ pub const CORE_NODE_KINDS: &[(&str, &str)] = &[
     ("vec3.scale", "vector * scale"),
     ("vec3.length", "Length of a vector"),
     ("vec3.dot", "Dot product"),
+    ("vec2.make", "A 2D vector from x and y"),
+    ("vec2.break", "x and y of a 2D vector"),
+    ("vec2.add", "a + b"),
+    ("vec2.sub", "a - b"),
+    ("vec2.scale", "vector * scale"),
+    ("vec2.length", "Length of a 2D vector"),
+    ("vec2.dot", "Dot product"),
+    ("vec4.make", "A 4D vector from x, y, z and w"),
+    ("vec4.break", "x, y, z and w of a 4D vector"),
+    ("vec4.add", "a + b"),
+    ("vec4.sub", "a - b"),
+    ("vec4.scale", "vector * scale"),
+    ("vec4.length", "Length of a 4D vector"),
+    ("vec4.dot", "Dot product"),
+    (
+        "quat.make",
+        "A rotation from quaternion parts x, y, z and w, normalised (identity when all are 0)",
+    ),
+    ("quat.break", "x, y, z and w of a rotation"),
+    (
+        "quat.from_axis_angle",
+        "The rotation of degrees about axis (identity for a zero axis)",
+    ),
+    (
+        "quat.from_euler",
+        "The rotation of Euler degrees: x pitch, y yaw, z roll, applied roll, pitch, then yaw",
+    ),
+    ("quat.mul", "a * b: rotate by b, then by a"),
+    ("quat.rotate", "vector rotated by rotation"),
+    ("quat.inverse", "The opposite rotation"),
+    (
+        "quat.slerp",
+        "Spherical blend t of the way from a to b, the short way round",
+    ),
+    (
+        "transform.make",
+        "A transform from translation, rotation and scale",
+    ),
+    (
+        "transform.break",
+        "Translation, rotation and scale of a transform",
+    ),
+    ("transform.mul", "parent * child: child in parent's space"),
+    ("transform.inverse", "The transform that undoes it"),
+    (
+        "transform.point",
+        "point moved by transform: scaled, rotated, then translated",
+    ),
     ("cmp.lt", "a < b"),
     ("cmp.le", "a <= b"),
     ("cmp.gt", "a > b"),
@@ -127,6 +175,8 @@ pub(crate) enum NodeOp {
     Ternary(TernaryOp),
     MakeVec3,
     BreakVec3,
+    Make(Compound),
+    Break(Compound),
     VarGet(u32),
     VarSet(u32),
     HostGet(String),
@@ -215,6 +265,23 @@ fn unary(name: &str, ty: PinType, out: PinType, op: UnaryOp) -> Shape {
         outputs: vec![pin("result", out)],
         op: NodeOp::Unary(op),
     }
+}
+
+/// Four `Float` pins `x`, `y`, `z`, `w`.
+fn xyzw() -> Vec<Pin> {
+    ["x", "y", "z", "w"]
+        .into_iter()
+        .map(|name| pin(name, PinType::Float))
+        .collect()
+}
+
+/// A transform's parts: `translation`, `rotation`, `scale`.
+fn trs() -> Vec<Pin> {
+    vec![
+        pin("translation", PinType::Vec3),
+        pin("rotation", PinType::Quat),
+        pin("scale", PinType::Vec3),
+    ]
 }
 
 fn variable<'a>(
@@ -400,6 +467,97 @@ pub(crate) fn shape(
         ),
         "vec3.length" => unary("vector", Vec3, Float, UnaryOp::Vec3Length),
         "vec3.dot" => binary(Vec3, Float, BinaryOp::Vec3Dot),
+        "vec2.make" => pure(
+            vec![pin("x", Float), pin("y", Float)],
+            vec![pin("vector", Vec2)],
+            NodeOp::Make(Compound::Vec2),
+        ),
+        "vec2.break" => pure(
+            vec![pin("vector", Vec2)],
+            vec![pin("x", Float), pin("y", Float)],
+            NodeOp::Break(Compound::Vec2),
+        ),
+        "vec2.add" => binary(Vec2, Vec2, BinaryOp::Vec2Add),
+        "vec2.sub" => binary(Vec2, Vec2, BinaryOp::Vec2Sub),
+        "vec2.scale" => pure(
+            vec![pin("vector", Vec2), pin("scale", Float)],
+            vec![pin("result", Vec2)],
+            NodeOp::Binary(BinaryOp::Vec2Scale),
+        ),
+        "vec2.length" => unary("vector", Vec2, Float, UnaryOp::Vec2Length),
+        "vec2.dot" => binary(Vec2, Float, BinaryOp::Vec2Dot),
+        "vec4.make" => pure(
+            xyzw(),
+            vec![pin("vector", Vec4)],
+            NodeOp::Make(Compound::Vec4),
+        ),
+        "vec4.break" => pure(
+            vec![pin("vector", Vec4)],
+            xyzw(),
+            NodeOp::Break(Compound::Vec4),
+        ),
+        "vec4.add" => binary(Vec4, Vec4, BinaryOp::Vec4Add),
+        "vec4.sub" => binary(Vec4, Vec4, BinaryOp::Vec4Sub),
+        "vec4.scale" => pure(
+            vec![pin("vector", Vec4), pin("scale", Float)],
+            vec![pin("result", Vec4)],
+            NodeOp::Binary(BinaryOp::Vec4Scale),
+        ),
+        "vec4.length" => unary("vector", Vec4, Float, UnaryOp::Vec4Length),
+        "vec4.dot" => binary(Vec4, Float, BinaryOp::Vec4Dot),
+        "quat.make" => pure(
+            xyzw(),
+            vec![pin("rotation", Quat)],
+            NodeOp::Make(Compound::Quat),
+        ),
+        "quat.break" => pure(
+            vec![pin("rotation", Quat)],
+            xyzw(),
+            NodeOp::Break(Compound::Quat),
+        ),
+        "quat.from_axis_angle" => pure(
+            vec![pin("axis", Vec3), pin("degrees", Float)],
+            vec![pin("rotation", Quat)],
+            NodeOp::Binary(BinaryOp::QuatFromAxisAngle),
+        ),
+        "quat.from_euler" => pure(
+            vec![pin("degrees", Vec3)],
+            vec![pin("rotation", Quat)],
+            NodeOp::Unary(UnaryOp::QuatFromEuler),
+        ),
+        "quat.mul" => binary(Quat, Quat, BinaryOp::QuatMul),
+        "quat.rotate" => pure(
+            vec![pin("rotation", Quat), pin("vector", Vec3)],
+            vec![pin("result", Vec3)],
+            NodeOp::Binary(BinaryOp::QuatRotate),
+        ),
+        "quat.inverse" => unary("rotation", Quat, Quat, UnaryOp::QuatInverse),
+        "quat.slerp" => pure(
+            vec![pin("a", Quat), pin("b", Quat), pin("t", Float)],
+            vec![pin("result", Quat)],
+            NodeOp::Ternary(TernaryOp::QuatSlerp),
+        ),
+        "transform.make" => pure(
+            trs(),
+            vec![pin("transform", Transform)],
+            NodeOp::Make(Compound::Transform),
+        ),
+        "transform.break" => pure(
+            vec![pin("transform", Transform)],
+            trs(),
+            NodeOp::Break(Compound::Transform),
+        ),
+        "transform.mul" => pure(
+            vec![pin("parent", Transform), pin("child", Transform)],
+            vec![pin("result", Transform)],
+            NodeOp::Binary(BinaryOp::TransformMul),
+        ),
+        "transform.inverse" => unary("transform", Transform, Transform, UnaryOp::TransformInverse),
+        "transform.point" => pure(
+            vec![pin("transform", Transform), pin("point", Vec3)],
+            vec![pin("result", Vec3)],
+            NodeOp::Binary(BinaryOp::TransformPoint),
+        ),
         "cmp.lt" => binary(Float, Bool, BinaryOp::Lt),
         "cmp.le" => binary(Float, Bool, BinaryOp::Le),
         "cmp.gt" => binary(Float, Bool, BinaryOp::Gt),

@@ -14,7 +14,7 @@
 dilation and owns the predicted tick, and `ServerTimingReport` with its bit-packed codec. It has the
 input pipeline (NETC-02, done): the `input` channel and its schemas, the client's `InputHistory`
 and `InputSender`, and the server's per-client `ServerInputBuffer`. It has prediction and
-reconciliation (NETC-03, review): `PredictedComponent`, the shared `Prediction` systems,
+reconciliation (NETC-03, done): `PredictedComponent`, the shared `Prediction` systems,
 `PredictionClient` with its history ring, sink and `ReconcileReport`, and `PredictionServer`.
 It has visual smoothing (NETC-04, review): `NetVisualOffset` and `first_time_predicted`.
 Nothing else is built. *Input* already has `InputFrame` with sub-tick edges, the codec and redundancy;
@@ -526,7 +526,7 @@ sender, a lossy link with a delay, the server buffer taking each tick):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | NETC-02, ECS-10, PHYS-07, REPL-08, REPL-22, PHYS-18, REPL-24 | review |
+| P3b | L | NETC-02, ECS-10, PHYS-07, REPL-08, REPL-22, PHYS-18, REPL-24 | done |
 
 **Goal.** `PredictedComponent`, a history ring, `Reconciler` and `PredictionSet`: the client
 predicts its pawn, compares with the server state, and re-simulates from the correction tick with
@@ -687,6 +687,8 @@ Differences from the text:
 Person check (delegated review, 2026-11-06): accepted. The push row's 6.6 cm 99th percentile is
 raw simulation correction under a continuous push against a proxy at its last server pose;
 the < 5 cm bound applies to visible snaps after smoothing.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 2, with the architect's `engine/layers.ron` sign-off for `("euc_netcode", "euc_replication")` cited from `reviews/netc01-expansion-review.md`:354 to :355 and `reviews/netc01-pr328-review.md`:193; `bench_resim_window` run in `ci-logs/done-sweep/extra-b29.log` (median 0.0985 ms against 0.8 ms); record `reviews/done-sweep/NETC-03.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
 
 ### NETC-04 Visual smoothing and first-time events
 
@@ -896,7 +898,7 @@ ticks.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PHYS-08, GAME-38, PHYS-19 | review |
+| P3b | L | PHYS-08, GAME-38, PHYS-19 | done |
 
 **Goal.** `LagCompensator` checks `HitClaim`s against rewound hitboxes (≤ 250 ms) and returns
 `HitVerdict`s, with sub-tick fire times.
@@ -1130,11 +1132,13 @@ the aim solve where the shooter saw the world, and the hit-registration suite.
     handshake's RTT; a synthesised frame repeats the last lag (harmless).
   - Sub-tick fire times, the favour cap and the cover rule are NETC-07's.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 9, with `sixteen_players_hit_registration` run in `ci-logs/done-sweep/extra-b29.log` (360 claims, agreement 1.0000); record `reviews/done-sweep/NETC-06.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
+
 ### NETC-07 Projectiles, favour cap and cover rule
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-06, NETC-14, GAME-39 | review |
+| P3b | M | NETC-06, NETC-14, GAME-39 | done |
 
 **Goal.** Projectile lag compensation, a cap on how much the shooter is favoured, and the cover rule.
 
@@ -1253,11 +1257,13 @@ its amendment on sub-tick fire).
 > the same key as the server's rewind window: `netcode.max_favor_ms` is gone, and projectile favour
 > uses `server_rewind_ms` too (`LagCompensationConfig::server_rewind_ms`).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 11, with `bench_cover_rule_16` run in `ci-logs/done-sweep/extra-b29.log` (median 0.300 ms); record `reviews/done-sweep/NETC-07.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
+
 ### NETC-08 Agent surface and net captures
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-06 | review |
+| P3b | S | NETC-06, NETC-18 | done |
 
 **Goal.** `netcode.*` tools (prediction stats, hit traces) and `.mnetcap` captures for bug reports.
 
@@ -1267,7 +1273,7 @@ its amendment on sub-tick fire).
 
 **Review.** Captures contain no tokens.
 
-**Built.** Provisional on: NETC-06 and NETC-18 (`review`). One PR, on the plan the Decision Maker
+**Built.** Provisional on: NETC-06 and NETC-18 (both `done`). One PR, on the plan the Decision Maker
 ruled (`reviews/netc08-plan-review.md`: `netcode_*` names with a Resolution note, `hitreg_scenario`
 to NETC-19, binary plus zstd with the RON form left Open, captures allowed in a shipping client).
 - **Captures** (`src/capture.rs`). `NetCapture`, in the client plugin's state, is a ring of
@@ -1323,6 +1329,8 @@ to NETC-19, binary plus zstd with the RON form left Open, captures allowed in a 
   `the_netcode_tools_are_listed_and_refuse_with_nothing_attached`.
 - Still open: `netcode_hitreg_scenario` (NETC-19); attaching a capture to a bug report (the
   game's flow, which reads `snap_seen`); the RON form (Open in the spec).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 14, with `a_build_without_tools_keeps_no_hit_log` run in `ci-logs/done-sweep/extra-b29-2.log`; NETC-18 added to its Depends on, which it is Provisional on; record `reviews/done-sweep/NETC-08.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
 
 ### NETC-09 Rollback sessions
 
@@ -1393,7 +1401,7 @@ input replay.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-03 | review |
+| P3b | S | NETC-03 | done |
 
 **Goal.** `euc_netcode_macros` derives `PredictedComponent` from `#[predicted]` and per-field
 `#[predict(tolerance = ..)]`, and writes the `predicted` reflection attribute replication reads.
@@ -1431,11 +1439,13 @@ namespaces (`euc_reflect_macros/src/foreign.rs`).
   `compile_fail` doctests for a non-`Copy` type, a tolerance below the step and a field with no
   step; 11 macro tests for every error.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 3, with the architect's `engine/layers.ron` sign-off for `"euc_netcode_macros": 3` cited from `reviews/netc12-pr339-review.md`:43, its condition cleared at :121 to :128; record `reviews/done-sweep/NETC-12.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
+
 ### NETC-13 Netcode kernel plugins
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | NETC-03 | review |
+| P3b | L | NETC-03 | done |
 
 **Goal.** `NetcodeClientPlugin` and `NetcodeServerPlugin` run netcode in the frame: the
 `NetReceive` and `NetSend` systems, the `ClockSync` feed (`take_timing_report`, then
@@ -1551,11 +1561,13 @@ pose. No `layers.ron` change.
   is `euc_char_render`'s unit test. The predicted tick's allocation count is not recorded yet
   (the NETC-10 note).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 4; record `reviews/done-sweep/NETC-13.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
+
 ### NETC-14 Predicted spawns and despawns
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-03 | review |
+| P3b | M | NETC-03 | done |
 
 **Goal.** The ECS-10 contract's design under NETC-03: a predicted despawn is deferred (a
 `PredictedDespawn` marker takes the entity out of prediction queries, and it is despawned when
@@ -1609,11 +1621,13 @@ Still open:
 - A replicated entity whose predicted despawn the server neither confirms nor overrules waits for
   it; only local spawns go when the window passes.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 7; record `reviews/done-sweep/NETC-14.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
+
 ### NETC-15 Drawn-pose readers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-13 | review |
+| P3b | S | NETC-13 | done |
 
 **Goal.** Presentation reads the drawn pose: the camera rig's target, the audio listener and
 emitters (`euc_audio_world`), and VFX and light attachments read `drawn_transform`. Movement, AI,
@@ -1669,7 +1683,9 @@ move by the pawn's drawn offset; `camera_attached_entities_never_smooth` now che
 `NoVisualSmoothing` pawn has no offset at all. `an_emitter_is_heard_at_its_drawn_pose` also checks
 that an easing offset gives no Doppler. From the review (`reviews/netc15-pr360-review.md`): long
 term the drawn poses should be computed once, in transform propagation, rather than by a walk per
-reader. Provisional on: NETC-13 (review).
+reader. Provisional on: NETC-13 (done).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 5; record `reviews/done-sweep/NETC-15.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
 
 ### NETC-16 Adopt matched spawns without re-simulating
 
@@ -1697,7 +1713,7 @@ is never undone by relevancy.
 **Review.** History after adoption is the server entity's; no handle to the local copy survives
 unless it is the same entity.
 
-**Built.** Provisional on: NETC-14 (`review`).
+**Built.** Provisional on: NETC-14 (`done`).
 - `reconcile` compares a matched server entity's newest state with its copy's history at that
   state's tick. If every component that state carries matches, the server's entity is adopted in
   place, with no rollback. It takes:
@@ -1981,6 +1997,24 @@ seeding a buffer from the reconciler's states when an entity leaves prediction; 
 - **Benches.** `bench_interp_450` is unchanged in steady state (nothing is cast);
   `bench_interp_extrapolating_450` reports every entity extrapolating at the sweep budget.
 
+### NETC-52 A `degraded` counter for views taken while the rewind window holds dropped statics
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | PHYS-20, NETC-07 | todo |
+
+**Goal.** Filed by the NETC-18 done ruling (`reviews/done-sweep/batch29-ruling.md` Q5 and row 12; `reviews/phys20-pr378-review.md`
+:72 to :75 and N1 :165). PHYS-20 keeps statics in the rewind window and counts the ones it drops
+(`RewindStats::dropped_statics`), but netcode has no count of the views and cover checks taken
+while the window holds dropped statics. Add a `degraded` counter beside `view_failures`, so that
+ACHT-01 can discount verdicts taken then.
+
+**Tests.** A view and a cover check taken while the window has dropped a static count in
+`degraded`; with no dropped static it stays 0.
+
+**Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md)
+(lag compensation), NETC-07, NETC-18.
+
 ## Module rules for implementers
 
 1. The server decides every outcome; the client predicts and is corrected.
@@ -2107,7 +2141,7 @@ ticks.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-07, NETC-17 | review |
+| P3b | S | NETC-07, NETC-17 | done |
 
 **Goal.** A shot's view time is the render tick the client drew when the trigger was pressed,
 not when the frame was built. The client records the render tick at each press edge (not
@@ -2152,7 +2186,7 @@ person approves one.
 > NETC-20's leading-edge control (`a_press_at_the_leading_edge_is_confirmed_in_the_head`) is
 > the check that moves: 0 of 45 in the head on main, 45 of 45 after.
 
-**Built.** Provisional on: NETC-07 and NETC-17 (`review`). One PR, on the plan the Decision Maker
+**Built.** Provisional on: NETC-07 and NETC-17 (both `done`). One PR, on the plan the Decision Maker
 ruled (`PressViews::record` from the game's pump, the mask in `NetcodeConfig`, the review items
 here with the statics limit as its own physics WP).
 - **Press views.** `euc_netcode`'s `PressViews` (new `src/press.rs`), a client world resource: a
@@ -2178,8 +2212,8 @@ here with the statics limit as its own physics WP).
   poses go through `VisualOffset`, so there is no `PressPoses` resource and `DrawnBodies` is
   unchanged.
 - **From NETC-07's review**, item by item:
-  - Statics in the window: built by physics' **PHYS-20** (review). Open, from its review: a
-    `degraded` counter beside `view_failures` for views and cover checks taken while the window
+  - Statics in the window: built by physics' **PHYS-20** (review). Open, from its review, and filed as
+    NETC-52: a `degraded` counter beside `view_failures` for views and cover checks taken while the window
     holds dropped statics (`RewindStats::dropped_statics`), so ACHT-01 can discount them.
   - Cover cache: `cover::end_tick` drops it after the server's projectile step, the tick's last
     user. Done.
@@ -2206,13 +2240,15 @@ here with the statics limit as its own physics WP).
   restored allocates nothing. `tests/plugins.rs`: a mask past the schema is refused. Unit test:
   the first press of a masked button wins and the rest go.
 - Still open: a game-side input pump that calls `record` (the 3D slice's), and NETC-17's
-  follow-ups (its Built note).
+  follow-ups (its Built note); the `degraded` counter beside `view_failures` (NETC-52).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 12; not Provisional on PHYS-20 (Q5); filing: NETC-52, the `degraded` counter; record `reviews/done-sweep/NETC-18.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
 
 ### NETC-19 Hit-registration scenarios as an agent tool
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-08 | review |
+| P3b | M | NETC-08 | done |
 
 **Goal.** `netcode_hitreg_scenario` (`{scenario, profile, tick_hz, players, phase?}`), the spec's
 agent-surface command: run `euc_gameplay_net`'s hit-registration suite headless as a library
@@ -2241,7 +2277,7 @@ its plan review, because the suite lives a layer above netcode.
 > NETC-20's leading-edge control (`a_press_at_the_leading_edge_is_confirmed_in_the_head`) is
 > the check that moves: 0 of 45 in the head on main, 45 of 45 after.
 
-**Built.** Provisional on: NETC-08 (`review`). One PR, on the plan the Decision Maker ruled
+**Built.** Provisional on: NETC-08 (`done`). One PR, on the plan the Decision Maker ruled
 (`reviews/netc19-plan-review.md`: the trait in netcode with the runner from `euc_gameplay_net`,
 `net.simulate` alone with a Resolution note and the multi-permission question Open, 128 Hz "not
 supported yet" behind its own gate).
@@ -2277,11 +2313,13 @@ supported yet" behind its own gate).
   list. `euc_engine_mcp/tests/contract.rs`: `the_hitreg_scenario_runs_on_a_scene_of_its_own`.
   `catalogue.json` regenerated.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 16; record `reviews/done-sweep/NETC-19.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
+
 ### NETC-20 A server pawn's body is at its step's pose
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ACHT-11, NETC-18 | review |
+| P3b | L | ACHT-11, NETC-18 | done |
 
 **Goal.** On the server, a pawn that prediction steps is at its step's pose for tick N in its
 body, its hit-zone colliders, the rewind slot for N and its `WorldTransform`. Today none of them
@@ -2417,6 +2455,8 @@ its addendum on T4): option A.
   `a_held_body_is_left_out_of_its_first_step_only`. The ACHT-02 and BEH-10 soaks print their
   pushes and each client's rollbacks.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 13; record `reviews/done-sweep/NETC-20.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
+
 ### NETC-22 A predicted spawn with a dynamic body agrees with the server
 
 | Milestone | Size | Depends on | Status |
@@ -2453,7 +2493,7 @@ predictions compared and 25 different, 20 `Corrected`, 20 rollbacks a client, 0 
 block ACHT-10.
 
 **Built.** Planned in `reviews/netc22-plan.md`; ruled in `reviews/netc22-plan-review.md` (go,
-with C1 to C11 and an addendum on C6). Provisional on: NETC-20, NETC-16 (both `review`). No
+with C1 to C11 and an addendum on C6). Provisional on: NETC-20 (`done`), NETC-16 (`review`). No
 wire, codec, `Hello`, channel or schema change, and no protected area.
 
 - **The baseline was partly a test fault (C1).** The grenade scene's `registry()`
@@ -2651,7 +2691,7 @@ REND-17's follow-up). NETC-21 was named and deliberately not filed; the number i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-19, VER-05 | review |
+| P3b | M | NETC-19, VER-05 | done |
 
 **Goal.** The shooter hears the server's verdict on a shot within the transport's RTT, plus the
 server's input-buffer target, plus 1 tick, for 99% of shots. The P3b to P4 gate depends on this
@@ -2987,6 +3027,12 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
   shot fired on a re-simulated tick) to NETC-44 (P3b); the 9 clients' snaps to NETC-45 (P3b);
   client 10's shot 523 (the fire offset, an on-time mismatch) to NETC-39 (P4) as its test case.
   The loopback row stays unlabelled.
+
+Security sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg): `euc_anticheat*` as changed by #509 (`src/los.rs`, `tests/los.rs`), approved, reviews/done-sweep/retro-NETC-25.md.
+
+Person check (delegated, Decision Maker, 2026-11-28): G6 confirmed, reviews/done-sweep/batch29-ruling.md Q2 and P5.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch29-ruling.md` row 19, with the security retro-review `reviews/done-sweep/retro-NETC-25.md`; the flood cap confirmed unchanged since NETC-02 (Q1); record `reviews/done-sweep/NETC-25.md`, on the full ci at 1d328cfb (`ci-logs/done-sweep/main-ci-1d328cfb.log`, every step through the budgets check, and `ci-logs/done-sweep/main-ci-1d328cfb-tail.log`, the browser smoke and cargo deny at the same head; together one full `xtask ci`, all passed, 0 skips; main to 96719163 touches none of its crates, per the ruling). Every dependency is `done`.
 
 ### NETC-28 A snap to a too-old server state never recovers
 

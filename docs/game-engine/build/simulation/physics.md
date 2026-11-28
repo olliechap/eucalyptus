@@ -501,7 +501,7 @@ static changes in the window.
 **Review.** No change to a view when no static changed in the window; the cover rule's results in
 `euc_gameplay_net/tests/cover.rs` are unchanged.
 
-**Built.** Provisional on: PHYS-19 and NETC-07 (`review`).
+**Built.** Provisional on: PHYS-19 and NETC-07 (both `done`).
 - **Removed cover for every static.** `cover_entries` no longer filters on `hit_relevant`: a
   detached, destroyed or teleported static is kept at its old pose with `[since, removed_at)`, and
   its query entry keeps its own `hit_relevant`.

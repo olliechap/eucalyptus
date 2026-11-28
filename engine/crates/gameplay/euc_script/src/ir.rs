@@ -70,6 +70,13 @@ pub enum UnaryOp {
     Vec3Length,
     BoolNot,
     EntityValid,
+    Vec2Length,
+    Vec4Length,
+    /// The conjugate: the opposite rotation of a unit quaternion.
+    QuatInverse,
+    /// Euler degrees (pitch, yaw, roll) to a rotation, `yaw * pitch * roll`.
+    QuatFromEuler,
+    TransformInverse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,12 +108,55 @@ pub enum BinaryOp {
     BoolOr,
     BoolXor,
     EntityEq,
+    Vec2Add,
+    Vec2Sub,
+    Vec2Scale,
+    Vec2Dot,
+    Vec4Add,
+    Vec4Sub,
+    Vec4Scale,
+    Vec4Dot,
+    /// `a * b`: rotate by `b`, then by `a`.
+    QuatMul,
+    /// A rotation applied to a vector.
+    QuatRotate,
+    /// An axis (`Vec3`) and an angle in degrees to a rotation.
+    QuatFromAxisAngle,
+    /// `parent * child`.
+    TransformMul,
+    /// A transform applied to a point.
+    TransformPoint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TernaryOp {
     FloatClamp,
     FloatLerp,
+    /// `Quat::slerp(a, b, t)`.
+    QuatSlerp,
+}
+
+/// A value built from parts, or broken into them, by [`IrOp::Make`] and [`IrOp::Break`]. The
+/// parts are `Float`s, except a transform's: translation (`Vec3`), rotation (`Quat`) and scale
+/// (`Vec3`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compound {
+    Vec2,
+    Vec4,
+    /// `x, y, z, w`. Made normalised (the identity when it has no length).
+    Quat,
+    Transform,
+}
+
+impl Compound {
+    /// How many parts it has.
+    pub fn parts(self) -> usize {
+        match self {
+            Compound::Vec2 => 2,
+            Compound::Transform => 3,
+            Compound::Vec4 | Compound::Quat => 4,
+        }
+    }
 }
 
 /// One straight-line instruction.
@@ -141,6 +191,18 @@ pub enum IrOp {
         x: Reg,
         y: Reg,
         z: Reg,
+    },
+    /// A value from its first [`Compound::parts`] registers of `parts`.
+    Make {
+        what: Compound,
+        dst: Reg,
+        parts: [Reg; 4],
+    },
+    /// A value's parts into the first [`Compound::parts`] registers of `parts`.
+    Break {
+        what: Compound,
+        src: Reg,
+        parts: [Reg; 4],
     },
     /// Int to float.
     Widen {
