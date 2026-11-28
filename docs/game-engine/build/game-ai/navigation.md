@@ -1159,20 +1159,119 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-06 | todo |
+| P4 | S | NAV-06 | review |
 
-**Goal.** Filed by the NAV-06 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-NAV-06b; `reviews/done-sweep/retro-NAV-06.md` S1). In the junction cook
-(`lanes.rs`:524 to :560), "turns come from the lanes on their own side" is applied within one kind:
-a bus lane with no bus lane ahead joins the car lanes and is matched as a group of its own, so it
-gets every turn. In `lane_block.txt`, arm 0 of junction 0's kerbside bus lane `r1.4f` has a left
-turn to `r2.0b` that crosses `r1.2f`'s and `r1.3f`'s straight-on connectors and `r1.3f → r2.1f`, all
-on the arm's one signal slot. Rank a fallback lane with the arm's car lanes when choosing turns (or
-give it straight-on connectors only), and re-bless `lane_block.txt`. Due before traffic drives
-junctions (POP-02, NAV-17).
+**Goal.** Filed by the NAV-06 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-NAV-06b;
+`reviews/done-sweep/retro-NAV-06.md` S1). In the junction cook (`lanes.rs`:524 to :560), "turns
+come from the lanes on their own side" is applied within one kind: a bus lane with no bus lane
+ahead joins the car lanes and is matched as a group of its own, so it gets every turn. In
+`lane_block.txt`, arm 0 of junction 0's kerbside bus lane `r1.4f` has a left turn to `r2.0b` that
+crosses `r1.2f`'s and `r1.3f`'s straight-on connectors and `r1.3f → r2.1f`, all on the arm's one
+signal slot. A fallback bus or bike lane is ranked with the lanes it joins when choosing turns,
+so it turns only from its own side of them, and the cook keeps a checkable promise: connectors
+of one arm that join one kind never cross. Due before traffic drives junctions (POP-02, NAV-17).
 
-**Tests.** `the_block_is_wired_as_drawn` asserts that no two connectors of one arm cross.
+**Read first.** Module spec: lane graphs (Implementation status, NAV-06's paragraph), the
+`nav.lane_u_turns` setting. NAV-06 above: its Built paragraph, the turn rule person check
+(P-NAV-06b). `euc_nav_build/src/lanes.rs` (`cook`, `turn`); `tests/lanes.rs` and its golden
+`tests/golden/lane_block.txt`; `LaneKind::road_group` in `euc_nav/src/lane.rs`. PROC-11's
+reference world (`euc_procgen_bake/src/reference.rs`, `tests/reference.rs`), whose road data has
+junctions; `euc_terrain_cook/tests/lane_export.rs` (road data into lane input).
+
+**Change.**
+- `euc_nav_build/src/lanes.rs`: in the junction cook, a bus or bike lane whose outgoing arm has
+  none of its kind (it falls back to the car lanes) is ranked among every incoming lane that
+  joins the car lanes (the car lanes and the other lanes falling back), and only the pairs that
+  start on its own kind are kept. Car lanes, and buses or bikes that keep their own kind ahead,
+  are matched as before. A U-turn (`Turn::Back`, split from `Turn::Left`) is made from the
+  leftmost lane into the leftmost lane back only. New `crossing_connectors` and
+  `ConnectorCrossing`, exported from the crate.
+- `euc_nav_build/tests/lanes.rs`: the tests below; `lane_block.txt` re-blessed.
+- `euc_procgen_bake`: dev-dependencies on `euc_nav` and `euc_nav_build` (not a layer edge) and a
+  test in `tests/reference.rs`.
+- Module spec Implementation status; `progress.md` navigation section.
+
+**API.**
+
+```rust
+// euc_nav_build
+/// Two connectors of one junction arm whose curves cross: indices into the chunk's connectors.
+pub struct ConnectorCrossing { pub chunk: LaneChunkKey, pub a: usize, pub b: usize } // a < b
+/// Connectors of one arm joining lanes of one kind (a fallback lane counts with the lanes it
+/// joins) that cross on the ground plane, away from a lane both leave or both join. Ascending.
+pub fn crossing_connectors(chunks: &[LaneChunk]) -> Vec<ConnectorCrossing>;
+```
+
+**Steps.**
+1. Split the U-turn from the left turn in `turn`; give it the one inside pair.
+2. Per pair of arms, mark each bus or bike kind that falls back; build its ranked incoming list
+   from the car lanes and the falling-back lanes, match it against the car lanes out with the
+   existing straight, left and right rules, keep its own pairs.
+3. `crossing_connectors`: group connectors by chunk, junction, arm and the kind of the lane they
+   join; test each pair's polylines for a proper crossing on x/z, ignoring a crossing within
+   0.25 m of a start or end the two share (merging traffic).
+4. Tests, then re-bless `lane_block.txt` and review its diff.
+
+**Tests.**
+- `the_block_is_wired_as_drawn` asserts `crossing_connectors` is empty.
+- `a_fallback_bus_lane_turns_only_from_its_own_side`: at junction 0, arm 0, the bus lane `r1.4f`
+  has no connector to `r2.0b` (the left turn), keeps its right turn to `r2.1f` and its straight
+  on, and the car lanes keep both turns.
+- `no_connector_crosses_another_it_should_not`: with U-turns off and on, `crossing_connectors` is
+  empty, and no connector from a fallback lane crosses any other connector of its arm, of any
+  kind (the check run with every lane counted as one kind); a chord standing in for the old
+  left turn is caught.
+- `euc_procgen_bake` `the_reference_junctions_cook_with_no_crossing_connectors`: every junction of
+  `pg_valley_1km` (two) goes through the lane cook, U-turns off and on, with connectors and none
+  crossing.
+- `polylines_cross_unless_they_only_meet_where_they_share_an_end` (unit).
+- The golden test, the input-order and per-cell cook tests and the follower's 38 routes pass on
+  the new cook.
+
+**Settings.** None new. `nav.lane_u_turns` (live) now makes one U-turn per arm pair, from the
+inside lane; its help text is unchanged and still true.
+
+**Done when.** The bus lane's left turn is gone from `lane_block.txt`, the tests above pass and
+the full gate is green.
+
+**Review.** The re-blessed golden (one connector removed); the U-turn change; that a
+`crossing_connectors` rule that lets connectors of different kinds cross is the right promise.
 
 **Spec.** [navigation.md](../../modules/game-ai/navigation.md) (lane graphs), NAV-06.
+
+**Built (review).** As above. Provisional on: nothing open; NAV-06 is done. Choices made here:
+- **Rank with the lanes it joins, keep its own pairs.** The fallback lane is matched in the list
+  of every lane joining the car lanes, so it takes a turn only where it is the outermost lane on
+  that side; the car lanes' own matching is unchanged, so no car loses a turn to a lane cars may
+  not use. On the block the kerbside bus lane keeps its right turn (it is the rightmost lane) and
+  its straight on (a bus lane continues), and loses the left turn. Giving fallback lanes
+  straight-on connectors only was the other option the ruling named; it would take the right
+  turn from a kerbside bus lane, which buses make in every city with one.
+- **Lanes falling back are ranked together.** A bus lane between the car lanes and a kerbside
+  bike lane, where neither continues, is ranked with both, so only the bike lane turns right;
+  the bus lane would cross the bike lane's turn otherwise.
+- **The promise is per joined kind.** `crossing_connectors` lets a car lane's right turn cross a
+  bus lane that continues as a bus lane (`r1.3f → r2.1f` over `r1.4f`'s straight on): traffic
+  does cross a bus lane to turn, and only turn arrows on the road (not yet carried by terrain)
+  could say otherwise. A fallback connector is held to more: it crosses nothing on its arm.
+- **U-turns from the inside lane.** With `nav.lane_u_turns` on, the old rule paired every lane
+  by rank, so the right lane's U-turn swept across the left lane's straight on and left turn
+  (seven crossings on the block). A U-turn is now the leftmost lane into the leftmost lane back.
+  The setting is off by default, so the golden does not change for it.
+- **No cook version to bump.** The lane cook has no processor version or cache key: lane chunks
+  are cooked whole by the world's cook (`cook_lane_cell`) and `.mlane`'s format
+  (`MLANE_VERSION` 1) is unchanged, so nothing cached holds the old junctions.
+- **Golden change.** `lane_block.txt` loses one line, `connector j0 arm 0 r1.4f @ 50.00 -> r2.0b @
+  50.00`: the bus lane's left turn. Every other connector, lane and signal slot is byte-for-byte
+  the same (junction 0 keeps its four slots; arm 0 still has `r1.2f → r2.0b`).
+- Still open: in `pg_valley_1km`, junction 1 (the branch road 1 starting at s = 36.5) lies inside
+  junction 0's disc, so its arms on roads 0 and 2 have no lanes and road 1 joins nothing without
+  U-turns. This is terrain's junction finding (`find_junctions` keeps overlapping junctions), not
+  the lane cook; a person should file it against terrain. The test does not assert on it.
+- Person check: approve the re-blessed lane golden `euc_nav_build/tests/golden/lane_block.txt`
+  (one connector removed, the bus lane's left turn at junction 0).
+- Person check: U-turns, when on, are made from the inside lane only.
+- The eucalyptus MCP server did not connect in this container, so the board was not updated.
 
 ## Module rules for implementers
 

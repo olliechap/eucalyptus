@@ -1993,6 +1993,8 @@ dependencies = [
  "euc_ecs",
  "euc_kernel",
  "euc_math",
+ "euc_nav",
+ "euc_nav_build",
  "euc_procgen",
  "euc_procgen_nodes_offline",
  "euc_terrain",
