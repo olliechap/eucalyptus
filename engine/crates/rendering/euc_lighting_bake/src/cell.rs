@@ -219,6 +219,12 @@ pub struct CellScene {
     pub receivers: LightmapReceivers,
     /// Each receiver instance's index in the cell's `static_meshes` payload, in order.
     pub receiver_instances: Vec<u32>,
+    /// The cell's other static instances' indices in its `static_meshes` payload: casters only.
+    pub caster_instances: Vec<u32>,
+    /// Where each of the scene's point lights came from, in its order: the cell and the light's
+    /// index in that cell's `static_lighting` payload (LGT-37 names the shadow channels' lights
+    /// by them).
+    pub point_sources: Vec<(CellId, u32)>,
     /// The cell's authored captures.
     pub captures: Vec<CaptureDesc>,
     /// Triangles of the cell's own instances (the rest are its neighbours').
@@ -395,6 +401,7 @@ pub fn cell_scene<B: AsRef<[u8]>>(
     let mut receivers = LightmapReceivers::default();
     let mut receiver_meshes: BTreeMap<AssetId, u32> = BTreeMap::new();
     let mut receiver_instances = Vec::new();
+    let mut caster_instances = Vec::new();
     let mut captures = Vec::new();
     let mut points = Vec::new();
     let mut own_triangles = 0;
@@ -440,6 +447,8 @@ pub fn cell_scene<B: AsRef<[u8]>>(
                         instance.mesh = slot;
                         receivers.instances.push(instance);
                         receiver_instances.push(index as u32);
+                    } else if own {
+                        caster_instances.push(index as u32);
                     }
                 }
             } else if payload.kind == STATIC_LIGHTING_KIND {
@@ -449,7 +458,7 @@ pub fn cell_scene<B: AsRef<[u8]>>(
                 if own {
                     captures.extend_from_slice(&lighting.captures);
                 }
-                for light in &lighting.lights {
+                for (light_index, light) in lighting.lights.iter().enumerate() {
                     let at = relative(light.position, origin);
                     if !reach.holds(at) {
                         continue;
@@ -459,10 +468,13 @@ pub fn cell_scene<B: AsRef<[u8]>>(
                     let corners: Vec<V3> = match light.shape {
                         StaticLightShape::Point => {
                             let cd = units::point_intensity_cd(light.intensity);
-                            points.push(BakePoint {
-                                position: at,
-                                intensity: color.map(|c| c * cd),
-                            });
+                            points.push((
+                                BakePoint {
+                                    position: at,
+                                    intensity: color.map(|c| c * cd),
+                                },
+                                (other.id, light_index as u32),
+                            ));
                             continue;
                         }
                         StaticLightShape::Rect { width, height } => {
@@ -504,14 +516,18 @@ pub fn cell_scene<B: AsRef<[u8]>>(
         }
     }
     // The brightest point lights first: they get the shadow mask's channels.
-    points.sort_by(|a, b| {
+    points.sort_by(|(a, sa), (b, sb)| {
         let lum = |p: &BakePoint| crate::trace::luminance(p.intensity);
-        lum(b).total_cmp(&lum(a)).then_with(|| {
-            let bits = |p: &BakePoint| p.position.map(f32::to_bits);
-            bits(a).cmp(&bits(b))
-        })
+        lum(b)
+            .total_cmp(&lum(a))
+            .then_with(|| {
+                let bits = |p: &BakePoint| p.position.map(f32::to_bits);
+                bits(a).cmp(&bits(b))
+            })
+            .then_with(|| sa.cmp(sb))
     });
-    scene.points = points;
+    let point_sources = points.iter().map(|(_, s)| *s).collect();
+    scene.points = points.into_iter().map(|(p, _)| p).collect();
     scene.check().map_err(|e| in_cell(e.to_string()))?;
 
     let probes = probe_grid(cell_min, cell_max, own_triangles > 0, settings)
@@ -522,6 +538,8 @@ pub fn cell_scene<B: AsRef<[u8]>>(
         probes,
         receivers,
         receiver_instances,
+        caster_instances,
+        point_sources,
         captures,
         own_triangles,
     })
@@ -577,6 +595,11 @@ pub struct CellBake {
     pub lightmaps: Vec<LightmapCook>,
     /// Each lightmap rect's instance, by its index in the cell's `static_meshes` payload.
     pub receiver_instances: Vec<u32>,
+    /// The cell's other static instances (`CellScene::caster_instances`).
+    pub caster_instances: Vec<u32>,
+    /// The static lights of the shadow channels after the sun: the scene's first point lights
+    /// (`CellScene::point_sources`) with their positions, at most four.
+    pub channel_lights: Vec<(CellId, u32, WorldPos)>,
     /// One per authored capture, in the payload's order.
     pub captures: Vec<CaptureBakeCook>,
 }
@@ -634,6 +657,17 @@ impl CellBaker<'_> {
             probes: Vec::with_capacity(settings.keys.len()),
             lightmaps: Vec::new(),
             receiver_instances: built.receiver_instances.clone(),
+            caster_instances: built.caster_instances.clone(),
+            channel_lights: built
+                .point_sources
+                .iter()
+                .zip(&built.scene.points)
+                .take(euc_lighting::probes::PROBE_SHADOW_LIGHTS)
+                .map(|((c, i), p)| {
+                    let [x, y, z] = p.position;
+                    (*c, *i, built.scene.origin.offset(Vec3::new(x, y, z)))
+                })
+                .collect(),
             captures: Vec::with_capacity(built.captures.len()),
         };
         let probes = ProbeBaker {
