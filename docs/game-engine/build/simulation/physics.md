@@ -1843,7 +1843,7 @@ build; both goldens unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-36 | doing |
+| P4m | S | PHYS-36 | review |
 
 **Goal.** Filed by PHYS-36 (review B1 of `reviews/p4m-b6b2-pr713-review.md`). Ballistics sweeps
 its batch on the simulation's jobs when `SimJobs` has workers, 0.76 to 0.82 ms with 4 on a
@@ -1861,10 +1861,9 @@ logged; the jobs and serial batches stay identical (`city_batches_match_on_jobs`
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (projectile sweeps, budgets).
 
-**Built so far (doing).** Batch 9. The code is in, but the acceptance test is not met: on the
-evidence so far, the default path is not inside the 1.0 ms hard limit (review B2). It goes to
-`review` only with a quiet-host run, with the VER-15 host header showing low steal, in which the
-head is under 1.0 ms in every round, or with a person's budget decision.
+**Built (review).** Batch 9 put the code in; batch 12 met the acceptance test with no further
+change to the sweep (below). The rule was: `review` only with a quiet-host run, with the VER-15
+host header showing low steal, in which the default path is under 1.0 ms in every round (review B2).
 - **The setting.** `physics.sim_workers` (`physics.settings.ron`, Int 0 to 64, default 0, live,
   restart): 0 picks one fewer than the machine's cores, since the thread that starts a batch helps
   run it, at most 8 (none on one core, or where the count is unknown, as on wasm32); a number is
@@ -1896,7 +1895,28 @@ head is under 1.0 ms in every round, or with a person's budget decision.
   the WP stays `doing`: a faster batch, or a person's budget decision.
 - **Threads.** Every physics world now owns a pool of up to 8 threads, beside the client's
   `kernel.workers` pool and IO's decode pool: PHYS-44 (after KERN-15) shares one.
-- Tests: `city_batches_match_on_jobs` and `ballistics_jobs` unchanged and passing.
+- **Within the limit (batch 12).** Main a0c4ccda (KERN-31 and PHYS-42 in), the default path with
+  3 workers on a 4-vCPU host (family 6 model 207 stepping 2), no other process over 5% CPU, load
+  0.3, steal 0.0 to 0.8% in every round: 24 rounds in two runs, **every one under 1.0 ms**, medians
+  0.773 to 0.984 ms (`ci-logs/p4m/phys43-main-rounds-a0c4ccd.log` 0.773 to 0.981,
+  `phys43-main-rounds-a0c4ccd-b.log` 0.774 to 0.984); serial 2.30 to 2.46 ms. The margin is thin
+  (2% in the slowest round), so the reference-runner run (VER-20) is what settles it.
+- **Where the serial time goes.** Rays 0.64 µs each, 2 cm balls 1.6 µs. A ball sweep has 2.1
+  boxes from the tree, 1.0 left after the entry cull and 0.77 cast, nearly all of which hit; the
+  sweeps that cast nothing take 0.32 µs and each cast about 1.6 µs, all of it parry's support-map
+  shape cast. A faster serial batch means other cast arithmetic, so other results: not done, since
+  the batch must equal main's.
+- **Tried, not kept: the ball-box cast with both types known** (parry's
+  `cast_shapes_support_map_support_map::<Ball, Cuboid>`, the same arithmetic without `dyn`): balls
+  1.65 to 1.59 µs, too little to keep.
+- **Worker counts.** `city_batches_match_on_jobs` and `projectile_fates_are_the_same_on_jobs`
+  (`ballistics_jobs`) now run 0, 1, 3 and 13 workers against the serial batch; the sweep code is
+  main's, so the results are main's. `the_plugin_keeps_an_explicit_worker_count`: `sim_workers` 5
+  gives 5 workers, 0 gives one fewer than the cores (at most 8), and jobs a game or a dedicated
+  server inserts before the plugin are kept.
+
+Still open:
+- Person check: PHYS-43: `bench_projectile_sweeps` (`cargo test --release -p euc_physics --test projectiles -- --ignored --exact bench_projectile_sweeps --nocapture`) on the reference runner, on the default path, against the `sweep_projectiles` row (1.0 ms hard limit); the 4-vCPU host's slowest round was 0.984 ms.
 
 ### PHYS-44 Physics worlds share the process's job pool
 
