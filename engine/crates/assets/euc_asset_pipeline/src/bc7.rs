@@ -485,8 +485,8 @@ impl Moments {
             for i in 0..C {
                 for j in 0..C {
                     let mut v = 0.0f64;
-                    for k in 0..C {
-                        v += s[i][k] * s[k][j];
+                    for (a, row) in s[i].iter().zip(&s) {
+                        v += a * row[j];
                     }
                     square += v * v;
                 }
@@ -993,8 +993,8 @@ fn partitioned(
             ..Bc7Block::default()
         };
         let mut error = 0;
-        for s in 0..usize::from(subsets) {
-            let members = masks[s][usize::from(partition)];
+        for (s, subset) in masks.iter().enumerate().take(usize::from(subsets)) {
+            let members = subset[usize::from(partition)];
             let f = fit(texels, members, p, search);
             error += f.error;
             if error >= best.error {
