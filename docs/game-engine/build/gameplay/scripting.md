@@ -326,6 +326,40 @@ gains a reflected component whose field is renamed, added and removed between bu
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
 
+### SCRIPT-18 Graph host calls through reflected functions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REFL-17 | todo |
+
+**Scope.** Filed by REFL-17. `ScriptApi` gains a way to add a registered `#[script_api(call)]`
+function as a host function (for example `ScriptApi::add_reflected(&'static FnInfo)`): its
+node's pins come from `FnInfo::params` and `ret`, the type check reads their `TypeInfo`, and the
+interpreter's `HostCall` runs `FnInfo::call` with the host context `C` (and whatever else the
+host lends) as `ContextSlot`s, so `script.graph.interpret_in_pie` reaches every callable script
+API function without a hand-written `HostFn` closure. A fallible function's `CallError::Failed`
+goes through the fault policy like a `HostFn`'s `Err`. Generic fixtures only.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting"; reflection
+build spec REFL-17.
+
+### SCRIPT-19 An agent tool that calls a script API function
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REFL-17 | todo |
+
+**Scope.** Filed by REFL-17. A `script_call` tool in `euc_script`'s agent surface (beside the
+`script_*` tools SCRIPT-12 moved there) calls a function registered in a headless session's
+`TypeRegistry` by path or id, with JSON arguments built into `Value`s by each parameter's
+`TypeInfo`, the session's world and resources lent as context, and returns the result's `Value`
+as JSON or the `CallError`. Write access (`world.write`); only functions marked `call`, and only
+`Stable` or `Experimental` ones unless the session allows `Internal`.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) agent surface;
+[engine-mcp](../../modules/ai-tooling/engine-mcp.md) "Where module surfaces live"; reflection
+build spec REFL-17.
+
 ## Module rules for implementers
 
 1. A failed reload or compile keeps the last good program running.

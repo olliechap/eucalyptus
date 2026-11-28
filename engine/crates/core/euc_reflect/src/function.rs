@@ -6,6 +6,7 @@
 //! collected before `main`: a function is listed only once a [`crate::TypeRegistry`] is given it
 //! (`register_fn`, or `register_methods` for an annotated `impl` block).
 
+use crate::call::{CallFn, ContextInfo};
 use crate::registry::{find_attr, Attr, TypeInfo};
 use crate::LocKey;
 
@@ -166,9 +167,16 @@ pub struct FnInfo {
     /// The `impl` block's type, for a method or an associated function.
     pub owner: Option<fn() -> &'static TypeInfo>,
     pub receiver: Receiver,
+    /// What a script passes, in order. Host context parameters are in `context` instead.
     pub params: &'static [ParamInfo],
-    /// `None` for a function that returns `()`.
+    /// `None` for a function that returns `()`; for a fallible one, the `Ok` type (REFL-17).
     pub ret: Option<ParamInfo>,
+    /// Host context parameters (`#[script_api(context)]`), in order (REFL-17).
+    pub context: &'static [ContextInfo],
+    /// The function returns `Result<ret, E>` (REFL-17).
+    pub fallible: bool,
+    /// The thunk behind [`FnInfo::call`]; only with `#[script_api(call)]` (REFL-17).
+    pub call: Option<CallFn>,
     /// `stability` (always), `since` (when given), then the `attr(...)`s in source order.
     pub attrs: &'static [Attr],
     /// The doc comment, lines trimmed and joined by spaces; empty without one.
@@ -187,6 +195,9 @@ impl FnInfo {
             receiver: Receiver::None,
             params: &[],
             ret: None,
+            context: &[],
+            fallible: false,
+            call: None,
             attrs: &[],
             doc: "",
             deprecated: None,
@@ -215,6 +226,21 @@ impl FnInfo {
 
     pub const fn with_ret(mut self, ret: ParamInfo) -> Self {
         self.ret = Some(ret);
+        self
+    }
+
+    pub const fn with_context(mut self, context: &'static [ContextInfo]) -> Self {
+        self.context = context;
+        self
+    }
+
+    pub const fn with_fallible(mut self) -> Self {
+        self.fallible = true;
+        self
+    }
+
+    pub const fn with_call(mut self, call: CallFn) -> Self {
+        self.call = Some(call);
         self
     }
 
@@ -276,8 +302,9 @@ impl FnInfo {
 
     /// One line of canonical text built from paths, the same on every build of the same
     /// source: `path(&self, name: &type::Path, ...) -> type::Path`, each type as
-    /// [`signature_type`] writes it. A compat checker compares
-    /// these without Rust types.
+    /// [`signature_type`] writes it. A fallible function ends `-> Result<type::Path>` (or
+    /// `-> Result<()>`). Host context parameters are not in it: a script does not pass them. A
+    /// compat checker compares these without Rust types.
     pub fn signature(&self) -> String {
         let mut parts: Vec<String> = Vec::with_capacity(self.params.len() + 1);
         match self.receiver {
@@ -295,9 +322,21 @@ impl FnInfo {
             ));
         }
         let mut out = format!("{}({})", self.path(), parts.join(", "));
-        if let Some(ret) = &self.ret {
-            out.push_str(" -> ");
-            out.push_str(&signature_type(ret.param_type()));
+        let ret = self
+            .ret
+            .as_ref()
+            .map(|ret| signature_type(ret.param_type()));
+        match (ret, self.fallible) {
+            (Some(ret), false) => {
+                out.push_str(" -> ");
+                out.push_str(&ret);
+            }
+            (None, false) => {}
+            (ret, true) => {
+                out.push_str(" -> Result<");
+                out.push_str(ret.as_deref().unwrap_or("()"));
+                out.push('>');
+            }
         }
         out
     }
@@ -329,6 +368,9 @@ impl std::fmt::Debug for FnInfo {
             .field("receiver", &self.receiver)
             .field("params", &self.params)
             .field("ret", &self.ret)
+            .field("context", &self.context)
+            .field("fallible", &self.fallible)
+            .field("callable", &self.call.is_some())
             .field("attrs", &self.attrs)
             .field("doc", &self.doc)
             .field("deprecated", &self.deprecated)
@@ -336,7 +378,8 @@ impl std::fmt::Debug for FnInfo {
     }
 }
 
-/// Equal when the paths and everything else are equal, the owner and the types by path.
+/// Equal when the paths and everything else are equal, the owner and the types by path, and
+/// the call thunk by whether there is one.
 impl PartialEq for FnInfo {
     fn eq(&self, other: &Self) -> bool {
         self.path() == other.path()
@@ -346,6 +389,9 @@ impl PartialEq for FnInfo {
             && self.receiver == other.receiver
             && self.params == other.params
             && self.ret == other.ret
+            && self.context == other.context
+            && self.fallible == other.fallible
+            && self.call.is_some() == other.call.is_some()
             && self.attrs == other.attrs
             && self.doc == other.doc
             && self.deprecated == other.deprecated

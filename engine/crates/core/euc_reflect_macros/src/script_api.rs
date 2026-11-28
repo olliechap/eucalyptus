@@ -26,6 +26,8 @@ struct Args {
     path: Option<LitStr>,
     attrs: Vec<AttrArg>,
     skip: Option<Span>,
+    /// `call`: generate the thunk behind `FnInfo::call` (REFL-17).
+    call: Option<Span>,
 }
 
 const STABILITIES: [&str; 3] = ["stable", "experimental", "internal"];
@@ -105,10 +107,16 @@ fn parse_args(tokens: TokenStream, what: &str) -> Result<Args> {
                 }
             }
             "skip" => args.skip = Some(meta.path.span()),
+            "call" => args.call = Some(meta.path.span()),
+            "context" => {
+                return Err(meta.error(format!(
+                    "{what}: `context` marks a parameter: `#[script_api(context)] name: &mut T`"
+                )))
+            }
             other => {
                 return Err(meta.error(format!(
                     "{what} has unknown `#[script_api]` argument `{other}`; the arguments are \
-                     `stability`, `since`, `path`, `attr(...)` and, on a method, `skip`"
+                     `stability`, `since`, `path`, `attr(...)`, `call` and, on a method, `skip`"
                 )))
             }
         }
@@ -124,6 +132,7 @@ struct Merged {
     stability: String,
     since: Option<String>,
     attrs: Vec<AttrArg>,
+    call: bool,
 }
 
 fn merge(block: Option<&Args>, own: &Args, what: &str, span: Span) -> Result<Merged> {
@@ -159,10 +168,12 @@ fn merge(block: Option<&Args>, own: &Args, what: &str, span: Span) -> Result<Mer
             value: attr.value.clone(),
         });
     }
+    let call = own.call.is_some() || block.is_some_and(|b| b.call.is_some());
     Ok(Merged {
         stability,
         since,
         attrs,
+        call,
     })
 }
 
@@ -250,8 +261,7 @@ fn check_type(ty: &Type, what: &str) -> Result<()> {
             let last = path.path.segments.last().map(|s| s.ident.to_string());
             if last.as_deref() == Some("Result") {
                 return refuse(
-                    "is a `Result`; fallible script API functions are not supported yet \
-                     (REFL-17)",
+                    "is a `Result`; a script passes values, and only a return may be a `Result`",
                 );
             }
             Ok(())
@@ -315,9 +325,141 @@ fn param_info(name: &str, ty: ParamType) -> TokenStream {
     quote!(::euc_reflect::ParamInfo::new(#name, #text, #pass, #type_info))
 }
 
-/// The `FnInfo` expression for `sig`. `self_ty` is the block's type for a method.
+/// Takes `#[script_api(context)]` off a parameter, returning whether it was there.
+fn take_context_mark(attrs: &mut Vec<Attribute>, what: &str) -> Result<bool> {
+    let mut found = false;
+    let mut kept = Vec::with_capacity(attrs.len());
+    for attr in attrs.drain(..) {
+        let is_ours = attr
+            .path()
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "script_api");
+        if !is_ours {
+            kept.push(attr);
+            continue;
+        }
+        let ok = matches!(&attr.meta, syn::Meta::List(list)
+            if list.tokens.to_string() == "context");
+        if !ok {
+            return Err(Error::new_spanned(
+                &attr,
+                format!("{what}: a parameter takes only `#[script_api(context)]`"),
+            ));
+        }
+        if found {
+            return Err(Error::new_spanned(
+                &attr,
+                format!("{what} is marked `context` twice"),
+            ));
+        }
+        found = true;
+    }
+    *attrs = kept;
+    Ok(found)
+}
+
+/// What the thunk does with one parameter, in source order.
+enum Arg {
+    /// Argument `index` of the frame, built as `ty` and passed as `pass`.
+    Script {
+        index: usize,
+        pass: Pass,
+        ty: TokenStream,
+        span: Span,
+    },
+    /// Context slot `index`, a `ty`, lent as `pass`.
+    Context {
+        index: usize,
+        pass: Pass,
+        ty: TokenStream,
+        span: Span,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Value,
+    Ref,
+    Mut,
+}
+
+impl Pass {
+    fn of(ty: &Type) -> Pass {
+        match ty {
+            Type::Reference(r) if r.mutability.is_some() => Pass::Mut,
+            Type::Reference(_) => Pass::Ref,
+            _ => Pass::Value,
+        }
+    }
+
+    fn tokens(self) -> TokenStream {
+        match self {
+            Pass::Value => quote!(::euc_reflect::Pass::Value),
+            Pass::Ref => quote!(::euc_reflect::Pass::Ref),
+            Pass::Mut => quote!(::euc_reflect::Pass::Mut),
+        }
+    }
+}
+
+/// The return the thunk turns into a `Value`.
+enum Ret {
+    Unit,
+    Value,
+    Result {
+        ok: Option<TokenStream>,
+        err: Box<Type>,
+    },
+}
+
+/// A `Result<T, E>` return's `T` (`None` for `()`) and `E`, or `None` if `ty` is no `Result`.
+fn result_parts<'t>(ty: &'t Type, what: &str) -> Result<Option<(Option<&'t Type>, &'t Type)>> {
+    let Type::Path(path) = ty else {
+        return Ok(None);
+    };
+    let Some(last) = path.path.segments.last() else {
+        return Ok(None);
+    };
+    if last.ident != "Result" {
+        return Ok(None);
+    }
+    let types: Vec<&Type> = match &last.arguments {
+        syn::PathArguments::AngleBracketed(args) => args
+            .args
+            .iter()
+            .filter_map(|arg| match arg {
+                syn::GenericArgument::Type(ty) => Some(ty),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let [ok, err] = types.as_slice() else {
+        return Err(Error::new_spanned(
+            ty,
+            format!(
+                "{what} is a `Result` without both its arguments; write `Result<T, E>` in \
+                 full, so the error type is known"
+            ),
+        ));
+    };
+    match ok {
+        Type::Tuple(t) if t.elems.is_empty() => Ok(Some((None, err))),
+        Type::Reference(_) => Err(Error::new_spanned(
+            ok,
+            format!("{what} returns a reference; a script cannot hold a borrow"),
+        )),
+        other => {
+            check_type(other, what)?;
+            Ok(Some((Some(other), err)))
+        }
+    }
+}
+
+/// The `FnInfo` expression for `sig`. `self_ty` is the block's type for a method. Takes
+/// `#[script_api(context)]` off the parameters.
 fn fn_info_tokens(
-    sig: &syn::Signature,
+    sig: &mut syn::Signature,
     attrs: &[Attribute],
     merged: Merged,
     pin: Option<&LitStr>,
@@ -361,16 +503,29 @@ fn fn_info_tokens(
     if let Some(pin) = pin {
         check_path_of(pin, &name, "the function's name", "script_api")?;
     }
+    // In the thunk, a nested `fn` where `Self` does not resolve.
+    let concrete = |ty: TokenStream| match self_ty {
+        Some(self_ty) => replace_self(ty, self_ty),
+        None => ty,
+    };
 
-    let mut receiver = quote!(::euc_reflect::Receiver::None);
+    let mut receiver = (quote!(::euc_reflect::Receiver::None), None::<Pass>);
     let mut params = Vec::new();
-    for arg in &sig.inputs {
+    let mut contexts = Vec::new();
+    let mut args = Vec::new();
+    for arg in &mut sig.inputs {
         match arg {
             FnArg::Receiver(r) => {
                 if self_ty.is_none() {
                     return Err(Error::new_spanned(
                         r,
                         format!("{what} has `self`; put `#[script_api]` on its `impl` block"),
+                    ));
+                }
+                if take_context_mark(&mut r.attrs, &what)? {
+                    return Err(Error::new_spanned(
+                        r,
+                        format!("{what}: `self` cannot be a context parameter"),
                     ));
                 }
                 if r.colon_token.is_some() {
@@ -380,9 +535,9 @@ fn fn_info_tokens(
                     ));
                 }
                 receiver = match (&r.reference, &r.mutability) {
-                    (Some(_), Some(_)) => quote!(::euc_reflect::Receiver::Mut),
-                    (Some(_), None) => quote!(::euc_reflect::Receiver::Ref),
-                    (None, _) => quote!(::euc_reflect::Receiver::Value),
+                    (Some(_), Some(_)) => (quote!(::euc_reflect::Receiver::Mut), Some(Pass::Mut)),
+                    (Some(_), None) => (quote!(::euc_reflect::Receiver::Ref), Some(Pass::Ref)),
+                    (None, _) => (quote!(::euc_reflect::Receiver::Value), Some(Pass::Value)),
                 };
             }
             FnArg::Typed(pt) => {
@@ -401,16 +556,49 @@ fn fn_info_tokens(
                     }
                 };
                 let pwhat = format!("{what}: parameter `{pname}`");
+                let pass = Pass::of(&pt.ty);
+                if take_context_mark(&mut pt.attrs, &pwhat)? {
+                    let Type::Reference(r) = &*pt.ty else {
+                        return Err(Error::new_spanned(
+                            &pt.ty,
+                            format!(
+                                "{pwhat} is a context parameter by value; the host lends it, \
+                                 so take `&T` or `&mut T`"
+                            ),
+                        ));
+                    };
+                    let inner = &*r.elem;
+                    let text = type_text(inner, self_ty);
+                    let span = inner.span();
+                    let pass_tokens = pass.tokens();
+                    let id = quote_spanned!(span=> ::core::any::TypeId::of::<#inner>);
+                    contexts.push(quote!(
+                        ::euc_reflect::ContextInfo::new(#pname, #text, #pass_tokens, #id)
+                    ));
+                    args.push(Arg::Context {
+                        index: contexts.len() - 1,
+                        pass,
+                        ty: concrete(inner.to_token_stream()),
+                        span,
+                    });
+                    continue;
+                }
                 let ty = param_type(&pt.ty, &pwhat, self_ty)?;
+                args.push(Arg::Script {
+                    index: params.len(),
+                    pass,
+                    ty: concrete(ty.reflected.clone()),
+                    span: ty.span,
+                });
                 params.push(param_info(&pname, ty));
             }
         }
     }
 
-    let ret = match &sig.output {
-        ReturnType::Default => quote!(),
+    let (ret, ret_kind) = match &sig.output {
+        ReturnType::Default => (quote!(), Ret::Unit),
         ReturnType::Type(_, ty) => match &**ty {
-            Type::Tuple(t) if t.elems.is_empty() => quote!(),
+            Type::Tuple(t) if t.elems.is_empty() => (quote!(), Ret::Unit),
             Type::Reference(_) => {
                 return Err(Error::new_spanned(
                     ty,
@@ -419,19 +607,61 @@ fn fn_info_tokens(
             }
             other => {
                 let rwhat = format!("{what}: the return type");
-                check_type(other, &rwhat)?;
-                let ret = param_info(
-                    "return",
-                    ParamType {
-                        pass: quote!(::euc_reflect::Pass::Value),
-                        reflected: other.to_token_stream(),
-                        text: type_text(other, self_ty),
-                        span: other.span(),
-                    },
-                );
-                quote!(.with_ret(#ret))
+                let ret_info = |ty: &Type| {
+                    param_info(
+                        "return",
+                        ParamType {
+                            pass: quote!(::euc_reflect::Pass::Value),
+                            reflected: ty.to_token_stream(),
+                            text: type_text(ty, self_ty),
+                            span: ty.span(),
+                        },
+                    )
+                };
+                match result_parts(other, &rwhat)? {
+                    Some((ok, err)) => {
+                        let info = ok.map(|ok| {
+                            let ret = ret_info(ok);
+                            quote!(.with_ret(#ret))
+                        });
+                        (
+                            quote!(#info .with_fallible()),
+                            Ret::Result {
+                                ok: ok.map(|ok| concrete(ok.to_token_stream())),
+                                err: Box::new(err.clone()),
+                            },
+                        )
+                    }
+                    None => {
+                        check_type(other, &rwhat)?;
+                        let ret = ret_info(other);
+                        (quote!(.with_ret(#ret)), Ret::Value)
+                    }
+                }
             }
         },
+    };
+
+    let call = if merged.call {
+        let callee = match self_ty {
+            Some(self_ty) => {
+                let ident = &sig.ident;
+                quote!(<#self_ty>::#ident)
+            }
+            None => sig.ident.to_token_stream(),
+        };
+        let thunk = thunk_tokens(
+            &callee,
+            self_ty,
+            receiver.1,
+            &args,
+            contexts.len(),
+            &ret_kind,
+            &concrete,
+        );
+        quote!(.with_call(#thunk))
+    } else {
+        quote!()
     };
 
     let mut stored = vec![AttrArg {
@@ -449,21 +679,149 @@ fn fn_info_tokens(
     let doc = doc_text(attrs);
     let deprecated = deprecation(attrs)?;
     let pin = pin.map(|pin| quote!(.with_path_pin(#pin)));
+    let receiver = receiver.0;
     let owner = self_ty.map(|_| {
         quote!(
             .with_owner(<Self as ::euc_reflect::Reflect>::type_info)
             .with_receiver(#receiver)
         )
     });
+    let context = if contexts.is_empty() {
+        quote!()
+    } else {
+        quote!(.with_context(&[#(#contexts),*]))
+    };
     Ok(quote! {
         ::euc_reflect::FnInfo::new(#name, ::core::module_path!())
             #pin
             #owner
             .with_params(&[#(#params),*])
             #ret
+            #context
             .with_attrs(#attrs_tokens)
             .with_doc(#doc)
             #deprecated
+            #call
+    })
+}
+
+/// The thunk behind `FnInfo::call`: a nested `fn` that checks and builds everything, then
+/// calls the function once. Each bound is spanned at the type it is about.
+fn thunk_tokens(
+    callee: &TokenStream,
+    owner: Option<&TokenStream>,
+    receiver: Option<Pass>,
+    args: &[Arg],
+    context_count: usize,
+    ret: &Ret,
+    concrete: &dyn Fn(TokenStream) -> TokenStream,
+) -> TokenStream {
+    let context_names: Vec<_> = (0..context_count)
+        .map(|k| format_ident!("__euc_c{k}"))
+        .collect();
+    let mut prepare = Vec::new();
+    let mut build = Vec::new();
+    let mut pass_args = Vec::new();
+    let mut write_back = Vec::new();
+    for arg in args {
+        match arg {
+            Arg::Context {
+                index,
+                pass,
+                ty,
+                span,
+            } => {
+                let local = &context_names[*index];
+                let take = if *pass == Pass::Mut {
+                    quote_spanned!(*span=> #local.as_mut::<#ty>(__euc_info, #index)?)
+                } else {
+                    quote_spanned!(*span=> #local.as_ref::<#ty>(__euc_info, #index)?)
+                };
+                prepare.push(quote!(let #local = #take;));
+                pass_args.push(quote!(#local));
+            }
+            Arg::Script {
+                index,
+                pass,
+                ty,
+                span,
+            } => {
+                let local = format_ident!("__euc_a{index}");
+                let built = quote_spanned!(*span=>
+                    ::euc_reflect::__call::__arg::<#ty>(__euc_info, __euc_args, #index)?);
+                match pass {
+                    Pass::Value => {
+                        build.push(quote!(let #local: #ty = #built;));
+                        pass_args.push(quote!(#local));
+                    }
+                    Pass::Ref => {
+                        build.push(quote!(let #local: #ty = #built;));
+                        pass_args.push(quote!(&#local));
+                    }
+                    Pass::Mut => {
+                        build.push(quote!(let mut #local: #ty = #built;));
+                        pass_args.push(quote!(&mut #local));
+                        write_back.push(quote!(
+                            ::euc_reflect::__call::__write_back(__euc_args, #index, &#local);
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let receiver = match (receiver, owner) {
+        (Some(pass), Some(owner)) => {
+            let owner = concrete(owner.clone());
+            let take = match pass {
+                Pass::Ref => quote!(__euc_receiver.as_ref::<#owner>(__euc_info)?),
+                Pass::Mut => quote!(__euc_receiver.as_mut::<#owner>(__euc_info)?),
+                Pass::Value => quote!(__euc_receiver.rebuilt::<#owner>(__euc_info)?),
+            };
+            prepare.push(quote!(let __euc_self = #take;));
+            quote!(__euc_self,)
+        }
+        _ => {
+            prepare.push(quote!(let _ = __euc_receiver;));
+            quote!()
+        }
+    };
+    let finish = match ret {
+        Ret::Unit => quote!({
+            let () = __euc_out;
+            ::core::result::Result::Ok(::euc_reflect::Value::Unit)
+        }),
+        Ret::Value => quote!(::euc_reflect::__call::__ret(__euc_out)),
+        Ret::Result { ok: None, err } => {
+            let span = err.span();
+            let err = concrete(err.to_token_stream());
+            quote_spanned!(span=>
+                ::euc_reflect::__call::__ret_result_unit::<#err>(__euc_info, __euc_out))
+        }
+        Ret::Result { ok: Some(ok), err } => {
+            let span = err.span();
+            let err = concrete(err.to_token_stream());
+            quote_spanned!(span=>
+                ::euc_reflect::__call::__ret_result::<#ok, #err>(__euc_info, __euc_out))
+        }
+    };
+    quote!({
+        #[allow(unused_variables, clippy::all)]
+        fn __euc_call(
+            __euc_info: &::euc_reflect::FnInfo,
+            __euc_frame: &mut ::euc_reflect::CallFrame<'_, '_>,
+        ) -> ::core::result::Result<::euc_reflect::Value, ::euc_reflect::ReflectError> {
+            let ::euc_reflect::__call::CallParts {
+                receiver: __euc_receiver,
+                args: __euc_args,
+                context: [#(#context_names),*],
+            } = __euc_frame.__parts::<#context_count>(__euc_info)?;
+            #(#prepare)*
+            #(#build)*
+            let __euc_out = #callee(#receiver #(#pass_args),*);
+            #(#write_back)*
+            #finish
+        }
+        __euc_call
     })
 }
 
@@ -517,7 +875,7 @@ pub(crate) fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream
     }
 }
 
-fn expand_fn(args: TokenStream, func: syn::ItemFn) -> Result<TokenStream> {
+fn expand_fn(args: TokenStream, mut func: syn::ItemFn) -> Result<TokenStream> {
     let name = func.sig.ident.unraw().to_string();
     let what = format!("script API function `{name}`");
     let args = parse_args(args, &what)?;
@@ -534,7 +892,7 @@ fn expand_fn(args: TokenStream, func: syn::ItemFn) -> Result<TokenStream> {
         ));
     }
     let merged = merge(None, &args, &what, func.sig.ident.span())?;
-    let info = fn_info_tokens(&func.sig, &func.attrs, merged, args.path.as_ref(), None)?;
+    let info = fn_info_tokens(&mut func.sig, &func.attrs, merged, args.path.as_ref(), None)?;
     let vis = &func.vis;
     let static_name = format_ident!("{STATIC_PREFIX}{name}");
     let doc = format!("The script API's `FnInfo` for [`{name}`]; name it with `fn_info!`.");
@@ -602,7 +960,7 @@ fn expand_impl(args: TokenStream, mut block: syn::ItemImpl) -> Result<TokenStrea
         }
         let merged = merge(Some(&block_args), &own, &mwhat, method.sig.ident.span())?;
         infos.push(fn_info_tokens(
-            &method.sig,
+            &mut method.sig,
             &method.attrs,
             merged,
             own.path.as_ref(),
@@ -690,14 +1048,62 @@ mod tests {
         let result = error(
             quote!(),
             quote!(
-                pub fn load() -> Result<i32, ()> {
+                pub fn load() -> io::Result<i32> {
                     Ok(1)
                 }
             ),
         );
         assert!(
-            result.contains("`load`: the return type is a `Result`"),
+            result.contains("`load`: the return type is a `Result` without both its arguments"),
             "{result}"
+        );
+        let result_param = error(
+            quote!(),
+            quote!(
+                pub fn take(r: Result<i32, ()>) {}
+            ),
+        );
+        assert!(
+            result_param.contains("`take`: parameter `r` is a `Result`"),
+            "{result_param}"
+        );
+        let by_value = error(
+            quote!(),
+            quote!(
+                pub fn tick(#[script_api(context)] clock: Clock) {}
+            ),
+        );
+        assert!(
+            by_value.contains("`tick`: parameter `clock` is a context parameter by value"),
+            "{by_value}"
+        );
+        let other_mark = error(
+            quote!(),
+            quote!(
+                pub fn tick(#[script_api(skip)] clock: &Clock) {}
+            ),
+        );
+        assert!(
+            other_mark.contains("`tick`: parameter `clock`: a parameter takes only"),
+            "{other_mark}"
+        );
+        let on_fn = error(
+            quote!(context),
+            quote!(
+                pub fn tick() {}
+            ),
+        );
+        assert!(
+            on_fn.contains("`tick`: `context` marks a parameter"),
+            "{on_fn}"
+        );
+        let on_self = error(
+            quote!(),
+            quote!(impl S { pub fn go(#[script_api(context)] &self) {} }),
+        );
+        assert!(
+            on_self.contains("`self` cannot be a context parameter"),
+            "{on_self}"
         );
         let private = error(
             quote!(),
@@ -815,6 +1221,33 @@ mod tests {
             .map(|a| (a.key.as_str(), a.value.as_deref()))
             .collect();
         assert_eq!(keys, [("x", None), ("group", Some("b"))]);
+    }
+
+    #[test]
+    fn call_generates_a_thunk_and_only_call_does() {
+        let item = quote!(
+            pub fn add(a: i64, #[script_api(context)] host: &mut Host) -> Result<i64, E> {
+                Ok(a)
+            }
+        );
+        let plain = expand(quote!(), item.clone()).unwrap().to_string();
+        assert!(!plain.contains("with_call"), "{plain}");
+        assert!(plain.contains("with_fallible"), "{plain}");
+        assert!(plain.contains("with_context"), "{plain}");
+        // The mark is taken off the parameter.
+        assert!(!plain.contains("script_api (context)"), "{plain}");
+        let called = expand(quote!(call), item).unwrap().to_string();
+        assert!(called.contains("with_call"), "{called}");
+        assert!(called.contains("__ret_result"), "{called}");
+        let block = expand(
+            quote!(call),
+            quote!(impl S { pub fn get(&self) -> Self { todo!() } }),
+        )
+        .unwrap()
+        .to_string();
+        // In the nested thunk `Self` is the block's type.
+        assert!(block.contains("as_ref :: < S >"), "{block}");
+        assert!(block.contains("__ret (__euc_out)"), "{block}");
     }
 
     #[test]
