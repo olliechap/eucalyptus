@@ -994,7 +994,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-07 | review |
+| P4 | M | LGT-07, ENV-14, ENV-26, LGT-23 | done |
 
 **Scope (outline, kept).** Parallax-corrected cube-map captures, prefiltered into a GGX mip chain
 by roughness, placed as box volumes with blend margins. The resolve's specular ambient and SSR's
@@ -1225,19 +1225,21 @@ Still open:
 - The bake sees Lambertian surfaces: a glossy floor in a capture shows its diffuse light only.
 - Rough lobes read at a box wall far from the capture are not widened for the distance
   (LGT-28).
-- Person check: the PSO and material hash changes above, and binding numbers 17..=19 in the
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P19. The PSO and material hash changes above, and binding numbers 17..=19 in the
   forward contract (and 8, 9 and 5, 6 in lighting's own groups), with the renderer owner.
-- Person check: the golden's bound (0.093) and the twin's tolerances, measured on lavapipe only;
+- Person check (delegated, Decision Maker, 2026-11-28): approved as lavapipe measurements, the real GPU run carried to VER-20, reviews/done-sweep/batch28-ruling.md P20. The golden's bound (0.093) and the twin's tolerances, measured on lavapipe only;
   a run on real GPU hardware. Cube arrays are needed (every desktop backend; not WebGL2).
-- Person check: the slot and per-view defaults per tier (8/16/32/64 slots, 4/8/16/16 a view)
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch28-ruling.md P21. The slot and per-view defaults per tier (8/16/32/64 slots, 4/8/16/16 a view)
   and the memory they cost (about 1 MB a 128² slot).
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-LGT-17.md`); its Provisional links added to Depends on (Q1); P19 to P21 approved or met; carry: the golden on real GPU hardware to VER-20; record `reviews/done-sweep/LGT-17.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### LGT-24 Reflection captures rendered at run time
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-17 | review |
+| P4 | M | LGT-17, LGT-25, LGT-26, LGT-28 | done |
 
 **Scope (outline, as filed).** Captures that follow the time of day and changed scenes: render a
 placed capture's six faces through the renderer with the lighting feature (as `bake_probes`
@@ -1418,13 +1420,15 @@ Still open:
   their diffuse light and the probes' specular, not other captures.
 - A face renders the sun's cascades of its own: the cost of a face is a full view of the
   renderer and lighting at `face_size`²; it is not measured on a real GPU yet.
-- Person check: the renderer hook `RenderFeature::extra_views` (renderer API, with the
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P29. The renderer hook `RenderFeature::extra_views` (renderer API, with the
   renderer owner).
-- Person check: the defaults (1/1/2/3 faces a frame, 2°, 1/32) and the pool's 8× memory while
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch28-ruling.md P29. The defaults (1/1/2/3 faces a frame, 2°, 1/32) and the pool's 8× memory while
   run-time captures are placed.
-- Person check: the goldens and bounds were measured on lavapipe only; a run on real GPU
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch28-ruling.md P29. The goldens and bounds were measured on lavapipe only; a run on real GPU
   hardware.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-LGT-24.md`); P29 approved and met; carry: the goldens on real GPU hardware to VER-20 (the face cost is LGT-31's); record `reviews/done-sweep/LGT-24.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### LGT-31 Relit baked reflection captures
 
@@ -1673,7 +1677,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-24 | review |
+| P4 | M | LGT-24, LGT-25, LGT-17 | done |
 
 **Scope (outline, as filed).** LGT-24 writes run-time captures as halves, so while one is placed
 the pool is `Rgba16Float` and baked BC6H captures are decoded at upload (8× their memory). A GPU
@@ -1836,17 +1840,19 @@ Still open:
 - The encode's GPU time per capture render is not measured: each block tries about a hundred
   endpoint pairs (as the cook does); a 128² capture is 8,190 blocks once per render. The bench
   rows for run-time captures on a real GPU are LGT-31's.
-- Person check: the new `lighting.capture_encode` pipeline (above).
-- Person check: bit-exactness and the tolerance (≥ 90% of blocks bit for bit, error within
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P30. The new `lighting.capture_encode` pipeline (above).
+- Person check (delegated, Decision Maker, 2026-11-28): approved, the real GPU run carried to VER-20, reviews/done-sweep/batch28-ruling.md P30. Bit-exactness and the tolerance (≥ 90% of blocks bit for bit, error within
   1.05 × + 48) were measured on lavapipe only; a run on real GPU hardware.
-- Person check: `r.gi.capture_bc6h` on by default for every tier.
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch28-ruling.md P30. `r.gi.capture_bc6h` on by default for every tier.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-LGT-32.md`); P30 approved and met; carry: the slot test on real GPU hardware to VER-20 (the encode cost is LGT-31's); record `reviews/done-sweep/LGT-32.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### LGT-33 Two-region BC6H for captures and lightmaps
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-32 | review |
+| P4 | M | LGT-32, LGT-25, LGT-20 | done |
 
 **Scope (outline, as filed).** The texture cook's BC6H encoder writes mode 11 only (one colour
 line a block), which LGT-25 measured shifts hue in small strongly coloured mips (worst 34% of a
@@ -2040,19 +2046,22 @@ lightmaps this changes; APIPE-06 and APIPE-21 (done), the encoder and decoder it
 
 Still open:
 - LGT-34 (two-region modes in the GPU capture encoder) is filed below.
-- APIPE-14's worst on crossed channels (0.18 stops) is not met (0.217); a wider search (both
-  ends' insets, more modes nudged) or modes 12 to 14 would be the next steps, in APIPE-14.
+- Carried to APIPE-40 (delegated review, Decision Maker, 2026-11-28, `reviews/done-sweep/retro-LGT-33.md` S1): APIPE-14's worst on
+  crossed channels (0.18 stops) is not met (0.217); a wider search (both ends' insets, more
+  modes nudged) or modes 12 to 14, with the cook encoder's `powi(2)` written as `x * x`.
 - The texture cook encodes a texture's blocks on one thread; at about 5× mode 11's cost a large
   HDR sky takes seconds. Encoding a level's rows through the step's workers would win it back.
-- Person check: the repinned goldens: `bc6h_format_golden` (`tests/golden/bc6h_gradients.mtex`)
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P31. The repinned goldens: `bc6h_format_golden` (`tests/golden/bc6h_gradients.mtex`)
   and `bc6h_encode_is_deterministic`'s hash in `euc_asset_pipeline`; the cook keys in
   `cook_tests.rs` (`a_png_key_is_pinned_and_sheets_key_on_their_own_input`,
   `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`), moved only by
   `TEXTURE_PROCESSOR_VERSION`; LGT-20's `the_lightmap_bytes_are_pinned` (lightmap hash). LGT-25's
   and LGT-32's goldens and LGT-07's pinned bytes did not change.
-- Person check: the tightened error bounds (above), measured on lavapipe and this CPU.
-- Person check: reserved BC6H modes are refused on the CPU while GPUs decode them as zero.
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P31. The tightened error bounds (above), measured on lavapipe and this CPU.
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch28-ruling.md P31. Reserved BC6H modes are refused on the CPU while GPUs decode them as zero.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed (`reviews/done-sweep/retro-LGT-33.md`, no B; S1 filed as APIPE-40, with N1's `powi(2)` folded in); P31 approved; carries: APIPE-40, `bc6h_every_mode_matches_the_gpu` on real GPU hardware to VER-20; record `reviews/done-sweep/LGT-33.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### LGT-34 Two-region BC6H in the GPU capture encoder
 
@@ -2073,7 +2082,7 @@ costs about 4 to 5 times mode 11's). Filed by LGT-33.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-17 | review |
+| P4 | M | LGT-17, LGT-20 | done |
 
 **Scope (outline, as filed).** Lift LGT-17's limits for large worlds: per-froxel capture lists
 built in the light-assignment pass, so a pixel reads the captures over it rather than the view's
@@ -2247,19 +2256,21 @@ Still open:
 - Run-time captures (LGT-24) write slots on the GPU: with BC6H slots they need a GPU BC6H
   encode into the slot, or a handle of halves.
 - LGT-26, LGT-27 and LGT-28 are filed as outlines above.
-- Person check: `r.gi.capture_slots`' defaults (8/16/32/64) are unchanged; at an eighth of the
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch28-ruling.md P22. `r.gi.capture_slots`' defaults (8/16/32/64) are unchanged; at an eighth of the
   memory a tier could keep more. Raising them is a budget decision.
-- Person check: the twin's worst bound for BC6H (0.09, at cube-face edges) and the encoder
+- Person check (delegated, Decision Maker, 2026-11-28): approved as measured, the real GPU run carried to VER-20, reviews/done-sweep/batch28-ruling.md P23. The twin's worst bound for BC6H (0.09, at cube-face edges) and the encoder
   error bounds, measured on lavapipe and the CPU; a run on real GPU hardware.
-- Person check: `euc_lighting` gains `euc_asset_pipeline` (no default features) as a
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P24. `euc_lighting` gains `euc_asset_pipeline` (no default features) as a
   dev-dependency for its GPU tests; dev-dependencies are not layered, and no normal edge changes.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-LGT-25.md`); P22 to P24 met or approved; carry: the BC6H twin bound on real GPU hardware to VER-20; record `reviews/done-sweep/LGT-25.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### LGT-26 Per-froxel reflection capture lists
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-25 | review |
+| P4 | M | LGT-25, LGT-17, LGT-28 | done |
 
 **Scope (outline, as filed).** A pixel reads the captures whose boxes cover it, not the view's
 nearest `r.gi.captures_per_view`: the light-assignment pass bins capture boxes into the froxel
@@ -2482,13 +2493,15 @@ Still open:
   their piece only nears. The cost is a weight test a mark.
 - Cost not measured on the reference GPU: the cluster pass now tests up to 64 boxes a froxel
   (the lights' loop runs beside it), and each shaded point projects itself once more.
-- Person check: the PSO, layout and material hash changes above, with the renderer owner, and
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P27. The PSO, layout and material hash changes above, with the renderer owner, and
   the bigger capture block (6,192 bytes) in the forward contract.
-- Person check: `r.gi.captures_per_view`'s new meaning, range and defaults (8/16/32/64, equal to
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch28-ruling.md P28. `r.gi.captures_per_view`'s new meaning, range and defaults (8/16/32/64, equal to
   the slots, so one view can take every slot; a second view in the same frame gets what is
   left, as before).
-- Person check: the cost of the cluster pass and the walk on real GPU hardware.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-20, reviews/done-sweep/batch28-ruling.md P28. The cost of the cluster pass and the walk on real GPU hardware.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-LGT-26.md`); P27 and P28 approved or met; carry: the cluster pass and walk timed on the reference GPU to VER-20; record `reviews/done-sweep/LGT-26.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### LGT-27 Reflection captures placed and streamed from cooked cells
 
@@ -2512,7 +2525,7 @@ fallback").
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-17 | review |
+| P4 | S | LGT-17, LGT-25 | done |
 
 **Scope (outline, as filed).** A capture is prefiltered for a lobe seen from its position; a
 rough lobe read for a point near the box wall subtends a wider cone of that wall from the
@@ -2657,12 +2670,14 @@ Still open:
   parallax lookup does.
 - The ratio uses the mirror direction's exit; a wide lobe spans exits at other distances (a
   corner), which one ratio does not follow.
-- Person check: the PSO and material hash changes above, with the renderer owner.
-- Person check: the new golden's bounds (0.145 full, 0.110 over the reflection) and the twin's
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P25. The PSO and material hash changes above, with the renderer owner.
+- Person check (delegated, Decision Maker, 2026-11-28): approved, the real GPU run carried to VER-20, reviews/done-sweep/batch28-ruling.md P26. The new golden's bounds (0.145 full, 0.110 over the reflection) and the twin's
   measurements, on lavapipe only; a run on real GPU hardware.
-- Person check: `r.gi.capture_roughness_correction` on at every tier (its cost is one box exit
+- Person check (delegated, Decision Maker, 2026-11-28): met, reviews/done-sweep/batch28-ruling.md P26. `r.gi.capture_roughness_correction` on at every tier (its cost is one box exit
   and a square root per capture read).
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-LGT-28.md`); P25 and P26 approved; carry: the golden on real GPU hardware to VER-20; record `reviews/done-sweep/LGT-28.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### LGT-18 Disc lights near their own plane
 
@@ -2951,7 +2966,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-07 | review |
+| P4 | L | LGT-07 | done |
 
 **Goal.** Static geometry gets lightmaps baked by `euc_lighting_bake`, as cook steps with
 LGT-07's determinism: the same inputs give the same bytes on every machine and worker count.
@@ -3171,18 +3186,18 @@ Still open:
 - No benchmark of bake time yet: it is CPU-bound and scales with workers (LGT-22's budget row).
 - cargo-deny and Miri are not installed in this container; the `eucalyptus` MCP server did not
   connect, so the board was not updated.
-
-Person check:
-- The golden tolerances: 3% of the brightest irradiance against the reference, and BC6H within
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P10. The golden tolerances: 3% of the brightest irradiance against the reference, and BC6H within
   1% mean and 5% worst of the bake.
-- Run `the_lightmap_bytes_are_pinned` (and LGT-07's `the_bake_bytes_are_pinned`) on another
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch28-ruling.md P11. Run `the_lightmap_bytes_are_pinned` (and LGT-07's `the_bake_bytes_are_pinned`) on another
   platform (Windows or macOS, another CPU) to confirm the bytes are the same there.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-LGT-20.md`); the tolerances approved (P10); carry: the pinned bytes on ARM and Windows to VER-23 (P11); record `reviews/done-sweep/LGT-20.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### LGT-21 Runtime lightmaps and the baked shadow method
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-20 | review |
+| P4 | L | LGT-20 | done |
 
 **Goal.** A static instance baked by LGT-20 is lit from its lightmap at run time: the resolve
 takes its indirect light from the atlas (irradiance turned by the directional term toward the
@@ -3362,16 +3377,17 @@ Still open:
   scenes come from levels.
 - The `eucalyptus` MCP server did not connect, so the board was not updated; cargo-deny and Miri
   are not installed in this container.
-
-Person check:
-- Lighting's resolve PSO changed (group 1 binding 7, group 2 binding 7) and `lighting.lightmap` is
+- Carried to LGT-38 (delegated review, Decision Maker, 2026-11-28): `reviews/done-sweep/retro-LGT-21.md` S1, no test runs the lightmap mesh step through the cook runner.
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P12. Lighting's resolve PSO changed (group 1 binding 7, group 2 binding 7) and `lighting.lightmap` is
   a new PSO; no material, G-buffer or renderer PSO changed. Lightmapped meshes whose UVs are
   generated re-cook through `euc.lighting.lightmap_mesh`.
-- `euc_lighting_bake` turns on `euc_asset_pipeline`'s `mesh` feature (meshlets rebuilt after the
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P13. `euc_lighting_bake` turns on `euc_asset_pipeline`'s `mesh` feature (meshlets rebuilt after the
   vertex split); `euc_lighting` gains `euc_asset_format` (L0). No new edge in `layers.ron`.
-- The golden tolerances: irradiance within 1% mean and 4% worst of the brightest, the mask within
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P14. The golden tolerances: irradiance within 1% mean and 4% worst of the brightest, the mask within
   1% mean and 5% worst, against the CPU bake (lavapipe agrees to about 0.05%).
-- The known gap above (dynamic receivers under `baked`) before a game ships `baked` on a tier.
+- Person check (delegated, Decision Maker, 2026-11-28): met by LGT-23, reviews/done-sweep/batch28-ruling.md P15. The known gap above (dynamic receivers under `baked`) before a game ships `baked` on a tier.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed (`reviews/done-sweep/retro-LGT-21.md`, no B; S1 filed as LGT-38); P12 to P14 approved, P15 met by LGT-23; carry: LGT-38; record `reviews/done-sweep/LGT-21.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### LGT-22 Bake scenes from cooked content
 
@@ -4251,7 +4267,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-21 | review |
+| P4 | M | LGT-21, LGT-20 | done |
 
 **Goal.** Under `r.shadow.method = baked` every surface keeps its static shadows, not only the
 lightmapped ones. LGT-21 leaves baked casters out of the sun's cascades and the masked lamps'
@@ -4460,19 +4476,19 @@ Still open:
   makes LODs from lightmapped meshes (LGT-22 or geometry's LOD build) should set it.
 - The `eucalyptus` MCP server did not connect, so the board was not updated; cargo-deny and Miri
   are not installed in this container.
-
-Person check:
-- **PSO hashes change** for every forward pipeline (translucent materials, lit particles) and
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P16. **PSO hashes change** for every forward pipeline (translucent materials, lit particles) and
   every lighting pipeline; **probe volumes re-bake** (step version 2, `MPRB` v2 when they hold
   channels). No layout, G-buffer, mesh or material format changes.
-- `euc_lighting_bake` gains the dev-dependency `euc_geometry` (tests only; `layers.ron` does not
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P17. `euc_lighting_bake` gains the dev-dependency `euc_geometry` (tests only; `layers.ron` does not
   check dev-dependencies and is not changed).
-- The tolerances: the gate's mean sun visibility within 0.03 of the cascades' on the boxes, the
+- Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch28-ruling.md P18. The tolerances: the gate's mean sun visibility within 0.03 of the cascades' on the boxes, the
   pane's luminance within 1%, the volume's cells within 0.05 (lavapipe gives 0, 0 and 0.003);
   channels equal to the reference's shadow rays exactly.
-- Run `the_bake_bytes_are_pinned` on another platform, as for LGT-07.
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch28-ruling.md row 7. Run `the_bake_bytes_are_pinned` on another platform, as for LGT-07.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Shadows", "Baked fallback").
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch28-ruling.md`, with its PR retro-reviewed and clear (`reviews/done-sweep/retro-LGT-23.md`); P16 to P18 approved; carry: the pinned bytes on ARM and Windows to VER-23; record `reviews/done-sweep/LGT-23.md`, on the full ci at 3430f9d8 (`ci-logs/done-sweep/main-ci-3430f9d8.log`, "ci ok"; the commits since touch none of its crates, per the ruling). Every dependency is `done`.
 
 ### LGT-29 Surface card placement
 
@@ -4963,6 +4979,23 @@ Person check:
   (chosen here), or only when a project turns it on.
 - Carried from LGT-08 and LGT-29: run `the_field_bytes_are_pinned` and
   `the_card_bytes_are_pinned` on another platform.
+
+### LGT-38 The lightmap mesh step through the cook runner
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | LGT-21 | todo |
+
+**Goal.** Filed by the LGT-21 done ruling (`reviews/done-sweep/batch28-ruling.md` Q3; `reviews/done-sweep/retro-LGT-21.md` S1). The
+Tests line named `the_lightmap_mesh_step_is_cached_and_strict`, which was never written, and no
+test or code path calls `LightmapBaker::mesh`. Test the step through the cook runner, so that a
+refactor cannot leave it with a stale key.
+
+**Tests.** `the_lightmap_mesh_step_is_cached_and_strict` (`euc_lighting_bake`): run
+`LightmapBaker::mesh` twice and the second call is a cache hit with equal bytes; change the mesh or
+the UVs and it misses; with verification on, the step is re-run and agrees.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback"), LGT-21.
 
 ## Module rules for implementers
 
