@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [gameplay/scripting.md](../../modules/gameplay/scripting.md) |
-| Crates | `euc_script` and `euc_script_bindgen` (L4); `euc_script_hot`, `euc_script_wasm` and `euc_script_graph` are specified, not built |
+| Crates | `euc_script` and `euc_script_bindgen` (L4), `euc_script_engine_api` (L5, tool); `euc_script_hot`, `euc_script_wasm` and `euc_script_graph` are specified, not built |
 | Level now | v1 partial: visual-script graphs with an interpreter, cdylib reload |
 | Next level | plugin ABI, reload and migrations (M1), debugger (P3a), bindgen and the Rust back end (P4), WASM sandbox and mods (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -21,7 +21,7 @@
   world, register, restore; rollback on a panicking `register`), tested on a fixture crate.
 - SCRIPT-02 (done): `src/migrate.rs` migrates reflected components on a swap (renames, added
   defaults, declared removals, `script.migration_policy`) and reports lossy ones.
-- **Missing:** WASM, WIT (SCRIPT-21), the engine's own script API (SCRIPT-22), the Rust back end, the `HotReload` watcher and
+- **Missing:** WASM, WIT (SCRIPT-21), more engine adopters of `#[script_api]`, the Rust back end, the `HotReload` watcher and
   builder, the 2 s edit-to-running target on a game. Migration across a library build of the
   fixture game crate is SCRIPT-16 (review). Settings: 13 keys, 5 live.
 - SCRIPT-03 (review): `DiagnosticSite` on every diagnostic, `script.graph.interpret_in_pie` read
@@ -33,6 +33,8 @@
   graphs call `#[script_api(call)]` functions through `FnInfo::call`, keyed by path.
 - SCRIPT-05 (review): `euc_script_bindgen` writes the schema export, a Markdown reference and
   `host.call` node descriptors from a registry; a game's test keeps its checked-in copy fresh.
+- SCRIPT-22 (review): `euc_weather` and `euc_gameplay` mark their first `#[script_api]` items;
+  `euc_script_engine_api` assembles the engine registry and keeps its bindgen output checked in.
 
 ## Work packages
 
@@ -856,13 +858,14 @@ WP decides it or validates by a parser test of its own. No WASM runtime crate.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-05 | doing |
+| P4 | M | SCRIPT-05 | review |
 
 **Goal.** The engine marks its first `#[script_api]` items, each adopting crate registers them
 with one function, and one tool crate assembles them into the engine's registry and keeps
 bindgen's output for it checked in: the schemas, the Markdown reference and the graph node
 descriptors of the engine's script API, the same bytes on every build, with a `sync` test that
-fails when they are stale and `EUC_BLESS=1` (or `xtask codegen`) to rewrite them. This is the
+fails when they are stale and `EUC_BLESS=1` to rewrite them; `xtask codegen` writes the same
+bytes through the engine's `euc-script-bindgen` tool. This is the
 module spec's P2 checklist item "bindgen produce schemas and docs for gameplay types" and the
 "Golden" row for the engine API. A change to a marked item is then a reviewed diff, and a
 change to a `Stable` one needs its crate owner's approval. Filed by SCRIPT-05.
@@ -901,6 +904,7 @@ Every function takes the ECS `World` as its one host context parameter
 for a host whose context is the world). Paths are pinned with `path = ".."`, so moving a
 function between modules never breaks a saved graph. Everything is `Experimental` except
 `euc_weather::time::seconds`, the world clock's one stored value, which is `Stable` since 0.1.
+Every reader is a pure node (`attr(pure)`), like `world.wind`; only `revive` has exec pins.
 Graph-facing positions are `Vec3` in `f32` like `world.wind`'s pin: the large-world form
 (`WorldPos`) has no pin yet, which is one reason the wind functions stay `Experimental`.
 Not marked (owners outside this WP): ECS, physics, networking, kernel, online and packaging items.
@@ -908,7 +912,8 @@ Not marked (owners outside this WP): ECS, physics, networking, kernel, online an
 **Change.**
 - `euc_reflect_macros/src/script_api.rs`: the generated call thunk allows `deprecated`, so
   `#[script_api(call)]` on a `#[deprecated]` function no longer warns (found by SCRIPT-05);
-  `euc_reflect/tests/deprecated_call.rs` denies the lint and calls such a function.
+  `euc_reflect/tests/deprecated_call.rs` denies the lint and calls such a function. The
+  bindgen fixture's module-wide `#![allow(deprecated)]` workaround goes.
 - `euc_weather`: new `src/script_api.rs` (the marked functions and `register_script_api`),
   `#[script_api]` on `WorldClock` and `Season` in `src/clock.rs`, exports in `src/lib.rs`,
   `tests/script_api.rs`.
@@ -916,11 +921,13 @@ Not marked (owners outside this WP): ECS, physics, networking, kernel, online an
   `#[script_api]` on the attribute types in `src/attributes.rs` and on `revive` in
   `src/damage.rs`, exports in `src/lib.rs`, `tests/script_api.rs`.
 - A new crate `crates/gameplay/euc_script_engine_api` (layer 5, side `tool`, `ships = false`):
-  `src/lib.rs` (`engine_registry`, `ENGINE_API_VERSION`, `generate`, `API_DIR`), the checked-in
-  output in `api/` (`script_api.schema.json`, `script_api.md`, `script_api.nodes.json`) and
-  `tests/api.rs`. Rows in `engine/Cargo.toml` and `engine/layers.ron` (no peer edge: it
+  `src/lib.rs` (`engine_registry`, `ADOPTERS`, `ENGINE_API_VERSION`, `ENGINE_API_TITLE`,
+  `generate`, `API_DIR`), the tool `src/bin/euc-script-bindgen.rs` (`--out <dir>`), the
+  checked-in output in `api/` (`script_api.schema.json`, `script_api.md`,
+  `script_api.nodes.json`) and `tests/api.rs`. Rows in `engine/Cargo.toml` and `engine/layers.ron` (no peer edge: it
   depends only on lower layers).
-- `xtask codegen`: runs that crate's `sync` test with `EUC_BLESS=1`.
+- `euc_build/src/codegen.rs`: the `script-bindgen` step (BUILD-09), which named a tool no crate
+  built, runs `euc-script-bindgen` from `euc_script_engine_api`.
 - No change to `euc_script`, `euc_script_bindgen`, or the `world.wind` and `world.time` nodes:
   the hand-written path stays, and a test proves the reflected functions give the node's bits.
 
@@ -935,7 +942,10 @@ pub enum ScriptApiError { Function(FnRegisterError), Type(ScriptTypeError) } // 
 
 // euc_script_engine_api
 pub const ENGINE_API_VERSION: ApiVersion;          // 0.1
+pub const ENGINE_API_TITLE: &str;                  // "Eucalyptus engine script API"
 pub const API_DIR: &str;                           // "api", beside Cargo.toml
+/// Each adopting crate's registration function, by crate name.
+pub const ADOPTERS: &[(&str, fn(&mut TypeRegistry) -> Result<(), ScriptApiError>)];
 /// Every engine crate's script API, in one registry.
 pub fn engine_registry() -> TypeRegistry;
 /// Bindgen's files for it.
@@ -960,8 +970,8 @@ pub fn generate() -> Generated;
    `ENGINE_API_VERSION`. Output is canonical and in path order (SCRIPT-05), so registration
    order does not matter.
 6. Freshness: `tests/api.rs` calls `generate().sync(API_DIR)`, so a stale file fails with the
-   first differing line and `EUC_BLESS=1` rewrites; `xtask codegen` is that test under
-   `EUC_BLESS=1`.
+   first differing line and `EUC_BLESS=1` rewrites. The `script-bindgen` step of `xtask
+   codegen` runs `euc-script-bindgen --out target/codegen/script`, the same bytes.
 
 **Tests.**
 - `euc_reflect/tests/deprecated_call.rs`: `a_deprecated_function_is_callable_without_warning`
@@ -976,22 +986,93 @@ pub fn generate() -> Generated;
 - `euc_script_engine_api/tests/api.rs`: `the_checked_in_api_is_fresh` (the `sync`),
   `registration_order_does_not_change_the_output`, `every_engine_function_is_graph_callable`
   (no refusals: every marked function has pins), `stable_items_are_listed` (the exact list of
-  `Stable` items, so promoting one is a visible test change),
+  `Stable` items, so promoting one is a visible test change, and that only `revive` is impure),
   `world_wind_node_and_reflected_wind_agree` (a graph that calls the reflected wind functions
   through `add_registry` with `lend_self::<World>` and a graph using `world.wind` write the same
   bits over a sweep of positions, altitudes and times), and
-  `a_graph_built_from_the_descriptors_compiles`.
+  `descriptors_are_what_the_engine_bindings_give` (each checked-in descriptor's pins are
+  `node_signature`'s against the bindings `add_registry` builds).
 
 **Settings.** None. No module reads a new setting.
 
 **Done when.** `cargo test -p euc_reflect -p euc_weather -p euc_gameplay -p
-euc_script_engine_api`; `cargo run -p xtask -- codegen` leaves the tree clean;
+euc_script_engine_api -p euc_script_bindgen`; the `script-bindgen` step of
+`cargo run -p xtask -- codegen` writes what is checked in;
 `cargo run -p xtask -- check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
 
 **Review.** Every `Stable` item is listed as a Person check for its crate owner; nothing in a
 networking, online, packaging, kernel, ECS, physics, MCP or web crate is marked; the
 hand-written nodes are unchanged and the parity test compares bits; the generated files are
 never hand-edited and are the same bytes on every run; the tool crate does not ship.
+
+**Built (review).** As above. `euc_reflect`: `ScriptApiError`, and the generated call thunk
+allows `deprecated` (`tests/deprecated_call.rs` fails to build without it; the bindgen fixture's
+workaround is gone). `euc_weather`: `src/script_api.rs` with `register_script_api` and the
+modules `wind` (`velocity`, `speed`, `gust`) and `time` (`seconds`, `hour`, `day_of_year`,
+`year`), `EnvError::MissingResource`, `#[script_api]` on `WorldClock` (resource) and `Season`;
+5 tests. `euc_gameplay`: public `script_api` module with `register_script_api` and the modules
+`damage` (`health`, `is_alive`) and `attributes` (`current`, `base`), `#[script_api]` on
+`revive` and on `Attribute`, `AttributeId`, `AttributeModifier`, `ModOp`; 6 tests.
+`euc_script_engine_api` (layer 5, side `tool`, `ships = false`): `engine_registry`, `generate`,
+the `euc-script-bindgen` tool, `api/` with 6 script types and 12 functions, all callable from
+graphs, and the 6 tests in `tests/api.rs`. `euc_build`'s `script-bindgen` codegen step now
+names that crate; `xtask codegen` runs it (the reflection steps `schema` and `cvars` still
+report their tools missing, as before). No change to `euc_script`, `euc_script_bindgen`'s
+library, or the `world.wind` and `world.time` nodes. No new third-party crate.
+
+Provisional on: SCRIPT-05, SCRIPT-18, SCRIPT-20, REFL-16, REFL-17, REFL-18 and REFL-19
+(review); REFL-07 is `done`. Their person checks carry forward.
+
+Choices and why:
+- **The adopters are what graphs already reach.** The engine has no hand-written
+  `HostBindings` outside tests; graphs reach it through `world.wind` and `world.time`, so the
+  wind and clock come first, and the gameplay reads games bind for themselves (health, life
+  state, attributes, from the gameplay framework spec's "host API surface ... via
+  `euc_reflect`") come next. Nothing in an ECS, physics, networking, online, packaging, kernel,
+  MCP or web crate is marked.
+- **The hand-written nodes stay; a parity test proves the reflected path.** `world.wind` is a
+  core node every saved graph may use, and replacing it would change saved graphs. A test runs
+  both forms in one host over 100 samples and compares every output bit for bit.
+- **One context type, the `World`.** The wind, clock and gameplay state are all in the world, so
+  one lender (`lend_self::<World>`) serves the whole engine API and a script never names a
+  resource type. A missing `WindField` reads as calm, as the node does; a missing `WorldClock`
+  or component is an error naming it, which faults the graph through its policy.
+- **Pinned script paths in their own namespaces** (`euc_weather::wind::*`,
+  `euc_gameplay::damage::*`): a saved graph names a function by path, so where the Rust lives
+  can change without breaking one. `revive` is marked in place; its path is its module's.
+- **Readers are pure nodes.** They change nothing, like `world.wind`, so they need no exec pins.
+- **Stable is rare.** Only `euc_weather::time::seconds`, the world clock's one stored value, is
+  `Stable` (since 0.1). The wind functions take an `f32` position (no large-world pin yet) and
+  the attribute reads take a layout index, so both stay `Experimental`. A test lists the exact
+  `Stable` set, so promoting one is a visible, reviewed change.
+- **The registry lives in a tool crate at layer 5**, the lowest layer that may depend on both
+  adopters with no peer edge; side `tool`, not shipped. `ADOPTERS` is the one list to extend.
+- **The checked-in output lives beside the code that makes it** (`euc_script_engine_api/api/`),
+  as SCRIPT-05 expects a game's to, kept by `Generated::sync` in a test (`EUC_BLESS=1`
+  rewrites). `xtask codegen` already had a `script-bindgen` step waiting for a tool, so the
+  crate builds that tool rather than a second command.
+- **`ScriptApiError` in reflection**, so each crate's registration function returns one typed
+  error instead of a string.
+
+Still open:
+- More engine adopters, by their owners: ECS (spawn, despawn, entity queries), physics (raycasts,
+  overlaps), audio (play a cue), gameplay effects, abilities, inventory and `send_damage` (needs
+  a damage type a graph can name), navigation, narrative and UI. Text has no graph pin, so
+  functions that take a name (an attribute or tag by name) wait for one.
+- `world.time` still reads the host's `TickEnv`, not `WorldClock`; whether the node should read
+  the clock (and `time::seconds` replace it) is the scripting owner's call.
+- `xtask codegen` still fails overall: the reflection steps `schema` and `cvars` have no tools.
+- Person check: `engine/layers.ron` (protected): the new crate `euc_script_engine_api` at layer 5
+  (no peer edge).
+- Person check (time and weather owner): `euc_weather::time::seconds` marked `Stable` since 0.1.
+- Person check: the checked-in engine API under
+  `engine/crates/gameplay/euc_script_engine_api/api/` (the golden the module spec's "Golden" row
+  asks a person to approve), and the `Experimental` items each owner may promote: weather's wind
+  and calendar readers, `WorldClock` and `Season`; gameplay's damage and attribute functions and
+  types.
+- Person check (build-ops owner): `euc_build`'s `script-bindgen` codegen step now names
+  `euc_script_engine_api`.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### SCRIPT-23 Plugin copies deduplicated across library loads
 

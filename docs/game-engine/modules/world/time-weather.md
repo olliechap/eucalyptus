@@ -41,6 +41,8 @@ The agent surface (WTHR-08, done): `EnvSurface`, behind the crate's `tools` feat
 
 Benches (WTHR-12, done): `tests/bench.rs` records `bench_celestial`, `bench_fronts`, `bench_regions`, `bench_wind_one`, `bench_wind_batch` and `bench_wetness` through `euc_verify_harness::bench` on a 16 × 16 grid with 32 fronts; they are ignored in `cargo test` and run by the perf gate. `bench_regions` times the worst tick (all 256 regions deciding at once) and `bench_wetness` the coarse surface's integration, not the P5 clipmap. `bench_snapshot` waits for the snapshot (WTHR-06). Wind sampling (WTHR-13, review): `follow` caches the wind rose draws of the epochs around the grid's time and `value_noise` shares its per-axis hash products, with every sample bit-identical; on the cloud container a following query takes about 108 ns and a batch of 1,024 about 0.11 ms, under the hard limits and over the targets below.
 
+**Built (script API, SCRIPT-22, review).** `register_script_api` adds weather's script API to a `TypeRegistry`: `euc_weather::wind::velocity`, `speed` and `gust` (the wind at a position and altitude, read from the world's `WindField` at its `WorldClock` time, calm without a field, the same bits as the `world.wind` graph node) and `euc_weather::time::seconds` (`Stable` since 0.1), `hour`, `day_of_year` and `year`, all pure, with the world as host context; `WorldClock` (resource) and `Season` are script types. A function that needs a missing resource fails with `EnvError::MissingResource`.
+
 **Still to do.** The wetness clipmap, shelter and seasons, replication (the snapshot), presets as assets, and the other settings. There are no wind settings yet.
 
 ## Purpose and scope
