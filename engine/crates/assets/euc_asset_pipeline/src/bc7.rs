@@ -32,7 +32,7 @@ use euc_asset_format::bc::{
     bc7_anchor, bc7_decode_block, bc7_subset, bc7_unquantize, bc7_weights, Bc7Block, BC7_MODES,
 };
 
-use crate::texture::bc7_encode_block;
+use crate::texture::{bc7_encode_block, round_half_away};
 
 /// How hard the BC7 encoder searches (`cook.bc7_quality`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -153,20 +153,33 @@ pub fn bc7_encode_block_with(texels: &[[u8; 4]; 16], quality: Bc7Quality) -> [u8
         let rotated = rotate(rotation);
         let all = 0xffff;
         // Mode 5: 7-bit colour and 8-bit alpha, 2-bit indices for each.
+        // A fit's error only adds to the block's, so a colour fit already no better than the
+        // best block ends the candidate.
         let colour = fit(&rotated, all, &part(0..3, 7, 0, PBits::None, 2), search);
-        let scalar = fit(&rotated, all, &part(3..4, 0, 8, PBits::None, 2), search);
-        best.offer(texels, single(5, rotation, 0, &colour, &scalar));
+        if colour.error < best.error {
+            let scalar = fit(&rotated, all, &part(3..4, 0, 8, PBits::None, 2), search);
+            let error = colour.error + scalar.error;
+            best.offer(texels, single(5, rotation, 0, &colour, &scalar), error);
+        }
         // Mode 4: 5-bit colour and 6-bit alpha; the selector says which takes 3-bit indices.
         for selector in 0..2u8 {
             let (ci, ai) = if selector == 0 { (2, 3) } else { (3, 2) };
             let colour = fit(&rotated, all, &part(0..3, 5, 0, PBits::None, ci), search);
+            if colour.error >= best.error {
+                continue;
+            }
             let scalar = fit(&rotated, all, &part(3..4, 0, 6, PBits::None, ai), search);
-            best.offer(texels, single(4, rotation, selector, &colour, &scalar));
+            let error = colour.error + scalar.error;
+            best.offer(
+                texels,
+                single(4, rotation, selector, &colour, &scalar),
+                error,
+            );
         }
     }
 
     if opaque {
-        let ranked2 = rank(texels, 2, 0..3, 64);
+        let ranked2 = Ranking::new(texels, 2, 0..3).best(search.partitions, 64);
         // Mode 1: 6-bit colour with a shared p-bit, 3-bit indices. Mode 3: 7-bit colour with
         // a p-bit an endpoint, 2-bit indices.
         for (mode, p) in [
@@ -175,17 +188,18 @@ pub fn bc7_encode_block_with(texels: &[[u8; 4]; 16], quality: Bc7Quality) -> [u8
         ] {
             partitioned(texels, &mut best, mode, &ranked2, search, &p);
         }
-        let ranked3 = rank(texels, 3, 0..3, 64);
+        let ranking3 = Ranking::new(texels, 3, 0..3);
         // Mode 0: 16 partitions, 4-bit colour with a p-bit an endpoint, 3-bit indices.
-        let first16: Vec<(f32, u8)> = ranked3.iter().copied().filter(|r| r.1 < 16).collect();
+        let first16 = ranking3.best(search.partitions, 16);
         let p0 = part(0..3, 4, 0, PBits::Endpoint, 3);
         partitioned(texels, &mut best, 0, &first16, search, &p0);
         // Mode 2: 5-bit colour, 2-bit indices.
         let p2 = part(0..3, 5, 0, PBits::None, 2);
+        let ranked3 = ranking3.best(search.partitions, 64);
         partitioned(texels, &mut best, 2, &ranked3, search, &p2);
     } else {
         // Mode 7: two RGBA subsets, 5-bit channels with a p-bit an endpoint, 2-bit indices.
-        let ranked = rank(texels, 2, 0..4, 64);
+        let ranked = Ranking::new(texels, 2, 0..4).best(search.partitions, 64);
         let p = part(0..4, 5, 5, PBits::Endpoint, 2);
         partitioned(texels, &mut best, 7, &ranked, search, &p);
     }
@@ -218,13 +232,26 @@ struct Best {
 }
 
 impl Best {
-    fn offer(&mut self, texels: &[[u8; 4]; 16], mut block: Bc7Block) {
-        orient(&mut block);
-        let bytes = block.pack();
-        let error = block_error(texels, &bytes);
+    /// Offers `block`, whose decode has squared error `error` against `texels`: the sum of
+    /// its fits' errors, which evaluate each texel against the palette the decoder builds
+    /// (a channel outside a fit decodes as its texel does: alpha 255 in modes 0 to 3, and the
+    /// other fit's channels in modes 4 and 5; orienting the anchors decodes the same texels).
+    /// So the block is packed only when it wins. Debug builds check the sum against a decode.
+    fn offer(&mut self, texels: &[[u8; 4]; 16], mut block: Bc7Block, error: u32) {
+        if cfg!(debug_assertions) {
+            let mut check = block;
+            orient(&mut check);
+            assert_eq!(
+                error,
+                block_error(texels, &check.pack()),
+                "mode {} fit error against its decode",
+                block.mode
+            );
+        }
         if error < self.error {
+            orient(&mut block);
             self.error = error;
-            self.bytes = bytes;
+            self.bytes = block.pack();
         }
     }
 }
@@ -288,8 +315,8 @@ impl Part {
         let bits = self.bits(c);
         let max = (1i32 << bits) - 1;
         let estimate = match self.pbits {
-            PBits::None => (v * max as f32 / 255.0).round(),
-            _ => ((v * (2 * max + 1) as f32 / 255.0 - f32::from(p)) / 2.0).round(),
+            PBits::None => round_half_away(v * max as f32 / 255.0),
+            _ => round_half_away((v * (2 * max + 1) as f32 / 255.0 - f32::from(p)) / 2.0),
         };
         let estimate = estimate.clamp(0.0, max as f32) as i32;
         let mut best = (u32::MAX, 0u8);
@@ -363,13 +390,20 @@ impl Points {
 }
 
 /// Integer moments of a set of texels whose channels outside the part are zeroed: their
-/// count, sums and sums of products, all exact.
+/// count, sums and sums of products, all exact. Packed in sixteen lanes (the count, four
+/// sums, the ten distinct products, a spare) so adding two is a few vector adds.
 #[derive(Clone, Copy, Default)]
 struct Moments {
-    n: i32,
-    sum: [i32; 4],
-    sq: [[i32; 4]; 4],
+    m: [i32; 16],
 }
+
+/// The lane of each product `sq(i, j)` in [`Moments::m`].
+const SQ: [[usize; 4]; 4] = [
+    [5, 6, 7, 8],
+    [6, 9, 10, 11],
+    [7, 10, 12, 13],
+    [8, 11, 13, 14],
+];
 
 impl Moments {
     /// One texel, channels outside `lo..hi` zeroed.
@@ -378,36 +412,38 @@ impl Moments {
         for c in lo..hi {
             v[c] = i32::from(t[c]);
         }
-        let mut out = Moments {
-            n: 1,
-            sum: v,
-            sq: [[0; 4]; 4],
-        };
+        let mut out = Moments::default();
+        out.m[0] = 1;
+        out.m[1..5].copy_from_slice(&v);
         for i in 0..4 {
-            for j in 0..4 {
-                out.sq[i][j] = v[i] * v[j];
+            for j in i..4 {
+                out.m[SQ[i][j]] = v[i] * v[j];
             }
         }
         out
     }
 
+    fn n(&self) -> i32 {
+        self.m[0]
+    }
+
+    fn sum(&self, c: usize) -> i32 {
+        self.m[1 + c]
+    }
+
+    fn sq(&self, i: usize, j: usize) -> i32 {
+        self.m[SQ[i][j]]
+    }
+
     fn add(&mut self, o: &Moments) {
-        self.n += o.n;
-        for i in 0..4 {
-            self.sum[i] += o.sum[i];
-            for j in 0..4 {
-                self.sq[i][j] += o.sq[i][j];
-            }
+        for (a, b) in self.m.iter_mut().zip(&o.m) {
+            *a += b;
         }
     }
 
     fn sub(&mut self, o: &Moments) {
-        self.n -= o.n;
-        for i in 0..4 {
-            self.sum[i] -= o.sum[i];
-            for j in 0..4 {
-                self.sq[i][j] -= o.sq[i][j];
-            }
+        for (a, b) in self.m.iter_mut().zip(&o.m) {
+            *a -= b;
         }
     }
 
@@ -415,20 +451,64 @@ impl Moments {
     /// conversion to f32 (zero outside the part's channels).
     fn scaled_scatter(&self) -> [[f32; 4]; 4] {
         std::array::from_fn(|i| {
-            std::array::from_fn(|j| (self.n * self.sq[i][j] - self.sum[i] * self.sum[j]) as f32)
+            std::array::from_fn(|j| (self.n() * self.sq(i, j) - self.sum(i) * self.sum(j)) as f32)
         })
+    }
+
+    /// The scatter over channels `0..C`, `n * sq - sum * sum`, exact in integers, and its
+    /// trace.
+    fn scatter<const C: usize>(&self) -> ([[i64; C]; C], i64) {
+        let s: [[i64; C]; C] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| i64::from(self.n() * self.sq(i, j) - self.sum(i) * self.sum(j)))
+        });
+        let trace = (0..C).map(|i| s[i][i]).sum();
+        (s, trace)
+    }
+
+    /// Floors under [`line_residual`](Self::line_residual) over channels `0..C`, without
+    /// power iteration: the trace of the scatter `S` less a ceiling on its largest
+    /// eigenvalue, over the count. `S` is symmetric and positive semi-definite, so its largest
+    /// eigenvalue is at most its Frobenius norm `|S|` (the coarse floor) and at most
+    /// `sqrt(|S²|)` (the fine one, never below the coarse). `S` and `|S|²` are exact in
+    /// integers and the rest is in f64; each ceiling is raised by 2e-5 of itself, several
+    /// times what rounding moves `line_residual`'s f32 steps (its power iteration's
+    /// eigenvalue and its trace), so the floors are below the residual as computed, not only
+    /// as it is exactly.
+    fn line_floor<const C: usize>(&self, fine: bool) -> f32 {
+        if self.n() < 2 {
+            return 0.0;
+        }
+        let (s, trace) = self.scatter::<C>();
+        let largest = if fine {
+            let s = s.map(|row| row.map(|v| v as f64));
+            let mut square = 0.0f64;
+            for i in 0..C {
+                for j in 0..C {
+                    let mut v = 0.0f64;
+                    for (a, row) in s[i].iter().zip(&s) {
+                        v += a * row[j];
+                    }
+                    square += v * v;
+                }
+            }
+            square.sqrt().sqrt()
+        } else {
+            let square: i64 = s.iter().flatten().map(|v| v * v).sum();
+            (square as f64).sqrt()
+        };
+        (((trace as f64 - largest * 1.000_02) / f64::from(self.n())).max(0.0)) as f32
     }
 
     /// The texels' squared distance from their best line: the scatter's trace less its
     /// largest eigenvalue, as far as six steps of power iteration find it.
     fn line_residual(&self) -> f32 {
-        if self.n < 2 {
+        if self.n() < 2 {
             return 0.0;
         }
         let m = self.scaled_scatter();
         let (_, largest) = dominant(&m);
         let trace = m[0][0] + m[1][1] + m[2][2] + m[3][3];
-        ((trace - largest) / self.n as f32).max(0.0)
+        ((trace - largest) / self.n() as f32).max(0.0)
     }
 }
 
@@ -474,8 +554,8 @@ fn fit(texels: &[[u8; 4]; 16], members: u16, p: &Part, search: Search) -> Fit {
             moments.add(&Moments::of(t, lo, hi));
         }
     }
-    let n = moments.n.max(1) as f32;
-    let mean: [f32; 4] = std::array::from_fn(|c| moments.sum[c] as f32 / n);
+    let n = moments.n().max(1) as f32;
+    let mean: [f32; 4] = std::array::from_fn(|c| moments.sum(c) as f32 / n);
     let (axis, _) = dominant(&moments.scaled_scatter());
     let (mut tmin, mut tmax) = (f32::MAX, f32::MIN);
     for (_, v) in pts.iter() {
@@ -545,23 +625,30 @@ fn quantize_fit(pts: &Points, p: &Part, e0: [f32; 4], e1: [f32; 4], search: Sear
         ends
     };
     if !search.every_pbit && p.pbits != PBits::None {
-        // The squared distance of each endpoint from its quantised value, per p-bit.
-        let miss = |e: &[f32; 4], pbit: u8| -> f32 {
-            (p.lo..p.hi)
-                .map(|c| {
-                    let d = f32::from(p.expand(c, p.quantize(c, e[c], pbit), pbit)) - e[c];
-                    d * d
-                })
-                .sum()
-        };
-        let pick = |e: &[f32; 4]| u8::from(miss(e, 1) < miss(e, 0));
+        // Each endpoint quantised with each p-bit, and its squared distance from that.
+        let mut q = [[[0u8; 4]; 2]; 2];
+        let mut miss = [[0.0f32; 2]; 2];
+        for (e, end) in [e0, e1].iter().enumerate() {
+            for pbit in 0..2u8 {
+                let (q, miss) = (
+                    &mut q[e][usize::from(pbit)],
+                    &mut miss[e][usize::from(pbit)],
+                );
+                for c in p.lo..p.hi {
+                    q[c] = p.quantize(c, end[c], pbit);
+                    let d = f32::from(p.expand(c, q[c], pbit)) - end[c];
+                    *miss += d * d;
+                }
+            }
+        }
         let pbits = if p.pbits == PBits::Shared {
-            let shared = miss(&e0, 1) + miss(&e1, 1) < miss(&e0, 0) + miss(&e1, 0);
+            let shared = miss[0][1] + miss[1][1] < miss[0][0] + miss[1][0];
             [u8::from(shared); 2]
         } else {
-            [pick(&e0), pick(&e1)]
+            [0, 1].map(|e| u8::from(miss[e][1] < miss[e][0]))
         };
-        return evaluate(pts, p, quantize(pbits), pbits);
+        let ends = [0, 1].map(|e| q[e][usize::from(pbits[e])]);
+        return evaluate(pts, p, ends, pbits);
     }
     let mut best: Option<Fit> = None;
     for &pbits in p.pbit_choices() {
@@ -608,11 +695,12 @@ fn evaluate(pts: &Points, p: &Part, ends: [[u8; 4]; 2], pbits: [u8; 2]) -> Fit {
         a[c] = i32::from(p.expand(c, ends[0][c], pbits[0]));
         b[c] = i32::from(p.expand(c, ends[1][c], pbits[1]));
     }
-    let mut palette = [[0u8; 4]; 16];
+    // The palette the decoder builds, each entry in 0..=255 (channels outside the part 0).
+    let mut pal = [[0i32; 4]; 16];
     for (k, w) in weights.iter().enumerate() {
         let w = *w as i32;
         for c in lo..hi {
-            palette[k][c] = (((64 - w) * a[c] + w * b[c] + 32) >> 6) as u8;
+            pal[k][c] = ((64 - w) * a[c] + w * b[c] + 32) >> 6;
         }
     }
     let nearest = match p.index_bits {
@@ -620,12 +708,11 @@ fn evaluate(pts: &Points, p: &Part, ends: [[u8; 4]; 2], pbits: [u8; 2]) -> Fit {
         _ => &NEAREST4,
     };
     let mut d = [0i32; 4];
-    let mut len2 = 0i64;
+    let mut len2 = 0i32;
     for c in lo..hi {
         d[c] = b[c] - a[c];
-        len2 += i64::from(d[c] * d[c]);
+        len2 += d[c] * d[c];
     }
-    let pal: [[i32; 4]; 16] = std::array::from_fn(|k| palette[k].map(i32::from));
     let mut error = 0u32;
     let mut indices = [0u8; 16];
     for j in 0..pts.n {
@@ -633,9 +720,10 @@ fn evaluate(pts: &Points, p: &Part, ends: [[u8; 4]; 2], pbits: [u8; 2]) -> Fit {
         let range = if count <= 4 || len2 == 0 {
             0..count
         } else {
-            let mut dot = 0i64;
+            // At most 4 * 255 * 255 in magnitude, so 128 times it fits an i32.
+            let mut dot = 0i32;
             for c in 0..4 {
-                dot += i64::from((t[c] - a[c]) * d[c]);
+                dot += (t[c] - a[c]) * d[c];
             }
             // The nearest weight to 64 * dot / len2, rounded half up, in 0..=64.
             let w = (128 * dot + len2).div_euclid(2 * len2).clamp(0, 64) as usize;
@@ -691,9 +779,161 @@ fn least_squares(pts: &Points, p: &Part, indices: &[u8; 16]) -> Option<([f32; 4]
     Some((e0, e1))
 }
 
-/// Partitions of a `subsets`-subset mode, best first, by the squared distance of each
-/// subset's texels from the best line through them over channels `chans`: a bound no
-/// palette on a line beats. Ties keep the lower partition.
+/// Every partition of a mode ordered by a cheap floor under its estimate, for
+/// [`Ranking::best`].
+///
+/// A partition's estimate is the squared distance of each subset's texels from the best line
+/// through them over the ranking's channels, summed over the subsets: a bound no palette on a
+/// line beats ([`Moments::line_residual`]). Finding each subset's line takes power iteration,
+/// which most of the 64 partitions never need: [`Moments::line_floor`] is below the estimate
+/// without it, so partitions are visited in the order of their coarse floors, the visit stops
+/// once a coarse floor passes the last estimate kept, and a partition whose fine floor does is
+/// passed over.
+struct Ranking {
+    subsets: u8,
+    /// Ranked over channels `0..channels`: 3 or 4.
+    channels: usize,
+    single: [Moments; 16],
+    all: Moments,
+    /// `floor.to_bits() << 8 | partition` of every partition's coarse floor, ascending:
+    /// floors are never negative, -0 or NaN, so their bits order them as numbers, ties the
+    /// lower partition.
+    order: [u64; 64],
+}
+
+/// `MASKS[subsets - 2][subset][partition]`: bit `i` set when texel `i` is in the subset.
+const MASKS: [[[u16; 64]; 3]; 2] = [subset_masks(2), subset_masks(3)];
+
+const fn subset_masks(subsets: u8) -> [[u16; 64]; 3] {
+    use euc_asset_format::bc::{BC7_PARTITIONS2, BC7_PARTITIONS3};
+    let mut out = [[0u16; 64]; 3];
+    let mut p = 0;
+    while p < 64 {
+        let mut i = 0;
+        while i < 16 {
+            let s = if subsets == 2 {
+                ((BC7_PARTITIONS2[p] >> i) & 1) as usize
+            } else {
+                ((BC7_PARTITIONS3[p] >> (2 * i)) & 3) as usize
+            };
+            out[s][p] |= 1 << i;
+            i += 1;
+        }
+        p += 1;
+    }
+    out
+}
+
+impl Ranking {
+    /// The floors of every partition of a `subsets`-subset mode over `chans`.
+    fn new(texels: &[[u8; 4]; 16], subsets: u8, chans: std::ops::Range<usize>) -> Self {
+        let (lo, hi) = (chans.start, chans.end);
+        let single: [Moments; 16] = std::array::from_fn(|i| Moments::of(&texels[i], lo, hi));
+        let mut all = Moments::default();
+        for m in &single {
+            all.add(m);
+        }
+        let mut ranking = Ranking {
+            subsets,
+            channels: hi,
+            single,
+            all,
+            order: [0; 64],
+        };
+        assert!(lo == 0 && (3..=4).contains(&hi), "ranked over RGB or RGBA");
+        for partition in 0..64u8 {
+            let floor = ranking.floor(partition, false);
+            ranking.order[usize::from(partition)] =
+                u64::from(floor.to_bits()) << 8 | u64::from(partition);
+        }
+        ranking.order.sort_unstable();
+        ranking
+    }
+
+    /// The coarse or fine floor under `partition`'s estimate: its subsets' floors summed in
+    /// the order the estimate sums their residuals, so a floor under each residual gives one
+    /// under the estimate.
+    fn floor(&self, partition: u8, fine: bool) -> f32 {
+        let floor = if self.channels == 4 {
+            Moments::line_floor::<4>
+        } else {
+            Moments::line_floor::<3>
+        };
+        self.moments(partition)[..usize::from(self.subsets)]
+            .iter()
+            .map(|m| floor(m, fine))
+            .sum()
+    }
+
+    /// The moments of each subset of `partition`: subsets 1 and 2 summed texel by texel,
+    /// subset 0 as what is left (exact integers, so the order does not matter).
+    fn moments(&self, partition: u8) -> [Moments; 3] {
+        let masks = &MASKS[usize::from(self.subsets - 2)];
+        let mut m = [self.all, Moments::default(), Moments::default()];
+        for s in 1..usize::from(self.subsets) {
+            let mut bits = masks[s][usize::from(partition)];
+            while bits != 0 {
+                m[s].add(&self.single[bits.trailing_zeros() as usize]);
+                bits &= bits - 1;
+            }
+            let subset = m[s];
+            m[0].sub(&subset);
+        }
+        m
+    }
+
+    /// The `keep` partitions below `count` with the lowest estimates, `(estimate, partition)`
+    /// lowest first, ties the lower partition: the first `keep` of every partition below
+    /// `count` ranked by its estimate, without estimating most of them.
+    fn best(&self, keep: usize, count: u8) -> Vec<(f32, u8)> {
+        let mut top: Vec<(f32, u8)> = Vec::with_capacity(keep + 1);
+        if keep == 0 {
+            return top;
+        }
+        for key in self.order {
+            let (floor, partition) = (f32::from_bits((key >> 8) as u32), key as u8);
+            if partition >= count {
+                continue;
+            }
+            // Every later partition's estimate is at least its floor, so it ranks after the
+            // last one kept once its floor does. Estimates are never negative, -0 or NaN
+            // either, so `total_cmp` orders them as numbers.
+            let after = |floor: f32, last: (f32, u8)| {
+                floor
+                    .total_cmp(&last.0)
+                    .then(partition.cmp(&last.1))
+                    .is_gt()
+            };
+            if top.len() == keep {
+                let last = top[keep - 1];
+                if after(floor, last) {
+                    break;
+                }
+                // Visits stay in coarse order; a partition whose fine floor already ranks
+                // after the last one kept is passed over.
+                if after(self.floor(partition, true), last) {
+                    continue;
+                }
+            }
+            let estimate: f32 = self.moments(partition)[..usize::from(self.subsets)]
+                .iter()
+                .map(Moments::line_residual)
+                .sum();
+            let entry = (estimate, partition);
+            let at =
+                top.partition_point(|t| t.0.total_cmp(&entry.0).then(t.1.cmp(&entry.1)).is_lt());
+            if at < keep {
+                top.insert(at, entry);
+                top.truncate(keep);
+            }
+        }
+        top
+    }
+}
+
+/// Partitions of a `subsets`-subset mode, best first, by their estimates: every one estimated,
+/// as before [`Ranking`]; the test that [`Ranking::best`] gives its first entries.
+#[cfg(test)]
 fn rank(
     texels: &[[u8; 4]; 16],
     subsets: u8,
@@ -708,7 +948,6 @@ fn rank(
     }
     let mut out: Vec<(f32, u8)> = (0..count)
         .map(|partition| {
-            // Subsets 1 and 2 summed texel by texel, subset 0 as what is left.
             let mut moments = [all, Moments::default(), Moments::default()];
             for (i, m) in single.iter().enumerate() {
                 let s = bc7_subset(subsets, partition, i);
@@ -731,7 +970,9 @@ fn rank(
     out
 }
 
-/// Fits the best `partitions` of `ranked` in `mode` and offers each block.
+/// Fits the best `partitions` of `ranked` in `mode` and offers each block. A block whose
+/// subsets fitted so far already lose to the best block is not fitted further: the rest only
+/// add error.
 fn partitioned(
     texels: &[[u8; 4]; 16],
     best: &mut Best,
@@ -741,7 +982,8 @@ fn partitioned(
     p: &Part,
 ) {
     let subsets = BC7_MODES[usize::from(mode)].subsets;
-    for &(estimate, partition) in ranked.iter().take(search.partitions) {
+    let masks = &MASKS[usize::from(subsets - 2)];
+    'partitions: for &(estimate, partition) in ranked.iter().take(search.partitions) {
         if estimate >= best.error as f32 {
             break;
         }
@@ -750,11 +992,14 @@ fn partitioned(
             partition,
             ..Bc7Block::default()
         };
-        for s in 0..usize::from(subsets) {
-            let members = (0..16)
-                .filter(|i| bc7_subset(subsets, partition, *i) == s)
-                .fold(0u16, |m, i| m | 1 << i);
+        let mut error = 0;
+        for (s, subset) in masks.iter().enumerate().take(usize::from(subsets)) {
+            let members = subset[usize::from(partition)];
             let f = fit(texels, members, p, search);
+            error += f.error;
+            if error >= best.error {
+                continue 'partitions;
+            }
             block.endpoints[s] = f.ends;
             block.pbits[s] = f.pbits;
             for i in 0..16 {
@@ -763,7 +1008,7 @@ fn partitioned(
                 }
             }
         }
-        best.offer(texels, block);
+        best.offer(texels, block, error);
     }
 }
 
@@ -1214,6 +1459,57 @@ mod tests {
         // Mode 2 is rare; every other mode is written.
         for mode in [0, 1, 3, 4, 5, 6, 7] {
             assert!(modes[mode] > 0, "mode {mode} written: {modes:?}");
+        }
+    }
+
+    /// [`Ranking::best`] gives the first entries of the full ranking, bit for bit, for every
+    /// partition count and kept count the encoder asks for, on every kind of block.
+    #[test]
+    fn ranking_keeps_the_full_rankings_best() {
+        let mut all = random_blocks(240);
+        for (_, image) in images() {
+            all.extend(blocks(&image).into_iter().step_by(3));
+        }
+        let bits = |v: &[(f32, u8)]| -> Vec<(u32, u8)> {
+            v.iter().map(|(e, p)| (e.to_bits(), *p)).collect()
+        };
+        for b in &all {
+            for (subsets, chans) in [(2, 0..3), (3, 0..3), (2, 0..4)] {
+                let ranking = Ranking::new(b, subsets, chans.clone());
+                for count in [16u8, 64] {
+                    let full = rank(b, subsets, chans.clone(), count);
+                    for keep in [1, 2, 8] {
+                        assert_eq!(
+                            bits(&ranking.best(keep, count)),
+                            bits(&full[..keep]),
+                            "{subsets} subsets over {chans:?}, best {keep} of {count}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `round_half_away` is `f32::round` (up to the sign of a zero) on every half point and
+    /// its neighbours in the range the encoders round, and on a million values below 2^31.
+    #[test]
+    fn round_matches_the_library() {
+        let same = |v: f32| {
+            let (got, want) = (round_half_away(v), v.round());
+            assert!(got == want, "{v:e}: {got} against {want}");
+        };
+        for i in -140_000i32..140_000 {
+            let half = i as f32 * 0.5;
+            for v in [half, half.next_down(), half.next_up()] {
+                same(v);
+            }
+        }
+        let mut next = rng(0x0005_eed5);
+        for _ in 0..1_000_000 {
+            let v = f32::from_bits(next() as u32);
+            if v.is_finite() && v.abs() < 2_147_483_648.0 {
+                same(v);
+            }
         }
     }
 
