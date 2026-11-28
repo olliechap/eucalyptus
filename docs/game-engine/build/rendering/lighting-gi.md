@@ -59,6 +59,10 @@
 - Baked time keys blended at run time: a keyed probe volume and keyed lightmap atlases read as
   the two keys nearest the sun by LGT-31's rule, probes through `lighting.probe_blend` and
   lightmaps in the lightmap pass, with only the pair on the GPU (LGT-36, review).
+- Baked lighting streamed from cooked cells: `baked_lighting` and `baked_lighting_key` payloads
+  written by the bake, each active cell's probes a page of one paged probe buffer found by
+  position and blended across borders, its atlas and receivers placed, only the sun's pair of
+  keys read (LGT-37, review).
 - Mesh distance fields (`MSDF`, `euc.lighting.mesh_sdf`; LGT-08, review) and surface cards
   (`MCRD`, `euc.lighting.surface_cards`, with a coverage validator; LGT-29, review) as cook steps.
 - Both cooked beside every static mesh of a cook through the asset pipeline's new
@@ -69,7 +73,7 @@
 - **Missing:** VSM and RT shadows, SDF and HWRT GI, the card atlas, ReSTIR,
   the path-traced reference, two-region BC6H on the GPU (LGT-34), captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
-  aggregation, half-res GTAO, runtime probe relighting, baked keys streamed as cell payloads (LGT-37), most of the agent surface,
+  aggregation, half-res GTAO, runtime probe relighting, most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
 ## Work packages
@@ -3870,7 +3874,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-22, LGT-36 | doing |
+| P4 | M | LGT-22, LGT-36 | review |
 
 **Goal.** A game whose world is baked by LGT-22 streams its baked lighting with its cells: as a
 cell activates, its probe volumes and lightmap atlases come up with it, its lightmapped static
@@ -4000,7 +4004,7 @@ pub struct BakedKeyLighting { pub probes: Option<ProbeVolume>, pub lightmap: Opt
 // encode/decode on both; decode checks a key against its cell (`BakedCellLighting::check_key`).
 
 // euc_lighting::LightingHandle
-pub fn set_probe_cell(&self, cell: u64, cell: ProbeCellDesc) -> Result<(), LightingError>;
+pub fn set_probe_cell(&self, cell: u64, desc: ProbeCellDesc) -> Result<(), LightingError>;
 pub fn set_probe_cell_key(&self, cell: u64, key: usize, volume: Option<ProbeVolume>)
     -> Result<(), LightingError>;
 pub fn remove_probe_cell(&self, cell: u64);
@@ -4009,6 +4013,11 @@ pub fn add_streamed_lightmap(&self, keys: &[Vec3], layout: Lightmap, points: &[L
 pub fn set_lightmap_key(&self, id: LightmapId, key: usize, lightmap: Option<Lightmap>)
     -> Result<(), LightingError>;
 pub fn probe_page_stats(&self) -> ProbePageStats;
+pub fn probe_cell_keys(&self, cell: u64) -> Option<Vec<bool>>;
+pub fn probe_cell_volume(&self, cell: u64, key: usize) -> Option<ProbeVolume>;
+// TimeKeyStats gains `to_sun`, the direction the keys followed last frame.
+// euc_lighting::probe_pages: PageTable, PagedCell, PagedProbes (the layout built at once and
+// its CPU read, through the renderer's twin); Lightmap::layout (an atlas without texels).
 pub struct ProbeCellDesc {
     pub footprint_min: WorldPos, pub footprint_max: WorldPos, // the leaf cell on x and z
     pub keys: Vec<Vec3>, pub points: Vec<LightKey>,
@@ -4034,11 +4043,20 @@ impl WorldBakedLighting {
                    lights: &mut dyn FnMut(&BakedChannelLight) -> Option<LightKey>);
     pub fn counters(&self) -> BakedLightingCounters;
 }
+pub fn receiver_key(cell: CellId, instance: u32) -> u64; // top bit set: the streamer's keys
+impl WorldStatics {
+    /// The instance of payload mesh `index` once spawned, and the set's generation.
+    pub fn instance(&self, cell: CellId, layer: Option<DataLayerId>, index: u32)
+        -> Option<(InstanceId, u64)>;
+}
 
 // euc_lighting_bake::cell_payloads
 pub struct CellPayload { pub cell: CellId, pub record: PayloadRecord, pub bytes: Vec<u8> }
 pub fn baked_cell_payloads(world: AssetId, bake: &CellBake, keys: &[Vec3])
     -> Result<Vec<CellPayload>, BakeError>;
+pub fn key_directions(keys: &[TimeKey], to_sun: &[Option<Vec3>]) -> Result<Vec<Vec3>, BakeError>;
+// CellScene gains caster_instances and point_sources; CellBake caster_instances and
+// channel_lights.
 ```
 
 **Steps.**
@@ -4071,14 +4089,21 @@ pub fn baked_cell_payloads(world: AssetId, bake: &CellBake, keys: &[Vec3])
 - `euc_lighting` unit: `baked_cells.rs` (`payloads_read_back_and_refuse_damage`,
   `a_key_must_match_its_cell`); `probe_pages.rs` (`table_finds_each_cells_page`,
   `a_single_page_samples_as_its_volume` (the twin against `ProbeVolume::sample` inside the
-  grid), `the_border_is_continuous` (both sides of a border agree within 1e-5 at the border and
-  without the band blend differ by the step the numbers record), `pages_pack_and_grow`,
-  `shadow_channels_follow_the_pages_lights`).
-- `euc_renderer` unit: the forward twin's paged read against `ProbePages`' (the same entries).
-- GPU (`euc_lighting/tests/forward.rs`): `paged_probes_match_between_resolve_and_forward` (a
-  translucent pane against its opaque twin over four pages, as the flat test does) and
-  `paged_probes_read_as_the_twin` (the resolve's indirect light over the pages against the twin's
-  irradiance); the flat tests unchanged.
+  grid), `the_border_is_continuous` (both sides of a border and a four-cell corner agree at the
+  border; without the band blend they differ by the step), `pages_pack_and_free`,
+  `shadow_channels_follow_the_pages_lights`). The twin is the renderer's
+  `forward_light::twin` (`probe_sh`, `probe_sun`, `paged_visibility`), which `PagedProbes` reads
+  through.
+- GPU (`euc_lighting/tests/probe_pages.rs`, a reader that runs `fwd_probe_sh` and `fwd_probe_sun`
+  at given points through the forward contract): `the_paged_reader_matches_its_twin` (three
+  cells at three spacings, seams on and off, the sun channel live under baked casters, against
+  `PagedProbes` of the same volumes), `cells_come_go_and_blend_their_keys` (no key, one key each,
+  a blend at the midpoint against `blend_probe_entries`, blending off, a cell removed and placed
+  again in the freed room, twelve more cells forcing a repack, and back to the flat volume),
+  `a_key_must_match_its_cell`. `euc_lighting/tests/forward.rs`:
+  `paged_probes_match_between_resolve_and_forward` (the pane over four pages at two spacings
+  drawn translucent matches its opaque twin, so the resolve's `probe_sh` reads pages as forward
+  does); the flat tests unchanged.
 - `euc_world` (`tests/activation.rs`): `a_deferred_kind_is_not_read_with_its_cell`.
 - `euc_world_render` (`tests/baked_lighting.rs`, a generated world of four 16 m leaf cells in a
   row: ground tiles, a lightmapped wall crossing a border, a lamp; baked at three keys by
@@ -4089,10 +4114,12 @@ pub fn baked_cell_payloads(world: AssetId, bake: &CellBake, keys: &[Vec3])
   walked along the row: active cells hold pages and atlases, inactive ones nothing; the reads
   are only of active cells' pair keys); `a_sun_sweep_keeps_two_keys_resident` (never more than
   two keys on the GPU a cell, at most three on the CPU during a swap, every key read once a
-  sweep); `eviction_mid_blend_is_safe` (a cell deactivates the frame its pair changed, and a
-  read still outstanding is cancelled); `lookup_at_cell_borders` (the twin across each border
-  is continuous); `the_cook_is_the_same_bytes_on_any_worker_count` (1 and 4 workers, every
-  payload byte for byte).
+  sweep); `eviction_mid_read_and_mid_blend_is_safe` (the sun jumps, the source leaves while the
+  reads are in flight: they are cancelled and the cells' lighting removed; back again, the cells
+  blend their new pair); `lookup_at_cell_borders` (the twin over the baked cells is continuous
+  across each border, and the step without the blend is printed);
+  `the_cook_is_the_same_bytes_on_any_worker_count` (1 and 4 workers, every payload and the
+  manifest byte for byte).
 - `euc_lighting_bake` (`tests/light_command.rs`): `--payloads` writes the payloads, twice the
   same bytes.
 - `measure_probe_pages` (ignored, `bench::exclusive()`): memory against the union volume, and
