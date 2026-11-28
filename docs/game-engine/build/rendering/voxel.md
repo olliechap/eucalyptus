@@ -1099,7 +1099,7 @@ another package, to settle, and is expanded against it then.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | VOX-05 | todo |
+| P4 | XS | VOX-05 | review |
 
 **Goal.** Filed by the batch 25 ruling (`reviews/done-sweep/batch25-ruling.md`, VOX-05 HOLD and P6; `reviews/done-sweep/retro-689.md` S1).
 `ChunkEdits` is `{ chunk, columns: [local index, height], texels }`, and `voxel.chunk_size` is a
@@ -1108,11 +1108,91 @@ pixels with no error whenever the indices fit the new area. Carry `chunk_size` i
 `#[reflect(default)]` as `texels` is, and have `load_chunk_edits` refuse a mismatch. It must land before any game
 ships a release whose saves hold voxel edits (`reviews/done-sweep/batch26-ruling.md` C1).
 
+**Read first.** Module spec: Implementation status (VOX-05, VOX-09), the API block. VOX-05's
+**Built** paragraph above ("Persistence through a game component"). `euc_voxel/src/chunk.rs`
+(`ChunkEdits`, `chunk_edits`, `load_chunk_edits`), `src/lib.rs` (`VoxelError`),
+`tests/persist.rs` (the cell-delta save, as GAME-45 writes it). `euc_reflect/src/patch.rs`: a cell
+delta is a field-level patch against the cooked value, so a field that did not change from the
+cook is not in the save.
+
+**Change.** `euc_voxel` only: `src/chunk.rs` (the field, `UNRECORDED_CHUNK_SIZE`,
+`ChunkEdits::saved_chunk_size`, the check in `load_chunk_edits`, `chunk_edits` recording the
+size), `src/lib.rs` (`VoxelError::ChunkSize`, the export), `tests/chunks.rs`, `tests/persist.rs`,
+`tests/texels.rs` (hand-built values name their size). No other crate holds a `ChunkEdits`.
+
+**API.**
+
+```rust
+pub struct ChunkEdits {
+    pub chunk: [i32; 2],
+    pub columns: Vec<[i32; 2]>,
+    #[reflect(default)] pub texels: Vec<[i32; 5]>,
+    #[reflect(default)] pub chunk_size: i32, // 0: unedited, or written before VOX-11
+}
+pub const UNRECORDED_CHUNK_SIZE: u32 = 32;
+impl ChunkEdits {
+    /// None: loads at any size (no edits, no size); Err: a negative size.
+    pub fn saved_chunk_size(&self) -> Result<Option<u32>, i32>;
+}
+pub enum VoxelError { /* ... */ ChunkSize { chunk: [i32; 2], saved: u32, recorded: bool, current: u32 } }
+```
+
+**Steps.** Add the field with its default; record the size in `chunk_edits` when the chunk has an
+edit; check it first in `load_chunk_edits`, before the coordinate and indices it gives a meaning
+to; give hand-built test values their size; add the tests below.
+
 **Tests.** Edits saved at one `voxel.chunk_size` and loaded at another are refused, naming both sizes;
 a save without the field loads as before when the build's `chunk_size` is the default, and is refused
-when it is not, since it cannot be told from a save made at another size (`reviews/done-sweep/batch26-ruling.md` C1).
+when it is not, since it cannot be told from a save made at another size (`reviews/done-sweep/batch26-ruling.md` C1). Edits taken at 32 round-trip at
+32 through reflection; a save through a real cell delta at 16 is refused in a game recooked at
+8 or 32 and loads at 16; an unedited chunk loads at any size; a negative size is refused.
+
+**Settings.** None new; `voxel.chunk_size` is read as before.
+
+**Done when.** `cargo test -p euc_voxel`, clippy and `cargo run -p xtask -- ci` pass.
+
+**Review.** The refusal comes before anything changes and names both sizes; the default rule
+matches the ruling; the cell-delta route carries the size (the cook leaves it 0); no remap.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (persistence).
+
+**Built (review).** `ChunkEdits` carries `chunk_size`, and `load_chunk_edits` refuses edits taken
+at another size with `VoxelError::ChunkSize { chunk, saved, recorded, current }` before it
+changes anything; the message names both sizes. Module spec, Implementation status (VOX-11).
+
+Provisional on: GAME-45's save wiring, as VOX-05 is (the tests encode and decode the cell deltas
+as GAME-45 does, without `euc_gameplay`).
+
+Choices, each made here:
+- **An unedited chunk records no size.** A cell delta is a field-level patch against the cooked
+  value, so a size the cook already held would never reach the save, and a game recooked at a new
+  size would read the old save's indices at the new size, the bug this WP fixes. With the cook
+  holding 0 and every edited chunk's value holding its size, each edited chunk's patch carries
+  the size. An unedited value holds nothing that depends on the size (loading it puts the chunk
+  back to its base), so it loads at any size, and a chunk put back as it was still leaves no
+  delta. A game that cooks its chunk components with a nonzero size defeats this; the doc comment
+  on the field says to cook them empty.
+- **The default follows the ruling** (`reviews/done-sweep/batch26-ruling.md` C1): a value with
+  edits and no size was written before VOX-11 and loads at 32 only. 32 is pinned as
+  `UNRECORDED_CHUNK_SIZE`, not read from the setting's default, so a later change of the default
+  does not move old saves. Refusing every unrecorded save was the other option; no game is known
+  to ship saves yet, but loading them at the one size they can have been made at costs nothing.
+- **No version bump.** `ChunkEdits` is a reflected type at version 1; a field with a default is
+  the change reflection loads without a migration, as `texels` was (VOX-09). The same edits give
+  the same value and bytes.
+- **A typed variant, not `Params`.** A game can tell a save from another release (offer to
+  discard the chunk's edits, or migrate them itself) from bad data; a negative size stays
+  `Params`.
+
+Still open:
+- Person check: the default rule above (an edited value without the field loads at 32 and is
+  refused at any other size; an unedited one loads at any size).
+- Person check: `VoxelError` gains a variant; it is not `#[non_exhaustive]`, and no crate in this
+  repository matches on it, but a game's exhaustive match would need an arm.
+- Person check: the board was not updated; the `eucalyptus` MCP server does not connect in these
+  containers.
+- Remapping a save to a new chunk size (re-cutting the edits by pixel) is not built; a game that
+  changes the size refuses old saves' voxel edits.
 
 ## Module rules for implementers
 
