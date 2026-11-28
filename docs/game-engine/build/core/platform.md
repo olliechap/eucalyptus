@@ -1048,7 +1048,7 @@ reason.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
+| P4 | M | — | done |
 
 **Goal.** A 2D game built on the engine runs in a browser: `wasm32-unknown-unknown` through
 wasm-bindgen, drawing with WebGL2, playing sound through Web Audio, reading the keyboard and
@@ -1074,8 +1074,10 @@ of the browser build. `xtask ci` runs clippy on the 2D client for wasm32, which
 `rust-toolchain.toml` installs.
 
 Still open:
-- Person check: open a game's web build in Chrome, Firefox and Safari; it draws, takes the keyboard
+- Person check (delegated, Decision Maker, 2026-11-28): carried to VER-23, reviews/done-sweep/batch27-ruling-B.md P-PLAT-24. Open a game's web build in Chrome, Firefox and Safari; it draws, takes the keyboard
   and mouse, plays sound after the first click, and a save survives a reload.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #598 retro-reviewed and its protected `euc_memory`, `euc_rhi` and `pre-merge.ron` changes approved (A6, `reviews/done-sweep/retro-PLAT-24.md`; S1 filed as MEM-19); carry: the three-browser check to VER-23; record `reviews/done-sweep/PLAT-24.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### PLAT-25 Gamepads in a browser
 

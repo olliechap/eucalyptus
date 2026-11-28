@@ -24,7 +24,7 @@
 ## Implementation status
 
 **Done.** `euc_population` (L3, shared) holds the data model every later package builds on
-(POP-01, review): `PopulationProfile` (weighted archetypes by role, pedestrian and vehicle
+(POP-01, done): `PopulationProfile` (weighted archetypes by role, pedestrian and vehicle
 densities as a base times a `Curve24h` multiplier, weekday and weather-kind modifiers; versioned
 RON with range checks), `DistrictRules` with IDM/MOBIL `DriverParams`, police presence and a
 response ETA floor (a `DistrictTable` in RON), `PopulationTables` resolving each district's

@@ -160,7 +160,7 @@ time with batched dirty regions and atomic tile swaps, and paths in flight repai
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-07 | review |
+| P4 | L | TERR-07 | done |
 
 **Goal.** Vehicles have a road network to plan on and follow. Terrain's cooked road data (one
 `RoadCellData` per cell: each lane's run through the cell and the junctions centred in it)
@@ -337,11 +337,13 @@ Still open:
   every loaded lane; fine for spawning, not for per-tick use), `nav.lane_route`, the lane debug
   draw, the `LaneGraphProcessor` cook step, routing without allocation (`route` allocates its
   search arrays per call), and the "lane graph quality" rules in `nav.validate`.
-- Person check: approve the lane golden `euc_nav_build/tests/golden/lane_block.txt` (the block's
+- Person check (delegated, Decision Maker, 2026-11-28): approved as the faithful record of the cook today, reviews/done-sweep/batch27-ruling-B.md P-NAV-06a; NAV-19 re-blesses it. Approve the lane golden `euc_nav_build/tests/golden/lane_block.txt` (the block's
   lanes, neighbours, junction curves and signal slots).
-- Person check: the turn-lane rule (turns from the lanes on their own side, straight on by rank)
+- Person check (delegated, Decision Maker, 2026-11-28): accepted until terrain carries turn arrows, with the fallback-lane exception filed as NAV-19, reviews/done-sweep/batch27-ruling-B.md P-NAV-06b. The turn-lane rule (turns from the lanes on their own side, straight on by rank)
   and the one-change-per-run limit are acceptable until terrain carries turn arrows.
 - The eucalyptus MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #587 retro-reviewed (`reviews/done-sweep/retro-NAV-06.md`; S1 filed as NAV-19); the lane golden approved and the turn rule accepted (P-NAV-06a, P-NAV-06b); record `reviews/done-sweep/NAV-06.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### NAV-07 Terrain and world partition tiles
 
@@ -725,7 +727,7 @@ not per expansion step beyond the heap and map growth.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-07 | review |
+| P4 | S | NAV-07 | done |
 
 **Goal.** A streamed world's `NavMesh` costs what its loaded tiles cost, whatever the session's
 history: removing a tile frees its baked links' entries, so `links` and `refresh`'s work are
@@ -827,8 +829,10 @@ Still open:
   so the WP was expanded from its own text and the code.
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
-Person check:
+Person check (delegated, Decision Maker, 2026-11-28): none beyond the review, which is `reviews/done-sweep/retro-NAV-15.md` (reviews/done-sweep/batch27-ruling-B.md).
 - None beyond the review: no golden, threshold, setting or protected file changes.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #660 retro-reviewed and clear (`reviews/done-sweep/retro-NAV-15.md`); record `reviews/done-sweep/NAV-15.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
 ### NAV-16 Lane chunks as a world partition payload
 
@@ -1150,6 +1154,25 @@ Still open:
   WP is provisional on them.
 - No `euc_memory` change, so no Miri run was needed for this WP.
 - The eucalyptus MCP server did not connect in this container, so the board was not updated.
+
+### NAV-19 A fallback bus or bike lane turns from its own side
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NAV-06 | todo |
+
+**Goal.** Filed by the NAV-06 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-NAV-06b; `reviews/done-sweep/retro-NAV-06.md` S1). In the junction cook
+(`lanes.rs`:524 to :560), "turns come from the lanes on their own side" is applied within one kind:
+a bus lane with no bus lane ahead joins the car lanes and is matched as a group of its own, so it
+gets every turn. In `lane_block.txt`, arm 0 of junction 0's kerbside bus lane `r1.4f` has a left
+turn to `r2.0b` that crosses `r1.2f`'s and `r1.3f`'s straight-on connectors and `r1.3f → r2.1f`, all
+on the arm's one signal slot. Rank a fallback lane with the arm's car lanes when choosing turns (or
+give it straight-on connectors only), and re-bless `lane_block.txt`. Due before traffic drives
+junctions (POP-02, NAV-17).
+
+**Tests.** `the_block_is_wired_as_drawn` asserts that no two connectors of one arm cross.
+
+**Spec.** [navigation.md](../../modules/game-ai/navigation.md) (lane graphs), NAV-06.
 
 ## Module rules for implementers
 

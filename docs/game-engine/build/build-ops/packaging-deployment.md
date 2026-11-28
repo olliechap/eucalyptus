@@ -826,6 +826,30 @@ Still open:
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md); [web-play.md](../../web-play.md).
 
+### PKG-25 Notices for code ported into first-party crates ship with the game
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | POST-06 | todo |
+
+**Goal.** Filed by the POST-06 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-POST-06b and C1; `reviews/done-sweep/retro-POST-06.md` S1). AMD's MIT
+notice for FSR 1 is in `fsr.rs` and `engine/licence_texts/fidelityfx-fsr.txt`, but
+`euc_package::notices::crates_from_metadata` gives first-party crates no text, and `licence_text`
+reads `--licence-texts` only by a third-party crate's name, so the file is never read. `FSR_WGSL`
+is compiled into every binary that links `euc_post`. Add a list of notices for code ported into
+first-party crates (`engine/licence_texts/ported.ron`: crate, notice file and why), written into
+the package's third-party notices whenever the game links that crate.
+
+**Release gate.** This must land before any game that links `euc_post` ships a release build to
+players, web builds included (`reviews/done-sweep/batch27-ruling-B.md` C1). Until it does, the client-ship pack check (the one PKG-23
+extends) refuses a package that links `euc_post` without the FSR notice.
+
+**Tests.** A package linking `euc_post` carries the FSR notice, and the client-ship pack check
+refuses one that does not. A `check-licences` (or deny-step) line fails when a file under
+`engine/licence_texts/` is neither a crate's override nor on the ported list.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (notices), POST-06.
+
 ## Module rules for implementers
 
 1. Signing keys and store credentials are never read from, or written to, the repository.
