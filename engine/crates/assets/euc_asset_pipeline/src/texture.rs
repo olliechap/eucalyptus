@@ -306,15 +306,6 @@ fn encode_level(
 
 // --- BC7 mode 6 ---
 
-fn texel_error(p: &[u8; 4], q: &[u8; 4]) -> u32 {
-    (0..4)
-        .map(|c| {
-            let d = i32::from(p[c]) - i32::from(q[c]);
-            (d * d) as u32
-        })
-        .sum()
-}
-
 struct Bc7Fit {
     error: u32,
     q: [[u8; 4]; 2],
@@ -322,8 +313,26 @@ struct Bc7Fit {
     indices: [u8; 16],
 }
 
-/// Quantises float endpoints with each p-bit pair and picks the best indices.
+/// `f32::round` (half away from zero) for every value the encoders round, without the
+/// library call baseline x86-64 makes for it: exact for every finite value below 2^31 in
+/// magnitude, where the truncation and the fraction are exact (`round_matches_the_library`);
+/// the sign of a zero result may differ, which no caller sees (each clamps it to 0 first).
+pub(crate) fn round_half_away(v: f32) -> f32 {
+    let whole = v as i32 as f32;
+    let fraction = v - whole;
+    if fraction >= 0.5 {
+        whole + 1.0
+    } else if fraction <= -0.5 {
+        whole - 1.0
+    } else {
+        whole
+    }
+}
+
+/// Quantises float endpoints with each p-bit pair and picks the best indices: each texel the
+/// palette entry with the least squared error, the lowest index on ties.
 fn bc7_fit(texels: &[[u8; 4]; 16], e0: [f32; 4], e1: [f32; 4]) -> Bc7Fit {
+    let texels: [[i32; 4]; 16] = texels.map(|t| t.map(i32::from));
     let mut best = Bc7Fit {
         error: u32::MAX,
         q: [[0; 4]; 2],
@@ -333,23 +342,34 @@ fn bc7_fit(texels: &[[u8; 4]; 16], e0: [f32; 4], e1: [f32; 4]) -> Bc7Fit {
     for p0 in 0..2u8 {
         for p1 in 0..2u8 {
             let quant = |e: [f32; 4], p: u8| -> [u8; 4] {
-                e.map(|v| ((v - f32::from(p)) / 2.0).round().clamp(0.0, 127.0) as u8)
+                e.map(|v| round_half_away((v - f32::from(p)) / 2.0).clamp(0.0, 127.0) as u8)
             };
             let (q0, q1) = (quant(e0, p0), quant(e1, p1));
             let a = q0.map(|v| (v << 1) | p0);
             let b = q1.map(|v| (v << 1) | p1);
             let palette = bc7_palette(a, b);
+            // Channel by channel across the entries, so the 16 errors of a texel compute
+            // side by side.
+            let entries: [[i32; 16]; 4] =
+                std::array::from_fn(|c| std::array::from_fn(|k| i32::from(palette[k][c])));
             let mut error = 0;
             let mut indices = [0u8; 16];
             for (i, t) in texels.iter().enumerate() {
-                let (k, e) = palette
-                    .iter()
-                    .enumerate()
-                    .map(|(k, p)| (k, texel_error(t, p)))
-                    .min_by_key(|(_, e)| *e)
-                    .expect("16 entries");
-                indices[i] = k as u8;
-                error += e;
+                let mut errors = [0i32; 16];
+                for (c, row) in entries.iter().enumerate() {
+                    for (e, q) in errors.iter_mut().zip(row) {
+                        let d = t[c] - q;
+                        *e += d * d;
+                    }
+                }
+                let mut pick = (errors[0], 0);
+                for (k, e) in errors.iter().enumerate().skip(1) {
+                    if *e < pick.0 {
+                        pick = (*e, k);
+                    }
+                }
+                indices[i] = pick.1 as u8;
+                error += pick.0 as u32;
             }
             if error < best.error {
                 best = Bc7Fit {
@@ -368,7 +388,7 @@ fn bc7_fit(texels: &[[u8; 4]; 16], e0: [f32; 4], e1: [f32; 4]) -> Bc7Fit {
 /// before APIPE-14, byte for byte. The lightmap bake and the impostor step call it under their
 /// own step versions; the texture cook calls [`bc7_encode_block_with`].
 pub fn bc7_encode_block(texels: &[[u8; 4]; 16]) -> [u8; 16] {
-    let px: Vec<[f32; 4]> = texels.iter().map(|t| t.map(f32::from)).collect();
+    let px: [[f32; 4]; 16] = texels.map(|t| t.map(f32::from));
     let mut mean = [0.0f32; 4];
     for p in &px {
         for c in 0..4 {
