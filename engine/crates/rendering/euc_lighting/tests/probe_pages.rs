@@ -630,3 +630,107 @@ fn a_key_must_match_its_cell() {
     lighting.set_probe_cell_key(k, 0, None).unwrap();
     assert_eq!(lighting.probe_cell_keys(k), Some(vec![false, false]));
 }
+
+/// The numbers behind LGT-37's storage decision, printed for its Built paragraph: the memory of
+/// paged cells against one volume over their union at the finest spacing, and the resolve's
+/// GPU time reading one volume flat against the same volume as a page (on lavapipe, a software
+/// rasteriser on a shared CPU: a comparison, not a budget figure).
+#[test]
+#[ignore = "a measurement"]
+fn measure_probe_pages() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    // A 5 × 5 block of 128 m cells, 32 m of content height: the middle nine with geometry at
+    // 2 m (LGT-22's budget, 32,768 probes), the rest at 8 m.
+    let (side, height) = (128.0f64, 32.0f64);
+    let mut volumes = Vec::new();
+    for z in 0..5 {
+        for x in 0..5 {
+            let inner = (1..4).contains(&x) && (1..4).contains(&z);
+            let s = if inner { 2.0f32 } else { 8.0 };
+            let n = (side / f64::from(s)) as u32;
+            let ny = ((height + f64::from(s)) / f64::from(s)).ceil() as u32;
+            let (x0, z0) = (side * f64::from(x), side * f64::from(z));
+            let half = f64::from(s) * 0.5;
+            volumes.push((
+                x0,
+                z0,
+                ProbeVolume::new(at(x0 + half, half, z0 + half), s, [n, ny.min(8), n]),
+            ));
+        }
+    }
+    let cells: Vec<PagedCell> = volumes
+        .iter()
+        .map(|(x0, z0, v)| PagedCell {
+            footprint_min: at(*x0, 0.0, *z0),
+            footprint_max: at(x0 + side, 0.0, z0 + side),
+            volume: v,
+            lights: [0; 4],
+        })
+        .collect();
+    let paged = PagedProbes::build(&cells, true).unwrap();
+    let paged_mb = paged.entries.len() as f64 * 16.0 / 1e6;
+    let union_probes = (5.0 * side / 2.0) * (5.0 * side / 2.0) * ((height + 2.0) / 2.0).ceil();
+    let union_mb = union_probes * 144.0 / 1e6;
+    println!(
+        "measure: 25 cells of 128 m (9 at 2 m, 16 at 8 m): paged {paged_mb:.1} MB \
+         ({} entries); one volume over their union at 2 m {union_mb:.1} MB",
+        paged.entries.len()
+    );
+
+    // The resolve over a 256² view of a lit ground, the probes flat and then paged.
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let resolve_ms = |paged: bool| -> f64 {
+        let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+        let feature = LightingFeature::new();
+        let lighting = feature.handle();
+        r.add_feature(Box::new(feature)).unwrap();
+        lighting.set_settings(settings(&[]));
+        let scene = r.scene_mut();
+        let mesh = scene
+            .meshes_mut()
+            .upload(&device, &MeshData::cube(0.5))
+            .unwrap();
+        let geometry = scene.meshes_mut().single(mesh).unwrap();
+        let material = scene.add_material(MaterialParams::default());
+        let mut ground = InstanceDesc::new(geometry, at(8.0, -0.5, 8.0));
+        ground.scale = Vec3::new(64.0, 1.0, 64.0);
+        ground.material = material;
+        scene.spawn(ground).unwrap();
+        let v = volume(0.0, 0.0, 2.0, 1.0);
+        if paged {
+            lighting.set_probe_cell(1, desc(0.0, 0.0, 1)).unwrap();
+            lighting.set_probe_cell_key(1, 0, Some(v)).unwrap();
+        } else {
+            lighting.set_probes(Some(v));
+        }
+        let view = View::perspective(ViewId(0), at(8.0, 3.0, 20.0), 1.0, 256, 256)
+            .looking_at(at(8.0, 0.0, 8.0));
+        let mut samples = Vec::new();
+        for frame in 0..24 {
+            r.render(&FrameInput {
+                views: std::slice::from_ref(&view),
+                time: 0.0,
+            })
+            .expect("frame");
+            r.device().wait_idle().expect("idle");
+            if frame >= 4 {
+                let t: f64 = lighting
+                    .pass_timings(r.device())
+                    .iter()
+                    .filter(|(n, _)| n.ends_with("lighting.resolve"))
+                    .map(|(_, ms)| ms)
+                    .sum();
+                samples.push(t);
+            }
+        }
+        samples.sort_by(f64::total_cmp);
+        samples[samples.len() / 2]
+    };
+    let (flat, paged_ms) = (resolve_ms(false), resolve_ms(true));
+    println!(
+        "measure: lighting.resolve, 256² view, median of 20 frames: flat {flat:.3} ms, paged \
+         {paged_ms:.3} ms"
+    );
+}

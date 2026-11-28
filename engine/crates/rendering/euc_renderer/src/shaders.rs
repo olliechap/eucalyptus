@@ -1680,6 +1680,30 @@ fn fwd_page_around(q: vec3<f32>, own: u32, k: u32) -> FwdPageRead {
     let cell = fwd_view_light.probe_origin.w;
     return FwdPageRead(fwd_page_at(q + vec3<f32>(d.x * s.x * cell, 0.0, d.y * s.y * cell)), w);
 }
+// One page's probes around q, normalised, the weight in .w of coefficient 0 (0: none).
+fn fwd_page_sh(page: u32, q: vec3<f32>) -> array<vec4<f32>, 9> {
+    var sh: array<vec4<f32>, 9>;
+    let g = fwd_page_coord(page, q);
+    var sum = 0.0;
+    for (var corner = 0u; corner < 8u; corner = corner + 1u) {
+        let c = fwd_page_corner(page, g, corner);
+        if (c.w <= 0.0) {
+            continue;
+        }
+        for (var i = 0u; i < 9u; i = i + 1u) {
+            sh[i] = sh[i] + vec4<f32>(fwd_probes[c.at + i].rgb * c.w, 0.0);
+        }
+        sum = sum + c.w;
+    }
+    if (sum <= 1e-6) {
+        return sh;
+    }
+    for (var i = 0u; i < 9u; i = i + 1u) {
+        sh[i] = sh[i] / sum;
+    }
+    sh[0].w = sum;
+    return sh;
+}
 fn fwd_paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     var total: array<vec4<f32>, 9>;
     let q = p - fwd_view_light.probe_origin.xyz;
@@ -1687,31 +1711,27 @@ fn fwd_paged_sh(p: vec3<f32>) -> array<vec4<f32>, 9> {
     if (own == FWD_NO_PAGE) {
         return total;
     }
+    // Away from the border band a point reads its own page alone.
+    if (fwd_page_around(q, own, 0u).w >= 1.0) {
+        let sh = fwd_page_sh(own, q);
+        if (sh[0].w > 0.0) {
+            total = sh;
+            total[0].w = 1.0;
+        }
+        return total;
+    }
     var weight = 0.0;
     for (var k = 0u; k < 4u; k = k + 1u) {
         let around = fwd_page_around(q, own, k);
-        let page = around.at;
-        if (page == FWD_NO_PAGE) {
+        if (around.at == FWD_NO_PAGE) {
             continue;
         }
-        let g = fwd_page_coord(page, q);
-        var sh: array<vec4<f32>, 9>;
-        var sum = 0.0;
-        for (var corner = 0u; corner < 8u; corner = corner + 1u) {
-            let c = fwd_page_corner(page, g, corner);
-            if (c.w <= 0.0) {
-                continue;
-            }
-            for (var i = 0u; i < 9u; i = i + 1u) {
-                sh[i] = sh[i] + vec4<f32>(fwd_probes[c.at + i].rgb * c.w, 0.0);
-            }
-            sum = sum + c.w;
-        }
-        if (sum <= 1e-6) {
+        let sh = fwd_page_sh(around.at, q);
+        if (sh[0].w <= 0.0) {
             continue;
         }
         for (var i = 0u; i < 9u; i = i + 1u) {
-            total[i] = total[i] + sh[i] * (around.w / sum);
+            total[i] = total[i] + vec4<f32>(sh[i].rgb * around.w, 0.0);
         }
         weight = weight + around.w;
     }
